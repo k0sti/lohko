@@ -16,6 +16,8 @@ glam = "0.30"
 glow = "0.16"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+egui = "0.33"
+egui_glow = { version = "0.33", features = ["winit"] }
 glutin = "0.32"
 glutin-winit = "0.5"
 png = "0.18"

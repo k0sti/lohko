@@ -56,7 +56,24 @@ try {
   await page.keyboard.up("w");
   check((await place()) !== before, "holding W flies");
 
-  type View = { scene: string; lod?: number; detail: number; tint?: boolean; look?: number[]; full?: boolean };
+  // A slider of the debug panel must change the world, and Reset must undo it.
+  const slide = (value: number) => page.evaluate((value) => {
+    const input = document.getElementById("param-subdivisions") as HTMLInputElement;
+    input.value = `${value}`;
+    for (const type of ["input", "change"]) input.dispatchEvent(new Event(type));
+    const { demo } = (window as any).atom;
+    demo.land();
+    demo.pixels(64, 36);
+    return demo.status().match(/cells down to ([\d.]+) m/)[1];
+  }, value);
+  for (const [value, size] of [[0, "1"], [1, "0.5"], [2, "0.25"], [3, "0.125"]] as const) {
+    check((await slide(value)) === size, `${value} subdivisions give cells of ${size} m`);
+  }
+  await page.screenshot({ path: join(output, "web-panel.png") });
+  await page.click("#reset");
+  check(await page.evaluate(() => (document.getElementById("param-subdivisions") as HTMLInputElement).value === "2"), "Reset");
+
+  type View = { scene: string; lod?: number; detail: number; tint?: boolean; look?: number[]; full?: boolean; set?: Record<string, number> };
   const views: View[] = [
     { scene: "world", detail: 96 },
     { scene: "terrain", detail: 0 },
@@ -70,20 +87,33 @@ try {
     ...[[2100000, 2100000, 40], [2160000, 2070000, 900], [1930000, 2300000, 5000], [2100000, 2100000, 40000]].map(
       ([x, z, above]) => ({ scene: "huge", detail: 48, look: [x, z, above, 0.3, -1.5], full: true }),
     ),
+    // The same with other parameters: steep land is the hardest for seams.
+    ...[
+      { subdivisions: 0, trees: 3, grass: 0 },
+      { subdivisions: 3, "tree-size": 2, grass: 4, branches: 2, forks: 1, leaves: 2 },
+      { size: 0.25, height: 3, mountains: 2.5, hills: 2.5 },
+      { seed: 7, land: 0.2, temperature: 0.2, moisture: 0.2, "object-range": 1, "object-detail": -1 },
+    ].flatMap((set) => [
+      { scene: "huge", detail: 64, look: [2193000, 2152000, 20, 0.6, -0.2], set },
+      { scene: "huge", detail: 48, look: [2193000, 2152000, 60, 0.3, -1.5], full: true, set },
+      { scene: "huge", detail: 48, look: [2100000, 2100000, 5000, 0.3, -1.5], full: true, set },
+    ]),
   ];
-  for (const { scene, lod = 7, detail, tint = false, look, full } of views) {
+  for (const { scene, lod = 7, detail, tint = false, look, full, set = {} } of views) {
     const file = join(output, "native.rgba");
     await run("--scene", scene, "--lod", `${lod}`, "--detail", `${detail}`, ...(tint ? ["--tint"] : []),
-      ...(look ? ["--look", look.join(",")] : []), "--size", `${width}x${height}`, "--pixels", file);
+      ...(look ? ["--look", look.join(",")] : []), ...Object.entries(set).flatMap(([key, value]) => ["--set", `${key}=${value}`]), "--size", `${width}x${height}`, "--pixels", file);
     const expected = new Uint8Array(await Bun.file(file).arrayBuffer());
-    const base64 = await page.evaluate(([args, look, w, h]) => {
+    const base64 = await page.evaluate(([args, look, w, h, set]) => {
       const { demo } = (window as any).atom;
       demo.set(...args);
+      demo.reset_params();
+      for (const [key, value] of Object.entries(set)) demo.set_param(key, value);
       if (look) demo.look(...look);
       let binary = "";
       for (const byte of demo.pixels(w, h)) binary += String.fromCharCode(byte);
       return btoa(binary);
-    }, [[scene, 7, lod, detail, tint, false], look, width, height] as const);
+    }, [[scene, 7, lod, detail, tint, false], look, width, height, set] as const);
     const actual = new Uint8Array(Buffer.from(base64, "base64"));
     let [different, open] = [0, 0];
     for (let i = 0; i < expected.length; i += 4) {
@@ -95,7 +125,7 @@ try {
     const share = different / pixels;
     check(
       actual.length === expected.length && share < TOLERANCE && (full ? open === 0 : open < pixels * 0.95),
-      `${scene} LOD ${lod} detail ${detail}${look ? ` at ${look}` : ""}: ${(share * 100).toFixed(3)}% of pixels differ, ${open} of ${pixels} open`,
+      `${scene} LOD ${lod} detail ${detail}${look ? ` at ${look}` : ""}${Object.keys(set).length ? ` ${JSON.stringify(set)}` : ""}: ${(share * 100).toFixed(3)}% of pixels differ, ${open} of ${pixels} open`,
     );
   }
 

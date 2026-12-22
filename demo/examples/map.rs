@@ -2,6 +2,7 @@
 
 use atom_demo::{
     landscape::Terrain,
+    params::Params,
     terrain::{CHUNK_CELLS, Column, WORLD_METRES, metres},
 };
 
@@ -26,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let (tx, tz) = (first(x), first(z));
 
-    let terrain = Terrain::new(1);
+    let terrain = Terrain::new(&Params::default());
     let side = (TILES * CHUNK_CELLS) as usize;
     let mut pixels = vec![0; side * side * 3];
     for (n, tile) in (0..TILES * TILES).map(|n| (n, [n % TILES, n / TILES])) {

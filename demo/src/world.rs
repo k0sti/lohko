@@ -12,17 +12,17 @@ use crate::{
     landscape::Terrain,
     mesh::{Mesh, Surroundings, View},
     now_ms,
+    params::{Param, Params},
     plants::Plant,
     terrain::{
-        CHUNK_CELLS, CHUNK_LEVELS, Column, Covered, DEPTH, METRE, SEA, Shapes, cell_size, child,
-        metres,
+        CHUNK_CELLS, CHUNK_LEVELS, Column, Covered, METRE, METRE_LOD, SEA, Shapes, cell_size,
+        child, metres,
     },
 };
 
 /// LOD and coordinate of a chunk.
 pub type Key = (u8, [u32; 3]);
 
-const FINEST_CHUNK: u8 = DEPTH - CHUNK_LEVELS;
 /// While streaming, chunks merge only this much farther out than they split, so
 /// that small movements do not reload them.
 const HYSTERESIS: f64 = 1.1;
@@ -66,6 +66,8 @@ pub struct World {
     pub shapes: Shapes,
     root: Cell,
     top: Chunk,
+    /// LOD of the smallest chunks.
+    finest: u8,
     columns: HashMap<(u8, u32, u32), Rc<Column>>,
     /// Chunks to draw: they cover the world exactly once.
     pub drawn: Vec<Key>,
@@ -82,16 +84,30 @@ struct Selection {
 }
 
 impl World {
-    pub fn new(seed: u32) -> Self {
+    pub fn new(params: &Params) -> Self {
         Self {
-            terrain: Terrain::new(seed),
+            terrain: Terrain::new(params),
             shapes: Shapes::default(),
             root: Cell::default(),
             top: Chunk::new((0, [0; 3])),
+            finest: METRE_LOD + params.whole(Param::Subdivisions) as u8 - CHUNK_LEVELS,
             columns: HashMap::new(),
             drawn: Vec::new(),
             stats: WorldStats::default(),
         }
+    }
+
+    /// Take everything back from the sink, before dropping the world.
+    pub fn clear(self, sink: &mut impl Sink) {
+        let mut selection = Selection::default();
+        remove(&self.top, &mut selection);
+        selection.removed.into_iter().for_each(|k| sink.remove(k));
+    }
+
+    /// Side of the smallest cells drawn, in metres.
+    pub fn finest_drawn(&self) -> f64 {
+        let lod = self.drawn.iter().map(|k| k.0).max().unwrap_or(0);
+        metres(lod + CHUNK_LEVELS)
     }
 
     pub fn root(&self) -> &Cell {
@@ -179,7 +195,7 @@ impl World {
                 [octant(coord, level)];
         }
         chunk.ready = true;
-        chunk.can_split = surface && lod < FINEST_CHUNK;
+        chunk.can_split = surface && lod < self.finest;
     }
 }
 
@@ -311,7 +327,7 @@ impl Surroundings for Ground<'_> {
         let cells = (CHUNK_CELLS >> lod) as i32;
         let [x, y, z] = coord.map(|c| c as i32 * cells);
         let step = self.column.step;
-        let buried = self.bottom + (y + cells + 4) * step;
+        let buried = self.bottom + (y + cells + self.column.walls - 1) * step;
         let end = CHUNK_CELLS as i32;
         let (columns, rows) = match direction {
             0 => (0..=0, z..=z + cells),

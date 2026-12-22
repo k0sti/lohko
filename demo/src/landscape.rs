@@ -2,7 +2,10 @@
 //! operations that are exact in every runtime are used (no trigonometry or
 //! powers), so native and wasm agree on every bit.
 
-use crate::terrain::SEA_METRES;
+use crate::{
+    params::{Param, Params},
+    terrain::SEA_METRES,
+};
 
 /// Metres of climb that cool as much as going from the hottest to the coldest
 /// place at sea level.
@@ -11,8 +14,12 @@ const LAPSE: f32 = 7500.0;
 const VOLCANO_SPACING: f64 = 196_608.0;
 const VOLCANO_RADIUS: f64 = 13_000.0;
 
+/// The world is scaled around this place, where the demo starts.
+pub const START: [f64; 2] = [2_055_000.0, 2_300_000.0];
+
 pub struct Terrain {
     seed: u32,
+    params: Params,
 }
 
 /// What grows and lies on the ground. Everything is 0 to 1 unless noted.
@@ -118,12 +125,15 @@ fn profile(c: f64) -> f64 {
 }
 
 impl Terrain {
-    pub fn new(seed: u32) -> Self {
-        Self { seed }
+    pub fn new(params: &Params) -> Self {
+        Self {
+            seed: params.whole(Param::Seed) as u32,
+            params: *params,
+        }
     }
 
-    pub fn seed(&self) -> u32 {
-        self.seed
+    pub fn params(&self) -> &Params {
+        &self.params
     }
 
     /// Ground height in metres, under any water.
@@ -144,6 +154,10 @@ impl Terrain {
     /// Height in metres, and climate. Waves too short for samples `step` metres
     /// apart are left out.
     pub fn ground(&self, x: f64, z: f64, step: f64) -> (f64, Climate) {
+        let set = &self.params;
+        let size = set[Param::Size];
+        let [x, z] = [(x, START[0]), (z, START[1])].map(|(v, c)| c + (v - c) / size);
+        let step = step / size;
         // Bending the large features hides that they come from a grid.
         let wx = x + 24_000.0 * self.sum(&WARP_X, x, z, step);
         let wz = z + 24_000.0 * self.sum(&WARP_Z, x, z, step);
@@ -151,9 +165,10 @@ impl Terrain {
             noise(x / wave_x, z / wave_z, self.seed.wrapping_add(seed))
         };
 
-        let base = profile(self.sum(&CONTINENTS, wx, wz, step) + 0.12);
-        let temperature = 0.56 + 0.95 * self.sum(&TEMPERATURE, wx, wz, step);
-        let mut moisture = 0.5 + 0.95 * self.sum(&MOISTURE, wx, wz, step);
+        let base = profile(self.sum(&CONTINENTS, wx, wz, step) + 0.12 + set[Param::Land]);
+        let temperature =
+            0.56 + 0.95 * self.sum(&TEMPERATURE, wx, wz, step) + set[Param::Temperature];
+        let mut moisture = 0.5 + 0.95 * self.sum(&MOISTURE, wx, wz, step) + set[Param::Moisture];
         let (volcano, crater) = self.volcano(x, z);
         let calm = ramp(volcano, 0.04, 0.5);
 
@@ -173,14 +188,15 @@ impl Terrain {
             * coast
             * (1.0 - 0.8 * dunes)
             * calm
-            * self.sum(&HILLS, x, z, step);
+            * self.sum(&HILLS, x, z, step)
+            * set[Param::Hills];
         let range = ramp(self.sum(&RANGES, wx, wz, step), 0.02, 0.5)
             * ramp(base, -100.0, 250.0)
             * (1.0 - 0.9 * dunes)
             * (1.0 - 0.6 * mesa)
             * calm;
         let peaks = if range > 0.0 {
-            range * self.ridges(x, z, step)
+            range * self.ridges(x, z, step) * set[Param::Mountains]
         } else {
             0.0
         };
@@ -219,7 +235,7 @@ impl Terrain {
         if swamp > 0.0 {
             h = mix(h, 0.7 + 2.6 * self.sum(&POOLS, x, z, step), swamp);
         }
-        h += crater;
+        h = (h + crater) * set[Param::Height];
 
         let climate = Climate {
             above: h as f32,
@@ -257,7 +273,7 @@ impl Terrain {
     fn volcano(&self, x: f64, z: f64) -> (f64, f64) {
         let [cx, cz] = [x, z].map(|v| (v / VOLCANO_SPACING).floor());
         let h = hash(cx as i32, cz as i32, self.seed.wrapping_add(300));
-        if h % 100 >= 40 {
+        if h % 100 >= self.params.whole(Param::Volcanoes) as u32 {
             return (1.0, 0.0);
         }
         let middle =

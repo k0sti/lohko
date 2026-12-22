@@ -5,8 +5,11 @@ use glam::{DVec3, Vec3};
 
 use crate::{
     camera::{Camera, Fly},
+    landscape::START,
     mesh::{Mesh, View},
     now_ms,
+    params::Params,
+    plants::Library,
     render::{Chunks, Drawn, Pass, Renderer},
     scene::{self, Scene},
     terrain::{SEA_METRES, WORLD_METRES},
@@ -17,7 +20,6 @@ use crate::{
 pub const MAX_DEPTH: u8 = 9;
 /// Time per frame for loading terrain chunks.
 const STREAM_MS: f64 = 6.0;
-const SEED: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
@@ -30,6 +32,8 @@ pub struct Settings {
     pub detail: f32,
     pub tint_lod: bool,
     pub outlines: bool,
+    /// Of the huge scene.
+    pub params: Params,
 }
 
 /// Chunks split closer than one chunk size at 32.
@@ -44,6 +48,7 @@ impl Default for Settings {
             detail: 96.0,
             tint_lod: false,
             outlines: false,
+            params: Params::default(),
         }
     }
 }
@@ -73,17 +78,18 @@ impl App {
         let mut app = Self {
             camera: Camera::default(),
             fly: Fly {
-                position: DVec3::new(2_055_000.0, 0.0, 2_300_000.0),
+                position: DVec3::new(START[0], 0.0, START[1]),
                 yaw: 1.5,
                 pitch: -0.15,
             },
             renderer: Renderer::new(gl)?,
-            world: World::new(SEED),
+            world: World::new(&settings.params),
             settings,
             root: Cell::default(),
             stats: Stats::default(),
             meshed_eye: None,
         };
+        app.renderer.set_models(Library::grow(&settings.params));
         app.fly.position.y = app.ground() + 1500.0;
         app.build_scene();
         Ok(app)
@@ -107,6 +113,20 @@ impl App {
         if old != new {
             self.meshed_eye = None;
         }
+        if old.params != new.params {
+            if !old.params.same_models(&new.params) {
+                self.renderer.set_models(Library::grow(&new.params));
+            }
+            let above = self.fly.position.y - self.ground();
+            std::mem::replace(&mut self.world, World::new(&new.params)).clear(&mut self.renderer);
+            self.fly.position.y = self.ground() + above;
+        }
+    }
+
+    /// Put the flying camera down where it is, looking ahead.
+    pub fn land(&mut self) {
+        let p = self.fly.position;
+        self.look(p.x, p.z, 3.0, self.fly.yaw, -0.05);
     }
 
     fn huge(&self) -> bool {
@@ -279,7 +299,7 @@ impl App {
         if self.huge() {
             let p = self.fly.position;
             return format!(
-                "huge | {:.0}, {:.0} | {:.0} m above ground | detail {} | {} of {} chunks, {} loading | {} plants | {} triangles",
+                "huge | {:.0}, {:.0} | {:.0} m above ground | detail {} | {} of {} chunks, {} loading | {} plants | {} triangles | cells down to {} m | {} models, {} cell groups | {:.0} MB of terrain on the GPU",
                 p.x,
                 p.z,
                 p.y - self.ground(),
@@ -289,6 +309,10 @@ impl App {
                 self.world.stats.pending,
                 s.drawn.plants,
                 s.drawn.triangles,
+                self.world.finest_drawn(),
+                self.world.shapes.stored().0,
+                self.world.shapes.stored().1,
+                self.renderer.chunk_bytes() as f64 / 1e6,
             );
         }
         format!(

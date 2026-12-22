@@ -12,6 +12,7 @@ use crate::{
     landscape::Terrain,
     mesh::{Mesh, View},
     now_ms,
+    params::Params,
     scene::{self, Scene},
     terrain::{Column, SEA_METRES},
     world::{Key, Sink, World},
@@ -216,7 +217,7 @@ impl Sink for Discard {
 }
 
 fn huge_column() -> Measurement {
-    let terrain = Terrain::new(1);
+    let terrain = Terrain::new(&Params::default());
     let run = || Column::new(&terrain, 19, 262_500, 262_500);
     let (lo, hi) = run().range();
     measure(
@@ -233,7 +234,7 @@ fn huge_column() -> Measurement {
 fn huge_load() -> Measurement {
     let eye = DVec3::new(2_100_000.0, SEA_METRES + 2000.0, 2_100_000.0);
     let mut collect = Collect::default();
-    let mut world = World::new(1);
+    let mut world = World::new(&Params::default());
     world.update(eye, 96.0, f64::INFINITY, &mut collect);
     measure(
         "huge: load a whole view",
@@ -241,7 +242,7 @@ fn huge_load() -> Measurement {
         world.stats.chunks,
         collect.checksum,
         || {
-            World::new(1).update(eye, 96.0, f64::INFINITY, &mut Discard);
+            World::new(&Params::default()).update(eye, 96.0, f64::INFINITY, &mut Discard);
         },
     )
 }

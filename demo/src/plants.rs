@@ -8,7 +8,8 @@ use glam::{Vec2, Vec3};
 use crate::{
     landscape::{Climate, hash, ramp32},
     mesh::Vertex,
-    terrain::{canopy_color, grass_color},
+    params::{Param, Params},
+    terrain::{METRE, canopy_color, grass_color},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,50 +97,59 @@ struct Layer {
     last: i32,
     /// Growth when standing for four times as many.
     growth: f32,
+    /// Model for samples this many quarters of a metre apart.
     details: fn(i32) -> usize,
+    density: Param,
+    size: Param,
     choose: fn(&Climate, f32, &mut Random) -> Option<Choice>,
 }
 
 const LAYERS: [Layer; 3] = [
     Layer {
         seed: 400,
-        tile: 32,
+        tile: 8 * METRE,
         side: 32,
-        last: 128,
+        last: 32 * METRE,
         growth: 1.45,
         details: |step| match step {
-            1 => 0,
+            0 | 1 => 0,
             2 | 4 => 1,
             8 | 16 => 2,
             _ => 3,
         },
+        density: Param::Trees,
+        size: Param::TreeSize,
         choose: tree,
     },
     Layer {
         seed: 420,
-        tile: 16,
+        tile: 4 * METRE,
         side: 16,
-        last: 16,
+        last: 4 * METRE,
         growth: 1.3,
         details: |step| match step {
-            1 => 0,
+            0 | 1 => 0,
             2 => 1,
             4 => 2,
             _ => 3,
         },
+        density: Param::Bushes,
+        size: Param::BushSize,
         choose: undergrowth,
     },
     Layer {
         seed: 440,
-        tile: 2,
+        tile: METRE / 2,
         side: 16,
-        last: 4,
+        last: METRE,
         growth: 1.6,
         details: |step| match step {
-            1 => 0,
+            0 | 1 => 0,
             2 => 1,
             _ => 2,
         },
+        density: Param::Grass,
+        size: Param::GrassSize,
         choose: grass,
     },
 ];
@@ -156,19 +166,31 @@ pub struct Spot {
 /// `step`. Heights stay relative to the sea. `spot` takes positions in metres
 /// within the column.
 pub fn place(
-    seed: u32,
+    params: &Params,
     origin: [i32; 2],
     size: i32,
     step: i32,
     spot: impl Fn(f32, f32) -> Spot,
 ) -> Vec<Plant> {
     let mut plants = Vec::new();
-    for layer in LAYERS.iter().filter(|l| step <= l.last) {
-        let tiles = size / layer.tile;
-        let levels = (tiles / layer.side).max(1).trailing_zeros();
+    let nearer = 2f64.powi(-params.whole(Param::ObjectRange));
+    for layer in &LAYERS {
+        let density = params[layer.density];
+        if step as f64 * nearer > layer.last as f64 || density == 0.0 {
+            continue;
+        }
+        // Tiles of half the size hold up to four times as many.
+        let halves = (density > 1.0) as i32;
+        let share = density / (1 << (2 * halves)) as f64;
+        let tile = layer.tile >> halves;
+        // A tile may be larger than the smallest chunks.
+        let tiles = (size / tile).max(1);
+        let levels = (tiles / (layer.side << halves)).max(1).trailing_zeros();
         let side = tiles >> levels;
-        let block = layer.tile << levels;
-        let seed = seed.wrapping_add(layer.seed);
+        let block = tile << levels;
+        let seed = (params.whole(Param::Seed) as u32).wrapping_add(layer.seed);
+        let detail = (layer.details)(step * 4 / METRE) as i32 - params.whole(Param::ObjectDetail);
+        let detail = detail.clamp(0, DETAILS as i32 - 1) as usize;
         let growth = (0..levels).fold(1.0, |g, _| g * layer.growth);
         for n in 0..side * side {
             // Descend to one tile of the block. Smaller blocks on the way choose
@@ -184,11 +206,18 @@ pub fn place(
                     at[1] * 2 + (h >> 31) as i32,
                 ];
             }
+            if hash(at[0], at[1], seed.wrapping_add(15)) as f64 >= share * 2f64.powi(32) {
+                continue;
+            }
             let mut random = Random(hash(at[0], at[1], seed) | 1);
             let [x, z] = [0, 1].map(|axis| {
-                let tile = (at[axis] * layer.tile - origin[axis]) as f32;
-                (tile + layer.tile as f32 * random.within(0.05, 0.95)) / 4.0
+                let corner = (at[axis] * tile - origin[axis]) as f32;
+                (corner + tile as f32 * random.within(0.05, 0.95)) / METRE as f32
             });
+            let inside = 0.0..size as f32 / METRE as f32;
+            if !(inside.contains(&x) && inside.contains(&z)) {
+                continue;
+            }
             let spot = spot(x, z);
             let mut climate = spot.climate;
             climate.above = spot.height;
@@ -198,18 +227,14 @@ pub fn place(
             let Some(choice) = (layer.choose)(&climate, spot.slope, &mut random) else {
                 continue;
             };
-            let size = choice.size * random.within(0.75, 1.3);
+            let size = choice.size * params[layer.size] as f32 * random.within(0.75, 1.3);
             let light = random.within(0.82, 1.15);
             let half = random.within(-1.0, 1.0);
             let [cos, sin] = [1.0 - half * half, 2.0 * half].map(|v| v / (1.0 + half * half));
             let sign = if random.chance(0.5) { 1.0 } else { -1.0 };
             let [r, g, b] = choice.color.map(|c| (c * light).min(255.0) as u8);
             plants.push(Plant {
-                model: model_index(
-                    choice.species,
-                    random.below(VARIANTS),
-                    (layer.details)(step),
-                ),
+                model: model_index(choice.species, random.below(VARIANTS), detail),
                 instance: Instance {
                     position: [x, spot.height, z],
                     width: size * growth,
@@ -399,8 +424,13 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn grow() -> Self {
-        let mut parts = Parts::default();
+    pub fn grow(params: &Params) -> Self {
+        let mut parts = Parts {
+            branches: params.whole(Param::Branches),
+            forks: params.whole(Param::Forks),
+            leafiness: params[Param::Leaves],
+            ..Parts::default()
+        };
         let mut ranges = Vec::with_capacity(MODELS);
         for species in Species::ALL {
             for variant in 0..VARIANTS {
@@ -441,9 +471,17 @@ struct Habit {
 struct Parts {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
+    branches: i32,
+    forks: i32,
+    leafiness: f64,
 }
 
 impl Parts {
+    /// A usual number of branches as changed by the parameters.
+    fn more(&self, branches: usize) -> usize {
+        (branches as i32 + self.branches).max(1) as usize
+    }
+
     /// Leaves are white and take the colour of the instance; other parts keep
     /// their own.
     fn triangle(&mut self, points: [Vec3; 3], normal: Vec3, color: [f32; 3], tinted: bool) {
@@ -540,7 +578,7 @@ impl Parts {
 
     /// Loose leaves around an ellipsoid.
     fn leaves(&mut self, middle: Vec3, radius: Vec3, count: usize, size: f32, random: &mut Random) {
-        for _ in 0..count {
+        for _ in 0..(count as f64 * self.leafiness) as usize {
             let out = random.direction();
             let at = middle + out * radius * random.within(0.9, 1.15);
             let side = out.cross(random.direction()).normalize_or(Vec3::X) * size;
@@ -766,6 +804,11 @@ impl Parts {
 
     /// Branches that fork again and again, with leaves at the tips.
     fn tree(&mut self, habit: Habit, detail: usize, random: &mut Random) {
+        let habit = Habit {
+            forks: self.more(habit.forks),
+            levels: (habit.levels as i32 + self.forks).max(1) as usize,
+            ..habit
+        };
         let mut tips = Vec::new();
         let fork = Vec3::new(
             random.within(-0.06, 0.06) * habit.height,
@@ -883,6 +926,7 @@ impl Parts {
             false,
         );
         let (tiers, points) = [(9, 9), (6, 7), (3, 5), (1, 4)][detail];
+        let tiers = if detail < 3 { self.more(tiers) } else { tiers };
         for tier in 0..tiers {
             let t = tier as f32 / tiers as f32;
             let foot = height * (0.12 + 0.8 * t);
@@ -940,7 +984,7 @@ impl Parts {
                 false,
             );
         }
-        let count = [13, 10, 7, 5][detail];
+        let count = self.more([13, 10, 7, 5][detail]);
         for i in 0..count {
             let p = circle((i as f32 + random.within(-0.2, 0.2)) / count as f32);
             let out = Vec3::new(p.x * 3.4, random.within(0.6, 1.9), p.y * 3.4);

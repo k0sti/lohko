@@ -27,6 +27,38 @@ function apply() {
 controls.forEach((control) => control.addEventListener("input", apply));
 apply();
 
+// The parameters of the huge terrain, from the table in demo/src/params.rs.
+const groups = new Map();
+for (const { key, group, label, hint, min, max, step, value } of JSON.parse(Demo.params())) {
+  if (!groups.has(group)) {
+    const details = document.createElement("details");
+    details.open = true;
+    details.append(Object.assign(document.createElement("summary"), { textContent: group }));
+    $("params").append(details);
+    groups.set(group, details);
+  }
+  const row = Object.assign(document.createElement("label"), { title: hint, textContent: label });
+  const input = document.createElement("input");
+  input.type = "range";
+  Object.assign(input, { id: `param-${key}`, min, max, step, defaultValue: value });
+  const output = document.createElement("output");
+  output.value = input.value;
+  input.addEventListener("input", () => (output.value = input.value));
+  // The world follows when the slider is released.
+  input.addEventListener("change", () => demo.set_param(key, +input.value));
+  row.append(input, output);
+  groups.get(group).append(row);
+}
+$("reset").addEventListener("click", () => {
+  for (const input of [...$("params").querySelectorAll("input"), $("detail")]) {
+    input.value = input.defaultValue;
+    input.nextElementSibling.value = input.value;
+  }
+  demo.reset_params();
+  apply();
+});
+$("land").addEventListener("click", () => demo.land());
+
 canvas.addEventListener("pointerdown", (e) => canvas.setPointerCapture(e.pointerId));
 canvas.addEventListener("pointermove", (e) => {
   if (e.buttons & 1) demo.drag(e.movementX, e.movementY);

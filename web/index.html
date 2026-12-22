@@ -15,7 +15,9 @@
   label input[type=range] { width: 120px; }
   output { min-width: 2.5em; text-align: right; font-variant-numeric: tabular-nums; }
   #status, .hint { font-size: 12px; color: #aab3c0; white-space: pre-line; overflow-wrap: anywhere; }
-  .huge .small { display: none; }
+  .huge .small, body:not(.huge) .big { display: none; }
+  #params label { display: grid; grid-template-columns: 1fr 120px 2.5em; }
+  summary { cursor: pointer; margin-top: 6px; font-weight: 600; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
   td { padding: 2px 0; } td:last-child { text-align: right; white-space: nowrap; padding-left: 8px; }
 </style>
@@ -29,8 +31,12 @@
   <label>Colour by LOD <input id="tint" type="checkbox"></label>
   <label class="small">Outline cells <input id="outlines" type="checkbox"></label>
   <label>Spin <input id="spin" type="checkbox"></label>
-  <p class="hint">Drag to turn, wheel to move. In the huge scene WASD flies, Space and C go up and down, Shift is faster.</p>
   <p id="status">Loading…</p>
+  <div class="big">
+    <button id="land">Go to the ground</button> <button id="reset">Reset</button>
+    <div id="params"></div>
+  </div>
+  <p class="hint">Drag to turn, wheel to move. In the huge scene WASD flies, Space and C go up and down, Shift is faster.</p>
   <button id="bench">Run benchmark</button>
   <table id="results"></table>
 </aside>

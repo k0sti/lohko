@@ -6,6 +6,7 @@ pub mod bench;
 pub mod camera;
 pub mod landscape;
 pub mod mesh;
+pub mod params;
 pub mod patch;
 pub mod plants;
 pub mod render;

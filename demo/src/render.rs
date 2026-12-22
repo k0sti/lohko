@@ -169,6 +169,8 @@ impl Program {
 struct Plants {
     program: Program,
     array: glow::VertexArray,
+    /// Vertices and indices of the models.
+    models: [glow::Buffer; 2],
     instances: glow::Buffer,
     /// First index and number of indices per model.
     ranges: Vec<(u32, u32)>,
@@ -177,23 +179,13 @@ struct Plants {
 }
 
 impl Plants {
+    /// Shows nothing until it gets models.
     unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
-        let library = Library::grow();
         unsafe {
             let program = Program::new(gl, header)?;
-            let (array, _) = vertex_array(gl)?;
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                bytemuck::cast_slice(&library.vertices),
-                glow::STATIC_DRAW,
-            );
+            let (array, vertices) = vertex_array(gl)?;
             let indices = gl.create_buffer()?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
-            gl.buffer_data_u8_slice(
-                glow::ELEMENT_ARRAY_BUFFER,
-                bytemuck::cast_slice(&library.indices),
-                glow::STATIC_DRAW,
-            );
             for i in 3..6 {
                 gl.enable_vertex_attrib_array(i);
                 gl.vertex_attrib_divisor(i, 1);
@@ -202,11 +194,33 @@ impl Plants {
             Ok(Self {
                 program,
                 array,
+                models: [vertices, indices],
                 instances: gl.create_buffer()?,
-                ranges: library.ranges,
+                ranges: Vec::new(),
                 visible: RefCell::default(),
             })
         }
+    }
+
+    unsafe fn upload(&mut self, gl: &glow::Context, library: Library) {
+        // SAFETY: the slices outlive the calls, which copy them.
+        unsafe {
+            gl.bind_vertex_array(Some(self.array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.models[0]));
+            gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                bytemuck::cast_slice(&library.vertices),
+                glow::STATIC_DRAW,
+            );
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.models[1]));
+            gl.buffer_data_u8_slice(
+                glow::ELEMENT_ARRAY_BUFFER,
+                bytemuck::cast_slice(&library.indices),
+                glow::STATIC_DRAW,
+            );
+            gl.bind_vertex_array(None);
+        }
+        self.ranges = library.ranges;
     }
 
     /// Draw the plants of chunks, given with their origins.
@@ -303,6 +317,8 @@ struct ChunkBuffers {
     plants: Vec<Plant>,
     /// How far plants may stick out of the chunk, in metres.
     reach: f32,
+    /// Size of the mesh and patches.
+    bytes: usize,
 }
 
 impl ChunkBuffers {
@@ -311,6 +327,9 @@ impl ChunkBuffers {
             mesh: None,
             patches: None,
             plants: mesh.plants.clone(),
+            bytes: size_of_val(&mesh.vertices[..])
+                + size_of_val(&mesh.indices[..])
+                + size_of_val(&mesh.patches[..]),
             // The tallest models are under 30 m before scaling.
             reach: mesh.plants.iter().fold(0.0, |r: f32, p| {
                 r.max(30.0 * p.instance.width.max(p.instance.height))
@@ -432,6 +451,17 @@ impl Renderer {
         }
     }
 
+    /// Use these models for plants.
+    pub fn set_models(&mut self, library: Library) {
+        // SAFETY: the context is current.
+        unsafe { self.plants.upload(&self.gl, library) }
+    }
+
+    /// Bytes of terrain meshes and patches on the GPU.
+    pub fn chunk_bytes(&self) -> usize {
+        self.chunks.values().map(|c| c.bytes).sum()
+    }
+
     pub fn upload(&mut self, mesh: &Mesh) {
         let gl = &self.gl;
         // SAFETY: the slices outlive the calls, which copy them.
@@ -469,6 +499,8 @@ impl Renderer {
             gl.viewport(0, 0, width, height);
             gl.clear_color(SKY[0], SKY[1], SKY[2], alpha);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            // The debug panel leaves it on.
+            gl.disable(glow::BLEND);
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LEQUAL);
             gl.enable(glow::CULL_FACE);

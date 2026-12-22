@@ -9,6 +9,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+mod panel;
+
+#[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::{
         collections::HashSet, error::Error, ffi::CString, fs, num::NonZeroU32, path::PathBuf,
@@ -18,6 +21,7 @@ mod native {
         app::{App, Settings},
         bench::{self, Measurement},
         now_ms,
+        params::TABLE,
         scene::Scene,
     };
     use glam::Vec3;
@@ -48,6 +52,7 @@ ATOM demo. Without options, opens a window.
   --depth N           finest LOD built, 1-9 (default 7)
   --lod N             finest LOD drawn (default: depth)
   --detail N          split cells nearer than N cell sizes; 0 = all (default 96)
+  --set KEY=VALUE     change a parameter of the huge scene; may repeat
   --tint              colour by LOD
   --outlines          outline cells
   --look X,Z,ABOVE,YAW,PITCH   place the camera of the huge scene
@@ -60,7 +65,10 @@ ATOM demo. Without options, opens a window.
 
 Keys: 1-4 scene, Up/Down LOD, Left/Right detail, T tint, O outlines,
 R spin, Esc quit. Drag turns, wheel zooms. In the huge scene WASD flies,
-Space and C go up and down, Shift is faster; speed grows with altitude.";
+Space and C go up and down, Shift is faster; speed grows with altitude.
+F1 hides or shows the debug panel, G goes to the ground.";
+
+    use crate::panel::Panel;
 
     #[derive(Default)]
     struct Options {
@@ -103,6 +111,11 @@ Space and C go up and down, Shift is faster; speed grows with altitude.";
                             .map_err(|_| "--look needs five numbers")?;
                         options.look = Some(look);
                     }
+                    "--set" => {
+                        let value = value()?;
+                        let (key, value) = value.split_once('=').ok_or("--set needs KEY=VALUE")?;
+                        options.settings.params.set_by_key(key, value.parse()?)?;
+                    }
                     "--tint" => options.settings.tint_lod = true,
                     "--outlines" => options.settings.outlines = true,
                     "--screenshot" => options.screenshot = Some(value()?.into()),
@@ -134,7 +147,13 @@ Space and C go up and down, Shift is faster; speed grows with altitude.";
 
     pub fn main() -> Result<(), Box<dyn Error>> {
         let Some(options) = Options::parse()? else {
-            println!("{HELP}");
+            println!("{HELP}\n\nParameters for --set:");
+            for i in &TABLE {
+                println!(
+                    "  {:<14} {} to {} (default {}): {}",
+                    i.key, i.min, i.max, i.default, i.hint
+                );
+            }
             return Ok(());
         };
         if options.bench_cpu {
@@ -152,6 +171,7 @@ Space and C go up and down, Shift is faster; speed grows with altitude.";
             cursor: (0.0, 0.0),
             frames: 0,
             frames_since: now_ms(),
+            fps: 0.0,
         };
         event_loop.run_app(&mut shell)?;
         shell.error.map_or(Ok(()), Err)
@@ -205,6 +225,8 @@ Space and C go up and down, Shift is faster; speed grows with altitude.";
     struct State {
         // Dropped in this order: GL objects before the window.
         app: App,
+        /// None when offscreen.
+        panel: Option<Panel>,
         surface: Surface<WindowSurface>,
         context: PossiblyCurrentContext,
         window: Window,
@@ -221,6 +243,7 @@ Space and C go up and down, Shift is faster; speed grows with altitude.";
         cursor: (f64, f64),
         frames: u32,
         frames_since: f64,
+        fps: f64,
     }
 
     impl Shell {
@@ -262,18 +285,21 @@ Space and C go up and down, Shift is faster; speed grows with altitude.";
                 (surface, context)
             };
             // SAFETY: the context is current.
-            let gl = unsafe {
+            let gl = || unsafe {
                 glow::Context::from_loader_function(|name| {
                     display.get_proc_address(&CString::new(name).unwrap())
                 })
             };
-            let mut app = App::new(gl, self.options.settings)?;
+            let mut app = App::new(gl(), self.options.settings)?;
             if let Some([x, z, above, yaw, pitch]) = self.options.look {
                 app.look(x, z, above, yaw as f32, pitch as f32);
             }
             let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
+            let panel = (!self.options.offscreen())
+                .then(|| Panel::new(event_loop, gl(), &self.options.settings));
             Ok(State {
                 app,
+                panel,
                 surface,
                 context,
                 window,
@@ -319,6 +345,12 @@ Space and C go up and down, Shift is faster; speed grows with altitude.";
                 KeyCode::KeyT => s.tint_lod = !s.tint_lod,
                 KeyCode::KeyO => s.outlines = !s.outlines,
                 KeyCode::KeyR => self.spin = !self.spin,
+                KeyCode::KeyG => state.app.land(),
+                KeyCode::F1 => {
+                    if let Some(panel) = &mut state.panel {
+                        panel.open = !panel.open;
+                    }
+                }
                 KeyCode::Escape => event_loop.exit(),
                 _ => {}
             }
@@ -350,12 +382,16 @@ Space and C go up and down, Shift is faster; speed grows with altitude.";
             state.app.travel(direction * boost, seconds);
             let size = state.window.inner_size();
             state.app.frame((size.width as i32, size.height as i32));
+            if let Some(panel) = &mut state.panel {
+                panel.draw(&state.window, &mut state.app, self.fps);
+            }
             state.window.pre_present_notify();
             state.surface.swap_buffers(&state.context)?;
             self.frames += 1;
             let elapsed = now_ms() - self.frames_since;
             if elapsed > 500.0 {
-                let fps = self.frames as f64 * 1e3 / elapsed;
+                self.fps = self.frames as f64 * 1e3 / elapsed;
+                let fps = self.fps;
                 state
                     .window
                     .set_title(&format!("ATOM | {fps:.0} fps | {}", state.app.status()));
@@ -390,6 +426,20 @@ Space and C go up and down, Shift is faster; speed grows with altitude.";
         }
 
         fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            let taken = self.state.as_mut().is_some_and(|s| {
+                let State { panel, window, .. } = s;
+                panel.as_mut().is_some_and(|p| p.takes(window, &event))
+            });
+            // Releases always count, or keys and drags would stick.
+            let pressed = match &event {
+                WindowEvent::KeyboardInput { event, .. } => event.state == ElementState::Pressed,
+                WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+                WindowEvent::MouseWheel { .. } => true,
+                _ => false,
+            };
+            if taken && pressed {
+                return;
+            }
             match event {
                 WindowEvent::CloseRequested => event_loop.exit(),
                 WindowEvent::Resized(size) => {

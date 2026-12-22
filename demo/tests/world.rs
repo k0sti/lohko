@@ -3,8 +3,9 @@ use std::collections::HashMap;
 use atom_demo::{
     landscape::Terrain,
     mesh::{Mesh, Surroundings, View},
+    params::Params,
     scene,
-    terrain::{CHUNK_CELLS, Column, Covered, DEPTH, SEA, SEA_METRES, Shapes, cell_size},
+    terrain::{CHUNK_CELLS, Column, Covered, DEPTH, METRE, SEA, SEA_METRES, Shapes, cell_size},
     world::{Key, Sink, World, distance},
 };
 use glam::{DVec3, Vec3};
@@ -86,7 +87,7 @@ fn assert_covers(world: &World) {
 /// A chunk that will not split must not hide surface found at finer LODs.
 #[test]
 fn coarse_ranges_bound_the_finest_surface() {
-    let terrain = Terrain::new(1);
+    let terrain = Terrain::new(&Params::default());
     let mut random = random();
     for _ in 0..400 {
         let lod = random(20) as u8;
@@ -94,9 +95,9 @@ fn coarse_ranges_bound_the_finest_surface() {
         let (x, z) = (random(1 << lod), random(1 << lod));
         let column = Column::new(&terrain, lod, x, z);
         for _ in 0..50 {
-            let at = |c: u32, r: u32| (c as i32 * size + r as i32) as f64 / 4.0;
+            let at = |c: u32, r: u32| (c as i32 * size + r as i32) as f64 / METRE as f64;
             let fine = terrain.height(at(x, random(size as u32)), at(z, random(size as u32)), 1.0);
-            let fine = ((fine * 4.0) as i32).max(SEA);
+            let fine = ((fine * METRE as f64) as i32).max(SEA);
             assert!(
                 column.may_split(fine, 1),
                 "LOD {lod} {x},{z}: {fine} outside {:?}",
@@ -108,7 +109,7 @@ fn coarse_ranges_bound_the_finest_surface() {
 
 #[test]
 fn complete_view_is_fine_near_and_coarse_far() {
-    let mut world = World::new(1);
+    let mut world = World::new(&Params::default());
     let mut meshes = Meshes::default();
     let eye = eye(&world, 2_100_000.0, 2_100_000.0, 8.0);
     world.update(eye, 48.0, f64::INFINITY, &mut meshes);
@@ -146,7 +147,7 @@ fn complete_view_is_fine_near_and_coarse_far() {
 /// Every update shows a whole world, however little it may load.
 #[test]
 fn streaming_never_leaves_holes_and_ends_complete() {
-    let mut world = World::new(1);
+    let mut world = World::new(&Params::default());
     let mut meshes = Meshes::default();
     let eye = eye(&world, 1_900_000.0, 2_300_000.0, 100.0);
     let mut updates = 0;
@@ -161,7 +162,7 @@ fn streaming_never_leaves_holes_and_ends_complete() {
     }
     assert!(updates > 3);
 
-    let mut whole = World::new(1);
+    let mut whole = World::new(&Params::default());
     let mut expected = Meshes::default();
     whole.update(eye, 40.0, f64::INFINITY, &mut expected);
     assert_eq!(world.drawn, whole.drawn);
@@ -172,7 +173,7 @@ fn streaming_never_leaves_holes_and_ends_complete() {
 
 #[test]
 fn leaving_frees_chunks_and_cells() {
-    let mut world = World::new(1);
+    let mut world = World::new(&Params::default());
     let mut meshes = Meshes::default();
     let mut visit = |world: &mut World, x: f64, z: f64| {
         let eye = eye(world, x, z, 50.0);
@@ -211,7 +212,7 @@ fn surface_covers_each_column_once() {
                     .any(|(a, b)| self.0.is_above(i + a * n, j + b * n, top))
         }
     }
-    let terrain = Terrain::new(1);
+    let terrain = Terrain::new(&Params::default());
     let mut shapes = Shapes::default();
     let mut random = random();
     let (mut sloped, mut triangles) = (0, 0);
@@ -301,7 +302,7 @@ fn patches_match_the_cells() {
         }
         squares
     }
-    let terrain = Terrain::new(1);
+    let terrain = Terrain::new(&Params::default());
     let mut shapes = Shapes::default();
     let mut random = random();
     let (mut patches, mut left) = (0, 0);
@@ -345,15 +346,15 @@ fn patches_match_the_cells() {
 /// plants of finer ones, not others.
 #[test]
 fn plants_stand_on_the_ground_at_every_lod() {
-    let terrain = Terrain::new(1);
+    let terrain = Terrain::new(&Params::default());
     let (mut trees, mut kept) = (0, 0);
     // A forest: 256 m with samples of 8 m, then its 64 parts.
     let (x, z) = (2_193_000 / 256, 2_152_000 / 256);
     let positions = |lod: u8, x: u32, z: u32| {
         let column = Column::new(&terrain, lod, x, z);
         let (lo, hi) = column.range();
-        let cells = |metres: f32| (metres * 4.0) as i32 + SEA;
-        let size = (cell_size(lod) / 4) as f32;
+        let cells = |metres: f32| (metres * METRE as f32) as i32 + SEA;
+        let size = (cell_size(lod) / METRE) as f32;
         for plant in &column.plants {
             let [px, height, pz] = plant.instance.position;
             assert!((0.0..size).contains(&px) && (0.0..size).contains(&pz));
@@ -375,4 +376,111 @@ fn plants_stand_on_the_ground_at_every_lod() {
     assert!(trees > 300, "{trees} trees");
     // Slopes and heights differ a little, so a few may not grow in both.
     assert!(kept * 20 > trees * 19, "{kept} of {trees} trees remain");
+}
+
+fn with(changes: &[(&str, f64)]) -> Params {
+    let mut params = Params::default();
+    for (key, value) in changes {
+        params.set_by_key(key, *value).unwrap();
+    }
+    params
+}
+
+/// Subdivisions set the smallest cells, and a cleared world leaves nothing.
+#[test]
+fn subdivisions_limit_the_smallest_cells() {
+    let mut triangles = 0;
+    for (count, size) in [(0.0, 1.0), (1.0, 0.5), (2.0, 0.25), (3.0, 0.125)] {
+        let mut world = World::new(&with(&[("subdivisions", count)]));
+        let mut meshes = Meshes::default();
+        let eye = eye(&world, 2_100_000.0, 2_100_000.0, 2.0);
+        world.update(eye, 48.0, f64::INFINITY, &mut meshes);
+        assert_covers(&world);
+        assert_eq!(world.finest_drawn(), size);
+        assert!(world.stats.chunks > triangles);
+        triangles = world.stats.chunks;
+        world.clear(&mut meshes);
+        assert!(meshes.0.is_empty());
+    }
+}
+
+/// Also the steepest land must not appear where coarser chunks saw none.
+#[test]
+fn coarse_ranges_bound_steep_land() {
+    let terrain = Terrain::new(&with(&[
+        ("size", 0.25),
+        ("height", 3.0),
+        ("mountains", 2.5),
+        ("hills", 2.5),
+    ]));
+    let mut random = random();
+    for _ in 0..400 {
+        let lod = random(20) as u8;
+        let size = cell_size(lod);
+        let (x, z) = (random(1 << lod), random(1 << lod));
+        let column = Column::new(&terrain, lod, x, z);
+        for _ in 0..50 {
+            let at = |c: u32, r: u32| (c as i32 * size + r as i32) as f64 / METRE as f64;
+            let fine = terrain.height(at(x, random(size as u32)), at(z, random(size as u32)), 1.0);
+            let fine = ((fine * METRE as f64) as i32).max(SEA);
+            assert!(column.may_split(fine, 1), "LOD {lod} {x},{z}: {fine}");
+        }
+    }
+}
+
+#[test]
+fn density_and_size_change_the_plants() {
+    // 512 m of forest.
+    let (x, z) = (2_193_000 / 512, 2_152_000 / 512);
+    let plants = |changes: &[(&str, f64)], lod: u8| {
+        let (side, terrain) = (1 << (lod - 13), Terrain::new(&with(changes)));
+        let columns = (0..side * side)
+            .map(|n| Column::new(&terrain, lod, x * side + n % side, z * side + n / side));
+        columns.flat_map(|c| c.plants).collect::<Vec<_>>()
+    };
+    let trees = |density: f64| {
+        let set = [("trees", density), ("bushes", 0.0), ("grass", 0.0)];
+        plants(&set, 15).len() as f64
+    };
+    let usual = trees(1.0);
+    assert!(usual > 500.0, "{usual} trees");
+    assert_eq!(trees(0.0), 0.0);
+    for density in [0.5, 2.0, 4.0] {
+        let ratio = trees(density) / usual;
+        assert!((ratio / density - 1.0).abs() < 0.15, "{density}: {ratio}");
+    }
+    let width = |size: f64| {
+        let set = [("tree-size", size), ("bushes", 0.0), ("grass", 0.0)];
+        plants(&set, 15)
+            .iter()
+            .map(|p| p.instance.width as f64)
+            .fold(0.0, f64::max)
+    };
+    let ratio = width(2.0) / width(1.0);
+    assert!((ratio - 2.0).abs() < 1e-3, "{ratio}");
+}
+
+/// The smallest chunks are smaller than a tree's tile, and share its tree.
+#[test]
+fn smallest_chunks_keep_the_same_trees() {
+    let terrain = Terrain::new(&with(&[
+        ("subdivisions", 3.0),
+        ("bushes", 0.0),
+        ("grass", 0.0),
+    ]));
+    let count = |lod: u8| {
+        let side = 1 << (lod - 15);
+        let (x, z) = (2_193_000 / 128 * side, 2_152_000 / 128 * side);
+        (0..side * side)
+            .map(|n| {
+                Column::new(&terrain, lod, x + n % side, z + n / side)
+                    .plants
+                    .len()
+            })
+            .sum::<usize>()
+    };
+    // Chunks of 8 and of 4 metres. Slopes differ a little.
+    let (coarse, fine) = (count(19), count(20));
+    assert!(coarse > 60, "{coarse} trees");
+    assert!(coarse.abs_diff(fine) * 20 <= coarse, "{coarse} and {fine}");
 }

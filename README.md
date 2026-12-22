@@ -39,6 +39,19 @@ times their size. Scenes:
 
 Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 
+## Debug panel
+
+Both shells have a panel for the huge scene (F1 hides the native one). It sets
+how many times a 1 m voxel is halved (0 to 3), the size and shape of the land,
+the density and size of trees, bushes and grass, and how trees grow. The world
+is made anew when a slider is released. Subdivisions show only near the ground;
+the panel can take you there. Coarser voxels also bring coarser plants nearby.
+
+    just demo --set subdivisions=3 --set trees=2    # `--help` lists all
+
+All parameters come from the table in `demo/src/params.rs`. The defaults give the
+same world as before there were parameters.
+
 ## LOD and the huge terrain
 
 `demo/src/landscape.rs` gives the height and climate at any point from a seed,
@@ -47,8 +60,8 @@ LOD are left out of it. `demo/src/world.rs` streams the world as
 one ATOM tree:
 
 - An octree node is a chunk, drawn with the cells five levels below it
-  (32 per side). Chunks near the camera split into eight, down to ¼-metre cells,
-  two levels below one metre.
+  (32 per side). Chunks near the camera split into eight, down to ¼-metre cells
+  unless the *subdivisions* parameter says otherwise.
 - Where a chunk stops, cells that the surface passes through would split forever.
   Each gets a polygon model of the surface instead: two sloped triangles, cut to
   the cell. Equal shapes share one model. A finer chunk asks the height function

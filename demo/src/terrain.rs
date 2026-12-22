@@ -15,10 +15,12 @@ use crate::{
     scene::{BASALT, GRASS, ICE, LAVA, PALETTE, REDROCK, SAND, SNOW, STONE, WATER},
 };
 
-/// LOD of the finest cells, two levels below one metre.
-pub const DEPTH: u8 = 24;
-const SUB_LEVELS: u8 = 2;
-pub const METRE: i32 = 1 << SUB_LEVELS;
+/// LOD of the finest cells possible, three levels below one metre.
+/// [`Param::Subdivisions`](crate::params::Param) may end the world above them.
+pub const DEPTH: u8 = METRE_LOD + 3;
+/// LOD of cells of one metre.
+pub const METRE_LOD: u8 = 22;
+pub const METRE: i32 = 1 << (DEPTH - METRE_LOD);
 /// Water surface: the middle of the world, so on a cell boundary at every LOD.
 pub const SEA: i32 = 1 << (DEPTH - 1);
 pub const SEA_METRES: f64 = (SEA / METRE) as f64;
@@ -181,6 +183,10 @@ pub struct Column {
     ranges: Vec<Vec<(i32, i32)>>,
     /// At the same corners.
     climates: Vec<Climate>,
+    /// Neighbouring LODs differ by at most this many samples in height.
+    slack: i32,
+    /// Depth of walls along the chunk's sides, in cells.
+    pub walls: i32,
     /// Positions are in metres, from the column's corner and the sea.
     pub plants: Vec<Plant>,
 }
@@ -198,9 +204,6 @@ impl Covered {
             .all(|row| row & columns == columns)
     }
 }
-
-/// Depth of the walls along a chunk's sides.
-const WALL_CELLS: i32 = 5;
 
 const ROW: i32 = CHUNK_CELLS as i32 + 1;
 
@@ -248,16 +251,21 @@ impl Column {
             ranges.push(coarse);
             width = half;
         }
+        let steepness = terrain.params().steepness();
         let mut column = Self {
             step,
             origin,
             heights,
             ranges,
             climates,
+            slack: (4.0 * steepness).ceil() as i32,
+            walls: (5.0 * steepness).ceil() as i32,
             plants: Vec::new(),
         };
         let size = cell_size(lod);
-        column.plants = plants::place(terrain.seed(), origin, size, step, |x, z| column.spot(x, z));
+        column.plants = plants::place(terrain.params(), origin, size, step, |x, z| {
+            column.spot(x, z)
+        });
         column
     }
 
@@ -270,7 +278,7 @@ impl Column {
     /// Could finer LODs have surface in the cell from `bottom` up?
     pub fn may_split(&self, bottom: i32, size: i32) -> bool {
         // Left-out waves and slopes within a sample.
-        let slack = 4 * self.step;
+        let slack = self.slack * self.step;
         let (lo, hi) = self.range();
         bottom < hi + slack && bottom + size > lo - slack
     }
@@ -297,7 +305,8 @@ impl Column {
                 let slope = self.slope(self.corners(at));
                 let bare = ramp32(slope, 0.75, 1.3) * 0.8;
                 // Trees too small or many to draw still darken the ground.
-                let canopy = climate.forest() * ramp32(self.step as f32, 4.0, 160.0).max(0.25);
+                let canopy =
+                    climate.forest() * ramp32(self.step as f32 / METRE as f32, 1.0, 40.0).max(0.25);
                 let leaves = blend(
                     canopy_color(climate),
                     [176.0, 112.0, 46.0],
@@ -361,7 +370,7 @@ impl Column {
                 patches.push(Patch::surface(square, heights, color));
                 // Neighbouring chunks may have another LOD, whose surface
                 // differs slightly. Walls hide the seam.
-                let low = (heights.iter().min().unwrap() - WALL_CELLS * FINE).max(0);
+                let low = (heights.iter().min().unwrap() - self.walls * FINE).max(0);
                 for (wall, (side, _)) in WALLS.iter().enumerate() {
                     if [i == 0, i == end, false, false, j == 0, j == end][*side] {
                         patches.push(Patch::wall(square, wall, heights, low, color));
@@ -487,7 +496,9 @@ impl Column {
         let corners = self.corners(at);
         let climate = &self.climates[at];
         // Borders between materials fray.
-        let fray = (hash(at as i32, self.origin[0] ^ self.origin[1], 11) >> 24) as f32 / 255.0;
+        // Halving keeps the world as it was when cells ended at 1/4 metre.
+        let column = (self.origin[0] ^ self.origin[1]) / 2;
+        let fray = (hash(at as i32, column, 11) >> 24) as f32 / 255.0;
         let warmth = climate.warmth() + 0.012 * (fray - 0.5);
         if corners.iter().all(|&h| h <= SEA * FINE) {
             return if warmth < 0.14 { ICE } else { WATER };

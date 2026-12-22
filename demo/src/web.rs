@@ -6,7 +6,7 @@ use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
     app::{App, Settings},
-    bench,
+    bench, params,
     scene::Scene,
 };
 
@@ -44,8 +44,33 @@ impl Demo {
             detail,
             tint_lod,
             outlines,
+            ..self.0.settings()
         });
         Ok(())
+    }
+
+    /// The parameters of the huge terrain with their limits, as JSON.
+    pub fn params() -> String {
+        params::json()
+    }
+
+    pub fn set_param(&mut self, key: &str, value: f64) -> Result<(), JsValue> {
+        let mut settings = self.0.settings();
+        settings.params.set_by_key(key, value)?;
+        self.0.set(settings);
+        Ok(())
+    }
+
+    pub fn reset_params(&mut self) {
+        self.0.set(Settings {
+            params: Default::default(),
+            ..self.0.settings()
+        });
+    }
+
+    /// Put the flying camera down where it is.
+    pub fn land(&mut self) {
+        self.0.land();
     }
 
     pub fn drag(&mut self, dx: f32, dy: f32) {
