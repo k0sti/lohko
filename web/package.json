@@ -1,0 +1,12 @@
+{
+  "name": "atom-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "serve": "bun serve.ts",
+    "e2e": "bun e2e.ts"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}

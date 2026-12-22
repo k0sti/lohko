@@ -5,3 +5,11 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 description = "Advanced Terrain Optimized Model — recursive octree cells"
+
+[workspace]
+members = ["demo"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

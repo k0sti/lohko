@@ -1,0 +1,266 @@
+//! Example worlds. Only +, -, *, / and sqrt are used, so that native and wasm
+//! builds produce identical trees.
+
+use atom::{Cell, Payload, PolygonModel};
+
+pub const STONE: u16 = 1;
+pub const DIRT: u16 = 2;
+pub const GRASS: u16 = 3;
+
+/// Demo material table, indexed by voxel material. Entry 0 colours models.
+pub const PALETTE: [[u8; 3]; 4] = [
+    [226, 170, 62],
+    [122, 124, 130],
+    [118, 84, 54],
+    [88, 152, 70],
+];
+
+/// Merged stand-ins larger than this are dropped instead of drawn.
+const MAX_STAND_IN_TRIANGLES: usize = 256;
+/// A tree cell is this many levels coarser than the finest voxels.
+const TREE_LEVELS: u8 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scene {
+    Terrain,
+    Sierpinski,
+    World,
+}
+
+impl Scene {
+    pub const ALL: [Scene; 3] = [Scene::Terrain, Scene::Sierpinski, Scene::World];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Scene::Terrain => "terrain",
+            Scene::Sierpinski => "sierpinski",
+            Scene::World => "world",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// Build with the finest cells at `depth`.
+    pub fn build(self, depth: u8) -> Cell {
+        match self {
+            Scene::Terrain => Terrain::new(depth, 7, false).build(),
+            Scene::World => Terrain::new(depth, 7, true).build(),
+            Scene::Sierpinski => sierpinski(depth),
+        }
+    }
+}
+
+/// Octants 0, 3, 5 and 6 hold the corners of a regular tetrahedron inscribed in
+/// the cube, and also its four half-size copies: the shape is octree-recursive.
+const TETRA: [u8; 4] = [0, 3, 5, 6];
+
+/// The whole tetrahedron, standing in for its infinitely detailed interior.
+pub fn tetrahedron() -> PolygonModel {
+    let corner = |o: u8| [0, 1, 2].map(|axis| if o >> axis & 1 == 1 { u16::MAX } else { 0 });
+    let [a, b, c, d] = TETRA.map(corner);
+    PolygonModel {
+        triangles: vec![[a, b, c], [a, d, b], [a, c, d], [b, d, c]],
+        generator: Some("sierpinski".into()),
+    }
+}
+
+/// Recursive polygon model, `levels` splits deep.
+pub fn sierpinski(levels: u8) -> Cell {
+    fn split(cell: &mut Cell, levels: u8) {
+        if levels == 0 {
+            return;
+        }
+        let model = cell.payload.clone();
+        let children = cell.subdivide(|i| {
+            if TETRA.contains(&i) {
+                model.clone()
+            } else {
+                Payload::Empty
+            }
+        });
+        for i in TETRA {
+            split(&mut children[i as usize], levels - 1);
+        }
+    }
+    let mut root = Cell::new(Payload::Model(tetrahedron()));
+    split(&mut root, levels);
+    root
+}
+
+fn hash(x: i64, z: i64, seed: u64) -> f64 {
+    let mut h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (z as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        ^ seed.wrapping_mul(0x1656_67B1_9E37_79F9);
+    h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((h ^ (h >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+fn noise(x: f64, z: f64, seed: u64) -> f64 {
+    let (xi, zi) = (x as i64, z as i64);
+    let smooth = |t: f64| t * t * (3.0 - 2.0 * t);
+    let (u, v) = (smooth(x - xi as f64), smooth(z - zi as f64));
+    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    lerp(
+        lerp(hash(xi, zi, seed), hash(xi + 1, zi, seed), u),
+        lerp(hash(xi, zi + 1, seed), hash(xi + 1, zi + 1, seed), u),
+        v,
+    )
+}
+
+/// Heightmap terrain with y up: grass on dirt on stone.
+struct Terrain {
+    depth: u8,
+    /// `mips[k]` holds (min, max) heights per square of 2^k columns.
+    mips: Vec<Vec<(u32, u32)>>,
+    /// Coordinates of tree cells at `depth - TREE_LEVELS`.
+    trees: Vec<[u32; 3]>,
+}
+
+impl Terrain {
+    fn new(depth: u8, seed: u64, with_trees: bool) -> Self {
+        let n = 1u32 << depth;
+        let mut heights: Vec<u32> = (0..n * n)
+            .map(|i| {
+                let (x, z) = ((i % n) as f64 / n as f64, (i / n) as f64 / n as f64);
+                let (mut v, mut amp, mut freq) = (0.0, 0.5, 3.0);
+                for octave in 0..6 {
+                    v += amp * noise(x * freq, z * freq, seed + octave);
+                    amp *= 0.5;
+                    freq *= 2.0;
+                }
+                (n as f64 * (0.1 + 0.6 * v)) as u32
+            })
+            .collect();
+
+        let mut trees = Vec::new();
+        if with_trees && depth > TREE_LEVELS {
+            let size = 1u32 << TREE_LEVELS;
+            for tz in 0..n / size {
+                for tx in 0..n / size {
+                    if hash(tx as i64, tz as i64, seed + 99) > 0.12 {
+                        continue;
+                    }
+                    // Level the ground so that the tree cell stands on it.
+                    let columns = (0..size * size)
+                        .map(|i| ((tz * size + i / size) * n + tx * size + i % size) as usize);
+                    let sum: u32 = columns.clone().map(|i| heights[i]).sum();
+                    let ty = (sum / (size * size) + size / 2) / size;
+                    columns.for_each(|i| heights[i] = ty * size);
+                    trees.push([tx, ty, tz]);
+                }
+            }
+        }
+
+        let mut mips = vec![heights.into_iter().map(|h| (h, h)).collect::<Vec<_>>()];
+        for k in 1..=depth {
+            let w = (n >> k) as usize;
+            let fine = &mips[k as usize - 1];
+            let coarse = (0..w * w)
+                .map(|i| {
+                    let at = (i / w * 2) * (w * 2) + i % w * 2;
+                    [at, at + 1, at + w * 2, at + w * 2 + 1]
+                        .map(|j| fine[j])
+                        .into_iter()
+                        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+                        .unwrap()
+                })
+                .collect();
+            mips.push(coarse);
+        }
+        Self { depth, mips, trees }
+    }
+
+    fn build(&self) -> Cell {
+        self.cell([0; 3], 0)
+    }
+
+    fn cell(&self, coord: [u32; 3], lod: u8) -> Cell {
+        let k = self.depth - lod;
+        if k == TREE_LEVELS && self.trees.contains(&coord) {
+            return sierpinski(TREE_LEVELS);
+        }
+        let (lo, hi) = self.mips[k as usize][((coord[2] << lod) + coord[0]) as usize];
+        let (bottom, top) = (coord[1] << k, (coord[1] + 1) << k);
+        // Trees stand on the ground, so space this far up is surely empty.
+        if bottom >= hi + (1 << TREE_LEVELS) || (bottom >= hi && self.trees.is_empty()) {
+            return Cell::default();
+        }
+        if top + 4 <= lo {
+            return Cell::new(Payload::Voxel(STONE));
+        }
+        if k == 0 {
+            return Cell::new(match bottom {
+                y if y >= hi => Payload::Empty,
+                y if y + 1 == hi => Payload::Voxel(GRASS),
+                y if y + 4 >= hi => Payload::Voxel(DIRT),
+                _ => Payload::Voxel(STONE),
+            });
+        }
+        join(std::array::from_fn(|i| {
+            self.cell(
+                [0, 1, 2].map(|a| coord[a] * 2 + (i as u32 >> a & 1)),
+                lod + 1,
+            )
+        }))
+    }
+}
+
+/// Parent of eight finished cells: a leaf if they are the same leaf, otherwise
+/// a branch whose payload is the coarse version of theirs.
+fn join(children: [Cell; 8]) -> Cell {
+    let first = &children[0];
+    if !matches!(first.payload, Payload::Model(_))
+        && children
+            .iter()
+            .all(|c| c.children().is_none() && c.payload == first.payload)
+    {
+        return first.clone();
+    }
+    let mut cell = Cell::new(coarse(&children));
+    *cell.subdivide(|_| Payload::Empty) = children;
+    cell
+}
+
+/// Mostly solid cells become a voxel with their surface material. Otherwise the
+/// children's models merge into one stand-in at half scale.
+fn coarse(children: &[Cell; 8]) -> Payload {
+    let material = |i: usize| match children[i].payload {
+        Payload::Voxel(m) => Some(m),
+        _ => None,
+    };
+    if (0..8).filter_map(material).count() >= 4 {
+        // Most common top material of the four columns, so grass stays on top.
+        let tops = [0, 1, 4, 5].map(|i| material(i | 2).or(material(i)));
+        let votes = |m: u16| tops.iter().filter(|t| **t == Some(m)).count();
+        let top = tops.into_iter().flatten().max_by_key(|&m| (votes(m), m));
+        return Payload::Voxel(top.unwrap());
+    }
+    let mut triangles = Vec::new();
+    for (i, child) in children.iter().enumerate() {
+        if let Payload::Model(model) = &child.payload {
+            triangles.extend(model.triangles.iter().map(|t| {
+                t.map(|v| {
+                    [0, 1, 2].map(|a| {
+                        let high = (i >> a & 1) as u32 * u16::MAX as u32;
+                        ((v[a] as u32 + high) / 2) as u16
+                    })
+                })
+            }));
+        }
+    }
+    if triangles.is_empty() || triangles.len() > MAX_STAND_IN_TRIANGLES {
+        return Payload::Empty;
+    }
+    Payload::Model(PolygonModel {
+        triangles,
+        generator: None,
+    })
+}
+
+/// Number of cells in the tree.
+pub fn count(cell: &Cell) -> usize {
+    1 + cell.children().map_or(0, |c| c.iter().map(count).sum())
+}

@@ -1,0 +1,404 @@
+//! Native OpenGL shell: window, offscreen images and benchmarks.
+
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    native::main()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use std::{error::Error, ffi::CString, fs, num::NonZeroU32, path::PathBuf};
+
+    use atom_demo::{
+        app::{App, Settings},
+        bench::{self, Measurement},
+        now_ms,
+        scene::Scene,
+    };
+    use glutin::{
+        config::{ConfigTemplateBuilder, GlConfig},
+        context::{
+            ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext,
+            Version,
+        },
+        display::{GetGlDisplay, GlDisplay},
+        surface::{GlSurface, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface},
+    };
+    use glutin_winit::DisplayBuilder;
+    use winit::{
+        application::ApplicationHandler,
+        dpi::LogicalSize,
+        event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+        event_loop::{ActiveEventLoop, EventLoop},
+        keyboard::{KeyCode, PhysicalKey},
+        raw_window_handle::HasWindowHandle,
+        window::{Window, WindowId},
+    };
+
+    const HELP: &str = "\
+ATOM demo. Without options, opens a window.
+
+  --scene NAME        terrain, sierpinski or world (default)
+  --depth N           finest LOD built, 1-9 (default 7)
+  --lod N             finest LOD drawn (default: depth)
+  --detail N          split cells nearer than N cell sizes; 0 = all (default 96)
+  --tint              colour by LOD
+  --outlines          outline cells
+  --screenshot FILE   write a PNG and exit
+  --pixels FILE       write raw RGBA rows and exit
+  --size WxH          size of those images (default 1280x720)
+  --bench             run all benchmarks and exit
+  --bench-cpu         run those that need no display and exit
+  --json FILE         also write benchmark results as JSON
+
+Keys: 1-3 scene, Up/Down LOD, Left/Right detail, T tint, O outlines,
+Space spin, Esc quit. Drag turns, wheel zooms.";
+
+    #[derive(Default)]
+    struct Options {
+        settings: Settings,
+        screenshot: Option<PathBuf>,
+        pixels: Option<PathBuf>,
+        size: Option<(i32, i32)>,
+        bench: bool,
+        bench_cpu: bool,
+        json: Option<PathBuf>,
+    }
+
+    impl Options {
+        fn offscreen(&self) -> bool {
+            self.bench || self.screenshot.is_some() || self.pixels.is_some()
+        }
+
+        fn parse() -> Result<Option<Self>, Box<dyn Error>> {
+            let mut options = Self::default();
+            let mut lod = None;
+            let mut args = std::env::args().skip(1);
+            while let Some(arg) = args.next() {
+                let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+                match arg.as_str() {
+                    "--scene" => {
+                        options.settings.scene =
+                            Scene::from_name(&value()?).ok_or("unknown scene")?
+                    }
+                    "--depth" => options.settings.depth = value()?.parse()?,
+                    "--lod" => lod = Some(value()?.parse()?),
+                    "--detail" => options.settings.detail = value()?.parse()?,
+                    "--tint" => options.settings.tint_lod = true,
+                    "--outlines" => options.settings.outlines = true,
+                    "--screenshot" => options.screenshot = Some(value()?.into()),
+                    "--pixels" => options.pixels = Some(value()?.into()),
+                    "--size" => {
+                        let value = value()?;
+                        let (w, h) = value.split_once('x').ok_or("--size needs WxH")?;
+                        let size: (i32, i32) = (w.parse()?, h.parse()?);
+                        if size.0 < 1 || size.1 < 1 {
+                            return Err("--size must be positive".into());
+                        }
+                        options.size = Some(size);
+                    }
+                    "--bench" => options.bench = true,
+                    "--bench-cpu" => options.bench_cpu = true,
+                    "--json" => options.json = Some(value()?.into()),
+                    "--help" | "-h" => return Ok(None),
+                    _ => return Err(format!("unknown option {arg}; see --help").into()),
+                }
+            }
+            let settings = &mut options.settings;
+            if !(1..=atom_demo::app::MAX_DEPTH).contains(&settings.depth) {
+                return Err("--depth must be 1 to 9".into());
+            }
+            settings.max_lod = lod.unwrap_or(settings.depth).min(settings.depth);
+            Ok(Some(options))
+        }
+    }
+
+    pub fn main() -> Result<(), Box<dyn Error>> {
+        let Some(options) = Options::parse()? else {
+            println!("{HELP}");
+            return Ok(());
+        };
+        if options.bench_cpu {
+            return report(&run_cpu(), "no GPU cases", &options);
+        }
+        let event_loop = EventLoop::new()?;
+        let mut shell = Shell {
+            options,
+            state: None,
+            error: None,
+            dragging: false,
+            spin: false,
+            cursor: (0.0, 0.0),
+            frames: 0,
+            frames_since: now_ms(),
+        };
+        event_loop.run_app(&mut shell)?;
+        shell.error.map_or(Ok(()), Err)
+    }
+
+    fn run_cpu() -> Vec<Measurement> {
+        bench::CPU
+            .iter()
+            .map(|case| {
+                let m = case();
+                eprintln!("  {}", m.name);
+                m
+            })
+            .collect()
+    }
+
+    fn report(
+        results: &[Measurement],
+        renderer: &str,
+        options: &Options,
+    ) -> Result<(), Box<dyn Error>> {
+        println!("{renderer}");
+        println!(
+            "{:<28} {:>10} {:>10} {:>12} {:>12}",
+            "case", "median ms", "min ms", "items", "M items/s"
+        );
+        for m in results {
+            println!(
+                "{:<28} {:>10.3} {:>10.3} {:>12} {:>12.1}  {}",
+                m.name,
+                m.ms,
+                m.min_ms,
+                m.items,
+                m.items as f64 / m.ms / 1e3,
+                m.unit
+            );
+        }
+        if let Some(path) = &options.json {
+            let cases: Vec<_> = results.iter().map(Measurement::json).collect();
+            fs::write(
+                path,
+                format!(
+                    "{{\"renderer\":{renderer:?},\"cases\":[\n{}\n]}}\n",
+                    cases.join(",\n")
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
+    struct State {
+        // Dropped in this order: GL objects before the window.
+        app: App,
+        surface: Surface<WindowSurface>,
+        context: PossiblyCurrentContext,
+        window: Window,
+    }
+
+    struct Shell {
+        options: Options,
+        state: Option<State>,
+        error: Option<Box<dyn Error>>,
+        dragging: bool,
+        spin: bool,
+        cursor: (f64, f64),
+        frames: u32,
+        frames_since: f64,
+    }
+
+    impl Shell {
+        fn open(&self, event_loop: &ActiveEventLoop) -> Result<State, Box<dyn Error>> {
+            let attributes = Window::default_attributes()
+                .with_title("ATOM")
+                .with_visible(!self.options.offscreen())
+                .with_inner_size(LogicalSize::new(1280, 720));
+            let template = ConfigTemplateBuilder::new().with_depth_size(24);
+            let (window, config) = DisplayBuilder::new()
+                .with_window_attributes(Some(attributes))
+                .build(event_loop, template, |configs| {
+                    configs
+                        .max_by_key(|c| {
+                            if c.num_samples() <= 4 {
+                                c.num_samples()
+                            } else {
+                                0
+                            }
+                        })
+                        .expect("no OpenGL configuration")
+                })?;
+            let window = window.ok_or("no window")?;
+            let handle = window.window_handle()?.as_raw();
+            let display = config.display();
+            let attributes = ContextAttributesBuilder::new()
+                .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
+                .build(Some(handle));
+            let size = window.inner_size();
+            let [width, height] =
+                [size.width, size.height].map(|v| NonZeroU32::new(v.max(1)).unwrap());
+            let surface_attributes =
+                SurfaceAttributesBuilder::<WindowSurface>::new().build(handle, width, height);
+            // SAFETY: the window outlives the surface and context in `State`.
+            let (surface, context) = unsafe {
+                let context = display.create_context(&config, &attributes)?;
+                let surface = display.create_window_surface(&config, &surface_attributes)?;
+                let context = context.make_current(&surface)?;
+                (surface, context)
+            };
+            // SAFETY: the context is current.
+            let gl = unsafe {
+                glow::Context::from_loader_function(|name| {
+                    display.get_proc_address(&CString::new(name).unwrap())
+                })
+            };
+            let app = App::new(gl, self.options.settings)?;
+            let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
+            Ok(State {
+                app,
+                surface,
+                context,
+                window,
+            })
+        }
+
+        fn offscreen(&self, app: &mut App) -> Result<(), Box<dyn Error>> {
+            let size = self.options.size.unwrap_or(bench::FRAME_SIZE);
+            if let Some(path) = &self.options.pixels {
+                fs::write(path, app.pixels(size)?)?;
+            }
+            if let Some(path) = &self.options.screenshot {
+                let file = std::io::BufWriter::new(fs::File::create(path)?);
+                let mut encoder = png::Encoder::new(file, size.0 as u32, size.1 as u32);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder
+                    .write_header()?
+                    .write_image_data(&app.pixels(size)?)?;
+                println!("{}", app.status());
+            }
+            if self.options.bench {
+                let mut results = run_cpu();
+                for case in bench::GPU {
+                    results.push(case(app)?);
+                }
+                report(&results, &app.renderer.description(), &self.options)?;
+            }
+            Ok(())
+        }
+
+        fn key(&mut self, key: KeyCode, event_loop: &ActiveEventLoop) {
+            let Some(state) = &mut self.state else { return };
+            let mut s = state.app.settings();
+            match key {
+                KeyCode::Digit1 => s.scene = Scene::Terrain,
+                KeyCode::Digit2 => s.scene = Scene::Sierpinski,
+                KeyCode::Digit3 => s.scene = Scene::World,
+                KeyCode::ArrowUp => s.max_lod += 1,
+                KeyCode::ArrowDown => s.max_lod = s.max_lod.saturating_sub(1),
+                KeyCode::ArrowRight => s.detail += 8.0,
+                KeyCode::ArrowLeft => s.detail = (s.detail - 8.0).max(0.0),
+                KeyCode::KeyT => s.tint_lod = !s.tint_lod,
+                KeyCode::KeyO => s.outlines = !s.outlines,
+                KeyCode::Space => self.spin = !self.spin,
+                KeyCode::Escape => event_loop.exit(),
+                _ => {}
+            }
+            state.app.set(s);
+        }
+
+        fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+            let Some(state) = &mut self.state else {
+                return Ok(());
+            };
+            if self.spin {
+                state.app.camera.orbit(1.0, 0.0);
+            }
+            let size = state.window.inner_size();
+            state.app.frame((size.width as i32, size.height as i32));
+            state.window.pre_present_notify();
+            state.surface.swap_buffers(&state.context)?;
+            self.frames += 1;
+            let elapsed = now_ms() - self.frames_since;
+            if elapsed > 500.0 {
+                let fps = self.frames as f64 * 1e3 / elapsed;
+                state
+                    .window
+                    .set_title(&format!("ATOM | {fps:.0} fps | {}", state.app.status()));
+                (self.frames, self.frames_since) = (0, now_ms());
+            }
+            state.window.request_redraw();
+            Ok(())
+        }
+    }
+
+    impl ApplicationHandler for Shell {
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            if self.state.is_some() {
+                return;
+            }
+            let result = self.open(event_loop).and_then(|mut state| {
+                if self.options.offscreen() {
+                    self.offscreen(&mut state.app)?;
+                    event_loop.exit();
+                } else {
+                    state.window.request_redraw();
+                }
+                Ok(state)
+            });
+            match result {
+                Ok(state) => self.state = Some(state),
+                Err(error) => {
+                    self.error = Some(error);
+                    event_loop.exit();
+                }
+            }
+        }
+
+        fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            match event {
+                WindowEvent::CloseRequested => event_loop.exit(),
+                WindowEvent::Resized(size) => {
+                    if let (Some(state), Some(w), Some(h)) = (
+                        &self.state,
+                        NonZeroU32::new(size.width),
+                        NonZeroU32::new(size.height),
+                    ) {
+                        state.surface.resize(&state.context, w, h);
+                    }
+                }
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed =>
+                {
+                    if let PhysicalKey::Code(key) = event.physical_key {
+                        self.key(key, event_loop);
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    self.dragging = state == ElementState::Pressed;
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    let (dx, dy) = (position.x - self.cursor.0, position.y - self.cursor.1);
+                    self.cursor = (position.x, position.y);
+                    if let (true, Some(state)) = (self.dragging, &mut self.state) {
+                        state.app.camera.orbit(dx as f32, dy as f32);
+                    }
+                }
+                WindowEvent::MouseWheel { delta, .. } => {
+                    let steps = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
+                    };
+                    if let Some(state) = &mut self.state {
+                        state.app.camera.zoom(steps);
+                    }
+                }
+                WindowEvent::RedrawRequested => {
+                    if let Err(error) = self.draw() {
+                        self.error = Some(error);
+                        event_loop.exit();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}

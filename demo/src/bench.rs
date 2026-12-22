@@ -1,0 +1,240 @@
+//! One benchmark list for both runtimes. Every case also returns a checksum of
+//! its result, which must agree between native and wasm.
+
+use std::hint::black_box;
+
+use atom::{Address, Cell, Payload};
+use glam::Vec3;
+
+use crate::{
+    app::{App, Settings},
+    camera::Camera,
+    mesh::{Mesh, View},
+    now_ms,
+    scene::{self, Scene},
+};
+
+const SAMPLES: usize = 9;
+const SAMPLE_MS: f64 = 25.0;
+pub const FRAME_SIZE: (i32, i32) = (1280, 720);
+
+#[derive(Clone, Debug)]
+pub struct Measurement {
+    pub name: &'static str,
+    /// Median milliseconds for one run of the case.
+    pub ms: f64,
+    pub min_ms: f64,
+    /// What `items` counts, and how many one run handles.
+    pub unit: &'static str,
+    pub items: usize,
+    /// None for GPU cases, whose camera depends on platform trigonometry.
+    pub checksum: Option<u64>,
+}
+
+impl Measurement {
+    pub fn json(&self) -> String {
+        let checksum = self
+            .checksum
+            .map_or("null".into(), |c| format!("\"{c:016x}\""));
+        format!(
+            r#"{{"name":"{}","ms":{:.6},"min_ms":{:.6},"unit":"{}","items":{},"checksum":{checksum}}}"#,
+            self.name, self.ms, self.min_ms, self.unit, self.items
+        )
+    }
+}
+
+/// Median and minimum time of `run`, repeated enough for coarse browser clocks.
+fn time(mut run: impl FnMut()) -> (f64, f64) {
+    let mut sample = |repeats: usize| {
+        let start = now_ms();
+        (0..repeats).for_each(|_| run());
+        now_ms() - start
+    };
+    let mut repeats = 1;
+    loop {
+        let elapsed = sample(repeats);
+        if elapsed >= SAMPLE_MS {
+            break;
+        }
+        repeats =
+            (repeats as f64 * (SAMPLE_MS / elapsed.max(0.1)).clamp(1.5, 10.0)).ceil() as usize;
+    }
+    let mut times: Vec<f64> = (0..SAMPLES)
+        .map(|_| sample(repeats) / repeats as f64)
+        .collect();
+    times.sort_by(f64::total_cmp);
+    (times[SAMPLES / 2], times[0])
+}
+
+fn measure(
+    name: &'static str,
+    unit: &'static str,
+    items: usize,
+    checksum: u64,
+    run: impl FnMut(),
+) -> Measurement {
+    let (ms, min_ms) = time(run);
+    Measurement {
+        name,
+        ms,
+        min_ms,
+        unit,
+        items,
+        checksum: Some(checksum),
+    }
+}
+
+fn view(detail: f32) -> View {
+    View {
+        eye: Vec3::new(1.25, 0.875, 1.25),
+        max_lod: 7,
+        detail,
+        tint_lod: false,
+        outlines: false,
+    }
+}
+
+/// Pseudorandom grid coordinates at `lod`.
+fn coordinates(count: usize, lod: u8) -> Vec<[u64; 3]> {
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state >> (64 - lod)
+    };
+    (0..count).map(|_| [next(), next(), next()]).collect()
+}
+
+fn build(name: &'static str, scene: Scene, depth: u8) -> Measurement {
+    let cells = scene::count(&scene.build(depth));
+    measure(name, "cells", cells, cells as u64, || {
+        black_box(scene.build(depth));
+    })
+}
+
+fn mesh(name: &'static str, scene: Scene, detail: f32) -> Measurement {
+    let root = scene.build(7);
+    let view = view(detail);
+    let mesh = Mesh::build(&root, &view);
+    measure(name, "triangles", mesh.triangles(), mesh.checksum(), || {
+        black_box(Mesh::build(black_box(&root), &view));
+    })
+}
+
+const LOOKUPS: usize = 100_000;
+
+fn address() -> Measurement {
+    let grid = coordinates(LOOKUPS, 7);
+    let checksum = grid
+        .iter()
+        .filter(|&&c| Address::from_grid(c, 7).is_some())
+        .count();
+    measure(
+        "address from grid",
+        "addresses",
+        LOOKUPS,
+        checksum as u64,
+        || {
+            for &c in &grid {
+                black_box(Address::from_grid(black_box(c), 7));
+            }
+        },
+    )
+}
+
+fn sample() -> Measurement {
+    let root = Scene::Terrain.build(7);
+    let addresses: Vec<_> = coordinates(LOOKUPS, 7)
+        .into_iter()
+        .map(|c| Address::from_grid(c, 7).unwrap())
+        .collect();
+    let sum = || {
+        addresses
+            .iter()
+            .fold(0u64, |sum, a| match root.sample(black_box(a)).payload {
+                Payload::Voxel(m) => sum + m as u64,
+                _ => sum,
+            })
+    };
+    measure("sample terrain", "lookups", LOOKUPS, sum(), || {
+        black_box(sum());
+    })
+}
+
+fn subdivide() -> Measurement {
+    fn fill(cell: &mut Cell, levels: u8) {
+        if levels > 0 {
+            for child in cell.subdivide(|i| Payload::Voxel(i as u16)) {
+                fill(child, levels - 1);
+            }
+        }
+    }
+    let run = || {
+        let mut root = Cell::default();
+        fill(&mut root, 5);
+        root
+    };
+    let cells = scene::count(&run());
+    measure(
+        "subdivide full, 5 levels",
+        "cells",
+        cells,
+        cells as u64,
+        || {
+            black_box(run());
+        },
+    )
+}
+
+/// Pure CPU cases.
+pub const CPU: &[fn() -> Measurement] = &[
+    address,
+    sample,
+    subdivide,
+    || build("build terrain, LOD 7", Scene::Terrain, 7),
+    || build("build world, LOD 7", Scene::World, 7),
+    || build("build sierpinski, LOD 7", Scene::Sierpinski, 7),
+    || mesh("mesh terrain, uniform", Scene::Terrain, 0.0),
+    || mesh("mesh terrain, distance LOD", Scene::Terrain, 64.0),
+    || mesh("mesh world, distance LOD", Scene::World, 64.0),
+    || mesh("mesh sierpinski, uniform", Scene::Sierpinski, 0.0),
+];
+
+type GpuCase = fn(&mut App) -> Result<Measurement, String>;
+
+/// Offscreen frames at `FRAME_SIZE`, including the wait for the GPU.
+pub const GPU: &[GpuCase] = &[
+    |app| frames(app, "frame, still camera", false),
+    |app| frames(app, "frame, remesh and upload", true),
+];
+
+fn frames(app: &mut App, name: &'static str, remesh: bool) -> Result<Measurement, String> {
+    let (settings, camera) = (app.settings(), app.camera);
+    app.set(Settings::default());
+    app.camera = Camera::default();
+    let mut result = app.frame_and_wait(FRAME_SIZE);
+    let items = app.stats().triangles;
+    if result.is_ok() {
+        let (ms, min_ms) = time(|| {
+            if remesh {
+                app.camera.orbit(4.0, 0.0);
+                app.remesh();
+            }
+            if let Err(e) = app.frame_and_wait(FRAME_SIZE) {
+                result = Err(e);
+            }
+        });
+        app.camera = camera;
+        app.set(settings);
+        return result.map(|()| Measurement {
+            name,
+            ms,
+            min_ms,
+            unit: "triangles",
+            items,
+            checksum: None,
+        });
+    }
+    Err(result.unwrap_err())
+}

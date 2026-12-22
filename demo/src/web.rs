@@ -1,0 +1,86 @@
+//! WebGL2 bindings for `web/main.js`.
+
+use wasm_bindgen::prelude::*;
+use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
+
+use crate::{
+    app::{App, Settings},
+    bench,
+    scene::Scene,
+};
+
+#[wasm_bindgen]
+pub struct Demo(App);
+
+#[wasm_bindgen]
+impl Demo {
+    #[wasm_bindgen(constructor)]
+    pub fn new(canvas: HtmlCanvasElement) -> Result<Demo, JsValue> {
+        console_error_panic_hook::set_once();
+        let context = canvas
+            .get_context("webgl2")?
+            .ok_or("WebGL2 is not available")?
+            .dyn_into::<WebGl2RenderingContext>()?;
+        let gl = glow::Context::from_webgl2_context(context);
+        Ok(Demo(App::new(gl, Settings::default())?))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set(
+        &mut self,
+        scene: &str,
+        depth: u8,
+        max_lod: u8,
+        detail: f32,
+        tint_lod: bool,
+        outlines: bool,
+    ) -> Result<(), JsValue> {
+        let scene = Scene::from_name(scene).ok_or("unknown scene")?;
+        self.0.set(Settings {
+            scene,
+            depth,
+            max_lod,
+            detail,
+            tint_lod,
+            outlines,
+        });
+        Ok(())
+    }
+
+    pub fn orbit(&mut self, dx: f32, dy: f32) {
+        self.0.camera.orbit(dx, dy);
+    }
+
+    pub fn zoom(&mut self, steps: f32) {
+        self.0.camera.zoom(steps);
+    }
+
+    pub fn frame(&mut self, width: i32, height: i32) {
+        self.0.frame((width, height));
+    }
+
+    pub fn status(&self) -> String {
+        self.0.status()
+    }
+
+    pub fn renderer(&self) -> String {
+        self.0.renderer.description()
+    }
+
+    /// RGBA rows, top first.
+    pub fn pixels(&mut self, width: i32, height: i32) -> Result<Vec<u8>, JsValue> {
+        Ok(self.0.pixels((width, height))?)
+    }
+
+    /// Run benchmark case `index`; JSON, or undefined past the last one.
+    pub fn bench(&mut self, index: usize) -> Result<Option<String>, JsValue> {
+        let measurement = if let Some(case) = bench::CPU.get(index) {
+            case()
+        } else if let Some(case) = bench::GPU.get(index - bench::CPU.len()) {
+            case(&mut self.0)?
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(measurement.json()))
+    }
+}
