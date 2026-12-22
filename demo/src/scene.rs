@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use atom::{Cell, Payload, PolygonModel};
+use atom::{Cell, CellRef, Model, Payload, PolygonModel, Pool, Symmetry, Transform};
 
 pub const STONE: u16 = 1;
 pub const DIRT: u16 = 2;
@@ -63,9 +63,10 @@ impl Scene {
 
     /// Build with the finest cells at `depth`. Huge starts as a bare root.
     pub fn build(self, depth: u8) -> Cell {
+        let share = |cell| Pool::new(Symmetry::Upright, Symmetry::Upright).share(&cell);
         match self {
-            Scene::Terrain => Terrain::new(depth, 7, false).build(),
-            Scene::World => Terrain::new(depth, 7, true).build(),
+            Scene::Terrain => share(Terrain::new(depth, 7, false).build()),
+            Scene::World => share(Terrain::new(depth, 7, true).build()),
             Scene::Sierpinski => sierpinski(depth),
             Scene::Huge => Cell::default(),
         }
@@ -88,7 +89,7 @@ pub fn tetrahedron(levels: u8) -> PolygonModel {
         let corner = |o: u8, size: u32| [0, 1, 2].map(|a| origin[a] + (o as u32 >> a & 1) * size);
         if size == 1 {
             let [a, b, c, d] =
-                TETRA.map(|o| corner(o, 1).map(|v| (v * u16::MAX as u32 / scale) as u16));
+                TETRA.map(|o| corner(o, 1).map(|v| (v * PolygonModel::SIZE as u32 / scale) as u16));
             triangles.extend([[a, b, c], [a, d, b], [a, c, d], [b, d, c]]);
         } else {
             for o in TETRA {
@@ -100,7 +101,6 @@ pub fn tetrahedron(levels: u8) -> PolygonModel {
     split([0; 3], 1 << levels, 1 << levels, &mut triangles);
     PolygonModel {
         triangles,
-        material: 0,
         filled_sides: 0,
         generator: Some(TREE_GENERATOR.into()),
     }
@@ -119,35 +119,27 @@ impl Default for Forms {
 
 impl Forms {
     pub fn payload(&self, levels: u8) -> Payload {
-        Payload::Model(self.0[levels.min(FORM_LEVELS) as usize].clone())
-    }
-
-    pub fn model(&self, levels: u8) -> &PolygonModel {
-        &self.0[levels.min(FORM_LEVELS) as usize]
+        let shape = self.0[levels.min(FORM_LEVELS) as usize].clone();
+        Payload::Model(Model::new(shape, 0))
     }
 }
 
-/// Recursive polygon model, `levels` splits deep.
+/// Recursive polygon model, `levels` splits deep. Its four parts are one shared
+/// cell, so every level is stored once.
 pub fn sierpinski(levels: u8) -> Cell {
-    fn split(cell: &mut Cell, levels: u8, forms: &Forms) {
-        if levels == 0 {
-            return;
-        }
-        let children = cell.subdivide(|i| {
-            if TETRA.contains(&i) {
-                forms.payload(levels - 1)
+    let forms = Forms::default();
+    let mut cell = Cell::new(forms.payload(0));
+    for level in 1..=levels {
+        let children = std::array::from_fn(|i| {
+            if TETRA.contains(&(i as u8)) {
+                cell.clone()
             } else {
-                Payload::Empty
+                Cell::default()
             }
         });
-        for i in TETRA {
-            split(&mut children[i as usize], levels - 1, forms);
-        }
+        cell = Cell::with_children(forms.payload(level), children);
     }
-    let forms = Forms::default();
-    let mut root = Cell::new(forms.payload(levels));
-    split(&mut root, levels, &forms);
-    root
+    cell
 }
 
 fn hash(x: i64, z: i64, seed: u64) -> f64 {
@@ -280,9 +272,7 @@ fn join(children: [Cell; 8]) -> Cell {
     {
         return first.clone();
     }
-    let mut cell = Cell::new(coarse(&children));
-    *cell.subdivide(|_| Payload::Empty) = children;
-    cell
+    Cell::with_children(coarse(&children), children)
 }
 
 /// Mostly solid cells become a voxel with their surface material. Otherwise the
@@ -302,10 +292,10 @@ fn coarse(children: &[Cell; 8]) -> Payload {
     let mut triangles = Vec::new();
     for (i, child) in children.iter().enumerate() {
         if let Payload::Model(model) = &child.payload {
-            triangles.extend(model.triangles.iter().map(|t| {
+            triangles.extend(model.triangles(Transform::IDENTITY).map(|t| {
                 t.map(|v| {
                     [0, 1, 2].map(|a| {
-                        let high = (i >> a & 1) as u32 * u16::MAX as u32;
+                        let high = (i >> a & 1) as u32 * PolygonModel::SIZE as u32;
                         ((v[a] as u32 + high) / 2) as u16
                     })
                 })
@@ -315,15 +305,19 @@ fn coarse(children: &[Cell; 8]) -> Payload {
     if triangles.is_empty() || triangles.len() > MAX_STAND_IN_TRIANGLES {
         return Payload::Empty;
     }
-    Payload::Model(Arc::new(PolygonModel {
+    let shape = PolygonModel {
         triangles,
-        material: 0,
-        filled_sides: 0,
-        generator: None,
-    }))
+        ..Default::default()
+    };
+    Payload::Model(Model::new(Arc::new(shape), 0))
 }
 
-/// Number of cells in the tree.
+/// Number of cells in the tree, shared ones each time they appear.
 pub fn count(cell: &Cell) -> usize {
-    1 + cell.children().map_or(0, |c| c.iter().map(count).sum())
+    fn visit(cell: CellRef) -> usize {
+        1 + cell
+            .children()
+            .map_or(0, |c| c.into_iter().map(visit).sum())
+    }
+    visit(cell.view())
 }

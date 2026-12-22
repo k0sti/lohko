@@ -5,6 +5,24 @@ dependencies and holds cells, addresses and payloads (empty, voxel, polygon
 model). Scenes, meshing and rendering live in `demo/`. The design is in the
 Kota space ATOM, `Design/ATOM.md`.
 
+## Turned and shared cells
+
+- `Transform` is one of the 48 turns and flips of a cube. Models and finer cells
+  are stored once and placed with a transform; `Cell::turned` copies nothing
+  below the cell. `CellRef` reads a tree through the turns on the way.
+- A model's material is not part of its shape, so one shape serves them all.
+- `Pool` finds equal parts. It stores one canonical form of each model and each
+  group of eight cells, up to a chosen symmetry: none, the eight that keep up
+  as up, or all 48.
+- Changing a cell first copies what it shares, so other cells never change.
+- `Function` is a stub for cells made by a function. It is stored, shared and
+  turned, but nothing evaluates it: the cell shows its payload.
+
+The small scenes share turned cells and models. The huge terrain shares turned
+models, but cells only in the same orientation, as looking for turned ones would
+slow loading. Its cells take about half the memory or less, and a view takes 18%
+longer to load than without sharing.
+
 ## Demo
 
     just demo          # native window, OpenGL 3.3
@@ -67,6 +85,7 @@ finer ones. Trees show to about 6 km; beyond that, forests only colour the groun
     just check         # unit and mesh tests, formatting, lints
     just e2e           # same scenes in native GL and WebGL2, compared by pixel
 
+The core tests check that turned and shared cells look exactly like plain ones.
 The mesh tests check that surfaces are closed and enclose exactly the drawn
 cells, also where levels of detail meet. The world tests check that streaming
 never leaves holes or overlapping chunks, ends in the same view in any loading order, and
@@ -88,7 +107,7 @@ terrain has measured 80% slower then.
 
 ## Limits
 
-- The tree is not shared or compressed: every cell is stored.
+- Sharing saves cells and models, not GPU meshes: each chunk still has its own.
 - Chunks load on the main thread, so fast flight at low altitude shows coarse
   ground until loading catches up. LODs switch without a blend.
 - The huge terrain is a heightmap: no caves or overhangs, and no edits.

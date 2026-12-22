@@ -6,7 +6,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use atom::{Cell, Payload, PolygonModel};
+use atom::{Cell, Model, Payload, PolygonModel, Pool, Symmetry};
 
 use crate::{
     landscape::{Climate, Terrain, hash, ramp32},
@@ -38,44 +38,64 @@ pub fn metres(lod: u8) -> f64 {
     cell_size(lod) as f64 / METRE as f64
 }
 
-/// Polygon models of surface cells, one per distinct shape.
-#[derive(Default)]
+/// Polygon models of surface cells, one per distinct shape up to turns and
+/// flips, and the cells that hold them.
 pub struct Shapes {
-    surfaces: HashMap<Shape, Arc<PolygonModel>>,
-    /// Forget unused shapes when there are this many.
+    /// Cells share only in the same orientation: looking for turned ones would
+    /// slow loading more than it saves.
+    pool: Pool,
+    surfaces: HashMap<Shape, Model>,
+    /// Forget unused parts when the pool holds this many.
     limit: usize,
 }
 
 /// Surface heights over the cell's bottom at corners (x, z) = 00, 10, 01, 11,
-/// where `FINE` is the cell's top; the sides that need walls; and the material.
-type Shape = ([i32; 4], u8, u16);
+/// where `FINE` is the cell's top, and the sides that need walls.
+type Shape = ([i32; 4], u8);
+
+impl Default for Shapes {
+    fn default() -> Self {
+        Self {
+            pool: Pool::new(Symmetry::Upright, Symmetry::None),
+            surfaces: HashMap::new(),
+            limit: MIN_PARTS,
+        }
+    }
+}
+
+const MIN_PARTS: usize = 200_000;
 
 impl Shapes {
-    fn surface(&mut self, shape: Shape) -> Payload {
-        if self.surfaces.len() >= self.limit {
-            self.surfaces
-                .retain(|_, model| Arc::strong_count(model) > 1);
-            self.limit = (2 * self.surfaces.len()).max(100_000);
+    fn surface(&mut self, shape: Shape, material: u16) -> Payload {
+        let model = self.surfaces.entry(shape).or_insert_with(|| {
+            let model = Model::new(Arc::new(surface_model(shape)), 0);
+            self.pool.share_model(&model)
+        });
+        Payload::Model(Model {
+            material,
+            ..model.clone()
+        })
+    }
+
+    /// Store equal parts of a cell once.
+    pub fn share(&mut self, cell: &mut Cell) {
+        *cell = self.pool.share(cell);
+        if self.pool.models() + self.pool.groups() >= self.limit {
+            self.surfaces.clear();
+            self.pool.sweep();
+            self.limit = (2 * (self.pool.models() + self.pool.groups())).max(MIN_PARTS);
         }
-        let model = self
-            .surfaces
-            .entry(shape)
-            .or_insert_with(|| Arc::new(surface_model(shape)));
-        Payload::Model(model.clone())
     }
 
-    pub fn len(&self) -> usize {
-        self.surfaces.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.surfaces.is_empty()
+    /// Distinct models, and distinct groups of eight cells.
+    pub fn stored(&self) -> (usize, usize) {
+        (self.pool.models(), self.pool.groups())
     }
 }
 
 /// The surface as two triangles between the corners, and walls below it, all
 /// cut to the cell. Neighbours cut shared edges at the same points.
-fn surface_model((heights, walls, material): Shape) -> PolygonModel {
+fn surface_model((heights, walls): Shape) -> PolygonModel {
     let corner = |i: usize| [(i & 1) as f64, heights[i] as f64, (i >> 1) as f64];
     let [a, b, c, d] = [0, 1, 2, 3].map(corner);
     let tops = if folds_ad(heights) {
@@ -93,7 +113,7 @@ fn surface_model((heights, walls, material): Shape) -> PolygonModel {
             triangles[lid..]
                 .iter_mut()
                 .flatten()
-                .for_each(|p| p[1] = u16::MAX);
+                .for_each(|p| p[1] = PolygonModel::SIZE);
         }
     }
     for (side, [from, to]) in [(0, [a, c]), (1, [d, b]), (4, [b, a]), (5, [c, d])] {
@@ -104,7 +124,6 @@ fn surface_model((heights, walls, material): Shape) -> PolygonModel {
     }
     PolygonModel {
         triangles,
-        material,
         filled_sides: 0b11_1111,
         generator: Some("terrain".into()),
     }
@@ -141,7 +160,9 @@ fn cut(polygon: &[[f64; 3]], [low, high]: [i32; 2], triangles: &mut Vec<[[u16; 3
     }
     let mut points: Vec<[u16; 3]> = polygon
         .iter()
-        .map(|p| [p[0], p[1] / FINE as f64, p[2]].map(|v| (v * u16::MAX as f64 + 0.5) as u16))
+        .map(|p| {
+            [p[0], p[1] / FINE as f64, p[2]].map(|v| (v * PolygonModel::SIZE as f64 + 0.5) as u16)
+        })
         .collect();
     points.dedup();
     if points.len() > 1 && points.first() == points.last() {
@@ -407,7 +428,7 @@ impl Column {
                 j == end,
             ];
             let walls = (0..6).map(|side| (walls[side] as u8) << side).sum();
-            shapes.surface((corners.map(|h| (h - bottom) / self.step), walls, material))
+            shapes.surface((corners.map(|h| (h - bottom) / self.step), walls), material)
         }
     }
 

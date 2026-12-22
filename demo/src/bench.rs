@@ -153,12 +153,12 @@ fn sample() -> Measurement {
         .map(|c| Address::from_grid(c, 7).unwrap())
         .collect();
     let sum = || {
-        addresses
-            .iter()
-            .fold(0u64, |sum, a| match root.sample(black_box(a)).payload {
-                Payload::Voxel(m) => sum + m as u64,
+        addresses.iter().fold(0u64, |sum, a| {
+            match root.sample(black_box(a)).stored_payload() {
+                Payload::Voxel(m) => sum + *m as u64,
                 _ => sum,
-            })
+            }
+        })
     };
     measure("sample terrain", "lookups", LOOKUPS, sum(), || {
         black_box(sum());

@@ -121,8 +121,9 @@ impl World {
                 sink.remove(key);
             }
             for key in selection.merged {
-                if let Some(cell) = self.existing(key) {
+                if let Some(cell) = existing(&mut self.root, key) {
                     truncate(cell, CHUNK_LEVELS);
+                    self.shapes.share(cell);
                 }
             }
             self.drawn = selection.drawn;
@@ -164,6 +165,7 @@ impl World {
                 cell = &mut cell.subdivide(|_| payload.clone())[octant];
             }
             column.refine(&mut self.shapes, cell, coord, lod);
+            self.shapes.share(cell);
             let mesh = chunk_mesh(cell, &column, coord[1] as i32 * size);
             if mesh.triangles() > 0 || !mesh.plants.is_empty() {
                 sink.insert(key, &mesh);
@@ -178,12 +180,12 @@ impl World {
         chunk.ready = true;
         chunk.can_split = surface && lod < FINEST_CHUNK;
     }
+}
 
-    fn existing(&mut self, (lod, coord): Key) -> Option<&mut Cell> {
-        (0..lod).rev().try_fold(&mut self.root, |cell, level| {
-            Some(&mut cell.children_mut()?[octant(coord, level)])
-        })
-    }
+fn existing(root: &mut Cell, (lod, coord): Key) -> Option<&mut Cell> {
+    (0..lod).rev().try_fold(root, |cell, level| {
+        Some(&mut cell.children_mut()?[octant(coord, level)])
+    })
 }
 
 /// Octant taken `level` levels above the bottom of the path to `coord`.

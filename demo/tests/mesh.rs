@@ -1,4 +1,4 @@
-use atom::{Cell, Payload};
+use atom::{Cell, CellRef, Payload};
 use atom_demo::{
     mesh::{Mesh, View},
     scene::{Scene, sierpinski},
@@ -30,7 +30,7 @@ fn area_and_volume(mesh: &Mesh) -> (glam::DVec3, f64) {
 }
 
 /// Volume of the solid cells the view should draw, computed independently.
-fn solid_volume(cell: &Cell, min: Vec3, size: f32, lod: u8, view: &View) -> f64 {
+fn solid_volume(cell: CellRef, min: Vec3, size: f32, lod: u8, view: &View) -> f64 {
     let near = (view.eye.clamp(min, min + size) - view.eye).length() < view.detail * size;
     if let Some(children) = cell.children()
         && lod < view.max_lod
@@ -40,11 +40,11 @@ fn solid_volume(cell: &Cell, min: Vec3, size: f32, lod: u8, view: &View) -> f64 
         return (0..8)
             .map(|i| {
                 let offset = Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32) * half;
-                solid_volume(&children[i], min + offset, half, lod + 1, view)
+                solid_volume(children[i], min + offset, half, lod + 1, view)
             })
             .sum();
     }
-    if matches!(cell.payload, Payload::Voxel(_)) {
+    if matches!(cell.payload(), Payload::Voxel(_)) {
         (size as f64).powi(3)
     } else {
         0.0
@@ -79,7 +79,7 @@ fn terrain_is_closed_at_every_detail() {
         for max_lod in [0, 3, 6] {
             let view = view(max_lod, detail);
             let (area, volume) = area_and_volume(&Mesh::build(&root, &view));
-            let expected = solid_volume(&root, Vec3::ZERO, 1.0, 0, &view);
+            let expected = solid_volume(root.view(), Vec3::ZERO, 1.0, 0, &view);
             assert!(area.length() < 1e-6, "open surface at {view:?}: {area}");
             assert!(
                 (volume - expected).abs() < 1e-6,

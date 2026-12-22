@@ -2,7 +2,7 @@
 //! and only faces open to non-solid space within that same cut are emitted, so
 //! surfaces stay closed where levels of detail meet.
 
-use atom::{Cell, Payload, PolygonModel};
+use atom::{Cell, CellRef, Model, Payload, PolygonModel, Transform};
 use glam::Vec3;
 
 use crate::{plants::Plant, scene::PALETTE};
@@ -80,7 +80,7 @@ impl Mesh {
 
     pub fn build_within(root: &Cell, view: &View, outside: &impl Surroundings) -> Self {
         let mut mesh = Self::default();
-        let root = Node::new(root, [0; 3], 0, view);
+        let root = Node::new(root.view(), [0; 3], 0, view);
         mesh.visit(root, [None; 6], view, outside);
         mesh
     }
@@ -127,10 +127,10 @@ impl Mesh {
             return;
         }
 
-        let material = match node.cell.payload {
+        let material = match node.cell.stored_payload() {
             Payload::Empty => return,
-            Payload::Voxel(m) => m,
-            Payload::Model(ref model) => model.material,
+            Payload::Voxel(m) => *m,
+            Payload::Model(model) => model.material,
         };
         let [r, g, b] = if view.tint_lod {
             lod_color(node.lod)
@@ -145,8 +145,8 @@ impl Mesh {
             self.outline(min, size);
         }
 
-        if let Payload::Model(model) = &node.cell.payload {
-            self.add_model(model, min, size, color);
+        if let Payload::Model(model) = node.cell.stored_payload() {
+            self.add_model(model, node.cell.transform(), min, size, color);
             return;
         }
         for (d, neighbour) in around.into_iter().enumerate() {
@@ -157,12 +157,18 @@ impl Mesh {
         }
     }
 
-    /// Add a model in the cube of `size` with lowest corner `min`.
-    pub fn add_model(&mut self, model: &PolygonModel, min: [f32; 3], size: f32, color: [u8; 4]) {
-        for t in &model.triangles {
-            let p = t.map(|v| {
-                Vec3::from_array([0, 1, 2].map(|a| min[a] + v[a] as f32 / 65535.0 * size))
-            });
+    /// Add a model, turned, in the cube of `size` with lowest corner `min`.
+    fn add_model(
+        &mut self,
+        model: &Model,
+        turn: Transform,
+        min: [f32; 3],
+        size: f32,
+        color: [u8; 4],
+    ) {
+        let scale = size / PolygonModel::SIZE as f32;
+        for t in model.triangles(turn) {
+            let p = t.map(|v| Vec3::from_array([0, 1, 2].map(|a| min[a] + v[a] as f32 * scale)));
             let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero() * 127.0;
             self.polygon(
                 p.map(|p| p.to_array()),
@@ -265,15 +271,15 @@ pub fn lod_color(lod: u8) -> [u8; 3] {
 /// A cell of the cut or above it.
 #[derive(Clone, Copy)]
 struct Node<'a> {
-    cell: &'a Cell,
+    cell: CellRef<'a>,
     coord: [u32; 3],
     lod: u8,
     split: bool,
 }
 
 impl<'a> Node<'a> {
-    fn new(cell: &'a Cell, coord: [u32; 3], lod: u8, view: &View) -> Self {
-        let split = cell.children().is_some() && view.splits(coord, lod);
+    fn new(cell: CellRef<'a>, coord: [u32; 3], lod: u8, view: &View) -> Self {
+        let split = cell.has_children() && view.splits(coord, lod);
         Self {
             cell,
             coord,
@@ -283,9 +289,11 @@ impl<'a> Node<'a> {
     }
 
     fn child(&self, i: usize, view: &View) -> Option<Self> {
-        let children = self.cell.children().filter(|_| self.split)?;
+        if !self.split {
+            return None;
+        }
         Some(Self::new(
-            &children[i],
+            self.cell.child(i as u8)?,
             child_coord(self.coord, i),
             self.lod + 1,
             view,
@@ -293,17 +301,19 @@ impl<'a> Node<'a> {
     }
 
     fn children(&self, view: &View) -> Option<[Self; 8]> {
-        self.split
-            .then(|| std::array::from_fn(|i| self.child(i, view).unwrap()))
+        let children = self.cell.children().filter(|_| self.split)?;
+        Some(std::array::from_fn(|i| {
+            Self::new(children[i], child_coord(self.coord, i), self.lod + 1, view)
+        }))
     }
 
     /// Is the side toward `d` solid? None if only in part.
     fn side(&self, d: usize, view: &View) -> Option<bool> {
         if !self.split {
-            return Some(match &self.cell.payload {
+            return Some(match self.cell.stored_payload() {
                 Payload::Empty => false,
                 Payload::Voxel(_) => true,
-                Payload::Model(model) => model.filled_sides >> d & 1 == 1,
+                Payload::Model(model) => model.fills(d as u8, self.cell.transform()),
             });
         }
         let mut parts = (0..8)
