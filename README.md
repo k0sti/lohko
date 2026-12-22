@@ -24,8 +24,9 @@ Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 
 ## LOD and the huge terrain
 
-`demo/src/terrain.rs` generates any cell at any LOD from a seed. Waves too
-short for a LOD are left out of it. `demo/src/world.rs` streams the world as
+`demo/src/landscape.rs` gives the height and climate at any point from a seed,
+and `demo/src/terrain.rs` makes cells of them at any LOD. Waves too short for a
+LOD are left out of it. `demo/src/world.rs` streams the world as
 one ATOM tree:
 
 - An octree node is a chunk, drawn with the cells five levels below it
@@ -35,9 +36,6 @@ one ATOM tree:
   Each gets a polygon model of the surface instead: two sloped triangles, cut to
   the cell. Equal shapes share one model. A finer chunk asks the height function
   again, so the slopes gain detail as you come closer.
-- Trees are recursive tetrahedra. Where their recursion stops, a model shows up
-  to two more levels. In chunks with cells up to four times a tree's size, trees
-  are added to the mesh as models with less recursion; farther away they vanish.
 - A chunk stays visible until all eight finer ones are ready, so the drawn
   chunks always cover the world exactly once. Loading gets 6 ms per frame,
   nearest first.
@@ -47,6 +45,23 @@ one ATOM tree:
 - Chunks are drawn relative to a point near the camera, as f32 is too coarse for
   the world. Logarithmic depth covers 10,000 km.
 
+## Biomes and plants
+
+Continents, temperature and moisture vary over hundreds of kilometres. Together
+with height they give ice, tundra, taiga, mixed forest, steppe, savanna, jungle,
+swamp and desert, with colours that blend across borders. Some also have their
+own landforms: dunes, terraced red rock, swamp pools, and volcanoes with lava
+lakes. Rivers cut valleys to the sea.
+
+`demo/src/plants.rs` grows 16 kinds of trees, bushes, grass, flowers and rocks
+from random numbers, in three variants and four levels of detail each. They are
+drawn as instances and are not cells of the tree, so they can stand anywhere on
+the drawn surface. Coarser chunks show fewer, larger plants from among those of
+finer ones. Trees show to about 6 km; beyond that, forests only colour the ground.
+
+    just map output/map.png                        # the whole world
+    just map output/map.png 2100000 2100000 500000 # X Z SPAN, in metres
+
 ## Tests
 
     just check         # unit and mesh tests, formatting, lints
@@ -55,7 +70,7 @@ one ATOM tree:
 The mesh tests check that surfaces are closed and enclose exactly the drawn
 cells, also where levels of detail meet. The world tests check that streaming
 never leaves holes or overlapping chunks, ends in the same view in any loading order, and
-frees what it leaves. `e2e` also looks straight down on the huge terrain and
+frees what it leaves. They also check that plants stand on the ground. `e2e` also looks straight down on the huge terrain and
 fails if any pixel is uncovered. It needs a display and Chromium
 (`CHROMIUM=path`; `SOFTWARE_GL=1` for machines without a GPU).
 
@@ -77,8 +92,8 @@ terrain has measured 80% slower then.
 - Chunks load on the main thread, so fast flight at low altitude shows coarse
   ground until loading catches up. LODs switch without a blend.
 - The huge terrain is a heightmap: no caves or overhangs, and no edits.
-- Trees stand on heights that are multiples of 16 metres, to fit the octree. On
-  slopes this gives them steep stone bases or pits.
+- Rivers run at sea level only; valleys in higher land are dry. There are no
+  lakes above the sea.
 - In the small scenes, a moved camera rebuilds the whole mesh.
 - Faces of different sizes meet in T-junctions, which can show as single-pixel
   specks.

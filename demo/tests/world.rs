@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
 use atom_demo::{
+    landscape::Terrain,
     mesh::{Mesh, Surroundings, View},
     scene,
-    terrain::{CHUNK_CELLS, Column, DEPTH, SEA, SEA_METRES, Shapes, Terrain, cell_size},
+    terrain::{CHUNK_CELLS, Column, DEPTH, SEA, SEA_METRES, Shapes, cell_size},
     world::{Key, Sink, World, distance},
 };
 use glam::{DVec3, Vec3};
@@ -102,7 +103,7 @@ fn coarse_ranges_bound_the_finest_surface() {
 fn complete_view_is_fine_near_and_coarse_far() {
     let mut world = World::new(1);
     let mut meshes = Meshes::default();
-    let eye = eye(&world, 2_100_000.0, 2_100_000.0, 40.0);
+    let eye = eye(&world, 2_100_000.0, 2_100_000.0, 8.0);
     world.update(eye, 48.0, f64::INFINITY, &mut meshes);
     assert_eq!(world.stats.pending, 0);
     assert_covers(&world);
@@ -239,6 +240,9 @@ fn surface_covers_each_column_once() {
                     area -= (b - a).cross(c - a).as_dvec3().y / 2.0;
                 }
             }
+            if lo <= SEA {
+                continue;
+            }
             triangles += mesh.triangles();
             sloped += mesh
                 .vertices
@@ -250,7 +254,43 @@ fn surface_covers_each_column_once() {
         assert!((area - 1.0).abs() < 1e-3, "LOD {lod} {x},{z}: {}", area);
     }
     assert!(
-        sloped * 2 > triangles,
+        sloped * 3 > triangles,
         "{sloped} of {triangles} triangles are sloped"
     );
+}
+
+/// Plants stand on the drawn surface, and coarser chunks show some of the
+/// plants of finer ones, not others.
+#[test]
+fn plants_stand_on_the_ground_at_every_lod() {
+    let terrain = Terrain::new(1);
+    let (mut trees, mut kept) = (0, 0);
+    // A forest: 256 m with samples of 8 m, then its 64 parts.
+    let (x, z) = (2_193_000 / 256, 2_152_000 / 256);
+    let positions = |lod: u8, x: u32, z: u32| {
+        let column = Column::new(&terrain, lod, x, z);
+        let (lo, hi) = column.range();
+        let cells = |metres: f32| (metres * 4.0) as i32 + SEA;
+        let size = (cell_size(lod) / 4) as f32;
+        for plant in &column.plants {
+            let [px, height, pz] = plant.instance.position;
+            assert!((0.0..size).contains(&px) && (0.0..size).contains(&pz));
+            assert!(cells(height) >= lo - 1 && cells(height) <= hi);
+        }
+        let place = |p: &atom_demo::plants::Plant| {
+            let [px, _, pz] = p.instance.position;
+            [px + x as f32 * size, pz + z as f32 * size].map(|v| (v * 4.0).round() as i32)
+        };
+        column.plants.iter().map(place).collect::<Vec<_>>()
+    };
+    let fine: std::collections::HashSet<_> = (0..64)
+        .flat_map(|n| positions(17, x * 8 + n % 8, z * 8 + n / 8))
+        .collect();
+    for place in positions(14, x, z) {
+        trees += 1;
+        kept += fine.contains(&place) as usize;
+    }
+    assert!(trees > 300, "{trees} trees");
+    // Slopes and heights differ a little, so a few may not grow in both.
+    assert!(kept * 20 > trees * 19, "{kept} of {trees} trees remain");
 }

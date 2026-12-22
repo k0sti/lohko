@@ -4,7 +4,9 @@
 pub mod app;
 pub mod bench;
 pub mod camera;
+pub mod landscape;
 pub mod mesh;
+pub mod plants;
 pub mod render;
 pub mod scene;
 pub mod terrain;

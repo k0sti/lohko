@@ -15,6 +15,10 @@ build-web:
 web: build-web
     cd web && bun run serve
 
+# Draw a map of the huge terrain: FILE [X Z SPAN]
+map *ARGS:
+    cargo run --release -p atom-demo --example map -- {{ARGS}}
+
 # Unit and mesh tests
 test:
     cargo test --workspace

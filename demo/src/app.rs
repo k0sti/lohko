@@ -73,9 +73,9 @@ impl App {
         let mut app = Self {
             camera: Camera::default(),
             fly: Fly {
-                position: DVec3::new(2_100_000.0, 0.0, 2_100_000.0),
-                yaw: 0.6,
-                pitch: -0.25,
+                position: DVec3::new(2_055_000.0, 0.0, 2_300_000.0),
+                yaw: 1.5,
+                pitch: -0.15,
             },
             renderer: Renderer::new(gl)?,
             world: World::new(SEED),
@@ -84,7 +84,7 @@ impl App {
             stats: Stats::default(),
             meshed_eye: None,
         };
-        app.fly.position.y = app.ground() + 600.0;
+        app.fly.position.y = app.ground() + 1500.0;
         app.build_scene();
         Ok(app)
     }
@@ -279,7 +279,7 @@ impl App {
         if self.huge() {
             let p = self.fly.position;
             return format!(
-                "huge | {:.0}, {:.0} | {:.0} m above ground | detail {} | {} of {} chunks, {} loading | {} triangles",
+                "huge | {:.0}, {:.0} | {:.0} m above ground | detail {} | {} of {} chunks, {} loading | {} plants | {} triangles",
                 p.x,
                 p.z,
                 p.y - self.ground(),
@@ -287,6 +287,7 @@ impl App {
                 s.drawn.chunks,
                 self.world.stats.chunks,
                 self.world.stats.pending,
+                s.drawn.plants,
                 s.drawn.triangles,
             );
         }

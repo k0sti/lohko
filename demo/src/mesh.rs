@@ -5,7 +5,7 @@
 use atom::{Cell, Payload, PolygonModel};
 use glam::Vec3;
 
-use crate::scene::PALETTE;
+use crate::{plants::Plant, scene::PALETTE};
 
 #[derive(Clone, Copy, Debug)]
 pub struct View {
@@ -52,9 +52,9 @@ pub trait Surroundings {
         false
     }
 
-    /// Brightness of a cell, on top of the light on its faces.
-    fn shade(&self, _coord: [u32; 3], _lod: u8) -> f32 {
-        1.0
+    /// Colour of a cell of some material.
+    fn color(&self, _coord: [u32; 3], _lod: u8, material: u16) -> [u8; 3] {
+        PALETTE[material as usize % PALETTE.len()]
     }
 }
 
@@ -69,6 +69,8 @@ pub struct Mesh {
     pub lines: Vec<Vertex>,
     /// Non-empty cells drawn.
     pub cells: usize,
+    /// Plants on the ground, sorted by model.
+    pub plants: Vec<Plant>,
 }
 
 impl Mesh {
@@ -87,11 +89,16 @@ impl Mesh {
         self.indices.len() / 3
     }
 
-    /// FNV-1a over the triangle data, for comparing runtimes.
+    /// FNV-1a over the triangles and plants, for comparing runtimes.
     pub fn checksum(&self) -> u64 {
         let bytes = bytemuck::cast_slice::<_, u8>(&self.vertices)
             .iter()
-            .chain(bytemuck::cast_slice(&self.indices));
+            .chain(bytemuck::cast_slice(&self.indices))
+            .chain(
+                self.plants
+                    .iter()
+                    .flat_map(|p| bytemuck::bytes_of(&p.instance)),
+            );
         bytes.fold(0xcbf2_9ce4_8422_2325, |h, &b| {
             (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
         })
@@ -122,16 +129,14 @@ impl Mesh {
 
         let material = match node.cell.payload {
             Payload::Empty => return,
-            Payload::Voxel(m) => m as usize,
-            Payload::Model(ref model) => model.material as usize,
+            Payload::Voxel(m) => m,
+            Payload::Model(ref model) => model.material,
         };
         let [r, g, b] = if view.tint_lod {
             lod_color(node.lod)
         } else {
-            PALETTE[material % PALETTE.len()]
+            outside.color(node.coord, node.lod, material)
         };
-        let shade = outside.shade(node.coord, node.lod);
-        let [r, g, b] = [r, g, b].map(|c| (c as f32 * shade) as u8);
         let color = [r, g, b, 255];
         self.cells += 1;
         let size = 1.0 / (1u32 << node.lod) as f32;

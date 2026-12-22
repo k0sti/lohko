@@ -9,11 +9,12 @@ use atom::Cell;
 use glam::{DVec3, Vec3};
 
 use crate::{
+    landscape::Terrain,
     mesh::{Mesh, Surroundings, View},
     now_ms,
-    scene::PALETTE,
+    plants::Plant,
     terrain::{
-        CHUNK_CELLS, CHUNK_LEVELS, Column, DEPTH, Shapes, Terrain, cell_size, child, metres,
+        CHUNK_CELLS, CHUNK_LEVELS, Column, DEPTH, METRE, SEA, Shapes, cell_size, child, metres,
     },
 };
 
@@ -163,8 +164,8 @@ impl World {
                 cell = &mut cell.subdivide(|_| payload.clone())[octant];
             }
             column.refine(&mut self.shapes, cell, coord, lod);
-            let mesh = chunk_mesh(cell, &column, coord[1] as i32 * size, &self.shapes);
-            if mesh.triangles() > 0 {
+            let mesh = chunk_mesh(cell, &column, coord[1] as i32 * size);
+            if mesh.triangles() > 0 || !mesh.plants.is_empty() {
                 sink.insert(key, &mesh);
             }
         }
@@ -253,7 +254,7 @@ fn remove(chunk: &Chunk, out: &mut Selection) {
         .for_each(|c| remove(c, out));
 }
 
-fn chunk_mesh(cell: &Cell, column: &Column, bottom: i32, shapes: &Shapes) -> Mesh {
+fn chunk_mesh(cell: &Cell, column: &Column, bottom: i32) -> Mesh {
     let view = View {
         eye: Vec3::ZERO,
         max_lod: CHUNK_LEVELS,
@@ -268,13 +269,13 @@ fn chunk_mesh(cell: &Cell, column: &Column, bottom: i32, shapes: &Shapes) -> Mes
         vertex.normal = [0, 127, 0, 0];
     }
 
-    let size = CHUNK_CELLS as i32 * column.step;
-    let [x, z] = column.origin();
-    let (model, tree_size, trees) = column.distant_trees(shapes);
-    let [r, g, b] = PALETTE[model.material as usize];
-    for tree in trees.filter(|t| (bottom..bottom + size).contains(&t[1])) {
-        let min = [tree[0] - x, tree[1] - bottom, tree[2] - z].map(|v| v as f32 / size as f32);
-        mesh.add_model(model, min, tree_size as f32 / size as f32, [r, g, b, 255]);
+    // Each plant belongs to the chunk that holds its foot.
+    let [low, size] =
+        [bottom - SEA, CHUNK_CELLS as i32 * column.step].map(|v| v as f32 / METRE as f32);
+    let stands = |p: &&Plant| (low..low + size).contains(&p.instance.position[1]);
+    mesh.plants = column.plants.iter().filter(stands).copied().collect();
+    for plant in &mut mesh.plants {
+        plant.instance.position[1] -= low;
     }
     mesh
 }
@@ -306,9 +307,9 @@ impl Surroundings for Ground<'_> {
             .all(|j| columns.clone().all(|i| self.column.surface(i, j) >= buried))
     }
 
-    fn shade(&self, coord: [u32; 3], lod: u8) -> f32 {
+    fn color(&self, coord: [u32; 3], lod: u8, material: u16) -> [u8; 3] {
         let cells = (CHUNK_CELLS >> lod) as i32;
         self.column
-            .shade(coord[0] as i32 * cells, coord[2] as i32 * cells)
+            .color(coord[0] as i32 * cells, coord[2] as i32 * cells, material)
     }
 }

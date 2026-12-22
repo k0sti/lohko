@@ -1,12 +1,14 @@
 //! The renderer, on the GL subset shared by OpenGL 3.3 and WebGL2.
 
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 
+use bytemuck::Zeroable;
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use glow::HasContext;
 
 use crate::{
     mesh::{Mesh, Vertex, lod_color},
+    plants::{Instance, Library, MODELS, Plant},
     terrain::metres,
     world::{Key, Sink},
 };
@@ -21,6 +23,12 @@ const VERTEX: &str = "
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec4 normal;
 layout(location = 2) in vec4 color;
+#ifdef PLANTS
+layout(location = 3) in vec3 foot;
+layout(location = 4) in vec4 shape; // width, height, cosine and sine
+layout(location = 5) in vec4 leaves;
+vec3 turned(vec3 v) { return vec3(shape.z * v.x - shape.w * v.z, v.y, shape.w * v.x + shape.z * v.z); }
+#endif
 uniform mat4 view_projection;
 uniform vec4 placement; // origin and scale
 uniform vec4 tint; // colour and strength
@@ -28,18 +36,25 @@ uniform vec4 fog; // colour and density
 uniform float log_depth; // 0 for ordinary depth
 out vec3 v_color;
 void main() {
+#ifdef PLANTS
+    vec3 world = foot + turned(position * shape.xyx);
+    vec3 n = turned(normal.xyz);
+    vec3 base = color.rgb * mix(vec3(1.0), leaves.rgb, color.a);
+#else
     vec3 world = placement.xyz + position * placement.w;
+    vec3 n = normal.xyz;
+    vec3 base = color.rgb;
+#endif
     gl_Position = view_projection * vec4(world, 1.0);
     // Logarithmic depth keeps the same relative precision at any distance. Set
     // per vertex, it needs triangles that are small for their distance.
     if (log_depth > 0.0) {
         gl_Position.z = (log2(max(1e-6, 1.0 + gl_Position.w)) * log_depth - 1.0) * gl_Position.w;
     }
-    vec3 n = normal.xyz;
     float sun = max(dot(n, normalize(vec3(0.5, 0.8, 0.3))), 0.0);
     float light = dot(n, n) < 0.01 ? 1.0 : 0.42 + 0.12 * n.y + 0.55 * sun;
     float haze = 1.0 - exp(-gl_Position.w * fog.w);
-    v_color = mix(mix(color.rgb, tint.rgb, tint.w) * light, fog.rgb, haze);
+    v_color = mix(mix(base, tint.rgb, tint.w) * light, fog.rgb, haze);
 }";
 
 const FRAGMENT: &str = "
@@ -47,64 +62,17 @@ in vec3 v_color;
 out vec4 fragment;
 void main() { fragment = vec4(v_color, 1.0); }";
 
-pub struct Renderer {
-    gl: glow::Context,
+struct Program {
     program: glow::Program,
     view_projection: Option<glow::UniformLocation>,
     placement: Option<glow::UniformLocation>,
     tint: Option<glow::UniformLocation>,
     fog: Option<glow::UniformLocation>,
     log_depth: Option<glow::UniformLocation>,
-    chunks: HashMap<Key, ChunkBuffers>,
-    triangles: (glow::VertexArray, glow::Buffer),
-    indices: glow::Buffer,
-    lines: (glow::VertexArray, glow::Buffer),
-    index_count: i32,
-    line_count: i32,
-    offscreen: Option<Offscreen>,
 }
 
-struct ChunkBuffers {
-    array: glow::VertexArray,
-    buffers: [glow::Buffer; 2],
-    index_count: i32,
-}
-
-/// Terrain chunks to draw relative to a viewer.
-pub struct Chunks<'a> {
-    pub keys: &'a [Key],
-    pub eye: DVec3,
-    pub tint_lod: bool,
-}
-
-/// What a frame shows: the uploaded mesh, or chunks if given.
-pub struct Pass<'a> {
-    pub view_projection: Mat4,
-    pub chunks: Option<Chunks<'a>>,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Drawn {
-    pub chunks: usize,
-    pub triangles: usize,
-}
-
-struct Offscreen {
-    size: (i32, i32),
-    framebuffer: glow::Framebuffer,
-    buffers: [glow::Renderbuffer; 2],
-}
-
-impl Renderer {
-    /// The context must be current, now and in every later call.
-    pub fn new(gl: glow::Context) -> Result<Self, String> {
-        let header = if gl.version().is_embedded {
-            "#version 300 es\nprecision highp float;\n"
-        } else {
-            "#version 330 core\n"
-        };
-        // SAFETY: plain GL calls on a current context; buffers match the
-        // attribute layout of `Vertex`.
+impl Program {
+    unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
         unsafe {
             let program = gl.create_program()?;
             for (kind, source) in [
@@ -124,20 +92,222 @@ impl Renderer {
             if !gl.get_program_link_status(program) {
                 return Err(gl.get_program_info_log(program));
             }
+            let uniform = |name| gl.get_uniform_location(program, name);
+            Ok(Self {
+                view_projection: uniform("view_projection"),
+                placement: uniform("placement"),
+                tint: uniform("tint"),
+                fog: uniform("fog"),
+                log_depth: uniform("log_depth"),
+                program,
+            })
+        }
+    }
+
+    unsafe fn start(&self, gl: &glow::Context, matrix: Mat4, chunks: bool) {
+        let (haze, log_depth) = if chunks {
+            (1.0 / HAZE, 2.0 / (1.0 + FAR).log2())
+        } else {
+            (0.0, 0.0)
+        };
+        unsafe {
+            gl.use_program(Some(self.program));
+            gl.uniform_matrix_4_f32_slice(self.view_projection.as_ref(), false, matrix.as_ref());
+            gl.uniform_4_f32(self.tint.as_ref(), 0.0, 0.0, 0.0, 0.0);
+            gl.uniform_1_f32(self.log_depth.as_ref(), log_depth);
+            gl.uniform_4_f32(self.fog.as_ref(), SKY[0], SKY[1], SKY[2], haze);
+        }
+    }
+}
+
+/// Draws all visible plants of a model at once.
+struct Plants {
+    program: Program,
+    array: glow::VertexArray,
+    instances: glow::Buffer,
+    /// First index and number of indices per model.
+    ranges: Vec<(u32, u32)>,
+    /// Reused between frames.
+    visible: RefCell<Vec<Instance>>,
+}
+
+impl Plants {
+    unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
+        let library = Library::grow();
+        unsafe {
+            let program = Program::new(gl, header)?;
+            let (array, _) = vertex_array(gl)?;
+            gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                bytemuck::cast_slice(&library.vertices),
+                glow::STATIC_DRAW,
+            );
+            let indices = gl.create_buffer()?;
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
+            gl.buffer_data_u8_slice(
+                glow::ELEMENT_ARRAY_BUFFER,
+                bytemuck::cast_slice(&library.indices),
+                glow::STATIC_DRAW,
+            );
+            for i in 3..6 {
+                gl.enable_vertex_attrib_array(i);
+                gl.vertex_attrib_divisor(i, 1);
+            }
+            gl.bind_vertex_array(None);
+            Ok(Self {
+                program,
+                array,
+                instances: gl.create_buffer()?,
+                ranges: library.ranges,
+                visible: RefCell::default(),
+            })
+        }
+    }
+
+    /// Draw the plants of chunks, given with their origins.
+    unsafe fn draw(
+        &self,
+        gl: &glow::Context,
+        matrix: Mat4,
+        chunks: &[(&ChunkBuffers, Vec3)],
+    ) -> Drawn {
+        let mut starts = [0; MODELS + 1];
+        for (chunk, _) in chunks {
+            for plant in &chunk.plants {
+                starts[plant.model as usize + 1] += 1;
+            }
+        }
+        for i in 0..MODELS {
+            starts[i + 1] += starts[i];
+        }
+        let mut drawn = Drawn {
+            plants: starts[MODELS],
+            ..Drawn::default()
+        };
+        if drawn.plants == 0 {
+            return drawn;
+        }
+        let mut visible = self.visible.borrow_mut();
+        visible.resize(drawn.plants, Instance::zeroed());
+        let mut next = starts;
+        for (chunk, origin) in chunks {
+            for plant in &chunk.plants {
+                let slot = &mut next[plant.model as usize];
+                let position = Vec3::from_array(plant.instance.position) + *origin;
+                visible[*slot] = Instance {
+                    position: position.to_array(),
+                    ..plant.instance
+                };
+                *slot += 1;
+            }
+        }
+        // SAFETY: the instance ranges lie within the uploaded data.
+        unsafe {
+            self.program.start(gl, matrix, true);
+            // Leaves and blades show both sides.
+            gl.disable(glow::CULL_FACE);
+            gl.bind_vertex_array(Some(self.array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.instances));
+            gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                bytemuck::cast_slice(&visible),
+                glow::STREAM_DRAW,
+            );
+            let stride = size_of::<Instance>() as i32;
+            for (model, &(first, count)) in self.ranges.iter().enumerate() {
+                let instances = starts[model + 1] - starts[model];
+                if instances == 0 {
+                    continue;
+                }
+                let at = starts[model] as i32 * stride;
+                gl.vertex_attrib_pointer_f32(3, 3, glow::FLOAT, false, stride, at);
+                gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, at + 12);
+                gl.vertex_attrib_pointer_f32(5, 4, glow::UNSIGNED_BYTE, true, stride, at + 28);
+                gl.draw_elements_instanced(
+                    glow::TRIANGLES,
+                    count as i32,
+                    glow::UNSIGNED_INT,
+                    first as i32 * 4,
+                    instances as i32,
+                );
+                drawn.triangles += instances * count as usize / 3;
+            }
+        }
+        drawn
+    }
+}
+
+pub struct Renderer {
+    gl: glow::Context,
+    program: Program,
+    plants: Plants,
+    chunks: HashMap<Key, ChunkBuffers>,
+    triangles: (glow::VertexArray, glow::Buffer),
+    indices: glow::Buffer,
+    lines: (glow::VertexArray, glow::Buffer),
+    index_count: i32,
+    line_count: i32,
+    offscreen: Option<Offscreen>,
+}
+
+struct ChunkBuffers {
+    array: glow::VertexArray,
+    buffers: [glow::Buffer; 2],
+    index_count: i32,
+    plants: Vec<Plant>,
+    /// How far plants may stick out of the chunk, in metres.
+    reach: f32,
+}
+
+/// Terrain chunks to draw relative to a viewer.
+pub struct Chunks<'a> {
+    pub keys: &'a [Key],
+    pub eye: DVec3,
+    pub tint_lod: bool,
+}
+
+/// What a frame shows: the uploaded mesh, or chunks if given.
+pub struct Pass<'a> {
+    pub view_projection: Mat4,
+    pub chunks: Option<Chunks<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Drawn {
+    pub chunks: usize,
+    pub triangles: usize,
+    pub plants: usize,
+}
+
+struct Offscreen {
+    size: (i32, i32),
+    framebuffer: glow::Framebuffer,
+    buffers: [glow::Renderbuffer; 2],
+}
+
+impl Renderer {
+    /// The context must be current, now and in every later call.
+    pub fn new(gl: glow::Context) -> Result<Self, String> {
+        let header = if gl.version().is_embedded {
+            "#version 300 es\nprecision highp float;\n"
+        } else {
+            "#version 330 core\n"
+        };
+        // SAFETY: plain GL calls on a current context; buffers match the
+        // attribute layout of `Vertex`.
+        unsafe {
+            let program = Program::new(&gl, header)?;
+            let plants = Plants::new(&gl, &format!("{header}#define PLANTS\n"))?;
             let triangles = vertex_array(&gl)?;
             let indices = gl.create_buffer()?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
             let lines = vertex_array(&gl)?;
             gl.bind_vertex_array(None);
             Ok(Self {
-                view_projection: gl.get_uniform_location(program, "view_projection"),
-                placement: gl.get_uniform_location(program, "placement"),
-                tint: gl.get_uniform_location(program, "tint"),
-                fog: gl.get_uniform_location(program, "fog"),
-                log_depth: gl.get_uniform_location(program, "log_depth"),
                 chunks: HashMap::new(),
                 gl,
                 program,
+                plants,
                 triangles,
                 indices,
                 lines,
@@ -196,7 +366,6 @@ impl Renderer {
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LEQUAL);
             gl.enable(glow::CULL_FACE);
-            gl.use_program(Some(self.program));
             let matrix = match &pass.chunks {
                 Some(chunks) => {
                     let offset = chunk_base(chunks.eye) - chunks.eye;
@@ -204,20 +373,13 @@ impl Renderer {
                 }
                 None => pass.view_projection,
             };
-            gl.uniform_matrix_4_f32_slice(self.view_projection.as_ref(), false, matrix.as_ref());
-            gl.uniform_4_f32(self.tint.as_ref(), 0.0, 0.0, 0.0, 0.0);
-            let (haze, log_depth) = match pass.chunks {
-                Some(_) => (1.0 / HAZE, 2.0 / (1.0 + FAR).log2()),
-                None => (0.0, 0.0),
-            };
-            gl.uniform_1_f32(self.log_depth.as_ref(), log_depth);
-            gl.uniform_4_f32(self.fog.as_ref(), SKY[0], SKY[1], SKY[2], haze);
+            self.program.start(gl, matrix, pass.chunks.is_some());
 
             let mut drawn = Drawn::default();
             if let Some(chunks) = &pass.chunks {
                 drawn = self.draw_chunks(matrix, chunks);
             } else {
-                gl.uniform_4_f32(self.placement.as_ref(), 0.0, 0.0, 0.0, 1.0);
+                gl.uniform_4_f32(self.program.placement.as_ref(), 0.0, 0.0, 0.0, 1.0);
                 gl.bind_vertex_array(Some(self.triangles.0));
                 gl.draw_elements(glow::TRIANGLES, self.index_count, glow::UNSIGNED_INT, 0);
                 drawn.triangles = self.index_count as usize / 3;
@@ -236,6 +398,7 @@ impl Renderer {
         let planes = side_planes(matrix);
         let base = chunk_base(chunks.eye);
         let mut drawn = Drawn::default();
+        let mut visible = Vec::new();
         for key in chunks.keys {
             let Some(buffers) = self.chunks.get(key) else {
                 continue;
@@ -248,24 +411,35 @@ impl Renderer {
             let (origin, size) = (origin.as_vec3(), size as f32);
             let outside = |plane: &Vec4| {
                 let normal = plane.truncate();
-                let far = origin + size * Vec3::from(normal.cmpgt(Vec3::ZERO));
+                let far = origin - buffers.reach
+                    + (size + 2.0 * buffers.reach) * Vec3::from(normal.cmpgt(Vec3::ZERO));
                 normal.dot(far) + plane.w < 0.0
             };
             if planes.iter().any(outside) {
                 continue;
             }
             unsafe {
-                gl.uniform_4_f32(self.placement.as_ref(), origin.x, origin.y, origin.z, size);
+                gl.uniform_4_f32(
+                    self.program.placement.as_ref(),
+                    origin.x,
+                    origin.y,
+                    origin.z,
+                    size,
+                );
                 if chunks.tint_lod {
                     let [r, g, b] = lod_color(lod).map(|c| c as f32 / 255.0);
-                    gl.uniform_4_f32(self.tint.as_ref(), r, g, b, 0.6);
+                    gl.uniform_4_f32(self.program.tint.as_ref(), r, g, b, 0.6);
                 }
                 gl.bind_vertex_array(Some(buffers.array));
                 gl.draw_elements(glow::TRIANGLES, buffers.index_count, glow::UNSIGNED_INT, 0);
             }
             drawn.chunks += 1;
             drawn.triangles += buffers.index_count as usize / 3;
+            visible.push((buffers, origin));
         }
+        let plants = unsafe { self.plants.draw(gl, matrix, &visible) };
+        drawn.triangles += plants.triangles;
+        drawn.plants = plants.plants;
         drawn
     }
 
@@ -375,6 +549,11 @@ impl Sink for Renderer {
                     array,
                     buffers: [vertices, indices],
                     index_count: mesh.indices.len() as i32,
+                    plants: mesh.plants.clone(),
+                    // The tallest models are under 30 m before scaling.
+                    reach: mesh.plants.iter().fold(0.0, |r: f32, p| {
+                        r.max(30.0 * p.instance.width.max(p.instance.height))
+                    }),
                 })
             })
         };

@@ -9,10 +9,11 @@ use glam::{DVec3, Vec3};
 use crate::{
     app::{App, Settings},
     camera::Camera,
+    landscape::Terrain,
     mesh::{Mesh, View},
     now_ms,
     scene::{self, Scene},
-    terrain::{Column, SEA_METRES, Terrain},
+    terrain::{Column, SEA_METRES},
     world::{Key, Sink, World},
 };
 
@@ -261,6 +262,8 @@ pub const CPU: &[fn() -> Measurement] = &[
     huge_load,
 ];
 
+const FOREST: &str = "huge: frame, over a jungle";
+
 type GpuCase = fn(&mut App) -> Result<Measurement, String>;
 
 /// Offscreen frames at `FRAME_SIZE`, including the wait for the GPU.
@@ -273,6 +276,7 @@ pub const GPU: &[GpuCase] = &[
         })
     },
     |app| frames(app, "huge: frame, still camera", Scene::Huge, |_| {}),
+    |app| frames(app, FOREST, Scene::Huge, |_| {}),
     // 10 m per frame is 600 per second at 60 fps. Turning back after a
     // while keeps the ground alike between runs.
     |app| {
@@ -299,6 +303,9 @@ fn frames(
     app.camera = Camera::default();
     app.fly.position = DVec3::new(2_100_000.0, SEA_METRES + 2000.0, 2_100_000.0);
     (app.fly.yaw, app.fly.pitch) = (0.6, -0.25);
+    if name == FOREST {
+        app.look(2_193_000.0, 2_152_000.0, 45.0, 0.6, -0.12);
+    }
     let mut result = app.frame_and_wait(FRAME_SIZE);
     let items = app.stats().drawn.triangles;
     let (ms, min_ms) = if result.is_ok() {

@@ -11,9 +11,13 @@ pub const GRASS: u16 = 3;
 pub const SAND: u16 = 4;
 pub const SNOW: u16 = 5;
 pub const WATER: u16 = 6;
+pub const ICE: u16 = 7;
+pub const REDROCK: u16 = 8;
+pub const BASALT: u16 = 9;
+pub const LAVA: u16 = 10;
 
 /// Demo material table, indexed by voxel material. Entry 0 colours models.
-pub const PALETTE: [[u8; 3]; 7] = [
+pub const PALETTE: [[u8; 3]; 11] = [
     [226, 170, 62],
     [122, 124, 130],
     [118, 84, 54],
@@ -21,6 +25,10 @@ pub const PALETTE: [[u8; 3]; 7] = [
     [206, 190, 138],
     [236, 240, 246],
     [52, 104, 158],
+    [186, 214, 230],
+    [172, 92, 56],
+    [66, 60, 62],
+    [255, 116, 32],
 ];
 
 /// Merged stand-ins larger than this are dropped instead of drawn.

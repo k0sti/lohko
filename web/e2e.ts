@@ -63,6 +63,8 @@ try {
     { scene: "terrain", detail: 12, tint: true },
     { scene: "sierpinski", lod: 6, detail: 0 },
     { scene: "huge", detail: 96, look: [2100000, 2100000, 600, 0.6, -0.25] },
+    { scene: "huge", detail: 96, look: [2193000, 2152000, 45, 0.6, -0.12] },
+    { scene: "huge", detail: 96, look: [2214000, 2178000, 14, 1.6, -0.08] },
     { scene: "huge", detail: 96, look: [2100000, 2100000, 60000, 0.6, -0.9], tint: true },
     // Straight down, terrain must fill the view: a gap between LODs would show.
     ...[[2100000, 2100000, 40], [2160000, 2070000, 900], [1930000, 2300000, 5000], [2100000, 2100000, 40000]].map(
