@@ -10,6 +10,7 @@ use atom::{Cell, Model, Payload, PolygonModel, Pool, Symmetry};
 
 use crate::{
     landscape::{Climate, Terrain, hash, ramp32},
+    patch::{Patch, STEPS, WALLS, folds_ad},
     plants::{self, Plant, Spot},
     scene::{BASALT, GRASS, ICE, LAVA, PALETTE, REDROCK, SAND, SNOW, STONE, WATER},
 };
@@ -27,7 +28,7 @@ pub const CHUNK_LEVELS: u8 = 5;
 pub const CHUNK_CELLS: u32 = 1 << CHUNK_LEVELS;
 /// Heights within a cell are multiples of its size over this, so that slopes
 /// repeat and their models can be shared.
-const FINE: i32 = 8;
+pub const FINE: i32 = 8;
 
 /// Finest cells per side of a cell at `lod`.
 pub fn cell_size(lod: u8) -> i32 {
@@ -129,11 +130,6 @@ fn surface_model((heights, walls): Shape) -> PolygonModel {
     }
 }
 
-/// Squares fold along the flatter diagonal.
-fn folds_ad([a, b, c, d]: [i32; 4]) -> bool {
-    (a - d).abs() <= (b - c).abs()
-}
-
 /// Cut a convex polygon to a range of heights and add it as triangles.
 fn cut(polygon: &[[f64; 3]], [low, high]: [i32; 2], triangles: &mut Vec<[[u16; 3]; 3]>) {
     let mut polygon = polygon.to_vec();
@@ -188,6 +184,23 @@ pub struct Column {
     /// Positions are in metres, from the column's corner and the sea.
     pub plants: Vec<Plant>,
 }
+
+/// Squares of a chunk that are drawn without its cells: a bit per x, for each z.
+pub struct Covered([u32; CHUNK_CELLS as usize]);
+
+impl Covered {
+    /// Are all squares of a cell of the chunk covered?
+    pub fn contains(&self, [x, _, z]: [u32; 3], lod: u8) -> bool {
+        let cells = CHUNK_CELLS >> lod;
+        let columns = (u32::MAX >> (CHUNK_CELLS - cells)) << (x * cells);
+        self.0[(z * cells) as usize..((z + 1) * cells) as usize]
+            .iter()
+            .all(|row| row & columns == columns)
+    }
+}
+
+/// Depth of the walls along a chunk's sides.
+const WALL_CELLS: i32 = 5;
 
 const ROW: i32 = CHUNK_CELLS as i32 + 1;
 
@@ -320,6 +333,43 @@ impl Column {
     pub fn ground(&self, i: i32, j: i32) -> (u16, [u8; 3]) {
         let material = self.material((j * ROW + i) as usize);
         (material, self.color(i, j, material))
+    }
+
+    /// The surface of the chunk from `bottom` up as patches, with walls along the
+    /// chunk's sides, except squares that its top or bottom would cut.
+    pub fn patches(&self, bottom: i32) -> (Vec<Patch>, Covered) {
+        let mut patches = Vec::with_capacity((CHUNK_CELLS * (CHUNK_CELLS + 4)) as usize);
+        let mut covered = Covered([0; CHUNK_CELLS as usize]);
+        let end = CHUNK_CELLS as i32 - 1;
+        for (j, row) in covered.0.iter_mut().enumerate() {
+            for i in 0..CHUNK_CELLS as i32 {
+                let j = j as i32;
+                let corners = self.corners((j * ROW + i) as usize);
+                let heights = corners.map(|h| (h - bottom * FINE) / self.step);
+                let [lo, hi] = [corners.iter().min().unwrap(), corners.iter().max().unwrap()];
+                if *hi <= bottom * FINE {
+                    // Nothing here; level ground belongs to the chunk below it.
+                    *row |= 1 << i;
+                    continue;
+                }
+                if *lo < bottom * FINE || *hi > bottom * FINE + STEPS * self.step {
+                    continue;
+                }
+                *row |= 1 << i;
+                let square = [i as u32, j as u32];
+                let color = self.ground(i, j).1;
+                patches.push(Patch::surface(square, heights, color));
+                // Neighbouring chunks may have another LOD, whose surface
+                // differs slightly. Walls hide the seam.
+                let low = (heights.iter().min().unwrap() - WALL_CELLS * FINE).max(0);
+                for (wall, (side, _)) in WALLS.iter().enumerate() {
+                    if [i == 0, i == end, false, false, j == 0, j == end][*side] {
+                        patches.push(Patch::wall(square, wall, heights, low, color));
+                    }
+                }
+            }
+        }
+        (patches, covered)
     }
 
     /// The drawn surface at a point in metres from the column's corner.

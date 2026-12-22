@@ -20,8 +20,7 @@ Kota space ATOM, `Design/ATOM.md`.
 
 The small scenes share turned cells and models. The huge terrain shares turned
 models, but cells only in the same orientation, as looking for turned ones would
-slow loading. Its cells take about half the memory or less, and a view takes 18%
-longer to load than without sharing.
+slow loading. Its cells take about half the memory or less than without sharing.
 
 ## Demo
 
@@ -54,6 +53,11 @@ one ATOM tree:
   Each gets a polygon model of the surface instead: two sloped triangles, cut to
   the cell. Equal shapes share one model. A finer chunk asks the height function
   again, so the slopes gain detail as you come closer.
+- The GPU builds most of the surface from patches of 12 bytes
+  (`demo/src/patch.rs`): a predefined square of two triangles, whose four corners
+  are moved to one of 257 heights each. Walls along chunk sides are patches too.
+  Only squares cut by a chunk's top or bottom are ordinary mesh. A view takes
+  about 50 MB of meshes and patches, a seventh of what meshes alone took.
 - A chunk stays visible until all eight finer ones are ready, so the drawn
   chunks always cover the world exactly once. Loading gets 6 ms per frame,
   nearest first.
@@ -89,7 +93,8 @@ The core tests check that turned and shared cells look exactly like plain ones.
 The mesh tests check that surfaces are closed and enclose exactly the drawn
 cells, also where levels of detail meet. The world tests check that streaming
 never leaves holes or overlapping chunks, ends in the same view in any loading order, and
-frees what it leaves. They also check that plants stand on the ground. `e2e` also looks straight down on the huge terrain and
+frees what it leaves. They also check that plants stand on the ground
+and that patches show the same surface as the cells. `e2e` also looks straight down on the huge terrain and
 fails if any pixel is uncovered. It needs a display and Chromium
 (`CHROMIUM=path`; `SOFTWARE_GL=1` for machines without a GPU).
 
@@ -107,7 +112,7 @@ terrain has measured 80% slower then.
 
 ## Limits
 
-- Sharing saves cells and models, not GPU meshes: each chunk still has its own.
+- Surface patches are for heightmaps within a chunk; other models use meshes.
 - Chunks load on the main thread, so fast flight at low altitude shows coarse
   ground until loading catches up. LODs switch without a blend.
 - The huge terrain is a heightmap: no caves or overhangs, and no edits.

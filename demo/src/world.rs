@@ -14,7 +14,8 @@ use crate::{
     now_ms,
     plants::Plant,
     terrain::{
-        CHUNK_CELLS, CHUNK_LEVELS, Column, DEPTH, METRE, SEA, Shapes, cell_size, child, metres,
+        CHUNK_CELLS, CHUNK_LEVELS, Column, Covered, DEPTH, METRE, SEA, Shapes, cell_size, child,
+        metres,
     },
 };
 
@@ -256,6 +257,8 @@ fn remove(chunk: &Chunk, out: &mut Selection) {
         .for_each(|c| remove(c, out));
 }
 
+/// The mesh holds only what patches cannot show: surface cut by the chunk's top
+/// or bottom, and what continues beyond them.
 fn chunk_mesh(cell: &Cell, column: &Column, bottom: i32) -> Mesh {
     let view = View {
         eye: Vec3::ZERO,
@@ -264,7 +267,14 @@ fn chunk_mesh(cell: &Cell, column: &Column, bottom: i32) -> Mesh {
         tint_lod: false,
         outlines: false,
     };
-    let mut mesh = Mesh::build_within(cell, &view, &Ground { column, bottom });
+    let (patches, covered) = column.patches(bottom);
+    let ground = Ground {
+        column,
+        bottom,
+        covered,
+    };
+    let mut mesh = Mesh::build_within(cell, &view, &ground);
+    mesh.patches = patches;
     // Only walls at seams are upright. Lit like level ground, they do not stand
     // out where a pixel of them shows.
     for vertex in mesh.vertices.iter_mut().filter(|v| v.normal[1] == 0) {
@@ -286,9 +296,14 @@ struct Ground<'a> {
     column: &'a Column,
     /// Height of the chunk's lowest side.
     bottom: i32,
+    covered: Covered,
 }
 
 impl Surroundings for Ground<'_> {
+    fn covered(&self, coord: [u32; 3], lod: u8) -> bool {
+        self.covered.contains(coord, lod)
+    }
+
     /// Neighbouring chunks may have another LOD, whose surface differs
     /// slightly. So sides stay closed down to a few cells below the surface,
     /// hiding the seam. Cells on the surface bring their own walls and lids.

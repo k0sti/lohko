@@ -4,7 +4,7 @@ use atom_demo::{
     landscape::Terrain,
     mesh::{Mesh, Surroundings, View},
     scene,
-    terrain::{CHUNK_CELLS, Column, DEPTH, SEA, SEA_METRES, Shapes, cell_size},
+    terrain::{CHUNK_CELLS, Column, Covered, DEPTH, SEA, SEA_METRES, Shapes, cell_size},
     world::{Key, Sink, World, distance},
 };
 use glam::{DVec3, Vec3};
@@ -12,15 +12,22 @@ use glam::{DVec3, Vec3};
 #[derive(Default)]
 struct Meshes(HashMap<Key, (u64, f64)>);
 
-/// Area seen from above less that seen from below, where the root has 1.
-fn upward(mesh: &Mesh) -> f64 {
-    let point = |i: u32| Vec3::from_array(mesh.vertices[i as usize].position).as_dvec3();
-    let triangles = mesh
+/// Everything drawn, patches included.
+fn triangles(mesh: &Mesh) -> impl Iterator<Item = [DVec3; 3]> {
+    let point = |i: u32| mesh.vertices[i as usize].position;
+    let cut = mesh
         .indices
         .chunks(3)
-        .map(|t| t.iter().map(|&i| point(i)).collect::<Vec<_>>());
-    triangles
-        .map(|t| (t[1] - t[0]).cross(t[2] - t[0]).y / 2.0)
+        .map(move |t| [0, 1, 2].map(|i| point(t[i])));
+    let patches = mesh.patches.iter().flat_map(|p| p.triangles());
+    cut.chain(patches)
+        .map(|t| t.map(|p| Vec3::from_array(p).as_dvec3()))
+}
+
+/// Area seen from above less that seen from below, where the root has 1.
+fn upward(mesh: &Mesh) -> f64 {
+    triangles(mesh)
+        .map(|[a, b, c]| (b - a).cross(c - a).y / 2.0)
         .sum()
 }
 
@@ -256,6 +263,81 @@ fn surface_covers_each_column_once() {
     assert!(
         sloped * 3 > triangles,
         "{sloped} of {triangles} triangles are sloped"
+    );
+}
+
+/// Patches and the mesh left beside them show the same surface as cells alone.
+#[test]
+fn patches_match_the_cells() {
+    /// Without walls and the seams' lids.
+    struct Open<'a>(Option<&'a Covered>);
+    impl Surroundings for Open<'_> {
+        fn hidden(&self, _: [u32; 3], _: u8, direction: usize) -> bool {
+            direction != 3
+        }
+        fn covered(&self, coord: [u32; 3], lod: u8) -> bool {
+            self.0.is_some_and(|c| c.contains(coord, lod))
+        }
+    }
+    /// Per square: area from above, and its moments, which tell heights and
+    /// slopes apart.
+    fn squares(mesh: &Mesh) -> Vec<[f64; 4]> {
+        let mut squares = vec![[0.0; 4]; 1024];
+        for [a, b, c] in triangles(mesh) {
+            let area = (b - a).cross(c - a).y / 2.0;
+            let middle = (a + b + c) / 3.0;
+            if area.abs() < 1e-12 {
+                continue;
+            }
+            let square = (middle.z * 32.0) as usize * 32 + (middle.x * 32.0) as usize;
+            let squared = a.y * a.y + b.y * b.y + c.y * c.y + 9.0 * middle.y * middle.y;
+            for (sum, v) in
+                squares[square]
+                    .iter_mut()
+                    .zip([1.0, middle.y, middle.x * middle.y, squared / 12.0])
+            {
+                *sum += area * v * 1024.0;
+            }
+        }
+        squares
+    }
+    let terrain = Terrain::new(1);
+    let mut shapes = Shapes::default();
+    let mut random = random();
+    let (mut patches, mut left) = (0, 0);
+    for _ in 0..150 {
+        let lod = 6 + random(14) as u8;
+        let (x, z) = (random(1 << lod), random(1 << lod));
+        let column = Column::new(&terrain, lod, x, z);
+        let size = cell_size(lod);
+        let (lo, hi) = column.range();
+        for y in (lo - 1).div_euclid(size)..=hi.div_euclid(size) {
+            let mut root = atom::Cell::default();
+            column.refine(&mut shapes, &mut root, [x, y as u32, z], lod);
+            let view = View {
+                eye: Vec3::ZERO,
+                max_lod: 5,
+                detail: 0.0,
+                tint_lod: false,
+                outlines: false,
+            };
+            let cells = Mesh::build_within(&root, &view, &Open(None));
+            let (made, covered) = column.patches(y * size);
+            let mut mixed = Mesh::build_within(&root, &view, &Open(Some(&covered)));
+            left += mixed.triangles();
+            mixed.patches = made;
+            patches += mixed.patches.len();
+            for (i, (a, b)) in squares(&cells).iter().zip(squares(&mixed)).enumerate() {
+                assert!(
+                    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-3),
+                    "LOD {lod} {x},{y},{z}, square {i}: {a:?} {b:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        patches > 10 * left,
+        "{patches} patches, {left} triangles left"
     );
 }
 

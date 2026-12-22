@@ -8,8 +8,9 @@ use glow::HasContext;
 
 use crate::{
     mesh::{Mesh, Vertex, lod_color},
+    patch::Patch,
     plants::{Instance, Library, MODELS, Plant},
-    terrain::metres,
+    terrain::{CHUNK_CELLS, FINE, metres},
     world::{Key, Sink},
 };
 
@@ -20,9 +21,47 @@ const FAR: f32 = 1e7;
 const SKY: [f32; 3] = [0.70, 0.79, 0.88];
 
 const VERTEX: &str = "
+#ifdef PATCHES
+layout(location = 0) in uvec2 patch_bits;
+layout(location = 1) in vec4 color;
+uint bits(uint word, int at, int count) { return (word >> at) & ((1u << count) - 1u); }
+// As in `Patch::triangles`; positions span 0 to 1 in the chunk.
+void unpack(out vec3 position, out vec3 normal) {
+    ivec2 square = ivec2(bits(patch_bits.x, 0, 5), bits(patch_bits.x, 5, 5));
+    int kind = int(bits(patch_bits.x, 10, 3));
+    ivec4 h = ivec4(bits(patch_bits.x, 13, 9), bits(patch_bits.x, 22, 9),
+                    bits(patch_bits.y, 0, 9), bits(patch_bits.y, 9, 9));
+    int corner;
+    int height;
+    if (kind == 0) {
+        bool ad = abs(h.x - h.w) <= abs(h.y - h.z);
+        const int AD[6] = int[6](0, 3, 1, 0, 2, 3);
+        const int BC[6] = int[6](0, 2, 1, 1, 2, 3);
+        corner = ad ? AD[gl_VertexID] : BC[gl_VertexID];
+        height = h[corner];
+        // Slopes along x and z of this triangle.
+        bool first = gl_VertexID < 3;
+        int dx = first ? h.y - h.x : h.w - h.z;
+        int dz = first == ad ? h.w - h.y : h.z - h.x;
+        normal = normalize(vec3(-dx, FINE, -dz));
+    } else {
+        const int FROM[4] = int[4](0, 3, 1, 2);
+        const int TO[4] = int[4](2, 1, 0, 3);
+        const int ORDER[6] = int[6](2, 3, 1, 2, 1, 0);
+        int i = ORDER[gl_VertexID];
+        corner = (i & 1) == 0 ? FROM[kind - 1] : TO[kind - 1];
+        height = h[i];
+        // Lit like level ground, so that no seam stands out.
+        normal = vec3(0.0, 1.0, 0.0);
+    }
+    position = vec3(ivec3(square.x + (corner & 1), height, square.y + (corner >> 1)))
+        / vec3(CELLS, CELLS * FINE, CELLS);
+}
+#else
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec4 normal;
 layout(location = 2) in vec4 color;
+#endif
 #ifdef PLANTS
 layout(location = 3) in vec3 foot;
 layout(location = 4) in vec4 shape; // width, height, cosine and sine
@@ -35,7 +74,13 @@ uniform vec4 tint; // colour and strength
 uniform vec4 fog; // colour and density
 uniform float log_depth; // 0 for ordinary depth
 out vec3 v_color;
+// Patches and meshes share edges.
+invariant gl_Position;
 void main() {
+#ifdef PATCHES
+    vec3 position, normal;
+    unpack(position, normal);
+#endif
 #ifdef PLANTS
     vec3 world = foot + turned(position * shape.xyx);
     vec3 n = turned(normal.xyz);
@@ -240,6 +285,7 @@ impl Plants {
 pub struct Renderer {
     gl: glow::Context,
     program: Program,
+    patches: Program,
     plants: Plants,
     chunks: HashMap<Key, ChunkBuffers>,
     triangles: (glow::VertexArray, glow::Buffer),
@@ -251,12 +297,65 @@ pub struct Renderer {
 }
 
 struct ChunkBuffers {
-    array: glow::VertexArray,
-    buffers: [glow::Buffer; 2],
-    index_count: i32,
+    /// With numbers of indices and of patches.
+    mesh: Option<(glow::VertexArray, [glow::Buffer; 2], i32)>,
+    patches: Option<(glow::VertexArray, glow::Buffer, i32)>,
     plants: Vec<Plant>,
     /// How far plants may stick out of the chunk, in metres.
     reach: f32,
+}
+
+impl ChunkBuffers {
+    unsafe fn new(gl: &glow::Context, mesh: &Mesh) -> Result<Self, String> {
+        let mut chunk = Self {
+            mesh: None,
+            patches: None,
+            plants: mesh.plants.clone(),
+            // The tallest models are under 30 m before scaling.
+            reach: mesh.plants.iter().fold(0.0, |r: f32, p| {
+                r.max(30.0 * p.instance.width.max(p.instance.height))
+            }),
+        };
+        unsafe {
+            if !mesh.indices.is_empty() {
+                let (array, vertices) = vertex_array(gl)?;
+                let indices = gl.create_buffer()?;
+                gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    bytemuck::cast_slice(&mesh.vertices),
+                    glow::STATIC_DRAW,
+                );
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
+                gl.buffer_data_u8_slice(
+                    glow::ELEMENT_ARRAY_BUFFER,
+                    bytemuck::cast_slice(&mesh.indices),
+                    glow::STATIC_DRAW,
+                );
+                chunk.mesh = Some((array, [vertices, indices], mesh.indices.len() as i32));
+            }
+            if !mesh.patches.is_empty() {
+                let array = gl.create_vertex_array()?;
+                let buffer = gl.create_buffer()?;
+                gl.bind_vertex_array(Some(array));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+                gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    bytemuck::cast_slice(&mesh.patches),
+                    glow::STATIC_DRAW,
+                );
+                let stride = size_of::<Patch>() as i32;
+                gl.vertex_attrib_pointer_i32(0, 2, glow::UNSIGNED_INT, stride, 0);
+                gl.vertex_attrib_pointer_f32(1, 4, glow::UNSIGNED_BYTE, true, stride, 8);
+                for i in 0..2 {
+                    gl.enable_vertex_attrib_array(i);
+                    gl.vertex_attrib_divisor(i, 1);
+                }
+                chunk.patches = Some((array, buffer, mesh.patches.len() as i32));
+            }
+            gl.bind_vertex_array(None);
+        }
+        Ok(chunk)
+    }
 }
 
 /// Terrain chunks to draw relative to a viewer.
@@ -297,6 +396,12 @@ impl Renderer {
         // attribute layout of `Vertex`.
         unsafe {
             let program = Program::new(&gl, header)?;
+            let patches = Program::new(
+                &gl,
+                &format!(
+                    "{header}#define PATCHES\n#define CELLS {CHUNK_CELLS}.0\n#define FINE {FINE}.0\n"
+                ),
+            )?;
             let plants = Plants::new(&gl, &format!("{header}#define PLANTS\n"))?;
             let triangles = vertex_array(&gl)?;
             let indices = gl.create_buffer()?;
@@ -307,6 +412,7 @@ impl Renderer {
                 chunks: HashMap::new(),
                 gl,
                 program,
+                patches,
                 plants,
                 triangles,
                 indices,
@@ -398,7 +504,7 @@ impl Renderer {
         let planes = side_planes(matrix);
         let base = chunk_base(chunks.eye);
         let mut drawn = Drawn::default();
-        let mut visible = Vec::new();
+        let (mut visible, mut placed) = (Vec::new(), Vec::new());
         for key in chunks.keys {
             let Some(buffers) = self.chunks.get(key) else {
                 continue;
@@ -418,24 +524,37 @@ impl Renderer {
             if planes.iter().any(outside) {
                 continue;
             }
-            unsafe {
-                gl.uniform_4_f32(
-                    self.program.placement.as_ref(),
-                    origin.x,
-                    origin.y,
-                    origin.z,
-                    size,
-                );
-                if chunks.tint_lod {
-                    let [r, g, b] = lod_color(lod).map(|c| c as f32 / 255.0);
-                    gl.uniform_4_f32(self.program.tint.as_ref(), r, g, b, 0.6);
-                }
-                gl.bind_vertex_array(Some(buffers.array));
-                gl.draw_elements(glow::TRIANGLES, buffers.index_count, glow::UNSIGNED_INT, 0);
-            }
-            drawn.chunks += 1;
-            drawn.triangles += buffers.index_count as usize / 3;
             visible.push((buffers, origin));
+            placed.push((buffers, origin.extend(size), lod));
+        }
+        drawn.chunks = placed.len();
+        let place = |program: &Program, placement: Vec4, lod: u8| unsafe {
+            let [x, y, z, size] = placement.to_array();
+            gl.uniform_4_f32(program.placement.as_ref(), x, y, z, size);
+            if chunks.tint_lod {
+                let [r, g, b] = lod_color(lod).map(|c| c as f32 / 255.0);
+                gl.uniform_4_f32(program.tint.as_ref(), r, g, b, 0.6);
+            }
+        };
+        // SAFETY: counts match the uploaded buffers.
+        unsafe {
+            for (buffers, placement, lod) in &placed {
+                if let Some((array, _, count)) = buffers.mesh {
+                    place(&self.program, *placement, *lod);
+                    gl.bind_vertex_array(Some(array));
+                    gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, 0);
+                    drawn.triangles += count as usize / 3;
+                }
+            }
+            self.patches.start(gl, matrix, true);
+            for (buffers, placement, lod) in &placed {
+                if let Some((array, _, count)) = buffers.patches {
+                    place(&self.patches, *placement, *lod);
+                    gl.bind_vertex_array(Some(array));
+                    gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, count);
+                    drawn.triangles += 2 * count as usize;
+                }
+            }
         }
         let plants = unsafe { self.plants.draw(gl, matrix, &visible) };
         drawn.triangles += plants.triangles;
@@ -530,33 +649,7 @@ impl Sink for Renderer {
     fn insert(&mut self, key: Key, mesh: &Mesh) {
         let gl = &self.gl;
         // SAFETY: the slices outlive the calls, which copy them.
-        let created = unsafe {
-            vertex_array(gl).and_then(|(array, vertices)| {
-                let indices = gl.create_buffer()?;
-                gl.buffer_data_u8_slice(
-                    glow::ARRAY_BUFFER,
-                    bytemuck::cast_slice(&mesh.vertices),
-                    glow::STATIC_DRAW,
-                );
-                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
-                gl.buffer_data_u8_slice(
-                    glow::ELEMENT_ARRAY_BUFFER,
-                    bytemuck::cast_slice(&mesh.indices),
-                    glow::STATIC_DRAW,
-                );
-                gl.bind_vertex_array(None);
-                Ok(ChunkBuffers {
-                    array,
-                    buffers: [vertices, indices],
-                    index_count: mesh.indices.len() as i32,
-                    plants: mesh.plants.clone(),
-                    // The tallest models are under 30 m before scaling.
-                    reach: mesh.plants.iter().fold(0.0, |r: f32, p| {
-                        r.max(30.0 * p.instance.width.max(p.instance.height))
-                    }),
-                })
-            })
-        };
+        let created = unsafe { ChunkBuffers::new(gl, mesh) };
         self.remove(key);
         // Creation fails only when the context is lost; nothing can be drawn then.
         if let Ok(buffers) = created {
@@ -568,8 +661,14 @@ impl Sink for Renderer {
         if let Some(old) = self.chunks.remove(&key) {
             // SAFETY: the objects are ours and no longer used.
             unsafe {
-                self.gl.delete_vertex_array(old.array);
-                for buffer in old.buffers {
+                if let Some((array, buffers, _)) = old.mesh {
+                    self.gl.delete_vertex_array(array);
+                    for buffer in buffers {
+                        self.gl.delete_buffer(buffer);
+                    }
+                }
+                if let Some((array, buffer, _)) = old.patches {
+                    self.gl.delete_vertex_array(array);
                     self.gl.delete_buffer(buffer);
                 }
             }

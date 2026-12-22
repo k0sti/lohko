@@ -5,7 +5,7 @@
 use atom::{Cell, CellRef, Model, Payload, PolygonModel, Transform};
 use glam::Vec3;
 
-use crate::{plants::Plant, scene::PALETTE};
+use crate::{patch::Patch, plants::Plant, scene::PALETTE};
 
 #[derive(Clone, Copy, Debug)]
 pub struct View {
@@ -52,6 +52,11 @@ pub trait Surroundings {
         false
     }
 
+    /// Is everything in this cell drawn by other means?
+    fn covered(&self, _coord: [u32; 3], _lod: u8) -> bool {
+        false
+    }
+
     /// Colour of a cell of some material.
     fn color(&self, _coord: [u32; 3], _lod: u8, material: u16) -> [u8; 3] {
         PALETTE[material as usize % PALETTE.len()]
@@ -69,6 +74,8 @@ pub struct Mesh {
     pub lines: Vec<Vertex>,
     /// Non-empty cells drawn.
     pub cells: usize,
+    /// Surface that is not in `vertices`.
+    pub patches: Vec<Patch>,
     /// Plants on the ground, sorted by model.
     pub plants: Vec<Plant>,
 }
@@ -86,14 +93,15 @@ impl Mesh {
     }
 
     pub fn triangles(&self) -> usize {
-        self.indices.len() / 3
+        self.indices.len() / 3 + 2 * self.patches.len()
     }
 
-    /// FNV-1a over the triangles and plants, for comparing runtimes.
+    /// FNV-1a over the triangles, patches and plants, for comparing runtimes.
     pub fn checksum(&self) -> u64 {
         let bytes = bytemuck::cast_slice::<_, u8>(&self.vertices)
             .iter()
             .chain(bytemuck::cast_slice(&self.indices))
+            .chain(bytemuck::cast_slice(&self.patches))
             .chain(
                 self.plants
                     .iter()
@@ -113,6 +121,9 @@ impl Mesh {
         view: &View,
         outside: &impl Surroundings,
     ) {
+        if outside.covered(node.coord, node.lod) {
+            return;
+        }
         if let Some(children) = node.children(view) {
             for (i, &child) in children.iter().enumerate() {
                 let around = std::array::from_fn(|d| {
