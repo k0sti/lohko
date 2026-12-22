@@ -48,7 +48,7 @@ mod native {
     const HELP: &str = "\
 ATOM demo. Without options, opens a window.
 
-  --scene NAME        terrain, sierpinski, world or huge (default)
+  --scene NAME        terrain, sierpinski, world, shapes or huge (default)
   --depth N           finest LOD built, 1-9 (default 7)
   --lod N             finest LOD drawn (default: depth)
   --detail N          split cells nearer than N cell sizes; 0 = all (default 96)
@@ -63,7 +63,7 @@ ATOM demo. Without options, opens a window.
   --bench-cpu         run those that need no display and exit
   --json FILE         also write benchmark results as JSON
 
-Keys: 1-4 scene, Up/Down LOD, Left/Right detail, T tint, O outlines,
+Keys: 1-5 scene, Up/Down LOD, Left/Right detail, T tint, O outlines,
 R spin, Esc quit. Drag turns, wheel zooms. In the huge scene WASD flies,
 Space and C go up and down, Shift is faster; speed grows with altitude.
 F1 hides or shows the debug panel, G goes to the ground.";
@@ -338,6 +338,7 @@ F1 hides or shows the debug panel, G goes to the ground.";
                 KeyCode::Digit2 => s.scene = Scene::Sierpinski,
                 KeyCode::Digit3 => s.scene = Scene::World,
                 KeyCode::Digit4 => s.scene = Scene::Huge,
+                KeyCode::Digit5 => s.scene = Scene::Shapes,
                 KeyCode::ArrowUp => s.max_lod += 1,
                 KeyCode::ArrowDown => s.max_lod = s.max_lod.saturating_sub(1),
                 KeyCode::ArrowRight => s.detail += 8.0,

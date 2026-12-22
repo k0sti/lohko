@@ -2,12 +2,16 @@
 
 mod cell;
 mod model;
+mod octree;
 mod pool;
+mod surface;
 mod transform;
 
 pub use cell::{Cell, CellRef, Function, Payload};
 pub use model::{Model, PolygonModel};
+pub use octree::{Link, Node, Octree, Part, Plane};
 pub use pool::{Pool, Symmetry};
+pub use surface::{Surface, settle};
 pub use transform::Transform;
 
 /// A root-relative path. Each octant uses bits 0, 1, 2 for high X, Y, Z.

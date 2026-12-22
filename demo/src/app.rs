@@ -1,17 +1,18 @@
 //! Demo state shared by the native window and the web page.
 
-use atom::Cell;
+use atom::{Link, Octree, Symmetry};
 use glam::{DVec3, Vec3};
 
 use crate::{
     camera::{Camera, Fly},
+    contour,
     landscape::START,
-    mesh::{Mesh, View},
+    mesh::View,
     now_ms,
     params::Params,
     plants::Library,
     render::{Chunks, Drawn, Pass, Renderer},
-    scene::{self, Scene},
+    scene::Scene,
     terrain::{SEA_METRES, WORLD_METRES},
     world::World,
 };
@@ -55,7 +56,8 @@ impl Default for Settings {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stats {
-    pub tree_cells: usize,
+    /// Distinct nodes, and their bytes.
+    pub nodes: (usize, usize),
     pub drawn_cells: usize,
     pub build_ms: f64,
     pub mesh_ms: f64,
@@ -68,7 +70,8 @@ pub struct App {
     pub renderer: Renderer,
     pub world: World,
     settings: Settings,
-    root: Cell,
+    tree: Octree,
+    root: Link,
     stats: Stats,
     meshed_eye: Option<Vec3>,
 }
@@ -85,7 +88,8 @@ impl App {
             renderer: Renderer::new(gl)?,
             world: World::new(&settings.params),
             settings,
-            root: Cell::default(),
+            tree: Octree::new(Symmetry::None),
+            root: Link::EMPTY,
             stats: Stats::default(),
             meshed_eye: None,
         };
@@ -135,9 +139,9 @@ impl App {
 
     fn build_scene(&mut self) {
         let start = now_ms();
-        self.root = self.settings.scene.build(self.settings.depth);
+        (self.tree, self.root) = self.settings.scene.build(self.settings.depth);
         self.stats.build_ms = now_ms() - start;
-        self.stats.tree_cells = scene::count(&self.root);
+        self.stats.nodes = (self.tree.len(), self.tree.bytes());
         self.meshed_eye = None;
     }
 
@@ -221,8 +225,9 @@ impl App {
             outlines,
             ..
         } = self.settings;
-        let mesh = Mesh::build(
-            &self.root,
+        let mesh = contour::build(
+            &self.tree,
+            self.root,
             &View {
                 eye,
                 max_lod,
@@ -316,13 +321,14 @@ impl App {
             );
         }
         format!(
-            "{} | LOD {}/{} | detail {} | {} of {} cells | {} triangles | build {:.1} ms | mesh {:.1} ms",
+            "{} | LOD {}/{} | detail {} | {} cells drawn | {} nodes, {:.1} kB | {} triangles | build {:.1} ms | mesh {:.1} ms",
             set.scene.name(),
             set.max_lod,
             set.depth,
             set.detail,
             s.drawn_cells,
-            s.tree_cells,
+            s.nodes.0,
+            s.nodes.1 as f64 / 1e3,
             s.drawn.triangles,
             s.build_ms,
             s.mesh_ms,

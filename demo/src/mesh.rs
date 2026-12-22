@@ -21,7 +21,7 @@ pub struct View {
 }
 
 impl View {
-    fn splits(&self, coord: [u32; 3], lod: u8) -> bool {
+    pub(crate) fn splits(&self, coord: [u32; 3], lod: u8) -> bool {
         if lod >= self.max_lod {
             return false;
         }
@@ -251,7 +251,7 @@ impl Mesh {
         }
     }
 
-    fn outline(&mut self, min: [f32; 3], size: f32) {
+    pub(crate) fn outline(&mut self, min: [f32; 3], size: f32) {
         let vertex = |corner: usize| Vertex {
             position: [0, 1, 2].map(|a| min[a] + (corner >> a & 1) as f32 * size),
             normal: [0; 4],

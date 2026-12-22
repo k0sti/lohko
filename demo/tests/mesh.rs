@@ -1,8 +1,7 @@
+//! The mesher of the huge scene, until that uses the octree too.
+
 use atom::{Cell, CellRef, Payload};
-use atom_demo::{
-    mesh::{Mesh, View},
-    scene::{Scene, sierpinski},
-};
+use atom_demo::mesh::{Mesh, View};
 use glam::Vec3;
 
 fn view(max_lod: u8, detail: f32) -> View {
@@ -69,11 +68,28 @@ fn faces_between_solid_cells_are_hidden() {
     assert_eq!(Mesh::build(&root, &view(1, 0.0)).triangles(), 6 * 4 * 2);
 }
 
+/// Random voxels, coarse and fine.
+fn voxels(levels: u8, state: &mut u32) -> Cell {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    let payload = if *state >> 8 & 1 == 0 {
+        Payload::Empty
+    } else {
+        Payload::Voxel(1)
+    };
+    if levels == 0 || (levels < 5 && *state >> 16 & 3 == 0) {
+        return Cell::new(payload);
+    }
+    Cell::with_children(payload, std::array::from_fn(|_| voxels(levels - 1, state)))
+}
+
 /// A closed, outward-facing surface has zero net area and encloses exactly the
 /// drawn cells. Mixed levels of detail would break this if faces were missing.
 #[test]
-fn terrain_is_closed_at_every_detail() {
-    let root = Scene::Terrain.build(6);
+fn voxels_are_closed_at_every_detail() {
+    let mut state = 0x2545_F491u32;
+    let root = voxels(6, &mut state);
     let mut volumes = Vec::new();
     for detail in [0.0, 1.0, 2.5, 6.0] {
         for max_lod in [0, 3, 6] {
@@ -89,30 +105,4 @@ fn terrain_is_closed_at_every_detail() {
         }
     }
     assert!(volumes.iter().any(|v| *v > 0.1));
-}
-
-#[test]
-fn distance_lod_draws_less() {
-    let root = Scene::World.build(7);
-    let full = Mesh::build(&root, &view(7, 0.0)).triangles();
-    let reduced = Mesh::build(&root, &view(7, 6.0)).triangles();
-    assert!(reduced > 0 && reduced * 2 < full, "{reduced} of {full}");
-}
-
-#[test]
-fn sierpinski_refines_its_stand_in() {
-    let root = sierpinski(5);
-    for lod in 0..=5u8 {
-        let mesh = Mesh::build(&root, &view(lod, 0.0));
-        // Stand-ins show two more recursions, if there are any.
-        let levels = (lod + 2).min(5) as i32;
-        assert_eq!(mesh.triangles(), 4 * 4usize.pow(levels as u32));
-        // Each split keeps half of the volume; a cube's tetrahedron is 1/3.
-        let (area, volume) = area_and_volume(&mesh);
-        assert!(area.length() < 1e-6);
-        assert!(
-            (volume - 0.5f64.powi(levels) / 3.0).abs() < 1e-6,
-            "LOD {lod}: {volume}"
-        );
-    }
 }

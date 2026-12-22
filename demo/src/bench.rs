@@ -9,6 +9,7 @@ use glam::{DVec3, Vec3};
 use crate::{
     app::{App, Settings},
     camera::Camera,
+    contour,
     landscape::Terrain,
     mesh::{Mesh, View},
     now_ms,
@@ -111,18 +112,18 @@ fn coordinates(count: usize, lod: u8) -> Vec<[u64; 3]> {
 }
 
 fn build(name: &'static str, scene: Scene, depth: u8) -> Measurement {
-    let cells = scene::count(&scene.build(depth));
-    measure(name, "cells", cells, cells as u64, || {
+    let nodes = scene.build(depth).0.len();
+    measure(name, "nodes", nodes, nodes as u64, || {
         black_box(scene.build(depth));
     })
 }
 
 fn mesh(name: &'static str, scene: Scene, detail: f32) -> Measurement {
-    let root = scene.build(7);
+    let (tree, root) = scene.build(7);
     let view = view(detail);
-    let mesh = Mesh::build(&root, &view);
+    let mesh = contour::build(&tree, root, &view);
     measure(name, "triangles", mesh.triangles(), mesh.checksum(), || {
-        black_box(Mesh::build(black_box(&root), &view));
+        black_box(contour::build(&tree, black_box(root), &view));
     })
 }
 
@@ -148,17 +149,14 @@ fn address() -> Measurement {
 }
 
 fn sample() -> Measurement {
-    let root = Scene::Terrain.build(7);
+    let (tree, root) = Scene::Terrain.build(7);
     let addresses: Vec<_> = coordinates(LOOKUPS, 7)
         .into_iter()
         .map(|c| Address::from_grid(c, 7).unwrap())
         .collect();
     let sum = || {
         addresses.iter().fold(0u64, |sum, a| {
-            match root.sample(black_box(a)).stored_payload() {
-                Payload::Voxel(m) => sum + *m as u64,
-                _ => sum,
-            }
+            sum + tree.material(tree.get(root, black_box(a))).unwrap_or(0) as u64
         })
     };
     measure("sample terrain", "lookups", LOOKUPS, sum(), || {
@@ -259,6 +257,7 @@ pub const CPU: &[fn() -> Measurement] = &[
     || mesh("mesh terrain, distance LOD", Scene::Terrain, 64.0),
     || mesh("mesh world, distance LOD", Scene::World, 64.0),
     || mesh("mesh sierpinski, uniform", Scene::Sierpinski, 0.0),
+    || mesh("mesh shapes, uniform", Scene::Shapes, 0.0),
     huge_column,
     huge_load,
 ];

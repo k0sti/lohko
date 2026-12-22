@@ -21,7 +21,8 @@ pub enum Symmetry {
 }
 
 impl Symmetry {
-    fn group(self) -> Vec<Transform> {
+    /// The identity comes first.
+    pub(crate) fn group(self) -> Vec<Transform> {
         match self {
             Self::None => vec![Transform::IDENTITY],
             Self::Upright => Transform::upright().collect(),
@@ -395,7 +396,7 @@ impl Hash for Shared {
 
 /// A quick hash for addresses and small numbers.
 #[derive(Default)]
-struct Mix(u64);
+pub(crate) struct Mix(u64);
 
 impl Hasher for Mix {
     fn finish(&self) -> u64 {
@@ -405,6 +406,10 @@ impl Hasher for Mix {
 
     fn write(&mut self, bytes: &[u8]) {
         bytes.iter().for_each(|&b| self.write_u64(b.into()));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_u64(value.into());
     }
 
     fn write_u64(&mut self, value: u64) {

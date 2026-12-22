@@ -1,11 +1,36 @@
 # ATOM — Advanced Terrain Optimized Model
 
 A recursive octree world model. The `atom` crate at the root has no
-dependencies and holds cells, addresses and payloads (empty, voxel, polygon
-model). Scenes, meshing and rendering live in `demo/`. The design is in the
+dependencies and holds the octree. Scenes, meshing and rendering live in `demo/`. The design is in the
 Kota space ATOM, `Design/ATOM.md`.
 
-## Turned and shared cells
+There are two cores for now. The small scenes use the new one, `Octree`. The huge
+terrain still uses the older `Cell`, whose cells can hold polygon models; it moves
+over next, and then `Cell` goes away.
+
+## Octree
+
+- A node is empty, solid with a material, or eight links to other nodes. All
+  nodes are in one table, equal ones only once. A link can also turn or flip its
+  node (one of the 48 ways of a cube).
+- A node may contain itself. A 45° slope is one node: two solid parts, two empty
+  ones and four copies of itself. `convex` makes such nodes for any shape between
+  planes with whole-number normals, and `define` for anything else, like the
+  Sierpinski tetrahedron. They have no finest level.
+- Every node with both solid and empty parts also has a `Surface`: a point, a
+  direction, a material, an area and how much is solid, in 10 bytes. It is worked
+  out from the eight parts. A generator that stops at some depth gives it
+  directly instead (`plane`).
+- `set` returns a new root and leaves the old one as it was. Nodes no longer in
+  use are not freed yet.
+
+`demo/src/contour.rs` turns an octree into polygons by dual contouring. It draws
+the sides between solid and empty cells, and moves their corners to where the
+surfaces around them meet. Slopes come out flat, plain voxels stay cubes, and
+the surface is closed also where LODs meet, without skirts. Nothing in the octree
+is about polygons, so another renderer could trace rays through it.
+
+## Turned and shared cells (older core)
 
 - `Transform` is one of the 48 turns and flips of a cube. Models and finer cells
   are stored once and placed with a transform; `Cell::turned` copies nothing
@@ -18,8 +43,7 @@ Kota space ATOM, `Design/ATOM.md`.
 - `Function` is a stub for cells made by a function. It is stored, shared and
   turned, but nothing evaluates it: the cell shows its payload.
 
-The small scenes share turned cells and models. The huge terrain shares turned
-models, but cells only in the same orientation, as looking for turned ones would
+The huge terrain shares turned models, but cells only in the same orientation, as looking for turned ones would
 slow loading. Its cells take about half the memory or less than without sharing.
 
 ## Demo
@@ -33,9 +57,11 @@ times their size. Scenes:
 - `huge`: generated terrain, 2^22 metres (4,194 km) per side with cells down to
   ¼ metre, streamed around the camera.
   WASD flies, Space and C go up and down, Shift is faster.
-- `terrain`: a small voxel terrain, built whole.
-- `sierpinski`: a tetrahedron model standing in for its own recursive interior.
+- `terrain`: a small terrain, built whole.
+- `sierpinski`: a fractal that is a single node.
 - `world`: both of those.
+- `shapes`: slopes, a pyramid and other solids that contain themselves, next to
+  plain voxels.
 
 Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 
@@ -102,9 +128,10 @@ finer ones. Trees show to about 6 km; beyond that, forests only colour the groun
     just check         # unit and mesh tests, formatting, lints
     just e2e           # same scenes in native GL and WebGL2, compared by pixel
 
-The core tests check that turned and shared cells look exactly like plain ones.
-The mesh tests check that surfaces are closed and enclose exactly the drawn
-cells, also where levels of detail meet. The world tests check that streaming
+The core tests check that turned and shared nodes look exactly like plain ones,
+and that slopes are exact at any depth. The mesh tests check that surfaces are
+closed, also where levels of detail meet, that slopes are flat and that LODs keep
+the volume. The world tests check that streaming
 never leaves holes or overlapping chunks, ends in the same view in any loading order, and
 frees what it leaves. They also check that plants stand on the ground
 and that patches show the same surface as the cells. `e2e` also looks straight down on the huge terrain and
@@ -132,6 +159,8 @@ terrain has measured 80% slower then.
 - Rivers run at sea level only; valleys in higher land are dry. There are no
   lakes above the sea.
 - In the small scenes, a moved camera rebuilds the whole mesh.
-- Faces of different sizes meet in T-junctions, which can show as single-pixel
-  specks.
+- In the huge terrain, faces of different sizes meet in T-junctions, which can
+  show as single-pixel specks.
+- A cell has one surface direction. Where a sharp edge crosses cells at an angle,
+  such as on the pyramid in `shapes`, it shows small bumps the size of a cell.
 - The wasm-bindgen version in `demo/Cargo.toml` must equal the installed CLI.
