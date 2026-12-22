@@ -21,6 +21,7 @@ function apply() {
   const [scene, depth, lod, detail, tint, outlines] = controls;
   for (const range of [depth, lod]) range.nextElementSibling.value = range.value;
   detail.nextElementSibling.value = detail.value === "0" ? "all" : detail.value;
+  document.body.classList.toggle("huge", scene.value === "huge");
   demo.set(scene.value, +depth.value, +lod.value, +detail.value, tint.checked, outlines.checked);
 }
 controls.forEach((control) => control.addEventListener("input", apply));
@@ -28,13 +29,26 @@ apply();
 
 canvas.addEventListener("pointerdown", (e) => canvas.setPointerCapture(e.pointerId));
 canvas.addEventListener("pointermove", (e) => {
-  if (e.buttons & 1) demo.orbit(e.movementX, e.movementY);
+  if (e.buttons & 1) demo.drag(e.movementX, e.movementY);
 });
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
-  demo.zoom(-Math.sign(e.deltaY));
+  demo.scroll(-Math.sign(e.deltaY));
 }, { passive: false });
 
+const held = new Set();
+addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input, select, button")) return;
+  held.add(e.code);
+  if (e.code === "Space") e.preventDefault();
+});
+addEventListener("keyup", (e) => held.delete(e.code));
+addEventListener("blur", () => held.clear());
+// Give the keyboard back to the scene after using a control.
+canvas.addEventListener("pointerdown", () => document.activeElement?.blur());
+const axis = (plus, minus) => held.has(plus) - held.has(minus);
+
+let last = performance.now();
 let benchmarking = false;
 let frames = 0;
 let since = performance.now();
@@ -44,7 +58,11 @@ function frame(now) {
   const width = Math.max(1, Math.round(innerWidth * devicePixelRatio));
   const height = Math.max(1, Math.round(innerHeight * devicePixelRatio));
   if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
-  if ($("spin").checked) demo.orbit(1, 0);
+  const boost = held.has("ShiftLeft") ? 5 : 1;
+  const seconds = Math.min((now - last) / 1000, 0.1);
+  last = now;
+  demo.travel(axis("KeyD", "KeyA") * boost, axis("Space", "KeyC") * boost, axis("KeyW", "KeyS") * boost, seconds);
+  if ($("spin").checked) demo.drag(1, 0);
   demo.frame(width, height);
   frames += 1;
   if (now - since > 500) {

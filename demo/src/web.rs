@@ -1,5 +1,6 @@
 //! WebGL2 bindings for `web/main.js`.
 
+use glam::Vec3;
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
@@ -47,12 +48,22 @@ impl Demo {
         Ok(())
     }
 
-    pub fn orbit(&mut self, dx: f32, dy: f32) {
-        self.0.camera.orbit(dx, dy);
+    pub fn drag(&mut self, dx: f32, dy: f32) {
+        self.0.drag(dx, dy);
     }
 
-    pub fn zoom(&mut self, steps: f32) {
-        self.0.camera.zoom(steps);
+    pub fn scroll(&mut self, steps: f32) {
+        self.0.scroll(steps);
+    }
+
+    /// Fly right, up and forward in the huge scene.
+    pub fn travel(&mut self, right: f32, up: f32, forward: f32, seconds: f32) {
+        self.0.travel(Vec3::new(right, up, forward), seconds);
+    }
+
+    /// Put the flying camera at a place, `above` the ground.
+    pub fn look(&mut self, x: f64, z: f64, above: f64, yaw: f32, pitch: f32) {
+        self.0.look(x, z, above, yaw, pitch);
     }
 
     pub fn frame(&mut self, width: i32, height: i32) {

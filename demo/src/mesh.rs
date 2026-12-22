@@ -43,6 +43,24 @@ pub struct Vertex {
     pub color: [u8; 4],
 }
 
+/// What a mesh cannot know from its tree alone. Cells are given by coordinate
+/// and LOD.
+pub trait Surroundings {
+    /// Is the side of a solid cell toward a direction (-x, +x, -y, +y, -z, +z)
+    /// covered from outside the root?
+    fn hidden(&self, _coord: [u32; 3], _lod: u8, _direction: usize) -> bool {
+        false
+    }
+
+    /// Brightness of a voxel, on top of the light on its faces.
+    fn shade(&self, _coord: [u32; 3], _lod: u8) -> f32 {
+        1.0
+    }
+}
+
+/// Open space around the root.
+impl Surroundings for () {}
+
 #[derive(Default)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
@@ -55,8 +73,13 @@ pub struct Mesh {
 
 impl Mesh {
     pub fn build(root: &Cell, view: &View) -> Self {
+        Self::build_within(root, view, &())
+    }
+
+    pub fn build_within(root: &Cell, view: &View, outside: &impl Surroundings) -> Self {
         let mut mesh = Self::default();
-        mesh.visit(Node::new(root, [0; 3], 0, view), [None; 6], view);
+        let root = Node::new(root, [0; 3], 0, view);
+        mesh.visit(root, [None; 6], view, outside);
         mesh
     }
 
@@ -76,7 +99,13 @@ impl Mesh {
 
     /// `around` holds the neighbours toward -x, +x, -y, +y, -z, +z: of the same
     /// size, or larger where the cut is coarser. None is outside the root.
-    fn visit<'a>(&mut self, node: Node<'a>, around: [Option<Node<'a>>; 6], view: &View) {
+    fn visit<'a>(
+        &mut self,
+        node: Node<'a>,
+        around: [Option<Node<'a>>; 6],
+        view: &View,
+        outside: &impl Surroundings,
+    ) {
         if let Some(children) = node.children(view) {
             for (i, &child) in children.iter().enumerate() {
                 let around = std::array::from_fn(|d| {
@@ -86,7 +115,7 @@ impl Mesh {
                     }
                     around[d].map(|n| n.child(i ^ bit, view).unwrap_or(n))
                 });
-                self.visit(child, around, view);
+                self.visit(child, around, view, outside);
             }
             return;
         }
@@ -101,6 +130,11 @@ impl Mesh {
         } else {
             PALETTE[material % PALETTE.len()]
         };
+        let shade = match node.cell.payload {
+            Payload::Voxel(_) => outside.shade(node.coord, node.lod),
+            _ => 1.0,
+        };
+        let [r, g, b] = [r, g, b].map(|c| (c as f32 * shade) as u8);
         let color = [r, g, b, 255];
         self.cells += 1;
         let size = 1.0 / (1u32 << node.lod) as f32;
@@ -124,6 +158,9 @@ impl Mesh {
             return;
         }
         for (d, neighbour) in around.into_iter().enumerate() {
+            if neighbour.is_none() && outside.hidden(node.coord, node.lod, d) {
+                continue;
+            }
             self.face(node.coord, node.lod, d, neighbour, color, view);
         }
     }

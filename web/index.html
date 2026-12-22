@@ -14,20 +14,22 @@
   label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0; }
   label input[type=range] { width: 120px; }
   output { min-width: 2.5em; text-align: right; font-variant-numeric: tabular-nums; }
-  #status { font-size: 12px; color: #aab3c0; white-space: pre-line; overflow-wrap: anywhere; }
+  #status, .hint { font-size: 12px; color: #aab3c0; white-space: pre-line; overflow-wrap: anywhere; }
+  .huge .small { display: none; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
   td { padding: 2px 0; } td:last-child { text-align: right; white-space: nowrap; padding-left: 8px; }
 </style>
 <canvas id="canvas"></canvas>
 <aside>
   <h1>ATOM</h1>
-  <label>Scene <select id="scene"><option>world<option>terrain<option>sierpinski</select></label>
-  <label>Built LOD <input id="depth" type="range" min="1" max="9" value="7"><output></output></label>
-  <label>Drawn LOD <input id="lod" type="range" min="0" max="9" value="7"><output></output></label>
+  <label>Scene <select id="scene"><option>huge<option>world<option>terrain<option>sierpinski</select></label>
+  <label class="small">Built LOD <input id="depth" type="range" min="1" max="9" value="7"><output></output></label>
+  <label class="small">Drawn LOD <input id="lod" type="range" min="0" max="9" value="7"><output></output></label>
   <label>Detail <input id="detail" type="range" min="0" max="256" step="4" value="96"><output></output></label>
   <label>Colour by LOD <input id="tint" type="checkbox"></label>
-  <label>Outline cells <input id="outlines" type="checkbox"></label>
+  <label class="small">Outline cells <input id="outlines" type="checkbox"></label>
   <label>Spin <input id="spin" type="checkbox"></label>
+  <p class="hint">Drag to turn, wheel to move. In the huge scene WASD flies, Space and C go up and down, Shift is faster.</p>
   <p id="status">Loading…</p>
   <button id="bench">Run benchmark</button>
   <table id="results"></table>

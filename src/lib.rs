@@ -1,5 +1,7 @@
 //! Advanced Terrain Optimized Model. Addresses descend from a single root cube.
 
+use std::sync::Arc;
+
 /// A root-relative path. Each octant uses bits 0, 1, 2 for high X, Y, Z.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Address(Vec<u8>);
@@ -52,7 +54,8 @@ pub enum Payload {
     Empty,
     /// Index in the caller's material table.
     Voxel(u16),
-    Model(PolygonModel),
+    /// Shared, so that repeated and recursive models stay small.
+    Model(Arc<PolygonModel>),
 }
 
 /// Simplified triangle soup. Each coordinate spans the cell from 0 to u16::MAX.
@@ -86,6 +89,15 @@ impl Cell {
     pub fn subdivide(&mut self, mut init: impl FnMut(u8) -> Payload) -> &mut [Cell; 8] {
         self.children
             .get_or_insert_with(|| Box::new(std::array::from_fn(|i| Self::new(init(i as u8)))))
+    }
+
+    pub fn children_mut(&mut self) -> Option<&mut [Cell; 8]> {
+        self.children.as_deref_mut()
+    }
+
+    /// Drop all finer cells, leaving the coarse payload.
+    pub fn prune(&mut self) {
+        self.children = None;
     }
 
     /// Exact lookup returns None if the path crosses a leaf.
@@ -128,10 +140,10 @@ mod tests {
 
     #[test]
     fn refinement_preserves_coarse_model_and_siblings() {
-        let model = Payload::Model(PolygonModel {
+        let model = Payload::Model(Arc::new(PolygonModel {
             triangles: vec![[[0, 0, 0], [1, 0, 0], [0, 1, 0]]],
             generator: Some("hill".into()),
-        });
+        }));
         let mut root = Cell::new(model.clone());
         root.subdivide(|_| Payload::Empty)[5].subdivide(|i| Payload::Voxel(i.into()));
         root.subdivide(|_| panic!("already split"));
@@ -141,5 +153,10 @@ mod tests {
         let sparse = Address::from_grid([0; 3], 2).unwrap();
         assert!(root.get(&sparse).is_none());
         assert_eq!(root.sample(&sparse).payload, Payload::Empty);
+        root.children_mut().unwrap()[5].prune();
+        assert!(root.get(&path).is_none());
+        assert_eq!(root.sample(&path).payload, Payload::Empty);
+        root.prune();
+        assert_eq!(root, Cell::new(model));
     }
 }

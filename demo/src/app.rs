@@ -1,35 +1,45 @@
 //! Demo state shared by the native window and the web page.
 
 use atom::Cell;
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 
 use crate::{
-    camera::Camera,
+    camera::{Camera, Fly},
     mesh::{Mesh, View},
     now_ms,
-    render::Renderer,
+    render::{Chunks, Drawn, Pass, Renderer},
     scene::{self, Scene},
+    terrain::{DEPTH, SEA},
+    world::World,
 };
 
+/// Deepest tree of the scenes that are built whole.
 pub const MAX_DEPTH: u8 = 9;
+/// Time per frame for loading terrain chunks.
+const STREAM_MS: f64 = 6.0;
+const SEED: u32 = 1;
+const WORLD_SIZE: f64 = (1u32 << DEPTH) as f64;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub scene: Scene,
-    /// Finest LOD built.
+    /// Finest LOD built. The huge scene always has 20.
     pub depth: u8,
-    /// Finest LOD drawn.
+    /// Finest LOD drawn, except in the huge scene.
     pub max_lod: u8,
-    /// See [`View::detail`].
+    /// See [`View::detail`]. The huge scene needs at least `MIN_DETAIL`.
     pub detail: f32,
     pub tint_lod: bool,
     pub outlines: bool,
 }
 
+/// Chunks split closer than one chunk size at 32.
+pub const MIN_DETAIL: f32 = 32.0;
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            scene: Scene::World,
+            scene: Scene::Huge,
             depth: 7,
             max_lod: 7,
             detail: 96.0,
@@ -43,14 +53,16 @@ impl Default for Settings {
 pub struct Stats {
     pub tree_cells: usize,
     pub drawn_cells: usize,
-    pub triangles: usize,
     pub build_ms: f64,
     pub mesh_ms: f64,
+    pub drawn: Drawn,
 }
 
 pub struct App {
     pub camera: Camera,
+    pub fly: Fly,
     pub renderer: Renderer,
+    pub world: World,
     settings: Settings,
     root: Cell,
     stats: Stats,
@@ -61,12 +73,19 @@ impl App {
     pub fn new(gl: glow::Context, settings: Settings) -> Result<Self, String> {
         let mut app = Self {
             camera: Camera::default(),
+            fly: Fly {
+                position: DVec3::new(524_000.0, 0.0, 524_000.0),
+                yaw: 0.6,
+                pitch: -0.25,
+            },
             renderer: Renderer::new(gl)?,
+            world: World::new(SEED),
             settings,
             root: Cell::default(),
             stats: Stats::default(),
             meshed_eye: None,
         };
+        app.fly.position.y = app.ground() + 600.0;
         app.build_scene();
         Ok(app)
     }
@@ -91,6 +110,10 @@ impl App {
         }
     }
 
+    fn huge(&self) -> bool {
+        self.settings.scene == Scene::Huge
+    }
+
     fn build_scene(&mut self) {
         let start = now_ms();
         self.root = self.settings.scene.build(self.settings.depth);
@@ -99,9 +122,68 @@ impl App {
         self.meshed_eye = None;
     }
 
-    /// Cut, mesh and upload if the settings changed or the eye moved enough.
-    fn update(&mut self) {
-        let eye = self.camera.eye();
+    /// Ground or water height under the flying camera.
+    fn ground(&self) -> f64 {
+        let p = self.fly.position;
+        self.world.terrain.height(p.x, p.z, 1.0).max(SEA as f64)
+    }
+
+    /// Turn by a pointer movement in pixels.
+    pub fn drag(&mut self, dx: f32, dy: f32) {
+        if self.huge() {
+            self.fly.turn(dx, dy)
+        } else {
+            self.camera.orbit(dx, dy)
+        }
+    }
+
+    pub fn scroll(&mut self, steps: f32) {
+        if self.huge() {
+            self.travel(Vec3::Z * steps, 0.15)
+        } else {
+            self.camera.zoom(steps)
+        }
+    }
+
+    /// Fly right, up and forward for some seconds. Speed grows with altitude.
+    pub fn travel(&mut self, direction: Vec3, seconds: f32) {
+        if !self.huge() || direction == Vec3::ZERO {
+            return;
+        }
+        let altitude = (self.fly.position.y - self.ground()).max(0.0);
+        let speed = (altitude * 1.5).clamp(15.0, 100_000.0) * seconds as f64;
+        let step = self.fly.right() * direction.x
+            + Vec3::Y * direction.y
+            + self.fly.forward() * direction.z;
+        self.place(self.fly.position + step.as_dvec3() * speed);
+    }
+
+    /// Move the flying camera, keeping it inside the world and above ground.
+    pub fn place(&mut self, position: DVec3) {
+        self.fly.position = position.clamp(DVec3::ONE, DVec3::splat(WORLD_SIZE - 1.0));
+        self.fly.position.y = self.fly.position.y.max(self.ground() + 3.0);
+    }
+
+    /// Put the flying camera at a place, `above` the ground.
+    pub fn look(&mut self, x: f64, z: f64, above: f64, yaw: f32, pitch: f32) {
+        (self.fly.yaw, self.fly.pitch) = (yaw, pitch);
+        self.place(DVec3::new(x, 0.0, z));
+        self.fly.position.y = self.ground() + above.max(3.0);
+    }
+
+    fn eye(&self) -> Vec3 {
+        self.camera.eye()
+    }
+
+    /// Bring what is drawn up to date, loading terrain for `budget_ms`.
+    fn update(&mut self, budget_ms: f64) {
+        if self.huge() {
+            let detail = self.settings.detail.max(MIN_DETAIL) as f64;
+            self.world
+                .update(self.fly.position, detail, budget_ms, &mut self.renderer);
+            return;
+        }
+        let eye = self.eye();
         let fresh = self.meshed_eye.is_some_and(|old| {
             self.settings.detail <= 0.0 || old.distance(eye) < 0.02 * self.camera.distance
         });
@@ -112,7 +194,7 @@ impl App {
 
     pub fn remesh(&mut self) {
         let start = now_ms();
-        let eye = self.camera.eye();
+        let eye = self.eye();
         let Settings {
             max_lod,
             detail,
@@ -133,37 +215,83 @@ impl App {
         self.renderer.upload(&mesh);
         self.stats.mesh_ms = now_ms() - start;
         self.stats.drawn_cells = mesh.cells;
-        self.stats.triangles = mesh.triangles();
         self.meshed_eye = Some(eye);
     }
 
-    /// Draw a frame to the window or canvas.
-    pub fn frame(&mut self, (width, height): (i32, i32)) {
-        self.update();
+    fn pass(&self, (width, height): (i32, i32)) -> Pass<'_> {
         let aspect = width as f32 / height.max(1) as f32;
-        self.renderer
-            .draw(self.camera.view_projection(aspect), (width, height));
+        if !self.huge() {
+            return Pass {
+                view_projection: self.camera.view_projection(aspect),
+                chunks: None,
+            };
+        }
+        let eye = self.fly.position;
+        let altitude = (eye.y - self.ground()) as f32;
+        Pass {
+            view_projection: self.fly.view_projection(aspect, altitude),
+            chunks: Some(Chunks {
+                keys: &self.world.drawn,
+                eye,
+                tint_lod: self.settings.tint_lod,
+            }),
+        }
     }
 
+    /// Draw a frame to the window or canvas.
+    pub fn frame(&mut self, size: (i32, i32)) {
+        self.update(STREAM_MS);
+        self.stats.drawn = self.renderer.draw(&self.pass(size), size, 1.0);
+    }
+
+    /// Draw a complete frame offscreen.
     pub fn frame_and_wait(&mut self, size: (i32, i32)) -> Result<(), String> {
-        self.update();
-        self.renderer.draw_and_wait(
-            self.camera.view_projection(size.0 as f32 / size.1 as f32),
-            size,
-        )
+        self.update(f64::INFINITY);
+        self.stats.drawn = self.offscreen(size, (1, 1))?.1;
+        Ok(())
     }
 
-    /// RGBA rows, top first.
+    /// A complete frame as RGBA rows, top first. Alpha is 0 where nothing was
+    /// drawn.
     pub fn pixels(&mut self, size: (i32, i32)) -> Result<Vec<u8>, String> {
-        self.update();
-        self.renderer.draw_pixels(
-            self.camera.view_projection(size.0 as f32 / size.1 as f32),
-            size,
-        )
+        self.update(f64::INFINITY);
+        let (pixels, drawn) = self.offscreen(size, size)?;
+        self.stats.drawn = drawn;
+        Ok(pixels
+            .chunks(size.0 as usize * 4)
+            .rev()
+            .flatten()
+            .copied()
+            .collect())
+    }
+
+    /// Draw offscreen, then read `read` pixels, bottom row first. Reading is
+    /// the only wait for the GPU that WebGL honours.
+    fn offscreen(
+        &mut self,
+        size: (i32, i32),
+        read: (i32, i32),
+    ) -> Result<(Vec<u8>, Drawn), String> {
+        self.renderer.prepare_offscreen(size)?;
+        Ok(self.renderer.draw_offscreen(&self.pass(size), read))
     }
 
     pub fn status(&self) -> String {
         let (set, s) = (self.settings, self.stats);
+        if self.huge() {
+            let p = self.fly.position;
+            return format!(
+                "huge | {:.0}, {:.0} | {:.0} above ground | detail {} | {} of {} chunks, {} loading | {} triangles",
+                p.x,
+                p.z,
+                p.y - self.ground(),
+                set.detail.max(MIN_DETAIL),
+                s.drawn.chunks,
+                self.world.stats.chunks,
+                self.world.stats.pending,
+                s.drawn.triangles,
+            );
+        }
         format!(
             "{} | LOD {}/{} | detail {} | {} of {} cells | {} triangles | build {:.1} ms | mesh {:.1} ms",
             set.scene.name(),
@@ -172,7 +300,7 @@ impl App {
             set.detail,
             s.drawn_cells,
             s.tree_cells,
-            s.triangles,
+            s.drawn.triangles,
             s.build_ms,
             s.mesh_ms,
         )

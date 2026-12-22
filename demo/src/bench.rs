@@ -4,7 +4,7 @@
 use std::hint::black_box;
 
 use atom::{Address, Cell, Payload};
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 
 use crate::{
     app::{App, Settings},
@@ -12,6 +12,8 @@ use crate::{
     mesh::{Mesh, View},
     now_ms,
     scene::{self, Scene},
+    terrain::{Column, SEA, Terrain},
+    world::{Key, Sink, World},
 };
 
 const SAMPLES: usize = 9;
@@ -187,6 +189,62 @@ fn subdivide() -> Measurement {
     )
 }
 
+/// Combines chunk checksums; the order they load in does not matter.
+#[derive(Default)]
+struct Collect {
+    triangles: usize,
+    checksum: u64,
+}
+
+impl Sink for Collect {
+    fn insert(&mut self, _: Key, mesh: &Mesh) {
+        self.triangles += mesh.triangles();
+        self.checksum = self.checksum.wrapping_add(mesh.checksum());
+    }
+    fn remove(&mut self, _: Key) {}
+}
+
+/// Discards meshes, so that only making them is timed.
+struct Discard;
+
+impl Sink for Discard {
+    fn insert(&mut self, _: Key, mesh: &Mesh) {
+        black_box(mesh);
+    }
+    fn remove(&mut self, _: Key) {}
+}
+
+fn huge_column() -> Measurement {
+    let terrain = Terrain::new(1);
+    let run = || Column::new(&terrain, 15, 16_375, 16_375);
+    let (lo, hi) = run().range();
+    measure(
+        "huge: heights of a column",
+        "samples",
+        34 * 34,
+        ((lo as u64) << 32) | hi as u64,
+        || {
+            black_box(run());
+        },
+    )
+}
+
+fn huge_load() -> Measurement {
+    let eye = DVec3::new(524_000.0, SEA as f64 + 2000.0, 524_000.0);
+    let mut collect = Collect::default();
+    let mut world = World::new(1);
+    world.update(eye, 96.0, f64::INFINITY, &mut collect);
+    measure(
+        "huge: load a whole view",
+        "chunks",
+        world.stats.chunks,
+        collect.checksum,
+        || {
+            World::new(1).update(eye, 96.0, f64::INFINITY, &mut Discard);
+        },
+    )
+}
+
 /// Pure CPU cases.
 pub const CPU: &[fn() -> Measurement] = &[
     address,
@@ -199,42 +257,68 @@ pub const CPU: &[fn() -> Measurement] = &[
     || mesh("mesh terrain, distance LOD", Scene::Terrain, 64.0),
     || mesh("mesh world, distance LOD", Scene::World, 64.0),
     || mesh("mesh sierpinski, uniform", Scene::Sierpinski, 0.0),
+    huge_column,
+    huge_load,
 ];
 
 type GpuCase = fn(&mut App) -> Result<Measurement, String>;
 
 /// Offscreen frames at `FRAME_SIZE`, including the wait for the GPU.
 pub const GPU: &[GpuCase] = &[
-    |app| frames(app, "frame, still camera", false),
-    |app| frames(app, "frame, remesh and upload", true),
+    |app| frames(app, "frame, still camera", Scene::World, |_| {}),
+    |app| {
+        frames(app, "frame, remesh and upload", Scene::World, |app| {
+            app.camera.orbit(4.0, 0.0);
+            app.remesh();
+        })
+    },
+    |app| frames(app, "huge: frame, still camera", Scene::Huge, |_| {}),
+    // 10 voxels per frame is 600 per second at 60 fps. Turning back after a
+    // while keeps the ground alike between runs.
+    |app| {
+        let mut step = 0;
+        frames(app, "huge: frame, flying", Scene::Huge, move |app| {
+            step += 1;
+            let forward = if step / 500 % 2 == 0 { 10.0 } else { -10.0 };
+            app.place(app.fly.position + DVec3::new(forward, 0.0, 0.0));
+        })
+    },
 ];
 
-fn frames(app: &mut App, name: &'static str, remesh: bool) -> Result<Measurement, String> {
-    let (settings, camera) = (app.settings(), app.camera);
-    app.set(Settings::default());
+fn frames(
+    app: &mut App,
+    name: &'static str,
+    scene: Scene,
+    mut advance: impl FnMut(&mut App),
+) -> Result<Measurement, String> {
+    let (settings, camera, fly) = (app.settings(), app.camera, app.fly);
+    app.set(Settings {
+        scene,
+        ..Settings::default()
+    });
     app.camera = Camera::default();
+    app.fly.position = DVec3::new(524_000.0, SEA as f64 + 2000.0, 524_000.0);
+    (app.fly.yaw, app.fly.pitch) = (0.6, -0.25);
     let mut result = app.frame_and_wait(FRAME_SIZE);
-    let items = app.stats().triangles;
-    if result.is_ok() {
-        let (ms, min_ms) = time(|| {
-            if remesh {
-                app.camera.orbit(4.0, 0.0);
-                app.remesh();
-            }
+    let items = app.stats().drawn.triangles;
+    let (ms, min_ms) = if result.is_ok() {
+        time(|| {
+            advance(app);
             if let Err(e) = app.frame_and_wait(FRAME_SIZE) {
                 result = Err(e);
             }
-        });
-        app.camera = camera;
-        app.set(settings);
-        return result.map(|()| Measurement {
-            name,
-            ms,
-            min_ms,
-            unit: "triangles",
-            items,
-            checksum: None,
-        });
-    }
-    Err(result.unwrap_err())
+        })
+    } else {
+        (0.0, 0.0)
+    };
+    (app.camera, app.fly) = (camera, fly);
+    app.set(settings);
+    result.map(|()| Measurement {
+        name,
+        ms,
+        min_ms,
+        unit: "triangles",
+        items,
+        checksum: None,
+    })
 }

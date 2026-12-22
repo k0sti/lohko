@@ -1,18 +1,26 @@
 //! Example worlds. Only +, -, *, / and sqrt are used, so that native and wasm
 //! builds produce identical trees.
 
+use std::sync::Arc;
+
 use atom::{Cell, Payload, PolygonModel};
 
 pub const STONE: u16 = 1;
 pub const DIRT: u16 = 2;
 pub const GRASS: u16 = 3;
+pub const SAND: u16 = 4;
+pub const SNOW: u16 = 5;
+pub const WATER: u16 = 6;
 
 /// Demo material table, indexed by voxel material. Entry 0 colours models.
-pub const PALETTE: [[u8; 3]; 4] = [
+pub const PALETTE: [[u8; 3]; 7] = [
     [226, 170, 62],
     [122, 124, 130],
     [118, 84, 54],
     [88, 152, 70],
+    [206, 190, 138],
+    [236, 240, 246],
+    [52, 104, 158],
 ];
 
 /// Merged stand-ins larger than this are dropped instead of drawn.
@@ -25,16 +33,19 @@ pub enum Scene {
     Terrain,
     Sierpinski,
     World,
+    /// Streamed by [`crate::world`] instead of built whole.
+    Huge,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 3] = [Scene::Terrain, Scene::Sierpinski, Scene::World];
+    pub const ALL: [Scene; 4] = [Scene::Terrain, Scene::Sierpinski, Scene::World, Scene::Huge];
 
     pub fn name(self) -> &'static str {
         match self {
             Scene::Terrain => "terrain",
             Scene::Sierpinski => "sierpinski",
             Scene::World => "world",
+            Scene::Huge => "huge",
         }
     }
 
@@ -42,19 +53,20 @@ impl Scene {
         Self::ALL.into_iter().find(|s| s.name() == name)
     }
 
-    /// Build with the finest cells at `depth`.
+    /// Build with the finest cells at `depth`. Huge starts as a bare root.
     pub fn build(self, depth: u8) -> Cell {
         match self {
             Scene::Terrain => Terrain::new(depth, 7, false).build(),
             Scene::World => Terrain::new(depth, 7, true).build(),
             Scene::Sierpinski => sierpinski(depth),
+            Scene::Huge => Cell::default(),
         }
     }
 }
 
 /// Octants 0, 3, 5 and 6 hold the corners of a regular tetrahedron inscribed in
 /// the cube, and also its four half-size copies: the shape is octree-recursive.
-const TETRA: [u8; 4] = [0, 3, 5, 6];
+pub const TETRA: [u8; 4] = [0, 3, 5, 6];
 
 /// The whole tetrahedron, standing in for its infinitely detailed interior.
 pub fn tetrahedron() -> PolygonModel {
@@ -84,7 +96,7 @@ pub fn sierpinski(levels: u8) -> Cell {
             split(&mut children[i as usize], levels - 1);
         }
     }
-    let mut root = Cell::new(Payload::Model(tetrahedron()));
+    let mut root = Cell::new(Payload::Model(Arc::new(tetrahedron())));
     split(&mut root, levels);
     root
 }
@@ -254,10 +266,10 @@ fn coarse(children: &[Cell; 8]) -> Payload {
     if triangles.is_empty() || triangles.len() > MAX_STAND_IN_TRIANGLES {
         return Payload::Empty;
     }
-    Payload::Model(PolygonModel {
+    Payload::Model(Arc::new(PolygonModel {
         triangles,
         generator: None,
-    })
+    }))
 }
 
 /// Number of cells in the tree.

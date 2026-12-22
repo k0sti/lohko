@@ -1,22 +1,35 @@
 //! The renderer, on the GL subset shared by OpenGL 3.3 and WebGL2.
 
-use glam::Mat4;
+use std::collections::HashMap;
+
+use glam::{DVec3, Mat4, Vec3, Vec4};
 use glow::HasContext;
 
-use crate::mesh::{Mesh, Vertex};
+use crate::{
+    mesh::{Mesh, Vertex, lod_color},
+    terrain::cell_size,
+    world::{Key, Sink},
+};
+
+const SKY: [f32; 3] = [0.70, 0.79, 0.88];
 
 const VERTEX: &str = "
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec4 normal;
 layout(location = 2) in vec4 color;
 uniform mat4 view_projection;
+uniform vec4 placement; // origin and scale
+uniform vec4 tint; // colour and strength
+uniform vec4 fog; // colour and density
 out vec3 v_color;
 void main() {
-    gl_Position = view_projection * vec4(position, 1.0);
+    vec3 world = placement.xyz + position * placement.w;
+    gl_Position = view_projection * vec4(world, 1.0);
     vec3 n = normal.xyz;
     float sun = max(dot(n, normalize(vec3(0.5, 0.8, 0.3))), 0.0);
     float light = dot(n, n) < 0.01 ? 1.0 : 0.42 + 0.12 * n.y + 0.55 * sun;
-    v_color = color.rgb * light;
+    float haze = 1.0 - exp(-length(world) * fog.w);
+    v_color = mix(mix(color.rgb, tint.rgb, tint.w) * light, fog.rgb, haze);
 }";
 
 const FRAGMENT: &str = "
@@ -28,12 +41,41 @@ pub struct Renderer {
     gl: glow::Context,
     program: glow::Program,
     view_projection: Option<glow::UniformLocation>,
+    placement: Option<glow::UniformLocation>,
+    tint: Option<glow::UniformLocation>,
+    fog: Option<glow::UniformLocation>,
+    chunks: HashMap<Key, ChunkBuffers>,
     triangles: (glow::VertexArray, glow::Buffer),
     indices: glow::Buffer,
     lines: (glow::VertexArray, glow::Buffer),
     index_count: i32,
     line_count: i32,
     offscreen: Option<Offscreen>,
+}
+
+struct ChunkBuffers {
+    array: glow::VertexArray,
+    buffers: [glow::Buffer; 2],
+    index_count: i32,
+}
+
+/// Terrain chunks to draw relative to a viewer.
+pub struct Chunks<'a> {
+    pub keys: &'a [Key],
+    pub eye: DVec3,
+    pub tint_lod: bool,
+}
+
+/// What a frame shows: the uploaded mesh, or chunks if given.
+pub struct Pass<'a> {
+    pub view_projection: Mat4,
+    pub chunks: Option<Chunks<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Drawn {
+    pub chunks: usize,
+    pub triangles: usize,
 }
 
 struct Offscreen {
@@ -78,6 +120,10 @@ impl Renderer {
             gl.bind_vertex_array(None);
             Ok(Self {
                 view_projection: gl.get_uniform_location(program, "view_projection"),
+                placement: gl.get_uniform_location(program, "placement"),
+                tint: gl.get_uniform_location(program, "tint"),
+                fog: gl.get_uniform_location(program, "fog"),
+                chunks: HashMap::new(),
                 gl,
                 program,
                 triangles,
@@ -127,72 +173,105 @@ impl Renderer {
         self.line_count = mesh.lines.len() as i32;
     }
 
-    /// Draw to the bound framebuffer.
-    pub fn draw(&self, view_projection: Mat4, (width, height): (i32, i32)) {
+    /// Draw to the bound framebuffer. Uncovered pixels get `alpha`.
+    pub fn draw(&self, pass: &Pass, (width, height): (i32, i32), alpha: f32) -> Drawn {
         let gl = &self.gl;
         // SAFETY: counts match the uploaded buffers.
         unsafe {
             gl.viewport(0, 0, width, height);
-            gl.clear_color(0.70, 0.79, 0.88, 1.0);
+            gl.clear_color(SKY[0], SKY[1], SKY[2], alpha);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LEQUAL);
             gl.enable(glow::CULL_FACE);
             gl.use_program(Some(self.program));
-            gl.uniform_matrix_4_f32_slice(
-                self.view_projection.as_ref(),
-                false,
-                view_projection.as_ref(),
-            );
-            gl.bind_vertex_array(Some(self.triangles.0));
-            gl.draw_elements(glow::TRIANGLES, self.index_count, glow::UNSIGNED_INT, 0);
-            if self.line_count > 0 {
-                gl.bind_vertex_array(Some(self.lines.0));
-                gl.draw_arrays(glow::LINES, 0, self.line_count);
+            let matrix = pass.view_projection;
+            gl.uniform_matrix_4_f32_slice(self.view_projection.as_ref(), false, matrix.as_ref());
+            gl.uniform_4_f32(self.tint.as_ref(), 0.0, 0.0, 0.0, 0.0);
+            let haze = if pass.chunks.is_some() {
+                1.0 / 90_000.0
+            } else {
+                0.0
+            };
+            gl.uniform_4_f32(self.fog.as_ref(), SKY[0], SKY[1], SKY[2], haze);
+
+            let mut drawn = Drawn::default();
+            if let Some(chunks) = &pass.chunks {
+                drawn = self.draw_chunks(matrix, chunks);
+            } else {
+                gl.uniform_4_f32(self.placement.as_ref(), 0.0, 0.0, 0.0, 1.0);
+                gl.bind_vertex_array(Some(self.triangles.0));
+                gl.draw_elements(glow::TRIANGLES, self.index_count, glow::UNSIGNED_INT, 0);
+                drawn.triangles = self.index_count as usize / 3;
+                if self.line_count > 0 {
+                    gl.bind_vertex_array(Some(self.lines.0));
+                    gl.draw_arrays(glow::LINES, 0, self.line_count);
+                }
             }
             gl.bind_vertex_array(None);
+            drawn
         }
     }
 
-    /// Draw to an offscreen target and wait for the GPU. Reading a pixel back
-    /// is the only wait that WebGL honours.
-    pub fn draw_and_wait(&mut self, view_projection: Mat4, size: (i32, i32)) -> Result<(), String> {
-        self.offscreen(view_projection, size, (1, 1)).map(drop)
+    unsafe fn draw_chunks(&self, matrix: Mat4, chunks: &Chunks) -> Drawn {
+        let gl = &self.gl;
+        let planes = side_planes(matrix);
+        let mut drawn = Drawn::default();
+        for key in chunks.keys {
+            let Some(buffers) = self.chunks.get(key) else {
+                continue;
+            };
+            let (lod, coord) = *key;
+            let size = cell_size(lod) as f64;
+            // Relative to the eye in f64: f32 is too coarse for this world.
+            let origin = DVec3::from_array(coord.map(|c| c as f64 * size)) - chunks.eye;
+            let (origin, size) = (origin.as_vec3(), size as f32);
+            let outside = |plane: &Vec4| {
+                let normal = plane.truncate();
+                let far = origin + size * Vec3::from(normal.cmpgt(Vec3::ZERO));
+                normal.dot(far) + plane.w < 0.0
+            };
+            if planes.iter().any(outside) {
+                continue;
+            }
+            unsafe {
+                gl.uniform_4_f32(self.placement.as_ref(), origin.x, origin.y, origin.z, size);
+                if chunks.tint_lod {
+                    let [r, g, b] = lod_color(lod).map(|c| c as f32 / 255.0);
+                    gl.uniform_4_f32(self.tint.as_ref(), r, g, b, 0.6);
+                }
+                gl.bind_vertex_array(Some(buffers.array));
+                gl.draw_elements(glow::TRIANGLES, buffers.index_count, glow::UNSIGNED_INT, 0);
+            }
+            drawn.chunks += 1;
+            drawn.triangles += buffers.index_count as usize / 3;
+        }
+        drawn
     }
 
-    /// Draw offscreen and return RGBA rows, top first.
-    pub fn draw_pixels(
-        &mut self,
-        view_projection: Mat4,
-        size: (i32, i32),
-    ) -> Result<Vec<u8>, String> {
-        let pixels = self.offscreen(view_projection, size, size)?;
-        Ok(pixels
-            .chunks(size.0 as usize * 4)
-            .rev()
-            .flatten()
-            .copied()
-            .collect())
-    }
-
-    fn offscreen(
-        &mut self,
-        view_projection: Mat4,
-        size: (i32, i32),
-        read: (i32, i32),
-    ) -> Result<Vec<u8>, String> {
+    /// Make the offscreen target for `draw_offscreen`.
+    pub fn prepare_offscreen(&mut self, size: (i32, i32)) -> Result<(), String> {
         if self.offscreen.as_ref().is_none_or(|o| o.size != size) {
             self.free_offscreen();
             self.offscreen = Some(self.new_offscreen(size)?);
         }
+        Ok(())
+    }
+
+    /// Draw to the prepared target and read back RGBA rows, bottom first.
+    /// Alpha is 0 where nothing was drawn.
+    pub fn draw_offscreen(&self, pass: &Pass, read: (i32, i32)) -> (Vec<u8>, Drawn) {
+        let target = self
+            .offscreen
+            .as_ref()
+            .expect("prepare_offscreen comes first");
+        assert!(read.0 <= target.size.0 && read.1 <= target.size.1);
         let mut pixels = vec![0; (read.0 * read.1 * 4) as usize];
         // SAFETY: `pixels` holds exactly the area read.
-        unsafe {
-            self.gl.bind_framebuffer(
-                glow::FRAMEBUFFER,
-                self.offscreen.as_ref().map(|o| o.framebuffer),
-            );
-            self.draw(view_projection, size);
+        let drawn = unsafe {
+            self.gl
+                .bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
+            let drawn = self.draw(pass, target.size, 0.0);
             self.gl.read_pixels(
                 0,
                 0,
@@ -203,8 +282,9 @@ impl Renderer {
                 glow::PixelPackData::Slice(Some(&mut pixels)),
             );
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-        }
-        Ok(pixels)
+            drawn
+        };
+        (pixels, drawn)
     }
 
     fn new_offscreen(&self, size: (i32, i32)) -> Result<Offscreen, String> {
@@ -250,6 +330,59 @@ impl Renderer {
             }
         }
     }
+}
+
+impl Sink for Renderer {
+    fn insert(&mut self, key: Key, mesh: &Mesh) {
+        let gl = &self.gl;
+        // SAFETY: the slices outlive the calls, which copy them.
+        let created = unsafe {
+            vertex_array(gl).and_then(|(array, vertices)| {
+                let indices = gl.create_buffer()?;
+                gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    bytemuck::cast_slice(&mesh.vertices),
+                    glow::STATIC_DRAW,
+                );
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
+                gl.buffer_data_u8_slice(
+                    glow::ELEMENT_ARRAY_BUFFER,
+                    bytemuck::cast_slice(&mesh.indices),
+                    glow::STATIC_DRAW,
+                );
+                gl.bind_vertex_array(None);
+                Ok(ChunkBuffers {
+                    array,
+                    buffers: [vertices, indices],
+                    index_count: mesh.indices.len() as i32,
+                })
+            })
+        };
+        self.remove(key);
+        // Creation fails only when the context is lost; nothing can be drawn then.
+        if let Ok(buffers) = created {
+            self.chunks.insert(key, buffers);
+        }
+    }
+
+    fn remove(&mut self, key: Key) {
+        if let Some(old) = self.chunks.remove(&key) {
+            // SAFETY: the objects are ours and no longer used.
+            unsafe {
+                self.gl.delete_vertex_array(old.array);
+                for buffer in old.buffers {
+                    self.gl.delete_buffer(buffer);
+                }
+            }
+        }
+    }
+}
+
+/// Left, right, bottom and top planes of the view, facing inward, and the near
+/// plane, which also drops what is behind.
+fn side_planes(matrix: Mat4) -> [Vec4; 5] {
+    let [x, y, z, w] = [0, 1, 2, 3].map(|i| matrix.row(i));
+    [w + x, w - x, w + y, w - y, w + z]
 }
 
 unsafe fn vertex_array(gl: &glow::Context) -> Result<(glow::VertexArray, glow::Buffer), String> {

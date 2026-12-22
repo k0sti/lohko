@@ -7,8 +7,10 @@ pub mod camera;
 pub mod mesh;
 pub mod render;
 pub mod scene;
+pub mod terrain;
 #[cfg(target_arch = "wasm32")]
 mod web;
+pub mod world;
 
 /// Milliseconds from an arbitrary start.
 #[cfg(not(target_arch = "wasm32"))]

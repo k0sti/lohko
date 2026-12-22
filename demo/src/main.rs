@@ -10,7 +10,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use std::{error::Error, ffi::CString, fs, num::NonZeroU32, path::PathBuf};
+    use std::{
+        collections::HashSet, error::Error, ffi::CString, fs, num::NonZeroU32, path::PathBuf,
+    };
 
     use atom_demo::{
         app::{App, Settings},
@@ -18,6 +20,7 @@ mod native {
         now_ms,
         scene::Scene,
     };
+    use glam::Vec3;
     use glutin::{
         config::{ConfigTemplateBuilder, GlConfig},
         context::{
@@ -41,12 +44,13 @@ mod native {
     const HELP: &str = "\
 ATOM demo. Without options, opens a window.
 
-  --scene NAME        terrain, sierpinski or world (default)
+  --scene NAME        terrain, sierpinski, world or huge (default)
   --depth N           finest LOD built, 1-9 (default 7)
   --lod N             finest LOD drawn (default: depth)
   --detail N          split cells nearer than N cell sizes; 0 = all (default 96)
   --tint              colour by LOD
   --outlines          outline cells
+  --look X,Z,ABOVE,YAW,PITCH   place the camera of the huge scene
   --screenshot FILE   write a PNG and exit
   --pixels FILE       write raw RGBA rows and exit
   --size WxH          size of those images (default 1280x720)
@@ -54,8 +58,9 @@ ATOM demo. Without options, opens a window.
   --bench-cpu         run those that need no display and exit
   --json FILE         also write benchmark results as JSON
 
-Keys: 1-3 scene, Up/Down LOD, Left/Right detail, T tint, O outlines,
-Space spin, Esc quit. Drag turns, wheel zooms.";
+Keys: 1-4 scene, Up/Down LOD, Left/Right detail, T tint, O outlines,
+R spin, Esc quit. Drag turns, wheel zooms. In the huge scene WASD flies,
+Space and C go up and down, Shift is faster; speed grows with altitude.";
 
     #[derive(Default)]
     struct Options {
@@ -66,6 +71,7 @@ Space spin, Esc quit. Drag turns, wheel zooms.";
         bench: bool,
         bench_cpu: bool,
         json: Option<PathBuf>,
+        look: Option<[f64; 5]>,
     }
 
     impl Options {
@@ -87,6 +93,16 @@ Space spin, Esc quit. Drag turns, wheel zooms.";
                     "--depth" => options.settings.depth = value()?.parse()?,
                     "--lod" => lod = Some(value()?.parse()?),
                     "--detail" => options.settings.detail = value()?.parse()?,
+                    "--look" => {
+                        let numbers: Vec<f64> = value()?
+                            .split(',')
+                            .map(str::parse)
+                            .collect::<Result<_, _>>()?;
+                        let look = numbers
+                            .try_into()
+                            .map_err(|_| "--look needs five numbers")?;
+                        options.look = Some(look);
+                    }
                     "--tint" => options.settings.tint_lod = true,
                     "--outlines" => options.settings.outlines = true,
                     "--screenshot" => options.screenshot = Some(value()?.into()),
@@ -131,6 +147,8 @@ Space spin, Esc quit. Drag turns, wheel zooms.";
             error: None,
             dragging: false,
             spin: false,
+            held: HashSet::new(),
+            last_frame: now_ms(),
             cursor: (0.0, 0.0),
             frames: 0,
             frames_since: now_ms(),
@@ -198,6 +216,8 @@ Space spin, Esc quit. Drag turns, wheel zooms.";
         error: Option<Box<dyn Error>>,
         dragging: bool,
         spin: bool,
+        held: HashSet<KeyCode>,
+        last_frame: f64,
         cursor: (f64, f64),
         frames: u32,
         frames_since: f64,
@@ -247,7 +267,10 @@ Space spin, Esc quit. Drag turns, wheel zooms.";
                     display.get_proc_address(&CString::new(name).unwrap())
                 })
             };
-            let app = App::new(gl, self.options.settings)?;
+            let mut app = App::new(gl, self.options.settings)?;
+            if let Some([x, z, above, yaw, pitch]) = self.options.look {
+                app.look(x, z, above, yaw as f32, pitch as f32);
+            }
             let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
             Ok(State {
                 app,
@@ -266,9 +289,9 @@ Space spin, Esc quit. Drag turns, wheel zooms.";
                 let file = std::io::BufWriter::new(fs::File::create(path)?);
                 let mut encoder = png::Encoder::new(file, size.0 as u32, size.1 as u32);
                 encoder.set_color(png::ColorType::Rgba);
-                encoder
-                    .write_header()?
-                    .write_image_data(&app.pixels(size)?)?;
+                let mut pixels = app.pixels(size)?;
+                pixels.chunks_mut(4).for_each(|p| p[3] = 255);
+                encoder.write_header()?.write_image_data(&pixels)?;
                 println!("{}", app.status());
             }
             if self.options.bench {
@@ -288,13 +311,14 @@ Space spin, Esc quit. Drag turns, wheel zooms.";
                 KeyCode::Digit1 => s.scene = Scene::Terrain,
                 KeyCode::Digit2 => s.scene = Scene::Sierpinski,
                 KeyCode::Digit3 => s.scene = Scene::World,
+                KeyCode::Digit4 => s.scene = Scene::Huge,
                 KeyCode::ArrowUp => s.max_lod += 1,
                 KeyCode::ArrowDown => s.max_lod = s.max_lod.saturating_sub(1),
                 KeyCode::ArrowRight => s.detail += 8.0,
                 KeyCode::ArrowLeft => s.detail = (s.detail - 8.0).max(0.0),
                 KeyCode::KeyT => s.tint_lod = !s.tint_lod,
                 KeyCode::KeyO => s.outlines = !s.outlines,
-                KeyCode::Space => self.spin = !self.spin,
+                KeyCode::KeyR => self.spin = !self.spin,
                 KeyCode::Escape => event_loop.exit(),
                 _ => {}
             }
@@ -306,8 +330,24 @@ Space spin, Esc quit. Drag turns, wheel zooms.";
                 return Ok(());
             };
             if self.spin {
-                state.app.camera.orbit(1.0, 0.0);
+                state.app.drag(1.0, 0.0);
             }
+            let seconds = ((now_ms() - self.last_frame) / 1e3).min(0.1) as f32;
+            self.last_frame = now_ms();
+            let axis = |plus, minus| {
+                self.held.contains(&plus) as i32 as f32 - self.held.contains(&minus) as i32 as f32
+            };
+            let direction = Vec3::new(
+                axis(KeyCode::KeyD, KeyCode::KeyA),
+                axis(KeyCode::Space, KeyCode::KeyC),
+                axis(KeyCode::KeyW, KeyCode::KeyS),
+            );
+            let boost = if self.held.contains(&KeyCode::ShiftLeft) {
+                5.0
+            } else {
+                1.0
+            };
+            state.app.travel(direction * boost, seconds);
             let size = state.window.inner_size();
             state.app.frame((size.width as i32, size.height as i32));
             state.window.pre_present_notify();
@@ -361,13 +401,17 @@ Space spin, Esc quit. Drag turns, wheel zooms.";
                         state.surface.resize(&state.context, w, h);
                     }
                 }
-                WindowEvent::KeyboardInput { event, .. }
-                    if event.state == ElementState::Pressed =>
-                {
+                WindowEvent::KeyboardInput { event, .. } => {
                     if let PhysicalKey::Code(key) = event.physical_key {
-                        self.key(key, event_loop);
+                        if event.state == ElementState::Released {
+                            self.held.remove(&key);
+                        } else {
+                            self.held.insert(key);
+                            self.key(key, event_loop);
+                        }
                     }
                 }
+                WindowEvent::Focused(false) => self.held.clear(),
                 WindowEvent::MouseInput {
                     state,
                     button: MouseButton::Left,
@@ -379,7 +423,7 @@ Space spin, Esc quit. Drag turns, wheel zooms.";
                     let (dx, dy) = (position.x - self.cursor.0, position.y - self.cursor.1);
                     self.cursor = (position.x, position.y);
                     if let (true, Some(state)) = (self.dragging, &mut self.state) {
-                        state.app.camera.orbit(dx as f32, dy as f32);
+                        state.app.drag(dx as f32, dy as f32);
                     }
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
@@ -388,7 +432,7 @@ Space spin, Esc quit. Drag turns, wheel zooms.";
                         MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
                     };
                     if let Some(state) = &mut self.state {
-                        state.app.camera.zoom(steps);
+                        state.app.scroll(steps);
                     }
                 }
                 WindowEvent::RedrawRequested => {
