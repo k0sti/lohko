@@ -104,12 +104,14 @@ fn sierpinski_refines_its_stand_in() {
     let root = sierpinski(5);
     for lod in 0..=5u8 {
         let mesh = Mesh::build(&root, &view(lod, 0.0));
-        assert_eq!(mesh.triangles(), 4 * 4usize.pow(lod.into()));
+        // Stand-ins show two more recursions, if there are any.
+        let levels = (lod + 2).min(5) as i32;
+        assert_eq!(mesh.triangles(), 4 * 4usize.pow(levels as u32));
         // Each split keeps half of the volume; a cube's tetrahedron is 1/3.
         let (area, volume) = area_and_volume(&mesh);
         assert!(area.length() < 1e-6);
         assert!(
-            (volume - 0.5f64.powi(lod.into()) / 3.0).abs() < 1e-6,
+            (volume - 0.5f64.powi(levels) / 3.0).abs() < 1e-6,
             "LOD {lod}: {volume}"
         );
     }

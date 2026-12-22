@@ -12,7 +12,7 @@ use crate::{
     mesh::{Mesh, View},
     now_ms,
     scene::{self, Scene},
-    terrain::{Column, SEA, Terrain},
+    terrain::{Column, SEA_METRES, Terrain},
     world::{Key, Sink, World},
 };
 
@@ -216,12 +216,12 @@ impl Sink for Discard {
 
 fn huge_column() -> Measurement {
     let terrain = Terrain::new(1);
-    let run = || Column::new(&terrain, 15, 16_375, 16_375);
+    let run = || Column::new(&terrain, 19, 262_500, 262_500);
     let (lo, hi) = run().range();
     measure(
         "huge: heights of a column",
         "samples",
-        34 * 34,
+        33 * 33,
         ((lo as u64) << 32) | hi as u64,
         || {
             black_box(run());
@@ -230,7 +230,7 @@ fn huge_column() -> Measurement {
 }
 
 fn huge_load() -> Measurement {
-    let eye = DVec3::new(524_000.0, SEA as f64 + 2000.0, 524_000.0);
+    let eye = DVec3::new(2_100_000.0, SEA_METRES + 2000.0, 2_100_000.0);
     let mut collect = Collect::default();
     let mut world = World::new(1);
     world.update(eye, 96.0, f64::INFINITY, &mut collect);
@@ -273,7 +273,7 @@ pub const GPU: &[GpuCase] = &[
         })
     },
     |app| frames(app, "huge: frame, still camera", Scene::Huge, |_| {}),
-    // 10 voxels per frame is 600 per second at 60 fps. Turning back after a
+    // 10 m per frame is 600 per second at 60 fps. Turning back after a
     // while keeps the ground alike between runs.
     |app| {
         let mut step = 0;
@@ -297,7 +297,7 @@ fn frames(
         ..Settings::default()
     });
     app.camera = Camera::default();
-    app.fly.position = DVec3::new(524_000.0, SEA as f64 + 2000.0, 524_000.0);
+    app.fly.position = DVec3::new(2_100_000.0, SEA_METRES + 2000.0, 2_100_000.0);
     (app.fly.yaw, app.fly.pitch) = (0.6, -0.25);
     let mut result = app.frame_and_wait(FRAME_SIZE);
     let items = app.stats().drawn.triangles;

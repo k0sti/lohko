@@ -13,7 +13,8 @@ Kota space ATOM, `Design/ATOM.md`.
 Both shells run the same Rust code. Cells split when nearer than *detail*
 times their size. Scenes:
 
-- `huge`: generated terrain, 2^20 voxels per side, streamed around the camera.
+- `huge`: generated terrain, 2^22 metres (4,194 km) per side with cells down to
+  ¼ metre, streamed around the camera.
   WASD flies, Space and C go up and down, Shift is faster.
 - `terrain`: a small voxel terrain, built whole.
 - `sierpinski`: a tetrahedron model standing in for its own recursive interior.
@@ -28,14 +29,23 @@ short for a LOD are left out of it. `demo/src/world.rs` streams the world as
 one ATOM tree:
 
 - An octree node is a chunk, drawn with the cells five levels below it
-  (32 per side). Chunks near the camera split into eight, down to single voxels.
+  (32 per side). Chunks near the camera split into eight, down to ¼-metre cells,
+  two levels below one metre.
+- Where a chunk stops, cells that the surface passes through would split forever.
+  Each gets a polygon model of the surface instead: two sloped triangles, cut to
+  the cell. Equal shapes share one model. A finer chunk asks the height function
+  again, so the slopes gain detail as you come closer.
+- Trees are recursive tetrahedra. Where their recursion stops, a model shows up
+  to two more levels. In chunks with cells up to four times a tree's size, trees
+  are added to the mesh as models with less recursion; farther away they vanish.
 - A chunk stays visible until all eight finer ones are ready, so the drawn
   chunks always cover the world exactly once. Loading gets 6 ms per frame,
   nearest first.
 - Merging a chunk prunes its finer cells and frees their meshes.
-- Chunk sides stay closed a few cells below the surface, which hides the steps
-  between LODs.
-- Chunks are drawn relative to the camera, as f32 is too coarse for the world.
+- Chunk sides stay closed a few cells below the surface, and chunk tops have lids
+  where the surface goes on above them. This hides the steps between LODs.
+- Chunks are drawn relative to a point near the camera, as f32 is too coarse for
+  the world. Logarithmic depth covers 10,000 km.
 
 ## Tests
 
@@ -44,7 +54,7 @@ one ATOM tree:
 
 The mesh tests check that surfaces are closed and enclose exactly the drawn
 cells, also where levels of detail meet. The world tests check that streaming
-never leaves holes or overlaps, ends in the same view in any loading order, and
+never leaves holes or overlapping chunks, ends in the same view in any loading order, and
 frees what it leaves. `e2e` also looks straight down on the huge terrain and
 fails if any pixel is uncovered. It needs a display and Chromium
 (`CHROMIUM=path`; `SOFTWARE_GL=1` for machines without a GPU).
@@ -67,6 +77,8 @@ terrain has measured 80% slower then.
 - Chunks load on the main thread, so fast flight at low altitude shows coarse
   ground until loading catches up. LODs switch without a blend.
 - The huge terrain is a heightmap: no caves or overhangs, and no edits.
+- Trees stand on heights that are multiples of 16 metres, to fit the octree. On
+  slopes this gives them steep stone bases or pits.
 - In the small scenes, a moved camera rebuilds the whole mesh.
 - Faces of different sizes meet in T-junctions, which can show as single-pixel
   specks.

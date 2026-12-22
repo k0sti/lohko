@@ -9,7 +9,7 @@ use crate::{
     now_ms,
     render::{Chunks, Drawn, Pass, Renderer},
     scene::{self, Scene},
-    terrain::{DEPTH, SEA},
+    terrain::{SEA_METRES, WORLD_METRES},
     world::World,
 };
 
@@ -18,12 +18,11 @@ pub const MAX_DEPTH: u8 = 9;
 /// Time per frame for loading terrain chunks.
 const STREAM_MS: f64 = 6.0;
 const SEED: u32 = 1;
-const WORLD_SIZE: f64 = (1u32 << DEPTH) as f64;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub scene: Scene,
-    /// Finest LOD built. The huge scene always has 20.
+    /// Finest LOD built. The huge scene has its own.
     pub depth: u8,
     /// Finest LOD drawn, except in the huge scene.
     pub max_lod: u8,
@@ -74,7 +73,7 @@ impl App {
         let mut app = Self {
             camera: Camera::default(),
             fly: Fly {
-                position: DVec3::new(524_000.0, 0.0, 524_000.0),
+                position: DVec3::new(2_100_000.0, 0.0, 2_100_000.0),
                 yaw: 0.6,
                 pitch: -0.25,
             },
@@ -125,7 +124,7 @@ impl App {
     /// Ground or water height under the flying camera.
     fn ground(&self) -> f64 {
         let p = self.fly.position;
-        self.world.terrain.height(p.x, p.z, 1.0).max(SEA as f64)
+        self.world.terrain.height(p.x, p.z, 1.0).max(SEA_METRES)
     }
 
     /// Turn by a pointer movement in pixels.
@@ -160,7 +159,7 @@ impl App {
 
     /// Move the flying camera, keeping it inside the world and above ground.
     pub fn place(&mut self, position: DVec3) {
-        self.fly.position = position.clamp(DVec3::ONE, DVec3::splat(WORLD_SIZE - 1.0));
+        self.fly.position = position.clamp(DVec3::ONE, DVec3::splat(WORLD_METRES - 1.0));
         self.fly.position.y = self.fly.position.y.max(self.ground() + 3.0);
     }
 
@@ -227,9 +226,8 @@ impl App {
             };
         }
         let eye = self.fly.position;
-        let altitude = (eye.y - self.ground()) as f32;
         Pass {
-            view_projection: self.fly.view_projection(aspect, altitude),
+            view_projection: self.fly.view_projection(aspect),
             chunks: Some(Chunks {
                 keys: &self.world.drawn,
                 eye,
@@ -281,7 +279,7 @@ impl App {
         if self.huge() {
             let p = self.fly.position;
             return format!(
-                "huge | {:.0}, {:.0} | {:.0} above ground | detail {} | {} of {} chunks, {} loading | {} triangles",
+                "huge | {:.0}, {:.0} | {:.0} m above ground | detail {} | {} of {} chunks, {} loading | {} triangles",
                 p.x,
                 p.z,
                 p.y - self.ground(),

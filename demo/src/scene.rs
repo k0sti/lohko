@@ -24,7 +24,7 @@ pub const PALETTE: [[u8; 3]; 7] = [
 ];
 
 /// Merged stand-ins larger than this are dropped instead of drawn.
-const MAX_STAND_IN_TRIANGLES: usize = 256;
+const MAX_STAND_IN_TRIANGLES: usize = 1024;
 /// A tree cell is this many levels coarser than the finest voxels.
 const TREE_LEVELS: u8 = 4;
 
@@ -68,36 +68,77 @@ impl Scene {
 /// the cube, and also its four half-size copies: the shape is octree-recursive.
 pub const TETRA: [u8; 4] = [0, 3, 5, 6];
 
-/// The whole tetrahedron, standing in for its infinitely detailed interior.
-pub fn tetrahedron() -> PolygonModel {
-    let corner = |o: u8| [0, 1, 2].map(|axis| if o >> axis & 1 == 1 { u16::MAX } else { 0 });
-    let [a, b, c, d] = TETRA.map(corner);
+/// Generator of the recursive tetrahedron, in models that stand in for it.
+pub const TREE_GENERATOR: &str = "sierpinski";
+
+/// Recursions shown by the stand-in of a node that would recurse further.
+pub const FORM_LEVELS: u8 = 2;
+
+/// The recursive tetrahedron cut off after `levels` splits, as one model.
+pub fn tetrahedron(levels: u8) -> PolygonModel {
+    fn split(origin: [u32; 3], size: u32, scale: u32, triangles: &mut Vec<[[u16; 3]; 3]>) {
+        let corner = |o: u8, size: u32| [0, 1, 2].map(|a| origin[a] + (o as u32 >> a & 1) * size);
+        if size == 1 {
+            let [a, b, c, d] =
+                TETRA.map(|o| corner(o, 1).map(|v| (v * u16::MAX as u32 / scale) as u16));
+            triangles.extend([[a, b, c], [a, d, b], [a, c, d], [b, d, c]]);
+        } else {
+            for o in TETRA {
+                split(corner(o, size / 2), size / 2, scale, triangles);
+            }
+        }
+    }
+    let mut triangles = Vec::new();
+    split([0; 3], 1 << levels, 1 << levels, &mut triangles);
     PolygonModel {
-        triangles: vec![[a, b, c], [a, d, b], [a, c, d], [b, d, c]],
-        generator: Some("sierpinski".into()),
+        triangles,
+        material: 0,
+        filled_sides: 0,
+        generator: Some(TREE_GENERATOR.into()),
+    }
+}
+
+/// Stand-ins for nodes with 0, 1 and at least 2 splits to go.
+pub struct Forms([Arc<PolygonModel>; FORM_LEVELS as usize + 1]);
+
+impl Default for Forms {
+    fn default() -> Self {
+        Self(std::array::from_fn(|levels| {
+            Arc::new(tetrahedron(levels as u8))
+        }))
+    }
+}
+
+impl Forms {
+    pub fn payload(&self, levels: u8) -> Payload {
+        Payload::Model(self.0[levels.min(FORM_LEVELS) as usize].clone())
+    }
+
+    pub fn model(&self, levels: u8) -> &PolygonModel {
+        &self.0[levels.min(FORM_LEVELS) as usize]
     }
 }
 
 /// Recursive polygon model, `levels` splits deep.
 pub fn sierpinski(levels: u8) -> Cell {
-    fn split(cell: &mut Cell, levels: u8) {
+    fn split(cell: &mut Cell, levels: u8, forms: &Forms) {
         if levels == 0 {
             return;
         }
-        let model = cell.payload.clone();
         let children = cell.subdivide(|i| {
             if TETRA.contains(&i) {
-                model.clone()
+                forms.payload(levels - 1)
             } else {
                 Payload::Empty
             }
         });
         for i in TETRA {
-            split(&mut children[i as usize], levels - 1);
+            split(&mut children[i as usize], levels - 1, forms);
         }
     }
-    let mut root = Cell::new(Payload::Model(Arc::new(tetrahedron())));
-    split(&mut root, levels);
+    let forms = Forms::default();
+    let mut root = Cell::new(forms.payload(levels));
+    split(&mut root, levels, &forms);
     root
 }
 
@@ -268,6 +309,8 @@ fn coarse(children: &[Cell; 8]) -> Payload {
     }
     Payload::Model(Arc::new(PolygonModel {
         triangles,
+        material: 0,
+        filled_sides: 0,
         generator: None,
     }))
 }

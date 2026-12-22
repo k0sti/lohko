@@ -2,7 +2,7 @@
 //! and only faces open to non-solid space within that same cut are emitted, so
 //! surfaces stay closed where levels of detail meet.
 
-use atom::{Cell, Payload};
+use atom::{Cell, Payload, PolygonModel};
 use glam::Vec3;
 
 use crate::scene::PALETTE;
@@ -52,7 +52,7 @@ pub trait Surroundings {
         false
     }
 
-    /// Brightness of a voxel, on top of the light on its faces.
+    /// Brightness of a cell, on top of the light on its faces.
     fn shade(&self, _coord: [u32; 3], _lod: u8) -> f32 {
         1.0
     }
@@ -123,17 +123,14 @@ impl Mesh {
         let material = match node.cell.payload {
             Payload::Empty => return,
             Payload::Voxel(m) => m as usize,
-            Payload::Model(_) => 0,
+            Payload::Model(ref model) => model.material as usize,
         };
         let [r, g, b] = if view.tint_lod {
             lod_color(node.lod)
         } else {
             PALETTE[material % PALETTE.len()]
         };
-        let shade = match node.cell.payload {
-            Payload::Voxel(_) => outside.shade(node.coord, node.lod),
-            _ => 1.0,
-        };
+        let shade = outside.shade(node.coord, node.lod);
         let [r, g, b] = [r, g, b].map(|c| (c as f32 * shade) as u8);
         let color = [r, g, b, 255];
         self.cells += 1;
@@ -144,17 +141,7 @@ impl Mesh {
         }
 
         if let Payload::Model(model) = &node.cell.payload {
-            for t in &model.triangles {
-                let p = t.map(|v| {
-                    Vec3::from_array([0, 1, 2].map(|a| min[a] + v[a] as f32 / 65535.0 * size))
-                });
-                let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero() * 127.0;
-                self.polygon(
-                    p.map(|p| p.to_array()),
-                    [n.x as i8, n.y as i8, n.z as i8, 0],
-                    color,
-                );
-            }
+            self.add_model(model, min, size, color);
             return;
         }
         for (d, neighbour) in around.into_iter().enumerate() {
@@ -162,6 +149,21 @@ impl Mesh {
                 continue;
             }
             self.face(node.coord, node.lod, d, neighbour, color, view);
+        }
+    }
+
+    /// Add a model in the cube of `size` with lowest corner `min`.
+    pub fn add_model(&mut self, model: &PolygonModel, min: [f32; 3], size: f32, color: [u8; 4]) {
+        for t in &model.triangles {
+            let p = t.map(|v| {
+                Vec3::from_array([0, 1, 2].map(|a| min[a] + v[a] as f32 / 65535.0 * size))
+            });
+            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero() * 127.0;
+            self.polygon(
+                p.map(|p| p.to_array()),
+                [n.x as i8, n.y as i8, n.z as i8, 0],
+                color,
+            );
         }
     }
 
@@ -293,7 +295,11 @@ impl<'a> Node<'a> {
     /// Is the side toward `d` solid? None if only in part.
     fn side(&self, d: usize, view: &View) -> Option<bool> {
         if !self.split {
-            return Some(matches!(self.cell.payload, Payload::Voxel(_)));
+            return Some(match &self.cell.payload {
+                Payload::Empty => false,
+                Payload::Voxel(_) => true,
+                Payload::Model(model) => model.filled_sides >> d & 1 == 1,
+            });
         }
         let mut parts = (0..8)
             .filter(|i| i >> (d / 2) & 1 == d & 1)

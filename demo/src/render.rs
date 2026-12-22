@@ -7,10 +7,14 @@ use glow::HasContext;
 
 use crate::{
     mesh::{Mesh, Vertex, lod_color},
-    terrain::cell_size,
+    terrain::metres,
     world::{Key, Sink},
 };
 
+/// Metres after which haze hides about two thirds.
+const HAZE: f32 = 1_500_000.0;
+/// Far limit of logarithmic depth, in metres.
+const FAR: f32 = 1e7;
 const SKY: [f32; 3] = [0.70, 0.79, 0.88];
 
 const VERTEX: &str = "
@@ -21,14 +25,20 @@ uniform mat4 view_projection;
 uniform vec4 placement; // origin and scale
 uniform vec4 tint; // colour and strength
 uniform vec4 fog; // colour and density
+uniform float log_depth; // 0 for ordinary depth
 out vec3 v_color;
 void main() {
     vec3 world = placement.xyz + position * placement.w;
     gl_Position = view_projection * vec4(world, 1.0);
+    // Logarithmic depth keeps the same relative precision at any distance. Set
+    // per vertex, it needs triangles that are small for their distance.
+    if (log_depth > 0.0) {
+        gl_Position.z = (log2(max(1e-6, 1.0 + gl_Position.w)) * log_depth - 1.0) * gl_Position.w;
+    }
     vec3 n = normal.xyz;
     float sun = max(dot(n, normalize(vec3(0.5, 0.8, 0.3))), 0.0);
     float light = dot(n, n) < 0.01 ? 1.0 : 0.42 + 0.12 * n.y + 0.55 * sun;
-    float haze = 1.0 - exp(-length(world) * fog.w);
+    float haze = 1.0 - exp(-gl_Position.w * fog.w);
     v_color = mix(mix(color.rgb, tint.rgb, tint.w) * light, fog.rgb, haze);
 }";
 
@@ -44,6 +54,7 @@ pub struct Renderer {
     placement: Option<glow::UniformLocation>,
     tint: Option<glow::UniformLocation>,
     fog: Option<glow::UniformLocation>,
+    log_depth: Option<glow::UniformLocation>,
     chunks: HashMap<Key, ChunkBuffers>,
     triangles: (glow::VertexArray, glow::Buffer),
     indices: glow::Buffer,
@@ -123,6 +134,7 @@ impl Renderer {
                 placement: gl.get_uniform_location(program, "placement"),
                 tint: gl.get_uniform_location(program, "tint"),
                 fog: gl.get_uniform_location(program, "fog"),
+                log_depth: gl.get_uniform_location(program, "log_depth"),
                 chunks: HashMap::new(),
                 gl,
                 program,
@@ -185,14 +197,20 @@ impl Renderer {
             gl.depth_func(glow::LEQUAL);
             gl.enable(glow::CULL_FACE);
             gl.use_program(Some(self.program));
-            let matrix = pass.view_projection;
+            let matrix = match &pass.chunks {
+                Some(chunks) => {
+                    let offset = chunk_base(chunks.eye) - chunks.eye;
+                    pass.view_projection * Mat4::from_translation(offset.as_vec3())
+                }
+                None => pass.view_projection,
+            };
             gl.uniform_matrix_4_f32_slice(self.view_projection.as_ref(), false, matrix.as_ref());
             gl.uniform_4_f32(self.tint.as_ref(), 0.0, 0.0, 0.0, 0.0);
-            let haze = if pass.chunks.is_some() {
-                1.0 / 90_000.0
-            } else {
-                0.0
+            let (haze, log_depth) = match pass.chunks {
+                Some(_) => (1.0 / HAZE, 2.0 / (1.0 + FAR).log2()),
+                None => (0.0, 0.0),
             };
+            gl.uniform_1_f32(self.log_depth.as_ref(), log_depth);
             gl.uniform_4_f32(self.fog.as_ref(), SKY[0], SKY[1], SKY[2], haze);
 
             let mut drawn = Drawn::default();
@@ -216,15 +234,17 @@ impl Renderer {
     unsafe fn draw_chunks(&self, matrix: Mat4, chunks: &Chunks) -> Drawn {
         let gl = &self.gl;
         let planes = side_planes(matrix);
+        let base = chunk_base(chunks.eye);
         let mut drawn = Drawn::default();
         for key in chunks.keys {
             let Some(buffers) = self.chunks.get(key) else {
                 continue;
             };
             let (lod, coord) = *key;
-            let size = cell_size(lod) as f64;
-            // Relative to the eye in f64: f32 is too coarse for this world.
-            let origin = DVec3::from_array(coord.map(|c| c as f64 * size)) - chunks.eye;
+            let size = metres(lod);
+            // f32 is too coarse for this world, so relative to a point near the
+            // eye. A round one, so that neighbours place shared corners alike.
+            let origin = DVec3::from_array(coord.map(|c| c as f64 * size)) - base;
             let (origin, size) = (origin.as_vec3(), size as f32);
             let outside = |plane: &Vec4| {
                 let normal = plane.truncate();
@@ -376,6 +396,11 @@ impl Sink for Renderer {
             }
         }
     }
+}
+
+/// Chunks are placed relative to this point, within half a kilometre of the eye.
+fn chunk_base(eye: DVec3) -> DVec3 {
+    (eye / 1024.0).round() * 1024.0
 }
 
 /// Left, right, bottom and top planes of the view, facing inward, and the near

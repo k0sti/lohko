@@ -45,7 +45,7 @@ impl Camera {
     }
 }
 
-/// Flies over the huge terrain. Positions are in voxels.
+/// Flies over the huge terrain. Positions are in metres.
 #[derive(Clone, Copy, Debug)]
 pub struct Fly {
     pub position: DVec3,
@@ -70,11 +70,10 @@ impl Fly {
         Vec3::new(cy, 0.0, -sy)
     }
 
-    /// For positions relative to the camera. `altitude` is above the ground.
-    pub fn view_projection(&self, aspect: f32, altitude: f32) -> Mat4 {
-        let near = (altitude * 0.1).clamp(0.3, 500.0);
+    /// For positions relative to the camera. Depth is left to the renderer.
+    pub fn view_projection(&self, aspect: f32) -> Mat4 {
         let up = self.right().cross(self.forward());
-        Mat4::perspective_rh_gl(1.0, aspect, near, 2e6)
+        Mat4::perspective_rh_gl(1.0, aspect, 0.1, 1e7)
             * Mat4::look_to_rh(Vec3::ZERO, self.forward(), up)
     }
 }

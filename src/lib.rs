@@ -62,6 +62,11 @@ pub enum Payload {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolygonModel {
     pub triangles: Vec<[[u16; 3]; 3]>,
+    /// Index in the caller's material table.
+    pub material: u16,
+    /// Sides where solid neighbours meet the model without a gap, so that their
+    /// faces there are hidden. Bits from low: -X, +X, -Y, +Y, -Z, +Z.
+    pub filled_sides: u8,
     /// Opaque identifier resolved by the caller.
     pub generator: Option<String>,
 }
@@ -142,6 +147,8 @@ mod tests {
     fn refinement_preserves_coarse_model_and_siblings() {
         let model = Payload::Model(Arc::new(PolygonModel {
             triangles: vec![[[0, 0, 0], [1, 0, 0], [0, 1, 0]]],
+            material: 0,
+            filled_sides: 0,
             generator: Some("hill".into()),
         }));
         let mut root = Cell::new(model.clone());

@@ -11,7 +11,10 @@ use glam::{DVec3, Vec3};
 use crate::{
     mesh::{Mesh, Surroundings, View},
     now_ms,
-    terrain::{CHUNK_CELLS, CHUNK_LEVELS, Column, DEPTH, Terrain, cell_size, child},
+    scene::PALETTE,
+    terrain::{
+        CHUNK_CELLS, CHUNK_LEVELS, Column, DEPTH, Shapes, Terrain, cell_size, child, metres,
+    },
 };
 
 /// LOD and coordinate of a chunk.
@@ -58,6 +61,7 @@ pub struct WorldStats {
 
 pub struct World {
     pub terrain: Terrain,
+    pub shapes: Shapes,
     root: Cell,
     top: Chunk,
     columns: HashMap<(u8, u32, u32), Rc<Column>>,
@@ -79,6 +83,7 @@ impl World {
     pub fn new(seed: u32) -> Self {
         Self {
             terrain: Terrain::new(seed),
+            shapes: Shapes::default(),
             root: Cell::default(),
             top: Chunk::new((0, [0; 3])),
             columns: HashMap::new(),
@@ -91,7 +96,7 @@ impl World {
         &self.root
     }
 
-    /// Choose the chunks for a viewer at `eye` (in voxels) and load missing
+    /// Choose the chunks for a viewer at `eye` (in metres) and load missing
     /// ones, most needed first, for about `budget_ms`. Cells split when nearer
     /// than `detail` times their size. An infinite budget completes the
     /// view, which then depends only on `eye` and `detail`.
@@ -151,15 +156,14 @@ impl World {
         let surface = column.may_split(coord[1] as i32 * size, size);
         // Anything else is buried or open air, and draws nothing.
         if surface {
-            let terrain = &self.terrain;
             let mut cell = &mut self.root;
             for level in (0..lod).rev() {
                 let octant = octant(coord, level);
                 let payload = cell.payload.clone();
                 cell = &mut cell.subdivide(|_| payload.clone())[octant];
             }
-            column.refine(terrain, cell, coord, lod);
-            let mesh = chunk_mesh(cell, &column, coord[1] as i32 * size);
+            column.refine(&mut self.shapes, cell, coord, lod);
+            let mesh = chunk_mesh(cell, &column, coord[1] as i32 * size, &self.shapes);
             if mesh.triangles() > 0 {
                 sink.insert(key, &mesh);
             }
@@ -196,9 +200,9 @@ fn truncate(cell: &mut Cell, levels: u8) {
     }
 }
 
-/// Distance from `eye` to the chunk, and the chunk's size, in voxels.
+/// Distance from `eye` to the chunk, and the chunk's size, in metres.
 pub fn distance((lod, coord): Key, eye: DVec3) -> (f64, f64) {
-    let size = cell_size(lod) as f64;
+    let size = metres(lod);
     let min = DVec3::from_array(coord.map(|c| c as f64 * size));
     ((eye.clamp(min, min + size) - eye).length(), size)
 }
@@ -249,7 +253,7 @@ fn remove(chunk: &Chunk, out: &mut Selection) {
         .for_each(|c| remove(c, out));
 }
 
-fn chunk_mesh(cell: &Cell, column: &Column, bottom: i32) -> Mesh {
+fn chunk_mesh(cell: &Cell, column: &Column, bottom: i32, shapes: &Shapes) -> Mesh {
     let view = View {
         eye: Vec3::ZERO,
         max_lod: CHUNK_LEVELS,
@@ -257,33 +261,49 @@ fn chunk_mesh(cell: &Cell, column: &Column, bottom: i32) -> Mesh {
         tint_lod: false,
         outlines: false,
     };
-    Mesh::build_within(cell, &view, &Ground { column, bottom })
+    let mut mesh = Mesh::build_within(cell, &view, &Ground { column, bottom });
+    // Only walls at seams are upright. Lit like level ground, they do not stand
+    // out where a pixel of them shows.
+    for vertex in mesh.vertices.iter_mut().filter(|v| v.normal[1] == 0) {
+        vertex.normal = [0, 127, 0, 0];
+    }
+
+    let size = CHUNK_CELLS as i32 * column.step;
+    let [x, z] = column.origin();
+    let (model, tree_size, trees) = column.distant_trees(shapes);
+    let [r, g, b] = PALETTE[model.material as usize];
+    for tree in trees.filter(|t| (bottom..bottom + size).contains(&t[1])) {
+        let min = [tree[0] - x, tree[1] - bottom, tree[2] - z].map(|v| v as f32 / size as f32);
+        mesh.add_model(model, min, tree_size as f32 / size as f32, [r, g, b, 255]);
+    }
+    mesh
 }
 
 struct Ground<'a> {
     column: &'a Column,
-    /// Lowest voxel height in the chunk.
+    /// Height of the chunk's lowest side.
     bottom: i32,
 }
 
 impl Surroundings for Ground<'_> {
     /// Neighbouring chunks may have another LOD, whose surface differs
     /// slightly. So sides stay closed down to a few cells below the surface,
-    /// hiding the seam.
+    /// hiding the seam. Cells on the surface bring their own walls and lids.
     fn hidden(&self, coord: [u32; 3], lod: u8, direction: usize) -> bool {
         let cells = (CHUNK_CELLS >> lod) as i32;
         let [x, y, z] = coord.map(|c| c as i32 * cells);
         let step = self.column.step;
-        let buried = self.bottom + (y + cells) * step + 4 * step;
-        let covered = |i: i32, j: i32| self.column.surface(i, j) >= buried;
+        let buried = self.bottom + (y + cells + 4) * step;
         let end = CHUNK_CELLS as i32;
-        match direction {
-            0 => (z..z + cells).all(|j| covered(-1, j)),
-            1 => (z..z + cells).all(|j| covered(end, j)),
-            4 => (x..x + cells).all(|i| covered(i, -1)),
-            5 => (x..x + cells).all(|i| covered(i, end)),
-            _ => (z..z + cells).all(|j| (x..x + cells).all(|i| covered(i, j))),
-        }
+        let (columns, rows) = match direction {
+            0 => (0..=0, z..=z + cells),
+            1 => (end..=end, z..=z + cells),
+            4 => (x..=x + cells, 0..=0),
+            5 => (x..=x + cells, end..=end),
+            _ => (x..=x + cells, z..=z + cells),
+        };
+        rows.into_iter()
+            .all(|j| columns.clone().all(|i| self.column.surface(i, j) >= buried))
     }
 
     fn shade(&self, coord: [u32; 3], lod: u8) -> f32 {

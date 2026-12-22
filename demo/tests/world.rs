@@ -1,20 +1,34 @@
 use std::collections::HashMap;
 
 use atom_demo::{
-    mesh::Mesh,
+    mesh::{Mesh, Surroundings, View},
     scene,
-    terrain::{Column, SEA, Terrain, cell_size},
+    terrain::{CHUNK_CELLS, Column, DEPTH, SEA, SEA_METRES, Shapes, Terrain, cell_size},
     world::{Key, Sink, World, distance},
 };
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 
 #[derive(Default)]
-struct Meshes(HashMap<Key, u64>);
+struct Meshes(HashMap<Key, (u64, f64)>);
+
+/// Area seen from above less that seen from below, where the root has 1.
+fn upward(mesh: &Mesh) -> f64 {
+    let point = |i: u32| Vec3::from_array(mesh.vertices[i as usize].position).as_dvec3();
+    let triangles = mesh
+        .indices
+        .chunks(3)
+        .map(|t| t.iter().map(|&i| point(i)).collect::<Vec<_>>());
+    triangles
+        .map(|t| (t[1] - t[0]).cross(t[2] - t[0]).y / 2.0)
+        .sum()
+}
 
 impl Sink for Meshes {
     fn insert(&mut self, key: Key, mesh: &Mesh) {
         assert!(
-            self.0.insert(key, mesh.checksum()).is_none(),
+            self.0
+                .insert(key, (mesh.checksum(), upward(mesh)))
+                .is_none(),
             "{key:?} loaded twice"
         );
     }
@@ -36,7 +50,7 @@ fn random() -> impl FnMut(u32) -> u32 {
 fn eye(world: &World, x: f64, z: f64, above: f64) -> DVec3 {
     DVec3::new(
         x,
-        world.terrain.height(x, z, 1.0).max(SEA as f64) + above,
+        world.terrain.height(x, z, 1.0).max(SEA_METRES) + above,
         z,
     )
 }
@@ -46,16 +60,16 @@ fn assert_covers(world: &World) {
     let volume: u128 = world
         .drawn
         .iter()
-        .map(|&(lod, _)| 1u128 << (3 * (20 - lod)))
+        .map(|&(lod, _)| 1u128 << (3 * (DEPTH - lod)))
         .sum();
-    assert_eq!(volume, 1 << 60);
+    assert_eq!(volume, 1u128 << (3 * DEPTH));
     let mut random = random();
     for _ in 0..200 {
-        let p = [random(1 << 20), random(1 << 20), random(1 << 20)];
+        let p = [random(1 << DEPTH), random(1 << DEPTH), random(1 << DEPTH)];
         let hits = world
             .drawn
             .iter()
-            .filter(|(lod, c)| p.map(|v| v >> (20 - lod)) == *c)
+            .filter(|(lod, c)| p.map(|v| v >> (DEPTH - lod)) == *c)
             .count();
         assert_eq!(hits, 1);
     }
@@ -67,14 +81,14 @@ fn coarse_ranges_bound_the_finest_surface() {
     let terrain = Terrain::new(1);
     let mut random = random();
     for _ in 0..400 {
-        let lod = random(16) as u8;
+        let lod = random(20) as u8;
         let size = cell_size(lod);
         let (x, z) = (random(1 << lod), random(1 << lod));
         let column = Column::new(&terrain, lod, x, z);
         for _ in 0..50 {
-            let at = |c: u32, r: u32| (c as i32 * size) as f64 + r as f64;
+            let at = |c: u32, r: u32| (c as i32 * size + r as i32) as f64 / 4.0;
             let fine = terrain.height(at(x, random(size as u32)), at(z, random(size as u32)), 1.0);
-            let fine = (fine as i32).max(SEA);
+            let fine = ((fine * 4.0) as i32).max(SEA);
             assert!(
                 column.may_split(fine, 1),
                 "LOD {lod} {x},{z}: {fine} outside {:?}",
@@ -88,20 +102,33 @@ fn coarse_ranges_bound_the_finest_surface() {
 fn complete_view_is_fine_near_and_coarse_far() {
     let mut world = World::new(1);
     let mut meshes = Meshes::default();
-    let eye = eye(&world, 524_000.0, 524_000.0, 40.0);
+    let eye = eye(&world, 2_100_000.0, 2_100_000.0, 40.0);
     world.update(eye, 48.0, f64::INFINITY, &mut meshes);
     assert_eq!(world.stats.pending, 0);
     assert_covers(&world);
+    // Together, chunks of all LODs show the whole world from above. Tops of
+    // chunks repeat where the surface is just above them, out of sight.
+    let area = |key: &Key| {
+        meshes
+            .0
+            .get(key)
+            .map_or(0.0, |m| m.1 / 4f64.powi(key.0.into()))
+    };
+    let area: f64 = world.drawn.iter().map(area).sum();
+    assert!(
+        (0.99..2.0).contains(&area),
+        "{area} of the world is covered"
+    );
     assert!(
         world
             .drawn
             .iter()
-            .any(|k| k.0 == 15 && meshes.0.contains_key(k))
+            .any(|k| k.0 == 19 && meshes.0.contains_key(k))
     );
     for &key in world
         .drawn
         .iter()
-        .filter(|k| k.0 < 15 && meshes.0.contains_key(k))
+        .filter(|k| k.0 < 19 && meshes.0.contains_key(k))
     {
         let (near, size) = distance(key, eye);
         assert!(near >= 1.5 * size, "{key:?} is too coarse");
@@ -113,7 +140,7 @@ fn complete_view_is_fine_near_and_coarse_far() {
 fn streaming_never_leaves_holes_and_ends_complete() {
     let mut world = World::new(1);
     let mut meshes = Meshes::default();
-    let eye = eye(&world, 300_000.0, 700_000.0, 100.0);
+    let eye = eye(&world, 1_900_000.0, 2_300_000.0, 100.0);
     let mut updates = 0;
     loop {
         world.update(eye, 40.0, 0.0, &mut meshes);
@@ -148,13 +175,82 @@ fn leaving_frees_chunks_and_cells() {
             meshes.0.len(),
         )
     };
-    let first = visit(&mut world, 524_000.0, 524_000.0);
+    let first = visit(&mut world, 2_100_000.0, 2_100_000.0);
     for i in 1..6 {
-        visit(&mut world, 524_000.0 - i as f64 * 60_000.0, 400_000.0);
+        visit(&mut world, 2_100_000.0 - i as f64 * 60_000.0, 1_900_000.0);
     }
-    let back = visit(&mut world, 524_000.0, 524_000.0);
+    let back = visit(&mut world, 2_100_000.0, 2_100_000.0);
     assert_eq!(back.0, first.0);
     assert_eq!(back.2, first.2);
     // Cells split on the way to other chunks may remain.
     assert!(back.1 < first.1 * 11 / 10, "{first:?} {back:?}");
+}
+
+/// Seen from above, the sloped surface of a chunk column covers it exactly once:
+/// cells on top of each other neither leave gaps nor repeat faces.
+#[test]
+fn surface_covers_each_column_once() {
+    struct Buried<'a>(&'a Column, i32);
+    impl Surroundings for Buried<'_> {
+        fn hidden(&self, [x, y, z]: [u32; 3], lod: u8, direction: usize) -> bool {
+            let cells = CHUNK_CELLS >> lod;
+            let top = self.1 + ((y + 1) * cells) as i32 * self.0.step;
+            let ([i, j], n) = ([x, z].map(|c| (c * cells) as i32), cells as i32);
+            // Only level ground at the chunk's top is open.
+            direction != 3
+                || [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .iter()
+                    .any(|(a, b)| self.0.is_above(i + a * n, j + b * n, top))
+        }
+    }
+    let terrain = Terrain::new(1);
+    let mut shapes = Shapes::default();
+    let mut random = random();
+    let (mut sloped, mut triangles) = (0, 0);
+    for _ in 0..150 {
+        let lod = 6 + random(14) as u8;
+        let (x, z) = (random(1 << lod), random(1 << lod));
+        let column = Column::new(&terrain, lod, x, z);
+        let size = cell_size(lod);
+        let (lo, hi) = column.range();
+        let mut area = 0.0;
+        for y in (lo - 1).div_euclid(size)..=(hi + 64).div_euclid(size) {
+            let mut root = atom::Cell::default();
+            column.refine(&mut shapes, &mut root, [x, y as u32, z], lod);
+            let view = View {
+                eye: glam::Vec3::ZERO,
+                max_lod: 5,
+                detail: 0.0,
+                tint_lod: false,
+                outlines: false,
+            };
+            let mesh = Mesh::build_within(&root, &view, &Buried(&column, y * size));
+            area += upward(&mesh);
+            // Lids at the chunk's top are for seams between LODs.
+            for t in mesh.indices.chunks(3) {
+                let [a, b, c] =
+                    [0, 1, 2].map(|i| Vec3::from_array(mesh.vertices[t[i] as usize].position));
+                let [i, j] = [0, 2].map(|axis| ((a + b + c)[axis] / 3.0 * 32.0).min(31.0) as i32);
+                let corners = [(0, 0), (1, 0), (0, 1), (1, 1)];
+                let above = corners
+                    .iter()
+                    .any(|(u, v)| column.is_above(i + u, j + v, (y + 1) * size));
+                if [a, b, c].iter().all(|p| p.y == 1.0) && above {
+                    area -= (b - a).cross(c - a).as_dvec3().y / 2.0;
+                }
+            }
+            triangles += mesh.triangles();
+            sloped += mesh
+                .vertices
+                .iter()
+                .filter(|v| v.normal[1].abs() < 126 && v.normal[1] != 0)
+                .count()
+                / 3;
+        }
+        assert!((area - 1.0).abs() < 1e-3, "LOD {lod} {x},{z}: {}", area);
+    }
+    assert!(
+        sloped * 2 > triangles,
+        "{sloped} of {triangles} triangles are sloped"
+    );
 }
