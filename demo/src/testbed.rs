@@ -244,7 +244,8 @@ pub const SCREENS: &[Screen] = &[
         title: "Worlds from files",
         text: "Kota's 3D worlds are files of an octree in pieces, each under the SHA-256 of its bytes, with a table of colours. \
             They open here as they are: every piece is checked, and a damaged file is refused as a whole.\n\
-            A world is drawn in chunks like the huge terrain. What can be seen through is apart from the rest and is drawn over it, the farthest first. \
+            A world is drawn in chunks like the huge terrain. Flat pieces are put together into large rectangles. \
+            What can be seen through is apart from the rest and is drawn over it, the farthest first. \
             Drop a .world file on the web page, or start the native window with --world.",
         views: &[
             ("A hut with a glass window", "hut look=-2.5,-0.5,4,-2.36,-0.2"),
@@ -258,6 +259,7 @@ pub const SCREENS: &[Screen] = &[
             check("Damaged worlds are refused.", world::refuses),
             check("SHA-256 gives the published values.", world::hashes),
             check("Glass is apart from the rest, and both close in what they should.", world::glass),
+            check("Flat pieces put together cover the same cells in the same colours.", world::merges),
         ],
     },
 ];

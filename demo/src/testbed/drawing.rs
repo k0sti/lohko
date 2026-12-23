@@ -247,6 +247,7 @@ pub fn stored_worlds() -> Outcome {
             clear: Link::EMPTY,
             palette: PALETTE.to_vec(),
             finest: DEPTH - CHUNK_LEVELS,
+            merge: false,
         };
         let (mut stream, mut pieces) = (Stream::new(1.0), Pieces::default());
         let eye = DVec3::new(0.1, 0.3, 0.1);

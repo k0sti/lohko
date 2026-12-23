@@ -16,6 +16,9 @@ use crate::{
 const HAZE: f32 = 1_500_000.0;
 /// Far limit of logarithmic depth, in metres.
 const FAR: f32 = 1e7;
+/// Roots up to this many metres get ordinary depth, which is exact within large
+/// triangles too.
+pub const EXACT: f64 = 1024.0;
 const SKY: [f32; 3] = [0.70, 0.79, 0.88];
 
 const VERTEX: &str = "
@@ -26,13 +29,13 @@ uniform ivec3 shift; // of the cells, for aprons
 uniform bool clear; // see-through patches
 uint bits(uint word, int at, int count) { return (word >> at) & ((1u << count) - 1u); }
 // As `corner` in patch.rs.
-ivec3 corner(ivec3 cell, int side, int k) {
+ivec3 corner(ivec3 cell, int side, int k, ivec2 wide) {
     int axis = side >> 1;
     bool positive = (side & 1) == 1;
     k = positive ? k : 3 - k;
     cell[axis] += positive ? 1 : 0;
-    cell[(axis + 1) % 3] += (k == 1 || k == 2) ? 1 : 0;
-    cell[(axis + 2) % 3] += k >= 2 ? 1 : 0;
+    cell[(axis + 1) % 3] += (k == 1 || k == 2) ? wide.x : 0;
+    cell[(axis + 2) % 3] += k >= 2 ? wide.y : 0;
     return cell;
 }
 vec3 steps(uint by) { return vec3(ivec3(bits(by, 0, 7), bits(by, 7, 7), bits(by, 14, 7)) - STEPS); }
@@ -59,8 +62,17 @@ void unpack(out vec3 position, out vec3 normal, out vec4 color, out vec2 edge_uv
     if (bits(words.x, 18, 1) == 1u) {
         int edge = int(bits(c, 0, 2));
         int down = int(bits(c, 2, 3));
+        ivec2 wide = ivec2(bits(c, 11, 5), bits(c, 16, 5)) + 1;
+        if (down == 7) {
+            position = moved(corner(cell, side, k, wide), a);
+            edge_uv = vec2(k == 1 || k == 2, k >= 2) * vec2(wide);
+            normal = vec3(0.0);
+            normal[side >> 1] = (side & 1) == 1 ? 1.0 : -1.0;
+            position /= CELLS * float(STEPS);
+            return;
+        }
         bool second = (k == 1 || k == 2) != flag;
-        position = moved(corner(cell, side, (edge + (second ? 1 : 0)) & 3), second ? b : a);
+        position = moved(corner(cell, side, (edge + (second ? 1 : 0)) & 3, wide), second ? b : a);
         if (k >= 2) {
             float height = float(int(bits(c, 5, 6)) * STEPS);
             position[down >> 1] += (down & 1) == 1 ? height : -height;
@@ -68,8 +80,10 @@ void unpack(out vec3 position, out vec3 normal, out vec4 color, out vec2 edge_uv
         // Lit like the side it hangs from, so that no seam stands out.
         normal = normalize(steps(d) + vec3(0.0, 1e-3, 0.0));
     } else {
-        vec3 p[4] = vec3[4](moved(corner(cell, side, 0), a), moved(corner(cell, side, 1), b),
-                            moved(corner(cell, side, 2), c), moved(corner(cell, side, 3), d));
+        const ivec2 ONE = ivec2(1);
+        vec3 p[4] = vec3[4](
+            moved(corner(cell, side, 0, ONE), a), moved(corner(cell, side, 1, ONE), b),
+            moved(corner(cell, side, 2, ONE), c), moved(corner(cell, side, 3, ONE), d));
         int first = flag ? 1 : 0;
         int at = (first + k) & 3;
         position = p[at];
@@ -98,7 +112,7 @@ uniform vec4 tint; // colour and strength
 uniform vec4 fog; // colour and density
 uniform float log_depth; // 0 for ordinary depth
 out vec4 v_color;
-out vec2 v_edge; // 0 or 1 on the edges of a cell's side
+out vec2 v_edge; // whole on the edges of cells
 // Patches and meshes share edges.
 invariant gl_Position;
 void main() {
@@ -143,7 +157,7 @@ out vec4 fragment;
 void main() {
     // Lines a pixel or so wide, until cells get too small for them.
     vec2 pixel = max(fwidth(v_edge), vec2(1e-6));
-    vec2 away = min(v_edge, 1.0 - v_edge) / pixel;
+    vec2 away = (0.5 - abs(fract(v_edge) - 0.5)) / pixel;
     float line = 1.0 - smoothstep(0.5, 1.5, min(away.x, away.y));
     float seen = 1.0 - smoothstep(0.15, 0.4, max(pixel.x, pixel.y));
     fragment = vec4(v_color.rgb * (1.0 - 0.6 * line * seen * edges), v_color.a);
@@ -200,11 +214,12 @@ impl Program {
         }
     }
 
-    pub(crate) unsafe fn start(&self, gl: &glow::Context, matrix: Mat4, chunks: bool) {
-        let (haze, log_depth) = if chunks {
-            (1.0 / HAZE, 2.0 / (1.0 + FAR).log2())
-        } else {
-            (0.0, 0.0)
+    /// `size` is that of the root of the chunks, if any.
+    pub(crate) unsafe fn start(&self, gl: &glow::Context, matrix: Mat4, size: Option<f64>) {
+        let (haze, log_depth) = match size {
+            Some(size) if size > EXACT => (1.0 / HAZE, 2.0 / (1.0 + FAR).log2()),
+            Some(_) => (1.0 / HAZE, 0.0),
+            None => (0.0, 0.0),
         };
         unsafe {
             gl.use_program(Some(self.program));
@@ -433,7 +448,8 @@ impl Renderer {
                 }
                 None => pass.view_projection,
             };
-            self.program.start(gl, matrix, pass.chunks.is_some());
+            let size = pass.chunks.as_ref().map(|c| c.size);
+            self.program.start(gl, matrix, size);
 
             let mut drawn = Drawn::default();
             if let Some(chunks) = &pass.chunks {
@@ -492,7 +508,7 @@ impl Renderer {
         };
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            self.patches.start(gl, matrix, true);
+            self.patches.start(gl, matrix, Some(chunks.size));
             let shown = |on: bool| if on { 1.0 } else { 0.0 };
             gl.uniform_1_f32(self.patches.edges.as_ref(), shown(chunks.edges));
             gl.uniform_1_f32(self.patches.smoothness.as_ref(), chunks.smooth);
@@ -542,7 +558,7 @@ impl Renderer {
             gl.disable(glow::POLYGON_OFFSET_FILL);
         }
         if chunks.plants {
-            let plants = unsafe { self.plants.draw(gl, matrix, &visible) };
+            let plants = unsafe { self.plants.draw(gl, matrix, chunks.size, &visible) };
             drawn.triangles += plants.triangles;
             drawn.plants = plants.plants;
         }
@@ -559,7 +575,7 @@ impl Renderer {
         placed.sort_by(|a, b| far(&b.1).total_cmp(&far(&a.1)));
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            self.patches.start(gl, matrix, true);
+            self.patches.start(gl, matrix, Some(chunks.size));
             gl.uniform_1_i32(self.patches.clear.as_ref(), 1);
             gl.uniform_3_i32(self.patches.shift.as_ref(), 0, 0, 0);
             gl.enable(glow::BLEND);

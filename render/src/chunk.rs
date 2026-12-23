@@ -34,6 +34,15 @@ pub struct Shape {
     pub lids: Vec<Patch>,
 }
 
+impl Shape {
+    /// See [`patch::merge`].
+    pub fn merge(&mut self) {
+        patch::merge(&mut self.surface);
+        self.aprons.iter_mut().for_each(patch::merge);
+        patch::merge(&mut self.lids);
+    }
+}
+
 impl From<Shape> for Mesh {
     fn from(shape: Shape) -> Self {
         let mut patches = shape.surface;
