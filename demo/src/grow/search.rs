@@ -106,7 +106,10 @@ impl Wanted {
     }
 
     pub fn recipe(self, seed: u32) -> Recipe {
-        Recipe::from_seed(self.kind(), seed, self.limits())
+        Recipe {
+            like: self.name(),
+            ..Recipe::from_seed(self.kind(), seed, self.limits())
+        }
     }
 }
 

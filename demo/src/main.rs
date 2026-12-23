@@ -11,6 +11,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(not(target_arch = "wasm32"))]
 mod cards;
 #[cfg(not(target_arch = "wasm32"))]
+mod forms;
+#[cfg(not(target_arch = "wasm32"))]
 mod guide;
 #[cfg(not(target_arch = "wasm32"))]
 mod panel;
@@ -31,6 +33,7 @@ mod native {
     use atom_demo::{
         app::{App, Settings},
         bench::{self, Measurement},
+        grow::recipe::Recipe,
         now_ms,
         params::TABLE,
         scene::Scene,
@@ -60,11 +63,12 @@ mod native {
     const HELP: &str = "\
 ATOM demo. Without options, opens a window.
 
-  --scene NAME        terrain, sierpinski, world, shapes or huge (default)
+  --scene NAME        terrain, sierpinski, world, shapes, form or huge (default)
   --depth N           finest LOD built, 1-9 (default 7)
   --lod N             finest LOD drawn (default: depth)
   --detail N          split cells nearer than N cell sizes; 0 = all (default 96)
   --set KEY=VALUE     change a parameter of the huge scene; may repeat
+  --form TEXT         show a grown form: LIKE:SEED,KEY=VALUE,... as the panel gives it
   --tint              colour by LOD
   --outlines          show the edges of cells
   --smooth N          0 for plain voxels to 1 for dual contouring (default 1)
@@ -81,13 +85,17 @@ ATOM demo. Without options, opens a window.
   --bench-cpu         run those that need no display and exit
   --json FILE         also write benchmark results as JSON
 
-Keys: 1-5 scene, Up/Down LOD, Left/Right detail, T tint, O cell edges,
+Keys: 1-6 scene, Up/Down LOD, Left/Right detail, T tint, O cell edges,
 V voxels or smooth, P plants, L walls between LODs, R spin, Esc quit. Drag turns, wheel zooms. In the huge scene WASD flies,
-Space and C go up and down, Shift is faster; speed grows with altitude.
+Space and C go up and down, Shift is faster; speed grows with altitude. In the others they move
+the point that the camera turns around.
 F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its screens),
 F3 the generator as a flow of functions, G goes to the ground.";
 
-    use crate::panel::{self, Panel};
+    use crate::{
+        forms,
+        panel::{self, Panel},
+    };
 
     #[derive(Default)]
     struct Options {
@@ -137,6 +145,10 @@ F3 the generator as a flow of functions, G goes to the ground.";
                         let value = value()?;
                         let (key, value) = value.split_once('=').ok_or("--set needs KEY=VALUE")?;
                         options.settings.params.set_by_key(key, value.parse()?)?;
+                    }
+                    "--form" => {
+                        options.settings.scene = Scene::Form;
+                        options.settings.recipe = Recipe::parse(&value()?)?;
                     }
                     "--tint" => options.settings.tint_lod = true,
                     "--outlines" => options.settings.outlines = true,
@@ -263,10 +275,16 @@ F3 the generator as a flow of functions, G goes to the ground.";
     }
 
     /// Checks of the native app alone.
-    const OWN: &[Check] = &[Check {
-        says: "Bars of the spectrum follow the pointer in the native window.",
-        run: panel::bars_follow_the_pointer,
-    }];
+    const OWN: &[Check] = &[
+        Check {
+            says: "Bars of the spectrum follow the pointer in the native window.",
+            run: panel::bars_follow_the_pointer,
+        },
+        Check {
+            says: "The native panel grows, changes and searches for forms.",
+            run: forms::panel_grows_forms,
+        },
+    ];
 
     /// Run the testbed: checks on threads, and meanwhile pictures on this one. Leaves
     /// `N.png`, `N.rgba` and `native.json` in the folder.
@@ -450,6 +468,7 @@ F3 the generator as a flow of functions, G goes to the ground.";
                 KeyCode::Digit3 => s.scene = Scene::World,
                 KeyCode::Digit4 => s.scene = Scene::Huge,
                 KeyCode::Digit5 => s.scene = Scene::Shapes,
+                KeyCode::Digit6 => s.scene = Scene::Form,
                 KeyCode::ArrowUp => s.max_lod += 1,
                 KeyCode::ArrowDown => s.max_lod = s.max_lod.saturating_sub(1),
                 KeyCode::ArrowRight => s.detail += 8.0,

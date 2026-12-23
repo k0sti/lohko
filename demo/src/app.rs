@@ -7,6 +7,11 @@ use crate::{
     camera::{Camera, Fly},
     contour,
     flow::Line,
+    grow::{
+        self,
+        local::{Local, Pace},
+        recipe::Recipe,
+    },
     landscape::START,
     mesh::View,
     now_ms,
@@ -43,6 +48,8 @@ pub struct Settings {
     pub walls: bool,
     /// Of the huge scene.
     pub params: Params,
+    /// Of the form scene.
+    pub recipe: Recipe,
 }
 
 /// Chunks split closer than one chunk size at 32.
@@ -61,6 +68,7 @@ impl Default for Settings {
             plants: true,
             walls: true,
             params: Params::default(),
+            recipe: Recipe::default(),
         }
     }
 }
@@ -80,6 +88,8 @@ pub struct App {
     pub fly: Fly,
     pub renderer: Renderer,
     pub world: World,
+    /// What the form scene shows.
+    pub local: Local,
     settings: Settings,
     tree: Octree,
     root: Link,
@@ -90,7 +100,7 @@ pub struct App {
 impl App {
     pub fn new(gl: glow::Context, settings: Settings) -> Result<Self, String> {
         let mut app = Self {
-            camera: Camera::default(),
+            camera: settings.scene.camera(),
             fly: Fly {
                 position: DVec3::new(START[0], 0.0, START[1]),
                 yaw: 1.5,
@@ -98,6 +108,7 @@ impl App {
             },
             renderer: Renderer::new(gl)?,
             world: World::new(&settings.params),
+            local: Local::new(settings.recipe),
             settings,
             tree: Octree::new(Symmetry::None),
             root: Link::EMPTY,
@@ -123,6 +134,12 @@ impl App {
         new.max_lod = new.max_lod.min(new.depth);
         new.smooth = new.smooth.clamp(0.0, 1.0);
         let old = std::mem::replace(&mut self.settings, new);
+        if old.scene != new.scene {
+            self.camera = new.scene.camera();
+        }
+        if old.recipe != new.recipe {
+            self.local = Local::new(new.recipe);
+        }
         if (old.scene, old.depth) != (new.scene, new.depth) {
             self.build_scene();
         }
@@ -137,6 +154,26 @@ impl App {
             std::mem::replace(&mut self.world, World::new(&new.params)).clear(&mut self.renderer);
             self.fly.position.y = self.ground() + above;
         }
+    }
+
+    /// Grow the form of the form scene: `step`, `run` step by step, `pause`, `finish` at
+    /// once, or `reset` to a single cell. False if there is no such thing to do.
+    pub fn grow(&mut self, what: &str) -> bool {
+        let local = &mut self.local;
+        match what {
+            "step" => local.step(),
+            "run" => {
+                if local.grown() {
+                    local.reset();
+                }
+                local.pace = Pace::Steady;
+            }
+            "pause" => local.pace = Pace::Paused,
+            "finish" => local.pace = Pace::Fast,
+            "reset" => local.reset(),
+            _ => return false,
+        }
+        true
     }
 
     /// Put the flying camera down where it is, looking ahead.
@@ -191,9 +228,21 @@ impl App {
         }
     }
 
-    /// Fly right, up and forward for some seconds. Speed grows with altitude.
+    /// Fly right, up and forward for some seconds. Speed grows with altitude. In the
+    /// small scenes the point that the camera turns around moves.
     pub fn travel(&mut self, direction: Vec3, seconds: f32) {
-        if !self.huge() || direction == Vec3::ZERO {
+        if direction == Vec3::ZERO {
+            return;
+        }
+        if !self.huge() {
+            let ahead = (self.camera.target - self.camera.eye()).normalize();
+            let right = ahead.cross(Vec3::Y).normalize();
+            // Forward stays level, as up and down have keys of their own.
+            let forward = Vec3::Y.cross(right);
+            let by = right * direction.x + Vec3::Y * direction.y + forward * direction.z;
+            let speed = 0.4 * self.camera.distance * seconds;
+            let target = self.camera.target + by * speed;
+            self.camera.target = target.clamp(Vec3::ZERO, Vec3::ONE);
             return;
         }
         let altitude = (self.fly.position.y - self.ground()).max(0.0);
@@ -244,9 +293,30 @@ impl App {
         let fresh = self.meshed_eye.is_some_and(|old| {
             self.settings.detail <= 0.0 || old.distance(eye) < 0.02 * self.camera.distance
         });
-        if !fresh {
-            self.remesh();
+        if self.settings.scene == Scene::Form {
+            if !fresh {
+                let Settings {
+                    detail,
+                    max_lod,
+                    smooth,
+                    ..
+                } = self.settings;
+                self.local.aim(eye, detail, max_lod, smooth > 0.0);
+            }
+            let start = now_ms();
+            let changed = self.local.work(budget_ms);
+            if changed {
+                self.stats.build_ms = now_ms() - start;
+                let tree = self.local.tree().0;
+                self.stats.nodes = (tree.len(), tree.bytes());
+            }
+            if !(changed || !fresh && self.local.complete()) {
+                return;
+            }
+        } else if fresh {
+            return;
         }
+        self.remesh();
     }
 
     pub fn remesh(&mut self) {
@@ -260,11 +330,20 @@ impl App {
             smooth,
             ..
         } = self.settings;
+        let (tree, root, palette, detail, max_lod): (_, _, &[[u8; 3]], _, _) =
+            match self.settings.scene {
+                Scene::Form => {
+                    let (tree, root) = self.local.tree();
+                    // It has only the cells that should be drawn.
+                    (tree, root, &grow::PALETTE, 0.0, grow::DEEPEST)
+                }
+                _ => (&self.tree, self.root, &PALETTE, detail, max_lod),
+            };
         let mesh = contour::build(
-            &self.tree,
-            self.root,
+            tree,
+            root,
             &View {
-                palette: &PALETTE,
+                palette,
                 eye,
                 max_lod,
                 detail,
@@ -367,6 +446,19 @@ impl App {
                 self.world.land.ground.tree.len(),
                 self.world.land.ground.tree.bytes() as f64 / 1e6,
                 self.renderer.chunk_bytes() as f64 / 1e6,
+            );
+        }
+        if set.scene == Scene::Form {
+            return format!(
+                "form | {} | detail {}, cells down to 1/{} | {} cells drawn | {} triangles | {} nodes, {:.1} kB | mesh {:.1} ms",
+                self.local.status(),
+                set.detail,
+                1u32 << set.max_lod,
+                s.drawn_cells,
+                s.drawn.triangles,
+                s.nodes.0,
+                s.nodes.1 as f64 / 1e3,
+                s.mesh_ms,
             );
         }
         format!(

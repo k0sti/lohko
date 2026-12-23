@@ -11,6 +11,8 @@
 //! each other through the parent they share.
 
 pub mod branching;
+pub mod local;
+pub mod picture;
 pub mod recipe;
 pub mod search;
 pub mod table;
@@ -325,7 +327,8 @@ impl<R: Rule> Form<R> {
         }
         let first = node.children as usize;
         let parts = std::array::from_fn(|i| self.fold_at(first + i, cell.child(i), depth, join));
-        join(cell, Shown::Parts(parts))
+        let look = self.rule.look(&node.value, cell);
+        join(cell, Shown::Parts(parts, material(look)))
     }
 
     fn fold_below<T>(
@@ -343,13 +346,14 @@ impl<R: Rule> Form<R> {
             let cell = cell.child(i);
             self.fold_below(&self.below(value, cell), cell, depth, join)
         });
-        join(cell, Shown::Parts(parts))
+        join(cell, Shown::Parts(parts, material(look)))
     }
 }
 
 enum Shown<T> {
     Whole(Option<u16>),
-    Parts([T; 8]),
+    /// And what it would be as a whole.
+    Parts([T; 8], Option<u16>),
 }
 
 fn material(look: Look) -> Option<u16> {
@@ -367,8 +371,16 @@ pub trait Grows {
     fn steps(&self) -> u32;
     /// Cells kept.
     fn cells(&self) -> usize;
-    /// As an octree with cells down to `depth`.
-    fn tree(&self, depth: u8) -> (Octree, Link);
+    /// What is in a cell, with cells down to `depth`, put in an octree. The cell must
+    /// not be below the form depth.
+    /// `smooth` gives the finest a surface, from cells half their size.
+    fn part(&self, cell: Cell, depth: u8, smooth: bool, tree: &mut Octree) -> Link;
+    /// All of it.
+    fn tree(&self, depth: u8) -> (Octree, Link) {
+        let mut tree = Octree::new(Symmetry::None);
+        let root = self.part(Cell::ROOT, depth, false, &mut tree);
+        (tree, root)
+    }
     /// As voxels.
     fn grid(&self, depth: u8) -> Grid;
 }
@@ -390,14 +402,39 @@ impl<R: Rule> Grows for Form<R> {
         self.len()
     }
 
-    fn tree(&self, depth: u8) -> (Octree, Link) {
-        let mut tree = Octree::new(Symmetry::None);
-        let root = self.fold(depth, &mut |_, shown| match shown {
+    fn part(&self, cell: Cell, depth: u8, smooth: bool, tree: &mut Octree) -> Link {
+        debug_assert!(cell.depth <= self.form_depth);
+        let (mut id, mut above) = (0, Cell::ROOT);
+        for level in (0..cell.depth).rev() {
+            let node = &self.nodes[id];
+            if node.children == 0 {
+                let look = self.rule.look(&node.value, above);
+                return material(look).map_or(Link::EMPTY, |m| tree.solid(m));
+            }
+            let octant = (0..3).map(|a| ((cell.at[a] >> level & 1) as usize) << a);
+            let octant = octant.sum();
+            (id, above) = (node.children as usize + octant, above.child(octant));
+        }
+        let made = (depth + smooth as u8).min(DEEPEST);
+        self.fold_at(id, cell, made, &mut |cell, shown| match shown {
             Shown::Whole(None) => Link::EMPTY,
             Shown::Whole(Some(material)) => tree.solid(material),
-            Shown::Parts(parts) => tree.branch(parts),
-        });
-        (tree, root)
+            // Something thin inside, too little to take a shape from.
+            Shown::Parts(parts, Some(material))
+                if cell.depth == depth
+                    && parts.iter().filter(|p| **p != Link::EMPTY).count() < 4 =>
+            {
+                tree.solid(material)
+            }
+            Shown::Parts(parts, _) => {
+                let whole = tree.branch(parts);
+                if cell.depth == depth {
+                    tree.truncate(whole, 0)
+                } else {
+                    whole
+                }
+            }
+        })
     }
 
     fn grid(&self, depth: u8) -> Grid {

@@ -1,7 +1,12 @@
 //! What a form grows from: a kind of rule, a seed, and numbers that the seed draws
 //! but anyone may change. The panels and scripts take them from the tables here.
 
-use super::{Form, Grows, branching::Branching, table::Table};
+use super::{
+    Form, Grows,
+    branching::Branching,
+    search::{Measures, PRESETS, Wanted},
+    table::Table,
+};
 use crate::{
     landscape::hash,
     params::{Info, info},
@@ -80,6 +85,7 @@ const KNOB_COUNT: usize = Knob::Patches as usize + 1;
 const BRANCHES: &str = "Branches";
 const LEAVES: &str = "Leaves";
 const RULE: &str = "Rule";
+const GROWTH: &str = "Growth";
 
 #[rustfmt::skip]
 pub const GENES: [Info<usize>; GENE_COUNT] = [
@@ -118,6 +124,26 @@ pub const KNOBS: [Info<usize>; KNOB_COUNT] = [
     info((Knob::Patches as usize, "patches"), RULE, ("Colour level", "Cells below it have their parent's colour."), [1.0, 6.0, 1.0, 3.0]),
 ];
 
+/// Numbers that both kinds have, and no seed draws.
+#[rustfmt::skip]
+pub const COMMON: [Info<usize>; 3] = [
+    info((0, "individual"), GROWTH, ("Individual", "Another plant of the same kind: the same numbers, other chances."), [0.0, 999.0, 1.0, 0.0]),
+    info((1, "steps"), GROWTH, ("Steps", "It grows for this many, or until nothing changes."), [0.0, 100.0, 1.0, Recipe::STEPS as f64]),
+    info((2, "form-depth"), GROWTH, ("Form depth", "Children are heard down to this level. Cells below it only listen, and do not change the shape."), [3.0, 6.0, 1.0, Recipe::FORM_DEPTH as f64]),
+];
+
+/// What seeds can be drawn as: something that is looked for, or anything that a kind of
+/// rule can make.
+pub const LIKES: [&str; 7] = [
+    "tree",
+    "conifer",
+    "bush",
+    "grass",
+    "artificial",
+    "branching",
+    "table",
+];
+
 const MOST: usize = GENE_COUNT;
 
 /// A number's key, and the least and most that it is drawn as.
@@ -126,6 +152,8 @@ pub type Limit = (&'static str, f64, f64);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Recipe {
     pub kind: Kind,
+    /// One of [`LIKES`].
+    pub like: &'static str,
     /// Draws the numbers, and the table of a table rule.
     pub seed: u32,
     /// Another plant of the same kind: the same numbers, other chances.
@@ -133,12 +161,13 @@ pub struct Recipe {
     pub form_depth: u8,
     pub steps: u32,
     /// The first of these, as many as the kind has.
-    values: [f64; MOST],
+    pub(super) values: [f64; MOST],
 }
 
 impl Default for Recipe {
     fn default() -> Self {
-        Self::usual(Kind::default())
+        let (_, wanted, seed) = PRESETS[0];
+        wanted.recipe(seed)
     }
 }
 
@@ -154,6 +183,7 @@ impl Recipe {
         }
         Self {
             kind,
+            like: kind.name(),
             seed: 0,
             individual: 0,
             form_depth: Self::FORM_DEPTH,
@@ -178,6 +208,59 @@ impl Recipe {
         recipe
     }
 
+    /// By one of [`LIKES`].
+    pub fn drawn(like: &str, seed: u32) -> Option<Self> {
+        match Wanted::from_name(like) {
+            Some(wanted) => Some(wanted.recipe(seed)),
+            None => Some(Self::from_seed(Kind::from_name(like)?, seed, &[])),
+        }
+    }
+
+    /// As one word: `LIKE:SEED`, then `,KEY=VALUE` for all that the seed did not draw.
+    pub fn text(&self) -> String {
+        let drawn = Self::drawn(self.like, self.seed).expect("one of the likes");
+        let mut text = format!("{}:{}", self.like, self.seed);
+        for key in self.numbers().map(|i| i.key) {
+            let value = self.get(key).expect("its own number");
+            if Some(value) != drawn.get(key) {
+                text += &format!(",{key}={}", (value * 1e3).round() / 1e3);
+            }
+        }
+        text
+    }
+
+    /// The other way around.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut words = text.split(',');
+        let first = words.next().unwrap_or_default();
+        let (like, seed) = first.split_once(':').ok_or("a form is LIKE:SEED")?;
+        let number = |v: &str| v.parse::<f64>().map_err(|e| format!("{v}: {e}"));
+        let seed = seed.parse().map_err(|e| format!("seed {seed}: {e}"))?;
+        let mut recipe = Self::drawn(like, seed)
+            .ok_or_else(|| format!("no {like}: try {}", LIKES.join(", ")))?;
+        for word in words {
+            let (key, value) = word.split_once('=').ok_or("changes are KEY=VALUE")?;
+            recipe.set(key, number(value)?)?;
+        }
+        Ok(recipe)
+    }
+
+    /// All that can be set.
+    pub fn numbers(&self) -> impl Iterator<Item = &'static Info<usize>> {
+        COMMON.iter().chain(self.kind.table())
+    }
+
+    /// How much a form is like what it was drawn as. Without limits, the best of what
+    /// the kind is searched for.
+    pub fn score(&self, measures: &Measures) -> f32 {
+        let wanted = Wanted::from_name(self.like);
+        let any = Wanted::ALL.into_iter().filter(|w| match wanted {
+            Some(wanted) => *w == wanted,
+            None => w.kind() == self.kind,
+        });
+        any.map(|w| measures.score(w)).fold(0.0, f32::max)
+    }
+
     pub fn gene(&self, gene: Gene) -> f32 {
         debug_assert_eq!(self.kind, Kind::Branching);
         self.values[gene as usize] as f32
@@ -189,18 +272,29 @@ impl Recipe {
     }
 
     pub fn get(&self, key: &str) -> Option<f64> {
-        let info = self.kind.table().iter().find(|i| i.key == key)?;
-        Some(self.values[info.param])
+        let info = self.numbers().find(|i| i.key == key)?;
+        Some(match key {
+            "individual" => self.individual as f64,
+            "steps" => self.steps as f64,
+            "form-depth" => self.form_depth as f64,
+            _ => self.values[info.param],
+        })
     }
 
     /// Set a number to the nearest allowed value.
     pub fn set(&mut self, key: &str, value: f64) -> Result<(), String> {
-        let info = self.kind.table().iter().find(|i| i.key == key);
+        let info = self.numbers().find(|i| i.key == key);
         let info = info.ok_or_else(|| format!("no {key} in a {} rule", self.kind.name()))?;
         if !(info.min..=info.max).contains(&value) {
             return Err(format!("{key} must be {} to {}", info.min, info.max));
         }
-        self.values[info.param] = info.nearest(value);
+        let value = info.nearest(value);
+        match key {
+            "individual" => self.individual = value as u32,
+            "steps" => self.steps = value as u32,
+            "form-depth" => self.form_depth = value as u8,
+            _ => self.values[info.param] = value,
+        }
         Ok(())
     }
 
@@ -220,15 +314,24 @@ impl Recipe {
     }
 }
 
-/// Both kinds and their numbers for a user interface, as JSON.
+/// What a user interface needs, as JSON: likes with their kind, numbers of each kind,
+/// and presets with their text.
 pub fn json() -> String {
-    let kinds = Kind::ALL.map(|kind| {
-        let numbers: Vec<_> = kind.table().iter().map(|i| i.json(i.group)).collect();
-        format!(
-            "{{\"kind\":{:?},\"numbers\":[{}]}}",
-            kind.name(),
-            numbers.join(",")
-        )
+    let likes = LIKES.map(|like| {
+        let kind = Recipe::drawn(like, 0).expect("one of the likes").kind;
+        format!("[{like:?},{:?}]", kind.name())
     });
-    format!("[{}]", kinds.join(","))
+    let numbers = Kind::ALL.map(|kind| {
+        let all = COMMON.iter().chain(kind.table());
+        let numbers: Vec<_> = all.map(|i| i.json(i.group)).collect();
+        format!("{:?}:[{}]", kind.name(), numbers.join(","))
+    });
+    let presets =
+        PRESETS.map(|(name, wanted, seed)| format!("[{name:?},{:?}]", wanted.recipe(seed).text()));
+    format!(
+        "{{\"likes\":[{}],\"numbers\":{{{}}},\"presets\":[{}]}}",
+        likes.join(","),
+        numbers.join(","),
+        presets.join(",")
+    )
 }

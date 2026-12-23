@@ -142,12 +142,57 @@ async function controls() {
   check((await state())[1] === 1, "a double click resets it");
   await page.click("#stop");
 
+  // A grown form: step by step, by number, by text, and from a search.
+  await page.selectOption("#scene", "form");
+  const form = () => page.evaluate(() => (window as any).atom.demo.status().split(" | ").slice(1, 5));
+  const shows = (part: string) => page.waitForFunction((part) => (window as any).atom.demo.status().includes(part), part);
+  await shows("score");
+  await page.click('[data-grow="reset"]');
+  const [, start] = await form();
+  await page.click('[data-grow="step"]');
+  const [, stepped] = await form();
+  check(start.startsWith("step 0 of") && stepped.startsWith("step 1 of"), `a form grows step by step (${start}, then ${stepped})`);
+  await page.click('[data-grow="run"]');
+  await page.waitForTimeout(600);
+  await page.click('[data-grow="pause"]');
+  const [, ran] = await form();
+  await page.waitForTimeout(300);
+  check(+ran.split(" ")[1] > 1 && (await form())[1] === ran, `it runs until paused (${ran})`);
+  await page.locator("#form-shade").evaluate((input: HTMLInputElement) => {
+    input.value = "0.8";
+    input.dispatchEvent(new Event("change"));
+  });
+  const text = () => page.locator("#form-text").inputValue();
+  check((await text()) === "tree:4539,shade=0.8", `a number changes the form (${await text()})`);
+  await page.fill("#form-text", "oak:1");
+  await page.press("#form-text", "Enter");
+  check(await page.locator("#form-problem").isVisible(), "a wrong text says what is wrong");
+  await page.fill("#form-text", "grass:22");
+  await page.press("#form-text", "Enter");
+  check((await form())[0] === "grass:22" && !(await page.locator("#form-problem").isVisible()), "a form can be written");
+  await page.click("#form-keep");
+  check((await page.locator("#favourites .row").count()) === 1, "and kept");
+  await page.click("#search summary");
+  await page.click("#search-go");
+  await page.waitForFunction(() => document.querySelectorAll("#found button").length >= 6);
+  await page.click("#search-go");
+  const found = page.locator("#found button").first();
+  const title = (await found.getAttribute("title"))!;
+  await found.click();
+  check(title.startsWith(`${(await form())[0]}, score`), `a search finds others (${title})`);
+  await page.fill("#form-text", "tree:3122");
+  await page.press("#form-text", "Enter");
+  await shows("score");
+  await page.waitForTimeout(1000);
+  await page.screenshot({ path: join(folder, "form.png") });
+  await page.selectOption("#scene", "huge");
+
   // The testbed sets up its pictures, and the panel follows.
   await page.click("#testbed");
-  const title = () => page.locator("#guide h2").textContent();
+  const heading = () => page.locator("#guide h2").textContent();
   // Through all, as each must open.
   for (const _ of await page.evaluate(() => (window as any).atom.screens)) await page.click("#next");
-  while ((await title()) !== "The terrain spectrum") await page.click("#next");
+  while ((await heading()) !== "The terrain spectrum") await page.click("#next");
   await page.click("#check");
   await page.waitForFunction(() => document.querySelectorAll("#checks .ok").length === 4);
   const second = page.locator("#views button").nth(1);
@@ -244,7 +289,7 @@ async function test() {
   own.push(...report.checks.slice(checked));
   rows.push(...own);
   for (const row of report.checks.slice(checked)) if (!row.ok) console.log(`FAIL ${row.says} ${row.said}`);
-  sections.push(`<h2>The app's controls</h2><p>The web page, tried with a mouse and keyboard.</p><div><img src="function.png" alt="The generator as cards"><img src="page.png" alt="A screen of the testbed"></div><ul>${own.map(item).join("")}</ul>`);
+  sections.push(`<h2>The app's controls</h2><p>The web page, tried with a mouse and keyboard.</p><div><img src="function.png" alt="The generator as cards"><img src="form.png" alt="One grown form"><img src="page.png" alt="A screen of the testbed"></div><ul>${own.map(item).join("")}</ul>`);
   await Bun.write(join(folder, "index.html"), `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ATOM testbed</title>
 <style>:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}body{max-width:1000px;margin:32px auto;padding:0 16px}
 h2{margin-top:48px}p{max-width:70ch}div{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}figure{margin:0}img{width:100%;border-radius:6px}

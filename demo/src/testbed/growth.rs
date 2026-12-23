@@ -1,11 +1,13 @@
 //! Checks of forms grown by a cellular automaton.
 
-use atom::{Address, Node};
+use atom::{Address, Link, Node, Octree};
+use glam::Vec3;
 
 use super::Outcome;
 use crate::grow::{
     Cell, Form, Grid, Grows, Input, Look, Rule,
-    recipe::{Kind, Recipe},
+    local::Local,
+    recipe::{Kind, LIKES, Recipe},
     search::{Measures, PRESETS, Wanted, judge},
 };
 
@@ -157,18 +159,8 @@ pub fn trees() -> Outcome {
     let mut nodes = 0;
     for (name, wanted, seed) in PRESETS.iter().step_by(5) {
         let form = wanted.recipe(*seed).grow();
-        let (grid, (tree, root)) = (form.grid(5), form.tree(5));
-        for z in 0..32 {
-            for (x, y) in (0..32).flat_map(|y| (0..32).map(move |x| (x, y))) {
-                let address = Address::from_grid([x, y, z], 5).expect("inside");
-                let cell = match tree.node(tree.get(root, &address)) {
-                    Node::Empty => None,
-                    Node::Solid(material) => Some(material),
-                    other => return Err(format!("{name} has {other:?}")),
-                };
-                equal!(cell, grid.get([x, y, z].map(|v| v as usize)));
-            }
-        }
+        let (tree, root) = form.tree(5);
+        same(&tree, root, &form.grid(5)).map_err(|e| format!("{name}: {e}"))?;
         nodes += tree.len();
     }
     Ok(format!("{nodes} nodes"))
@@ -191,19 +183,94 @@ pub fn presets() -> Outcome {
     Ok(format!("the least is {} with {:.2}", worst.1, worst.0))
 }
 
-#[cfg(test)]
-#[test]
-fn growth() {
-    let results = [
-        ("steps", steps()),
-        ("detail", detail()),
-        ("seeds", seeds()),
-        ("symmetry", symmetry()),
-        ("trees", trees()),
-        ("presets", presets()),
-    ];
-    for (name, result) in &results {
-        println!("{name}: {result:?}");
+/// Voxels of an octree as wide as the grid's.
+fn same(tree: &Octree, root: Link, grid: &Grid) -> Outcome {
+    let side = grid.side() as u32;
+    for z in 0..side {
+        for (x, y) in (0..side).flat_map(|y| (0..side).map(move |x| (x, y))) {
+            let address = Address::from_grid([x, y, z].map(u64::from), grid.depth).unwrap();
+            let cell = match tree.node(tree.get(root, &address)) {
+                Node::Empty => None,
+                Node::Solid(material) => Some(material),
+                other => return Err(format!("{other:?} at {x}, {y}, {z}")),
+            };
+            equal!(cell, grid.get([x, y, z].map(|v| v as usize)));
+        }
     }
-    assert!(results.iter().all(|r| r.1.is_ok()));
+    Ok(String::new())
+}
+
+/// Solid cells of any size.
+fn cells(tree: &Octree, link: Link) -> usize {
+    match tree.node(link) {
+        Node::Branch(children) => children.iter().map(|c| cells(tree, *c)).sum(),
+        node => (node != Node::Empty) as usize,
+    }
+}
+
+/// Made in parts, a little at a time, and only as finely as can be seen.
+pub fn parts() -> Outcome {
+    let recipe = Wanted::Tree.recipe(PRESETS[4].2);
+    let form = recipe.grow();
+    let mut local = Local::new(recipe);
+    let far = Vec3::new(0.5, 0.5, 4.0);
+    local.aim(far, 0.0, 6, false);
+    let mut turns = 1;
+    while !local.work(0.0) {
+        turns += 1;
+        ensure!(turns < 10_000, "it never gets done");
+    }
+    let (tree, root) = local.tree();
+    same(tree, root, &form.grid(6))?;
+    // Closer to one side, cells are finer there. From afar again, it is as it was.
+    let mut sizes = Vec::new();
+    for eye in [far, Vec3::new(0.5, 0.5, 1.1), far] {
+        local.aim(eye, 16.0, 7, false);
+        local.work(f64::INFINITY);
+        ensure!(local.complete());
+        let (tree, root) = local.tree();
+        sizes.push(cells(tree, root));
+    }
+    ensure!(sizes[1] > 2 * sizes[0], "{sizes:?}");
+    equal!(sizes[0], sizes[2]);
+    // One step, and back to the start.
+    local.reset();
+    local.step();
+    local.aim(far, 0.0, 5, false);
+    local.work(f64::INFINITY);
+    let mut young = recipe.plant();
+    young.step();
+    let (tree, root) = local.tree();
+    same(tree, root, &young.grid(5))?;
+    Ok(format!("{} cells from afar, {} close", sizes[0], sizes[1]))
+}
+
+pub fn texts() -> Outcome {
+    let mut longest = 0;
+    for (i, like) in LIKES.iter().enumerate() {
+        for seed in 0..20 {
+            let drawn = Recipe::drawn(like, seed).unwrap();
+            equal!(drawn.text(), format!("{like}:{seed}"));
+            let mut changed = drawn;
+            for info in drawn.numbers().skip(i).step_by(3) {
+                changed.set(info.key, info.max)?;
+            }
+            let text = changed.text();
+            ensure!(Recipe::parse(&text)? == changed, "{text}");
+            longest = longest.max(text.len());
+        }
+    }
+    for wrong in [
+        "",
+        "tree",
+        "oak:1",
+        "tree:-1",
+        "tree:1,shade",
+        "tree:1,shade=2",
+        "tree:1,solid=0",
+        "tree:1,shade=NaN",
+    ] {
+        ensure!(Recipe::parse(wrong).is_err(), "{wrong} is not a form");
+    }
+    Ok(format!("up to {longest} letters"))
 }

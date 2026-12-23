@@ -171,8 +171,8 @@ finer ones. Trees show to about 6 km; beyond that, forests only colour the groun
 
 ## Grown forms
 
-`demo/src/grow.rs` grows forms by a cellular automaton on an octree. They are not in the
-world or the panels yet. A step starts from the root: each cell gets a new value from
+`demo/src/grow.rs` grows forms by a cellular automaton on an octree. The form scene (6)
+shows one; they are not in the huge world yet. A step starts from the root: each cell gets a new value from
 its parent's new value, its children's last ones, and its depth and place, and may open
 one level deeper. Children are heard down to the *form depth* (5). Below it values only
 flow down, so finer cells can be made for what is close, and the shape stays the same.
@@ -186,6 +186,12 @@ A rule is a `Rule`; there are two kinds, each with numbers that a seed draws:
 
 `demo/src/grow/search.rs` scores seeds by how much they are like a tree, conifer, bush,
 tuft of grass or artificial form, and has presets that were found so.
+
+In the form scene, the panel steps, runs and resets the growth, changes every number,
+draws a seed or a random one, searches for good seeds and keeps favourites. WASD, Space
+and C move the point that the camera turns around. A form is also a text, such as
+`tree:4539,shade=0.8`, to copy or to open with `just demo --form tree:4539,shade=0.8`.
+`demo/src/grow/local.rs` makes its cells finer where the camera is near, a few at a time.
 
     just forms output/forms.png presets
     just forms output/forms.png tree 0 5000 18      # the best 18 of 5000 seeds

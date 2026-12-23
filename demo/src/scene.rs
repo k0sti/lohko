@@ -4,6 +4,9 @@
 use std::collections::HashSet;
 
 use atom::{Address, Link, Octree, Part, Paste, Plane, Symmetry, Transform};
+use glam::Vec3;
+
+use crate::camera::Camera;
 
 pub const GOLD: u16 = 0;
 pub const STONE: u16 = 1;
@@ -43,17 +46,20 @@ pub enum Scene {
     Shapes,
     /// Streamed by [`crate::world`] instead of built whole.
     Huge,
+    /// One grown form, by [`crate::grow::local`].
+    Form,
     /// Only for the testbed.
     Placed,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 5] = [
+    pub const ALL: [Scene; 6] = [
         Scene::Terrain,
         Scene::Sierpinski,
         Scene::World,
         Scene::Shapes,
         Scene::Huge,
+        Scene::Form,
     ];
 
     pub fn name(self) -> &'static str {
@@ -63,6 +69,7 @@ impl Scene {
             Scene::World => "world",
             Scene::Shapes => "shapes",
             Scene::Huge => "huge",
+            Scene::Form => "form",
             Scene::Placed => "placed",
         }
     }
@@ -74,8 +81,21 @@ impl Scene {
             .find(|s| s.name() == name)
     }
 
+    /// Where the orbiting camera starts.
+    pub fn camera(self) -> Camera {
+        match self {
+            Scene::Form => Camera {
+                target: Vec3::new(0.5, 0.45, 0.5),
+                pitch: 0.25,
+                distance: 1.9,
+                ..Camera::default()
+            },
+            _ => Camera::default(),
+        }
+    }
+
     /// Build with the finest cells of the terrain at `depth`; slopes and
-    /// fractals have no end. Huge starts empty.
+    /// fractals have no end. Huge and form are made elsewhere.
     pub fn build(self, depth: u8) -> (Octree, Link) {
         let mut tree = Octree::new(Symmetry::Upright);
         let root = match self {
@@ -83,7 +103,7 @@ impl Scene {
             Scene::World => Terrain::new(depth, 7, true).build(&mut tree),
             Scene::Sierpinski => sierpinski(&mut tree),
             Scene::Shapes => shapes(&mut tree),
-            Scene::Huge => Link::EMPTY,
+            Scene::Huge | Scene::Form => Link::EMPTY,
             Scene::Placed => placed(&mut tree, depth),
         };
         (tree, root)

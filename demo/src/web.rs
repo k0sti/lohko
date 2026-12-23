@@ -6,7 +6,13 @@ use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
     app::{App, Settings},
-    bench, flow, params,
+    bench, flow,
+    grow::{
+        picture::picture,
+        recipe::{self, Recipe},
+        search::{DEPTH, Measures},
+    },
+    params,
     scene::Scene,
     testbed,
 };
@@ -191,7 +197,7 @@ impl Demo {
     pub fn view(&self) -> String {
         let s = self.0.settings();
         format!(
-            "{{\"scene\":{:?},\"depth\":{},\"lod\":{},\"detail\":{},\"tint\":{},\"outlines\":{},\"smooth\":{},\"plants\":{},\"walls\":{}}}",
+            "{{\"scene\":{:?},\"depth\":{},\"lod\":{},\"detail\":{},\"tint\":{},\"outlines\":{},\"smooth\":{},\"plants\":{},\"walls\":{},\"form\":{:?}}}",
             s.scene.name(),
             s.depth,
             s.max_lod,
@@ -200,8 +206,34 @@ impl Demo {
             s.outlines,
             s.smooth,
             s.plants,
-            s.walls
+            s.walls,
+            s.recipe.text()
         )
+    }
+
+    /// Show a grown form, by its text.
+    pub fn set_form(&mut self, text: &str) -> Result<(), JsValue> {
+        self.0.set(Settings {
+            recipe: Recipe::parse(text)?,
+            ..self.0.settings()
+        });
+        Ok(())
+    }
+
+    pub fn set_form_number(&mut self, key: &str, value: f64) -> Result<(), JsValue> {
+        let mut settings = self.0.settings();
+        settings.recipe.set(key, value)?;
+        self.0.set(settings);
+        Ok(())
+    }
+
+    pub fn form_number(&self, key: &str) -> Option<f64> {
+        self.0.settings().recipe.get(key)
+    }
+
+    /// See [`App::grow`].
+    pub fn grow(&mut self, what: &str) -> bool {
+        self.0.grow(what)
     }
 
     /// Draw picture `index` of the testbed, as RGBA rows.
@@ -228,5 +260,43 @@ impl Demo {
             return Ok(None);
         };
         Ok(Some(measurement.json()))
+    }
+}
+
+/// What forms can be drawn as, their numbers and presets, as JSON.
+#[wasm_bindgen]
+pub fn forms() -> String {
+    recipe::json()
+}
+
+/// A form that was tried by a worker.
+#[wasm_bindgen]
+pub struct Tried {
+    pub score: f32,
+    text: String,
+    grid: crate::grow::Grid,
+}
+
+#[wasm_bindgen]
+impl Tried {
+    /// By its text.
+    #[wasm_bindgen(constructor)]
+    pub fn new(text: &str) -> Result<Tried, JsValue> {
+        let recipe = Recipe::parse(text)?;
+        let form = recipe.grow();
+        Ok(Self {
+            score: recipe.score(&Measures::of(&form.grid(DEPTH))),
+            text: recipe.text(),
+            grid: form.grid(DEPTH + 1),
+        })
+    }
+
+    pub fn text(&self) -> String {
+        self.text.clone()
+    }
+
+    /// RGBA rows.
+    pub fn picture(&self, side: usize) -> Vec<u8> {
+        picture(&self.grid, side)
     }
 }

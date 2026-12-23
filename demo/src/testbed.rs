@@ -24,12 +24,13 @@ macro_rules! equal {
 
 mod drawing;
 mod ground;
-pub mod growth;
+mod growth;
 mod space;
 mod tree;
 
 use crate::{
     app::{App, Settings},
+    grow::recipe::Recipe,
     scene::Scene,
 };
 
@@ -220,6 +221,31 @@ pub const SCREENS: &[Screen] = &[
         ],
     },
     Screen {
+        title: "Grown forms",
+        text: "A cellular automaton on the octree grows trees, bushes, grass and other forms. In a step, from the root down, each cell gets a new value from its parent's new value, its children's last ones, and its place, and may open one level deeper. \
+            Children are heard down to a set level. Below it values only flow down, so the finest cells are made for what is near enough to see them.\n\
+            A seed draws the numbers of the rule. The form scene (6) grows any seed step by step, changes its numbers, and searches for seeds that look like a plant.",
+        views: &[
+            ("A tree", "form=tree:3122"),
+            ("The same tree after four steps", "form=tree:3122,steps=4"),
+            ("Its crown up close, with the edges of its cells", "form=tree:3122 lod=9 orbit=0.7,0.7,0.1,0.5 edges"),
+            ("A conifer", "form=conifer:4672 orbit=0.5,0.7,0.2,1.3"),
+            ("A bush", "form=bush:675"),
+            ("Flower heads", "form=grass:22 lod=8 orbit=0.7,0.7,0.1,0.8"),
+            ("Ruled by a random table", "form=artificial:1777"),
+        ],
+        checks: &[
+            check("Cells open one level per step, and what children say goes up one level per step.", growth::steps),
+            check("Finer cells do not change the shape.", growth::detail),
+            check("A seed always grows the same form.", growth::seeds),
+            check("Symmetric tables grow symmetric forms.", growth::symmetry),
+            check("As an octree and as voxels, forms are the same.", growth::trees),
+            check("Made in parts, a form is the same as made at once, and finer up close.", growth::parts),
+            check("A form can be written as text and read back.", growth::texts),
+            check("All presets hang together and look like what they are.", growth::presets),
+        ],
+    },
+    Screen {
         title: "Cells at any place and scale",
         text: "A cell may show a part of another node, moved by whole units and at any power of two of its size. So a tree or a house can stand off the grid of its own size, and is still stored once. \
             This is exact: after a few halvings the units line up, and from there on the cells are ordinary ones. Free turns and scales are for models, which stand beside the octree.\n\
@@ -250,10 +276,11 @@ pub fn views() -> impl Iterator<Item = (&'static Screen, &'static str, &'static 
 
 /// Set up a picture: words as `KEY=VALUE`, `tint`, `edges`, `bare` (no plants) and
 /// `flat`. Keys are scene, lod, detail, smooth, look (X, Z, height over ground, yaw and
-/// pitch) and the parameters of the huge world. `coarse` loads less, for tests.
+/// pitch), form (its text), orbit (height of the target, yaw, pitch and distance) and the
+/// parameters of the huge world. `coarse` loads less, for tests.
 pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
     let mut settings = Settings::default();
-    let (mut look, mut land) = (None, String::new());
+    let (mut look, mut orbit, mut land) = (None, None, String::new());
     let number = |v: &str| v.parse::<f64>().map_err(|e| format!("{v}: {e}"));
     for word in view.split_whitespace() {
         match word.split_once('=') {
@@ -263,6 +290,15 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
             Some(("lod", v)) => settings.max_lod = number(v)? as u8,
             Some(("detail", v)) => settings.detail = number(v)? as f32,
             Some(("smooth", v)) => settings.smooth = number(v)? as f32,
+            Some(("form", v)) => {
+                settings.recipe = Recipe::parse(v)?;
+                settings.scene = Scene::Form;
+            }
+            Some(("orbit", v)) => {
+                let numbers: Vec<f64> = v.split(',').map(number).collect::<Result<_, _>>()?;
+                orbit =
+                    Some(<[f64; 4]>::try_from(numbers).map_err(|_| "orbit needs four numbers")?);
+            }
             Some(("look", v)) => {
                 let numbers: Vec<f64> = v.split(',').map(number).collect::<Result<_, _>>()?;
                 look = Some(<[f64; 5]>::try_from(numbers).map_err(|_| "look needs five numbers")?);
@@ -277,7 +313,16 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
     if coarse && settings.scene == Scene::Huge {
         settings.detail = 40.0;
     }
+    if settings.scene == Scene::Form {
+        settings.depth = settings.max_lod;
+    }
     app.set(settings);
+    app.camera = settings.scene.camera();
+    if let Some(orbit) = orbit {
+        let [height, yaw, pitch, distance] = orbit.map(|v| v as f32);
+        app.camera.target.y = height;
+        (app.camera.yaw, app.camera.pitch, app.camera.distance) = (yaw, pitch, distance);
+    }
     if let Some([x, z, above, yaw, pitch]) = look {
         app.look(x, z, above, yaw as f32, pitch as f32);
     }

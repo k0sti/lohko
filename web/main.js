@@ -1,4 +1,4 @@
-import init, { Demo } from "./pkg/atom_demo.js";
+import init, { Demo, forms as formsJson } from "./pkg/atom_demo.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas");
@@ -21,7 +21,7 @@ function apply() {
   const [scene, depth, lod, detail, tint, outlines, smooth, plants, walls] = controls;
   for (const range of [depth, lod, smooth]) range.nextElementSibling.value = range.value;
   detail.nextElementSibling.value = detail.value === "0" ? "all" : detail.value;
-  document.body.classList.toggle("huge", scene.value === "huge");
+  for (const name of ["huge", "form"]) document.body.classList.toggle(name, scene.value === name);
   demo.set(scene.value, +depth.value, +lod.value, +detail.value, tint.checked, outlines.checked);
   demo.set_view(+smooth.value, plants.checked, walls.checked);
 }
@@ -224,7 +224,151 @@ function sync() {
   for (const input of $("params").querySelectorAll("input")) input.value = demo.param(input.id.slice("param-".length));
   apply();
   drawBars();
+  showForm();
 }
+
+// The form scene: one grown form, from demo/src/grow.
+const forms = JSON.parse(formsJson());
+const kindOf = Object.fromEntries(forms.likes);
+const formText = () => JSON.parse(demo.view()).form;
+let numbersOf = "";
+$("form-like").append(...forms.likes.map(([like]) => new Option(like)));
+/** Show in the panel which form it is. */
+function showForm() {
+  const text = formText();
+  const [like, seed] = text.split(",")[0].split(":");
+  $("form-text").value = text;
+  $("form-like").value = like;
+  $("form-seed").value = seed;
+  if (!stopSearch) $("search-go").textContent = `Find a ${like}`;
+  const kind = kindOf[like];
+  if (kind !== numbersOf) {
+    numbersOf = kind;
+    const all = new Map();
+    for (const { key, group, label, hint, min, max, step } of forms.numbers[kind]) {
+      if (!all.has(group)) {
+        const details = Object.assign(document.createElement("details"), { open: true });
+        details.append(Object.assign(document.createElement("summary"), { textContent: group }));
+        all.set(group, details);
+      }
+      const row = Object.assign(document.createElement("label"), { title: hint, textContent: label });
+      const input = Object.assign(document.createElement("input"), { type: "range" });
+      Object.assign(input, { id: `form-${key}`, min, max, step });
+      const output = document.createElement("output");
+      input.show = () => (output.value = (+input.value).toFixed(step < 1 ? 2 : 0));
+      input.addEventListener("input", input.show);
+      // The form follows when the slider is released.
+      input.addEventListener("change", () => {
+        demo.set_form_number(key, +input.value);
+        showForm();
+      });
+      row.append(input, output);
+      all.get(group).append(row);
+    }
+    $("form-numbers").replaceChildren(...all.values());
+  }
+  for (const input of $("form-numbers").querySelectorAll("input")) {
+    input.value = demo.form_number(input.id.slice("form-".length));
+    input.show();
+  }
+}
+function openForm(text) {
+  let problem = "";
+  try {
+    demo.set_form(text);
+    showForm();
+  } catch (error) {
+    problem = `${error}`;
+  }
+  $("form-problem").textContent = problem;
+  $("form-problem").hidden = !problem;
+}
+const drawn = () => openForm(`${$("form-like").value}:${$("form-seed").value}`);
+$("form-like").addEventListener("change", drawn);
+$("form-seed").addEventListener("change", drawn);
+$("form-random").addEventListener("click", () => {
+  $("form-seed").value = Math.floor(Math.random() * 1e6);
+  drawn();
+});
+$("form-text").addEventListener("change", () => openForm($("form-text").value.trim()));
+for (const button of document.querySelectorAll("[data-grow]")) button.addEventListener("click", () => demo.grow(button.dataset.grow));
+const formButton = (says, text) => {
+  const button = Object.assign(document.createElement("button"), { textContent: says, title: text });
+  button.addEventListener("click", () => openForm(text));
+  return button;
+};
+$("presets").append(...forms.presets.map(([name, text]) => formButton(name, text)));
+let favourites = [];
+try {
+  favourites = JSON.parse(localStorage.getItem("favourites") ?? "[]");
+} catch {
+  // Private windows may refuse. They then last as long as the page.
+}
+function keepForms(list) {
+  favourites = list;
+  try {
+    localStorage.setItem("favourites", JSON.stringify(list));
+  } catch {}
+  $("favourites").replaceChildren(...list.map((text) => {
+    const row = Object.assign(document.createElement("div"), { className: "row" });
+    const remove = Object.assign(document.createElement("button"), { textContent: "×", title: "Remove" });
+    remove.addEventListener("click", () => keepForms(favourites.filter((f) => f !== text)));
+    row.append(remove, formButton(text, text));
+    return row;
+  }));
+}
+keepForms(favourites);
+$("form-keep").addEventListener("click", () => keepForms([...new Set([...favourites, formText()])]));
+
+// The search tries seeds on workers, and shows the best as they are found.
+const SEEDS = 2000;
+const KEPT = 12;
+let stopSearch = null;
+$("search-go").addEventListener("click", () => {
+  if (stopSearch) return stopSearch();
+  const like = $("form-like").value;
+  const from = +$("search-from").value;
+  $("search-from").value = from + SEEDS;
+  let [next, tried, best] = [from, 0, []];
+  const count = Math.max(1, Math.min(8, (navigator.hardwareConcurrency ?? 2) - 1));
+  const workers = Array.from({ length: count }, () => new Worker("search.js", { type: "module" }));
+  const before = (a, b) => b.score - a.score || a.seed - b.seed;
+  stopSearch = () => {
+    for (const worker of workers) worker.terminate();
+    stopSearch = null;
+    showForm();
+  };
+  $("search-go").textContent = "Stop";
+  $("found").replaceChildren();
+  const give = (worker) => {
+    // Pictures are made only of what can still be among the best.
+    if (next < from + SEEDS) worker.postMessage({ like, seed: next++, beat: best[KEPT - 1]?.score ?? 0 });
+  };
+  for (const worker of workers) {
+    worker.addEventListener("error", (e) => {
+      stopSearch?.();
+      $("search-said").textContent = `Error: ${e.message}`;
+    });
+    worker.addEventListener("message", ({ data }) => {
+      if (!stopSearch) return;
+      if (data.ready) return give(worker);
+      tried++;
+      $("search-said").textContent = `${tried} of ${SEEDS} from ${from}`;
+      if (data.pixels) {
+        const canvas = Object.assign(document.createElement("canvas"), { width: data.side, height: data.side });
+        canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(data.pixels), data.side), 0, 0);
+        const button = formButton("", data.text);
+        button.title = button.ariaLabel = `${data.text}, score ${data.score.toFixed(2)}`;
+        button.append(canvas);
+        best = [...best, { ...data, button }].sort(before).slice(0, KEPT);
+        $("found").replaceChildren(...best.map((b) => b.button));
+      }
+      if (tried === SEEDS) return stopSearch();
+      give(worker);
+    });
+  }
+});
+showForm();
 
 // The generator as a flow of cards, from demo/src/flow.rs.
 const steps = JSON.parse(Demo.steps());
