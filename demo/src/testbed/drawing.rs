@@ -9,11 +9,15 @@ use super::Outcome;
 use crate::{
     contour,
     mesh::{Mesh, View},
+    patch::CHUNK_LEVELS,
     scene::{PALETTE, Scene},
+    stored::Stored,
+    stream::{Key, Sink, Stream},
 };
 
-fn view(max_lod: u8, detail: f32, smooth: f32) -> View {
+fn view(max_lod: u8, detail: f32, smooth: f32) -> View<'static> {
     View {
+        palette: &PALETTE,
         eye: Vec3::new(0.2, 0.6, 0.3),
         max_lod,
         detail,
@@ -193,4 +197,78 @@ pub fn sides_have_their_material() -> Outcome {
         equal!(side.color[..3], PALETTE[material][..]);
     }
     Ok("green from above, brown from below".into())
+}
+
+/// The chunks' own surfaces, in the root cube.
+#[derive(Default)]
+struct Pieces(HashMap<Key, Vec<[DVec3; 3]>>);
+
+impl Sink for Pieces {
+    fn insert(&mut self, key: Key, mesh: &Mesh) {
+        let (size, corner) = (
+            0.5f64.powi(key.0.into()),
+            DVec3::from_array(key.1.map(f64::from)),
+        );
+        let place = |p: DVec3| (corner + p) * size;
+        let triangles = mesh.surface().iter().flat_map(|p| p.triangles());
+        let point = |p: [f32; 3]| place(Vec3::from_array(p).as_dvec3());
+        self.0
+            .insert(key, triangles.map(|t| t.map(point)).collect());
+    }
+    fn remove(&mut self, key: Key) {
+        self.0.remove(&key);
+    }
+}
+
+/// Volume that the drawn chunks close in, and what is missing to close them.
+fn within(stream: &Stream, pieces: &Pieces) -> (f64, DVec3) {
+    let drawn = stream.drawn.iter().filter_map(|k| pieces.0.get(k));
+    let (mut volume, mut open) = (0.0, DVec3::ZERO);
+    for [a, b, c] in drawn.flatten() {
+        volume += a.dot(b.cross(*c)) / 6.0;
+        open += (*b - *a).cross(*c - *a) / 2.0;
+    }
+    (volume, open)
+}
+
+/// Any octree can be drawn in chunks, not only the huge terrain.
+pub fn stored_worlds() -> Outcome {
+    const DEPTH: u8 = 7;
+    let mut chunks = 0;
+    for scene in [Scene::World, Scene::Shapes, Scene::Placed] {
+        let name = scene.name();
+        let (mut tree, root) = scene.build(DEPTH);
+        // Drawing it whole does not go into placed cells by itself.
+        let open = tree.open(root, DEPTH);
+        let whole = volume(&smooth(&tree, open, DEPTH));
+        let mut stored = Stored {
+            tree,
+            root,
+            palette: PALETTE.to_vec(),
+            finest: DEPTH - CHUNK_LEVELS,
+        };
+        let (mut stream, mut pieces) = (Stream::new(1.0), Pieces::default());
+        let eye = DVec3::new(0.1, 0.3, 0.1);
+        stream.update(&mut stored, eye, 1e9, None, &mut pieces);
+        let (fine, gap) = within(&stream, &pieces);
+        ensure!((fine - whole).abs() < 1e-5, "{name}: {fine}, not {whole}");
+        ensure!(gap.length() < 1e-5, "{name} is open");
+        ensure!(stream.finest_drawn() == stored.finest, "{name} is coarse");
+        chunks += stream.stats.chunks;
+
+        // Farther cells are larger. The rest of the finer chunks goes.
+        stream.update(&mut stored, eye, 20.0, None, &mut pieces);
+        let lods: Vec<_> = stream.drawn.iter().map(|k| k.0).collect();
+        ensure!(lods.contains(&1) && lods.contains(&2), "{name}: {lods:?}");
+        let (mixed, _) = within(&stream, &pieces);
+        ensure!(
+            (mixed / whole - 1.0).abs() < 0.05,
+            "{name}: {mixed}, not {whole}"
+        );
+        stream.clear(&mut pieces);
+        ensure!(pieces.0.is_empty(), "{name} stays");
+    }
+    Ok(format!(
+        "three octrees in {chunks} chunks close in what they do as a whole"
+    ))
 }

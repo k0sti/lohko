@@ -13,7 +13,8 @@ use crate::{
     chunk::{MARGIN, Mesher},
     contour::Quick,
     landscape::{Climate, Profile, Terrain, hash, ramp32},
-    plants::{self, Plant, Spot},
+    mesh::Plant,
+    plants::{self, Spot},
     scene::{BASALT, GRASS, ICE, LAVA, PALETTE, REDROCK, SAND, SNOW, STONE, WATER},
 };
 
@@ -27,9 +28,7 @@ pub const METRE: i32 = 1 << (DEPTH - METRE_LOD);
 pub const SEA: i32 = 1 << (DEPTH - 1);
 pub const SEA_METRES: f64 = (SEA / METRE) as f64;
 pub const WORLD_METRES: f64 = 2.0 * SEA_METRES;
-/// A chunk spans this many levels, so 32 cells per side.
-pub const CHUNK_LEVELS: u8 = 5;
-pub const CHUNK_CELLS: u32 = 1 << CHUNK_LEVELS;
+pub use atom_render::patch::{CHUNK_CELLS, CHUNK_LEVELS};
 /// Heights within a cell are multiples of its size over this, so that slopes
 /// repeat and their nodes can be shared.
 pub const FINE: i32 = 8;
@@ -615,8 +614,4 @@ pub fn canopy_color(climate: &Climate) -> [f32; 3] {
         ],
         climate,
     )
-}
-
-pub fn child(coord: [u32; 3], i: u8) -> [u32; 3] {
-    [0, 1, 2].map(|a| coord[a] * 2 + (i as u32 >> a & 1))
 }

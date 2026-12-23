@@ -1,4 +1,4 @@
-//! Dual contouring for the chunks of the huge terrain. Does the same as
+//! Dual contouring for chunks. Does the same as
 //! [`crate::contour`], but for cells of one size in a grid of 32 per side, which
 //! makes it quick, and gives patches for the GPU.
 //!
@@ -8,12 +8,12 @@
 
 use std::collections::HashMap;
 
-use atom::{Link, Octree};
+use atom::{Link, Node, Octree};
 
 use crate::{
     contour::{Leaf, Quick, ends, place},
-    patch::{self, Moved, Patch},
-    terrain::CHUNK_CELLS,
+    mesh::Mesh,
+    patch::{self, CHUNK_CELLS, Moved, Patch},
 };
 
 const CELLS: i32 = CHUNK_CELLS as i32;
@@ -32,6 +32,23 @@ pub struct Shape {
     pub aprons: [Vec<Patch>; 6],
     /// On the ground that goes on above the chunk's top, for the same.
     pub lids: Vec<Patch>,
+}
+
+impl From<Shape> for Mesh {
+    fn from(shape: Shape) -> Self {
+        let mut patches = shape.surface;
+        let mut aprons = [shape.lids.len(); 7];
+        for (count, apron) in aprons.iter_mut().zip(&shape.aprons) {
+            *count = apron.len();
+            patches.extend(apron);
+        }
+        patches.extend(shape.lids);
+        Self {
+            patches,
+            aprons,
+            ..Self::default()
+        }
+    }
 }
 
 /// Reused from chunk to chunk.
@@ -59,6 +76,15 @@ pub trait Outside {
 
     /// Cells that a wall reaches down from this one, within the ground.
     fn walls(&self, cell: [i32; 3]) -> i32;
+}
+
+/// A bit for each cell of a chunk and its margin.
+pub struct Solid(Vec<u64>);
+
+impl Solid {
+    pub fn at(&self, cell: [i32; 3]) -> bool {
+        self.0[row(cell)] >> (cell[0] + MARGIN) & 1 == 1
+    }
 }
 
 fn row([_, y, z]: [i32; 3]) -> usize {
@@ -105,7 +131,45 @@ impl Mesher {
             }
             return;
         }
-        let leaf = match self.plain.get(&link) {
+        let leaf = self.add(tree, link, min, size);
+        self.fill(leaf, min, size);
+    }
+
+    /// The same for a node that may be partly or all outside the margin. Goes into
+    /// placed nodes.
+    pub fn put_part(&mut self, tree: &mut Octree, link: Link, min: [i32; 3], size: i32) {
+        let (low, high) = (-MARGIN, CELLS + MARGIN);
+        if link == Link::EMPTY || min.iter().any(|v| *v >= high || v + size <= low) {
+            return;
+        }
+        if size > 1 && matches!(tree.node(link), Node::Branch(_) | Node::Placed(_)) {
+            let half = size / 2;
+            for (i, child) in tree.split(link).into_iter().enumerate() {
+                let min = [0, 1, 2].map(|a| min[a] + (i as i32 >> a & 1) * half);
+                self.put_part(tree, child, min, half);
+            }
+            return;
+        }
+        let leaf = self.add(tree, link, min, size);
+        if min.iter().all(|v| *v >= low && v + size <= high) {
+            self.fill(leaf, min, size);
+            return;
+        }
+        let [xs, ys, zs] = min.map(|v| v.max(low)..(v + size).min(high));
+        for y in ys {
+            for z in zs.clone() {
+                xs.clone().for_each(|x| self.fill(leaf, [x, y, z], 1));
+            }
+        }
+    }
+
+    /// Which cells count as solid.
+    pub fn solid(&self) -> Solid {
+        Solid(self.solid.clone())
+    }
+
+    fn add(&mut self, tree: &Octree, link: Link, min: [i32; 3], size: i32) -> u16 {
+        match self.plain.get(&link) {
             Some(&leaf) => leaf,
             None => {
                 let new = self.leaves.len() as u16;
@@ -116,7 +180,10 @@ impl Mesher {
                 self.leaves.push(leaf);
                 new
             }
-        };
+        }
+    }
+
+    fn fill(&mut self, leaf: u16, min: [i32; 3], size: i32) {
         let bits = if self.leaves[leaf as usize].solid {
             ((1u64 << size) - 1) << (min[0] + MARGIN)
         } else {

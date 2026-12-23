@@ -114,6 +114,7 @@ pub const SCREENS: &[Screen] = &[
         checks: &[
             check("Polygons have no gaps where cells of different sizes meet.", drawing::closed_everywhere),
             check("Coarse levels hold about as much ground, with fewer triangles.", drawing::lods_keep_the_volume),
+            check("Any octree can be drawn in chunks as well as whole.", drawing::stored_worlds),
             check("Cells no longer used can be dropped, and a tree can be cut short.", tree::dropping),
         ],
     },

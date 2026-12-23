@@ -14,7 +14,7 @@ use crate::{
     mesh::{Mesh, View},
     now_ms,
     params::Params,
-    scene::Scene,
+    scene::{PALETTE, Scene},
     terrain::{Column, SEA_METRES},
     world::{Key, Sink, World},
 };
@@ -89,8 +89,9 @@ fn measure(
     }
 }
 
-fn view(detail: f32) -> View {
+fn view(detail: f32) -> View<'static> {
     View {
+        palette: &PALETTE,
         eye: Vec3::new(1.25, 0.875, 1.25),
         max_lod: 7,
         detail,
@@ -213,7 +214,7 @@ fn huge_load() -> Measurement {
     measure(
         "huge: load a whole view",
         "chunks",
-        world.stats.chunks,
+        world.stream.stats.chunks,
         collect.checksum,
         || {
             World::new(&Params::wide()).update(eye, 96.0, f64::INFINITY, &mut Discard);

@@ -2,10 +2,12 @@
 
 use glam::Vec3;
 
-use crate::{patch::Patch, plants::Plant};
+use crate::patch::Patch;
 
 #[derive(Clone, Copy, Debug)]
-pub struct View {
+pub struct View<'a> {
+    /// Colours of the octree's materials.
+    pub palette: &'a [[u8; 3]],
     /// Viewer in root units: the root cube spans 0 to 1.
     pub eye: Vec3,
     pub max_lod: u8,
@@ -19,7 +21,7 @@ pub struct View {
     pub smooth: f32,
 }
 
-impl View {
+impl View<'_> {
     pub(crate) fn splits(&self, coord: [u32; 3], lod: u8) -> bool {
         if lod >= self.max_lod {
             return false;
@@ -40,6 +42,26 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [i8; 4],
     pub color: [u8; 4],
+}
+
+/// A model standing somewhere, relative to its chunk, in metres.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Instance {
+    pub position: [f32; 3],
+    pub width: f32,
+    pub height: f32,
+    /// Cosine and sine of the turn around y.
+    pub turn: [f32; 2],
+    /// Colour of the parts that take one, such as leaves.
+    pub color: [u8; 4],
+}
+
+/// An instance of a model in [`crate::models::Library`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plant {
+    pub model: u16,
+    pub instance: Instance,
 }
 
 #[derive(Default)]
@@ -98,6 +120,13 @@ impl Mesh {
             }
         }
     }
+}
+
+/// Colour of a material that the palette does not have.
+const UNKNOWN: [u8; 3] = [255, 0, 255];
+
+pub fn color(palette: &[[u8; 3]], material: u16) -> [u8; 3] {
+    palette.get(material as usize).copied().unwrap_or(UNKNOWN)
 }
 
 pub fn lod_color(lod: u8) -> [u8; 3] {

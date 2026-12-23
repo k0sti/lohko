@@ -1,7 +1,8 @@
 # ATOM — Advanced Terrain Optimized Model
 
 A recursive octree world model. The `atom` crate at the root has no
-dependencies and holds the octree. Scenes, meshing and rendering live in `demo/`. The design is in the
+dependencies and holds the octree. `render/` draws octrees; scenes and the
+terrain generator live in `demo/`. The design is in the
 Kota space ATOM, `Design/ATOM.md`.
 
 ## Octree
@@ -20,7 +21,7 @@ Kota space ATOM, `Design/ATOM.md`.
 - `set` returns a new root and leaves the old one as it was. `truncate` cuts off
   what is too fine, and `sweep` frees the nodes that no root uses.
 
-`demo/src/contour.rs` turns an octree into polygons by dual contouring. It draws
+`render/src/contour.rs` turns an octree into polygons by dual contouring. It draws
 the sides between solid and empty cells, and moves their corners to where the
 surfaces around them meet. Slopes come out flat, plain voxels stay cubes, and
 the surface is closed also where LODs meet, without skirts. Nothing in the octree
@@ -123,8 +124,8 @@ sliders: their waves overlap from 8 m to 3 km, so bars cannot tell them apart.
 
 `demo/src/landscape.rs` gives the height and climate at any point from a seed,
 and `demo/src/terrain.rs` makes cells of them at any LOD. Waves too short for a
-LOD are left out of it. `demo/src/world.rs` streams the world as
-one ATOM tree:
+LOD are left out of it. `demo/src/world.rs` puts them in one ATOM tree, and
+`render/src/stream.rs` streams it:
 
 - An octree node is a chunk, drawn with the cells five levels below it
   (32 per side). Chunks near the camera split into eight, down to ¼-metre cells
@@ -132,11 +133,11 @@ one ATOM tree:
 - Where a chunk stops, cells that the surface passes through would split forever.
   Each gets the plane of the surface through it instead. A finer chunk asks the
   height function again, so the slopes gain detail as you come closer.
-- `demo/src/chunk.rs` turns a chunk's cells into polygons by dual contouring, with
+- `render/src/chunk.rs` turns a chunk's cells into polygons by dual contouring, with
   the same rules as the small scenes. It sees two cells beyond the chunk, so
   neighbours of the same LOD join exactly. It knows nothing of heights, so it
   draws overhangs and caves too.
-- The GPU builds the surface from patches of 16 bytes (`demo/src/patch.rs`): one
+- The GPU builds the surface from patches of 16 bytes (`render/src/patch.rs`): one
   side of a cell as two triangles, whose four corners each move by up to a cell in
   any direction.
 - A chunk stays visible until all eight finer ones are ready, so the drawn

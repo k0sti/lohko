@@ -11,9 +11,9 @@ use crate::{
     mesh::View,
     now_ms,
     params::{Biome, Params},
-    plants::Library,
+    plants,
     render::{Chunks, Drawn, Pass, Renderer},
-    scene::Scene,
+    scene::{PALETTE, Scene},
     terrain::{SEA_METRES, WORLD_METRES},
     world::World,
 };
@@ -104,7 +104,7 @@ impl App {
             stats: Stats::default(),
             meshed_eye: None,
         };
-        app.renderer.set_models(Library::grow(&settings.params));
+        app.renderer.set_models(plants::grow(&settings.params));
         app.fly.position.y = app.ground() + 1500.0;
         app.build_scene();
         Ok(app)
@@ -131,7 +131,7 @@ impl App {
         }
         if old.params != new.params {
             if !old.params.same_models(&new.params) {
-                self.renderer.set_models(Library::grow(&new.params));
+                self.renderer.set_models(plants::grow(&new.params));
             }
             let above = self.fly.position.y - self.ground();
             std::mem::replace(&mut self.world, World::new(&new.params)).clear(&mut self.renderer);
@@ -160,7 +160,7 @@ impl App {
     /// Ground or water height under the flying camera.
     fn ground(&self) -> f64 {
         let p = self.fly.position;
-        self.world.terrain.floor(p.x, p.y, p.z).max(SEA_METRES)
+        self.world.land.terrain.floor(p.x, p.y, p.z).max(SEA_METRES)
     }
 
     /// A line this long through the flying camera, the way it looks.
@@ -213,7 +213,7 @@ impl App {
     /// Fly to the nearest land that is mostly this biome. False if none was found.
     pub fn visit(&mut self, biome: Biome) -> bool {
         let p = self.fly.position;
-        let found = self.world.terrain.find(biome, [p.x, p.z]);
+        let found = self.world.land.terrain.find(biome, [p.x, p.z]);
         if let Some([x, z]) = found {
             let above = (p.y - self.ground()).clamp(100.0, 1500.0);
             self.look(x, z, above, self.fly.yaw, self.fly.pitch);
@@ -264,6 +264,7 @@ impl App {
             &self.tree,
             self.root,
             &View {
+                palette: &PALETTE,
                 eye,
                 max_lod,
                 detail,
@@ -290,8 +291,9 @@ impl App {
         Pass {
             view_projection: self.fly.view_projection(aspect),
             chunks: Some(Chunks {
-                keys: &self.world.drawn,
-                borders: &self.world.borders,
+                keys: &self.world.stream.drawn,
+                size: self.world.stream.size(),
+                borders: &self.world.stream.borders,
                 eye,
                 tint_lod: self.settings.tint_lod,
                 edges: self.settings.outlines,
@@ -354,16 +356,16 @@ impl App {
                 p.x,
                 p.z,
                 p.y - self.ground(),
-                self.world.terrain.ground(p.x, p.z, 1.0).1.biome.name(),
+                self.world.land.terrain.ground(p.x, p.z, 1.0).1.biome.name(),
                 set.detail.max(MIN_DETAIL),
                 s.drawn.chunks,
-                self.world.stats.chunks,
-                self.world.stats.pending,
+                self.world.stream.stats.chunks,
+                self.world.stream.stats.pending,
                 s.drawn.plants,
                 s.drawn.triangles,
                 self.world.finest_drawn(),
-                self.world.ground.tree.len(),
-                self.world.ground.tree.bytes() as f64 / 1e6,
+                self.world.land.ground.tree.len(),
+                self.world.land.ground.tree.bytes() as f64 / 1e6,
                 self.renderer.chunk_bytes() as f64 / 1e6,
             );
         }
