@@ -3,13 +3,17 @@
 //! eight; a chunk stays visible until all eight are ready, so there are never
 //! holes or overlaps. Leaving an area drops its finer chunks and cells.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use atom::{Address, Link};
 use glam::DVec3;
 
 use crate::{
     chunk::{Mesher, Outside},
+    contour::Quick,
     landscape::Terrain,
     mesh::Mesh,
     now_ms,
@@ -72,6 +76,8 @@ pub struct World {
     columns: HashMap<(u8, u32, u32), Rc<Column>>,
     /// Chunks to draw: they cover the world exactly once.
     pub drawn: Vec<Key>,
+    /// For each of them, a bit per side where the neighbour has another LOD.
+    pub borders: Vec<u8>,
     pub stats: WorldStats,
 }
 
@@ -95,6 +101,7 @@ impl World {
             finest: METRE_LOD + params.whole(Param::Subdivisions) as u8 - CHUNK_LEVELS,
             columns: HashMap::new(),
             drawn: Vec::new(),
+            borders: Vec::new(),
             stats: WorldStats::default(),
         }
     }
@@ -145,7 +152,10 @@ impl World {
                 let short = tree.truncate(tree.get(self.root, &address), CHUNK_LEVELS);
                 self.root = tree.set(self.root, &address, short);
             }
-            self.drawn = selection.drawn;
+            if self.drawn != selection.drawn {
+                self.borders = borders(&selection.drawn);
+                self.drawn = selection.drawn;
+            }
             self.stats.pending = selection.wanted.len();
             if selection.wanted.is_empty() || now_ms() - start >= budget_ms {
                 return;
@@ -250,6 +260,22 @@ fn select(chunk: &mut Chunk, eye: DVec3, [reach, keep]: [f64; 2], out: &mut Sele
     out.drawn.push(chunk.key);
 }
 
+/// Sides (-x, +x, -y, +y, -z, +z) where no chunk of the same size is drawn.
+fn borders(drawn: &[Key]) -> Vec<u8> {
+    let known: HashSet<Key, Quick> = drawn.iter().copied().collect();
+    let open = |&(lod, coord): &Key| {
+        (0..6)
+            .filter(|side| {
+                let mut beside = coord;
+                let step = if side & 1 == 1 { 1 } else { u32::MAX };
+                beside[side / 2] = beside[side / 2].wrapping_add(step);
+                !known.contains(&(lod, beside))
+            })
+            .fold(0, |sides, side| sides | 1 << side)
+    };
+    drawn.iter().map(open).collect()
+}
+
 fn remove(chunk: &Chunk, out: &mut Selection) {
     if chunk.ready {
         out.removed.push(chunk.key);
@@ -271,8 +297,14 @@ fn chunk_mesh(
     mesher.clear();
     mesher.put(&ground.tree, node, [0; 3], CHUNK_CELLS as i32);
     column.margin(ground, bottom, mesher);
-    let top = bottom + CHUNK_CELLS as i32 * column.step;
-    let patches = mesher.build(&ground.tree, &Seams { column, top });
+    let shape = mesher.build(&ground.tree, &Seams::new(column, bottom));
+    let mut patches = shape.surface;
+    let mut aprons = [shape.lids.len(); 7];
+    for (count, apron) in aprons.iter_mut().zip(&shape.aprons) {
+        *count = apron.len();
+        patches.extend(apron);
+    }
+    patches.extend(shape.lids);
 
     // Each plant belongs to the chunk that holds its foot.
     let [low, size] =
@@ -284,15 +316,24 @@ fn chunk_mesh(
     }
     Mesh {
         patches,
+        aprons,
         plants,
         ..Mesh::default()
     }
 }
 
-struct Seams<'a> {
+/// What a column knows about the surroundings of one of its chunks.
+pub struct Seams<'a> {
     column: &'a Column,
     /// Height of the chunk's top.
     top: i32,
+}
+
+impl<'a> Seams<'a> {
+    pub fn new(column: &'a Column, bottom: i32) -> Self {
+        let top = bottom + CHUNK_CELLS as i32 * column.step;
+        Self { column, top }
+    }
 }
 
 impl Outside for Seams<'_> {
@@ -301,13 +342,14 @@ impl Outside for Seams<'_> {
     }
 
     fn lid(&self, [x, z]: [i32; 2]) -> bool {
-        let buried = self.top + (self.column.walls - 1) * self.column.step;
-        [(0, 0), (1, 0), (0, 1), (1, 1)]
-            .iter()
-            .any(|(i, j)| self.column.surface(x + i, z + j) < buried)
+        let buried = self.top + self.column.step * self.column.reach();
+        // On steep ground it may be somewhat under the top at some corners.
+        let under = self.top - 2 * self.column.step;
+        self.column.has_surface(x, z, [under, buried])
     }
 
-    fn walls(&self) -> i32 {
-        self.column.walls
+    fn walls(&self, [x, y, z]: [i32; 3]) -> i32 {
+        let bottom = self.top + (y - CHUNK_CELLS as i32) * self.column.step;
+        self.column.wall([x, z], bottom)
     }
 }

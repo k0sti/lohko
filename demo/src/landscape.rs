@@ -2,8 +2,10 @@
 //! operations that are exact in every runtime are used (no trigonometry or
 //! powers), so native and wasm agree on every bit.
 
+use std::cell::Cell;
+
 use crate::{
-    params::{BANDS, Param, Params, band},
+    params::{BANDS, Biome, Param, Params, TRAITS, Trait, band},
     terrain::SEA_METRES,
 };
 
@@ -20,8 +22,200 @@ pub const START: [f64; 2] = [2_055_000.0, 2_300_000.0];
 pub struct Terrain {
     seed: u32,
     params: Params,
+    /// Where no biome differs.
+    usual: Blend,
+    biomes: [Blend; Biome::ALL.len()],
+    /// Do any?
+    differ: bool,
+}
+
+/// Settings where biomes meet.
+#[derive(Clone, Copy)]
+struct Blend {
     /// Of the bars of the spectrum.
     strengths: [f64; BANDS],
+    traits: [f64; TRAITS.len()],
+}
+
+impl Blend {
+    fn strength(&self, wave: f64) -> f64 {
+        self.strengths[band(wave)]
+    }
+}
+
+/// Where to take the noise that shapes the ground.
+#[derive(Clone, Copy)]
+enum Level<'a> {
+    /// Without regard to height.
+    Flat,
+    /// This high over the sea, as wide as the noise.
+    At(f64, &'a Memory),
+    /// The same with waves shorter than some as low or as high as they can be. The
+    /// ground is between the two.
+    Lowest(f64, f64, &'a Memory),
+    Highest(f64, f64, &'a Memory),
+}
+
+/// Hardly any noise is farther from 0.
+const MOST: f64 = 1.1;
+
+impl Level<'_> {
+    fn noise(self, x: f64, z: f64, [wave_x, wave_z]: [f64; 2], seed: u32) -> f64 {
+        match self {
+            Self::Flat => noise(x / wave_x, z / wave_z, seed),
+            Self::Lowest(_, from, _) if wave_x < from => -MOST,
+            Self::Highest(_, from, _) if wave_x < from => MOST,
+            Self::At(y, memory) | Self::Lowest(y, _, memory) | Self::Highest(y, _, memory) => {
+                memory.noise([x, y, z], [wave_x, wave_z], seed)
+            }
+        }
+    }
+
+    /// 1 where the noise crosses zero, falling to 0.
+    fn crest(self, x: f64, z: f64, waves: [f64; 2], seed: u32) -> f64 {
+        match self {
+            Self::Lowest(_, from, _) if waves[0] < from => 0.0,
+            Self::Highest(_, from, _) if waves[0] < from => 1.0,
+            _ => {
+                let r = 1.0 - self.noise(x, z, waves, seed).abs().min(1.0);
+                r * r
+            }
+        }
+    }
+}
+
+/// Noise on one vertical line. Between two layers of its grid it depends on height
+/// alone, so what the corners give is kept.
+struct Memory(Vec<Cell<Between>>);
+
+#[derive(Clone, Copy)]
+struct Between {
+    seed: u32,
+    wave: f64,
+    layer: i32,
+    /// Of the layers under and over: noise in the layer, and change going up.
+    layers: [(f64, f64); 2],
+}
+
+impl Memory {
+    const SLOTS: usize = 64;
+
+    fn new() -> Self {
+        let none = Between {
+            seed: 0,
+            wave: 0.0,
+            layer: 0,
+            layers: [(0.0, 0.0); 2],
+        };
+        Self(vec![Cell::new(none); Self::SLOTS])
+    }
+
+    /// Noise that is the same as [`noise`] where y is 0.
+    fn noise(&self, [x, y, z]: [f64; 3], [wave_x, wave_z]: [f64; 2], seed: u32) -> f64 {
+        let y = y / wave_x;
+        let below = floor(y);
+        let layer = below as i32;
+        let slot = &self.0[(seed as usize * 23 + band(wave_x)) % Self::SLOTS];
+        let mut kept = slot.get();
+        if (kept.seed, kept.wave, kept.layer) != (seed, wave_x, layer) {
+            let of = |up: i32| layer_noise(x / wave_x, z / wave_z, seed, (layer + up) as u32);
+            kept = Between {
+                seed,
+                wave: wave_x,
+                layer,
+                layers: [of(0), of(1)],
+            };
+            slot.set(kept);
+        }
+        let v = y - below;
+        let t = v * v * v * (v * (v * 6.0 - 15.0) + 10.0);
+        let [(a, up_a), (b, up_b)] = kept.layers;
+        let (a, b) = (a + up_a * v, b + up_b * (v - 1.0));
+        a + (b - a) * t
+    }
+}
+
+/// What shapes the ground at a place, but does not change going up.
+struct Site {
+    /// In the usual size of the world, as the step.
+    x: f64,
+    z: f64,
+    step: f64,
+    blend: Blend,
+    base: f64,
+    crater: f64,
+    calm: f64,
+    river: f64,
+    valley: f64,
+    mesa: f64,
+    dunes: f64,
+    /// Heights of hills and mountains.
+    hills: f64,
+    range: f64,
+    boggy: f64,
+    climate: Climate,
+}
+
+/// The ground on a vertical line: how far it is into the ground, in steps, at some
+/// numbers of steps from the bottom of the world, from the top down. Straight between
+/// them; above is air and below is ground.
+pub struct Profile(Vec<(i32, f32)>);
+
+impl Profile {
+    /// Steps into the ground, below 0 in the air.
+    pub fn depth(&self, at: i32) -> f32 {
+        let points = &self.0;
+        let next = points.partition_point(|p| p.0 >= at);
+        let beyond = |(k, depth): (i32, f32)| depth + (k - at) as f32;
+        if next == 0 {
+            return beyond(points[0]);
+        }
+        let (k0, d0) = points[next - 1];
+        match points.get(next) {
+            Some(&(k1, d1)) => d0 + (d1 - d0) * ((k0 - at) as f32 / (k0 - k1) as f32),
+            None => beyond((k0, d0)),
+        }
+    }
+
+    /// Where ground and air meet, in steps from the bottom of the world, from the
+    /// top down. The first is a top, the next a ceiling and so on.
+    pub fn surfaces(&self) -> impl Iterator<Item = f64> + '_ {
+        let (first, last) = (self.0[0], self.0[self.0.len() - 1]);
+        let over = (first.1 > 0.0).then_some(first.0 as f64 + first.1 as f64);
+        let under = (last.1 <= 0.0).then_some(last.0 as f64 + last.1 as f64);
+        let between = self.0.windows(2).filter_map(|w| {
+            let [(k0, d0), (k1, d1)] = [w[0], w[1]];
+            ((d0 > 0.0) != (d1 > 0.0))
+                .then(|| k0 as f64 - (k0 - k1) as f64 * (d0 / (d0 - d1)) as f64)
+        });
+        over.into_iter().chain(between).chain(under)
+    }
+}
+
+/// Shares of the biomes at a place, together 1.
+type Shares = [f64; Biome::ALL.len()];
+
+/// By temperature and moisture without rivers. `red` and `swamp` are the shares
+/// that red rock, and then swamps, take first.
+fn shares(temperature: f64, moisture: f64, red: f64, swamp: f64) -> Shares {
+    let mut shares = [0.0; Biome::ALL.len()];
+    let mut rest = 1.0;
+    let mut take = |biome: Biome, share: f64| {
+        shares[biome as usize] = rest * share;
+        rest *= 1.0 - share;
+    };
+    let hot = ramp(temperature, 0.56, 0.66);
+    let wet = ramp(moisture, 0.42, 0.54);
+    take(Biome::RedRock, red);
+    take(Biome::Desert, hot * (1.0 - ramp(moisture, 0.34, 0.44)));
+    take(Biome::Swamp, swamp);
+    take(Biome::Tundra, 1.0 - ramp(temperature, 0.22, 0.32));
+    take(Biome::Jungle, hot * wet);
+    take(Biome::Savanna, hot);
+    take(Biome::Steppe, 1.0 - wet);
+    take(Biome::Taiga, 1.0 - ramp(temperature, 0.38, 0.48));
+    take(Biome::Forest, 1.0);
+    shares
 }
 
 /// What grows and lies on the ground. Everything is 0 to 1 unless noted.
@@ -40,6 +234,10 @@ pub struct Climate {
     pub swamp: f32,
     pub volcano: f32,
     pub lava: bool,
+    /// The one with the largest share.
+    pub biome: Biome,
+    /// Times the usual number of trees, of bushes and of grass.
+    pub plants: [f32; 3],
 }
 
 impl Climate {
@@ -138,8 +336,78 @@ impl Terrain {
         Self {
             seed: params.whole(Param::Seed) as u32,
             params: *params,
-            strengths: std::array::from_fn(|b| params.strength(b)),
+            usual: Blend {
+                strengths: std::array::from_fn(|b| params.strength(b)),
+                traits: TRAITS.each_ref().map(|t| match t.param {
+                    Trait::Vertical => params[Param::Vertical],
+                    _ => t.default,
+                }),
+            },
+            biomes: Biome::ALL.map(|biome| Blend {
+                strengths: std::array::from_fn(|b| params.strength_in(biome, b)),
+                traits: TRAITS.each_ref().map(|t| match t.param {
+                    Trait::Vertical => params.vertical(biome),
+                    _ => params.biome(biome, t.param),
+                }),
+            }),
+            differ: params.has_biomes(),
         }
+    }
+
+    fn blend(&self, shares: &Shares) -> Blend {
+        let mut blend = self.usual;
+        if self.differ {
+            for (biome, share) in self.biomes.iter().zip(shares) {
+                if *share > 0.0 {
+                    // Adding differences keeps what is the same everywhere exact.
+                    let parts = [
+                        (
+                            &mut blend.strengths[..],
+                            &biome.strengths[..],
+                            &self.usual.strengths[..],
+                        ),
+                        (
+                            &mut blend.traits[..],
+                            &biome.traits[..],
+                            &self.usual.traits[..],
+                        ),
+                    ];
+                    for (into, own, usual) in parts {
+                        for ((v, own), usual) in into.iter_mut().zip(own).zip(usual) {
+                            *v += share * (own - usual);
+                        }
+                    }
+                }
+            }
+        }
+        blend
+    }
+
+    /// The nearest land found that is mostly this biome, looking in wider and wider
+    /// squares around a place.
+    pub fn find(&self, biome: Biome, [x, z]: [f64; 2]) -> Option<[f64; 2]> {
+        let apart = 6000.0 * self.params.size();
+        let inside = 0.0..2.0 * SEA_METRES;
+        for ring in 0..400i32 {
+            for along in -ring..=ring {
+                for [i, j] in [
+                    [along, -ring],
+                    [ring, along],
+                    [-along, ring],
+                    [-ring, -along],
+                ] {
+                    let at = [x + i as f64 * apart, z + j as f64 * apart];
+                    if !at.iter().all(|v| inside.contains(v)) {
+                        continue;
+                    }
+                    let (_, climate) = self.ground(at[0], at[1], 32.0);
+                    if climate.biome == biome && climate.above > 1.0 && !climate.lava {
+                        return Some(at);
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn params(&self) -> &Params {
@@ -153,23 +421,25 @@ impl Terrain {
 
     /// Waves that decide where things are.
     fn sum(&self, w: &Waves, x: f64, z: f64, step: f64) -> f64 {
-        self.add(w, [x, z], step, |_| 1.0)
+        self.sum_with(w, step, |wave, amp, seed| {
+            1.0 * (amp * noise(x / wave, z / wave, seed))
+        })
     }
 
     /// Waves that raise and lower the ground, as strong as the spectrum says.
-    fn relief(&self, w: &Waves, x: f64, z: f64, step: f64) -> f64 {
-        self.add(w, [x, z], step, |wave| self.strength(wave))
+    fn relief(&self, w: &Waves, site: &Site, blend: &Blend, level: Level) -> f64 {
+        self.sum_with(w, site.step, |wave, amp, seed| {
+            let noise = level.noise(site.x, site.z, [wave; 2], seed);
+            blend.strength(wave) * (amp * noise)
+        })
     }
 
-    fn strength(&self, wave: f64) -> f64 {
-        self.strengths[band(wave)]
-    }
-
-    fn add(&self, w: &Waves, [x, z]: [f64; 2], step: f64, strength: impl Fn(f64) -> f64) -> f64 {
+    /// Adds what `part` gives for each wave, its height and seed.
+    fn sum_with(&self, w: &Waves, step: f64, part: impl Fn(f64, f64, u32) -> f64) -> f64 {
         let (mut sum, mut wave, mut amp) = (0.0, w.wave, 1.0);
         let mut seed = self.seed.wrapping_add(w.seed);
         while wave >= w.last && wave >= 2.0 * step {
-            sum += strength(wave) * (amp * noise(x / wave, z / wave, seed));
+            sum += part(wave, amp, seed);
             (wave, amp, seed) = (wave / 2.0, amp * w.gain, seed.wrapping_add(1));
         }
         sum
@@ -178,6 +448,136 @@ impl Terrain {
     /// Height in metres, and climate. Waves too short for samples `step` metres
     /// apart are left out.
     pub fn ground(&self, x: f64, z: f64, step: f64) -> (f64, Climate) {
+        let site = self.site(x, z, step);
+        let (height, climate) = self.rise(&site, Level::Flat);
+        (SEA_METRES + height, climate)
+    }
+
+    /// The ground on a vertical line with samples `step` metres apart, and the climate
+    /// at its top.
+    pub fn profile(&self, x: f64, z: f64, step: f64) -> (Profile, Climate) {
+        let site = self.site(x, z, step);
+        let vertical = site.blend.traits[Trait::Vertical as usize];
+        if vertical <= 0.0 {
+            let (height, climate) = self.rise(&site, Level::Flat);
+            let steps = (SEA_METRES + height) / step;
+            let whole = steps.floor();
+            return (
+                Profile(vec![(whole as i32, (steps - whole) as f32)]),
+                climate,
+            );
+        }
+        let up = vertical / self.params.size();
+        let memory = Memory::new();
+        // Waves to begin with, and the share of a distance that is most likely free of
+        // ground, or full of it, by what these waves change on the way. A thin arch
+        // may be missed, but by every chunk alike.
+        let from = [f64::MAX, 4096.0, 1024.0, 256.0, 64.0, 16.0, 0.0];
+        let sure = from.map(|from| 1.0 / (1.0 + up * self.lean(&site, from)));
+        let [low, high] = [
+            Level::Lowest(0.0, f64::MAX, &memory),
+            Level::Highest(0.0, f64::MAX, &memory),
+        ]
+        .map(|l| self.rise(&site, l).0);
+        let mut k = ((SEA_METRES + high) / step).floor() as i32 + 1;
+        let bottom = ((SEA_METRES + low) / step).floor() as i32;
+        let mut points: Vec<(i32, f32)> = Vec::new();
+        let mut detail = 1;
+        loop {
+            let y = k as f64 * step - SEA_METRES;
+            let into = |level| (self.rise(&site, level).0 - y) / step;
+            // Far from the surface, long waves tell enough.
+            let depth = loop {
+                if detail == from.len() - 1 {
+                    break into(Level::At(y * up, &memory));
+                }
+                let lowest = into(Level::Lowest(y * up, from[detail], &memory));
+                if lowest * sure[detail] >= 4.0 {
+                    break lowest;
+                }
+                if lowest < 0.0 {
+                    let highest = into(Level::Highest(y * up, from[detail], &memory));
+                    if highest * sure[detail] <= -4.0 {
+                        break highest;
+                    }
+                }
+                detail += 1;
+            };
+            points.push((k, depth as f32));
+            if k <= bottom {
+                break;
+            }
+            k = (k - ((depth.abs() * sure[detail]) as i32).max(1)).max(bottom);
+            // Fewer may do again.
+            if depth.abs() > 4.0 {
+                detail = (detail - 1).max(1);
+            }
+        }
+        // Only what is near a surface matters.
+        let sure = |p: &(i32, f32), up: bool| p.1.abs() > 4.0 && (p.1 > 0.0) == up;
+        let last = points.len() - 1;
+        let kept = |i: usize| {
+            i == 0 || i == last || {
+                let up = points[i].1 > 0.0;
+                !points[i - 1..=i + 1].iter().all(|p| sure(p, up))
+            }
+        };
+        let points: Vec<_> = (0..=last).filter(|&i| kept(i)).map(|i| points[i]).collect();
+        let profile = Profile(points);
+        let top = profile.surfaces().next().unwrap_or(0.0) * step - SEA_METRES;
+        let (_, mut climate) = self.rise(&site, Level::At(top * up, &memory));
+        climate.above = top as f32;
+        (profile, climate)
+    }
+
+    /// The first ground at or under a place in metres, or over it if that is inside
+    /// the ground.
+    pub fn floor(&self, x: f64, y: f64, z: f64) -> f64 {
+        const STEP: f64 = 1.0;
+        if !self.params.is_deep() {
+            return self.height(x, z, STEP);
+        }
+        let (profile, _) = self.profile(x, z, STEP);
+        let surfaces: Vec<f64> = profile.surfaces().collect();
+        // Tops of ground, each with the ceiling over it.
+        let mut floor = surfaces[0];
+        for (i, top) in surfaces.iter().enumerate().skip(2).step_by(2) {
+            if y / STEP < surfaces[i - 1] {
+                floor = *top;
+            }
+        }
+        floor * STEP
+    }
+
+    /// About how much the height changes per metre going up, at most places, by waves of at least
+    /// `from`, for a noise as wide as high.
+    fn lean(&self, site: &Site, from: f64) -> f64 {
+        let step = site.step.max(from / 2.0);
+        let square = |v: f64| v * v;
+        let of = |w: &Waves, height: f64| {
+            self.sum_with(w, step, |wave, amp, _| {
+                square(site.blend.strength(wave) * amp * height / wave)
+            })
+        };
+        let rock = self.params.scale(Param::RedRockSize);
+        let mut squares = of(&HILLS, site.hills)
+            + of(
+                &MESAS.wider(rock),
+                site.mesa * 420.0 * self.params[Param::RedRock] * 3.3,
+            );
+        let (mut wave, mut amp) = (16_384.0, 3600.0);
+        while wave >= 2.0 * step && wave >= 8.0 {
+            squares += square(2.0 * site.blend.strength(wave) * amp * site.range / wave);
+            (wave, amp) = (wave / 2.0, amp * 0.5);
+        }
+        if from <= 620.0 {
+            squares += square(site.dunes * site.blend.strength(620.0) * 120.0 / 620.0);
+        }
+        // Terraces are steeper than what they are made of.
+        squares.sqrt() * self.params.height() * (1.0 + 2.0 * site.mesa)
+    }
+
+    fn site(&self, x: f64, z: f64, step: f64) -> Site {
         let set = &self.params;
         let size = set.size();
         let [x, z] = [(x, START[0]), (z, START[1])].map(|(v, c)| c + (v - c) / size);
@@ -189,10 +589,27 @@ impl Terrain {
             noise(x / wave_x, z / wave_z, self.seed.wrapping_add(seed))
         };
 
-        let base = profile(self.relief(&CONTINENTS, wx, wz, step) + 0.12 + set[Param::Land]);
         let temperature =
             0.56 + 0.95 * self.sum(&TEMPERATURE, wx, wz, step) + set[Param::Temperature];
         let mut moisture = 0.5 + 0.95 * self.sum(&MOISTURE, wx, wz, step) + set[Param::Moisture];
+        let rock = set.scale(Param::RedRockSize);
+        let red = ramp(single(230, 98_304.0 * rock, 98_304.0 * rock), 0.0, 0.2)
+            * ramp(temperature, 0.5, 0.58)
+            * (1.0 - ramp(moisture, 0.42, 0.52));
+        let boggy = ramp(moisture, 0.62, 0.7) * ramp(temperature, 0.42, 0.5);
+        let blend = self.blend(&shares(temperature, moisture, red, 0.0));
+        let continent = self.sum_with(&CONTINENTS, step, |wave, amp, seed| {
+            blend.strength(wave) * (amp * noise(wx / wave, wz / wave, seed))
+        });
+        let base = profile(continent + 0.12 + set[Param::Land]);
+        // Swamps are only on low land.
+        let low = boggy * (1.0 - ramp(base, 12.0, 60.0)) * ramp(base, -10.0, 0.0);
+        let shares = shares(temperature, moisture, red, low);
+        let blend = if low > 0.0 {
+            self.blend(&shares)
+        } else {
+            blend
+        };
         let (volcano, crater) = self.volcano(x, z);
         let calm = ramp(volcano, 0.04, 0.5);
 
@@ -204,29 +621,73 @@ impl Terrain {
             * calm
             * set[Param::Rivers].min(1.0);
         let dry = ramp(temperature, 0.56, 0.66) * (1.0 - ramp(moisture, 0.34, 0.44));
-        let rock = set.scale(Param::RedRockSize);
-        let mesa = ramp(single(230, 98_304.0 * rock, 98_304.0 * rock), 0.0, 0.2)
-            * ramp(temperature, 0.5, 0.58)
-            * (1.0 - ramp(moisture, 0.42, 0.52))
-            * set[Param::RedRock].min(1.0);
+        let mesa = red * set[Param::RedRock].min(1.0);
         let dunes = dry * (1.0 - mesa) * (1.0 - ramp(valley, 0.3, 0.8));
         moisture += 0.3 * valley * valley;
 
         let rough = ramp(self.sum(&ROUGHNESS, x, z, step), -0.25, 0.35);
         let coast = 0.15 + 0.85 * ramp(base, -150.0, 200.0);
-        let hills = (25.0 + 190.0 * rough)
-            * coast
-            * (1.0 - 0.8 * dunes)
-            * calm
-            * self.relief(&HILLS, x, z, step)
-            * set[Param::Hills];
+        let hills = (25.0 + 190.0 * rough) * coast * (1.0 - 0.8 * dunes) * calm;
         let range = ramp(self.sum(&RANGES, wx, wz, step), 0.02, 0.5)
             * ramp(base, -100.0, 250.0)
             * (1.0 - 0.9 * dunes)
             * (1.0 - 0.6 * mesa)
             * calm;
+        let climate = Climate {
+            above: 0.0,
+            temperature: temperature as f32,
+            moisture: moisture as f32,
+            groves: self.sum(&GROVES, x, z, step) as f32,
+            dunes: dunes as f32,
+            mesa: mesa as f32,
+            swamp: 0.0,
+            volcano: (1.0 - ramp(volcano, 0.35, 0.8)) as f32,
+            lava: volcano < 0.045,
+            biome: largest(&shares),
+            plants: [Trait::Trees, Trait::Bushes, Trait::Grass]
+                .map(|t| blend.traits[t as usize] as f32),
+        };
+        Site {
+            x,
+            z,
+            step,
+            blend,
+            base,
+            crater,
+            calm,
+            river,
+            valley,
+            mesa,
+            dunes,
+            hills,
+            range,
+            boggy: ramp(moisture, 0.62, 0.7) * ramp(temperature, 0.42, 0.5),
+            climate,
+        }
+    }
+
+    /// Height over the sea in metres, and climate, with the noise from some level.
+    fn rise(&self, site: &Site, level: Level) -> (f64, Climate) {
+        let set = &self.params;
+        let &Site {
+            x,
+            z,
+            step,
+            ref blend,
+            base,
+            calm,
+            river,
+            valley,
+            mesa,
+            dunes,
+            range,
+            ..
+        } = site;
+        let relief = blend.traits[Trait::Relief as usize];
+        let hills =
+            site.hills * self.relief(&HILLS, site, blend, level) * set[Param::Hills] * relief;
         let peaks = if range > 0.0 {
-            range * self.ridges(x, z, step) * set[Param::Mountains]
+            range * self.ridges(site, level) * set[Param::Mountains] * relief
         } else {
             0.0
         };
@@ -238,20 +699,28 @@ impl Terrain {
                 let height = if wave_x < 2.0 * step {
                     0.55
                 } else {
-                    let r = 1.0 - single(seed, wave_x, wave_z).abs();
-                    r * r
+                    let seed = self.seed.wrapping_add(seed);
+                    level.crest(x, z, [wave_x, wave_z], seed)
                 };
-                self.strength(wave_x) * height
+                blend.strength(wave_x) * height
             };
-            h += dunes * (60.0 * crest(260, 620.0, 1700.0) + 14.0 * crest(261, 140.0, 330.0));
+            h += set[Param::Dunes]
+                * dunes
+                * (60.0 * crest(260, 620.0, 1700.0) + 14.0 * crest(261, 140.0, 330.0));
         }
         if mesa > 0.0 {
+            let rock = set.scale(Param::RedRockSize);
             let plateau = 420.0
                 * set[Param::RedRock]
-                * ramp(self.relief(&MESAS.wider(rock), x, z, step), -0.1, 0.35);
+                * ramp(
+                    self.relief(&MESAS.wider(rock), site, blend, level),
+                    -0.1,
+                    0.35,
+                );
             let layer = (h + plateau) / 45.0;
-            let t = layer - layer.floor();
-            let terraced = (layer.floor() + 0.2 * t + 0.8 * ramp(t, 0.78, 1.0)) * 45.0;
+            let whole = floor(layer);
+            let t = layer - whole;
+            let terraced = (whole + 0.2 * t + 0.8 * ramp(t, 0.78, 1.0)) * 45.0;
             h = mix(h, terraced, mesa);
         }
         if valley > 0.0 {
@@ -262,46 +731,37 @@ impl Terrain {
                 h -= 11.0 * set[Param::Rivers] * (1.0 - ramp(river, 70.0, 230.0)) * calm;
             }
         }
-        let swamp = ramp(moisture, 0.62, 0.7)
-            * ramp(temperature, 0.42, 0.5)
-            * (1.0 - ramp(h, 12.0, 60.0))
-            * ramp(h, -10.0, 0.0)
-            * set[Param::Swamps];
+        let swamp =
+            site.boggy * (1.0 - ramp(h, 12.0, 60.0)) * ramp(h, -10.0, 0.0) * set[Param::Swamps];
         if swamp > 0.0 {
             let pool = set.scale(Param::SwampSize);
+            let own = &self.biomes[Biome::Swamp as usize];
             h = mix(
                 h,
-                0.7 + 2.6 * self.relief(&POOLS.wider(pool), x, z, step),
+                0.7 + 2.6 * self.relief(&POOLS.wider(pool), site, own, level),
                 swamp,
             );
         }
-        h = (h + crater) * set.height();
+        h = (h + site.crater) * set.height();
 
         let climate = Climate {
             above: h as f32,
-            temperature: temperature as f32,
-            moisture: moisture as f32,
-            groves: self.sum(&GROVES, x, z, step) as f32,
-            dunes: dunes as f32,
-            mesa: mesa as f32,
             swamp: swamp as f32,
-            volcano: (1.0 - ramp(volcano, 0.35, 0.8)) as f32,
-            lava: volcano < 0.045,
+            ..site.climate
         };
-        (SEA_METRES + h, climate)
+        (h, climate)
     }
 
     /// Sharp crests where the noise crosses zero; valleys stay smoother.
-    fn ridges(&self, x: f64, z: f64, step: f64) -> f64 {
+    fn ridges(&self, site: &Site, level: Level) -> f64 {
         let (mut sum, mut wave, mut amp, mut weight) = (0.0, 16_384.0, 3600.0, 1.0);
         for octave in 80..92 {
-            let ridge = if wave >= 2.0 * step {
-                let r = 1.0 - noise(x / wave, z / wave, self.seed.wrapping_add(octave)).abs();
-                r * r
+            let ridge = if wave >= 2.0 * site.step {
+                level.crest(site.x, site.z, [wave; 2], self.seed.wrapping_add(octave))
             } else {
                 0.5
             };
-            sum += self.strength(wave) * (amp * weight * ridge);
+            sum += site.blend.strength(wave) * (amp * weight * ridge);
             weight *= ridge;
             (wave, amp) = (wave / 2.0, amp * 0.5);
         }
@@ -340,6 +800,16 @@ impl Terrain {
     }
 }
 
+fn largest(shares: &Shares) -> Biome {
+    let mut largest = Biome::default();
+    for biome in Biome::ALL {
+        if shares[biome as usize] > shares[largest as usize] {
+            largest = biome;
+        }
+    }
+    largest
+}
+
 pub fn hash(x: i32, z: i32, seed: u32) -> u32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
         ^ (z as u32).wrapping_mul(0x85EB_CA77)
@@ -349,8 +819,20 @@ pub fn hash(x: i32, z: i32, seed: u32) -> u32 {
     h ^ (h >> 15)
 }
 
+/// `f64::floor`, which is a slow call where the processor may lack it. For numbers
+/// that fit an `i32`.
+fn floor(v: f64) -> f64 {
+    let whole = v as i32 as f64;
+    if whole > v { whole - 1.0 } else { whole }
+}
+
 /// Gradient noise, about -1 to 1.
 fn noise(x: f64, z: f64, seed: u32) -> f64 {
+    layer_noise(x, z, seed, 0).0
+}
+
+/// Noise in a layer of a grid in three dimensions, and how it changes going up.
+fn layer_noise(x: f64, z: f64, seed: u32, layer: u32) -> (f64, f64) {
     const D: f64 = std::f64::consts::FRAC_1_SQRT_2;
     const GRADIENTS: [(f64, f64); 8] = [
         (1., 0.),
@@ -366,19 +848,24 @@ fn noise(x: f64, z: f64, seed: u32) -> f64 {
     // in one place, where they would form spikes.
     let shift = (seed % 61) as f64 * 0.618_033_988_75;
     let (x, z) = (x + shift, z + shift * 0.7);
-    let (fx, fz) = (x.floor(), z.floor());
+    let (fx, fz) = (floor(x), floor(z));
     let (xi, zi) = (fx as i32, fz as i32);
     let (u, v) = (x - fx, z - fz);
     let corner = |dx: i32, dz: i32| {
-        let (gx, gz) = GRADIENTS[(hash(xi + dx, zi + dz, seed) >> 29) as usize];
-        gx * (u - dx as f64) + gz * (v - dz as f64)
+        // Waves of one kind have seeds in a row; layers are far from them.
+        let h = hash(
+            xi + dx,
+            zi + dz,
+            seed.wrapping_add(layer.wrapping_mul(7919)),
+        );
+        let (gx, gz) = GRADIENTS[(h >> 29) as usize];
+        // Up or down, by another bit.
+        let up = if h >> 28 & 1 == 1 { 0.7 } else { -0.7 };
+        (gx * (u - dx as f64) + gz * (v - dz as f64), up)
     };
     let fade = |t: f64| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
     let (s, t) = (fade(u), fade(v));
-    1.4 * lerp(
-        lerp(corner(0, 0), corner(1, 0), s),
-        lerp(corner(0, 1), corner(1, 1), s),
-        t,
-    )
+    let [a, b, c, d] = [corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)];
+    let blend = |a: f64, b: f64, c: f64, d: f64| 1.4 * mix(mix(a, b, s), mix(c, d, s), t);
+    (blend(a.0, b.0, c.0, d.0), blend(a.1, b.1, c.1, d.1))
 }

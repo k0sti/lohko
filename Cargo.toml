@@ -13,3 +13,7 @@ members = ["demo"]
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# The checks are heavy, and wait for nothing but the generator.
+[profile.dev]
+opt-level = 2

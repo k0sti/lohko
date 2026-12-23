@@ -13,6 +13,9 @@ pub const STEPS: i32 = 64;
 /// and a wall's mark (1). Each other word has a moved corner (21), a colour
 /// channel (8) and three spare bits. The fourth corner is in the bits left over:
 /// 13 in the first word, then 3, 3 and 2. The last bit is the diagonal.
+///
+/// Cells of an apron are beside the chunk. They are stored as if in the chunk on the
+/// other side; see [`shift`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Patch([u32; 4]);
@@ -45,6 +48,13 @@ pub fn corner(cell: [i32; 3], side: usize, k: usize) -> [i32; 3] {
     corner[(axis + 1) % 3] += (k == 1 || k == 2) as i32;
     corner[(axis + 2) % 3] += (k >= 2) as i32;
     corner
+}
+
+/// Cells to move the patches of a side's apron by.
+pub fn shift(side: usize) -> [i32; 3] {
+    let mut shift = [0; 3];
+    shift[side / 2] = if side & 1 == 1 { 1 } else { -1 } * CHUNK_CELLS as i32;
+    shift
 }
 
 fn minus(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
@@ -115,8 +125,7 @@ impl Patch {
         flag: bool,
         color: [u8; 3],
     ) -> Self {
-        debug_assert!(cell.iter().all(|v| (0..CHUNK_CELLS as i32).contains(v)));
-        let [x, y, z] = cell.map(|v| v as u32);
+        let [x, y, z] = cell.map(|v| v.rem_euclid(CHUNK_CELLS as i32) as u32);
         let [red, green, blue] = color.map(|v| (v as u32) << 21);
         Self([
             x | y << 5 | z << 10 | (side as u32) << 15 | (wall as u32) << 18 | d << 19,
@@ -132,8 +141,13 @@ impl Patch {
 
     /// The two triangles that the shader makes, where the chunk spans 0 to 1.
     pub fn triangles(&self) -> [[[f32; 3]; 3]; 2] {
+        self.shifted([0; 3])
+    }
+
+    /// The same, moved by whole cells.
+    pub fn shifted(&self, by: [i32; 3]) -> [[[f32; 3]; 3]; 2] {
         let words = self.0;
-        let cell = [0, 5, 10].map(|at| (words[0] >> at & 31) as i32);
+        let cell = [0, 1, 2].map(|a| (words[0] >> (5 * a) & 31) as i32 + by[a]);
         let side = (words[0] >> 15 & 7) as usize;
         let flag = words[3] >> 31 == 1;
         let moved = |i: usize| match i {

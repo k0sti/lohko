@@ -19,21 +19,21 @@ web: build-web
 map *ARGS:
     cargo run --release -p atom-demo --example map -- {{ARGS}}
 
-# Unit and mesh tests
-test:
-    cargo test --workspace
-
-# Compare native and WebGL2 images
-e2e *ARGS: build-web
+# Run the testbed natively and in the browser; writes output/testbed/index.html
+test *ARGS: build-web
     cargo build --release -p atom-demo
-    cd web && bun install --frozen-lockfile && bun run e2e {{ARGS}}
+    cd web && bun install --frozen-lockfile && bun run test {{ARGS}}
+
+# Its checks alone: no display or browser
+test-quick:
+    cargo test --workspace
 
 # Native benchmark (add --json FILE to save)
 bench *ARGS:
     cargo run --release -p atom-demo -- --bench {{ARGS}}
 
 # Native and WebGL2 benchmarks side by side, in output/benchmark.md
-bench-all: (e2e "--bench")
+bench-all: (test "--bench")
 
 # Format, lint and test
 check: test

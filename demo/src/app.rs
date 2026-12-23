@@ -9,7 +9,7 @@ use crate::{
     landscape::START,
     mesh::View,
     now_ms,
-    params::Params,
+    params::{Biome, Params},
     plants::Library,
     render::{Chunks, Drawn, Pass, Renderer},
     scene::Scene,
@@ -159,7 +159,7 @@ impl App {
     /// Ground or water height under the flying camera.
     fn ground(&self) -> f64 {
         let p = self.fly.position;
-        self.world.terrain.height(p.x, p.z, 1.0).max(SEA_METRES)
+        self.world.terrain.floor(p.x, p.y, p.z).max(SEA_METRES)
     }
 
     /// Turn by a pointer movement in pixels.
@@ -198,10 +198,21 @@ impl App {
         self.fly.position.y = self.fly.position.y.max(self.ground() + 3.0);
     }
 
+    /// Fly to the nearest land that is mostly this biome. False if none was found.
+    pub fn visit(&mut self, biome: Biome) -> bool {
+        let p = self.fly.position;
+        let found = self.world.terrain.find(biome, [p.x, p.z]);
+        if let Some([x, z]) = found {
+            let above = (p.y - self.ground()).clamp(100.0, 1500.0);
+            self.look(x, z, above, self.fly.yaw, self.fly.pitch);
+        }
+        found.is_some()
+    }
+
     /// Put the flying camera at a place, `above` the ground.
     pub fn look(&mut self, x: f64, z: f64, above: f64, yaw: f32, pitch: f32) {
         (self.fly.yaw, self.fly.pitch) = (yaw, pitch);
-        self.place(DVec3::new(x, 0.0, z));
+        self.place(DVec3::new(x, WORLD_METRES, z));
         self.fly.position.y = self.ground() + above.max(3.0);
     }
 
@@ -268,6 +279,7 @@ impl App {
             view_projection: self.fly.view_projection(aspect),
             chunks: Some(Chunks {
                 keys: &self.world.drawn,
+                borders: &self.world.borders,
                 eye,
                 tint_lod: self.settings.tint_lod,
                 edges: self.settings.outlines,
@@ -316,15 +328,21 @@ impl App {
         Ok(self.renderer.draw_offscreen(&self.pass(size), read))
     }
 
+    /// In the last frame.
+    pub fn triangles(&self) -> usize {
+        self.stats.drawn.triangles
+    }
+
     pub fn status(&self) -> String {
         let (set, s) = (self.settings, self.stats);
         if self.huge() {
             let p = self.fly.position;
             return format!(
-                "huge | {:.0}, {:.0} | {:.0} m above ground | detail {} | {} of {} chunks, {} loading | {} plants | {} triangles | cells down to {} m | {} nodes, {:.0} MB | {:.0} MB of terrain on the GPU",
+                "huge | {:.0}, {:.0} | {:.0} m above ground | {} | detail {} | {} of {} chunks, {} loading | {} plants | {} triangles | cells down to {} m | {} nodes, {:.0} MB | {:.0} MB of terrain on the GPU",
                 p.x,
                 p.z,
                 p.y - self.ground(),
+                self.world.terrain.ground(p.x, p.z, 1.0).1.biome.name(),
                 set.detail.max(MIN_DETAIL),
                 s.drawn.chunks,
                 self.world.stats.chunks,

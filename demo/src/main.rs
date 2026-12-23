@@ -9,12 +9,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+mod guide;
+#[cfg(not(target_arch = "wasm32"))]
 mod panel;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::{
-        collections::HashSet, error::Error, ffi::CString, fs, num::NonZeroU32, path::PathBuf,
+        collections::HashSet,
+        error::Error,
+        ffi::CString,
+        fs,
+        num::NonZeroU32,
+        path::{Path, PathBuf},
+        sync::Mutex,
+        thread,
     };
 
     use atom_demo::{
@@ -23,6 +32,7 @@ mod native {
         now_ms,
         params::TABLE,
         scene::Scene,
+        testbed::{self, Check, Outcome},
     };
     use glam::Vec3;
     use glutin::{
@@ -62,6 +72,8 @@ ATOM demo. Without options, opens a window.
   --screenshot FILE   write a PNG and exit
   --pixels FILE       write raw RGBA rows and exit
   --size WxH          size of those images (default 1280x720)
+  --testbed           open with the testbed: what ATOM is, shown and checked
+  --test DIR          run all of the testbed, write its pictures and results, and exit
   --bench             run all benchmarks and exit
   --bench-cpu         run those that need no display and exit
   --json FILE         also write benchmark results as JSON
@@ -69,9 +81,9 @@ ATOM demo. Without options, opens a window.
 Keys: 1-5 scene, Up/Down LOD, Left/Right detail, T tint, O cell edges,
 V voxels or smooth, P plants, L walls between LODs, R spin, Esc quit. Drag turns, wheel zooms. In the huge scene WASD flies,
 Space and C go up and down, Shift is faster; speed grows with altitude.
-F1 hides or shows the debug panel, G goes to the ground.";
+F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its screens), G goes to the ground.";
 
-    use crate::panel::Panel;
+    use crate::panel::{self, Panel};
 
     #[derive(Default)]
     struct Options {
@@ -79,6 +91,8 @@ F1 hides or shows the debug panel, G goes to the ground.";
         screenshot: Option<PathBuf>,
         pixels: Option<PathBuf>,
         size: Option<(i32, i32)>,
+        testbed: bool,
+        test: Option<PathBuf>,
         bench: bool,
         bench_cpu: bool,
         json: Option<PathBuf>,
@@ -87,7 +101,7 @@ F1 hides or shows the debug panel, G goes to the ground.";
 
     impl Options {
         fn offscreen(&self) -> bool {
-            self.bench || self.screenshot.is_some() || self.pixels.is_some()
+            self.bench || self.test.is_some() || self.screenshot.is_some() || self.pixels.is_some()
         }
 
         fn parse() -> Result<Option<Self>, Box<dyn Error>> {
@@ -135,6 +149,8 @@ F1 hides or shows the debug panel, G goes to the ground.";
                         }
                         options.size = Some(size);
                     }
+                    "--testbed" => options.testbed = true,
+                    "--test" => options.test = Some(value()?.into()),
                     "--bench" => options.bench = true,
                     "--bench-cpu" => options.bench_cpu = true,
                     "--json" => options.json = Some(value()?.into()),
@@ -231,6 +247,80 @@ F1 hides or shows the debug panel, G goes to the ground.";
         Ok(())
     }
 
+    fn write_png(path: &Path, mut pixels: Vec<u8>, size: (i32, i32)) -> Result<(), Box<dyn Error>> {
+        let file = std::io::BufWriter::new(fs::File::create(path)?);
+        let mut encoder = png::Encoder::new(file, size.0 as u32, size.1 as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        pixels.chunks_mut(4).for_each(|p| p[3] = 255);
+        encoder.write_header()?.write_image_data(&pixels)?;
+        Ok(())
+    }
+
+    /// Checks of the native app alone.
+    const OWN: &[Check] = &[Check {
+        says: "Bars of the spectrum follow the pointer in the native window.",
+        run: panel::bars_follow_the_pointer,
+    }];
+
+    /// Run the testbed: checks on threads, and meanwhile pictures on this one. Leaves
+    /// `N.png`, `N.rgba` and `native.json` in the folder.
+    fn test(app: &mut App, folder: &Path) -> Result<(), Box<dyn Error>> {
+        fs::create_dir_all(folder)?;
+        let row = |outcome: &Outcome, ms: f64, says: &str| {
+            let (ok, said) = match outcome {
+                Ok(said) => (true, said),
+                Err(said) => (false, said),
+            };
+            println!(
+                "{} {ms:>6.0} ms  {says}  ({said})",
+                if ok { "ok  " } else { "FAIL" }
+            );
+            let json =
+                format!("{{\"says\":{says:?},\"ok\":{ok},\"said\":{said:?},\"ms\":{ms:.0}}}");
+            (ok, json)
+        };
+        let all: Vec<_> = testbed::SCREENS
+            .iter()
+            .flat_map(|s| s.checks)
+            .chain(OWN)
+            .collect();
+        let checks = Mutex::new(vec![(false, String::new()); all.len()]);
+        let pictures = thread::scope(|scope| {
+            scope.spawn(|| {
+                testbed::run_checks(OWN, |i, outcome, ms| {
+                    checks.lock().unwrap()[i] = row(&outcome, ms, all[i].says);
+                });
+            });
+            let mut pictures = Vec::new();
+            for (i, (_, says, view)) in testbed::views().enumerate() {
+                let start = now_ms();
+                let (pixels, outcome) = testbed::picture(app, view)?;
+                pictures.push(row(&outcome, now_ms() - start, says));
+                fs::write(folder.join(format!("{i}.rgba")), &pixels)?;
+                write_png(&folder.join(format!("{i}.png")), pixels, testbed::SIZE)?;
+            }
+            Ok::<_, Box<dyn Error>>(pictures)
+        })?;
+        let checks = checks.into_inner().unwrap();
+        let list = |rows: &[(bool, String)]| {
+            let rows: Vec<_> = rows.iter().map(|r| r.1.as_str()).collect();
+            rows.join(",\n")
+        };
+        let json = format!(
+            "{{\"renderer\":{:?},\"screens\":{},\"checks\":[\n{}\n],\"pictures\":[\n{}\n]}}\n",
+            app.renderer.description(),
+            testbed::json(),
+            list(&checks),
+            list(&pictures)
+        );
+        fs::write(folder.join("native.json"), json)?;
+        let failed = checks.iter().chain(&pictures).filter(|r| !r.0).count();
+        if failed > 0 {
+            return Err(format!("{failed} failed").into());
+        }
+        Ok(())
+    }
+
     struct State {
         // Dropped in this order: GL objects before the window.
         app: App,
@@ -304,8 +394,12 @@ F1 hides or shows the debug panel, G goes to the ground.";
                 app.look(x, z, above, yaw as f32, pitch as f32);
             }
             let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
-            let panel = (!self.options.offscreen())
+            let mut panel = (!self.options.offscreen())
                 .then(|| Panel::new(event_loop, gl(), &self.options.settings));
+            if let (true, Some(panel)) = (self.options.testbed, &mut panel) {
+                panel.open = false;
+                panel.guide.turn(0);
+            }
             Ok(State {
                 app,
                 panel,
@@ -321,13 +415,11 @@ F1 hides or shows the debug panel, G goes to the ground.";
                 fs::write(path, app.pixels(size)?)?;
             }
             if let Some(path) = &self.options.screenshot {
-                let file = std::io::BufWriter::new(fs::File::create(path)?);
-                let mut encoder = png::Encoder::new(file, size.0 as u32, size.1 as u32);
-                encoder.set_color(png::ColorType::Rgba);
-                let mut pixels = app.pixels(size)?;
-                pixels.chunks_mut(4).for_each(|p| p[3] = 255);
-                encoder.write_header()?.write_image_data(&pixels)?;
+                write_png(path, app.pixels(size)?, size)?;
                 println!("{}", app.status());
+            }
+            if let Some(folder) = &self.options.test {
+                test(app, folder)?;
             }
             if self.options.bench {
                 let mut results = run_cpu();
@@ -362,6 +454,16 @@ F1 hides or shows the debug panel, G goes to the ground.";
                 KeyCode::F1 => {
                     if let Some(panel) = &mut state.panel {
                         panel.open = !panel.open;
+                    }
+                }
+                KeyCode::F2 | KeyCode::PageDown | KeyCode::PageUp => {
+                    if let Some(Panel { guide, .. }) = &mut state.panel {
+                        match key {
+                            KeyCode::PageDown => guide.turn(1),
+                            KeyCode::PageUp => guide.turn(testbed::SCREENS.len() - 1),
+                            _ if guide.open => guide.open = false,
+                            _ => guide.turn(0),
+                        }
                     }
                 }
                 KeyCode::Escape => event_loop.exit(),

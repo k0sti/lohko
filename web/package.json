@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "serve": "bun serve.ts",
-    "e2e": "bun e2e.ts"
+    "test": "bun test.ts"
   },
   "devDependencies": {
     "playwright-core": "^1.66.1"

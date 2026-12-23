@@ -8,6 +8,7 @@ use crate::{
     app::{App, Settings},
     bench, params,
     scene::Scene,
+    testbed,
 };
 
 #[wasm_bindgen]
@@ -72,6 +73,22 @@ impl Demo {
         Ok(())
     }
 
+    pub fn param(&self, key: &str) -> Option<f64> {
+        self.0.settings().params.by_key(key)
+    }
+
+    /// The biomes with their settings, as JSON.
+    pub fn biomes() -> String {
+        params::biomes()
+    }
+
+    /// Fly to the nearest land of a biome, by its place in `biomes`. False if none
+    /// was found.
+    pub fn visit(&mut self, biome: usize) -> bool {
+        let biome = params::Biome::ALL.get(biome);
+        biome.is_some_and(|b| self.0.visit(*b))
+    }
+
     /// Number of bars in the terrain spectrum, the shortest waves first.
     pub fn bars() -> usize {
         params::BANDS
@@ -88,12 +105,13 @@ impl Demo {
         params::landforms(&self.0.settings().params)
     }
 
-    /// How people read a value of a parameter of the table.
+    /// How people read a value of a parameter.
     pub fn describe(&self, key: &str, value: f64) -> String {
         let info = params::TABLE.iter().find(|i| i.key == key);
-        info.map_or(String::new(), |i| {
-            self.0.settings().params.describe(i.param, value)
-        })
+        match info {
+            Some(i) => self.0.settings().params.describe(i.param, value),
+            None => format!("{value:.2}"),
+        }
     }
 
     pub fn reset_params(&mut self) {
@@ -141,6 +159,47 @@ impl Demo {
     /// RGBA rows, top first.
     pub fn pixels(&mut self, width: i32, height: i32) -> Result<Vec<u8>, JsValue> {
         Ok(self.0.pixels((width, height))?)
+    }
+
+    /// The screens of the testbed, as JSON.
+    pub fn testbed() -> String {
+        testbed::json()
+    }
+
+    /// Set up a picture of the testbed.
+    pub fn show(&mut self, view: &str) -> Result<(), JsValue> {
+        Ok(testbed::show(&mut self.0, view, false)?)
+    }
+
+    /// The settings of the view now, as `set` and `set_view` take them.
+    pub fn view(&self) -> String {
+        let s = self.0.settings();
+        format!(
+            "{{\"scene\":{:?},\"depth\":{},\"lod\":{},\"detail\":{},\"tint\":{},\"outlines\":{},\"smooth\":{},\"plants\":{},\"walls\":{}}}",
+            s.scene.name(),
+            s.depth,
+            s.max_lod,
+            s.detail,
+            s.tint_lod,
+            s.outlines,
+            s.smooth,
+            s.plants,
+            s.walls
+        )
+    }
+
+    /// Draw picture `index` of the testbed, as RGBA rows.
+    pub fn picture(&mut self, index: usize) -> Result<Vec<u8>, JsValue> {
+        let (_, _, view) = testbed::views().nth(index).ok_or("no such picture")?;
+        Ok(testbed::picture(&mut self.0, view)?.0)
+    }
+
+    /// Run a check of the testbed. The first character tells how it went: + or -.
+    pub fn check(&self, screen: usize, check: usize) -> String {
+        match (testbed::SCREENS[screen].checks[check].run)() {
+            Ok(said) => format!("+{said}"),
+            Err(said) => format!("-{said}"),
+        }
     }
 
     /// Run benchmark case `index`; JSON, or undefined past the last one.

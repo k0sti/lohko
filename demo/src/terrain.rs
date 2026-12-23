@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use atom::{Link, Octree, Symmetry};
 
 use crate::{
-    chunk::Mesher,
+    chunk::{MARGIN, Mesher},
     contour::Quick,
-    landscape::{Climate, Terrain, hash, ramp32},
+    landscape::{Climate, Profile, Terrain, hash, ramp32},
     plants::{self, Plant, Spot},
     scene::{BASALT, GRASS, ICE, LAVA, PALETTE, REDROCK, SAND, SNOW, STONE, WATER},
 };
@@ -50,10 +50,14 @@ pub struct Ground {
     /// cell's bottom at corners (x, z) = 00, 10, 01, 11, where `FINE` is its top,
     /// and by material.
     cut: HashMap<([i32; 4], u16), Link, Quick>,
+    /// The same by the direction of the surface and its distance from the middle of
+    /// the cell, in steps of 1/`TILT`.
+    tilted: HashMap<([i32; 4], u16), Link, Quick>,
     /// Sweep when the tree has this many nodes.
     limit: usize,
 }
 
+const TILT: f32 = 32.0;
 const MIN_NODES: usize = 200_000;
 
 impl Default for Ground {
@@ -62,6 +66,7 @@ impl Default for Ground {
             // Looking for turned nodes would slow loading more than it saves.
             tree: Octree::new(Symmetry::None),
             cut: HashMap::default(),
+            tilted: HashMap::default(),
             limit: MIN_NODES,
         }
     }
@@ -78,10 +83,33 @@ impl Ground {
         })
     }
 
+    /// A cell by how deep its corners are in the ground, in cells.
+    fn tilted(&mut self, depths: [f32; 8], material: u16) -> Link {
+        // Down the slope, and how deep the middle is.
+        let mut out = [0.0; 3];
+        for (i, depth) in depths.iter().enumerate() {
+            for (a, out) in out.iter_mut().enumerate() {
+                *out -= if i >> a & 1 == 1 { *depth } else { -*depth } / 4.0;
+            }
+        }
+        let depth = depths.iter().sum::<f32>() / 8.0;
+        let length = out.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+        let step = |v: f32| (v / length * TILT + 128.5) as i32 - 128;
+        let [x, y, z] = out.map(step);
+        // No farther than the corners.
+        let depth = step(depth.clamp(-length, length));
+        *(self.tilted.entry(([x, y, z, depth], material))).or_insert_with(|| {
+            let [x, y, z, depth] = [x, y, z, depth].map(|v| v as f64 / TILT as f64);
+            let middle = [x, y, z].map(|v| 0.5 + v * depth);
+            self.tree.plane(middle, [x, y, z], material)
+        })
+    }
+
     /// Drop nodes that `root` no longer uses, once there are many.
     pub fn sweep(&mut self, root: &mut Link) {
         if self.tree.len() >= self.limit {
             self.cut.clear();
+            self.tilted.clear();
             self.tree.sweep(std::slice::from_mut(root));
             self.limit = (2 * self.tree.len()).max(MIN_NODES);
         }
@@ -89,13 +117,16 @@ impl Ground {
 }
 
 /// Everything about the ground under one chunk column, sampled at the corners
-/// of the chunk's finest cells and one cell around it.
+/// of the chunk's finest cells and of the margin around it.
 pub struct Column {
     /// Finest cells per sample.
     pub step: i32,
     origin: [i32; 2],
-    /// Surface, water included, in finest cells over `FINE`.
+    /// Surface, water included, in finest cells over `FINE`. The highest, if there
+    /// are several.
     heights: Vec<i32>,
+    /// If ground may be over air.
+    profiles: Option<Vec<Profile>>,
     /// `ranges[k]`: (min, max) surface per square of 2^k samples, without the
     /// margin.
     ranges: Vec<Vec<(i32, i32)>>,
@@ -106,33 +137,58 @@ pub struct Column {
     /// Neighbouring LODs differ by at most this many samples in height.
     slack: i32,
     /// Depth of walls along the chunk's sides, in cells.
-    pub walls: i32,
+    walls: i32,
     /// Positions are in metres, from the column's corner and the sea.
     pub plants: Vec<Plant>,
 }
 
-/// Samples from -1 to 33.
-const ROW: i32 = CHUNK_CELLS as i32 + 3;
+/// Samples from -2 to 34.
+const ROW: i32 = CHUNK_CELLS as i32 + 2 * MARGIN + 1;
 
 fn sample(i: i32, j: i32) -> usize {
-    ((j + 1) * ROW + i + 1) as usize
+    ((j + MARGIN) * ROW + i + MARGIN) as usize
 }
 
 impl Column {
     pub fn new(terrain: &Terrain, lod: u8, x: u32, z: u32) -> Self {
         let step = cell_size(lod + CHUNK_LEVELS);
         let origin = [x, z].map(|c| c as i32 * cell_size(lod));
-        let position = |i: i32, axis: usize| origin[axis] + (i - 1) * step;
+        let position = |i: i32, axis: usize| origin[axis] + (i - MARGIN) * step;
         let spacing = step as f64 / METRE as f64;
-        let (heights, climates): (Vec<i32>, Vec<Climate>) = (0..ROW * ROW)
-            .map(|i| {
-                let at = |i, axis| position(i, axis) as f64 / METRE as f64;
-                let (height, climate) = terrain.ground(at(i % ROW, 0), at(i / ROW, 1), spacing);
-                // In steps over FINE, then back to finest cells over FINE.
-                let height = (height * (METRE * FINE) as f64 / step as f64 + 0.5) as i32 * step;
-                (height.max(SEA * FINE), climate)
-            })
-            .unzip();
+        let place = |n: i32| {
+            [(n % ROW, 0), (n / ROW, 1)].map(|(i, a)| position(i, a) as f64 / METRE as f64)
+        };
+        // In steps over FINE, then back to finest cells over FINE.
+        let round = |steps: f64| ((steps * FINE as f64 + 0.5) as i32 * step).max(SEA * FINE);
+        let count = (ROW * ROW) as usize;
+        let mut lowest = Vec::new();
+        let (heights, climates, profiles): (Vec<i32>, Vec<Climate>, _) =
+            if terrain.params().is_deep() {
+                let lines = in_parallel(count, |n| {
+                    let [x, z] = place(n as i32);
+                    terrain.profile(x, z, spacing)
+                });
+                let of = |h: Option<f64>| round(h.unwrap_or(0.0));
+                let heights = lines.iter().map(|l| of(l.0.surfaces().next())).collect();
+                lowest = lines.iter().map(|l| of(l.0.surfaces().last())).collect();
+                let (profiles, climates) = lines.into_iter().unzip();
+                (heights, climates, Some(profiles))
+            } else {
+                let (heights, climates) = (0..ROW * ROW)
+                    .map(|n| {
+                        let [x, z] = place(n);
+                        let (height, climate) = terrain.ground(x, z, spacing);
+                        (round(height * METRE as f64 / step as f64), climate)
+                    })
+                    .unzip();
+                (heights, climates, None)
+            };
+        // Cells go by exact depths there, which may be a little beyond.
+        let (lowest, rounded) = if profiles.is_some() {
+            (&lowest, step)
+        } else {
+            (&heights, 0)
+        };
 
         let mut width = CHUNK_CELLS as usize;
         let of = |parts: [(i32, i32); 4]| {
@@ -146,7 +202,8 @@ impl Column {
                 .map(|n| {
                     let at = sample((n % width) as i32, (n / width) as i32);
                     let row = ROW as usize;
-                    of([at, at + 1, at + row, at + row + 1].map(|i| (heights[i], heights[i])))
+                    of([at, at + 1, at + row, at + row + 1]
+                        .map(|i| (lowest[i] - rounded, heights[i] + rounded)))
                 })
                 .collect::<Vec<_>>(),
         ];
@@ -167,6 +224,7 @@ impl Column {
             step,
             origin,
             heights,
+            profiles,
             ranges,
             climates,
             materials: Vec::new(),
@@ -175,7 +233,7 @@ impl Column {
             plants: Vec::new(),
         };
         column.materials = (0..ROW * ROW)
-            .map(|n| column.find_material(n % ROW - 1, n / ROW - 1))
+            .map(|n| column.find_material(n % ROW - MARGIN, n / ROW - MARGIN))
             .collect();
         let size = cell_size(lod);
         column.plants = plants::place(terrain.params(), origin, size, step, |x, z| {
@@ -202,6 +260,41 @@ impl Column {
     /// down to finest cells.
     pub fn surface(&self, i: i32, j: i32) -> i32 {
         self.heights[sample(i, j)].div_euclid(FINE)
+    }
+
+    /// Is there a surface in this square from `bottom` up to `top`, in finest cells?
+    pub fn has_surface(&self, i: i32, j: i32, [bottom, top]: [i32; 2]) -> bool {
+        let within = |h: f64| h >= bottom as f64 && h < top as f64;
+        [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)]
+            .iter()
+            .any(|&(i, j)| match &self.profiles {
+                Some(profiles) => profiles[sample(i, j)]
+                    .surfaces()
+                    .any(|h| within((h * self.step as f64).max(SEA as f64))),
+                None => within(self.surface(i, j) as f64),
+            })
+    }
+
+    /// Cells over a chunk's top where ground could end in a neighbour of another LOD.
+    pub fn reach(&self) -> i32 {
+        self.walls - 1
+    }
+
+    /// Cells that a wall may hang down from the surface in a cell with this `bottom`:
+    /// not out of a ceiling.
+    pub fn wall(&self, [i, j]: [i32; 2], bottom: i32) -> i32 {
+        let Some(profiles) = &self.profiles else {
+            return self.walls;
+        };
+        let level = (bottom / self.step) as f64;
+        let mut length = self.walls;
+        for (i, j) in [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)] {
+            let ceilings = profiles[sample(i, j)].surfaces().skip(1).step_by(2);
+            if let Some(ceiling) = ceilings.into_iter().find(|h| *h < level + 1.0) {
+                length = length.min((level - ceiling) as i32);
+            }
+        }
+        length.max(1)
     }
 
     /// Colour of the surface square at `i`, `j`. A little grain helps to tell
@@ -281,7 +374,7 @@ impl Column {
     /// Surface at the corners of a square, in finest cells over `FINE`.
     fn corners(&self, i: i32, j: i32) -> [i32; 4] {
         // The last row and column have no square of their own.
-        let [i, j] = [i, j].map(|v| v.min(CHUNK_CELLS as i32));
+        let [i, j] = [i, j].map(|v| v.min(CHUNK_CELLS as i32 + MARGIN - 1));
         [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| self.heights[sample(i, j)])
     }
 
@@ -313,7 +406,12 @@ impl Column {
         // Not if the surface is the top, which shows the material of each square.
         if high < lo {
             let middle = sample(x + size / 2, z + size / 2);
-            return ground.tree.solid(self.materials[middle]);
+            let material = if self.profiles.is_some() {
+                self.rock(x + size / 2, z + size / 2)
+            } else {
+                self.materials[middle]
+            };
+            return ground.tree.solid(material);
         }
         let children = std::array::from_fn(|i| {
             let half = size / 2;
@@ -326,6 +424,9 @@ impl Column {
     /// A finest cell, also of the margin.
     fn cell(&self, ground: &mut Ground, bottom: i32, [x, y, z]: [i32; 3]) -> Link {
         let material = self.materials[sample(x, z)];
+        if let Some(profiles) = &self.profiles {
+            return self.deep_cell(profiles, ground, bottom, [x, y, z]);
+        }
         let low = (bottom + y * self.step) * FINE;
         let heights = self.corners(x, z).map(|h| (h - low) / self.step);
         if heights.iter().all(|h| *h <= 0) {
@@ -337,18 +438,70 @@ impl Column {
         }
     }
 
+    /// The same where ground may be over air.
+    fn deep_cell(
+        &self,
+        profiles: &[Profile],
+        ground: &mut Ground,
+        bottom: i32,
+        [x, y, z]: [i32; 3],
+    ) -> Link {
+        let low = bottom + y * self.step;
+        let level = low / self.step;
+        // Close below the top there is soil, or water.
+        let top = *self.corners(x, z).iter().min().unwrap() / FINE;
+        let soil = (2 * METRE).max(2 * self.step);
+        let material = if low + soil >= top || low < SEA {
+            self.materials[sample(x, z)]
+        } else {
+            self.rock(x, z)
+        };
+        // Below the sea is ground or water.
+        if low + self.step <= SEA {
+            return ground.tree.solid(material);
+        }
+        let depths: [f32; 8] = std::array::from_fn(|n| {
+            let [i, up, j] = [0, 1, 2].map(|a| (n >> a & 1) as i32);
+            let depth = profiles[sample(x + i, z + j)].depth(level + up);
+            let water = (SEA - low) as f32 / self.step as f32 - up as f32;
+            depth.max(water)
+        });
+        if depths.iter().all(|d| *d <= 0.0) {
+            Link::EMPTY
+        } else if depths.iter().all(|d| *d >= 0.0) {
+            ground.tree.solid(material)
+        } else {
+            ground.tilted(depths.map(|d| d.clamp(-2.0, 2.0)), material)
+        }
+    }
+
+    /// What the ground is made of below its surface.
+    fn rock(&self, i: i32, j: i32) -> u16 {
+        match &self.climates[sample(i, j)] {
+            c if c.volcano > 0.5 => BASALT,
+            c if c.mesa > 0.5 => REDROCK,
+            c if c.dunes > 0.5 => SAND,
+            _ => STONE,
+        }
+    }
+
     /// Give the mesher the cells around the chunk.
     pub fn margin(&self, ground: &mut Ground, bottom: i32, mesher: &mut Mesher) {
         let end = CHUNK_CELLS as i32;
-        let sides = [-1, end];
-        for z in -1..=end {
-            for x in -1..=end {
-                let inside = !sides.contains(&x) && !sides.contains(&z);
-                let step = if inside { end + 1 } else { 1 };
-                for y in (-1..=end).step_by(step as usize) {
+        let inside = 0..end;
+        for z in -MARGIN..end + MARGIN {
+            for x in -MARGIN..end + MARGIN {
+                let within = inside.contains(&x) && inside.contains(&z);
+                for y in -MARGIN..end + MARGIN {
+                    if within && inside.contains(&y) {
+                        continue;
+                    }
                     let link = self.cell(ground, bottom, [x, y, z]);
                     if link == Link::EMPTY {
-                        break;
+                        if self.profiles.is_none() {
+                            break;
+                        }
+                        continue;
                     }
                     mesher.put(&ground.tree, link, [x, y, z], 1);
                 }
@@ -366,7 +519,7 @@ impl Column {
         let fray = (hash(j * (CHUNK_CELLS as i32 + 1) + i, column, 11) >> 24) as f32 / 255.0;
         let warmth = climate.warmth() + 0.012 * (fray - 0.5);
         // Not by the rounded heights: far away, low land is at sea level there.
-        let [right, below] = [i, j].map(|v| v.min(CHUNK_CELLS as i32) + 1);
+        let [right, below] = [i, j].map(|v| (v + 1).min(CHUNK_CELLS as i32 + MARGIN));
         let around = [(i, j), (right, j), (i, below), (right, below)];
         if around
             .iter()
@@ -394,6 +547,32 @@ impl Column {
             _ => GRASS,
         }
     }
+}
+
+/// The results for 0 to `count`, on several threads where there are any.
+fn in_parallel<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        // More would mostly wait for each other: a column takes a few milliseconds.
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    };
+    if threads == 1 {
+        return (0..count).map(make).collect();
+    }
+    let make = &make;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..threads)
+            .map(|t| {
+                let range = count * t / threads..count * (t + 1) / threads;
+                scope.spawn(move || range.map(make).collect::<Vec<_>>())
+            })
+            .collect();
+        let parts = parts.into_iter().map(|p| p.join());
+        parts
+            .flat_map(|p| p.expect("making ground does not panic"))
+            .collect()
+    })
 }
 
 fn blend(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {

@@ -1,0 +1,348 @@
+//! The testbed: screens that explain ATOM, show it, and check that it is so. The
+//! native app and the web page have the same ones. `just test` runs them all in both,
+//! compares the pictures and writes them down as a page to read.
+
+/// What a check found out, or where it failed.
+pub type Outcome = Result<String, String>;
+
+macro_rules! ensure {
+    ($ok:expr) => { ensure!($ok, "{}", stringify!($ok)) };
+    ($ok:expr, $($what:tt)+) => {
+        let ok: bool = $ok;
+        if !ok {
+            return Err(format!("{}:{}: {}", file!(), line!(), format!($($what)+)));
+        }
+    };
+}
+
+macro_rules! equal {
+    ($a:expr, $b:expr) => {{
+        let (a, b) = (&$a, &$b);
+        ensure!(*a == *b, "{} is {a:?}, not {b:?}", stringify!($a));
+    }};
+}
+
+mod drawing;
+mod ground;
+mod tree;
+
+use crate::{
+    app::{App, Settings},
+    scene::Scene,
+};
+
+pub struct Check {
+    /// A fact, for people.
+    pub says: &'static str,
+    pub run: fn() -> Outcome,
+}
+
+pub struct Screen {
+    pub title: &'static str,
+    pub text: &'static str,
+    /// Pictures, the first to begin with: what it shows, and settings. See [`show`].
+    pub views: &'static [(&'static str, &'static str)],
+    pub checks: &'static [Check],
+}
+
+const fn check(says: &'static str, run: fn() -> Outcome) -> Check {
+    Check { says, run }
+}
+
+/// Size of the pictures that are tested.
+pub const SIZE: (i32, i32) = (640, 360);
+
+#[rustfmt::skip]
+pub const SCREENS: &[Screen] = &[
+    Screen {
+        title: "An octree of materials",
+        text: "The world is one cube. A cell is empty, solid with a material, or split into eight cells of half the size. \
+            There are no polygons and no slope shapes. Where finer cells are not known, as in land made on demand, a cell may keep how they look together: a plane and a material. A cell is found by its address, the way down from the root.\n\
+            Equal cells are stored once and shared, so cells form a graph rather than a tree. An edit makes a new root and leaves the old one as it was.",
+        views: &[
+            ("Voxels as they are, without smoothing", "scene=world smooth=0 edges detail=0"),
+            ("The same cells, smoothed", "scene=world detail=96"),
+        ],
+        checks: &[
+            check("Eight equal solid cells become one, and equal cells are stored once, however they are turned.", tree::stored_once),
+            check("Every edit can be undone by going back to the root before it.", tree::edits),
+            check("An address names a cell at any level.", tree::addresses),
+        ],
+    },
+    Screen {
+        title: "Cells that contain themselves",
+        text: "A cell may hold itself. A 45° slope is solid below, empty above, and in between it is the same slope at half the size. \
+            One node gives detail without end. Other slopes need a few nodes, and fractals work too.",
+        views: &[
+            ("A slope, a pyramid and other solids that contain themselves", "scene=shapes detail=0"),
+            ("The voxels behind them", "scene=shapes detail=0 smooth=0 edges"),
+            ("A fractal of one node", "scene=sierpinski lod=6 detail=0"),
+        ],
+        checks: &[
+            check("A slope is one node, the same at any depth.", tree::slope_in_itself),
+            check("Slopes of small whole numbers take few nodes and are exact.", tree::planes),
+            check("Octahedra, pairs of nodes in each other, and fractals work.", tree::shapes),
+            check("A turned or mirrored cell needs no node of its own.", tree::turns),
+        ],
+    },
+    Screen {
+        title: "From voxels to polygons",
+        text: "Each cell also knows its surface: a point, a direction, a material and how much of it is solid. It is worked out from the cells below it, so it holds at any size. \
+            Drawing takes the sides between solid and empty cells and moves their corners to where the surfaces around them meet. This is dual contouring. \
+            Smoothing sets how far the corners move: 0 leaves cubes. Voxels stay the model, and another renderer could draw them in another way.",
+        views: &[
+            ("Terrain, every cell drawn", "scene=terrain detail=0"),
+            ("Halfway smooth, with the edges of cells", "size=1 look=2193000,2152000,6,2.6,-0.25 smooth=0.5 edges"),
+        ],
+        checks: &[
+            check("Stored surfaces add up to the plane they came from.", tree::surfaces),
+            check("A lone voxel stays a cube, and caves are drawn.", drawing::cubes_and_caves),
+            check("A slope is drawn as a flat plane.", drawing::slopes_are_flat),
+            check("Turned cells give turned polygons.", drawing::turned_meshes),
+            check("A side shows the material behind it.", drawing::sides_have_their_material),
+        ],
+    },
+    Screen {
+        title: "Levels of detail",
+        text: "Any cell can be drawn as a whole, by its own surface, instead of the cells in it. Far cells are drawn large and near ones small. \
+            LOD 0 is the whole world, and each level halves the cells. Colours show the level.",
+        views: &[
+            ("Levels by distance", "scene=shapes detail=6 tint"),
+            ("Terrain", "scene=terrain detail=12 tint"),
+        ],
+        checks: &[
+            check("Polygons have no gaps where cells of different sizes meet.", drawing::closed_everywhere),
+            check("Coarse levels hold about as much ground, with fewer triangles.", drawing::lods_keep_the_volume),
+            check("Cells no longer used can be dropped, and a tree can be cut short.", tree::dropping),
+        ],
+    },
+    Screen {
+        title: "The huge world",
+        text: "A cube of 4,194 km with cells down to 1/8 m. Nothing is stored beforehand: a generator makes any cell at any level from a seed. \
+            It loads in chunks of 32 cells a side. Near the camera a chunk splits into eight, and stays until all eight are ready.",
+        views: &[
+            ("From 60 km up", "size=1 look=2100000,2100000,60000,0.6,-0.9 tint"),
+            ("Straight down from 40 km", "size=1 look=2100000,2100000,40000,0.3,-1.5"),
+            ("As the demo starts", "look=2055000,2300000,1500,1.5,-0.15"),
+        ],
+        checks: &[
+            check("A view is fine near and coarse far, and the tree alone holds the ground.", ground::complete_view),
+            check("There is a whole world on the screen at every step of loading.", ground::streaming),
+            check("Places left behind are forgotten.", ground::leaving),
+            check("Subdivisions set the smallest cells.", ground::subdivisions),
+        ],
+    },
+    Screen {
+        title: "Chunks and their borders",
+        text: "The graphics card builds each side of a cell from 16 bytes. Neighbours of the same level look two cells into each other and fit exactly. \
+            Neighbours of different levels differ a little. There the surface goes on for a cell into the neighbour, and walls hang from its edge, as far as the ground goes. \
+            Seen straight from above, every pixel must show ground: that is how gaps are found.",
+        views: &[
+            ("Hills across levels", "size=1 look=2075000,2290000,120,1.2,-0.18 tint bare"),
+            ("Straight down", "size=1 look=2160000,2070000,900,0.3,-1.5"),
+            ("Straight down, as voxels", "size=1 look=1930000,2300000,5000,0.3,-1.5 smooth=0 bare"),
+            ("Steep land, straight down", "height=3 mountains=2.5 hills=2.5 look=2193000,2152000,60,0.3,-1.5"),
+        ],
+        checks: &[
+            check("Chunks of one level join edge to edge.", ground::neighbours),
+            check("Each column of chunks covers its ground once, near where the generator has it.", ground::columns),
+            check("A coarse chunk never hides ground that finer ones would find.", ground::bounds),
+        ],
+    },
+    Screen {
+        title: "The terrain spectrum",
+        text: "Height is a sum of noise, each wave half as long as the one before. The spectrum has a bar for each, from continents on the left to grain on the right. \
+            Halfway up is the usual height, the top is eight times that, and the bottom is none. A wave too short for a level is left out of it. \
+            Volcanoes, rivers, terraces and swamps are not waves and have their own settings.",
+        views: &[
+            ("Three bars raised", "wave-16384=2 wave-512=1.5 wave-64=1.5 look=2055000,2300000,1500,1.5,-0.15"),
+            ("The bar of 512 m alone", "wave-512=2 solo=512 look=2055000,2300000,1500,1.5,-0.15"),
+            ("Everything at zero", "flat look=2090000,2263000,900,0.3,-1.5"),
+            ("Other landforms, twice as large", "shift=1 volcano-height=2 volcano-size=-1.5 rivers=2 river-size=-1 red-rock=2 red-rock-size=-1.5 swamp-size=1 look=2090000,2263000,900,0.3,-1.5"),
+        ],
+        checks: &[
+            check("A bar changes its own waves.", ground::bars),
+            check("With all bars and landforms at zero the ground is level.", ground::flat),
+            check("A shift by an octave makes everything twice as wide and high.", ground::shift),
+            check("Settings keep to their limits.", ground::settings),
+        ],
+    },
+    Screen {
+        title: "Biomes",
+        text: "Temperature and moisture vary over hundreds of kilometres and decide the biome: tundra, taiga, forest, steppe, savanna, jungle, desert, red rock or swamp. \
+            Each has its own spectrum and settings on top of those for all land. Where biomes meet, their settings blend.",
+        views: &[
+            ("Steppe with three times its relief", "tundra.wave-64=2 taiga.wave-256=2 forest.wave-1024=0 steppe.relief=3 taiga.trees=0 look=2193000,2152000,300,0.6,-0.2"),
+            ("High dunes and plateaus", "desert.wave-128=2 dunes=2 red-rock.wave-2048=2 jungle.wave-512=2 savanna.trees=3 swamp.wave-64=2 look=2055000,2300000,1500,1.5,-0.15"),
+            ("Jungle ridges of the same world, straight down", "desert.wave-128=2 dunes=2 red-rock.wave-2048=2 jungle.wave-512=2 savanna.trees=3 swamp.wave-64=2 look=2090000,2263000,900,0.3,-1.5"),
+        ],
+        checks: &[check("A biome's settings change it and no other.", ground::biomes)],
+    },
+    Screen {
+        title: "Ground over air",
+        text: "The Y multiplier makes the noise change going up as well. At 0 each place has one height. From about 1 there are overhangs, and from 2 arches, holes and floating rocks. \
+            Ground is where height at that level, less the level itself, is above zero. A line is searched from the top down for every surface. Far from them only long waves are computed.",
+        views: &[
+            ("An arch in red rock", "y=2 look=2075000,2290000,40,2.6,0.1"),
+            ("The same place as voxels", "y=2 look=2075000,2290000,40,2.6,0.1 smooth=0"),
+            ("Ledges above a shore, straight down", "y=2 look=2058000,2310000,300,0.3,-1.5"),
+            ("Only in red rock and taiga", "red-rock.y=2 taiga.y=1 look=2075000,2290000,900,0.3,-1.5"),
+            ("A little, straight down", "y=1 look=2075000,2290000,60,0.3,-1.5"),
+        ],
+        checks: &[check("Surfaces on a line are tops and ceilings in turn, and only where the multiplier is above 0.", ground::overhangs)],
+    },
+    Screen {
+        title: "Plants",
+        text: "Sixteen kinds of trees, bushes, grass, flowers and rocks are grown from random numbers. They stand on the ground but are not cells. \
+            Far away fewer and larger ones stand for the rest, and beyond 6 km forests only colour the ground.",
+        views: &[
+            ("Over a jungle", "size=1 look=2193000,2152000,45,0.6,-0.12"),
+            ("Large trees with many branches", "size=1 subdivisions=3 tree-size=2 grass=4 branches=2 forks=1 leaves=2 look=2193000,2152000,20,0.6,-0.2"),
+            ("Another world, warmer and wetter", "size=1 seed=7 land=0.2 temperature=0.2 moisture=0.2 object-range=1 object-detail=-1 subdivisions=0 trees=3 look=2300000,2100000,40,0.6,-0.2"),
+        ],
+        checks: &[
+            check("Plants stand on the ground, and those seen from afar are still there up close.", ground::plants_stay),
+            check("Density and size do as they say.", ground::plant_settings),
+        ],
+    },
+];
+
+/// All pictures, with their screen.
+pub fn views() -> impl Iterator<Item = (&'static Screen, &'static str, &'static str)> {
+    let of = |s: &'static Screen| s.views.iter().map(move |v| (s, v.0, v.1));
+    SCREENS.iter().flat_map(of)
+}
+
+/// Set up a picture: words as `KEY=VALUE`, `tint`, `edges`, `bare` (no plants) and
+/// `flat`. Keys are scene, lod, detail, smooth, look (X, Z, height over ground, yaw and
+/// pitch) and the parameters of the huge world. `coarse` loads less, for tests.
+pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
+    let mut settings = Settings::default();
+    let (mut look, mut land) = (None, String::new());
+    let number = |v: &str| v.parse::<f64>().map_err(|e| format!("{v}: {e}"));
+    for word in view.split_whitespace() {
+        match word.split_once('=') {
+            Some(("scene", name)) => {
+                settings.scene = Scene::from_name(name).ok_or(format!("no scene {name}"))?;
+            }
+            Some(("lod", v)) => settings.max_lod = number(v)? as u8,
+            Some(("detail", v)) => settings.detail = number(v)? as f32,
+            Some(("smooth", v)) => settings.smooth = number(v)? as f32,
+            Some(("look", v)) => {
+                let numbers: Vec<f64> = v.split(',').map(number).collect::<Result<_, _>>()?;
+                look = Some(<[f64; 5]>::try_from(numbers).map_err(|_| "look needs five numbers")?);
+            }
+            None if word == "tint" => settings.tint_lod = true,
+            None if word == "edges" => settings.outlines = true,
+            None if word == "bare" => settings.plants = false,
+            _ => land += &format!("{word} "),
+        }
+    }
+    settings.params = ground::world(&land);
+    if coarse && settings.scene == Scene::Huge {
+        settings.detail = 40.0;
+    }
+    app.set(settings);
+    if let Some([x, z, above, yaw, pitch]) = look {
+        app.look(x, z, above, yaw as f32, pitch as f32);
+    }
+    Ok(())
+}
+
+/// Draw a picture as RGBA rows, top first, and check that it has no gaps.
+pub fn picture(app: &mut App, view: &str) -> Result<(Vec<u8>, Outcome), String> {
+    show(app, view, true)?;
+    let pixels = app.pixels(SIZE)?;
+    // Alpha is 0 where nothing was drawn. Straight down there is ground everywhere.
+    let open = pixels.chunks(4).filter(|p| p[3] == 0).count();
+    let all = pixels.len() / 4;
+    let good = if view.contains(",-1.5") {
+        open == 0
+    } else {
+        open < all * 95 / 100
+    };
+    let said = format!("{} triangles, {open} open pixels", app.triangles());
+    Ok((pixels, if good { Ok(said) } else { Err(said) }))
+}
+
+/// The same numbers every time.
+struct Random(u32);
+
+impl Default for Random {
+    fn default() -> Self {
+        Self(0x2545_F491)
+    }
+}
+
+impl Random {
+    fn below(&mut self, limit: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0 % limit
+    }
+
+    fn place(&mut self, limit: u32) -> [u64; 3] {
+        [0; 3].map(|_| self.below(limit) as u64)
+    }
+}
+
+/// The screens as JSON, for the web page.
+pub fn json() -> String {
+    let list = |parts: Vec<String>| format!("[{}]", parts.join(","));
+    list(
+        SCREENS
+            .iter()
+            .map(|s| {
+                let views = s
+                    .views
+                    .iter()
+                    .map(|v| format!("[{:?},{:?}]", v.0, v.1))
+                    .collect();
+                let checks = s.checks.iter().map(|c| format!("{:?}", c.says)).collect();
+                format!(
+                    "{{\"title\":{:?},\"text\":{:?},\"views\":{},\"checks\":{}}}",
+                    s.title,
+                    s.text,
+                    list(views),
+                    list(checks)
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Run all checks, several at a time, and give each result with its milliseconds as it
+/// comes, by its place among all. `more` come last.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_checks(more: &[Check], done: impl Fn(usize, Outcome, f64) + Sync) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let checks: Vec<_> = SCREENS.iter().flat_map(|s| s.checks).chain(more).collect();
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(checks.len()) {
+            scope.spawn(|| {
+                while let Some(check) = {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    checks.get(i).map(|c| (i, c))
+                } {
+                    let start = crate::now_ms();
+                    let outcome = std::panic::catch_unwind(check.1.run);
+                    let outcome = outcome.unwrap_or_else(|_| Err("panicked, see above".into()));
+                    done(check.0, outcome, crate::now_ms() - start);
+                }
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn all_checks() {
+    let failed = std::sync::Mutex::new(Vec::new());
+    run_checks(&[], |_, outcome, _| {
+        failed.lock().unwrap().extend(outcome.err())
+    });
+    assert_eq!(failed.into_inner().unwrap(), Vec::<String>::new());
+}

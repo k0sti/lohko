@@ -10,6 +10,19 @@
   canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; touch-action: none; }
   aside { position: fixed; top: 12px; left: 12px; width: 280px; max-width: calc(100vw - 48px);
     max-height: calc(100vh - 48px); overflow: auto; padding: 12px; border-radius: 8px; background: #171b22e8; }
+  #guide { left: auto; right: 12px; width: 340px; }
+  #guide h2 { font-size: 16px; margin: 10px 0 6px; }
+  #guide h3 { font-size: 13px; margin: 12px 0 4px; }
+  #guide p { margin: 0 0 8px; }
+  #guide ul { margin: 0; padding: 0; list-style: none; }
+  #guide li { margin: 6px 0; }
+  #guide li::before { content: "• "; color: #aab3c0; }
+  #guide li.ok::before { content: "OK "; color: #78c878; }
+  #guide li.failed::before { content: "Failed "; color: #f06e64; }
+  #guide small { color: #aab3c0; }
+  #views button { display: block; width: 100%; margin: 3px 0; border: 0; border-radius: 4px; padding: 4px 8px; text-align: left;
+    background: #ffffff14; color: inherit; font: inherit; cursor: pointer; }
+  #views [aria-pressed=true] { background: #6096dc; color: #0d1015; }
   h1 { font-size: 15px; margin: 0 0 8px; }
   label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0; }
   label input[type=range] { width: 120px; }
@@ -30,6 +43,10 @@
   #spectrum > span { position: absolute; width: 14px; height: 14px; margin: -7px; border-radius: 50%; background: #000c;
     color: #ffc460; font-size: 10px; line-height: 14px; text-align: center; pointer-events: none; }
   #spectrum > .none { opacity: .5; }
+  #spectrum .dead i { background: #0d1015; }
+  #tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 6px; padding-top: 10px; border-top: 1px solid #ffffff22; }
+  #tabs button { border: 0; border-radius: 4px; padding: 3px 7px; background: #ffffff14; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+  #tabs [aria-selected=true] { background: #6096dc; color: #0d1015; }
   #bar { min-height: 2.8em; margin: 4px 0; }
   summary { cursor: pointer; margin-top: 6px; font-weight: 600; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -51,6 +68,8 @@
   <p id="status">Loading…</p>
   <div class="big">
     <button id="land">Go to the ground</button> <button id="reset">Reset</button>
+    <div id="tabs" role="tablist"></div>
+    <p class="hint" id="about" hidden><button id="find" title="Fly to the nearest land that is mostly this biome.">Find</button> <span></span></p>
     <details open>
       <summary>Terrain spectrum</summary>
       <div id="spectrum"></div>
@@ -63,8 +82,19 @@
     <div id="params"></div>
   </div>
   <p class="hint">Drag to turn, wheel to move. In the huge scene WASD flies, Space and C go up and down, Shift is faster. V switches between voxels and smooth.</p>
-  <button id="bench">Run benchmark</button>
+  <button id="testbed" title="What ATOM is, shown and checked.">Testbed</button> <button id="bench">Run benchmark</button>
   <table id="results"></table>
+</aside>
+<aside id="guide" hidden>
+  <button id="previous" title="Page Up">&lt;</button> <button id="next" title="Page Down">&gt;</button> <small id="number"></small>
+  <button id="leave" style="float: right">Close</button>
+  <h2></h2>
+  <div id="text"></div>
+  <h3>Pictures</h3>
+  <div id="views"></div>
+  <h3>What is checked</h3>
+  <ul id="checks"></ul>
+  <p style="margin-top: 10px"><button id="check">Check these</button></p>
 </aside>
 <script type="module" src="main.js"></script>
 </html>

@@ -31,14 +31,18 @@ apply();
 // The parameters of the huge terrain, from the table in demo/src/params.rs.
 const groups = new Map();
 const shows = [];
-for (const { key, group, label, hint, min, max, step, value } of JSON.parse(Demo.params())) {
-  if (!groups.has(group)) {
-    const details = document.createElement("details");
-    details.open = true;
-    details.append(Object.assign(document.createElement("summary"), { textContent: group }));
-    $("params").append(details);
-    groups.set(group, details);
-  }
+// All land first, then the biomes: each has a tab with its spectrum and settings.
+const biomes = JSON.parse(Demo.biomes());
+const pages = [{ name: "All land", key: "", bars: Demo.bars(), settings: [] }, ...biomes].map((biome) => {
+  const page = document.createElement("div");
+  const tab = Object.assign(document.createElement("button"), { textContent: biome.name, role: "tab" });
+  tab.addEventListener("click", () => open(biome.key));
+  $("tabs").append(tab);
+  $("params").append(page);
+  return { ...biome, prefix: biome.key && `${biome.key}.`, page, tab, values: Array(Demo.bars()).fill(1) };
+});
+let shown = pages[0];
+const setting = (parent, { key, label, hint, min, max, step, value }) => {
   const row = Object.assign(document.createElement("label"), { title: hint, textContent: label });
   const input = document.createElement("input");
   input.type = "range";
@@ -51,7 +55,21 @@ for (const { key, group, label, hint, min, max, step, value } of JSON.parse(Demo
   // The world follows when the slider is released.
   input.addEventListener("change", () => demo.set_param(key, +input.value));
   row.append(input, output);
-  groups.get(group).append(row);
+  parent.append(row);
+};
+for (const { prefix, page, settings } of pages) {
+  for (const info of settings) setting(page, { ...info, key: prefix + info.key });
+}
+for (const info of JSON.parse(Demo.params())) {
+  const own = pages.find(({ name }) => name === info.group);
+  if (!own && info.group && !groups.has(info.group)) {
+    const details = document.createElement("details");
+    details.open = true;
+    details.append(Object.assign(document.createElement("summary"), { textContent: info.group }));
+    pages[0].page.append(details);
+    groups.set(info.group, details);
+  }
+  setting(own?.page ?? groups.get(info.group) ?? pages[0].page, info);
 }
 // The terrain spectrum: long waves on the left, a bar for each octave.
 const top = 2;
@@ -60,7 +78,9 @@ const marks = new Map();
 let solo = -1;
 let hovered = -1;
 function drawBars() {
-  bars.forEach(({ column, value }, i) => {
+  bars.forEach((column, i) => {
+    const value = shown.values[i];
+    column.classList.toggle("dead", i >= shown.bars);
     column.firstChild.style.setProperty("--height", `${Math.max(1, (value / top) * 100)}%`);
     column.lastChild.textContent = demo.bar_waves(i)[0];
     column.classList.toggle("off", solo >= 0 && solo !== i);
@@ -73,37 +93,52 @@ function drawBars() {
     }
     const mark = marks.get(key);
     mark.textContent = name[0];
+    mark.hidden = shown.key !== "";
     mark.classList.toggle("none", strength === 0);
     mark.style.left = `${Math.min(0.98, Math.max(0.02, place)) * 100}%`;
     mark.style.top = `${103 - strength * 96}px`;
   }
   // Sizes in metres follow the feature size.
   for (const show of shows) show();
-  const shown = hovered >= 0 ? hovered : solo;
-  $("bar").textContent = shown < 0 ? "Drag bars. Click a length to have it alone. Letters are landforms, set below."
-    : `Waves of ${demo.bar_waves(shown).join(" to ")}: ${(bars[shown].value ** 3).toFixed(2)} times${solo === shown ? ", alone" : ""}`;
+  const named = hovered >= 0 ? hovered : solo;
+  $("bar").textContent = named < 0 ? "Drag bars. Click a length to have it alone." + (shown.key ? "" : " Letters are landforms, set below or with their biome.")
+    : named >= shown.bars ? "Too long for this biome."
+    : `Waves of ${demo.bar_waves(named).join(" to ")}: ${(shown.values[named] ** 3).toFixed(2)} times${solo === named ? ", alone" : ""}`;
 }
 for (let i = Demo.bars() - 1; i >= 0; i--) {
   const column = document.createElement("div");
   column.append(document.createElement("i"), document.createElement("b"));
   column.dataset.wave = 2 ** i;
   $("spectrum").append(column);
-  bars[i] = { column, value: 1 };
+  bars[i] = column;
 }
 const sendBars = () => {
-  bars.forEach(({ value }, i) => demo.set_param(`wave-${2 ** i}`, value));
+  shown.values.forEach((value, i) => demo.set_param(`${shown.prefix}wave-${2 ** i}`, value));
   demo.set_param("solo", solo < 0 ? 0 : 2 ** solo);
   drawBars();
 };
-const evenOut = () => {
-  bars.forEach((bar) => (bar.value = 1));
+const level = ({ values, bars }, value) => {
+  values.fill(value, 0, bars);
   solo = -1;
 };
+function open(key) {
+  shown = pages.find((page) => page.key === key);
+  for (const { page, tab } of pages) {
+    page.hidden = page !== shown.page;
+    tab.ariaSelected = page === shown.page;
+  }
+  $("about").hidden = !key;
+  $("about").lastChild.textContent = "On top of what is set for all land.";
+  drawBars();
+}
+$("find").addEventListener("click", () => {
+  if (!demo.visit(biomes.findIndex(({ key }) => key === shown.key))) $("about").lastChild.textContent = "None found in this world.";
+});
 /** The bar under the pointer, and how high on it. */
 function barAt(e) {
   const box = $("spectrum").getBoundingClientRect();
   const i = Math.floor(((e.clientX - box.left) / box.width) * bars.length);
-  const { top: high, height } = bars[0].column.firstChild.getBoundingClientRect();
+  const { top: high, height } = bars[0].firstChild.getBoundingClientRect();
   const value = Math.min(1, Math.max(0, 1 - (e.clientY - high) / height)) * top;
   return { bar: bars.length - 1 - Math.min(bars.length - 1, Math.max(0, i)), value: Math.round(value * 20) / 20, label: e.clientY > high + height };
 }
@@ -116,14 +151,15 @@ $("spectrum").addEventListener("pointerdown", (e) => {
     return sendBars();
   }
   $("spectrum").setPointerCapture(e.pointerId);
-  dragging = true;
-  bars[bar].value = value;
+  dragging = bar < shown.bars;
+  if (!dragging) return;
+  shown.values[bar] = value;
   drawBars();
 });
 $("spectrum").addEventListener("pointermove", (e) => {
   const { bar, value } = barAt(e);
   hovered = bar;
-  if (dragging) bars[bar].value = value;
+  if (dragging && bar < shown.bars) shown.values[bar] = value;
   drawBars();
 });
 $("spectrum").addEventListener("pointerleave", () => {
@@ -139,12 +175,12 @@ for (const type of ["pointerup", "pointercancel"]) {
 }
 $("spectrum").addEventListener("dblclick", (e) => {
   const { bar, label } = barAt(e);
-  if (label) return;
-  bars[bar].value = 1;
+  if (label || bar >= shown.bars) return;
+  shown.values[bar] = 1;
   sendBars();
 });
 $("even").addEventListener("click", () => {
-  evenOut();
+  level(shown, 1);
   sendBars();
 });
 const setParam = (key, value) => {
@@ -153,25 +189,93 @@ const setParam = (key, value) => {
   input.dispatchEvent(new Event("change", { bubbles: true }));
 };
 $("flat").addEventListener("click", () => {
-  evenOut();
-  bars.forEach((bar) => (bar.value = 0));
-  for (const { key } of JSON.parse(demo.landforms())) setParam(key, 0);
+  level(shown, 0);
+  if (!shown.key) for (const { key } of JSON.parse(demo.landforms())) setParam(key, 0);
   sendBars();
 });
 $("double").addEventListener("click", () => setParam("shift", +$("param-shift").value + 1));
 $("halve").addEventListener("click", () => setParam("shift", +$("param-shift").value - 1));
 // Sizes move the whole spectrum, and landforms are marked on it.
 $("params").addEventListener("change", drawBars);
-drawBars();
+open("");
 
 $("reset").addEventListener("click", () => {
   for (const input of [...$("params").querySelectorAll("input"), $("detail")]) input.value = input.defaultValue;
   demo.reset_params();
-  evenOut();
+  for (const page of pages) level(page, 1);
   drawBars();
   apply();
 });
 $("land").addEventListener("click", () => demo.land());
+
+/** Show in the panel what the world is set to. */
+function sync() {
+  const view = JSON.parse(demo.view());
+  for (const control of controls) {
+    const value = view[control.id];
+    if (control.type === "checkbox") control.checked = value;
+    else control.value = value;
+  }
+  for (const { prefix, values, bars } of pages) {
+    for (let i = 0; i < bars; i++) values[i] = demo.param(`${prefix}wave-${2 ** i}`);
+  }
+  const alone = demo.param("solo");
+  solo = alone ? Math.log2(alone) : -1;
+  for (const input of $("params").querySelectorAll("input")) input.value = demo.param(input.id.slice("param-".length));
+  apply();
+  drawBars();
+}
+
+// The testbed: screens from demo/src/testbed.rs, that explain, show and check.
+const screens = JSON.parse(Demo.testbed());
+const results = new Map();
+let screen = 0;
+function show(view) {
+  [...$("views").children].forEach((button, i) => (button.ariaPressed = i === view));
+  demo.show(screens[screen].views[view][1]);
+  sync();
+}
+function drawChecks() {
+  $("checks").replaceChildren(...screens[screen].checks.map((says, i) => {
+    const row = Object.assign(document.createElement("li"), { textContent: `${says} ` });
+    const result = results.get(`${screen}.${i}`);
+    if (result) {
+      row.className = result[0] === "+" ? "ok" : "failed";
+      row.append(Object.assign(document.createElement("small"), { textContent: result.slice(1) }));
+    }
+    return row;
+  }));
+}
+function turn(to) {
+  screen = (to + screens.length) % screens.length;
+  const { title, text, views } = screens[screen];
+  $("guide").hidden = false;
+  $("number").textContent = `${screen + 1} of ${screens.length}`;
+  $("guide").querySelector("h2").textContent = title;
+  $("text").replaceChildren(...text.split("\n").map((line) => Object.assign(document.createElement("p"), { textContent: line })));
+  $("views").replaceChildren(...views.map(([says], i) => {
+    const button = Object.assign(document.createElement("button"), { textContent: says });
+    button.addEventListener("click", () => show(i));
+    return button;
+  }));
+  drawChecks();
+  show(0);
+}
+$("testbed").addEventListener("click", () => turn(screen));
+$("previous").addEventListener("click", () => turn(screen - 1));
+$("next").addEventListener("click", () => turn(screen + 1));
+$("leave").addEventListener("click", () => ($("guide").hidden = true));
+$("check").addEventListener("click", async () => {
+  $("check").disabled = true;
+  const now = screen;
+  for (let i = 0; i < screens[now].checks.length; i++) {
+    // Let the page show the last one first.
+    await new Promise((resolve) => setTimeout(resolve));
+    results.set(`${now}.${i}`, demo.check(now, i));
+    drawChecks();
+  }
+  $("check").disabled = false;
+});
 
 canvas.addEventListener("pointerdown", (e) => canvas.setPointerCapture(e.pointerId));
 canvas.addEventListener("pointermove", (e) => {
@@ -186,6 +290,8 @@ const held = new Set();
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input, select, button")) return;
   held.add(e.code);
+  if (e.code === "PageDown") turn(screen + !$("guide").hidden);
+  if (e.code === "PageUp") turn(screen - !$("guide").hidden);
   if (e.code === "KeyV" && !e.repeat) {
     $("smooth").value = +$("smooth").value > 0 ? 0 : 1;
     apply();
@@ -199,7 +305,8 @@ canvas.addEventListener("pointerdown", () => document.activeElement?.blur());
 const axis = (plus, minus) => held.has(plus) - held.has(minus);
 
 let last = performance.now();
-let benchmarking = false;
+// Idle pages draw only what tests tell them to.
+let benchmarking = location.hash === "#idle";
 let frames = 0;
 let since = performance.now();
 function frame(now) {
@@ -253,5 +360,8 @@ async function bench() {
 }
 $("bench").addEventListener("click", bench);
 
-// For web/e2e.ts.
-window.atom = { demo, bench, renderer };
+// For web/test.ts.
+window.atom = { demo, bench, renderer, screens };
+// The address of a screen: #testbed or #testbed-3.
+const [, number] = location.hash.match(/^#testbed(?:-(\d+))?$/) ?? [null];
+if (location.hash.startsWith("#testbed")) turn((number ?? 1) - 1);

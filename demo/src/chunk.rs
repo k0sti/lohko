@@ -2,9 +2,9 @@
 //! [`crate::contour`], but for cells of one size in a grid of 32 per side, which
 //! makes it quick, and gives patches for the GPU.
 //!
-//! A margin of one cell around the chunk makes neighbours of the same LOD meet
-//! exactly. Those of another LOD differ slightly, so corners on the chunk's upright
-//! sides stay on them, and walls and lids close what is left open.
+//! A margin of cells around the chunk makes neighbours of the same LOD meet
+//! exactly. Those of another LOD differ slightly. For them, each side has an apron:
+//! the surface goes on for a cell, and walls and lids close what is left open.
 
 use std::collections::HashMap;
 
@@ -17,10 +17,22 @@ use crate::{
 };
 
 const CELLS: i32 = CHUNK_CELLS as i32;
+/// Cells of margin: one for the aprons, and one that their corners depend on.
+pub const MARGIN: i32 = 2;
 /// Cells per side with the margin.
-const WIDE: usize = CELLS as usize + 2;
-/// Corners per side of the chunk.
-const CORNERS: usize = CELLS as usize + 1;
+const WIDE: usize = (CELLS + 2 * MARGIN) as usize;
+/// Corners per side of the chunk with its aprons.
+const CORNERS: usize = CELLS as usize + 3;
+
+/// What a chunk shows.
+#[derive(Default)]
+pub struct Shape {
+    pub surface: Vec<Patch>,
+    /// Per side (-x, +x, -y, +y, -z, +z), for neighbours of another LOD.
+    pub aprons: [Vec<Patch>; 6],
+    /// On the ground that goes on above the chunk's top, for the same.
+    pub lids: Vec<Patch>,
+}
 
 /// Reused from chunk to chunk.
 pub struct Mesher {
@@ -38,19 +50,19 @@ pub struct Mesher {
 
 /// What a chunk's cells do not tell.
 pub trait Outside {
-    /// Colour of a material in the square at x and z, from -1 to 32.
+    /// Colour of a material in the square at x and z, from -2 to 33.
     fn color(&self, square: [i32; 2], material: u16) -> [u8; 3];
 
     /// Could the ground end just above the chunk's top in this square, in a
     /// neighbour of another LOD?
     fn lid(&self, square: [i32; 2]) -> bool;
 
-    /// Cells that walls reach down.
-    fn walls(&self) -> i32;
+    /// Cells that a wall reaches down from this one, within the ground.
+    fn walls(&self, cell: [i32; 3]) -> i32;
 }
 
 fn row([_, y, z]: [i32; 3]) -> usize {
-    (y + 1) as usize * WIDE + (z + 1) as usize
+    (y + MARGIN) as usize * WIDE + (z + MARGIN) as usize
 }
 
 impl Default for Mesher {
@@ -77,7 +89,8 @@ impl Mesher {
         self.leaves.push(Leaf::EMPTY);
     }
 
-    /// Put a node at `min`, `size` cells wide. The margin is at -1 and 32.
+    /// Put a node at `min`, `size` cells wide. The margin is from -2 to -1
+    /// and from 32 to 33.
     pub fn put(&mut self, tree: &Octree, link: Link, min: [i32; 3], size: i32) {
         if link == Link::EMPTY {
             return;
@@ -105,7 +118,7 @@ impl Mesher {
             }
         };
         let bits = if self.leaves[leaf as usize].solid {
-            ((1u64 << size) - 1) << (min[0] + 1)
+            ((1u64 << size) - 1) << (min[0] + MARGIN)
         } else {
             0
         };
@@ -113,27 +126,24 @@ impl Mesher {
             for z in min[2]..min[2] + size {
                 let row = row([0, y, z]);
                 self.solid[row] |= bits;
-                let first = row * WIDE + (min[0] + 1) as usize;
+                let first = row * WIDE + (min[0] + MARGIN) as usize;
                 self.cells[first..first + size as usize].fill(leaf);
             }
         }
     }
 
     fn leaf(&self, cell: [i32; 3]) -> usize {
-        self.cells[row(cell) * WIDE + (cell[0] + 1) as usize] as usize
+        self.cells[row(cell) * WIDE + (cell[0] + MARGIN) as usize] as usize
     }
 
-    pub fn build(&mut self, tree: &Octree, outside: &impl Outside) -> Vec<Patch> {
-        let mut patches = Vec::new();
-        let inner = ((1u64 << CELLS) - 1) << 1;
-        for y in 0..CELLS {
-            for z in 0..CELLS {
+    pub fn build(&mut self, tree: &Octree, outside: &impl Outside) -> Shape {
+        let mut shape = Shape::default();
+        let inner = ((1u64 << CELLS) - 1) << MARGIN;
+        let [before, after] = [-1, CELLS].map(|x| 1u64 << (x + MARGIN));
+        for y in -1..=CELLS {
+            for z in -1..=CELLS {
                 let at = |y, z| self.solid[row([0, y, z])];
                 let here = at(y, z);
-                let solid = here & inner;
-                if solid == 0 {
-                    continue;
-                }
                 let around = [
                     here << 1,
                     here >> 1,
@@ -142,37 +152,53 @@ impl Mesher {
                     at(y, z - 1),
                     at(y, z + 1),
                 ];
-                for (side, around) in around.into_iter().enumerate() {
-                    let mut open = solid & !around;
-                    while open != 0 {
-                        let cell = [open.trailing_zeros() as i32 - 1, y, z];
-                        open &= open - 1;
-                        self.side(tree, outside, cell, side, &mut patches);
+                // The apron of cells beside the chunk; none beyond its edges.
+                let beyond = |v: i32, axis: usize| match v {
+                    -1 => Some(2 * axis),
+                    CELLS => Some(2 * axis + 1),
+                    _ => None,
+                };
+                let parts = match (beyond(y, 1), beyond(z, 2)) {
+                    (None, None) => [(inner, None), (before, Some(0)), (after, Some(1))],
+                    (Some(side), None) | (None, Some(side)) => {
+                        [(inner, Some(side)), (0, None), (0, None)]
+                    }
+                    _ => continue,
+                };
+                for (mask, apron) in parts {
+                    for (side, around) in around.into_iter().enumerate() {
+                        let mut open = here & mask & !around;
+                        while open != 0 {
+                            let cell = [open.trailing_zeros() as i32 - MARGIN, y, z];
+                            open &= open - 1;
+                            self.side(tree, outside, cell, side, apron, &mut shape);
+                        }
                     }
                 }
-                if y == CELLS - 1 {
-                    let mut covered = solid & around[3];
+                if y == CELLS - 1 && (0..CELLS).contains(&z) {
+                    let mut covered = here & inner & around[3];
                     while covered != 0 {
-                        let cell = [covered.trailing_zeros() as i32 - 1, y, z];
+                        let cell = [covered.trailing_zeros() as i32 - MARGIN, y, z];
                         covered &= covered - 1;
                         if outside.lid([cell[0], z]) {
-                            self.side(tree, outside, cell, 3, &mut patches);
+                            let lid = self.patch(tree, outside, cell, 3).0;
+                            shape.lids.push(lid);
                         }
                     }
                 }
             }
         }
-        patches
+        shape
     }
 
-    fn side(
+    /// A side of a cell, with its moved corners and its normal.
+    fn patch(
         &mut self,
         tree: &Octree,
         outside: &impl Outside,
         cell: [i32; 3],
         side: usize,
-        patches: &mut Vec<Patch>,
-    ) {
+    ) -> (Patch, [Moved; 4], [f64; 3], [u8; 3]) {
         let corners: [_; 4] = std::array::from_fn(|k| patch::corner(cell, side, k));
         let moved = corners.map(|c| self.corner(c));
         let places: [_; 4] = std::array::from_fn(|k| patch::place(corners[k], moved[k]));
@@ -191,17 +217,44 @@ impl Mesher {
             let material = tree.side_material(solid.link, axis, up).unwrap_or(0);
             outside.color([cell[0], cell[2]], material)
         };
-        patches.push(Patch::surface(cell, side, moved, color));
+        (
+            Patch::surface(cell, side, moved, color),
+            moved,
+            normal,
+            color,
+        )
+    }
 
+    fn side(
+        &mut self,
+        tree: &Octree,
+        outside: &impl Outside,
+        cell: [i32; 3],
+        side: usize,
+        apron: Option<usize>,
+        shape: &mut Shape,
+    ) {
+        let (patch, moved, normal, color) = self.patch(tree, outside, cell, side);
+        let Some(apron) = apron else {
+            shape.surface.push(patch);
+            return;
+        };
+        let patches = &mut shape.aprons[apron];
+        patches.push(patch);
+
+        let (wall, axis) = (apron / 2, side / 2);
+        if wall == 1 || wall == axis {
+            return;
+        }
+        let corners: [_; 4] = std::array::from_fn(|k| patch::corner(cell, side, k));
+        let places: [_; 4] = std::array::from_fn(|k| patch::place(corners[k], moved[k]));
         for edge in 0..4 {
             let [a, b] = [edge, (edge + 1) % 4];
-            // Walls stand on the chunk's upright sides.
-            let Some(wall) = [0, 2].into_iter().find(|&w| {
-                let at = corners[a][w];
-                w != axis && at == corners[b][w] && (at == 0 || at == CELLS)
-            }) else {
+            // Walls hang from the far edges of upright aprons.
+            let far = if apron & 1 == 1 { CELLS + 1 } else { -1 };
+            if corners[a][wall] != far || corners[b][wall] != far {
                 continue;
-            };
+            }
             // Into the ground, within the side: down if the edge is not upright.
             // Under a ceiling or beside a cliff there may be air again soon.
             let level = 2 - wall;
@@ -216,11 +269,11 @@ impl Mesher {
                 continue;
             }
             let down = 2 * along + (normal[along] < 0.0) as usize;
-            let length = if down == 2 { outside.walls() } else { 1 };
+            let length = if down == 2 { outside.walls(cell) } else { 1 };
             // Of the edge and the way down, the first turns to the second one way
             // around the outward direction or the other.
             let cyclic = (along + 1) % 3 == wall;
-            let outward = corners[a][wall] == CELLS;
+            let outward = apron & 1 == 1;
             let turned = (run > 0) ^ cyclic ^ outward ^ (down & 1 == 1);
             patches.push(Patch::wall(
                 (cell, side, edge),
@@ -235,16 +288,13 @@ impl Mesher {
     }
 
     fn corner(&mut self, corner: [i32; 3]) -> Moved {
-        let [x, y, z] = corner.map(|v| v as usize);
+        let [x, y, z] = corner.map(|v| (v + 1) as usize);
         let at = (y * CORNERS + z) * CORNERS + x;
         if !self.known[at] {
             let around = std::array::from_fn(|i| {
                 self.leaf([0, 1, 2].map(|a| corner[a] - 1 + (i as i32 >> a & 1)))
             });
-            // Up and down, lids are enough, and gentle slopes could not end on
-            // the side.
-            let free = [0, 1, 2].map(|a| a == 1 || (corner[a] != 0 && corner[a] != CELLS));
-            self.corners[at] = Moved::new(place(&self.leaves, corner, &around, free));
+            self.corners[at] = Moved::new(place(&self.leaves, corner, &around, [true; 3]));
             self.known[at] = true;
         }
         self.corners[at]

@@ -73,20 +73,34 @@ them all.
 - Drag a bar. Halfway up, its waves are as high as usual; at the top, 8 times.
 - Click a length to have that bar alone, and again to have all.
 - A double click evens out one bar, *Even out* all.
+- *Y multiplier*, under the bars, makes the noise change going up as well. At 0 the
+  ground has one height at each place. From about 1 there are overhangs, and higher
+  up arches, holes and floating rocks. It takes about twice as long to load.
 - *Flat* takes away all bars and landforms: the ground is level then.
 - *× 2* and *÷ 2* shift everything by an octave, widths and heights alike, so
   slopes stay as steep as they were. *Feature size* changes only the widths.
 
 On the command line, bars go by their waves at feature size 1:
 
-    just demo --set wave-512=2 --set solo=512
+    just demo --set wave-512=2 --set solo=512 --set y=1.5
+
+### Biomes
+
+*All land* holds what is set everywhere. Each biome has a tab with a spectrum and Y
+multiplier of its own, on top of those: tundra, taiga, forest, steppe, savanna,
+jungle, desert, red rock and swamp. Below are its height of mountains and hills, its
+trees, bushes and grass, and what only it has: dunes, plateaus or pools. *Find* flies
+to the nearest one, and the numbers tell which biome the camera is over. Biomes come
+from temperature and moisture and blend into each other, settings included.
+
+    just demo --set taiga.wave-256=2 --set red-rock.y=2 --set savanna.trees=3
 
 Bars scale the noises that raise and lower the ground: continents, mountain
 ridges, hills, dunes, red rock plateaus and swamp pools. The noises that decide
 where things are (climate, mountain ranges, roughness) do not follow them.
 Neither do volcanoes, river valleys, red rock terraces and swamps. They have
-their own strength and size under *Landforms*, and letters mark their width among
-the bars. *Mountains* and *hills* remain as
+their own strength and size under *Landforms* or in their biome's tab, and letters
+mark their width among the bars. *Mountains* and *hills* remain as
 sliders: their waves overlap from 8 m to 3 km, so bars cannot tell them apart.
 
 ## LOD and the huge terrain
@@ -103,9 +117,9 @@ one ATOM tree:
   Each gets the plane of the surface through it instead. A finer chunk asks the
   height function again, so the slopes gain detail as you come closer.
 - `demo/src/chunk.rs` turns a chunk's cells into polygons by dual contouring, with
-  the same rules as the small scenes. It sees one cell beyond the chunk, so
-  neighbours of the same LOD join exactly. It knows nothing of heights and would
-  draw caves too.
+  the same rules as the small scenes. It sees two cells beyond the chunk, so
+  neighbours of the same LOD join exactly. It knows nothing of heights, so it
+  draws overhangs and caves too.
 - The GPU builds the surface from patches of 16 bytes (`demo/src/patch.rs`): one
   side of a cell as two triangles, whose four corners each move by up to a cell in
   any direction.
@@ -113,8 +127,11 @@ one ATOM tree:
   chunks always cover the world exactly once. Loading gets 6 ms per frame,
   nearest first.
 - Merging a chunk cuts off its finer cells and frees their patches.
-- Walls hang from the surface along chunk sides, and chunk tops have lids where
+- Where a neighbour has another LOD, a chunk's surface goes on for a cell into it,
+  and walls hang from there, as far as the ground goes. Chunk tops have lids where
   the surface goes on above them. This hides the steps between LODs.
+- With a Y multiplier, `Terrain::profile` finds every surface on a vertical line. Far
+  from them it uses only the long waves. Native spreads this over several threads.
 - Chunks are drawn relative to a point near the camera, as f32 is too coarse for
   the world. Logarithmic depth covers 10,000 km.
 
@@ -135,21 +152,25 @@ finer ones. Trees show to about 6 km; beyond that, forests only colour the groun
     just map output/map.png                        # the whole world
     just map output/map.png 2100000 2100000 500000 # X Z SPAN, in metres
 
-## Tests
+## Testbed
 
-    just check         # unit and mesh tests, formatting, lints
-    just e2e           # same scenes in native GL and WebGL2, compared by pixel
+    just test          # everything, natively and in the browser
+    just test-quick    # the checks alone, without a display
+    just check         # test, formatting, lints
+    just demo --testbed
 
-The core tests check that turned and shared nodes look exactly like plain ones,
-and that slopes are exact at any depth. The mesh tests check that surfaces are
-closed, also where levels of detail meet, that slopes are flat and that LODs keep
-the volume. The world tests check that streaming
-never leaves holes or overlapping chunks, ends in the same view in any loading order, and
-frees what it leaves. They also check that plants stand on the ground,
-that neighbouring chunks join exactly and show each column once, and that the tree
-is solid below the ground and empty above it. `e2e` also looks straight down on the huge terrain and
-fails if any pixel is uncovered. It needs a display and Chromium
-(`CHROMIUM=path`; `SOFTWARE_GL=1` for machines without a GPU).
+One testbed explains ATOM, shows it and checks it. Its ten screens are in
+`demo/src/testbed.rs`: each has a text, pictures and checks, and the native window
+(F2) and the web page (the Testbed button, or `#testbed-3` in the address) have the
+same ones. A new feature gets its text, picture and check there.
+
+`just test` runs all screens in both at once. Checks must pass and report the same
+numbers in both. Pictures must be alike, and those that look straight down must show
+ground at every pixel. It also tries the controls of the web page. The result is a page
+to read, `output/testbed/index.html`.
+
+It needs a display and Chromium (`CHROMIUM=path`; `SOFTWARE_GL=1` for machines
+without a GPU).
 
 ## Benchmark
 
@@ -169,7 +190,8 @@ terrain has measured 80% slower then.
   ground until loading catches up. LODs switch without a blend.
 - Peaks only a cell or two wide come out lower and blockier than the height
   function has them. It shows with the *height* and *mountains* parameters far up.
-- The huge terrain is a heightmap: no caves or overhangs, and no edits.
+- The huge terrain cannot be edited. With a Y multiplier it loads slowly on the web,
+  which has one thread, and plants grow only on the topmost ground.
 - Rivers run at sea level only; valleys in higher land are dry. There are no
   lakes above the sea.
 - In the small scenes, a moved camera rebuilds the whole mesh.

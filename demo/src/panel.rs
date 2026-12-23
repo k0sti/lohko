@@ -4,45 +4,64 @@ use std::sync::Arc;
 
 use atom_demo::{
     app::{App, MIN_DETAIL, Settings},
-    params::{BANDS, BAR_TOP, FORMS, Param, Params, TABLE, length},
+    params::{BANDS, BAR_TOP, Biome, FORMS, Info, Param, Params, TABLE, TRAITS, length},
     scene::Scene,
+    testbed::{self, Outcome},
 };
 use egui_glow::EguiGlow;
 use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
+use crate::guide::Guide;
+
 pub struct Panel {
+    pub guide: Guide,
     egui: EguiGlow,
     pub open: bool,
     /// Shown while a slider moves; the world follows on release.
     draft: Params,
     detail: f32,
+    /// The biome whose settings are shown, or those for all land.
+    tab: Option<Biome>,
+    /// The biome that was looked for in vain.
+    missing: Option<Biome>,
 }
 
 impl Panel {
     /// `gl` must stand for the same context as the app's.
     pub fn new(event_loop: &ActiveEventLoop, gl: glow::Context, settings: &Settings) -> Self {
         Self {
+            guide: Guide::default(),
             egui: EguiGlow::new(event_loop, Arc::new(gl), None, None, true),
             open: true,
             draft: settings.params,
             detail: settings.detail,
+            tab: None,
+            missing: None,
         }
     }
 
     /// Does the panel keep this event to itself?
     pub fn takes(&mut self, window: &Window, event: &WindowEvent) -> bool {
         // Hidden, it would store events and act on them when shown again.
-        self.open && self.egui.on_window_event(window, event).consumed
+        (self.open || self.guide.open) && self.egui.on_window_event(window, event).consumed
     }
 
     pub fn draw(&mut self, window: &Window, app: &mut App, fps: f64) {
-        if !self.open {
+        if !(self.open || self.guide.open) {
             return;
         }
         let mut settings = app.settings();
-        let mut land = false;
-        let (draft, detail) = (&mut self.draft, &mut self.detail);
+        let (mut land, mut visit) = (false, None);
+        let (draft, detail, tab) = (&mut self.draft, &mut self.detail, &mut self.tab);
+        let missing = self.missing;
+        let (guide, mut view, open) = (&mut self.guide, None, self.open);
         self.egui.run(window, |context| {
+            if guide.open {
+                view = guide.draw(context).or(view);
+            }
+            if !open {
+                return;
+            }
             egui::Window::new("Debug (F1)")
                 .default_pos([12.0, 12.0])
                 .default_size([330.0, 650.0])
@@ -90,32 +109,68 @@ impl Panel {
                     if done(&ui.add(slider).on_hover_text(hint)) {
                         settings.detail = *detail;
                     }
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(tab, None, "All land");
+                        for biome in Biome::ALL {
+                            ui.selectable_value(tab, Some(biome), biome.name());
+                        }
+                    });
+                    let mut changed = false;
+                    if let Some(biome) = *tab {
+                        ui.horizontal(|ui| {
+                            let hint = "Fly to the nearest land that is mostly this biome.";
+                            if ui.button("Find").on_hover_text(hint).clicked() {
+                                visit = Some(biome);
+                            }
+                            ui.weak(if missing == Some(biome) {
+                                "None found in this world."
+                            } else {
+                                "On top of what is set for all land."
+                            });
+                        });
+                    }
                     egui::CollapsingHeader::new("Terrain spectrum")
                         .default_open(true)
-                        .show(ui, |ui| {
-                            if spectrum(ui, draft) {
-                                settings.params = *draft;
+                        .show(ui, |ui| changed |= spectrum(ui, draft, *tab));
+                    if let Some(biome) = *tab {
+                        for info in &TRAITS {
+                            let mut value = draft.biome(biome, info.param);
+                            let decimal = |v: f64, _| format!("{v:.2}");
+                            let response = setting(ui, info, &mut value, decimal);
+                            if response.changed() {
+                                draft.set_biome(biome, info.param, value);
                             }
-                        });
+                            changed |= done(&response);
+                        }
+                    }
+                    let mut settings_of = |ui: &mut egui::Ui, group: &[Info]| {
+                        for info in group {
+                            let (mut value, shown) = (draft[info.param], *draft);
+                            let describe = |v, _| shown.describe(info.param, v);
+                            let response = setting(ui, info, &mut value, describe);
+                            if response.changed() {
+                                draft.set(info.param, value);
+                            }
+                            changed |= done(&response);
+                        }
+                    };
                     for group in TABLE.chunk_by(|a, b| a.group == b.group) {
-                        egui::CollapsingHeader::new(group[0].group)
+                        let name = group[0].group;
+                        let biome = Biome::ALL.into_iter().find(|b| b.name() == name);
+                        if biome != *tab {
+                            continue;
+                        }
+                        if biome.is_some() || name.is_empty() {
+                            settings_of(ui, group);
+                            continue;
+                        }
+                        egui::CollapsingHeader::new(name)
                             .default_open(true)
-                            .show(ui, |ui| {
-                                for info in group {
-                                    let (mut value, shown) = (draft[info.param], *draft);
-                                    let slider = egui::Slider::new(&mut value, info.min..=info.max)
-                                        .step_by(info.step)
-                                        .custom_formatter(|v, _| shown.describe(info.param, v))
-                                        .text(info.label);
-                                    let response = ui.add(slider).on_hover_text(info.hint);
-                                    if response.changed() {
-                                        draft.set(info.param, value);
-                                    }
-                                    if done(&response) {
-                                        settings.params = *draft;
-                                    }
-                                }
-                            });
+                            .show(ui, |ui| settings_of(ui, group));
+                    }
+                    if changed {
+                        settings.params = *draft;
                     }
                 });
         });
@@ -123,6 +178,14 @@ impl Panel {
         app.set(settings);
         if land {
             app.land();
+        }
+        if let Some(biome) = visit {
+            self.missing = (!app.visit(biome)).then_some(biome);
+        }
+        if let Some(view) = view {
+            testbed::show(app, view, false).expect("the pictures of the testbed are valid");
+            let settings = app.settings();
+            (self.draft, self.detail) = (settings.params, settings.detail);
         }
     }
 }
@@ -133,9 +196,22 @@ impl Drop for Panel {
     }
 }
 
-/// One bar per octave of the height noise, long waves on the left. True when
-/// the world should follow.
-fn spectrum(ui: &mut egui::Ui, params: &mut Params) -> bool {
+fn setting<P>(
+    ui: &mut egui::Ui,
+    info: &Info<P>,
+    value: &mut f64,
+    describe: impl Fn(f64, std::ops::RangeInclusive<usize>) -> String,
+) -> egui::Response {
+    let slider = egui::Slider::new(value, info.min..=info.max)
+        .step_by(info.step)
+        .custom_formatter(describe)
+        .text(info.label);
+    ui.add(slider).on_hover_text(info.hint)
+}
+
+/// One bar per octave of the height noise, long waves on the left: of a biome, or
+/// for all land. True when the world should follow.
+fn spectrum(ui: &mut egui::Ui, params: &mut Params, tab: Option<Biome>) -> bool {
     use egui::{Align2, Color32, FontId, Sense, Stroke, epaint::TextShape, pos2, vec2};
     const BARS: f32 = 110.0;
     const LABELS: f32 = 46.0;
@@ -157,9 +233,9 @@ fn spectrum(ui: &mut egui::Ui, params: &mut Params) -> bool {
             let alone = params.solo() == Some(band);
             params.set_solo((!alone).then_some(band));
         } else if response.double_clicked() {
-            params.set_bar(band, 1.0);
+            params.set_bar(tab, band, 1.0);
         } else if response.clicked() || (response.dragged() && ui.input(from_bars)) {
-            params.set_bar(band, height);
+            params.set_bar(tab, band, height);
         }
         changed = response.clicked() || response.drag_stopped();
     }
@@ -169,20 +245,23 @@ fn spectrum(ui: &mut egui::Ui, params: &mut Params) -> bool {
     let (weak, strong) = (visuals.weak_text_color(), visuals.strong_text_color());
     painter.rect_filled(rect.with_max_y(bottom), 3.0, visuals.extreme_bg_color);
     let hovered = response.hover_pos().map(|p| at(p).0);
+    let bands = tab.map_or(BANDS, Biome::bands);
     for band in 0..BANDS {
         let left = rect.left() + column(band) as f32 * width;
-        let heard = params.strength(band) > 0.0 || params.solo().is_none_or(|s| s == band);
+        let heard = params.solo().is_none_or(|s| s == band);
         let color = match (heard, hovered == Some(band)) {
             (false, _) => Color32::from_gray(70),
             (true, false) => Color32::from_rgb(96, 150, 220),
             (true, true) => Color32::from_rgb(140, 190, 250),
         };
-        let height = (params.bar(band) / BAR_TOP) as f32 * BARS;
+        let height = (params.bar(tab, band) / BAR_TOP) as f32 * BARS;
         let bar = egui::Rect::from_min_max(
             pos2(left + 1.0, bottom - height.max(1.0)),
             pos2(left + width - 1.0, bottom),
         );
-        painter.rect_filled(bar, 1.0, color);
+        if band < bands {
+            painter.rect_filled(bar, 1.0, color);
+        }
         let ink = if params.solo() == Some(band) {
             strong
         } else {
@@ -198,7 +277,7 @@ fn spectrum(ui: &mut egui::Ui, params: &mut Params) -> bool {
         painter.add(TextShape::new(place, text, ink).with_angle(-std::f32::consts::FRAC_PI_2));
     }
     // Landforms, where their width belongs, as high as they are strong.
-    for form in &FORMS {
+    for form in FORMS.iter().filter(|_| tab.is_none()) {
         let info = &TABLE[form.strength as usize];
         let strength = (params[form.strength] / info.max) as f32;
         let x = rect.left() + params.place(params.width(form)).clamp(0.02, 0.98) * rect.width();
@@ -234,7 +313,7 @@ fn spectrum(ui: &mut egui::Ui, params: &mut Params) -> bool {
             } else {
                 ""
             };
-            let bar = params.bar(band);
+            let bar = params.bar(tab, band);
             format!(
                 "Waves of {} to {}: {:.2} times{alone}",
                 length(wave),
@@ -245,24 +324,33 @@ fn spectrum(ui: &mut egui::Ui, params: &mut Params) -> bool {
         None => "Drag bars. Click a length to have it alone.".into(),
     });
     let names = FORMS.each_ref().map(|f| f.name.to_lowercase()).join(", ");
-    ui.weak(format!("Letters: {names}. Set under Landforms."));
+    if tab.is_none() {
+        ui.weak(format!("Letters: {names}. Set below or with their biome."));
+    }
     ui.horizontal(|ui| {
         let mut button = |text: &str, hint: &str| ui.button(text).on_hover_text(hint).clicked();
         let even = button(
             "Even out",
             "All bars to the middle. A double click does it for one.",
         );
-        let flat = button("Flat", "All bars and landforms to zero.");
+        let flat = button(
+            "Flat",
+            if tab.is_none() {
+                "All bars and landforms to zero."
+            } else {
+                "All bars of this biome to zero."
+            },
+        );
         let shift = button(
             "× 2",
             "Everything twice as large, widths and heights alike.",
         ) as i32
             - button("÷ 2", "Everything half as large, widths and heights alike.") as i32;
         if even {
-            params.reset_bars();
+            params.reset_bars(tab);
         }
         if flat {
-            params.flatten();
+            params.flatten(tab);
         }
         params.set(Param::Shift, params[Param::Shift] + shift as f64);
         changed |= even || flat || shift != 0;
@@ -275,64 +363,73 @@ fn done(response: &egui::Response) -> bool {
     response.drag_stopped() || (response.changed() && !response.dragged())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
-
-    /// Run the bars with the pointer going through `path`, pressed on the way.
-    fn act(params: &mut Params, path: &[Pos2]) -> bool {
-        let context = egui::Context::default();
-        let press = |pos, pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
+/// Run the bars with the pointer going through `path`, pressed on the way.
+fn act(params: &mut Params, tab: Option<Biome>, path: &[egui::Pos2]) -> bool {
+    use egui::{Event, Modifiers, PointerButton};
+    let context = egui::Context::default();
+    let press = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let mut frames = vec![vec![], vec![Event::PointerMoved(path[0])]];
+    frames.push(vec![press(path[0], true)]);
+    frames.extend(path[1..].iter().map(|p| vec![Event::PointerMoved(*p)]));
+    frames.push(vec![press(path[path.len() - 1], false)]);
+    let mut changed = false;
+    for events in frames {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
         };
-        let mut frames = vec![vec![], vec![Event::PointerMoved(path[0])]];
-        frames.push(vec![press(path[0], true)]);
-        frames.extend(path[1..].iter().map(|p| vec![Event::PointerMoved(*p)]));
-        frames.push(vec![press(path[path.len() - 1], false)]);
-        let mut changed = false;
-        for events in frames {
-            let input = egui::RawInput {
-                events,
-                ..Default::default()
-            };
-            let _ = context.run(input, |context| {
-                egui::Area::new("bars".into())
-                    .fixed_pos([0.0, 0.0])
-                    .constrain(false)
-                    .show(context, |ui| {
-                        ui.set_width(330.0);
-                        changed |= spectrum(ui, params);
-                    });
-            });
-        }
-        changed
+        let _ = context.run(input, |context| {
+            egui::Area::new("bars".into())
+                .fixed_pos([0.0, 0.0])
+                .constrain(false)
+                .show(context, |ui| {
+                    ui.set_width(330.0);
+                    changed |= spectrum(ui, params, tab);
+                });
+        });
     }
+    changed
+}
 
-    #[test]
-    fn bars_follow_the_pointer() {
-        // Bars are 16.5 wide and 110 high; the leftmost has the longest waves.
-        let bar = |band: usize, y: f32| pos2((BANDS - 1 - band) as f32 * 16.5 + 8.0, y);
-        let mut params = Params::default();
-        assert!(act(&mut params, &[bar(9, 60.0), bar(9, 30.0), bar(9, 0.0)]));
-        assert_eq!((params.bar(9), params.bar(8)), (BAR_TOP, 1.0));
-        // To the bottom and past it, over the lengths.
-        assert!(act(
-            &mut params,
-            &[bar(3, 60.0), bar(3, 100.0), bar(3, 130.0)]
-        ));
-        assert_eq!(params.bar(3), 0.0);
-        // A click on a length has it alone, and another ends that.
-        assert!(act(&mut params, &[bar(9, 130.0)]));
-        assert_eq!((params.solo(), params.bar(9)), (Some(9), BAR_TOP));
-        assert!(act(&mut params, &[bar(9, 130.0)]));
-        assert_eq!(params.solo(), None);
-        // Dragging from a length moves nothing.
-        let before = params;
-        act(&mut params, &[bar(5, 130.0), bar(5, 80.0), bar(5, 40.0)]);
-        assert_eq!(params, before);
-    }
+/// Bars of the spectrum follow the pointer: a check for the testbed.
+pub fn bars_follow_the_pointer() -> Outcome {
+    // Bars are 16.5 wide and 110 high; the leftmost has the longest waves.
+    let bar = |band: usize, y: f32| egui::pos2((BANDS - 1 - band) as f32 * 16.5 + 8.0, y);
+    let mut params = Params::default();
+    assert!(act(
+        &mut params,
+        None,
+        &[bar(9, 60.0), bar(9, 30.0), bar(9, 0.0)]
+    ));
+    assert_eq!((params.bar(None, 9), params.bar(None, 8)), (BAR_TOP, 1.0));
+    // To the bottom and past it, over the lengths.
+    assert!(act(
+        &mut params,
+        None,
+        &[bar(3, 60.0), bar(3, 100.0), bar(3, 130.0)]
+    ));
+    assert_eq!(params.bar(None, 3), 0.0);
+    // A click on a length has it alone, and another ends that.
+    assert!(act(&mut params, None, &[bar(9, 130.0)]));
+    assert_eq!((params.solo(), params.bar(None, 9)), (Some(9), BAR_TOP));
+    assert!(act(&mut params, None, &[bar(9, 130.0)]));
+    assert_eq!(params.solo(), None);
+    // Dragging from a length moves nothing.
+    let before = params;
+    act(
+        &mut params,
+        None,
+        &[bar(5, 130.0), bar(5, 80.0), bar(5, 40.0)],
+    );
+    assert_eq!(params, before);
+    // A biome's bars are its own.
+    let taiga = Some(Biome::Taiga);
+    assert!(act(&mut params, taiga, &[bar(5, 60.0), bar(5, 0.0)]));
+    assert_eq!([taiga, None].map(|t| params.bar(t, 5)), [BAR_TOP, 1.0]);
+    Ok("dragged, clicked and heard alone".into())
 }

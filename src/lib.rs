@@ -57,21 +57,3 @@ impl Address {
         ))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn grid_uses_high_bits_first() {
-        let first = Address::root().child(5).unwrap();
-        let path = Address::from_grid([2, 1, 2], 2).unwrap();
-        assert_eq!(path, first.child(2).unwrap());
-        assert_eq!(path.parent(), Some(first));
-        assert_eq!(path.lod(), 2);
-        assert!(path.child(8).is_none());
-        assert!(Address::from_grid([4, 0, 0], 2).is_none());
-        assert!(Address::from_grid([u64::MAX; 3], 64).is_some());
-        assert!(Address::from_grid([0; 3], 65).is_none());
-    }
-}

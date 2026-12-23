@@ -8,7 +8,7 @@ use glam::{Vec2, Vec3};
 use crate::{
     landscape::{Climate, hash, ramp32},
     mesh::Vertex,
-    params::{Param, Params},
+    params::{Param, Params, Trait},
     terrain::{METRE, canopy_color, grass_color},
 };
 
@@ -174,13 +174,16 @@ pub fn place(
 ) -> Vec<Plant> {
     let mut plants = Vec::new();
     let nearer = 2f64.powi(-params.whole(Param::ObjectRange));
-    for layer in &LAYERS {
-        let density = params[layer.density];
+    let kinds = [Trait::Trees, Trait::Bushes, Trait::Grass];
+    for (kind, layer) in LAYERS.iter().enumerate() {
+        // As in the biome with the most; fewer in others, below.
+        let most = params.most(kinds[kind]);
+        let density = params[layer.density] * most;
         if step as f64 * nearer > layer.last as f64 || density == 0.0 {
             continue;
         }
         // Tiles of half the size hold up to four times as many.
-        let halves = (density > 1.0) as i32;
+        let halves = (density > 1.0) as i32 + (density > 4.0) as i32;
         let share = density / (1 << (2 * halves)) as f64;
         let tile = layer.tile >> halves;
         // A tile may be larger than the smallest chunks.
@@ -206,7 +209,8 @@ pub fn place(
                     at[1] * 2 + (h >> 31) as i32,
                 ];
             }
-            if hash(at[0], at[1], seed.wrapping_add(15)) as f64 >= share * 2f64.powi(32) {
+            let rank = hash(at[0], at[1], seed.wrapping_add(15)) as f64;
+            if rank >= share * 2f64.powi(32) {
                 continue;
             }
             let mut random = Random(hash(at[0], at[1], seed) | 1);
@@ -221,7 +225,8 @@ pub fn place(
             let spot = spot(x, z);
             let mut climate = spot.climate;
             climate.above = spot.height;
-            if climate.lava {
+            let here = climate.plants[kind] as f64 / most;
+            if climate.lava || rank >= here * share * 2f64.powi(32) {
                 continue;
             }
             let Some(choice) = (layer.choose)(&climate, spot.slope, &mut random) else {

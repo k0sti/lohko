@@ -8,7 +8,7 @@ use glow::HasContext;
 
 use crate::{
     mesh::{Mesh, Vertex, lod_color},
-    patch::{Patch, STEPS},
+    patch::{self, Patch, STEPS},
     plants::{Instance, Library, MODELS, Plant},
     terrain::{CHUNK_CELLS, metres},
     world::{Key, Sink},
@@ -24,7 +24,7 @@ const VERTEX: &str = "
 #ifdef PATCHES
 layout(location = 0) in uvec4 words;
 uniform float smoothness; // of corners, 0 to 1
-uniform float walls; // 0 hides them
+uniform ivec3 shift; // of the cells, for aprons
 uint bits(uint word, int at, int count) { return (word >> at) & ((1u << count) - 1u); }
 // As `corner` in patch.rs.
 ivec3 corner(ivec3 cell, int side, int k) {
@@ -40,7 +40,7 @@ vec3 steps(uint by) { return vec3(ivec3(bits(by, 0, 7), bits(by, 7, 7), bits(by,
 vec3 moved(ivec3 corner, uint by) { return vec3(corner * STEPS) + steps(by) * smoothness; }
 // As in `Patch::triangles`; positions span 0 to 1 in the chunk.
 void unpack(out vec3 position, out vec3 normal, out vec3 color, out vec2 edge_uv) {
-    ivec3 cell = ivec3(bits(words.x, 0, 5), bits(words.x, 5, 5), bits(words.x, 10, 5));
+    ivec3 cell = ivec3(bits(words.x, 0, 5), bits(words.x, 5, 5), bits(words.x, 10, 5)) + shift;
     int side = int(bits(words.x, 15, 3));
     bool flag = words.w >> 31 == 1u;
     color = vec3(bits(words.y, 21, 8), bits(words.z, 21, 8), bits(words.w, 21, 8)) / 255.0;
@@ -58,8 +58,7 @@ void unpack(out vec3 position, out vec3 normal, out vec3 color, out vec2 edge_uv
         bool second = (k == 1 || k == 2) != flag;
         position = moved(corner(cell, side, (edge + (second ? 1 : 0)) & 3), second ? b : a);
         if (k >= 2) {
-            // Hidden walls have no height.
-            float height = float(int(bits(c, 5, 6)) * STEPS) * walls;
+            float height = float(int(bits(c, 5, 6)) * STEPS);
             position[down >> 1] += (down & 1) == 1 ? height : -height;
         }
         // Lit like the side it hangs from, so that no seam stands out.
@@ -150,7 +149,7 @@ struct Program {
     edges: Option<glow::UniformLocation>,
     /// Only of patches, as the next.
     smoothness: Option<glow::UniformLocation>,
-    walls: Option<glow::UniformLocation>,
+    shift: Option<glow::UniformLocation>,
 }
 
 impl Program {
@@ -183,7 +182,7 @@ impl Program {
                 log_depth: uniform("log_depth"),
                 edges: uniform("edges"),
                 smoothness: uniform("smoothness"),
-                walls: uniform("walls"),
+                shift: uniform("shift"),
                 program,
             })
         }
@@ -351,8 +350,9 @@ pub struct Renderer {
 }
 
 struct ChunkBuffers {
-    /// With their number.
-    patches: Option<(glow::VertexArray, glow::Buffer, i32)>,
+    /// With the number on the surface in each apron and in the lids, one after
+    /// another.
+    patches: Option<(glow::VertexArray, glow::Buffer, [i32; 8])>,
     plants: Vec<Plant>,
     /// How far plants may stick out of the chunk, in metres.
     reach: f32,
@@ -382,11 +382,17 @@ impl ChunkBuffers {
                     bytemuck::cast_slice(&mesh.patches),
                     glow::STATIC_DRAW,
                 );
-                let stride = size_of::<Patch>() as i32;
-                gl.vertex_attrib_pointer_i32(0, 4, glow::UNSIGNED_INT, stride, 0);
+                patches_from(gl, 0);
                 gl.enable_vertex_attrib_array(0);
                 gl.vertex_attrib_divisor(0, 1);
-                chunk.patches = Some((array, buffer, mesh.patches.len() as i32));
+                chunk.patches = Some((
+                    array,
+                    buffer,
+                    std::array::from_fn(|i| match i {
+                        0 => mesh.surface().len() as i32,
+                        _ => mesh.aprons[i - 1] as i32,
+                    }),
+                ));
             }
             gl.bind_vertex_array(None);
         }
@@ -394,9 +400,17 @@ impl ChunkBuffers {
     }
 }
 
+/// Let the bound array start at this patch of the bound buffer.
+unsafe fn patches_from(gl: &glow::Context, first: i32) {
+    let stride = size_of::<Patch>() as i32;
+    unsafe { gl.vertex_attrib_pointer_i32(0, 4, glow::UNSIGNED_INT, stride, first * stride) };
+}
+
 /// Terrain chunks to draw relative to a viewer.
 pub struct Chunks<'a> {
     pub keys: &'a [Key],
+    /// Sides of each where the LOD changes, as bits.
+    pub borders: &'a [u8],
     pub eye: DVec3,
     pub tint_lod: bool,
     /// Draw the edges of cells.
@@ -404,7 +418,7 @@ pub struct Chunks<'a> {
     /// How far corners move to the surface, 0 to 1.
     pub smooth: f32,
     pub plants: bool,
-    /// Draw walls between LODs.
+    /// Close the gaps between LODs.
     pub walls: bool,
 }
 
@@ -561,7 +575,7 @@ impl Renderer {
         let base = chunk_base(chunks.eye);
         let mut drawn = Drawn::default();
         let (mut visible, mut placed) = (Vec::new(), Vec::new());
-        for key in chunks.keys {
+        for (key, borders) in chunks.keys.iter().zip(chunks.borders) {
             let Some(buffers) = self.chunks.get(key) else {
                 continue;
             };
@@ -581,7 +595,7 @@ impl Renderer {
                 continue;
             }
             visible.push((buffers, origin));
-            placed.push((buffers, origin.extend(size), lod));
+            placed.push((buffers, origin.extend(size), lod, *borders));
         }
         drawn.chunks = placed.len();
         let place = |program: &Program, placement: Vec4, lod: u8| unsafe {
@@ -597,16 +611,51 @@ impl Renderer {
             self.patches.start(gl, matrix, true);
             let shown = |on: bool| if on { 1.0 } else { 0.0 };
             gl.uniform_1_f32(self.patches.edges.as_ref(), shown(chunks.edges));
-            gl.uniform_1_f32(self.patches.walls.as_ref(), shown(chunks.walls));
             gl.uniform_1_f32(self.patches.smoothness.as_ref(), chunks.smooth);
-            for (buffers, placement, lod) in &placed {
-                if let Some((array, _, count)) = buffers.patches {
+            let shift = |by: [i32; 3]| {
+                gl.uniform_3_i32(self.patches.shift.as_ref(), by[0], by[1], by[2]);
+            };
+            shift([0; 3]);
+            for (buffers, placement, lod, _) in &placed {
+                if let Some((array, _, counts)) = buffers.patches {
                     place(&self.patches, *placement, *lod);
                     gl.bind_vertex_array(Some(array));
-                    gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, count);
-                    drawn.triangles += 2 * count as usize;
+                    gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, counts[0]);
+                    drawn.triangles += 2 * counts[0] as usize;
                 }
             }
+            // Aprons lie on or near the surface of the neighbour, which goes first.
+            gl.enable(glow::POLYGON_OFFSET_FILL);
+            gl.polygon_offset(2.0, 8.0);
+            for (buffers, placement, lod, borders) in &placed {
+                let Some((array, buffer, counts)) = buffers.patches else {
+                    continue;
+                };
+                if !chunks.walls || *borders == 0 {
+                    continue;
+                }
+                place(&self.patches, *placement, *lod);
+                gl.bind_vertex_array(Some(array));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+                let mut first = counts[0];
+                for side in 0..7 {
+                    let count = counts[side + 1];
+                    // Lids close the top, but are in the chunk.
+                    let (top, by) = match side {
+                        6 => (3, [0; 3]),
+                        _ => (side, patch::shift(side)),
+                    };
+                    if borders >> top & 1 == 1 && count > 0 {
+                        shift(by);
+                        patches_from(gl, first);
+                        gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, count);
+                        drawn.triangles += 2 * count as usize;
+                    }
+                    first += count;
+                }
+                patches_from(gl, 0);
+            }
+            gl.disable(glow::POLYGON_OFFSET_FILL);
         }
         if !chunks.plants {
             return drawn;

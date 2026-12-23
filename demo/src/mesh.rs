@@ -52,11 +52,19 @@ pub struct Mesh {
     pub cells: usize,
     /// Surface that is not in `vertices`.
     pub patches: Vec<Patch>,
+    /// How many of the last patches belong to the apron of each side of a chunk, and
+    /// to its lids.
+    pub aprons: [usize; 7],
     /// Plants on the ground, sorted by model.
     pub plants: Vec<Plant>,
 }
 
 impl Mesh {
+    /// Patches that are always shown.
+    pub fn surface(&self) -> &[Patch] {
+        &self.patches[..self.patches.len() - self.aprons.iter().sum::<usize>()]
+    }
+
     pub fn triangles(&self) -> usize {
         self.indices.len() / 3 + 2 * self.patches.len()
     }
