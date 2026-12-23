@@ -73,6 +73,23 @@ try {
   await page.click("#reset");
   check(await page.evaluate(() => (document.getElementById("param-subdivisions") as HTMLInputElement).value === "2"), "Reset");
 
+  // Bars of the terrain spectrum follow the pointer, and a click on a length has it alone.
+  const bar = page.locator('#spectrum [data-wave="512"]');
+  await bar.scrollIntoViewIfNeeded();
+  const box = (await bar.boundingBox())!;
+  const [x, high] = [box.x + box.width / 2, box.y];
+  const said = () => page.evaluate(() => document.getElementById("bar")!.textContent!);
+  await page.mouse.move(x, high + 80);
+  await page.mouse.down();
+  await page.mouse.move(x, high + 1);
+  await page.mouse.up();
+  check((await said()) === "Waves of 128 m to 256 m: 8.00 times", `a bar can be raised (${await said()})`);
+  await page.mouse.click(x, high + 130);
+  check((await said()).endsWith("alone"), "a bar can be heard alone");
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: join(output, "web-spectrum.png") });
+  await page.click("#reset");
+
   type View = { scene: string; lod?: number; detail: number; tint?: boolean; look?: number[]; full?: boolean; set?: Record<string, number>; smooth?: number; edges?: boolean; bare?: boolean };
   const smoothing = () => page.evaluate(() => (document.getElementById("smooth") as HTMLInputElement).value);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -101,6 +118,11 @@ try {
     ...[[2100000, 2100000, 40], [2160000, 2070000, 900], [1930000, 2300000, 5000], [2100000, 2100000, 40000]].map(
       ([x, z, above]) => ({ scene: "huge", detail: 48, look: [x, z, above, 0.3, -1.5], full: true }),
     ),
+    // As it starts, and with one bar of the spectrum raised or alone.
+    ...[{}, { "wave-16384": 2 }, { "wave-64": 2 }, { "wave-512": 2, solo: 512 }].flatMap((set) => [
+      { scene: "huge", detail: 96, look: [2055000, 2300000, 1500, 1.5, -0.15], set: { size: 0.25, ...set } },
+      { scene: "huge", detail: 48, look: [2090000, 2263000, 900, 0.3, -1.5], full: true, set: { size: 0.25, ...set } },
+    ]),
     // The same with other parameters: steep land is the hardest for seams.
     ...[
       { subdivisions: 0, trees: 3, grass: 0 },
@@ -113,7 +135,9 @@ try {
       { scene: "huge", detail: 48, look: [2100000, 2100000, 5000, 0.3, -1.5], full: true, set },
     ]),
   ];
-  for (const { scene, lod = 7, detail, tint = false, look, full, set = {}, smooth = 1, edges = false, bare = false } of views) {
+  for (const { scene, lod = 7, detail, tint = false, look, full, set: changes = {}, smooth = 1, edges = false, bare = false } of views) {
+    // The places above were chosen in a world with wide features.
+    const set = scene === "huge" ? { size: 1, ...changes } : changes;
     const file = join(output, "native.rgba");
     await run("--scene", scene, "--lod", `${lod}`, "--detail", `${detail}`, ...(tint ? ["--tint"] : []),
       "--smooth", `${smooth}`, ...(edges ? ["--outlines"] : []), ...(bare ? ["--no-plants"] : []),

@@ -5,7 +5,7 @@ use atom_demo::{
     chunk::{Mesher, Outside},
     landscape::Terrain,
     mesh::Mesh,
-    params::Params,
+    params::{BANDS, BAR_TOP, Params},
     patch::Patch,
     terrain::{Column, DEPTH, Ground, METRE, SEA, SEA_METRES, cell_size},
     world::{Key, Sink, World, distance},
@@ -106,7 +106,7 @@ fn coarse_ranges_bound_the_finest_surface() {
 
 #[test]
 fn complete_view_is_fine_near_and_coarse_far() {
-    let mut world = World::new(&Params::default());
+    let mut world = World::new(&Params::wide());
     let mut meshes = Meshes::default();
     let eye = eye(&world, 2_100_000.0, 2_100_000.0, 8.0);
     world.update(eye, 48.0, f64::INFINITY, &mut meshes);
@@ -144,7 +144,7 @@ fn complete_view_is_fine_near_and_coarse_far() {
 /// Every update shows a whole world, however little it may load.
 #[test]
 fn streaming_never_leaves_holes_and_ends_complete() {
-    let mut world = World::new(&Params::default());
+    let mut world = World::new(&Params::wide());
     let mut meshes = Meshes::default();
     let eye = eye(&world, 1_900_000.0, 2_300_000.0, 100.0);
     let mut updates = 0;
@@ -159,7 +159,7 @@ fn streaming_never_leaves_holes_and_ends_complete() {
     }
     assert!(updates > 3);
 
-    let mut whole = World::new(&Params::default());
+    let mut whole = World::new(&Params::wide());
     let mut expected = Meshes::default();
     whole.update(eye, 40.0, f64::INFINITY, &mut expected);
     assert_eq!(world.drawn, whole.drawn);
@@ -181,7 +181,7 @@ fn nodes(world: &World) -> usize {
 
 #[test]
 fn leaving_frees_chunks_and_cells() {
-    let mut world = World::new(&Params::default());
+    let mut world = World::new(&Params::wide());
     let mut meshes = Meshes::default();
     let mut visit = |world: &mut World, x: f64, z: f64| {
         let eye = eye(world, x, z, 50.0);
@@ -255,7 +255,7 @@ fn columns(
 /// the surface is where the generator has it.
 #[test]
 fn surface_covers_each_column_once() {
-    let terrain = Terrain::new(&Params::default());
+    let terrain = Terrain::new(&Params::wide());
     let (mut ground, mut mesher) = (Ground::default(), Mesher::default());
     let (mut sloped, mut count) = (0, 0);
     columns(&terrain, 150, |lod, place, column, bottoms| {
@@ -297,7 +297,7 @@ fn surface_covers_each_column_once() {
 /// without walls: every edge inside has a triangle on each side.
 #[test]
 fn chunks_of_one_lod_join_exactly() {
-    let terrain = Terrain::new(&Params::default());
+    let terrain = Terrain::new(&Params::wide());
     let (mut ground, mut mesher) = (Ground::default(), Mesher::default());
     let mut inside = 0;
     columns(&terrain, 40, |lod, [x, z], first, _| {
@@ -352,7 +352,7 @@ fn chunks_of_one_lod_join_exactly() {
 /// Walls stand on the chunk's sides, face away from it and reach down.
 #[test]
 fn walls_close_the_sides() {
-    let terrain = Terrain::new(&Params::default());
+    let terrain = Terrain::new(&Params::wide());
     let (mut ground, mut mesher) = (Ground::default(), Mesher::default());
     let mut walls = 0;
     columns(&terrain, 60, |_, _, column, bottoms| {
@@ -378,7 +378,7 @@ fn walls_close_the_sides() {
 /// drawn.
 #[test]
 fn the_tree_knows_the_ground() {
-    let mut world = World::new(&Params::default());
+    let mut world = World::new(&Params::wide());
     let eye = eye(&world, 2_100_000.0, 2_100_000.0, 20.0);
     world.update(eye, 40.0, f64::INFINITY, &mut Meshes::default());
     let tree: &Octree = &world.ground.tree;
@@ -399,7 +399,7 @@ fn the_tree_knows_the_ground() {
 /// plants of finer ones, not others.
 #[test]
 fn plants_stand_on_the_ground_at_every_lod() {
-    let terrain = Terrain::new(&Params::default());
+    let terrain = Terrain::new(&Params::wide());
     let (mut trees, mut kept) = (0, 0);
     // A forest: 256 m with samples of 8 m, then its 64 parts.
     let (x, z) = (2_193_000 / 256, 2_152_000 / 256);
@@ -432,7 +432,7 @@ fn plants_stand_on_the_ground_at_every_lod() {
 }
 
 fn with(changes: &[(&str, f64)]) -> Params {
-    let mut params = Params::default();
+    let mut params = Params::wide();
     for (key, value) in changes {
         params.set_by_key(key, *value).unwrap();
     }
@@ -479,6 +479,70 @@ fn coarse_ranges_bound_steep_land() {
             assert!(column.may_split(fine, 1), "LOD {lod} {x},{z}: {fine}");
         }
     }
+}
+
+/// The same with any one bar of the spectrum raised to the top, or alone.
+#[test]
+fn coarse_ranges_bound_every_bar() {
+    let mut random = random();
+    for band in 0..BANDS {
+        for solo in [false, true] {
+            let mut params = Params::default();
+            params.set_bar(band, BAR_TOP);
+            params.set_solo(solo.then_some(band));
+            let terrain = Terrain::new(&params);
+            for _ in 0..60 {
+                let lod = random(20) as u8;
+                let size = cell_size(lod);
+                let (x, z) = (random(1 << lod), random(1 << lod));
+                let column = Column::new(&terrain, lod, x, z);
+                for _ in 0..50 {
+                    let mut at = |c: u32| {
+                        (c as i32 * size + random(size as u32) as i32) as f64 / METRE as f64
+                    };
+                    let fine = terrain.height(at(x), at(z), 1.0);
+                    let fine = ((fine * METRE as f64) as i32).max(SEA);
+                    assert!(
+                        column.may_split(fine, 1),
+                        "bar {band}, LOD {lod} {x},{z}: {fine} outside {:?}",
+                        column.range()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A bar at the bottom takes its waves away, and one alone leaves only its own.
+#[test]
+fn bars_change_only_their_waves() {
+    let heights = |params: &Params| {
+        let terrain = Terrain::new(params);
+        (0..400)
+            .map(|i| terrain.height(2_100_000.0 + i as f64, 2_100_000.0, 0.25))
+            .collect::<Vec<_>>()
+    };
+    // Mean change of height from one metre to the next.
+    let rough = |h: &[f64]| {
+        h.windows(3)
+            .map(|w| (w[0] - 2.0 * w[1] + w[2]).abs())
+            .sum::<f64>()
+    };
+    let usual = heights(&Params::wide());
+    let short = |bar: f64| {
+        let mut params = Params::wide();
+        (0..5).for_each(|b| params.set_bar(b, bar));
+        heights(&params)
+    };
+    let (none, much) = (short(0.0), short(BAR_TOP));
+    assert!(rough(&none) * 4.0 < rough(&usual) && rough(&usual) * 4.0 < rough(&much));
+    let far = |h: &[f64]| {
+        h.iter()
+            .zip(&usual)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max)
+    };
+    assert!(far(&none) < 10.0, "{}", far(&none));
 }
 
 #[test]

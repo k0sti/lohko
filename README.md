@@ -60,8 +60,29 @@ the panel can take you there. Coarser voxels also bring coarser plants nearby.
 
     just demo --set subdivisions=3 --set trees=2    # `--help` lists all
 
-All parameters come from the table in `demo/src/params.rs`. The defaults give the
-same world as before there were parameters.
+All parameters come from the table in `demo/src/params.rs`. With `size=1` the rest
+give the same world as before there were parameters; the default is now 0.25.
+
+### Terrain spectrum
+
+The heights are sums of noise, each level with half the wavelength of the one
+before. The spectrum has a bar for each level, from continents on the left to
+grain on the right, named by its shortest wave in metres. *Feature size* moves
+them all.
+
+- Drag a bar. Halfway up, its waves are as high as usual; at the top, 8 times.
+- Click a length to have that bar alone, and again to have all.
+- A double click evens out one bar, the button all.
+
+On the command line, bars go by their waves at feature size 1:
+
+    just demo --set wave-512=2 --set solo=512
+
+Bars scale the noises that raise and lower the ground: continents, mountain
+ridges, hills, dunes, red rock plateaus and swamp pools. The noises that decide
+where things are (climate, rivers, mountain ranges, roughness) and the volcanoes
+do not follow them, so a bar alone still has those shapes. *Mountains* and *hills* remain as
+sliders: their waves overlap from 8 m to 3 km, so bars cannot tell them apart.
 
 ## LOD and the huge terrain
 

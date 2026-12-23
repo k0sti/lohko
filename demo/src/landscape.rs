@@ -3,7 +3,7 @@
 //! powers), so native and wasm agree on every bit.
 
 use crate::{
-    params::{Param, Params},
+    params::{BANDS, Param, Params, band},
     terrain::SEA_METRES,
 };
 
@@ -20,6 +20,8 @@ pub const START: [f64; 2] = [2_055_000.0, 2_300_000.0];
 pub struct Terrain {
     seed: u32,
     params: Params,
+    /// Of the bars of the spectrum.
+    strengths: [f64; BANDS],
 }
 
 /// What grows and lies on the ground. Everything is 0 to 1 unless noted.
@@ -129,6 +131,7 @@ impl Terrain {
         Self {
             seed: params.whole(Param::Seed) as u32,
             params: *params,
+            strengths: std::array::from_fn(|b| params.strength(b)),
         }
     }
 
@@ -141,11 +144,25 @@ impl Terrain {
         self.ground(x, z, step).0
     }
 
+    /// Waves that decide where things are.
     fn sum(&self, w: &Waves, x: f64, z: f64, step: f64) -> f64 {
+        self.add(w, [x, z], step, |_| 1.0)
+    }
+
+    /// Waves that raise and lower the ground, as strong as the spectrum says.
+    fn relief(&self, w: &Waves, x: f64, z: f64, step: f64) -> f64 {
+        self.add(w, [x, z], step, |wave| self.strength(wave))
+    }
+
+    fn strength(&self, wave: f64) -> f64 {
+        self.strengths[band(wave)]
+    }
+
+    fn add(&self, w: &Waves, [x, z]: [f64; 2], step: f64, strength: impl Fn(f64) -> f64) -> f64 {
         let (mut sum, mut wave, mut amp) = (0.0, w.wave, 1.0);
         let mut seed = self.seed.wrapping_add(w.seed);
         while wave >= w.last && wave >= 2.0 * step {
-            sum += amp * noise(x / wave, z / wave, seed);
+            sum += strength(wave) * (amp * noise(x / wave, z / wave, seed));
             (wave, amp, seed) = (wave / 2.0, amp * w.gain, seed.wrapping_add(1));
         }
         sum
@@ -165,7 +182,7 @@ impl Terrain {
             noise(x / wave_x, z / wave_z, self.seed.wrapping_add(seed))
         };
 
-        let base = profile(self.sum(&CONTINENTS, wx, wz, step) + 0.12 + set[Param::Land]);
+        let base = profile(self.relief(&CONTINENTS, wx, wz, step) + 0.12 + set[Param::Land]);
         let temperature =
             0.56 + 0.95 * self.sum(&TEMPERATURE, wx, wz, step) + set[Param::Temperature];
         let mut moisture = 0.5 + 0.95 * self.sum(&MOISTURE, wx, wz, step) + set[Param::Moisture];
@@ -188,7 +205,7 @@ impl Terrain {
             * coast
             * (1.0 - 0.8 * dunes)
             * calm
-            * self.sum(&HILLS, x, z, step)
+            * self.relief(&HILLS, x, z, step)
             * set[Param::Hills];
         let range = ramp(self.sum(&RANGES, wx, wz, step), 0.02, 0.5)
             * ramp(base, -100.0, 250.0)
@@ -205,16 +222,18 @@ impl Terrain {
         if dunes > 0.0 {
             // Long crests across the wind.
             let crest = |seed, wave_x: f64, wave_z: f64| {
-                if wave_x < 2.0 * step {
-                    return 0.55;
-                }
-                let r = 1.0 - single(seed, wave_x, wave_z).abs();
-                r * r
+                let height = if wave_x < 2.0 * step {
+                    0.55
+                } else {
+                    let r = 1.0 - single(seed, wave_x, wave_z).abs();
+                    r * r
+                };
+                self.strength(wave_x) * height
             };
             h += dunes * (60.0 * crest(260, 620.0, 1700.0) + 14.0 * crest(261, 140.0, 330.0));
         }
         if mesa > 0.0 {
-            let plateau = 420.0 * ramp(self.sum(&MESAS, x, z, step), -0.1, 0.35);
+            let plateau = 420.0 * ramp(self.relief(&MESAS, x, z, step), -0.1, 0.35);
             let layer = (h + plateau) / 45.0;
             let t = layer - layer.floor();
             let terraced = (layer.floor() + 0.2 * t + 0.8 * ramp(t, 0.78, 1.0)) * 45.0;
@@ -233,7 +252,7 @@ impl Terrain {
             * (1.0 - ramp(h, 12.0, 60.0))
             * ramp(h, -10.0, 0.0);
         if swamp > 0.0 {
-            h = mix(h, 0.7 + 2.6 * self.sum(&POOLS, x, z, step), swamp);
+            h = mix(h, 0.7 + 2.6 * self.relief(&POOLS, x, z, step), swamp);
         }
         h = (h + crater) * set[Param::Height];
 
@@ -261,7 +280,7 @@ impl Terrain {
             } else {
                 0.5
             };
-            sum += amp * weight * ridge;
+            sum += self.strength(wave) * (amp * weight * ridge);
             weight *= ridge;
             (wave, amp) = (wave / 2.0, amp * 0.5);
         }

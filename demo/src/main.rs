@@ -153,7 +153,10 @@ F1 hides or shows the debug panel, G goes to the ground.";
 
     pub fn main() -> Result<(), Box<dyn Error>> {
         let Some(options) = Options::parse()? else {
-            println!("{HELP}\n\nParameters for --set:");
+            println!(
+                "{HELP}\n\nParameters for --set:\n  {:<14} 0 to 2 (default 1): a bar of the terrain spectrum. N is 1, 2, 4 ... 524288 m\n  {:<14} N to have that bar alone, 0 for all",
+                "wave-N", "solo"
+            );
             for i in &TABLE {
                 println!(
                     "  {:<14} {} to {} (default {}): {}",

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use atom_demo::{
     app::{App, MIN_DETAIL, Settings},
-    params::{Params, TABLE},
+    params::{BANDS, BAR_TOP, Params, TABLE, length},
     scene::Scene,
 };
 use egui_glow::EguiGlow;
@@ -90,6 +90,13 @@ impl Panel {
                     if done(&ui.add(slider).on_hover_text(hint)) {
                         settings.detail = *detail;
                     }
+                    egui::CollapsingHeader::new("Terrain spectrum")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            if spectrum(ui, draft) {
+                                settings.params = *draft;
+                            }
+                        });
                     for group in TABLE.chunk_by(|a, b| a.group == b.group) {
                         egui::CollapsingHeader::new(group[0].group)
                             .default_open(true)
@@ -126,7 +133,173 @@ impl Drop for Panel {
     }
 }
 
+/// One bar per octave of the height noise, long waves on the left. True when
+/// the world should follow.
+fn spectrum(ui: &mut egui::Ui, params: &mut Params) -> bool {
+    use egui::{Align2, Color32, FontId, Sense, Stroke, epaint::TextShape, pos2, vec2};
+    const BARS: f32 = 110.0;
+    const LABELS: f32 = 46.0;
+    let size = vec2(ui.available_width().min(330.0), BARS + LABELS);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let width = rect.width() / BANDS as f32;
+    let bottom = rect.top() + BARS;
+    let column = |b: usize| BANDS - 1 - b;
+    let at = |p: egui::Pos2| {
+        let i = ((p.x - rect.left()) / width).clamp(0.0, BANDS as f32 - 1.0) as usize;
+        (column(i), p.y > bottom)
+    };
+    let mut changed = false;
+    if let Some(p) = response.interact_pointer_pos() {
+        let (band, label) = at(p);
+        let height = ((bottom - p.y) / BARS) as f64 * BAR_TOP;
+        let from_bars = |i: &egui::InputState| i.pointer.press_origin().is_some_and(|p| !at(p).1);
+        if response.clicked() && label {
+            let alone = params.solo() == Some(band);
+            params.set_solo((!alone).then_some(band));
+        } else if response.double_clicked() {
+            params.set_bar(band, 1.0);
+        } else if response.clicked() || (response.dragged() && ui.input(from_bars)) {
+            params.set_bar(band, height);
+        }
+        changed = response.clicked() || response.drag_stopped();
+    }
+
+    let painter = ui.painter_at(rect);
+    let visuals = ui.visuals();
+    let (weak, strong) = (visuals.weak_text_color(), visuals.strong_text_color());
+    painter.rect_filled(rect.with_max_y(bottom), 3.0, visuals.extreme_bg_color);
+    let hovered = response.hover_pos().map(|p| at(p).0);
+    for band in 0..BANDS {
+        let left = rect.left() + column(band) as f32 * width;
+        let heard = params.strength(band) > 0.0 || params.solo().is_none_or(|s| s == band);
+        let color = match (heard, hovered == Some(band)) {
+            (false, _) => Color32::from_gray(70),
+            (true, false) => Color32::from_rgb(96, 150, 220),
+            (true, true) => Color32::from_rgb(140, 190, 250),
+        };
+        let height = (params.bar(band) / BAR_TOP) as f32 * BARS;
+        let bar = egui::Rect::from_min_max(
+            pos2(left + 1.0, bottom - height.max(1.0)),
+            pos2(left + width - 1.0, bottom),
+        );
+        painter.rect_filled(bar, 1.0, color);
+        let ink = if params.solo() == Some(band) {
+            strong
+        } else {
+            weak
+        };
+        let name = length(params.wavelength(band));
+        let text = painter.layout_no_wrap(name, FontId::proportional(10.0), ink);
+        // Read upwards, ending below the bar.
+        let place = pos2(
+            left + (width - text.size().y) / 2.0,
+            bottom + 4.0 + text.size().x,
+        );
+        painter.add(TextShape::new(place, text, ink).with_angle(-std::f32::consts::FRAC_PI_2));
+    }
+    let middle = bottom - BARS / BAR_TOP as f32;
+    painter.hline(rect.x_range(), middle, Stroke::new(1.0_f32, weak));
+    painter.text(
+        pos2(rect.right() - 3.0, middle),
+        Align2::RIGHT_BOTTOM,
+        "usual",
+        FontId::proportional(9.0),
+        weak,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    ui.label(match hovered.or(params.solo()) {
+        Some(band) => {
+            let wave = params.wavelength(band);
+            let alone = if params.solo() == Some(band) {
+                ", alone"
+            } else {
+                ""
+            };
+            let bar = params.bar(band);
+            format!(
+                "Waves of {} to {}: {:.2} times{alone}",
+                length(wave),
+                length(2.0 * wave),
+                bar * bar * bar
+            )
+        }
+        None => "Drag bars. Click a length to have it alone.".into(),
+    });
+    if ui
+        .button("Even out")
+        .on_hover_text("All bars to the middle. A double click does it for one.")
+        .clicked()
+    {
+        params.reset_bars();
+        changed = true;
+    }
+    changed
+}
+
 /// Released after a drag, or changed in another way.
 fn done(response: &egui::Response) -> bool {
     response.drag_stopped() || (response.changed() && !response.dragged())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
+
+    /// Run the bars with the pointer going through `path`, pressed on the way.
+    fn act(params: &mut Params, path: &[Pos2]) -> bool {
+        let context = egui::Context::default();
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut frames = vec![vec![], vec![Event::PointerMoved(path[0])]];
+        frames.push(vec![press(path[0], true)]);
+        frames.extend(path[1..].iter().map(|p| vec![Event::PointerMoved(*p)]));
+        frames.push(vec![press(path[path.len() - 1], false)]);
+        let mut changed = false;
+        for events in frames {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = context.run(input, |context| {
+                egui::Area::new("bars".into())
+                    .fixed_pos([0.0, 0.0])
+                    .constrain(false)
+                    .show(context, |ui| {
+                        ui.set_width(330.0);
+                        changed |= spectrum(ui, params);
+                    });
+            });
+        }
+        changed
+    }
+
+    #[test]
+    fn bars_follow_the_pointer() {
+        // Bars are 16.5 wide and 110 high; the leftmost has the longest waves.
+        let bar = |band: usize, y: f32| pos2((BANDS - 1 - band) as f32 * 16.5 + 8.0, y);
+        let mut params = Params::default();
+        assert!(act(&mut params, &[bar(9, 60.0), bar(9, 30.0), bar(9, 0.0)]));
+        assert_eq!((params.bar(9), params.bar(8)), (BAR_TOP, 1.0));
+        // To the bottom and past it, over the lengths.
+        assert!(act(
+            &mut params,
+            &[bar(3, 60.0), bar(3, 100.0), bar(3, 130.0)]
+        ));
+        assert_eq!(params.bar(3), 0.0);
+        // A click on a length has it alone, and another ends that.
+        assert!(act(&mut params, &[bar(9, 130.0)]));
+        assert_eq!((params.solo(), params.bar(9)), (Some(9), BAR_TOP));
+        assert!(act(&mut params, &[bar(9, 130.0)]));
+        assert_eq!(params.solo(), None);
+        // Dragging from a length moves nothing.
+        let before = params;
+        act(&mut params, &[bar(5, 130.0), bar(5, 80.0), bar(5, 40.0)]);
+        assert_eq!(params, before);
+    }
 }

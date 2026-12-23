@@ -72,6 +72,17 @@ impl Demo {
         Ok(())
     }
 
+    /// Number of bars in the terrain spectrum, the shortest waves first.
+    pub fn bars() -> usize {
+        params::BANDS
+    }
+
+    /// Shortest and longest waves of a bar, for people.
+    pub fn bar_waves(&self, bar: usize) -> Vec<String> {
+        let wave = self.0.settings().params.wavelength(bar);
+        [wave, 2.0 * wave].map(params::length).into()
+    }
+
     pub fn reset_params(&mut self) {
         self.0.set(Settings {
             params: Default::default(),

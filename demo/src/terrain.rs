@@ -162,7 +162,7 @@ impl Column {
             ranges.push(coarse);
             width = half;
         }
-        let steepness = terrain.params().steepness();
+        let steepness = terrain.params().steepness(step as f64 / METRE as f64);
         let mut column = Self {
             step,
             origin,

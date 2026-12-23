@@ -50,12 +50,98 @@ for (const { key, group, label, hint, min, max, step, value } of JSON.parse(Demo
   row.append(input, output);
   groups.get(group).append(row);
 }
+// The terrain spectrum: long waves on the left, a bar for each octave.
+const top = 2;
+const bars = [];
+let solo = -1;
+let hovered = -1;
+function drawBars() {
+  bars.forEach(({ column, value }, i) => {
+    column.firstChild.style.setProperty("--height", `${Math.max(1, (value / top) * 100)}%`);
+    column.lastChild.textContent = demo.bar_waves(i)[0];
+    column.classList.toggle("off", solo >= 0 && solo !== i);
+    column.classList.toggle("solo", solo === i);
+  });
+  const shown = hovered >= 0 ? hovered : solo;
+  $("bar").textContent = shown < 0 ? "Drag bars. Click a length to have it alone."
+    : `Waves of ${demo.bar_waves(shown).join(" to ")}: ${(bars[shown].value ** 3).toFixed(2)} times${solo === shown ? ", alone" : ""}`;
+}
+for (let i = Demo.bars() - 1; i >= 0; i--) {
+  const column = document.createElement("div");
+  column.append(document.createElement("i"), document.createElement("b"));
+  column.dataset.wave = 2 ** i;
+  $("spectrum").append(column);
+  bars[i] = { column, value: 1 };
+}
+const sendBars = () => {
+  bars.forEach(({ value }, i) => demo.set_param(`wave-${2 ** i}`, value));
+  demo.set_param("solo", solo < 0 ? 0 : 2 ** solo);
+  drawBars();
+};
+const evenOut = () => {
+  bars.forEach((bar) => (bar.value = 1));
+  solo = -1;
+};
+/** The bar under the pointer, and how high on it. */
+function barAt(e) {
+  const box = $("spectrum").getBoundingClientRect();
+  const i = Math.floor(((e.clientX - box.left) / box.width) * bars.length);
+  const { top: high, height } = bars[0].column.firstChild.getBoundingClientRect();
+  const value = Math.min(1, Math.max(0, 1 - (e.clientY - high) / height)) * top;
+  return { bar: bars.length - 1 - Math.min(bars.length - 1, Math.max(0, i)), value: Math.round(value * 20) / 20, label: e.clientY > high + height };
+}
+let dragging = false;
+$("spectrum").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  const { bar, value, label } = barAt(e);
+  if (label) {
+    solo = solo === bar ? -1 : bar;
+    return sendBars();
+  }
+  $("spectrum").setPointerCapture(e.pointerId);
+  dragging = true;
+  bars[bar].value = value;
+  drawBars();
+});
+$("spectrum").addEventListener("pointermove", (e) => {
+  const { bar, value } = barAt(e);
+  hovered = bar;
+  if (dragging) bars[bar].value = value;
+  drawBars();
+});
+$("spectrum").addEventListener("pointerleave", () => {
+  hovered = -1;
+  drawBars();
+});
+for (const type of ["pointerup", "pointercancel"]) {
+  $("spectrum").addEventListener(type, () => {
+    // The world follows when the pointer is released.
+    if (dragging) sendBars();
+    dragging = false;
+  });
+}
+$("spectrum").addEventListener("dblclick", (e) => {
+  const { bar, label } = barAt(e);
+  if (label) return;
+  bars[bar].value = 1;
+  sendBars();
+});
+$("even").addEventListener("click", () => {
+  evenOut();
+  sendBars();
+});
+// Its slider moves the whole spectrum.
+$("param-size").addEventListener("change", drawBars);
+drawBars();
+
 $("reset").addEventListener("click", () => {
   for (const input of [...$("params").querySelectorAll("input"), $("detail")]) {
     input.value = input.defaultValue;
     input.nextElementSibling.value = input.value;
   }
   demo.reset_params();
+  evenOut();
+  drawBars();
   apply();
 });
 $("land").addEventListener("click", () => demo.land());
