@@ -11,6 +11,13 @@ build-web:
     cargo build --release -p atom-demo --lib --target wasm32-unknown-unknown
     wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/release/atom_demo.wasm
 
+# Build the worker for Kota's world-app page into dist/kota
+build-kota:
+    # Without this machine's paths in it.
+    RUSTFLAGS="--remap-path-prefix=$HOME=" CARGO_TARGET_DIR=target/kota cargo build --release --locked -p atom-kota --lib --target wasm32-unknown-unknown
+    wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir kota/pkg target/kota/wasm32-unknown-unknown/release/atom_kota.wasm
+    bun kota/build.ts
+
 # Serve the WebGL2 demo on http://127.0.0.1:8080 (PORT to change)
 web: build-web
     cd web && bun run serve
@@ -43,4 +50,4 @@ bench-all: (test "--bench")
 check: test
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo clippy -p atom-demo --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p atom-demo -p atom-kota --target wasm32-unknown-unknown -- -D warnings

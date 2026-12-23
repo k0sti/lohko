@@ -109,6 +109,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "atom-kota"
+version = "0.1.0"
+dependencies = [
+ "atom-render",
+ "glam",
+ "glow",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "atom-render"
 version = "0.1.0"
 dependencies = [

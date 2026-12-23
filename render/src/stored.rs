@@ -1,9 +1,12 @@
 //! An octree in memory as a source of chunks: any one, such as a world from a file.
 
+use std::collections::HashMap;
+
 use atom::{IoWorld, Link, Node, Octree, Symmetry};
 
 use crate::{
     chunk::{MARGIN, Mesher, Outside, Solid},
+    contour::Quick,
     draw::EXACT,
     mesh::{self, Mesh},
     patch::{self, CHUNK_CELLS, CHUNK_LEVELS},
@@ -32,6 +35,16 @@ pub struct Stored {
     pub whole: bool,
 }
 
+/// Low and high corners.
+type Corners = [[u32; 3]; 2];
+
+fn around(a: Corners, b: Corners) -> Corners {
+    [
+        [0, 1, 2].map(|i| a[0][i].min(b[0][i])),
+        [0, 1, 2].map(|i| a[1][i].max(b[1][i])),
+    ]
+}
+
 impl Stored {
     /// A world from an `IOWORLD1` file, and the side of its root in metres.
     pub fn from_io(file: &[u8]) -> Result<(Self, f64), &'static str> {
@@ -55,6 +68,45 @@ impl Stored {
             tree,
         };
         Ok((stored, size))
+    }
+
+    /// Low and high corners of the smallest box with all that can be seen, in the
+    /// smallest cells. Both 0 if there is nothing.
+    pub fn bounds(&self) -> [[u32; 3]; 2] {
+        let size = 1 << (self.finest + CHUNK_LEVELS);
+        let mut known = HashMap::default();
+        let boxes = [self.root, self.clear].map(|root| self.inside(root, size, &mut known));
+        boxes
+            .into_iter()
+            .flatten()
+            .reduce(around)
+            .unwrap_or_default()
+    }
+
+    /// The same of a node that is `size` cells wide.
+    fn inside(
+        &self,
+        link: Link,
+        size: u32,
+        known: &mut HashMap<(Link, u32), Option<Corners>, Quick>,
+    ) -> Option<Corners> {
+        let children = match self.tree.children(link) {
+            Some(children) if size > 1 => children,
+            _ => return (link != Link::EMPTY).then_some([[0; 3], [size; 3]]),
+        };
+        if let Some(found) = known.get(&(link, size)) {
+            return *found;
+        }
+        let half = size / 2;
+        let found = (0..8)
+            .filter_map(|i| {
+                let part = self.inside(children[i], half, known)?;
+                let by = [0, 1, 2].map(|a| (i as u32 >> a & 1) * half);
+                Some(part.map(|corner| [0, 1, 2].map(|a| corner[a] + by[a])))
+            })
+            .reduce(around);
+        known.insert((link, size), found);
+        found
     }
 
     /// The whole surface, if it is small.

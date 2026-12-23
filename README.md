@@ -57,11 +57,18 @@ flat pieces of a chunk are put together (`patch::merge`): one patch covers up to
 cells. Such worlds have ordinary depth, as the logarithmic one is not exact within
 large triangles.
 
-`web/compare.ts` serves a page that shows a world with Kota's renderer of today and with
+`web/compare.ts` serves a page that shows a world with Kota's earlier renderer and with
 this one, from the same places, and measures both, on a phone too:
 
     just build-web
-    cd web && bun compare.ts ~/work/kota/vendor/world-runtime some.world
+    git -C ~/work/kota archive 8cfd5803 vendor/world-runtime | tar -x -C /tmp
+    cd web && bun compare.ts /tmp/vendor/world-runtime some.world
+
+## In Kota
+
+`kota/` is a browser worker that Kota's world-app page can start in place of its own
+renderer: the same messages, and the same camera. `just build-kota` makes the bundle
+that Kota pins, in `dist/kota`.
 
 ## Demo
 
@@ -260,7 +267,7 @@ new step or setting of the generator needs its place there.
     just check         # test, formatting, lints
     just demo --testbed
 
-One testbed explains ATOM, shows it and checks it. Its twelve screens are in
+One testbed explains ATOM, shows it and checks it. Its fifteen screens are in
 `demo/src/testbed.rs`: each has a text, pictures and checks, and the native window
 (F2) and the web page (the Testbed button, or `#testbed-3` in the address) have the
 same ones. A new feature gets its text, picture and check there.

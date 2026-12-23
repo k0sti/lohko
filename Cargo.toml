@@ -7,7 +7,7 @@ publish = false
 description = "Advanced Terrain Optimized Model — recursive octree cells"
 
 [workspace]
-members = ["demo", "render"]
+members = ["demo", "kota", "render"]
 
 [profile.release]
 opt-level = 3
