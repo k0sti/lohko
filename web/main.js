@@ -205,6 +205,7 @@ $("reset").addEventListener("click", () => {
   for (const page of pages) level(page, 1);
   drawBars();
   apply();
+  showPlants();
 });
 $("land").addEventListener("click", () => demo.land());
 
@@ -225,6 +226,7 @@ function sync() {
   apply();
   drawBars();
   showForm();
+  showPlants();
 }
 
 // The form scene: one grown form, from demo/src/grow.
@@ -267,11 +269,55 @@ function showForm() {
     }
     $("form-numbers").replaceChildren(...all.values());
   }
+  showPlanted();
   for (const input of $("form-numbers").querySelectorAll("input")) {
     input.value = demo.form_number(input.id.slice("form-".length));
     input.show();
   }
 }
+// What the plants of the huge scene are grown from.
+const plants = () => JSON.parse(demo.plants());
+$("plant").append(...plants().map(([name]) => new Option(name)));
+/** Is the form shown already the plant's? */
+function showPlanted() {
+  const used = Object.fromEntries(plants())[$("plant").value] === formText();
+  $("plant-as").disabled = used;
+  $("plant-as").textContent = used ? "Planted" : "Plant as this";
+}
+/** Without a text, as usual. */
+function setPlant(name, text) {
+  let problem = "";
+  try {
+    demo.set_plant(name, text);
+    showPlants();
+  } catch (error) {
+    problem = `${error}`;
+  }
+  $("plant-problem").textContent = problem;
+  $("plant-problem").hidden = !problem;
+}
+function showPlants() {
+  for (const [name, text] of plants()) $(`plant-${name}`).value = text;
+  showPlanted();
+}
+for (const [name] of plants()) {
+  const input = Object.assign(document.createElement("input"), { id: `plant-${name}`, spellcheck: false, title: "The form as text. Enter plants it." });
+  input.addEventListener("change", () => setPlant(name, input.value.trim()));
+  const label = Object.assign(document.createElement("label"), { htmlFor: input.id, textContent: name });
+  const look = Object.assign(document.createElement("button"), { textContent: "Look", title: "Open it in the form scene." });
+  look.addEventListener("click", () => {
+    openForm(Object.fromEntries(plants())[name]);
+    $("plant").value = name;
+    $("scene").value = "form";
+    apply();
+    showPlanted();
+  });
+  const back = Object.assign(document.createElement("button"), { textContent: "↺", title: "As usual." });
+  back.addEventListener("click", () => setPlant(name, ""));
+  $("plant-forms").append(label, input, look, back);
+}
+$("plant").addEventListener("change", showPlanted);
+$("plant-as").addEventListener("click", () => setPlant($("plant").value, formText()));
 function openForm(text) {
   let problem = "";
   try {
@@ -369,6 +415,7 @@ $("search-go").addEventListener("click", () => {
   }
 });
 showForm();
+showPlants();
 
 // The generator as a flow of cards, from demo/src/flow.rs.
 const steps = JSON.parse(Demo.steps());

@@ -16,7 +16,7 @@ use crate::{
     mesh::View,
     now_ms,
     params::{Biome, Params},
-    plants,
+    plants::models::{Forms, Models},
     render::{Chunks, Drawn, Pass, Renderer},
     scene::{PALETTE, Scene},
     terrain::{SEA_METRES, WORLD_METRES},
@@ -50,6 +50,8 @@ pub struct Settings {
     pub params: Params,
     /// Of the form scene.
     pub recipe: Recipe,
+    /// What the plants of the huge scene are grown from.
+    pub forms: Forms,
 }
 
 /// Chunks split closer than one chunk size at 32.
@@ -69,6 +71,7 @@ impl Default for Settings {
             walls: true,
             params: Params::default(),
             recipe: Recipe::default(),
+            forms: Forms::default(),
         }
     }
 }
@@ -90,6 +93,7 @@ pub struct App {
     pub world: World,
     /// What the form scene shows.
     pub local: Local,
+    models: Models,
     settings: Settings,
     tree: Octree,
     root: Link,
@@ -109,13 +113,13 @@ impl App {
             renderer: Renderer::new(gl)?,
             world: World::new(&settings.params),
             local: Local::new(settings.recipe),
+            models: Models::new(&settings.forms, settings.smooth > 0.0),
             settings,
             tree: Octree::new(Symmetry::None),
             root: Link::EMPTY,
             stats: Stats::default(),
             meshed_eye: None,
         };
-        app.renderer.set_models(plants::grow(&settings.params));
         app.fly.position.y = app.ground() + 1500.0;
         app.build_scene();
         Ok(app)
@@ -146,10 +150,10 @@ impl App {
         if old != new {
             self.meshed_eye = None;
         }
+        if (old.forms, old.smooth > 0.0) != (new.forms, new.smooth > 0.0) {
+            self.models.want(&new.forms, new.smooth > 0.0);
+        }
         if old.params != new.params {
-            if !old.params.same_models(&new.params) {
-                self.renderer.set_models(plants::grow(&new.params));
-            }
             let above = self.fly.position.y - self.ground();
             std::mem::replace(&mut self.world, World::new(&new.params)).clear(&mut self.renderer);
             self.fly.position.y = self.ground() + above;
@@ -287,6 +291,12 @@ impl App {
             let detail = self.settings.detail.max(MIN_DETAIL) as f64;
             self.world
                 .update(self.fly.position, detail, budget_ms, &mut self.renderer);
+            // Nobody needs them while plants are hidden.
+            if self.settings.plants
+                && let Some(library) = self.models.work(budget_ms)
+            {
+                self.renderer.set_models(library);
+            }
             return;
         }
         let eye = self.eye();
@@ -431,7 +441,7 @@ impl App {
         if self.huge() {
             let p = self.fly.position;
             return format!(
-                "huge | {:.0}, {:.0} | {:.0} m above ground | {} | detail {} | {} of {} chunks, {} loading | {} plants | {} triangles | cells down to {} m | {} nodes, {:.0} MB | {:.0} MB of terrain on the GPU",
+                "huge | {:.0}, {:.0} | {:.0} m above ground | {} | detail {} | {} of {} chunks, {} loading | {} plants{} | {} triangles | cells down to {} m | {} nodes, {:.0} MB | {:.0} MB of terrain on the GPU",
                 p.x,
                 p.z,
                 p.y - self.ground(),
@@ -441,6 +451,10 @@ impl App {
                 self.world.stream.stats.chunks,
                 self.world.stream.stats.pending,
                 s.drawn.plants,
+                match self.models.missing() {
+                    0 => String::new(),
+                    n => format!(", {n} models still growing"),
+                },
                 s.drawn.triangles,
                 self.world.finest_drawn(),
                 self.world.land.ground.tree.len(),

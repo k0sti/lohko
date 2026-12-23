@@ -23,6 +23,7 @@ macro_rules! equal {
 }
 
 mod drawing;
+mod greenery;
 mod ground;
 mod growth;
 mod space;
@@ -208,16 +209,20 @@ pub const SCREENS: &[Screen] = &[
     },
     Screen {
         title: "Plants",
-        text: "Sixteen kinds of trees, bushes, grass, flowers and rocks are grown from random numbers. They stand on the ground but are not cells. \
-            Far away fewer and larger ones stand for the rest, and beyond 6 km forests only colour the ground.",
+        text: "Fifteen kinds of trees, bushes, grass and flowers are grown by the automaton of the next page, and there are rocks. They stand on the ground but are not cells. \
+            Far away fewer and larger ones stand for the rest, and beyond 6 km forests only colour the ground.\n\
+            Each kind can be grown from another form: see *Plants grown from* in the panel, or *Plant as* in the form scene.",
         views: &[
             ("Over a jungle", "size=1 look=2193000,2152000,45,0.6,-0.12"),
-            ("Large trees with many branches", "size=1 subdivisions=3 tree-size=2 grass=4 branches=2 forks=1 leaves=2 look=2193000,2152000,20,0.6,-0.2"),
+            ("Large trees and high grass", "size=1 subdivisions=3 tree-size=2 grass=4 look=2193000,2152000,20,0.6,-0.2"),
             ("Another world, warmer and wetter", "size=1 seed=7 land=0.2 temperature=0.2 moisture=0.2 object-range=1 object-detail=-1 subdivisions=0 trees=3 look=2300000,2100000,40,0.6,-0.2"),
+            ("The jungle, but of crystals", "size=1 plant=jungle-tree:artificial:1777 look=2193000,2152000,45,0.6,-0.12"),
         ],
         checks: &[
             check("Plants stand on the ground, and those seen from afar are still there up close.", ground::plants_stay),
             check("Density and size do as they say.", ground::plant_settings),
+            check("Each kind is grown in four details, each lighter than the last, as tall as it should be and with its foot in the ground.", greenery::models),
+            check("Any form can stand for any plant, and only that one is made again.", greenery::choice),
         ],
     },
     Screen {
@@ -276,7 +281,7 @@ pub fn views() -> impl Iterator<Item = (&'static Screen, &'static str, &'static 
 
 /// Set up a picture: words as `KEY=VALUE`, `tint`, `edges`, `bare` (no plants) and
 /// `flat`. Keys are scene, lod, detail, smooth, look (X, Z, height over ground, yaw and
-/// pitch), form (its text), orbit (height of the target, yaw, pitch and distance) and the
+/// pitch), form (its text), plant (its name, `:` and a form), orbit (height of the target, yaw, pitch and distance) and the
 /// parameters of the huge world. `coarse` loads less, for tests.
 pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
     let mut settings = Settings::default();
@@ -294,6 +299,7 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
                 settings.recipe = Recipe::parse(v)?;
                 settings.scene = Scene::Form;
             }
+            Some(("plant", v)) => settings.forms.read(v)?,
             Some(("orbit", v)) => {
                 let numbers: Vec<f64> = v.split(',').map(number).collect::<Result<_, _>>()?;
                 orbit =

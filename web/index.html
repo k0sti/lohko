@@ -45,7 +45,9 @@
   .local input:not([type=range]), .local select { min-width: 0; background: #0d1015; color: inherit; border: 1px solid #464646; border-radius: 4px; padding: 3px 6px; font: inherit; }
   .local .row { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; align-items: center; }
   #form-seed { width: 5.5em; } #form-text { flex: 1; }
-  #form-problem { color: #f06e64; margin: 4px 0; }
+  #plant-forms { display: grid; grid-template-columns: auto 1fr auto auto; gap: 4px; align-items: center; margin-top: 6px; }
+  #plant-forms input { min-width: 0; background: #0d1015; color: inherit; border: 1px solid #464646; border-radius: 4px; padding: 3px 6px; font: inherit; font-size: 12px; }
+  #form-problem, #plant-problem { color: #f06e64; margin: 4px 0; }
   #presets button, #favourites button { border: 0; border-radius: 4px; padding: 3px 7px; background: #ffffff14; color: inherit; font: inherit; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; text-align: left; }
   #found { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
   #found button { border: 0; padding: 0; background: none; cursor: pointer; }
@@ -106,6 +108,10 @@
       <input id="form-text" aria-label="Form as text" spellcheck="false" title="The whole form as text: LIKE:SEED, and what was changed. Enter shows it.">
       <button id="form-keep" title="Among the favourites.">Keep</button>
     </div>
+    <div class="row">
+      <select id="plant" aria-label="Plant"></select>
+      <button id="plant-as" title="All plants of this kind in the huge scene are grown from the form shown here.">Plant as this</button>
+    </div>
     <p id="form-problem" role="alert" hidden></p>
     <details><summary>Presets</summary><div id="presets" class="row"></div></details>
     <details><summary>Favourites</summary><div id="favourites"></div></details>
@@ -131,6 +137,11 @@
       <button id="halve" title="Everything half as large, widths and heights alike.">÷ 2</button>
     </details>
     <div id="params"></div>
+    <details id="planted">
+      <summary>Plants grown from</summary>
+      <div id="plant-forms"></div>
+      <p id="plant-problem" role="alert" hidden></p>
+    </details>
   </div>
   <p class="hint">Drag to turn, wheel to move. In the huge scene WASD flies, Space and C go up and down, Shift is faster. In the others they move the point that the camera turns around. V switches between voxels and smooth.</p>
   <button id="bench">Run benchmark</button>

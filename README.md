@@ -71,7 +71,7 @@ Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 
 Both shells have a panel for the huge scene (F1 hides the native one). It sets
 how many times a 1 m voxel is halved (0 to 3), the size and shape of the land,
-the density and size of trees, bushes and grass, and how trees grow. The world
+the density and size of trees, bushes and grass, and what they are grown from. The world
 is made anew when a slider is released. Subdivisions show only near the ground;
 the panel can take you there. Coarser voxels also bring coarser plants nearby.
 
@@ -160,9 +160,16 @@ swamp and desert, with colours that blend across borders. Some also have their
 own landforms: dunes, terraced red rock, swamp pools, and volcanoes with lava
 lakes. Rivers cut valleys to the sea.
 
-`demo/src/plants.rs` grows 16 kinds of trees, bushes, grass, flowers and rocks
-from random numbers, in three variants and four levels of detail each. They are
-drawn as instances and are not cells of the tree, so they can stand anywhere on
+`demo/src/plants.rs` places 15 kinds of trees, bushes, grass and flowers, and rocks.
+`demo/src/plants/models.rs` grows each kind from a form (see below), in three
+individuals and four levels of detail: cells up close, then an outline of the leaves,
+and blades for grass. Models are made in the background, on threads or, on the web, a
+little in each frame. Any form can stand for any kind: *Plants grown from* in the panel
+lists them, *Plant as this* in the form scene takes the one shown there, and so does
+
+    just demo --plant oak:tree:3122 --plant jungle-tree:artificial:1777
+
+Plants are drawn as instances and are not cells of the tree, so they can stand anywhere on
 the drawn surface. Coarser chunks show fewer, larger plants from among those of
 finer ones. Trees show to about 6 km; beyond that, forests only colour the ground.
 
@@ -172,7 +179,7 @@ finer ones. Trees show to about 6 km; beyond that, forests only colour the groun
 ## Grown forms
 
 `demo/src/grow.rs` grows forms by a cellular automaton on an octree. The form scene (6)
-shows one; they are not in the huge world yet. A step starts from the root: each cell gets a new value from
+shows one, and the plants of the huge world are grown so. A step starts from the root: each cell gets a new value from
 its parent's new value, its children's last ones, and its depth and place, and may open
 one level deeper. Children are heard down to the *form depth* (5). Below it values only
 flow down, so finer cells can be made for what is close, and the shape stays the same.
@@ -249,6 +256,7 @@ terrain has measured 80% slower then.
   function has them. It shows with the *height* and *mountains* parameters far up.
 - The huge terrain cannot be edited. With a Y multiplier it loads slowly on the web,
   which has one thread, and plants grow only on the topmost ground.
+- All plants of a kind share three models, so a single one cannot be cut or changed.
 - Rivers run at sea level only; valleys in higher land are dry. There are no
   lakes above the sea.
 - In the small scenes, a moved camera rebuilds the whole mesh.

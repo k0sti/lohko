@@ -11,12 +11,17 @@ use atom_demo::{
 use egui_glow::EguiGlow;
 use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
-use crate::{cards::Cards, forms::Forms, guide::Guide};
+use crate::{
+    cards::Cards,
+    forms::{Forms, Plants},
+    guide::Guide,
+};
 
 pub struct Panel {
     pub guide: Guide,
     pub cards: Cards,
     forms: Forms,
+    plants: Plants,
     egui: EguiGlow,
     pub open: bool,
     /// Shown while a slider moves; the world follows on release.
@@ -35,6 +40,7 @@ impl Panel {
             guide: Guide::default(),
             cards: Cards::default(),
             forms: Forms::new(settings.recipe),
+            plants: Plants::new(&settings.forms),
             egui: EguiGlow::new(event_loop, Arc::new(gl), None, None, true),
             open: true,
             draft: settings.params,
@@ -63,6 +69,7 @@ impl Panel {
         let (draft, detail, tab) = (&mut self.draft, &mut self.detail, &mut self.tab);
         let missing = self.missing;
         let (cards, forms, mut grow) = (&mut self.cards, &mut self.forms, None);
+        let plants = &mut self.plants;
         let (guide, mut view, open) = (&mut self.guide, None, self.open);
         self.egui.run(window, |context| {
             if guide.open {
@@ -121,6 +128,7 @@ impl Panel {
                             let usual = Settings::default();
                             (*draft, *detail) = (usual.params, usual.detail);
                             (settings.params, settings.detail) = (usual.params, usual.detail);
+                            settings.forms = usual.forms;
                         }
                     });
                     let slider = egui::Slider::new(detail, MIN_DETAIL..=256.0)
@@ -189,6 +197,9 @@ impl Panel {
                         egui::CollapsingHeader::new(name)
                             .default_open(true)
                             .show(ui, |ui| settings_of(ui, group));
+                    }
+                    if tab.is_none() {
+                        ui.collapsing("Plants grown from", |ui| plants.draw(ui, &mut settings));
                     }
                     if changed {
                         settings.params = *draft;

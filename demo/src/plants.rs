@@ -1,11 +1,13 @@
-//! Trees and foliage. Each species is grown from random numbers in a few
-//! variants and levels of detail; the renderer draws many instances of each.
+//! Trees and foliage. Each species is grown by a cellular automaton in a few variants
+//! and levels of detail, see [`models`]; the renderer draws many instances of each.
 //! Placement depends only on the seed and the ground, so it is the same in
 //! every runtime and whichever way an area is reached.
 
-use atom_render::models::Library;
+pub mod models;
+
 use glam::{Vec2, Vec3};
 
+use self::models::Shape;
 use crate::{
     landscape::{Climate, hash, ramp32},
     mesh::{Instance, Plant, Vertex},
@@ -56,10 +58,9 @@ impl Species {
     ];
 }
 
-const VARIANTS: usize = 3;
+pub const VARIANTS: usize = 3;
 /// Models of a variant, from finest to coarsest.
-const DETAILS: usize = 4;
-pub const MODELS: usize = Species::ALL.len() * VARIANTS * DETAILS;
+pub const DETAILS: usize = 4;
 
 fn model_index(species: Species, variant: usize, detail: usize) -> u16 {
     ((species as usize * VARIANTS + variant) * DETAILS + detail) as u16
@@ -400,602 +401,59 @@ fn grass(c: &Climate, slope: f32, random: &mut Random) -> Option<Choice> {
     choice(Tuft, 0.8 + 0.7 * tall, scaled(grass_color(c), 1.05))
 }
 
-// Models
+// Rocks. The other models are grown, in [`models`].
 
-/// The models of all species.
-pub fn grow(params: &Params) -> Library {
-    let mut parts = Parts {
-        branches: params.whole(Param::Branches),
-        forks: params.whole(Param::Forks),
-        leafiness: params[Param::Leaves],
-        ..Parts::default()
+/// A lumpy ellipsoid: 8, 20 or 80 triangles.
+fn blob(
+    shape: &mut Shape,
+    middle: Vec3,
+    radius: Vec3,
+    fineness: usize,
+    rough: f32,
+    random: &mut Random,
+) {
+    let salt = random.next();
+    let point = |p: Vec3| {
+        let p = p.normalize();
+        // The same corner moves alike in all its triangles.
+        let [x, y, z] = (p * 50.0).to_array().map(|v| v.round() as i32);
+        let h = hash(x + 131 * y, z, salt) >> 16;
+        middle + p * radius * (1.0 + rough * (h as f32 / 32768.0 - 1.0))
     };
-    let mut ranges = Vec::with_capacity(MODELS);
-    for species in Species::ALL {
-        for variant in 0..VARIANTS {
-            for detail in 0..DETAILS {
-                let first = parts.indices.len() as u32;
-                let mut random = Random(hash(species as i32, variant as i32, 77) | 1);
-                parts.plant(species, detail, &mut random);
-                ranges.push((first, parts.indices.len() as u32 - first));
-            }
-        }
-    }
-    Library {
-        vertices: parts.vertices,
-        indices: parts.indices,
-        ranges,
-        tallest: 30.0,
-    }
-}
-
-const BARK: [f32; 3] = [104.0, 80.0, 58.0];
-const WHITE: [f32; 3] = [255.0, 255.0, 255.0];
-
-/// How a branching tree grows. Lengths in metres.
-struct Habit {
-    height: f32,
-    radius: f32,
-    /// Part of the height below the first branches.
-    bare: f32,
-    forks: usize,
-    levels: usize,
-    /// Sideways against upward growth.
-    spread: f32,
-    leaves: Vec3,
-    bark: [f32; 3],
-}
-
-#[derive(Default)]
-struct Parts {
-    vertices: Vec<Vertex>,
-    indices: Vec<u32>,
-    branches: i32,
-    forks: i32,
-    leafiness: f64,
-}
-
-impl Parts {
-    /// A usual number of branches as changed by the parameters.
-    fn more(&self, branches: usize) -> usize {
-        (branches as i32 + self.branches).max(1) as usize
-    }
-
-    /// Leaves are white and take the colour of the instance; other parts keep
-    /// their own.
-    fn triangle(&mut self, points: [Vec3; 3], normal: Vec3, color: [f32; 3], tinted: bool) {
-        let base = self.vertices.len() as u32;
-        let normal = normal.normalize_or(Vec3::Y) * 127.0;
-        let [r, g, b] = color.map(|c| c.clamp(0.0, 255.0) as u8);
-        self.vertices.extend(points.map(|p| Vertex {
+    let mut face = |t: [Vec3; 3]| {
+        // Darker below.
+        let up = (t[0] + t[1] + t[2]).normalize_or(Vec3::Y).y;
+        let light = (255.0 * (0.9 + 0.1 * up)) as u8;
+        let points = t.map(point);
+        let [a, b, c] = points;
+        let normal = (b - a).cross(c - a).normalize_or(Vec3::Y) * 127.0;
+        let base = shape.vertices.len() as u32;
+        shape.vertices.extend(points.map(|p| Vertex {
             position: p.to_array(),
             normal: [normal.x as i8, normal.y as i8, normal.z as i8, 0],
-            color: [r, g, b, if tinted { 255 } else { 0 }],
+            color: [light, light, light, 255],
         }));
-        self.indices.extend([base, base + 1, base + 2]);
+        shape.indices.extend([base, base + 1, base + 2]);
+    };
+    if fineness == 0 {
+        for i in 0..8 {
+            let sign = |bit: u32| if i >> bit & 1 == 0 { 1.0 } else { -1.0 };
+            let (x, y, z) = (Vec3::X * sign(0), Vec3::Y * sign(1), Vec3::Z * sign(2));
+            let odd = sign(0) * sign(1) * sign(2) < 0.0;
+            face(if odd { [x, z, y] } else { [x, y, z] });
+        }
+        return;
     }
-
-    fn flat(&mut self, points: [Vec3; 3], color: [f32; 3], tinted: bool) {
-        let [a, b, c] = points;
-        self.triangle(points, (b - a).cross(c - a), color, tinted);
-    }
-
-    fn limb(
-        &mut self,
-        [from, to]: [Vec3; 2],
-        [r0, r1]: [f32; 2],
-        sides: usize,
-        color: [f32; 3],
-        tinted: bool,
-    ) {
-        let along = (to - from).normalize_or(Vec3::Y);
-        let across = along.cross(if along.x.abs() < 0.7 {
-            Vec3::X
-        } else {
-            Vec3::Z
-        });
-        let u = across.normalize_or(Vec3::X);
-        let v = u.cross(along);
-        let ring = |i: usize| {
-            let p = circle(i as f32 / sides as f32);
-            u * p.x + v * p.y
-        };
-        for i in 0..sides {
-            let (p, q) = (ring(i), ring((i + 1) % sides));
-            let quad = [from + p * r0, from + q * r0, to + q * r1, to + p * r1];
-            self.triangle([quad[0], quad[2], quad[1]], p + q, color, tinted);
-            if r1 > 0.0 {
-                self.triangle([quad[0], quad[3], quad[2]], p + q, color, tinted);
-            }
+    for t in icosahedron() {
+        if fineness == 1 {
+            face(t);
+            continue;
         }
-    }
-
-    /// A lumpy ellipsoid: 8, 20 or 80 triangles.
-    fn blob(
-        &mut self,
-        middle: Vec3,
-        radius: Vec3,
-        fineness: usize,
-        rough: f32,
-        color: [f32; 3],
-        random: &mut Random,
-    ) {
-        let salt = random.next();
-        let point = |p: Vec3| {
-            let p = p.normalize();
-            // The same corner moves alike in all its triangles.
-            let [x, y, z] = (p * 50.0).to_array().map(|v| v.round() as i32);
-            let h = hash(x + 131 * y, z, salt) >> 16;
-            middle + p * radius * (1.0 + rough * (h as f32 / 32768.0 - 1.0))
-        };
-        let mut face = |t: [Vec3; 3]| {
-            // Darker below, as if shaded by the leaves above.
-            let up = (t[0] + t[1] + t[2]).normalize_or(Vec3::Y).y;
-            self.flat(t.map(point), scaled(color, 0.9 + 0.1 * up), true);
-        };
-        if fineness == 0 {
-            for i in 0..8 {
-                let sign = |bit: u32| if i >> bit & 1 == 0 { 1.0 } else { -1.0 };
-                let (x, y, z) = (Vec3::X * sign(0), Vec3::Y * sign(1), Vec3::Z * sign(2));
-                let odd = sign(0) * sign(1) * sign(2) < 0.0;
-                face(if odd { [x, z, y] } else { [x, y, z] });
-            }
-            return;
-        }
-        for t in icosahedron() {
-            if fineness == 1 {
-                face(t);
-                continue;
-            }
-            let [a, b, c] = t;
-            let [d, e, f] = [(a + b) / 2.0, (b + c) / 2.0, (c + a) / 2.0];
-            [[a, d, f], [d, b, e], [f, e, c], [d, e, f]]
-                .into_iter()
-                .for_each(&mut face);
-        }
-    }
-
-    /// Loose leaves around an ellipsoid.
-    fn leaves(&mut self, middle: Vec3, radius: Vec3, count: usize, size: f32, random: &mut Random) {
-        for _ in 0..(count as f64 * self.leafiness) as usize {
-            let out = random.direction();
-            let at = middle + out * radius * random.within(0.9, 1.15);
-            let side = out.cross(random.direction()).normalize_or(Vec3::X) * size;
-            let tip = (random.direction() + out).normalize_or(Vec3::Y) * size * 1.6;
-            let shade = 0.85 + 0.25 * out.y + random.within(-0.08, 0.08);
-            self.triangle(
-                [at - side * 0.5, at + side * 0.5, at + tip],
-                out,
-                scaled(WHITE, shade.min(1.0)),
-                true,
-            );
-        }
-    }
-
-    /// A blade or leaf from `from`, bending toward the ground.
-    fn blade(
-        &mut self,
-        from: Vec3,
-        out: Vec3,
-        width: f32,
-        droop: f32,
-        parts: usize,
-        color: [f32; 3],
-    ) {
-        let side = out.cross(Vec3::Y).normalize_or(Vec3::X) * width / 2.0;
-        let at = |i: usize| {
-            let t = i as f32 / parts as f32;
-            from + out * t - Vec3::Y * (droop * t * t)
-        };
-        let half = |i: usize| side * (1.0 - i as f32 / parts as f32);
-        for i in 0..parts {
-            let (a, b) = (at(i), at(i + 1));
-            // Lit like the ground, so that grass blends into it.
-            let color = scaled(color, 0.7 + 0.3 * (i + 1) as f32 / parts as f32);
-            self.triangle(
-                [a - half(i), a + half(i), b + half(i + 1)],
-                Vec3::Y,
-                color,
-                true,
-            );
-            if i + 1 < parts {
-                self.triangle(
-                    [a - half(i), b + half(i + 1), b - half(i + 1)],
-                    Vec3::Y,
-                    color,
-                    true,
-                );
-            }
-        }
-    }
-
-    fn plant(&mut self, species: Species, detail: usize, random: &mut Random) {
-        let habit = |height, radius, bare, forks, levels, spread, leaves: [f32; 3], bark| Habit {
-            height,
-            radius,
-            bare,
-            forks,
-            levels,
-            spread,
-            leaves: Vec3::from_array(leaves),
-            bark,
-        };
-        let white_bark = [214.0, 210.0, 200.0];
-        match species {
-            Oak => self.tree(
-                habit(11.0, 0.42, 0.3, 4, 2, 1.0, [2.1, 1.7, 2.1], BARK),
-                detail,
-                random,
-            ),
-            Birch => self.tree(
-                habit(12.5, 0.2, 0.35, 3, 2, 0.45, [1.3, 1.7, 1.3], white_bark),
-                detail,
-                random,
-            ),
-            Pine => self.tree(
-                habit(
-                    16.0,
-                    0.34,
-                    0.6,
-                    4,
-                    1,
-                    1.0,
-                    [2.0, 0.9, 2.0],
-                    [134.0, 88.0, 58.0],
-                ),
-                detail,
-                random,
-            ),
-            Jungle => self.tree(
-                habit(
-                    23.0,
-                    0.7,
-                    0.55,
-                    4,
-                    2,
-                    1.1,
-                    [3.3, 1.9, 3.3],
-                    [112.0, 96.0, 76.0],
-                ),
-                detail,
-                random,
-            ),
-            Acacia => self.tree(
-                habit(
-                    7.5,
-                    0.28,
-                    0.4,
-                    4,
-                    2,
-                    1.5,
-                    [2.0, 0.55, 2.0],
-                    [110.0, 90.0, 68.0],
-                ),
-                detail,
-                random,
-            ),
-            Dead => self.tree(
-                habit(7.5, 0.24, 0.3, 3, 2, 0.8, [0.0; 3], DRY_WOOD),
-                detail,
-                random,
-            ),
-            Spruce => self.conifer(false, detail, random),
-            SnowySpruce => self.conifer(true, detail, random),
-            Palm => self.palm(detail, random),
-            Cactus => self.cactus(detail, random),
-            Shrub => {
-                for i in 0..[5, 4, 2, 1][detail] {
-                    let p = circle(random.within(0.0, 1.0)) * if i == 0 { 0.0 } else { 0.7 };
-                    let r = random.within(0.45, 0.75) * if detail == 3 { 1.5 } else { 1.0 };
-                    let (middle, radius) =
-                        (Vec3::new(p.x, r * 0.6, p.y), Vec3::new(r, r * 0.85, r));
-                    self.blob(middle, radius, [2, 1, 1, 0][detail], 0.18, WHITE, random);
-                    if detail == 0 {
-                        self.leaves(middle, radius, 36, 0.12, random);
-                    }
-                }
-            }
-            Fern => {
-                let count = [9, 7, 5, 3][detail];
-                for i in 0..count {
-                    let p = circle((i as f32 + random.within(0.0, 0.6)) / count as f32);
-                    let out = Vec3::new(p.x, 0.75, p.y) * random.within(0.7, 1.1);
-                    self.blade(Vec3::ZERO, out, 0.34, 0.6, [4, 3, 2, 1][detail], WHITE);
-                }
-            }
-            Rock => {
-                let radius = Vec3::new(
-                    random.within(0.6, 1.1),
-                    random.within(0.4, 0.8),
-                    random.within(0.6, 1.0),
-                );
-                self.blob(
-                    Vec3::Y * 0.15,
-                    radius,
-                    [2, 1, 1, 0][detail],
-                    0.25,
-                    WHITE,
-                    random,
-                );
-            }
-            Reed => {
-                for i in 0..[14, 9, 6, 4][detail] {
-                    let p = circle(random.within(0.0, 1.0)) * random.within(0.1, 1.3);
-                    let from = Vec3::new(p.x, -0.4, p.y);
-                    let lean = random.direction() * 0.25;
-                    let height = random.within(1.5, 2.4);
-                    self.blade(from, Vec3::new(lean.x, height, lean.z), 0.09, 0.0, 1, WHITE);
-                    if i % 3 == 0 && detail < 2 {
-                        let top = from + Vec3::new(lean.x, height, lean.z) * 0.9;
-                        self.limb(
-                            [top, top + Vec3::Y * 0.3],
-                            [0.05, 0.05],
-                            3,
-                            [96.0, 62.0, 38.0],
-                            false,
-                        );
-                    }
-                }
-            }
-            Tuft => {
-                for _ in 0..[9, 6, 4, 3][detail] {
-                    let p = circle(random.within(0.0, 1.0));
-                    let from = Vec3::new(p.x, 0.0, p.y) * random.within(0.0, 0.25);
-                    let out = Vec3::new(p.x * 0.28, random.within(0.3, 0.55), p.y * 0.28);
-                    let width = [0.06, 0.09, 0.14, 0.2][detail];
-                    self.blade(
-                        from,
-                        out,
-                        width,
-                        0.08,
-                        if detail == 0 { 2 } else { 1 },
-                        WHITE,
-                    );
-                }
-            }
-            Flower => {
-                for _ in 0..[4, 3, 2, 1][detail] {
-                    let p = circle(random.within(0.0, 1.0)) * random.within(0.0, 0.25);
-                    let height = random.within(0.25, 0.5);
-                    let (foot, head) = (
-                        Vec3::new(p.x, 0.0, p.y),
-                        Vec3::new(p.x * 1.4, height, p.y * 1.4),
-                    );
-                    self.triangle(
-                        [foot - Vec3::X * 0.012, foot + Vec3::X * 0.012, head],
-                        Vec3::Y,
-                        [84.0, 132.0, 58.0],
-                        false,
-                    );
-                    let petals = [5, 4, 3, 3][detail];
-                    let size = [0.075, 0.085, 0.11, 0.15][detail];
-                    for i in 0..petals {
-                        let [a, b] = [i, i + 1].map(|i| {
-                            let p = circle((i % petals) as f32 / petals as f32) * size;
-                            head + Vec3::new(p.x, 0.02, p.y)
-                        });
-                        self.triangle([head, b, a], Vec3::Y, WHITE, true);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Branches that fork again and again, with leaves at the tips.
-    fn tree(&mut self, habit: Habit, detail: usize, random: &mut Random) {
-        let habit = Habit {
-            forks: self.more(habit.forks),
-            levels: (habit.levels as i32 + self.forks).max(1) as usize,
-            ..habit
-        };
-        let mut tips = Vec::new();
-        let fork = Vec3::new(
-            random.within(-0.06, 0.06) * habit.height,
-            habit.bare * habit.height,
-            random.within(-0.06, 0.06) * habit.height,
-        );
-        let sides = [6, 4, 3, 3][detail];
-        let root = Vec3::Y * -0.8;
-        let thin = habit.radius * 0.65;
-        self.limb(
-            [root, fork],
-            [habit.radius * 1.15, thin],
-            sides,
-            habit.bark,
-            false,
-        );
-        // Levels shrink by this much, and together reach the top.
-        let shrink: f32 = 0.7;
-        let total = (0..habit.levels)
-            .fold((0.0, 1.0), |(sum, l), _| (sum + l, l * shrink))
-            .0;
-        let length = (habit.height * (1.0 - habit.bare) - habit.leaves.y) / total;
-        self.branch(
-            &habit,
-            detail,
-            [fork, Vec3::Y],
-            [length, thin],
-            habit.levels,
-            &mut tips,
-            random,
-        );
-        if habit.leaves == Vec3::ZERO {
-            return;
-        }
-        if detail < 2 {
-            for &tip in &tips {
-                let radius = habit.leaves * random.within(0.8, 1.2);
-                self.blob(tip, radius, 2 - detail, 0.16, WHITE, random);
-                if detail == 0 {
-                    self.leaves(tip, radius, 44, 0.24, random);
-                }
-            }
-            return;
-        }
-        // One shape around all tips, less than full as the gaps are gone.
-        let (lo, hi) = tips
-            .iter()
-            .fold((tips[0], tips[0]), |(lo, hi), &t| (lo.min(t), hi.max(t)));
-        let radius = (hi - lo) / 2.0 + habit.leaves * 0.8;
-        self.blob(
-            (lo + hi) / 2.0,
-            radius,
-            3 - detail,
-            0.12,
-            scaled(WHITE, 0.93),
-            random,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn branch(
-        &mut self,
-        habit: &Habit,
-        detail: usize,
-        [from, along]: [Vec3; 2],
-        [length, radius]: [f32; 2],
-        levels: usize,
-        tips: &mut Vec<Vec3>,
-        random: &mut Random,
-    ) {
-        let start = random.within(0.0, 1.0);
-        // One goes on upward, the others around it.
-        for i in 0..=habit.forks {
-            let p = circle(start + (i as f32 + random.within(-0.15, 0.15)) / habit.forks as f32);
-            let out =
-                Vec3::new(p.x, 0.0, p.y) * habit.spread * if i == habit.forks { 0.1 } else { 1.0 };
-            let direction = (along * 0.75 + Vec3::Y * 0.25 + out).normalize_or(Vec3::Y);
-            let to = from + direction * length * random.within(0.8, 1.1);
-            if detail < 2 && (detail == 0 || levels == habit.levels)
-                || habit.leaves == Vec3::ZERO && detail < 3
-            {
-                self.limb(
-                    [from, to],
-                    [radius * 0.75, radius * 0.4],
-                    [4, 3, 3, 3][detail],
-                    habit.bark,
-                    false,
-                );
-            }
-            if levels > 1 {
-                self.branch(
-                    habit,
-                    detail,
-                    [to, direction],
-                    [length * 0.7, radius * 0.5],
-                    levels - 1,
-                    tips,
-                    random,
-                );
-            } else {
-                tips.push(to);
-            }
-        }
-    }
-
-    /// Whorls of drooping branches, as jagged cones.
-    fn conifer(&mut self, snowy: bool, detail: usize, random: &mut Random) {
-        let height = random.within(13.0, 17.0);
-        let sides = [5, 4, 3, 3][detail];
-        self.limb(
-            [Vec3::Y * -0.8, Vec3::Y * height * 0.6],
-            [0.3, 0.12],
-            sides,
-            BARK,
-            false,
-        );
-        let (tiers, points) = [(9, 9), (6, 7), (3, 5), (1, 4)][detail];
-        let tiers = if detail < 3 { self.more(tiers) } else { tiers };
-        for tier in 0..tiers {
-            let t = tier as f32 / tiers as f32;
-            let foot = height * (0.12 + 0.8 * t);
-            let top = Vec3::Y * (foot + height * (0.1 + 0.95 / tiers as f32)).min(height);
-            let reach = height * 0.23 * (1.0 - t) + 0.35;
-            let start = random.within(0.0, 1.0);
-            // Tips reach out and hang; notches between them lie further in.
-            let ring: Vec<Vec3> = (0..points * 2)
-                .map(|i| {
-                    let tip = i % 2 == 0;
-                    let r = reach * if tip { random.within(0.9, 1.15) } else { 0.62 };
-                    let p = circle(start + i as f32 / (points * 2) as f32) * r;
-                    Vec3::new(p.x, foot + if tip { 0.0 } else { height * 0.03 }, p.y)
-                })
-                .collect();
-            for i in 0..ring.len() {
-                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-                let light = 0.78 + 0.22 * t + random.within(-0.05, 0.05);
-                if snowy {
-                    // Snow above, needles at the tips.
-                    let [c, d] = [a, b].map(|p| p + (top - p) * 0.3);
-                    self.flat([a, d, b], scaled(WHITE, light), true);
-                    self.flat([a, c, d], scaled(WHITE, light), true);
-                    self.flat([c, top, d], [232.0, 238.0, 244.0], false);
-                } else {
-                    self.flat([a, top, b], scaled(WHITE, light), true);
-                }
-                if detail < 2 {
-                    self.flat(
-                        [a, b, Vec3::Y * (foot + height * 0.05)],
-                        scaled(WHITE, 0.5),
-                        true,
-                    );
-                }
-            }
-        }
-    }
-
-    fn palm(&mut self, detail: usize, random: &mut Random) {
-        let height = random.within(7.0, 10.0);
-        let lean = circle(random.within(0.0, 1.0)) * random.within(0.8, 2.4);
-        let joints = [6, 4, 2, 1][detail];
-        let at = |i: usize| {
-            let t = i as f32 / joints as f32;
-            Vec3::new(lean.x * t * t, height * t, lean.y * t * t)
-        };
-        for i in 0..joints {
-            let from = if i == 0 { Vec3::Y * -0.8 } else { at(i) };
-            let radius = |i: usize| 0.24 - 0.1 * i as f32 / joints as f32;
-            self.limb(
-                [from, at(i + 1)],
-                [radius(i), radius(i + 1)],
-                [6, 4, 3, 3][detail],
-                [140.0, 116.0, 84.0],
-                false,
-            );
-        }
-        let count = self.more([13, 10, 7, 5][detail]);
-        for i in 0..count {
-            let p = circle((i as f32 + random.within(-0.2, 0.2)) / count as f32);
-            let out = Vec3::new(p.x * 3.4, random.within(0.6, 1.9), p.y * 3.4);
-            let light = random.within(0.8, 1.0);
-            let width = [0.7, 0.8, 1.0, 1.3][detail];
-            self.blade(
-                at(joints),
-                out,
-                width,
-                3.0,
-                [5, 3, 2, 1][detail],
-                scaled(WHITE, light),
-            );
-        }
-    }
-
-    fn cactus(&mut self, detail: usize, random: &mut Random) {
-        let sides = [8, 6, 4, 3][detail];
-        let height = random.within(2.6, 4.5);
-        let mut column = |from: Vec3, to: Vec3, radius: f32| {
-            self.limb([from, to], [radius, radius], sides, WHITE, true);
-            let cap = (to - from).normalize_or(Vec3::Y) * radius;
-            self.limb([to, to + cap], [radius, 0.0], sides, WHITE, true);
-        };
-        column(Vec3::Y * -0.3, Vec3::Y * height, 0.26);
-        for _ in 0..if detail < 3 { 2 + random.below(2) } else { 0 } {
-            let p = circle(random.within(0.0, 1.0));
-            let start = Vec3::Y * height * random.within(0.35, 0.6);
-            let elbow = start + Vec3::new(p.x, 0.15, p.y) * 0.85;
-            column(start, elbow, 0.16);
-            column(elbow, elbow + Vec3::Y * random.within(0.7, 1.5), 0.17);
-        }
+        let [a, b, c] = t;
+        let [d, e, f] = [(a + b) / 2.0, (b + c) / 2.0, (c + a) / 2.0];
+        [[a, d, f], [d, b, e], [f, e, c], [d, e, f]]
+            .into_iter()
+            .for_each(&mut face);
     }
 }
 
@@ -1072,14 +530,5 @@ impl Random {
 
     fn below(&mut self, n: usize) -> usize {
         ((self.next() >> 16) as usize * n) >> 16
-    }
-
-    fn direction(&mut self) -> Vec3 {
-        loop {
-            let v = Vec3::from_array([0; 3].map(|_| self.within(-1.0, 1.0)));
-            if (0.01..1.0).contains(&v.length_squared()) {
-                return v.normalize();
-            }
-        }
     }
 }

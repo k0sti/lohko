@@ -20,6 +20,8 @@ use atom_demo::{
         search::{self, DEPTH, Measures, PRESETS, Wanted},
     },
     now_ms,
+    plants::models::{self, HABITS},
+    scene::Scene,
     testbed::Outcome,
 };
 use egui::{ColorImage, TextureHandle, TextureOptions, Ui};
@@ -47,6 +49,8 @@ pub struct Forms {
     /// The first seed of the next search.
     from: u32,
     search: Option<Search>,
+    /// The plant that the form is for, by its place in [`HABITS`].
+    plant: usize,
 }
 
 struct Tile {
@@ -155,6 +159,7 @@ impl Forms {
             favourites: read.unwrap_or_default().lines().map(Into::into).collect(),
             from: 0,
             search: None,
+            plant: 0,
         }
     }
 
@@ -259,6 +264,25 @@ impl Forms {
                     self.favourites.push(text);
                     self.save();
                 }
+            }
+        });
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("plant")
+                .width(110.0)
+                .selected_text(HABITS[self.plant].name)
+                .show_ui(ui, |ui| {
+                    for (i, habit) in HABITS.iter().enumerate() {
+                        ui.selectable_value(&mut self.plant, i, habit.name);
+                    }
+                });
+            let name = HABITS[self.plant].name;
+            let used = settings.forms.get(name) == Ok(self.draft);
+            let says = if used { "Planted" } else { "Plant as this" };
+            let hint =
+                "All plants of this kind in the huge scene are grown from the form shown here.";
+            let button = ui.add_enabled(!used, egui::Button::new(says));
+            if button.on_hover_text(hint).clicked() {
+                settings.forms.set(name, self.draft).expect("a known plant");
             }
         });
         if !self.problem.is_empty() {
@@ -393,6 +417,65 @@ impl Forms {
     }
 }
 
+/// What the plants of the huge scene are grown from.
+pub struct Plants {
+    /// Of the app when last seen.
+    seen: models::Forms,
+    /// Being typed.
+    texts: Vec<String>,
+    problem: String,
+}
+
+impl Plants {
+    pub fn new(forms: &models::Forms) -> Self {
+        Self {
+            seen: *forms,
+            texts: forms.0.iter().map(Recipe::text).collect(),
+            problem: String::new(),
+        }
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui, settings: &mut Settings) {
+        if self.seen != settings.forms {
+            *self = Self::new(&settings.forms);
+        }
+        let usual = models::Forms::default();
+        let rows = egui::Grid::new("plants").num_columns(3);
+        rows.show(ui, |ui| {
+            for (i, habit) in HABITS.iter().enumerate() {
+                ui.label(habit.name);
+                let line = egui::TextEdit::singleline(&mut self.texts[i]).desired_width(130.0);
+                let hint = "The form as text. Enter plants it.";
+                if ui.add(line).on_hover_text(hint).lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
+                    let set = Recipe::parse(self.texts[i].trim());
+                    self.problem = set
+                        .map(|r| settings.forms.0[i] = r)
+                        .err()
+                        .unwrap_or_default();
+                }
+                ui.horizontal(|ui| {
+                    let look = ui.button("Look");
+                    if look.on_hover_text("Open it in the form scene.").clicked() {
+                        settings.recipe = settings.forms.0[i];
+                        settings.scene = Scene::Form;
+                    }
+                    let changed = settings.forms.0[i] != usual.0[i];
+                    let back = ui.add_enabled(changed, egui::Button::new("↺"));
+                    if back.on_hover_text("As usual.").clicked() {
+                        settings.forms.0[i] = usual.0[i];
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        if !self.problem.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.problem);
+        }
+    }
+}
+
 /// Draw the panel, press the middle of what says `text`, and give what came of it.
 fn press(
     context: &egui::Context,
@@ -457,6 +540,10 @@ pub fn panel_grows_forms() -> Outcome {
     press(&mut forms, &mut settings, "Presets")?;
     press(&mut forms, &mut settings, "Hedge")?;
     assert_eq!(settings.recipe.text(), "bush:1839");
+    // It can stand for a plant of the huge scene.
+    press(&mut forms, &mut settings, "Plant as this")?;
+    assert_eq!(settings.forms.get("oak")?.text(), "bush:1839");
+    press(&mut forms, &mut settings, "Planted")?;
     // A search on threads finds what one without them does.
     let search = Search::new("artificial", 0);
     while search.running() {

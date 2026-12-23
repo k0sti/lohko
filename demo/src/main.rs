@@ -69,6 +69,7 @@ ATOM demo. Without options, opens a window.
   --detail N          split cells nearer than N cell sizes; 0 = all (default 96)
   --set KEY=VALUE     change a parameter of the huge scene; may repeat
   --form TEXT         show a grown form: LIKE:SEED,KEY=VALUE,... as the panel gives it
+  --plant NAME:FORM   grow a plant of the huge scene, such as oak, from another form
   --tint              colour by LOD
   --outlines          show the edges of cells
   --smooth N          0 for plain voxels to 1 for dual contouring (default 1)
@@ -150,6 +151,7 @@ F3 the generator as a flow of functions, G goes to the ground.";
                         options.settings.scene = Scene::Form;
                         options.settings.recipe = Recipe::parse(&value()?)?;
                     }
+                    "--plant" => options.settings.forms.read(&value()?)?,
                     "--tint" => options.settings.tint_lod = true,
                     "--outlines" => options.settings.outlines = true,
                     "--smooth" => options.settings.smooth = value()?.parse()?,

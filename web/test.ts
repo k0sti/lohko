@@ -185,7 +185,23 @@ async function controls() {
   await shows("score");
   await page.waitForTimeout(1000);
   await page.screenshot({ path: join(folder, "form.png") });
+  // It can stand for a plant of the huge scene, which can be looked at and put back.
+  await page.click("#plant-as");
   await page.selectOption("#scene", "huge");
+  await page.click("#planted summary");
+  const oak = () => page.locator("#plant-oak").inputValue();
+  check((await oak()) === "tree:3122", `a form can be planted (${await oak()})`);
+  const planted = performance.now();
+  await page.waitForFunction(() => /\d plants \|/.test((window as any).atom.demo.status()), null, { timeout: 120_000 });
+  check(true, `the page grows the plants a little at a time (${((performance.now() - planted) / 1000).toFixed(1)} s)`);
+  await page.fill("#plant-fern", "elm:1");
+  await page.press("#plant-fern", "Enter");
+  check(await page.locator("#plant-problem").isVisible(), "a wrong one says what is wrong");
+  await page.locator("#plant-forms button", { hasText: "Look" }).nth(1).click();
+  check((await text()).startsWith("tree:1703,"), "Look opens a plant in the form scene");
+  await page.selectOption("#scene", "huge");
+  await page.click("#reset");
+  check((await oak()) === "tree:4539", "Reset brings the usual plants back");
 
   // The testbed sets up its pictures, and the panel follows.
   await page.click("#testbed");

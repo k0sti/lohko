@@ -221,21 +221,21 @@ pub(crate) struct ChunkBuffers {
     /// another.
     patches: Option<(glow::VertexArray, glow::Buffer, [i32; 8])>,
     pub(crate) plants: Vec<Plant>,
-    /// How far plants may stick out of the chunk, in metres.
-    reach: f32,
+    /// Largest scale of a plant. With the size of the models it tells how far plants
+    /// may stick out of the chunk; models may come later or change.
+    largest: f32,
     /// Size of the patches.
     bytes: usize,
 }
 
 impl ChunkBuffers {
-    /// `tallest` is the size of the largest model.
-    unsafe fn new(gl: &glow::Context, mesh: &Mesh, tallest: f32) -> Result<Self, String> {
+    unsafe fn new(gl: &glow::Context, mesh: &Mesh) -> Result<Self, String> {
         let mut chunk = Self {
             patches: None,
             plants: mesh.plants.clone(),
             bytes: size_of_val(&mesh.patches[..]),
-            reach: mesh.plants.iter().fold(0.0, |r: f32, p| {
-                r.max(tallest * p.instance.width.max(p.instance.height))
+            largest: mesh.plants.iter().fold(0.0, |r: f32, p| {
+                r.max(p.instance.width.max(p.instance.height))
             }),
         };
         unsafe {
@@ -456,8 +456,9 @@ impl Renderer {
             let (origin, size) = (origin.as_vec3(), size as f32);
             let outside = |plane: &Vec4| {
                 let normal = plane.truncate();
-                let far = origin - buffers.reach
-                    + (size + 2.0 * buffers.reach) * Vec3::from(normal.cmpgt(Vec3::ZERO));
+                let reach = buffers.largest * self.plants.tallest();
+                let far =
+                    origin - reach + (size + 2.0 * reach) * Vec3::from(normal.cmpgt(Vec3::ZERO));
                 normal.dot(far) + plane.w < 0.0
             };
             if planes.iter().any(outside) {
@@ -622,7 +623,7 @@ impl Sink for Renderer {
     fn insert(&mut self, key: Key, mesh: &Mesh) {
         let gl = &self.gl;
         // SAFETY: the slices outlive the calls, which copy them.
-        let created = unsafe { ChunkBuffers::new(gl, mesh, self.plants.tallest()) };
+        let created = unsafe { ChunkBuffers::new(gl, mesh) };
         self.remove(key);
         // Creation fails only when the context is lost; nothing can be drawn then.
         if let Ok(buffers) = created {

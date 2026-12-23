@@ -139,6 +139,7 @@ impl Demo {
     pub fn reset_params(&mut self) {
         self.0.set(Settings {
             params: Default::default(),
+            forms: Default::default(),
             ..self.0.settings()
         });
     }
@@ -229,6 +230,23 @@ impl Demo {
 
     pub fn form_number(&self, key: &str) -> Option<f64> {
         self.0.settings().recipe.get(key)
+    }
+
+    /// The plants of the huge scene with the texts of their forms, as JSON.
+    pub fn plants(&self) -> String {
+        self.0.settings().forms.json()
+    }
+
+    /// Grow a plant of the huge scene from a form, by its text. Without one, as usual.
+    pub fn set_plant(&mut self, name: &str, text: &str) -> Result<(), JsValue> {
+        let mut settings = self.0.settings();
+        let form = match text {
+            "" => Settings::default().forms.get(name)?,
+            text => Recipe::parse(text)?,
+        };
+        settings.forms.set(name, form)?;
+        self.0.set(settings);
+        Ok(())
     }
 
     /// See [`App::grow`].
