@@ -55,6 +55,12 @@ flat pieces of a chunk are put together (`patch::merge`): one patch covers up to
 cells. Such worlds have ordinary depth, as the logarithmic one is not exact within
 large triangles.
 
+`web/compare.ts` serves a page that shows a world with Kota's renderer of today and with
+this one, from the same places, and measures both, on a phone too:
+
+    just build-web
+    cd web && bun compare.ts ~/work/kota/vendor/world-runtime some.world
+
 ## Demo
 
     just demo          # native window, OpenGL 3.3
