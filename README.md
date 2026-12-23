@@ -4,9 +4,8 @@ A recursive octree world model. The `atom` crate at the root has no
 dependencies and holds the octree. Scenes, meshing and rendering live in `demo/`. The design is in the
 Kota space ATOM, `Design/ATOM.md`.
 
-There are two cores for now. The small scenes use the new one, `Octree`. The huge
-terrain still uses the older `Cell`, whose cells can hold polygon models; it moves
-over next, and then `Cell` goes away.
+All scenes use `Octree`. The older core, `Cell`, whose cells can hold polygon
+models, is still in the crate with its tests, but no scene uses it any more.
 
 ## Octree
 
@@ -21,8 +20,8 @@ over next, and then `Cell` goes away.
   direction, a material, an area and how much is solid, in 10 bytes. It is worked
   out from the eight parts. A generator that stops at some depth gives it
   directly instead (`plane`).
-- `set` returns a new root and leaves the old one as it was. Nodes no longer in
-  use are not freed yet.
+- `set` returns a new root and leaves the old one as it was. `truncate` cuts off
+  what is too fine, and `sweep` frees the nodes that no root uses.
 
 `demo/src/contour.rs` turns an octree into polygons by dual contouring. It draws
 the sides between solid and empty cells, and moves their corners to where the
@@ -43,9 +42,6 @@ is about polygons, so another renderer could trace rays through it.
 - `Function` is a stub for cells made by a function. It is stored, shared and
   turned, but nothing evaluates it: the cell shows its payload.
 
-The huge terrain shares turned models, but cells only in the same orientation, as looking for turned ones would
-slow loading. Its cells take about half the memory or less than without sharing.
-
 ## Demo
 
     just demo          # native window, OpenGL 3.3
@@ -62,6 +58,11 @@ times their size. Scenes:
 - `world`: both of those.
 - `shapes`: slopes, a pyramid and other solids that contain themselves, next to
   plain voxels.
+
+In every scene, *smoothing* goes from plain voxels (0) to dual contouring (1), and
+V switches between them. O shows the edges of cells and T colours them by LOD. In
+the huge scene, P hides plants and L the walls between LODs. The panels have these
+too; on the web, V is the only key for them.
 
 Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 
@@ -89,20 +90,21 @@ one ATOM tree:
   (32 per side). Chunks near the camera split into eight, down to ¼-metre cells
   unless the *subdivisions* parameter says otherwise.
 - Where a chunk stops, cells that the surface passes through would split forever.
-  Each gets a polygon model of the surface instead: two sloped triangles, cut to
-  the cell. Equal shapes share one model. A finer chunk asks the height function
-  again, so the slopes gain detail as you come closer.
-- The GPU builds most of the surface from patches of 12 bytes
-  (`demo/src/patch.rs`): a predefined square of two triangles, whose four corners
-  are moved to one of 257 heights each. Walls along chunk sides are patches too.
-  Only squares cut by a chunk's top or bottom are ordinary mesh. A view takes
-  about 50 MB of meshes and patches, a seventh of what meshes alone took.
+  Each gets the plane of the surface through it instead. A finer chunk asks the
+  height function again, so the slopes gain detail as you come closer.
+- `demo/src/chunk.rs` turns a chunk's cells into polygons by dual contouring, with
+  the same rules as the small scenes. It sees one cell beyond the chunk, so
+  neighbours of the same LOD join exactly. It knows nothing of heights and would
+  draw caves too.
+- The GPU builds the surface from patches of 16 bytes (`demo/src/patch.rs`): one
+  side of a cell as two triangles, whose four corners each move by up to a cell in
+  any direction.
 - A chunk stays visible until all eight finer ones are ready, so the drawn
   chunks always cover the world exactly once. Loading gets 6 ms per frame,
   nearest first.
-- Merging a chunk prunes its finer cells and frees their meshes.
-- Chunk sides stay closed a few cells below the surface, and chunk tops have lids
-  where the surface goes on above them. This hides the steps between LODs.
+- Merging a chunk cuts off its finer cells and frees their patches.
+- Walls hang from the surface along chunk sides, and chunk tops have lids where
+  the surface goes on above them. This hides the steps between LODs.
 - Chunks are drawn relative to a point near the camera, as f32 is too coarse for
   the world. Logarithmic depth covers 10,000 km.
 
@@ -133,8 +135,9 @@ and that slopes are exact at any depth. The mesh tests check that surfaces are
 closed, also where levels of detail meet, that slopes are flat and that LODs keep
 the volume. The world tests check that streaming
 never leaves holes or overlapping chunks, ends in the same view in any loading order, and
-frees what it leaves. They also check that plants stand on the ground
-and that patches show the same surface as the cells. `e2e` also looks straight down on the huge terrain and
+frees what it leaves. They also check that plants stand on the ground,
+that neighbouring chunks join exactly and show each column once, and that the tree
+is solid below the ground and empty above it. `e2e` also looks straight down on the huge terrain and
 fails if any pixel is uncovered. It needs a display and Chromium
 (`CHROMIUM=path`; `SOFTWARE_GL=1` for machines without a GPU).
 
@@ -152,9 +155,10 @@ terrain has measured 80% slower then.
 
 ## Limits
 
-- Surface patches are for heightmaps within a chunk; other models use meshes.
 - Chunks load on the main thread, so fast flight at low altitude shows coarse
   ground until loading catches up. LODs switch without a blend.
+- Peaks only a cell or two wide come out lower and blockier than the height
+  function has them. It shows with the *height* and *mountains* parameters far up.
 - The huge terrain is a heightmap: no caves or overhangs, and no edits.
 - Rivers run at sea level only; valleys in higher land are dry. There are no
   lakes above the sea.

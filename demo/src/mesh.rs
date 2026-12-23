@@ -18,6 +18,9 @@ pub struct View {
     pub tint_lod: bool,
     /// Also emit outlines of the drawn cells.
     pub outlines: bool,
+    /// How far corners move to the surface: 0 shows plain voxels, 1 slopes.
+    /// Only for octrees.
+    pub smooth: f32,
 }
 
 impl View {

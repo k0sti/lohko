@@ -11,6 +11,7 @@ fn view(max_lod: u8, detail: f32) -> View {
         detail,
         tint_lod: false,
         outlines: false,
+        smooth: 1.0,
     }
 }
 

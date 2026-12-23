@@ -55,6 +55,22 @@ impl Panel {
                             ui.label(line);
                         }
                     });
+                    egui::CollapsingHeader::new("View")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            let slider = egui::Slider::new(&mut settings.smooth, 0.0..=1.0)
+                                .step_by(0.05)
+                                .text("Smoothing");
+                            ui.add(slider).on_hover_text(
+                                "0 is plain voxels, 1 is dual contouring. V switches.",
+                            );
+                            ui.checkbox(&mut settings.outlines, "Cell edges (O)");
+                            ui.checkbox(&mut settings.tint_lod, "Colour by LOD (T)");
+                            if settings.scene == Scene::Huge {
+                                ui.checkbox(&mut settings.plants, "Plants (P)");
+                                ui.checkbox(&mut settings.walls, "Walls between LODs (L)");
+                            }
+                        });
                     if settings.scene != Scene::Huge {
                         ui.label("The parameters are for the huge scene: press 4.");
                         return;
@@ -66,7 +82,6 @@ impl Panel {
                             (*draft, *detail) = (usual.params, usual.detail);
                             (settings.params, settings.detail) = (usual.params, usual.detail);
                         }
-                        ui.checkbox(&mut settings.tint_lod, "Colour by LOD");
                     });
                     let slider = egui::Slider::new(detail, MIN_DETAIL..=256.0)
                         .step_by(4.0)

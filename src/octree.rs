@@ -2,14 +2,11 @@
 //! way they are turned, and a node may contain itself, which makes slopes and
 //! fractals that never end.
 
-use std::{
-    collections::HashMap,
-    hash::{BuildHasherDefault, Hash},
-};
+use std::{collections::HashMap, hash::Hash};
 
 use crate::{
     Address, Transform,
-    pool::{Mix, Symmetry},
+    pool::Symmetry,
     surface::{MOST_PIECES, Piece, Side, Surface, unit},
 };
 
@@ -66,16 +63,29 @@ pub type Plane = ([i32; 3], i32);
 
 const EVERY_TURN: u64 = (1 << 48) - 1;
 
+/// Finds nodes by their lowest turned form. Holds only links, as the nodes are
+/// in the octree already.
+#[derive(Default)]
+struct Index {
+    /// A power of two of them, `FREE` or the link that looks like the form.
+    slots: Vec<u32>,
+    used: usize,
+}
+
+const FREE: u32 = u32::MAX;
+
 pub struct Octree {
     nodes: Vec<Node>,
     /// How branches look as a whole. None for those without empty parts and
     /// for other nodes.
     surfaces: Vec<Option<Surface>>,
-    /// Per node, a bit per transform that leaves it as it is.
-    symmetries: Vec<u64>,
+    /// Per node, a place in `kinds`.
+    symmetries: Vec<u8>,
+    /// Sets of transforms that leave a node as it is, a bit for each. A cube
+    /// has 98 such sets.
+    kinds: Vec<u64>,
     group: Vec<Transform>,
-    /// By lowest turned form.
-    index: HashMap<Node, Link, BuildHasherDefault<Mix>>,
+    index: Index,
     definitions: HashMap<(Vec<[Part; 8]>, u16), Vec<Link>>,
     convex: HashMap<(Vec<Plane>, u16), Link>,
 }
@@ -92,17 +102,73 @@ fn sides() -> impl Iterator<Item = (usize, usize, usize)> {
 impl Octree {
     /// Nodes that differ only by a turn of `symmetry` are stored once.
     pub fn new(symmetry: Symmetry) -> Self {
-        let mut index = HashMap::default();
-        index.insert(Node::Empty, Link::EMPTY);
-        Self {
+        let mut tree = Self {
             nodes: vec![Node::Empty],
             surfaces: vec![None],
-            symmetries: vec![EVERY_TURN],
+            symmetries: vec![0],
+            kinds: vec![EVERY_TURN],
             group: symmetry.group(),
-            index,
+            index: Index::default(),
             definitions: HashMap::new(),
             convex: HashMap::new(),
+        };
+        tree.remember(&Node::Empty, Link::EMPTY);
+        tree
+    }
+
+    /// The slot that holds a form, or else the free one where it belongs.
+    fn slot(&self, form: &Node) -> usize {
+        let mix = |hash: u64, word: u64| {
+            (hash.rotate_left(23) ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        };
+        let hash = match form {
+            Node::Empty => 0,
+            Node::Solid(material) => mix(1, *material as u64),
+            Node::Cut(surface) => surface.words().into_iter().fold(2, mix),
+            Node::Branch(children) => children.chunks(2).fold(3, |hash, c| {
+                mix(hash, (c[0].0 as u64) << 32 | c[1].0 as u64)
+            }),
+        };
+        let last = self.index.slots.len() - 1;
+        let mut at = (hash >> 32) as usize & last;
+        while self.index.slots[at] != FREE && self.node(Link(self.index.slots[at])) != *form {
+            at = (at + 1) & last;
         }
+        at
+    }
+
+    fn find(&self, form: &Node) -> Option<Link> {
+        let link = self.index.slots[self.slot(form)];
+        (link != FREE).then_some(Link(link))
+    }
+
+    /// Find `link` by `form` from now on, unless another node has that form.
+    fn remember(&mut self, form: &Node, link: Link) {
+        if (self.index.used + 1) * 3 > self.index.slots.len() * 2 {
+            let size = (self.index.slots.len() * 2).max(16);
+            let old = std::mem::replace(&mut self.index.slots, vec![FREE; size]);
+            for link in old.into_iter().filter(|l| *l != FREE) {
+                let at = self.slot(&self.node(Link(link)));
+                self.index.slots[at] = link;
+            }
+        }
+        let at = self.slot(form);
+        if self.index.slots[at] == FREE {
+            self.index.slots[at] = link.0;
+            self.index.used += 1;
+        }
+    }
+
+    fn symmetries(&self, id: usize) -> u64 {
+        self.kinds[self.symmetries[id] as usize]
+    }
+
+    fn kind(&mut self, symmetries: u64) -> u8 {
+        let known = self.kinds.iter().position(|k| *k == symmetries);
+        known.unwrap_or_else(|| {
+            self.kinds.push(symmetries);
+            self.kinds.len() - 1
+        }) as u8
     }
 
     /// Nodes stored.
@@ -111,14 +177,99 @@ impl Octree {
         self.nodes.len()
     }
 
-    /// Bytes of the nodes, without the tables for finding equal ones.
+    /// Bytes of the nodes and of the table for finding equal ones.
     pub fn bytes(&self) -> usize {
-        self.nodes.len() * (size_of::<Node>() + size_of::<Option<Surface>>() + size_of::<u64>())
+        self.nodes.len() * (size_of::<Node>() + size_of::<Option<Surface>>() + 1)
+            + size_of_val(&self.index.slots[..])
+    }
+
+    /// Forget every node that `roots` do not lead to. Links other than these
+    /// are no longer valid.
+    pub fn sweep(&mut self, roots: &mut [Link]) {
+        const GONE: u32 = u32::MAX;
+        let mut places = vec![GONE; self.nodes.len()];
+        places[0] = 0;
+        let mut open: Vec<usize> = roots.iter().map(|l| l.index()).collect();
+        while let Some(id) = open.pop() {
+            if places[id] == GONE {
+                places[id] = 0;
+                if let Node::Branch(children) = &self.nodes[id] {
+                    open.extend(children.iter().map(|c| c.index()));
+                }
+            }
+        }
+        // Keeping the order keeps lowest forms lowest.
+        let mut count = 0;
+        for id in 0..places.len() {
+            if places[id] != GONE {
+                places[id] = count as u32;
+                self.nodes[count] = self.nodes[id];
+                self.surfaces[count] = self.surfaces[id];
+                self.symmetries[count] = self.symmetries[id];
+                count += 1;
+            }
+        }
+        self.nodes.truncate(count);
+        self.surfaces.truncate(count);
+        self.symmetries.truncate(count);
+        let kept = |link: Link| {
+            let place = places[link.index()];
+            (place != GONE).then(|| Link::new(place, link.turn()))
+        };
+        for node in &mut self.nodes {
+            if let Node::Branch(children) = node {
+                *children = children.map(|c| kept(c).expect("children of kept nodes"));
+            }
+        }
+        for root in roots {
+            *root = kept(*root).expect("roots are kept");
+        }
+        let old = std::mem::take(&mut self.index);
+        for link in old.slots.into_iter().filter(|l| *l != FREE) {
+            if let Some(link) = kept(Link(link)) {
+                self.remember(&self.node(link), link);
+            }
+        }
+        self.convex = std::mem::take(&mut self.convex)
+            .into_iter()
+            .filter_map(|(key, link)| Some((key, kept(link)?)))
+            .collect();
+        self.definitions = std::mem::take(&mut self.definitions)
+            .into_iter()
+            .filter_map(|((mut nodes, material), links)| {
+                for part in nodes.iter_mut().flatten() {
+                    if let Part::Known(link) = part {
+                        *link = kept(*link)?;
+                    }
+                }
+                let links = links.into_iter().map(kept).collect::<Option<_>>()?;
+                Some(((nodes, material), links))
+            })
+            .collect();
+    }
+
+    /// The node without what is more than `levels` below it. What was there
+    /// remains as it looked.
+    pub fn truncate(&mut self, link: Link, levels: u8) -> Link {
+        let Some(children) = self.children(link) else {
+            return link;
+        };
+        if levels > 0 {
+            let children = children.map(|c| self.truncate(c, levels - 1));
+            return self.branch(children);
+        }
+        match self.surface(link) {
+            Some(surface) => self.intern(Node::Cut(surface), None),
+            None => {
+                let material = self.side_material(link, 1, true);
+                self.solid(material.unwrap_or(0))
+            }
+        }
     }
 
     /// The first of the links that look the same.
     fn simplest(&self, id: usize, turn: Transform) -> Link {
-        let symmetries = self.symmetries[id];
+        let symmetries = self.symmetries(id);
         if symmetries == EVERY_TURN {
             return Link::new(id as u32, Transform::IDENTITY);
         }
@@ -251,16 +402,16 @@ impl Octree {
 
     fn intern(&mut self, node: Node, children: Option<[Link; 8]>) -> Link {
         if matches!(node, Node::Empty | Node::Solid(_)) {
-            if let Some(&link) = self.index.get(&node) {
+            if let Some(link) = self.find(&node) {
                 return link;
             }
             let link = self.push(node, None, EVERY_TURN);
-            self.index.insert(node, link);
+            self.remember(&node, link);
             return link;
         }
         let (canonical, ways, by) = self.canonical(node);
         let back = by.inverse();
-        if let Some(&link) = self.index.get(&canonical) {
+        if let Some(link) = self.find(&canonical) {
             return self.turned(link, back);
         }
         // Ways to the form, seen from the form itself.
@@ -273,7 +424,7 @@ impl Octree {
         }
         let surface = children.and_then(|c| self.combined(&c));
         let link = self.push(canonical, surface.map(|s| s.turned(by)), symmetries);
-        self.index.insert(canonical, link);
+        self.remember(&canonical, link);
         self.turned(link, back)
     }
 
@@ -281,7 +432,8 @@ impl Octree {
         let link = Link::new(self.nodes.len() as u32, Transform::IDENTITY);
         self.nodes.push(node);
         self.surfaces.push(surface);
-        self.symmetries.push(symmetries);
+        let kind = self.kind(symmetries);
+        self.symmetries.push(kind);
         link
     }
 
@@ -393,14 +545,14 @@ impl Octree {
                         let b = children[from as usize];
                         let between = a.turn().inverse().after(by.after(b.turn()));
                         a.index() == b.index()
-                            && self.symmetries[a.index()] >> between.code() & 1 == 1
+                            && self.symmetries(a.index()) >> between.code() & 1 == 1
                     })
                 };
-                let old = self.symmetries[id];
+                let old = self.symmetries(id);
                 let left = Transform::all()
                     .filter(|t| old >> t.code() & 1 == 1 && holds(*t))
                     .fold(0, |all, t| all | 1u64 << t.code());
-                self.symmetries[id] = left;
+                self.symmetries[id] = self.kind(left);
                 changed |= left != old;
             }
             if !changed {
@@ -417,7 +569,7 @@ impl Octree {
         for id in first..self.nodes.len() {
             let (canonical, _, by) = self.canonical(self.nodes[id]);
             let link = self.simplest(id, by);
-            self.index.entry(canonical).or_insert(link);
+            self.remember(&canonical, link);
         }
         (first..self.nodes.len())
             .map(|id| self.simplest(id, Transform::IDENTITY))

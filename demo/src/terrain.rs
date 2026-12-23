@@ -2,15 +2,17 @@
 //! from the seed. [`crate::landscape`] gives the heights and climate.
 //!
 //! The surface keeps splitting cells at every level. Where a chunk stops, such
-//! a cell gets a polygon model of the surface through it instead of a cube.
+//! a cell gets the plane of the surface through it. How it is drawn is up to the
+//! renderer.
 
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
-use atom::{Cell, Model, Payload, PolygonModel, Pool, Symmetry};
+use atom::{Link, Octree, Symmetry};
 
 use crate::{
+    chunk::Mesher,
+    contour::Quick,
     landscape::{Climate, Terrain, hash, ramp32},
-    patch::{Patch, STEPS, WALLS, folds_ad},
     plants::{self, Plant, Spot},
     scene::{BASALT, GRASS, ICE, LAVA, PALETTE, REDROCK, SAND, SNOW, STONE, WATER},
 };
@@ -29,7 +31,7 @@ pub const WORLD_METRES: f64 = 2.0 * SEA_METRES;
 pub const CHUNK_LEVELS: u8 = 5;
 pub const CHUNK_CELLS: u32 = 1 << CHUNK_LEVELS;
 /// Heights within a cell are multiples of its size over this, so that slopes
-/// repeat and their models can be shared.
+/// repeat and their nodes can be shared.
 pub const FINE: i32 = 8;
 
 /// Finest cells per side of a cell at `lod`.
@@ -41,148 +43,66 @@ pub fn metres(lod: u8) -> f64 {
     cell_size(lod) as f64 / METRE as f64
 }
 
-/// Polygon models of surface cells, one per distinct shape up to turns and
-/// flips, and the cells that hold them.
-pub struct Shapes {
-    /// Cells share only in the same orientation: looking for turned ones would
-    /// slow loading more than it saves.
-    pool: Pool,
-    surfaces: HashMap<Shape, Model>,
-    /// Forget unused parts when the pool holds this many.
+/// The octree of the terrain, and what makes building it quick.
+pub struct Ground {
+    pub tree: Octree,
+    /// Cells that the surface passes through, by the surface's height over the
+    /// cell's bottom at corners (x, z) = 00, 10, 01, 11, where `FINE` is its top,
+    /// and by material.
+    cut: HashMap<([i32; 4], u16), Link, Quick>,
+    /// Sweep when the tree has this many nodes.
     limit: usize,
 }
 
-/// Surface heights over the cell's bottom at corners (x, z) = 00, 10, 01, 11,
-/// where `FINE` is the cell's top, and the sides that need walls.
-type Shape = ([i32; 4], u8);
+const MIN_NODES: usize = 200_000;
 
-impl Default for Shapes {
+impl Default for Ground {
     fn default() -> Self {
         Self {
-            pool: Pool::new(Symmetry::Upright, Symmetry::None),
-            surfaces: HashMap::new(),
-            limit: MIN_PARTS,
+            // Looking for turned nodes would slow loading more than it saves.
+            tree: Octree::new(Symmetry::None),
+            cut: HashMap::default(),
+            limit: MIN_NODES,
         }
     }
 }
 
-const MIN_PARTS: usize = 200_000;
-
-impl Shapes {
-    fn surface(&mut self, shape: Shape, material: u16) -> Payload {
-        let model = self.surfaces.entry(shape).or_insert_with(|| {
-            let model = Model::new(Arc::new(surface_model(shape)), 0);
-            self.pool.share_model(&model)
-        });
-        Payload::Model(Model {
-            material,
-            ..model.clone()
+impl Ground {
+    fn cut(&mut self, heights: [i32; 4], material: u16) -> Link {
+        *self.cut.entry((heights, material)).or_insert_with(|| {
+            // The plane nearest to the corners.
+            let [a, b, c, d] = heights.map(|h| h as f64 / FINE as f64);
+            let normal = [(a + c - b - d) / 2.0, 1.0, (a + b - c - d) / 2.0];
+            let middle = [0.5, (a + b + c + d) / 4.0, 0.5];
+            self.tree.plane(middle, normal, material)
         })
     }
 
-    /// Store equal parts of a cell once.
-    pub fn share(&mut self, cell: &mut Cell) {
-        *cell = self.pool.share(cell);
-        if self.pool.models() + self.pool.groups() >= self.limit {
-            self.surfaces.clear();
-            self.pool.sweep();
-            self.limit = (2 * (self.pool.models() + self.pool.groups())).max(MIN_PARTS);
+    /// Drop nodes that `root` no longer uses, once there are many.
+    pub fn sweep(&mut self, root: &mut Link) {
+        if self.tree.len() >= self.limit {
+            self.cut.clear();
+            self.tree.sweep(std::slice::from_mut(root));
+            self.limit = (2 * self.tree.len()).max(MIN_NODES);
         }
-    }
-
-    /// Distinct models, and distinct groups of eight cells.
-    pub fn stored(&self) -> (usize, usize) {
-        (self.pool.models(), self.pool.groups())
-    }
-}
-
-/// The surface as two triangles between the corners, and walls below it, all
-/// cut to the cell. Neighbours cut shared edges at the same points.
-fn surface_model((heights, walls): Shape) -> PolygonModel {
-    let corner = |i: usize| [(i & 1) as f64, heights[i] as f64, (i >> 1) as f64];
-    let [a, b, c, d] = [0, 1, 2, 3].map(corner);
-    let tops = if folds_ad(heights) {
-        [[a, d, b], [a, c, d]]
-    } else {
-        [[a, c, b], [b, c, d]]
-    };
-    let mut triangles = Vec::new();
-    for top in tops {
-        cut(&top, [0, FINE], &mut triangles);
-        if walls >> 3 & 1 == 1 {
-            // A lid on what continues above the cell.
-            let lid = triangles.len();
-            cut(&top, [FINE, i32::MAX], &mut triangles);
-            triangles[lid..]
-                .iter_mut()
-                .flatten()
-                .for_each(|p| p[1] = PolygonModel::SIZE);
-        }
-    }
-    for (side, [from, to]) in [(0, [a, c]), (1, [d, b]), (4, [b, a]), (5, [c, d])] {
-        if walls >> side & 1 == 1 {
-            let low = [from, to].map(|p| [p[0], p[1].min(0.0) - 1.0, p[2]]);
-            cut(&[low[0], low[1], to, from], [0, FINE], &mut triangles);
-        }
-    }
-    PolygonModel {
-        triangles,
-        filled_sides: 0b11_1111,
-        generator: Some("terrain".into()),
-    }
-}
-
-/// Cut a convex polygon to a range of heights and add it as triangles.
-fn cut(polygon: &[[f64; 3]], [low, high]: [i32; 2], triangles: &mut Vec<[[u16; 3]; 3]>) {
-    let mut polygon = polygon.to_vec();
-    for (limit, keep) in [(low as f64, 1.0), (high as f64, -1.0)] {
-        let inside = |p: &[f64; 3]| (p[1] - limit) * keep >= 0.0;
-        let mut kept = Vec::with_capacity(polygon.len() + 1);
-        for (i, p) in polygon.iter().enumerate() {
-            let next = &polygon[(i + 1) % polygon.len()];
-            if inside(p) {
-                kept.push(*p);
-            }
-            if inside(p) != inside(next) {
-                // The same direction whichever cell asks, for equal rounding.
-                let (p, q) = if (p[0], p[2]) <= (next[0], next[2]) {
-                    (p, next)
-                } else {
-                    (next, p)
-                };
-                let t = (limit - p[1]) / (q[1] - p[1]);
-                kept.push([p[0] + t * (q[0] - p[0]), limit, p[2] + t * (q[2] - p[2])]);
-            }
-        }
-        polygon = kept;
-    }
-    let mut points: Vec<[u16; 3]> = polygon
-        .iter()
-        .map(|p| {
-            [p[0], p[1] / FINE as f64, p[2]].map(|v| (v * PolygonModel::SIZE as f64 + 0.5) as u16)
-        })
-        .collect();
-    points.dedup();
-    if points.len() > 1 && points.first() == points.last() {
-        points.pop();
-    }
-    for i in 2..points.len() {
-        triangles.push([points[0], points[i - 1], points[i]]);
     }
 }
 
 /// Everything about the ground under one chunk column, sampled at the corners
-/// of the chunk's finest cells.
+/// of the chunk's finest cells and one cell around it.
 pub struct Column {
     /// Finest cells per sample.
     pub step: i32,
     origin: [i32; 2],
     /// Surface, water included, in finest cells over `FINE`.
     heights: Vec<i32>,
-    /// `ranges[k]`: (min, max) surface per square of 2^k samples.
+    /// `ranges[k]`: (min, max) surface per square of 2^k samples, without the
+    /// margin.
     ranges: Vec<Vec<(i32, i32)>>,
     /// At the same corners.
     climates: Vec<Climate>,
+    /// Of the surface square from each corner.
+    materials: Vec<u16>,
     /// Neighbouring LODs differ by at most this many samples in height.
     slack: i32,
     /// Depth of walls along the chunk's sides, in cells.
@@ -191,27 +111,18 @@ pub struct Column {
     pub plants: Vec<Plant>,
 }
 
-/// Squares of a chunk that are drawn without its cells: a bit per x, for each z.
-pub struct Covered([u32; CHUNK_CELLS as usize]);
+/// Samples from -1 to 33.
+const ROW: i32 = CHUNK_CELLS as i32 + 3;
 
-impl Covered {
-    /// Are all squares of a cell of the chunk covered?
-    pub fn contains(&self, [x, _, z]: [u32; 3], lod: u8) -> bool {
-        let cells = CHUNK_CELLS >> lod;
-        let columns = (u32::MAX >> (CHUNK_CELLS - cells)) << (x * cells);
-        self.0[(z * cells) as usize..((z + 1) * cells) as usize]
-            .iter()
-            .all(|row| row & columns == columns)
-    }
+fn sample(i: i32, j: i32) -> usize {
+    ((j + 1) * ROW + i + 1) as usize
 }
-
-const ROW: i32 = CHUNK_CELLS as i32 + 1;
 
 impl Column {
     pub fn new(terrain: &Terrain, lod: u8, x: u32, z: u32) -> Self {
         let step = cell_size(lod + CHUNK_LEVELS);
         let origin = [x, z].map(|c| c as i32 * cell_size(lod));
-        let position = |i: i32, axis: usize| origin[axis] + i * step;
+        let position = |i: i32, axis: usize| origin[axis] + (i - 1) * step;
         let spacing = step as f64 / METRE as f64;
         let (heights, climates): (Vec<i32>, Vec<Climate>) = (0..ROW * ROW)
             .map(|i| {
@@ -233,7 +144,7 @@ impl Column {
         let mut ranges = vec![
             (0..width * width)
                 .map(|n| {
-                    let at = n / width * ROW as usize + n % width;
+                    let at = sample((n % width) as i32, (n / width) as i32);
                     let row = ROW as usize;
                     of([at, at + 1, at + row, at + row + 1].map(|i| (heights[i], heights[i])))
                 })
@@ -258,10 +169,14 @@ impl Column {
             heights,
             ranges,
             climates,
+            materials: Vec::new(),
             slack: (4.0 * steepness).ceil() as i32,
             walls: (5.0 * steepness).ceil() as i32,
             plants: Vec::new(),
         };
+        column.materials = (0..ROW * ROW)
+            .map(|n| column.find_material(n % ROW - 1, n / ROW - 1))
+            .collect();
         let size = cell_size(lod);
         column.plants = plants::place(terrain.params(), origin, size, step, |x, z| {
             column.spot(x, z)
@@ -286,23 +201,18 @@ impl Column {
     /// Surface at corner `i`, `j`, from 0 to `CHUNK_CELLS` inclusive, rounded
     /// down to finest cells.
     pub fn surface(&self, i: i32, j: i32) -> i32 {
-        self.heights[(j * ROW + i) as usize].div_euclid(FINE)
-    }
-
-    /// Is corner `i`, `j` above a height in finest cells?
-    pub fn is_above(&self, i: i32, j: i32, height: i32) -> bool {
-        self.heights[(j * ROW + i) as usize] > height * FINE
+        self.heights[sample(i, j)].div_euclid(FINE)
     }
 
     /// Colour of the surface square at `i`, `j`. A little grain helps to tell
     /// cells apart.
     pub fn color(&self, i: i32, j: i32, material: u16) -> [u8; 3] {
-        let at = (j * ROW + i) as usize;
+        let at = sample(i, j);
         let climate = &self.climates[at];
         let color = PALETTE[material as usize].map(f32::from);
         let color = match material {
             GRASS => {
-                let slope = self.slope(self.corners(at));
+                let slope = self.slope(self.corners(i, j));
                 let bare = ramp32(slope, 0.75, 1.3) * 0.8;
                 // Trees too small or many to draw still darken the ground.
                 let canopy =
@@ -340,45 +250,8 @@ impl Column {
     /// Material and colour of the surface square at `i`, `j`, below
     /// `CHUNK_CELLS`.
     pub fn ground(&self, i: i32, j: i32) -> (u16, [u8; 3]) {
-        let material = self.material((j * ROW + i) as usize);
+        let material = self.materials[sample(i, j)];
         (material, self.color(i, j, material))
-    }
-
-    /// The surface of the chunk from `bottom` up as patches, with walls along the
-    /// chunk's sides, except squares that its top or bottom would cut.
-    pub fn patches(&self, bottom: i32) -> (Vec<Patch>, Covered) {
-        let mut patches = Vec::with_capacity((CHUNK_CELLS * (CHUNK_CELLS + 4)) as usize);
-        let mut covered = Covered([0; CHUNK_CELLS as usize]);
-        let end = CHUNK_CELLS as i32 - 1;
-        for (j, row) in covered.0.iter_mut().enumerate() {
-            for i in 0..CHUNK_CELLS as i32 {
-                let j = j as i32;
-                let corners = self.corners((j * ROW + i) as usize);
-                let heights = corners.map(|h| (h - bottom * FINE) / self.step);
-                let [lo, hi] = [corners.iter().min().unwrap(), corners.iter().max().unwrap()];
-                if *hi <= bottom * FINE {
-                    // Nothing here; level ground belongs to the chunk below it.
-                    *row |= 1 << i;
-                    continue;
-                }
-                if *lo < bottom * FINE || *hi > bottom * FINE + STEPS * self.step {
-                    continue;
-                }
-                *row |= 1 << i;
-                let square = [i as u32, j as u32];
-                let color = self.ground(i, j).1;
-                patches.push(Patch::surface(square, heights, color));
-                // Neighbouring chunks may have another LOD, whose surface
-                // differs slightly. Walls hide the seam.
-                let low = (heights.iter().min().unwrap() - self.walls * FINE).max(0);
-                for (wall, (side, _)) in WALLS.iter().enumerate() {
-                    if [i == 0, i == end, false, false, j == 0, j == end][*side] {
-                        patches.push(Patch::wall(square, wall, heights, low, color));
-                    }
-                }
-            }
-        }
-        (patches, covered)
     }
 
     /// The drawn surface at a point in metres from the column's corner.
@@ -386,35 +259,30 @@ impl Column {
         let [x, z] = [x, z].map(|v| v * METRE as f32 / self.step as f32);
         let [i, j] = [x, z].map(|v| (v as i32).clamp(0, CHUNK_CELLS as i32 - 1));
         let (u, v) = (x - i as f32, z - j as f32);
-        let at = (j * ROW + i) as usize;
-        let corners = self.corners(at);
-        let [a, b, c, d] = corners.map(|h| (h - SEA * FINE) as f32 / (METRE * FINE) as f32);
-        // The same two triangles as in `surface_model`.
-        let height = if folds_ad(corners) {
-            if u > v {
-                a + (b - a) * u + (d - b) * v
-            } else {
-                a + (d - c) * u + (c - a) * v
-            }
-        } else if u + v < 1.0 {
-            a + (b - a) * u + (c - a) * v
-        } else {
-            d + (c - d) * (1.0 - u) + (b - d) * (1.0 - v)
-        };
+        let [a, b, c, d] = [(0, 0), (1, 0), (0, 1), (1, 1)]
+            .map(|(di, dj)| self.settled(i + di, j + dj) / (METRE * FINE) as f32);
+        let height = (a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v;
         Spot {
             height,
-            slope: self.slope(corners),
-            climate: self.climates[at],
+            slope: self.slope(self.corners(i, j)),
+            climate: self.climates[sample(i, j)],
         }
     }
 
+    /// Height over the sea where a drawn corner ends up: the mean of the planes
+    /// through the four squares around it.
+    fn settled(&self, i: i32, j: i32) -> f32 {
+        let at = |di, dj| (self.heights[sample(i + di, j + dj)] - SEA * FINE) as f32;
+        let beside = at(-1, 0) + at(1, 0) + at(0, -1) + at(0, 1);
+        let across = at(-1, -1) + at(1, -1) + at(-1, 1) + at(1, 1);
+        0.75 * at(0, 0) + 0.125 * beside - 0.0625 * across
+    }
+
     /// Surface at the corners of a square, in finest cells over `FINE`.
-    fn corners(&self, at: usize) -> [i32; 4] {
+    fn corners(&self, i: i32, j: i32) -> [i32; 4] {
         // The last row and column have no square of their own.
-        let (i, j) = (at % ROW as usize, at / ROW as usize);
-        let last = CHUNK_CELLS as usize - 1;
-        let at = j.min(last) * ROW as usize + i.min(last);
-        [at, at + 1, at + ROW as usize, at + ROW as usize + 1].map(|i| self.heights[i])
+        let [i, j] = [i, j].map(|v| v.min(CHUNK_CELLS as i32));
+        [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| self.heights[sample(i, j)])
     }
 
     fn slope(&self, corners: [i32; 4]) -> f32 {
@@ -423,82 +291,79 @@ impl Column {
         (hi - lo) as f32 / (self.step * FINE) as f32
     }
 
-    /// Refine the cell at `coord` and `lod` to the chunk's finest level, where
-    /// the surface passes through it. Existing cells are kept.
-    pub fn refine(&self, shapes: &mut Shapes, cell: &mut Cell, coord: [u32; 3], lod: u8) {
-        let size = cell_size(lod);
-        if size == self.step {
-            return;
-        }
-        if !self.splits(coord, size) {
-            return;
-        }
-        let children = cell.subdivide(|i| self.payload(shapes, child(coord, i), lod + 1));
-        for (i, cell) in children.iter_mut().enumerate() {
-            self.refine(shapes, cell, child(coord, i as u8), lod + 1);
-        }
+    /// The chunk from `bottom` up as octree nodes, down to its finest cells
+    /// where the surface passes.
+    pub fn build(&self, ground: &mut Ground, bottom: i32) -> Link {
+        self.part(ground, bottom, [0; 3], CHUNK_LEVELS)
     }
 
-    fn splits(&self, coord: [u32; 3], size: i32) -> bool {
-        let [x, y, z] = coord.map(|c| c as i32 * size);
-        let k = (size / self.step).trailing_zeros();
-        let width = CHUNK_CELLS as i32 >> k;
-        let (i, j) = ((x - self.origin[0]) / size, (z - self.origin[1]) / size);
-        let (lo, hi) = self.ranges[k as usize][(j * width + i) as usize];
-        let (bottom, top) = (y * FINE, (y + size) * FINE);
-        // Level ground on top of a cell is a voxel face. It needs cells as small
-        // as the slopes', or pixels show through where their edges meet.
-        (bottom < hi && top > lo) || (top == lo && k > 0)
+    /// A cell of the chunk, `levels` above the finest. `min` is in finest cells.
+    fn part(&self, ground: &mut Ground, bottom: i32, min: [i32; 3], levels: u8) -> Link {
+        let [x, y, z] = min;
+        let (size, width) = (1 << levels, CHUNK_CELLS as i32 >> levels);
+        let place = (z >> levels) * width + (x >> levels);
+        let (lo, hi) = self.ranges[levels as usize][place as usize];
+        let [low, high] = [y, y + size].map(|y| (bottom + y * self.step) * FINE);
+        if low >= hi {
+            return Link::EMPTY;
+        }
+        if levels == 0 {
+            return self.cell(ground, bottom, min);
+        }
+        // Not if the surface is the top, which shows the material of each square.
+        if high < lo {
+            let middle = sample(x + size / 2, z + size / 2);
+            return ground.tree.solid(self.materials[middle]);
+        }
+        let children = std::array::from_fn(|i| {
+            let half = size / 2;
+            let min = [0, 1, 2].map(|a| min[a] + (i as i32 >> a & 1) * half);
+            self.part(ground, bottom, min, levels - 1)
+        });
+        ground.tree.branch(children)
     }
 
-    fn payload(&self, shapes: &mut Shapes, coord: [u32; 3], lod: u8) -> Payload {
-        let size = cell_size(lod);
-        let [x, y, z] = coord.map(|c| c as i32 * size);
-        let middle = if size > self.step { size / 2 } else { 0 };
-        let i = (x + middle - self.origin[0]) / self.step;
-        let j = (z + middle - self.origin[1]) / self.step;
-        let at = (j * ROW + i) as usize;
-        let corners = self.corners(at);
-        let material = self.material(at);
-        let (bottom, top) = (y * FINE, (y + size) * FINE);
-        if size > self.step {
-            // Coarser than anything drawn here: solid if its middle is.
-            return if corners[0] > (bottom + top) / 2 {
-                Payload::Voxel(material)
-            } else {
-                Payload::Empty
-            };
-        }
-        let [lo, hi] = [corners.iter().min().unwrap(), corners.iter().max().unwrap()];
-        if *hi <= bottom {
-            Payload::Empty
-        } else if *lo >= top {
-            // Shows only in walls between LODs, so it should not stand out.
-            Payload::Voxel(material)
+    /// A finest cell, also of the margin.
+    fn cell(&self, ground: &mut Ground, bottom: i32, [x, y, z]: [i32; 3]) -> Link {
+        let material = self.materials[sample(x, z)];
+        let low = (bottom + y * self.step) * FINE;
+        let heights = self.corners(x, z).map(|h| (h - low) / self.step);
+        if heights.iter().all(|h| *h <= 0) {
+            Link::EMPTY
+        } else if heights.iter().all(|h| *h >= FINE) {
+            ground.tree.solid(material)
         } else {
-            let end = CHUNK_CELLS as i32 - 1;
-            let upper = coord[1] % CHUNK_CELLS == CHUNK_CELLS - 1;
-            let walls = [
-                i == 0,
-                i == end,
-                false,
-                upper && *hi > top,
-                j == 0,
-                j == end,
-            ];
-            let walls = (0..6).map(|side| (walls[side] as u8) << side).sum();
-            shapes.surface((corners.map(|h| (h - bottom) / self.step), walls), material)
+            ground.cut(heights, material)
+        }
+    }
+
+    /// Give the mesher the cells around the chunk.
+    pub fn margin(&self, ground: &mut Ground, bottom: i32, mesher: &mut Mesher) {
+        let end = CHUNK_CELLS as i32;
+        let sides = [-1, end];
+        for z in -1..=end {
+            for x in -1..=end {
+                let inside = !sides.contains(&x) && !sides.contains(&z);
+                let step = if inside { end + 1 } else { 1 };
+                for y in (-1..=end).step_by(step as usize) {
+                    let link = self.cell(ground, bottom, [x, y, z]);
+                    if link == Link::EMPTY {
+                        break;
+                    }
+                    mesher.put(&ground.tree, link, [x, y, z], 1);
+                }
+            }
         }
     }
 
     /// Material of a surface square.
-    fn material(&self, at: usize) -> u16 {
-        let corners = self.corners(at);
-        let climate = &self.climates[at];
+    fn find_material(&self, i: i32, j: i32) -> u16 {
+        let corners = self.corners(i, j);
+        let climate = &self.climates[sample(i, j)];
         // Borders between materials fray.
         // Halving keeps the world as it was when cells ended at 1/4 metre.
         let column = (self.origin[0] ^ self.origin[1]) / 2;
-        let fray = (hash(at as i32, column, 11) >> 24) as f32 / 255.0;
+        let fray = (hash(j * (CHUNK_CELLS as i32 + 1) + i, column, 11) >> 24) as f32 / 255.0;
         let warmth = climate.warmth() + 0.012 * (fray - 0.5);
         if corners.iter().all(|&h| h <= SEA * FINE) {
             return if warmth < 0.14 { ICE } else { WATER };

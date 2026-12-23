@@ -4,6 +4,7 @@
 pub mod app;
 pub mod bench;
 pub mod camera;
+pub mod chunk;
 pub mod contour;
 pub mod landscape;
 pub mod mesh;

@@ -32,7 +32,14 @@ pub struct Settings {
     /// See [`View::detail`]. The huge scene needs at least `MIN_DETAIL`.
     pub detail: f32,
     pub tint_lod: bool,
+    /// Edges of the drawn cells.
     pub outlines: bool,
+    /// See [`View::smooth`].
+    pub smooth: f32,
+    /// Of the huge scene.
+    pub plants: bool,
+    /// Walls that hide steps between LODs in the huge scene.
+    pub walls: bool,
     /// Of the huge scene.
     pub params: Params,
 }
@@ -49,6 +56,9 @@ impl Default for Settings {
             detail: 96.0,
             tint_lod: false,
             outlines: false,
+            smooth: 1.0,
+            plants: true,
+            walls: true,
             params: Params::default(),
         }
     }
@@ -110,6 +120,7 @@ impl App {
     pub fn set(&mut self, mut new: Settings) {
         new.depth = new.depth.clamp(1, MAX_DEPTH);
         new.max_lod = new.max_lod.min(new.depth);
+        new.smooth = new.smooth.clamp(0.0, 1.0);
         let old = std::mem::replace(&mut self.settings, new);
         if (old.scene, old.depth) != (new.scene, new.depth) {
             self.build_scene();
@@ -223,6 +234,7 @@ impl App {
             detail,
             tint_lod,
             outlines,
+            smooth,
             ..
         } = self.settings;
         let mesh = contour::build(
@@ -234,6 +246,7 @@ impl App {
                 detail,
                 tint_lod,
                 outlines,
+                smooth,
             },
         );
         self.renderer.upload(&mesh);
@@ -257,6 +270,10 @@ impl App {
                 keys: &self.world.drawn,
                 eye,
                 tint_lod: self.settings.tint_lod,
+                edges: self.settings.outlines,
+                smooth: self.settings.smooth,
+                plants: self.settings.plants,
+                walls: self.settings.walls,
             }),
         }
     }
@@ -304,7 +321,7 @@ impl App {
         if self.huge() {
             let p = self.fly.position;
             return format!(
-                "huge | {:.0}, {:.0} | {:.0} m above ground | detail {} | {} of {} chunks, {} loading | {} plants | {} triangles | cells down to {} m | {} models, {} cell groups | {:.0} MB of terrain on the GPU",
+                "huge | {:.0}, {:.0} | {:.0} m above ground | detail {} | {} of {} chunks, {} loading | {} plants | {} triangles | cells down to {} m | {} nodes, {:.0} MB | {:.0} MB of terrain on the GPU",
                 p.x,
                 p.z,
                 p.y - self.ground(),
@@ -315,8 +332,8 @@ impl App {
                 s.drawn.plants,
                 s.drawn.triangles,
                 self.world.finest_drawn(),
-                self.world.shapes.stored().0,
-                self.world.shapes.stored().1,
+                self.world.ground.tree.len(),
+                self.world.ground.tree.bytes() as f64 / 1e6,
                 self.renderer.chunk_bytes() as f64 / 1e6,
             );
         }

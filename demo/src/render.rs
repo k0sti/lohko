@@ -8,9 +8,9 @@ use glow::HasContext;
 
 use crate::{
     mesh::{Mesh, Vertex, lod_color},
-    patch::Patch,
+    patch::{Patch, STEPS},
     plants::{Instance, Library, MODELS, Plant},
-    terrain::{CHUNK_CELLS, FINE, metres},
+    terrain::{CHUNK_CELLS, metres},
     world::{Key, Sink},
 };
 
@@ -22,40 +22,61 @@ const SKY: [f32; 3] = [0.70, 0.79, 0.88];
 
 const VERTEX: &str = "
 #ifdef PATCHES
-layout(location = 0) in uvec2 patch_bits;
-layout(location = 1) in vec4 color;
+layout(location = 0) in uvec4 words;
+uniform float smoothness; // of corners, 0 to 1
+uniform float walls; // 0 hides them
 uint bits(uint word, int at, int count) { return (word >> at) & ((1u << count) - 1u); }
+// As `corner` in patch.rs.
+ivec3 corner(ivec3 cell, int side, int k) {
+    int axis = side >> 1;
+    bool positive = (side & 1) == 1;
+    k = positive ? k : 3 - k;
+    cell[axis] += positive ? 1 : 0;
+    cell[(axis + 1) % 3] += (k == 1 || k == 2) ? 1 : 0;
+    cell[(axis + 2) % 3] += k >= 2 ? 1 : 0;
+    return cell;
+}
+vec3 steps(uint by) { return vec3(ivec3(bits(by, 0, 7), bits(by, 7, 7), bits(by, 14, 7)) - STEPS); }
+vec3 moved(ivec3 corner, uint by) { return vec3(corner * STEPS) + steps(by) * smoothness; }
 // As in `Patch::triangles`; positions span 0 to 1 in the chunk.
-void unpack(out vec3 position, out vec3 normal) {
-    ivec2 square = ivec2(bits(patch_bits.x, 0, 5), bits(patch_bits.x, 5, 5));
-    int kind = int(bits(patch_bits.x, 10, 3));
-    ivec4 h = ivec4(bits(patch_bits.x, 13, 9), bits(patch_bits.x, 22, 9),
-                    bits(patch_bits.y, 0, 9), bits(patch_bits.y, 9, 9));
-    int corner;
-    int height;
-    if (kind == 0) {
-        bool ad = abs(h.x - h.w) <= abs(h.y - h.z);
-        const int AD[6] = int[6](0, 3, 1, 0, 2, 3);
-        const int BC[6] = int[6](0, 2, 1, 1, 2, 3);
-        corner = ad ? AD[gl_VertexID] : BC[gl_VertexID];
-        height = h[corner];
-        // Slopes along x and z of this triangle.
-        bool first = gl_VertexID < 3;
-        int dx = first ? h.y - h.x : h.w - h.z;
-        int dz = first == ad ? h.w - h.y : h.z - h.x;
-        normal = normalize(vec3(-dx, FINE, -dz));
+void unpack(out vec3 position, out vec3 normal, out vec3 color, out vec2 edge_uv) {
+    ivec3 cell = ivec3(bits(words.x, 0, 5), bits(words.x, 5, 5), bits(words.x, 10, 5));
+    int side = int(bits(words.x, 15, 3));
+    bool flag = words.w >> 31 == 1u;
+    color = vec3(bits(words.y, 21, 8), bits(words.z, 21, 8), bits(words.w, 21, 8)) / 255.0;
+    uint a = bits(words.y, 0, 21);
+    uint b = bits(words.z, 0, 21);
+    uint c = bits(words.w, 0, 21);
+    const int ORDER[6] = int[6](0, 1, 2, 0, 2, 3);
+    int k = ORDER[gl_VertexID];
+    edge_uv = vec2(0.5);
+    uint d = (words.x >> 19) | ((words.y >> 29) << 13) | ((words.z >> 29) << 16)
+        | (bits(words.w, 29, 2) << 19);
+    if (bits(words.x, 18, 1) == 1u) {
+        int edge = int(bits(c, 0, 2));
+        int down = int(bits(c, 2, 3));
+        bool second = (k == 1 || k == 2) != flag;
+        position = moved(corner(cell, side, (edge + (second ? 1 : 0)) & 3), second ? b : a);
+        if (k >= 2) {
+            // Hidden walls have no height.
+            float height = float(int(bits(c, 5, 6)) * STEPS) * walls;
+            position[down >> 1] += (down & 1) == 1 ? height : -height;
+        }
+        // Lit like the side it hangs from, so that no seam stands out.
+        normal = normalize(steps(d) + vec3(0.0, 1e-3, 0.0));
     } else {
-        const int FROM[4] = int[4](0, 3, 1, 2);
-        const int TO[4] = int[4](2, 1, 0, 3);
-        const int ORDER[6] = int[6](2, 3, 1, 2, 1, 0);
-        int i = ORDER[gl_VertexID];
-        corner = (i & 1) == 0 ? FROM[kind - 1] : TO[kind - 1];
-        height = h[i];
-        // Lit like level ground, so that no seam stands out.
-        normal = vec3(0.0, 1.0, 0.0);
+        vec3 p[4] = vec3[4](moved(corner(cell, side, 0), a), moved(corner(cell, side, 1), b),
+                            moved(corner(cell, side, 2), c), moved(corner(cell, side, 3), d));
+        int first = flag ? 1 : 0;
+        int at = (first + k) & 3;
+        position = p[at];
+        edge_uv = vec2(at == 1 || at == 2, at >= 2);
+        int turn = gl_VertexID < 3 ? 1 : 2;
+        vec3 start = p[first];
+        vec3 n = cross(p[(first + turn) & 3] - start, p[(first + turn + 1) & 3] - start);
+        normal = n / max(length(n), 1e-3);
     }
-    position = vec3(ivec3(square.x + (corner & 1), height, square.y + (corner >> 1)))
-        / vec3(CELLS, CELLS * FINE, CELLS);
+    position /= CELLS * float(STEPS);
 }
 #else
 layout(location = 0) in vec3 position;
@@ -74,12 +95,15 @@ uniform vec4 tint; // colour and strength
 uniform vec4 fog; // colour and density
 uniform float log_depth; // 0 for ordinary depth
 out vec3 v_color;
+out vec2 v_edge; // 0 or 1 on the edges of a cell's side
 // Patches and meshes share edges.
 invariant gl_Position;
 void main() {
 #ifdef PATCHES
-    vec3 position, normal;
-    unpack(position, normal);
+    vec3 position, normal, color;
+    unpack(position, normal, color, v_edge);
+#else
+    v_edge = vec2(0.5);
 #endif
 #ifdef PLANTS
     vec3 world = foot + turned(position * shape.xyx);
@@ -104,8 +128,17 @@ void main() {
 
 const FRAGMENT: &str = "
 in vec3 v_color;
+in vec2 v_edge;
+uniform float edges; // 0 hides them
 out vec4 fragment;
-void main() { fragment = vec4(v_color, 1.0); }";
+void main() {
+    // Lines a pixel or so wide, until cells get too small for them.
+    vec2 pixel = max(fwidth(v_edge), vec2(1e-6));
+    vec2 away = min(v_edge, 1.0 - v_edge) / pixel;
+    float line = 1.0 - smoothstep(0.5, 1.5, min(away.x, away.y));
+    float seen = 1.0 - smoothstep(0.15, 0.4, max(pixel.x, pixel.y));
+    fragment = vec4(v_color * (1.0 - 0.6 * line * seen * edges), 1.0);
+}";
 
 struct Program {
     program: glow::Program,
@@ -114,6 +147,10 @@ struct Program {
     tint: Option<glow::UniformLocation>,
     fog: Option<glow::UniformLocation>,
     log_depth: Option<glow::UniformLocation>,
+    edges: Option<glow::UniformLocation>,
+    /// Only of patches, as the next.
+    smoothness: Option<glow::UniformLocation>,
+    walls: Option<glow::UniformLocation>,
 }
 
 impl Program {
@@ -144,6 +181,9 @@ impl Program {
                 tint: uniform("tint"),
                 fog: uniform("fog"),
                 log_depth: uniform("log_depth"),
+                edges: uniform("edges"),
+                smoothness: uniform("smoothness"),
+                walls: uniform("walls"),
                 program,
             })
         }
@@ -311,47 +351,27 @@ pub struct Renderer {
 }
 
 struct ChunkBuffers {
-    /// With numbers of indices and of patches.
-    mesh: Option<(glow::VertexArray, [glow::Buffer; 2], i32)>,
+    /// With their number.
     patches: Option<(glow::VertexArray, glow::Buffer, i32)>,
     plants: Vec<Plant>,
     /// How far plants may stick out of the chunk, in metres.
     reach: f32,
-    /// Size of the mesh and patches.
+    /// Size of the patches.
     bytes: usize,
 }
 
 impl ChunkBuffers {
     unsafe fn new(gl: &glow::Context, mesh: &Mesh) -> Result<Self, String> {
         let mut chunk = Self {
-            mesh: None,
             patches: None,
             plants: mesh.plants.clone(),
-            bytes: size_of_val(&mesh.vertices[..])
-                + size_of_val(&mesh.indices[..])
-                + size_of_val(&mesh.patches[..]),
+            bytes: size_of_val(&mesh.patches[..]),
             // The tallest models are under 30 m before scaling.
             reach: mesh.plants.iter().fold(0.0, |r: f32, p| {
                 r.max(30.0 * p.instance.width.max(p.instance.height))
             }),
         };
         unsafe {
-            if !mesh.indices.is_empty() {
-                let (array, vertices) = vertex_array(gl)?;
-                let indices = gl.create_buffer()?;
-                gl.buffer_data_u8_slice(
-                    glow::ARRAY_BUFFER,
-                    bytemuck::cast_slice(&mesh.vertices),
-                    glow::STATIC_DRAW,
-                );
-                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
-                gl.buffer_data_u8_slice(
-                    glow::ELEMENT_ARRAY_BUFFER,
-                    bytemuck::cast_slice(&mesh.indices),
-                    glow::STATIC_DRAW,
-                );
-                chunk.mesh = Some((array, [vertices, indices], mesh.indices.len() as i32));
-            }
             if !mesh.patches.is_empty() {
                 let array = gl.create_vertex_array()?;
                 let buffer = gl.create_buffer()?;
@@ -363,12 +383,9 @@ impl ChunkBuffers {
                     glow::STATIC_DRAW,
                 );
                 let stride = size_of::<Patch>() as i32;
-                gl.vertex_attrib_pointer_i32(0, 2, glow::UNSIGNED_INT, stride, 0);
-                gl.vertex_attrib_pointer_f32(1, 4, glow::UNSIGNED_BYTE, true, stride, 8);
-                for i in 0..2 {
-                    gl.enable_vertex_attrib_array(i);
-                    gl.vertex_attrib_divisor(i, 1);
-                }
+                gl.vertex_attrib_pointer_i32(0, 4, glow::UNSIGNED_INT, stride, 0);
+                gl.enable_vertex_attrib_array(0);
+                gl.vertex_attrib_divisor(0, 1);
                 chunk.patches = Some((array, buffer, mesh.patches.len() as i32));
             }
             gl.bind_vertex_array(None);
@@ -382,6 +399,13 @@ pub struct Chunks<'a> {
     pub keys: &'a [Key],
     pub eye: DVec3,
     pub tint_lod: bool,
+    /// Draw the edges of cells.
+    pub edges: bool,
+    /// How far corners move to the surface, 0 to 1.
+    pub smooth: f32,
+    pub plants: bool,
+    /// Draw walls between LODs.
+    pub walls: bool,
 }
 
 /// What a frame shows: the uploaded mesh, or chunks if given.
@@ -418,7 +442,7 @@ impl Renderer {
             let patches = Program::new(
                 &gl,
                 &format!(
-                    "{header}#define PATCHES\n#define CELLS {CHUNK_CELLS}.0\n#define FINE {FINE}.0\n"
+                    "{header}#define PATCHES\n#define CELLS {CHUNK_CELLS}.0\n#define STEPS {STEPS}\n"
                 ),
             )?;
             let plants = Plants::new(&gl, &format!("{header}#define PLANTS\n"))?;
@@ -457,7 +481,7 @@ impl Renderer {
         unsafe { self.plants.upload(&self.gl, library) }
     }
 
-    /// Bytes of terrain meshes and patches on the GPU.
+    /// Bytes of terrain on the GPU.
     pub fn chunk_bytes(&self) -> usize {
         self.chunks.values().map(|c| c.bytes).sum()
     }
@@ -570,15 +594,11 @@ impl Renderer {
         };
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            for (buffers, placement, lod) in &placed {
-                if let Some((array, _, count)) = buffers.mesh {
-                    place(&self.program, *placement, *lod);
-                    gl.bind_vertex_array(Some(array));
-                    gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, 0);
-                    drawn.triangles += count as usize / 3;
-                }
-            }
             self.patches.start(gl, matrix, true);
+            let shown = |on: bool| if on { 1.0 } else { 0.0 };
+            gl.uniform_1_f32(self.patches.edges.as_ref(), shown(chunks.edges));
+            gl.uniform_1_f32(self.patches.walls.as_ref(), shown(chunks.walls));
+            gl.uniform_1_f32(self.patches.smoothness.as_ref(), chunks.smooth);
             for (buffers, placement, lod) in &placed {
                 if let Some((array, _, count)) = buffers.patches {
                     place(&self.patches, *placement, *lod);
@@ -587,6 +607,9 @@ impl Renderer {
                     drawn.triangles += 2 * count as usize;
                 }
             }
+        }
+        if !chunks.plants {
+            return drawn;
         }
         let plants = unsafe { self.plants.draw(gl, matrix, &visible) };
         drawn.triangles += plants.triangles;
@@ -693,12 +716,6 @@ impl Sink for Renderer {
         if let Some(old) = self.chunks.remove(&key) {
             // SAFETY: the objects are ours and no longer used.
             unsafe {
-                if let Some((array, buffers, _)) = old.mesh {
-                    self.gl.delete_vertex_array(array);
-                    for buffer in buffers {
-                        self.gl.delete_buffer(buffer);
-                    }
-                }
                 if let Some((array, buffer, _)) = old.patches {
                     self.gl.delete_vertex_array(array);
                     self.gl.delete_buffer(buffer);

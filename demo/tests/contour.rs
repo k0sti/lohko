@@ -15,6 +15,7 @@ fn view(max_lod: u8, detail: f32) -> View {
         detail,
         tint_lod: false,
         outlines: false,
+        smooth: 1.0,
     }
 }
 
@@ -224,4 +225,23 @@ fn coarse_cells_show_the_material_of_each_side() {
     };
     assert_eq!(color(127), PALETTE[3]);
     assert_eq!(color(-127), PALETTE[2]);
+}
+
+/// Without smoothing, all that is drawn are sides of cells, and they are closed.
+#[test]
+fn plain_voxels_have_only_level_and_upright_sides() {
+    for scene in [Scene::World, Scene::Shapes] {
+        let (tree, root) = scene.build(6);
+        for detail in [0.0, 6.0] {
+            let view = View {
+                smooth: 0.0,
+                ..view(6, detail)
+            };
+            let mesh = contour::build(&tree, root, &view);
+            assert_closed(&mesh, scene.name());
+            for v in &mesh.vertices {
+                assert_eq!(v.normal.iter().filter(|n| **n != 0).count(), 1);
+            }
+        }
+    }
 }

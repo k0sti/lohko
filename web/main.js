@@ -2,7 +2,7 @@ import init, { Demo } from "./pkg/atom_demo.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas");
-const controls = ["scene", "depth", "lod", "detail", "tint", "outlines"].map($);
+const controls = ["scene", "depth", "lod", "detail", "tint", "outlines", "smooth", "plants", "walls"].map($);
 
 function fail(error) {
   $("status").textContent = `Error: ${error}`;
@@ -18,11 +18,12 @@ try {
 }
 
 function apply() {
-  const [scene, depth, lod, detail, tint, outlines] = controls;
-  for (const range of [depth, lod]) range.nextElementSibling.value = range.value;
+  const [scene, depth, lod, detail, tint, outlines, smooth, plants, walls] = controls;
+  for (const range of [depth, lod, smooth]) range.nextElementSibling.value = range.value;
   detail.nextElementSibling.value = detail.value === "0" ? "all" : detail.value;
   document.body.classList.toggle("huge", scene.value === "huge");
   demo.set(scene.value, +depth.value, +lod.value, +detail.value, tint.checked, outlines.checked);
+  demo.set_view(+smooth.value, plants.checked, walls.checked);
 }
 controls.forEach((control) => control.addEventListener("input", apply));
 apply();
@@ -72,6 +73,10 @@ const held = new Set();
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input, select, button")) return;
   held.add(e.code);
+  if (e.code === "KeyV" && !e.repeat) {
+    $("smooth").value = +$("smooth").value > 0 ? 0 : 1;
+    apply();
+  }
   if (e.code === "Space") e.preventDefault();
 });
 addEventListener("keyup", (e) => held.delete(e.code));

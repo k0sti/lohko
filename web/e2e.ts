@@ -73,7 +73,14 @@ try {
   await page.click("#reset");
   check(await page.evaluate(() => (document.getElementById("param-subdivisions") as HTMLInputElement).value === "2"), "Reset");
 
-  type View = { scene: string; lod?: number; detail: number; tint?: boolean; look?: number[]; full?: boolean; set?: Record<string, number> };
+  type View = { scene: string; lod?: number; detail: number; tint?: boolean; look?: number[]; full?: boolean; set?: Record<string, number>; smooth?: number; edges?: boolean; bare?: boolean };
+  const smoothing = () => page.evaluate(() => (document.getElementById("smooth") as HTMLInputElement).value);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("KeyV");
+  const voxels = await smoothing();
+  await page.keyboard.press("KeyV");
+  check(voxels === "0" && (await smoothing()) === "1", "V switches between voxels and smooth");
+
   const views: View[] = [
     { scene: "world", detail: 96 },
     { scene: "terrain", detail: 0 },
@@ -81,6 +88,11 @@ try {
     { scene: "sierpinski", lod: 6, detail: 0 },
     { scene: "shapes", detail: 0 },
     { scene: "shapes", detail: 6, tint: true },
+    { scene: "shapes", detail: 0, smooth: 0, edges: true },
+    { scene: "huge", detail: 96, look: [1930000, 2300000, 2500, 0.3, -0.5], smooth: 0, bare: true },
+    { scene: "huge", detail: 96, look: [2193000, 2152000, 6, 2.6, -0.25], smooth: 0.5, edges: true },
+    { scene: "huge", detail: 48, look: [2160000, 2070000, 900, 0.3, -1.5], full: true, smooth: 0, bare: true },
+    { scene: "huge", detail: 48, look: [1930000, 2300000, 5000, 0.3, -1.5], full: true, smooth: 0, bare: true },
     { scene: "huge", detail: 96, look: [2100000, 2100000, 600, 0.6, -0.25] },
     { scene: "huge", detail: 96, look: [2193000, 2152000, 45, 0.6, -0.12] },
     { scene: "huge", detail: 96, look: [2214000, 2178000, 14, 1.6, -0.08] },
@@ -101,21 +113,23 @@ try {
       { scene: "huge", detail: 48, look: [2100000, 2100000, 5000, 0.3, -1.5], full: true, set },
     ]),
   ];
-  for (const { scene, lod = 7, detail, tint = false, look, full, set = {} } of views) {
+  for (const { scene, lod = 7, detail, tint = false, look, full, set = {}, smooth = 1, edges = false, bare = false } of views) {
     const file = join(output, "native.rgba");
     await run("--scene", scene, "--lod", `${lod}`, "--detail", `${detail}`, ...(tint ? ["--tint"] : []),
+      "--smooth", `${smooth}`, ...(edges ? ["--outlines"] : []), ...(bare ? ["--no-plants"] : []),
       ...(look ? ["--look", look.join(",")] : []), ...Object.entries(set).flatMap(([key, value]) => ["--set", `${key}=${value}`]), "--size", `${width}x${height}`, "--pixels", file);
     const expected = new Uint8Array(await Bun.file(file).arrayBuffer());
-    const base64 = await page.evaluate(([args, look, w, h, set]) => {
+    const base64 = await page.evaluate(([args, view, look, w, h, set]) => {
       const { demo } = (window as any).atom;
       demo.set(...args);
+      demo.set_view(...view);
       demo.reset_params();
       for (const [key, value] of Object.entries(set)) demo.set_param(key, value);
       if (look) demo.look(...look);
       let binary = "";
       for (const byte of demo.pixels(w, h)) binary += String.fromCharCode(byte);
       return btoa(binary);
-    }, [[scene, 7, lod, detail, tint, false], look, width, height, set] as const);
+    }, [[scene, 7, lod, detail, tint, edges], [smooth, !bare, true], look, width, height, set] as const);
     const actual = new Uint8Array(Buffer.from(base64, "base64"));
     let [different, open] = [0, 0];
     for (let i = 0; i < expected.length; i += 4) {
@@ -127,7 +141,7 @@ try {
     const share = different / pixels;
     check(
       actual.length === expected.length && share < TOLERANCE && (full ? open === 0 : open < pixels * 0.95),
-      `${scene} LOD ${lod} detail ${detail}${look ? ` at ${look}` : ""}${Object.keys(set).length ? ` ${JSON.stringify(set)}` : ""}: ${(share * 100).toFixed(3)}% of pixels differ, ${open} of ${pixels} open`,
+      `${scene} LOD ${lod} detail ${detail}${look ? ` at ${look}` : ""}${Object.keys(set).length ? ` ${JSON.stringify(set)}` : ""}${smooth < 1 ? ` smoothing ${smooth}` : ""}: ${(share * 100).toFixed(3)}% of pixels differ, ${open} of ${pixels} open`,
     );
   }
 

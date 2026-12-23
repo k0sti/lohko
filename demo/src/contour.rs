@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use atom::{Link, Node, Octree, settle};
+use atom::{Link, Octree, settle};
 use glam::DVec3;
 
 use crate::{
@@ -21,17 +21,52 @@ use crate::{
 };
 
 /// A cell that is drawn as a whole.
-struct Leaf {
-    link: Link,
+pub(crate) struct Leaf {
+    pub link: Link,
     /// Lowest corner and side, in units of the finest drawn cells.
-    min: [i32; 3],
-    size: i32,
-    lod: u8,
-    solid: bool,
-    /// Point, direction and weight of its surface, in the same units.
+    pub min: [i32; 3],
+    pub size: i32,
+    pub lod: u8,
+    pub solid: bool,
+    /// Point, direction and weight of its surface. The cell spans 0 to 1.
     plane: Option<([f64; 3], [f64; 3], f64)>,
     /// None for an empty cell.
-    material: Option<u16>,
+    pub material: Option<u16>,
+}
+
+impl Leaf {
+    pub const EMPTY: Self = Self {
+        link: Link::EMPTY,
+        min: [0; 3],
+        size: 1,
+        lod: 0,
+        solid: false,
+        plane: None,
+        material: None,
+    };
+
+    pub fn new(tree: &Octree, link: Link, min: [i32; 3], size: i32, lod: u8) -> Self {
+        let surface = tree.surface(link);
+        Self {
+            link,
+            min,
+            size,
+            lod,
+            solid: surface.map_or(link != Link::EMPTY, |s| s.is_solid()),
+            plane: surface.and_then(|s| {
+                // On a ridge, the flat cells beside it know better.
+                let square = |v: f64| v * v;
+                let weight = square(square(square(s.flatness())));
+                Some((s.point(), s.normal()?, weight))
+            }),
+            material: tree.material(link),
+        }
+    }
+
+    /// Does it have no surface inside?
+    pub fn is_plain(&self) -> bool {
+        self.plane.is_none()
+    }
 }
 
 /// Octree over the drawn cells.
@@ -91,24 +126,8 @@ impl Cut {
         }
         let size = self.size >> lod;
         let min = coord.map(|c| c as i32 * size);
-        let surface = tree.surface(link);
         self.places[place] = !(self.leaves.len() as u32);
-        self.leaves.push(Leaf {
-            link,
-            min,
-            size,
-            lod,
-            solid: surface.map_or(tree.node(link) != Node::Empty, |s| s.is_solid()),
-            plane: surface.and_then(|s| {
-                let point = s.point();
-                let at = [0, 1, 2].map(|a| min[a] as f64 + point[a] * size as f64);
-                // On a ridge, the flat cells beside it know better.
-                let square = |v: f64| v * v;
-                let weight = square(square(square(s.flatness())));
-                Some((at, s.normal()?, weight))
-            }),
-            material: tree.material(link),
-        });
+        self.leaves.push(Leaf::new(tree, link, min, size, lod));
     }
 
     /// The leaf that holds a finest cell.
@@ -152,94 +171,99 @@ impl Cut {
         }
         around
     }
+}
 
-    /// Does what a cell holds stop at its side toward a plain cell? Not if its
-    /// surface passes that side by.
-    fn ends(&self, cell: usize, plain: usize, axis: usize, side: i32) -> bool {
-        let (cell, plain) = (&self.leaves[cell], &self.leaves[plain]);
-        if plain.plane.is_some() {
-            return false;
-        }
-        let Some((point, normal, weight)) = cell.plane else {
-            return true;
-        };
-        // Its plane does not tell where a bent surface goes.
-        if weight < 0.5 {
-            return false;
-        }
-        let size = cell.size as f64;
-        // Height of the side over the surface: in its middle, and how much more
-        // or less in its corners.
-        let (mut height, mut reach) = (0.0, 0.0);
-        for a in 0..3 {
-            let mut at = cell.min[a] as f64 + size / 2.0;
-            if a == axis {
-                at = (cell.min[a] + side * cell.size) as f64;
-            } else {
-                reach += normal[a].abs() * size / 2.0;
-            }
-            height += normal[a] * (at - point[a]);
-        }
-        let past = if cell.solid {
-            reach - height
+/// Does what a cell holds stop at its side toward a plain cell? Not if its
+/// surface passes that side by. `side` is 1 for the upper side along `axis`.
+pub(crate) fn ends(cell: &Leaf, plain: &Leaf, axis: usize, side: i32) -> bool {
+    if plain.plane.is_some() {
+        return false;
+    }
+    let Some((point, normal, weight)) = cell.plane else {
+        return true;
+    };
+    // Its plane does not tell where a bent surface goes.
+    if weight < 0.5 {
+        return false;
+    }
+    // Height of the side over the surface: in its middle, and how much more or
+    // less in its corners.
+    let (mut height, mut reach) = (0.0, 0.0);
+    for a in 0..3 {
+        let mut at = 0.5;
+        if a == axis {
+            at = side as f64;
         } else {
-            reach + height
-        };
-        past > 0.3 * size
+            reach += normal[a].abs() / 2.0;
+        }
+        height += normal[a] * (at - point[a]);
     }
+    let past = if cell.solid {
+        reach - height
+    } else {
+        reach + height
+    };
+    past > 0.3
+}
 
-    /// Where a corner between solid and empty cells moves to.
-    fn place(&self, corner: [i32; 3], around: &[usize; 8]) -> [f64; 3] {
-        let start = corner.map(f64::from);
-        let mut planes = [([0.0; 3], [0.0; 3], 1.0); 20];
-        let mut count = 0;
-        let mut add = |point, normal, weight| {
-            planes[count] = (point, normal, weight);
-            count += 1;
-        };
-        // Where solid ends at the side between two cells, that side is surface.
-        // Elsewhere it is one of the steps along the surfaces inside them.
-        let mut stepped = [false; 8];
-        for axis in 0..3 {
-            for low in (0..8).filter(|i| i >> axis & 1 == 0) {
-                let high = low | 1 << axis;
-                let [a, b] = [around[low], around[high]];
-                let sa = self.solid(a);
-                if sa == self.solid(b) {
-                    continue;
-                }
-                // The world's edge is an end too, and stays straight.
-                let edge = a == OUTSIDE || b == OUTSIDE;
-                if edge || self.ends(a, b, axis, 1) || self.ends(b, a, axis, 0) {
-                    let mut normal = [0.0; 3];
-                    normal[axis] = if sa { 1.0 } else { -1.0 };
-                    add(start, normal, 1.0);
-                } else {
-                    (stepped[low], stepped[high]) = (true, true);
-                }
-            }
-        }
-        let mut reach = 0;
-        for (i, &leaf) in around.iter().enumerate() {
-            let Some(cell) = self.leaves.get(leaf) else {
+/// How far a corner between solid and empty cells moves, along axes that are
+/// `free`. `around` has the leaves in the eight directions from it. Equal
+/// surroundings give equal results anywhere.
+pub(crate) fn place(
+    leaves: &[Leaf],
+    corner: [i32; 3],
+    around: &[usize; 8],
+    free: [bool; 3],
+) -> [f64; 3] {
+    let mut planes = [([0.0; 3], [0.0; 3], 1.0); 20];
+    let mut count = 0;
+    let mut add = |point, normal, weight| {
+        planes[count] = (point, normal, weight);
+        count += 1;
+    };
+    let solid = |leaf: usize| leaves.get(leaf).is_some_and(|l| l.solid);
+    // Where solid ends at the side between two cells, that side is surface.
+    // Elsewhere it is one of the steps along the surfaces inside them.
+    let mut stepped = [false; 8];
+    for axis in 0..3 {
+        for low in (0..8).filter(|i| i >> axis & 1 == 0) {
+            let high = low | 1 << axis;
+            let [a, b] = [around[low], around[high]];
+            let sa = solid(a);
+            if a == b || sa == solid(b) {
                 continue;
-            };
-            reach = reach.max(cell.size);
-            let same = |j: usize| around[j] == leaf;
-            if let Some((point, normal, weight)) = cell.plane
-                && !(0..i).any(same)
-                && (i..8).any(|j| same(j) && stepped[j])
+            }
+            // The world's edge is an end too, and stays straight.
+            let edge = a == OUTSIDE || b == OUTSIDE;
+            if edge
+                || ends(&leaves[a], &leaves[b], axis, 1)
+                || ends(&leaves[b], &leaves[a], axis, 0)
             {
-                add(point, normal, weight);
+                let mut normal = [0.0; 3];
+                normal[axis] = if sa { 1.0 } else { -1.0 };
+                add([0.0; 3], normal, 1.0);
+            } else {
+                (stepped[low], stepped[high]) = (true, true);
             }
         }
-        let reach = reach as f64;
-        let moved = settle(start, &planes[..count]);
-        [0, 1, 2].map(|a| {
-            let v = moved[a].clamp(start[a] - reach, start[a] + reach);
-            v.clamp(0.0, self.size as f64)
-        })
     }
+    let mut reach = 0;
+    for (i, &leaf) in around.iter().enumerate() {
+        let Some(cell) = leaves.get(leaf) else {
+            continue;
+        };
+        reach = reach.max(cell.size);
+        let same = |j: usize| around[j] == leaf;
+        if let Some((point, normal, weight)) = cell.plane
+            && !(0..i).any(same)
+            && (i..8).any(|j| same(j) && stepped[j])
+        {
+            let from = |a: usize| (cell.min[a] - corner[a]) as f64 + point[a] * cell.size as f64;
+            add([0, 1, 2].map(from), normal, weight);
+        }
+    }
+    let reach = reach as f64;
+    settle([0.0; 3], &planes[..count], free).map(|v| v.clamp(-reach, reach))
 }
 
 fn child(coord: [u32; 3], i: usize) -> [u32; 3] {
@@ -251,7 +275,7 @@ struct Contour<'a> {
     cut: Cut,
     view: &'a View,
     /// Places of corners seen so far, and the size of the smallest cell there.
-    corners: HashMap<[i32; 3], (DVec3, i32), std::hash::BuildHasherDefault<Mix>>,
+    corners: HashMap<[i32; 3], (DVec3, i32), Quick>,
     mesh: Mesh,
     /// Corners of the polygon at hand.
     polygon: Vec<DVec3>,
@@ -394,7 +418,11 @@ impl Contour<'_> {
             .filter_map(|&l| self.cut.leaves.get(l))
             .map(|l| l.size);
         let smallest = sizes.min().unwrap_or(1);
-        let place = DVec3::from_array(self.cut.place(corner, &around));
+        let moved = place(&self.cut.leaves, corner, &around, [true; 3]);
+        let place = [0, 1, 2].map(|a| {
+            (corner[a] as f64 + moved[a] * self.view.smooth as f64).clamp(0.0, self.cut.size as f64)
+        });
+        let place = DVec3::from_array(place);
         self.corners.insert(corner, (place, smallest));
         (place, smallest)
     }
@@ -407,12 +435,11 @@ impl Contour<'_> {
             return lod_color(leaf.lod);
         }
         // Something that only stands on this side does not colour it.
-        let near = self.cut.leaves.get(empty).filter(|l| {
-            l.plane.is_some()
-                && !self
-                    .cut
-                    .ends(empty, solid, axis, if positive { 0 } else { 1 })
-        });
+        let near = self
+            .cut
+            .leaves
+            .get(empty)
+            .filter(|l| l.plane.is_some() && !ends(l, leaf, axis, !positive as i32));
         let material = near
             .and_then(|l| l.material)
             .or_else(|| self.tree.side_material(leaf.link, axis, positive));
@@ -470,9 +497,11 @@ impl Contour<'_> {
     }
 }
 
-/// A quick hash for corners.
+/// A quick hash for short keys made of small numbers.
 #[derive(Default)]
-struct Mix(u64);
+pub(crate) struct Mix(u64);
+
+pub(crate) type Quick = std::hash::BuildHasherDefault<Mix>;
 
 impl std::hash::Hasher for Mix {
     fn finish(&self) -> u64 {
@@ -480,11 +509,26 @@ impl std::hash::Hasher for Mix {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        for part in bytes.chunks(4) {
-            let mut word = [0; 4];
+        for part in bytes.chunks(8) {
+            let mut word = [0; 8];
             word[..part.len()].copy_from_slice(part);
-            let value = u32::from_le_bytes(word) as u64;
-            self.0 = (self.0.rotate_left(21) ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            self.write_u64(u64::from_le_bytes(word));
         }
+    }
+
+    fn write_u16(&mut self, value: u16) {
+        self.write_u64(value.into());
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_u64(value.into());
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(21) ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     }
 }

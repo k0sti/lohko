@@ -96,6 +96,7 @@ fn view(detail: f32) -> View {
         detail,
         tint_lod: false,
         outlines: false,
+        smooth: 1.0,
     }
 }
 

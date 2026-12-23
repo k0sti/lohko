@@ -49,6 +49,17 @@ impl Demo {
         Ok(())
     }
 
+    /// `smooth` is 0 for plain voxels to 1 for dual contouring. The others are
+    /// for the huge scene.
+    pub fn set_view(&mut self, smooth: f32, plants: bool, walls: bool) {
+        self.0.set(Settings {
+            smooth,
+            plants,
+            walls,
+            ..self.0.settings()
+        });
+    }
+
     /// The parameters of the huge terrain with their limits, as JSON.
     pub fn params() -> String {
         params::json()

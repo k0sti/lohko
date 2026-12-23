@@ -396,7 +396,7 @@ impl Hash for Shared {
 
 /// A quick hash for addresses and small numbers.
 #[derive(Default)]
-pub(crate) struct Mix(u64);
+struct Mix(u64);
 
 impl Hasher for Mix {
     fn finish(&self) -> u64 {

@@ -1,11 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use atom::Octree;
 use atom_demo::{
+    chunk::{Mesher, Outside},
     landscape::Terrain,
-    mesh::{Mesh, Surroundings, View},
+    mesh::Mesh,
     params::Params,
-    scene,
-    terrain::{CHUNK_CELLS, Column, Covered, DEPTH, METRE, SEA, SEA_METRES, Shapes, cell_size},
+    patch::Patch,
+    terrain::{Column, DEPTH, Ground, METRE, SEA, SEA_METRES, cell_size},
     world::{Key, Sink, World, distance},
 };
 use glam::{DVec3, Vec3};
@@ -13,21 +15,16 @@ use glam::{DVec3, Vec3};
 #[derive(Default)]
 struct Meshes(HashMap<Key, (u64, f64)>);
 
-/// Everything drawn, patches included.
-fn triangles(mesh: &Mesh) -> impl Iterator<Item = [DVec3; 3]> {
-    let point = |i: u32| mesh.vertices[i as usize].position;
-    let cut = mesh
-        .indices
-        .chunks(3)
-        .map(move |t| [0, 1, 2].map(|i| point(t[i])));
-    let patches = mesh.patches.iter().flat_map(|p| p.triangles());
-    cut.chain(patches)
+fn triangles(patches: &[Patch]) -> impl Iterator<Item = [DVec3; 3]> {
+    patches
+        .iter()
+        .flat_map(|p| p.triangles())
         .map(|t| t.map(|p| Vec3::from_array(p).as_dvec3()))
 }
 
 /// Area seen from above less that seen from below, where the root has 1.
-fn upward(mesh: &Mesh) -> f64 {
-    triangles(mesh)
+fn upward(patches: &[Patch]) -> f64 {
+    triangles(patches)
         .map(|[a, b, c]| (b - a).cross(c - a).y / 2.0)
         .sum()
 }
@@ -36,7 +33,7 @@ impl Sink for Meshes {
     fn insert(&mut self, key: Key, mesh: &Mesh) {
         assert!(
             self.0
-                .insert(key, (mesh.checksum(), upward(mesh)))
+                .insert(key, (mesh.checksum(), upward(&mesh.patches)))
                 .is_none(),
             "{key:?} loaded twice"
         );
@@ -171,6 +168,17 @@ fn streaming_never_leaves_holes_and_ends_complete() {
     }
 }
 
+/// Distinct nodes that the world uses.
+fn nodes(world: &World) -> usize {
+    let (mut seen, mut open) = (HashSet::new(), vec![world.root()]);
+    while let Some(link) = open.pop() {
+        if seen.insert(link.index()) {
+            open.extend(world.ground.tree.children(link).into_iter().flatten());
+        }
+    }
+    seen.len()
+}
+
 #[test]
 fn leaving_frees_chunks_and_cells() {
     let mut world = World::new(&Params::default());
@@ -178,11 +186,7 @@ fn leaving_frees_chunks_and_cells() {
     let mut visit = |world: &mut World, x: f64, z: f64| {
         let eye = eye(world, x, z, 50.0);
         world.update(eye, 40.0, f64::INFINITY, &mut meshes);
-        (
-            world.stats.chunks,
-            scene::count(world.root()),
-            meshes.0.len(),
-        )
+        (world.stats.chunks, nodes(world), meshes.0.len())
     };
     let first = visit(&mut world, 2_100_000.0, 2_100_000.0);
     for i in 1..6 {
@@ -193,153 +197,202 @@ fn leaving_frees_chunks_and_cells() {
     assert_eq!(back.2, first.2);
     // Cells split on the way to other chunks may remain.
     assert!(back.1 < first.1 * 11 / 10, "{first:?} {back:?}");
+    // Nodes no longer used are dropped before they are many more than the rest.
+    let stored = world.ground.tree.len();
+    assert!(stored < 200_000 + 3 * back.1, "{stored} for {}", back.1);
 }
 
-/// Seen from above, the sloped surface of a chunk column covers it exactly once:
-/// cells on top of each other neither leave gaps nor repeat faces.
+/// Surface alone, or with walls and lids.
+struct Seams<'a>(&'a Column, bool);
+
+impl Outside for Seams<'_> {
+    fn color(&self, [x, z]: [i32; 2], material: u16) -> [u8; 3] {
+        self.0.color(x, z, material)
+    }
+    fn lid(&self, _: [i32; 2]) -> bool {
+        self.1
+    }
+    fn walls(&self) -> i32 {
+        self.0.walls
+    }
+}
+
+fn chunk(
+    ground: &mut Ground,
+    mesher: &mut Mesher,
+    column: &Column,
+    bottom: i32,
+    lids: bool,
+) -> Vec<Patch> {
+    let node = column.build(ground, bottom);
+    mesher.clear();
+    mesher.put(&ground.tree, node, [0; 3], 32);
+    column.margin(ground, bottom, mesher);
+    mesher.build(&ground.tree, &Seams(column, lids))
+}
+
+/// LOD and place of random columns, and the bottoms of their chunks with surface.
+fn columns(
+    terrain: &Terrain,
+    count: usize,
+    mut visit: impl FnMut(u8, [u32; 2], &Column, Vec<i32>),
+) {
+    let mut random = random();
+    for _ in 0..count {
+        let lod = 6 + random(14) as u8;
+        let place = [random((1 << lod) - 1), random((1 << lod) - 1)];
+        let column = Column::new(terrain, lod, place[0], place[1]);
+        let size = cell_size(lod);
+        let (lo, hi) = column.range();
+        // A cell's surface may end up a cell from it.
+        let [lo, hi] = [lo - column.step, hi + column.step].map(|v| v.div_euclid(size));
+        let bottoms = (lo..=hi).map(|y| y * size).collect();
+        visit(lod, place, &column, bottoms);
+    }
+}
+
+/// Chunks on top of each other show their column exactly once from above, and
+/// the surface is where the generator has it.
 #[test]
 fn surface_covers_each_column_once() {
-    struct Buried<'a>(&'a Column, i32);
-    impl Surroundings for Buried<'_> {
-        fn hidden(&self, [x, y, z]: [u32; 3], lod: u8, direction: usize) -> bool {
-            let cells = CHUNK_CELLS >> lod;
-            let top = self.1 + ((y + 1) * cells) as i32 * self.0.step;
-            let ([i, j], n) = ([x, z].map(|c| (c * cells) as i32), cells as i32);
-            // Only level ground at the chunk's top is open.
-            direction != 3
-                || [(0, 0), (1, 0), (0, 1), (1, 1)]
-                    .iter()
-                    .any(|(a, b)| self.0.is_above(i + a * n, j + b * n, top))
-        }
-    }
     let terrain = Terrain::new(&Params::default());
-    let mut shapes = Shapes::default();
-    let mut random = random();
-    let (mut sloped, mut triangles) = (0, 0);
-    for _ in 0..150 {
-        let lod = 6 + random(14) as u8;
-        let (x, z) = (random(1 << lod), random(1 << lod));
-        let column = Column::new(&terrain, lod, x, z);
-        let size = cell_size(lod);
-        let (lo, hi) = column.range();
+    let (mut ground, mut mesher) = (Ground::default(), Mesher::default());
+    let (mut sloped, mut count) = (0, 0);
+    columns(&terrain, 150, |lod, place, column, bottoms| {
         let mut area = 0.0;
-        for y in (lo - 1).div_euclid(size)..=(hi + 64).div_euclid(size) {
-            let mut root = atom::Cell::default();
-            column.refine(&mut shapes, &mut root, [x, y as u32, z], lod);
-            let view = View {
-                eye: glam::Vec3::ZERO,
-                max_lod: 5,
-                detail: 0.0,
-                tint_lod: false,
-                outlines: false,
-            };
-            let mesh = Mesh::build_within(&root, &view, &Buried(&column, y * size));
-            area += upward(&mesh);
-            // Lids at the chunk's top are for seams between LODs.
-            for t in mesh.indices.chunks(3) {
-                let [a, b, c] =
-                    [0, 1, 2].map(|i| Vec3::from_array(mesh.vertices[t[i] as usize].position));
-                let [i, j] = [0, 2].map(|axis| ((a + b + c)[axis] / 3.0 * 32.0).min(31.0) as i32);
-                let corners = [(0, 0), (1, 0), (0, 1), (1, 1)];
-                let above = corners
-                    .iter()
-                    .any(|(u, v)| column.is_above(i + u, j + v, (y + 1) * size));
-                if [a, b, c].iter().all(|p| p.y == 1.0) && above {
-                    area -= (b - a).cross(c - a).as_dvec3().y / 2.0;
+        for bottom in bottoms {
+            let mut patches = chunk(&mut ground, &mut mesher, column, bottom, false);
+            patches.retain(|p| !p.is_wall());
+            area += upward(&patches);
+            for t in triangles(&patches) {
+                let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+                count += 1;
+                sloped += (n.y > 0.1 && n.y < 0.999) as usize;
+                for p in t {
+                    // Above the lowest and below the highest ground nearby.
+                    let [i, j] = [p.x, p.z].map(|v| (v * 32.0) as i32);
+                    let near = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|k| {
+                        let at = |v: i32, d: i32| (v + d - 1).clamp(-1, 33);
+                        column.surface(at(i, k % 3 + (k % 3) / 2), at(j, k / 3 + k / 6))
+                    });
+                    let height = bottom as f64 + p.y * 32.0 * column.step as f64;
+                    let [lo, hi] = [near.iter().min(), near.iter().max()].map(|v| *v.unwrap());
+                    let slack = 1.0 * column.step as f64 + 1.0;
+                    assert!(
+                        height > lo as f64 - slack && height < hi as f64 + slack,
+                        "LOD {lod} {place:?}: {height} outside {lo} to {hi}"
+                    );
                 }
             }
-            if lo <= SEA {
-                continue;
-            }
-            triangles += mesh.triangles();
-            sloped += mesh
-                .vertices
-                .iter()
-                .filter(|v| v.normal[1].abs() < 126 && v.normal[1] != 0)
-                .count()
-                / 3;
         }
-        assert!((area - 1.0).abs() < 1e-3, "LOD {lod} {x},{z}: {}", area);
-    }
+        assert!((area - 1.0).abs() < 1e-3, "LOD {lod} {place:?}: {area}");
+    });
     assert!(
-        sloped * 3 > triangles,
-        "{sloped} of {triangles} triangles are sloped"
+        sloped * 2 > count,
+        "{sloped} of {count} triangles are sloped"
     );
 }
 
-/// Patches and the mesh left beside them show the same surface as cells alone.
+/// Eight chunks of one LOD, or as many as have surface, make one closed surface
+/// without walls: every edge inside has a triangle on each side.
 #[test]
-fn patches_match_the_cells() {
-    /// Without walls and the seams' lids.
-    struct Open<'a>(Option<&'a Covered>);
-    impl Surroundings for Open<'_> {
-        fn hidden(&self, _: [u32; 3], _: u8, direction: usize) -> bool {
-            direction != 3
-        }
-        fn covered(&self, coord: [u32; 3], lod: u8) -> bool {
-            self.0.is_some_and(|c| c.contains(coord, lod))
-        }
-    }
-    /// Per square: area from above, and its moments, which tell heights and
-    /// slopes apart.
-    fn squares(mesh: &Mesh) -> Vec<[f64; 4]> {
-        let mut squares = vec![[0.0; 4]; 1024];
-        for [a, b, c] in triangles(mesh) {
-            let area = (b - a).cross(c - a).y / 2.0;
-            let middle = (a + b + c) / 3.0;
-            if area.abs() < 1e-12 {
-                continue;
-            }
-            let square = (middle.z * 32.0) as usize * 32 + (middle.x * 32.0) as usize;
-            let squared = a.y * a.y + b.y * b.y + c.y * c.y + 9.0 * middle.y * middle.y;
-            for (sum, v) in
-                squares[square]
-                    .iter_mut()
-                    .zip([1.0, middle.y, middle.x * middle.y, squared / 12.0])
-            {
-                *sum += area * v * 1024.0;
-            }
-        }
-        squares
-    }
+fn chunks_of_one_lod_join_exactly() {
     let terrain = Terrain::new(&Params::default());
-    let mut shapes = Shapes::default();
-    let mut random = random();
-    let (mut patches, mut left) = (0, 0);
-    for _ in 0..150 {
-        let lod = 6 + random(14) as u8;
-        let (x, z) = (random(1 << lod), random(1 << lod));
-        let column = Column::new(&terrain, lod, x, z);
+    let (mut ground, mut mesher) = (Ground::default(), Mesher::default());
+    let mut inside = 0;
+    columns(&terrain, 40, |lod, [x, z], first, _| {
+        let mut edges: HashMap<[[i32; 3]; 2], i32> = HashMap::new();
         let size = cell_size(lod);
-        let (lo, hi) = column.range();
-        for y in (lo - 1).div_euclid(size)..=hi.div_euclid(size) {
-            let mut root = atom::Cell::default();
-            column.refine(&mut shapes, &mut root, [x, y as u32, z], lod);
-            let view = View {
-                eye: Vec3::ZERO,
-                max_lod: 5,
-                detail: 0.0,
-                tint_lod: false,
-                outlines: false,
-            };
-            let cells = Mesh::build_within(&root, &view, &Open(None));
-            let (made, covered) = column.patches(y * size);
-            let mut mixed = Mesh::build_within(&root, &view, &Open(Some(&covered)));
-            left += mixed.triangles();
-            mixed.patches = made;
-            patches += mixed.patches.len();
-            for (i, (a, b)) in squares(&cells).iter().zip(squares(&mixed)).enumerate() {
-                assert!(
-                    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-3),
-                    "LOD {lod} {x},{y},{z}, square {i}: {a:?} {b:?}"
-                );
+        let base = first.range().0.div_euclid(size) - 2;
+        for n in 0..4 {
+            let (dx, dz) = (n % 2, n / 2);
+            let column = Column::new(&terrain, lod, x + dx, z + dz);
+            let (lo, hi) = column.range();
+            let [lo, hi] = [lo - column.step, hi + column.step].map(|v| v.div_euclid(size));
+            for y in lo..=hi {
+                let mut patches = chunk(&mut ground, &mut mesher, &column, y * size, false);
+                patches.retain(|p| !p.is_wall());
+                let place = [dx as i32, y - base, dz as i32];
+                for t in patches.iter().flat_map(|p| p.triangles()) {
+                    let t = t.map(|p| [0, 1, 2].map(|a| (p[a] * 2048.0) as i32 + place[a] * 2048));
+                    for i in 0..3 {
+                        let (a, b) = (t[i], t[(i + 1) % 3]);
+                        if a != b {
+                            let (key, sign) = if a < b { ([a, b], 1) } else { ([b, a], -1) };
+                            *edges.entry(key).or_default() += sign;
+                        }
+                    }
+                }
             }
         }
+        // Slivers without area are left out, so follow edges by position: what
+        // is open at a point must cancel.
+        let mut points: HashMap<[i32; 3], i32> = HashMap::new();
+        let mut open = 0;
+        for ([a, b], count) in &edges {
+            let outer = |axis: usize| a[axis] == b[axis] && (a[axis] == 0 || a[axis] == 4096);
+            if *count != 0 && !outer(0) && !outer(2) {
+                open += 1;
+                *points.entry(*a).or_default() += count;
+                *points.entry(*b).or_default() -= count;
+            }
+        }
+        inside += edges.len();
+        assert!(
+            open * 100 <= edges.len(),
+            "LOD {lod} {x},{z}: {open} of {}",
+            edges.len()
+        );
+        let loose = points.values().filter(|v| **v != 0).count();
+        assert_eq!(loose, 0, "LOD {lod} {x},{z}: {open} of {}", edges.len());
+    });
+    assert!(inside > 100_000);
+}
+
+/// Walls stand on the chunk's sides, face away from it and reach down.
+#[test]
+fn walls_close_the_sides() {
+    let terrain = Terrain::new(&Params::default());
+    let (mut ground, mut mesher) = (Ground::default(), Mesher::default());
+    let mut walls = 0;
+    columns(&terrain, 60, |_, _, column, bottoms| {
+        for bottom in bottoms {
+            let patches = chunk(&mut ground, &mut mesher, column, bottom, true);
+            for patch in patches.iter().filter(|p| p.is_wall()) {
+                walls += 1;
+                for t in triangles(std::slice::from_ref(patch)) {
+                    let n = (t[1] - t[0]).cross(t[2] - t[0]);
+                    let axis = if n.x != 0.0 { 0 } else { 2 };
+                    let side = t[0][axis];
+                    assert!(side == 0.0 || side == 1.0);
+                    assert!(t.iter().all(|p| p[axis] == side));
+                    assert!(n[axis] * (side - 0.5) > 0.0, "{t:?}");
+                }
+            }
+        }
+    });
+    assert!(walls > 60 * 128, "{walls}");
+}
+
+/// The tree alone holds the terrain: what is solid does not depend on how it is
+/// drawn.
+#[test]
+fn the_tree_knows_the_ground() {
+    let mut world = World::new(&Params::default());
+    let eye = eye(&world, 2_100_000.0, 2_100_000.0, 20.0);
+    world.update(eye, 40.0, f64::INFINITY, &mut Meshes::default());
+    let tree: &Octree = &world.ground.tree;
+    let mut random = random();
+    for _ in 0..300 {
+        let at = [0, 2].map(|a| eye[a] + random(4000) as f64 / 100.0 - 20.0);
+        let height = world.terrain.height(at[0], at[1], 0.25).max(SEA_METRES);
+        for (off, solid) in [(-1.0, true), (1.0, false)] {
+            let place = [at[0], height + off, at[1]].map(|v| (v * METRE as f64) as u64);
+            let address = atom::Address::from_grid(place, DEPTH).unwrap();
+            let node = tree.get(world.root(), &address);
+            assert_eq!(tree.material(node).is_some(), solid, "{place:?} {off}");
+        }
     }
-    assert!(
-        patches > 10 * left,
-        "{patches} patches, {left} triangles left"
-    );
 }
 
 /// Plants stand on the drawn surface, and coarser chunks show some of the
@@ -358,7 +411,7 @@ fn plants_stand_on_the_ground_at_every_lod() {
         for plant in &column.plants {
             let [px, height, pz] = plant.instance.position;
             assert!((0.0..size).contains(&px) && (0.0..size).contains(&pz));
-            assert!(cells(height) >= lo - 1 && cells(height) <= hi);
+            assert!(cells(height) >= lo - column.step && cells(height) <= hi + column.step);
         }
         let place = |p: &atom_demo::plants::Plant| {
             let [px, _, pz] = p.instance.position;
@@ -366,7 +419,7 @@ fn plants_stand_on_the_ground_at_every_lod() {
         };
         column.plants.iter().map(place).collect::<Vec<_>>()
     };
-    let fine: std::collections::HashSet<_> = (0..64)
+    let fine: HashSet<_> = (0..64)
         .flat_map(|n| positions(17, x * 8 + n % 8, z * 8 + n / 8))
         .collect();
     for place in positions(14, x, z) {

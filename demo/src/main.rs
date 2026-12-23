@@ -54,7 +54,10 @@ ATOM demo. Without options, opens a window.
   --detail N          split cells nearer than N cell sizes; 0 = all (default 96)
   --set KEY=VALUE     change a parameter of the huge scene; may repeat
   --tint              colour by LOD
-  --outlines          outline cells
+  --outlines          show the edges of cells
+  --smooth N          0 for plain voxels to 1 for dual contouring (default 1)
+  --no-plants         hide plants
+  --no-walls          hide the walls between LODs
   --look X,Z,ABOVE,YAW,PITCH   place the camera of the huge scene
   --screenshot FILE   write a PNG and exit
   --pixels FILE       write raw RGBA rows and exit
@@ -63,8 +66,8 @@ ATOM demo. Without options, opens a window.
   --bench-cpu         run those that need no display and exit
   --json FILE         also write benchmark results as JSON
 
-Keys: 1-5 scene, Up/Down LOD, Left/Right detail, T tint, O outlines,
-R spin, Esc quit. Drag turns, wheel zooms. In the huge scene WASD flies,
+Keys: 1-5 scene, Up/Down LOD, Left/Right detail, T tint, O cell edges,
+V voxels or smooth, P plants, L walls between LODs, R spin, Esc quit. Drag turns, wheel zooms. In the huge scene WASD flies,
 Space and C go up and down, Shift is faster; speed grows with altitude.
 F1 hides or shows the debug panel, G goes to the ground.";
 
@@ -118,6 +121,9 @@ F1 hides or shows the debug panel, G goes to the ground.";
                     }
                     "--tint" => options.settings.tint_lod = true,
                     "--outlines" => options.settings.outlines = true,
+                    "--smooth" => options.settings.smooth = value()?.parse()?,
+                    "--no-plants" => options.settings.plants = false,
+                    "--no-walls" => options.settings.walls = false,
                     "--screenshot" => options.screenshot = Some(value()?.into()),
                     "--pixels" => options.pixels = Some(value()?.into()),
                     "--size" => {
@@ -345,6 +351,9 @@ F1 hides or shows the debug panel, G goes to the ground.";
                 KeyCode::ArrowLeft => s.detail = (s.detail - 8.0).max(0.0),
                 KeyCode::KeyT => s.tint_lod = !s.tint_lod,
                 KeyCode::KeyO => s.outlines = !s.outlines,
+                KeyCode::KeyV => s.smooth = if s.smooth > 0.0 { 0.0 } else { 1.0 },
+                KeyCode::KeyP => s.plants = !s.plants,
+                KeyCode::KeyL => s.walls = !s.walls,
                 KeyCode::KeyR => self.spin = !self.spin,
                 KeyCode::KeyG => state.app.land(),
                 KeyCode::F1 => {

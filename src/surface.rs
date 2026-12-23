@@ -9,6 +9,8 @@ const STEPS: f64 = 254.0;
 const AREA_STEPS: f64 = 64.0;
 /// Rounds of moving a point toward its planes.
 const ROUNDS: usize = 8;
+/// Steps shorter than this are the last.
+const CLOSE: f64 = 1e-3;
 
 /// The surface through a cell as a point on it and the direction out of the
 /// solid, with what is needed to combine eight of them into a coarser one.
@@ -52,13 +54,16 @@ pub(crate) fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
 }
 
 /// Move `x` toward all planes at once, each given by a point, a unit normal and
-/// a weight. It ends where they meet, or on them as near as they allow.
-pub fn settle(x: [f64; 3], planes: &[([f64; 3], [f64; 3], f64)]) -> [f64; 3] {
+/// a weight. It ends where they meet, or on them as near as they allow. It
+/// moves only along axes that are `free`.
+pub fn settle(x: [f64; 3], planes: &[([f64; 3], [f64; 3], f64)], free: [bool; 3]) -> [f64; 3] {
     // Every round moves by the weighted mean of the ways to the planes. Summed
-    // up front, that is `toward - turn * moved`.
+    // up front, that is `toward - turn * moved`, over the total weight.
     let (mut total, mut toward, mut turn) = (0.0, [0.0; 3], [[0.0; 3]; 3]);
     for (point, normal, weight) in planes {
-        total += weight;
+        // As if the planes were lines in what is left to move in.
+        let within = [0, 1, 2].map(|a| if free[a] { normal[a] } else { 0.0 });
+        total += weight * dot(within, within);
         let away = dot(*normal, [0, 1, 2].map(|a| point[a] - x[a])) * weight;
         for a in 0..3 {
             toward[a] += away * normal[a];
@@ -67,14 +72,21 @@ pub fn settle(x: [f64; 3], planes: &[([f64; 3], [f64; 3], f64)]) -> [f64; 3] {
             }
         }
     }
-    if total <= 0.0 || toward == [0.0; 3] {
+    for a in (0..3).filter(|a| !free[*a]) {
+        (toward[a], turn[a]) = (0.0, [0.0; 3]);
+    }
+    if total <= 1e-9 || toward == [0.0; 3] {
         return x;
     }
     let mut moved = [0.0; 3];
     for _ in 0..ROUNDS {
-        let step = turn.map(|row| dot(row, moved));
+        let back = turn.map(|row| dot(row, moved));
+        let step = [0, 1, 2].map(|a| (toward[a] - back[a]) / total);
         for a in 0..3 {
-            moved[a] += (toward[a] - step[a]) / total;
+            moved[a] += step[a];
+        }
+        if dot(step, step) < CLOSE * CLOSE {
+            break;
         }
     }
     [0, 1, 2].map(|a| x[a] + moved[a])
@@ -105,6 +117,14 @@ impl Surface {
     pub fn flatness(&self) -> f64 {
         let n = self.normal.map(|v| v as f64 / 127.0);
         dot(n, n).sqrt().min(1.0)
+    }
+
+    /// All of it, for hashing.
+    pub(crate) fn words(&self) -> [u64; 2] {
+        let [x, y, z] = self.point;
+        let [a, b, c] = self.normal.map(|n| n as u8);
+        let low = u64::from_le_bytes([x, y, z, a, b, c, self.area, self.fill]);
+        [low, self.material as u64]
     }
 
     pub(crate) fn turned(self, by: Transform) -> Self {
@@ -207,7 +227,7 @@ impl Surface {
             for (plane, p) in planes.iter_mut().zip(pieces) {
                 *plane = (p.point, unit(p.normal).unwrap_or([0.0; 3]), p.area);
             }
-            settle(middle, &planes[..pieces.len().min(MOST_PIECES)])
+            settle(middle, &planes[..pieces.len().min(MOST_PIECES)], [true; 3])
         } else {
             middle
         };

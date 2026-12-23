@@ -303,3 +303,58 @@ fn slivers_do_not_fill_their_cell() {
     let node = tree.branch([node, solid, node, node, node, node, node, node]);
     assert!((tree.surface(node).unwrap().fill() - 0.125).abs() < 0.01);
 }
+
+#[test]
+fn sweeping_keeps_only_what_is_used() {
+    let mut tree = Octree::new(Symmetry::All);
+    let mut random = random();
+    let (slope, solid) = (slope(&mut tree), tree.solid(2));
+    let mut root = tree.convex(&[([2, 3, 1], 3)], 1);
+    for _ in 0..300 {
+        let place = [0; 3].map(|_| random(16) as u64);
+        let node = [slope, solid, Link::EMPTY][random(3) as usize];
+        root = tree.set(root, &Address::from_grid(place, 4).unwrap(), node);
+    }
+    let mut before = Vec::new();
+    cells(&tree, root, 6, &mut before);
+    let look = tree.surface(root);
+    let old = tree.len();
+    let mut roots = [root, slope];
+    tree.sweep(&mut roots);
+    let [root, slope] = roots;
+    assert!(tree.len() * 2 < old, "{} of {old}", tree.len());
+    assert_eq!(tree.surface(root), look);
+    let mut after = Vec::new();
+    cells(&tree, root, 6, &mut after);
+    // Links have moved, so compare what does not hold any.
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert!(a == b || matches!((a, b), (Node::Branch(_), Node::Branch(_))));
+    }
+    // Everything kept is still found, and nothing else is left.
+    let count = tree.len();
+    let children = tree.children(root).unwrap();
+    assert_eq!(tree.branch(children), root);
+    assert_eq!(self::slope(&mut tree), slope);
+    assert_eq!(tree.len(), count);
+    tree.sweep(&mut roots);
+    assert_eq!(roots, [root, slope]);
+    assert_eq!(tree.len(), count);
+    tree.sweep(&mut []);
+    assert_eq!(tree.len(), 1);
+}
+
+#[test]
+fn truncated_trees_look_the_same_from_afar() {
+    let mut tree = Octree::new(Symmetry::None);
+    let slope = tree.convex(&[([1, 2, 0], 2)], 1);
+    let solid = tree.solid(2);
+    let node = tree.branch([solid, slope, solid, slope, Link::EMPTY, slope, solid, solid]);
+    let short = tree.truncate(node, 2);
+    let mut leaves = Vec::new();
+    cells(&tree, short, 3, &mut leaves);
+    assert!(leaves.iter().all(|n| !matches!(n, Node::Branch(_))));
+    let [a, b] = [node, short].map(|n| tree.surface(n).unwrap());
+    assert!((a.fill() - b.fill()).abs() < 0.01);
+    assert_eq!(tree.truncate(solid, 0), solid);
+}
