@@ -63,6 +63,12 @@ this one, from the same places, and measures both, on a phone too:
     just build-web
     cd web && bun compare.ts ~/work/kota/vendor/world-runtime some.world
 
+## In Kota
+
+`kota/` is a browser worker that Kota's world-app page can start in place of its own
+renderer: the same messages, and the same camera. `just build-kota` makes the bundle
+that Kota pins, in `dist/kota`.
+
 ## Demo
 
     just demo          # native window, OpenGL 3.3

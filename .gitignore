@@ -2,3 +2,5 @@
 /output
 /web/pkg
 node_modules
+/dist
+/kota/pkg

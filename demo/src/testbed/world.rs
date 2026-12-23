@@ -177,6 +177,7 @@ impl Sink for Volumes {
 pub fn glass() -> Outcome {
     let (mut stored, size) = Stored::from_io(HUT)?;
     equal!((size, stored.finest), (8.0, 1));
+    equal!(stored.bounds(), [[0; 3], [64, 26, 64]]);
     ensure!(stored.root != Link::EMPTY && stored.clear != Link::EMPTY);
     let (mut stream, mut volumes) = (Stream::new(size), Volumes::default());
     stream.update(&mut stored, DVec3::ZERO, 1e9, None, &mut volumes);
