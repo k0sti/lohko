@@ -244,6 +244,7 @@ pub fn stored_worlds() -> Outcome {
         let mut stored = Stored {
             tree,
             root,
+            clear: Link::EMPTY,
             palette: PALETTE.to_vec(),
             finest: DEPTH - CHUNK_LEVELS,
         };

@@ -1,19 +1,23 @@
 //! Advanced Terrain Optimized Model. Addresses descend from a single root cube.
 
+mod io;
 mod name;
 mod octree;
 mod pack;
 mod place;
 mod ray;
+mod sha;
 mod space;
 mod surface;
 mod transform;
 
+pub use io::IoWorld;
 pub use name::{Id, Name, Names};
 pub use octree::{Link, Node, Octree, Part, Placed, Plane};
 pub use pack::Broken;
 pub use place::{MOST, Paste};
 pub use ray::{Hit, Ray};
+pub use sha::sha256;
 pub use space::{Frame, Instance, Limb, Model, Pose, World};
 pub use surface::{Surface, settle};
 pub use transform::{Symmetry, Transform};

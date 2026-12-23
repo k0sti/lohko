@@ -421,6 +421,19 @@ impl Octree {
         self.rebuilt(link, to, &mut |_, _| None)
     }
 
+    /// `link` with nothing but these materials. A node that contains itself looks as
+    /// before from afar.
+    pub fn only(&mut self, link: Link, keep: &dyn Fn(u16) -> bool) -> Link {
+        self.rebuilt(link, &mut |m| m, &mut |_, node| {
+            let material = match node {
+                Node::Solid(material) | Node::Remote { material, .. } => material,
+                Node::Cut(surface) => surface.material,
+                _ => return None,
+            };
+            (!keep(material)).then_some(Link::EMPTY)
+        })
+    }
+
     /// The nodes under `link` that are stored elsewhere, each once.
     pub fn missing(&self, link: Link) -> Vec<(crate::Id, Link)> {
         let groups = self.groups(link);

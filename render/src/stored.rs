@@ -1,11 +1,11 @@
 //! An octree in memory as a source of chunks: any one, such as a world from a file.
 
-use atom::{Link, Node, Octree};
+use atom::{IoWorld, Link, Node, Octree, Symmetry};
 
 use crate::{
     chunk::{MARGIN, Mesher, Outside, Solid},
-    mesh::{self, Mesh},
-    patch::{CHUNK_CELLS, CHUNK_LEVELS},
+    mesh,
+    patch::{self, CHUNK_CELLS, CHUNK_LEVELS},
     stream::{Key, Loaded, Source, address},
 };
 
@@ -17,10 +17,55 @@ const WALL: i32 = 3;
 pub struct Stored {
     pub tree: Octree,
     pub root: Link,
-    /// Colours of the materials.
+    /// What can be seen through, apart from `root`. Often [`Link::EMPTY`].
+    pub clear: Link,
+    /// Colours of the materials in `root`, and of those in `clear` by
+    /// [`patch::clear`].
     pub palette: Vec<[u8; 3]>,
     /// LOD of the smallest chunks: their cells are [`CHUNK_LEVELS`] further down.
     pub finest: u8,
+}
+
+impl Stored {
+    /// A world from an `IOWORLD1` file, and the side of its root in metres.
+    pub fn from_io(file: &[u8]) -> Result<(Self, f64), &'static str> {
+        let mut tree = Octree::new(Symmetry::None);
+        let world = IoWorld::load(&mut tree, file)?;
+        let opaque = |m: u16| world.materials.get(m as usize).is_none_or(|c| c[3] == 255);
+        let root = tree.only(world.root, &opaque);
+        let clear = tree.only(world.root, &|m| !opaque(m));
+        let palette = world.materials.iter().map(|c| match c {
+            [r, g, b, 255] => [*r, *g, *b],
+            _ => patch::clear(*c),
+        });
+        let stored = Self {
+            root,
+            clear,
+            palette: palette.collect(),
+            finest: ((world.level - world.unit) as u8).saturating_sub(CHUNK_LEVELS),
+            tree,
+        };
+        Ok((stored, 2f64.powi(world.level)))
+    }
+
+    /// Give the mesher the cells of a chunk and of those around it. False if it is empty.
+    fn gather(&mut self, root: Link, (lod, coord): Key, mesher: &mut Mesher) -> bool {
+        if self.tree.reach(root, &address((lod, coord))) == Link::EMPTY {
+            return false;
+        }
+        mesher.clear();
+        for i in 0..27 {
+            let by = [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1];
+            let beside = [0, 1, 2].map(|a| coord[a] as i64 + by[a] as i64);
+            if beside.iter().any(|c| *c < 0 || *c >= 1 << lod) {
+                continue;
+            }
+            let place = address((lod, beside.map(|c| c as u32)));
+            let link = self.tree.reach(root, &place);
+            mesher.put_part(&mut self.tree, link, by.map(|v| v * CELLS), CELLS);
+        }
+        true
+    }
 }
 
 struct Around<'a> {
@@ -59,33 +104,30 @@ fn deeper(tree: &mut Octree, link: Link, levels: u8) -> bool {
 
 impl Source for Stored {
     fn load(&mut self, key: Key, mesher: &mut Mesher) -> Loaded {
-        let (lod, coord) = key;
-        let node = self.tree.reach(self.root, &address(key));
-        if node == Link::EMPTY {
-            return Loaded {
-                mesh: None,
-                finer: false,
-            };
-        }
-        let finer = lod < self.finest && deeper(&mut self.tree, node, CHUNK_LEVELS);
-        mesher.clear();
-        for i in 0..27 {
-            let by = [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1];
-            let beside = [0, 1, 2].map(|a| coord[a] as i64 + by[a] as i64);
-            if beside.iter().any(|c| *c < 0 || *c >= 1 << lod) {
+        let mut loaded = Loaded {
+            mesh: None,
+            finer: false,
+        };
+        for root in [self.root, self.clear] {
+            if !self.gather(root, key, mesher) {
                 continue;
             }
-            let place = address((lod, beside.map(|c| c as u32)));
-            let link = self.tree.reach(self.root, &place);
-            mesher.put_part(&mut self.tree, link, by.map(|v| v * CELLS), CELLS);
+            let node = self.tree.reach(root, &address(key));
+            loaded.finer |= key.0 < self.finest && deeper(&mut self.tree, node, CHUNK_LEVELS);
+            let around = Around {
+                palette: &self.palette,
+                solid: mesher.solid(),
+            };
+            let shape = mesher.build(&self.tree, &around);
+            if root == self.root {
+                loaded.mesh = Some(shape.into());
+            } else {
+                // Without aprons, which would show twice where they overlap.
+                let mesh = loaded.mesh.get_or_insert_default();
+                mesh.clear = shape.surface.len();
+                mesh.patches.extend(shape.surface);
+            }
         }
-        let around = Around {
-            palette: &self.palette,
-            solid: mesher.solid(),
-        };
-        Loaded {
-            mesh: Some(Mesh::from(mesher.build(&self.tree, &around))),
-            finer,
-        }
+        loaded
     }
 }

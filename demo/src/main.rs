@@ -70,7 +70,8 @@ ATOM demo. Without options, opens a window.
   --smooth N          0 for plain voxels to 1 for dual contouring (default 1)
   --no-plants         hide plants
   --no-walls          hide the walls between LODs
-  --look X,Z,ABOVE,YAW,PITCH   place the camera of the huge scene
+  --world FILE        open a world of Kota (IOWORLD1) instead of a scene
+  --look X,Z,ABOVE,YAW,PITCH   place the camera of the huge scene or the world
   --screenshot FILE   write a PNG and exit
   --pixels FILE       write raw RGBA rows and exit
   --size WxH          size of those images (default 1280x720)
@@ -102,6 +103,7 @@ F3 the generator as a flow of functions, G goes to the ground.";
         bench_cpu: bool,
         json: Option<PathBuf>,
         look: Option<[f64; 5]>,
+        world: Option<PathBuf>,
     }
 
     impl Options {
@@ -138,6 +140,7 @@ F3 the generator as a flow of functions, G goes to the ground.";
                         let (key, value) = value.split_once('=').ok_or("--set needs KEY=VALUE")?;
                         options.settings.params.set_by_key(key, value.parse()?)?;
                     }
+                    "--world" => options.world = Some(value()?.into()),
                     "--tint" => options.settings.tint_lod = true,
                     "--outlines" => options.settings.outlines = true,
                     "--smooth" => options.settings.smooth = value()?.parse()?,
@@ -396,6 +399,9 @@ F3 the generator as a flow of functions, G goes to the ground.";
                 })
             };
             let mut app = App::new(gl(), self.options.settings)?;
+            if let Some(path) = &self.options.world {
+                app.open(&fs::read(path)?)?;
+            }
             if let Some([x, z, above, yaw, pitch]) = self.options.look {
                 app.look(x, z, above, yaw as f32, pitch as f32);
             }

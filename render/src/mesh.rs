@@ -77,6 +77,9 @@ pub struct Mesh {
     /// How many of the last patches belong to the apron of each side of a chunk, and
     /// to its lids.
     pub aprons: [usize; 7],
+    /// Number of see-through patches, after those. Their colours are from
+    /// [`crate::patch::clear`].
+    pub clear: usize,
     /// Plants on the ground, sorted by model.
     pub plants: Vec<Plant>,
 }
@@ -84,7 +87,8 @@ pub struct Mesh {
 impl Mesh {
     /// Patches that are always shown.
     pub fn surface(&self) -> &[Patch] {
-        &self.patches[..self.patches.len() - self.aprons.iter().sum::<usize>()]
+        let others = self.clear + self.aprons.iter().sum::<usize>();
+        &self.patches[..self.patches.len() - others]
     }
 
     pub fn triangles(&self) -> usize {

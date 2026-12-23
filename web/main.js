@@ -443,6 +443,19 @@ canvas.addEventListener("pointerdown", (e) => canvas.setPointerCapture(e.pointer
 canvas.addEventListener("pointermove", (e) => {
   if (e.buttons & 1) demo.drag(e.movementX, e.movementY);
 });
+// A world of Kota opens when its file is dropped on the page.
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", async (e) => {
+  e.preventDefault();
+  const [file] = e.dataTransfer.files;
+  if (!file) return;
+  try {
+    demo.open(new Uint8Array(await file.arrayBuffer()));
+    sync();
+  } catch (error) {
+    alert(`${file.name}: ${error}`);
+  }
+});
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
   demo.scroll(-Math.sign(e.deltaY));

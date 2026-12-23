@@ -26,6 +26,7 @@ mod drawing;
 mod ground;
 mod space;
 mod tree;
+mod world;
 
 use crate::{
     app::{App, Settings},
@@ -239,6 +240,26 @@ pub const SCREENS: &[Screen] = &[
             check("Worlds grow and refine, and models stand in them at any turn and scale.", space::worlds),
         ],
     },
+    Screen {
+        title: "Worlds from files",
+        text: "Kota's 3D worlds are files of an octree in pieces, each under the SHA-256 of its bytes, with a table of colours. \
+            They open here as they are: every piece is checked, and a damaged file is refused as a whole.\n\
+            A world is drawn in chunks like the huge terrain. What can be seen through is apart from the rest and is drawn over it, the farthest first. \
+            Drop a .world file on the web page, or start the native window with --world.",
+        views: &[
+            ("A hut with a glass window", "hut look=-2.5,-0.5,4,-2.36,-0.2"),
+            ("Through the glass from inside", "hut look=5,4.2,2,1.4,-0.05"),
+            ("Straight down, with the edges of cells", "hut edges look=4,4,5,0,-1.5"),
+            ("Any octree in chunks: borders between LODs are closed", "stored=terrain detail=7 look=32,32,44,0,-1.5"),
+            ("The same by LOD, from the side", "stored=terrain detail=7 tint look=10,60,30,-0.6,-0.5"),
+        ],
+        checks: &[
+            check("A world opens with every cell in its place.", world::opens),
+            check("Damaged worlds are refused.", world::refuses),
+            check("SHA-256 gives the published values.", world::hashes),
+            check("Glass is apart from the rest, and both close in what they should.", world::glass),
+        ],
+    },
 ];
 
 /// All pictures, with their screen.
@@ -247,12 +268,14 @@ pub fn views() -> impl Iterator<Item = (&'static Screen, &'static str, &'static 
     SCREENS.iter().flat_map(of)
 }
 
-/// Set up a picture: words as `KEY=VALUE`, `tint`, `edges`, `bare` (no plants) and
-/// `flat`. Keys are scene, lod, detail, smooth, look (X, Z, height over ground, yaw and
+/// Set up a picture: words as `KEY=VALUE`, `tint`, `edges`, `bare` (no plants), `gaps`
+/// (no walls between LODs), `hut`
+/// (a world from a file) and `flat`. `stored` names a scene to draw in chunks, 64 m wide. Keys are scene, lod, detail, smooth, look (X, Z, height over ground, yaw and
 /// pitch) and the parameters of the huge world. `coarse` loads less, for tests.
 pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
     let mut settings = Settings::default();
     let (mut look, mut land) = (None, String::new());
+    let (mut hut, mut stored) = (false, None);
     let number = |v: &str| v.parse::<f64>().map_err(|e| format!("{v}: {e}"));
     for word in view.split_whitespace() {
         match word.split_once('=') {
@@ -268,15 +291,27 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
             }
             None if word == "tint" => settings.tint_lod = true,
             None if word == "edges" => settings.outlines = true,
+            None if word == "hut" => hut = true,
+            Some(("stored", name)) => {
+                stored = Some(Scene::from_name(name).ok_or(format!("no scene {name}"))?);
+            }
             None if word == "bare" => settings.plants = false,
+            None if word == "gaps" => settings.walls = false,
             _ => land += &format!("{word} "),
         }
     }
     settings.params = ground::world(&land);
-    if coarse && settings.scene == Scene::Huge {
+    if coarse && settings.scene == Scene::Huge && stored.is_none() {
         settings.detail = 40.0;
     }
+    app.close();
     app.set(settings);
+    if hut {
+        app.open(world::HUT)?;
+    }
+    if let Some(scene) = stored {
+        app.enter(world::stored(scene), 64.0);
+    }
     if let Some([x, z, above, yaw, pitch]) = look {
         app.look(x, z, above, yaw as f32, pitch as f32);
     }
