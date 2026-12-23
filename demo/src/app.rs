@@ -151,7 +151,9 @@ impl App {
             }
             let above = self.fly.position.y - self.ground();
             std::mem::replace(&mut self.world, World::new(&new.params)).clear(&mut self.renderer);
-            self.fly.position.y = self.ground() + above;
+            if self.opened.is_none() {
+                self.fly.position.y = self.ground() + above;
+            }
         }
     }
 
@@ -179,6 +181,11 @@ impl App {
             yaw: std::f32::consts::PI,
             pitch: -0.3,
         };
+    }
+
+    /// Is a world from a file shown?
+    pub fn opened(&self) -> bool {
+        self.opened.is_some()
     }
 
     /// Back to the scene.

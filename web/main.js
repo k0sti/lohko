@@ -21,7 +21,7 @@ function apply() {
   const [scene, depth, lod, detail, tint, outlines, smooth, plants, walls] = controls;
   for (const range of [depth, lod, smooth]) range.nextElementSibling.value = range.value;
   detail.nextElementSibling.value = detail.value === "0" ? "all" : detail.value;
-  document.body.classList.toggle("huge", scene.value === "huge");
+  document.body.classList.toggle("huge", ["huge", "file"].includes(scene.value));
   demo.set(scene.value, +depth.value, +lod.value, +detail.value, tint.checked, outlines.checked);
   demo.set_view(+smooth.value, plants.checked, walls.checked);
 }

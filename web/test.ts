@@ -136,7 +136,12 @@ async function controls() {
   page.on("dialog", (d) => (alerts.push(d.message()), d.accept()));
   check((await drop(1)).startsWith("huge") && alerts[0] === "hut.world: not an IOWORLD1 file", `a broken world is refused (${alerts})`);
   check((await drop(0)).startsWith("world of 8 m"), "a dropped world opens");
-  for (const scene of ["shapes", "huge"]) await page.selectOption("#scene", scene);
+  const spot = () => page.evaluate(() => (window as any).atom.demo.status().split(" | ")[1]);
+  await page.click("#land");
+  const stood = await spot();
+  await page.click("#reset");
+  check(stood === (await spot()), `terrain settings leave the camera in it alone (${stood}, ${await spot()})`);
+  await page.selectOption("#scene", "huge");
   check(await page.evaluate(() => (window as any).atom.demo.status().startsWith("huge")), "a scene can be chosen after it");
 
   // The function: curves follow while a number is dragged, the world when it is let go.
