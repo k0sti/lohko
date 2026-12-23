@@ -5,8 +5,7 @@
 use std::{collections::HashMap, hash::Hash};
 
 use crate::{
-    Address, Transform,
-    pool::Symmetry,
+    Address, Symmetry, Transform,
     surface::{MOST_PIECES, Piece, Side, Surface, unit},
 };
 

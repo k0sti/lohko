@@ -1,18 +1,12 @@
 //! Advanced Terrain Optimized Model. Addresses descend from a single root cube.
 
-mod cell;
-mod model;
 mod octree;
-mod pool;
 mod surface;
 mod transform;
 
-pub use cell::{Cell, CellRef, Function, Payload};
-pub use model::{Model, PolygonModel};
 pub use octree::{Link, Node, Octree, Part, Plane};
-pub use pool::{Pool, Symmetry};
 pub use surface::{Surface, settle};
-pub use transform::Transform;
+pub use transform::{Symmetry, Transform};
 
 /// A root-relative path. Each octant uses bits 0, 1, 2 for high X, Y, Z.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -66,8 +60,6 @@ impl Address {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     #[test]
@@ -81,31 +73,5 @@ mod tests {
         assert!(Address::from_grid([4, 0, 0], 2).is_none());
         assert!(Address::from_grid([u64::MAX; 3], 64).is_some());
         assert!(Address::from_grid([0; 3], 65).is_none());
-    }
-
-    #[test]
-    fn refinement_preserves_coarse_model_and_siblings() {
-        let model = Payload::Model(Model::new(
-            Arc::new(PolygonModel {
-                triangles: vec![[[0, 0, 0], [1, 0, 0], [0, 1, 0]]],
-                filled_sides: 0,
-                generator: Some("hill".into()),
-            }),
-            0,
-        ));
-        let mut root = Cell::new(model.clone());
-        root.subdivide(|_| Payload::Empty)[5].subdivide(|i| Payload::Voxel(i.into()));
-        root.subdivide(|_| panic!("already split"));
-        assert_eq!(root.sample(&Address::root()).payload(), model);
-        let path = Address::from_grid([2, 1, 2], 2).unwrap();
-        assert_eq!(root.get(&path).unwrap().payload(), Payload::Voxel(2));
-        let sparse = Address::from_grid([0; 3], 2).unwrap();
-        assert!(root.get(&sparse).is_none());
-        assert_eq!(root.sample(&sparse).payload(), Payload::Empty);
-        root.children_mut().unwrap()[5].prune();
-        assert!(root.get(&path).is_none());
-        assert_eq!(root.sample(&path).payload(), Payload::Empty);
-        root.prune();
-        assert_eq!(root, Cell::new(model));
     }
 }

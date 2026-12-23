@@ -198,23 +198,39 @@ impl Transform {
 
     /// Where a point goes in a cube that spans 0 to `size`.
     pub fn point(self, point: [u16; 3], size: u16) -> [u16; 3] {
-        self.points(size)(point)
-    }
-
-    /// [`Transform::point`] for many points.
-    pub(crate) fn points(self, size: u16) -> impl Fn([u16; 3]) -> [u16; 3] {
         // Take each axis from where the inverse sends it.
-        let from = self.inverse().axes().map(|a| a as usize % 3);
+        let from = self.inverse().axes();
         let flips = self.flips();
-        move |p| {
-            [0, 1, 2].map(|a| {
-                let value = p[from[a]];
-                if flips[a] { size - value } else { value }
-            })
-        }
+        [0, 1, 2].map(|a| {
+            let value = point[from[a] as usize];
+            if flips[a] { size - value } else { value }
+        })
     }
 
     fn index(self) -> usize {
         self.code() as usize % TABLE
+    }
+}
+
+/// Which turned copies count as equal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Symmetry {
+    /// Only those in the same orientation.
+    None,
+    /// The eight orientations that keep +Y up. Contents turned otherwise are
+    /// kept, but equal ones may be missed.
+    Upright,
+    /// All 48.
+    All,
+}
+
+impl Symmetry {
+    /// The identity comes first.
+    pub(crate) fn group(self) -> Vec<Transform> {
+        match self {
+            Self::None => vec![Transform::IDENTITY],
+            Self::Upright => Transform::upright().collect(),
+            Self::All => Transform::all().collect(),
+        }
     }
 }

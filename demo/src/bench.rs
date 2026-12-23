@@ -3,7 +3,7 @@
 
 use std::hint::black_box;
 
-use atom::{Address, Cell, Payload};
+use atom::Address;
 use glam::{DVec3, Vec3};
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
     mesh::{Mesh, View},
     now_ms,
     params::Params,
-    scene::{self, Scene},
+    scene::Scene,
     terrain::{Column, SEA_METRES},
     world::{Key, Sink, World},
 };
@@ -165,31 +165,6 @@ fn sample() -> Measurement {
     })
 }
 
-fn subdivide() -> Measurement {
-    fn fill(cell: &mut Cell, levels: u8) {
-        if levels > 0 {
-            for child in cell.subdivide(|i| Payload::Voxel(i as u16)) {
-                fill(child, levels - 1);
-            }
-        }
-    }
-    let run = || {
-        let mut root = Cell::default();
-        fill(&mut root, 5);
-        root
-    };
-    let cells = scene::count(&run());
-    measure(
-        "subdivide full, 5 levels",
-        "cells",
-        cells,
-        cells as u64,
-        || {
-            black_box(run());
-        },
-    )
-}
-
 /// Combines chunk checksums; the order they load in does not matter.
 #[derive(Default)]
 struct Collect {
@@ -250,7 +225,6 @@ fn huge_load() -> Measurement {
 pub const CPU: &[fn() -> Measurement] = &[
     address,
     sample,
-    subdivide,
     || build("build terrain, LOD 7", Scene::Terrain, 7),
     || build("build world, LOD 7", Scene::World, 7),
     || build("build sierpinski, LOD 7", Scene::Sierpinski, 7),

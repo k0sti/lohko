@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use atom::{Address, Cell, CellRef, Link, Octree, Part, Plane, Symmetry, Transform};
+use atom::{Address, Link, Octree, Part, Plane, Symmetry, Transform};
 
 pub const GOLD: u16 = 0;
 pub const STONE: u16 = 1;
@@ -295,14 +295,4 @@ impl Terrain {
         });
         tree.branch(children)
     }
-}
-
-/// Number of cells in a tree of the old kind, shared ones each time they appear.
-pub fn count(cell: &Cell) -> usize {
-    fn visit(cell: CellRef) -> usize {
-        1 + cell
-            .children()
-            .map_or(0, |c| c.into_iter().map(visit).sum())
-    }
-    visit(cell.view())
 }

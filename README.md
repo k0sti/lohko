@@ -4,9 +4,6 @@ A recursive octree world model. The `atom` crate at the root has no
 dependencies and holds the octree. Scenes, meshing and rendering live in `demo/`. The design is in the
 Kota space ATOM, `Design/ATOM.md`.
 
-All scenes use `Octree`. The older core, `Cell`, whose cells can hold polygon
-models, is still in the crate with its tests, but no scene uses it any more.
-
 ## Octree
 
 - A node is empty, solid with a material, or eight links to other nodes. All
@@ -28,19 +25,6 @@ the sides between solid and empty cells, and moves their corners to where the
 surfaces around them meet. Slopes come out flat, plain voxels stay cubes, and
 the surface is closed also where LODs meet, without skirts. Nothing in the octree
 is about polygons, so another renderer could trace rays through it.
-
-## Turned and shared cells (older core)
-
-- `Transform` is one of the 48 turns and flips of a cube. Models and finer cells
-  are stored once and placed with a transform; `Cell::turned` copies nothing
-  below the cell. `CellRef` reads a tree through the turns on the way.
-- A model's material is not part of its shape, so one shape serves them all.
-- `Pool` finds equal parts. It stores one canonical form of each model and each
-  group of eight cells, up to a chosen symmetry: none, the eight that keep up
-  as up, or all 48.
-- Changing a cell first copies what it shares, so other cells never change.
-- `Function` is a stub for cells made by a function. It is stored, shared and
-  turned, but nothing evaluates it: the cell shows its payload.
 
 ## Demo
 
