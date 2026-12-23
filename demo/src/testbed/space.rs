@@ -3,7 +3,7 @@
 
 use atom::{
     Address, Frame, Id, Instance, Limb, Link, Model, Names, Node, Octree, Part, Paste, Pose, Ray,
-    Symmetry, Transform, World,
+    Surface, Symmetry, Transform, World,
 };
 
 use super::{Outcome, Random};
@@ -97,7 +97,13 @@ pub fn placed_like_others() -> Outcome {
                 equal!(tree.window(node, 3, at, 2), Some(child));
                 aligned += 1;
             }
+            // The same place counted in smaller units is the same cell.
             let at = anywhere(&mut random, -7, 7);
+            for finer in 1..5 {
+                let to = at.map(|v| v << finer);
+                let same = tree.window(node, 3 + finer, to, 3 + finer);
+                equal!(same, tree.window(node, 3, at, 3));
+            }
             let placed = tree.window(node, 3, at, 3).unwrap();
             for by in Transform::all() {
                 // Turning the cell turns the place too.
@@ -406,6 +412,16 @@ pub fn names() -> Outcome {
     ))
 }
 
+/// The same but for rounding, which depends on the way a node was first made.
+fn alike(a: Option<Surface>, b: Option<Surface>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        return a == b;
+    };
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 0.02);
+    let normals = [a, b].map(|s| s.normal().unwrap_or([0.0; 3]));
+    near(a.point(), b.point()) && near(normals[0], normals[1]) && a.fill() == b.fill()
+}
+
 pub fn saving() -> Outcome {
     let (mut sizes, mut missing) = (Vec::new(), 0);
     for symmetry in SYMMETRIES {
@@ -441,7 +457,10 @@ pub fn saving() -> Outcome {
             let address = Address::from_grid(place.map(|v| v as u64), 1);
             let Some(address) = address else { continue };
             let (a, b) = (tree.get(root, &address), far.get(near, &address));
-            equal!(tree.surface(a), far.surface(b));
+            ensure!(
+                alike(tree.surface(a), far.surface(b)),
+                "{address:?} looks different"
+            );
             equal!(tree.material(a), far.material(b));
         }
         let mut edited = edit(&mut far, near);

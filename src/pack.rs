@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     Id, Link, Names, Node, Octree, Part, Symmetry, Transform,
+    name::each,
     octree::{Look, Side},
     surface::Surface,
 };
@@ -203,7 +204,9 @@ impl Octree {
     }
 
     /// The roots of a pack. Names are not checked: compare those of the roots
-    /// with what was asked for. How left out nodes look is as the pack says.
+    /// with what was asked for. How left out nodes look, and which turns leave
+    /// them as they are, is as the pack says. Surfaces are worked out again, and
+    /// may differ from the saved node's by a rounding step.
     pub fn load(&mut self, pack: &[u8]) -> Result<Vec<Link>, Broken> {
         let mut bytes = Bytes(pack);
         let roots = self.load_from(&mut bytes)?;
@@ -212,6 +215,15 @@ impl Octree {
         } else {
             Err(Broken)
         }
+    }
+
+    /// Can these be all the turns that leave a node as it is?
+    fn is_group(&self, turns: u64) -> bool {
+        let has = |t: Transform| turns >> t.code() & 1 == 1;
+        let allowed = self.group().iter().fold(0, |all, t| all | 1u64 << t.code());
+        has(Transform::IDENTITY)
+            && turns & !allowed == 0
+            && each(turns).all(|a| each(turns).all(|b| has(a.after(b))))
     }
 
     pub(crate) fn load_from(&mut self, bytes: &mut Bytes) -> Result<Vec<Link>, Broken> {
@@ -287,6 +299,9 @@ impl Octree {
                     let id = bytes.take()?;
                     let [a, b, c, d, e, f] = bytes.take()?;
                     let symmetries = u64::from_le_bytes([a, b, c, d, e, f, 0, 0]);
+                    if !self.is_group(symmetries) {
+                        return Err(Broken);
+                    }
                     let material = u16::from_le_bytes(bytes.take()?);
                     let look = match bytes.byte()? {
                         0 => Look::solid(material),
