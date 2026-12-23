@@ -62,6 +62,15 @@ void unpack(out vec3 position, out vec3 normal, out vec4 color, out vec2 edge_uv
     if (bits(words.x, 18, 1) == 1u) {
         int edge = int(bits(c, 0, 2));
         int down = int(bits(c, 2, 3));
+        if (down == 6) {
+            ivec3 at = ivec3(bits(a, 0, 10), bits(a, 10, 10), bits(b, 0, 10));
+            ivec2 wide = ivec2(bits(b, 10, 10), bits(c, 5, 10)) + 1;
+            position = vec3(corner(at, side, k, wide)) / float(1 << int(bits(words.x, 0, 4)));
+            edge_uv = vec2(k == 1 || k == 2, k >= 2) * vec2(wide);
+            normal = vec3(0.0);
+            normal[side >> 1] = (side & 1) == 1 ? 1.0 : -1.0;
+            return;
+        }
         ivec2 wide = ivec2(bits(c, 11, 5), bits(c, 16, 5)) + 1;
         if (down == 7) {
             position = moved(corner(cell, side, k, wide), a);

@@ -5,9 +5,10 @@ use atom::{IoWorld, Link, Node, Octree, Symmetry};
 use crate::{
     chunk::{MARGIN, Mesher, Outside, Solid},
     draw::EXACT,
-    mesh,
+    mesh::{self, Mesh},
     patch::{self, CHUNK_CELLS, CHUNK_LEVELS},
     stream::{Key, Loaded, Source, address},
+    whole,
 };
 
 const CELLS: i32 = CHUNK_CELLS as i32;
@@ -27,6 +28,8 @@ pub struct Stored {
     pub finest: u8,
     /// Put flat pieces of the surface together. Only for roots up to [`EXACT`] metres.
     pub merge: bool,
+    /// Draw it all at once if it is small, by [`whole::surface`]. As `merge`.
+    pub whole: bool,
 }
 
 impl Stored {
@@ -48,9 +51,25 @@ impl Stored {
             palette: palette.collect(),
             finest: ((world.level - world.unit) as u8).saturating_sub(CHUNK_LEVELS),
             merge: size <= EXACT,
+            whole: size <= EXACT,
             tree,
         };
         Ok((stored, size))
+    }
+
+    /// The whole surface, if it is small.
+    fn all(&self) -> Option<Mesh> {
+        let levels = self.finest + CHUNK_LEVELS;
+        let color = |material| mesh::color(&self.palette, material);
+        let mut patches = whole::surface(&self.tree, self.root, levels, &color)?;
+        let clear = whole::surface(&self.tree, self.clear, levels, &color)?;
+        let count = clear.len();
+        patches.extend(clear);
+        Some(Mesh {
+            patches,
+            clear: count,
+            ..Mesh::default()
+        })
     }
 
     /// Give the mesher the cells of a chunk and of those around it. False if it is empty.
@@ -109,6 +128,15 @@ fn deeper(tree: &mut Octree, link: Link, levels: u8) -> bool {
 
 impl Source for Stored {
     fn load(&mut self, key: Key, mesher: &mut Mesher) -> Loaded {
+        if self.whole && key.0 == 0 {
+            if let Some(mesh) = self.all() {
+                return Loaded {
+                    mesh: Some(mesh),
+                    finer: false,
+                };
+            }
+            self.whole = false;
+        }
         let mut loaded = Loaded {
             mesh: None,
             finer: false,

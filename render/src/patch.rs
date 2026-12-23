@@ -24,6 +24,11 @@ pub const STEPS: i32 = 64;
 /// the side to hang toward it is a rectangle of cells instead, and its first corner
 /// tells how far all of them move.
 ///
+/// With `WHOLE` it is a rectangle of cells of a whole world, which can be 1024 cells
+/// wide: its first word has the levels of that world instead of a cell (4 bits), the
+/// second the cell's x and y, the third z and the number of more cells along the first
+/// axis, and the fourth that along the second axis (10 bits each, that from bit 5).
+///
 /// Cells of an apron are beside the chunk. They are stored as if in the chunk on the
 /// other side; see [`shift`].
 #[repr(C)]
@@ -49,6 +54,7 @@ impl Moved {
 }
 
 const FLAT: u32 = 7;
+const WHOLE: u32 = 6;
 /// The bit that marks a wall or rectangle, in the first word.
 const MARK: u32 = 1 << 18;
 /// Where the cell is, in the first word.
@@ -167,7 +173,7 @@ impl Patch {
     }
 
     pub fn is_wall(&self) -> bool {
-        self.0[0] & MARK != 0 && !self.is_flat()
+        self.0[0] & MARK != 0 && self.0[3] >> 2 & 7 < WHOLE
     }
 
     /// Is it a rectangle of cells?
@@ -175,10 +181,35 @@ impl Patch {
         self.0[0] & MARK != 0 && self.0[3] >> 2 & 7 == FLAT
     }
 
+    /// Is it a rectangle of a whole world?
+    fn is_whole(&self) -> bool {
+        self.0[0] & MARK != 0 && self.0[3] >> 2 & 7 == WHOLE
+    }
+
+    /// `wide` cells of a side, along the two axes after that of the side, in a world of
+    /// 2^`levels` cells.
+    pub fn rectangle(
+        levels: u8,
+        [x, y, z]: [u32; 3],
+        side: usize,
+        wide: [u32; 2],
+        [r, g, b]: [u8; 3],
+    ) -> Self {
+        let color = |v: u8| (v as u32) << 21;
+        Self([
+            levels as u32 | (side as u32) << 15 | MARK,
+            x | y << 10 | color(r),
+            z | (wide[0] - 1) << 10 | color(g),
+            WHOLE << 2 | (wide[1] - 1) << 5 | color(b),
+        ])
+    }
+
     /// Cells that it covers along the two axes after that of its side.
     pub fn wide(&self) -> [i32; 2] {
+        let ten = |word: usize, at: u32| (self.0[word] >> at & 1023) as i32 + 1;
         match self.0[0] & MARK {
             0 => [1; 2],
+            _ if self.is_whole() => [ten(2, 10), ten(3, 5)],
             _ => MORE.map(|at| (self.0[3] >> at & 31) as i32 + 1),
         }
     }
@@ -216,6 +247,16 @@ impl Patch {
     /// The same, moved by whole cells.
     pub fn shifted(&self, by: [i32; 3]) -> [[[f32; 3]; 3]; 2] {
         let words = self.0;
+        if self.is_whole() {
+            let ten = |word: usize, at: u32| (words[word] >> at & 1023) as i32;
+            let cell = [ten(1, 0), ten(1, 10), ten(2, 0)];
+            let side = (words[0] >> 15 & 7) as usize;
+            let scale = (1 << (words[0] & 15)) as f32;
+            let [a, b, c, d] = std::array::from_fn(|k| {
+                wide_corner(cell, side, k, self.wide()).map(|v| v as f32 / scale)
+            });
+            return [[a, b, c], [a, c, d]];
+        }
         let cell = [0, 1, 2].map(|a| (words[0] >> (5 * a) & 31) as i32 + by[a]);
         let side = (words[0] >> 15 & 7) as usize;
         let flag = words[3] >> 31 == 1;

@@ -260,6 +260,7 @@ pub const SCREENS: &[Screen] = &[
             check("SHA-256 gives the published values.", world::hashes),
             check("Glass is apart from the rest, and both close in what they should.", world::glass),
             check("Flat pieces put together cover the same cells in the same colours.", world::merges),
+            check("A small world drawn at once shows each side that can be seen, once.", world::wholes),
         ],
     },
 ];

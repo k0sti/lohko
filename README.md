@@ -50,10 +50,18 @@ checked against its SHA-256, and a file with anything wrong is refused as a whol
 Files are at most 64 MiB, with at most 15 levels. Shaped cells are not read yet.
 
 `render/src/stored.rs` draws such a world, or any octree. See-through materials are
-an octree of their own, drawn last without writing depth, the farthest chunk first. In worlds up to 1 km,
+an octree of their own, drawn last without writing depth, the farthest chunk first. A world of plain
+cubes up to 1024 cells and 1 km a side is drawn at once, as few flat rectangles
+(`render/src/whole.rs`), unless it has more than 500,000 of them. In others up to 1 km,
 flat pieces of a chunk are put together (`patch::merge`): one patch covers up to 32 by 32
 cells. Such worlds have ordinary depth, as the logarithmic one is not exact within
 large triangles.
+
+`web/compare.ts` serves a page that shows a world with Kota's renderer of today and with
+this one, from the same places, and measures both, on a phone too:
+
+    just build-web
+    cd web && bun compare.ts ~/work/kota/vendor/world-runtime some.world
 
 ## Demo
 
