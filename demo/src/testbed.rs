@@ -24,6 +24,7 @@ macro_rules! equal {
 
 mod drawing;
 mod ground;
+mod space;
 mod tree;
 
 use crate::{
@@ -214,6 +215,27 @@ pub const SCREENS: &[Screen] = &[
         checks: &[
             check("Plants stand on the ground, and those seen from afar are still there up close.", ground::plants_stay),
             check("Density and size do as they say.", ground::plant_settings),
+        ],
+    },
+    Screen {
+        title: "Cells at any place and scale",
+        text: "A cell may show a part of another node, moved by whole units and at any power of two of its size. So a tree or a house can stand off the grid of its own size, and is still stored once. \
+            This is exact: after a few halvings the units line up, and from there on the cells are ordinary ones. Free turns and scales are for models, which stand beside the octree.\n\
+            A world has a level for its root and for its unit, where level 0 is 1 m. The root doubles when something is put outside it. \
+            Nodes have names that are the same in every octree, so a part of a world can be loaded and the rest asked for by name.",
+        views: &[
+            ("One house at four sizes, none on the grid of its size", "scene=placed detail=0"),
+            ("Its cells", "scene=placed detail=0 smooth=0 edges"),
+        ],
+        checks: &[
+            check("A placed node is the same, unit by unit, as the one it shows.", space::placed_exactly),
+            check("On its own grid it is an ordinary cell, and it turns and looks as others do.", space::placed_like_others),
+            check("Regions can be pasted, added, filled and painted.", space::pasting),
+            check("A placement takes few nodes in a huge world, and outlives a sweep.", space::small_and_far),
+            check("Neighbours are found by address, and rays meet the nearest solid.", space::neighbours_and_rays),
+            check("Equal nodes have equal names, whatever order they were made in.", space::names),
+            check("A part can be loaded, edited and completed later.", space::saving),
+            check("Worlds grow and refine, and models stand in them at any turn and scale.", space::worlds),
         ],
     },
 ];

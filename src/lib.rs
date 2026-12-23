@@ -1,10 +1,20 @@
 //! Advanced Terrain Optimized Model. Addresses descend from a single root cube.
 
+mod name;
 mod octree;
+mod pack;
+mod place;
+mod ray;
+mod space;
 mod surface;
 mod transform;
 
-pub use octree::{Link, Node, Octree, Part, Plane};
+pub use name::{Id, Name, Names};
+pub use octree::{Link, Node, Octree, Part, Placed, Plane};
+pub use pack::Broken;
+pub use place::{MOST, Paste};
+pub use ray::{Hit, Ray};
+pub use space::{Frame, Instance, Limb, Model, Pose, World};
 pub use surface::{Surface, settle};
 pub use transform::{Symmetry, Transform};
 
@@ -39,6 +49,25 @@ impl Address {
         let mut path = self.clone();
         path.0.pop()?;
         Some(path)
+    }
+
+    /// The cell of the same size beside this one: -X, +X, -Y, +Y, -Z or +Z.
+    /// None outside the root, or if there is no such side.
+    pub fn neighbour(&self, side: u8) -> Option<Self> {
+        if side >= 6 {
+            return None;
+        }
+        let (bit, up) = (1 << (side / 2), side % 2 == 1);
+        let mut path = self.clone();
+        // Carry until an octant that has room on that side.
+        for octant in path.0.iter_mut().rev() {
+            let done = (*octant & bit == 0) == up;
+            *octant ^= bit;
+            if done {
+                return Some(path);
+            }
+        }
+        None
     }
 
     /// Convert a grid coordinate at the requested LOD, up to 64 bits per axis.

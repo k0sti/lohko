@@ -4,9 +4,10 @@
 
 use std::{collections::HashMap, hash::Hash};
 
+pub(crate) use crate::surface::Side;
 use crate::{
-    Address, Symmetry, Transform,
-    surface::{MOST_PIECES, Piece, Side, Surface, unit},
+    Address, Id, Symmetry, Transform,
+    surface::{MOST_PIECES, Piece, Surface, unit},
 };
 
 /// A node in an [`Octree`], turned or flipped. Links from one octree are equal
@@ -20,7 +21,7 @@ const TURN_BITS: u32 = 6;
 impl Link {
     pub const EMPTY: Self = Self(0);
 
-    fn new(id: u32, turn: Transform) -> Self {
+    pub(crate) fn new(id: u32, turn: Transform) -> Self {
         assert!(
             id < 1 << (32 - TURN_BITS),
             "at most 2^26 nodes fit in an octree"
@@ -47,6 +48,65 @@ pub enum Node {
     Cut(Surface),
     /// In octant order.
     Branch([Link; 8]),
+    /// Shows a part of another node, or that node beside emptiness. Finer cells
+    /// are worked out when asked for, see [`Octree::split`] and
+    /// [`Octree::open`]. Until then it is a leaf with a surface.
+    Placed(Placed),
+    /// Stored elsewhere under this name, see [`crate::Names`]. `material` is
+    /// what it looks made of.
+    Remote {
+        id: Id,
+        material: u16,
+    },
+}
+
+/// Another node over a cell, in units of which one at least is needed to place
+/// it: the cell is `2^cell` units wide and the node `2^size`, never less than
+/// the cell. Made by [`Octree::window`], which keeps it in simplest form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Placed {
+    pub link: Link,
+    /// Lowest corner of the node, seen from that of the cell.
+    pub at: [i32; 3],
+    pub size: u8,
+    pub cell: u8,
+}
+
+/// How a node looks as a whole.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Look {
+    /// None if there is no surface: all empty or all solid.
+    pub surface: Option<Surface>,
+    pub fill: f64,
+    pub material: Option<u16>,
+}
+
+impl Look {
+    pub const EMPTY: Self = Self {
+        surface: None,
+        fill: 0.0,
+        material: None,
+    };
+
+    pub fn solid(material: u16) -> Self {
+        Self {
+            surface: None,
+            fill: 1.0,
+            material: Some(material),
+        }
+    }
+
+    pub fn of(side: Side, material: u16) -> Self {
+        match side {
+            Side::Solid => Self::solid(material),
+            Side::Empty => Self::EMPTY,
+            Side::Cut(surface) => Self {
+                surface: Some(surface),
+                fill: surface.fill(),
+                material: Some(surface.material),
+            },
+        }
+    }
 }
 
 /// A child of a node that is being defined, see [`Octree::define`].
@@ -84,9 +144,14 @@ pub struct Octree {
     /// has 98 such sets.
     kinds: Vec<u64>,
     group: Vec<Transform>,
+    pub(crate) symmetry: Symmetry,
     index: Index,
     definitions: HashMap<(Vec<[Part; 8]>, u16), Vec<Link>>,
     convex: HashMap<(Vec<Plane>, u16), Link>,
+    /// What placed nodes divide into, as far as asked for.
+    pub(crate) opened: HashMap<usize, [Link; 8]>,
+    /// Times that links changed.
+    pub(crate) swept: u64,
 }
 
 /// Octant pairs that share a side, and the axis across it. The first is lower.
@@ -107,9 +172,12 @@ impl Octree {
             symmetries: vec![0],
             kinds: vec![EVERY_TURN],
             group: symmetry.group(),
+            symmetry,
             index: Index::default(),
             definitions: HashMap::new(),
             convex: HashMap::new(),
+            opened: HashMap::new(),
+            swept: 0,
         };
         tree.remember(&Node::Empty, Link::EMPTY);
         tree
@@ -126,6 +194,16 @@ impl Octree {
             Node::Cut(surface) => surface.words().into_iter().fold(2, mix),
             Node::Branch(children) => children.chunks(2).fold(3, |hash, c| {
                 mix(hash, (c[0].0 as u64) << 32 | c[1].0 as u64)
+            }),
+            Node::Placed(p) => {
+                let [x, y, z] = p.at.map(|v| v as u32 as u64);
+                let sizes = (p.size as u64) << 8 | p.cell as u64;
+                [(p.link.0 as u64) << 32 | x, y << 32 | z, sizes]
+                    .into_iter()
+                    .fold(4, mix)
+            }
+            Node::Remote { id, .. } => id.chunks(8).fold(5, |hash, part| {
+                mix(hash, u64::from_le_bytes(part.try_into().expect("8 bytes")))
             }),
         };
         let last = self.index.slots.len() - 1;
@@ -158,7 +236,22 @@ impl Octree {
         }
     }
 
-    fn symmetries(&self, id: usize) -> u64 {
+    /// The links a node holds, as stored.
+    pub(crate) fn below(&self, id: usize) -> &[Link] {
+        match &self.nodes[id] {
+            Node::Branch(children) => children,
+            Node::Placed(placed) => std::slice::from_ref(&placed.link),
+            _ => &[],
+        }
+    }
+
+    /// The transforms that count as equal, the identity first.
+    pub(crate) fn group(&self) -> &[Transform] {
+        &self.group
+    }
+
+    /// A bit for each transform that leaves a node as it is.
+    pub(crate) fn symmetries(&self, id: usize) -> u64 {
         self.kinds[self.symmetries[id] as usize]
     }
 
@@ -192,9 +285,7 @@ impl Octree {
         while let Some(id) = open.pop() {
             if places[id] == GONE {
                 places[id] = 0;
-                if let Node::Branch(children) = &self.nodes[id] {
-                    open.extend(children.iter().map(|c| c.index()));
-                }
+                open.extend(self.below(id).iter().map(|c| c.index()));
             }
         }
         // Keeping the order keeps lowest forms lowest.
@@ -216,10 +307,17 @@ impl Octree {
             (place != GONE).then(|| Link::new(place, link.turn()))
         };
         for node in &mut self.nodes {
-            if let Node::Branch(children) = node {
-                *children = children.map(|c| kept(c).expect("children of kept nodes"));
+            let below = match node {
+                Node::Branch(children) => &mut children[..],
+                Node::Placed(placed) => std::slice::from_mut(&mut placed.link),
+                _ => &mut [],
+            };
+            for link in below {
+                *link = kept(*link).expect("links of kept nodes");
             }
         }
+        self.opened.clear();
+        self.swept += 1;
         for root in roots {
             *root = kept(*root).expect("roots are kept");
         }
@@ -258,7 +356,7 @@ impl Octree {
             return self.branch(children);
         }
         match self.surface(link) {
-            Some(surface) => self.intern(Node::Cut(surface), None),
+            Some(surface) => self.intern(Node::Cut(surface)),
             None => {
                 let material = self.side_material(link, 1, true);
                 self.solid(material.unwrap_or(0))
@@ -306,6 +404,24 @@ impl Octree {
                 }
                 Node::Branch(turned)
             }
+            Node::Placed(placed) => {
+                let (axes, flips) = (by.axes(), by.flips());
+                let mut at = [0; 3];
+                for from in 0..3 {
+                    let to = axes[from] as usize;
+                    at[to] = if flips[to] {
+                        let end = placed.at[from] as i64 + (1i64 << placed.size);
+                        ((1i64 << placed.cell) - end) as i32
+                    } else {
+                        placed.at[from]
+                    };
+                }
+                Node::Placed(Placed {
+                    link: self.turned(placed.link, by),
+                    at,
+                    ..placed
+                })
+            }
             same => same,
         }
     }
@@ -338,6 +454,11 @@ impl Octree {
                 Some(surface) => Some(surface.material),
                 None => self.material(children[0]),
             },
+            Node::Placed(placed) => match self.surfaces[link.index()] {
+                Some(surface) => Some(surface.material),
+                None => self.material(placed.link),
+            },
+            Node::Remote { material, .. } => Some(material),
         }
     }
 
@@ -355,7 +476,7 @@ impl Octree {
     }
 
     pub fn solid(&mut self, material: u16) -> Link {
-        self.intern(Node::Solid(material), None)
+        self.intern(Node::Solid(material))
     }
 
     /// A cell divided by a plane, with solid behind it. `point` is any point on
@@ -365,11 +486,11 @@ impl Octree {
         self.side(side, material)
     }
 
-    fn side(&mut self, side: Side, material: u16) -> Link {
+    pub(crate) fn side(&mut self, side: Side, material: u16) -> Link {
         match side {
             Side::Solid => self.solid(material),
             Side::Empty => Link::EMPTY,
-            Side::Cut(surface) => self.intern(Node::Cut(surface), None),
+            Side::Cut(surface) => self.intern(Node::Cut(surface)),
         }
     }
 
@@ -381,7 +502,7 @@ impl Octree {
         {
             return first;
         }
-        self.intern(Node::Branch(children), Some(children))
+        self.intern(Node::Branch(children))
     }
 
     /// Lowest turned form, and every transform that gives it.
@@ -399,7 +520,7 @@ impl Octree {
         best
     }
 
-    fn intern(&mut self, node: Node, children: Option<[Link; 8]>) -> Link {
+    pub(crate) fn intern(&mut self, node: Node) -> Link {
         if matches!(node, Node::Empty | Node::Solid(_)) {
             if let Some(link) = self.find(&node) {
                 return link;
@@ -421,7 +542,11 @@ impl Octree {
             symmetries |= 1 << way.after(back).code();
             rest &= rest - 1;
         }
-        let surface = children.and_then(|c| self.combined(&c));
+        let surface = match node {
+            Node::Branch(children) => Self::combined(&children.map(|c| self.look(c))).surface,
+            Node::Placed(placed) => self.placed_surface(&placed),
+            _ => None,
+        };
         let link = self.push(canonical, surface.map(|s| s.turned(by)), symmetries);
         self.remember(&canonical, link);
         self.turned(link, back)
@@ -436,8 +561,39 @@ impl Octree {
         link
     }
 
+    /// A node that is stored elsewhere. `symmetries` has a bit for each
+    /// transform that leaves it as it is.
+    pub(crate) fn remote(&mut self, id: Id, look: Look, symmetries: u64) -> Link {
+        let material = look.material.unwrap_or(0);
+        let node = Node::Remote { id, material };
+        self.find(&node).unwrap_or_else(|| {
+            let link = self.push(node, look.surface, symmetries | 1);
+            self.remember(&node, link);
+            link
+        })
+    }
+
+    /// How a placed node looks, when that is known better than by looking into it.
+    pub(crate) fn look_placed(&mut self, link: Link, surface: Option<Surface>) {
+        if matches!(self.nodes[link.index()], Node::Placed(_)) {
+            let back = link.turn().inverse();
+            self.surfaces[link.index()] = surface.map(|s| s.turned(back));
+        }
+    }
+
+    pub(crate) fn look(&self, link: Link) -> Look {
+        if link == Link::EMPTY {
+            return Look::EMPTY;
+        }
+        Look {
+            surface: self.surface(link),
+            fill: self.fill(link),
+            material: self.material(link),
+        }
+    }
+
     /// Solid part of a node.
-    fn fill(&self, link: Link) -> f64 {
+    pub(crate) fn fill(&self, link: Link) -> f64 {
         match self.nodes[link.index()] {
             Node::Empty => 0.0,
             _ => self.surface(link).map_or(1.0, |s| s.fill()),
@@ -445,13 +601,21 @@ impl Octree {
     }
 
     /// How eight cells look as one.
-    fn combined(&self, children: &[Link; 8]) -> Option<Surface> {
-        let surfaces = children.map(|c| self.surface(c));
-        let whole = |i: usize| children[i] != Link::EMPTY && surfaces[i].is_none();
-        if (0..8).all(whole) {
-            return None;
+    pub(crate) fn combined(cells: &[Look; 8]) -> Look {
+        let material = cells.iter().find_map(|c| c.material);
+        let plain_as = |fill: f64| cells.iter().all(|c| c.surface.is_none() && c.fill == fill);
+        if plain_as(0.0) {
+            return Look::EMPTY;
         }
-        let fills = children.map(|c| self.fill(c));
+        if plain_as(1.0) {
+            return Look {
+                surface: None,
+                fill: 1.0,
+                material,
+            };
+        }
+        let surfaces = cells.map(|c| c.surface);
+        let fills = cells.map(|c| c.fill);
         let fill = fills.iter().sum::<f64>() / 8.0;
         let mut pieces = [Piece {
             point: [0.0; 3],
@@ -484,20 +648,20 @@ impl Octree {
             normal[axis] = if a { 1.0 } else { -1.0 };
             let mut point = [0, 1, 2].map(|a| 0.25 + (low >> a & 1) as f64 / 2.0);
             point[axis] = 0.5;
-            let solid = children[if a { low } else { high }];
+            let solid = cells[if a { low } else { high }];
             add(Piece {
                 point,
                 normal,
                 area: 0.25,
-                material: self.material(solid).unwrap_or(0),
+                material: solid.material.unwrap_or(0),
             });
         }
-        let material = children.iter().find_map(|&c| self.material(c));
-        Some(Surface::gather(
-            &pieces[..count],
-            fill,
-            material.unwrap_or(0),
-        ))
+        let surface = Surface::gather(&pieces[..count], fill, material.unwrap_or(0));
+        Look {
+            surface: Some(surface),
+            fill: surface.fill(),
+            material: Some(surface.material),
+        }
     }
 
     /// Nodes that may contain themselves and each other. Those that end up
@@ -510,14 +674,26 @@ impl Octree {
         if nodes.iter().flatten().any(new) {
             return None;
         }
+        Some(self.defined(nodes, material, |tree| {
+            tree.endless_surfaces(nodes, material)
+        }))
+    }
+
+    /// Nodes that may contain themselves, unless they were defined before.
+    pub(crate) fn defined(
+        &mut self,
+        nodes: &[[Part; 8]],
+        material: u16,
+        surfaces: impl FnOnce(&Self) -> Vec<Surface>,
+    ) -> Vec<Link> {
         let key = (nodes.to_vec(), material);
         if let Some(links) = self.definitions.get(&key) {
-            return Some(links.clone());
+            return links.clone();
         }
-        let surfaces = self.endless_surfaces(nodes, material);
+        let surfaces = surfaces(self);
         let links = self.add_endless(nodes, &surfaces);
         self.definitions.insert(key, links.clone());
-        Some(links)
+        links
     }
 
     fn add_endless(&mut self, nodes: &[[Part; 8]], surfaces: &[Surface]) -> Vec<Link> {
@@ -696,8 +872,15 @@ impl Octree {
         links[0]
     }
 
-    /// The eight cells a node divides into. A leaf's look like the leaf.
+    /// The eight cells a node divides into. A leaf's look like the leaf. Those
+    /// of placed and remote nodes are exact, but may be placed themselves.
     pub fn split(&mut self, link: Link) -> [Link; 8] {
+        if matches!(
+            self.nodes[link.index()],
+            Node::Placed(_) | Node::Remote { .. }
+        ) {
+            return self.split_placed(link);
+        }
         match self.node(link) {
             Node::Branch(children) => children,
             Node::Cut(surface) => {
@@ -721,7 +904,14 @@ impl Octree {
         self.branch(children)
     }
 
-    /// The node at an address, or the leaf that holds it.
+    /// The node at an address, worked out if a placed one or a leaf holds it.
+    pub fn reach(&mut self, root: Link, address: &Address) -> Link {
+        let octants = address.octants().iter();
+        octants.fold(root, |link, octant| self.split(link)[*octant as usize])
+    }
+
+    /// The node at an address, or the leaf that holds it. A placed node is a
+    /// leaf here, see [`Self::reach`].
     pub fn get(&self, root: Link, address: &Address) -> Link {
         let mut link = root;
         for &octant in address.octants() {

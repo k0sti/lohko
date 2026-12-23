@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use atom::{Address, Link, Octree, Part, Plane, Symmetry, Transform};
+use atom::{Address, Link, Octree, Part, Paste, Plane, Symmetry, Transform};
 
 pub const GOLD: u16 = 0;
 pub const STONE: u16 = 1;
@@ -43,6 +43,8 @@ pub enum Scene {
     Shapes,
     /// Streamed by [`crate::world`] instead of built whole.
     Huge,
+    /// Only for the testbed.
+    Placed,
 }
 
 impl Scene {
@@ -61,11 +63,15 @@ impl Scene {
             Scene::World => "world",
             Scene::Shapes => "shapes",
             Scene::Huge => "huge",
+            Scene::Placed => "placed",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.name() == name)
+        Self::ALL
+            .into_iter()
+            .chain([Self::Placed])
+            .find(|s| s.name() == name)
     }
 
     /// Build with the finest cells of the terrain at `depth`; slopes and
@@ -78,6 +84,7 @@ impl Scene {
             Scene::Sierpinski => sierpinski(&mut tree),
             Scene::Shapes => shapes(&mut tree),
             Scene::Huge => Link::EMPTY,
+            Scene::Placed => placed(&mut tree, depth),
         };
         (tree, root)
     }
@@ -97,6 +104,31 @@ pub fn sierpinski(tree: &mut Octree) -> Link {
         }
     });
     tree.define(&[children], GOLD).expect("only itself")[0]
+}
+
+/// One house at several sizes, off the grid of its own size, on a floor.
+fn placed(tree: &mut Octree, depth: u8) -> Link {
+    let roof = tree.convex(&[([1, 1, 0], 1), ([-1, 1, 0], 0)], REDROCK);
+    let wall = tree.solid(SAND);
+    let house = tree.branch([wall, wall, roof, roof, wall, wall, roof, roof]);
+    let floor = tree.solid(GRASS);
+    // 64 units wide.
+    let mut root = tree
+        .fill_box(Link::EMPTY, 6, [0; 3], [64, 9, 64], floor)
+        .expect("small");
+    for (size, at) in [
+        (4, [5, 9, 11]),
+        (4, [37, 9, 35]),
+        (3, [27, 9, 9]),
+        (3, [15, 9, 41]),
+        (2, [41, 9, 17]),
+        (2, [49, 9, 21]),
+        (1, [31, 9, 27]),
+    ] {
+        let copied = tree.paste(root, 6, house, size, at, Paste::Replace);
+        root = copied.expect("small");
+    }
+    tree.open(root, depth)
 }
 
 /// Slopes and solids with flat sides, each a few nodes that contain themselves.

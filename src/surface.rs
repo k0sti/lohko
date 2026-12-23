@@ -182,6 +182,30 @@ impl Surface {
         Self::plane(point, normal, self.material)
     }
 
+    pub(crate) const BYTES: usize = 10;
+
+    pub(crate) fn to_bytes(self) -> [u8; Self::BYTES] {
+        let [x, y, z] = self.point;
+        let [a, b, c] = self.normal.map(|n| n as u8);
+        let [low, high] = self.material.to_le_bytes();
+        [x, y, z, a, b, c, self.area, self.fill, low, high]
+    }
+
+    /// None if no surface has these bytes.
+    pub(crate) fn from_bytes(bytes: [u8; Self::BYTES]) -> Option<Self> {
+        let [x, y, z, a, b, c, area, fill, low, high] = bytes;
+        let (point, normal) = ([x, y, z], [a, b, c].map(|n| n as i8));
+        let most = STEPS as u8;
+        let fine = point.iter().all(|p| *p <= most) && fill <= most && !normal.contains(&i8::MIN);
+        fine.then_some(Self {
+            point,
+            normal,
+            area,
+            fill,
+            material: u16::from_le_bytes([low, high]),
+        })
+    }
+
     pub(crate) fn piece(&self) -> Option<Piece> {
         Some(Piece {
             point: self.point(),
