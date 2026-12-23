@@ -1,7 +1,8 @@
 # ATOM — Advanced Terrain Optimized Model
 
 A recursive octree world model. The `atom` crate at the root has no
-dependencies and holds the octree. `render/` draws octrees; scenes and the
+dependencies and holds the octree. `render/` draws octrees, `physics/` lets things fall
+and walk on them; scenes and the
 terrain generator live in `demo/`. The design is in the
 Kota space ATOM, `Design/ATOM.md`.
 
@@ -238,8 +239,8 @@ and C move the point that the camera turns around. A form is also a text, such a
 The panel, M and `--mode` choose how the huge scene is seen:
 
 - *fly*, as above;
-- *walk*: in first person on the ground, by `demo/src/walk.rs`. Space jumps, Shift runs,
-  and too steep ground stops you;
+- *walk*: in first person on the ground, by `physics/`. Space jumps, Shift runs, and too
+  steep ground and trunks stop you;
 - *cube*: only a cube of 32 m up to the whole world, seen from all sides. WASD moves it.
 
 `World::crop` gives the stream a `Region` for the cube. Chunks across its edge always
@@ -247,6 +248,24 @@ split, and those at its edge see nothing beyond, so the ground gets sides there.
 
     just demo --cube 8 --set size=1 --look 2193000,2152000,0,0,0    # 256 m
     just demo --mode walk
+
+## Physics
+
+B throws a crate, a ball or a barrel into the huge world or a world from a file, and X
+takes them all away. `physics/` does this, and walking, with the `sim` crate of Holodeck
+(Rapier, in steps of 1/60 s that come out the same on every machine). That crate is copied
+to `vendor/holodeck-sim`, as its repository is private: see `PROVENANCE.md` there and
+`just vendor-sim`.
+
+- `Ground` gives what is solid in a chunk: `demo/src/solid.rs` takes the surface of the
+  finest chunks, and trunks and rocks from the plants. Leaves are not solid; water is.
+- Only chunks around what moves are solid. They are made when something comes near, on
+  the thread that draws, and let go when nothing is there.
+- The simulation counts in `f32` around an origin that moves along, 512 m at a time.
+- At most 200 things are kept, and those over 2 km away or fallen out of the world
+  are dropped.
+
+    just demo --mode walk --things 40
 
 ## The generator as a flow
 

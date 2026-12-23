@@ -110,6 +110,26 @@ impl World {
 }
 
 impl Land {
+    /// LOD of the smallest chunks.
+    pub fn finest(&self) -> u8 {
+        self.finest
+    }
+
+    /// A chunk with its plants, whether it is shown or not. None if no surface is in it.
+    pub fn near(&mut self, (lod, [x, y, z]): Key) -> Option<Mesh> {
+        let column = self.column(lod, x, z);
+        let size = cell_size(lod);
+        let bottom = y as i32 * size;
+        if !column.may_split(bottom, size) {
+            return None;
+        }
+        let node = column.build(&mut self.ground, bottom);
+        let mesher = &mut Mesher::default();
+        let mesh = chunk_mesh(mesher, &mut self.ground, node, &column, bottom, (0, 0));
+        self.ground.sweep(&mut self.root);
+        Some(mesh)
+    }
+
     /// The whole world as a node of `ground.tree`, valid until the next update.
     pub fn root(&self) -> Link {
         self.root

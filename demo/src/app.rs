@@ -1,6 +1,7 @@
 //! Demo state shared by the native window and the web page.
 
 use atom::{Link, Octree, Ray, Symmetry};
+use atom_physics::{EYE, Ground, Physics};
 use glam::{DVec3, Vec3};
 
 use crate::{
@@ -19,10 +20,10 @@ use crate::{
     plants::models::{Forms, Models},
     render::{Chunks, Drawn, Pass, Renderer},
     scene::{PALETTE, Scene},
+    solid::{self, File, Huge, Trunks},
     stored::Stored,
     stream::Stream,
     terrain::{SEA_METRES, WORLD_METRES},
-    walk::{self, Walker},
     world::World,
 };
 
@@ -106,6 +107,11 @@ pub const AROUND: Camera = Camera {
 /// How near to the ground one flies, in metres.
 const LOWEST: f64 = 3.0;
 
+/// Metres per second, without hurry.
+const PACE: f32 = 4.5;
+/// How fast things are thrown.
+const THROW: f32 = 14.0;
+
 /// Chunks split closer than one chunk size at 32.
 pub const MIN_DETAIL: f32 = 32.0;
 /// Worlds from files split this much farther away: coarse cells swallow thin things,
@@ -143,6 +149,20 @@ pub struct Stats {
     pub drawn: Drawn,
 }
 
+enum Solid<'a> {
+    Huge(Huge<'a>),
+    File(File<'a>),
+}
+
+impl Solid<'_> {
+    fn as_ground(&mut self) -> &mut dyn Ground {
+        match self {
+            Self::Huge(ground) => ground,
+            Self::File(ground) => ground,
+        }
+    }
+}
+
 struct Opened {
     stored: Stored,
     stream: Stream,
@@ -151,7 +171,13 @@ struct Opened {
 pub struct App {
     pub camera: Camera,
     pub fly: Fly,
-    walker: Walker,
+    /// What falls, rolls and walks.
+    physics: Physics,
+    trunks: Trunks,
+    /// How many things were thrown.
+    thrown: usize,
+    /// Where the walker last stood.
+    firm: DVec3,
     /// Around the cube, whose side is 1.
     pub around: Camera,
     pub renderer: Renderer,
@@ -177,7 +203,10 @@ impl App {
                 yaw: 1.5,
                 pitch: -0.15,
             },
-            walker: Walker::default(),
+            physics: Physics::new(DVec3::ZERO),
+            trunks: Trunks::new(&settings.forms),
+            thrown: 0,
+            firm: DVec3::ZERO,
             around: AROUND,
             renderer: Renderer::new(gl)?,
             world: World::new(&settings.params),
@@ -190,10 +219,10 @@ impl App {
             stats: Stats::default(),
             meshed_eye: None,
         };
-        app.fly.position.y = match settings.mode {
-            Mode::Walk => app.ground() + walk::EYE,
-            _ => app.ground() + 1500.0,
-        };
+        app.fly.position.y = app.ground() + 1500.0;
+        if settings.mode == Mode::Walk {
+            app.look(START[0], START[1], 0.0, app.fly.yaw, app.fly.pitch);
+        }
         app.build_scene();
         Ok(app)
     }
@@ -228,14 +257,33 @@ impl App {
         if (old.forms, old.smooth > 0.0) != (new.forms, new.smooth > 0.0) {
             self.models.want(&new.forms, new.smooth > 0.0);
         }
+        if old.forms != new.forms {
+            self.trunks = Trunks::new(&new.forms);
+        }
+        if (old.forms, old.plants) != (new.forms, new.plants) {
+            self.physics.forget_ground();
+        }
         if old.params != new.params {
             let above = self.fly.position.y - self.ground();
             std::mem::replace(&mut self.world, World::new(&new.params)).clear(&mut self.renderer);
             if self.opened.is_none() {
                 self.fly.position.y = self.ground() + above;
+                // It would be in or over the new ground.
+                self.physics.clear();
+                self.physics.forget_ground();
+                if new.mode == Mode::Walk {
+                    self.stand();
+                }
             }
         }
-        if old.mode != new.mode && self.opened.is_none() {
+        if old.mode != new.mode && new.mode != Mode::Walk {
+            self.sit();
+        }
+        if old.mode != new.mode && self.opened.is_some() {
+            if new.mode == Mode::Walk {
+                self.land();
+            }
+        } else if old.mode != new.mode {
             let p = self.fly.position;
             match new.mode {
                 Mode::Walk => self.look(p.x, p.z, 0.0, self.fly.yaw, -0.05),
@@ -260,6 +308,7 @@ impl App {
     /// Show an octree of `size` metres until another scene is chosen.
     pub fn enter(&mut self, stored: Stored, size: f64) {
         self.close();
+        self.physics = Physics::new(DVec3::ZERO);
         // Its chunks would be in the way.
         let world = World::new(&self.settings.params);
         std::mem::replace(&mut self.world, world).clear(&mut self.renderer);
@@ -274,6 +323,8 @@ impl App {
             yaw: std::f32::consts::PI,
             pitch: -0.3,
         };
+        // Where to stand has to be chosen first.
+        self.settings.mode = Mode::Fly;
     }
 
     /// Is a world from a file shown?
@@ -285,8 +336,12 @@ impl App {
     pub fn close(&mut self) {
         if let Some(Opened { stream, .. }) = self.opened.take() {
             stream.clear(&mut self.renderer);
+            self.physics = Physics::new(DVec3::ZERO);
             self.fly.position = DVec3::new(START[0], 0.0, START[1]);
             self.fly.position.y = self.ground() + 1500.0;
+            if self.settings.mode == Mode::Walk {
+                self.stand();
+            }
         }
     }
 
@@ -320,8 +375,11 @@ impl App {
                 direction: [0.0, -1.0 / size, 0.0],
             };
             if let Some(hit) = stored.tree.cast(stored.root, down, atom::MOST) {
-                self.fly.position.y += 1.7 - hit.distance;
+                self.fly.position.y += EYE - hit.distance;
                 self.fly.pitch = -0.05;
+            }
+            if self.mode() == Mode::Walk {
+                self.stand();
             }
             return;
         }
@@ -333,11 +391,11 @@ impl App {
         self.opened.is_some() || self.settings.scene == Scene::Huge
     }
 
-    /// How it is seen: worlds from files are only flown in.
+    /// How it is seen: no cube is cut from worlds from files.
     pub fn mode(&self) -> Mode {
-        match self.opened {
-            Some(_) => Mode::Fly,
-            None => self.settings.mode,
+        match self.settings.mode {
+            Mode::Cube if self.opened.is_some() => Mode::Fly,
+            mode => mode,
         }
     }
 
@@ -410,16 +468,29 @@ impl App {
 
     /// Fly right, up and forward for some seconds. Speed grows with altitude. In the
     /// small scenes the point that the camera turns around moves, and so does the cube.
-    /// Walking, this is also what makes one fall, so it should be called in each frame.
+    /// This also lets time pass for what falls, so it should be called in each frame.
     pub fn travel(&mut self, direction: Vec3, seconds: f32) {
         if self.huge() && self.mode() == Mode::Walk {
-            let Fly { position, yaw, .. } = self.fly;
-            let terrain = &self.world.land.terrain;
-            let to = self
-                .walker
-                .go(terrain, position, yaw, direction, seconds as f64);
-            self.place(to);
+            let (s, c) = self.fly.yaw.sin_cos();
+            let ahead = Vec3::new(c, 0.0, -s) * direction.x + Vec3::new(-s, 0.0, -c) * direction.z;
+            let wish = ahead * PACE + Vec3::Y * direction.y;
+            self.pass_time(wish, seconds as f64);
+            let Some(feet) = self.physics.feet() else {
+                self.stand();
+                return;
+            };
+            self.fly.position = feet + DVec3::Y * EYE;
+            if self.physics.stands() {
+                self.firm = feet;
+            } else if feet.y < atom_physics::GONE {
+                // Over the edge of the world, and back.
+                self.fly.position = self.firm + DVec3::Y * EYE;
+                self.stand();
+            }
             return;
+        }
+        if self.huge() {
+            self.pass_time(Vec3::ZERO, seconds as f64);
         }
         if direction == Vec3::ZERO {
             return;
@@ -454,6 +525,122 @@ impl App {
         self.place(self.fly.position + step.as_dvec3() * speed);
     }
 
+    /// Let things move for some seconds, and the walker go where it wants.
+    fn pass_time(&mut self, wish: Vec3, seconds: f64) {
+        let (physics, mut ground) = self.solid();
+        physics.go(ground.as_ground(), wish, seconds);
+    }
+
+    /// The physics, and what is solid for it.
+    fn solid(&mut self) -> (&mut Physics, Solid<'_>) {
+        let ground = match &mut self.opened {
+            Some(Opened { stored, stream }) => Solid::File(File {
+                size: stream.size(),
+                stored,
+            }),
+            None => Solid::Huge(Huge {
+                land: &mut self.world.land,
+                plants: &mut self.trunks,
+                grown: self.settings.plants,
+            }),
+        };
+        (&mut self.physics, ground)
+    }
+
+    /// Put a walker where the camera is.
+    fn stand(&mut self) {
+        let feet = self.fly.position - DVec3::Y * EYE;
+        let (physics, mut ground) = self.solid();
+        physics.stand(ground.as_ground(), Some(feet));
+        if let Some(feet) = self.physics.feet() {
+            self.fly.position = feet + DVec3::Y * EYE;
+        }
+    }
+
+    /// Nobody walks any more.
+    fn sit(&mut self) {
+        let (physics, mut ground) = self.solid();
+        physics.stand(ground.as_ground(), None);
+    }
+
+    /// Throw something ahead, or drop it over the cube. False in scenes without physics.
+    pub fn throw(&mut self) -> bool {
+        if !self.huge() {
+            return false;
+        }
+        let shape = solid::nth(self.thrown);
+        let (place, speed) = if self.mode() == Mode::Cube {
+            // Around the middle, each at another place.
+            let by = |k: usize| ((self.thrown * k % 17) as f64 - 8.0) * 0.4;
+            let p = self.fly.position;
+            let ground = self.ground();
+            (
+                DVec3::new(p.x + by(5), ground + 12.0, p.z + by(7)),
+                Vec3::ZERO,
+            )
+        } else {
+            let ahead = self.fly.forward();
+            let place = self.fly.position + (ahead * 1.2).as_dvec3();
+            (place, ahead * THROW + Vec3::Y * 2.0)
+        };
+        self.thrown += 1;
+        self.physics.throw(shape, place, speed);
+        true
+    }
+
+    /// Drop a heap of things before the camera, or into the cube, and let some seconds pass.
+    pub fn drop_heap(&mut self, count: usize, seconds: f64) {
+        let ahead = if self.mode() == Mode::Cube { 0.0 } else { 6.0 };
+        self.physics.clear();
+        self.thrown = 0;
+        let middle = self.fly.position + self.line_ahead() * ahead;
+        for i in 0..count {
+            let by = |k: usize| ((i * k % 11) as f64 - 5.0) * 0.16;
+            let place = middle + DVec3::new(by(3), i as f64 * 0.45, by(7));
+            self.physics.throw(solid::nth(i), place, Vec3::ZERO);
+        }
+        self.thrown = count;
+        for _ in 0..(seconds * atom_physics::RATE as f64) as u32 {
+            let (physics, mut ground) = self.solid();
+            physics.step(ground.as_ground(), Vec3::ZERO);
+        }
+    }
+
+    /// Take away all that was thrown.
+    pub fn clear(&mut self) {
+        self.physics.clear();
+    }
+
+    /// Start the simulation anew, so that nothing depends on what was before.
+    pub(crate) fn restart(&mut self) {
+        self.physics = Physics::new(DVec3::ZERO);
+        self.thrown = 0;
+    }
+
+    /// How many things are loose.
+    pub fn loose(&self) -> usize {
+        self.physics.counts().0
+    }
+
+    fn line_ahead(&self) -> DVec3 {
+        let [x, z] = self.line(1.0).along;
+        DVec3::new(x, 0.0, z)
+    }
+
+    /// Give the renderer what is loose, as it is now.
+    fn show_loose(&mut self) {
+        let around = self.fly.position;
+        // Only the cube is shown.
+        let (low, size) = self.world.shown();
+        let cut = self.mode() == Mode::Cube;
+        let inside = |p: DVec3| !cut || (p.clamp(low, low + size) == p);
+        let mut triangles = Vec::new();
+        for thing in self.physics.loose().filter(|t| inside(t.position)) {
+            solid::draw(&thing, (thing.position - around).as_vec3(), &mut triangles);
+        }
+        self.renderer.set_loose(&triangles, around);
+    }
+
     /// Move the flying camera, keeping it inside the world and above ground.
     pub fn place(&mut self, position: DVec3) {
         if self.opened.is_some() {
@@ -467,7 +654,7 @@ impl App {
     /// How near to the ground eyes come.
     fn lowest(&self) -> f64 {
         match self.mode() {
-            Mode::Walk => walk::EYE,
+            Mode::Walk => EYE,
             _ => LOWEST,
         }
     }
@@ -491,10 +678,16 @@ impl App {
         (self.fly.yaw, self.fly.pitch) = (yaw, pitch);
         if self.opened.is_some() {
             self.fly.position = DVec3::new(x, above, z);
+            if self.mode() == Mode::Walk {
+                self.stand();
+            }
             return;
         }
         self.place(DVec3::new(x, WORLD_METRES, z));
         self.fly.position.y = self.ground() + above.max(self.lowest());
+        if self.mode() == Mode::Walk {
+            self.stand();
+        }
     }
 
     fn eye(&self) -> Vec3 {
@@ -503,6 +696,7 @@ impl App {
 
     /// Bring what is drawn up to date, loading terrain for `budget_ms`.
     fn update(&mut self, budget_ms: f64) {
+        self.show_loose();
         if let Some(Opened { stored, stream }) = &mut self.opened {
             let start = now_ms();
             let late = || now_ms() - start >= budget_ms;
@@ -678,10 +872,15 @@ impl App {
 
     pub fn status(&self) -> String {
         let (set, s) = (self.settings, self.stats);
+        let things = match self.loose() {
+            0 => String::new(),
+            1 => ", 1 thing thrown".into(),
+            n => format!(", {n} things thrown"),
+        };
         if let Some(Opened { stored, stream }) = &self.opened {
             let p = self.fly.position;
             return format!(
-                "world of {} m | {:.1}, {:.1}, {:.1} | detail {} | {} of {} chunks, {} loading | {} triangles | {} nodes, {:.1} MB | {:.0} MB on the GPU",
+                "world of {} m | {:.1}, {:.1}, {:.1}{things} | detail {} | {} of {} chunks, {} loading | {} triangles | {} nodes, {:.1} MB | {:.0} MB on the GPU",
                 stream.size(),
                 p.x,
                 p.y,
@@ -699,7 +898,7 @@ impl App {
         if self.huge() {
             let p = self.fly.position;
             return format!(
-                "huge | {:.0}, {:.0} | {} | {} | detail {} | {} of {} chunks, {} loading | {} plants{} | {} triangles | cells down to {} m | {} nodes, {:.0} MB | {:.0} MB of terrain on the GPU",
+                "huge | {:.0}, {:.0} | {}{things} | {} | detail {} | {} of {} chunks, {} loading | {} plants{} | {} triangles | cells down to {} m | {} nodes, {:.0} MB | {:.0} MB of terrain on the GPU",
                 p.x,
                 p.z,
                 match set.mode {

@@ -22,6 +22,7 @@ macro_rules! equal {
     }};
 }
 
+mod bodies;
 mod drawing;
 mod greenery;
 mod ground;
@@ -230,7 +231,7 @@ pub const SCREENS: &[Screen] = &[
     Screen {
         title: "Ways to see it",
         text: "The huge world can be flown over, walked on, or seen as a cube cut out of it. M goes from one to the next, and the panel has them too.\n\
-            On foot, WASD walks, Shift runs and Space jumps. Too steep ground stops you. Water carries you.\n\
+            On foot, WASD walks, Shift runs and Space jumps. Too steep ground and trunks stop you. Water carries you.\n\
             A cube has a side of 32 m to the whole world. A drag turns it, the wheel zooms and WASD moves the cube. Its cut sides show soil, rock and water. \
             Only what is in it is made, so it is a quick way to try the parameters.",
         views: &[
@@ -244,7 +245,28 @@ pub const SCREENS: &[Screen] = &[
         checks: &[
             check("A cube has all its sides, and as much ground whichever way it is measured.", views::cubes),
             check("A cube that was moved is the same as a new one.", views::moved),
-            check("Feet stay on the ground, cliffs stop them, and jumps come down.", views::walking),
+        ],
+    },
+    Screen {
+        title: "Things that fall",
+        text: "B throws a crate, a ball or a barrel, and X takes them all away. In the cube view they drop from above. On foot you push them, and can stand on them.\n\
+            Holodeck's simulation moves them, 60 steps a second, the same on every machine. The world stays an octree: only the surface of the finest chunks near what moves is made solid, with trunks and rocks, and let go again. \
+            Leaves are not solid, and water is as hard as ground.\n\
+            The simulation counts from a place near you, which moves along, so it is as exact anywhere in the 4,194 km.",
+        views: &[
+            ("A heap on the ground", "size=1 mode=walk things=40 look=2193000,2152000,0,0,-0.2"),
+            ("In a cube of 32 m", "cube=5 things=60 look=2193000,2152000,0,0,0"),
+            ("In a world from a file", "hut things=24 look=4,11,3,0,-0.2"),
+        ],
+        checks: &[
+            check("Things land the same natively and in a browser.", bodies::same),
+            check("Crates stay stacked, and balls roll over the edges of chunks.", bodies::stacks),
+            check("Nothing falls through the ground, however fast.", bodies::falling),
+            check("Things land in worlds from files.", bodies::files),
+            check("Trees have solid trunks, unless plants are hidden.", bodies::trunks),
+            check("One pushes crates and stands on them, and trunks stop one.", bodies::pushing),
+            check("Going far changes nothing, and keeps only the ground nearby.", bodies::far),
+            check("Feet stay on the ground, cliffs stop them, and jumps come down.", bodies::walking),
         ],
     },
     Screen {
@@ -328,12 +350,12 @@ pub fn views() -> impl Iterator<Item = (&'static Screen, &'static str, &'static 
 /// (no walls between LODs), `hut` (a world from a file) and `flat`. `stored` names a scene
 /// to draw in chunks, 64 m wide. Keys are mode (fly or walk), cube (two to how many metres), scene, lod, detail, smooth, look (X, Z, height
 /// over ground, yaw and pitch), form (its text), plant (its name, `:` and a form), orbit
-/// (height of the target, yaw, pitch and distance) and the parameters of the huge world.
+/// (height of the target, yaw, pitch and distance), things (how many to drop ahead) and the parameters of the huge world.
 /// `coarse` loads less, for tests.
 pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
     let mut settings = Settings::default();
     let (mut look, mut orbit, mut land) = (None, None, String::new());
-    let (mut hut, mut stored) = (false, None);
+    let (mut hut, mut stored, mut things) = (false, None, 0);
     let number = |v: &str| v.parse::<f64>().map_err(|e| format!("{v}: {e}"));
     for word in view.split_whitespace() {
         match word.split_once('=') {
@@ -351,6 +373,7 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
                 settings.mode = Mode::from_name(v).ok_or(format!("no mode {v}"))?;
             }
             Some(("cube", v)) => (settings.mode, settings.cube) = (Mode::Cube, number(v)? as u8),
+            Some(("things", v)) => things = number(v)? as usize,
             Some(("plant", v)) => settings.forms.read(v)?,
             Some(("orbit", v)) => {
                 let numbers: Vec<f64> = v.split(',').map(number).collect::<Result<_, _>>()?;
@@ -380,6 +403,7 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
         settings.depth = settings.max_lod;
     }
     app.close();
+    app.restart();
     app.set(settings);
     (app.camera, app.around) = (settings.scene.camera(), AROUND);
     if let Some(orbit) = orbit {
@@ -399,6 +423,9 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
     }
     if let Some([x, z, above, yaw, pitch]) = look {
         app.look(x, z, above, yaw as f32, pitch as f32);
+    }
+    if things > 0 {
+        app.drop_heap(things, 4.0);
     }
     Ok(())
 }

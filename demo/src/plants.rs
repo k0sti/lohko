@@ -66,6 +66,12 @@ fn model_index(species: Species, variant: usize, detail: usize) -> u16 {
     ((species as usize * VARIANTS + variant) * DETAILS + detail) as u16
 }
 
+/// The species of a model, and which individual it is.
+pub fn who(model: u16) -> (Species, usize) {
+    let model = model as usize / DETAILS;
+    (Species::ALL[model / VARIANTS], model % VARIANTS)
+}
+
 // Placement
 
 /// A square grid with at most one plant per tile.
@@ -471,7 +477,7 @@ pub(crate) fn circle(t: f32) -> Vec2 {
     }
 }
 
-fn icosahedron() -> [[Vec3; 3]; 20] {
+pub(crate) fn icosahedron() -> [[Vec3; 3]; 20] {
     const T: f32 = std::f32::consts::GOLDEN_RATIO;
     let points = [
         [-1., T, 0.],
