@@ -192,6 +192,25 @@ impl Profile {
     }
 }
 
+/// Steps that change the height, one after another: see [`Terrain::cut`].
+pub const HEIGHTS: usize = 9;
+
+/// The generator taken apart at one place.
+pub struct Cut {
+    /// How far the place is bent, in metres.
+    pub bend: f64,
+    pub temperature: f64,
+    pub moisture: f64,
+    pub biome: Biome,
+    /// Over the sea in metres after land, hills, mountains, dunes, plateaus, rivers,
+    /// pools, volcanoes and the height of everything.
+    pub heights: [f64; HEIGHTS],
+    /// How much each of them acts here, 0 to 1.
+    pub shares: [f64; HEIGHTS],
+    /// Where ground and air meet, over the sea in metres, from the top down.
+    pub surfaces: Vec<f64>,
+}
+
 /// Shares of the biomes at a place, together 1.
 type Shares = [f64; Biome::ALL.len()];
 
@@ -530,6 +549,43 @@ impl Terrain {
         (profile, climate)
     }
 
+    /// All steps of [`Self::profile`] at one place, at the height of its highest ground.
+    pub fn cut(&self, x: f64, z: f64, step: f64) -> Cut {
+        let site = self.site(x, z, step);
+        let (profile, climate) = self.profile(x, z, step);
+        let surfaces: Vec<f64> = profile.surfaces().map(|s| s * step - SEA_METRES).collect();
+        let up = site.blend.traits[Trait::Vertical as usize].max(0.0) / self.params.size();
+        let memory = Memory::new();
+        let level = if up > 0.0 {
+            Level::At(surfaces[0] * up, &memory)
+        } else {
+            Level::Flat
+        };
+        let mut heights = [0.0; HEIGHTS];
+        self.rise_by_steps(&site, level, |n, h| heights[n] = h);
+        let size = self.params.size();
+        let [dx, dz] = [&WARP_X, &WARP_Z].map(|w| self.sum(w, site.x, site.z, site.step));
+        Cut {
+            bend: 24_000.0 * size * (dx * dx + dz * dz).sqrt(),
+            temperature: climate.temperature as f64,
+            moisture: climate.moisture as f64,
+            biome: climate.biome,
+            heights,
+            shares: [
+                1.0,
+                site.hills / 215.0,
+                site.range,
+                site.dunes,
+                site.mesa,
+                site.valley,
+                climate.swamp as f64,
+                climate.volcano as f64,
+                1.0,
+            ],
+            surfaces,
+        }
+    }
+
     /// The first ground at or under a place in metres, or over it if that is inside
     /// the ground.
     pub fn floor(&self, x: f64, y: f64, z: f64) -> f64 {
@@ -668,6 +724,17 @@ impl Terrain {
 
     /// Height over the sea in metres, and climate, with the noise from some level.
     fn rise(&self, site: &Site, level: Level) -> (f64, Climate) {
+        self.rise_by_steps(site, level, |_, _| ())
+    }
+
+    /// The same, telling the height after each step: see [`Cut::heights`].
+    #[inline(always)]
+    fn rise_by_steps(
+        &self,
+        site: &Site,
+        level: Level,
+        mut tell: impl FnMut(usize, f64),
+    ) -> (f64, Climate) {
         let set = &self.params;
         let &Site {
             x,
@@ -691,7 +758,10 @@ impl Terrain {
         } else {
             0.0
         };
+        tell(0, base);
+        tell(1, base + hills);
         let mut h = base + hills + peaks;
+        tell(2, h);
 
         if dunes > 0.0 {
             // Long crests across the wind.
@@ -708,6 +778,7 @@ impl Terrain {
                 * dunes
                 * (60.0 * crest(260, 620.0, 1700.0) + 14.0 * crest(261, 140.0, 330.0));
         }
+        tell(3, h);
         if mesa > 0.0 {
             let rock = set.scale(Param::RedRockSize);
             let plateau = 420.0
@@ -723,6 +794,7 @@ impl Terrain {
             let terraced = (whole + 0.2 * t + 0.8 * ramp(t, 0.78, 1.0)) * 45.0;
             h = mix(h, terraced, mesa);
         }
+        tell(4, h);
         if valley > 0.0 {
             let floor = 2.5 + 0.8 * (base - 150.0).max(0.0) + 0.12 * hills + 0.5 * peaks;
             h = mix(h, h.min(floor), valley);
@@ -731,6 +803,7 @@ impl Terrain {
                 h -= 11.0 * set[Param::Rivers] * (1.0 - ramp(river, 70.0, 230.0)) * calm;
             }
         }
+        tell(5, h);
         let swamp =
             site.boggy * (1.0 - ramp(h, 12.0, 60.0)) * ramp(h, -10.0, 0.0) * set[Param::Swamps];
         if swamp > 0.0 {
@@ -742,7 +815,10 @@ impl Terrain {
                 swamp,
             );
         }
+        tell(6, h);
+        tell(7, h + site.crater);
         h = (h + site.crater) * set.height();
+        tell(8, h);
 
         let climate = Climate {
             above: h as f32,

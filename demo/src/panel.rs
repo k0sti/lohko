@@ -11,10 +11,11 @@ use atom_demo::{
 use egui_glow::EguiGlow;
 use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
-use crate::guide::Guide;
+use crate::{cards::Cards, guide::Guide};
 
 pub struct Panel {
     pub guide: Guide,
+    pub cards: Cards,
     egui: EguiGlow,
     pub open: bool,
     /// Shown while a slider moves; the world follows on release.
@@ -31,6 +32,7 @@ impl Panel {
     pub fn new(event_loop: &ActiveEventLoop, gl: glow::Context, settings: &Settings) -> Self {
         Self {
             guide: Guide::default(),
+            cards: Cards::default(),
             egui: EguiGlow::new(event_loop, Arc::new(gl), None, None, true),
             open: true,
             draft: settings.params,
@@ -40,24 +42,32 @@ impl Panel {
         }
     }
 
+    fn shows(&self) -> bool {
+        self.open || self.guide.open || self.cards.open
+    }
+
     /// Does the panel keep this event to itself?
     pub fn takes(&mut self, window: &Window, event: &WindowEvent) -> bool {
         // Hidden, it would store events and act on them when shown again.
-        (self.open || self.guide.open) && self.egui.on_window_event(window, event).consumed
+        self.shows() && self.egui.on_window_event(window, event).consumed
     }
 
     pub fn draw(&mut self, window: &Window, app: &mut App, fps: f64) {
-        if !(self.open || self.guide.open) {
+        if !self.shows() {
             return;
         }
         let mut settings = app.settings();
         let (mut land, mut visit) = (false, None);
         let (draft, detail, tab) = (&mut self.draft, &mut self.detail, &mut self.tab);
         let missing = self.missing;
+        let cards = &mut self.cards;
         let (guide, mut view, open) = (&mut self.guide, None, self.open);
         self.egui.run(window, |context| {
             if guide.open {
                 view = guide.draw(context).or(view);
+            }
+            if cards.open && settings.scene == Scene::Huge && cards.draw(context, app, draft) {
+                settings.params = *draft;
             }
             if !open {
                 return;

@@ -54,7 +54,9 @@ impl Guide {
                     ui.label(paragraph);
                     ui.add_space(4.0);
                 }
-                ui.strong("Pictures");
+                if !screen.views.is_empty() {
+                    ui.strong("Pictures");
+                }
                 for (i, (says, _)) in screen.views.iter().enumerate() {
                     if ui.selectable_label(self.view == i, *says).clicked() {
                         (self.view, self.fresh) = (i, true);
@@ -92,7 +94,8 @@ impl Guide {
         if by > 0 {
             self.turn(by);
         }
-        let view = SCREENS[self.screen].views[self.view].1;
+        // Some screens have nothing to show yet.
+        let view = SCREENS[self.screen].views.get(self.view)?.1;
         std::mem::take(&mut self.fresh).then_some(view)
     }
 

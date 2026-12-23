@@ -553,6 +553,25 @@ impl Params {
         Some(self[TABLE.iter().find(|i| i.key == key)?.param])
     }
 
+    /// Lowest, highest, step and usual value for [`Self::set_by_key`], but for bars.
+    pub fn limits(name: &str) -> Option<[f64; 4]> {
+        fn of<P>(i: &Info<P>) -> [f64; 4] {
+            [i.min, i.max, i.step, i.default]
+        }
+        match name.split_once('.') {
+            Some((_, key)) => TRAITS.iter().find(|i| i.key == key).map(of),
+            None => TABLE.iter().find(|i| i.key == name).map(of),
+        }
+    }
+
+    /// [`Self::describe`] for a setting by its key.
+    pub fn describe_by_key(&self, name: &str, value: f64) -> String {
+        match TABLE.iter().find(|i| i.key == name) {
+            Some(info) => self.describe(info.param, value),
+            None => format!("{value:.2}"),
+        }
+    }
+
     pub fn whole(&self, param: Param) -> i32 {
         self[param] as i32
     }

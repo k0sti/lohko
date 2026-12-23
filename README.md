@@ -152,6 +152,18 @@ finer ones. Trees show to about 6 km; beyond that, forests only colour the groun
     just map output/map.png                        # the whole world
     just map output/map.png 2100000 2100000 500000 # X Z SPAN, in metres
 
+## The generator as a flow
+
+F3 in the native window, `just demo --function`, or the Function button on the web
+page shows how the ground is made: 13 cards, from place and climate through land, hills,
+mountains and the other landforms to the ground. Each has its formula and a cut through
+the ground along your view, faint before the step and bright after it. Numbers in the
+formulas can be dragged: the curves follow at once, and the world on release.
+
+`demo/src/flow.rs` describes the cards for both. Their curves come from the generator
+itself (`Terrain::cut`), and a check makes sure that each number changes its card. A
+new step or setting of the generator needs its place there.
+
 ## Testbed
 
     just test          # everything, natively and in the browser
@@ -159,7 +171,7 @@ finer ones. Trees show to about 6 km; beyond that, forests only colour the groun
     just check         # test, formatting, lints
     just demo --testbed
 
-One testbed explains ATOM, shows it and checks it. Its ten screens are in
+One testbed explains ATOM, shows it and checks it. Its eleven screens are in
 `demo/src/testbed.rs`: each has a text, pictures and checks, and the native window
 (F2) and the web page (the Testbed button, or `#testbed-3` in the address) have the
 same ones. A new feature gets its text, picture and check there.

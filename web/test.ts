@@ -122,15 +122,37 @@ async function controls() {
   await page.keyboard.press("KeyV");
   check(voxels === "0" && (await smoothing()) === "1", "V switches between voxels and smooth");
 
+  // The function: curves follow while a number is dragged, the world when it is let go.
+  await page.click("#function");
+  const hills = page.locator('.number[data-key="hills"]');
+  await page.waitForFunction(() => document.querySelector('.number[data-key="hills"]')!.textContent === "1.00");
+  const state = () => page.evaluate(() => [document.querySelectorAll("canvas")[5].toDataURL(), (window as any).atom.demo.param("hills")]);
+  const [curve, usual] = await state();
+  const at = (await hills.boundingBox())!;
+  await page.mouse.move(at.x + 5, at.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 125, at.y + 5);
+  const [dragged, same] = await state();
+  await page.mouse.up();
+  const [, after] = await state();
+  check(usual === 1 && dragged !== curve && same === 1 && after === 2.5, `a number in the function can be dragged (${same}, then ${after})`);
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: join(folder, "function.png") });
+  await hills.dblclick();
+  check((await state())[1] === 1, "a double click resets it");
+  await page.click("#stop");
+
   // The testbed sets up its pictures, and the panel follows.
   await page.click("#testbed");
-  for (let i = 0; i < 6; i++) await page.click("#next");
+  const title = () => page.locator("#guide h2").textContent();
+  // Through all, as each must open.
+  for (const _ of await page.evaluate(() => (window as any).atom.screens)) await page.click("#next");
+  while ((await title()) !== "The terrain spectrum") await page.click("#next");
   await page.click("#check");
   await page.waitForFunction(() => document.querySelectorAll("#checks .ok").length === 4);
-  const title = await page.locator("#guide h2").textContent();
   const second = page.locator("#views button").nth(1);
   await second.click();
-  check(title === "The terrain spectrum" && (await stands()) === "100%", `the testbed shows its screens (${title})`);
+  check((await stands()) === "100%", "the testbed shows its screens");
   await page.waitForTimeout(1000);
   await page.screenshot({ path: join(folder, "page.png") });
 }
@@ -222,7 +244,7 @@ async function test() {
   own.push(...report.checks.slice(checked));
   rows.push(...own);
   for (const row of report.checks.slice(checked)) if (!row.ok) console.log(`FAIL ${row.says} ${row.said}`);
-  sections.push(`<h2>The app's controls</h2><p>The web page, tried with a mouse and keyboard.</p><img src="page.png" alt=""><ul>${own.map(item).join("")}</ul>`);
+  sections.push(`<h2>The app's controls</h2><p>The web page, tried with a mouse and keyboard.</p><div><img src="function.png" alt="The generator as cards"><img src="page.png" alt="A screen of the testbed"></div><ul>${own.map(item).join("")}</ul>`);
   await Bun.write(join(folder, "index.html"), `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ATOM testbed</title>
 <style>:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}body{max-width:1000px;margin:32px auto;padding:0 16px}
 h2{margin-top:48px}p{max-width:70ch}div{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}figure{margin:0}img{width:100%;border-radius:6px}

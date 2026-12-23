@@ -226,6 +226,167 @@ function sync() {
   drawBars();
 }
 
+// The generator as a flow of cards, from demo/src/flow.rs.
+const steps = JSON.parse(Demo.steps());
+const limits = new Map([
+  ...JSON.parse(Demo.params()),
+  ...biomes.flatMap(({ key, settings }) => settings.map((info) => ({ ...info, key: `${key}.${info.key}` }))),
+].map((info) => [info.key, info]));
+let trying = null;
+let flow = null;
+let flowKey = "";
+let pointed = -1;
+const numbers = [];
+const biomeName = () => pages.find(({ key }) => key === flow?.biome)?.name ?? "";
+for (const card of steps.cards) {
+  const [column, row, wide] = card.at;
+  const section = document.createElement("section");
+  section.style.gridArea = `${row + 1} / ${column + 1} / auto / span ${wide}`;
+  section.classList.toggle("last", column + wide === 4);
+  const formula = document.createElement("p");
+  for (const part of card.formula.split(/(\{[^}]+\})/)) {
+    if (part[0] !== "{") {
+      formula.append(part);
+      continue;
+    }
+    const number = Object.assign(document.createElement("span"), { className: "number", role: "slider", tabIndex: 0 });
+    number.dataset.key = part.slice(1, -1);
+    numbers.push(number);
+    formula.append(number);
+  }
+  card.canvas = document.createElement("canvas");
+  card.canvas.addEventListener("pointermove", (e) => {
+    pointed = Math.floor((e.offsetX / card.canvas.clientWidth) * flow.plots[0].after.length);
+    drawCards();
+  });
+  card.canvas.addEventListener("pointerleave", () => {
+    pointed = -1;
+    drawCards();
+  });
+  section.append(Object.assign(document.createElement("h3"), { textContent: card.title, title: card.says }), formula, card.canvas);
+  $("cards").append(section);
+}
+const keyOf = (number) => number.dataset.key.replace("@", `${flow.biome}.`);
+/** Bring the cards up to date, if anything has changed. */
+function updateCards() {
+  if ($("flow").hidden || $("scene").value !== "huge") return;
+  const metres = 2 ** +$("metres").value;
+  const key = [demo.line(), metres, trying?.join("=")].join();
+  if (key === flowKey) return;
+  flowKey = key;
+  flow = JSON.parse(demo.flow(metres, trying?.join("=") ?? ""));
+  $("metres").nextElementSibling.value = metres < 1024 ? `${Math.round(metres)} m` : `${+(metres / 1024).toPrecision(3)} km`;
+  for (const number of numbers) {
+    const key = keyOf(number);
+    const { min, max, label } = limits.get(key);
+    const value = trying?.[0] === key ? trying[1] : demo.param(key);
+    number.textContent = `${key.includes(".") ? `${biomeName()} ` : ""}${demo.describe(key, value)}`;
+    Object.assign(number, { ariaValueMin: min, ariaValueMax: max, ariaValueNow: value, ariaLabel: label, title: `${label}: ${min} to ${max}` });
+  }
+  drawCards();
+}
+function drawCards() {
+  steps.cards.forEach(({ canvas, shows }, n) => {
+    const { before, after, solid, range: [lo, hi], strip } = flow.plots[n];
+    const [w, h] = [canvas.clientWidth, canvas.clientHeight];
+    Object.assign(canvas, { width: w * devicePixelRatio, height: h * devicePixelRatio });
+    const g = canvas.getContext("2d");
+    g.scale(devicePixelRatio, devicePixelRatio);
+    g.fillStyle = "#0d1015";
+    g.fillRect(0, 0, w, h);
+    const bottom = strip.length ? h - 6 : h;
+    const each = w / after.length;
+    const y = (v) => bottom - ((v - lo) / (hi - lo)) * bottom;
+    const column = (i, a, b, color, gap = -0.3) => {
+      g.fillStyle = color;
+      g.fillRect(i * each + gap, Math.min(a, b), each - 2 * gap, Math.abs(a - b));
+    };
+    const curve = (values, width, color) => {
+      g.beginPath();
+      values.forEach((v, i) => g.lineTo((i + 0.5) * each, y(v)));
+      Object.assign(g, { lineWidth: width, strokeStyle: color });
+      g.stroke();
+    };
+    const upright = (x, color) => {
+      g.fillStyle = color;
+      g.fillRect(x, 0, 1, h);
+    };
+    if (shows === "waves") return after.forEach((v, i) => column(i, bottom, y(Math.min(v, 2)) - 1, "#6096dc", 1));
+    if ((shows === "height" || shows === "ground") && lo < 0 && hi > 0) {
+      g.fillStyle = "#285aaa";
+      g.fillRect(0, y(0), w, 1);
+    }
+    for (let i = 0; i < solid.length; i += 3) column(solid[i], y(solid[i + 1]), y(solid[i + 2]), "#786450");
+    if (shows === "climate") curve(before, 1.5, "#f0785a");
+    else if (before.length) {
+      before.forEach((a, i) => Math.abs(after[i] - a) > (hi - lo) * 0.004 && column(i, y(a), y(after[i]), after[i] > a ? "#466e46" : "#78413c"));
+      curve(before, 1, "#787878");
+    }
+    curve(after, 1.5, "#8cbefa");
+    strip.forEach((v, i) => column(i, h - 5, h, shows === "climate" ? `rgb(${steps.colors[v]})` : `color-mix(in srgb, #ffc460 ${v * 100}%, #0d1015)`));
+    upright(w / 2, "#fff3");
+    Object.assign(g, { font: "10px system-ui, sans-serif", fillStyle: "#aab3c0", textBaseline: "top" });
+    g.fillText(shows === "climate" ? "red: temperature, blue: moisture, 0 to 1" : `${hi.toFixed(0)} m`, 3, 2);
+    if (pointed < 0 || pointed >= after.length) return;
+    upright((pointed + 0.5) * each, "#fff9");
+    Object.assign(g, { fillStyle: "#fff", textAlign: "right" });
+    g.fillText(shows === "climate" ? `${before[pointed].toFixed(2)}, ${after[pointed].toFixed(2)}` : `${after[pointed].toFixed(0)} m`, w - 3, 2);
+  });
+}
+/** Try a value: the curves follow. */
+function attempt(key, value) {
+  const { min, max, step } = limits.get(key);
+  const nearest = min + Math.round((value - min) / step) * step;
+  trying = [key, +Math.min(max, Math.max(min, nearest)).toFixed(3)];
+  updateCards();
+}
+/** Keep it: the world follows. */
+function keep() {
+  if (trying && trying[1] !== demo.param(trying[0])) setParam(...trying);
+  trying = null;
+  updateCards();
+}
+for (const number of numbers) {
+  let from = null;
+  number.addEventListener("pointerdown", (e) => {
+    number.setPointerCapture(e.pointerId);
+    from = { key: keyOf(number), x: e.clientX, value: demo.param(keyOf(number)) };
+  });
+  number.addEventListener("pointermove", (e) => {
+    if (!from) return;
+    const { min, max } = limits.get(from.key);
+    attempt(from.key, from.value + ((e.clientX - from.x) * (max - min)) / 200);
+  });
+  for (const type of ["pointerup", "pointercancel"]) {
+    number.addEventListener(type, () => {
+      from = null;
+      keep();
+    });
+  }
+  number.addEventListener("dblclick", () => {
+    attempt(keyOf(number), limits.get(keyOf(number)).value);
+    keep();
+  });
+  number.addEventListener("keydown", (e) => {
+    const by = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.code];
+    if (!by) return;
+    e.preventDefault();
+    const key = keyOf(number);
+    attempt(key, demo.param(key) + by * limits.get(key).step);
+    keep();
+  });
+}
+const toggleCards = (open) => {
+  $("flow").hidden = !open;
+  flowKey = "";
+  updateCards();
+};
+$("function").addEventListener("click", () => toggleCards(true));
+$("stop").addEventListener("click", () => toggleCards(false));
+$("metres").addEventListener("input", updateCards);
+addEventListener("resize", () => flow && drawCards());
+setInterval(updateCards, 200);
+
 // The testbed: screens from demo/src/testbed.rs, that explain, show and check.
 const screens = JSON.parse(Demo.testbed());
 const results = new Map();
@@ -258,8 +419,9 @@ function turn(to) {
     button.addEventListener("click", () => show(i));
     return button;
   }));
+  $("views").previousElementSibling.hidden = !views.length;
   drawChecks();
-  show(0);
+  if (views.length) show(0);
 }
 $("testbed").addEventListener("click", () => turn(screen));
 $("previous").addEventListener("click", () => turn(screen - 1));
@@ -288,8 +450,12 @@ canvas.addEventListener("wheel", (e) => {
 
 const held = new Set();
 addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input, select, button")) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input, select, button, .number")) return;
   held.add(e.code);
+  if (e.code === "F3") {
+    e.preventDefault();
+    toggleCards($("flow").hidden);
+  }
   if (e.code === "PageDown") turn(screen + !$("guide").hidden);
   if (e.code === "PageUp") turn(screen - !$("guide").hidden);
   if (e.code === "KeyV" && !e.repeat) {

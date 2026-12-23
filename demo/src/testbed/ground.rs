@@ -8,7 +8,8 @@ use glam::{DVec3, Vec3};
 use super::{Outcome, Random};
 use crate::{
     chunk::{Mesher, Shape},
-    landscape::{START, Terrain},
+    flow::{self, CARDS, Flow, Line, Piece, pieces},
+    landscape::{HEIGHTS, START, Terrain},
     mesh::Mesh,
     params::{BANDS, Biome, Params, TABLE, TRAITS, band},
     patch::{self, Patch},
@@ -116,6 +117,64 @@ pub fn settings() -> Outcome {
         "{} for all land, {} and {BANDS} bars for each biome",
         TABLE.len(),
         TRAITS.len()
+    ))
+}
+
+/// The flow of the generator tells the truth: its end is the ground, and a setting
+/// changes what comes out of the card that it is on.
+pub fn flow() -> Outcome {
+    let mut random = Random::default();
+    for changes in ["", "size=1 height=2 shift=1", "volcanoes=100 rivers=2"] {
+        let terrain = terrain(changes);
+        for _ in 0..200 {
+            let [x, z] = nearby(&mut random);
+            let (cut, height) = (terrain.cut(x, z, 1.0), terrain.height(x, z, 1.0));
+            let end = cut.heights[HEIGHTS - 1];
+            ensure!(
+                (end - (height - SEA_METRES)).abs() < 1e-6 && (cut.surfaces[0] - end).abs() < 1e-6
+            );
+        }
+    }
+    let usual = terrain("");
+    let mut places = vec![START];
+    let wanted = [Biome::Desert, Biome::RedRock, Biome::Swamp];
+    places.extend(wanted.iter().filter_map(|b| usual.find(*b, START)));
+    let lines = places.iter().flat_map(|place| {
+        let line = |metres| Line {
+            place: *place,
+            along: [0.6, 0.8],
+            metres,
+        };
+        [1_500_000.0, 300_000.0, 16_000.0, 5000.0].map(line)
+    });
+    let lines: Vec<_> = lines.collect();
+    let before: Vec<_> = lines.iter().map(|l| Flow::new(usual.params(), l)).collect();
+    let mut settings = HashSet::new();
+    for (i, card) in CARDS.iter().enumerate() {
+        for piece in pieces(card.formula, Biome::Forest) {
+            let Piece::Setting(key) = piece else { continue };
+            let differs = lines.iter().zip(&before).any(|(line, before)| {
+                let key = match key.split_once('.') {
+                    Some((_, own)) => format!("{}.{own}", before.biome.key()),
+                    None => key.clone(),
+                };
+                let [least, most, ..] = Params::limits(&key).unwrap();
+                [least, most].iter().any(|value| {
+                    let changed = Flow::new(&world(&format!("{key}={value}")), line);
+                    changed.plots[i] != before.plots[i]
+                })
+            });
+            ensure!(differs, "{key} does not change {}", card.title);
+            settings.insert(key);
+        }
+    }
+    for info in TABLE.iter().filter(|i| flow::is_shape(i.param)) {
+        ensure!(settings.contains(info.key), "{} is on no card", info.key);
+    }
+    Ok(format!(
+        "{} settings on {} cards",
+        settings.len(),
+        CARDS.len()
     ))
 }
 

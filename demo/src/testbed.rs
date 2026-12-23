@@ -168,6 +168,17 @@ pub const SCREENS: &[Screen] = &[
         ],
     },
     Screen {
+        title: "The generator as a flow",
+        text: "The ground is a function of place. Its height goes through steps, one after another: land, hills, mountains, dunes, plateaus, rivers, pools, volcanoes. \
+            Press F3, or Function on the web page, to see them as cards. Each has its formula, and a cut through the ground where you stand: faint before the step, bright after it. \
+            Drag a number in a formula and the curves follow at once. The world follows when you let go. The strip under a curve shows where the step acts.",
+        views: &[
+            ("Red rock, a volcano, dunes and a river", "look=2055000,2300000,1500,1.5,-0.15"),
+            ("The same without mountains and hills", "mountains=0 hills=0 look=2055000,2300000,1500,1.5,-0.15"),
+        ],
+        checks: &[check("The curves end in the ground that is drawn, and every number changes the card that it is on.", ground::flow)],
+    },
+    Screen {
         title: "Biomes",
         text: "Temperature and moisture vary over hundreds of kilometres and decide the biome: tundra, taiga, forest, steppe, savanna, jungle, desert, red rock or swamp. \
             Each has its own spectrum and settings on top of those for all land. Where biomes meet, their settings blend.",

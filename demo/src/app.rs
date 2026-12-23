@@ -6,6 +6,7 @@ use glam::{DVec3, Vec3};
 use crate::{
     camera::{Camera, Fly},
     contour,
+    flow::Line,
     landscape::START,
     mesh::View,
     now_ms,
@@ -160,6 +161,17 @@ impl App {
     fn ground(&self) -> f64 {
         let p = self.fly.position;
         self.world.terrain.floor(p.x, p.y, p.z).max(SEA_METRES)
+    }
+
+    /// A line this long through the flying camera, the way it looks.
+    pub fn line(&self, metres: f64) -> Line {
+        let (p, ahead) = (self.fly.position, self.fly.forward().as_dvec3());
+        let length = ahead.x.hypot(ahead.z).max(1e-6);
+        Line {
+            place: [p.x, p.z],
+            along: [ahead.x / length, ahead.z / length],
+            metres,
+        }
     }
 
     /// Turn by a pointer movement in pixels.

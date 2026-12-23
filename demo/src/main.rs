@@ -9,6 +9,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+mod cards;
+#[cfg(not(target_arch = "wasm32"))]
 mod guide;
 #[cfg(not(target_arch = "wasm32"))]
 mod panel;
@@ -73,6 +75,7 @@ ATOM demo. Without options, opens a window.
   --pixels FILE       write raw RGBA rows and exit
   --size WxH          size of those images (default 1280x720)
   --testbed           open with the testbed: what ATOM is, shown and checked
+  --function          open with the generator as a flow of functions
   --test DIR          run all of the testbed, write its pictures and results, and exit
   --bench             run all benchmarks and exit
   --bench-cpu         run those that need no display and exit
@@ -81,7 +84,8 @@ ATOM demo. Without options, opens a window.
 Keys: 1-5 scene, Up/Down LOD, Left/Right detail, T tint, O cell edges,
 V voxels or smooth, P plants, L walls between LODs, R spin, Esc quit. Drag turns, wheel zooms. In the huge scene WASD flies,
 Space and C go up and down, Shift is faster; speed grows with altitude.
-F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its screens), G goes to the ground.";
+F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its screens),
+F3 the generator as a flow of functions, G goes to the ground.";
 
     use crate::panel::{self, Panel};
 
@@ -92,6 +96,7 @@ F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its scr
         pixels: Option<PathBuf>,
         size: Option<(i32, i32)>,
         testbed: bool,
+        function: bool,
         test: Option<PathBuf>,
         bench: bool,
         bench_cpu: bool,
@@ -150,6 +155,7 @@ F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its scr
                         options.size = Some(size);
                     }
                     "--testbed" => options.testbed = true,
+                    "--function" => options.function = true,
                     "--test" => options.test = Some(value()?.into()),
                     "--bench" => options.bench = true,
                     "--bench-cpu" => options.bench_cpu = true,
@@ -396,6 +402,10 @@ F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its scr
             let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
             let mut panel = (!self.options.offscreen())
                 .then(|| Panel::new(event_loop, gl(), &self.options.settings));
+            if let (true, Some(panel)) = (self.options.function, &mut panel) {
+                panel.open = false;
+                panel.cards.open = true;
+            }
             if let (true, Some(panel)) = (self.options.testbed, &mut panel) {
                 panel.open = false;
                 panel.guide.turn(0);
@@ -454,6 +464,11 @@ F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its scr
                 KeyCode::F1 => {
                     if let Some(panel) = &mut state.panel {
                         panel.open = !panel.open;
+                    }
+                }
+                KeyCode::F3 => {
+                    if let Some(Panel { cards, .. }) = &mut state.panel {
+                        cards.open = !cards.open;
                     }
                 }
                 KeyCode::F2 | KeyCode::PageDown | KeyCode::PageUp => {

@@ -6,6 +6,7 @@ pub mod bench;
 pub mod camera;
 pub mod chunk;
 pub mod contour;
+pub mod flow;
 pub mod landscape;
 pub mod mesh;
 pub mod params;

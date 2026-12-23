@@ -6,7 +6,7 @@ use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
     app::{App, Settings},
-    bench, params,
+    bench, flow, params,
     scene::Scene,
     testbed,
 };
@@ -107,11 +107,27 @@ impl Demo {
 
     /// How people read a value of a parameter.
     pub fn describe(&self, key: &str, value: f64) -> String {
-        let info = params::TABLE.iter().find(|i| i.key == key);
-        match info {
-            Some(i) => self.0.settings().params.describe(i.param, value),
-            None => format!("{value:.2}"),
+        self.0.settings().params.describe_by_key(key, value)
+    }
+
+    /// The steps of the generator, as JSON.
+    pub fn steps() -> String {
+        flow::json()
+    }
+
+    /// Changes when the camera or a setting does.
+    pub fn line(&self) -> String {
+        format!("{:?}{:?}", self.0.line(1.0), self.0.settings().params)
+    }
+
+    /// What they do along a line of some metres through the camera, as JSON. `changes`
+    /// are settings that are being tried: `key=value`, with spaces between.
+    pub fn flow(&self, metres: f64, changes: &str) -> Result<String, JsValue> {
+        let mut params = self.0.settings().params;
+        for (key, value) in changes.split_whitespace().filter_map(|c| c.split_once('=')) {
+            params.set_by_key(key, value.parse().unwrap_or(f64::NAN))?;
         }
+        Ok(flow::Flow::new(&params, &self.0.line(metres)).json())
     }
 
     pub fn reset_params(&mut self) {
