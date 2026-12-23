@@ -71,6 +71,7 @@ ATOM demo. Without options, opens a window.
   --form TEXT         show a grown form: LIKE:SEED,KEY=VALUE,... as the panel gives it
   --mode NAME         fly (default), walk, or cube: only a cube of the huge scene
   --cube N            the same with a cube of two to N metres, 5 to 22
+  --things N          drop a heap of N things before the camera
   --plant NAME:FORM   grow a plant of the huge scene, such as oak, from another form
   --tint              colour by LOD
   --outlines          show the edges of cells
@@ -95,6 +96,7 @@ Space and C go up and down, Shift is faster; speed grows with altitude. In the o
 the point that the camera turns around.
 F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its screens),
 F3 the generator as a flow of functions, G goes to the ground.
+B throws something, X takes away all that was thrown.
 M goes from flying to walking and to a cube of the huge scene. Walking, Space jumps; WASD
 moves the cube, a drag turns it.";
 
@@ -116,6 +118,7 @@ moves the cube, a drag turns it.";
         bench_cpu: bool,
         json: Option<PathBuf>,
         look: Option<[f64; 5]>,
+        things: usize,
         world: Option<PathBuf>,
     }
 
@@ -166,6 +169,7 @@ moves the cube, a drag turns it.";
                         options.settings.mode = Mode::Cube;
                         options.settings.cube = value()?.parse()?;
                     }
+                    "--things" => options.things = value()?.parse()?,
                     "--plant" => options.settings.forms.read(&value()?)?,
                     "--world" => options.world = Some(value()?.into()),
                     "--tint" => options.settings.tint_lod = true,
@@ -438,6 +442,9 @@ moves the cube, a drag turns it.";
             if let Some([x, z, above, yaw, pitch]) = self.options.look {
                 app.look(x, z, above, yaw as f32, pitch as f32);
             }
+            if self.options.things > 0 {
+                app.drop_heap(self.options.things, 4.0);
+            }
             let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
             let mut panel = (!self.options.offscreen())
                 .then(|| Panel::new(event_loop, gl(), &self.options.settings));
@@ -505,6 +512,8 @@ moves the cube, a drag turns it.";
                 KeyCode::KeyL => s.walls = !s.walls,
                 KeyCode::KeyR => self.spin = !self.spin,
                 KeyCode::KeyG => state.app.land(),
+                KeyCode::KeyB => _ = state.app.throw(),
+                KeyCode::KeyX => state.app.clear(),
                 KeyCode::F1 => {
                     if let Some(panel) = &mut state.panel {
                         panel.open = !panel.open;

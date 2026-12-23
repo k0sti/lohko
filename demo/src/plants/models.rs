@@ -116,6 +116,13 @@ impl Forms {
         Ok(())
     }
 
+    /// What one of the individuals of a species is grown from.
+    pub fn individual(&self, habit: usize, variant: usize) -> Recipe {
+        let mut recipe = self.0[habit];
+        recipe.individual = (recipe.individual + variant as u32) % 1000;
+        recipe
+    }
+
     /// Set one by text: NAME:FORM.
     pub fn read(&mut self, text: &str) -> Result<(), String> {
         let (name, form) = text.split_once(':').ok_or("a plant is NAME:FORM")?;
@@ -388,6 +395,22 @@ fn outline(grid: &Grid, habit: &Habit, sides: usize, rings: usize) -> Shape {
     shape
 }
 
+/// How thick the wood is at the height of a walker, as a radius in metres. 0 if there
+/// is none.
+pub fn trunk(recipe: &Recipe, habit: &Habit) -> f32 {
+    let grid = recipe.grow().grid(6);
+    let high = grid.filled().map(|(p, _)| p[1] + 1).max().unwrap_or(0);
+    let scale = habit.height / (high as f32).max(FLATTEST * grid.side() as f32);
+    // The lowest two metres, without what spreads at the foot.
+    let layers = ((2.0 / scale) as usize).max(1);
+    let wood = grid.filled().filter(|(p, m)| {
+        let leaf = (LEAF..OTHER).contains(m) && habit.species != Cactus;
+        !leaf && (1..=layers).contains(&p[1])
+    });
+    let area = wood.count() as f32 / layers as f32;
+    (area * std::f32::consts::FRAC_1_PI).sqrt() * scale
+}
+
 /// A leafless tree from afar: a trunk and as many limbs to the tips that stand out most.
 fn limbs(cells: &[Vec3], habit: &Habit, count: usize, metres: impl Fn(Vec3) -> Vec3) -> Shape {
     let mut shape = Shape::default();
@@ -540,13 +563,10 @@ impl Models {
     pub fn want(&mut self, forms: &Forms, smooth: bool) {
         let job = |i: usize| {
             let (habit, variant) = (i / VARIANTS, i % VARIANTS);
-            let mut recipe = forms.0[habit];
-            // Another plant of the same kind.
-            recipe.individual = (recipe.individual + variant as u32) % 1000;
             Job {
                 habit,
                 variant,
-                recipe,
+                recipe: forms.individual(habit, variant),
                 smooth,
             }
         };
@@ -616,7 +636,7 @@ impl Models {
     }
 }
 
-fn rock(variant: usize) -> Made {
+pub fn rock(variant: usize) -> Made {
     std::array::from_fn(|detail| {
         let mut random = Random(hash(Rock as i32, variant as i32, 77) | 1);
         let radius = Vec3::new(

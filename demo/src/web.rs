@@ -168,6 +168,16 @@ impl Demo {
         self.0.land();
     }
 
+    /// Throw something. False in scenes without physics.
+    pub fn throw_thing(&mut self) -> bool {
+        self.0.throw()
+    }
+
+    /// Take away all that was thrown.
+    pub fn clear_things(&mut self) {
+        self.0.clear();
+    }
+
     pub fn drag(&mut self, dx: f32, dy: f32) {
         self.0.drag(dx, dy);
     }

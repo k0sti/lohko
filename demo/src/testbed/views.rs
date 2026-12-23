@@ -8,11 +8,9 @@ use atom_render::{
 };
 use glam::{DVec3, Vec3};
 
-use super::{Outcome, Random, ground};
+use super::{Outcome, ground};
 use crate::{
-    landscape::{START, Terrain},
-    terrain::WORLD_METRES,
-    walk::{self, EYE, Walker},
+    terrain::{SEA_METRES, WORLD_METRES},
     world::{Key, Sink, World},
 };
 
@@ -62,11 +60,8 @@ fn filled(world: &World, cut: &Cut) -> Result<f64, String> {
 }
 
 fn middle(world: &World, x: f64, z: f64) -> DVec3 {
-    DVec3::new(
-        x,
-        walk::ground(&world.land.terrain, DVec3::new(x, 1e7, z)),
-        z,
-    )
+    let floor = world.land.terrain.floor(x, 1e7, z);
+    DVec3::new(x, floor.max(SEA_METRES), z)
 }
 
 pub fn cubes() -> Outcome {
@@ -142,86 +137,5 @@ pub fn moved() -> Outcome {
     Ok(format!(
         "{} chunks alike, {kept} of them kept on a move",
         b.stream.drawn.len()
-    ))
-}
-
-pub fn walking() -> Outcome {
-    let mut random = Random(5);
-    let mut far = 0.0f64;
-    for changes in ["", "size=1", "y=1"] {
-        let terrain = Terrain::new(&ground::world(changes));
-        for _ in 0..12 {
-            let [x, z] = START.map(|c| c + random.below(1 << 16) as f64);
-            let mut eyes = DVec3::new(x, 0.0, z);
-            eyes.y = walk::ground(&terrain, DVec3::new(x, 1e7, z)) + EYE;
-            let (mut walker, start) = (Walker::default(), eyes);
-            let yaw = random.below(628) as f32 / 100.0;
-            for step in 0..300 {
-                let before = eyes;
-                let up = (step % 90 == 0) as i32 as f32;
-                eyes = walker.go(&terrain, eyes, yaw, Vec3::new(0.0, up, 1.0), 1.0 / 60.0);
-                let feet = eyes - DVec3::Y * EYE;
-                ensure!(
-                    feet.y >= walk::ground(&terrain, feet) - 1e-6,
-                    "in the ground"
-                );
-                let gone = (eyes - before) * DVec3::new(1.0, 0.0, 1.0);
-                ensure!(gone.length() < 0.08, "{} m in a step", gone.length());
-                ensure!(eyes.y - before.y < 0.25, "up {} m", eyes.y - before.y);
-            }
-            let gone = ((eyes - start) * DVec3::new(1.0, 0.0, 1.0)).length();
-            far = far.max(gone);
-        }
-    }
-    // Five seconds.
-    ensure!((far - 22.5).abs() < 0.1, "{far} m");
-
-    // Straight at cliffs.
-    let terrain = Terrain::new(&ground::world("mountains=2.5 red-rock=3"));
-    let (mut cliffs, mut tries) = (0, 0);
-    while cliffs < 10 {
-        tries += 1;
-        ensure!(tries < 400_000, "only {cliffs} cliffs");
-        let [x, z] = START.map(|c| c + random.below(1 << 18) as f64);
-        let at = |ahead: f64| walk::ground(&terrain, DVec3::new(x, 1e7, z - ahead));
-        // Level ground, and then a wall higher than a jump.
-        let level = (at(0.0) - at(1.0)).abs() < 0.3;
-        if !level || (3..12).all(|i| at(i as f64 * 0.5) - at(i as f64 * 0.5 - 0.5) < 2.0) {
-            continue;
-        }
-        let mut eyes = DVec3::new(x, at(0.0) + EYE, z);
-        let mut walker = Walker::default();
-        for _ in 0..600 {
-            eyes = walker.go(&terrain, eyes, 0.0, Vec3::Z, 1.0 / 60.0);
-        }
-        ensure!(
-            z - eyes.z < 6.0,
-            "through a cliff at {x}, {z}: {}",
-            z - eyes.z
-        );
-        cliffs += 1;
-    }
-
-    // A jump comes down again, and a fall ends on the ground.
-    let terrain = Terrain::new(&ground::world("flat"));
-    let floor = walk::ground(&terrain, DVec3::new(START[0], 1e7, START[1])) + EYE;
-    let (mut walker, mut eyes) = (Walker::default(), DVec3::new(START[0], floor, START[1]));
-    let mut heights = Vec::new();
-    for step in 0..120 {
-        let wish = Vec3::Y * (step == 0) as i32 as f32;
-        eyes = walker.go(&terrain, eyes, 0.0, wish, 1.0 / 60.0);
-        heights.push(eyes.y - floor);
-    }
-    let top = heights.iter().fold(0.0, |t: f64, h| t.max(*h));
-    ensure!(
-        (1.0..1.4).contains(&top) && heights[119] == 0.0,
-        "{top}, then {}",
-        heights[119]
-    );
-    eyes.y += 50.0;
-    (0..300).for_each(|_| eyes = walker.go(&terrain, eyes, 0.0, Vec3::ZERO, 1.0 / 60.0));
-    equal!(eyes.y, floor);
-    Ok(format!(
-        "22.5 m in five seconds, {cliffs} cliffs stop them, a jump is {top:.2} m high"
     ))
 }

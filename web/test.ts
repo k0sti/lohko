@@ -235,6 +235,12 @@ async function controls() {
   await page.waitForTimeout(1500);
   await page.keyboard.up("w");
   check((await status())[1] !== from, `holding W walks (${from} to ${(await status())[1]})`);
+  await page.keyboard.press("KeyB");
+  await page.click("#throw");
+  check((await status())[2] === "on foot, 2 things thrown", `B and Throw throw things (${(await status())[2]})`);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("KeyX");
+  check((await status())[2] === "on foot", "X takes them away");
   await page.selectOption("#mode", "cube");
   await page.locator("#cube").evaluate((input: HTMLInputElement) => {
     input.value = "7";

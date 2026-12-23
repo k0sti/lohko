@@ -66,6 +66,8 @@ impl Panel {
         }
         let mut settings = app.settings();
         let (mut land, mut visit) = (false, None);
+        let (mut throw, mut clear) = (false, false);
+        let loose = app.loose();
         let (draft, detail, tab) = (&mut self.draft, &mut self.detail, &mut self.tab);
         let missing = self.missing;
         let (cards, forms, mut grow) = (&mut self.cards, &mut self.forms, None);
@@ -152,6 +154,15 @@ impl Panel {
                             settings.forms = usual.forms;
                         }
                     });
+                    ui.horizontal(|ui| {
+                        let hint = "A crate, a ball or a barrel. B does it too.";
+                        throw = ui.button("Throw").on_hover_text(hint).clicked();
+                        let button = egui::Button::new(format!("Clear {loose}"));
+                        clear = ui
+                            .add_enabled(loose > 0, button)
+                            .on_hover_text("Take away all that was thrown (X).")
+                            .clicked();
+                    });
                     let slider = egui::Slider::new(detail, MIN_DETAIL..=256.0)
                         .step_by(4.0)
                         .text("Detail");
@@ -234,6 +245,12 @@ impl Panel {
         }
         if land {
             app.land();
+        }
+        if throw {
+            app.throw();
+        }
+        if clear {
+            app.clear();
         }
         if let Some(biome) = visit {
             self.missing = (!app.visit(biome)).then_some(biome);

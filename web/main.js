@@ -212,6 +212,8 @@ $("reset").addEventListener("click", () => {
   showPlants();
 });
 $("land").addEventListener("click", () => demo.land());
+$("throw").addEventListener("click", () => demo.throw_thing());
+$("clear").addEventListener("click", () => demo.clear_things());
 
 /** Show in the panel what the world is set to. */
 function sync() {
@@ -674,6 +676,8 @@ addEventListener("keydown", (e) => {
     $("mode").selectedIndex = ($("mode").selectedIndex + 1) % 3;
     apply();
   }
+  if (e.code === "KeyB") demo.throw_thing();
+  if (e.code === "KeyX") demo.clear_things();
   if (e.code === "Space") e.preventDefault();
 });
 addEventListener("keyup", (e) => held.delete(e.code));

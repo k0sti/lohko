@@ -70,6 +70,11 @@ impl Stored {
         Ok((stored, size))
     }
 
+    /// LOD of the smallest chunks.
+    pub fn finest(&self) -> u8 {
+        self.finest
+    }
+
     /// Low and high corners of the smallest box with all that can be seen, in the
     /// smallest cells. Both 0 if there is nothing.
     pub fn bounds(&self) -> [[u32; 3]; 2] {

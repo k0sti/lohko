@@ -30,6 +30,20 @@ map *ARGS:
 forms *ARGS:
     cargo run --release -p atom-demo --example forms -- {{ARGS}}
 
+# Copy Holodeck's simulation at a revision, from HOLODECK (default ~/work/holodeck)
+vendor-sim REV:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    from="${HOLODECK:-$HOME/work/holodeck}"
+    rev=$(git -C "$from" rev-parse --verify "{{REV}}^{commit}")
+    new=$(mktemp -d)
+    trap 'rm -r "$new"' EXIT
+    # Both must be there before anything is replaced.
+    for file in lib scene; do git -C "$from" show "$rev:sim/src/$file.rs" > "$new/$file.rs"; done
+    cp "$new"/*.rs vendor/holodeck-sim/src/
+    sed -i -E "s/at \`[0-9a-f]{40}\`/at \`$rev\`/" vendor/holodeck-sim/PROVENANCE.md
+    echo "Now at $rev. Compare its Cargo.toml by hand, and run just test."
+
 # Run the testbed natively and in the browser; writes output/testbed/index.html
 test *ARGS: build-web
     cargo build --release -p atom-demo

@@ -4,6 +4,7 @@
 use std::hint::black_box;
 
 use atom::Address;
+use atom_physics::{Ground, Physics};
 use glam::{DVec3, Vec3};
 
 use crate::{
@@ -14,7 +15,9 @@ use crate::{
     mesh::{Mesh, View},
     now_ms,
     params::Params,
+    plants::models::Forms,
     scene::{PALETTE, Scene},
+    solid::{Huge, Trunks, nth},
     terrain::{Column, SEA_METRES},
     world::{Key, Sink, World},
 };
@@ -222,6 +225,73 @@ fn huge_load() -> Measurement {
     )
 }
 
+/// How many things fall in a heap.
+const HEAP: usize = 60;
+
+fn physics_heap() -> Measurement {
+    let (x, z) = (2_193_000.0, 2_152_000.0);
+    let mut land = World::new(&Params::default()).land;
+    let mut plants = Trunks::new(&Forms::default());
+    let top = DVec3::new(x, land.terrain.floor(x, 1e7, z).max(SEA_METRES), z);
+    let mut ground = Huge {
+        land: &mut land,
+        plants: &mut plants,
+        grown: true,
+    };
+    let mut fall = || {
+        let mut physics = Physics::new(top);
+        for i in 0..HEAP {
+            let by = |k: usize| ((i * k % 11) as f64 - 5.0) * 0.16;
+            let place = top + DVec3::new(by(3), 1.0 + i as f64 * 0.45, by(7));
+            physics.throw(nth(i), place, Vec3::ZERO);
+        }
+        for _ in 0..120 {
+            physics.step(&mut ground, Vec3::ZERO);
+        }
+        physics.hash()
+    };
+    let hash = fall();
+    let name = "physics: a heap, 120 steps";
+    measure(name, "thing steps", 120 * HEAP, hash, || {
+        black_box(fall());
+    })
+}
+
+/// What a step may have to wait for when something comes to new ground.
+fn physics_ground() -> Measurement {
+    let (x, z) = (2_193_000.0, 2_152_000.0);
+    let mut land = World::new(&Params::default()).land;
+    let mut plants = Trunks::new(&Forms::default());
+    let y = land.terrain.floor(x, 1e7, z).max(SEA_METRES);
+    let mut at = 0;
+    let mut load = |steps: i32| {
+        let mut ground = Huge {
+            land: &mut land,
+            plants: &mut plants,
+            grown: true,
+        };
+        let first = (DVec3::new(x, y, z) / ground.size()).floor().as_ivec3();
+        let mut triangles = 0;
+        for _ in 0..steps {
+            // Never the same, as columns are kept.
+            at += 1;
+            let solid = ground.load([first.x + at % 64, first.y, first.z + at / 64]);
+            triangles += solid.map_or(0, |s| s.triangles.len());
+        }
+        triangles
+    };
+    let count = load(16);
+    measure(
+        "physics: ground of 16 chunks",
+        "chunks",
+        16,
+        count as u64,
+        || {
+            black_box(load(16));
+        },
+    )
+}
+
 /// Pure CPU cases.
 pub const CPU: &[fn() -> Measurement] = &[
     address,
@@ -236,6 +306,8 @@ pub const CPU: &[fn() -> Measurement] = &[
     || mesh("mesh shapes, uniform", Scene::Shapes, 0.0),
     huge_column,
     huge_load,
+    physics_heap,
+    physics_ground,
 ];
 
 const FOREST: &str = "huge: frame, over a jungle";

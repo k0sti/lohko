@@ -256,6 +256,10 @@ pub struct Renderer {
     lines: (glow::VertexArray, glow::Buffer),
     index_count: i32,
     line_count: i32,
+    /// Triangles that move, drawn among the chunks, around a place.
+    loose: (glow::VertexArray, glow::Buffer),
+    loose_count: i32,
+    loose_around: DVec3,
     offscreen: Option<Offscreen>,
 }
 
@@ -379,6 +383,7 @@ impl Renderer {
             let indices = gl.create_buffer()?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
             let lines = vertex_array(&gl)?;
+            let loose = vertex_array(&gl)?;
             gl.bind_vertex_array(None);
             Ok(Self {
                 chunks: HashMap::new(),
@@ -391,6 +396,9 @@ impl Renderer {
                 lines,
                 index_count: 0,
                 line_count: 0,
+                loose,
+                loose_count: 0,
+                loose_around: DVec3::ZERO,
                 offscreen: None,
             })
         }
@@ -442,6 +450,23 @@ impl Renderer {
         }
         self.index_count = mesh.indices.len() as i32;
         self.line_count = mesh.lines.len() as i32;
+    }
+
+    /// Draw these triangles with chunks from now on, in metres from a place that should be
+    /// near them.
+    pub fn set_loose(&mut self, triangles: &[Vertex], around: DVec3) {
+        self.loose_around = around;
+        if triangles.is_empty() && self.loose_count == 0 {
+            return;
+        }
+        self.loose_count = triangles.len() as i32;
+        let gl = &self.gl;
+        // SAFETY: the slice outlives the call, which copies it.
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.loose.1));
+            let bytes = bytemuck::cast_slice(triangles);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
+        }
     }
 
     /// Draw to the bound framebuffer. Uncovered pixels get `alpha`.
@@ -582,6 +607,18 @@ impl Renderer {
             };
             drawn.triangles += plants.triangles;
             drawn.plants = plants.plants;
+        }
+        if self.loose_count > 0 {
+            let [x, y, z] = (self.loose_around - base).as_vec3().to_array();
+            // SAFETY: the count matches the uploaded buffer.
+            unsafe {
+                self.program
+                    .start(gl, matrix, Some((chunks.size, chunks.haze)));
+                gl.uniform_4_f32(self.program.placement.as_ref(), x, y, z, 1.0);
+                gl.bind_vertex_array(Some(self.loose.0));
+                gl.draw_arrays(glow::TRIANGLES, 0, self.loose_count);
+            }
+            drawn.triangles += self.loose_count as usize / 3;
         }
         placed.retain(|(buffers, ..)| buffers.patches.is_some_and(|(_, _, counts)| counts[8] > 0));
         if placed.is_empty() {

@@ -7,7 +7,7 @@ publish = false
 description = "Advanced Terrain Optimized Model — recursive octree cells"
 
 [workspace]
-members = ["demo", "kota", "render"]
+members = ["demo", "kota", "physics", "render", "vendor/holodeck-sim"]
 
 [profile.release]
 opt-level = 3
