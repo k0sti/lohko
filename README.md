@@ -93,7 +93,7 @@ Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 
 Both shells have a panel for the huge scene (F1 hides the native one). It sets
 how many times a 1 m voxel is halved (0 to 3), the size and shape of the land,
-the density and size of trees, bushes and grass, and how trees grow. The world
+the density and size of trees, bushes and grass, and what they are grown from. The world
 is made anew when a slider is released. Subdivisions show only near the ground;
 the panel can take you there. Coarser voxels also bring coarser plants nearby.
 
@@ -182,14 +182,64 @@ swamp and desert, with colours that blend across borders. Some also have their
 own landforms: dunes, terraced red rock, swamp pools, and volcanoes with lava
 lakes. Rivers cut valleys to the sea.
 
-`demo/src/plants.rs` grows 16 kinds of trees, bushes, grass, flowers and rocks
-from random numbers, in three variants and four levels of detail each. They are
-drawn as instances and are not cells of the tree, so they can stand anywhere on
+`demo/src/plants.rs` places 15 kinds of trees, bushes, grass and flowers, and rocks.
+`demo/src/plants/models.rs` grows each kind from a form (see below), in three
+individuals and four levels of detail: cells up close, then an outline of the leaves,
+and blades for grass. Models are made in the background, on threads or, on the web, a
+little in each frame. Any form can stand for any kind: *Plants grown from* in the panel
+lists them, *Plant as this* in the form scene takes the one shown there, and so does
+
+    just demo --plant oak:tree:3122 --plant jungle-tree:artificial:1777
+
+Plants are drawn as instances and are not cells of the tree, so they can stand anywhere on
 the drawn surface. Coarser chunks show fewer, larger plants from among those of
 finer ones. Trees show to about 6 km; beyond that, forests only colour the ground.
 
     just map output/map.png                        # the whole world
     just map output/map.png 2100000 2100000 500000 # X Z SPAN, in metres
+
+## Grown forms
+
+`demo/src/grow.rs` grows forms by a cellular automaton on an octree. The form scene (6)
+shows one, and the plants of the huge world are grown so. A step starts from the root: each cell gets a new value from
+its parent's new value, its children's last ones, and its depth and place, and may open
+one level deeper. Children are heard down to the *form depth* (5). Below it values only
+flow down, so finer cells can be made for what is close, and the shape stays the same.
+
+A rule is a `Rule`; there are two kinds, each with numbers that a seed draws:
+
+- `branching`: cells pass on branches, which fork and bear leaves. Children tell how
+  leafy they are, and leaves under others wither.
+- `table`: cells have one of a few states, and a random table gives the next. For
+  crystals, buildings and other artificial forms.
+
+`demo/src/grow/search.rs` scores seeds by how much they are like a tree, conifer, bush,
+tuft of grass or artificial form, and has presets that were found so.
+
+In the form scene, the panel steps, runs and resets the growth, changes every number,
+draws a seed or a random one, searches for good seeds and keeps favourites. WASD, Space
+and C move the point that the camera turns around. A form is also a text, such as
+`tree:4539,shade=0.8`, to copy or to open with `just demo --form tree:4539,shade=0.8`.
+`demo/src/grow/local.rs` makes its cells finer where the camera is near, a few at a time.
+
+    just forms output/forms.png presets
+    just forms output/forms.png tree 0 5000 18      # the best 18 of 5000 seeds
+    just forms output/forms.png tree 4539 --set shade=0.8 --depth 6
+
+## Ways to see the huge world
+
+The panel, M and `--mode` choose how the huge scene is seen:
+
+- *fly*, as above;
+- *walk*: in first person on the ground, by `demo/src/walk.rs`. Space jumps, Shift runs,
+  and too steep ground stops you;
+- *cube*: only a cube of 32 m up to the whole world, seen from all sides. WASD moves it.
+
+`World::crop` gives the stream a `Region` for the cube. Chunks across its edge always
+split, and those at its edge see nothing beyond, so the ground gets sides there.
+
+    just demo --cube 8 --set size=1 --look 2193000,2152000,0,0,0    # 256 m
+    just demo --mode walk
 
 ## The generator as a flow
 
@@ -243,6 +293,7 @@ terrain has measured 80% slower then.
   function has them. It shows with the *height* and *mountains* parameters far up.
 - The huge terrain cannot be edited. With a Y multiplier it loads slowly on the web,
   which has one thread, and plants grow only on the topmost ground.
+- All plants of a kind share three models, so a single one cannot be cut or changed.
 - Rivers run at sea level only; valleys in higher land are dry. There are no
   lakes above the sea.
 - See-through materials that touch each other show no border between them.

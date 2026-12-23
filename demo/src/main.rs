@@ -11,6 +11,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(not(target_arch = "wasm32"))]
 mod cards;
 #[cfg(not(target_arch = "wasm32"))]
+mod forms;
+#[cfg(not(target_arch = "wasm32"))]
 mod guide;
 #[cfg(not(target_arch = "wasm32"))]
 mod panel;
@@ -29,8 +31,9 @@ mod native {
     };
 
     use atom_demo::{
-        app::{App, Settings},
+        app::{App, Mode, Settings},
         bench::{self, Measurement},
+        grow::recipe::Recipe,
         now_ms,
         params::TABLE,
         scene::Scene,
@@ -60,11 +63,15 @@ mod native {
     const HELP: &str = "\
 ATOM demo. Without options, opens a window.
 
-  --scene NAME        terrain, sierpinski, world, shapes or huge (default)
+  --scene NAME        terrain, sierpinski, world, shapes, form or huge (default)
   --depth N           finest LOD built, 1-9 (default 7)
   --lod N             finest LOD drawn (default: depth)
   --detail N          split cells nearer than N cell sizes; 0 = all (default 96)
   --set KEY=VALUE     change a parameter of the huge scene; may repeat
+  --form TEXT         show a grown form: LIKE:SEED,KEY=VALUE,... as the panel gives it
+  --mode NAME         fly (default), walk, or cube: only a cube of the huge scene
+  --cube N            the same with a cube of two to N metres, 5 to 22
+  --plant NAME:FORM   grow a plant of the huge scene, such as oak, from another form
   --tint              colour by LOD
   --outlines          show the edges of cells
   --smooth N          0 for plain voxels to 1 for dual contouring (default 1)
@@ -82,13 +89,19 @@ ATOM demo. Without options, opens a window.
   --bench-cpu         run those that need no display and exit
   --json FILE         also write benchmark results as JSON
 
-Keys: 1-5 scene, Up/Down LOD, Left/Right detail, T tint, O cell edges,
+Keys: 1-6 scene, Up/Down LOD, Left/Right detail, T tint, O cell edges,
 V voxels or smooth, P plants, L walls between LODs, R spin, Esc quit. Drag turns, wheel zooms. In the huge scene WASD flies,
-Space and C go up and down, Shift is faster; speed grows with altitude.
+Space and C go up and down, Shift is faster; speed grows with altitude. In the others they move
+the point that the camera turns around.
 F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its screens),
-F3 the generator as a flow of functions, G goes to the ground.";
+F3 the generator as a flow of functions, G goes to the ground.
+M goes from flying to walking and to a cube of the huge scene. Walking, Space jumps; WASD
+moves the cube, a drag turns it.";
 
-    use crate::panel::{self, Panel};
+    use crate::{
+        forms,
+        panel::{self, Panel},
+    };
 
     #[derive(Default)]
     struct Options {
@@ -140,6 +153,20 @@ F3 the generator as a flow of functions, G goes to the ground.";
                         let (key, value) = value.split_once('=').ok_or("--set needs KEY=VALUE")?;
                         options.settings.params.set_by_key(key, value.parse()?)?;
                     }
+                    "--form" => {
+                        options.settings.scene = Scene::Form;
+                        options.settings.recipe = Recipe::parse(&value()?)?;
+                    }
+                    "--mode" => {
+                        let name = value()?;
+                        let mode = Mode::from_name(&name).ok_or(format!("no mode {name}"))?;
+                        options.settings.mode = mode;
+                    }
+                    "--cube" => {
+                        options.settings.mode = Mode::Cube;
+                        options.settings.cube = value()?.parse()?;
+                    }
+                    "--plant" => options.settings.forms.read(&value()?)?,
                     "--world" => options.world = Some(value()?.into()),
                     "--tint" => options.settings.tint_lod = true,
                     "--outlines" => options.settings.outlines = true,
@@ -266,10 +293,16 @@ F3 the generator as a flow of functions, G goes to the ground.";
     }
 
     /// Checks of the native app alone.
-    const OWN: &[Check] = &[Check {
-        says: "Bars of the spectrum follow the pointer in the native window.",
-        run: panel::bars_follow_the_pointer,
-    }];
+    const OWN: &[Check] = &[
+        Check {
+            says: "Bars of the spectrum follow the pointer in the native window.",
+            run: panel::bars_follow_the_pointer,
+        },
+        Check {
+            says: "The native panel grows, changes and searches for forms.",
+            run: forms::panel_grows_forms,
+        },
+    ];
 
     /// Run the testbed: checks on threads, and meanwhile pictures on this one. Leaves
     /// `N.png`, `N.rgba` and `native.json` in the folder.
@@ -459,6 +492,7 @@ F3 the generator as a flow of functions, G goes to the ground.";
                     s.scene = Scene::Huge;
                 }
                 KeyCode::Digit5 => s.scene = Scene::Shapes,
+                KeyCode::Digit6 => s.scene = Scene::Form,
                 KeyCode::ArrowUp => s.max_lod += 1,
                 KeyCode::ArrowDown => s.max_lod = s.max_lod.saturating_sub(1),
                 KeyCode::ArrowRight => s.detail += 8.0,
@@ -467,6 +501,7 @@ F3 the generator as a flow of functions, G goes to the ground.";
                 KeyCode::KeyO => s.outlines = !s.outlines,
                 KeyCode::KeyV => s.smooth = if s.smooth > 0.0 { 0.0 } else { 1.0 },
                 KeyCode::KeyP => s.plants = !s.plants,
+                KeyCode::KeyM => s.mode = s.mode.next(),
                 KeyCode::KeyL => s.walls = !s.walls,
                 KeyCode::KeyR => self.spin = !self.spin,
                 KeyCode::KeyG => state.app.land(),

@@ -5,8 +5,14 @@ use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
-    app::{App, Settings},
-    bench, flow, params,
+    app::{App, Mode, Settings},
+    bench, flow,
+    grow::{
+        picture::picture,
+        recipe::{self, Recipe},
+        search::{DEPTH, Measures},
+    },
+    params,
     scene::Scene,
     testbed,
 };
@@ -67,6 +73,17 @@ impl Demo {
             walls,
             ..self.0.settings()
         });
+    }
+
+    /// How the huge scene is seen: fly, walk or cube, with a side of 2^`cube` metres.
+    pub fn set_mode(&mut self, name: &str, cube: u8) -> Result<(), JsValue> {
+        let mode = Mode::from_name(name).ok_or("unknown mode")?;
+        self.0.set(Settings {
+            mode,
+            cube,
+            ..self.0.settings()
+        });
+        Ok(())
     }
 
     /// The parameters of the huge terrain with their limits, as JSON.
@@ -141,6 +158,7 @@ impl Demo {
     pub fn reset_params(&mut self) {
         self.0.set(Settings {
             params: Default::default(),
+            forms: Default::default(),
             ..self.0.settings()
         });
     }
@@ -209,7 +227,7 @@ impl Demo {
             s.scene.name()
         };
         format!(
-            "{{\"scene\":{:?},\"depth\":{},\"lod\":{},\"detail\":{},\"tint\":{},\"outlines\":{},\"smooth\":{},\"plants\":{},\"walls\":{}}}",
+            "{{\"scene\":{:?},\"depth\":{},\"lod\":{},\"detail\":{},\"tint\":{},\"outlines\":{},\"smooth\":{},\"plants\":{},\"walls\":{},\"form\":{:?},\"mode\":{:?},\"cube\":{}}}",
             scene,
             s.depth,
             s.max_lod,
@@ -218,8 +236,53 @@ impl Demo {
             s.outlines,
             s.smooth,
             s.plants,
-            s.walls
+            s.walls,
+            s.recipe.text(),
+            s.mode.name(),
+            s.cube
         )
+    }
+
+    /// Show a grown form, by its text.
+    pub fn set_form(&mut self, text: &str) -> Result<(), JsValue> {
+        self.0.set(Settings {
+            recipe: Recipe::parse(text)?,
+            ..self.0.settings()
+        });
+        Ok(())
+    }
+
+    pub fn set_form_number(&mut self, key: &str, value: f64) -> Result<(), JsValue> {
+        let mut settings = self.0.settings();
+        settings.recipe.set(key, value)?;
+        self.0.set(settings);
+        Ok(())
+    }
+
+    pub fn form_number(&self, key: &str) -> Option<f64> {
+        self.0.settings().recipe.get(key)
+    }
+
+    /// The plants of the huge scene with the texts of their forms, as JSON.
+    pub fn plants(&self) -> String {
+        self.0.settings().forms.json()
+    }
+
+    /// Grow a plant of the huge scene from a form, by its text. Without one, as usual.
+    pub fn set_plant(&mut self, name: &str, text: &str) -> Result<(), JsValue> {
+        let mut settings = self.0.settings();
+        let form = match text {
+            "" => Settings::default().forms.get(name)?,
+            text => Recipe::parse(text)?,
+        };
+        settings.forms.set(name, form)?;
+        self.0.set(settings);
+        Ok(())
+    }
+
+    /// See [`App::grow`].
+    pub fn grow(&mut self, what: &str) -> bool {
+        self.0.grow(what)
     }
 
     /// Draw picture `index` of the testbed, as RGBA rows.
@@ -246,5 +309,43 @@ impl Demo {
             return Ok(None);
         };
         Ok(Some(measurement.json()))
+    }
+}
+
+/// What forms can be drawn as, their numbers and presets, as JSON.
+#[wasm_bindgen]
+pub fn forms() -> String {
+    recipe::json()
+}
+
+/// A form that was tried by a worker.
+#[wasm_bindgen]
+pub struct Tried {
+    pub score: f32,
+    text: String,
+    grid: crate::grow::Grid,
+}
+
+#[wasm_bindgen]
+impl Tried {
+    /// By its text.
+    #[wasm_bindgen(constructor)]
+    pub fn new(text: &str) -> Result<Tried, JsValue> {
+        let recipe = Recipe::parse(text)?;
+        let form = recipe.grow();
+        Ok(Self {
+            score: recipe.score(&Measures::of(&form.grid(DEPTH))),
+            text: recipe.text(),
+            grid: form.grid(DEPTH + 1),
+        })
+    }
+
+    pub fn text(&self) -> String {
+        self.text.clone()
+    }
+
+    /// RGBA rows.
+    pub fn picture(&self, side: usize) -> Vec<u8> {
+        picture(&self.grid, side)
     }
 }

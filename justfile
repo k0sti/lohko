@@ -19,6 +19,10 @@ web: build-web
 map *ARGS:
     cargo run --release -p atom-demo --example map -- {{ARGS}}
 
+# Draw grown forms: FILE presets, FILE tree FROM TO [COUNT] to search seeds, or FILE tree SEED,SEED
+forms *ARGS:
+    cargo run --release -p atom-demo --example forms -- {{ARGS}}
+
 # Run the testbed natively and in the browser; writes output/testbed/index.html
 test *ARGS: build-web
     cargo build --release -p atom-demo

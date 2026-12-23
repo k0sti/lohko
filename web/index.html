@@ -41,7 +41,18 @@
   label input[type=range] { width: 120px; }
   output { min-width: 2.5em; text-align: right; font-variant-numeric: tabular-nums; }
   #status, .hint { font-size: 12px; color: #aab3c0; white-space: pre-line; overflow-wrap: anywhere; }
-  .huge .small, body:not(.huge) .big { display: none !important; }
+  .huge .small, body:not(.huge) .big, body:not(.form) .local, body:not(.cubed) .cube { display: none !important; }
+  .local input:not([type=range]), .local select { min-width: 0; background: #0d1015; color: inherit; border: 1px solid #464646; border-radius: 4px; padding: 3px 6px; font: inherit; }
+  .local .row { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; align-items: center; }
+  #form-seed { width: 5.5em; } #form-text { flex: 1; }
+  #plant-forms { display: grid; grid-template-columns: auto 1fr auto auto; gap: 4px; align-items: center; margin-top: 6px; }
+  #plant-forms input { min-width: 0; background: #0d1015; color: inherit; border: 1px solid #464646; border-radius: 4px; padding: 3px 6px; font: inherit; font-size: 12px; }
+  #form-problem, #plant-problem { color: #f06e64; margin: 4px 0; }
+  #presets button, #favourites button { border: 0; border-radius: 4px; padding: 3px 7px; background: #ffffff14; color: inherit; font: inherit; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; text-align: left; }
+  #found { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  #found button { border: 0; padding: 0; background: none; cursor: pointer; }
+  #found canvas { position: static; display: block; width: 100%; height: auto; border-radius: 4px; }
+  #form-numbers label { display: grid; grid-template-columns: 1fr 110px 3em; }
   #params label { display: grid; grid-template-columns: 1fr 110px 3.6em; }
   #spectrum { display: flex; margin-top: 6px; touch-action: none; user-select: none; cursor: pointer; }
   #spectrum > div { flex: 1; }
@@ -69,7 +80,7 @@
 <aside>
   <h1>ATOM</h1>
   <button class="big" id="function" title="F3. How the ground is made, step by step.">Function</button> <button id="testbed" title="What ATOM is, shown and checked.">Testbed</button>
-  <label>Scene <select id="scene"><option>huge<option>world<option>shapes<option>terrain<option>sierpinski<option hidden>placed<option hidden>file</select></label>
+  <label>Scene <select id="scene"><option>huge<option>world<option>shapes<option>terrain<option>sierpinski<option>form<option hidden>placed<option hidden>file</select></label>
   <label class="small">Built LOD <input id="depth" type="range" min="1" max="9" value="7"><output></output></label>
   <label class="small">Drawn LOD <input id="lod" type="range" min="0" max="9" value="7"><output></output></label>
   <label>Detail <input id="detail" type="range" min="0" max="256" step="4" value="96"><output></output></label>
@@ -78,8 +89,42 @@
   <label>Cell edges <input id="outlines" type="checkbox"></label>
   <label class="big">Plants <input id="plants" type="checkbox" checked></label>
   <label class="big" title="They hide the steps where levels of detail meet.">Walls between LODs <input id="walls" type="checkbox" checked></label>
+  <label class="big" title="Fly: WASD, Space and C. Walk: WASD, Space jumps. Cube: a drag turns, the wheel zooms, WASD moves it. M switches.">View <select id="mode"><option>fly<option>walk<option>cube</select></label>
+  <label class="big cube">Side <input id="cube" type="range" min="5" max="22" value="9"><output></output></label>
   <label>Spin <input id="spin" type="checkbox"></label>
   <p id="status">Loading…</p>
+  <div class="local">
+    <div class="row">
+      <button data-grow="step" title="Every cell gets a new value once, from the root down.">Step</button>
+      <button data-grow="run" title="Step after step, from the start if it is grown.">Run</button>
+      <button data-grow="pause">Pause</button>
+      <button data-grow="finish" title="All steps at once.">Finish</button>
+      <button data-grow="reset" title="Back to a single cell.">Reset</button>
+    </div>
+    <div class="row">
+      <select id="form-like" aria-label="Drawn as" title="What seeds are drawn as. Branching and table draw anything that the rule can make."></select>
+      <input id="form-seed" type="number" min="0" max="4294967295" step="1" aria-label="Seed" title="Seed">
+      <button id="form-random">Random</button>
+    </div>
+    <div class="row">
+      <input id="form-text" aria-label="Form as text" spellcheck="false" title="The whole form as text: LIKE:SEED, and what was changed. Enter shows it.">
+      <button id="form-keep" title="Among the favourites.">Keep</button>
+    </div>
+    <div class="row">
+      <select id="plant" aria-label="Plant"></select>
+      <button id="plant-as" title="All plants of this kind in the huge scene are grown from the form shown here.">Plant as this</button>
+    </div>
+    <p id="form-problem" role="alert" hidden></p>
+    <details><summary>Presets</summary><div id="presets" class="row"></div></details>
+    <details><summary>Favourites</summary><div id="favourites"></div></details>
+    <details id="search">
+      <summary>Search</summary>
+      <div class="row">From seed <input id="search-from" type="number" min="0" step="1" value="0" style="width: 5.5em" aria-label="From seed"> <button id="search-go"></button></div>
+      <p class="hint" id="search-said"></p>
+      <div id="found"></div>
+    </details>
+    <div id="form-numbers"></div>
+  </div>
   <div class="big">
     <button id="land">Go to the ground</button> <button id="reset">Reset</button>
     <div id="tabs" role="tablist"></div>
@@ -94,8 +139,13 @@
       <button id="halve" title="Everything half as large, widths and heights alike.">÷ 2</button>
     </details>
     <div id="params"></div>
+    <details id="planted">
+      <summary>Plants grown from</summary>
+      <div id="plant-forms"></div>
+      <p id="plant-problem" role="alert" hidden></p>
+    </details>
   </div>
-  <p class="hint">Drag to turn, wheel to move. In the huge scene WASD flies, Space and C go up and down, Shift is faster. V switches between voxels and smooth.</p>
+  <p class="hint">Drag to turn, wheel to move. In the huge scene WASD flies, Space and C go up and down, Shift is faster. In the others they move the point that the camera turns around. V switches between voxels and smooth.</p>
   <button id="bench">Run benchmark</button>
   <table id="results"></table>
 </aside>

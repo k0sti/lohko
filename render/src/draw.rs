@@ -223,12 +223,17 @@ impl Program {
         }
     }
 
-    /// `size` is that of the root of the chunks, if any.
-    pub(crate) unsafe fn start(&self, gl: &glow::Context, matrix: Mat4, size: Option<f64>) {
-        let (haze, log_depth) = match size {
-            Some(size) if size > EXACT => (1.0 / HAZE, 2.0 / (1.0 + FAR).log2()),
-            Some(_) => (1.0 / HAZE, 0.0),
-            None => (0.0, 0.0),
+    /// `space` is the size of the root of the chunks, if any, and whether there is haze.
+    pub(crate) unsafe fn start(
+        &self,
+        gl: &glow::Context,
+        matrix: Mat4,
+        space: Option<(f64, bool)>,
+    ) {
+        let haze = space.map_or(0.0, |(_, haze)| haze as u8 as f32 / HAZE);
+        let log_depth = match space {
+            Some((size, _)) if size > EXACT => 2.0 / (1.0 + FAR).log2(),
+            _ => 0.0,
         };
         unsafe {
             gl.use_program(Some(self.program));
@@ -259,21 +264,21 @@ pub(crate) struct ChunkBuffers {
     /// see-through ones, one after another.
     patches: Option<(glow::VertexArray, glow::Buffer, [i32; 9])>,
     pub(crate) plants: Vec<Plant>,
-    /// How far plants may stick out of the chunk, in metres.
-    reach: f32,
+    /// Largest scale of a plant. With the size of the models it tells how far plants
+    /// may stick out of the chunk; models may come later or change.
+    largest: f32,
     /// Size of the patches.
     bytes: usize,
 }
 
 impl ChunkBuffers {
-    /// `tallest` is the size of the largest model.
-    unsafe fn new(gl: &glow::Context, mesh: &Mesh, tallest: f32) -> Result<Self, String> {
+    unsafe fn new(gl: &glow::Context, mesh: &Mesh) -> Result<Self, String> {
         let mut chunk = Self {
             patches: None,
             plants: mesh.plants.clone(),
             bytes: size_of_val(&mesh.patches[..]),
-            reach: mesh.plants.iter().fold(0.0, |r: f32, p| {
-                r.max(tallest * p.instance.width.max(p.instance.height))
+            largest: mesh.plants.iter().fold(0.0, |r: f32, p| {
+                r.max(p.instance.width.max(p.instance.height))
             }),
         };
         unsafe {
@@ -320,6 +325,8 @@ pub struct Chunks<'a> {
     /// Sides of each where the LOD changes, as bits.
     pub borders: &'a [u8],
     pub eye: DVec3,
+    /// Fade into the sky far away.
+    pub haze: bool,
     pub tint_lod: bool,
     /// Draw the edges of cells.
     pub edges: bool,
@@ -457,8 +464,8 @@ impl Renderer {
                 }
                 None => pass.view_projection,
             };
-            let size = pass.chunks.as_ref().map(|c| c.size);
-            self.program.start(gl, matrix, size);
+            let space = pass.chunks.as_ref().map(|c| (c.size, c.haze));
+            self.program.start(gl, matrix, space);
 
             let mut drawn = Drawn::default();
             if let Some(chunks) = &pass.chunks {
@@ -496,8 +503,9 @@ impl Renderer {
             let (origin, size) = (origin.as_vec3(), size as f32);
             let outside = |plane: &Vec4| {
                 let normal = plane.truncate();
-                let far = origin - buffers.reach
-                    + (size + 2.0 * buffers.reach) * Vec3::from(normal.cmpgt(Vec3::ZERO));
+                let reach = buffers.largest * self.plants.tallest();
+                let far =
+                    origin - reach + (size + 2.0 * reach) * Vec3::from(normal.cmpgt(Vec3::ZERO));
                 normal.dot(far) + plane.w < 0.0
             };
             if planes.iter().any(outside) {
@@ -517,7 +525,8 @@ impl Renderer {
         };
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            self.patches.start(gl, matrix, Some(chunks.size));
+            self.patches
+                .start(gl, matrix, Some((chunks.size, chunks.haze)));
             let shown = |on: bool| if on { 1.0 } else { 0.0 };
             gl.uniform_1_f32(self.patches.edges.as_ref(), shown(chunks.edges));
             gl.uniform_1_f32(self.patches.smoothness.as_ref(), chunks.smooth);
@@ -567,7 +576,10 @@ impl Renderer {
             gl.disable(glow::POLYGON_OFFSET_FILL);
         }
         if chunks.plants {
-            let plants = unsafe { self.plants.draw(gl, matrix, chunks.size, &visible) };
+            let plants = unsafe {
+                self.plants
+                    .draw(gl, matrix, (chunks.size, chunks.haze), &visible)
+            };
             drawn.triangles += plants.triangles;
             drawn.plants = plants.plants;
         }
@@ -584,7 +596,8 @@ impl Renderer {
         placed.sort_by(|a, b| far(&b.1).total_cmp(&far(&a.1)));
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            self.patches.start(gl, matrix, Some(chunks.size));
+            self.patches
+                .start(gl, matrix, Some((chunks.size, chunks.haze)));
             gl.uniform_1_i32(self.patches.clear.as_ref(), 1);
             gl.uniform_3_i32(self.patches.shift.as_ref(), 0, 0, 0);
             gl.enable(glow::BLEND);
@@ -701,7 +714,7 @@ impl Sink for Renderer {
     fn insert(&mut self, key: Key, mesh: &Mesh) {
         let gl = &self.gl;
         // SAFETY: the slices outlive the calls, which copy them.
-        let created = unsafe { ChunkBuffers::new(gl, mesh, self.plants.tallest()) };
+        let created = unsafe { ChunkBuffers::new(gl, mesh) };
         self.remove(key);
         // Creation fails only when the context is lost; nothing can be drawn then.
         if let Ok(buffers) = created {

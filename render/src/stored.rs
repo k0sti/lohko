@@ -98,7 +98,7 @@ struct Around<'a> {
 }
 
 impl Outside for Around<'_> {
-    fn color(&self, _: [i32; 2], material: u16) -> [u8; 3] {
+    fn color(&self, _: [i32; 3], material: u16) -> [u8; 3] {
         mesh::color(self.palette, material)
     }
 

@@ -35,9 +35,6 @@ pub enum Param {
     GrassSize,
     ObjectRange,
     ObjectDetail,
-    Branches,
-    Forks,
-    Leaves,
 }
 
 use Param::*;
@@ -130,7 +127,7 @@ pub struct Info<P = Param> {
 
 impl<P> Info<P> {
     /// The nearest allowed value.
-    fn nearest(&self, value: f64) -> f64 {
+    pub(crate) fn nearest(&self, value: f64) -> f64 {
         let steps = ((value - self.min) / self.step).round();
         // Written as few decimals, so that a value typed or stepped to is the same
         // number.
@@ -138,7 +135,7 @@ impl<P> Info<P> {
         value.clamp(self.min, self.max)
     }
 
-    fn json(&self, group: &str) -> String {
+    pub(crate) fn json(&self, group: &str) -> String {
         format!(
             "{{\"key\":{:?},\"group\":{group:?},\"label\":{:?},\"hint\":{:?},\"min\":{},\"max\":{},\"step\":{},\"value\":{}}}",
             self.key, self.label, self.hint, self.min, self.max, self.step, self.default
@@ -153,7 +150,7 @@ impl<P> Info<P> {
     }
 }
 
-const fn info<P: Copy>(
+pub(crate) const fn info<P: Copy>(
     (param, key): (P, &'static str),
     group: &'static str,
     (label, hint): (&'static str, &'static str),
@@ -172,7 +169,7 @@ const fn info<P: Copy>(
     }
 }
 
-const COUNT: usize = Leaves as usize + 1;
+const COUNT: usize = ObjectDetail as usize + 1;
 const VOXELS: &str = "Voxels";
 const TERRAIN: &str = "Terrain";
 const LANDFORMS: &str = "Landforms";
@@ -180,7 +177,6 @@ const DESERT: &str = "Desert";
 const RED_ROCK: &str = "Red rock";
 const SWAMP: &str = "Swamp";
 const OBJECTS: &str = "Objects";
-const GROWTH: &str = "Tree growth";
 
 /// In the order of [`Param`].
 #[rustfmt::skip]
@@ -214,9 +210,6 @@ pub const TABLE: [Info; COUNT] = [
     info((GrassSize, "grass-size"), OBJECTS, ("Grass size", "Times the usual size."), [0.25, 4.0, 0.05, 1.0]),
     info((ObjectRange, "object-range"), OBJECTS, ("View distance", "Each step doubles or halves how far objects show."), [-3.0, 2.0, 1.0, 0.0]),
     info((ObjectDetail, "object-detail"), OBJECTS, ("Polygons", "Steps to finer or coarser models; there are four."), [-3.0, 3.0, 1.0, 0.0]),
-    info((Branches, "branches"), GROWTH, ("Branches", "More or fewer at each fork; also tiers of spruces."), [-3.0, 3.0, 1.0, 0.0]),
-    info((Forks, "forks"), GROWTH, ("Forks", "Times that branches fork again."), [-1.0, 1.0, 1.0, 0.0]),
-    info((Leaves, "leaves"), GROWTH, ("Loose leaves", "Times the usual number, on the finest models."), [0.0, 4.0, 0.25, 1.0]),
 ];
 
 /// Bars of the terrain spectrum. Bar `i` is for waves of 2^i to 2^(i+1) metres,
@@ -574,13 +567,6 @@ impl Params {
 
     pub fn whole(&self, param: Param) -> i32 {
         self[param] as i32
-    }
-
-    /// Do both grow the same plant models?
-    pub fn same_models(&self, other: &Self) -> bool {
-        [Branches, Forks, Leaves]
-            .iter()
-            .all(|&p| self[p] == other[p])
     }
 
     /// How much steeper than usual the ground can get between samples `step`

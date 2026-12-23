@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use atom_demo::{
-    app::{App, MIN_DETAIL, Settings},
+    app::{App, CUBES, MIN_DETAIL, Mode, Settings},
     params::{BANDS, BAR_TOP, Biome, FORMS, Info, Param, Params, TABLE, TRAITS, length},
     scene::Scene,
     testbed::{self, Outcome},
@@ -11,11 +11,17 @@ use atom_demo::{
 use egui_glow::EguiGlow;
 use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
-use crate::{cards::Cards, guide::Guide};
+use crate::{
+    cards::Cards,
+    forms::{Forms, Plants},
+    guide::Guide,
+};
 
 pub struct Panel {
     pub guide: Guide,
     pub cards: Cards,
+    forms: Forms,
+    plants: Plants,
     egui: EguiGlow,
     pub open: bool,
     /// Shown while a slider moves; the world follows on release.
@@ -33,6 +39,8 @@ impl Panel {
         Self {
             guide: Guide::default(),
             cards: Cards::default(),
+            forms: Forms::new(settings.recipe),
+            plants: Plants::new(&settings.forms),
             egui: EguiGlow::new(event_loop, Arc::new(gl), None, None, true),
             open: true,
             draft: settings.params,
@@ -60,7 +68,8 @@ impl Panel {
         let (mut land, mut visit) = (false, None);
         let (draft, detail, tab) = (&mut self.draft, &mut self.detail, &mut self.tab);
         let missing = self.missing;
-        let cards = &mut self.cards;
+        let (cards, forms, mut grow) = (&mut self.cards, &mut self.forms, None);
+        let plants = &mut self.plants;
         let (guide, mut view, open) = (&mut self.guide, None, self.open);
         self.egui.run(window, |context| {
             if guide.open {
@@ -84,6 +93,11 @@ impl Panel {
                             ui.label(line);
                         }
                     });
+                    ui.horizontal_wrapped(|ui| {
+                        for scene in Scene::ALL {
+                            ui.selectable_value(&mut settings.scene, scene, scene.name());
+                        }
+                    });
                     egui::CollapsingHeader::new("View")
                         .default_open(true)
                         .show(ui, |ui| {
@@ -100,9 +114,34 @@ impl Panel {
                                 ui.checkbox(&mut settings.walls, "Walls between LODs (L)");
                             }
                         });
-                    if settings.scene != Scene::Huge {
-                        ui.label("The parameters are for the huge scene: press 4.");
+                    if settings.scene == Scene::Form {
+                        grow = forms.draw(ui, &mut settings, app.local.pace);
                         return;
+                    }
+                    if settings.scene != Scene::Huge {
+                        ui.label("Only the huge and form scenes have parameters.");
+                        return;
+                    }
+                    ui.horizontal(|ui| {
+                        for (mode, says, hint) in [
+                            (Mode::Fly, "Fly", "WASD, Space and C. Drag looks around."),
+                            (Mode::Walk, "Walk", "WASD, Space jumps, Shift runs."),
+                            (
+                                Mode::Cube,
+                                "Cube",
+                                "Cut out a cube. Drag turns, wheel zooms, WASD moves it.",
+                            ),
+                        ] {
+                            ui.selectable_value(&mut settings.mode, mode, says)
+                                .on_hover_text(format!("{hint} M switches."));
+                        }
+                    });
+                    if settings.mode == Mode::Cube {
+                        let side = |v: f64, _| length(2f64.powi(v as i32));
+                        let slider = egui::Slider::new(&mut settings.cube, CUBES)
+                            .custom_formatter(side)
+                            .text("Side");
+                        ui.add(slider);
                     }
                     ui.horizontal(|ui| {
                         land = ui.button("Go to the ground").clicked();
@@ -110,6 +149,7 @@ impl Panel {
                             let usual = Settings::default();
                             (*draft, *detail) = (usual.params, usual.detail);
                             (settings.params, settings.detail) = (usual.params, usual.detail);
+                            settings.forms = usual.forms;
                         }
                     });
                     let slider = egui::Slider::new(detail, MIN_DETAIL..=256.0)
@@ -179,6 +219,9 @@ impl Panel {
                             .default_open(true)
                             .show(ui, |ui| settings_of(ui, group));
                     }
+                    if tab.is_none() {
+                        ui.collapsing("Plants grown from", |ui| plants.draw(ui, &mut settings));
+                    }
                     if changed {
                         settings.params = *draft;
                     }
@@ -186,6 +229,9 @@ impl Panel {
         });
         self.egui.paint(window);
         app.set(settings);
+        if let Some(what) = grow {
+            app.grow(what);
+        }
         if land {
             app.land();
         }
@@ -206,7 +252,7 @@ impl Drop for Panel {
     }
 }
 
-fn setting<P>(
+pub fn setting<P>(
     ui: &mut egui::Ui,
     info: &Info<P>,
     value: &mut f64,
@@ -369,7 +415,7 @@ fn spectrum(ui: &mut egui::Ui, params: &mut Params, tab: Option<Biome>) -> bool 
 }
 
 /// Released after a drag, or changed in another way.
-fn done(response: &egui::Response) -> bool {
+pub fn done(response: &egui::Response) -> bool {
     response.drag_stopped() || (response.changed() && !response.dragged())
 }
 

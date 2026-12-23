@@ -23,13 +23,17 @@ macro_rules! equal {
 }
 
 mod drawing;
+mod greenery;
 mod ground;
+mod growth;
 mod space;
 mod tree;
+mod views;
 mod world;
 
 use crate::{
-    app::{App, Settings},
+    app::{AROUND, App, Mode, Settings},
+    grow::recipe::Recipe,
     scene::Scene,
 };
 
@@ -207,16 +211,65 @@ pub const SCREENS: &[Screen] = &[
     },
     Screen {
         title: "Plants",
-        text: "Sixteen kinds of trees, bushes, grass, flowers and rocks are grown from random numbers. They stand on the ground but are not cells. \
-            Far away fewer and larger ones stand for the rest, and beyond 6 km forests only colour the ground.",
+        text: "Fifteen kinds of trees, bushes, grass and flowers are grown by the automaton of the next page, and there are rocks. They stand on the ground but are not cells. \
+            Far away fewer and larger ones stand for the rest, and beyond 6 km forests only colour the ground.\n\
+            Each kind can be grown from another form: see *Plants grown from* in the panel, or *Plant as* in the form scene.",
         views: &[
             ("Over a jungle", "size=1 look=2193000,2152000,45,0.6,-0.12"),
-            ("Large trees with many branches", "size=1 subdivisions=3 tree-size=2 grass=4 branches=2 forks=1 leaves=2 look=2193000,2152000,20,0.6,-0.2"),
+            ("Large trees and high grass", "size=1 subdivisions=3 tree-size=2 grass=4 look=2193000,2152000,20,0.6,-0.2"),
             ("Another world, warmer and wetter", "size=1 seed=7 land=0.2 temperature=0.2 moisture=0.2 object-range=1 object-detail=-1 subdivisions=0 trees=3 look=2300000,2100000,40,0.6,-0.2"),
+            ("The jungle, but of crystals", "size=1 plant=jungle-tree:artificial:1777 look=2193000,2152000,45,0.6,-0.12"),
         ],
         checks: &[
             check("Plants stand on the ground, and those seen from afar are still there up close.", ground::plants_stay),
             check("Density and size do as they say.", ground::plant_settings),
+            check("Each kind is grown in four details, each lighter than the last, as tall as it should be and with its foot in the ground.", greenery::models),
+            check("Any form can stand for any plant, and only that one is made again.", greenery::choice),
+        ],
+    },
+    Screen {
+        title: "Ways to see it",
+        text: "The huge world can be flown over, walked on, or seen as a cube cut out of it. M goes from one to the next, and the panel has them too.\n\
+            On foot, WASD walks, Shift runs and Space jumps. Too steep ground stops you. Water carries you.\n\
+            A cube has a side of 32 m to the whole world. A drag turns it, the wheel zooms and WASD moves the cube. Its cut sides show soil, rock and water. \
+            Only what is in it is made, so it is a quick way to try the parameters.",
+        views: &[
+            ("On foot", "size=1 mode=walk look=2193000,2152000,0,0.6,0"),
+            ("A cube of 32 m", "cube=5 look=2193000,2152000,0,0,0"),
+            ("128 m of jungle", "size=1 cube=7 look=2193000,2152000,0,0,0"),
+            ("Up close, with the edges of cells", "cube=5 look=2193000,2152000,0,0,0 orbit=0.1,0.7,0.35,0.9 edges"),
+            ("128 km with mountains and sea", "cube=17 look=2193000,2152000,0,0,0"),
+            ("512 m of red rock", "y=1 cube=9 look=2075000,2290000,0,0,0"),
+        ],
+        checks: &[
+            check("A cube has all its sides, and as much ground whichever way it is measured.", views::cubes),
+            check("A cube that was moved is the same as a new one.", views::moved),
+            check("Feet stay on the ground, cliffs stop them, and jumps come down.", views::walking),
+        ],
+    },
+    Screen {
+        title: "Grown forms",
+        text: "A cellular automaton on the octree grows trees, bushes, grass and other forms. In a step, from the root down, each cell gets a new value from its parent's new value, its children's last ones, and its place, and may open one level deeper. \
+            Children are heard down to a set level. Below it values only flow down, so the finest cells are made for what is near enough to see them.\n\
+            A seed draws the numbers of the rule. The form scene (6) grows any seed step by step, changes its numbers, and searches for seeds that look like a plant.",
+        views: &[
+            ("A tree", "form=tree:3122"),
+            ("The same tree after four steps", "form=tree:3122,steps=4"),
+            ("Its crown up close, with the edges of its cells", "form=tree:3122 lod=9 orbit=0.7,0.7,0.1,0.5 edges"),
+            ("A conifer", "form=conifer:4672 orbit=0.5,0.7,0.2,1.3"),
+            ("A bush", "form=bush:675"),
+            ("Flower heads", "form=grass:22 lod=8 orbit=0.7,0.7,0.1,0.8"),
+            ("Ruled by a random table", "form=artificial:1777"),
+        ],
+        checks: &[
+            check("Cells open one level per step, and what children say goes up one level per step.", growth::steps),
+            check("Finer cells do not change the shape.", growth::detail),
+            check("A seed always grows the same form.", growth::seeds),
+            check("Symmetric tables grow symmetric forms.", growth::symmetry),
+            check("As an octree and as voxels, forms are the same.", growth::trees),
+            check("Made in parts, a form is the same as made at once, and finer up close.", growth::parts),
+            check("A form can be written as text and read back.", growth::texts),
+            check("All presets hang together and look like what they are.", growth::presets),
         ],
     },
     Screen {
@@ -272,12 +325,14 @@ pub fn views() -> impl Iterator<Item = (&'static Screen, &'static str, &'static 
 }
 
 /// Set up a picture: words as `KEY=VALUE`, `tint`, `edges`, `bare` (no plants), `gaps`
-/// (no walls between LODs), `hut`
-/// (a world from a file) and `flat`. `stored` names a scene to draw in chunks, 64 m wide. Keys are scene, lod, detail, smooth, look (X, Z, height over ground, yaw and
-/// pitch) and the parameters of the huge world. `coarse` loads less, for tests.
+/// (no walls between LODs), `hut` (a world from a file) and `flat`. `stored` names a scene
+/// to draw in chunks, 64 m wide. Keys are mode (fly or walk), cube (two to how many metres), scene, lod, detail, smooth, look (X, Z, height
+/// over ground, yaw and pitch), form (its text), plant (its name, `:` and a form), orbit
+/// (height of the target, yaw, pitch and distance) and the parameters of the huge world.
+/// `coarse` loads less, for tests.
 pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
     let mut settings = Settings::default();
-    let (mut look, mut land) = (None, String::new());
+    let (mut look, mut orbit, mut land) = (None, None, String::new());
     let (mut hut, mut stored) = (false, None);
     let number = |v: &str| v.parse::<f64>().map_err(|e| format!("{v}: {e}"));
     for word in view.split_whitespace() {
@@ -288,6 +343,20 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
             Some(("lod", v)) => settings.max_lod = number(v)? as u8,
             Some(("detail", v)) => settings.detail = number(v)? as f32,
             Some(("smooth", v)) => settings.smooth = number(v)? as f32,
+            Some(("form", v)) => {
+                settings.recipe = Recipe::parse(v)?;
+                settings.scene = Scene::Form;
+            }
+            Some(("mode", v)) => {
+                settings.mode = Mode::from_name(v).ok_or(format!("no mode {v}"))?;
+            }
+            Some(("cube", v)) => (settings.mode, settings.cube) = (Mode::Cube, number(v)? as u8),
+            Some(("plant", v)) => settings.forms.read(v)?,
+            Some(("orbit", v)) => {
+                let numbers: Vec<f64> = v.split(',').map(number).collect::<Result<_, _>>()?;
+                orbit =
+                    Some(<[f64; 4]>::try_from(numbers).map_err(|_| "orbit needs four numbers")?);
+            }
             Some(("look", v)) => {
                 let numbers: Vec<f64> = v.split(',').map(number).collect::<Result<_, _>>()?;
                 look = Some(<[f64; 5]>::try_from(numbers).map_err(|_| "look needs five numbers")?);
@@ -307,8 +376,21 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
     if coarse && settings.scene == Scene::Huge && stored.is_none() {
         settings.detail = 40.0;
     }
+    if settings.scene == Scene::Form {
+        settings.depth = settings.max_lod;
+    }
     app.close();
     app.set(settings);
+    (app.camera, app.around) = (settings.scene.camera(), AROUND);
+    if let Some(orbit) = orbit {
+        let [height, yaw, pitch, distance] = orbit.map(|v| v as f32);
+        let camera = match settings.mode {
+            Mode::Cube => &mut app.around,
+            _ => &mut app.camera,
+        };
+        camera.target.y = height;
+        (camera.yaw, camera.pitch, camera.distance) = (yaw, pitch, distance);
+    }
     if hut {
         app.open(world::HUT)?;
     }

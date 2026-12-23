@@ -7,16 +7,22 @@ use crate::{
     camera::{Camera, Fly},
     contour,
     flow::Line,
+    grow::{
+        self,
+        local::{Local, Pace},
+        recipe::Recipe,
+    },
     landscape::START,
     mesh::View,
     now_ms,
-    params::{Biome, Params},
-    plants,
+    params::{Biome, Params, length},
+    plants::models::{Forms, Models},
     render::{Chunks, Drawn, Pass, Renderer},
     scene::{PALETTE, Scene},
     stored::Stored,
     stream::Stream,
     terrain::{SEA_METRES, WORLD_METRES},
+    walk::{self, Walker},
     world::World,
 };
 
@@ -45,7 +51,60 @@ pub struct Settings {
     pub walls: bool,
     /// Of the huge scene.
     pub params: Params,
+    /// Of the form scene.
+    pub recipe: Recipe,
+    /// What the plants of the huge scene are grown from.
+    pub forms: Forms,
+    /// Of the huge scene.
+    pub mode: Mode,
+    /// See [`CUBES`].
+    pub cube: u8,
 }
+
+/// How the huge scene is seen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Fly,
+    /// In first person, on the ground.
+    Walk,
+    /// Only a cube of it, from all sides.
+    Cube,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Fly, Mode::Walk, Mode::Cube];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Fly => "fly",
+            Mode::Walk => "walk",
+            Mode::Cube => "cube",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+}
+
+/// The side of the cube is two to this many metres.
+pub const CUBES: std::ops::RangeInclusive<u8> = 5..=22;
+
+/// Where the camera around the cube starts.
+pub const AROUND: Camera = Camera {
+    target: Vec3::ZERO,
+    yaw: 0.7,
+    pitch: 0.5,
+    distance: 1.8,
+};
+
+/// How near to the ground one flies, in metres.
+const LOWEST: f64 = 3.0;
 
 /// Chunks split closer than one chunk size at 32.
 pub const MIN_DETAIL: f32 = 32.0;
@@ -66,6 +125,10 @@ impl Default for Settings {
             plants: true,
             walls: true,
             params: Params::default(),
+            recipe: Recipe::default(),
+            forms: Forms::default(),
+            mode: Mode::Fly,
+            cube: 9,
         }
     }
 }
@@ -88,8 +151,14 @@ struct Opened {
 pub struct App {
     pub camera: Camera,
     pub fly: Fly,
+    walker: Walker,
+    /// Around the cube, whose side is 1.
+    pub around: Camera,
     pub renderer: Renderer,
     pub world: World,
+    /// What the form scene shows.
+    pub local: Local,
+    models: Models,
     /// A world from a file, shown instead of the scene.
     opened: Option<Opened>,
     settings: Settings,
@@ -102,14 +171,18 @@ pub struct App {
 impl App {
     pub fn new(gl: glow::Context, settings: Settings) -> Result<Self, String> {
         let mut app = Self {
-            camera: Camera::default(),
+            camera: settings.scene.camera(),
             fly: Fly {
                 position: DVec3::new(START[0], 0.0, START[1]),
                 yaw: 1.5,
                 pitch: -0.15,
             },
+            walker: Walker::default(),
+            around: AROUND,
             renderer: Renderer::new(gl)?,
             world: World::new(&settings.params),
+            local: Local::new(settings.recipe),
+            models: Models::new(&settings.forms, settings.smooth > 0.0),
             opened: None,
             settings,
             tree: Octree::new(Symmetry::None),
@@ -117,8 +190,10 @@ impl App {
             stats: Stats::default(),
             meshed_eye: None,
         };
-        app.renderer.set_models(plants::grow(&settings.params));
-        app.fly.position.y = app.ground() + 1500.0;
+        app.fly.position.y = match settings.mode {
+            Mode::Walk => app.ground() + walk::EYE,
+            _ => app.ground() + 1500.0,
+        };
         app.build_scene();
         Ok(app)
     }
@@ -135,9 +210,14 @@ impl App {
         new.depth = new.depth.clamp(1, MAX_DEPTH);
         new.max_lod = new.max_lod.min(new.depth);
         new.smooth = new.smooth.clamp(0.0, 1.0);
+        new.cube = new.cube.clamp(*CUBES.start(), *CUBES.end());
         let old = std::mem::replace(&mut self.settings, new);
         if old.scene != new.scene {
             self.close();
+            self.camera = new.scene.camera();
+        }
+        if old.recipe != new.recipe {
+            self.local = Local::new(new.recipe);
         }
         if (old.scene, old.depth) != (new.scene, new.depth) {
             self.build_scene();
@@ -145,14 +225,27 @@ impl App {
         if old != new {
             self.meshed_eye = None;
         }
+        if (old.forms, old.smooth > 0.0) != (new.forms, new.smooth > 0.0) {
+            self.models.want(&new.forms, new.smooth > 0.0);
+        }
         if old.params != new.params {
-            if !old.params.same_models(&new.params) {
-                self.renderer.set_models(plants::grow(&new.params));
-            }
             let above = self.fly.position.y - self.ground();
             std::mem::replace(&mut self.world, World::new(&new.params)).clear(&mut self.renderer);
             if self.opened.is_none() {
                 self.fly.position.y = self.ground() + above;
+            }
+        }
+        if old.mode != new.mode && self.opened.is_none() {
+            let p = self.fly.position;
+            match new.mode {
+                Mode::Walk => self.look(p.x, p.z, 0.0, self.fly.yaw, -0.05),
+                // High enough to see the cube's surroundings again.
+                Mode::Fly if old.mode == Mode::Cube => {
+                    let above = 0.5 * 2f64.powi(new.cube as i32);
+                    self.look(p.x, p.z, above, self.around.yaw, -0.5);
+                }
+                Mode::Fly => {}
+                Mode::Cube => self.around = AROUND,
             }
         }
     }
@@ -197,6 +290,26 @@ impl App {
         }
     }
 
+    /// Grow the form of the form scene: `step`, `run` step by step, `pause`, `finish` at
+    /// once, or `reset` to a single cell. False if there is no such thing to do.
+    pub fn grow(&mut self, what: &str) -> bool {
+        let local = &mut self.local;
+        match what {
+            "step" => local.step(),
+            "run" => {
+                if local.grown() {
+                    local.reset();
+                }
+                local.pace = Pace::Steady;
+            }
+            "pause" => local.pace = Pace::Paused,
+            "finish" => local.pace = Pace::Fast,
+            "reset" => local.reset(),
+            _ => return false,
+        }
+        true
+    }
+
     /// Put the flying camera down where it is, looking ahead.
     pub fn land(&mut self) {
         let p = self.fly.position;
@@ -218,6 +331,33 @@ impl App {
     /// Is it a world to fly in, not a scene to turn around?
     fn huge(&self) -> bool {
         self.opened.is_some() || self.settings.scene == Scene::Huge
+    }
+
+    /// How it is seen: worlds from files are only flown in.
+    pub fn mode(&self) -> Mode {
+        match self.opened {
+            Some(_) => Mode::Fly,
+            None => self.settings.mode,
+        }
+    }
+
+    /// From where the huge scene is seen.
+    fn viewer(&self) -> Fly {
+        if self.mode() != Mode::Cube {
+            return self.fly;
+        }
+        // Around the middle of the cube's nearest place, as it moves by steps.
+        let (low, size) = self.world.shown();
+        let p = self.fly.position;
+        // A little lower, as the upper half is mostly air. The target moves it.
+        let height = low.y + size * (0.35 + self.around.target.y as f64);
+        let middle = DVec3::new(p.x, height, p.z);
+        let from = self.around.eye() - self.around.target;
+        Fly {
+            position: middle + from.as_dvec3() * size,
+            yaw: self.around.yaw,
+            pitch: -self.around.pitch,
+        }
     }
 
     fn build_scene(&mut self) {
@@ -247,7 +387,9 @@ impl App {
 
     /// Turn by a pointer movement in pixels.
     pub fn drag(&mut self, dx: f32, dy: f32) {
-        if self.huge() {
+        if self.huge() && self.mode() == Mode::Cube {
+            self.around.orbit(dx, dy)
+        } else if self.huge() {
             self.fly.turn(dx, dy)
         } else {
             self.camera.orbit(dx, dy)
@@ -256,15 +398,49 @@ impl App {
 
     pub fn scroll(&mut self, steps: f32) {
         if self.huge() {
-            self.travel(Vec3::Z * steps, 0.15)
+            match self.mode() {
+                Mode::Fly => self.travel(Vec3::Z * steps, 0.15),
+                Mode::Walk => {}
+                Mode::Cube => self.around.zoom(steps),
+            }
         } else {
             self.camera.zoom(steps)
         }
     }
 
-    /// Fly right, up and forward for some seconds. Speed grows with altitude.
+    /// Fly right, up and forward for some seconds. Speed grows with altitude. In the
+    /// small scenes the point that the camera turns around moves, and so does the cube.
+    /// Walking, this is also what makes one fall, so it should be called in each frame.
     pub fn travel(&mut self, direction: Vec3, seconds: f32) {
-        if !self.huge() || direction == Vec3::ZERO {
+        if self.huge() && self.mode() == Mode::Walk {
+            let Fly { position, yaw, .. } = self.fly;
+            let terrain = &self.world.land.terrain;
+            let to = self
+                .walker
+                .go(terrain, position, yaw, direction, seconds as f64);
+            self.place(to);
+            return;
+        }
+        if direction == Vec3::ZERO {
+            return;
+        }
+        if !self.huge() {
+            let ahead = (self.camera.target - self.camera.eye()).normalize();
+            let right = ahead.cross(Vec3::Y).normalize();
+            // Forward stays level, as up and down have keys of their own.
+            let forward = Vec3::Y.cross(right);
+            let by = right * direction.x + Vec3::Y * direction.y + forward * direction.z;
+            let speed = 0.4 * self.camera.distance * seconds;
+            let target = self.camera.target + by * speed;
+            self.camera.target = target.clamp(Vec3::ZERO, Vec3::ONE);
+            return;
+        }
+        if self.mode() == Mode::Cube {
+            let (s, c) = self.around.yaw.sin_cos();
+            let by = Vec3::new(c, 0.0, -s) * direction.x - Vec3::new(s, 0.0, c) * direction.z;
+            let speed = 0.4 * 2f32.powi(self.settings.cube as i32) * seconds;
+            self.place(self.fly.position + (by * speed).as_dvec3());
+            self.fly.position.y = self.ground() + LOWEST;
             return;
         }
         let altitude = (self.fly.position.y - self.ground()).max(0.0);
@@ -285,7 +461,15 @@ impl App {
             return;
         }
         self.fly.position = position.clamp(DVec3::ONE, DVec3::splat(WORLD_METRES - 1.0));
-        self.fly.position.y = self.fly.position.y.max(self.ground() + 3.0);
+        self.fly.position.y = self.fly.position.y.max(self.ground() + self.lowest());
+    }
+
+    /// How near to the ground eyes come.
+    fn lowest(&self) -> f64 {
+        match self.mode() {
+            Mode::Walk => walk::EYE,
+            _ => LOWEST,
+        }
     }
 
     /// Fly to the nearest land that is mostly this biome. False if none was found.
@@ -293,7 +477,10 @@ impl App {
         let p = self.fly.position;
         let found = self.world.land.terrain.find(biome, [p.x, p.z]);
         if let Some([x, z]) = found {
-            let above = (p.y - self.ground()).clamp(100.0, 1500.0);
+            let above = match self.mode() {
+                Mode::Walk => 0.0,
+                _ => (p.y - self.ground()).clamp(100.0, 1500.0),
+            };
             self.look(x, z, above, self.fly.yaw, self.fly.pitch);
         }
         found.is_some()
@@ -307,7 +494,7 @@ impl App {
             return;
         }
         self.place(DVec3::new(x, WORLD_METRES, z));
-        self.fly.position.y = self.ground() + above.max(3.0);
+        self.fly.position.y = self.ground() + above.max(self.lowest());
     }
 
     fn eye(&self) -> Vec3 {
@@ -329,17 +516,51 @@ impl App {
         }
         if self.huge() {
             let detail = self.settings.detail.max(MIN_DETAIL) as f64;
-            self.world
-                .update(self.fly.position, detail, budget_ms, &mut self.renderer);
+            let middle = DVec3::new(self.fly.position.x, self.ground(), self.fly.position.z);
+            let cube = (self.mode() == Mode::Cube).then_some((middle, self.settings.cube));
+            self.world.crop(cube, &mut self.renderer);
+            self.world.update(
+                self.viewer().position,
+                detail,
+                budget_ms,
+                &mut self.renderer,
+            );
+            // Nobody needs them while plants are hidden.
+            if self.settings.plants
+                && let Some(library) = self.models.work(budget_ms)
+            {
+                self.renderer.set_models(library);
+            }
             return;
         }
         let eye = self.eye();
         let fresh = self.meshed_eye.is_some_and(|old| {
             self.settings.detail <= 0.0 || old.distance(eye) < 0.02 * self.camera.distance
         });
-        if !fresh {
-            self.remesh();
+        if self.settings.scene == Scene::Form {
+            if !fresh {
+                let Settings {
+                    detail,
+                    max_lod,
+                    smooth,
+                    ..
+                } = self.settings;
+                self.local.aim(eye, detail, max_lod, smooth > 0.0);
+            }
+            let start = now_ms();
+            let changed = self.local.work(budget_ms);
+            if changed {
+                self.stats.build_ms = now_ms() - start;
+                let tree = self.local.tree().0;
+                self.stats.nodes = (tree.len(), tree.bytes());
+            }
+            if !(changed || !fresh && self.local.complete()) {
+                return;
+            }
+        } else if fresh {
+            return;
         }
+        self.remesh();
     }
 
     pub fn remesh(&mut self) {
@@ -353,11 +574,20 @@ impl App {
             smooth,
             ..
         } = self.settings;
+        let (tree, root, palette, detail, max_lod): (_, _, &[[u8; 3]], _, _) =
+            match self.settings.scene {
+                Scene::Form => {
+                    let (tree, root) = self.local.tree();
+                    // It has only the cells that should be drawn.
+                    (tree, root, &grow::PALETTE, 0.0, grow::DEEPEST)
+                }
+                _ => (&self.tree, self.root, &PALETTE, detail, max_lod),
+            };
         let mesh = contour::build(
-            &self.tree,
-            self.root,
+            tree,
+            root,
             &View {
-                palette: &PALETTE,
+                palette,
                 eye,
                 max_lod,
                 detail,
@@ -380,18 +610,20 @@ impl App {
                 chunks: None,
             };
         }
-        let eye = self.fly.position;
+        let viewer = self.viewer();
+        let eye = viewer.position;
         let stream = match &self.opened {
             Some(opened) => &opened.stream,
             None => &self.world.stream,
         };
         Pass {
-            view_projection: self.fly.view_projection(aspect),
+            view_projection: viewer.view_projection(aspect),
             chunks: Some(Chunks {
                 keys: &stream.drawn,
                 size: stream.size(),
                 borders: &stream.borders,
                 eye,
+                haze: self.mode() != Mode::Cube,
                 tint_lod: self.settings.tint_lod,
                 edges: self.settings.outlines,
                 smooth: self.settings.smooth,
@@ -467,21 +699,42 @@ impl App {
         if self.huge() {
             let p = self.fly.position;
             return format!(
-                "huge | {:.0}, {:.0} | {:.0} m above ground | {} | detail {} | {} of {} chunks, {} loading | {} plants | {} triangles | cells down to {} m | {} nodes, {:.0} MB | {:.0} MB of terrain on the GPU",
+                "huge | {:.0}, {:.0} | {} | {} | detail {} | {} of {} chunks, {} loading | {} plants{} | {} triangles | cells down to {} m | {} nodes, {:.0} MB | {:.0} MB of terrain on the GPU",
                 p.x,
                 p.z,
-                p.y - self.ground(),
+                match set.mode {
+                    Mode::Fly => format!("{:.0} m above ground", p.y - self.ground()),
+                    Mode::Walk => "on foot".into(),
+                    Mode::Cube => format!("cube of {}", length(2f64.powi(set.cube as i32))),
+                },
                 self.world.land.terrain.ground(p.x, p.z, 1.0).1.biome.name(),
                 set.detail.max(MIN_DETAIL),
                 s.drawn.chunks,
                 self.world.stream.stats.chunks,
                 self.world.stream.stats.pending,
                 s.drawn.plants,
+                match self.models.missing() {
+                    0 => String::new(),
+                    n => format!(", {n} models still growing"),
+                },
                 s.drawn.triangles,
                 self.world.finest_drawn(),
                 self.world.land.ground.tree.len(),
                 self.world.land.ground.tree.bytes() as f64 / 1e6,
                 self.renderer.chunk_bytes() as f64 / 1e6,
+            );
+        }
+        if set.scene == Scene::Form {
+            return format!(
+                "form | {} | detail {}, cells down to 1/{} | {} cells drawn | {} triangles | {} nodes, {:.1} kB | mesh {:.1} ms",
+                self.local.status(),
+                set.detail,
+                1u32 << set.max_lod,
+                s.drawn_cells,
+                s.drawn.triangles,
+                s.nodes.0,
+                s.nodes.1 as f64 / 1e3,
+                s.mesh_ms,
             );
         }
         format!(
