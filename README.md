@@ -26,6 +26,22 @@ surfaces around them meet. Slopes come out flat, plain voxels stay cubes, and
 the surface is closed also where LODs meet, without skirts. Nothing in the octree
 is about polygons, so another renderer could trace rays through it.
 
+## Space
+
+A node can stand at any place and at any power of two of its size, exactly:
+
+- `Octree::window` shows a part of a node in a cell. On the node's own grid that is an
+  ordinary child, and elsewhere a `Node::Placed`, which is worked out as it is needed.
+  It is a leaf for `get` and `children`; `split`, `reach` and `open` go into it.
+- `Octree::paste`, `fill_box` and `paint_box` edit regions, `Octree::cast` follows a
+  ray, and `Address::neighbour` gives the cell beside another.
+- `World` has a `Frame`: the levels of its root and its unit, where level `n` is `2^n`
+  metres, and a corner. It grows and refines as things are put in it.
+- `Model`s and their `Instance`s stand beside the octree, at any turn and scale.
+- `Names` gives nodes names that do not depend on the octree. The caller brings the
+  hash. `Octree::save` can leave out what is far below; `missing` lists the names to
+  ask for and `completed` puts the nodes in. Edits made before that are kept.
+
 ## Demo
 
     just demo          # native window, OpenGL 3.3
