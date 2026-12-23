@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use atom_demo::{
     app::{App, MIN_DETAIL, Settings},
-    params::{BANDS, BAR_TOP, Params, TABLE, length},
+    params::{BANDS, BAR_TOP, FORMS, Param, Params, TABLE, length},
     scene::Scene,
 };
 use egui_glow::EguiGlow;
@@ -102,10 +102,10 @@ impl Panel {
                             .default_open(true)
                             .show(ui, |ui| {
                                 for info in group {
-                                    let mut value = draft[info.param];
+                                    let (mut value, shown) = (draft[info.param], *draft);
                                     let slider = egui::Slider::new(&mut value, info.min..=info.max)
                                         .step_by(info.step)
-                                        .max_decimals(if info.step < 1.0 { 2 } else { 0 })
+                                        .custom_formatter(|v, _| shown.describe(info.param, v))
                                         .text(info.label);
                                     let response = ui.add(slider).on_hover_text(info.hint);
                                     if response.changed() {
@@ -197,6 +197,24 @@ fn spectrum(ui: &mut egui::Ui, params: &mut Params) -> bool {
         );
         painter.add(TextShape::new(place, text, ink).with_angle(-std::f32::consts::FRAC_PI_2));
     }
+    // Landforms, where their width belongs, as high as they are strong.
+    for form in &FORMS {
+        let info = &TABLE[form.strength as usize];
+        let strength = (params[form.strength] / info.max) as f32;
+        let x = rect.left() + params.place(params.width(form)).clamp(0.02, 0.98) * rect.width();
+        let y = bottom - 7.0 - strength * (BARS - 14.0);
+        let ink =
+            Color32::from_rgb(255, 196, 96).gamma_multiply(if strength > 0.0 { 1.0 } else { 0.4 });
+        painter.circle_filled(pos2(x, y), 6.5, Color32::from_black_alpha(200));
+        let letter = &form.name[..1];
+        painter.text(
+            pos2(x, y),
+            Align2::CENTER_CENTER,
+            letter,
+            FontId::proportional(10.0),
+            ink,
+        );
+    }
     let middle = bottom - BARS / BAR_TOP as f32;
     painter.hline(rect.x_range(), middle, Stroke::new(1.0_f32, weak));
     painter.text(
@@ -226,14 +244,29 @@ fn spectrum(ui: &mut egui::Ui, params: &mut Params) -> bool {
         }
         None => "Drag bars. Click a length to have it alone.".into(),
     });
-    if ui
-        .button("Even out")
-        .on_hover_text("All bars to the middle. A double click does it for one.")
-        .clicked()
-    {
-        params.reset_bars();
-        changed = true;
-    }
+    let names = FORMS.each_ref().map(|f| f.name.to_lowercase()).join(", ");
+    ui.weak(format!("Letters: {names}. Set under Landforms."));
+    ui.horizontal(|ui| {
+        let mut button = |text: &str, hint: &str| ui.button(text).on_hover_text(hint).clicked();
+        let even = button(
+            "Even out",
+            "All bars to the middle. A double click does it for one.",
+        );
+        let flat = button("Flat", "All bars and landforms to zero.");
+        let shift = button(
+            "× 2",
+            "Everything twice as large, widths and heights alike.",
+        ) as i32
+            - button("÷ 2", "Everything half as large, widths and heights alike.") as i32;
+        if even {
+            params.reset_bars();
+        }
+        if flat {
+            params.flatten();
+        }
+        params.set(Param::Shift, params[Param::Shift] + shift as f64);
+        changed |= even || flat || shift != 0;
+    });
     changed
 }
 

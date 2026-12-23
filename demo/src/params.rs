@@ -8,6 +8,7 @@ pub enum Param {
     Subdivisions,
     Seed,
     Size,
+    Shift,
     Height,
     Mountains,
     Hills,
@@ -15,6 +16,14 @@ pub enum Param {
     Temperature,
     Moisture,
     Volcanoes,
+    VolcanoHeight,
+    VolcanoSize,
+    Rivers,
+    RiverSize,
+    RedRock,
+    RedRockSize,
+    Swamps,
+    SwampSize,
     Trees,
     TreeSize,
     Bushes,
@@ -66,6 +75,7 @@ const fn info(
 const COUNT: usize = Leaves as usize + 1;
 const VOXELS: &str = "Voxels";
 const TERRAIN: &str = "Terrain";
+const LANDFORMS: &str = "Landforms";
 const OBJECTS: &str = "Objects";
 const GROWTH: &str = "Tree growth";
 
@@ -75,13 +85,22 @@ pub const TABLE: [Info; COUNT] = [
     info((Subdivisions, "subdivisions"), VOXELS, ("Subdivisions", "Times a 1 m voxel is halved: 0 is 1 m, 3 is 1/8 m. Shows only near the ground."), [0.0, 3.0, 1.0, 2.0]),
     info((Seed, "seed"), TERRAIN, ("Seed", "Another number gives another world."), [1.0, 999.0, 1.0, 1.0]),
     info((Size, "size"), TERRAIN, ("Feature size", "Width of everything from continents to bumps. Moves the whole spectrum."), [0.1, 4.0, 0.05, 0.25]),
+    info((Shift, "shift"), TERRAIN, ("Octave shift", "Each step makes everything twice as large, or half: widths and heights alike."), [-3.0, 3.0, 1.0, 0.0]),
     info((Height, "height"), TERRAIN, ("Height", "Height of all land and depth of the sea."), [0.1, 3.0, 0.1, 1.0]),
     info((Mountains, "mountains"), TERRAIN, ("Mountains", "Height of mountain ranges alone."), [0.0, 2.5, 0.1, 1.0]),
     info((Hills, "hills"), TERRAIN, ("Hills", "Height of hills and bumps alone."), [0.0, 2.5, 0.1, 1.0]),
     info((Land, "land"), TERRAIN, ("Land", "More land above zero, more sea below."), [-0.4, 0.4, 0.02, 0.0]),
     info((Temperature, "temperature"), TERRAIN, ("Temperature", "Warmer above zero, colder below."), [-0.5, 0.5, 0.02, 0.0]),
     info((Moisture, "moisture"), TERRAIN, ("Moisture", "More forest above zero, more desert below."), [-0.5, 0.5, 0.02, 0.0]),
-    info((Volcanoes, "volcanoes"), TERRAIN, ("Volcanoes, %", "Share of places for a volcano that have one."), [0.0, 100.0, 5.0, 40.0]),
+    info((Volcanoes, "volcanoes"), LANDFORMS, ("Volcanoes, %", "Share of places for a volcano that have one."), [0.0, 100.0, 5.0, 40.0]),
+    info((VolcanoHeight, "volcano-height"), LANDFORMS, ("Volcano height", "Times the usual height; 0 is none."), [0.0, 3.0, 0.1, 1.0]),
+    info((VolcanoSize, "volcano-size"), LANDFORMS, ("Volcano size", "Width of the whole cone. Its height follows."), [-3.0, 1.5, 0.5, 0.0]),
+    info((Rivers, "rivers"), LANDFORMS, ("Rivers", "Depth of valleys and river beds; 0 is none."), [0.0, 3.0, 0.1, 1.0]),
+    info((RiverSize, "river-size"), LANDFORMS, ("River valley size", "Width of the valley. Rivers lie as much farther apart."), [-2.0, 2.0, 0.5, 0.0]),
+    info((RedRock, "red-rock"), LANDFORMS, ("Red rock", "Height of terraced plateaus; 0 is none."), [0.0, 3.0, 0.1, 1.0]),
+    info((RedRockSize, "red-rock-size"), LANDFORMS, ("Red rock size", "Width of an area of them."), [-2.0, 2.0, 0.5, 0.0]),
+    info((Swamps, "swamps"), LANDFORMS, ("Swamps", "How far wet lowland is levelled to pools; 0 is not at all."), [0.0, 1.0, 0.1, 1.0]),
+    info((SwampSize, "swamp-size"), LANDFORMS, ("Swamp pool size", "Width of the largest pools."), [-2.0, 2.0, 0.5, 0.0]),
     info((Trees, "trees"), OBJECTS, ("Tree density", "Times the usual number."), [0.0, 4.0, 0.1, 1.0]),
     info((TreeSize, "tree-size"), OBJECTS, ("Tree size", "Times the usual size."), [0.25, 4.0, 0.05, 1.0]),
     info((Bushes, "bushes"), OBJECTS, ("Bush and rock density", "Times the usual number."), [0.0, 4.0, 0.1, 1.0]),
@@ -101,6 +120,53 @@ pub const BANDS: usize = 20;
 /// The top of a bar. Halfway up, waves are as high as usual.
 pub const BAR_TOP: f64 = 2.0;
 const BAR_STEP: f64 = 0.05;
+
+/// A shape of the land that does not follow the spectrum.
+pub struct Landform {
+    pub name: &'static str,
+    pub strength: Param,
+    pub size: Param,
+    /// Usual width in metres, before the feature size.
+    pub metres: f64,
+}
+
+pub const FORMS: [Landform; 4] = [
+    Landform {
+        name: "Volcano",
+        strength: VolcanoHeight,
+        size: VolcanoSize,
+        metres: 26_000.0,
+    },
+    Landform {
+        name: "River valley",
+        strength: Rivers,
+        size: RiverSize,
+        metres: 8400.0,
+    },
+    Landform {
+        name: "Terraced rock",
+        strength: RedRock,
+        size: RedRockSize,
+        metres: 98_304.0,
+    },
+    Landform {
+        name: "Swamp pool",
+        strength: Swamps,
+        size: SwampSize,
+        metres: 160.0,
+    },
+];
+
+/// Two to the power of `octaves`, in halves. Exact in every runtime.
+fn octaves(octaves: f64) -> f64 {
+    let whole = octaves.floor();
+    let power = f64::from_bits(((1023 + whole as i64) as u64) << 52);
+    if octaves > whole {
+        power * std::f64::consts::SQRT_2
+    } else {
+        power
+    }
+}
 
 /// The bar for a wave of at least 1 metre: its binary exponent, which is exact
 /// in every runtime, unlike a logarithm.
@@ -191,7 +257,54 @@ impl Params {
 
     /// Shortest wave of a bar as it is in the world, in metres.
     pub fn wavelength(&self, band: usize) -> f64 {
-        (1u32 << band) as f64 * self[Size]
+        (1u32 << band) as f64 * self.size()
+    }
+
+    /// Times the usual width of everything.
+    pub fn size(&self) -> f64 {
+        self[Size] * octaves(self[Shift])
+    }
+
+    /// Times the usual height of everything.
+    pub fn height(&self) -> f64 {
+        self[Height] * octaves(self[Shift])
+    }
+
+    /// Times the usual width, for the size of a landform.
+    pub fn scale(&self, size: Param) -> f64 {
+        octaves(self[size])
+    }
+
+    /// Width of a landform in the world, in metres.
+    pub fn width(&self, form: &Landform) -> f64 {
+        form.metres * self.scale(form.size) * self.size()
+    }
+
+    /// Where a width belongs in the spectrum: 0 at its left end, 1 at its right.
+    pub fn place(&self, metres: f64) -> f32 {
+        1.0 - ((metres / self.size()).log2() / BANDS as f64) as f32
+    }
+
+    /// Take away everything that makes the ground uneven.
+    pub fn flatten(&mut self) {
+        (self.bars, self.solo) = ([0.0; BANDS], None);
+        FORMS.iter().for_each(|f| self.set(f.strength, 0.0));
+    }
+
+    /// How people read a value of a parameter.
+    pub fn describe(&self, param: Param, value: f64) -> String {
+        if let Some(form) = FORMS.iter().find(|f| f.size == param) {
+            return length(form.metres * octaves(value) * self.size());
+        }
+        if param == Shift {
+            return format!("× {}", octaves(value));
+        }
+        let decimals = if TABLE[param as usize].step < 1.0 {
+            2
+        } else {
+            0
+        };
+        format!("{value:.decimals$}")
     }
 
     /// Set a parameter of the table, a bar (`wave-512`, by its shortest wave
@@ -238,7 +351,14 @@ impl Params {
     /// How much steeper than usual the ground can get between samples `step`
     /// metres apart, at least 1. Usually every bar adds about as much slope.
     pub fn steepness(&self, step: f64) -> f64 {
-        let relief = self[Mountains].max(self[Hills]).max(1.0);
+        let relief = [
+            self[Mountains],
+            self[Hills],
+            self[VolcanoHeight],
+            self[RedRock] / self.scale(RedRockSize),
+            1.0 / self.scale(RiverSize),
+        ];
+        let relief = relief.into_iter().fold(1.0, f64::max);
         // Waves too short to be seen in these samples, the longest counting
         // most, and the rest.
         let shortest = (0..BANDS)
@@ -253,7 +373,7 @@ impl Params {
             .map(|b| (self.strength(b) - 1.0).max(0.0))
             .sum();
         let bars = unseen.max(1.0 + seen / 6.0);
-        (relief * bars * self[Height] / self[Size]).max(1.0)
+        (relief * bars * self.height() / self.size()).max(1.0)
     }
 }
 
@@ -273,6 +393,21 @@ pub fn length(metres: f64) -> String {
         1.0
     };
     format!("{} {unit}", (value * digits).round() / digits)
+}
+
+/// The landforms and their place in the spectrum as JSON, for the web page.
+pub fn landforms(params: &Params) -> String {
+    let forms = FORMS.each_ref().map(|f| {
+        let info = &TABLE[f.strength as usize];
+        format!(
+            "{{\"name\":{:?},\"key\":{:?},\"place\":{},\"strength\":{}}}",
+            f.name,
+            info.key,
+            params.place(params.width(f)),
+            params[f.strength] / info.max
+        )
+    });
+    format!("[{}]", forms.join(","))
 }
 
 /// The table as JSON, for the web page.

@@ -88,7 +88,16 @@ try {
   check((await said()).endsWith("alone"), "a bar can be heard alone");
   await page.waitForTimeout(1500);
   await page.screenshot({ path: join(output, "web-spectrum.png") });
+  // Twice as large, then flat: the labels follow, and the landforms go to zero.
+  await page.click("#double");
+  const label = () => bar.locator("b").textContent();
+  check((await label()) === "256 m", `an octave shift moves the lengths (${await label()})`);
+  await page.click("#flat");
+  const strengths = await page.evaluate(() => JSON.parse((window as any).atom.demo.landforms()).map((f: any) => f.strength));
+  check(strengths.length === 4 && strengths.every((s: number) => s === 0), "Flat takes the landforms away");
+  await page.screenshot({ path: join(output, "web-flat.png") });
   await page.click("#reset");
+  check((await label()) === "128 m", "Reset undoes the shift");
 
   type View = { scene: string; lod?: number; detail: number; tint?: boolean; look?: number[]; full?: boolean; set?: Record<string, number>; smooth?: number; edges?: boolean; bare?: boolean };
   const smoothing = () => page.evaluate(() => (document.getElementById("smooth") as HTMLInputElement).value);
@@ -120,6 +129,15 @@ try {
     ),
     // As it starts, and with one bar of the spectrum raised or alone.
     ...[{}, { "wave-16384": 2 }, { "wave-64": 2 }, { "wave-512": 2, solo: 512 }].flatMap((set) => [
+      { scene: "huge", detail: 96, look: [2055000, 2300000, 1500, 1.5, -0.15], set: { size: 0.25, ...set } },
+      { scene: "huge", detail: 48, look: [2090000, 2263000, 900, 0.3, -1.5], full: true, set: { size: 0.25, ...set } },
+    ]),
+    // Flat, shifted by an octave, and with other landforms.
+    ...[
+      { ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`wave-${2 ** i}`, 0])), "volcano-height": 0, rivers: 0, "red-rock": 0, swamps: 0 },
+      { shift: 1 },
+      { "volcano-height": 2, "volcano-size": -1.5, rivers: 2, "river-size": -1, "red-rock": 2, "red-rock-size": -1.5, "swamp-size": 1 },
+    ].flatMap((set) => [
       { scene: "huge", detail: 96, look: [2055000, 2300000, 1500, 1.5, -0.15], set: { size: 0.25, ...set } },
       { scene: "huge", detail: 48, look: [2090000, 2263000, 900, 0.3, -1.5], full: true, set: { size: 0.25, ...set } },
     ]),

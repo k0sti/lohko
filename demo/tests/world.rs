@@ -3,10 +3,11 @@ use std::collections::{HashMap, HashSet};
 use atom::Octree;
 use atom_demo::{
     chunk::{Mesher, Outside},
-    landscape::Terrain,
+    landscape::{START, Terrain},
     mesh::Mesh,
     params::{BANDS, BAR_TOP, Params},
     patch::Patch,
+    scene::{ICE, WATER},
     terrain::{Column, DEPTH, Ground, METRE, SEA, SEA_METRES, cell_size},
     world::{Key, Sink, World, distance},
 };
@@ -481,34 +482,38 @@ fn coarse_ranges_bound_steep_land() {
     }
 }
 
+/// Finer LODs of random columns have no surface where coarser ones rule it out.
+fn assert_bounded(params: &Params, columns: usize, what: &str) {
+    let mut random = random();
+    let terrain = Terrain::new(params);
+    for _ in 0..columns {
+        let lod = random(20) as u8;
+        let size = cell_size(lod);
+        let (x, z) = (random(1 << lod), random(1 << lod));
+        let column = Column::new(&terrain, lod, x, z);
+        for _ in 0..50 {
+            let mut at =
+                |c: u32| (c as i32 * size + random(size as u32) as i32) as f64 / METRE as f64;
+            let fine = terrain.height(at(x), at(z), 1.0);
+            let fine = ((fine * METRE as f64) as i32).max(SEA);
+            assert!(
+                column.may_split(fine, 1),
+                "{what}, LOD {lod} {x},{z}: {fine} outside {:?}",
+                column.range()
+            );
+        }
+    }
+}
+
 /// The same with any one bar of the spectrum raised to the top, or alone.
 #[test]
 fn coarse_ranges_bound_every_bar() {
-    let mut random = random();
     for band in 0..BANDS {
         for solo in [false, true] {
             let mut params = Params::default();
             params.set_bar(band, BAR_TOP);
             params.set_solo(solo.then_some(band));
-            let terrain = Terrain::new(&params);
-            for _ in 0..60 {
-                let lod = random(20) as u8;
-                let size = cell_size(lod);
-                let (x, z) = (random(1 << lod), random(1 << lod));
-                let column = Column::new(&terrain, lod, x, z);
-                for _ in 0..50 {
-                    let mut at = |c: u32| {
-                        (c as i32 * size + random(size as u32) as i32) as f64 / METRE as f64
-                    };
-                    let fine = terrain.height(at(x), at(z), 1.0);
-                    let fine = ((fine * METRE as f64) as i32).max(SEA);
-                    assert!(
-                        column.may_split(fine, 1),
-                        "bar {band}, LOD {lod} {x},{z}: {fine} outside {:?}",
-                        column.range()
-                    );
-                }
-            }
+            assert_bounded(&params, 60, &format!("bar {band}"));
         }
     }
 }
@@ -543,6 +548,69 @@ fn bars_change_only_their_waves() {
             .fold(0.0, f64::max)
     };
     assert!(far(&none) < 10.0, "{}", far(&none));
+}
+
+/// With every bar and landform at zero the ground is level, on land and near
+/// the sea.
+#[test]
+fn zero_is_flat() {
+    let mut random = random();
+    for land in [-0.12, 0.0, 0.2] {
+        let mut params = with(&[("land", land)]);
+        params.flatten();
+        let terrain = Terrain::new(&params);
+        let first = terrain.height(1.0, 1.0, 1.0);
+        for _ in 0..3000 {
+            let [x, z] = [0; 2].map(|_| random(1 << 22) as f64);
+            assert_eq!(terrain.height(x, z, 1.0), first, "{x}, {z}, land {land}");
+        }
+    }
+}
+
+/// A shift makes everything twice as wide and twice as high.
+#[test]
+fn a_shift_doubles_everything() {
+    let one = Terrain::new(&Params::wide());
+    let two = Terrain::new(&with(&[("shift", 1.0)]));
+    let mut random = random();
+    for _ in 0..1000 {
+        let [dx, dz] = [0; 2].map(|_| random(1 << 20) as f64 - (1 << 19) as f64);
+        let low = one.height(START[0] + dx, START[1] + dz, 1.0) - SEA_METRES;
+        let high = two.height(START[0] + 2.0 * dx, START[1] + 2.0 * dz, 2.0) - SEA_METRES;
+        assert!((high - 2.0 * low).abs() < 1e-6, "{low} and {high}");
+    }
+}
+
+/// Landforms at their steepest stay within what coarser chunks expect.
+#[test]
+fn coarse_ranges_bound_landforms() {
+    for changes in [
+        [("volcano-height", 3.0), ("volcano-size", -3.0)],
+        [("rivers", 3.0), ("river-size", -2.0)],
+        [("red-rock", 3.0), ("red-rock-size", -2.0)],
+        [("swamp-size", -2.0), ("shift", -3.0)],
+        [("shift", 3.0), ("hills", 2.0)],
+    ] {
+        let mut params = with(&changes);
+        params.set_by_key("size", 0.25).unwrap();
+        params.set_by_key("volcanoes", 100.0).unwrap();
+        assert_bounded(&params, 200, &format!("{changes:?}"));
+    }
+}
+
+/// Low land is land from any distance, although its height rounds to the sea's.
+#[test]
+fn low_land_is_not_water_from_afar() {
+    let mut params = Params::default();
+    params.flatten();
+    let terrain = Terrain::new(&params);
+    for lod in 0..20 {
+        let column = Column::new(&terrain, lod, 0, 0);
+        for n in 0..1024 {
+            let (material, _) = column.ground(n % 32, n / 32);
+            assert!(![WATER, ICE].contains(&material), "LOD {lod}");
+        }
+    }
 }
 
 #[test]

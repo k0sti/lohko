@@ -72,7 +72,10 @@ them all.
 
 - Drag a bar. Halfway up, its waves are as high as usual; at the top, 8 times.
 - Click a length to have that bar alone, and again to have all.
-- A double click evens out one bar, the button all.
+- A double click evens out one bar, *Even out* all.
+- *Flat* takes away all bars and landforms: the ground is level then.
+- *× 2* and *÷ 2* shift everything by an octave, widths and heights alike, so
+  slopes stay as steep as they were. *Feature size* changes only the widths.
 
 On the command line, bars go by their waves at feature size 1:
 
@@ -80,8 +83,10 @@ On the command line, bars go by their waves at feature size 1:
 
 Bars scale the noises that raise and lower the ground: continents, mountain
 ridges, hills, dunes, red rock plateaus and swamp pools. The noises that decide
-where things are (climate, rivers, mountain ranges, roughness) and the volcanoes
-do not follow them, so a bar alone still has those shapes. *Mountains* and *hills* remain as
+where things are (climate, mountain ranges, roughness) do not follow them.
+Neither do volcanoes, river valleys, red rock terraces and swamps. They have
+their own strength and size under *Landforms*, and letters mark their width among
+the bars. *Mountains* and *hills* remain as
 sliders: their waves overlap from 8 m to 3 km, so bars cannot tell them apart.
 
 ## LOD and the huge terrain

@@ -30,6 +30,7 @@ apply();
 
 // The parameters of the huge terrain, from the table in demo/src/params.rs.
 const groups = new Map();
+const shows = [];
 for (const { key, group, label, hint, min, max, step, value } of JSON.parse(Demo.params())) {
   if (!groups.has(group)) {
     const details = document.createElement("details");
@@ -43,8 +44,10 @@ for (const { key, group, label, hint, min, max, step, value } of JSON.parse(Demo
   input.type = "range";
   Object.assign(input, { id: `param-${key}`, min, max, step, defaultValue: value });
   const output = document.createElement("output");
-  output.value = input.value;
-  input.addEventListener("input", () => (output.value = input.value));
+  const show = () => (output.value = demo.describe(key, +input.value));
+  shows.push(show);
+  show();
+  input.addEventListener("input", show);
   // The world follows when the slider is released.
   input.addEventListener("change", () => demo.set_param(key, +input.value));
   row.append(input, output);
@@ -53,6 +56,7 @@ for (const { key, group, label, hint, min, max, step, value } of JSON.parse(Demo
 // The terrain spectrum: long waves on the left, a bar for each octave.
 const top = 2;
 const bars = [];
+const marks = new Map();
 let solo = -1;
 let hovered = -1;
 function drawBars() {
@@ -62,8 +66,21 @@ function drawBars() {
     column.classList.toggle("off", solo >= 0 && solo !== i);
     column.classList.toggle("solo", solo === i);
   });
+  for (const { name, key, place, strength } of JSON.parse(demo.landforms())) {
+    if (!marks.has(key)) {
+      marks.set(key, document.createElement("span"));
+      $("spectrum").append(marks.get(key));
+    }
+    const mark = marks.get(key);
+    mark.textContent = name[0];
+    mark.classList.toggle("none", strength === 0);
+    mark.style.left = `${Math.min(0.98, Math.max(0.02, place)) * 100}%`;
+    mark.style.top = `${103 - strength * 96}px`;
+  }
+  // Sizes in metres follow the feature size.
+  for (const show of shows) show();
   const shown = hovered >= 0 ? hovered : solo;
-  $("bar").textContent = shown < 0 ? "Drag bars. Click a length to have it alone."
+  $("bar").textContent = shown < 0 ? "Drag bars. Click a length to have it alone. Letters are landforms, set below."
     : `Waves of ${demo.bar_waves(shown).join(" to ")}: ${(bars[shown].value ** 3).toFixed(2)} times${solo === shown ? ", alone" : ""}`;
 }
 for (let i = Demo.bars() - 1; i >= 0; i--) {
@@ -130,15 +147,25 @@ $("even").addEventListener("click", () => {
   evenOut();
   sendBars();
 });
-// Its slider moves the whole spectrum.
-$("param-size").addEventListener("change", drawBars);
+const setParam = (key, value) => {
+  const input = $(`param-${key}`);
+  input.value = value;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+};
+$("flat").addEventListener("click", () => {
+  evenOut();
+  bars.forEach((bar) => (bar.value = 0));
+  for (const { key } of JSON.parse(demo.landforms())) setParam(key, 0);
+  sendBars();
+});
+$("double").addEventListener("click", () => setParam("shift", +$("param-shift").value + 1));
+$("halve").addEventListener("click", () => setParam("shift", +$("param-shift").value - 1));
+// Sizes move the whole spectrum, and landforms are marked on it.
+$("params").addEventListener("change", drawBars);
 drawBars();
 
 $("reset").addEventListener("click", () => {
-  for (const input of [...$("params").querySelectorAll("input"), $("detail")]) {
-    input.value = input.defaultValue;
-    input.nextElementSibling.value = input.value;
-  }
+  for (const input of [...$("params").querySelectorAll("input"), $("detail")]) input.value = input.defaultValue;
   demo.reset_params();
   evenOut();
   drawBars();

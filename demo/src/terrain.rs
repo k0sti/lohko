@@ -365,7 +365,13 @@ impl Column {
         let column = (self.origin[0] ^ self.origin[1]) / 2;
         let fray = (hash(j * (CHUNK_CELLS as i32 + 1) + i, column, 11) >> 24) as f32 / 255.0;
         let warmth = climate.warmth() + 0.012 * (fray - 0.5);
-        if corners.iter().all(|&h| h <= SEA * FINE) {
+        // Not by the rounded heights: far away, low land is at sea level there.
+        let [right, below] = [i, j].map(|v| v.min(CHUNK_CELLS as i32) + 1);
+        let around = [(i, j), (right, j), (i, below), (right, below)];
+        if around
+            .iter()
+            .all(|&(i, j)| self.climates[sample(i, j)].above <= 0.0)
+        {
             return if warmth < 0.14 { ICE } else { WATER };
         }
         let slope = self.slope(corners);

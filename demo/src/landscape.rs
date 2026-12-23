@@ -85,6 +85,13 @@ struct Waves {
     gain: f64,
 }
 
+impl Waves {
+    /// The same, `by` times as wide.
+    fn wider(&self, by: f64) -> Self {
+        waves(self.seed, self.wave * by, self.last * by, self.gain)
+    }
+}
+
 const fn waves(seed: u32, wave: f64, last: f64, gain: f64) -> Waves {
     Waves {
         seed,
@@ -172,7 +179,7 @@ impl Terrain {
     /// apart are left out.
     pub fn ground(&self, x: f64, z: f64, step: f64) -> (f64, Climate) {
         let set = &self.params;
-        let size = set[Param::Size];
+        let size = set.size();
         let [x, z] = [(x, START[0]), (z, START[1])].map(|(v, c)| c + (v - c) / size);
         let step = step / size;
         // Bending the large features hides that they come from a grid.
@@ -190,12 +197,18 @@ impl Terrain {
         let calm = ramp(volcano, 0.04, 0.5);
 
         // Rivers run where a noise crosses zero, in wide valleys.
-        let river = self.sum(&RIVERS, wx, wz, step).abs() * 98_304.0 * 0.45;
-        let valley = (1.0 - ramp(river, 250.0, 4200.0)) * ramp(base, -30.0, 5.0) * calm;
+        let wide = set.scale(Param::RiverSize);
+        let river = self.sum(&RIVERS.wider(wide), wx, wz, step).abs() * 98_304.0 * 0.45;
+        let valley = (1.0 - ramp(river, 250.0, 4200.0))
+            * ramp(base, -30.0, 5.0)
+            * calm
+            * set[Param::Rivers].min(1.0);
         let dry = ramp(temperature, 0.56, 0.66) * (1.0 - ramp(moisture, 0.34, 0.44));
-        let mesa = ramp(single(230, 98_304.0, 98_304.0), 0.0, 0.2)
+        let rock = set.scale(Param::RedRockSize);
+        let mesa = ramp(single(230, 98_304.0 * rock, 98_304.0 * rock), 0.0, 0.2)
             * ramp(temperature, 0.5, 0.58)
-            * (1.0 - ramp(moisture, 0.42, 0.52));
+            * (1.0 - ramp(moisture, 0.42, 0.52))
+            * set[Param::RedRock].min(1.0);
         let dunes = dry * (1.0 - mesa) * (1.0 - ramp(valley, 0.3, 0.8));
         moisture += 0.3 * valley * valley;
 
@@ -233,7 +246,9 @@ impl Terrain {
             h += dunes * (60.0 * crest(260, 620.0, 1700.0) + 14.0 * crest(261, 140.0, 330.0));
         }
         if mesa > 0.0 {
-            let plateau = 420.0 * ramp(self.relief(&MESAS, x, z, step), -0.1, 0.35);
+            let plateau = 420.0
+                * set[Param::RedRock]
+                * ramp(self.relief(&MESAS.wider(rock), x, z, step), -0.1, 0.35);
             let layer = (h + plateau) / 45.0;
             let t = layer - layer.floor();
             let terraced = (layer.floor() + 0.2 * t + 0.8 * ramp(t, 0.78, 1.0)) * 45.0;
@@ -244,17 +259,23 @@ impl Terrain {
             h = mix(h, h.min(floor), valley);
             // Coarser samples would show the river as scattered ponds.
             if step < 120.0 {
-                h -= 11.0 * (1.0 - ramp(river, 70.0, 230.0)) * calm;
+                h -= 11.0 * set[Param::Rivers] * (1.0 - ramp(river, 70.0, 230.0)) * calm;
             }
         }
         let swamp = ramp(moisture, 0.62, 0.7)
             * ramp(temperature, 0.42, 0.5)
             * (1.0 - ramp(h, 12.0, 60.0))
-            * ramp(h, -10.0, 0.0);
+            * ramp(h, -10.0, 0.0)
+            * set[Param::Swamps];
         if swamp > 0.0 {
-            h = mix(h, 0.7 + 2.6 * self.relief(&POOLS, x, z, step), swamp);
+            let pool = set.scale(Param::SwampSize);
+            h = mix(
+                h,
+                0.7 + 2.6 * self.relief(&POOLS.wider(pool), x, z, step),
+                swamp,
+            );
         }
-        h = (h + crater) * set[Param::Height];
+        h = (h + crater) * set.height();
 
         let climate = Climate {
             above: h as f32,
@@ -292,13 +313,15 @@ impl Terrain {
     fn volcano(&self, x: f64, z: f64) -> (f64, f64) {
         let [cx, cz] = [x, z].map(|v| (v / VOLCANO_SPACING).floor());
         let h = hash(cx as i32, cz as i32, self.seed.wrapping_add(300));
-        if h % 100 >= self.params.whole(Param::Volcanoes) as u32 {
+        let scale = self.params.scale(Param::VolcanoSize);
+        let height = self.params[Param::VolcanoHeight] * scale;
+        if h % 100 >= self.params.whole(Param::Volcanoes) as u32 || height == 0.0 {
             return (1.0, 0.0);
         }
         let middle =
             |c: f64, bits: u32| (c + 0.2 + 0.6 * (bits & 255) as f64 / 255.0) * VOLCANO_SPACING;
         let (dx, dz) = (x - middle(cx, h >> 8), z - middle(cz, h >> 16));
-        let t = (dx * dx + dz * dz).sqrt() / VOLCANO_RADIUS;
+        let t = (dx * dx + dz * dz).sqrt() / (VOLCANO_RADIUS * scale);
         if t >= 1.0 {
             return (1.0, 0.0);
         }
@@ -307,11 +330,12 @@ impl Terrain {
         let rim = 3400.0 * 0.91 * 0.91;
         (
             t,
-            if t < 0.09 {
-                rim - 480.0 * (1.0 - ramp(t, 0.045, 0.09))
-            } else {
-                slope
-            },
+            height
+                * if t < 0.09 {
+                    rim - 480.0 * (1.0 - ramp(t, 0.045, 0.09))
+                } else {
+                    slope
+                },
         )
     }
 }

@@ -16,7 +16,7 @@
   output { min-width: 2.5em; text-align: right; font-variant-numeric: tabular-nums; }
   #status, .hint { font-size: 12px; color: #aab3c0; white-space: pre-line; overflow-wrap: anywhere; }
   .huge .small, body:not(.huge) .big { display: none !important; }
-  #params label { display: grid; grid-template-columns: 1fr 120px 2.5em; }
+  #params label { display: grid; grid-template-columns: 1fr 110px 3.6em; }
   #spectrum { display: flex; margin-top: 6px; touch-action: none; user-select: none; cursor: pointer; }
   #spectrum > div { flex: 1; }
   #spectrum i { display: block; height: 110px; margin: 0 1px; background:
@@ -26,6 +26,10 @@
   #spectrum b { display: block; height: 46px; margin-top: 4px; font: 10px system-ui, sans-serif; color: #aab3c0;
     writing-mode: vertical-rl; text-align: end; transform: rotate(180deg); white-space: nowrap; }
   #spectrum .solo b { color: #fff; font-weight: 700; }
+  #spectrum { position: relative; }
+  #spectrum > span { position: absolute; width: 14px; height: 14px; margin: -7px; border-radius: 50%; background: #000c;
+    color: #ffc460; font-size: 10px; line-height: 14px; text-align: center; pointer-events: none; }
+  #spectrum > .none { opacity: .5; }
   #bar { min-height: 2.8em; margin: 4px 0; }
   summary { cursor: pointer; margin-top: 6px; font-weight: 600; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -52,6 +56,9 @@
       <div id="spectrum"></div>
       <p class="hint" id="bar"></p>
       <button id="even" title="All bars to the middle. A double click does it for one.">Even out</button>
+      <button id="flat" title="All bars and landforms to zero.">Flat</button>
+      <button id="double" title="Everything twice as large, widths and heights alike.">× 2</button>
+      <button id="halve" title="Everything half as large, widths and heights alike.">÷ 2</button>
     </details>
     <div id="params"></div>
   </div>

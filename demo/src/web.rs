@@ -83,6 +83,19 @@ impl Demo {
         [wave, 2.0 * wave].map(params::length).into()
     }
 
+    /// Landforms outside the spectrum, with their place on its axis, as JSON.
+    pub fn landforms(&self) -> String {
+        params::landforms(&self.0.settings().params)
+    }
+
+    /// How people read a value of a parameter of the table.
+    pub fn describe(&self, key: &str, value: f64) -> String {
+        let info = params::TABLE.iter().find(|i| i.key == key);
+        info.map_or(String::new(), |i| {
+            self.0.settings().params.describe(i.param, value)
+        })
+    }
+
     pub fn reset_params(&mut self) {
         self.0.set(Settings {
             params: Default::default(),
