@@ -1,17 +1,15 @@
 //! The renderer, on the GL subset shared by OpenGL 3.3 and WebGL2.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::collections::HashMap;
 
-use bytemuck::Zeroable;
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use glow::HasContext;
 
 use crate::{
-    mesh::{Mesh, Vertex, lod_color},
-    patch::{self, Patch, STEPS},
-    plants::{Instance, Library, MODELS, Plant},
-    terrain::{CHUNK_CELLS, metres},
-    world::{Key, Sink},
+    mesh::{Mesh, Plant, Vertex, lod_color},
+    models::{Library, Plants},
+    patch::{self, CHUNK_CELLS, Patch, STEPS},
+    stream::{Key, Sink, lod_size},
 };
 
 /// Metres after which haze hides about two thirds.
@@ -139,7 +137,7 @@ void main() {
     fragment = vec4(v_color * (1.0 - 0.6 * line * seen * edges), 1.0);
 }";
 
-struct Program {
+pub(crate) struct Program {
     program: glow::Program,
     view_projection: Option<glow::UniformLocation>,
     placement: Option<glow::UniformLocation>,
@@ -153,7 +151,7 @@ struct Program {
 }
 
 impl Program {
-    unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
+    pub(crate) unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
         unsafe {
             let program = gl.create_program()?;
             for (kind, source) in [
@@ -188,7 +186,7 @@ impl Program {
         }
     }
 
-    unsafe fn start(&self, gl: &glow::Context, matrix: Mat4, chunks: bool) {
+    pub(crate) unsafe fn start(&self, gl: &glow::Context, matrix: Mat4, chunks: bool) {
         let (haze, log_depth) = if chunks {
             (1.0 / HAZE, 2.0 / (1.0 + FAR).log2())
         } else {
@@ -201,137 +199,6 @@ impl Program {
             gl.uniform_1_f32(self.log_depth.as_ref(), log_depth);
             gl.uniform_4_f32(self.fog.as_ref(), SKY[0], SKY[1], SKY[2], haze);
         }
-    }
-}
-
-/// Draws all visible plants of a model at once.
-struct Plants {
-    program: Program,
-    array: glow::VertexArray,
-    /// Vertices and indices of the models.
-    models: [glow::Buffer; 2],
-    instances: glow::Buffer,
-    /// First index and number of indices per model.
-    ranges: Vec<(u32, u32)>,
-    /// Reused between frames.
-    visible: RefCell<Vec<Instance>>,
-}
-
-impl Plants {
-    /// Shows nothing until it gets models.
-    unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
-        unsafe {
-            let program = Program::new(gl, header)?;
-            let (array, vertices) = vertex_array(gl)?;
-            let indices = gl.create_buffer()?;
-            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
-            for i in 3..6 {
-                gl.enable_vertex_attrib_array(i);
-                gl.vertex_attrib_divisor(i, 1);
-            }
-            gl.bind_vertex_array(None);
-            Ok(Self {
-                program,
-                array,
-                models: [vertices, indices],
-                instances: gl.create_buffer()?,
-                ranges: Vec::new(),
-                visible: RefCell::default(),
-            })
-        }
-    }
-
-    unsafe fn upload(&mut self, gl: &glow::Context, library: Library) {
-        // SAFETY: the slices outlive the calls, which copy them.
-        unsafe {
-            gl.bind_vertex_array(Some(self.array));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.models[0]));
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                bytemuck::cast_slice(&library.vertices),
-                glow::STATIC_DRAW,
-            );
-            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.models[1]));
-            gl.buffer_data_u8_slice(
-                glow::ELEMENT_ARRAY_BUFFER,
-                bytemuck::cast_slice(&library.indices),
-                glow::STATIC_DRAW,
-            );
-            gl.bind_vertex_array(None);
-        }
-        self.ranges = library.ranges;
-    }
-
-    /// Draw the plants of chunks, given with their origins.
-    unsafe fn draw(
-        &self,
-        gl: &glow::Context,
-        matrix: Mat4,
-        chunks: &[(&ChunkBuffers, Vec3)],
-    ) -> Drawn {
-        let mut starts = [0; MODELS + 1];
-        for (chunk, _) in chunks {
-            for plant in &chunk.plants {
-                starts[plant.model as usize + 1] += 1;
-            }
-        }
-        for i in 0..MODELS {
-            starts[i + 1] += starts[i];
-        }
-        let mut drawn = Drawn {
-            plants: starts[MODELS],
-            ..Drawn::default()
-        };
-        if drawn.plants == 0 {
-            return drawn;
-        }
-        let mut visible = self.visible.borrow_mut();
-        visible.resize(drawn.plants, Instance::zeroed());
-        let mut next = starts;
-        for (chunk, origin) in chunks {
-            for plant in &chunk.plants {
-                let slot = &mut next[plant.model as usize];
-                let position = Vec3::from_array(plant.instance.position) + *origin;
-                visible[*slot] = Instance {
-                    position: position.to_array(),
-                    ..plant.instance
-                };
-                *slot += 1;
-            }
-        }
-        // SAFETY: the instance ranges lie within the uploaded data.
-        unsafe {
-            self.program.start(gl, matrix, true);
-            // Leaves and blades show both sides.
-            gl.disable(glow::CULL_FACE);
-            gl.bind_vertex_array(Some(self.array));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.instances));
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                bytemuck::cast_slice(&visible),
-                glow::STREAM_DRAW,
-            );
-            let stride = size_of::<Instance>() as i32;
-            for (model, &(first, count)) in self.ranges.iter().enumerate() {
-                let instances = starts[model + 1] - starts[model];
-                if instances == 0 {
-                    continue;
-                }
-                let at = starts[model] as i32 * stride;
-                gl.vertex_attrib_pointer_f32(3, 3, glow::FLOAT, false, stride, at);
-                gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, at + 12);
-                gl.vertex_attrib_pointer_f32(5, 4, glow::UNSIGNED_BYTE, true, stride, at + 28);
-                gl.draw_elements_instanced(
-                    glow::TRIANGLES,
-                    count as i32,
-                    glow::UNSIGNED_INT,
-                    first as i32 * 4,
-                    instances as i32,
-                );
-                drawn.triangles += instances * count as usize / 3;
-            }
-        }
-        drawn
     }
 }
 
@@ -349,11 +216,11 @@ pub struct Renderer {
     offscreen: Option<Offscreen>,
 }
 
-struct ChunkBuffers {
+pub(crate) struct ChunkBuffers {
     /// With the number on the surface in each apron and in the lids, one after
     /// another.
     patches: Option<(glow::VertexArray, glow::Buffer, [i32; 8])>,
-    plants: Vec<Plant>,
+    pub(crate) plants: Vec<Plant>,
     /// How far plants may stick out of the chunk, in metres.
     reach: f32,
     /// Size of the patches.
@@ -361,14 +228,14 @@ struct ChunkBuffers {
 }
 
 impl ChunkBuffers {
-    unsafe fn new(gl: &glow::Context, mesh: &Mesh) -> Result<Self, String> {
+    /// `tallest` is the size of the largest model.
+    unsafe fn new(gl: &glow::Context, mesh: &Mesh, tallest: f32) -> Result<Self, String> {
         let mut chunk = Self {
             patches: None,
             plants: mesh.plants.clone(),
             bytes: size_of_val(&mesh.patches[..]),
-            // The tallest models are under 30 m before scaling.
             reach: mesh.plants.iter().fold(0.0, |r: f32, p| {
-                r.max(30.0 * p.instance.width.max(p.instance.height))
+                r.max(tallest * p.instance.width.max(p.instance.height))
             }),
         };
         unsafe {
@@ -406,9 +273,11 @@ unsafe fn patches_from(gl: &glow::Context, first: i32) {
     unsafe { gl.vertex_attrib_pointer_i32(0, 4, glow::UNSIGNED_INT, stride, first * stride) };
 }
 
-/// Terrain chunks to draw relative to a viewer.
+/// Chunks to draw relative to a viewer.
 pub struct Chunks<'a> {
     pub keys: &'a [Key],
+    /// Side of the root, in metres.
+    pub size: f64,
     /// Sides of each where the LOD changes, as bits.
     pub borders: &'a [u8],
     pub eye: DVec3,
@@ -495,7 +364,7 @@ impl Renderer {
         unsafe { self.plants.upload(&self.gl, library) }
     }
 
-    /// Bytes of terrain on the GPU.
+    /// Bytes of chunks on the GPU.
     pub fn chunk_bytes(&self) -> usize {
         self.chunks.values().map(|c| c.bytes).sum()
     }
@@ -580,7 +449,7 @@ impl Renderer {
                 continue;
             };
             let (lod, coord) = *key;
-            let size = metres(lod);
+            let size = lod_size(chunks.size, lod);
             // f32 is too coarse for this world, so relative to a point near the
             // eye. A round one, so that neighbours place shared corners alike.
             let origin = DVec3::from_array(coord.map(|c| c as f64 * size)) - base;
@@ -753,7 +622,7 @@ impl Sink for Renderer {
     fn insert(&mut self, key: Key, mesh: &Mesh) {
         let gl = &self.gl;
         // SAFETY: the slices outlive the calls, which copy them.
-        let created = unsafe { ChunkBuffers::new(gl, mesh) };
+        let created = unsafe { ChunkBuffers::new(gl, mesh, self.plants.tallest()) };
         self.remove(key);
         // Creation fails only when the context is lost; nothing can be drawn then.
         if let Ok(buffers) = created {
@@ -786,7 +655,9 @@ fn side_planes(matrix: Mat4) -> [Vec4; 5] {
     [w + x, w - x, w + y, w - y, w + z]
 }
 
-unsafe fn vertex_array(gl: &glow::Context) -> Result<(glow::VertexArray, glow::Buffer), String> {
+pub(crate) unsafe fn vertex_array(
+    gl: &glow::Context,
+) -> Result<(glow::VertexArray, glow::Buffer), String> {
     unsafe {
         let array = gl.create_vertex_array()?;
         let buffer = gl.create_buffer()?;

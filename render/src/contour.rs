@@ -15,10 +15,7 @@ use std::collections::HashMap;
 use atom::{Link, Octree, settle};
 use glam::DVec3;
 
-use crate::{
-    mesh::{Mesh, Vertex, View, lod_color},
-    scene::PALETTE,
-};
+use crate::mesh::{self, Mesh, Vertex, View, lod_color};
 
 /// A cell that is drawn as a whole.
 pub(crate) struct Leaf {
@@ -273,7 +270,7 @@ fn child(coord: [u32; 3], i: usize) -> [u32; 3] {
 struct Contour<'a> {
     tree: &'a Octree,
     cut: Cut,
-    view: &'a View,
+    view: &'a View<'a>,
     /// Places of corners seen so far, and the size of the smallest cell there.
     corners: HashMap<[i32; 3], (DVec3, i32), Quick>,
     mesh: Mesh,
@@ -443,7 +440,7 @@ impl Contour<'_> {
         let material = near
             .and_then(|l| l.material)
             .or_else(|| self.tree.side_material(leaf.link, axis, positive));
-        PALETTE[material.unwrap_or(0) as usize % PALETTE.len()]
+        mesh::color(self.view.palette, material.unwrap_or(0))
     }
 
     fn add(&mut self, points: &[DVec3], color: [u8; 3]) {
@@ -499,9 +496,9 @@ impl Contour<'_> {
 
 /// A quick hash for short keys made of small numbers.
 #[derive(Default)]
-pub(crate) struct Mix(u64);
+pub struct Mix(u64);
 
-pub(crate) type Quick = std::hash::BuildHasherDefault<Mix>;
+pub type Quick = std::hash::BuildHasherDefault<Mix>;
 
 impl std::hash::Hasher for Mix {
     fn finish(&self) -> u64 {

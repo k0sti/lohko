@@ -3,22 +3,18 @@
 
 pub mod app;
 pub mod bench;
-pub mod camera;
-pub mod chunk;
-pub mod contour;
 pub mod flow;
 pub mod landscape;
-pub mod mesh;
 pub mod params;
-pub mod patch;
 pub mod plants;
-pub mod render;
 pub mod scene;
 pub mod terrain;
 pub mod testbed;
 #[cfg(target_arch = "wasm32")]
 mod web;
 pub mod world;
+
+pub use atom_render::{camera, chunk, contour, draw as render, mesh, patch, stored, stream};
 
 /// Milliseconds from an arbitrary start.
 #[cfg(not(target_arch = "wasm32"))]

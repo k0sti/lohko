@@ -4,7 +4,9 @@
 //! move by up to a cell in any direction, in steps of 1/64, so it can be any part
 //! of any surface. A wall hangs from an edge of such a side.
 
-use crate::terrain::CHUNK_CELLS;
+/// A chunk spans this many levels, so 32 cells per side.
+pub const CHUNK_LEVELS: u8 = 5;
+pub const CHUNK_CELLS: u32 = 1 << CHUNK_LEVELS;
 
 /// Steps of a moved corner per cell.
 pub const STEPS: i32 = 64;

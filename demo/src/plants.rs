@@ -3,11 +3,12 @@
 //! Placement depends only on the seed and the ground, so it is the same in
 //! every runtime and whichever way an area is reached.
 
+use atom_render::models::Library;
 use glam::{Vec2, Vec3};
 
 use crate::{
     landscape::{Climate, hash, ramp32},
-    mesh::Vertex,
+    mesh::{Instance, Plant, Vertex},
     params::{Param, Params, Trait},
     terrain::{METRE, canopy_color, grass_color},
 };
@@ -62,25 +63,6 @@ pub const MODELS: usize = Species::ALL.len() * VARIANTS * DETAILS;
 
 fn model_index(species: Species, variant: usize, detail: usize) -> u16 {
     ((species as usize * VARIANTS + variant) * DETAILS + detail) as u16
-}
-
-/// One plant, relative to its chunk, in metres.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct Instance {
-    pub position: [f32; 3],
-    pub width: f32,
-    pub height: f32,
-    /// Cosine and sine of the turn around y.
-    pub turn: [f32; 2],
-    /// Colour of the parts that take one, such as leaves.
-    pub color: [u8; 4],
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Plant {
-    pub model: u16,
-    pub instance: Instance,
 }
 
 // Placement
@@ -420,38 +402,30 @@ fn grass(c: &Climate, slope: f32, random: &mut Random) -> Option<Choice> {
 
 // Models
 
-/// All models in one pair of buffers.
-pub struct Library {
-    pub vertices: Vec<Vertex>,
-    pub indices: Vec<u32>,
-    /// First index and number of indices per model.
-    pub ranges: Vec<(u32, u32)>,
-}
-
-impl Library {
-    pub fn grow(params: &Params) -> Self {
-        let mut parts = Parts {
-            branches: params.whole(Param::Branches),
-            forks: params.whole(Param::Forks),
-            leafiness: params[Param::Leaves],
-            ..Parts::default()
-        };
-        let mut ranges = Vec::with_capacity(MODELS);
-        for species in Species::ALL {
-            for variant in 0..VARIANTS {
-                for detail in 0..DETAILS {
-                    let first = parts.indices.len() as u32;
-                    let mut random = Random(hash(species as i32, variant as i32, 77) | 1);
-                    parts.plant(species, detail, &mut random);
-                    ranges.push((first, parts.indices.len() as u32 - first));
-                }
+/// The models of all species.
+pub fn grow(params: &Params) -> Library {
+    let mut parts = Parts {
+        branches: params.whole(Param::Branches),
+        forks: params.whole(Param::Forks),
+        leafiness: params[Param::Leaves],
+        ..Parts::default()
+    };
+    let mut ranges = Vec::with_capacity(MODELS);
+    for species in Species::ALL {
+        for variant in 0..VARIANTS {
+            for detail in 0..DETAILS {
+                let first = parts.indices.len() as u32;
+                let mut random = Random(hash(species as i32, variant as i32, 77) | 1);
+                parts.plant(species, detail, &mut random);
+                ranges.push((first, parts.indices.len() as u32 - first));
             }
         }
-        Self {
-            vertices: parts.vertices,
-            indices: parts.indices,
-            ranges,
-        }
+    }
+    Library {
+        vertices: parts.vertices,
+        indices: parts.indices,
+        ranges,
+        tallest: 30.0,
     }
 }
 

@@ -14,7 +14,7 @@ use crate::{
     params::{BANDS, Biome, Params, TABLE, TRAITS, band},
     patch::{self, Patch},
     scene::{ICE, WATER},
-    terrain::{Column, DEPTH, Ground, METRE, SEA, SEA_METRES, cell_size},
+    terrain::{Column, DEPTH, Ground, METRE, SEA, SEA_METRES, WORLD_METRES, cell_size},
     world::{Key, Seams, Sink, World, distance},
 };
 
@@ -497,12 +497,17 @@ impl Sink for Meshes {
 }
 
 fn eye(world: &World, x: f64, z: f64, above: f64) -> DVec3 {
-    DVec3::new(x, world.terrain.floor(x, 1e7, z).max(SEA_METRES) + above, z)
+    DVec3::new(
+        x,
+        world.land.terrain.floor(x, 1e7, z).max(SEA_METRES) + above,
+        z,
+    )
 }
 
 /// The drawn chunks fill the world once, without gaps or overlaps.
 fn covers(world: &World) -> Result<(), String> {
     let volume: u128 = world
+        .stream
         .drawn
         .iter()
         .map(|k| 1u128 << (3 * (DEPTH - k.0)))
@@ -512,7 +517,7 @@ fn covers(world: &World) -> Result<(), String> {
     for _ in 0..50 {
         let p = [0; 3].map(|_| random.below(1 << DEPTH));
         let holds = |k: &&Key| p.map(|v| v >> (DEPTH - k.0)) == k.1;
-        equal!(world.drawn.iter().filter(holds).count(), 1);
+        equal!(world.stream.drawn.iter().filter(holds).count(), 1);
     }
     Ok(())
 }
@@ -522,8 +527,9 @@ pub fn complete_view() -> Outcome {
     let eye = eye(&world, 2_100_000.0, 2_100_000.0, 8.0);
     world.update(eye, 32.0, f64::INFINITY, &mut meshes);
     covers(&world)?;
-    ensure!(world.stats.pending == 0 && !meshes.twice);
+    ensure!(world.stream.stats.pending == 0 && !meshes.twice);
     let shown: Vec<_> = world
+        .stream
         .drawn
         .iter()
         .filter_map(|k| Some((*k, meshes.kept.get(k)?.1)))
@@ -536,21 +542,21 @@ pub fn complete_view() -> Outcome {
     ensure!((0.99..1.01).contains(&area), "{area} of the world");
     ensure!(shown.iter().any(|(k, _)| k.0 == 19));
     for (key, _) in shown.iter().filter(|(k, _)| k.0 < 19) {
-        let (near, size) = distance(*key, eye);
+        let (near, size) = distance(WORLD_METRES, *key, eye);
         ensure!(near >= size, "{key:?} is too coarse");
     }
     // What is solid does not depend on how it is drawn.
     let mut random = Random::default();
     for _ in 0..300 {
         let [x, z] = [0, 2].map(|a| eye[a] + random.below(2000) as f64 / 100.0 - 10.0);
-        let height = world.terrain.height(x, z, 0.25).max(SEA_METRES);
+        let height = world.land.terrain.height(x, z, 0.25).max(SEA_METRES);
         for (off, solid) in [(-1.0, true), (1.0, false)] {
             let place = [x, height + off, z].map(|v| (v * METRE as f64) as u64);
-            let node = world
-                .ground
-                .tree
-                .get(world.root(), &Address::from_grid(place, DEPTH).unwrap());
-            equal!(world.ground.tree.material(node).is_some(), solid);
+            let node = world.land.ground.tree.get(
+                world.land.root(),
+                &Address::from_grid(place, DEPTH).unwrap(),
+            );
+            equal!(world.land.ground.tree.material(node).is_some(), solid);
         }
     }
     Ok(format!(
@@ -564,15 +570,16 @@ pub fn streaming() -> Outcome {
     let ((mut a, mut parts), (mut b, mut whole)) = (new(), new());
     let eye = eye(&a, 1_900_000.0, 2_300_000.0, 100.0);
     let mut updates = 0;
-    while updates == 0 || a.stats.pending > 0 {
+    while updates == 0 || a.stream.stats.pending > 0 {
         a.update(eye, 32.0, 3.0, &mut parts);
         covers(&a)?;
         updates += 1;
     }
     b.update(eye, 32.0, f64::INFINITY, &mut whole);
-    ensure!(updates > 3 && a.drawn == b.drawn && !parts.twice);
+    ensure!(updates > 3 && a.stream.drawn == b.stream.drawn && !parts.twice);
     ensure!(
-        b.drawn
+        b.stream
+            .drawn
             .iter()
             .all(|k| parts.kept.get(k) == whole.kept.get(k))
     );
@@ -584,16 +591,16 @@ pub fn leaving() -> Outcome {
     let mut visit = |x: f64, z: f64| {
         let eye = eye(&world, x, z, 50.0);
         world.update(eye, 32.0, f64::INFINITY, &mut meshes);
-        let (mut seen, mut open) = (HashSet::new(), vec![world.root()]);
+        let (mut seen, mut open) = (HashSet::new(), vec![world.land.root()]);
         while let Some(link) = open.pop() {
             if seen.insert(link.index()) {
-                open.extend(world.ground.tree.children(link).into_iter().flatten());
+                open.extend(world.land.ground.tree.children(link).into_iter().flatten());
             }
         }
         (
-            [world.stats.chunks, meshes.kept.len()],
+            [world.stream.stats.chunks, meshes.kept.len()],
             seen.len(),
-            world.ground.tree.len(),
+            world.land.ground.tree.len(),
         )
     };
     let first = visit(2_100_000.0, 2_100_000.0);
@@ -623,8 +630,8 @@ pub fn subdivisions() -> Outcome {
         let mut world = World::new(&world(&format!("size=1 subdivisions={count}")));
         let eye = eye(&world, 2_100_000.0, 2_100_000.0, 2.0);
         world.update(eye, 32.0, f64::INFINITY, &mut Meshes::default());
-        ensure!(world.finest_drawn() == size && world.stats.chunks > chunks);
-        chunks = world.stats.chunks;
+        ensure!(world.finest_drawn() == size && world.stream.stats.chunks > chunks);
+        chunks = world.stream.stats.chunks;
     }
     Ok("cells down to 1, 1/2, 1/4 and 1/8 m".into())
 }
