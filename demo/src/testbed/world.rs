@@ -8,10 +8,11 @@ use glam::{DVec3, Vec3};
 use super::{Outcome, Random};
 use crate::{
     mesh::Mesh,
-    patch::{CHUNK_CELLS, CHUNK_LEVELS, Patch, STEPS},
+    patch::{self, CHUNK_CELLS, CHUNK_LEVELS, Moved, Patch, STEPS},
     scene::{PALETTE, Scene},
     stored::Stored,
     stream::{Key, Sink, Stream},
+    whole,
 };
 
 /// 64 cells of 12.5 cm a side, written by Holodeck.
@@ -143,6 +144,7 @@ pub fn stored(scene: Scene) -> Stored {
         palette: PALETTE.to_vec(),
         finest: 8 - CHUNK_LEVELS,
         merge: true,
+        whole: false,
     }
 }
 
@@ -198,10 +200,11 @@ pub fn glass() -> Outcome {
 /// colour. Pieces that are not made of such squares count as they are.
 type Cover = HashMap<([[i32; 3]; 3], [u8; 3]), u32>;
 
-fn cover(patches: &[Patch]) -> Cover {
+/// `cells` is how many the patches' own space is wide.
+fn cover(patches: &[Patch], cells: i32) -> Cover {
     let mut cover = Cover::new();
     for patch in patches {
-        let steps = |p: [f32; 3]| p.map(|v| (v * (CHUNK_CELLS as i32 * STEPS) as f32) as i32);
+        let steps = |p: [f32; 3]| p.map(|v| (v * (cells * STEPS) as f32) as i32);
         let [[a, b, c], [_, _, d]] = patch.triangles().map(|t| t.map(steps));
         let minus = |p: [i32; 3], q: [i32; 3]| [0, 1, 2].map(|i| p[i] - q[i]);
         let (along, up) = (minus(b, a), minus(d, a));
@@ -249,7 +252,7 @@ impl Sink for Covers {
         let covers = counts.into_iter().map(|count| {
             let (part, others) = rest.split_at(count);
             rest = others;
-            cover(part)
+            cover(part, CHUNK_CELLS as i32)
         });
         self.0.insert(key, covers.collect());
         self.1 += mesh.patches.len();
@@ -272,7 +275,7 @@ pub fn merges() -> Outcome {
     ] {
         let run = |merge: bool| {
             let (mut stored, mut covers) = (make(), Covers::default());
-            stored.merge = merge;
+            (stored.merge, stored.whole) = (merge, false);
             let (mut stream, eye) = (Stream::new(1.0), DVec3::new(0.2, 0.3, 0.2));
             stream.update(&mut stored, eye, 40.0, None, &mut covers);
             covers
@@ -281,6 +284,116 @@ pub fn merges() -> Outcome {
         ensure!(apart.0 == merged.0, "{name} is covered in another way");
         ensure!(merged.1 < apart.1, "{name} has as many patches");
         said.push(format!("{name}: {} instead of {}", merged.1, apart.1));
+    }
+
+    // Walls side by side: alike, with ends that move, and longer.
+    let moves = [[0.0; 3], [0.25, 0.0, 0.0]].map(Moved::new);
+    let walls = |ends: [usize; 2], length: i32| -> Vec<Patch> {
+        let ends = ends.map(|i| moves[i]);
+        let cells = (3..6).map(|x| [x, 7, 9]);
+        let sides = cells.flat_map(|cell| (0..4).map(move |edge| (cell, 3, edge)));
+        sides
+            .map(|side| Patch::wall(side, ends, 2, length, false, [0.0, 1.0, 0.0], [9; 3]))
+            .collect()
+    };
+    let apart = [walls([0, 0], 1), walls([0, 1], 1), walls([1, 0], 2)].concat();
+    let mut merged = apart.clone();
+    patch::merge(&mut merged);
+    ensure!(
+        cover(&apart, 32) == cover(&merged, 32),
+        "walls are covered in another way"
+    );
+    ensure!(merged.len() < apart.len(), "no walls are put together");
+    Ok(said.join(", "))
+}
+
+/// All that can be seen of a world, drawn at once, against a look at each side of each
+/// of its cells.
+pub fn wholes() -> Outcome {
+    ensure!(
+        whole::surface(&Octree::new(Symmetry::None), Link::EMPTY, 11, &|_| [0; 3]).is_none(),
+        "too large a world is drawn at once"
+    );
+    // The lower half of the widest world is a box: a rectangle for each side.
+    let mut tree = Octree::new(Symmetry::None);
+    let solid = tree.solid(1);
+    let half =
+        tree.branch([0, 1, 2, 3, 4, 5, 6, 7].map(|i| if i & 2 == 0 { solid } else { Link::EMPTY }));
+    let sides = whole::surface(&tree, half, whole::LEVELS, &|_| [0; 3]).ok_or("no box")?;
+    let area: f32 = sides
+        .iter()
+        .flat_map(|side| side.triangles())
+        .map(|[a, b, c]| [a, b, c].map(Vec3::from_array))
+        .map(|[a, b, c]| (b - a).cross(c - a).length() / 2.0)
+        .sum();
+    ensure!(
+        sides.len() == 6 && (area - 4.0).abs() < 1e-5,
+        "a box has {} sides, {area} in all",
+        sides.len()
+    );
+    let mut said = Vec::new();
+    let mixed = || {
+        // Cubes of all sizes and three materials, with large ones and empty space.
+        let mut random = 7u32;
+        let (mut tree, mut root) = (Octree::new(Symmetry::None), Link::EMPTY);
+        for i in 0..500u32 {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let lod = 2 + (i % 5) as u8;
+            let at = [27, 20, 13].map(|by| (random >> by & ((1 << lod) - 1)) as u64);
+            let link = match random >> 8 & 3 {
+                0 => Link::EMPTY,
+                material => tree.solid(material as u16),
+            };
+            root = tree.set(root, &Address::from_grid(at, lod).unwrap(), link);
+        }
+        (tree, root)
+    };
+    let hut = Stored::from_io(HUT).unwrap().0;
+    let hut_levels = hut.finest + CHUNK_LEVELS;
+    let (mixed, mixed_root) = mixed();
+    for (name, tree, root, levels) in [
+        ("hut", &hut.tree, hut.root, hut_levels),
+        ("glass", &hut.tree, hut.clear, hut_levels),
+        ("cubes", &mixed, mixed_root, 6),
+    ] {
+        let color = |material: u16| [material as u8, 1, 2];
+        let patches = whole::surface(tree, root, levels, &color).ok_or("it is not drawn")?;
+        let size = 1 << levels;
+        let material = |at: [i32; 3]| {
+            let inside = at.iter().all(|v| (0..size).contains(v));
+            let place = || Address::from_grid(at.map(|v| v as u64), levels).unwrap();
+            inside
+                .then(|| tree.material(tree.get(root, &place())))
+                .flatten()
+        };
+        let mut sides = Cover::new();
+        for i in 0..size * size * size {
+            let cell = [i % size, i / size % size, i / size / size];
+            let Some(own) = material(cell) else {
+                continue;
+            };
+            for side in 0..6 {
+                let (axis, up) = (side / 2, side as i32 % 2);
+                let mut beside = cell;
+                beside[axis] += 2 * up - 1;
+                if material(beside).is_none() {
+                    let (mut at, mut face) = (cell.map(|v| v * STEPS), [0; 3]);
+                    at[axis] += up * STEPS;
+                    face[axis] = 2 * up - 1;
+                    sides.insert(([at, face, [0; 3]], color(own)), 1);
+                }
+            }
+        }
+        ensure!(!sides.is_empty(), "{name} has no sides");
+        ensure!(
+            cover(&patches, size) == sides,
+            "{name} is covered in another way"
+        );
+        said.push(format!(
+            "{name}: {} for {} sides",
+            patches.len(),
+            sides.len()
+        ));
     }
     Ok(said.join(", "))
 }

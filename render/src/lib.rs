@@ -13,3 +13,4 @@ pub mod models;
 pub mod patch;
 pub mod stored;
 pub mod stream;
+pub mod whole;

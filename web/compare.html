@@ -42,8 +42,8 @@ presence = false
 ordered_read = []
 ordered_write = []
 `;
-const RUNS = [["today", 0], ["lohko", 96], ["lohko", 32]];
-const NAMES = ["Today", "Lohko", "Lohko, less detail far away"];
+const RUNS = [["today", 0], ["lohko", 96]];
+const NAMES = ["Today", "Lohko"];
 const main = document.getElementById("main");
 const step = +(new URLSearchParams(location.search).get("run") ?? -1);
 const frames = +(new URLSearchParams(location.search).get("frames") ?? 30);
@@ -125,7 +125,7 @@ async function lohko(canvas, file, size, detail) {
 if (step < 0) {
   sessionStorage.clear();
   main.innerHTML = `<h1>Lohko and the renderer of today</h1>
-    <p>Shows the same world three times and measures. Takes about a minute; keep this page in front.</p>`;
+    <p>Shows the same world twice and measures. Takes less than a minute; keep this page in front.</p>`;
   const button = Object.assign(document.createElement("button"), { textContent: "Start" });
   button.onclick = () => go(0);
   main.append(button);
