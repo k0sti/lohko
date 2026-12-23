@@ -282,12 +282,16 @@ function shown(asked) {
   if (!asked || asked.schema !== 'io-world@0.1.0' || typeof asked.file !== 'string') {
     throw new Error('invalid: world: expected schema io-world@0.1.0 and a file');
   }
-  const { view } = asked;
-  if (view && !([...view.target, view.distance, view.yaw, view.pitch].every(Number.isFinite)
-    && view.target.length === 3 && view.distance > 0)) {
-    throw new Error('invalid: world.view');
+  const { schema, file, view, ...rest } = asked;
+  const within = (v, low, high) => Number.isFinite(v) && low <= v && v <= high;
+  const right = ({ target, distance, yaw, pitch, ...rest }) => !Object.keys(rest).length
+    && Array.isArray(target) && target.length === 3 && target.every(v => within(v, -1e5, 1e5))
+    && within(distance, 0.1, 1e5) && Number.isFinite(yaw) && within(pitch, -89, 89);
+  if (Object.keys(rest).length) throw new Error(`invalid: world.${Object.keys(rest)[0]}: not known`);
+  if (view && !right(view)) {
+    throw new Error('invalid: world.view: expected target = [x, y, z], distance from 0.1 m, yaw, and pitch from -89 to 89 degrees');
   }
-  return { file: asked.file, view };
+  return { file, view };
 }
 
 async function begin(m) {
