@@ -130,7 +130,7 @@ pub struct Info<P = Param> {
 
 impl<P> Info<P> {
     /// The nearest allowed value.
-    fn nearest(&self, value: f64) -> f64 {
+    pub(crate) fn nearest(&self, value: f64) -> f64 {
         let steps = ((value - self.min) / self.step).round();
         // Written as few decimals, so that a value typed or stepped to is the same
         // number.
@@ -138,7 +138,7 @@ impl<P> Info<P> {
         value.clamp(self.min, self.max)
     }
 
-    fn json(&self, group: &str) -> String {
+    pub(crate) fn json(&self, group: &str) -> String {
         format!(
             "{{\"key\":{:?},\"group\":{group:?},\"label\":{:?},\"hint\":{:?},\"min\":{},\"max\":{},\"step\":{},\"value\":{}}}",
             self.key, self.label, self.hint, self.min, self.max, self.step, self.default
@@ -153,7 +153,7 @@ impl<P> Info<P> {
     }
 }
 
-const fn info<P: Copy>(
+pub(crate) const fn info<P: Copy>(
     (param, key): (P, &'static str),
     group: &'static str,
     (label, hint): (&'static str, &'static str),

@@ -169,6 +169,28 @@ finer ones. Trees show to about 6 km; beyond that, forests only colour the groun
     just map output/map.png                        # the whole world
     just map output/map.png 2100000 2100000 500000 # X Z SPAN, in metres
 
+## Grown forms
+
+`demo/src/grow.rs` grows forms by a cellular automaton on an octree. They are not in the
+world or the panels yet. A step starts from the root: each cell gets a new value from
+its parent's new value, its children's last ones, and its depth and place, and may open
+one level deeper. Children are heard down to the *form depth* (5). Below it values only
+flow down, so finer cells can be made for what is close, and the shape stays the same.
+
+A rule is a `Rule`; there are two kinds, each with numbers that a seed draws:
+
+- `branching`: cells pass on branches, which fork and bear leaves. Children tell how
+  leafy they are, and leaves under others wither.
+- `table`: cells have one of a few states, and a random table gives the next. For
+  crystals, buildings and other artificial forms.
+
+`demo/src/grow/search.rs` scores seeds by how much they are like a tree, conifer, bush,
+tuft of grass or artificial form, and has presets that were found so.
+
+    just forms output/forms.png presets
+    just forms output/forms.png tree 0 5000 18      # the best 18 of 5000 seeds
+    just forms output/forms.png tree 4539 --set shade=0.8 --depth 6
+
 ## The generator as a flow
 
 F3 in the native window, `just demo --function`, or the Function button on the web

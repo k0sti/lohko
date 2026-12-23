@@ -24,6 +24,7 @@ macro_rules! equal {
 
 mod drawing;
 mod ground;
+pub mod growth;
 mod space;
 mod tree;
 

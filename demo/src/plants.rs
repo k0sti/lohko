@@ -1001,7 +1001,7 @@ impl Parts {
 
 /// Point on the unit circle, about `t` of the way around, without
 /// trigonometry: runtimes may round that differently.
-fn circle(t: f32) -> Vec2 {
+pub(crate) fn circle(t: f32) -> Vec2 {
     let quarters = (t - t.floor()) * 4.0;
     let u = quarters - quarters.floor();
     let p = Vec2::new(1.0 - u * u, 2.0 * u) / (1.0 + u * u);

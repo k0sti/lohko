@@ -4,6 +4,7 @@
 pub mod app;
 pub mod bench;
 pub mod flow;
+pub mod grow;
 pub mod landscape;
 pub mod params;
 pub mod plants;
