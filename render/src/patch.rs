@@ -78,6 +78,14 @@ pub fn place(corner: [i32; 3], moved: Moved) -> [i32; 3] {
     [0, 1, 2].map(|a| corner[a] * STEPS + steps[a])
 }
 
+/// A colour with opacity in the bits of a colour, for see-through patches: six bits
+/// each.
+pub fn clear(color: [u8; 4]) -> [u8; 3] {
+    let [r, g, b, a] = color.map(|v| (v as u32 * 63 + 127) / 255);
+    let [low, middle, high, _] = (r | g << 6 | b << 12 | a << 18).to_le_bytes();
+    [low, middle, high]
+}
+
 impl Patch {
     pub fn surface(cell: [i32; 3], side: usize, moved: [Moved; 4], color: [u8; 3]) -> Self {
         let p: [_; 4] = std::array::from_fn(|k| place(corner(cell, side, k), moved[k]));

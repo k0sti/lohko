@@ -43,6 +43,15 @@ A node can stand at any place and at any power of two of its size, exactly:
   hash. `Octree::save` can leave out what is far below; `missing` lists the names to
   ask for and `completed` puts the nodes in. Edits made before that are kept.
 
+## Worlds of Kota
+
+`IoWorld` reads `IOWORLD1` files, the worlds that Kota shows today. Each object is
+checked against its SHA-256, and a file with anything wrong is refused as a whole.
+Files are at most 64 MiB, with at most 15 levels. Shaped cells are not read yet.
+
+`render/src/stored.rs` draws such a world, or any octree. See-through materials are
+an octree of their own, drawn last without writing depth, the farthest chunk first.
+
 ## Demo
 
     just demo          # native window, OpenGL 3.3
@@ -64,6 +73,8 @@ In every scene, *smoothing* goes from plain voxels (0) to dual contouring (1), a
 V switches between them. O shows the edges of cells and T colours them by LOD. In
 the huge scene, P hides plants and L the walls between LODs. The panels have these
 too; on the web, V is the only key for them.
+
+`just demo --world FILE` opens a world of Kota, as does dropping one on the web page.
 
 Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 
@@ -223,6 +234,7 @@ terrain has measured 80% slower then.
   which has one thread, and plants grow only on the topmost ground.
 - Rivers run at sea level only; valleys in higher land are dry. There are no
   lakes above the sea.
+- See-through materials that touch each other show no border between them.
 - In the small scenes, a moved camera rebuilds the whole mesh.
 - In the huge terrain, faces of different sizes meet in T-junctions, which can
   show as single-pixel specks.

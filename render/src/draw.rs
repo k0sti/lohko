@@ -23,6 +23,7 @@ const VERTEX: &str = "
 layout(location = 0) in uvec4 words;
 uniform float smoothness; // of corners, 0 to 1
 uniform ivec3 shift; // of the cells, for aprons
+uniform bool clear; // see-through patches
 uint bits(uint word, int at, int count) { return (word >> at) & ((1u << count) - 1u); }
 // As `corner` in patch.rs.
 ivec3 corner(ivec3 cell, int side, int k) {
@@ -37,11 +38,16 @@ ivec3 corner(ivec3 cell, int side, int k) {
 vec3 steps(uint by) { return vec3(ivec3(bits(by, 0, 7), bits(by, 7, 7), bits(by, 14, 7)) - STEPS); }
 vec3 moved(ivec3 corner, uint by) { return vec3(corner * STEPS) + steps(by) * smoothness; }
 // As in `Patch::triangles`; positions span 0 to 1 in the chunk.
-void unpack(out vec3 position, out vec3 normal, out vec3 color, out vec2 edge_uv) {
+void unpack(out vec3 position, out vec3 normal, out vec4 color, out vec2 edge_uv) {
     ivec3 cell = ivec3(bits(words.x, 0, 5), bits(words.x, 5, 5), bits(words.x, 10, 5)) + shift;
     int side = int(bits(words.x, 15, 3));
     bool flag = words.w >> 31 == 1u;
-    color = vec3(bits(words.y, 21, 8), bits(words.z, 21, 8), bits(words.w, 21, 8)) / 255.0;
+    uvec3 rgb = uvec3(bits(words.y, 21, 8), bits(words.z, 21, 8), bits(words.w, 21, 8));
+    color = vec4(vec3(rgb) / 255.0, 1.0);
+    if (clear) {
+        uint all = rgb.x | (rgb.y << 8) | (rgb.z << 16);
+        color = vec4(bits(all, 0, 6), bits(all, 6, 6), bits(all, 12, 6), bits(all, 18, 6)) / 63.0;
+    }
     uint a = bits(words.y, 0, 21);
     uint b = bits(words.z, 0, 21);
     uint c = bits(words.w, 0, 21);
@@ -91,13 +97,14 @@ uniform vec4 placement; // origin and scale
 uniform vec4 tint; // colour and strength
 uniform vec4 fog; // colour and density
 uniform float log_depth; // 0 for ordinary depth
-out vec3 v_color;
+out vec4 v_color;
 out vec2 v_edge; // 0 or 1 on the edges of a cell's side
 // Patches and meshes share edges.
 invariant gl_Position;
 void main() {
 #ifdef PATCHES
-    vec3 position, normal, color;
+    vec3 position, normal;
+    vec4 color;
     unpack(position, normal, color, v_edge);
 #else
     v_edge = vec2(0.5);
@@ -111,6 +118,11 @@ void main() {
     vec3 n = normal.xyz;
     vec3 base = color.rgb;
 #endif
+#ifdef PATCHES
+    v_color.a = color.a;
+#else
+    v_color.a = 1.0;
+#endif
     gl_Position = view_projection * vec4(world, 1.0);
     // Logarithmic depth keeps the same relative precision at any distance. Set
     // per vertex, it needs triangles that are small for their distance.
@@ -120,11 +132,11 @@ void main() {
     float sun = max(dot(n, normalize(vec3(0.5, 0.8, 0.3))), 0.0);
     float light = dot(n, n) < 0.01 ? 1.0 : 0.42 + 0.12 * n.y + 0.55 * sun;
     float haze = 1.0 - exp(-gl_Position.w * fog.w);
-    v_color = mix(mix(base, tint.rgb, tint.w) * light, fog.rgb, haze);
+    v_color.rgb = mix(mix(base, tint.rgb, tint.w) * light, fog.rgb, haze);
 }";
 
 const FRAGMENT: &str = "
-in vec3 v_color;
+in vec4 v_color;
 in vec2 v_edge;
 uniform float edges; // 0 hides them
 out vec4 fragment;
@@ -134,7 +146,7 @@ void main() {
     vec2 away = min(v_edge, 1.0 - v_edge) / pixel;
     float line = 1.0 - smoothstep(0.5, 1.5, min(away.x, away.y));
     float seen = 1.0 - smoothstep(0.15, 0.4, max(pixel.x, pixel.y));
-    fragment = vec4(v_color * (1.0 - 0.6 * line * seen * edges), 1.0);
+    fragment = vec4(v_color.rgb * (1.0 - 0.6 * line * seen * edges), v_color.a);
 }";
 
 pub(crate) struct Program {
@@ -148,6 +160,7 @@ pub(crate) struct Program {
     /// Only of patches, as the next.
     smoothness: Option<glow::UniformLocation>,
     shift: Option<glow::UniformLocation>,
+    clear: Option<glow::UniformLocation>,
 }
 
 impl Program {
@@ -181,6 +194,7 @@ impl Program {
                 edges: uniform("edges"),
                 smoothness: uniform("smoothness"),
                 shift: uniform("shift"),
+                clear: uniform("clear"),
                 program,
             })
         }
@@ -217,9 +231,9 @@ pub struct Renderer {
 }
 
 pub(crate) struct ChunkBuffers {
-    /// With the number on the surface in each apron and in the lids, one after
-    /// another.
-    patches: Option<(glow::VertexArray, glow::Buffer, [i32; 8])>,
+    /// With the number on the surface, in each apron, in the lids and of
+    /// see-through ones, one after another.
+    patches: Option<(glow::VertexArray, glow::Buffer, [i32; 9])>,
     pub(crate) plants: Vec<Plant>,
     /// How far plants may stick out of the chunk, in metres.
     reach: f32,
@@ -257,6 +271,7 @@ impl ChunkBuffers {
                     buffer,
                     std::array::from_fn(|i| match i {
                         0 => mesh.surface().len() as i32,
+                        8 => mesh.clear as i32,
                         _ => mesh.aprons[i - 1] as i32,
                     }),
                 ));
@@ -526,12 +541,51 @@ impl Renderer {
             }
             gl.disable(glow::POLYGON_OFFSET_FILL);
         }
-        if !chunks.plants {
+        if chunks.plants {
+            let plants = unsafe { self.plants.draw(gl, matrix, &visible) };
+            drawn.triangles += plants.triangles;
+            drawn.plants = plants.plants;
+        }
+        placed.retain(|(buffers, ..)| buffers.patches.is_some_and(|(_, _, counts)| counts[8] > 0));
+        if placed.is_empty() {
             return drawn;
         }
-        let plants = unsafe { self.plants.draw(gl, matrix, &visible) };
-        drawn.triangles += plants.triangles;
-        drawn.plants = plants.plants;
+        // See-through patches go over all else, the farthest first.
+        let eye = (chunks.eye - base).as_vec3();
+        let far = |placement: &Vec4| {
+            let middle = placement.truncate() + 0.5 * placement.w;
+            middle.distance_squared(eye)
+        };
+        placed.sort_by(|a, b| far(&b.1).total_cmp(&far(&a.1)));
+        // SAFETY: counts match the uploaded buffers.
+        unsafe {
+            self.patches.start(gl, matrix, true);
+            gl.uniform_1_i32(self.patches.clear.as_ref(), 1);
+            gl.uniform_3_i32(self.patches.shift.as_ref(), 0, 0, 0);
+            gl.enable(glow::BLEND);
+            // What is behind keeps its alpha, or the page would show through.
+            gl.blend_func_separate(
+                glow::SRC_ALPHA,
+                glow::ONE_MINUS_SRC_ALPHA,
+                glow::ONE,
+                glow::ONE_MINUS_SRC_ALPHA,
+            );
+            gl.depth_mask(false);
+            for (buffers, placement, lod, _) in &placed {
+                if let Some((array, buffer, counts)) = buffers.patches {
+                    place(&self.patches, *placement, *lod);
+                    gl.bind_vertex_array(Some(array));
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+                    patches_from(gl, counts[..8].iter().sum());
+                    gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, counts[8]);
+                    patches_from(gl, 0);
+                    drawn.triangles += 2 * counts[8] as usize;
+                }
+            }
+            gl.depth_mask(true);
+            gl.disable(glow::BLEND);
+            gl.uniform_1_i32(self.patches.clear.as_ref(), 0);
+        }
         drawn
     }
 

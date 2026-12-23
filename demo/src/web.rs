@@ -182,6 +182,11 @@ impl Demo {
         testbed::json()
     }
 
+    /// Show a world from an `IOWORLD1` file.
+    pub fn open(&mut self, file: &[u8]) -> Result<(), JsValue> {
+        Ok(self.0.open(file)?)
+    }
+
     /// Set up a picture of the testbed.
     pub fn show(&mut self, view: &str) -> Result<(), JsValue> {
         Ok(testbed::show(&mut self.0, view, false)?)
