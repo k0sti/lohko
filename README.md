@@ -50,7 +50,10 @@ checked against its SHA-256, and a file with anything wrong is refused as a whol
 Files are at most 64 MiB, with at most 15 levels. Shaped cells are not read yet.
 
 `render/src/stored.rs` draws such a world, or any octree. See-through materials are
-an octree of their own, drawn last without writing depth, the farthest chunk first.
+an octree of their own, drawn last without writing depth, the farthest chunk first. In worlds up to 1 km,
+flat pieces of a chunk are put together (`patch::merge`): one patch covers up to 32 by 32
+cells. Such worlds have ordinary depth, as the logarithmic one is not exact within
+large triangles.
 
 ## Demo
 
@@ -236,7 +239,7 @@ terrain has measured 80% slower then.
   lakes above the sea.
 - See-through materials that touch each other show no border between them.
 - In the small scenes, a moved camera rebuilds the whole mesh.
-- In the huge terrain, faces of different sizes meet in T-junctions, which can
+- In the huge terrain and in worlds from files, faces of different sizes meet in T-junctions, which can
   show as single-pixel specks.
 - A cell has one surface direction. Where a sharp edge crosses cells at an angle,
   such as on the pyramid in `shapes`, it shows small bumps the size of a cell.

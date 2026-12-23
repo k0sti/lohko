@@ -454,7 +454,10 @@ F3 the generator as a flow of functions, G goes to the ground.";
                 KeyCode::Digit1 => s.scene = Scene::Terrain,
                 KeyCode::Digit2 => s.scene = Scene::Sierpinski,
                 KeyCode::Digit3 => s.scene = Scene::World,
-                KeyCode::Digit4 => s.scene = Scene::Huge,
+                KeyCode::Digit4 => {
+                    state.app.close();
+                    s.scene = Scene::Huge;
+                }
                 KeyCode::Digit5 => s.scene = Scene::Shapes,
                 KeyCode::ArrowUp => s.max_lod += 1,
                 KeyCode::ArrowDown => s.max_lod = s.max_lod.saturating_sub(1),

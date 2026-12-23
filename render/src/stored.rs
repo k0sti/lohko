@@ -4,6 +4,7 @@ use atom::{IoWorld, Link, Node, Octree, Symmetry};
 
 use crate::{
     chunk::{MARGIN, Mesher, Outside, Solid},
+    draw::EXACT,
     mesh,
     patch::{self, CHUNK_CELLS, CHUNK_LEVELS},
     stream::{Key, Loaded, Source, address},
@@ -24,6 +25,8 @@ pub struct Stored {
     pub palette: Vec<[u8; 3]>,
     /// LOD of the smallest chunks: their cells are [`CHUNK_LEVELS`] further down.
     pub finest: u8,
+    /// Put flat pieces of the surface together. Only for roots up to [`EXACT`] metres.
+    pub merge: bool,
 }
 
 impl Stored {
@@ -38,14 +41,16 @@ impl Stored {
             [r, g, b, 255] => [*r, *g, *b],
             _ => patch::clear(*c),
         });
+        let size = 2f64.powi(world.level);
         let stored = Self {
             root,
             clear,
             palette: palette.collect(),
             finest: ((world.level - world.unit) as u8).saturating_sub(CHUNK_LEVELS),
+            merge: size <= EXACT,
             tree,
         };
-        Ok((stored, 2f64.powi(world.level)))
+        Ok((stored, size))
     }
 
     /// Give the mesher the cells of a chunk and of those around it. False if it is empty.
@@ -118,7 +123,10 @@ impl Source for Stored {
                 palette: &self.palette,
                 solid: mesher.solid(),
             };
-            let shape = mesher.build(&self.tree, &around);
+            let mut shape = mesher.build(&self.tree, &around);
+            if self.merge {
+                shape.merge();
+            }
             if root == self.root {
                 loaded.mesh = Some(shape.into());
             } else {

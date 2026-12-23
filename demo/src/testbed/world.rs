@@ -1,12 +1,14 @@
 //! Checks of worlds from files.
 
+use std::collections::HashMap;
+
 use atom::{Address, IoWorld, Link, Octree, Symmetry, sha256};
 use glam::{DVec3, Vec3};
 
 use super::{Outcome, Random};
 use crate::{
     mesh::Mesh,
-    patch::{CHUNK_LEVELS, Patch},
+    patch::{CHUNK_CELLS, CHUNK_LEVELS, Patch, STEPS},
     scene::{PALETTE, Scene},
     stored::Stored,
     stream::{Key, Sink, Stream},
@@ -140,12 +142,13 @@ pub fn stored(scene: Scene) -> Stored {
         clear: Link::EMPTY,
         palette: PALETTE.to_vec(),
         finest: 8 - CHUNK_LEVELS,
+        merge: true,
     }
 }
 
 /// Volumes that the surfaces of the drawn chunks and their glass close in.
 #[derive(Default)]
-struct Volumes(std::collections::HashMap<Key, [f64; 2]>);
+struct Volumes(HashMap<Key, [f64; 2]>);
 
 impl Sink for Volumes {
     fn insert(&mut self, key: Key, mesh: &Mesh) {
@@ -189,4 +192,95 @@ pub fn glass() -> Outcome {
         count(false),
         count(true)
     ))
+}
+
+/// How often each square of a cell's size is covered, by its corner, its span and its
+/// colour. Pieces that are not made of such squares count as they are.
+type Cover = HashMap<([[i32; 3]; 3], [u8; 3]), u32>;
+
+fn cover(patches: &[Patch]) -> Cover {
+    let mut cover = Cover::new();
+    for patch in patches {
+        let steps = |p: [f32; 3]| p.map(|v| (v * (CHUNK_CELLS as i32 * STEPS) as f32) as i32);
+        let [[a, b, c], [_, _, d]] = patch.triangles().map(|t| t.map(steps));
+        let minus = |p: [i32; 3], q: [i32; 3]| [0, 1, 2].map(|i| p[i] - q[i]);
+        let (along, up) = (minus(b, a), minus(d, a));
+        let straight = |v: [i32; 3]| {
+            let count = v.iter().filter(|v| **v != 0).count();
+            count == 1 && v.iter().all(|v| v % STEPS == 0)
+        };
+        let square = minus(c, b) == up && straight(along) && straight(up);
+        if !square {
+            for t in [[a, b, c], [a, c, d]] {
+                *cover.entry((t, patch.color())).or_default() += 1;
+            }
+            continue;
+        }
+        // Cut along both, and written from the lowest corner, with the way it faces.
+        let long = |v: [i32; 3]| v.iter().map(|v| v.abs()).sum::<i32>() / STEPS;
+        let face = [0, 1, 2].map(|i| {
+            let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+            (along[j] as i64 * up[k] as i64 - along[k] as i64 * up[j] as i64).signum() as i32
+        });
+        let low = [0, 1, 2].map(|i| a[i].min(c[i]));
+        for m in 0..long(along) {
+            for n in 0..long(up) {
+                let at = [0, 1, 2].map(|i| {
+                    low[i] + m * along[i].signum().abs() * STEPS + n * up[i].signum().abs() * STEPS
+                });
+                *cover
+                    .entry(([at, face, [0; 3]], patch.color()))
+                    .or_default() += 1;
+            }
+        }
+    }
+    cover
+}
+
+/// What the surface, each apron, the lids and the glass of each chunk cover, and the
+/// number of patches.
+#[derive(Default)]
+struct Covers(HashMap<Key, Vec<Cover>>, usize);
+
+impl Sink for Covers {
+    fn insert(&mut self, key: Key, mesh: &Mesh) {
+        let mut rest = &mesh.patches[..];
+        let counts = [&[mesh.surface().len()], &mesh.aprons[..], &[mesh.clear]].concat();
+        let covers = counts.into_iter().map(|count| {
+            let (part, others) = rest.split_at(count);
+            rest = others;
+            cover(part)
+        });
+        self.0.insert(key, covers.collect());
+        self.1 += mesh.patches.len();
+    }
+
+    fn remove(&mut self, key: Key) {
+        self.0.remove(&key);
+    }
+}
+
+pub fn merges() -> Outcome {
+    let mut said = Vec::new();
+    for (name, make) in [
+        (
+            "hut",
+            (|| Stored::from_io(HUT).unwrap().0) as fn() -> Stored,
+        ),
+        ("shapes", || stored(Scene::Shapes)),
+        ("world", || stored(Scene::World)),
+    ] {
+        let run = |merge: bool| {
+            let (mut stored, mut covers) = (make(), Covers::default());
+            stored.merge = merge;
+            let (mut stream, eye) = (Stream::new(1.0), DVec3::new(0.2, 0.3, 0.2));
+            stream.update(&mut stored, eye, 40.0, None, &mut covers);
+            covers
+        };
+        let (apart, merged) = (run(false), run(true));
+        ensure!(apart.0 == merged.0, "{name} is covered in another way");
+        ensure!(merged.1 < apart.1, "{name} has as many patches");
+        said.push(format!("{name}: {} instead of {}", merged.1, apart.1));
+    }
+    Ok(said.join(", "))
 }
