@@ -76,8 +76,8 @@ pub struct Mesher {
 
 /// What a chunk's cells do not tell.
 pub trait Outside {
-    /// Colour of a material in the square at x and z, from -2 to 33.
-    fn color(&self, square: [i32; 2], material: u16) -> [u8; 3];
+    /// Colour of a material in a cell, from -2 to 33.
+    fn color(&self, cell: [i32; 3], material: u16) -> [u8; 3];
 
     /// Could the ground end just above the chunk's top in this square, in a
     /// neighbour of another LOD?
@@ -168,6 +168,37 @@ impl Mesher {
         for y in ys {
             for z in zs.clone() {
                 xs.clone().for_each(|x| self.fill(leaf, [x, y, z], 1));
+            }
+        }
+    }
+
+    /// Take away what is beyond these sides (as bits: -x, +x, -y, +y, -z, +z), so that the
+    /// chunk ends there. Full cells that then show get a material by their place.
+    pub fn cut(&mut self, tree: &mut Octree, sides: u8, material: impl Fn([i32; 3]) -> u16) {
+        for side in (0..6).filter(|side| sides >> side & 1 == 1) {
+            let (axis, up) = (side / 2, side & 1 == 1);
+            let place = |n: i32, depth: i32| {
+                let wide = WIDE as i32;
+                let mut cell = [0; 3];
+                cell[axis] = if up { CELLS - 1 + depth } else { -depth };
+                cell[(axis + 1) % 3] = n % wide - MARGIN;
+                cell[(axis + 2) % 3] = n / wide - MARGIN;
+                cell
+            };
+            for n in 0..(WIDE * WIDE) as i32 {
+                for depth in 1..=MARGIN {
+                    let cell = place(n, depth);
+                    let row = row(cell);
+                    self.solid[row] &= !(1 << (cell[0] + MARGIN));
+                    self.cells[row * WIDE + (cell[0] + MARGIN) as usize] = 0;
+                }
+                let cell = place(n, 0);
+                let leaf = &self.leaves[self.leaf(cell)];
+                if leaf.solid && leaf.is_plain() {
+                    let link = tree.solid(material(cell));
+                    let leaf = self.add(tree, link, cell, 1);
+                    self.fill(leaf, cell, 1);
+                }
             }
         }
     }
@@ -288,10 +319,10 @@ impl Mesher {
         // As in `contour`: the surface has the material of the cell it is in.
         let near = !empty.is_plain() && !empty.solid && !ends(empty, solid, axis, !up as i32);
         let color = if near {
-            outside.color([beyond[0], beyond[2]], empty.material.unwrap_or(0))
+            outside.color(beyond, empty.material.unwrap_or(0))
         } else {
             let material = tree.side_material(solid.link, axis, up).unwrap_or(0);
-            outside.color([cell[0], cell[2]], material)
+            outside.color(cell, material)
         };
         (
             Patch::surface(cell, side, moved, color),

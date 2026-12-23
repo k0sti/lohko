@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use atom_demo::{
-    app::{App, MIN_DETAIL, Settings},
+    app::{App, CUBES, MIN_DETAIL, Mode, Settings},
     params::{BANDS, BAR_TOP, Biome, FORMS, Info, Param, Params, TABLE, TRAITS, length},
     scene::Scene,
     testbed::{self, Outcome},
@@ -121,6 +121,27 @@ impl Panel {
                     if settings.scene != Scene::Huge {
                         ui.label("Only the huge and form scenes have parameters.");
                         return;
+                    }
+                    ui.horizontal(|ui| {
+                        for (mode, says, hint) in [
+                            (Mode::Fly, "Fly", "WASD, Space and C. Drag looks around."),
+                            (Mode::Walk, "Walk", "WASD, Space jumps, Shift runs."),
+                            (
+                                Mode::Cube,
+                                "Cube",
+                                "Cut out a cube. Drag turns, wheel zooms, WASD moves it.",
+                            ),
+                        ] {
+                            ui.selectable_value(&mut settings.mode, mode, says)
+                                .on_hover_text(format!("{hint} M switches."));
+                        }
+                    });
+                    if settings.mode == Mode::Cube {
+                        let side = |v: f64, _| length(2f64.powi(v as i32));
+                        let slider = egui::Slider::new(&mut settings.cube, CUBES)
+                            .custom_formatter(side)
+                            .text("Side");
+                        ui.add(slider);
                     }
                     ui.horizontal(|ui| {
                         land = ui.button("Go to the ground").clicked();

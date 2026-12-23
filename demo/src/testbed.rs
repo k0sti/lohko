@@ -28,10 +28,11 @@ mod ground;
 mod growth;
 mod space;
 mod tree;
+mod views;
 mod world;
 
 use crate::{
-    app::{App, Settings},
+    app::{AROUND, App, Mode, Settings},
     grow::recipe::Recipe,
     scene::Scene,
 };
@@ -227,6 +228,26 @@ pub const SCREENS: &[Screen] = &[
         ],
     },
     Screen {
+        title: "Ways to see it",
+        text: "The huge world can be flown over, walked on, or seen as a cube cut out of it. M goes from one to the next, and the panel has them too.\n\
+            On foot, WASD walks, Shift runs and Space jumps. Too steep ground stops you. Water carries you.\n\
+            A cube has a side of 32 m to the whole world. A drag turns it, the wheel zooms and WASD moves the cube. Its cut sides show soil, rock and water. \
+            Only what is in it is made, so it is a quick way to try the parameters.",
+        views: &[
+            ("On foot", "size=1 mode=walk look=2193000,2152000,0,0.6,0"),
+            ("A cube of 32 m", "cube=5 look=2193000,2152000,0,0,0"),
+            ("128 m of jungle", "size=1 cube=7 look=2193000,2152000,0,0,0"),
+            ("Up close, with the edges of cells", "cube=5 look=2193000,2152000,0,0,0 orbit=0.1,0.7,0.35,0.9 edges"),
+            ("128 km with mountains and sea", "cube=17 look=2193000,2152000,0,0,0"),
+            ("512 m of red rock", "y=1 cube=9 look=2075000,2290000,0,0,0"),
+        ],
+        checks: &[
+            check("A cube has all its sides, and as much ground whichever way it is measured.", views::cubes),
+            check("A cube that was moved is the same as a new one.", views::moved),
+            check("Feet stay on the ground, cliffs stop them, and jumps come down.", views::walking),
+        ],
+    },
+    Screen {
         title: "Grown forms",
         text: "A cellular automaton on the octree grows trees, bushes, grass and other forms. In a step, from the root down, each cell gets a new value from its parent's new value, its children's last ones, and its place, and may open one level deeper. \
             Children are heard down to a set level. Below it values only flow down, so the finest cells are made for what is near enough to see them.\n\
@@ -305,7 +326,7 @@ pub fn views() -> impl Iterator<Item = (&'static Screen, &'static str, &'static 
 
 /// Set up a picture: words as `KEY=VALUE`, `tint`, `edges`, `bare` (no plants), `gaps`
 /// (no walls between LODs), `hut` (a world from a file) and `flat`. `stored` names a scene
-/// to draw in chunks, 64 m wide. Keys are scene, lod, detail, smooth, look (X, Z, height
+/// to draw in chunks, 64 m wide. Keys are mode (fly or walk), cube (two to how many metres), scene, lod, detail, smooth, look (X, Z, height
 /// over ground, yaw and pitch), form (its text), plant (its name, `:` and a form), orbit
 /// (height of the target, yaw, pitch and distance) and the parameters of the huge world.
 /// `coarse` loads less, for tests.
@@ -326,6 +347,10 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
                 settings.recipe = Recipe::parse(v)?;
                 settings.scene = Scene::Form;
             }
+            Some(("mode", v)) => {
+                settings.mode = Mode::from_name(v).ok_or(format!("no mode {v}"))?;
+            }
+            Some(("cube", v)) => (settings.mode, settings.cube) = (Mode::Cube, number(v)? as u8),
             Some(("plant", v)) => settings.forms.read(v)?,
             Some(("orbit", v)) => {
                 let numbers: Vec<f64> = v.split(',').map(number).collect::<Result<_, _>>()?;
@@ -356,11 +381,15 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
     }
     app.close();
     app.set(settings);
-    app.camera = settings.scene.camera();
+    (app.camera, app.around) = (settings.scene.camera(), AROUND);
     if let Some(orbit) = orbit {
         let [height, yaw, pitch, distance] = orbit.map(|v| v as f32);
-        app.camera.target.y = height;
-        (app.camera.yaw, app.camera.pitch, app.camera.distance) = (yaw, pitch, distance);
+        let camera = match settings.mode {
+            Mode::Cube => &mut app.around,
+            _ => &mut app.camera,
+        };
+        camera.target.y = height;
+        (camera.yaw, camera.pitch, camera.distance) = (yaw, pitch, distance);
     }
     if hut {
         app.open(world::HUT)?;

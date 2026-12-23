@@ -41,7 +41,7 @@
   label input[type=range] { width: 120px; }
   output { min-width: 2.5em; text-align: right; font-variant-numeric: tabular-nums; }
   #status, .hint { font-size: 12px; color: #aab3c0; white-space: pre-line; overflow-wrap: anywhere; }
-  .huge .small, body:not(.huge) .big, body:not(.form) .local { display: none !important; }
+  .huge .small, body:not(.huge) .big, body:not(.form) .local, body:not(.cubed) .cube { display: none !important; }
   .local input:not([type=range]), .local select { min-width: 0; background: #0d1015; color: inherit; border: 1px solid #464646; border-radius: 4px; padding: 3px 6px; font: inherit; }
   .local .row { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; align-items: center; }
   #form-seed { width: 5.5em; } #form-text { flex: 1; }
@@ -89,6 +89,8 @@
   <label>Cell edges <input id="outlines" type="checkbox"></label>
   <label class="big">Plants <input id="plants" type="checkbox" checked></label>
   <label class="big" title="They hide the steps where levels of detail meet.">Walls between LODs <input id="walls" type="checkbox" checked></label>
+  <label class="big" title="Fly: WASD, Space and C. Walk: WASD, Space jumps. Cube: a drag turns, the wheel zooms, WASD moves it. M switches.">View <select id="mode"><option>fly<option>walk<option>cube</select></label>
+  <label class="big cube">Side <input id="cube" type="range" min="5" max="22" value="9"><output></output></label>
   <label>Spin <input id="spin" type="checkbox"></label>
   <p id="status">Loading…</p>
   <div class="local">

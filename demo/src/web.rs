@@ -5,7 +5,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
-    app::{App, Settings},
+    app::{App, Mode, Settings},
     bench, flow,
     grow::{
         picture::picture,
@@ -73,6 +73,17 @@ impl Demo {
             walls,
             ..self.0.settings()
         });
+    }
+
+    /// How the huge scene is seen: fly, walk or cube, with a side of 2^`cube` metres.
+    pub fn set_mode(&mut self, name: &str, cube: u8) -> Result<(), JsValue> {
+        let mode = Mode::from_name(name).ok_or("unknown mode")?;
+        self.0.set(Settings {
+            mode,
+            cube,
+            ..self.0.settings()
+        });
+        Ok(())
     }
 
     /// The parameters of the huge terrain with their limits, as JSON.
@@ -216,7 +227,7 @@ impl Demo {
             s.scene.name()
         };
         format!(
-            "{{\"scene\":{:?},\"depth\":{},\"lod\":{},\"detail\":{},\"tint\":{},\"outlines\":{},\"smooth\":{},\"plants\":{},\"walls\":{},\"form\":{:?}}}",
+            "{{\"scene\":{:?},\"depth\":{},\"lod\":{},\"detail\":{},\"tint\":{},\"outlines\":{},\"smooth\":{},\"plants\":{},\"walls\":{},\"form\":{:?},\"mode\":{:?},\"cube\":{}}}",
             scene,
             s.depth,
             s.max_lod,
@@ -226,7 +237,9 @@ impl Demo {
             s.smooth,
             s.plants,
             s.walls,
-            s.recipe.text()
+            s.recipe.text(),
+            s.mode.name(),
+            s.cube
         )
     }
 

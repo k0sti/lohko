@@ -225,6 +225,26 @@ async function controls() {
   await page.click("#reset");
   check((await oak()) === "tree:4539", "Reset brings the usual plants back");
 
+  // The huge scene on foot, and as a cube.
+  const status = () => page.evaluate(() => (window as any).atom.demo.status().split(" | "));
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("KeyM");
+  check((await status())[2] === "on foot", "M goes from flying to walking");
+  const from = (await status())[1];
+  await page.keyboard.down("w");
+  await page.waitForTimeout(1500);
+  await page.keyboard.up("w");
+  check((await status())[1] !== from, `holding W walks (${from} to ${(await status())[1]})`);
+  await page.selectOption("#mode", "cube");
+  await page.locator("#cube").evaluate((input: HTMLInputElement) => {
+    input.value = "7";
+    input.dispatchEvent(new Event("input"));
+  });
+  check((await status())[2] === "cube of 128 m", `the slider sets the cube's side (${(await status())[2]})`);
+  await page.waitForFunction(() => (window as any).atom.demo.status().includes(" 0 loading"));
+  await page.screenshot({ path: join(folder, "cube.png") });
+  await page.selectOption("#mode", "fly");
+
   // The testbed sets up its pictures, and the panel follows.
   await page.click("#testbed");
   const heading = () => page.locator("#guide h2").textContent();

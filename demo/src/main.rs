@@ -31,7 +31,7 @@ mod native {
     };
 
     use atom_demo::{
-        app::{App, Settings},
+        app::{App, Mode, Settings},
         bench::{self, Measurement},
         grow::recipe::Recipe,
         now_ms,
@@ -69,6 +69,8 @@ ATOM demo. Without options, opens a window.
   --detail N          split cells nearer than N cell sizes; 0 = all (default 96)
   --set KEY=VALUE     change a parameter of the huge scene; may repeat
   --form TEXT         show a grown form: LIKE:SEED,KEY=VALUE,... as the panel gives it
+  --mode NAME         fly (default), walk, or cube: only a cube of the huge scene
+  --cube N            the same with a cube of two to N metres, 5 to 22
   --plant NAME:FORM   grow a plant of the huge scene, such as oak, from another form
   --tint              colour by LOD
   --outlines          show the edges of cells
@@ -92,7 +94,9 @@ V voxels or smooth, P plants, L walls between LODs, R spin, Esc quit. Drag turns
 Space and C go up and down, Shift is faster; speed grows with altitude. In the others they move
 the point that the camera turns around.
 F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its screens),
-F3 the generator as a flow of functions, G goes to the ground.";
+F3 the generator as a flow of functions, G goes to the ground.
+M goes from flying to walking and to a cube of the huge scene. Walking, Space jumps; WASD
+moves the cube, a drag turns it.";
 
     use crate::{
         forms,
@@ -152,6 +156,15 @@ F3 the generator as a flow of functions, G goes to the ground.";
                     "--form" => {
                         options.settings.scene = Scene::Form;
                         options.settings.recipe = Recipe::parse(&value()?)?;
+                    }
+                    "--mode" => {
+                        let name = value()?;
+                        let mode = Mode::from_name(&name).ok_or(format!("no mode {name}"))?;
+                        options.settings.mode = mode;
+                    }
+                    "--cube" => {
+                        options.settings.mode = Mode::Cube;
+                        options.settings.cube = value()?.parse()?;
                     }
                     "--plant" => options.settings.forms.read(&value()?)?,
                     "--world" => options.world = Some(value()?.into()),
@@ -488,6 +501,7 @@ F3 the generator as a flow of functions, G goes to the ground.";
                 KeyCode::KeyO => s.outlines = !s.outlines,
                 KeyCode::KeyV => s.smooth = if s.smooth > 0.0 { 0.0 } else { 1.0 },
                 KeyCode::KeyP => s.plants = !s.plants,
+                KeyCode::KeyM => s.mode = s.mode.next(),
                 KeyCode::KeyL => s.walls = !s.walls,
                 KeyCode::KeyR => self.spin = !self.spin,
                 KeyCode::KeyG => state.app.land(),

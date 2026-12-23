@@ -226,6 +226,21 @@ and C move the point that the camera turns around. A form is also a text, such a
     just forms output/forms.png tree 0 5000 18      # the best 18 of 5000 seeds
     just forms output/forms.png tree 4539 --set shade=0.8 --depth 6
 
+## Ways to see the huge world
+
+The panel, M and `--mode` choose how the huge scene is seen:
+
+- *fly*, as above;
+- *walk*: in first person on the ground, by `demo/src/walk.rs`. Space jumps, Shift runs,
+  and too steep ground stops you;
+- *cube*: only a cube of 32 m up to the whole world, seen from all sides. WASD moves it.
+
+`World::crop` gives the stream a `Region` for the cube. Chunks across its edge always
+split, and those at its edge see nothing beyond, so the ground gets sides there.
+
+    just demo --cube 8 --set size=1 --look 2193000,2152000,0,0,0    # 256 m
+    just demo --mode walk
+
 ## The generator as a flow
 
 F3 in the native window, `just demo --function`, or the Function button on the web

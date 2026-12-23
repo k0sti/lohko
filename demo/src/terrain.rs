@@ -15,7 +15,7 @@ use crate::{
     landscape::{Climate, Profile, Terrain, hash, ramp32},
     mesh::Plant,
     plants::{self, Spot},
-    scene::{BASALT, GRASS, ICE, LAVA, PALETTE, REDROCK, SAND, SNOW, STONE, WATER},
+    scene::{BASALT, DIRT, GRASS, ICE, LAVA, PALETTE, REDROCK, SAND, SNOW, STONE, WATER},
 };
 
 /// LOD of the finest cells possible, three levels below one metre.
@@ -339,6 +339,26 @@ impl Column {
         color.map(|c| (c * grain).min(255.0) as u8)
     }
 
+    /// The same in a cell, which may be under the surface: seen from the side, rock lies
+    /// in level layers, `thick` in finest cells if there are any.
+    pub fn color_at(&self, bottom: i32, [x, y, z]: [i32; 3], material: u16, thick: i32) -> [u8; 3] {
+        let height = bottom + y * self.step;
+        let surface = self.corners(x, z).iter().min().unwrap() / FINE;
+        if thick == 0
+            || height + 2 * self.step >= surface
+            || !matches!(material, STONE | REDROCK | BASALT)
+        {
+            return self.color(x, z, material);
+        }
+        let band = (hash(height / thick, 0, 5) >> 24) as f32 / 255.0;
+        let color = PALETTE[material as usize].map(f32::from);
+        let layer = match material {
+            REDROCK => blend(color, [218.0, 168.0, 120.0], band * 0.7),
+            _ => color.map(|c| c * (0.88 + 0.24 * band)),
+        };
+        layer.map(|c| c.min(255.0) as u8)
+    }
+
     /// Material and colour of the surface square at `i`, `j`, below
     /// `CHUNK_CELLS`.
     pub fn ground(&self, i: i32, j: i32) -> (u16, [u8; 3]) {
@@ -505,6 +525,25 @@ impl Column {
                     mesher.put(&ground.tree, link, [x, y, z], 1);
                 }
             }
+        }
+    }
+
+    /// What a cut through the ground shows in a cell, in cells from the chunk's corner:
+    /// layers under the surface, `soil` thick in finest cells.
+    pub fn layer(&self, bottom: i32, [x, y, z]: [i32; 3], soil: i32) -> u16 {
+        let (at, middle) = (sample(x, z), bottom + y * self.step + self.step / 2);
+        let material = self.materials[at];
+        let depth = self.corners(x, z).iter().min().unwrap() / FINE - middle;
+        if matches!(material, WATER | ICE) {
+            let bed = SEA + (self.climates[at].above.min(0.0) * METRE as f32) as i32;
+            return if middle > bed { material } else { STONE };
+        }
+        if depth < self.step {
+            material
+        } else if depth < soil && material != REDROCK && material != BASALT {
+            DIRT
+        } else {
+            self.rock(x, z)
         }
     }
 

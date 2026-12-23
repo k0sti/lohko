@@ -2,7 +2,7 @@ import init, { Demo, forms as formsJson } from "./pkg/atom_demo.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas");
-const controls = ["scene", "depth", "lod", "detail", "tint", "outlines", "smooth", "plants", "walls"].map($);
+const controls = ["scene", "depth", "lod", "detail", "tint", "outlines", "smooth", "plants", "walls", "mode", "cube"].map($);
 
 function fail(error) {
   $("status").textContent = `Error: ${error}`;
@@ -18,13 +18,16 @@ try {
 }
 
 function apply() {
-  const [scene, depth, lod, detail, tint, outlines, smooth, plants, walls] = controls;
+  const [scene, depth, lod, detail, tint, outlines, smooth, plants, walls, mode, cube] = controls;
   for (const range of [depth, lod, smooth]) range.nextElementSibling.value = range.value;
   detail.nextElementSibling.value = detail.value === "0" ? "all" : detail.value;
   document.body.classList.toggle("huge", ["huge", "file"].includes(scene.value));
   document.body.classList.toggle("form", scene.value === "form");
+  document.body.classList.toggle("cubed", mode.value === "cube");
+  cube.nextElementSibling.value = cube.value < 10 ? `${2 ** cube.value} m` : `${2 ** (cube.value - 10)} km`;
   demo.set(scene.value, +depth.value, +lod.value, +detail.value, tint.checked, outlines.checked);
   demo.set_view(+smooth.value, plants.checked, walls.checked);
+  demo.set_mode(mode.value, +cube.value);
 }
 controls.forEach((control) => control.addEventListener("input", apply));
 apply();
@@ -665,6 +668,10 @@ addEventListener("keydown", (e) => {
   if (e.code === "PageUp") turn(screen - !$("guide").hidden);
   if (e.code === "KeyV" && !e.repeat) {
     $("smooth").value = +$("smooth").value > 0 ? 0 : 1;
+    apply();
+  }
+  if (e.code === "KeyM" && !e.repeat) {
+    $("mode").selectedIndex = ($("mode").selectedIndex + 1) % 3;
     apply();
   }
   if (e.code === "Space") e.preventDefault();

@@ -223,12 +223,17 @@ impl Program {
         }
     }
 
-    /// `size` is that of the root of the chunks, if any.
-    pub(crate) unsafe fn start(&self, gl: &glow::Context, matrix: Mat4, size: Option<f64>) {
-        let (haze, log_depth) = match size {
-            Some(size) if size > EXACT => (1.0 / HAZE, 2.0 / (1.0 + FAR).log2()),
-            Some(_) => (1.0 / HAZE, 0.0),
-            None => (0.0, 0.0),
+    /// `space` is the size of the root of the chunks, if any, and whether there is haze.
+    pub(crate) unsafe fn start(
+        &self,
+        gl: &glow::Context,
+        matrix: Mat4,
+        space: Option<(f64, bool)>,
+    ) {
+        let haze = space.map_or(0.0, |(_, haze)| haze as u8 as f32 / HAZE);
+        let log_depth = match space {
+            Some((size, _)) if size > EXACT => 2.0 / (1.0 + FAR).log2(),
+            _ => 0.0,
         };
         unsafe {
             gl.use_program(Some(self.program));
@@ -320,6 +325,8 @@ pub struct Chunks<'a> {
     /// Sides of each where the LOD changes, as bits.
     pub borders: &'a [u8],
     pub eye: DVec3,
+    /// Fade into the sky far away.
+    pub haze: bool,
     pub tint_lod: bool,
     /// Draw the edges of cells.
     pub edges: bool,
@@ -457,8 +464,8 @@ impl Renderer {
                 }
                 None => pass.view_projection,
             };
-            let size = pass.chunks.as_ref().map(|c| c.size);
-            self.program.start(gl, matrix, size);
+            let space = pass.chunks.as_ref().map(|c| (c.size, c.haze));
+            self.program.start(gl, matrix, space);
 
             let mut drawn = Drawn::default();
             if let Some(chunks) = &pass.chunks {
@@ -518,7 +525,8 @@ impl Renderer {
         };
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            self.patches.start(gl, matrix, Some(chunks.size));
+            self.patches
+                .start(gl, matrix, Some((chunks.size, chunks.haze)));
             let shown = |on: bool| if on { 1.0 } else { 0.0 };
             gl.uniform_1_f32(self.patches.edges.as_ref(), shown(chunks.edges));
             gl.uniform_1_f32(self.patches.smoothness.as_ref(), chunks.smooth);
@@ -568,7 +576,10 @@ impl Renderer {
             gl.disable(glow::POLYGON_OFFSET_FILL);
         }
         if chunks.plants {
-            let plants = unsafe { self.plants.draw(gl, matrix, chunks.size, &visible) };
+            let plants = unsafe {
+                self.plants
+                    .draw(gl, matrix, (chunks.size, chunks.haze), &visible)
+            };
             drawn.triangles += plants.triangles;
             drawn.plants = plants.plants;
         }
@@ -585,7 +596,8 @@ impl Renderer {
         placed.sort_by(|a, b| far(&b.1).total_cmp(&far(&a.1)));
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            self.patches.start(gl, matrix, Some(chunks.size));
+            self.patches
+                .start(gl, matrix, Some((chunks.size, chunks.haze)));
             gl.uniform_1_i32(self.patches.clear.as_ref(), 1);
             gl.uniform_3_i32(self.patches.shift.as_ref(), 0, 0, 0);
             gl.enable(glow::BLEND);

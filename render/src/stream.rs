@@ -17,6 +17,55 @@ pub type Key = (u8, [u32; 3]);
 /// that small movements do not reload them.
 const HYSTERESIS: f64 = 1.1;
 
+/// A part of the root to show alone: a cube of chunks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    /// LOD of these chunks.
+    pub lod: u8,
+    /// The first of them.
+    pub low: [u32; 3],
+    /// How many there are along a side.
+    pub side: u32,
+}
+
+/// Where a chunk is, seen from a region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Within {
+    Outside,
+    /// Partly.
+    Across,
+    /// With a bit for each side (-x, +x, -y, +y, -z, +z) that lies on the region's own.
+    Inside(u8),
+}
+
+impl Region {
+    pub fn find(&self, (lod, coord): Key) -> Within {
+        let mut sides = 0;
+        let mut across = false;
+        for (a, (&low, &c)) in self.low.iter().zip(&coord).enumerate() {
+            // Both in chunks of the finer LOD.
+            let [up, down] = [self.lod.saturating_sub(lod), lod.saturating_sub(self.lod)];
+            let [first, end] = [c, c + 1].map(|v| (v as u64) << up);
+            let [low, high] = [low, low + self.side].map(|v| (v as u64) << down);
+            if end <= low || first >= high {
+                return Within::Outside;
+            }
+            across |= first < low || end > high;
+            sides |= ((first == low) as u8) << (2 * a) | ((end == high) as u8) << (2 * a + 1);
+        }
+        if across {
+            Within::Across
+        } else {
+            Within::Inside(sides)
+        }
+    }
+}
+
+/// Where a chunk is if there may be no region.
+pub fn within(region: Option<&Region>, key: Key) -> Within {
+    region.map_or(Within::Inside(0), |r| r.find(key))
+}
+
 /// What a chunk holds.
 pub struct Loaded {
     /// None if there is nothing to draw.
@@ -74,11 +123,12 @@ pub struct Stream {
     size: f64,
     mesher: Mesher,
     top: Chunk,
-    /// Chunks to draw: they cover the root exactly once.
+    /// Chunks to draw: they cover the root, or the region, exactly once.
     pub drawn: Vec<Key>,
     /// For each of them, a bit per side where the neighbour has another LOD.
     pub borders: Vec<u8>,
     pub stats: Stats,
+    region: Option<Region>,
 }
 
 #[derive(Default)]
@@ -100,7 +150,28 @@ impl Stream {
             drawn: Vec::new(),
             borders: Vec::new(),
             stats: Stats::default(),
+            region: None,
         }
+    }
+
+    pub fn region(&self) -> Option<&Region> {
+        self.region.as_ref()
+    }
+
+    /// Show only a part from now on, or all. The source must give the chunks to match.
+    /// Those that lie in it as before stay. Gives chunks whose insides were dropped.
+    pub fn set_region(&mut self, region: Option<Region>, sink: &mut impl Sink) -> Vec<Key> {
+        let old = std::mem::replace(&mut self.region, region);
+        let mut out = Selection::default();
+        if old != region {
+            renew(&mut self.top, old.as_ref(), region.as_ref(), &mut out);
+            // Nothing that is gone may be drawn.
+            self.drawn.clear();
+            self.borders.clear();
+        }
+        self.stats.chunks -= out.removed.len();
+        out.removed.into_iter().for_each(|k| sink.remove(k));
+        out.merged
     }
 
     pub fn size(&self) -> f64 {
@@ -144,14 +215,16 @@ impl Stream {
         let late = || late.is_some_and(|late| late());
         loop {
             let mut selection = Selection::default();
-            select(&mut self.top, self.size, eye, [reach, keep], &mut selection);
+            let region = self.region.as_ref();
+            let view = (self.size, eye, [reach, keep], region);
+            select(&mut self.top, view, &mut selection);
             for key in selection.removed {
                 self.stats.chunks -= 1;
                 sink.remove(key);
             }
             selection.merged.into_iter().for_each(|k| source.merged(k));
             if self.drawn != selection.drawn {
-                self.borders = borders(&selection.drawn);
+                self.borders = borders(&selection.drawn, self.region.as_ref());
                 self.drawn = selection.drawn;
             }
             self.stats.pending = selection.wanted.len();
@@ -215,21 +288,51 @@ pub fn distance(size: f64, (lod, coord): Key, eye: DVec3) -> (f64, f64) {
     ((eye.clamp(min, min + size) - eye).length(), size)
 }
 
+/// Forget the chunks that lie otherwise in a region than they did.
+fn renew(chunk: &mut Chunk, old: Option<&Region>, new: Option<&Region>, out: &mut Selection) {
+    let [before, now] = [old, new].map(|r| within(r, chunk.key));
+    if now == Within::Outside {
+        if chunk.children.is_some() {
+            out.merged.push(chunk.key);
+        }
+        remove(chunk, out);
+        *chunk = Chunk::new(chunk.key);
+        return;
+    }
+    if before != now && chunk.ready {
+        out.removed.push(chunk.key);
+        chunk.ready = false;
+    }
+    let children = chunk.children.iter_mut().flat_map(|c| c.iter_mut());
+    children.for_each(|c| renew(c, old, new, out));
+}
+
+/// Side of the root, the eye, how near chunks split, and the region.
+type View<'a> = (f64, DVec3, [f64; 2], Option<&'a Region>);
+
 /// Chunks split nearer than `reach` times their size and stay split nearer than
-/// `keep` times it.
-fn select(chunk: &mut Chunk, root: f64, eye: DVec3, [reach, keep]: [f64; 2], out: &mut Selection) {
+/// `keep` times it. Those across the edge of the region always do.
+fn select(chunk: &mut Chunk, view: View, out: &mut Selection) {
+    let (root, eye, [reach, keep], region) = view;
+    let across = match within(region, chunk.key) {
+        Within::Outside => return,
+        Within::Across => true,
+        Within::Inside(_) => false,
+    };
     let (near, size) = distance(root, chunk.key, eye);
     let limit = if chunk.children.is_some() {
         keep
     } else {
         reach
     };
-    if !chunk.can_split || near >= limit * size {
+    if !chunk.can_split || (near >= limit * size && !across) {
         if let Some(children) = chunk.children.take() {
             out.merged.push(chunk.key);
             children.iter().for_each(|c| remove(c, out));
         }
-        out.drawn.push(chunk.key);
+        if !across {
+            out.drawn.push(chunk.key);
+        }
         return;
     }
     let (lod, coord) = chunk.key;
@@ -238,23 +341,33 @@ fn select(chunk: &mut Chunk, root: f64, eye: DVec3, [reach, keep]: [f64; 2], out
             Chunk::new((lod + 1, child(coord, i as u8)))
         }))
     });
-    if children.iter().all(|c| c.ready) {
-        children
-            .iter_mut()
-            .for_each(|c| select(c, root, eye, [reach, keep], out));
+    let missing = |c: &&Chunk| !c.ready && within(region, c.key) != Within::Outside;
+    if !children.iter().any(|c| missing(&c)) {
+        children.iter_mut().for_each(|c| select(c, view, out));
         return;
     }
-    for child in children.iter().filter(|c| !c.ready) {
+    for child in children.iter().filter(missing) {
         out.wanted.push((near / size, child.key));
+    }
+    if across {
+        // It cannot stand in for them, but those that are there show.
+        let ready = children.iter_mut().filter(|c| c.ready);
+        ready.for_each(|c| select(c, view, out));
+        return;
     }
     out.drawn.push(chunk.key);
 }
 
-/// Sides (-x, +x, -y, +y, -z, +z) where no chunk of the same size is drawn.
-fn borders(drawn: &[Key]) -> Vec<u8> {
+/// Sides (-x, +x, -y, +y, -z, +z) where no chunk of the same size is drawn, but another.
+fn borders(drawn: &[Key], region: Option<&Region>) -> Vec<u8> {
     let known: HashSet<Key, Quick> = drawn.iter().copied().collect();
     let open = |&(lod, coord): &Key| {
+        let ends = match within(region, (lod, coord)) {
+            Within::Inside(sides) if region.is_some() => sides,
+            _ => 0,
+        };
         (0..6)
+            .filter(|side| ends >> side & 1 == 0)
             .filter(|side| {
                 let mut beside = coord;
                 let step = if side & 1 == 1 { 1 } else { u32::MAX };
