@@ -15,7 +15,7 @@ pub mod testbed;
 mod web;
 pub mod world;
 
-pub use atom_render::{camera, chunk, contour, draw as render, mesh, patch, stored, stream};
+pub use atom_render::{camera, chunk, contour, draw as render, mesh, patch, stored, stream, whole};
 
 /// Milliseconds from an arbitrary start.
 #[cfg(not(target_arch = "wasm32"))]

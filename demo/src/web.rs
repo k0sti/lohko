@@ -43,7 +43,15 @@ impl Demo {
         tint_lod: bool,
         outlines: bool,
     ) -> Result<(), JsValue> {
-        let scene = Scene::from_name(scene).ok_or("unknown scene")?;
+        // The menu has a world from a file as a scene.
+        let scene = match scene {
+            "file" if self.0.opened() => self.0.settings().scene,
+            _ => {
+                let scene = Scene::from_name(scene).ok_or("unknown scene")?;
+                self.0.close();
+                scene
+            }
+        };
         self.0.set(Settings {
             scene,
             depth,
@@ -189,6 +197,11 @@ impl Demo {
         testbed::json()
     }
 
+    /// Show a world from an `IOWORLD1` file.
+    pub fn open(&mut self, file: &[u8]) -> Result<(), JsValue> {
+        Ok(self.0.open(file)?)
+    }
+
     /// Set up a picture of the testbed.
     pub fn show(&mut self, view: &str) -> Result<(), JsValue> {
         Ok(testbed::show(&mut self.0, view, false)?)
@@ -197,9 +210,14 @@ impl Demo {
     /// The settings of the view now, as `set` and `set_view` take them.
     pub fn view(&self) -> String {
         let s = self.0.settings();
+        let scene = if self.0.opened() {
+            "file"
+        } else {
+            s.scene.name()
+        };
         format!(
             "{{\"scene\":{:?},\"depth\":{},\"lod\":{},\"detail\":{},\"tint\":{},\"outlines\":{},\"smooth\":{},\"plants\":{},\"walls\":{},\"form\":{:?}}}",
-            s.scene.name(),
+            scene,
             s.depth,
             s.max_lod,
             s.detail,

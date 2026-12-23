@@ -122,6 +122,28 @@ async function controls() {
   await page.keyboard.press("KeyV");
   check(voxels === "0" && (await smoothing()) === "1", "V switches between voxels and smooth");
 
+  // A dropped world opens, and choosing a scene leaves it. A broken one changes nothing.
+  const hut = Buffer.from(await Bun.file(join(import.meta.dir, "../demo/src/testbed/hut.world")).arrayBuffer()).toString("base64");
+  const drop = (cut: number) => page.evaluate(async ([hut, cut]) => {
+    const bytes = Uint8Array.from(atob(hut as string), (c) => c.charCodeAt(0));
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([bytes.slice(cut as number)], "hut.world"));
+    dispatchEvent(new DragEvent("drop", { dataTransfer }));
+    await new Promise((done) => setTimeout(done, 300));
+    return (window as any).atom.demo.status() as string;
+  }, [hut, cut] as const);
+  const alerts: string[] = [];
+  page.on("dialog", (d) => (alerts.push(d.message()), d.accept()));
+  check((await drop(1)).startsWith("huge") && alerts[0] === "hut.world: not an IOWORLD1 file", `a broken world is refused (${alerts})`);
+  check((await drop(0)).startsWith("world of 8 m"), "a dropped world opens");
+  const spot = () => page.evaluate(() => (window as any).atom.demo.status().split(" | ")[1]);
+  await page.click("#land");
+  const stood = await spot();
+  await page.click("#reset");
+  check(stood === (await spot()), `terrain settings leave the camera in it alone (${stood}, ${await spot()})`);
+  await page.selectOption("#scene", "huge");
+  check(await page.evaluate(() => (window as any).atom.demo.status().startsWith("huge")), "a scene can be chosen after it");
+
   // The function: curves follow while a number is dragged, the world when it is let go.
   await page.click("#function");
   const hills = page.locator('.number[data-key="hills"]');

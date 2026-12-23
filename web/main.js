@@ -21,7 +21,8 @@ function apply() {
   const [scene, depth, lod, detail, tint, outlines, smooth, plants, walls] = controls;
   for (const range of [depth, lod, smooth]) range.nextElementSibling.value = range.value;
   detail.nextElementSibling.value = detail.value === "0" ? "all" : detail.value;
-  for (const name of ["huge", "form"]) document.body.classList.toggle(name, scene.value === name);
+  document.body.classList.toggle("huge", ["huge", "file"].includes(scene.value));
+  document.body.classList.toggle("form", scene.value === "form");
   demo.set(scene.value, +depth.value, +lod.value, +detail.value, tint.checked, outlines.checked);
   demo.set_view(+smooth.value, plants.checked, walls.checked);
 }
@@ -633,6 +634,19 @@ $("check").addEventListener("click", async () => {
 canvas.addEventListener("pointerdown", (e) => canvas.setPointerCapture(e.pointerId));
 canvas.addEventListener("pointermove", (e) => {
   if (e.buttons & 1) demo.drag(e.movementX, e.movementY);
+});
+// A world of Kota opens when its file is dropped on the page.
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", async (e) => {
+  e.preventDefault();
+  const [file] = e.dataTransfer.files;
+  if (!file) return;
+  try {
+    demo.open(new Uint8Array(await file.arrayBuffer()));
+    sync();
+  } catch (error) {
+    alert(`${file.name}: ${error}`);
+  }
 });
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();

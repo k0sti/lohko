@@ -1,6 +1,6 @@
 //! Demo state shared by the native window and the web page.
 
-use atom::{Link, Octree, Symmetry};
+use atom::{Link, Octree, Ray, Symmetry};
 use glam::{DVec3, Vec3};
 
 use crate::{
@@ -19,6 +19,8 @@ use crate::{
     plants::models::{Forms, Models},
     render::{Chunks, Drawn, Pass, Renderer},
     scene::{PALETTE, Scene},
+    stored::Stored,
+    stream::Stream,
     terrain::{SEA_METRES, WORLD_METRES},
     world::World,
 };
@@ -56,6 +58,9 @@ pub struct Settings {
 
 /// Chunks split closer than one chunk size at 32.
 pub const MIN_DETAIL: f32 = 32.0;
+/// Worlds from files split this much farther away: coarse cells swallow thin things,
+/// such as window frames.
+const WORLD_DETAIL: f32 = 5.0;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -86,6 +91,11 @@ pub struct Stats {
     pub drawn: Drawn,
 }
 
+struct Opened {
+    stored: Stored,
+    stream: Stream,
+}
+
 pub struct App {
     pub camera: Camera,
     pub fly: Fly,
@@ -94,6 +104,8 @@ pub struct App {
     /// What the form scene shows.
     pub local: Local,
     models: Models,
+    /// A world from a file, shown instead of the scene.
+    opened: Option<Opened>,
     settings: Settings,
     tree: Octree,
     root: Link,
@@ -114,6 +126,7 @@ impl App {
             world: World::new(&settings.params),
             local: Local::new(settings.recipe),
             models: Models::new(&settings.forms, settings.smooth > 0.0),
+            opened: None,
             settings,
             tree: Octree::new(Symmetry::None),
             root: Link::EMPTY,
@@ -139,6 +152,7 @@ impl App {
         new.smooth = new.smooth.clamp(0.0, 1.0);
         let old = std::mem::replace(&mut self.settings, new);
         if old.scene != new.scene {
+            self.close();
             self.camera = new.scene.camera();
         }
         if old.recipe != new.recipe {
@@ -156,7 +170,49 @@ impl App {
         if old.params != new.params {
             let above = self.fly.position.y - self.ground();
             std::mem::replace(&mut self.world, World::new(&new.params)).clear(&mut self.renderer);
-            self.fly.position.y = self.ground() + above;
+            if self.opened.is_none() {
+                self.fly.position.y = self.ground() + above;
+            }
+        }
+    }
+
+    /// Show a world from an `IOWORLD1` file until another scene is chosen.
+    pub fn open(&mut self, file: &[u8]) -> Result<(), String> {
+        let (stored, size) = Stored::from_io(file)?;
+        self.enter(stored, size);
+        Ok(())
+    }
+
+    /// Show an octree of `size` metres until another scene is chosen.
+    pub fn enter(&mut self, stored: Stored, size: f64) {
+        self.close();
+        // Its chunks would be in the way.
+        let world = World::new(&self.settings.params);
+        std::mem::replace(&mut self.world, world).clear(&mut self.renderer);
+        self.opened = Some(Opened {
+            stored,
+            stream: Stream::new(size),
+        });
+        // The controls are those of the huge scene.
+        self.settings.scene = Scene::Huge;
+        self.fly = Fly {
+            position: DVec3::new(0.5, 0.4, 0.0) * size,
+            yaw: std::f32::consts::PI,
+            pitch: -0.3,
+        };
+    }
+
+    /// Is a world from a file shown?
+    pub fn opened(&self) -> bool {
+        self.opened.is_some()
+    }
+
+    /// Back to the scene.
+    pub fn close(&mut self) {
+        if let Some(Opened { stream, .. }) = self.opened.take() {
+            stream.clear(&mut self.renderer);
+            self.fly.position = DVec3::new(START[0], 0.0, START[1]);
+            self.fly.position.y = self.ground() + 1500.0;
         }
     }
 
@@ -183,11 +239,24 @@ impl App {
     /// Put the flying camera down where it is, looking ahead.
     pub fn land(&mut self) {
         let p = self.fly.position;
+        if let Some(Opened { stored, stream }) = &mut self.opened {
+            let size = stream.size();
+            let down = Ray {
+                origin: (p / size).to_array(),
+                direction: [0.0, -1.0 / size, 0.0],
+            };
+            if let Some(hit) = stored.tree.cast(stored.root, down, atom::MOST) {
+                self.fly.position.y += 1.7 - hit.distance;
+                self.fly.pitch = -0.05;
+            }
+            return;
+        }
         self.look(p.x, p.z, 3.0, self.fly.yaw, -0.05);
     }
 
+    /// Is it a world to fly in, not a scene to turn around?
     fn huge(&self) -> bool {
-        self.settings.scene == Scene::Huge
+        self.opened.is_some() || self.settings.scene == Scene::Huge
     }
 
     fn build_scene(&mut self) {
@@ -250,7 +319,10 @@ impl App {
             return;
         }
         let altitude = (self.fly.position.y - self.ground()).max(0.0);
-        let speed = (altitude * 1.5).clamp(15.0, 100_000.0) * seconds as f64;
+        let speed = match self.opened {
+            Some(_) => 6.0,
+            None => (altitude * 1.5).clamp(15.0, 100_000.0),
+        } * seconds as f64;
         let step = self.fly.right() * direction.x
             + Vec3::Y * direction.y
             + self.fly.forward() * direction.z;
@@ -259,6 +331,10 @@ impl App {
 
     /// Move the flying camera, keeping it inside the world and above ground.
     pub fn place(&mut self, position: DVec3) {
+        if self.opened.is_some() {
+            self.fly.position = position;
+            return;
+        }
         self.fly.position = position.clamp(DVec3::ONE, DVec3::splat(WORLD_METRES - 1.0));
         self.fly.position.y = self.fly.position.y.max(self.ground() + 3.0);
     }
@@ -277,6 +353,10 @@ impl App {
     /// Put the flying camera at a place, `above` the ground.
     pub fn look(&mut self, x: f64, z: f64, above: f64, yaw: f32, pitch: f32) {
         (self.fly.yaw, self.fly.pitch) = (yaw, pitch);
+        if self.opened.is_some() {
+            self.fly.position = DVec3::new(x, above, z);
+            return;
+        }
         self.place(DVec3::new(x, WORLD_METRES, z));
         self.fly.position.y = self.ground() + above.max(3.0);
     }
@@ -287,6 +367,17 @@ impl App {
 
     /// Bring what is drawn up to date, loading terrain for `budget_ms`.
     fn update(&mut self, budget_ms: f64) {
+        if let Some(Opened { stored, stream }) = &mut self.opened {
+            let start = now_ms();
+            let late = || now_ms() - start >= budget_ms;
+            let late: Option<&dyn Fn() -> bool> = budget_ms.is_finite().then_some(&late);
+            let detail = match self.settings.detail {
+                detail if detail <= 0.0 => f64::INFINITY,
+                detail => (detail * WORLD_DETAIL).max(MIN_DETAIL) as f64,
+            };
+            stream.update(stored, self.fly.position, detail, late, &mut self.renderer);
+            return;
+        }
         if self.huge() {
             let detail = self.settings.detail.max(MIN_DETAIL) as f64;
             self.world
@@ -377,12 +468,16 @@ impl App {
             };
         }
         let eye = self.fly.position;
+        let stream = match &self.opened {
+            Some(opened) => &opened.stream,
+            None => &self.world.stream,
+        };
         Pass {
             view_projection: self.fly.view_projection(aspect),
             chunks: Some(Chunks {
-                keys: &self.world.stream.drawn,
-                size: self.world.stream.size(),
-                borders: &self.world.stream.borders,
+                keys: &stream.drawn,
+                size: stream.size(),
+                borders: &stream.borders,
                 eye,
                 tint_lod: self.settings.tint_lod,
                 edges: self.settings.outlines,
@@ -438,6 +533,24 @@ impl App {
 
     pub fn status(&self) -> String {
         let (set, s) = (self.settings, self.stats);
+        if let Some(Opened { stored, stream }) = &self.opened {
+            let p = self.fly.position;
+            return format!(
+                "world of {} m | {:.1}, {:.1}, {:.1} | detail {} | {} of {} chunks, {} loading | {} triangles | {} nodes, {:.1} MB | {:.0} MB on the GPU",
+                stream.size(),
+                p.x,
+                p.y,
+                p.z,
+                set.detail,
+                s.drawn.chunks,
+                stream.stats.chunks,
+                stream.stats.pending,
+                s.drawn.triangles,
+                stored.tree.len(),
+                stored.tree.bytes() as f64 / 1e6,
+                self.renderer.chunk_bytes() as f64 / 1e6,
+            );
+        }
         if self.huge() {
             let p = self.fly.position;
             return format!(

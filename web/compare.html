@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lohko and the renderer of today</title>
+<style>
+  body { margin: 0; font: 15px/1.4 system-ui, sans-serif; background: #242b33; color: #eee; }
+  main { padding: 16px; max-width: 900px; margin: auto; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; }
+  button { font: inherit; padding: 10px 18px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { text-align: right; padding: 4px 6px; border-bottom: 1px solid #465; }
+  td:first-child, th:first-child { text-align: left; }
+  .pair { display: flex; gap: 4px; margin: 4px 0 16px; }
+  .pair img { width: 50%; }
+  #note { position: fixed; left: 8px; top: 8px; background: #000a; padding: 6px 10px; }
+</style>
+<main id="main"></main>
+<script type="module">
+import { measure, VIEWS } from "./compare.mjs";
+
+// All that the worker's own check of a manifest asks for.
+const MANIFEST = `[app]
+type = "world"
+api = "kota:app@0.1.0"
+title = "Compare"
+[world]
+schema = "io-world@0.1.0"
+file = "3D/building.world"
+[ui]
+root = "3D/ui/main.kdl"
+state = "3D/ui/state.kdl"
+script = "3D/ui/main.luau"
+[input]
+actions = "3D/input/actions.kdl"
+bindings = ["3D/input/devices.toml"]
+[capabilities.files]
+read = ["3D"]
+write = []
+[capabilities.session]
+presence = false
+ordered_read = []
+ordered_write = []
+`;
+const RUNS = [["today", 0], ["lohko", 96]];
+const NAMES = ["Today", "Lohko"];
+const main = document.getElementById("main");
+const step = +(new URLSearchParams(location.search).get("run") ?? -1);
+const frames = +(new URLSearchParams(location.search).get("frames") ?? 30);
+const nextFrame = () => new Promise(requestAnimationFrame);
+const asUrl = (blob) => new Promise((done) => {
+  const reader = new FileReader();
+  reader.onload = () => done(reader.result);
+  reader.readAsDataURL(blob);
+});
+
+function go(run) {
+  location.search = `?run=${run}&frames=${frames}`;
+}
+
+async function today(canvas, file, size) {
+  const worker = new Worker("./worker.js", { type: "module" });
+  const start = performance.now();
+  let world, load;
+  const results = await new Promise((done, fail) => {
+    worker.onerror = (e) => fail(new Error(e.message || "the worker stopped"));
+    worker.onmessage = ({ data }) => {
+      const reply = (ok, move = []) => worker.postMessage({ t: "reply", id: data.id, ok }, move);
+      if (data.t === "files.readText") {
+        reply({ text: MANIFEST });
+      } else if (data.t === "files.requestAsset") {
+        reply({ bytes: file.buffer }, [file.buffer]);
+      } else if (data.t === "log" && data.message.includes('"world"')) {
+        world = JSON.parse(data.message).world;
+      } else if (data.t === "failed") {
+        fail(new Error(data.message));
+      } else if (data.t === "ready") {
+        load = performance.now() - start;
+        worker.postMessage({ t: "measure", frames });
+      } else if (data.t === "measured") {
+        done(data.results);
+      }
+    };
+    const surface = canvas.transferControlToOffscreen();
+    const info = { identity: { space: "a87b0384bce1acf2", folder: "." } };
+    worker.postMessage({ t: "init", info, canvas: surface }, [surface]);
+    worker.postMessage({ t: "resize", ...size });
+  });
+  return { ...results, load, world };
+}
+
+async function lohko(canvas, file, size, detail) {
+  const { default: init, Demo } = await import("./pkg/atom_demo.js");
+  const start = performance.now();
+  await init();
+  Object.assign(canvas, size);
+  const demo = new Demo(canvas);
+  demo.open(file);
+  demo.set("file", 7, 0, detail, false, false);
+  const show = ([x, y, z, yaw, pitch]) => {
+    demo.look(x, z, y, yaw, pitch);
+    demo.frame(size.width, size.height);
+  };
+  const settle = async (view) => {
+    do {
+      show(view);
+      await nextFrame();
+    } while (!demo.status().includes(" 0 loading"));
+  };
+  // Coarse at first, then finer.
+  show(Object.values(VIEWS)[0]);
+  const first = performance.now() - start;
+  await settle(Object.values(VIEWS)[0]);
+  const load = performance.now() - start;
+  const status = [];
+  for (const [name, view] of Object.entries(VIEWS)) {
+    await settle(view);
+    status.push(`${name}: ${demo.status()}`);
+  }
+  const gl = canvas.getContext("webgl2");
+  const picture = () => new Promise((done) => canvas.toBlob(done));
+  return { ...(await measure(gl, show, picture, { frames, settle })), load, first, status, gpu: demo.renderer() };
+}
+
+if (step < 0) {
+  sessionStorage.clear();
+  main.innerHTML = `<h1>Lohko and the renderer of today</h1>
+    <p>Shows the same world twice and measures. Takes less than a minute; keep this page in front.</p>`;
+  const button = Object.assign(document.createElement("button"), { textContent: "Start" });
+  button.onclick = () => go(0);
+  main.append(button);
+} else if (step < RUNS.length) {
+  const [kind, detail] = RUNS[step];
+  const canvas = document.createElement("canvas");
+  const note = Object.assign(document.createElement("div"), { id: "note", textContent: `${step + 1} of ${RUNS.length}` });
+  document.body.append(canvas, note);
+  const scale = Math.min(devicePixelRatio || 1, 2);
+  const size = { width: Math.round(canvas.clientWidth * scale), height: Math.round(canvas.clientHeight * scale) };
+  let result;
+  try {
+    const file = new Uint8Array(await (await fetch("./world")).arrayBuffer());
+    result = await (kind === "today" ? today(canvas, file, size) : lohko(canvas, file, size, detail));
+    for (const view of Object.values(result.views)) view.picture = await asUrl(view.picture);
+  } catch (error) {
+    result = { error: String(error.message ?? error) };
+  }
+  Object.assign(result, { name: NAMES[step], size, agent: navigator.userAgent });
+  const { views, ...rest } = result;
+  const times = views && Object.fromEntries(Object.entries(views).map(([k, { cpu, all }]) => [k, { cpu, all }]));
+  await fetch("./result", { method: "POST", body: JSON.stringify({ ...rest, views: times }) });
+  try {
+    sessionStorage.setItem(`run${step}`, JSON.stringify(result));
+  } catch {
+    // Too large with its pictures.
+    sessionStorage.setItem(`run${step}`, JSON.stringify({ ...rest, views: times }));
+  }
+  go(step + 1);
+} else {
+  const results = RUNS.map((_, i) => JSON.parse(sessionStorage.getItem(`run${i}`)));
+  const ms = (v) => (v === undefined ? "-" : `${v.toFixed(1)} ms`);
+  const rows = [
+    ["Until something is shown", (r) => ms(r.first ?? r.load)],
+    ["Until all is shown", (r) => ms(r.load)],
+    ...Object.keys(VIEWS).map((name) => [`${name}: a frame`, (r) => ms(r.views?.[name].all)]),
+    ["Flying: usual frame", (r) => ms(r.flight?.median)],
+    ["Flying: slow frame (1 in 20)", (r) => ms(r.flight?.slow)],
+    ["Flying: slowest frame", (r) => ms(r.flight?.worst)],
+  ];
+  const table = document.createElement("table");
+  table.insertRow().append(...["", ...NAMES].map((n) => Object.assign(document.createElement("th"), { textContent: n })));
+  for (const [name, value] of rows) {
+    const row = table.insertRow();
+    for (const text of [name, ...results.map((r) => (r ? value(r) : "-"))]) row.insertCell().textContent = text;
+  }
+  main.append(Object.assign(document.createElement("h1"), { textContent: "Results" }), table);
+  for (const r of results) if (r?.error) main.append(`${r.name}: ${r.error}. `);
+  for (const name of Object.keys(VIEWS)) {
+    const pair = Object.assign(document.createElement("div"), { className: "pair" });
+    for (const r of results.slice(0, 2)) {
+      if (r?.views?.[name].picture) pair.append(Object.assign(new Image(), { src: r.views[name].picture }));
+    }
+    main.append(Object.assign(document.createElement("h3"), { textContent: `${name}: today, Lohko` }), pair);
+  }
+  document.body.dataset.done = "yes";
+}
+</script>
+</html>
