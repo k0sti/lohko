@@ -133,6 +133,7 @@ dependencies = [
  "atom-demo",
  "atom-physics",
  "atom-render",
+ "atom-rules",
  "egui",
  "egui_glow",
  "evdev",

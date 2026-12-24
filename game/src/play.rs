@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 
-use glam::{Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     course::{Course, GATE, Kind, progress},
     place::Site,
-    sim::{Id, Marble, RADIUS, STEP, Sim},
+    ship::{Post, Ship},
+    sim::{GRAVITY, Id, Marble, RADIUS, Ride, STEP, Sim, Thrust},
     soil::Soil,
 };
 
@@ -51,6 +52,21 @@ const SEES: f32 = 13.0;
 const LEASH: f32 = 16.0;
 /// The last seconds are counted aloud.
 const TICKS: f32 = 10.0;
+/// A marble in the water is pushed up by so many times its weight if it is all under.
+const FLOATS: f32 = 2.2;
+/// What the water holds back, per second, and the part of [`PUSH`] that a marble has there.
+const WADES: f32 = 1.1;
+const SWIM: f32 = 0.4;
+/// How a robot is held at its place on the ship: by how far it is off, and by its speed. No
+/// more than so many metres per second in a second.
+const HELD: [f32; 2] = [40.0, 11.0];
+const MOST_HELD: f32 = 60.0;
+/// Who rests on the deck stays there, unless something moves them so many metres.
+const NUDGED: f32 = 0.7;
+/// Slower than this is at rest.
+const RESTS: f32 = 0.9;
+/// Who is this far from their post is not attached any more.
+const TORN: f32 = 2.0;
 const GLASS_DENSITY: f32 = 1000.0;
 const STEEL_DENSITY: f32 = 2200.0;
 
@@ -62,6 +78,8 @@ pub struct Control {
     /// These are true only when the button goes down.
     pub hop: bool,
     pub dash: bool,
+    /// Attach to what is near on the ship, or let go of it.
+    pub take: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +102,12 @@ pub struct Player {
     pub tired: f32,
     /// Off the track, and lost.
     falls: bool,
+    /// What the robot is attached to on the ship.
+    pub post: Option<Post>,
+    /// Where it stays on the ship, in the ship's own metres.
+    spot: Option<Vec3>,
+    /// It is under way, by its own will.
+    goes: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,6 +182,7 @@ pub struct Game {
     pub course: Arc<Course>,
     /// The land around the course, if there is any. Who touches it is lost.
     land: Option<Arc<Site>>,
+    pub ship: Option<Ship>,
     /// If the marbles may go everywhere, all of the land is solid.
     soil: Option<Soil>,
     triangles: Vec<[[f32; 3]; 3]>,
@@ -209,6 +234,7 @@ impl Game {
             course,
             land,
             soil: None,
+            ship: None,
             triangles,
             gate: None,
             players: [None; MOST],
@@ -237,6 +263,7 @@ impl Game {
         self.ready = land.is_none();
         self.land = land;
         self.soil = None;
+        self.ship = None;
         self.restart();
     }
 
@@ -247,6 +274,12 @@ impl Game {
         self.sim = Sim::new(&[]);
         self.ready = false;
         self.soil = Some(Soil::new(site.clone()));
+        // The same ship goes to the next place.
+        self.ship = match site.berth {
+            Some(_) => Some(self.ship.take().unwrap_or_default()),
+            None => None,
+        };
+        self.sim.sea = site.berth.map(|_| site.sea());
         self.land = Some(site);
         self.restart();
     }
@@ -276,6 +309,28 @@ impl Game {
     /// What is solid straight below a place, and which way it faces.
     pub fn under(&self, place: Vec3) -> Option<(Vec3, Vec3)> {
         self.sim.under(place)
+    }
+
+    /// Where the ship is, if there is one.
+    pub fn ride(&self) -> Option<&Ride> {
+        self.sim.ride()
+    }
+
+    /// The ship back to where it began.
+    fn berth(&mut self) {
+        let berth = self.land.as_ref().and_then(|l| l.berth);
+        let (Some((place, yaw)), Some(ship)) = (berth, &mut self.ship) else {
+            return;
+        };
+        for (i, player) in self.players.iter().enumerate() {
+            ship.let_go(i);
+            match player {
+                Some(_) => _ = ship.rules.join(i),
+                None => ship.rules.leave(i),
+            }
+        }
+        let turn = Quat::from_rotation_y(-yaw);
+        self.sim.launch(ship.build(), place, turn);
     }
 
     /// Everyone back behind the gate.
@@ -309,10 +364,13 @@ impl Game {
             .ground(self.middle)
             .filter(|_| self.roams())
             .unwrap_or(self.middle.y);
+        self.berth();
+        self.middle = self.ride().map_or(self.middle, |r| r.place);
         for player in self.players.iter_mut().flatten() {
             player.deaths = 0;
             player.tired = 0.0;
             player.state = State::Away(0.0);
+            (player.post, player.spot) = (None, None);
         }
         for i in 0..MOST {
             if self.players[i].is_some() {
@@ -331,7 +389,13 @@ impl Game {
             wins: 0,
             tired: 0.0,
             falls: false,
+            post: None,
+            spot: None,
+            goes: false,
         });
+        if let Some(ship) = &mut self.ship {
+            ship.rules.join(i);
+        }
         self.tell(What::Joins, self.middle, Some(i));
         if self.phase != Phase::Over {
             self.enter(i);
@@ -346,6 +410,9 @@ impl Game {
         };
         if let State::Rolling(id) = player.state {
             self.sim.remove(id);
+        }
+        if let Some(ship) = &mut self.ship {
+            ship.rules.leave(i);
         }
         self.tell(What::Leaves, self.middle, Some(i));
     }
@@ -451,8 +518,32 @@ impl Game {
             })
     }
 
+    /// Put a player's marble on the ship, which is home, if there is room.
+    fn board(&mut self, i: usize) -> bool {
+        let (Some(ship), Some(ride)) = (&self.ship, self.ride()) else {
+            return false;
+        };
+        let others: Vec<Vec3> = self.rolling().map(|(_, m)| ride.own(m.place)).collect();
+        // On top of the others if it is full, but never in the hull.
+        let full = || Some(ship.room(&[])? + Vec3::Y * 3.0 * RADIUS);
+        let Some(room) = ship.room(&others).or_else(full) else {
+            return false;
+        };
+        let (place, speed) = (ride.out(room + Vec3::Y * CLEAR), ride.speed);
+        let id = self.sim.marble(place, GLASS_DENSITY / 30.0);
+        self.sim.send(id, speed);
+        if let Some(player) = &mut self.players[i] {
+            player.state = State::Rolling(id);
+            player.falls = false;
+        }
+        true
+    }
+
     /// Put a player's marble in the middle of the others.
     fn enter(&mut self, i: usize) {
+        if self.board(i) {
+            return;
+        }
         let others: Vec<Vec3> = self
             .rolling()
             .map(|(_, m)| m.place)
@@ -485,6 +576,10 @@ impl Game {
         };
         player.state = State::Away(AWAY);
         player.deaths += 1;
+        (player.post, player.spot) = (None, None);
+        if let Some(ship) = &mut self.ship {
+            ship.let_go(i);
+        }
         if let Some(place) = self.sim.get(id).map(|m| m.place) {
             self.bursts.push(Burst {
                 place,
@@ -505,7 +600,7 @@ impl Game {
         for _ in 0..steps {
             self.step(&controls);
             for control in &mut controls {
-                (control.hop, control.dash) = (false, false);
+                (control.hop, control.dash, control.take) = (false, false, false);
             }
         }
         steps > 0
@@ -522,12 +617,15 @@ impl Game {
             player.tired = (player.tired - STEP).max(0.0);
             if let (State::Rolling(id), Some(marble)) = (player.state, self.marble(i)) {
                 let control = match player.bot {
+                    true if self.ship.is_some() => self.crew(i, marble, &player),
                     true if self.roams() => self.wander(i, marble),
                     true => self.steer(i, marble),
                     false => controls[i],
                 };
+                let marble = &marble.clone();
+                let control = self.aboard(i, &mut player, marble, control);
                 let (push, does) = self.push(marble, control, &mut player.tired);
-                pushes.push((id, push));
+                pushes.push((id, push + self.hold(&player, marble)));
                 events.extend(does.into_iter().flatten().map(|what| Event {
                     what,
                     place: marble.place,
@@ -552,16 +650,40 @@ impl Game {
                     *push += back.normalize_or_zero() * over * PUSH;
                 }
             }
-            let marbles: Vec<(Id, Vec3, Vec3)> = pushes
+            let on_ship = |place: Vec3| {
+                let there = self.ship.as_ref().zip(self.ride());
+                there.is_some_and(|(ship, ride)| ship.is_over(ride.own(place)))
+            };
+            let mut marbles: Vec<(Option<Id>, Vec3, Vec3)> = pushes
                 .iter()
-                .filter_map(|(id, _)| self.sim.get(*id).map(|m| (*id, m.place, m.speed)))
+                .filter_map(|(id, _)| {
+                    let m = self.sim.get(*id)?;
+                    Some(((!on_ship(m.place)).then_some(*id), m.place, m.speed))
+                })
                 .collect();
+            if let (Some(ship), Some(ride)) = (&self.ship, self.ride()) {
+                let corners = ship.corners().map(|c| (None, ride.out(c), ride.speed));
+                marbles.extend(corners);
+            }
             if let Some(soil) = &mut self.soil {
                 soil.tend(&mut self.sim, &marbles);
             }
         }
         pushes.extend(self.steel.iter().filter_map(|s| self.hunt(s)));
-        self.sim.step(&pushes);
+        let mut thrusts = self.ship.as_mut().map(Ship::step).unwrap_or_default();
+        // Who pushes off from the deck, or is held by it, pushes the ship the other way.
+        if let Some(ride) = self.ride() {
+            thrusts.extend(pushes.iter().filter_map(|(id, push)| {
+                let marble = self.sim.get(*id).filter(|m| m.aboard.is_some())?;
+                let level = Vec3::new(push.x, 0.0, push.z);
+                Some(Thrust {
+                    place: ride.own(marble.place - Vec3::Y * RADIUS),
+                    push: ride.turn.inverse() * -level * self.sim.weight(*id),
+                    in_water: false,
+                })
+            }));
+        }
+        self.sim.step(&pushes, &thrusts);
         self.events.append(&mut events);
         self.hear_knocks();
 
@@ -598,6 +720,137 @@ impl Game {
         self.events.extend(events);
     }
 
+    /// What a player does on the ship. Gives what is left of it for the marble.
+    fn aboard(&mut self, i: usize, player: &mut Player, marble: &Marble, does: Control) -> Control {
+        let Some(ride) = self.sim.ride().copied() else {
+            return does;
+        };
+        let Some(ship) = &mut self.ship else {
+            return does;
+        };
+        let own = ride.own(marble.place);
+        if player.post.is_some() {
+            let torn = player.spot.is_none_or(|s| s.distance(own) > TORN);
+            if does.hop || does.take || torn {
+                ship.let_go(i);
+                (player.post, player.spot) = (None, None);
+                return Control {
+                    take: false,
+                    ..does
+                };
+            }
+        } else if does.take
+            && let Some((post, spot)) = ship.attach(i, own)
+        {
+            (player.post, player.spot) = (Some(post), Some(spot));
+        }
+        match player.post {
+            Some(Post::Helm) => ship.steer(i, does.go, &ride),
+            Some(Post::Wheel(wheel)) => ship.tread(wheel, does.go.length().min(1.0)),
+            None => {
+                player.goes = does.go.length() >= 0.1;
+                // It makes way for who wants to pass.
+                let rests = !player.goes && !does.hop && !does.dash && !self.is_in_the_way(i);
+                let slow = |deck: Vec3| (marble.speed - deck).length() < RESTS;
+                player.spot = match (marble.aboard, player.spot) {
+                    (Some(_), Some(spot)) if rests && spot.distance(own) < NUDGED => Some(spot),
+                    (Some(deck), _) if rests && slow(deck) => Some(own),
+                    _ => None,
+                };
+                return does;
+            }
+        }
+        Control::default()
+    }
+
+    /// Does another who is under way touch this one, or nearly?
+    fn is_in_the_way(&self, i: usize) -> bool {
+        let Some(here) = self.marble(i).map(|m| m.place) else {
+            return false;
+        };
+        self.rolling().any(|(j, m)| {
+            let goes = self.players[j].is_some_and(|p| p.goes && p.post.is_none());
+            j != i && goes && m.place.distance(here) < 2.3 * RADIUS
+        })
+    }
+
+    /// The push that keeps a robot at its place on the ship.
+    fn hold(&self, player: &Player, marble: &Marble) -> Vec3 {
+        let (Some(spot), Some(ride)) = (player.spot, self.ride()) else {
+            return Vec3::ZERO;
+        };
+        let at = ride.out(spot);
+        let speed = ride.speed + ride.spin.cross(at - ride.place);
+        let [by_far, by_speed] = HELD;
+        let push = (at - marble.place) * by_far + (speed - marble.speed) * by_speed;
+        // On the deck its weight keeps it down, but in a wheel nothing holds it up.
+        let level = match player.post {
+            Some(Post::Wheel(_)) => Vec3::ONE,
+            _ => Vec3::new(1.0, 0.0, 1.0),
+        };
+        (push * level).clamp_length_max(MOST_HELD)
+    }
+
+    /// How much of a marble is under water, 0 to 1.
+    fn wet(&self, marble: &Marble) -> f32 {
+        let deep = |sea: f32| (sea - marble.place.y + RADIUS) / (2.0 * RADIUS);
+        self.sim.sea.map_or(0.0, |sea| deep(sea).clamp(0.0, 1.0))
+    }
+
+    /// Who steers, or else is nearest to where one does.
+    fn captain(&self) -> Option<usize> {
+        let steers = |p: &Option<Player>| p.is_some_and(|p| p.post == Some(Post::Helm));
+        let helm = self.ship.as_ref()?.helm()?;
+        let ride = self.ride()?;
+        let far = |m: &Marble| ride.own(m.place).distance(helm);
+        self.players.iter().position(steers).or_else(|| {
+            let all = self.rolling();
+            let nearest = all.min_by(|a, b| far(a.1).total_cmp(&far(b.1)));
+            nearest.map(|(i, _)| i)
+        })
+    }
+
+    /// How a bot plays on the ship. If there are only bots, one of them steers.
+    fn crew(&self, i: usize, marble: &Marble, player: &Player) -> Control {
+        let mut does = Control::default();
+        let (Some(ship), Some(ride)) = (&self.ship, self.ride()) else {
+            return does;
+        };
+        let own = ride.own(marble.place);
+        let go_to = |to: Vec3| {
+            let to = if ship.is_over(own) {
+                ship.way(own, to)
+            } else {
+                to
+            };
+            let way = ride.turn * (to - own);
+            (Vec2::new(way.x, -way.z) / 2.0).clamp_length_max(0.4)
+        };
+        let captain = self.captain() == Some(i) && self.players.iter().flatten().all(|p| p.bot);
+        match (captain, player.post) {
+            (true, Some(_)) => {
+                // Out to sea, and then in long bows.
+                let berth = self.land.as_ref().and_then(|l| l.berth);
+                let yaw = berth.map_or(0.0, |b| b.1) + 0.8 * (self.time / 25.0).sin();
+                does.go = Vec2::from_angle(std::f32::consts::FRAC_PI_2 - yaw);
+            }
+            (true, None) => {
+                if let Some(helm) = ship.helm() {
+                    does.go = go_to(helm);
+                    does.take = ship.reaches_helm(own);
+                }
+            }
+            _ => {
+                // Back aboard if one fell off.
+                if !ship.is_over(own) {
+                    does.go = go_to(Vec3::ZERO) * 2.5;
+                    does.hop = self.time.fract() < 0.03;
+                }
+            }
+        }
+        does
+    }
+
     /// The push for a marble, and what its player did for it.
     fn push(
         &self,
@@ -607,7 +860,10 @@ impl Game {
     ) -> (Vec3, [Option<What>; 2]) {
         let go = control.go.clamp_length_max(1.0);
         let ahead = Vec3::new(go.x, 0.0, -go.y);
-        let level = Vec3::new(marble.speed.x, 0.0, marble.speed.z);
+        // On the ship, as it moves.
+        let speed = marble.speed - marble.aboard.unwrap_or_default();
+        let level = Vec3::new(speed.x, 0.0, speed.z);
+        let wet = self.wet(marble);
         let ice = self
             .course
             .tile(marble.place.x, marble.place.z)
@@ -615,10 +871,15 @@ impl Game {
         let mut push = match (marble.stands, ice) {
             (true, false) => ahead * PUSH - level * DRAG,
             (true, true) => (ahead * PUSH - level * DRAG) * ICE,
+            (false, _) if wet > 0.0 => ahead * PUSH * SWIM,
             (false, _) => ahead * PUSH * AIR,
         };
+        if wet > 0.0 {
+            push += Vec3::Y * wet * (FLOATS * GRAVITY - 4.0 * marble.speed.y);
+            push -= level * WADES * wet;
+        }
         let mut does = [None; 2];
-        if control.hop && marble.stands {
+        if control.hop && (marble.stands || wet > 0.15) {
             does[0] = Some(What::Hops);
             let hop = if self.roams() { LEAP } else { HOP };
             push.y += (hop - marble.speed.y.max(0.0)) / STEP;
@@ -642,7 +903,7 @@ impl Game {
             go: go.clamp_length_max(0.8),
             // Over what is in the way.
             hop: marble.stands && marble.speed.length() < 1.0 && time.fract() < 0.03,
-            dash: false,
+            ..Control::default()
         }
     }
 
@@ -668,7 +929,7 @@ impl Game {
         Control {
             go: Vec2::new(need.x, -need.z).clamp_length_max(1.0),
             hop: gap && marble.stands,
-            dash: false,
+            ..Control::default()
         }
     }
 
@@ -863,6 +1124,7 @@ mod tests {
         go: Vec2::ZERO,
         hop: false,
         dash: false,
+        take: false,
     }; MOST];
 
     fn wait(game: &mut Game, seconds: f32) {
@@ -1024,6 +1286,7 @@ mod tests {
             go: Vec2::X,
             hop: false,
             dash: true,
+            take: false,
         };
         game.step(&dash);
         wait(&mut game, 0.3);
@@ -1103,6 +1366,177 @@ mod tests {
         let far = game.marble(0).unwrap().place.distance(start);
         println!("{far} m away, {deaths} deaths");
         assert!(far > 60.0 && deaths < 4);
+    }
+
+    /// A ship with six robots aboard, off a shore.
+    fn afloat(seed: u32) -> Game {
+        let mut game = Game::new();
+        (0..MOST).for_each(|_| _ = game.join(false));
+        game.roam(Arc::new(Site::shore(seed)));
+        game.be_patient();
+        game
+    }
+
+    fn all_aboard(game: &Game) -> bool {
+        let (ship, ride) = (game.ship.as_ref().unwrap(), game.ride().unwrap());
+        let on = |i| {
+            let marble = game.marble(i);
+            marble.is_some_and(|m| ship.is_over(ride.own(m.place)))
+        };
+        (0..MOST).all(on)
+    }
+
+    #[test]
+    fn the_ship_floats_level_with_six_aboard() {
+        let mut game = afloat(1);
+        wait(&mut game, 20.0);
+        let (ride, sea) = (*game.ride().unwrap(), game.sim.sea.unwrap());
+        let up = ride.turn * Vec3::Y;
+        println!(
+            "bottom {} m under water, up {up}, speed {}",
+            sea - ride.place.y,
+            ride.speed
+        );
+        assert!(
+            (0.03..0.4).contains(&(sea - ride.place.y)),
+            "{}",
+            ride.place.y - sea
+        );
+        assert!(up.y > 0.995, "{up}");
+        assert!(ride.speed.length() < 0.1, "{}", ride.speed);
+        assert!(all_aboard(&game));
+    }
+
+    #[test]
+    fn six_ride_along_while_one_steers() {
+        let mut game = afloat(2);
+        wait(&mut game, 3.0);
+        let one = game.captain().unwrap();
+        // The nearest goes to the panel by itself, over the deck.
+        let mut does = REST;
+        for _ in 0..20 * 60 {
+            let (marble, player) = (*game.marble(one).unwrap(), game.players[one].unwrap());
+            if player.post.is_some() {
+                break;
+            }
+            let (ship, ride) = (game.ship.as_ref().unwrap(), game.ride().unwrap());
+            let (own, helm) = (ride.own(marble.place), ship.helm().unwrap());
+            let way = ride.turn * (ship.way(own, helm) - own);
+            does[one].go = Vec2::new(way.x, -way.z).clamp_length_max(0.4);
+            does[one].take = ship.reaches_helm(own);
+            game.step(&does);
+        }
+        assert_eq!(game.players[one].unwrap().post, Some(Post::Helm));
+        let before =
+            |game: &Game, i: usize| game.ride().unwrap().own(game.marble(i).unwrap().place);
+        let places: Vec<Vec3> = (0..MOST).map(|i| before(&game, i)).collect();
+        let (_, yaw) = game.land.as_ref().unwrap().berth.unwrap();
+        let start = game.ride().unwrap().place;
+        let mut most: f32 = 0.0;
+        does[one].take = false;
+        // Out, to the right, back to the left, and out again.
+        for off in [0.0, 1.2, -0.6, 0.0] {
+            does[one].go = Vec2::from_angle(std::f32::consts::FRAC_PI_2 - yaw - off);
+            for _ in 0..15 * 60 {
+                game.step(&does);
+                most = most.max(game.ride().unwrap().speed.length());
+                assert!(all_aboard(&game));
+            }
+            let bow = game.ride().unwrap().turn * Vec3::NEG_Z;
+            let wish = Vec3::new(does[one].go.x, 0.0, -does[one].go.y);
+            assert!(bow.dot(wish) > 0.95, "bow {bow}, not {wish}");
+        }
+        let far = game.ride().unwrap().place.distance(start);
+        let charge = game.ship.as_ref().unwrap().charge();
+        println!("{far} m, at most {most} m/s, charge {charge}");
+        assert!(far > 100.0 && most > 3.0);
+        for (i, place) in places.iter().enumerate() {
+            let off = before(&game, i).distance(*place);
+            assert!(off < 0.6, "{i} slid {off} m");
+        }
+        // One leaps into the sea, floats, and comes back.
+        does[one].go = Vec2::ZERO;
+        does[one].hop = true;
+        game.step(&does);
+        assert_eq!(game.players[one].unwrap().post, None);
+        assert!(game.players.iter().flatten().all(|p| p.deaths == 0));
+    }
+
+    #[test]
+    fn who_falls_in_the_water_floats_and_climbs_back() {
+        let mut game = afloat(3);
+        wait(&mut game, 2.0);
+        let beside = game.ride().unwrap().out(Vec3::new(6.0, 1.0, 0.0));
+        let State::Rolling(id) = game.players[2].unwrap().state else {
+            panic!("it is away");
+        };
+        game.sim.remove(id);
+        let id = game.sim.marble(beside, GLASS_DENSITY / 30.0);
+        game.players[2].as_mut().unwrap().state = State::Rolling(id);
+        wait(&mut game, 5.0);
+        let (y, sea) = (game.marble(2).unwrap().place.y, game.sim.sea.unwrap());
+        assert!((y - sea).abs() < RADIUS, "{y} {sea}");
+        let mut does = REST;
+        for step in 0..15 * 60 {
+            let to =
+                game.ride().unwrap().out(Vec3::new(2.0, 1.0, 1.0)) - game.marble(2).unwrap().place;
+            does[2].go = Vec2::new(to.x, -to.z).clamp_length_max(1.0);
+            does[2].hop = step % 40 == 0;
+            game.step(&does);
+            if all_aboard(&game) {
+                return;
+            }
+        }
+        panic!("it is still in the water");
+    }
+
+    #[test]
+    fn treading_the_wheel_charges_the_battery() {
+        let mut game = afloat(4);
+        let wheel = game.ship.as_ref().unwrap().rules.parts();
+        let wheel = wheel.into_iter().find(|(_, m, _)| m.part == "treadwheel");
+        let (.., cells) = wheel.unwrap();
+        let place = Vec3::from_array(cells.middle().map(|v| v as f32 / 2.0));
+        let ship = game.ship.as_mut().unwrap();
+        let (post, spot) = ship.attach(1, place).unwrap();
+        let player = game.players[1].as_mut().unwrap();
+        (player.post, player.spot) = (Some(post), Some(spot));
+        let at = game.ride().unwrap().out(spot);
+        let State::Rolling(id) = game.players[1].unwrap().state else {
+            panic!("it is away");
+        };
+        game.sim.remove(id);
+        let id = game.sim.marble(at, GLASS_DENSITY / 30.0);
+        game.players[1].as_mut().unwrap().state = State::Rolling(id);
+        // Use some of it first.
+        let ride = *game.ride().unwrap();
+        let ship = game.ship.as_mut().unwrap();
+        let helm = ship.helm().unwrap();
+        assert_eq!(ship.attach(0, helm).unwrap().0, Post::Helm);
+        ship.steer(0, Vec2::from_angle(1.0), &ride);
+        (0..600).for_each(|_| _ = ship.step());
+        ship.let_go(0);
+        let low = ship.charge();
+        let mut does = REST;
+        does[1].go = Vec2::X;
+        (0..600).for_each(|_| game.step(&does));
+        assert_eq!(game.players[1].unwrap().post, Some(post));
+        let high = game.ship.as_ref().unwrap().charge();
+        println!("{low} {high}");
+        assert!(low < 1.0 && high > low);
+    }
+
+    #[test]
+    fn bots_sail_by_themselves() {
+        let mut game = Game::new();
+        (0..MOST).for_each(|_| _ = game.join(true));
+        game.roam(Arc::new(Site::shore(5)));
+        game.be_patient();
+        let start = game.ride().unwrap().place;
+        wait(&mut game, 45.0);
+        let far = game.ride().unwrap().place.distance(start);
+        println!("{far} m, {:?}", game.players[0].unwrap().post);
+        assert!(far > 40.0 && all_aboard(&game));
     }
 
     #[test]

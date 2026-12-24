@@ -65,7 +65,7 @@ fn first_ship() -> (Game, [Id; 4]) {
     game.join(0);
     game.join(1);
     let at = |place| game.parts().find(|(_, _, c)| c.at == place).unwrap().0;
-    let parts = [[0, 1, 3], [-5, -2, 7], [3, -2, 7], [3, 1, 8]].map(at);
+    let parts = [[1, 1, 4], [-5, -2, 7], [3, -2, 7], [3, 1, 8]].map(at);
     (game, parts)
 }
 
@@ -163,14 +163,14 @@ fn a_battery_runs_out_and_is_filled_only_by_a_generator() {
 
     let model = || "battery@copper".to_owned();
     game.ask(0, &Ask::Detach { part: battery }).unwrap();
-    attach(&mut game, &model(), [0, 1, 3]);
+    attach(&mut game, &model(), [1, 1, 4]);
     assert!(charge(&game) < 1e-3, "moved");
     learn_power(&mut game);
     let battery = part(&game, Kind::Battery);
     game.ask(0, &Ask::Detach { part: battery }).unwrap();
     game.ask(0, &Ask::Dismantle { model: model() }).unwrap();
     build(&mut game, &model());
-    attach(&mut game, &model(), [0, 1, 3]);
+    attach(&mut game, &model(), [1, 1, 4]);
     assert!(charge(&game) < 1e-3, "made anew");
 
     let wheel = part(&game, Kind::Generator);
@@ -315,8 +315,8 @@ fn parts_need_room_and_something_to_hold_on_to() {
     assert_eq!(game.ask(0, &wire([0, 0, 0])), Err(Refusal::NoRoom));
     assert_eq!(game.ask(0, &wire([0, 9, 0])), Err(Refusal::Loose));
     // One that holds only on to another.
-    game.ask(0, &wire([3, 2, 6])).unwrap();
-    let below = game.parts().find(|(_, _, c)| c.at == [3, 1, 6]).unwrap().0;
+    game.ask(0, &wire([-3, 2, 6])).unwrap();
+    let below = game.parts().find(|(_, _, c)| c.at == [-3, 1, 6]).unwrap().0;
     assert_eq!(
         game.ask(0, &Ask::Detach { part: below }),
         Err(Refusal::Loose)

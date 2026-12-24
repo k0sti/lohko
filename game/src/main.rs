@@ -71,6 +71,7 @@ A marble race for up to six on one screen.
 
   --world             courses in the hills, woods and deserts of a big world
   --roam              no race: roll through that world wherever you like
+  --ship              no race: live on a ship, steer it over the sea and go ashore
   --classic           the course that is always the same
   --seed N            begin with this course; every race has the next one
   --bots N            begin with N players that play by themselves
@@ -85,11 +86,12 @@ The camera has all marbles in sight. The right stick turns it and moves it up an
 in and LB out, and pressing the right stick puts it back. Keys: J L turn, I K up and down,
 U O zoom, H back.
 Gamepads: A joins. The left stick or D-pad rolls, A hops, X, RB or RT dashes. Menu starts, and
-View leaves.
+View leaves. On the ship B attaches to the
+panel or the treadwheel, and B or A lets go.
 Two can play on the keyboard, and join with any of their keys:
-  WASD roll, Space hops, left Shift dashes, Q leaves
+  WASD roll, Space hops, left Shift dashes, E attaches, Q leaves
   arrows roll, right Ctrl or the key left of right Shift hops, right Shift dashes,
-  Backspace leaves
+  the key left of that attaches, Backspace leaves
 Enter starts, B adds a bot and N takes one away, C goes to another course, R starts over,
 M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
 
@@ -115,6 +117,7 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
                 match arg.as_str() {
                     "--world" => options.kind = Kind::World,
                     "--roam" => options.kind = Kind::Roam,
+                    "--ship" => options.kind = Kind::Ship,
                     "--classic" => options.kind = Kind::Classic,
                     "--seed" => options.seed = Some(value()?.parse()?),
                     "--bots" => options.bots = value()?.parse()?,

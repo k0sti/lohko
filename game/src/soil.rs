@@ -57,11 +57,13 @@ impl Soil {
         let (wants, from_wants) = mpsc::channel::<Chunk>();
         let (to_laid, laid) = mpsc::channel();
         let origin = site.origin();
+        // A ship is in the water, and marbles float in it.
+        let hard_water = site.berth.is_none();
         std::thread::spawn(move || {
             let mut world = World::inlaid(&place::params(), Some(&Forms::default()), site);
             let mut ground = Huge {
                 land: &mut world.land,
-                hard_water: true,
+                hard_water,
             };
             assert_eq!(ground.size(), SIZE);
             for chunk in from_wants {
@@ -94,14 +96,14 @@ impl Soil {
     }
 
     /// Bring the ground up to date for marbles with these places and speeds. True if there is
-    /// some for all of them.
-    pub fn tend(&mut self, sim: &mut Sim, marbles: &[(Id, Vec3, Vec3)]) -> bool {
+    /// some for all of them. Those without a number do not wait for it, as the ship carries them.
+    pub fn tend(&mut self, sim: &mut Sim, marbles: &[(Option<Id>, Vec3, Vec3)]) -> bool {
         while let Ok(laid) = self.laid.try_recv() {
             self.lay(sim, laid);
         }
         let origin = self.origin;
         let place = |p: Vec3| origin + p.as_dvec3();
-        let must: Vec<(Id, Vec<Chunk>)> = marbles
+        let must: Vec<(Option<Id>, Vec<Chunk>)> = marbles
             .iter()
             .map(|(id, p, _)| (*id, around(place(*p), MUST).collect()))
             .collect();
@@ -124,7 +126,9 @@ impl Soil {
                     Err(_) => break,
                 }
             }
-            sim.hold(*id, missing(self));
+            if let Some(id) = id {
+                sim.hold(*id, missing(self));
+            }
             whole &= !missing(self);
         }
 

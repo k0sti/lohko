@@ -11,6 +11,7 @@ atom = { path = ".." }
 atom-demo = { path = "../demo" }
 atom-physics = { path = "../physics" }
 atom-render = { path = "../render" }
+atom-rules = { path = "../rules" }
 glam = "0.30"
 # As in vendor/holodeck-sim.
 rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }

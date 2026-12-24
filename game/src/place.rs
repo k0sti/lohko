@@ -12,10 +12,10 @@ use atom_demo::{
     params::{Biome, Param, Params},
     terrain::{METRE, SEA_METRES},
 };
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 
 use crate::{
-    course::{Course, PALETTE, SIDE, START, progress},
+    course::{Course, PALETTE, Part, Plan, SIDE, START, progress},
     levels::{self, Luck},
 };
 
@@ -59,6 +59,8 @@ pub struct Site {
     beds: Vec<Bed>,
     land: Terrain,
     pub biome: Biome,
+    /// Where the ship begins, on the water, and the way it faces, as an angle to the right.
+    pub berth: Option<(Vec3, f32)>,
 }
 
 /// The world of all courses. Cells are a metre wide, as those of courses.
@@ -126,7 +128,88 @@ impl Site {
             origin: [corner[0], SEA_METRES as i32 + bottom, corner[1]],
             land,
             biome,
+            berth: None,
         }
+    }
+
+    /// A shore for the ship to begin at, without a course.
+    pub fn shore(seed: u32) -> Self {
+        let land = Terrain::new(&params());
+        let mut luck = Luck::new(seed ^ 0x5ea0_0301);
+        let over = |[x, z]: [f64; 2]| land.ground(x, z, 8.0).0 - SEA_METRES;
+        let between = |a: [f64; 2], b: [f64; 2], part: f64| {
+            let at = |i: usize| a[i] + (b[i] - a[i]) * part;
+            [at(0), at(1)]
+        };
+        let around = |at: [f64; 2], far: f64, i: usize| {
+            let (s, c) = (i as f64 / 8.0 * std::f64::consts::TAU).sin_cos();
+            [at[0] + c * far, at[1] + s * far]
+        };
+        let found = (0..20_000).find_map(|_| {
+            // Somewhere on land, and somewhere in the sea not too far from there.
+            let dry = [0, 1].map(|a| HOME[a] + luck.within([-AROUND, AROUND]) as f64);
+            let wet = dry.map(|v| v + luck.within([-20_000.0, 20_000.0]) as f64);
+            if over(dry) < 1.0 || over(wet) > -1.0 {
+                return None;
+            }
+            // The coast is between them.
+            let (mut dry, mut wet) = (dry, wet);
+            while (wet[0] - dry[0]).hypot(wet[1] - dry[1]) > 2.0 {
+                let middle = between(dry, wet, 0.5);
+                match over(middle) > 0.0 {
+                    true => dry = middle,
+                    false => wet = middle,
+                }
+            }
+            // From there out, until it is deep enough all around.
+            let out = [wet[0] - dry[0], wet[1] - dry[1]];
+            let long = out[0].hypot(out[1]).max(1e-6);
+            let far = |by: f64| [0, 1].map(|a| wet[a] + out[a] / long * by);
+            let berth = (2..12).map(|i| far(10.0 * i as f64)).find(|at| {
+                let deep = |far| (0..8).all(|i| over(around(*at, far, i)) < -3.0);
+                deep(12.0) && deep(6.0)
+            })?;
+            // Open water ahead, and a beach rather than a cliff.
+            let open = |i: i32| [0, 1].map(|a| berth[a] + out[a] / long * 40.0 * i as f64);
+            let beach = far(-12.0);
+            let (_, climate) = land.ground(beach[0], beach[1], 8.0);
+            let good = (1..12).all(|i| over(open(i)) < -3.0)
+                && (0.3..6.0).contains(&over(beach))
+                && !climate.lava;
+            good.then_some((berth, out, climate.biome))
+        });
+        let (berth, out, biome) = found.expect("the world has shores");
+        // The sea is at this height in the cube.
+        let level = 5 * GRID;
+        let corner = berth.map(|v| ((v - SIDE as f64 / 2.0) / GRID as f64).round() as i32 * GRID);
+        let mut course = Course::built(Plan {
+            parts: vec![Part::new(1, 0.0, 1.0, |_, _| None)],
+            sway: Box::new(|_| 0.0),
+            steel: Vec::new(),
+            top: level as f32,
+            pillars: false,
+            first: inlay::FIRST,
+        });
+        // There is nothing of it in the land.
+        course.rows.clear();
+        let place = Vec3::new(
+            (berth[0] - corner[0] as f64) as f32,
+            level as f32,
+            (berth[1] - corner[1] as f64) as f32,
+        );
+        Self {
+            course: Arc::new(course),
+            origin: [corner[0], SEA_METRES as i32 - level, corner[1]],
+            beds: Vec::new(),
+            land,
+            biome,
+            berth: Some((place, out[0].atan2(-out[1]) as f32)),
+        }
+    }
+
+    /// Height of the sea in the cube.
+    pub fn sea(&self) -> f32 {
+        (SEA_METRES - self.origin[1] as f64) as f32
     }
 
     /// Corner of the course's cube in the world, in metres.
@@ -143,6 +226,9 @@ impl Site {
     }
 
     fn shape(&self, [x, z]: [f64; 2], height: f64, climate: &mut Climate) -> f64 {
+        if self.beds.is_empty() {
+            return height;
+        }
         let along = progress(glam::Vec3::Z * (z - self.origin[2] as f64) as f32);
         let across = (x - self.origin[0] as f64) as f32;
         let end = self.beds.len() as f32 - 0.5;
@@ -285,6 +371,33 @@ pub fn mood(biome: Biome) -> usize {
 mod tests {
     use super::*;
     use crate::course::Kind;
+
+    #[test]
+    fn ships_begin_in_deep_water_near_land() {
+        for seed in 0..6 {
+            let start = std::time::Instant::now();
+            let site = Site::shore(seed);
+            let took = start.elapsed().as_millis();
+            let (berth, _) = site.berth.unwrap();
+            assert_eq!(berth.y, site.sea());
+            let over = |x: f32, z: f32| {
+                let (px, pz) = (
+                    site.origin[0] as f64 + x as f64,
+                    site.origin[2] as f64 + z as f64,
+                );
+                site.land.ground(px, pz, 1.0).0 - SEA_METRES
+            };
+            assert!(over(berth.x, berth.z) < -2.0);
+            let near = (0..64).any(|i| {
+                let (s, c) = (i as f32 * 0.1).sin_cos();
+                (2..16).any(|r| {
+                    over(berth.x + c * 10.0 * r as f32, berth.z + s * 10.0 * r as f32) > 0.2
+                })
+            });
+            assert!(near, "{seed}: no land");
+            println!("{seed}: {:?} at {:?}, {took} ms", site.biome, site.origin);
+        }
+    }
 
     #[test]
     fn the_ground_makes_room() {

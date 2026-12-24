@@ -17,7 +17,15 @@ pub const STEP: f32 = 1.0 / 60.0;
 /// Of a marble, in metres.
 pub const RADIUS: f32 = 0.6;
 /// More than on Earth, or marbles of this size would seem slow.
-const GRAVITY: f32 = 18.0;
+pub const GRAVITY: f32 = 18.0;
+/// Of the ship: what its parts and their numbers are made for.
+const CALM_GRAVITY: f32 = 9.81;
+/// Newtons for each metre per second, and for each square metre per second squared, that a block
+/// of the hull that is all under water is held back by: aside and along.
+const SLOW: [f32; 2] = [90.0, 8.0];
+const HOLDS: [f32; 2] = [70.0, 6.0];
+/// The same up and down for a block that is in the water at all, by its lift in kilograms.
+const BOBS: f32 = 2.2;
 /// A marble stands on what is this near below it.
 const NEAR: f32 = 0.12;
 
@@ -39,6 +47,8 @@ pub struct Marble {
     pub speed: Vec3,
     /// On something.
     pub stands: bool,
+    /// The speed of the ship under it, if it stands on that.
+    pub aboard: Option<Vec3>,
     before: (Vec3, Quat),
     calm: f32,
 }
@@ -62,7 +72,63 @@ impl Marble {
     }
 }
 
+/// A ship as the physics sees it, in its own metres. Boxes are their middles and halves.
+#[derive(Clone, Debug, Default)]
+pub struct Build {
+    pub solid: Vec<(Vec3, Vec3)>,
+    /// With kilograms.
+    pub weights: Vec<(Vec3, Vec3, f32)>,
+    /// With the kilograms that they carry when they are all under water.
+    pub floats: Vec<(Vec3, Vec3, f32)>,
+}
+
+/// A push on the ship: where, and in newtons, both its own.
+#[derive(Clone, Copy, Debug)]
+pub struct Thrust {
+    pub place: Vec3,
+    pub push: Vec3,
+    /// It does nothing out of the water.
+    pub in_water: bool,
+}
+
+/// Where the ship is.
+#[derive(Clone, Copy, Debug)]
+pub struct Ride {
+    pub place: Vec3,
+    pub turn: Quat,
+    pub speed: Vec3,
+    /// Around each axis.
+    pub spin: Vec3,
+    before: (Vec3, Quat),
+}
+
+impl Ride {
+    /// From the ship's own metres to the world, and back.
+    pub fn out(&self, own: Vec3) -> Vec3 {
+        self.place + self.turn * own
+    }
+
+    pub fn own(&self, place: Vec3) -> Vec3 {
+        self.turn.inverse() * (place - self.place)
+    }
+
+    /// Where it is between the last two steps, by a part from 0 to 1.
+    pub fn between(&self, part: f32) -> (Vec3, Quat) {
+        let (place, turn) = self.before;
+        (place.lerp(self.place, part), turn.slerp(self.turn, part))
+    }
+}
+
+struct Craft {
+    handle: RigidBodyHandle,
+    ride: Ride,
+    floats: Vec<(Vec3, Vec3, f32)>,
+}
+
 pub struct Sim {
+    craft: Option<Craft>,
+    /// Height of the water, if there is any.
+    pub sea: Option<f32>,
     world: PhysicsWorld,
     marbles: BTreeMap<Id, (RigidBodyHandle, Marble)>,
     gates: BTreeMap<Id, RigidBodyHandle>,
@@ -100,6 +166,8 @@ impl Sim {
             world.insert(RigidBodyBuilder::fixed(), surface);
         }
         Self {
+            craft: None,
+            sea: None,
             soil: HashMap::new(),
             world,
             marbles: BTreeMap::new(),
@@ -142,7 +210,13 @@ impl Sim {
     /// What is straight below a place, and which way it faces.
     pub fn under(&self, place: Vec3) -> Option<(Vec3, Vec3)> {
         let ray = Ray::new(vector(place), -Vector::Y);
-        let filter = QueryFilter::only_fixed();
+        // The ship is as good as ground.
+        let ship = self.craft.as_ref().map(|c| c.handle);
+        let is_floor = |_: ColliderHandle, collider: &Collider| {
+            let body = collider.parent();
+            body.is_none_or(|b| Some(b) == ship || self.world.bodies[b].is_fixed())
+        };
+        let filter = QueryFilter::default().predicate(&is_floor);
         let (_, hit) = self
             .world
             .cast_ray_and_get_normal(&ray, 80.0, true, filter)?;
@@ -179,12 +253,105 @@ impl Sim {
             turn: Quat::IDENTITY,
             speed: Vec3::ZERO,
             stands: false,
+            aboard: None,
             before: (place, Quat::IDENTITY),
             calm: 0.0,
         };
         let id = self.id();
         self.marbles.insert(id, (handle, marble));
         id
+    }
+
+    /// Give a marble a speed at once.
+    pub fn send(&mut self, id: Id, speed: Vec3) {
+        if let Some((handle, marble)) = self.marbles.get_mut(&id) {
+            self.world.bodies[*handle].set_linvel(vector(speed), true);
+            marble.speed = speed;
+        }
+    }
+
+    /// Put the ship in the water, instead of the one that was there.
+    pub fn launch(&mut self, build: Build, place: Vec3, turn: Quat) {
+        if let Some(old) = self.craft.take() {
+            self.world.remove_body(old.handle);
+        }
+        let mass = (build.weights.iter())
+            .map(|(middle, half, weight)| {
+                let density = weight / (8.0 * half.x * half.y * half.z);
+                MassProperties::from_cuboid(density, vector(*half))
+                    .transform_by(&Pose::from_translation(vector(*middle)))
+            })
+            .sum::<MassProperties>();
+        let pose = Pose::from_parts(vector(place), Rotation::from_array(turn.to_array()));
+        let body = RigidBodyBuilder::dynamic()
+            .pose(pose)
+            .additional_mass_properties(mass)
+            .gravity_scale(CALM_GRAVITY / GRAVITY)
+            .can_sleep(false);
+        let handle = self.world.insert_body(body);
+        for (middle, half) in build.solid {
+            let shape = ColliderBuilder::cuboid(half.x, half.y, half.z)
+                .translation(vector(middle))
+                .density(0.0)
+                .friction(1.0)
+                .restitution(0.0);
+            self.world.insert_collider(shape, Some(handle));
+        }
+        self.craft = Some(Craft {
+            handle,
+            ride: Ride {
+                place,
+                turn,
+                speed: Vec3::ZERO,
+                spin: Vec3::ZERO,
+                before: (place, turn),
+            },
+            floats: build.floats,
+        });
+    }
+
+    pub fn ride(&self) -> Option<&Ride> {
+        self.craft.as_ref().map(|c| &c.ride)
+    }
+
+    /// What water and propellers do to the ship.
+    fn push_ship(&mut self, thrusts: &[Thrust]) {
+        let Some(craft) = &self.craft else { return };
+        let ride = craft.ride;
+        let body = &mut self.world.bodies[craft.handle];
+        body.reset_forces(true);
+        body.reset_torques(true);
+        let sea = self.sea.unwrap_or(f32::MIN);
+        for thrust in thrusts {
+            let at = ride.out(thrust.place);
+            if !thrust.in_water || at.y < sea {
+                body.add_force_at_point(vector(ride.turn * thrust.push), vector(at), true);
+            }
+        }
+        for (middle, half, lift) in &craft.floats {
+            let at = ride.out(*middle);
+            let wet = ((sea - at.y) / (2.0 * half.y) + 0.5).clamp(0.0, 1.0);
+            if wet == 0.0 {
+                continue;
+            }
+            let speed = body.velocity_at_point(vector(at));
+            let speed = ride.turn.inverse() * Vec3::from_array(speed.to_array());
+            let hold = |v: f32, by: usize| -(SLOW[by] + HOLDS[by] * v.abs()) * v * wet;
+            let touches = (wet * 20.0).min(1.0);
+            let push = Vec3::new(
+                hold(speed.x, 0),
+                -BOBS * lift * speed.y * touches,
+                hold(speed.z, 1),
+            );
+            let force = ride.turn * push + Vec3::Y * wet * *lift * CALM_GRAVITY;
+            body.add_force_at_point(vector(force), vector(at), true);
+        }
+    }
+
+    /// Kilograms.
+    pub fn weight(&self, id: Id) -> f32 {
+        let marble = self.marbles.get(&id);
+        marble.map_or(0.0, |(handle, _)| self.world.bodies[*handle].mass())
     }
 
     /// Take a marble or a gate away.
@@ -199,8 +366,10 @@ impl Sim {
         self.marbles.get(&id).map(|(_, marble)| marble)
     }
 
-    /// One step, with a push for each marble in metres per second in a second.
-    pub fn step(&mut self, pushes: &[(Id, Vec3)]) {
+    /// One step, with a push for each marble in metres per second in a second, and pushes on the
+    /// ship.
+    pub fn step(&mut self, pushes: &[(Id, Vec3)], thrusts: &[Thrust]) {
+        self.push_ship(thrusts);
         for (handle, _) in self.marbles.values() {
             self.world.bodies[*handle].reset_forces(true);
         }
@@ -212,6 +381,17 @@ impl Sim {
             }
         }
         self.world.step();
+        let vec = |v: Vector| Vec3::from_array(v.to_array());
+        if let Some(Craft { handle, ride, .. }) = &mut self.craft {
+            let body = &self.world.bodies[*handle];
+            *ride = Ride {
+                place: vec(body.translation()),
+                turn: Quat::from_array(body.rotation().to_array()),
+                speed: vec(body.linvel()),
+                spin: vec(body.angvel()),
+                before: (ride.place, ride.turn),
+            };
+        }
 
         let ball = Ball::new(0.9 * RADIUS);
         // What changed the speeds, other than gravity and the pushes.
@@ -224,6 +404,12 @@ impl Sim {
             let under = self
                 .world
                 .cast_shape(&from, -Vector::Y, &ball, options, others);
+            let aboard = under.and_then(|(collider, _)| {
+                let ship = self.craft.as_ref()?.handle;
+                let on = self.world.colliders[collider].parent() == Some(ship);
+                let below = body.translation() - Vector::Y * RADIUS;
+                on.then(|| vec(self.world.bodies[ship].velocity_at_point(below)))
+            });
             let place = Vec3::from_array(body.translation().to_array());
             let speed = Vec3::from_array(body.linvel().to_array());
             let push = pushes
@@ -240,6 +426,7 @@ impl Sim {
                 turn: Quat::from_array(body.rotation().to_array()),
                 speed,
                 stands: under.is_some(),
+                aboard,
                 before: (marble.place, marble.turn),
                 calm: (marble.calm - STEP).max(0.0),
             };

@@ -29,7 +29,7 @@ use atom_render::{
     stored::Stored,
     stream::{Key, Sink, Stream},
 };
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 
 /// Which courses are played.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -41,6 +41,8 @@ pub enum Kind {
     World,
     /// No race: the marbles go where they like in the land.
     Roam,
+    /// No race: all live on a ship off a shore.
+    Ship,
     /// The one that is always the same.
     Classic,
 }
@@ -92,15 +94,24 @@ struct Growing {
 }
 
 impl Growing {
-    fn new(seed: u32) -> Self {
+    fn new(kind: Kind, seed: u32) -> Self {
         let (to_site, site) = mpsc::channel();
         let (to_portions, portions) = mpsc::channel();
         let (eyes, from_eyes) = mpsc::channel();
         std::thread::spawn(move || {
-            let found = Arc::new(Site::find(seed));
+            let found = Arc::new(match kind {
+                Kind::Ship => Site::shore(seed),
+                _ => Site::find(seed),
+            });
             // From where a race begins, or nearly.
-            let start = Game::upon(found.course.clone(), Some(found.clone()));
-            let eye = found.origin() + Eye::new(&start, 16.0 / 9.0).place().as_dvec3();
+            let eye = match found.berth {
+                Some((place, _)) => place + Vec3::new(0.0, 14.0, 24.0),
+                None => {
+                    let start = Game::upon(found.course.clone(), Some(found.clone()));
+                    Eye::new(&start, 16.0 / 9.0).place()
+                }
+            };
+            let eye = found.origin() + eye.as_dvec3();
             let world = World::inlaid(&place::params(), Some(&Forms::default()), found.clone());
             if to_site.send(found).is_ok() {
                 grow(world, (eye, DETAIL), &from_eyes, &to_portions);
@@ -213,16 +224,16 @@ fn open(kind: Kind, seed: u32, next: Option<Growing>, game: &mut Game) -> Around
     let around = match kind {
         Kind::Classic => sky(Course::new(), game),
         Kind::Sky => sky(Course::built(levels::plan(seed, TOP)), game),
-        Kind::World | Kind::Roam => {
+        Kind::World | Kind::Roam | Kind::Ship => {
             let grown = next.filter(|n| n.seed == seed);
-            let growing = grown.unwrap_or_else(|| Growing::new(seed));
+            let growing = grown.unwrap_or_else(|| Growing::new(kind, seed));
             let site = growing
                 .site
                 .recv()
                 .expect("there is a place for each course");
             mood = place::mood(site.biome);
             match kind {
-                Kind::Roam => game.roam(site.clone()),
+                Kind::Roam | Kind::Ship => game.roam(site.clone()),
                 _ => game.change(site.course.clone(), Some(site.clone())),
             }
             Around::Land(Box::new(Land {
@@ -244,7 +255,7 @@ impl Scene {
             seed,
             around: open(kind, seed, None, game),
             next: None,
-            plants: matches!(kind, Kind::World | Kind::Roam)
+            plants: matches!(kind, Kind::World | Kind::Roam | Kind::Ship)
                 .then(|| Models::new(&Forms::default())),
             holes: Vec::new(),
         }
@@ -267,10 +278,10 @@ impl Scene {
     pub fn name(&self) -> String {
         match &self.around {
             Around::Land(land) => {
-                let what = if self.kind == Kind::Roam {
-                    "place"
-                } else {
-                    "course"
+                let what = match self.kind {
+                    Kind::Roam => "place",
+                    Kind::Ship => "shore",
+                    _ => "course",
                 };
                 format!("{what} {}  ·  {}", self.seed, Biome::name(land.site.biome))
             }
@@ -306,7 +317,7 @@ impl Scene {
                 }
                 // Not both at once, so that this one is done sooner.
                 if self.next.is_none() && !whole && game.ready && self.kind == Kind::World {
-                    self.next = Some(Growing::new(self.seed.wrapping_add(1)));
+                    self.next = Some(Growing::new(self.kind, self.seed.wrapping_add(1)));
                 }
                 renderer.set_loose_triangles(&moving, origin + around);
             }

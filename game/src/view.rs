@@ -186,6 +186,14 @@ impl Eye {
         if game.roams() {
             let speeds = (0..MOST).filter_map(|i| game.marble(i));
             points.extend(speeds.map(|m| m.place + m.speed * 0.6 * near));
+            // All of the ship, if anyone is on it.
+            if let (Some(ship), Some(ride)) = (&game.ship, game.ride()) {
+                let on = |m: &Marble| ship.is_over(ride.own(m.place));
+                if (0..MOST).filter_map(|i| game.marble(i)).any(on) || game.in_sight().is_empty() {
+                    let (place, turn) = ride.between(game.part());
+                    points.extend(ship.corners().map(|c| place + turn * c));
+                }
+            }
         } else {
             let first = points.iter().map(|p| progress(*p)).fold(0.0, f32::max);
             let middle = game.middle();
@@ -402,6 +410,20 @@ pub fn moving(game: &Game) -> (Vec<Vertex>, DVec3) {
             false => drawing.shadow(&game.course, pose.0),
         }
         drawing.ball(pose, [color, band]);
+    }
+    if let (Some(ship), Some(ride)) = (&game.ship, game.ride()) {
+        let (place, turn) = ride.between(part);
+        for look in ship.looks() {
+            let from = drawing.all.len();
+            let middle = place + turn * look.middle;
+            drawing.block(middle, look.half, turn * look.turn, look.color);
+            if look.glows {
+                // Without a normal it is not in any shade.
+                drawing.all[from..]
+                    .iter_mut()
+                    .for_each(|v| v.normal = [0; 4]);
+            }
+        }
     }
     if game.gate_closed() {
         let (middle, half) = gate(&game.course);

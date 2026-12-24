@@ -2,6 +2,7 @@
 
 use atom_game::{
     play::{DASH_PAUSE, Game, MOST, Phase, State},
+    ship::Post,
     view::COLORS,
 };
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
@@ -104,6 +105,8 @@ pub fn draw(
             _ if hands.holders[i] == Some(Holder::Lost) => "gamepad lost".into(),
             State::Home(place) => format!("{} in the goal", ordinal(place)),
             State::Away(_) => "coming back".into(),
+            State::Rolling(_) if player.post == Some(Post::Helm) => "steers the ship".into(),
+            State::Rolling(_) if player.post.is_some() => "treads the wheel".into(),
             State::Rolling(_) if player.bot => "bot".into(),
             State::Rolling(_) => {
                 let keys = hands.holders[i].and_then(Holder::keys);
@@ -136,6 +139,19 @@ pub fn draw(
             color,
         );
     };
+    if let Some(ship) = &game.ship {
+        let at = screen.right_top() + Vec2::new(-14.0, 14.0) * unit;
+        let speed = game.ride().map_or(0.0, |r| r.speed.length());
+        let text = format!("battery {:.0} %   {speed:.1} m/s", 100.0 * ship.charge());
+        write(
+            &painter,
+            at,
+            Align2::RIGHT_TOP,
+            &text,
+            17.0 * unit,
+            Color32::WHITE,
+        );
+    }
     let gold = Color32::from_rgb(255, 214, 92);
     match game.phase {
         Phase::Waiting => {
@@ -164,6 +180,7 @@ pub fn draw(
         {
             title(28.0, name, 20.0, gold);
             let text = match game.ready {
+                true if game.ship.is_some() => "Your ship. Attach to the panel to steer it",
                 true => "Roll wherever you like",
                 false => "The land is growing ...",
             };
@@ -173,7 +190,10 @@ pub fn draw(
                 "camera: right stick turns it, LT and LB zoom  ·  keys: J L I K, U O, H puts it back",
                 "B adds a bot  ·  C another place  ·  R back to the start  ·  M mutes  ·  T music",
             ];
-            for (i, text) in help.into_iter().enumerate() {
+            let ship = game.ship.is_some().then_some(
+                "B, E or the key left of / attaches to the panel or the treadwheel, and lets go",
+            );
+            for (i, text) in ship.into_iter().chain(help).enumerate() {
                 title(86.0 + 20.0 * i as f32, text, 15.0, Color32::from_gray(225));
             }
         }

@@ -9,6 +9,7 @@ pub mod levels;
 pub mod music;
 pub mod place;
 pub mod play;
+pub mod ship;
 pub mod sim;
 pub mod soil;
 pub mod sound;
