@@ -19,9 +19,13 @@ pub const ICE: u16 = 7;
 pub const REDROCK: u16 = 8;
 pub const BASALT: u16 = 9;
 pub const LAVA: u16 = 10;
+/// Of trees, which have their own colours.
+pub const WOOD: u16 = 11;
+pub const LEAVES: u16 = 12;
+pub const BOULDER: u16 = 13;
 
 /// Demo material table.
-pub const PALETTE: [[u8; 3]; 11] = [
+pub const PALETTE: [[u8; 3]; 14] = [
     [226, 170, 62],
     [122, 124, 130],
     [118, 84, 54],
@@ -33,6 +37,9 @@ pub const PALETTE: [[u8; 3]; 11] = [
     [172, 92, 56],
     [66, 60, 62],
     [255, 116, 32],
+    [104, 80, 58],
+    [88, 138, 54],
+    [128, 128, 128],
 ];
 
 /// A tree cell is this many levels coarser than the finest voxels.

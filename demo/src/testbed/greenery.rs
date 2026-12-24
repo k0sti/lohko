@@ -7,7 +7,7 @@ use crate::{
     grow::recipe::Recipe,
     plants::{
         DETAILS, Species, VARIANTS,
-        models::{Forms, HABITS, Models},
+        models::{Forms, HABITS, Habit, Models},
     },
 };
 
@@ -36,55 +36,58 @@ fn measured(library: &Library, species: Species, variant: usize) -> Vec<(u32, f3
     measure.collect()
 }
 
+/// Those that are drawn as instances.
+fn blades() -> impl Iterator<Item = &'static Habit> {
+    HABITS.iter().filter(|h| !h.species.is_ground())
+}
+
 pub fn models() -> Outcome {
-    let mut said = String::new();
-    for smooth in [true, false] {
-        let library = all(&mut Models::new(&Forms::default(), smooth))?;
-        let reach = library.vertices.iter().map(|v| {
-            let [x, y, z] = v.position;
-            (x * x + y * y + z * z).sqrt()
-        });
-        ensure!(reach.fold(0.0, f32::max) <= library.tallest * 1.001);
-        for habit in &HABITS {
-            for variant in 0..VARIANTS {
-                let details = measured(&library, habit.species, variant);
-                let name = habit.name;
+    let library = all(&mut Models::new(&Forms::default()))?;
+    let reach = library.vertices.iter().map(|v| {
+        let [x, y, z] = v.position;
+        (x * x + y * y + z * z).sqrt()
+    });
+    ensure!(reach.fold(0.0, f32::max) <= library.tallest * 1.001);
+    for habit in &HABITS {
+        for variant in 0..VARIANTS {
+            let details = measured(&library, habit.species, variant);
+            let name = habit.name;
+            if habit.species.is_ground() {
+                ensure!(details.iter().all(|d| d.0 == 0), "{name} is a model");
+                continue;
+            }
+            ensure!(
+                details.windows(2).all(|w| w[1].0 <= w[0].0) && details[3].0 > 0,
+                "{name}: {details:?}"
+            );
+            ensure!(details[3].0 <= 50, "{name} from afar: {details:?}");
+            for (_, low, high) in &details {
+                // Flowers have their heads on top.
                 ensure!(
-                    details.windows(2).all(|w| w[1].0 <= w[0].0) && details[3].0 > 0,
+                    (high / habit.height - 1.0).abs() < 0.2,
                     "{name}: {details:?}"
                 );
-                ensure!(details[3].0 <= 50, "{name} from afar: {details:?}");
-                for (_, low, high) in &details {
-                    // Coarse cells round heights off.
-                    ensure!(
-                        (high / habit.height - 1.0).abs() < 0.2,
-                        "{name}: {details:?}"
-                    );
-                    ensure!(*low < 0.0, "{name} floats: {details:?}");
-                }
+                ensure!(*low < 0.0, "{name} floats: {details:?}");
             }
         }
-        let oak = measured(&library, Species::Oak, 0);
-        let counts: Vec<_> = oak.iter().map(|d| d.0).collect();
-        if smooth {
-            said = format!("an oak has {counts:?} triangles");
-        }
     }
-    Ok(said)
+    let tuft = measured(&library, Species::Tuft, 0);
+    let counts: Vec<_> = tuft.iter().map(|d| d.0).collect();
+    Ok(format!("a tuft has {counts:?} triangles"))
 }
 
 pub fn choice() -> Outcome {
     let mut forms = Forms::default();
-    let mut models = Models::new(&forms, true);
+    let mut models = Models::new(&forms);
     let before = all(&mut models)?;
-    forms.read("oak:artificial:1777")?;
-    models.want(&forms, true);
-    // Only the oaks are made again.
+    forms.read("fern:artificial:1777")?;
+    models.want(&forms);
+    // Only the ferns are made again.
     equal!(models.missing(), VARIANTS);
     let after = all(&mut models)?;
     let same = |s| (0..VARIANTS).all(|v| measured(&before, s, v) == measured(&after, s, v));
-    ensure!(!same(Species::Oak) && same(Species::Birch) && same(Species::Tuft));
-    equal!(forms.get("oak")?.text(), "artificial:1777");
+    ensure!(!same(Species::Fern) && same(Species::Reed) && same(Species::Tuft));
+    equal!(forms.get("fern")?.text(), "artificial:1777");
     ensure!(forms.read("elm:tree:1").is_err() && forms.read("oak:elm:1").is_err());
     // Any form may stand for any plant, also one that has not grown.
     for (seed, like) in ["table", "artificial", "branching", "grass", "bush"]
@@ -92,11 +95,11 @@ pub fn choice() -> Outcome {
         .enumerate()
     {
         let mut recipe = Recipe::drawn(like, seed as u32).ok_or(like)?;
-        for habit in &HABITS {
+        for habit in blades() {
             recipe.steps = seed as _;
             forms.set(habit.name, recipe)?;
         }
-        models.want(&forms, seed % 2 == 0);
+        models.want(&forms);
         let library = all(&mut models)?;
         ensure!(
             library
@@ -106,5 +109,5 @@ pub fn choice() -> Outcome {
         );
         ensure!(library.tallest < 100.0, "{like}: {} m", library.tallest);
     }
-    Ok("an oak of crystals leaves the others as they are".into())
+    Ok("a fern of crystals leaves the others as they are".into())
 }

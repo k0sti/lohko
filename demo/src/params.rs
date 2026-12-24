@@ -209,7 +209,7 @@ pub const TABLE: [Info; COUNT] = [
     info((Grass, "grass"), OBJECTS, ("Grass density", "Times the usual number, flowers included."), [0.0, 4.0, 0.1, 1.0]),
     info((GrassSize, "grass-size"), OBJECTS, ("Grass size", "Times the usual size."), [0.25, 4.0, 0.05, 1.0]),
     info((ObjectRange, "object-range"), OBJECTS, ("View distance", "Each step doubles or halves how far objects show."), [-3.0, 2.0, 1.0, 0.0]),
-    info((ObjectDetail, "object-detail"), OBJECTS, ("Polygons", "Steps to finer or coarser models; there are four."), [-3.0, 3.0, 1.0, 0.0]),
+    info((ObjectDetail, "object-detail"), OBJECTS, ("Polygons", "Steps to finer or coarser models of grass, flowers, ferns and reeds; there are four."), [-3.0, 3.0, 1.0, 0.0]),
 ];
 
 /// Bars of the terrain spectrum. Bar `i` is for waves of 2^i to 2^(i+1) metres,

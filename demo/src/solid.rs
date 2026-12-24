@@ -1,36 +1,23 @@
 //! What is solid in the demo's worlds, for [`atom_physics`], and the look of what is
 //! thrown into them.
 
-use std::collections::HashMap;
-
 use atom_physics::{Ground, Loose, Shape, Solid};
 use atom_render::{
     chunk::Mesher,
-    mesh::{Mesh, Plant, Vertex},
+    mesh::{Mesh, Vertex},
     stored::Stored,
     stream::{Key, Source, lod_size},
 };
 use glam::{Vec3, Vec3Swizzles};
 
 use crate::{
-    grow::recipe::Recipe,
-    plants::{
-        self, Species, circle,
-        models::{Forms, HABITS, rock, trunk},
-    },
+    plants::{self, circle},
     world::Land,
 };
 
-/// Trunks end at this share of the plant's height, where leaves hide it. One walks and
-/// throws through leaves.
-const TRUNK: f32 = 0.45;
-
-/// The huge world at its finest: what is drawn near the camera.
+/// The huge world at its finest: what is drawn near the camera, but not leaves.
 pub struct Huge<'a> {
     pub land: &'a mut Land,
-    pub plants: &'a mut Trunks,
-    /// Are there plants?
-    pub grown: bool,
 }
 
 /// A world from a file.
@@ -61,10 +48,8 @@ impl Ground for Huge<'_> {
 
     fn load(&mut self, chunk: [i32; 3]) -> Option<Solid> {
         let mesh = self.land.near(key(self.land.finest(), chunk)?)?;
-        let plants = mesh.plants.iter().filter(|_| self.grown);
         Some(Solid {
             triangles: surface(&mesh, self.size()),
-            fixed: plants.filter_map(|p| self.plants.solid(p)).collect(),
         })
     }
 }
@@ -79,61 +64,7 @@ impl Ground for File<'_> {
         let mesh = self.stored.load(key, &mut Mesher::default()).mesh?;
         Some(Solid {
             triangles: surface(&mesh, self.size()),
-            fixed: Vec::new(),
         })
-    }
-}
-
-/// How thick the trunks of the plants are, worked out when one is first met.
-#[derive(Default)]
-pub struct Trunks {
-    forms: Forms,
-    /// Radius in metres of each individual, by its form.
-    known: HashMap<(usize, usize), f32>,
-}
-
-impl Trunks {
-    pub fn new(forms: &Forms) -> Self {
-        Self {
-            forms: *forms,
-            known: HashMap::new(),
-        }
-    }
-
-    /// The solid part of a plant, if it has one, and where its middle is.
-    fn solid(&mut self, plant: &Plant) -> Option<([f32; 3], Shape)> {
-        let (species, variant) = plants::who(plant.model);
-        let i = plant.instance;
-        let [x, y, z] = i.position;
-        if species == Species::Rock {
-            let [cos, sin] = i.turn;
-            let [mesh, ..] = rock(variant);
-            let points = mesh.vertices.iter().map(|v| {
-                let [x, y, z] = v.position;
-                let [x, y, z] = [x * i.width, y * i.height, z * i.width];
-                [cos * x - sin * z, y, sin * x + cos * z]
-            });
-            return Some((i.position, Shape::Hull(points.collect())));
-        }
-        let habit = HABITS.iter().position(|h| h.species == species)?;
-        let share = match species {
-            Species::Cactus => 0.9,
-            Species::Shrub | Species::Fern | Species::Reed => return None,
-            Species::Tuft | Species::Flower => return None,
-            _ => TRUNK,
-        };
-        let forms = &self.forms;
-        let radius = *self.known.entry((habit, variant)).or_insert_with(|| {
-            let recipe: Recipe = forms.individual(habit, variant);
-            trunk(&recipe, &HABITS[habit])
-        });
-        if radius <= 0.0 {
-            return None;
-        }
-        // Its foot goes into the ground, which may slope.
-        let half = HABITS[habit].height * i.height * share / 2.0 + 0.5;
-        let radius = radius * i.width;
-        Some(([x, y + half - 1.0, z], Shape::Post(half, radius)))
     }
 }
 
@@ -219,8 +150,6 @@ pub fn draw(thing: &Loose, at: Vec3, into: &mut Vec<Vertex>) {
                 }
             }
         }
-        // Only what is fixed has this shape, and the renderer draws that.
-        Shape::Hull(_) => {}
     }
 }
 

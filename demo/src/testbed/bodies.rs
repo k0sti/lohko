@@ -7,15 +7,15 @@ use super::{Outcome, Random, ground, world::stored};
 use crate::{
     landscape::START,
     plants::models::Forms,
-    solid::{Huge, Trunks, nth},
+    solid::{Huge, nth},
     terrain::SEA_METRES,
     world::World,
 };
 
-/// A level floor at height 0, with the posts and boxes given.
+/// A level floor at height 0, perhaps with a wall across it.
 #[derive(Default)]
 struct Floor {
-    fixed: Vec<(DVec3, Shape)>,
+    wall: Option<f32>,
     loaded: usize,
 }
 
@@ -26,43 +26,40 @@ impl Ground for Floor {
 
     fn load(&mut self, chunk: [i32; 3]) -> Option<Solid> {
         self.loaded += 1;
-        let low = DVec3::from_array(chunk.map(|c| c as f64 * 8.0));
         let [a, b, c, d] =
             [[0.0, 0.0], [0.0, 8.0], [8.0, 8.0], [8.0, 0.0]].map(|[x, z]| [x, 0.0, z]);
-        let inside = |p: DVec3| (p - low).min_element() >= 0.0 && (p - low).max_element() < 8.0;
-        let fixed = self.fixed.iter().filter(|(p, _)| inside(*p));
-        Some(Solid {
-            triangles: if chunk[1] == 0 {
-                vec![[a, b, c], [a, c, d]]
-            } else {
-                Vec::new()
-            },
-            fixed: fixed
-                .map(|(p, s)| ((*p - low).as_vec3().to_array(), s.clone()))
-                .collect(),
-        })
+        let mut triangles = Vec::new();
+        if chunk[1] == 0 {
+            triangles.extend([[a, b, c], [a, c, d]]);
+            // Seen from where x is less.
+            let x = self.wall.map(|x| x - chunk[0] as f32 * 8.0);
+            if let Some(x) = x.filter(|x| (0.0..8.0).contains(x)) {
+                let [a, b, c, d] =
+                    [[0.0, 0.0], [0.0, 8.0], [4.0, 8.0], [4.0, 0.0]].map(|[y, z]| [x, y, z]);
+                triangles.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        Some(Solid { triangles })
     }
 }
 
 /// The huge world, for as long as it is needed.
 struct Place {
     world: World,
-    trunks: Trunks,
 }
 
 impl Place {
-    fn new(changes: &str) -> Self {
+    /// Bare ground, or with trees.
+    fn new(changes: &str, grown: bool) -> Self {
+        let forms = Forms::default();
         Self {
-            world: World::new(&ground::world(changes)),
-            trunks: Trunks::new(&Forms::default()),
+            world: World::grown(&ground::world(changes), grown.then_some(&forms)),
         }
     }
 
-    fn ground(&mut self, grown: bool) -> Huge<'_> {
+    fn ground(&mut self) -> Huge<'_> {
         Huge {
             land: &mut self.world.land,
-            plants: &mut self.trunks,
-            grown,
         }
     }
 
@@ -164,7 +161,7 @@ pub fn falling() -> Outcome {
         "mountains=2.5 red-rock=3",
         "size=1 subdivisions=0",
     ] {
-        let mut place = Place::new(changes);
+        let mut place = Place::new(changes, true);
         for _ in 0..3 {
             let [x, z] = START.map(|c| c + random.below(1 << 16) as f64);
             let top = place.top(x, z);
@@ -175,9 +172,9 @@ pub fn falling() -> Outcome {
                 let speed = Vec3::Y * if i % 3 == 0 { -60.0 } else { 0.0 };
                 physics.throw(nth(i), top + by, speed);
             }
-            wait(&mut physics, &mut place.ground(true), 15);
+            wait(&mut physics, &mut place.ground(), 15);
             let before = places(&physics);
-            wait(&mut physics, &mut place.ground(true), 1);
+            wait(&mut physics, &mut place.ground(), 1);
             for (i, now) in places(&physics).into_iter().enumerate() {
                 // Deep in it is through it. Cells are up to a metre.
                 let floor = place.floor(now + DVec3::Y * 1.5);
@@ -251,7 +248,7 @@ pub fn far() -> Outcome {
 pub fn pushing() -> Outcome {
     let mut physics = Physics::new(DVec3::ZERO);
     let mut floor = Floor {
-        fixed: vec![(DVec3::new(9.0, 2.0, 2.0), Shape::Post(2.0, 0.3))],
+        wall: Some(9.0),
         ..Floor::default()
     };
     let walk = |physics: &mut Physics, floor: &mut Floor, wish: Vec3, steps: usize| {
@@ -264,53 +261,50 @@ pub fn pushing() -> Outcome {
     walk(&mut physics, &mut floor, Vec3::X * 4.5, 120);
     let pushed = places(&physics)[0].x - 4.0;
     ensure!(pushed > 1.0, "the crate moved {pushed} m");
-    // A trunk does not.
+    // A wall does not.
     physics.clear();
     physics.stand(&mut floor, Some(DVec3::new(5.0, 0.0, 2.0)));
     let feet = walk(&mut physics, &mut floor, Vec3::X * 4.5, 180);
-    ensure!((8.2..8.6).contains(&feet.x), "at {feet}, with a trunk at 9");
+    ensure!((8.5..8.8).contains(&feet.x), "at {feet}, with a wall at 9");
     // And one can stand on a crate.
     physics.throw(CRATE, DVec3::new(2.0, 0.4, 9.0), Vec3::ZERO);
     physics.stand(&mut floor, Some(DVec3::new(2.0, 0.8, 9.0)));
     let feet = walk(&mut physics, &mut floor, Vec3::ZERO, 60);
     ensure!((feet.y - 0.8).abs() < 0.05 && physics.stands(), "{feet}");
-    Ok(format!("a crate is pushed {pushed:.1} m, a trunk is not"))
+    Ok(format!("a crate is pushed {pushed:.1} m, a wall is not"))
 }
 
+/// Walk east over the same ground with and without trees: only trunks stop one.
 pub fn trunks() -> Outcome {
-    let mut place = Place::new("size=1");
-    let (mut posts, mut hulls, mut widest) = (0, 0, 0.0f32);
-    let at = place.top(2_193_000.0, 2_152_000.0);
-    let mut ground = place.ground(true);
-    let size = ground.size();
-    let middle = (at / size).floor().as_ivec3();
-    for x in -6..6 {
-        for z in -6..6 {
-            for y in -4..4 {
-                let chunk = [middle.x + x, middle.y + y, middle.z + z];
-                for (_, shape) in ground.load(chunk).into_iter().flat_map(|s| s.fixed) {
-                    match shape {
-                        Shape::Post(half, radius) => {
-                            ensure!(half > radius && radius > 0.02, "{half} by {radius}");
-                            widest = widest.max(radius);
-                            posts += 1;
-                        }
-                        _ => hulls += 1,
-                    }
-                }
+    let start = [2_193_000.0, 2_152_000.0];
+    let (mut stopped, mut free) = (0, 0);
+    let mut places = [Place::new("size=1", true), Place::new("size=1", false)];
+    for i in 0..12 {
+        let [x, z] = [start[0], start[1] + 3.0 * i as f64];
+        let [x, z] = places[0].world.land.clearing([x, z]);
+        let mut went = [0.0; 2];
+        for (place, went) in places.iter_mut().zip(&mut went) {
+            let from = place.top(x, z);
+            let mut physics = Physics::new(from);
+            physics.stand(&mut place.ground(), Some(from));
+            for _ in 0..600 {
+                physics.step(&mut place.ground(), Vec3::X * 4.5);
             }
+            let feet = physics.feet().ok_or("nobody there")?;
+            let floor = place.floor(feet + DVec3::Y * 0.5);
+            ensure!(feet.y > floor - 0.8, "{feet} is under {floor}");
+            *went = feet.x - from.x;
+        }
+        ensure!(went[1] > 40.0, "{went:?} m on bare ground");
+        if went[0] < went[1] - 3.0 {
+            stopped += 1;
+        } else {
+            free += 1;
         }
     }
-    ensure!(
-        posts > 10 && widest < 2.0,
-        "{posts} trunks, up to {widest} m"
-    );
-    let none = |s: Solid| s.fixed.is_empty();
-    let chunk = middle.to_array();
-    ensure!(place.ground(false).load(chunk).is_none_or(none));
+    ensure!(stopped > 2, "{stopped} stopped, {free} not");
     Ok(format!(
-        "{posts} trunks up to {:.1} m thick and {hulls} rocks",
-        widest * 2.0
+        "of 12 who walk through a jungle, trees stop or slow {stopped}"
     ))
 }
 
@@ -345,12 +339,12 @@ pub fn walking() -> Outcome {
     let mut far = 0.0f64;
     let level = DVec3::new(1.0, 0.0, 1.0);
     for changes in ["", "size=1", "y=1"] {
-        let mut place = Place::new(changes);
+        let mut place = Place::new(changes, false);
         for _ in 0..8 {
             let [x, z] = START.map(|c| c + random.below(1 << 16) as f64);
             let start = place.top(x, z);
             let mut physics = Physics::new(start);
-            physics.stand(&mut place.ground(false), Some(start));
+            physics.stand(&mut place.ground(), Some(start));
             let mut feet = physics.feet().ok_or("nobody there")?;
             // On a circle, without functions that machines round differently.
             let t = random.below(200) as f32 / 100.0 - 1.0;
@@ -359,7 +353,7 @@ pub fn walking() -> Outcome {
             let (start, mut steady) = (feet, 0);
             for step in 0..300 {
                 let up = (step % 90 == 0) as i32 as f32;
-                physics.step(&mut place.ground(false), turn * 4.5 + Vec3::Y * up);
+                physics.step(&mut place.ground(), turn * 4.5 + Vec3::Y * up);
                 let now = physics.feet().unwrap();
                 // Feet are round and the surface is smooth, so a little is as it should be.
                 let floor = place.floor(now + DVec3::Y * 0.5);
@@ -377,7 +371,7 @@ pub fn walking() -> Outcome {
     ensure!((22.0..22.7).contains(&far), "{far} m");
 
     // Straight at cliffs.
-    let mut place = Place::new("mountains=2.5 red-rock=3");
+    let mut place = Place::new("mountains=2.5 red-rock=3", false);
     let (mut cliffs, mut tries) = (0, 0);
     while cliffs < 10 {
         tries += 1;
@@ -391,10 +385,10 @@ pub fn walking() -> Outcome {
         }
         let start = place.top(x, z);
         let mut physics = Physics::new(start);
-        physics.stand(&mut place.ground(false), Some(start));
+        physics.stand(&mut place.ground(), Some(start));
         let mut way = vec![start];
         for step in 0..600 {
-            physics.step(&mut place.ground(false), Vec3::Z * -4.5);
+            physics.step(&mut place.ground(), Vec3::Z * -4.5);
             let feet = physics.feet().unwrap();
             way.push(feet);
             // One may slide along it, but in half a second not get up more than a slope.

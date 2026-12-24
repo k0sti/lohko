@@ -44,10 +44,6 @@ pub enum Order {
         triangles: Vec<[[f32; 3]; 3]>,
         at: [f32; 3],
     },
-    Fixed {
-        shape: Shape,
-        at: [f32; 3],
-    },
     Loose {
         shape: Shape,
         at: [f32; 3],
@@ -56,9 +52,7 @@ pub enum Order {
         spin: [f32; 3],
     },
     /// On the ground near these feet.
-    Walker {
-        feet: [f32; 3],
-    },
+    Walker { feet: [f32; 3] },
     /// Just as before.
     Moved(Walker, State),
 }
@@ -286,12 +280,6 @@ fn collider(shape: &Shape) -> Result<(ColliderBuilder, f32), String> {
             ColliderBuilder::cylinder(*half, *radius),
             (half * half + radius * radius).sqrt(),
         ),
-        Shape::Hull(points) => {
-            let points: Vec<_> = points.iter().map(|p| Vector::from_array(*p)).collect();
-            let reach = points.iter().fold(0.0f32, |r, p| r.max(p.length()));
-            let hull = ColliderBuilder::convex_hull(&points).ok_or("points without a volume")?;
-            (hull, reach)
-        }
     })
 }
 
@@ -317,9 +305,6 @@ impl System for Bodies {
         match order {
             Order::Surface { triangles, at } => {
                 api.create_body(id, fixed(at), surface(&triangles)?.friction(0.8))?;
-            }
-            Order::Fixed { shape, at } => {
-                api.create_body(id, fixed(at), collider(&shape)?.0.friction(0.8))?;
             }
             Order::Loose {
                 shape,

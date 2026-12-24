@@ -212,20 +212,23 @@ pub const SCREENS: &[Screen] = &[
     },
     Screen {
         title: "Plants",
-        text: "Fifteen kinds of trees, bushes, grass and flowers are grown by the automaton of the next page, and there are rocks. They stand on the ground but are not cells. \
-            Far away fewer and larger ones stand for the rest, and beyond 6 km forests only colour the ground.\n\
+        text: "Fifteen kinds of trees, bushes, grass and flowers are grown by the automaton of the next page, and there are rocks. Trees, bushes, cacti and rocks are cells of the ground, as large as those of the ground around them. \
+            Ferns, reeds, grass and flowers are thinner than cells, and are drawn on the ground as many copies of a few models.\n\
+            Far away fewer and larger trees stand for the rest, and beyond 6 km forests only colour the ground.\n\
             Each kind can be grown from another form: see *Plants grown from* in the panel, or *Plant as* in the form scene.",
         views: &[
             ("Over a jungle", "size=1 look=2193000,2152000,45,0.6,-0.12"),
-            ("Large trees and high grass", "size=1 subdivisions=3 tree-size=2 grass=4 look=2193000,2152000,20,0.6,-0.2"),
+            ("Among the trees, with the edges of cells", "size=1 look=2193000,2152000,2,0.6,0.05 edges"),
+            ("Large trees and high grass", "size=1 subdivisions=3 tree-size=2 grass=4 look=2193000,2152000,3,0.6,0.1"),
             ("Another world, warmer and wetter", "size=1 seed=7 land=0.2 temperature=0.2 moisture=0.2 object-range=1 object-detail=-1 subdivisions=0 trees=3 look=2300000,2100000,40,0.6,-0.2"),
             ("The jungle, but of crystals", "size=1 plant=jungle-tree:artificial:1777 look=2193000,2152000,45,0.6,-0.12"),
         ],
         checks: &[
             check("Plants stand on the ground, and those seen from afar are still there up close.", ground::plants_stay),
+            check("Trees are the same cells on both sides of a chunk's edge, and as large in coarse cells as in fine ones.", ground::tree_cells),
             check("Density and size do as they say.", ground::plant_settings),
-            check("Each kind is grown in four details, each lighter than the last, as tall as it should be and with its foot in the ground.", greenery::models),
-            check("Any form can stand for any plant, and only that one is made again.", greenery::choice),
+            check("Ferns, reeds, grass and flowers are grown in four details, each lighter than the last, as tall as it should be and with its foot in the ground.", greenery::models),
+            check("Any form can stand for any plant, and only that model is made again.", greenery::choice),
         ],
     },
     Screen {
@@ -250,7 +253,7 @@ pub const SCREENS: &[Screen] = &[
     Screen {
         title: "Things that fall",
         text: "B throws a crate, a ball or a barrel, and X takes them all away. In the cube view they drop from above. On foot you push them, and can stand on them.\n\
-            Holodeck's simulation moves them, 60 steps a second, the same on every machine. The world stays an octree: only the surface of the finest chunks near what moves is made solid, with trunks and rocks, and let go again. \
+            Holodeck's simulation moves them, 60 steps a second, the same on every machine. The world stays an octree: only the surface of the finest chunks near what moves is made solid, trees and rocks included, and let go again. \
             Leaves are not solid, and water is as hard as ground.\n\
             The simulation counts from a place near you, which moves along, so it is as exact anywhere in the 4,194 km.",
         views: &[
@@ -263,8 +266,8 @@ pub const SCREENS: &[Screen] = &[
             check("Crates stay stacked, and balls roll over the edges of chunks.", bodies::stacks),
             check("Nothing falls through the ground, however fast.", bodies::falling),
             check("Things land in worlds from files.", bodies::files),
-            check("Trees have solid trunks, unless plants are hidden.", bodies::trunks),
-            check("One pushes crates and stands on them, and trunks stop one.", bodies::pushing),
+            check("Trees stop those who walk, unless there are none.", bodies::trunks),
+            check("One pushes crates and stands on them, and walls stop one.", bodies::pushing),
             check("Going far changes nothing, and keeps only the ground nearby.", bodies::far),
             check("Feet stay on the ground, cliffs stop them, and jumps come down.", bodies::walking),
         ],
