@@ -273,7 +273,7 @@ const BEFORE: f32 = 4.0;
 /// As the shaders want them, for a camera at `base` and so many pixels up.
 type Holes = [f32; 4 * HOLES];
 
-fn holes(chunks: &Chunks, matrix: Mat4, (width, height): (i32, i32)) -> Holes {
+fn holes(chunks: &Chunks, matrix: Mat4, [left, low, width, height]: [i32; 4]) -> Holes {
     let mut all = [0.0; 4 * HOLES];
     let base = chunk_base(chunks.eye);
     let up = matrix.row(1).truncate().length();
@@ -283,8 +283,8 @@ fn holes(chunks: &Chunks, matrix: Mat4, (width, height): (i32, i32)) -> Holes {
             let pixels = |v: f32, size: i32| (v / at.w + 1.0) / 2.0 * size as f32;
             let wide = radius * up / at.w / 2.0 * height as f32;
             *to = [
-                pixels(at.x, width),
-                pixels(at.y, height),
+                left as f32 + pixels(at.x, width),
+                low as f32 + pixels(at.y, height),
                 wide,
                 at.w - BEFORE,
             ];
@@ -540,10 +540,18 @@ impl Renderer {
 
     /// Draw to the bound framebuffer. Uncovered pixels get `alpha`.
     pub fn draw(&self, pass: &Pass, (width, height): (i32, i32), alpha: f32) -> Drawn {
+        self.draw_at(pass, [0, 0, width, height], alpha)
+    }
+
+    /// In a part of the picture: its left and lower side, width and height.
+    pub fn draw_at(&self, pass: &Pass, part: [i32; 4], alpha: f32) -> Drawn {
         let gl = &self.gl;
+        let [left, low, width, height] = part;
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            gl.viewport(0, 0, width, height);
+            gl.viewport(left, low, width, height);
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(left, low, width, height);
             gl.clear_color(SKY[0], SKY[1], SKY[2], alpha);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
             // The debug panel leaves it on.
@@ -563,7 +571,7 @@ impl Renderer {
 
             let mut drawn = Drawn::default();
             if let Some(chunks) = &pass.chunks {
-                drawn = self.draw_chunks(matrix, chunks, holes(chunks, matrix, (width, height)));
+                drawn = self.draw_chunks(matrix, chunks, holes(chunks, matrix, part));
             } else {
                 gl.uniform_4_f32(self.program.placement.as_ref(), 0.0, 0.0, 0.0, 1.0);
                 gl.bind_vertex_array(Some(self.triangles.0));
@@ -575,6 +583,7 @@ impl Renderer {
                 }
             }
             gl.bind_vertex_array(None);
+            gl.disable(glow::SCISSOR_TEST);
             drawn
         }
     }

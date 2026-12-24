@@ -5,7 +5,10 @@
 //! makes the single sounds, and [`sound`] puts together what is heard.
 
 pub mod course;
+pub mod crew;
 pub mod levels;
+pub mod lode;
+pub mod menu;
 pub mod music;
 pub mod place;
 pub mod play;
@@ -13,5 +16,6 @@ pub mod ship;
 pub mod sim;
 pub mod soil;
 pub mod sound;
+pub mod split;
 pub mod synth;
 pub mod view;

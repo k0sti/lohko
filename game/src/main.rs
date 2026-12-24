@@ -31,8 +31,10 @@ mod native {
     use atom_demo::now_ms;
     use atom_game::{
         play::{Control, Game, MOST, Phase},
+        ship::Ship,
         sim::STEP,
         sound::{self, Mixer},
+        split::{self, Views},
         synth::RATE,
         view::Eye,
     };
@@ -66,12 +68,17 @@ mod native {
         speaker::Speaker,
     };
 
+    /// Seconds between two savings of the ship.
+    const SAVES: f32 = 60.0;
+
     const HELP: &str = "\
 A marble race for up to six on one screen.
 
   --world             courses in the hills, woods and deserts of a big world
   --roam              no race: roll through that world wherever you like
   --ship              no race: live on a ship, steer it over the sea and go ashore
+  --new               with --ship: begin another ship, and keep the old one in ship.old
+  --rich              with --ship: know and have everything, to try things out; not saved
   --classic           the course that is always the same
   --seed N            begin with this course; every race has the next one
   --bots N            begin with N players that play by themselves
@@ -86,12 +93,17 @@ The camera has all marbles in sight. The right stick turns it and moves it up an
 in and LB out, and pressing the right stick puts it back. Keys: J L turn, I K up and down,
 U O zoom, H back.
 Gamepads: A joins. The left stick or D-pad rolls, A hops, X, RB or RT dashes. Menu starts, and
-View leaves. On the ship B attaches to the
-panel or the treadwheel, and B or A lets go.
+View leaves.
+On the ship B attaches to the panel or the treadwheel and lets go. Ashore it digs what lies in
+heaps, and coming aboard unloads it. Y opens the menu: make things, build on the ship, change the
+chassis, sail elsewhere. In it the stick chooses, A does it and B closes. While building, the
+stick moves the part, X changes its height, A puts it there and B goes back. With thrusters, A
+and X at the panel rise and sink. The ship is saved every minute and at the end.
 Two can play on the keyboard, and join with any of their keys:
-  WASD roll, Space hops, left Shift dashes, E attaches, Q leaves
+  WASD roll, Space hops, left Shift dashes, E attaches or digs,
+       Tab opens the menu, Q leaves
   arrows roll, right Ctrl or the key left of right Shift hops, right Shift dashes,
-  the key left of that attaches, Backspace leaves
+  the key left of that attaches or digs, the one before it opens the menu, Backspace leaves
 Enter starts, B adds a bot and N takes one away, C goes to another course, R starts over,
 M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
 
@@ -105,6 +117,8 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
         wav: Option<PathBuf>,
         mute: bool,
         no_music: bool,
+        new: bool,
+        rich: bool,
         after: Option<f32>,
     }
 
@@ -124,6 +138,8 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
                     "--fullscreen" => options.fullscreen = true,
                     "--screenshot" => options.screenshot = Some(value()?.into()),
                     "--wav" => options.wav = Some(value()?.into()),
+                    "--new" => options.new = true,
+                    "--rich" => options.rich = true,
                     "--mute" => options.mute = true,
                     "--no-music" => options.no_music = true,
                     "--after" => options.after = Some(value()?.parse()?),
@@ -146,6 +162,29 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
             let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
             since.map_or(1, |t| (t.as_secs() % 10_000) as u32)
         });
+        // Pictures and trials leave the ship of the players alone.
+        let keeps = options.kind == Kind::Ship
+            && !options.rich
+            && options.screenshot.is_none()
+            && options.wav.is_none();
+        let saves = keeps.then(saved).flatten();
+        let mut seed = seed;
+        if let Some(file) = saves.as_ref().filter(|f| f.exists()) {
+            if options.new {
+                fs::rename(file, file.with_extension("old"))?;
+            } else if options.seed.is_some() {
+                return Err("there is a saved ship; begin another with --new".into());
+            } else {
+                let (at, ship) = unkeep(file)
+                    .map_err(|e| format!("{}: {e}; begin another with --new", file.display()))?;
+                (seed, game.ship) = (at, Some(ship));
+            }
+        }
+        if options.rich {
+            let mut ship = Ship::default();
+            ship.rules.grow_rich();
+            game.ship = Some(ship);
+        }
         let scene = Scene::new(options.kind, seed, &mut game);
         (0..options.bots.min(MOST)).for_each(|_| _ = game.join(true));
         if let Some(file) = &options.wav {
@@ -164,7 +203,9 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
             // A picture needs no sound.
             speaker: options.screenshot.is_none().then(speaker),
             scene,
-            eye: Eye::new(&game, 16.0 / 9.0),
+            views: Views::new(&game, 16.0 / 9.0),
+            saves,
+            unsaved: 0.0,
             game,
             hands: Hands::new(),
             options,
@@ -173,6 +214,7 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
             last_frame: now_ms(),
         };
         EventLoop::new()?.run_app(&mut shell)?;
+        shell.save();
         shell.error.map_or(Ok(()), Err)
     }
 
@@ -191,7 +233,7 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
         for _ in 0..(seconds / STEP) as u32 {
             game.step(&[Control::default(); MOST]);
             eye.follow(&game, aspect, STEP);
-            sound::hear(&mut game, &eye, aspect, &mut mixer);
+            sound::hear(&mut game, std::slice::from_ref(&eye), aspect, &mut mixer);
             mixer.fill(&mut samples);
             let whole = samples.iter().map(|v| (v * 32767.0) as i16);
             all.extend(whole.flat_map(i16::to_le_bytes));
@@ -212,6 +254,29 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
         Ok(())
     }
 
+    /// Where the ship is kept between games.
+    fn saved() -> Option<PathBuf> {
+        let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+        let data = set("XDG_DATA_HOME").map(PathBuf::from);
+        let data = data.or_else(|| Some(PathBuf::from(set("HOME")?).join(".local/share")));
+        Some(data?.join("atom-game/ship.txt"))
+    }
+
+    /// The number of its shore, and then all of the ship.
+    fn keep(file: &Path, seed: u32, ship: &Ship) -> std::io::Result<()> {
+        fs::create_dir_all(file.parent().expect("it is in a folder"))?;
+        // Never half a ship, whatever happens meanwhile.
+        let new = file.with_extension("new");
+        fs::write(&new, format!("{seed}\n{}", ship.rules.save()))?;
+        fs::rename(new, file)
+    }
+
+    fn unkeep(file: &Path) -> Result<(u32, Ship), Box<dyn Error>> {
+        let text = fs::read_to_string(file)?;
+        let (seed, ship) = text.split_once('\n').ok_or("it is empty")?;
+        Ok((seed.parse()?, Ship::loaded(ship)?))
+    }
+
     struct State {
         // Dropped in this order: GL objects before the window.
         renderer: Renderer,
@@ -226,7 +291,11 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
         options: Options,
         game: Game,
         scene: Scene,
-        eye: Eye,
+        views: Views,
+        /// Where the ship is kept, if it is.
+        saves: Option<PathBuf>,
+        /// Seconds since it was.
+        unsaved: f32,
         hands: Hands,
         speaker: Option<Speaker>,
         state: Option<State>,
@@ -298,18 +367,26 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
             let Some(state) = &mut self.state else { return };
             let size = state.window.inner_size();
             let aspect = size.width as f32 / size.height.max(1) as f32;
-            let eye = self.eye.place();
-            let matrix = self.eye.view_projection(aspect);
+            let eyes = &self.views.eyes;
             self.scene
-                .update(&mut self.game, &self.eye, whole, &mut state.renderer);
-            let pass = self.scene.pass(&self.eye, aspect);
-            let size = (size.width as i32, size.height as i32);
-            state.renderer.draw(&pass, size, 1.0);
+                .update(&mut self.game, eyes, whole, &mut state.renderer);
+            let tiles = split::tiles(eyes.len());
+            let mut views = Vec::new();
+            for (i, (eye, tile)) in eyes.iter().zip(tiles).enumerate() {
+                let aspect = aspect * tile.size.x / tile.size.y;
+                let pass = self.scene.pass(i, eye, aspect);
+                // Whole pixels, with none left out between two.
+                let whole = glam::Vec2::new(size.width as f32, size.height as f32);
+                let low = (tile.corner * whole).round();
+                let high = ((tile.corner + tile.size) * whole).round();
+                let [x, y] = low.to_array().map(|v| v as i32);
+                let [w, h] = (high - low).to_array().map(|v| v as i32);
+                state.renderer.draw_at(&pass, [x, y, w, h], 1.0);
+                views.push((tile, eye.who, eye.place(), eye.view_projection(aspect)));
+            }
             let (game, hands, name) = (&self.game, &self.hands, self.scene.name());
             state.egui.run(&state.window, |context| {
-                screen::draw(context, (game, &name), hands, |place| {
-                    matrix.project_point3(place - eye)
-                });
+                screen::draw(context, (game, &name), hands, &views);
             });
             state.egui.paint(&state.window);
         }
@@ -324,9 +401,9 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
             let focused = state.window.has_focus();
             let size = state.window.inner_size();
             let mut controls = self.hands.read(&mut self.game, focused);
-            self.eye.look(self.hands.look, &self.game, seconds);
-            for control in &mut controls {
-                control.go = self.eye.turned(control.go);
+            self.views.look(self.hands.look, &self.game, seconds);
+            for (i, control) in controls.iter_mut().enumerate() {
+                control.go = self.views.eyes[self.views.of(i)].turned(control.go);
             }
             if self.game.go(&controls, seconds) {
                 self.hands.done();
@@ -335,9 +412,21 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
             if std::mem::take(&mut self.game.again) {
                 self.change();
             }
-            self.eye.follow(&self.game, aspect, seconds);
+            if std::mem::take(&mut self.game.sails) {
+                self.sail();
+            }
+            self.unsaved += seconds;
+            if self.unsaved > SAVES {
+                self.save();
+            }
+            self.views.follow(&self.game, aspect, seconds);
             if let Some(speaker) = &self.speaker {
-                sound::hear(&mut self.game, &self.eye, aspect, &mut speaker.mixer());
+                sound::hear(
+                    &mut self.game,
+                    &self.views.eyes,
+                    aspect,
+                    &mut speaker.mixer(),
+                );
             }
             self.paint(false);
             if let Some(state) = &self.state {
@@ -352,9 +441,32 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
         fn change(&mut self) {
             let Some(state) = &mut self.state else { return };
             self.scene.next(&mut self.game, &mut state.renderer);
+            self.arrive();
+        }
+
+        /// The ship has gone to another place.
+        fn sail(&mut self) {
+            let Some(state) = &mut self.state else { return };
+            self.scene.reopen(&mut self.game, &mut state.renderer);
+            self.arrive();
+            self.save();
+        }
+
+        fn arrive(&mut self) {
+            let Some(state) = &self.state else { return };
             let size = state.window.inner_size();
             let aspect = size.width as f32 / size.height.max(1) as f32;
-            self.eye = self.eye.moved(&self.game, aspect);
+            self.views = self.views.moved(&self.game, aspect);
+        }
+
+        /// Keep the ship for the next time. The game goes on if that fails.
+        fn save(&mut self) {
+            self.unsaved = 0.0;
+            if let (Some(file), Some(ship)) = (&self.saves, &self.game.ship)
+                && let Err(error) = keep(file, self.scene.seed, ship)
+            {
+                eprintln!("The ship could not be saved to {}: {error}", file.display());
+            }
         }
 
         /// Let the bots race, and write a picture.
@@ -366,7 +478,7 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
             let aspect = size.width as f32 / size.height as f32;
             for _ in 0..(self.options.after.unwrap_or(10.0) / STEP) as u32 {
                 self.game.step(&[Control::default(); MOST]);
-                self.eye.follow(&self.game, aspect, STEP);
+                self.views.follow(&self.game, aspect, STEP);
             }
             // The fonts come with the first frame.
             self.paint(true);

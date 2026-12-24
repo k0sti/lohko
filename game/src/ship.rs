@@ -4,14 +4,20 @@
 use std::collections::{BTreeSet, HashMap};
 
 use atom_rules::{
-    game::{Ask, CELL, CHARGE, Game as Rules, LIVE, Robot, THRUST, TREADWHEEL},
+    game::{
+        Ask, CELL, CHARGE, Game as Rules, LEFT, LIVE, Moves, RIGHT, RUNS, Robot, THRUST,
+        TREADWHEEL, UP,
+    },
+    power::Cells,
     store::Id,
-    tree::Kind,
+    tree::{Kind, Model},
 };
 use glam::{Quat, Vec2, Vec3};
 
 use crate::sim::{Build, RADIUS, Ride, STEP, Thrust};
 
+/// So much of the lift goes ahead at most.
+const LEANS: f32 = 0.12;
 /// A robot reaches a panel or a wheel this far from its shell, in metres.
 const REACH: f32 = 0.7;
 /// Metres per second in the rim of a wheel that is trodden as well as can be.
@@ -45,10 +51,14 @@ pub struct Look {
 
 pub struct Ship {
     pub rules: Rules,
+    /// Metres over the sea that it wants to be, if it flies.
+    pub climb: Option<f32>,
     /// How far wheels and propellers have turned.
     turned: HashMap<Id, f32>,
     /// Boxes over the deck, by their middles and halves.
     furniture: Vec<(Vec3, Vec3)>,
+    /// Boxes of the deck itself.
+    floors: Vec<(Vec3, Vec3)>,
     /// Lowest and highest corner of the hull's lowest layer, which is the deck.
     deck: [Vec3; 2],
 }
@@ -126,23 +136,119 @@ impl Default for Ship {
     fn default() -> Self {
         let mut ship = Self {
             rules: Rules::default(),
+            climb: None,
             turned: HashMap::new(),
             furniture: Vec::new(),
+            floors: Vec::new(),
             deck: [Vec3::ZERO; 2],
         };
-        let floor: Vec<(Vec3, Vec3)> = (ship.boxes())
-            .filter(|(_, kind, _, (middle, _))| *kind == Kind::Hull && middle.y < CELL as f32)
-            .map(|(.., place)| place)
-            .collect();
-        ship.deck = [
-            floor.iter().map(|(m, h)| m - h).fold(Vec3::MAX, Vec3::min),
-            floor.iter().map(|(m, h)| m + h).fold(Vec3::MIN, Vec3::max),
-        ];
+        ship.measure();
         ship
     }
 }
 
 impl Ship {
+    /// The ship of a game that was saved.
+    pub fn loaded(text: &str) -> Result<Self, String> {
+        let new = Rules::default();
+        let mut rules = Rules::load(new.tree, new.world, text)?;
+        // Who played is not here now.
+        (0..crate::play::MOST).for_each(|i| rules.leave(i));
+        let mut ship = Self {
+            rules,
+            ..Self::default()
+        };
+        ship.measure();
+        Ok(ship)
+    }
+
+    fn measure(&mut self) {
+        let floor: Vec<(Vec3, Vec3)> = (self.boxes())
+            .filter(|(_, kind, _, (middle, half))| {
+                // Of the floor, which is a block high.
+                *kind == Kind::Hull && middle.y < CELL as f32 && half.y < CELL as f32
+            })
+            .map(|(.., place)| place)
+            .collect();
+        self.deck = [
+            floor.iter().map(|(m, h)| m - h).fold(Vec3::MAX, Vec3::min),
+            floor.iter().map(|(m, h)| m + h).fold(Vec3::MIN, Vec3::max),
+        ];
+        // It may lie under others.
+        self.deck[1].y = CELL as f32;
+        self.floors = floor;
+    }
+
+    /// Newtons that all thrusters have together.
+    pub fn thrust(&self) -> f32 {
+        let all = self.rules.parts().filter(|(_, model, _)| {
+            let part = self.rules.tree.part(model);
+            part.is_some_and(|p| p.kind == Kind::Thruster)
+        });
+        let each = all.filter_map(|(_, model, _)| self.rules.tree.number(&model, "thrust"));
+        each.sum::<f64>() as f32
+    }
+
+    /// Newtons that they gave in the last step.
+    fn lifts(&self) -> f32 {
+        let all = self.rules.pushes().map(|p| p.push[1]);
+        all.sum::<f64>() as f32
+    }
+
+    /// Up or down by so many metres, if it has thrusters. Gives false if it has none.
+    pub fn go_up(&mut self, by: f32, ride: &Ride, sea: f32) -> bool {
+        if self.thrust() == 0.0 {
+            return false;
+        }
+        // One that comes down already does so to the end.
+        if by < 0.0 && self.climb.is_none() {
+            return true;
+        }
+        let now = self.climb.unwrap_or(ride.place.y - sea);
+        let wish = (now + by).clamp(0.0, 60.0);
+        self.climb = (wish > 0.5).then_some(wish);
+        true
+    }
+
+    /// Let the thrusters hold the height that is wished for. True if it is in the air.
+    pub fn hover(&mut self, ride: &Ride, sea: f32) -> bool {
+        let over = ride.place.y - sea;
+        let thrust = self.thrust();
+        let up = match self.climb {
+            Some(climb) if thrust > 0.0 => {
+                let weight = self.rules.weight().mass as f32 * 9.81;
+                // Some may lack power. The others work harder then.
+                let asked = self.rules.store().get(self.rules.ship(), &UP);
+                let asked = asked.unwrap_or(0.0) as f32 * thrust;
+                let part = if asked > 0.05 * thrust {
+                    self.lifts() / asked
+                } else {
+                    1.0
+                };
+                let thrust = thrust * part.clamp(0.1, 1.0);
+                let pull =
+                    1.0 + (0.6 * (climb - over).clamp(-4.0, 4.0) - 1.1 * ride.speed.y) / 9.81;
+                (weight * pull / thrust).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        };
+        if (self
+            .rules
+            .store()
+            .get(self.rules.ship(), &UP)
+            .unwrap_or(0.0)
+            - f64::from(up))
+        .abs()
+            > 1e-6
+        {
+            self.rules.lift(f64::from(up));
+        }
+        let flies = over > 0.3;
+        self.rules
+            .moves(if flies { Moves::Lifts } else { Moves::Lands });
+        flies || up > 0.0
+    }
+
     /// All parts: their numbers, kinds, names and boxes.
     fn boxes(&self) -> impl Iterator<Item = (Id, Kind, String, (Vec3, Vec3))> {
         self.rules.parts().filter_map(|(id, model, cells)| {
@@ -156,6 +262,7 @@ impl Ship {
         let mut build = Build::default();
         let mut hull = BTreeSet::new();
         self.furniture.clear();
+        self.measure();
         for (_, model, cells) in self.rules.parts() {
             let Some(part) = self.rules.tree.part(&model) else {
                 continue;
@@ -203,7 +310,7 @@ impl Ship {
 
     /// Places on the deck where a robot fits, from the bow on, row by row. Only those that can
     /// be reached from most others.
-    fn free(&self) -> Vec<Vec3> {
+    pub(crate) fn free(&self) -> Vec<Vec3> {
         let [low, high] = self.deck;
         let y = high.y + RADIUS;
         let inner = RADIUS + 0.1;
@@ -214,6 +321,10 @@ impl Ship {
         let mut left: Vec<Vec3> = steps(low.z, high.z)
             .flat_map(|z| steps(low.x, high.x).map(move |x| Vec3::new(x, y, z)))
             .filter(|p| self.furniture.iter().all(|b| far(*p, *b) > RADIUS + 0.02))
+            .filter(|p| {
+                let under = |(m, h): &(Vec3, Vec3)| ((*p - *m).abs() - *h).cmple(Vec3::ZERO);
+                self.floors.iter().map(under).any(|u| u.x && u.z)
+            })
             .collect();
         let mut most = Vec::new();
         while let Some(first) = left.pop() {
@@ -345,10 +456,11 @@ impl Ship {
         };
         let most = (ahead.abs() + turn.abs()).max(1.0);
         let [left, right] = [ahead + turn, ahead - turn].map(|v| f64::from(v / most));
+        let up = self.rules.store().get(self.rules.ship(), &UP);
         let ask = Ask::Steer {
             left,
             right,
-            up: 0.0,
+            up: up.unwrap_or(0.0),
         };
         _ = self.rules.ask(player, &ask);
     }
@@ -360,7 +472,8 @@ impl Ship {
     }
 
     /// Let a step pass. Gives the pushes on the ship.
-    pub fn step(&mut self) -> Vec<Thrust> {
+    pub fn step(&mut self, flies: bool) -> Vec<Thrust> {
+        self.weather();
         self.rules.step();
         // Nobody follows the changes yet, and they would pile up.
         self.rules.take_changes();
@@ -374,15 +487,101 @@ impl Ship {
             *self.turned.entry(id).or_default() += (thrust / most) as f32 * WHIRL * STEP;
         }
         let vec = |v: [f64; 3]| Vec3::from_array(v.map(|v| v as f32));
+        let middle = vec(self.rules.weight().middle);
+        // In the air the thrusters lean to where the helm points.
+        let helm = |p| self.rules.store().get(self.rules.ship(), &p).unwrap_or(0.0) as f32;
+        let ahead = match flies {
+            true => Vec3::NEG_Z * LEANS * (helm(LEFT) + helm(RIGHT)) / 2.0,
+            false => Vec3::ZERO,
+        };
         let pushes = self.rules.pushes();
         pushes
             .map(|p| Thrust {
-                place: vec(p.place),
-                push: vec(p.push),
+                // The stabilisers share the load, so that it does not tip over.
+                place: if p.push[1] == 0.0 {
+                    vec(p.place)
+                } else {
+                    middle
+                },
+                push: vec(p.push) + ahead * p.push[1] as f32,
                 // Thrusters push air down, and propellers water back.
-                in_water: p.push[1] == 0.0,
+                in_water: p.push[1] == 0.0 && !flies,
             })
             .collect()
+    }
+
+    /// There is always some wind and sun.
+    fn weather(&mut self) {
+        let still: Vec<(Id, f64)> = (self.rules.parts())
+            .filter(|(id, _, _)| self.rules.store().get(*id, &RUNS).is_none())
+            .filter_map(|(id, model, _)| match model.part.as_str() {
+                "wind-generator" => Some((id, 0.6)),
+                "solar-panel" => Some((id, 0.9)),
+                _ => None,
+            })
+            .collect();
+        still
+            .into_iter()
+            .for_each(|(id, much)| _ = self.rules.drive(id, much));
+    }
+
+    /// Is this place, its own, not in anything solid? For a robot with its middle there.
+    pub fn touches(cells: &Cells, place: Vec3) -> bool {
+        far(place, block(cells.at, cells.size)) < 0.9 * RADIUS
+    }
+
+    /// Heights at which a part would hold on over or under a cell, from the deck up and then
+    /// down. For taking off, those of the parts that are there.
+    pub fn levels(&self, model: Option<&str>, [x, z]: [i32; 2]) -> Vec<i32> {
+        let mut levels: Vec<i32> = match model {
+            Some(model) => {
+                let size = self.size(model);
+                let at = |y| Cells {
+                    at: [x, y, z],
+                    size,
+                };
+                (-8..16).filter(|y| self.rules.fits(&at(*y))).collect()
+            }
+            None => (-8..24)
+                .filter(|y| self.part_at([x, *y, z]).is_some())
+                .collect(),
+        };
+        levels.sort_by_key(|y| if *y > 0 { *y } else { 100 - *y });
+        if model.is_none() {
+            // What lies on top first, and a part only once.
+            levels.sort_by_key(|y| -*y);
+            levels.dedup_by_key(|y| self.part_at([x, *y, z]));
+        }
+        levels
+    }
+
+    pub fn size(&self, model: &str) -> [i32; 3] {
+        let part = self.rules.tree.part(&Model::read(model));
+        part.map_or([1; 3], |p| p.size)
+    }
+
+    pub fn part_at(&self, cell: [i32; 3]) -> Option<Id> {
+        let one = Cells {
+            at: cell,
+            size: [1; 3],
+        };
+        let mut parts = self.rules.parts();
+        parts.find(|(_, _, c)| c.overlaps(&one)).map(|(id, ..)| id)
+    }
+
+    /// The box of a part, in its own metres.
+    pub fn box_of(&self, part: Id) -> Option<(Vec3, Vec3)> {
+        self.boxes().find(|(id, ..)| *id == part).map(|(.., b)| b)
+    }
+
+    pub fn box_for(&self, model: &str, at: [i32; 3]) -> (Vec3, Vec3) {
+        block(at, self.size(model))
+    }
+
+    /// The color of a material.
+    pub fn color(&self, material: &str) -> [u8; 3] {
+        let look = self.rules.world.materials.get(material);
+        look.and_then(|m| color(&m.colour)).unwrap_or([150; 3])
     }
 
     /// What is in its batteries, 0 to 1.
@@ -529,6 +728,34 @@ impl Ship {
                     );
                     let cap = Vec3::new(half.x * 0.6, half.y, half.z * 0.6);
                     add((middle, cap), powered([172, 82, 62]), false);
+                }
+                Kind::Thruster => {
+                    let rim = [120, 128, 146];
+                    for sign in [-1.0, 1.0] {
+                        let x = Vec3::X * sign * (half.x - 0.08);
+                        let z = Vec3::Z * sign * (half.z - 0.08);
+                        add(
+                            (middle + x, Vec3::new(0.08, half.y * 0.6, half.z)),
+                            powered(rim),
+                            false,
+                        );
+                        add(
+                            (middle + z, Vec3::new(half.x, half.y * 0.6, 0.08)),
+                            powered(rim),
+                            false,
+                        );
+                    }
+                    let turn = Quat::from_rotation_y(turned * 2.0);
+                    for i in 0..2 {
+                        looks.push(Look {
+                            middle,
+                            half: Vec3::new(half.x * 0.85, 0.03, 0.1),
+                            turn: turn
+                                * Quat::from_rotation_y(i as f32 * std::f32::consts::FRAC_PI_2),
+                            color: [212, 220, 232],
+                            glows: false,
+                        });
+                    }
                 }
                 Kind::Station => add(place, shade(wood, 0.62), false),
                 _ => add(place, powered([150, 156, 170]), false),

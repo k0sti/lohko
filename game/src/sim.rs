@@ -120,6 +120,8 @@ impl Ride {
 }
 
 struct Craft {
+    /// Its thrusters hold it level, and the air slows it.
+    flies: bool,
     handle: RigidBodyHandle,
     ride: Ride,
     floats: Vec<(Vec3, Vec3, f32)>,
@@ -298,6 +300,7 @@ impl Sim {
             self.world.insert_collider(shape, Some(handle));
         }
         self.craft = Some(Craft {
+            flies: false,
             handle,
             ride: Ride {
                 place,
@@ -308,6 +311,35 @@ impl Sim {
             },
             floats: build.floats,
         });
+    }
+
+    /// The ship was changed: the same place and speed, with other parts.
+    pub fn refit(&mut self, build: Build) {
+        let Some(ride) = self.ride().copied() else {
+            return;
+        };
+        self.launch(build, ride.place, ride.turn);
+        if let Some(craft) = &mut self.craft {
+            let body = &mut self.world.bodies[craft.handle];
+            body.set_linvel(vector(ride.speed), true);
+            body.set_angvel(vector(ride.spin), true);
+            craft.ride = ride;
+        }
+    }
+
+    pub fn fly(&mut self, flies: bool) {
+        if let Some(craft) = &mut self.craft {
+            craft.flies = flies;
+        }
+    }
+
+    /// Make a marble weigh so many kilograms.
+    pub fn weigh(&mut self, id: Id, kilograms: f32) {
+        if let Some((handle, _)) = self.marbles.get(&id) {
+            for collider in self.world.bodies[*handle].colliders().to_vec() {
+                self.world.colliders[collider].set_mass(kilograms);
+            }
+        }
     }
 
     pub fn ride(&self) -> Option<&Ride> {
@@ -327,6 +359,15 @@ impl Sim {
             if !thrust.in_water || at.y < sea {
                 body.add_force_at_point(vector(ride.turn * thrust.push), vector(at), true);
             }
+        }
+        if craft.flies {
+            // Upright again, as heavy as it is, without swinging.
+            let up = ride.turn * Vec3::Y;
+            let mass = body.mass() * craft.floats.len().max(1) as f32 / 8.0;
+            let lean = up.cross(Vec3::Y) * 12.0 - ride.spin * Vec3::new(5.0, 1.2, 5.0);
+            body.add_torque(vector(lean * mass), true);
+            let slow = -(ride.speed * Vec3::new(1.0, 0.0, 1.0)) * body.mass() * 0.12;
+            body.add_force(vector(slow), true);
         }
         for (middle, half, lift) in &craft.floats {
             let at = ride.out(*middle);
@@ -352,6 +393,17 @@ impl Sim {
     pub fn weight(&self, id: Id) -> f32 {
         let marble = self.marbles.get(&id);
         marble.map_or(0.0, |(handle, _)| self.world.bodies[*handle].mass())
+    }
+
+    /// Set a marble down somewhere else, to try something there.
+    #[cfg(test)]
+    pub fn put(&mut self, id: Id, place: Vec3) {
+        if let Some((handle, _)) = self.marbles.get(&id) {
+            let body = &mut self.world.bodies[*handle];
+            body.set_translation(vector(place), true);
+            body.set_linvel(vector(Vec3::ZERO), true);
+            body.set_angvel(vector(Vec3::ZERO), true);
+        }
     }
 
     /// Take a marble or a gate away.

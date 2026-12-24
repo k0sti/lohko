@@ -5,6 +5,8 @@ use glam::{DVec3, Mat3, Mat4, Quat, Vec2, Vec3};
 
 use crate::{
     course::{Course, progress},
+    crew::Base,
+    lode::{self, Lode, ROCK},
     play::{Game, MOST, Phase, gate},
     sim::{Marble, RADIUS},
 };
@@ -70,9 +72,28 @@ pub struct Look {
     pub reset: bool,
 }
 
+/// Whom a view has in sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Who {
+    pub players: [bool; MOST],
+    /// And the ship, if there is one and someone is on it.
+    pub ship: bool,
+}
+
+impl Who {
+    pub const ALL: Self = Self {
+        players: [true; MOST],
+        ship: true,
+    };
+}
+
 /// Follows from behind, from where all marbles are in sight. The farther they are apart, the
 /// farther away and the higher it is. The players can turn, raise and move it.
+#[derive(Clone)]
 pub struct Eye {
+    pub who: Who,
+    /// The part of its lower half that cards and menus cover.
+    pub covered: f32,
     place: Vec3,
     down: f32,
     /// To the right from looking down the course, as an angle.
@@ -91,14 +112,13 @@ fn axes(down: f32, yaw: f32) -> Mat3 {
 }
 
 /// How much is seen at a distance of 1: right and left, up and down.
-fn spread(aspect: f32) -> [[f32; 2]; 2] {
+fn spread(aspect: f32, covered: f32) -> [[f32; 2]; 2] {
     let up = HALF.tan();
-    [[up * aspect; 2], [up, up * (1.0 - CARDS)]]
+    [[up * aspect; 2], [up, up * (1.0 - covered)]]
 }
 
 /// The nearest place from which all points are seen with some room around them.
-fn fit(points: &[Vec3], axes: Mat3, zoom: f32, room: f32, aspect: f32) -> Option<Vec3> {
-    let tan = spread(aspect);
+fn fit(points: &[Vec3], axes: Mat3, zoom: f32, room: f32, tan: [[f32; 2]; 2]) -> Option<Vec3> {
     let inverse = axes.transpose();
     let points: Vec<Vec3> = points.iter().map(|p| inverse * *p).collect();
     let nearest = points.iter().map(|p| p.z).reduce(f32::min)?;
@@ -124,12 +144,12 @@ fn fit(points: &[Vec3], axes: Mat3, zoom: f32, room: f32, aspect: f32) -> Option
 }
 
 /// How far down to look by itself at the marbles as they are now, turned by `yaw`.
-fn tilt(game: &Game, yaw: f32) -> f32 {
+fn tilt(game: &Game, points: &[Vec3], yaw: f32) -> f32 {
     if game.is_in_land() && game.phase == Phase::Waiting {
         return OUTLOOK;
     }
     let (s, c) = yaw.sin_cos();
-    let along = || game.in_sight().into_iter().map(|p| p.x * s - p.z * c);
+    let along = || points.iter().map(|p| p.x * s - p.z * c);
     let apart = along().fold(f32::MIN, f32::max) - along().fold(f32::MAX, f32::min);
     let part = ((apart - TOGETHER) / (APART - TOGETHER)).clamp(0.0, 1.0);
     let [low, high] = DOWN;
@@ -139,8 +159,10 @@ fn tilt(game: &Game, yaw: f32) -> f32 {
 impl Eye {
     pub fn new(game: &Game, aspect: f32) -> Self {
         let mut eye = Self {
+            who: Who::ALL,
+            covered: CARDS,
             place: Vec3::ZERO,
-            down: tilt(game, 0.0),
+            down: tilt(game, &game.in_sight(), 0.0),
             yaw: 0.0,
             more: 0.0,
             zoom: 1.0,
@@ -151,10 +173,35 @@ impl Eye {
 
     /// The same for another course: the players keep their view.
     pub fn moved(&self, game: &Game, aspect: f32) -> Self {
-        let mut eye = Self { ..*self };
+        let mut eye = self.clone();
         eye.down = eye.wish_down(game, aspect);
         eye.place = eye.wish(game, eye.down, aspect);
         eye
+    }
+
+    /// The same view for others.
+    pub fn with(&self, who: Who) -> Self {
+        Self {
+            who,
+            ..self.clone()
+        }
+    }
+
+    /// Those of its players that must be on the screen.
+    fn in_sight(&self, game: &Game) -> Vec<Vec3> {
+        game.seen(&self.who.players)
+    }
+
+    /// Their middle, or that of the ship.
+    pub fn middle(&self, game: &Game) -> Vec3 {
+        let places = self.in_sight(game);
+        match (places.len(), game.ride()) {
+            (0, Some(ride)) => ride.place,
+            // As it always was where all share a view.
+            _ if self.who == Who::ALL => game.middle(),
+            (0, None) => game.middle(),
+            (count, _) => places.iter().sum::<Vec3>() / count as f32,
+        }
     }
 
     /// Let the players move it.
@@ -164,7 +211,7 @@ impl Eye {
         }
         self.yaw += look.turn * TURNS * seconds;
         // No farther than it can go, or it would seem stuck on the way back.
-        let own = tilt(game, self.yaw);
+        let own = tilt(game, &self.in_sight(game), self.yaw);
         self.more = (self.more + look.rise * TILTS * seconds).clamp(LOWEST - own, HIGHEST - own);
         let [least, most] = ZOOMS;
         self.zoom = (self.zoom * (look.away * ZOOMS_BY * seconds).exp()).clamp(least, most);
@@ -177,41 +224,44 @@ impl Eye {
     }
 
     fn wish(&self, game: &Game, down: f32, aspect: f32) -> Vec3 {
-        let mut points = game.in_sight();
+        let mut points = self.in_sight(game);
         if points.is_empty() {
-            points.push(game.middle());
+            points.push(self.middle(game));
         }
         // Less of it when close.
         let near = self.zoom.min(1.0);
         if game.roams() {
-            let speeds = (0..MOST).filter_map(|i| game.marble(i));
+            let mine = (0..MOST).filter(|i| self.who.players[*i]);
+            let speeds = mine.clone().filter_map(|i| game.marble(i));
             points.extend(speeds.map(|m| m.place + m.speed * 0.6 * near));
             // All of the ship, if anyone is on it.
             if let (Some(ship), Some(ride)) = (&game.ship, game.ride()) {
                 let on = |m: &Marble| ship.is_over(ride.own(m.place));
-                if (0..MOST).filter_map(|i| game.marble(i)).any(on) || game.in_sight().is_empty() {
+                let mut near = mine.filter_map(|i| game.marble(i));
+                if self.who.ship && (near.any(on) || game.in_sight().is_empty()) {
                     let (place, turn) = ride.between(game.part());
                     points.extend(ship.corners().map(|c| place + turn * c));
                 }
             }
         } else {
             let first = points.iter().map(|p| progress(*p)).fold(0.0, f32::max);
-            let middle = game.middle();
+            let middle = self.middle(game);
             // What is ahead, where the track goes.
             let (ahead, _) = game.course.way(first + AHEAD * near);
             points.push(Vec3::new((middle.x + ahead.x) / 2.0, ahead.y, ahead.z));
         }
         let axes = axes(down, self.yaw);
-        fit(&points, axes, self.zoom, ROOM, aspect).expect("there are points")
+        fit(&points, axes, self.zoom, ROOM, spread(aspect, self.covered)).expect("there are points")
     }
 
     /// As far down as the players want, or farther if a hill is in the way.
     fn wish_down(&self, game: &Game, aspect: f32) -> f32 {
-        let mut down = (tilt(game, self.yaw) + self.more).clamp(LOWEST, HIGHEST);
+        let mut down =
+            (tilt(game, &self.in_sight(game), self.yaw) + self.more).clamp(LOWEST, HIGHEST);
         if !game.is_in_land() {
             return down;
         }
-        let middle = game.middle();
+        let middle = self.middle(game);
         let hidden = |down: f32| {
             let from = self.wish(game, down, aspect);
             (0..8).any(|i| {
@@ -232,11 +282,11 @@ impl Eye {
         let wish = self.wish(game, self.down, aspect);
         self.place += (wish - self.place) * (1.0 - (-HASTE * seconds).exp());
         // However late it is, everyone stays in sight: back off as far as that needs.
-        let tan = spread(aspect);
+        let tan = spread(aspect, self.covered);
         let axes = axes(self.down, self.yaw);
         let inverse = axes.transpose();
         let mut at = inverse * self.place;
-        for point in game.in_sight() {
+        for point in self.in_sight(game) {
             let p = inverse * point;
             for axis in 0..2 {
                 let by = p[axis] - at[axis];
@@ -297,6 +347,100 @@ impl Drawing {
             let out = turn * out;
             self.face([a, b, c], [out; 3], color);
             self.face([a, c, d], [out; 3], color);
+        }
+    }
+
+    /// The edges of a box.
+    fn edges(&mut self, middle: Vec3, half: Vec3, turn: Quat, color: [u8; 3]) {
+        const THIN: f32 = 0.035;
+        for axis in 0..3 {
+            let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+            for (i, j) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                let (mut at, mut size) = (Vec3::ZERO, Vec3::splat(THIN));
+                size[axis] = half[axis] + THIN;
+                (at[a], at[b]) = (i * half[a], j * half[b]);
+                let from = self.all.len();
+                self.block(middle + turn * at, size, turn, color);
+                self.glow(from);
+            }
+        }
+    }
+
+    /// What was added since then is not in any shade: it has no normal.
+    fn glow(&mut self, from: usize) {
+        let added = self.all[from..].iter_mut();
+        added.for_each(|v| v.normal = [0; 4]);
+    }
+
+    /// Other bodies than balls, with their feet where a ball touches the ground.
+    fn robot(&mut self, (place, face): (Vec3, f32), base: Base, time: f32, colors: [[u8; 3]; 2]) {
+        let turn = Quat::from_rotation_y(-face);
+        let [own, white] = colors;
+        let dark = [44, 48, 58];
+        let mut add = |at: Vec3, half: Vec3, more: Quat, color| {
+            self.block(place + turn * at, half, turn * more, color);
+        };
+        let still = Quat::IDENTITY;
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)];
+        match base {
+            Base::Ball => {}
+            Base::Wheels => {
+                add(Vec3::Y * 0.05, Vec3::new(0.42, 0.2, 0.62), still, own);
+                let cabin = Vec3::new(0.3, 0.14, 0.34);
+                add(Vec3::new(0.0, 0.36, 0.1), cabin, still, white);
+                for (x, z) in corners {
+                    for i in 0..3 {
+                        let around = Quat::from_rotation_x(time + i as f32 * 1.047);
+                        let at = Vec3::new(0.52 * x, -0.28, 0.45 * z);
+                        add(at, Vec3::new(0.1, 0.3, 0.16), around, dark);
+                    }
+                }
+            }
+            Base::Legs => {
+                add(Vec3::Y * 0.45, Vec3::new(0.34, 0.34, 0.28), still, own);
+                add(Vec3::Y * 0.95, Vec3::splat(0.2), still, white);
+                for side in [-1.0, 1.0] {
+                    let swing = Quat::from_rotation_x(0.6 * (time * 1.4).sin() * side);
+                    let hip = Vec3::new(0.2 * side, 0.15, 0.0);
+                    let leg = Vec3::new(0.09, 0.38, 0.1);
+                    add(hip + swing * Vec3::NEG_Y * 0.36, leg, swing, dark);
+                }
+            }
+            Base::Drone => {
+                add(Vec3::ZERO, Vec3::new(0.34, 0.13, 0.34), still, own);
+                add(Vec3::Y * 0.17, Vec3::new(0.16, 0.06, 0.16), still, white);
+                for (x, z) in corners {
+                    let around = Quat::from_rotation_y(time * 5.0 * x * z);
+                    let at = Vec3::new(0.45 * x, 0.14, 0.45 * z);
+                    add(at, Vec3::new(0.3, 0.015, 0.04), around, dark);
+                }
+            }
+        }
+    }
+
+    /// A heap of lumps, smaller as it is dug away.
+    fn heap(&mut self, lode: &Lode, color: [u8; 3]) {
+        if lode.floats {
+            let grey: [u8; 3] = [128, 124, 134];
+            let middle = lode.place - Vec3::Y * ROCK.y;
+            self.block(middle, ROCK, Quat::IDENTITY, grey);
+            let low = Vec3::new(0.6 * ROCK.x, 1.2, 0.6 * ROCK.z);
+            let under = middle - Vec3::Y * (ROCK.y + 1.2);
+            self.block(under, low, Quat::IDENTITY, grey.map(|v| v - 16));
+        }
+        if lode.left == 0 {
+            return;
+        }
+        let size = 0.45 + 0.55 * lode.left as f32 / lode::MUCH as f32;
+        for i in 0..6 {
+            let around = i as f32 * 1.047 + lode.place.x;
+            let far = if i == 0 { 0.0 } else { 0.75 * size };
+            let half = Vec3::new(0.42, if i == 0 { 0.75 } else { 0.36 }, 0.38) * size;
+            let at = Vec3::new(around.cos() * far, 0.6 * half.y, around.sin() * far);
+            let turn = Quat::from_euler(glam::EulerRot::YXZ, around, 0.25, 0.15 * i as f32);
+            let shade = 0.82 + 0.06 * (i % 4) as f32;
+            let color = color.map(|v| (f32::from(v) * shade) as u8);
+            self.block(lode.place + at, half, turn, color);
         }
     }
 
@@ -385,8 +529,9 @@ fn sphere() -> &'static [([Vec3; 3], bool)] {
 }
 
 /// Where one should see through the land, and how wide around.
-pub fn holes(game: &Game) -> impl Iterator<Item = (Vec3, f32)> {
-    let marbles = (0..MOST).filter_map(|i| game.marble(i));
+pub fn holes(game: &Game, who: Who) -> impl Iterator<Item = (Vec3, f32)> {
+    let marbles = (0..MOST).filter(move |i| who.players[*i]);
+    let marbles = marbles.filter_map(|i| game.marble(i));
     marbles.map(|m| (m.between(game.part()).0, HOLE))
 }
 
@@ -400,7 +545,11 @@ pub fn moving(game: &Game) -> (Vec<Vertex>, DVec3) {
     let players = (0..MOST).filter_map(|i| Some((game.marble(i)?, COLORS[i], [250, 250, 250])));
     let steel = game.steel().map(|m| (m, [34, 36, 44], [120, 126, 142]));
     let marbles: Vec<(&Marble, _, _)> = players.chain(steel).collect();
-    for (marble, color, band) in marbles {
+    // In the same order: a chassis for each player, and none for steel.
+    let there = (0..MOST).filter(|i| game.marble(*i).is_some());
+    let bases = there.map(|i| game.players[i].map(|p| (p.gait.base, p.face)));
+    let bases = bases.chain(std::iter::repeat(None));
+    for ((marble, color, band), base) in marbles.into_iter().zip(bases) {
         let pose = marble.between(part);
         match game.roams() {
             true => {
@@ -409,7 +558,15 @@ pub fn moving(game: &Game) -> (Vec<Vertex>, DVec3) {
             }
             false => drawing.shadow(&game.course, pose.0),
         }
-        drawing.ball(pose, [color, band]);
+        match base {
+            Some((base, face)) if base != Base::Ball => {
+                let far = (marble.place.x + marble.place.z) / RADIUS;
+                let drone = base == Base::Drone;
+                let time = if drone { game.time * 5.0 } else { far };
+                drawing.robot((pose.0, face), base, time, [color, band]);
+            }
+            _ => drawing.ball(pose, [color, band]),
+        }
     }
     if let (Some(ship), Some(ride)) = (&game.ship, game.ride()) {
         let (place, turn) = ride.between(part);
@@ -418,11 +575,24 @@ pub fn moving(game: &Game) -> (Vec<Vertex>, DVec3) {
             let middle = place + turn * look.middle;
             drawing.block(middle, look.half, turn * look.turn, look.color);
             if look.glows {
-                // Without a normal it is not in any shade.
-                drawing.all[from..]
-                    .iter_mut()
-                    .for_each(|v| v.normal = [0; 4]);
+                drawing.glow(from);
             }
+        }
+        for lode in &game.lodes {
+            drawing.heap(lode, ship.color(&lode.material));
+        }
+        // Where parts would go, or which would be taken off.
+        for (i, color) in COLORS.iter().enumerate() {
+            let Some((cell, fits)) = game.aim(i) else {
+                continue;
+            };
+            let (middle, half) = match game.carries(i) {
+                Some(model) => ship.box_for(model, cell),
+                None => (ship.part_at(cell).and_then(|p| ship.box_of(p)))
+                    .unwrap_or(ship.box_for("", cell)),
+            };
+            let color = if fits { *color } else { [120, 120, 120] };
+            drawing.edges(place + turn * middle, half + 0.03, turn, color);
         }
     }
     if game.gate_closed() {
@@ -477,7 +647,9 @@ mod tests {
         for down in DOWN {
             let yaw = 0.5;
             let eye = Eye {
-                place: fit(&points, axes(down, yaw), 0.35, 0.0, aspect).unwrap(),
+                who: Who::ALL,
+                covered: CARDS,
+                place: fit(&points, axes(down, yaw), 0.35, 0.0, spread(aspect, CARDS)).unwrap(),
                 down,
                 yaw,
                 more: 0.0,

@@ -7,6 +7,9 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     course::{Course, GATE, Kind, progress},
+    crew::{Gait, Panel},
+    lode::Lode,
+    menu::Menu,
     place::Site,
     ship::{Post, Ship},
     sim::{GRAVITY, Id, Marble, RADIUS, Ride, STEP, Sim, Thrust},
@@ -37,6 +40,8 @@ pub const AWAY: f32 = 1.2;
 pub const SPREAD: f32 = 100.0;
 /// While they roam, marbles this far from the middle of all are drawn back to it, in metres.
 pub const ROAM: f32 = 110.0;
+/// The same from the ship: land is made as far as that.
+pub const WANDER: f32 = 260.0;
 /// Marbles this far below the track have fallen.
 const FALLEN: f32 = 7.0;
 /// Returning marbles fall from this height.
@@ -80,6 +85,10 @@ pub struct Control {
     pub dash: bool,
     /// Attach to what is near on the ship, or let go of it.
     pub take: bool,
+    /// Open or close the menu of the ship.
+    pub menu: bool,
+    /// As the stick is held, whichever way the camera looks: right and up.
+    pub tilt: Vec2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +117,17 @@ pub struct Player {
     spot: Option<Vec3>,
     /// It is under way, by its own will.
     goes: bool,
+    pub panel: Option<Panel>,
+    /// Seconds until the stick, or the digging, does something again.
+    pub(crate) pause: f32,
+    pub digs: bool,
+    pub gait: Gait,
+    /// Its weight is not right yet.
+    pub(crate) weighs: bool,
+    /// Where a drone wants to be, by its height.
+    pub(crate) climb: Option<f32>,
+    /// Which way it last went, as an angle to the right.
+    pub face: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,6 +168,8 @@ pub enum What {
     Falls,
     /// Far below it.
     Breaks,
+    /// A robot works at something.
+    Knocks,
     /// In lava.
     Melts,
     /// Too far behind the first.
@@ -181,12 +203,25 @@ struct Steel {
 pub struct Game {
     pub course: Arc<Course>,
     /// The land around the course, if there is any. Who touches it is lost.
-    land: Option<Arc<Site>>,
+    pub(crate) land: Option<Arc<Site>>,
     pub ship: Option<Ship>,
     /// If the marbles may go everywhere, all of the land is solid.
     soil: Option<Soil>,
     triangles: Vec<[[f32; 3]; 3]>,
-    sim: Sim,
+    pub(crate) sim: Sim,
+    /// What can be dug here, and the rocks in the air that some of it lies on.
+    pub lodes: Vec<Lode>,
+    pub(crate) rocks: Vec<Id>,
+    /// Balls sink in the sand here.
+    pub(crate) sinks: bool,
+    /// The part that each player goes around the ship with. None to take one off.
+    pub(crate) carries: [Option<String>; MOST],
+    /// What is told to each player, and for how many seconds more.
+    pub notes: [(String, f32); MOST],
+    pub(crate) works: [Option<String>; MOST],
+    pub(crate) last_menu: [Menu; MOST],
+    /// The ship goes to another place, which has to be made.
+    pub sails: bool,
     gate: Option<Id>,
     pub players: [Option<Player>; MOST],
     steel: Vec<Steel>,
@@ -230,6 +265,14 @@ impl Game {
         let triangles = course.triangles();
         let mut game = Self {
             sim: Sim::new(&triangles),
+            lodes: Vec::new(),
+            rocks: Vec::new(),
+            sinks: false,
+            carries: Default::default(),
+            notes: Default::default(),
+            works: Default::default(),
+            last_menu: [Menu { tab: 0, row: 0 }; MOST],
+            sails: false,
             middle: course.at(GATE / 2.0, 0.0),
             course,
             land,
@@ -272,6 +315,8 @@ impl Game {
         self.course = site.course.clone();
         self.triangles.clear();
         self.sim = Sim::new(&[]);
+        self.rocks.clear();
+        self.lodes.clear();
         self.ready = false;
         self.soil = Some(Soil::new(site.clone()));
         // The same ship goes to the next place.
@@ -330,7 +375,15 @@ impl Game {
             }
         }
         let turn = Quat::from_rotation_y(-yaw);
+        ship.climb = None;
         self.sim.launch(ship.build(), place, turn);
+        for (i, player) in self.players.iter_mut().enumerate() {
+            if let Some(player) = player {
+                player.gait = Gait::of(ship, i);
+                (player.panel, player.climb) = (None, None);
+            }
+        }
+        self.lay_lodes();
     }
 
     /// Everyone back behind the gate.
@@ -392,9 +445,18 @@ impl Game {
             post: None,
             spot: None,
             goes: false,
+            panel: None,
+            pause: 0.0,
+            digs: false,
+            gait: Gait::default(),
+            weighs: false,
+            climb: None,
+            face: 0.0,
         });
         if let Some(ship) = &mut self.ship {
             ship.rules.join(i);
+            let gait = Gait::of(ship, i);
+            self.players[i].iter_mut().for_each(|p| p.gait = gait);
         }
         self.tell(What::Joins, self.middle, Some(i));
         if self.phase != Phase::Over {
@@ -417,7 +479,7 @@ impl Game {
         self.tell(What::Leaves, self.middle, Some(i));
     }
 
-    fn tell(&mut self, what: What, place: Vec3, player: Option<usize>) {
+    pub(crate) fn tell(&mut self, what: What, place: Vec3, player: Option<usize>) {
         self.events.push(Event {
             what,
             place,
@@ -467,13 +529,19 @@ impl Game {
         })
     }
 
-    fn rolling(&self) -> impl Iterator<Item = (usize, &Marble)> {
+    pub(crate) fn rolling(&self) -> impl Iterator<Item = (usize, &Marble)> {
         (0..MOST).filter_map(|i| Some((i, self.marble(i)?)))
     }
 
     /// What must be on the screen. Marbles that fall below the track are lost already.
     pub fn in_sight(&self) -> Vec<Vec3> {
+        self.seen(&[true; MOST])
+    }
+
+    /// The same of some players.
+    pub fn seen(&self, whom: &[bool; MOST]) -> Vec<Vec3> {
         self.rolling()
+            .filter(|(i, _)| whom[*i])
             .filter(|(_, m)| self.on(m))
             .map(|(_, m)| m.between(self.part()).0)
             .collect()
@@ -535,6 +603,8 @@ impl Game {
         if let Some(player) = &mut self.players[i] {
             player.state = State::Rolling(id);
             player.falls = false;
+            player.climb = None;
+            player.weighs = true;
         }
         true
     }
@@ -600,7 +670,8 @@ impl Game {
         for _ in 0..steps {
             self.step(&controls);
             for control in &mut controls {
-                (control.hop, control.dash, control.take) = (false, false, false);
+                (control.hop, control.dash) = (false, false);
+                (control.take, control.menu) = (false, false);
             }
         }
         steps > 0
@@ -623,8 +694,18 @@ impl Game {
                     false => controls[i],
                 };
                 let marble = &marble.clone();
+                let own = self.ride().map_or(Vec3::ZERO, |r| r.own(marble.place));
+                let control = self.panel(i, &mut player, control, own);
+                let asked = control;
                 let control = self.aboard(i, &mut player, marble, control);
-                let (push, does) = self.push(marble, control, &mut player.tired);
+                if self.ship.is_some() {
+                    let take = asked.take && control.take;
+                    self.dig(i, &mut player, marble, Control { take, ..asked });
+                    if std::mem::take(&mut player.weighs) {
+                        self.sim.weigh(id, player.gait.weight);
+                    }
+                }
+                let (push, does) = self.push(marble, control, &mut player);
                 pushes.push((id, push + self.hold(&player, marble)));
                 events.extend(does.into_iter().flatten().map(|what| Event {
                     what,
@@ -645,8 +726,13 @@ impl Game {
         if self.roams() {
             for (id, push) in &mut pushes {
                 if let Some(marble) = self.sim.get(*id) {
-                    let back = (self.middle - marble.place) * Vec3::new(1.0, 0.0, 1.0);
-                    let over = ((back.length() - ROAM) / 15.0).clamp(0.0, 1.5);
+                    // The ship has views to spare for those who are away.
+                    let (home, far) = match self.ride() {
+                        Some(ride) => (ride.place, WANDER),
+                        None => (self.middle, ROAM),
+                    };
+                    let back = (home - marble.place) * Vec3::new(1.0, 0.0, 1.0);
+                    let over = ((back.length() - far) / 15.0).clamp(0.0, 1.5);
                     *push += back.normalize_or_zero() * over * PUSH;
                 }
             }
@@ -670,7 +756,13 @@ impl Game {
             }
         }
         pushes.extend(self.steel.iter().filter_map(|s| self.hunt(s)));
-        let mut thrusts = self.ship.as_mut().map(Ship::step).unwrap_or_default();
+        let mut thrusts = Vec::new();
+        if let (Some(ship), Some(ride)) = (&mut self.ship, self.sim.ride().copied()) {
+            let flies = ship.hover(&ride, self.sim.sea.unwrap_or(0.0));
+            self.sim.fly(flies);
+            thrusts = ship.step(flies);
+            self.look_after();
+        }
         // Who pushes off from the deck, or is held by it, pushes the ship the other way.
         if let Some(ride) = self.ride() {
             thrusts.extend(pushes.iter().filter_map(|(id, push)| {
@@ -729,6 +821,15 @@ impl Game {
             return does;
         };
         let own = ride.own(marble.place);
+        let sea = self.sim.sea.unwrap_or(0.0);
+        let mut does = does;
+        if player.post == Some(Post::Helm) {
+            // With thrusters, these go up and down.
+            let by = f32::from(i8::from(does.hop) - i8::from(does.dash)) * 4.0;
+            if by != 0.0 && ship.go_up(by, &ride, sea) {
+                (does.hop, does.dash) = (false, false);
+            }
+        }
         if player.post.is_some() {
             let torn = player.spot.is_none_or(|s| s.distance(own) > TORN);
             if does.hop || does.take || torn {
@@ -743,6 +844,7 @@ impl Game {
             && let Some((post, spot)) = ship.attach(i, own)
         {
             (player.post, player.spot) = (Some(post), Some(spot));
+            does.take = false;
         }
         match player.post {
             Some(Post::Helm) => ship.steer(i, does.go, &ride),
@@ -856,8 +958,18 @@ impl Game {
         &self,
         marble: &Marble,
         control: Control,
-        tired: &mut f32,
+        player: &mut Player,
     ) -> (Vec3, [Option<What>; 2]) {
+        let soars = self.soar(player, marble, control);
+        let gait = player.gait;
+        let aboard_ship = self.ship.is_some();
+        // Balls sink in soft sand.
+        let sinks = self.sinks && gait.grip < 2.0 && marble.aboard.is_none();
+        let part = if sinks { 0.4 } else { 1.0 };
+        let (strong, slows) = match aboard_ship {
+            true => (gait.push * part, gait.drag),
+            false => (PUSH, DRAG),
+        };
         let go = control.go.clamp_length_max(1.0);
         let ahead = Vec3::new(go.x, 0.0, -go.y);
         // On the ship, as it moves.
@@ -869,7 +981,8 @@ impl Game {
             .tile(marble.place.x, marble.place.z)
             .is_some_and(|t| t.kind == Kind::Ice);
         let mut push = match (marble.stands, ice) {
-            (true, false) => ahead * PUSH - level * DRAG,
+            _ if soars.is_some() => ahead * strong - level * slows,
+            (true, false) => ahead * strong - level * slows,
             (true, true) => (ahead * PUSH - level * DRAG) * ICE,
             (false, _) if wet > 0.0 => ahead * PUSH * SWIM,
             (false, _) => ahead * PUSH * AIR,
@@ -878,16 +991,27 @@ impl Game {
             push += Vec3::Y * wet * (FLOATS * GRAVITY - 4.0 * marble.speed.y);
             push -= level * WADES * wet;
         }
+        push.y += soars.unwrap_or(0.0);
+        if go.length() > 0.1 {
+            player.face = go.x.atan2(go.y);
+        }
         let mut does = [None; 2];
+        if gait.base == crate::crew::Base::Drone && aboard_ship {
+            return (push, does);
+        }
         if control.hop && (marble.stands || wet > 0.15) {
             does[0] = Some(What::Hops);
-            let hop = if self.roams() { LEAP } else { HOP };
+            let hop = match self.roams() {
+                true if aboard_ship => gait.hop,
+                true => LEAP,
+                false => HOP,
+            };
             push.y += (hop - marble.speed.y.max(0.0)) / STEP;
         }
-        if control.dash && *tired == 0.0 {
+        if control.dash && player.tired == 0.0 {
             let way = if go.length() > 0.2 { ahead } else { level };
             push += way.normalize_or(Vec3::NEG_Z) * DASH / STEP;
-            *tired = DASH_PAUSE;
+            player.tired = DASH_PAUSE;
             does[1] = Some(What::Dashes);
         }
         (push, does)
@@ -1125,6 +1249,8 @@ mod tests {
         hop: false,
         dash: false,
         take: false,
+        menu: false,
+        tilt: Vec2::ZERO,
     }; MOST];
 
     fn wait(game: &mut Game, seconds: f32) {
@@ -1286,7 +1412,7 @@ mod tests {
             go: Vec2::X,
             hop: false,
             dash: true,
-            take: false,
+            ..REST[0]
         };
         game.step(&dash);
         wait(&mut game, 0.3);
@@ -1372,7 +1498,7 @@ mod tests {
     fn afloat(seed: u32) -> Game {
         let mut game = Game::new();
         (0..MOST).for_each(|_| _ = game.join(false));
-        game.roam(Arc::new(Site::shore(seed)));
+        game.roam(Arc::new(Site::shore(seed, &[])));
         game.be_patient();
         game
     }
@@ -1514,7 +1640,7 @@ mod tests {
         let helm = ship.helm().unwrap();
         assert_eq!(ship.attach(0, helm).unwrap().0, Post::Helm);
         ship.steer(0, Vec2::from_angle(1.0), &ride);
-        (0..600).for_each(|_| _ = ship.step());
+        (0..600).for_each(|_| _ = ship.step(false));
         ship.let_go(0);
         let low = ship.charge();
         let mut does = REST;
@@ -1530,7 +1656,7 @@ mod tests {
     fn bots_sail_by_themselves() {
         let mut game = Game::new();
         (0..MOST).for_each(|_| _ = game.join(true));
-        game.roam(Arc::new(Site::shore(5)));
+        game.roam(Arc::new(Site::shore(5, &[])));
         game.be_patient();
         let start = game.ride().unwrap().place;
         wait(&mut game, 45.0);

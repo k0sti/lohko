@@ -132,8 +132,9 @@ impl Site {
         }
     }
 
-    /// A shore for the ship to begin at, without a course.
-    pub fn shore(seed: u32) -> Self {
+    /// A shore for the ship to begin at, without a course: of one of these biomes, or of any
+    /// if there are none.
+    pub fn shore(seed: u32, biomes: &[Biome]) -> Self {
         let land = Terrain::new(&params());
         let mut luck = Luck::new(seed ^ 0x5ea0_0301);
         let over = |[x, z]: [f64; 2]| land.ground(x, z, 8.0).0 - SEA_METRES;
@@ -145,7 +146,7 @@ impl Site {
             let (s, c) = (i as f64 / 8.0 * std::f64::consts::TAU).sin_cos();
             [at[0] + c * far, at[1] + s * far]
         };
-        let found = (0..20_000).find_map(|_| {
+        let found = (0..40_000).find_map(|i| {
             // Somewhere on land, and somewhere in the sea not too far from there.
             let dry = [0, 1].map(|a| HOME[a] + luck.within([-AROUND, AROUND]) as f64);
             let wet = dry.map(|v| v + luck.within([-20_000.0, 20_000.0]) as f64);
@@ -175,7 +176,9 @@ impl Site {
             let (_, climate) = land.ground(beach[0], beach[1], 8.0);
             let good = (1..12).all(|i| over(open(i)) < -3.0)
                 && (0.3..6.0).contains(&over(beach))
-                && !climate.lava;
+                && !climate.lava
+                // Rather another land than none.
+                && (biomes.is_empty() || i > 30_000 || biomes.contains(&climate.biome));
             good.then_some((berth, out, climate.biome))
         });
         let (berth, out, biome) = found.expect("the world has shores");
@@ -355,6 +358,20 @@ impl Inlay for Site {
     }
 }
 
+/// What the land is like at a place of the game's world.
+pub fn biomes(place: &str) -> &'static [Biome] {
+    match place {
+        "shore" => &[Biome::Forest],
+        "mountains" => &[Biome::Taiga],
+        "jungle" => &[Biome::Jungle, Biome::Swamp],
+        "desert" => &[Biome::Desert],
+        "saltflat" => &[Biome::Steppe, Biome::Savanna],
+        "volcano" => &[Biome::RedRock],
+        "sky" => &[Biome::Tundra],
+        _ => &[],
+    }
+}
+
 /// Of the music.
 pub fn mood(biome: Biome) -> usize {
     match biome {
@@ -376,7 +393,10 @@ mod tests {
     fn ships_begin_in_deep_water_near_land() {
         for seed in 0..6 {
             let start = std::time::Instant::now();
-            let site = Site::shore(seed);
+            let all = [Biome::Desert, Biome::Jungle, Biome::Taiga, Biome::Steppe];
+            let one = [all[seed as usize % 4]];
+            let site = Site::shore(seed, &one);
+            assert_eq!(site.biome, one[0]);
             let took = start.elapsed().as_millis();
             let (berth, _) = site.berth.unwrap();
             assert_eq!(berth.y, site.sea());

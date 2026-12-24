@@ -21,6 +21,8 @@ pub const RATE: u32 = 60;
 pub const CELL: f64 = 0.5;
 /// Nothing is farther than this from the first cell of the ship, in cells.
 pub const REACH: i32 = 256;
+/// Hull blocks of metal that it takes to cross the open sea.
+pub const BOW: usize = 12;
 
 /// Of a robot: the number of its player.
 pub const PLAYER: Property<i64> = Property::new("player");
@@ -39,6 +41,9 @@ pub const DONE: Property<i64> = Property::new("done");
 /// Of a part: what it is, as [`Model`] writes it, and its lowest cell on the ship.
 pub const MODEL: Property<String> = Property::new("model");
 pub const PLACE: Property<[i32; 3]> = Property::new("place");
+/// Of the ship: the place it lies at, if it is not home.
+pub const AT: Property<String> = Property::new("at");
+pub const HOME: &str = "shore";
 /// Of a battery, in joules.
 pub const CHARGE: Property<f64> = Property::new("charge");
 /// Of a generator: how much of its power it gives now, 0 to 1. Nothing until it is told.
@@ -185,6 +190,10 @@ pub enum Ask {
     TakeWheel {
         wheel: Id,
     },
+    /// Take the ship and all aboard to another place, by its name in the world.
+    Sail {
+        place: String,
+    },
     /// Leave the panel or the wheel, or stop working and give back what was taken for it.
     LetGo,
 }
@@ -215,6 +224,8 @@ pub enum Refusal {
     Loose,
     /// Another robot uses it.
     Taken,
+    /// The ship can not go there without this.
+    TooFar(String),
 }
 
 /// A place on the ship and a push there, in metres and newtons. Up is Y, and ahead is -Z.
@@ -409,6 +420,110 @@ impl Game {
             }
         }
         self.store.remove(robot);
+    }
+
+    /// How many of an item the crew ever had.
+    pub fn ever(&self, item: &str) -> i64 {
+        let ever = self.store.get(self.ship, &Property::of(EVER, item));
+        ever.unwrap_or(0)
+    }
+
+    /// The place where the ship lies.
+    pub fn here(&self) -> String {
+        self.store.get(self.ship, &AT).unwrap_or(HOME.to_owned())
+    }
+
+    /// Where the ship can lie. The hills are a walk from home.
+    pub fn harbours(&self) -> Vec<String> {
+        let mut all: Vec<(u32, String)> = (self.world.places.iter())
+            .filter(|(id, _)| *id != "hills")
+            .map(|(id, place)| (place.tier, id.clone()))
+            .collect();
+        all.sort();
+        all.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// What can be found where the ship lies.
+    pub fn found_here(&self) -> Vec<String> {
+        let here = self.here();
+        let near = |place: &String| *place == here || here == HOME && place == "hills";
+        let all = self.world.materials.iter();
+        all.filter(|(_, look)| look.places.iter().any(near))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// What the ship lacks to reach a place, if it lacks anything.
+    pub fn bars(&self, place: &str) -> Option<String> {
+        let kinds = |kind: Kind| {
+            let parts = self.parts();
+            parts.filter(move |(_, model, _)| self.kind(&model.to_string()) == Some(kind))
+        };
+        let thrust = |kind: Kind| -> f64 {
+            let all = kinds(kind);
+            all.map(|(_, model, _)| self.number(&model, "thrust")).sum()
+        };
+        // Out on the open sea, ice and waves break planks.
+        let strong = |model: &Model| model.of.as_deref().is_some_and(|of| of != "planks");
+        let hard = kinds(Kind::Hull).filter(|(_, m, _)| strong(m)).count();
+        let need = match place {
+            HOME => return None,
+            "saltflat" | "volcano" if hard < BOW => {
+                format!("{BOW} hull blocks of metal, now {hard}")
+            }
+            "sky" if thrust(Kind::Thruster) <= self.weight().mass * 9.81 => {
+                "thrusters that lift the ship".to_owned()
+            }
+            _ if thrust(Kind::Propeller) <= 0.0 => "a propeller".to_owned(),
+            _ => return None,
+        };
+        Some(need)
+    }
+
+    /// How hard the thrusters push, 0 to 1. Their stabilisers do this, whoever steers.
+    pub fn lift(&mut self, up: f64) {
+        if up.is_finite() {
+            self.store.set(self.ship, &UP, up.clamp(0.0, 1.0));
+        }
+    }
+
+    /// Would a part have room here, and hold on to the ship?
+    pub fn fits(&self, cells: &Cells) -> bool {
+        let mut holds = false;
+        for (_, _, other) in self.parts() {
+            if other.overlaps(cells) {
+                return false;
+            }
+            holds |= other.touches(cells);
+        }
+        holds
+    }
+
+    /// What a player's robot works at, and for how many seconds more.
+    pub fn work(&self, player: usize) -> Option<(String, f64)> {
+        let robot = self.robot(player)?;
+        let what = self.store.get(robot, &WORK)?;
+        let left = self.store.get(robot, &DONE)? - self.time;
+        let name = what
+            .split_once('/')
+            .map_or(what.clone(), |w| w.1.to_owned());
+        Some((name, left.max(0) as f64 / f64::from(RATE)))
+    }
+
+    /// Everything is known, and there is much of all. For trying things out.
+    pub fn grow_rich(&mut self) {
+        let materials: Vec<String> = self.tree.materials.keys().cloned().collect();
+        let technologies: Vec<String> = self.tree.technologies.keys().cloned().collect();
+        for id in technologies {
+            self.store.set(self.ship, &Property::of(KNOWN, &id), true);
+        }
+        for id in materials {
+            self.add(self.ship, &id, 500);
+        }
+        let models: Vec<Model> = self.tree.models().collect();
+        for model in models {
+            self.add(self.ship, &model.to_string(), 60);
+        }
     }
 
     pub fn stock(&self, thing: Id) -> Vec<(String, i64)> {
@@ -613,6 +728,15 @@ impl Game {
                     right.clamp(-1.0, 1.0),
                     up.clamp(0.0, 1.0),
                 );
+            }
+            Ask::Sail { place } => {
+                if !self.world.places.contains_key(place) || *place == self.here() {
+                    return Err(no(place));
+                }
+                if let Some(needs) = self.bars(place) {
+                    return Err(Refusal::TooFar(needs));
+                }
+                self.store.set(self.ship, &AT, place.clone());
             }
             Ask::LetGo => self.let_go(robot)?,
         }

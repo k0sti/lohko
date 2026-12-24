@@ -21,7 +21,7 @@ use atom_game::{
     music::MOODS,
     place::{self, Site},
     play::Game,
-    view::{self, Eye},
+    view::{self, Eye, Who},
 };
 use atom_render::{
     draw::{Chunks, Pass, Renderer},
@@ -56,6 +56,8 @@ const PORTION: f64 = 20.0;
 /// Milliseconds in a frame for taking land over: before a race, and in it.
 const BUSY: f64 = 12.0;
 const CALM: f64 = 3.0;
+/// So many views at once have grass and flowers.
+const GRASSY: usize = 4;
 /// Height of the start of a course in the sky.
 const TOP: f32 = 200.0;
 
@@ -94,13 +96,13 @@ struct Growing {
 }
 
 impl Growing {
-    fn new(kind: Kind, seed: u32) -> Self {
+    fn new(kind: Kind, seed: u32, biomes: &'static [Biome]) -> Self {
         let (to_site, site) = mpsc::channel();
         let (to_portions, portions) = mpsc::channel();
         let (eyes, from_eyes) = mpsc::channel();
         std::thread::spawn(move || {
             let found = Arc::new(match kind {
-                Kind::Ship => Site::shore(seed),
+                Kind::Ship => Site::shore(seed, biomes),
                 _ => Site::find(seed),
             });
             // From where a race begins, or nearly.
@@ -208,8 +210,8 @@ pub struct Scene {
     next: Option<Growing>,
     /// Grass, flowers and so on, which are the same everywhere.
     plants: Option<Models>,
-    /// Where one sees through the land.
-    holes: Vec<(DVec3, f32)>,
+    /// Where one sees through the land, in each view.
+    holes: Vec<Vec<(DVec3, f32)>>,
 }
 
 /// The game goes on with the course of this number, which may have begun to grow.
@@ -226,7 +228,11 @@ fn open(kind: Kind, seed: u32, next: Option<Growing>, game: &mut Game) -> Around
         Kind::Sky => sky(Course::built(levels::plan(seed, TOP)), game),
         Kind::World | Kind::Roam | Kind::Ship => {
             let grown = next.filter(|n| n.seed == seed);
-            let growing = grown.unwrap_or_else(|| Growing::new(kind, seed));
+            let growing = grown.unwrap_or_else(|| {
+                let here = game.ship.as_ref().map(|s| s.rules.here());
+                let here = here.unwrap_or(atom_rules::game::HOME.into());
+                Growing::new(kind, seed, place::biomes(&here))
+            });
             let site = growing
                 .site
                 .recv()
@@ -268,6 +274,11 @@ impl Scene {
             return;
         }
         self.seed = self.seed.wrapping_add(1);
+        self.reopen(game, renderer);
+    }
+
+    /// Make all of it anew, as where the ship has gone to.
+    pub fn reopen(&mut self, game: &mut Game, renderer: &mut Renderer) {
         let around = open(self.kind, self.seed, self.next.take(), game);
         match std::mem::replace(&mut self.around, around) {
             Around::Sky(sky) => sky.1.clear(renderer),
@@ -291,25 +302,32 @@ impl Scene {
     }
 
     /// Bring it up to date for the camera: all of it if `whole`, or else for a while.
-    pub fn update(&mut self, game: &mut Game, eye: &Eye, whole: bool, renderer: &mut Renderer) {
+    pub fn update(&mut self, game: &mut Game, eyes: &[Eye], whole: bool, renderer: &mut Renderer) {
         let (moving, around) = view::moving(game);
-        let place = eye.place().as_dvec3();
+        // One land is enough for all views, if it is as fine as here around all of them.
+        let place = eyes.iter().map(Eye::place).sum::<Vec3>() / eyes.len() as f32;
         match &mut self.around {
             // All of the course at its finest: it is small.
             Around::Sky(sky) => {
                 let (stored, stream) = &mut **sky;
-                stream.update(stored, place, f64::INFINITY, None, renderer);
+                stream.update(stored, place.as_dvec3(), f64::INFINITY, None, renderer);
                 renderer.set_loose_triangles(&moving, around);
             }
             Around::Land(land) => {
                 let budget = if game.ready { CALM } else { BUSY };
                 let origin = land.site.origin();
-                let far = view::holes(game).map(|(p, _)| p.distance(eye.place()));
+                let far = view::holes(game, Who::ALL).map(|(p, _)| p.distance(place));
                 let far = far.fold(0.0, f32::max) as f64;
+                let place = place.as_dvec3();
                 let detail = (1.2 * far + 20.0).clamp(DETAIL, MOST_DETAIL);
                 land.update((origin + place, detail), whole, budget, renderer);
-                let holes = view::holes(game).map(|(p, wide)| (origin + p.as_dvec3(), wide));
-                self.holes = holes.collect();
+                let holes = |eye: &Eye| {
+                    let holes = view::holes(game, eye.who);
+                    holes
+                        .map(|(p, wide)| (origin + p.as_dvec3(), wide))
+                        .collect()
+                };
+                self.holes = eyes.iter().map(holes).collect();
                 game.ready |= land.now.whole;
                 let budget = if whole { f64::INFINITY } else { budget };
                 if let Some(library) = self.plants.as_mut().and_then(|p| p.work(budget)) {
@@ -317,14 +335,15 @@ impl Scene {
                 }
                 // Not both at once, so that this one is done sooner.
                 if self.next.is_none() && !whole && game.ready && self.kind == Kind::World {
-                    self.next = Some(Growing::new(self.kind, self.seed.wrapping_add(1)));
+                    self.next = Some(Growing::new(self.kind, self.seed.wrapping_add(1), &[]));
                 }
                 renderer.set_loose_triangles(&moving, origin + around);
             }
         }
     }
 
-    pub fn pass(&self, eye: &Eye, aspect: f32) -> Pass<'_> {
+    /// What a view shows, by its number.
+    pub fn pass(&self, view: usize, eye: &Eye, aspect: f32) -> Pass<'_> {
         let (drawn, size, origin, wide) = match &self.around {
             Around::Sky(sky) => {
                 let stream = &sky.1;
@@ -347,9 +366,10 @@ impl Scene {
                 tint_lod: false,
                 edges: false,
                 smooth: 1.0,
-                plants: wide,
+                // In more and smaller views they would cost more than they show.
+                plants: wide && self.holes.len() <= GRASSY,
                 walls: wide,
-                holes: &self.holes,
+                holes: self.holes.get(view).map_or(&[], Vec::as_slice),
             }),
         }
     }

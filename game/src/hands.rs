@@ -35,6 +35,7 @@ struct Keys {
     hop: [KeyCode; 2],
     dash: KeyCode,
     take: KeyCode,
+    menu: KeyCode,
     leave: KeyCode,
 }
 
@@ -48,6 +49,7 @@ const KEYS: [Keys; 2] = [
         hop: [KeyCode::Space; 2],
         dash: KeyCode::ShiftLeft,
         take: KeyCode::KeyE,
+        menu: KeyCode::Tab,
         leave: KeyCode::KeyQ,
     },
     Keys {
@@ -59,6 +61,7 @@ const KEYS: [Keys; 2] = [
         hop: [KeyCode::ControlRight, KeyCode::Slash],
         dash: KeyCode::ShiftRight,
         take: KeyCode::Period,
+        menu: KeyCode::Comma,
         leave: KeyCode::Backspace,
     },
 ];
@@ -124,6 +127,8 @@ fn ask(now: &Pad, before: &Pad) -> Ask {
             hop: pressed(button::A),
             dash: [button::X, button::RB, button::RT].into_iter().any(pressed),
             take: pressed(button::B),
+            menu: pressed(button::Y),
+            tilt: (Vec2::new(tilt.x, -tilt.y) + cross).clamp_length_max(1.0),
         },
         start: pressed(button::MENU),
         // Sticks are never quite at rest.
@@ -183,6 +188,8 @@ impl Hands {
                 hop: keys.hop.into_iter().any(pressed),
                 dash: pressed(keys.dash),
                 take: pressed(keys.take),
+                menu: pressed(keys.menu),
+                tilt: go.clamp_length_max(1.0),
             },
             start: false,
             moves: [keys.right, keys.left, keys.ahead, keys.back]
@@ -262,8 +269,10 @@ impl Hands {
                 waiting.hop |= ask.control.hop;
                 waiting.dash |= ask.control.dash;
                 waiting.take |= ask.control.take;
+                waiting.menu |= ask.control.menu;
                 controls[i] = Control {
                     go: ask.control.go,
+                    tilt: ask.control.tilt,
                     ..*waiting
                 };
                 if ask.start {

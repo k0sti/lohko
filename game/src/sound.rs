@@ -287,6 +287,7 @@ fn voice(event: &Event) -> [Option<(Sound, f32, f32, f32)>; 2] {
         What::Bumps(by) => one(Sound::Knock, 0.8 * hard(by), 1.1 - 0.2 * hard(by)),
         What::Clacks(by, false) => one(Sound::Clack, 0.15 + 0.6 * hard(by), 0.95 + 0.1 * pitch),
         What::Clacks(by, true) => one(Sound::Clang, 0.2 + 0.7 * hard(by), 1.0),
+        What::Knocks => one(Sound::Knock, 0.3, 0.9 + 0.3 * pitch),
         What::Falls => one(Sound::Fall, 0.35, pitch),
         What::Breaks if event.player.is_none() => one(Sound::Clang, 0.4, 0.7),
         What::Breaks => one(Sound::Shatter, 0.6, 1.0),
@@ -321,9 +322,14 @@ fn all_over(what: What) -> bool {
 }
 
 /// Tell the mixer what the game sounds like now, and take what happened in it.
-pub fn hear(game: &mut Game, eye: &Eye, aspect: f32, mixer: &mut Mixer) {
-    let matrix = eye.view_projection(aspect);
+///
+/// With several views, each sound is heard from the nearest.
+pub fn hear(game: &mut Game, eyes: &[Eye], aspect: f32, mixer: &mut Mixer) {
     let spot = |place: Vec3| {
+        let far = |eye: &&Eye| place.distance(eye.place());
+        let eye = eyes.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+        let eye = eye.expect("there is always a view");
+        let matrix = eye.view_projection(aspect);
         let from = place - eye.place();
         Spot {
             loud: (NEAR / from.length()).clamp(0.35, 1.2),
@@ -457,7 +463,7 @@ mod tests {
         for step in 0..80 * 60 {
             game.step(&[Control::default(); MOST]);
             eye.follow(&game, 1.6, STEP);
-            hear(&mut game, &eye, 1.6, &mut mixer);
+            hear(&mut game, std::slice::from_ref(&eye), 1.6, &mut mixer);
             mixer.fill(&mut out);
             assert!(
                 out.iter().all(|v| v.is_finite() && v.abs() < 0.97),

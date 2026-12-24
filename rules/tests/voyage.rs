@@ -186,6 +186,48 @@ fn a_battery_runs_out_and_is_filled_only_by_a_generator() {
 }
 
 #[test]
+fn far_places_need_a_better_ship() {
+    let (mut game, _) = first_ship();
+    let sail = |place: &str| Ask::Sail {
+        place: place.to_owned(),
+    };
+    assert!(game.found_here().contains(&"iron-ore".to_owned()));
+    assert!(matches!(
+        game.ask(0, &sail("volcano")),
+        Err(Refusal::TooFar(_))
+    ));
+    assert!(matches!(game.ask(0, &sail("sky")), Err(Refusal::TooFar(_))));
+    assert!(game.ask(0, &sail("nowhere")).is_err());
+    game.ask(0, &sail("mountains")).unwrap();
+    assert!(game.found_here().contains(&"coal".to_owned()));
+    // All kinds of ground are found in some harbour.
+    let harbours = game.harbours();
+    for (id, look) in game.world.materials.clone() {
+        let near = |p: &String| p == "hills" || harbours.contains(p);
+        assert!(
+            look.places.is_empty() || look.places.iter().any(near),
+            "{id}"
+        );
+    }
+    game.grow_rich();
+    for z in [-10, -12] {
+        for x in (-6..6).step_by(2) {
+            let model = "hull@steel".to_owned();
+            game.ask(
+                0,
+                &Ask::Attach {
+                    model,
+                    place: [x, 0, z],
+                },
+            )
+            .unwrap();
+        }
+    }
+    game.ask(0, &sail("volcano")).unwrap();
+    game.ask(0, &sail("shore")).unwrap();
+}
+
+#[test]
 fn a_robot_treads_a_wheel_until_it_lets_go() {
     let (mut game, _) = first_ship();
     let wheel = part(&game, Kind::Generator);

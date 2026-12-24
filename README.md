@@ -149,10 +149,25 @@ is drawn. `play.rs` has the rules, `view.rs` the camera and
 `hands.rs` the gamepads and keys. There are no sound files: `synth.rs` computes all sounds and
 `sound.rs` mixes them. `--wav FILE` writes what a race of bots sounds like.
 
+## The home ship
+
+    cargo run --release -p atom-game -- --ship
+
+Up to six robots live on a ship. They dig what lies in heaps ashore, make materials and parts
+of it, build them on the ship while it floats, and sail on to where other materials are. With
+thrusters it flies. `--help` lists the buttons, `--new` begins another ship, and `--rich` has
+everything from the start and saves nothing.
+
+- `ship.rs` is the ship in the world, `crew.rs` what robots do on it and with which chassis,
+  `menu.rs` the rows of the menus, and `lode.rs` what lies in the land.
+- `split.rs` gives whoever is more than 110 m from the ship a view, and takes it back at 90 m.
+  Nobody gets farther than 260 m, so that one land is enough for all views.
+- The ship is saved in `~/.local/share/atom-game/ship.txt` every minute, after each voyage and
+  at the end. What was dug is not: the heaps are full again when the game is opened.
+
 ## Rules of the home ship
 
-`rules/` has what the game of the home ship knows, without physics or pictures. The marble
-race does not use it yet.
+`rules/` has what the game of the home ship knows, without physics or pictures.
 
 - `store.rs`: things with typed properties. All changes are listed, for the screen, for
   others over a network, and to take back what was refused.
