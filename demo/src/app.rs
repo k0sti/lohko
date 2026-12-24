@@ -587,6 +587,7 @@ impl App {
             }),
             None => Solid::Huge(Huge {
                 land: &mut self.world.land,
+                hard_water: false,
             }),
         };
         (&mut self.physics, ground)

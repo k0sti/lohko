@@ -15,6 +15,8 @@ use crate::world::Land;
 /// leaves, and the sea floor instead of water.
 pub struct Huge<'a> {
     pub land: &'a mut Land,
+    /// Water carries things, as ice does.
+    pub hard_water: bool,
 }
 
 /// A world from a file.
@@ -44,13 +46,17 @@ impl Ground for Huge<'_> {
     }
 
     fn load(&mut self, chunk: [i32; 3]) -> Option<Solid> {
-        let mesh = self.land.near(key(self.land.finest(), chunk)?)?;
+        let key = key(self.land.finest(), chunk)?;
+        let mesh = self.land.near(key, self.hard_water)?;
         Some(Solid {
             triangles: surface(&mesh, self.size()),
         })
     }
 
     fn liquid(&mut self, place: DVec3) -> Option<f64> {
+        if self.hard_water {
+            return None;
+        }
         self.land.water(place)
     }
 }

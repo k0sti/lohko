@@ -271,6 +271,10 @@ pub struct Renderer {
     /// What moves, drawn among the chunks, around a place.
     things: Things,
     things_around: DVec3,
+    /// Triangles that move, as the things.
+    triangles_loose: (glow::VertexArray, glow::Buffer),
+    loose_count: i32,
+    triangles_around: DVec3,
     offscreen: Option<Offscreen>,
 }
 
@@ -395,6 +399,7 @@ impl Renderer {
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
             let lines = vertex_array(&gl)?;
             let things = Things::new(&gl, &format!("{header}#define THINGS\n"))?;
+            let triangles_loose = vertex_array(&gl)?;
             gl.bind_vertex_array(None);
             Ok(Self {
                 chunks: HashMap::new(),
@@ -409,6 +414,9 @@ impl Renderer {
                 line_count: 0,
                 things,
                 things_around: DVec3::ZERO,
+                triangles_loose,
+                loose_count: 0,
+                triangles_around: DVec3::ZERO,
                 offscreen: None,
             })
         }
@@ -474,6 +482,22 @@ impl Renderer {
         self.things_around = around;
         // SAFETY: the context is current.
         unsafe { self.things.place(&self.gl, things) }
+    }
+
+    /// The same for triangles, for what has no model or changes its form.
+    pub fn set_loose_triangles(&mut self, triangles: &[Vertex], around: DVec3) {
+        self.triangles_around = around;
+        if triangles.is_empty() && self.loose_count == 0 {
+            return;
+        }
+        self.loose_count = triangles.len() as i32;
+        let gl = &self.gl;
+        // SAFETY: the slice outlives the call, which copies it.
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.triangles_loose.1));
+            let bytes = bytemuck::cast_slice(triangles);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
+        }
     }
 
     /// Draw to the bound framebuffer. Uncovered pixels get `alpha`.
@@ -620,6 +644,19 @@ impl Renderer {
             // SAFETY: the context is current.
             let space = (chunks.size, chunks.haze);
             drawn.triangles += unsafe { self.things.draw(gl, matrix, space, around) };
+        }
+        if self.loose_count > 0 {
+            let [x, y, z] = (self.triangles_around - base).as_vec3().to_array();
+            // SAFETY: the count matches the uploaded buffer.
+            unsafe {
+                self.program
+                    .start(gl, matrix, Some((chunks.size, chunks.haze)));
+                gl.uniform_4_f32(self.program.placement.as_ref(), x, y, z, 1.0);
+                gl.enable(glow::CULL_FACE);
+                gl.bind_vertex_array(Some(self.triangles_loose.0));
+                gl.draw_arrays(glow::TRIANGLES, 0, self.loose_count);
+            }
+            drawn.triangles += self.loose_count as usize / 3;
         }
         placed.retain(|(buffers, ..)| buffers.patches.is_some_and(|(_, _, counts)| counts[8] > 0));
         if placed.is_empty() {

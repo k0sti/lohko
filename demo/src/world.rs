@@ -135,10 +135,10 @@ impl Land {
     }
 
     /// What stops things in a chunk, whether it is shown or not: no leaves, and the sea
-    /// floor instead of water. None if no surface is in it.
-    pub fn near(&mut self, (lod, [x, y, z]): Key) -> Option<Mesh> {
+    /// floor instead of water unless that is hard. None if no surface is in it.
+    pub fn near(&mut self, (lod, [x, y, z]): Key, hard_water: bool) -> Option<Mesh> {
         let mut column = self.column(lod, x, z);
-        if column.has_water() {
+        if !hard_water && column.has_water() {
             column = self.bed(lod, x, z);
         }
         let size = cell_size(lod);
