@@ -1,7 +1,7 @@
 //! Games played by the rules alone, as in the plan of the home ship.
 
 use atom_rules::{
-    game::{Ask, CHARGE, DONE, Game, LIVE, Moves, RATE, Refusal, Robot, Ship},
+    game::{Ask, CHARGE, DONE, Game, LIVE, Moves, RATE, RUNS, Refusal, Robot, Ship},
     store::{Id, Store},
     tree::{Items, Kind, Model, Tree},
     world::{WORLD, World},
@@ -183,6 +183,24 @@ fn a_battery_runs_out_and_is_filled_only_by_a_generator() {
     assert!((charge(&game) - 1000.0).abs() < 1.0);
     (0..2500 * RATE).for_each(|_| game.step());
     assert!((charge(&game) - 2_400_000.0).abs() < 1.0, "it is full");
+}
+
+#[test]
+fn a_robot_treads_a_wheel_until_it_lets_go() {
+    let (mut game, _) = first_ship();
+    let wheel = part(&game, Kind::Generator);
+    let engine = part(&game, Kind::Engine);
+    assert!(game.ask(0, &Ask::TakeWheel { wheel: engine }).is_err());
+    game.ask(0, &Ask::TakeWheel { wheel }).unwrap();
+    assert_eq!(game.ask(1, &Ask::TakeWheel { wheel }), Err(Refusal::Taken));
+    assert_eq!(
+        game.ask(1, &Ask::Detach { part: wheel }),
+        Err(Refusal::Taken)
+    );
+    game.drive(wheel, 1.0);
+    game.leave(0);
+    assert_eq!(game.store().get(wheel, &RUNS), Some(0.0));
+    game.ask(1, &Ask::TakeWheel { wheel }).unwrap();
 }
 
 /// Go the way of the tree to where batteries can be made.

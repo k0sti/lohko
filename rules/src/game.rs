@@ -29,6 +29,10 @@ pub const CHASSIS: Property<String> = Property::new("chassis");
 pub const TOOL: Property<String> = Property::new("tool");
 /// Of a robot that steers: the panel.
 pub const HELM: Property<Id> = Property::new("helm");
+/// Of a robot that treads: the wheel.
+pub const WHEEL: Property<Id> = Property::new("wheel");
+/// The part that a robot can tread. Other generators need wind or sun.
+pub const TREADWHEEL: &str = "treadwheel";
 /// Of a robot that works: `refine/` or `build/` and what, and the step when it is done.
 pub const WORK: Property<String> = Property::new("work");
 pub const DONE: Property<i64> = Property::new("done");
@@ -62,6 +66,8 @@ pub enum Robot {
     Free,
     /// Attached to a panel.
     Steering,
+    /// In a treadwheel.
+    Treading,
     /// Refines or builds something.
     Working,
 }
@@ -69,8 +75,9 @@ pub enum Robot {
 #[derive(Clone, Copy, Debug)]
 pub enum Does {
     TakesHelm,
+    TakesWheel,
     Begins,
-    /// Leaves the panel or ends the work.
+    /// Leaves the panel or the wheel, or ends the work.
     LetsGo,
 }
 
@@ -79,6 +86,7 @@ impl States for Robot {
     const ALL: &'static [(Self, &'static str)] = &[
         (Self::Free, "free"),
         (Self::Steering, "steering"),
+        (Self::Treading, "treading"),
         (Self::Working, "working"),
     ];
     type Event = Does;
@@ -86,8 +94,9 @@ impl States for Robot {
     fn after(self, event: Does) -> Option<Self> {
         match (self, event) {
             (Self::Free, Does::TakesHelm) => Some(Self::Steering),
+            (Self::Free, Does::TakesWheel) => Some(Self::Treading),
             (Self::Free, Does::Begins) => Some(Self::Working),
-            (Self::Steering | Self::Working, Does::LetsGo) => Some(Self::Free),
+            (Self::Steering | Self::Treading | Self::Working, Does::LetsGo) => Some(Self::Free),
             _ => None,
         }
     }
@@ -172,7 +181,11 @@ pub enum Ask {
         right: f64,
         up: f64,
     },
-    /// Leave the panel, or stop working and give back what was taken for it.
+    /// Go into a treadwheel. [`Game::drive`] tells how well it is trodden.
+    TakeWheel {
+        wheel: Id,
+    },
+    /// Leave the panel or the wheel, or stop working and give back what was taken for it.
     LetGo,
 }
 
@@ -577,6 +590,17 @@ impl Game {
                 self.happen(robot, Does::TakesHelm)?;
                 self.store.set(robot, &HELM, *panel);
             }
+            Ask::TakeWheel { wheel } => {
+                let part = self.part(*wheel).map(|(model, _)| model.part);
+                if part.as_deref() != Some(TREADWHEEL) {
+                    return Err(no("treadwheel"));
+                }
+                if self.store.with(WHEEL).any(|(_, taken)| taken == *wheel) {
+                    return Err(Refusal::Taken);
+                }
+                self.happen(robot, Does::TakesWheel)?;
+                self.store.set(robot, &WHEEL, *wheel);
+            }
             Ask::Steer { left, right, up } => {
                 if self.store.state::<Robot>(robot) != Robot::Steering {
                     return Err(Refusal::Busy);
@@ -729,6 +753,10 @@ impl Game {
             self.store.unset(robot, &HELM);
             self.steer(0.0, 0.0, 0.0);
         }
+        if let Some(wheel) = self.store.get(robot, &WHEEL) {
+            self.store.unset(robot, &WHEEL);
+            self.drive(wheel, 0.0);
+        }
         Ok(())
     }
 
@@ -746,7 +774,8 @@ impl Game {
         self.free(robot)?;
         let there = self.store.get(part, &PLACE).and(self.part(part));
         let (model, _) = there.ok_or(Refusal::NoSuch("part".to_owned()))?;
-        if self.store.with(HELM).any(|(_, panel)| panel == part) {
+        let used = |by: Property<Id>| self.store.with(by).any(|(_, used)| used == part);
+        if used(HELM) || used(WHEEL) {
             return Err(Refusal::Taken);
         }
         let rest: Vec<Cells> = (self.parts())
