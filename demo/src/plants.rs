@@ -1,21 +1,22 @@
-//! Trees and foliage. Each species is grown by a cellular automaton in a few variants
-//! and levels of detail, see [`models`]; the renderer draws many instances of each.
+//! Trees and foliage. Each species is grown by a cellular automaton in a few variants,
+//! see [`models`]. Trees, bushes, cacti and boulders are cells of the ground, see [`cells`];
+//! of ferns, reeds, grass and flowers the renderer draws many instances.
 //! Placement depends only on the seed and the ground, so it is the same in
 //! every runtime and whichever way an area is reached.
 
+pub mod cells;
 pub mod models;
 
 use glam::{Vec2, Vec3};
 
-use self::models::Shape;
 use crate::{
     landscape::{Climate, hash, ramp32},
-    mesh::{Instance, Plant, Vertex},
+    mesh::{Instance, Plant},
     params::{Param, Params, Trait},
     terrain::{METRE, canopy_color, grass_color},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Species {
     Oak,
     Birch,
@@ -152,19 +153,21 @@ pub struct Spot {
 }
 
 /// Plants of a chunk column with `size` finest cells per side, sampled every
-/// `step`. Heights stay relative to the sea. `spot` takes positions in metres
+/// `step`: of trees (0), bushes (1) and grass (2). Heights stay relative to the sea. `spot` takes positions in metres
 /// within the column.
 pub fn place(
     params: &Params,
     origin: [i32; 2],
     size: i32,
     step: i32,
+    layers: std::ops::Range<usize>,
     spot: impl Fn(f32, f32) -> Spot,
 ) -> Vec<Plant> {
     let mut plants = Vec::new();
     let nearer = 2f64.powi(-params.whole(Param::ObjectRange));
     let kinds = [Trait::Trees, Trait::Bushes, Trait::Grass];
-    for (kind, layer) in LAYERS.iter().enumerate() {
+    for kind in layers {
+        let layer = &LAYERS[kind];
         // As in the biome with the most; fewer in others, below.
         let most = params.most(kinds[kind]);
         let density = params[layer.density] * most;
@@ -405,62 +408,6 @@ fn grass(c: &Climate, slope: f32, random: &mut Random) -> Option<Choice> {
     // Savanna grass is tall.
     let tall = ramp32(warmth, 0.56, 0.66) * (1.0 - ramp32(c.moisture, 0.4, 0.55));
     choice(Tuft, 0.8 + 0.7 * tall, scaled(grass_color(c), 1.05))
-}
-
-// Rocks. The other models are grown, in [`models`].
-
-/// A lumpy ellipsoid: 8, 20 or 80 triangles.
-fn blob(
-    shape: &mut Shape,
-    middle: Vec3,
-    radius: Vec3,
-    fineness: usize,
-    rough: f32,
-    random: &mut Random,
-) {
-    let salt = random.next();
-    let point = |p: Vec3| {
-        let p = p.normalize();
-        // The same corner moves alike in all its triangles.
-        let [x, y, z] = (p * 50.0).to_array().map(|v| v.round() as i32);
-        let h = hash(x + 131 * y, z, salt) >> 16;
-        middle + p * radius * (1.0 + rough * (h as f32 / 32768.0 - 1.0))
-    };
-    let mut face = |t: [Vec3; 3]| {
-        // Darker below.
-        let up = (t[0] + t[1] + t[2]).normalize_or(Vec3::Y).y;
-        let light = (255.0 * (0.9 + 0.1 * up)) as u8;
-        let points = t.map(point);
-        let [a, b, c] = points;
-        let normal = (b - a).cross(c - a).normalize_or(Vec3::Y) * 127.0;
-        let base = shape.vertices.len() as u32;
-        shape.vertices.extend(points.map(|p| Vertex {
-            position: p.to_array(),
-            normal: [normal.x as i8, normal.y as i8, normal.z as i8, 0],
-            color: [light, light, light, 255],
-        }));
-        shape.indices.extend([base, base + 1, base + 2]);
-    };
-    if fineness == 0 {
-        for i in 0..8 {
-            let sign = |bit: u32| if i >> bit & 1 == 0 { 1.0 } else { -1.0 };
-            let (x, y, z) = (Vec3::X * sign(0), Vec3::Y * sign(1), Vec3::Z * sign(2));
-            let odd = sign(0) * sign(1) * sign(2) < 0.0;
-            face(if odd { [x, z, y] } else { [x, y, z] });
-        }
-        return;
-    }
-    for t in icosahedron() {
-        if fineness == 1 {
-            face(t);
-            continue;
-        }
-        let [a, b, c] = t;
-        let [d, e, f] = [(a + b) / 2.0, (b + c) / 2.0, (c + a) / 2.0];
-        [[a, d, f], [d, b, e], [f, e, c], [d, e, f]]
-            .into_iter()
-            .for_each(&mut face);
-    }
 }
 
 /// Point on the unit circle, about `t` of the way around, without

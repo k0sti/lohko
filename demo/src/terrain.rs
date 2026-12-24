@@ -5,17 +5,20 @@
 //! a cell gets the plane of the surface through it. How it is drawn is up to the
 //! renderer.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
-use atom::{Link, Octree, Symmetry};
+use atom::{Link, Node, Octree, Symmetry};
 
 use crate::{
     chunk::{MARGIN, Mesher},
     contour::Quick,
     landscape::{Climate, Profile, Terrain, hash, ramp32},
     mesh::Plant,
-    plants::{self, Spot},
-    scene::{BASALT, DIRT, GRASS, ICE, LAVA, PALETTE, REDROCK, SAND, SNOW, STONE, WATER},
+    plants::{
+        self, Spot,
+        cells::{Forest, Tree, Wood},
+    },
+    scene::{BASALT, DIRT, GRASS, ICE, LAVA, LEAVES, PALETTE, REDROCK, SAND, SNOW, STONE, WATER},
 };
 
 /// LOD of the finest cells possible, three levels below one metre.
@@ -52,6 +55,8 @@ pub struct Ground {
     /// The same by the direction of the surface and its distance from the middle of
     /// the cell, in steps of 1/`TILT`.
     tilted: HashMap<([i32; 4], u16), Link, Quick>,
+    /// Cells by which of their eighths are full.
+    eighths: HashMap<(u8, u16), Link, Quick>,
     /// Sweep when the tree has this many nodes.
     limit: usize,
 }
@@ -66,6 +71,7 @@ impl Default for Ground {
             tree: Octree::new(Symmetry::None),
             cut: HashMap::default(),
             tilted: HashMap::default(),
+            eighths: HashMap::default(),
             limit: MIN_NODES,
         }
     }
@@ -104,11 +110,28 @@ impl Ground {
         })
     }
 
+    fn eighths(&mut self, full: u8, material: u16) -> Link {
+        let tree = &mut self.tree;
+        *self.eighths.entry((full, material)).or_insert_with(|| {
+            let solid = tree.solid(material);
+            let part = |i| {
+                if full >> i & 1 == 1 {
+                    solid
+                } else {
+                    Link::EMPTY
+                }
+            };
+            let whole = tree.branch(std::array::from_fn(part));
+            tree.truncate(whole, 0)
+        })
+    }
+
     /// Drop nodes that `root` no longer uses, once there are many.
     pub fn sweep(&mut self, root: &mut Link) {
         if self.tree.len() >= self.limit {
             self.cut.clear();
             self.tilted.clear();
+            self.eighths.clear();
             self.tree.sweep(std::slice::from_mut(root));
             self.limit = (2 * self.tree.len()).max(MIN_NODES);
         }
@@ -139,6 +162,10 @@ pub struct Column {
     walls: i32,
     /// Positions are in metres, from the column's corner and the sea.
     pub plants: Vec<Plant>,
+    /// Those that are cells of the ground, and how high they may reach here at any LOD,
+    /// in finest cells.
+    trees: Vec<Rc<Tree>>,
+    canopy: i32,
 }
 
 /// Samples from -2 to 34.
@@ -230,15 +257,42 @@ impl Column {
             slack: (4.0 * steepness).ceil() as i32,
             walls: (5.0 * steepness).ceil() as i32,
             plants: Vec::new(),
+            trees: Vec::new(),
+            canopy: 0,
         };
         column.materials = (0..ROW * ROW)
             .map(|n| column.find_material(n % ROW - MARGIN, n / ROW - MARGIN))
             .collect();
         let size = cell_size(lod);
-        column.plants = plants::place(terrain.params(), origin, size, step, |x, z| {
+        column.plants = plants::place(terrain.params(), origin, size, step, 0..3, |x, z| {
             column.spot(x, z)
         });
         column
+    }
+
+    /// Let trees grow in it.
+    pub fn grow(&mut self, forest: &mut Forest, terrain: &Terrain, lod: u8) {
+        let cells = lod + CHUNK_LEVELS;
+        let size = cell_size(lod);
+        self.trees = forest.near(
+            terrain,
+            cells,
+            self.origin.map(|v| v - MARGIN * self.step),
+            size + 2 * MARGIN * self.step,
+        );
+        self.canopy = plants::cells::top(&self.trees);
+        // Finer chunks may have trees that are not shown here.
+        let some = |c: &Climate| c.plants[0] + c.plants[1] > 0.0;
+        if self.step > METRE && self.climates.iter().any(some) {
+            let over = Forest::tallest(terrain) * METRE as f64;
+            self.canopy = self.canopy.max(self.range().1 + over as i32);
+        }
+    }
+
+    /// What its trees put into the chunk from `bottom` up.
+    pub fn wood(&self, bottom: i32, leaves: bool) -> Option<Wood> {
+        let [x, z] = self.origin;
+        Wood::new(&self.trees, [x, bottom, z], self.step, leaves)
     }
 
     /// Lowest and highest surface, in finest cells.
@@ -252,7 +306,7 @@ impl Column {
         // Left-out waves and slopes within a sample.
         let slack = self.slack * self.step;
         let (lo, hi) = self.range();
-        bottom < hi + slack && bottom + size > lo - slack
+        bottom < (hi + slack).max(self.canopy) && bottom + size > lo - slack
     }
 
     /// Surface at corner `i`, `j`, from 0 to `CHUNK_CELLS` inclusive, rounded
@@ -405,22 +459,29 @@ impl Column {
 
     /// The chunk from `bottom` up as octree nodes, down to its finest cells
     /// where the surface passes.
-    pub fn build(&self, ground: &mut Ground, bottom: i32) -> Link {
-        self.part(ground, bottom, [0; 3], CHUNK_LEVELS)
+    pub fn build(&self, ground: &mut Ground, bottom: i32, wood: Option<&Wood>) -> Link {
+        self.part(ground, bottom, wood, [0; 3], CHUNK_LEVELS)
     }
 
     /// A cell of the chunk, `levels` above the finest. `min` is in finest cells.
-    fn part(&self, ground: &mut Ground, bottom: i32, min: [i32; 3], levels: u8) -> Link {
+    fn part(
+        &self,
+        ground: &mut Ground,
+        bottom: i32,
+        wood: Option<&Wood>,
+        min: [i32; 3],
+        levels: u8,
+    ) -> Link {
         let [x, y, z] = min;
         let (size, width) = (1 << levels, CHUNK_CELLS as i32 >> levels);
         let place = (z >> levels) * width + (x >> levels);
         let (lo, hi) = self.ranges[levels as usize][place as usize];
         let [low, high] = [y, y + size].map(|y| (bottom + y * self.step) * FINE);
-        if low >= hi {
+        if low >= hi && wood.is_none_or(|w| !w.meets(min, size)) {
             return Link::EMPTY;
         }
         if levels == 0 {
-            return self.cell(ground, bottom, min);
+            return self.filled_cell(ground, bottom, wood, min);
         }
         // Not if the surface is the top, which shows the material of each square.
         if high < lo {
@@ -435,9 +496,32 @@ impl Column {
         let children = std::array::from_fn(|i| {
             let half = size / 2;
             let min = [0, 1, 2].map(|a| min[a] + (i as i32 >> a & 1) * half);
-            self.part(ground, bottom, min, levels - 1)
+            self.part(ground, bottom, wood, min, levels - 1)
         });
         ground.tree.branch(children)
+    }
+
+    /// A finest cell with what grows in it, also of the margin.
+    fn filled_cell(
+        &self,
+        ground: &mut Ground,
+        bottom: i32,
+        wood: Option<&Wood>,
+        cell: [i32; 3],
+    ) -> Link {
+        let link = self.cell(ground, bottom, cell);
+        match wood.and_then(|w| w.at(cell)) {
+            Some((full, material)) if link == Link::EMPTY => ground.eighths(full, material),
+            // A trunk hides the ground at its foot.
+            Some((full, material))
+                if material != LEAVES
+                    && full.count_ones() >= 4
+                    && !matches!(ground.tree.node(link), Node::Solid(_)) =>
+            {
+                ground.tree.solid(material)
+            }
+            _ => link,
+        }
     }
 
     /// A finest cell, also of the margin.
@@ -494,6 +578,11 @@ impl Column {
         }
     }
 
+    /// Is a cell at least partly under the surface of the ground?
+    pub fn is_ground(&self, bottom: i32, [x, y, z]: [i32; 3]) -> bool {
+        bottom + y * self.step < self.corners(x, z).iter().max().unwrap() / FINE
+    }
+
     /// What the ground is made of below its surface.
     fn rock(&self, i: i32, j: i32) -> u16 {
         match &self.climates[sample(i, j)] {
@@ -505,7 +594,13 @@ impl Column {
     }
 
     /// Give the mesher the cells around the chunk.
-    pub fn margin(&self, ground: &mut Ground, bottom: i32, mesher: &mut Mesher) {
+    pub fn margin(
+        &self,
+        ground: &mut Ground,
+        bottom: i32,
+        wood: Option<&Wood>,
+        mesher: &mut Mesher,
+    ) {
         let end = CHUNK_CELLS as i32;
         let inside = 0..end;
         for z in -MARGIN..end + MARGIN {
@@ -515,9 +610,9 @@ impl Column {
                     if within && inside.contains(&y) {
                         continue;
                     }
-                    let link = self.cell(ground, bottom, [x, y, z]);
+                    let link = self.filled_cell(ground, bottom, wood, [x, y, z]);
                     if link == Link::EMPTY {
-                        if self.profiles.is_none() {
+                        if self.profiles.is_none() && wood.is_none_or(|w| y >= w.top()) {
                             break;
                         }
                         continue;

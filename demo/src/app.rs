@@ -21,7 +21,7 @@ use crate::{
     plants::models::{Forms, Models},
     render::{Chunks, Drawn, Pass, Renderer},
     scene::{PALETTE, Scene},
-    solid::{self, File, Huge, Trunks},
+    solid::{self, File, Huge},
     stored::Stored,
     stream::Stream,
     terrain::{SEA_METRES, WORLD_METRES},
@@ -164,6 +164,12 @@ impl Solid<'_> {
     }
 }
 
+/// The huge world as it is set.
+fn grown(settings: &Settings) -> World {
+    let forms = settings.plants.then_some(&settings.forms);
+    World::grown(&settings.params, forms)
+}
+
 struct Opened {
     stored: Stored,
     stream: Stream,
@@ -175,7 +181,6 @@ pub struct App {
     pub pads: Pads,
     /// What falls, rolls and walks.
     physics: Physics,
-    trunks: Trunks,
     /// How many things were thrown.
     thrown: usize,
     /// Where the walker last stood.
@@ -207,14 +212,13 @@ impl App {
             },
             pads: Pads::default(),
             physics: Physics::new(DVec3::ZERO),
-            trunks: Trunks::new(&settings.forms),
             thrown: 0,
             firm: DVec3::ZERO,
             around: AROUND,
             renderer: Renderer::new(gl)?,
-            world: World::new(&settings.params),
+            world: grown(&settings),
             local: Local::new(settings.recipe),
-            models: Models::new(&settings.forms, settings.smooth > 0.0),
+            models: Models::new(&settings.forms),
             opened: None,
             settings,
             tree: Octree::new(Symmetry::None),
@@ -257,18 +261,17 @@ impl App {
         if old != new {
             self.meshed_eye = None;
         }
-        if (old.forms, old.smooth > 0.0) != (new.forms, new.smooth > 0.0) {
-            self.models.want(&new.forms, new.smooth > 0.0);
-        }
         if old.forms != new.forms {
-            self.trunks = Trunks::new(&new.forms);
+            self.models.want(&new.forms);
         }
-        if (old.forms, old.plants) != (new.forms, new.plants) {
-            self.physics.forget_ground();
-        }
-        if old.params != new.params {
+        // Trees are part of the ground.
+        let (was, now) = (
+            (old.params, old.forms, old.plants),
+            (new.params, new.forms, new.plants),
+        );
+        if was != now {
             let above = self.fly.position.y - self.ground();
-            std::mem::replace(&mut self.world, World::new(&new.params)).clear(&mut self.renderer);
+            std::mem::replace(&mut self.world, grown(&new)).clear(&mut self.renderer);
             if self.opened.is_none() {
                 self.fly.position.y = self.ground() + above;
                 // It would be in or over the new ground.
@@ -313,7 +316,7 @@ impl App {
         self.close();
         self.physics = Physics::new(DVec3::ZERO);
         // Its chunks would be in the way.
-        let world = World::new(&self.settings.params);
+        let world = grown(&self.settings);
         std::mem::replace(&mut self.world, world).clear(&mut self.renderer);
         self.opened = Some(Opened {
             stored,
@@ -575,8 +578,6 @@ impl App {
             }),
             None => Solid::Huge(Huge {
                 land: &mut self.world.land,
-                plants: &mut self.trunks,
-                grown: self.settings.plants,
             }),
         };
         (&mut self.physics, ground)
@@ -718,6 +719,11 @@ impl App {
             }
             return;
         }
+        // Nobody can stand in a tree.
+        let [x, z] = match self.mode() {
+            Mode::Walk => self.world.land.clearing([x, z]),
+            _ => [x, z],
+        };
         self.place(DVec3::new(x, WORLD_METRES, z));
         self.fly.position.y = self.ground() + above.max(self.lowest());
         if self.mode() == Mode::Walk {

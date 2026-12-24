@@ -56,8 +56,6 @@ pub trait Ground {
 pub struct Solid {
     /// Seen from outside, their corners go around to the left.
     pub triangles: Vec<[[f32; 3]; 3]>,
-    /// Things that stand there for good, by the middle of each.
-    pub fixed: Vec<([f32; 3], Shape)>,
 }
 
 /// In metres, around the middle.
@@ -68,8 +66,6 @@ pub enum Shape {
     Ball(f32),
     /// Upright: half of its height, and its radius.
     Post(f32, f32),
-    /// The smallest without dents around these points.
-    Hull(Vec<[f32; 3]>),
 }
 
 /// Where something loose is, for drawing.
@@ -310,15 +306,11 @@ impl Physics {
 
     fn load(&mut self, ground: &mut dyn Ground, chunk: [i32; 3], size: f64) {
         let mut made = Vec::new();
-        if let Some(Solid { triangles, fixed }) = ground.load(chunk) {
+        if let Some(Solid { triangles }) = ground.load(chunk) {
             let corner = DVec3::from_array(chunk.map(|c| c as f64 * size));
             let at = self.local(corner);
             if !triangles.is_empty() {
                 made.extend(self.spawn(Order::Surface { triangles, at }));
-            }
-            for (middle, shape) in fixed {
-                let at = [0, 1, 2].map(|a| at[a] + middle[a]);
-                made.extend(self.spawn(Order::Fixed { shape, at }));
             }
         }
         self.chunks.insert(chunk, made);

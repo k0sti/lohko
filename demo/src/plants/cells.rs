@@ -1,0 +1,723 @@
+//! Trees, bushes, cacti and boulders as cells of the ground. A grown form is kept as how
+//! full its cells are, at each size of cell, and [`Wood`] is what the forms that reach
+//! into a chunk put there. All of it depends only on the seed and the place.
+
+use std::{collections::HashMap, rc::Rc};
+
+use atom_render::chunk::MARGIN;
+
+use super::{
+    Random, Species, VARIANTS, hash,
+    models::{FLATTEST, Forms, HABITS},
+    place, who,
+};
+use crate::{
+    grow::{Grid, LEAF, OTHER, PALETTE},
+    landscape::Terrain,
+    params::Param,
+    scene::{BOULDER, LEAVES, WOOD},
+    terrain::{CHUNK_CELLS, CHUNK_LEVELS, METRE, SEA, SEA_METRES, cell_size},
+};
+
+/// Voxels along the cube that holds a form: two to this many.
+const DEPTH: u8 = 6;
+/// Out of 255: finest voxels that are fuller than this are there.
+const HALF: f32 = 0.5 * 255.0;
+/// How much more room a form takes when coarse, as gaps between leaves close.
+const CLOSED: f32 = 1.6;
+/// Forms of fewer cells across stand in line with the cells.
+const SNAPPED: f64 = 6.0;
+/// Groves are at least this many metres wide.
+const GROVE: i32 = 32;
+const KEPT_GROVES: usize = 4096;
+
+impl Species {
+    /// Is it part of the ground? The others are thinner than cells, and only stand on it.
+    pub fn is_ground(self) -> bool {
+        use Species::*;
+        !matches!(self, Fern | Reed | Tuft | Flower)
+    }
+}
+
+/// Empty voxels around the form, so that reading beside it needs no care.
+const PAD: i32 = 4;
+/// So far from the middle of a cell its eighths may read.
+const NEAR: i32 = 2;
+
+/// How full voxels are, each twice as wide as those of the level before.
+struct Level {
+    side: i32,
+    /// How much each counts as there, 0 to 255: more than its real share where something
+    /// thin is in it. X goes fastest, then Y.
+    there: Vec<u8>,
+    /// Share of wood in what is there, 0 to 255.
+    woody: Vec<u8>,
+    /// Is everything near it empty (0), full (2), or neither?
+    sure: Vec<u8>,
+    /// From and up to which height that is not 0, by X and then Z.
+    span: Vec<[i16; 2]>,
+    /// Voxels fuller than this are there, so that the form keeps its volume.
+    cut: f32,
+}
+
+impl Level {
+    /// `full` is how full of wood and leaves they are, and how much they count as there.
+    fn new(side: i32, full: &[[f32; 3]], cut: f32) -> Self {
+        let wide = side + 2 * PAD;
+        let mut level = Self {
+            side,
+            there: vec![0; (wide * wide * wide) as usize],
+            woody: Vec::new(),
+            sure: Vec::new(),
+            span: Vec::new(),
+            cut,
+        };
+        level.woody = level.there.clone();
+        for (n, [wood, leaves, there]) in full.iter().enumerate() {
+            let n = n as i32;
+            let at = level.index([n % side, n / side % side, n / (side * side)]);
+            level.there[at] = *there as u8;
+            level.woody[at] = (255.0 * wood / (wood + leaves).max(1.0)) as u8;
+        }
+        // Those beside the form are what it is there.
+        let beside: Vec<isize> = (0..27)
+            .map(|n: isize| {
+                let wide = wide as isize;
+                n % 3 - 1 + (n / 3 % 3 - 1) * wide + (n / 9 - 1) * wide * wide
+            })
+            .collect();
+        let own = level.woody.clone();
+        for n in 0..own.len() {
+            if level.there[n] > 0 {
+                continue;
+            }
+            let (mut sum, mut all) = (0, 0);
+            for by in &beside {
+                let other = n.wrapping_add_signed(*by);
+                let there = level.there.get(other).map_or(0, |t| *t as u32);
+                if there > 0 {
+                    sum += there * own[other] as u32;
+                    all += there;
+                }
+            }
+            level.woody[n] = sum.checked_div(all).unwrap_or(0) as u8;
+        }
+        // The least and most near each, one axis after another.
+        let mut range: Vec<[u8; 2]> = level.there.iter().map(|v| [*v; 2]).collect();
+        for step in [1, wide, wide * wide].map(|s| s as usize) {
+            let before = range.clone();
+            for (n, r) in range.iter_mut().enumerate() {
+                for by in (1..=NEAR as usize).map(|k| k * step) {
+                    for other in [n.checked_sub(by), Some(n + by)] {
+                        let o = other.and_then(|o| before.get(o)).unwrap_or(&[0; 2]);
+                        *r = [r[0].min(o[0]), r[1].max(o[1])];
+                    }
+                }
+            }
+        }
+        let sure = range.iter().map(|[least, most]| match () {
+            _ if *most == 0 => 0,
+            _ if *least as f32 >= cut => 2,
+            _ => 1,
+        });
+        level.sure = sure.collect();
+        let columns = (0..wide * wide).map(|n| {
+            let [x, z] = [n % wide, n / wide].map(|v| v - PAD);
+            let some = |y: &i32| level.sure[level.index([x, *y, z])] > 0;
+            let mut heights = (-NEAR..side + NEAR).filter(some);
+            let first = heights.next().unwrap_or(i16::MAX as i32);
+            [
+                first,
+                heights.next_back().unwrap_or(first).min(side + NEAR) + 1,
+            ]
+            .map(|v| v as i16)
+        });
+        level.span = columns.collect();
+        level
+    }
+
+    fn index(&self, at: [i32; 3]) -> usize {
+        let wide = self.side + 2 * PAD;
+        let [x, y, z] = at.map(|v| v + PAD);
+        ((z * wide + y) * wide + x) as usize
+    }
+
+    /// The voxel at a point, if what is near it can be read.
+    fn voxel(&self, p: [f32; 3]) -> Option<usize> {
+        let at = p.map(|v| v.floor() as i32);
+        let inside = |v: i32| (-NEAR..self.side + NEAR).contains(&v);
+        at.into_iter().all(inside).then(|| self.index(at))
+    }
+
+    /// From and up to which height there may be something in an upright column.
+    fn column(&self, p: [f32; 2]) -> Option<[f32; 2]> {
+        let [x, z] = p.map(|v| v.floor() as i32);
+        let wide = self.side + 2 * PAD;
+        let inside = |v: i32| (-NEAR..self.side + NEAR).contains(&v);
+        let span = (inside(x) && inside(z))
+            .then(|| self.span[((z + PAD) * wide + x + PAD) as usize].map(f32::from))?;
+        (span[0] < span[1]).then_some(span)
+    }
+
+    /// How much is there, between the middles of voxels.
+    fn between(&self, p: [f32; 3]) -> f32 {
+        let low = p.map(|v| (v - 0.5).floor());
+        let [x, y, z] = [0, 1, 2].map(|a| p[a] - 0.5 - low[a]);
+        let wide = (self.side + 2 * PAD) as usize;
+        let at = self.index(low.map(|v| v as i32));
+        let near = &self.there[at..at + wide * wide + wide + 2];
+        let along = |n: usize| {
+            let [a, b] = [near[n] as f32, near[n + 1] as f32];
+            a + x * (b - a)
+        };
+        let across = |n: usize| {
+            let [a, b] = [along(n), along(n + wide)];
+            a + y * (b - a)
+        };
+        let [a, b] = [across(0), across(wide * wide)];
+        a + z * (b - a)
+    }
+}
+
+/// Twice as wide voxels of a cube of `side`. `volume` is in the new ones.
+fn coarser(side: i32, full: &[[f32; 3]], volume: f32) -> (Vec<[f32; 3]>, f32) {
+    let half = side / 2;
+    let cells = (0..half * half * half).map(|n| {
+        let at = [n % half, n / half % half, n / (half * half)];
+        let parts: [[f32; 3]; 8] = std::array::from_fn(|i| {
+            let [x, y, z] = [0, 1, 2].map(|a| 2 * at[a] + (i as i32 >> a & 1));
+            full[((z * side + y) * side + x) as usize]
+        });
+        let mean = [0, 1, 2].map(|k| parts.iter().map(|p| p[k]).sum::<f32>() / 8.0);
+        let most = parts.iter().fold(0.0, |m: f32, p| m.max(p[2]));
+        // Never nothing where there is something, however little.
+        [mean[0], mean[1], ((mean[2] + most) / 2.0).ceil()]
+    });
+    let cells: Vec<[f32; 3]> = cells.collect();
+    // As many of the fullest as the volume is.
+    let mut counts = [0; 256];
+    cells.iter().for_each(|f| counts[f[2] as usize] += 1);
+    let (mut cut, mut sum) = (255, counts[255]);
+    while cut > 16 && (sum as f32) < volume {
+        cut -= 1;
+        sum += counts[cut];
+    }
+    (cells, (cut as f32).min(HALF))
+}
+
+/// One individual of a species.
+struct Body {
+    levels: Vec<Level>,
+    /// What is in the finest voxels, one more than the material.
+    looks: Vec<u8>,
+    /// Metres per voxel.
+    scale: f32,
+    /// Height of the ground in it, and how much deeper its foot goes, in voxels.
+    foot: f32,
+    sunk: f32,
+    /// How far it reaches from its middle, and up, in metres.
+    reach: f32,
+    height: f32,
+}
+
+impl Body {
+    fn new(
+        side: i32,
+        look: impl Fn([i32; 3]) -> Option<(u16, bool)>,
+        scale: f32,
+        foot: f32,
+        sunk: f32,
+    ) -> Self {
+        let (mut full, mut looks) = (Vec::new(), Vec::new());
+        let (mut reach, mut high) = (0.0f32, 0.0f32);
+        for n in 0..side * side * side {
+            let at = [n % side, n / side % side, n / (side * side)];
+            let look = look(at);
+            if look.is_some() {
+                let [x, z] =
+                    [at[0], at[2]].map(|v| (v as f32 + 0.5 - side as f32 / 2.0).abs() + 0.5);
+                reach = reach.max((x * x + z * z).sqrt());
+                high = high.max(at[1] as f32 + 1.0 - foot);
+            }
+            full.push(match look {
+                Some((_, true)) => [0.0, 255.0, 255.0],
+                Some(_) => [255.0, 0.0, 255.0],
+                None => [0.0; 3],
+            });
+            looks.push(look.map_or(0, |l| l.0 as u8 + 1));
+        }
+        let volume = looks.iter().filter(|l| **l > 0).count() as f32 * CLOSED;
+        let mut levels = vec![Level::new(side, &full, HALF)];
+        let mut wide = side;
+        while wide > 1 {
+            // Reading between coarse voxels blurs what is in them.
+            let blur = if levels.len() > 1 { 0.7 } else { 1.0 };
+            let volume = volume / (1u32 << (3 * levels.len())) as f32;
+            let (coarse, cut) = coarser(wide, &full, volume);
+            wide /= 2;
+            levels.push(Level::new(wide, &coarse, blur * cut));
+            full = coarse;
+        }
+        Self {
+            levels,
+            looks,
+            scale,
+            foot,
+            sunk: sunk / scale,
+            reach: reach * scale,
+            height: high * scale,
+        }
+    }
+
+    fn grown(grid: &Grid, habit: usize) -> Self {
+        let habit = &HABITS[habit];
+        let high = grid.filled().map(|(p, _)| p[1] + 1).max().unwrap_or(0) as f32;
+        let side = grid.side();
+        let scale = habit.height / high.max(FLATTEST * side as f32);
+        let look = |at: [i32; 3]| {
+            let material = grid.get(at.map(|v| v as usize))?;
+            let leaf = (LEAF..OTHER).contains(&material) && habit.species != Species::Cactus;
+            Some((material, leaf))
+        };
+        Self::new(side as i32, look, scale, 0.0, habit.sunk)
+    }
+
+    /// A lump of a few round ones.
+    fn boulder(variant: usize) -> Self {
+        const SIDE: i32 = 32;
+        const SCALE: f32 = 0.08;
+        let mut random = Random(hash(Species::Rock as i32, variant as i32, 77) | 1);
+        let radius =
+            [(0.6, 1.0), (0.4, 0.8), (0.6, 0.95)].map(|(a, b)| random.within(a, b) / SCALE);
+        let lumps: [[f32; 4]; 5] = std::array::from_fn(|_| {
+            let [x, y, z] = [0; 3].map(|_| random.within(-0.45, 0.45));
+            [x, y, z, random.within(0.5, 0.75)]
+        });
+        let look = |at: [i32; 3]| {
+            let p = [0, 1, 2].map(|a| (at[a] as f32 + 0.5 - SIDE as f32 / 2.0) / radius[a]);
+            let within = |l: &[f32; 4]| {
+                (0..3).map(|a| (p[a] - l[a]) * (p[a] - l[a])).sum::<f32>() < l[3] * l[3]
+            };
+            lumps.iter().any(within).then_some((0, false))
+        };
+        Self::new(SIDE, look, SCALE, SIDE as f32 / 2.0 - 0.15 / SCALE, 0.0)
+    }
+
+    fn look(&self, p: [f32; 3]) -> Option<u16> {
+        let side = self.levels[0].side;
+        let [x, y, z] = p.map(|v| v.floor() as i32);
+        let inside = |v: i32| (0..side).contains(&v);
+        if !(inside(x) && inside(y) && inside(z)) {
+            return None;
+        }
+        (self.looks[((z * side + y) * side + x) as usize] as u16).checked_sub(1)
+    }
+}
+
+/// From cells to voxels.
+struct Inside {
+    start: [f32; 3],
+    along: [f32; 2],
+    up: f32,
+    sunk: f32,
+}
+
+impl Inside {
+    fn at(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        let [cos, sin] = self.along;
+        let y = self.start[1] + y * self.up;
+        // The foot goes on into the ground.
+        let y = if y < 0.5 && y > -self.sunk { 0.5 } else { y };
+        [
+            self.start[0] + cos * x + sin * z,
+            y,
+            self.start[2] + cos * z - sin * x,
+        ]
+    }
+}
+
+/// One that stands in the world.
+pub struct Tree {
+    pub species: Species,
+    body: Rc<Body>,
+    /// Of its foot, in metres from the world's corner.
+    pub at: [f64; 3],
+    width: f32,
+    tall: f32,
+    turn: [f32; 2],
+    tint: [f32; 3],
+}
+
+impl Tree {
+    /// Lowest and highest corner of what it may fill, in metres.
+    fn bounds(&self) -> [[f64; 3]; 2] {
+        let reach = (self.body.reach * self.width) as f64;
+        let deep = ((self.body.sunk + self.body.foot) * self.body.scale * self.tall) as f64;
+        let [x, y, z] = self.at;
+        let top = y + (self.body.height * self.tall) as f64;
+        [
+            [x - reach, y - deep, z - reach],
+            [x + reach, top, z + reach],
+        ]
+    }
+
+    /// Where cells are among its voxels. `from` is where cell 0 is from the foot, and
+    /// `size` how wide cells are, in metres.
+    fn inside(&self, from: [f32; 3], size: f32) -> Inside {
+        let [cos, sin] = self.turn;
+        let wide = 1.0 / (self.body.scale * self.width);
+        let tall = 1.0 / (self.body.scale * self.tall);
+        let half = self.body.levels[0].side as f32 / 2.0;
+        let [x, y, z] = from;
+        Inside {
+            start: [
+                (cos * x + sin * z) * wide + half,
+                y * tall + self.body.foot,
+                (cos * z - sin * x) * wide + half,
+            ],
+            along: [cos * wide * size, sin * wide * size],
+            up: tall * size,
+            sunk: self.body.sunk,
+        }
+    }
+
+    fn color(&self, material: u16, open: bool, size: f32) -> [u8; 3] {
+        let habit = HABITS.iter().find(|h| h.species == self.species);
+        let (color, light) = match (habit, material) {
+            (None, _) => (self.tint, 1.0),
+            (Some(h), LEAF..OTHER) if h.species == Species::SnowySpruce && open => {
+                // Large cells have green sides too.
+                let snow = if size > 0.6 { 0.55 } else { 1.0 };
+                let mix =
+                    |a: usize| self.tint[a] + ([231.0, 236.0, 241.0][a] - self.tint[a]) * snow;
+                (std::array::from_fn(mix), 1.0)
+            }
+            (_, LEAF..OTHER) => (
+                self.tint,
+                [0.66, 0.8, 0.92, 1.0][(material - LEAF) as usize],
+            ),
+            (Some(h), m) if m < LEAF => (h.wood, 0.88 + 0.08 * m as f32),
+            (_, m) => (PALETTE[m as usize].map(f32::from), 1.0),
+        };
+        color.map(|c| (c * light).min(255.0) as u8)
+    }
+}
+
+type Grove = Vec<Rc<Tree>>;
+
+/// All trees, worked out where they are needed.
+pub struct Forest {
+    forms: Forms,
+    bodies: HashMap<(Species, usize), Rc<Body>>,
+    /// By LOD of the cells, and place in a grid of groves.
+    groves: HashMap<(u8, i32, i32), Rc<Grove>>,
+}
+
+impl Forest {
+    pub fn new(forms: &Forms) -> Self {
+        Self {
+            forms: *forms,
+            bodies: HashMap::new(),
+            groves: HashMap::new(),
+        }
+    }
+
+    /// No tree that stands for itself alone is higher than this, in metres.
+    pub fn tallest(terrain: &Terrain) -> f64 {
+        let size = terrain.params()[Param::TreeSize].max(terrain.params()[Param::BushSize]);
+        let highest = HABITS.iter().fold(0.0f32, |h, habit| h.max(habit.height));
+        highest as f64 * 1.3 * 1.15 * size
+    }
+
+    fn body(&mut self, species: Species, variant: usize) -> Rc<Body> {
+        let forms = &self.forms;
+        let body = self.bodies.entry((species, variant)).or_insert_with(|| {
+            let habit = HABITS.iter().position(|h| h.species == species);
+            Rc::new(match habit {
+                Some(habit) => {
+                    let grid = forms.individual(habit, variant).grow().grid(DEPTH);
+                    Body::grown(&grid, habit)
+                }
+                None => Body::boulder(variant),
+            })
+        });
+        body.clone()
+    }
+
+    fn grove(&mut self, terrain: &Terrain, lod: u8, x: i32, z: i32) -> Rc<Grove> {
+        if let Some(grove) = self.groves.get(&(lod, x, z)) {
+            return grove.clone();
+        }
+        let (size, step) = (grove_size(lod), cell_size(lod));
+        let origin = [x * size, z * size];
+        let spacing = step as f64 / METRE as f64;
+        let corner = origin.map(|o| o as f64 / METRE as f64);
+        let height = |x: f64, z: f64| terrain.ground(x, z, spacing);
+        let plants = place(terrain.params(), origin, size, step, 0..2, |x, z| {
+            let [x, z] = [corner[0] + x as f64, corner[1] + z as f64];
+            let (here, climate) = height(x, z);
+            let slope =
+                [height(x + spacing, z).0, height(x, z + spacing).0].map(|h| (h - here).abs());
+            super::Spot {
+                height: (here.max(SEA_METRES) - SEA_METRES) as f32,
+                slope: ((slope[0] + slope[1]) / spacing) as f32,
+                climate,
+            }
+        });
+        let trees = plants.iter().filter_map(|plant| {
+            let (species, variant) = who(plant.model);
+            let i = plant.instance;
+            if !species.is_ground() {
+                return None;
+            }
+            let [px, py, pz] = i.position.map(f64::from);
+            let [x, z] = [corner[0] + px, corner[1] + pz];
+            let y = if terrain.params().is_deep() {
+                // On the topmost ground, which takes long to find.
+                let (profile, _) = terrain.profile(x, z, spacing);
+                let top = profile.surfaces().next()? * spacing;
+                (top > SEA_METRES).then_some(top)?
+            } else {
+                SEA_METRES + py
+            };
+            Some(Rc::new(Tree {
+                species,
+                body: self.body(species, variant % VARIANTS),
+                at: [x, y, z],
+                width: i.width,
+                tall: i.height,
+                turn: i.turn,
+                tint: [i.color[0], i.color[1], i.color[2]].map(f32::from),
+            }))
+        });
+        let grove = Rc::new(trees.collect::<Grove>());
+        if self.groves.len() >= KEPT_GROVES {
+            self.groves.clear();
+        }
+        self.groves.insert((lod, x, z), grove.clone());
+        grove
+    }
+
+    /// Those that reach into a square, made for cells of a LOD. Places are in finest cells.
+    pub fn near(&mut self, terrain: &Terrain, lod: u8, low: [i32; 2], size: i32) -> Vec<Rc<Tree>> {
+        let wide = grove_size(lod);
+        // Where few stand for many, they are larger. Flat forms are wider than high.
+        let doubled = (wide / (GROVE * 8 * METRE)).max(1).trailing_zeros();
+        let more = (0..doubled).fold(1.0, |m, _| m * 1.45);
+        let widest = Self::tallest(terrain) * more / (2.0 * FLATTEST as f64);
+        let reach = (widest * METRE as f64) as i32;
+        let [xs, zs] =
+            low.map(|v| (v - reach).div_euclid(wide)..=(v + size + reach).div_euclid(wide));
+        let square = low.map(|v| [v, v + size].map(|v| v as f64 / METRE as f64));
+        let mut found = Vec::new();
+        for z in zs {
+            for x in xs.clone() {
+                for tree in self.grove(terrain, lod, x, z).iter() {
+                    let [low, high] = tree.bounds();
+                    if (0..2).all(|a| low[2 * a] < square[a][1] && high[2 * a] > square[a][0]) {
+                        found.push(tree.clone());
+                    }
+                }
+            }
+        }
+        found
+    }
+}
+
+/// In finest cells: that of a chunk, but not too small.
+fn grove_size(lod: u8) -> i32 {
+    cell_size(lod - CHUNK_LEVELS).max(GROVE * METRE)
+}
+
+/// Cells along a chunk with its margin.
+const WIDE: i32 = CHUNK_CELLS as i32 + 2 * MARGIN;
+
+/// What trees put into the cells of a chunk and its margin.
+pub struct Wood {
+    /// Which eighths of each cell are full, and of what material.
+    cells: Vec<(u8, u16)>,
+    colors: Vec<[u8; 3]>,
+    /// Cells from and up to which there is some.
+    low: [i32; 3],
+    high: [i32; 3],
+}
+
+fn index([x, y, z]: [i32; 3]) -> usize {
+    (((y + MARGIN) * WIDE + z + MARGIN) * WIDE + x + MARGIN) as usize
+}
+
+impl Wood {
+    /// Of the chunk with this corner and size of cells, in finest cells. `leaves` can be
+    /// left out. None if nothing is there.
+    pub fn new(trees: &[Rc<Tree>], corner: [i32; 3], step: i32, leaves: bool) -> Option<Self> {
+        let metres = |v: i32| v as f64 / METRE as f64;
+        let size = metres(step);
+        let corner = corner.map(metres);
+        let mut wood: Option<Self> = None;
+        for tree in trees {
+            let bounds = tree.bounds();
+            let cell = |k: usize, a: usize| ((bounds[k][a] - corner[a]) / size).floor() as i32;
+            // Coarse voxels reach a little beyond the form.
+            let low = [0, 1, 2].map(|a| (cell(0, a) - 1).max(-MARGIN));
+            let high = [0, 1, 2].map(|a| (cell(1, a) + 2).min(WIDE - MARGIN));
+            if (0..3).any(|a| low[a] >= high[a]) {
+                continue;
+            }
+            let wood = wood.get_or_insert_with(|| Self {
+                cells: vec![(0, 0); (WIDE * WIDE * WIDE) as usize],
+                colors: vec![[0; 3]; (WIDE * WIDE * WIDE) as usize],
+                low: [i32::MAX; 3],
+                high: [i32::MIN; 3],
+            });
+            // One of a few cells looks the same wherever it stands: its foot is in the
+            // middle of a cell, or between two if it is wide.
+            let wide = 2.0 * (tree.body.reach * tree.width) as f64 / size;
+            let foot = [0, 1, 2].map(|a| {
+                let at = (tree.at[a] - corner[a]) / size;
+                let at = match a {
+                    _ if wide > SNAPPED => at,
+                    1 => at.round(),
+                    _ if wide > 1.5 => at.round(),
+                    _ => at.floor() + 0.5,
+                };
+                (-at * size) as f32
+            });
+            wood.put(tree, foot, size as f32, [low, high], leaves);
+        }
+        wood.filter(|w| w.low[0] < w.high[0])
+    }
+
+    fn put(
+        &mut self,
+        tree: &Tree,
+        from: [f32; 3],
+        size: f32,
+        [low, high]: [[i32; 3]; 2],
+        leaves: bool,
+    ) {
+        let body = &*tree.body;
+        // Voxels about as wide as half a cell.
+        let wide = size / 2.0 / (body.scale * tree.width.min(tree.tall));
+        let last = body.levels.len() - 1;
+        if tree.body.height * tree.tall < 0.8 * size {
+            // Too small to see. Forests also colour the ground.
+            return;
+        }
+        let fine = (0..last)
+            .find(|l| 1.5 * (1 << l) as f32 > wide)
+            .unwrap_or(last);
+        let (form, scale) = (&body.levels[fine], 1.0 / (1 << fine) as f32);
+        let inside = tree.inside(from, size);
+        for z in low[2]..high[2] {
+            for x in low[0]..high[0] {
+                let [vx, _, vz] = inside.at([x as f32 + 0.5, 0.0, z as f32 + 0.5]);
+                let Some([first, end]) = form.column([vx * scale, vz * scale]) else {
+                    continue;
+                };
+                // The foot goes deeper than its lowest voxels.
+                let first = if first <= 0.5 {
+                    -inside.sunk
+                } else {
+                    first / scale
+                };
+                let cell = |v: f32| ((v - inside.start[1]) / inside.up - 0.5).floor() as i32;
+                for y in cell(first).max(low[1])..(cell(end / scale) + 1).min(high[1]) {
+                    let point = |by: [f32; 3]| {
+                        inside.at([x as f32 + by[0], y as f32 + by[1], z as f32 + by[2]])
+                    };
+                    let middle = point([0.5; 3]);
+                    let Some(voxel) = form.voxel(middle.map(|v| v * scale)) else {
+                        continue;
+                    };
+                    let at = index([x, y, z]);
+                    let (before, material) = self.cells[at];
+                    if before == 255 && (material != LEAVES || form.woody[voxel] < 64) {
+                        continue;
+                    }
+                    let (mut mask, mut look) = (0u8, body.look(middle));
+                    // Of wood, and of all.
+                    let mut share = [0; 2];
+                    if form.sure[voxel] == 0 {
+                        continue;
+                    } else if form.sure[voxel] == 2 && (leaves || form.woody[voxel] >= 128) {
+                        mask = 255;
+                        share = [form.woody[voxel] as u32, 255];
+                    } else {
+                        for i in 0..8 {
+                            let by = [0, 1, 2].map(|a| if i >> a & 1 == 1 { 0.75 } else { 0.25 });
+                            let at = point(by);
+                            let p = at.map(|v| v * scale);
+                            if form.between(p) < form.cut {
+                                continue;
+                            }
+                            let voxel = form.index(p.map(|v| v.floor() as i32));
+                            let wood = form.woody[voxel] as u32;
+                            // Without leaves, what has more wood in it is wood.
+                            if !leaves && wood < 128 {
+                                continue;
+                            }
+                            mask |= 1 << i;
+                            share = [share[0] + wood, share[1] + 255];
+                            look = look.or_else(|| body.look(at));
+                        }
+                    }
+                    if mask == 0 {
+                        continue;
+                    }
+                    let own = match tree.species {
+                        Species::Rock => BOULDER,
+                        _ if 2 * share[0] >= share[1] => WOOD,
+                        _ => LEAVES,
+                    };
+                    let more = mask.count_ones() > before.count_ones();
+                    if before == 0 || (own != LEAVES, more) > (material != LEAVES, false) {
+                        let is_leaf = |m: u16| (LEAF..OTHER).contains(&m);
+                        let look = look.filter(|m| {
+                            tree.species == Species::Cactus || is_leaf(*m) == (own == LEAVES)
+                        });
+                        let look = look.unwrap_or(if own == LEAVES { LEAF + 2 } else { 1 });
+                        let above = point([0.5, 1.6, 0.5]).map(|v| v * scale);
+                        let open = form
+                            .voxel(above)
+                            .is_none_or(|_| form.between(above) < form.cut);
+                        self.cells[at].1 = own;
+                        self.colors[at] = tree.color(look, open, size);
+                    }
+                    self.cells[at].0 |= mask;
+                    for (a, v) in [x, y, z].into_iter().enumerate() {
+                        self.low[a] = self.low[a].min(v);
+                        self.high[a] = self.high[a].max(v + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Which eighths are full, and of what.
+    pub fn at(&self, cell: [i32; 3]) -> Option<(u8, u16)> {
+        let cell = self.cells[index(cell)];
+        (cell.0 > 0).then_some(cell)
+    }
+
+    pub fn color(&self, cell: [i32; 3]) -> [u8; 3] {
+        self.colors[index(cell)]
+    }
+
+    /// Could there be some in a cube of cells?
+    pub fn meets(&self, min: [i32; 3], size: i32) -> bool {
+        (0..3).all(|a| min[a] < self.high[a] && min[a] + size > self.low[a])
+    }
+
+    /// The first row of cells above all of it.
+    pub fn top(&self) -> i32 {
+        self.high[1]
+    }
+}
+
+/// Top of the highest of these, in finest cells.
+pub fn top(trees: &[Rc<Tree>]) -> i32 {
+    let tops = trees
+        .iter()
+        .map(|t| (t.bounds()[1][1] * METRE as f64) as i32 + 1);
+    tops.max().unwrap_or(SEA)
+}

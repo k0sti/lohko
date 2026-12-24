@@ -211,17 +211,24 @@ own landforms: dunes, terraced red rock, swamp pools, and volcanoes with lava
 lakes. Rivers cut valleys to the sea.
 
 `demo/src/plants.rs` places 15 kinds of trees, bushes, grass and flowers, and rocks.
-`demo/src/plants/models.rs` grows each kind from a form (see below), in three
-individuals and four levels of detail: cells up close, then an outline of the leaves,
-and blades for grass. Models are made in the background, on threads or, on the web, a
-little in each frame. Any form can stand for any kind: *Plants grown from* in the panel
+Each kind is grown from a form (see below), in three individuals. Any form can stand for any kind: *Plants grown from* in the panel
 lists them, *Plant as this* in the form scene takes the one shown there, and so does
 
     just demo --plant oak:tree:3122 --plant jungle-tree:artificial:1777
 
-Plants are drawn as instances and are not cells of the tree, so they can stand anywhere on
-the drawn surface. Coarser chunks show fewer, larger plants from among those of
-finer ones. Trees show to about 6 km; beyond that, forests only colour the ground.
+Trees, bushes, cacti and rocks are cells of the ground. `demo/src/plants/cells.rs` keeps
+how full a form is at each size of cell, and puts the trees that reach into a chunk
+into its cells, at any turn and size. So they are drawn, hit and coarsened like the
+ground. What stands where depends only on the seed, the place and the size of the cells,
+so chunks agree at their edges. Trees a few cells wide are moved to stand in line with
+the cells, by less than one, and those smaller than a cell are left out.
+
+Ferns, reeds, grass and flowers are thinner than cells. They are instances, drawn on the
+surface, of models in four levels of detail. `demo/src/plants/models.rs` makes these in
+the background, on threads or, on the web, a little in each frame.
+
+Coarser chunks show fewer, larger plants from among those of finer ones. Trees show to
+about 6 km; beyond that, forests only colour the ground.
 
     just map output/map.png                        # the whole world
     just map output/map.png 2100000 2100000 500000 # X Z SPAN, in metres
@@ -278,7 +285,7 @@ to `vendor/holodeck-sim`, as its repository is private: see `PROVENANCE.md` ther
 `just vendor-sim`.
 
 - `Ground` gives what is solid in a chunk: `demo/src/solid.rs` takes the surface of the
-  finest chunks, and trunks and rocks from the plants. Leaves are not solid; water is.
+  finest chunks, made without leaves. Trees and rocks are in it. Water is solid.
 - Only chunks around what moves are solid. They are made when something comes near, on
   the thread that draws, and let go when nothing is there.
 - The simulation counts in `f32` around an origin that moves along, 512 m at a time.
@@ -339,7 +346,8 @@ terrain has measured 80% slower then.
   function has them. It shows with the *height* and *mountains* parameters far up.
 - The huge terrain cannot be edited. With a Y multiplier it loads slowly on the web,
   which has one thread, and plants grow only on the topmost ground.
-- All plants of a kind share three models, so a single one cannot be cut or changed.
+- A jungle takes several times as long to load as bare ground, as its trees are cells.
+- Changing what plants are grown from makes the whole world anew.
 - Rivers run at sea level only; valleys in higher land are dry. There are no
   lakes above the sea.
 - See-through materials that touch each other show no border between them.

@@ -13,6 +13,10 @@ use crate::{
     mesh::Mesh,
     params::{BANDS, Biome, Params, TABLE, TRAITS, band},
     patch::{self, Patch},
+    plants::{
+        cells::{Forest, Wood},
+        models::Forms,
+    },
     scene::{ICE, WATER},
     terrain::{Column, DEPTH, Ground, METRE, SEA, SEA_METRES, WORLD_METRES, cell_size},
     world::{Key, Seams, Sink, World, distance},
@@ -342,10 +346,10 @@ struct Builder(Ground, Mesher);
 impl Builder {
     fn chunk(&mut self, column: &Column, bottom: i32) -> Shape {
         let Self(ground, mesher) = self;
-        let node = column.build(ground, bottom);
+        let node = column.build(ground, bottom, None);
         mesher.clear();
         mesher.put(&ground.tree, node, [0; 3], 32);
-        column.margin(ground, bottom, mesher);
+        column.margin(ground, bottom, None, mesher);
         mesher.build(&ground.tree, &Seams::new(column, bottom))
     }
 }
@@ -681,6 +685,78 @@ pub fn plants_stay() -> Outcome {
     Ok(format!(
         "{kept} of {} plants seen from afar are there up close",
         far.len()
+    ))
+}
+
+/// Trees as cells in a jungle: chunks see the same ones at their edges, and coarse cells
+/// keep about as much of them as fine ones.
+pub fn tree_cells() -> Outcome {
+    let terrain = terrain("size=1 bushes=0");
+    let mut forest = Forest::new(&Forms::default());
+    let place = [2_193_000, 2_152_000];
+    let (mut edge, mut said) = (0, Vec::new());
+    for levels in [1, 2, 4] {
+        // Cells of a quarter of a metre, half a metre and 2 m.
+        let size = 4u32 << levels;
+        let lod = 22 - size.trailing_zeros() as u8;
+        let mut column = |x: u32, z: u32| {
+            let mut column = Column::new(&terrain, lod, x, z);
+            column.grow(&mut forest, &terrain, lod);
+            column
+        };
+        let [x, z] = place.map(|p| p / size);
+        let columns = [column(x, z), column(x + 1, z)];
+        let step = columns[0].step;
+        let first = columns[0].range().0.div_euclid(32 * step);
+        let chunk = |c: &Column, y: i32| c.wood((first + y) * 32 * step, true);
+        let same = |a: &Option<Wood>, at: [i32; 3], b: &Option<Wood>, to: [i32; 3]| {
+            let [a, b] = [(a, at), (b, to)].map(|(w, at)| {
+                let w = w.as_ref()?;
+                w.at(at).map(|cell| (cell, w.color(at)))
+            });
+            (a == b, a.is_some())
+        };
+        for y in 0..3 {
+            let [here, beside] = [0, 1].map(|i| chunk(&columns[i], y));
+            let above = chunk(&columns[0], y + 1);
+            for n in 0..32 * 32 * 2 {
+                let [i, a, b] = [n % 2 - 1, n / 2 % 32, n / 64];
+                let across = same(&here, [32 + i, a, b], &beside, [i, a, b]);
+                let up = same(&here, [a, 32 + i, b], &above, [a, i, b]);
+                ensure!(across.0 && up.0, "{size} m: they differ at {i}, {a}, {b}");
+                edge += (across.1 || up.1) as usize;
+            }
+        }
+    }
+    // The volume over 256 m of jungle.
+    for lod in [16u8, 15, 14] {
+        let n = 1u32 << (lod - 14);
+        let size = 256 / n;
+        let mut volume = 0.0;
+        for i in 0..n * n {
+            let [x, z] = [place[0] / 256 * n + i % n, place[1] / 256 * n + i / n];
+            let mut column = Column::new(&terrain, lod, x, z);
+            column.grow(&mut forest, &terrain, lod);
+            let (step, (low, high)) = (column.step, column.range());
+            let chunks = low.div_euclid(32 * step)..=(high + 60 * METRE).div_euclid(32 * step);
+            for wood in chunks.filter_map(|y| column.wood(y * 32 * step, true)) {
+                let cells = (0..32 * 32 * 32).map(|n| [n % 32, n / 32 % 32, n / 1024]);
+                let eighths = cells.filter_map(|c| wood.at(c)).map(|c| c.0.count_ones());
+                let cell = (size as f64 / 32.0).powi(3);
+                volume += eighths.sum::<u32>() as f64 / 8.0 * cell;
+            }
+        }
+        said.push(volume);
+    }
+    let ratios = [said[1] / said[0], said[2] / said[0]];
+    ensure!(edge > 500, "only {edge} cells at edges");
+    ensure!(
+        ratios.iter().all(|r| (0.6..1.8).contains(r)),
+        "volumes {said:?}"
+    );
+    Ok(format!(
+        "{edge} cells at edges agree; cells of 4 and 8 m hold {:.2} and {:.2} times the volume of those of 2 m",
+        ratios[0], ratios[1]
     ))
 }
 
