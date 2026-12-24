@@ -5,20 +5,25 @@ use glam::Vec3;
 
 use crate::{
     course::{Course, Kind},
-    play::{Event, Game, MOST, What},
+    music::{Music, Part, Tune},
+    play::{Event, Game, MOST, Phase, What},
     sim::Marble,
     synth::{ALL, Band, Dice, RATE, Sound, sound},
     view::Eye,
 };
 
 /// Marbles that can be heard rolling: those of the players, and of steel.
-const ROLLS: usize = MOST + 3;
+const ROLLS: usize = MOST + 6;
 /// More sounds than this at once are not heard anyway.
 const VOICES: usize = 40;
 /// If the game says nothing for so many seconds, as while its window is hidden, nothing rolls.
 const PATIENCE: f32 = 0.25;
 /// At this many metres from the camera things are as loud as they are.
 const NEAR: f32 = 32.0;
+/// Of the music among the sounds.
+const MUSIC: f32 = 0.42;
+/// So many seconds before the end the music is in haste.
+const HASTE: f32 = 12.0;
 /// How far lava is heard, in metres.
 const LAVA: i32 = 14;
 /// Players hop, join and so on in their own pitch.
@@ -74,6 +79,7 @@ pub struct Scene {
     pub rolls: [Roll; ROLLS],
     pub wind: f32,
     pub lava: Spot,
+    pub tune: Option<Tune>,
 }
 
 struct Voice {
@@ -106,6 +112,9 @@ pub struct Mixer {
     wind: (Band, f32),
     dice: Dice,
     pub muted: bool,
+    /// Is there music?
+    pub plays: bool,
+    music: Music,
     master: f32,
 }
 
@@ -133,6 +142,8 @@ impl Mixer {
             wind: (Band::default(), 0.0),
             dice: Dice::new(99),
             muted: false,
+            plays: true,
+            music: Music::new(),
             master: 1.0,
         }
     }
@@ -196,6 +207,9 @@ impl Mixer {
         for (roller, roll) in self.rollers.iter_mut().zip(&self.scene.rolls) {
             roller.add(roll, out);
         }
+
+        self.music.set(self.scene.tune.filter(|_| self.plays));
+        self.music.add(out, MUSIC);
 
         let master = if self.muted { 0.0 } else { 1.0 };
         let (band, loud) = &mut self.wind;
@@ -352,6 +366,13 @@ pub fn hear(game: &mut Game, eye: &Eye, aspect: f32, mixer: &mut Mixer) {
     if let Some((place, far)) = lava(&game.course, game.middle()) {
         scene.lava = spot(place).times(1.0 - far / (LAVA as f32 * 1.5));
     }
+    let (mood, seed) = game.tune;
+    let part = match game.phase {
+        Phase::Racing(Some(left)) if left < HASTE => Part::Haste,
+        Phase::Racing(_) => Part::Full,
+        _ => Part::Quiet,
+    };
+    scene.tune = Some(Tune { mood, seed, part });
     mixer.set(scene);
 }
 

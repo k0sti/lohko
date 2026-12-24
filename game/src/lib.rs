@@ -5,6 +5,9 @@
 //! makes the single sounds, and [`sound`] puts together what is heard.
 
 pub mod course;
+pub mod levels;
+pub mod music;
+pub mod place;
 pub mod play;
 pub mod sim;
 pub mod sound;

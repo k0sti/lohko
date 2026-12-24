@@ -11,6 +11,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(not(target_arch = "wasm32"))]
 mod hands;
 #[cfg(not(target_arch = "wasm32"))]
+mod scene;
+#[cfg(not(target_arch = "wasm32"))]
 mod screen;
 #[cfg(not(target_arch = "wasm32"))]
 mod speaker;
@@ -28,17 +30,13 @@ mod native {
 
     use atom_demo::now_ms;
     use atom_game::{
-        play::{Control, Game, MOST},
+        play::{Control, Game, MOST, Phase},
         sim::STEP,
         sound::{self, Mixer},
         synth::RATE,
-        view::{self, Eye},
+        view::Eye,
     };
-    use atom_render::{
-        draw::{Chunks, Pass, Renderer},
-        stored::Stored,
-        stream::Stream,
-    };
+    use atom_render::draw::Renderer;
     use egui_glow::EguiGlow;
     use glow::HasContext;
     use glutin::{
@@ -61,31 +59,43 @@ mod native {
         window::{Fullscreen, Window, WindowId},
     };
 
-    use crate::{hands::Hands, screen, speaker::Speaker};
+    use crate::{
+        hands::Hands,
+        scene::{Kind, Scene},
+        screen,
+        speaker::Speaker,
+    };
 
     const HELP: &str = "\
 A marble race for up to six on one screen.
 
+  --world             courses in the hills, woods and deserts of a big world
+  --classic           the course that is always the same
+  --seed N            begin with this course; every race has the next one
   --bots N            begin with N players that play by themselves
   --fullscreen        fill the screen
   --screenshot FILE   let the bots race for a while, write a PNG and exit
   --wav FILE          the same, but write what it sounds like
   --after SECONDS     how long (default 10)
   --mute              begin without sound
+  --no-music          begin without music
 
 Gamepads: A joins. The left stick or D-pad rolls, A hops, X, RB or RT dashes. Menu starts, and
 View leaves.
 Keys: Space joins with WASD (Shift dashes), right Ctrl with the arrows (right Shift dashes).
-Enter starts, B adds a bot and N takes one away, M mutes, R starts over,
-F11 fills the screen, Esc quits.";
+Enter starts, B adds a bot and N takes one away, C goes to another course, R starts over,
+M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
 
     #[derive(Default)]
     struct Options {
+        kind: Kind,
+        seed: Option<u32>,
         bots: usize,
         fullscreen: bool,
         screenshot: Option<PathBuf>,
         wav: Option<PathBuf>,
         mute: bool,
+        no_music: bool,
         after: Option<f32>,
     }
 
@@ -96,11 +106,15 @@ F11 fills the screen, Esc quits.";
             while let Some(arg) = args.next() {
                 let mut value = || args.next().ok_or(format!("{arg} needs a value"));
                 match arg.as_str() {
+                    "--world" => options.kind = Kind::World,
+                    "--classic" => options.kind = Kind::Classic,
+                    "--seed" => options.seed = Some(value()?.parse()?),
                     "--bots" => options.bots = value()?.parse()?,
                     "--fullscreen" => options.fullscreen = true,
                     "--screenshot" => options.screenshot = Some(value()?.into()),
                     "--wav" => options.wav = Some(value()?.into()),
                     "--mute" => options.mute = true,
+                    "--no-music" => options.no_music = true,
                     "--after" => options.after = Some(value()?.parse()?),
                     "--help" | "-h" => return Ok(None),
                     _ => return Err(format!("unknown option {arg}; see --help").into()),
@@ -116,18 +130,28 @@ F11 fills the screen, Esc quits.";
             return Ok(());
         };
         let mut game = Game::new();
+        // Another one every time, with a number that can be told to others.
+        let seed = options.seed.unwrap_or_else(|| {
+            let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            since.map_or(1, |t| (t.as_secs() % 10_000) as u32)
+        });
+        let scene = Scene::new(options.kind, seed, &mut game);
         (0..options.bots.min(MOST)).for_each(|_| _ = game.join(true));
         if let Some(file) = &options.wav {
-            return record(game, file, options.after.unwrap_or(10.0));
+            game.ready = true;
+            let mut mixer = Mixer::new();
+            mixer.plays = !options.no_music;
+            return record(game, mixer, file, options.after.unwrap_or(10.0));
         }
+        let speaker = || {
+            let speaker = Speaker::new(options.mute);
+            speaker.mixer().plays = !options.no_music;
+            speaker
+        };
         let mut shell = Shell {
             // A picture needs no sound.
-            speaker: options
-                .screenshot
-                .is_none()
-                .then(|| Speaker::new(options.mute)),
-            stream: Stream::new(atom_game::course::SIDE as f64),
-            stored: game.course.stored(),
+            speaker: options.screenshot.is_none().then(speaker),
+            scene,
             eye: Eye::new(&game, 16.0 / 9.0),
             game,
             hands: Hands::new(),
@@ -141,9 +165,14 @@ F11 fills the screen, Esc quits.";
     }
 
     /// Let the bots race, and write what is heard.
-    fn record(mut game: Game, file: &Path, seconds: f32) -> Result<(), Box<dyn Error>> {
+    fn record(
+        mut game: Game,
+        mut mixer: Mixer,
+        file: &Path,
+        seconds: f32,
+    ) -> Result<(), Box<dyn Error>> {
         let aspect = 16.0 / 9.0;
-        let (mut eye, mut mixer) = (Eye::new(&game, aspect), Mixer::new());
+        let mut eye = Eye::new(&game, aspect);
         game.start();
         let mut all = Vec::new();
         let mut samples = vec![0.0; 2 * (RATE as f32 * STEP).round() as usize];
@@ -184,8 +213,7 @@ F11 fills the screen, Esc quits.";
     struct Shell {
         options: Options,
         game: Game,
-        stored: Stored,
-        stream: Stream,
+        scene: Scene,
         eye: Eye,
         hands: Hands,
         speaker: Option<Speaker>,
@@ -254,42 +282,20 @@ F11 fills the screen, Esc quits.";
         }
 
         /// Draw the game as it is, with all that is written over it.
-        fn paint(&mut self) {
+        fn paint(&mut self, whole: bool) {
             let Some(state) = &mut self.state else { return };
             let size = state.window.inner_size();
             let aspect = size.width as f32 / size.height.max(1) as f32;
             let eye = self.eye.place();
-            // All of the course at its finest: it is small.
-            self.stream.update(
-                &mut self.stored,
-                eye.as_dvec3(),
-                f64::INFINITY,
-                None,
-                &mut state.renderer,
-            );
-            let (moving, around) = view::moving(&self.game);
-            state.renderer.set_loose(&moving, around);
             let matrix = self.eye.view_projection(aspect);
-            let pass = Pass {
-                view_projection: matrix,
-                chunks: Some(Chunks {
-                    keys: &self.stream.drawn,
-                    size: self.stream.size(),
-                    borders: &self.stream.borders,
-                    eye: eye.as_dvec3(),
-                    haze: false,
-                    tint_lod: false,
-                    edges: false,
-                    smooth: 1.0,
-                    plants: false,
-                    walls: false,
-                }),
-            };
+            self.scene
+                .update(&mut self.game, &self.eye, whole, &mut state.renderer);
+            let pass = self.scene.pass(&self.eye, aspect);
             let size = (size.width as i32, size.height as i32);
             state.renderer.draw(&pass, size, 1.0);
-            let (game, hands) = (&self.game, &self.hands);
+            let (game, hands, name) = (&self.game, &self.hands, self.scene.name());
             state.egui.run(&state.window, |context| {
-                screen::draw(context, game, hands, |place| {
+                screen::draw(context, (game, &name), hands, |place| {
                     matrix.project_point3(place - eye)
                 });
             });
@@ -310,11 +316,14 @@ F11 fills the screen, Esc quits.";
                 self.hands.done();
             }
             let aspect = size.width as f32 / size.height.max(1) as f32;
+            if std::mem::take(&mut self.game.again) {
+                self.change();
+            }
             self.eye.follow(&self.game, aspect, seconds);
             if let Some(speaker) = &self.speaker {
                 sound::hear(&mut self.game, &self.eye, aspect, &mut speaker.mixer());
             }
-            self.paint();
+            self.paint(false);
             if let Some(state) = &self.state {
                 state.window.pre_present_notify();
                 state.surface.swap_buffers(&state.context)?;
@@ -323,8 +332,18 @@ F11 fills the screen, Esc quits.";
             Ok(())
         }
 
+        /// Go to the next course.
+        fn change(&mut self) {
+            let Some(state) = &mut self.state else { return };
+            self.scene.next(&mut self.game, &mut state.renderer);
+            let size = state.window.inner_size();
+            let aspect = size.width as f32 / size.height.max(1) as f32;
+            self.eye = Eye::new(&self.game, aspect);
+        }
+
         /// Let the bots race, and write a picture.
         fn shoot(&mut self, file: PathBuf) -> Result<(), Box<dyn Error>> {
+            self.game.ready = true;
             self.game.start();
             let size = self.state.as_ref().ok_or("no window")?.window.inner_size();
             let aspect = size.width as f32 / size.height as f32;
@@ -333,8 +352,8 @@ F11 fills the screen, Esc quits.";
                 self.eye.follow(&self.game, aspect, STEP);
             }
             // The fonts come with the first frame.
-            self.paint();
-            self.paint();
+            self.paint(true);
+            self.paint(true);
             let (width, height) = (size.width as usize, size.height as usize);
             let mut pixels = vec![0; width * height * 4];
             let state = self.state.as_ref().ok_or("no window")?;
@@ -369,6 +388,16 @@ F11 fills the screen, Esc quits.";
                         let mut mixer = speaker.mixer();
                         mixer.muted = !mixer.muted;
                     }
+                }
+                KeyCode::KeyT => {
+                    if let Some(speaker) = &self.speaker {
+                        let mut mixer = speaker.mixer();
+                        mixer.plays = !mixer.plays;
+                    }
+                }
+                // Not by mistake in the middle of a race.
+                KeyCode::KeyC if matches!(self.game.phase, Phase::Waiting | Phase::Over) => {
+                    self.change();
                 }
                 KeyCode::KeyB => _ = self.game.join(true),
                 KeyCode::KeyN => {

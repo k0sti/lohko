@@ -7,6 +7,7 @@ pub mod flow;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gamepads;
 pub mod grow;
+pub mod inlay;
 pub mod landscape;
 pub mod pad;
 pub mod params;

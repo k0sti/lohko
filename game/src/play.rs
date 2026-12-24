@@ -1,10 +1,13 @@
 //! The rules. Marbles race down the course. Who falls, melts or stays behind the others
 //! comes back in the middle of them.
 
+use std::sync::Arc;
+
 use glam::{Vec2, Vec3};
 
 use crate::{
-    course::{Course, GATE, Kind, STEEL, progress},
+    course::{Course, GATE, Kind, progress},
+    place::Site,
     sim::{Id, Marble, RADIUS, STEP, Sim},
 };
 
@@ -143,7 +146,9 @@ struct Steel {
 }
 
 pub struct Game {
-    pub course: Course,
+    pub course: Arc<Course>,
+    /// The land around the course, if there is any. Who touches it is lost.
+    land: Option<Arc<Site>>,
     triangles: Vec<[[f32; 3]; 3]>,
     sim: Sim,
     gate: Option<Id>,
@@ -155,6 +160,12 @@ pub struct Game {
     pub events: Vec<Event>,
     /// Seconds since the gate opened.
     pub time: f32,
+    /// Is there all that must be seen? The count does not start before.
+    pub ready: bool,
+    /// The players want another race.
+    pub again: bool,
+    /// The mood and number of the music.
+    pub tune: (usize, u32),
     /// Where the middle of the players last was.
     middle: Vec3,
     /// Seconds that are not simulated yet.
@@ -175,12 +186,17 @@ impl Default for Game {
 
 impl Game {
     pub fn new() -> Self {
-        let course = Course::new();
+        Self::upon(Course::new(), None)
+    }
+
+    pub fn upon(course: impl Into<Arc<Course>>, land: Option<Arc<Site>>) -> Self {
+        let course = course.into();
         let triangles = course.triangles();
         let mut game = Self {
             sim: Sim::new(&triangles),
             middle: course.at(GATE / 2.0, 0.0),
             course,
+            land,
             triangles,
             gate: None,
             players: [None; MOST],
@@ -189,10 +205,26 @@ impl Game {
             bursts: Vec::new(),
             events: Vec::new(),
             time: 0.0,
+            ready: true,
+            again: false,
+            tune: (0, 0),
             late: 0.0,
         };
         game.restart();
         game
+    }
+
+    pub fn is_in_land(&self) -> bool {
+        self.land.is_some()
+    }
+
+    /// The same players on another course. If it is in the land, it is not ready yet.
+    pub fn change(&mut self, course: impl Into<Arc<Course>>, land: Option<Arc<Site>>) {
+        self.course = course.into();
+        self.triangles = self.course.triangles();
+        self.ready = land.is_none();
+        self.land = land;
+        self.restart();
     }
 
     /// Everyone back behind the gate.
@@ -200,8 +232,7 @@ impl Game {
         self.sim = Sim::new(&self.triangles);
         let (middle, half) = gate(&self.course);
         self.gate = Some(self.sim.gate(middle, half));
-        self.steel = STEEL
-            .iter()
+        self.steel = (self.course.steel.iter())
             .map(|(progress, across)| Steel {
                 home: self.course.at(*progress, *across),
                 state: State::Away(0.0),
@@ -263,11 +294,14 @@ impl Game {
     /// Go on, from waiting to the count, and from the end to the next race.
     pub fn start(&mut self) {
         match self.phase {
-            Phase::Waiting if self.players.iter().any(Option::is_some) => {
+            Phase::Waiting if self.ready && self.players.iter().any(Option::is_some) => {
                 self.phase = Phase::Counting(COUNT);
                 self.tell(What::Counts(COUNT as u32), self.middle, None);
             }
-            Phase::Over => self.restart(),
+            Phase::Over => {
+                self.restart();
+                self.again = true;
+            }
             _ => {}
         }
     }
@@ -533,6 +567,11 @@ impl Game {
             return Some(What::Breaks);
         }
         let tile = self.course.tile(p.x, p.z);
+        if let (None, Some(land)) = (tile, &self.land)
+            && p.y < land.ground(p.x, p.z) + RADIUS + 0.1
+        {
+            return Some(What::Breaks);
+        }
         let height = self.course.height(p.x, p.z);
         let lava = tile.is_some_and(|t| t.kind == Kind::Lava)
             && height.is_some_and(|h| p.y - h < RADIUS + 0.15);
@@ -787,7 +826,7 @@ mod tests {
     fn steel_marbles_wait_where_they_are_put() {
         let mut game = Game::new();
         wait(&mut game, 20.0);
-        assert_eq!(game.steel().count(), STEEL.len());
+        assert_eq!(game.steel().count(), game.course.steel.len());
         for (marble, steel) in game.steel().zip(&game.steel) {
             assert!(marble.place.distance(steel.home) < 2.0, "{}", marble.place);
         }
@@ -862,6 +901,53 @@ mod tests {
         assert_eq!(heard, [What::Falls, What::Breaks]);
         wait(&mut game, AWAY);
         assert!(told(&mut game).contains(&What::Returns));
+    }
+
+    /// Bots race on a course by chance. Gives how many got through.
+    fn race(seed: u32, course: impl Into<Arc<Course>>, land: Option<Arc<Site>>) -> usize {
+        let mut game = Game::upon(course, land.clone());
+        (0..MOST).for_each(|_| _ = game.join(true));
+        game.start();
+        let aspect = 16.0 / 9.0;
+        let mut eye = Eye::new(&game, aspect);
+        let (mut seen, mut hidden) = (0, 0);
+        for step in 0..200 * 60 {
+            game.step(&REST);
+            eye.follow(&game, aspect, STEP);
+            if step % 10 == 0 {
+                let tops = game.in_sight().into_iter().map(|p| p + Vec3::Y * RADIUS);
+                for top in tops {
+                    let covers = |i: i32| {
+                        let p = top.lerp(eye.place(), i as f32 / 100.0);
+                        let track = game.course.height(p.x, p.z);
+                        let ground = land.as_ref().map(|l| l.ground(p.x, p.z));
+                        track.into_iter().chain(ground).any(|h| h > p.y)
+                    };
+                    seen += 1;
+                    hidden += (1..=100).any(covers) as u32;
+                }
+            }
+            if game.phase == Phase::Over {
+                break;
+            }
+        }
+        let home = game.count(|s| matches!(s, State::Home(_)));
+        let deaths: u32 = game.players.iter().flatten().map(|p| p.deaths).sum();
+        println!(
+            "{seed}: {home} home, {:.0} s of {} m, {deaths} deaths, {hidden} of {seen} hidden",
+            game.time,
+            game.course.length()
+        );
+        assert!(hidden * 50 < seen, "{seed}: {hidden} of {seen} hidden");
+        home
+    }
+
+    #[test]
+    fn bots_finish_in_the_land() {
+        for seed in 0..3 {
+            let site = Arc::new(Site::find(seed));
+            assert!(race(seed, site.course.clone(), Some(site)) >= 4);
+        }
     }
 
     #[test]

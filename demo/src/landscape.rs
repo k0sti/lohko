@@ -2,9 +2,10 @@
 //! operations that are exact in every runtime are used (no trigonometry or
 //! powers), so native and wasm agree on every bit.
 
-use std::cell::Cell;
+use std::{cell::Cell, sync::Arc};
 
 use crate::{
+    inlay::Inlay,
     params::{BANDS, Biome, Param, Params, TRAITS, Trait, band},
     terrain::SEA_METRES,
 };
@@ -27,6 +28,7 @@ pub struct Terrain {
     biomes: [Blend; Biome::ALL.len()],
     /// Do any?
     differ: bool,
+    pub inlay: Option<Arc<dyn Inlay>>,
 }
 
 /// Settings where biomes meet.
@@ -370,6 +372,7 @@ impl Terrain {
                 }),
             }),
             differ: params.has_biomes(),
+            inlay: None,
         }
     }
 
@@ -468,7 +471,11 @@ impl Terrain {
     /// apart are left out.
     pub fn ground(&self, x: f64, z: f64, step: f64) -> (f64, Climate) {
         let site = self.site(x, z, step);
-        let (height, climate) = self.rise(&site, Level::Flat);
+        let (mut height, mut climate) = self.rise(&site, Level::Flat);
+        if let Some(inlay) = &self.inlay {
+            height = inlay.ground([x, z], height, &mut climate);
+            climate.above = height as f32;
+        }
         (SEA_METRES + height, climate)
     }
 

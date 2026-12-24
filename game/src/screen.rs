@@ -41,7 +41,13 @@ fn ordinal(place: usize) -> String {
 }
 
 /// `project` gives where a place is on the screen, from -1 to 1 to the right and up.
-pub fn draw(context: &egui::Context, game: &Game, hands: &Hands, project: impl Fn(Vec3) -> Vec3) {
+/// `name` is that of the course.
+pub fn draw(
+    context: &egui::Context,
+    (game, name): (&Game, &str),
+    hands: &Hands,
+    project: impl Fn(Vec3) -> Vec3,
+) {
     let painter = context.layer_painter(egui::LayerId::background());
     let screen = context.content_rect();
     // All sizes are for a window of 720 points.
@@ -132,12 +138,15 @@ pub fn draw(context: &egui::Context, game: &Game, hands: &Hands, project: impl F
         Phase::Waiting => {
             title(64.0, "ATOM MARBLES", 52.0, gold);
             let text = match game.players.iter().any(Option::is_some) {
+                _ if !game.ready => "The land is growing ...",
                 true => "Menu or Enter starts",
                 false => "Press A on a gamepad, or Space, to join",
             };
             title(112.0, text, 22.0, Color32::WHITE);
-            let text = "stick rolls  ·  A hops  ·  X dashes  ·  B key adds a bot  ·  M key mutes";
-            title(142.0, text, 15.0, Color32::from_gray(225));
+            title(142.0, name, 18.0, gold);
+            let text = "stick rolls  ·  A hops  ·  X dashes  ·  keys: B adds a bot, \
+                        C another course, M mutes, T music";
+            title(168.0, text, 15.0, Color32::from_gray(225));
         }
         Phase::Counting(left) => title(220.0, &left.ceil().to_string(), 130.0, gold),
         Phase::Racing(left) => {
@@ -165,7 +174,7 @@ pub fn draw(context: &egui::Context, game: &Game, hands: &Hands, project: impl F
                 let text = format!("{}   player {}", ordinal(place), i + 1);
                 title(y, &text, 26.0, color(i));
             }
-            title(400.0, "Menu or Enter: again", 22.0, Color32::WHITE);
+            title(400.0, "Menu or Enter: the next race", 22.0, Color32::WHITE);
         }
     }
 }

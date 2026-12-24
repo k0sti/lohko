@@ -1,6 +1,6 @@
 //! The huge terrain as a source of chunks. The octree holds what is loaded.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use atom::Link;
 pub use atom_render::stream::{Key, Region, Sink, distance};
@@ -12,6 +12,7 @@ use atom_render::{
 use glam::DVec3;
 
 use crate::{
+    inlay::Inlay,
     landscape::Terrain,
     now_ms,
     params::{Param, Params},
@@ -69,6 +70,14 @@ impl World {
             },
             stream: Stream::new(WORLD_METRES),
         }
+    }
+
+    /// The same with something set into it.
+    pub fn inlaid(params: &Params, forms: Option<&Forms>, inlay: Arc<dyn Inlay>) -> Self {
+        assert!(!params.is_deep(), "there may be no overhangs");
+        let mut world = Self::grown(params, forms);
+        world.land.terrain.inlay = Some(inlay);
+        world
     }
 
     /// Take everything back from the sink, before dropping the world.
@@ -350,7 +359,12 @@ impl Outside for Seams<'_> {
         if self.wood.is_some_and(|w| w.at([x, y, z]).is_some()) {
             return 1;
         }
-        let bottom = self.top + (y - CHUNK_CELLS as i32) * self.column.step;
+        // Nor from a bridge.
+        let bottom = self.top - CHUNK_CELLS as i32 * self.column.step;
+        if self.column.is_inlaid(bottom, [x, y, z], 1) {
+            return 1;
+        }
+        let bottom = bottom + y * self.column.step;
         self.column.wall([x, z], bottom)
     }
 }

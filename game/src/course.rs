@@ -18,15 +18,18 @@ use glam::{Vec2, Vec3};
 const LEVELS: u8 = 9;
 pub const SIDE: usize = 1 << LEVELS;
 /// Progress counts from here.
-const START: f32 = 500.0;
-const MIDDLE: f32 = SIDE as f32 / 2.0;
-/// Height of the start.
+pub const START: f32 = 500.0;
+pub const MIDDLE: f32 = SIDE as f32 / 2.0;
+/// Height of the start, if nothing else is said.
 const TOP: f32 = 140.0;
 /// How thick the track is.
 const THICK: f32 = 5.0;
 /// Rims stand this much over the track. With less than two cells, their tops and the track
 /// would pull at the same corners and make spikes.
 const RIM: f32 = 2.0;
+/// How far pillars go down, and how many metres of track there are for each.
+const PILLAR: f32 = 70.0;
+const APART: usize = 16;
 /// Where the gate is that opens at the start.
 pub const GATE: f32 = 17.0;
 
@@ -50,30 +53,86 @@ pub struct Tile {
 
 /// A stretch of the course. The functions take metres from its start, and metres right of
 /// the middle.
-struct Part {
-    length: u16,
+pub struct Part {
+    pub length: u16,
     /// How much lower it ends than it starts, on the whole.
-    drop: f32,
+    pub drop: f32,
     /// What is there. None for nothing.
-    kind: fn(f32, f32) -> Option<Kind>,
+    pub kind: Box<dyn Fn(f32, f32) -> Option<Kind>>,
     /// Over an even slope.
-    rise: fn(f32, f32) -> f32,
+    pub rise: Box<dyn Fn(f32, f32) -> f32>,
     /// A good way through.
-    line: fn(f32) -> f32,
+    pub line: Box<dyn Fn(f32) -> f32>,
     /// Metres per second that are safe here.
-    pace: f32,
+    pub pace: f32,
 }
 
-fn even(_: f32, _: f32) -> f32 {
-    0.0
+impl Part {
+    /// Level across, with a way straight through.
+    pub fn new(
+        length: u16,
+        drop: f32,
+        pace: f32,
+        kind: impl Fn(f32, f32) -> Option<Kind> + 'static,
+    ) -> Self {
+        Self {
+            length,
+            drop,
+            kind: Box::new(kind),
+            rise: Box::new(|_, _| 0.0),
+            line: Box::new(|_| 0.0),
+            pace,
+        }
+    }
+
+    pub fn rise(self, rise: impl Fn(f32, f32) -> f32 + 'static) -> Self {
+        Self {
+            rise: Box::new(rise),
+            ..self
+        }
+    }
+
+    pub fn line(self, line: impl Fn(f32) -> f32 + 'static) -> Self {
+        Self {
+            line: Box::new(line),
+            ..self
+        }
+    }
+
+    /// Where it begins, closed all around but for the gate.
+    pub fn start() -> Self {
+        Self::new(20, 0.0, 12.0, |p, x| match rimmed(x, 9.0) {
+            Some(_) if p < 1.0 => Some(Kind::Rim),
+            kind => kind,
+        })
+    }
+
+    pub fn goal() -> Self {
+        Self::new(20, 0.0, 9.0, |p, x| match rimmed(x, 9.0) {
+            Some(_) if p > 19.0 => Some(Kind::Rim),
+            Some(Kind::Floor) if p > 6.0 => Some(Kind::Goal),
+            kind => kind,
+        })
+    }
 }
 
-fn straight(_: f32) -> f32 {
-    0.0
+/// What to make a [`Course`] of.
+pub struct Plan {
+    pub parts: Vec<Part>,
+    /// Metres that all is moved to the right, by progress. 0 at the start.
+    pub sway: Box<dyn Fn(f32) -> f32>,
+    /// Where steel marbles wait: their progress, and metres right of the middle.
+    pub steel: Vec<(f32, f32)>,
+    /// Height of the start.
+    pub top: f32,
+    /// Does it stand on pillars?
+    pub pillars: bool,
+    /// Of its materials.
+    pub first: u16,
 }
 
 /// A track of this half width, with rims beside it.
-fn rimmed(x: f32, half: f32) -> Option<Kind> {
+pub fn rimmed(x: f32, half: f32) -> Option<Kind> {
     match x.abs() {
         x if x < half => Some(Kind::Floor),
         x if x < half + 1.0 => Some(Kind::Rim),
@@ -81,12 +140,12 @@ fn rimmed(x: f32, half: f32) -> Option<Kind> {
     }
 }
 
-fn open(x: f32, half: f32) -> Option<Kind> {
+pub fn open(x: f32, half: f32) -> Option<Kind> {
     (x.abs() < half).then_some(Kind::Floor)
 }
 
 /// Goes from 0 to 1 and back in a wave of this length.
-fn wave(p: f32, length: f32) -> f32 {
+pub fn wave(p: f32, length: f32) -> f32 {
     0.5 - 0.5 * (p / length * std::f32::consts::TAU).cos()
 }
 
@@ -108,50 +167,20 @@ fn zigzag(p: f32) -> f32 {
     7.0 * (p / 36.0 * std::f32::consts::TAU).sin()
 }
 
-const PARTS: &[Part] = &[
-    // The start, closed all around but for the gate.
-    Part {
-        length: 20,
-        drop: 0.0,
-        kind: |p, x| match rimmed(x, 9.0) {
-            Some(_) if p < 1.0 => Some(Kind::Rim),
-            kind => kind,
-        },
-        rise: even,
-        line: straight,
-        pace: 12.0,
-    },
-    Part {
-        length: 28,
-        drop: 9.0,
-        kind: |_, x| rimmed(x, 8.0),
-        rise: even,
-        line: straight,
-        pace: 14.0,
-    },
-    // Waves.
-    Part {
-        length: 40,
-        drop: 3.0,
-        kind: |_, x| rimmed(x, 8.0),
-        rise: |p, x| 1.1 * wave(p, 10.0) * wave(x + 8.0, 16.0),
-        line: |p| 5.0 * (p / 40.0 * std::f32::consts::TAU).sin(),
-        pace: 11.0,
-    },
-    // A winding bridge with nothing beside it.
-    Part {
-        length: 48,
-        drop: 4.0,
-        kind: |p, x| open(x - winding(p), 4.5),
-        rise: even,
-        line: winding,
-        pace: 8.0,
-    },
-    // Pools of lava.
-    Part {
-        length: 48,
-        drop: 2.0,
-        kind: |p, x| {
+/// The course that is always the same, and floats in the air.
+fn classic() -> Plan {
+    let turn = std::f32::consts::TAU;
+    let parts = vec![
+        Part::start(),
+        Part::new(28, 9.0, 14.0, |_, x| rimmed(x, 8.0)),
+        // Waves.
+        Part::new(40, 3.0, 11.0, |_, x| rimmed(x, 8.0))
+            .rise(|p, x| 1.1 * wave(p, 10.0) * wave(x + 8.0, 16.0))
+            .line(move |p| 5.0 * (p / 40.0 * turn).sin()),
+        // A winding bridge with nothing beside it.
+        Part::new(48, 4.0, 8.0, |p, x| open(x - winding(p), 4.5)).line(winding),
+        // Pools of lava.
+        Part::new(48, 2.0, 9.0, |p, x| {
             let pool =
                 |at: f32, side: f32| Vec2::new((p - at) / 5.0, (x - side) / 6.5).length() < 1.0;
             let lava = [(6.0, -4.0), (18.0, 4.0), (30.0, -4.0), (42.0, 4.0)];
@@ -161,85 +190,35 @@ const PARTS: &[Part] = &[
                 }
                 kind => kind,
             }
-        },
-        rise: even,
-        line: slalom,
-        pace: 9.0,
-    },
-    // Down, and over a gap.
-    Part {
-        length: 30,
-        drop: 12.0,
-        kind: |_, x| rimmed(x, 7.0),
-        rise: even,
-        line: straight,
-        pace: 15.0,
-    },
-    Part {
-        length: 8,
-        drop: 0.0,
-        kind: |_, x| rimmed(x, 7.0),
-        rise: even,
-        line: straight,
-        pace: 15.0,
-    },
-    Part {
-        length: 4,
-        drop: 3.0,
-        kind: |_, _| None,
-        rise: even,
-        line: straight,
-        pace: 15.0,
-    },
-    Part {
-        length: 18,
-        drop: 0.0,
-        kind: |_, x| rimmed(x, 10.0),
-        rise: even,
-        line: straight,
-        pace: 11.0,
-    },
-    // Two ways: a narrow one that is short of rims, and a wide one with bumps.
-    Part {
-        length: 36,
-        drop: 5.0,
-        kind: |_, x| match x {
+        })
+        .line(slalom),
+        // Down, and over a gap.
+        Part::new(30, 12.0, 15.0, |_, x| rimmed(x, 7.0)),
+        Part::new(8, 0.0, 15.0, |_, x| rimmed(x, 7.0)),
+        Part::new(4, 3.0, 15.0, |_, _| None),
+        Part::new(18, 0.0, 11.0, |_, x| rimmed(x, 10.0)),
+        // Two ways: a narrow one that is short of rims, and a wide one with bumps.
+        Part::new(36, 5.0, 9.0, |_, x| match x {
             -9.0..-5.0 => Some(Kind::Floor),
             0.0..9.0 => Some(Kind::Floor),
             9.0..10.0 => Some(Kind::Rim),
             _ => None,
-        },
-        rise: |p, x| match x {
+        })
+        .rise(|p, x| match x {
             0.0.. => 0.9 * wave(p, 6.0),
             _ => 0.0,
-        },
-        line: |_| 4.5,
-        pace: 9.0,
-    },
-    Part {
-        length: 10,
-        drop: 0.0,
-        kind: |_, x| rimmed(x, 10.0),
-        rise: even,
-        line: |_| 2.0,
-        pace: 9.0,
-    },
-    // A winding channel, not so deep that its banks would hide anyone.
-    Part {
-        length: 60,
-        drop: 14.0,
-        kind: |_, x| rimmed(x, 17.0),
-        rise: |p, x| {
-            (0.03 * (x - channel(p)).powi(2)).min(1.8) * wave(p.min(60.0 - p).min(6.0), 12.0)
-        },
-        line: channel,
-        pace: 14.0,
-    },
-    // Ice with holes in it.
-    Part {
-        length: 40,
-        drop: 1.0,
-        kind: |p, x| {
+        })
+        .line(|_| 4.5),
+        Part::new(10, 0.0, 9.0, |_, x| rimmed(x, 10.0)).line(|_| 2.0),
+        // A winding channel, not so deep that its banks would hide anyone.
+        Part::new(60, 14.0, 14.0, |_, x| rimmed(x, 17.0))
+            .rise(|p, x| {
+                let ends = wave(p.min(60.0 - p).min(6.0), 12.0);
+                (0.03 * (x - channel(p)).powi(2)).min(1.8) * ends
+            })
+            .line(channel),
+        // Ice with holes in it.
+        Part::new(40, 1.0, 7.0, |p, x| {
             let hole = |at: f32, side: f32| Vec2::new(p - at, x - side).length() < 2.6;
             let holes = [
                 (12.0, 5.0),
@@ -253,51 +232,29 @@ const PARTS: &[Part] = &[
                 Some(Kind::Floor) if (4.0..38.0).contains(&p) => Some(Kind::Ice),
                 kind => kind,
             }
-        },
-        rise: even,
-        line: |p| match p {
+        })
+        .line(|p| match p {
             17.0..29.0 => 4.5,
             _ => 0.0,
-        },
-        pace: 7.0,
-    },
-    // Stairs.
-    Part {
-        length: 24,
-        drop: 6.0,
-        kind: |_, x| rimmed(x, 7.0),
-        rise: |p, _| p / 4.0 - (p / 4.0).floor(),
-        line: straight,
-        pace: 9.0,
-    },
-    // The last bridge.
-    Part {
-        length: 36,
-        drop: 3.0,
-        kind: |p, x| open(x - zigzag(p), 3.5),
-        rise: even,
-        line: zigzag,
-        pace: 7.0,
-    },
-    Part {
-        length: 20,
-        drop: 0.0,
-        kind: |p, x| match rimmed(x, 9.0) {
-            Some(_) if p > 19.0 => Some(Kind::Rim),
-            Some(Kind::Floor) if p > 6.0 => Some(Kind::Goal),
-            kind => kind,
-        },
-        rise: even,
-        line: straight,
-        pace: 9.0,
-    },
-];
-
-/// Where the steel marbles wait: their progress, and metres right of the middle.
-pub const STEEL: [(f32, f32); 3] = [(172.0, 0.0), (238.0, 4.0), (345.0, 4.0)];
+        }),
+        // Stairs.
+        Part::new(24, 6.0, 9.0, |_, x| rimmed(x, 7.0)).rise(|p, _| p / 4.0 - (p / 4.0).floor()),
+        // The last bridge.
+        Part::new(36, 3.0, 7.0, |p, x| open(x - zigzag(p), 3.5)).line(zigzag),
+        Part::goal(),
+    ];
+    Plan {
+        parts,
+        sway: Box::new(|_| 0.0),
+        steel: vec![(172.0, 0.0), (238.0, 4.0), (345.0, 4.0)],
+        top: TOP,
+        pillars: false,
+        first: 0,
+    }
+}
 
 /// Colours by twos, for the squares of the track.
-const PALETTE: [[u8; 3]; 16] = [
+pub const PALETTE: [[u8; 3]; 16] = [
     [96, 150, 196],
     [122, 174, 216],
     [150, 116, 178],
@@ -329,6 +286,24 @@ pub struct Course {
     slope: Vec<f32>,
     /// Progress where the goal begins.
     pub goal: f32,
+    /// See [`Plan`].
+    pub steel: Vec<(f32, f32)>,
+    top: f32,
+    pillars: bool,
+    first: u16,
+    /// What each metre of it is like across.
+    pub rows: Vec<Row>,
+}
+
+/// A metre of the course.
+#[derive(Clone, Copy, Debug)]
+pub struct Row {
+    /// The first and the last tile, by x. The first is greater if there is none.
+    pub tiles: [usize; 2],
+    /// Lowest and highest place on it.
+    pub heights: [f32; 2],
+    /// With rims on both sides, and no hole.
+    pub closed: bool,
 }
 
 /// Progress of a place.
@@ -344,20 +319,30 @@ impl Default for Course {
 
 impl Course {
     pub fn new() -> Self {
+        Self::built(classic())
+    }
+
+    pub fn built(plan: Plan) -> Self {
         let mut course = Self {
             tiles: vec![None; SIDE * SIDE],
             line: Vec::new(),
             slope: Vec::new(),
             goal: f32::MAX,
+            steel: plan.steel,
+            top: plan.top,
+            pillars: plan.pillars,
+            first: plan.first,
+            rows: Vec::new(),
         };
-        let mut from = TOP;
-        for part in PARTS {
+        let mut from = plan.top;
+        for part in &plan.parts {
             for row in 0..part.length {
                 let first = course.line.len();
                 let along = row as f32 + 0.5;
+                let sway = (plan.sway)(first as f32 + 0.5);
                 let slope = |p: f32| from - part.drop * p / part.length as f32;
                 for x in 0..SIDE {
-                    let across = x as f32 + 0.5 - MIDDLE;
+                    let across = x as f32 + 0.5 - MIDDLE - sway;
                     let Some(kind) = (part.kind)(along, across) else {
                         continue;
                     };
@@ -378,12 +363,39 @@ impl Course {
                     let z = START as usize - 1 - first;
                     course.tiles[z * SIDE + x] = Some(Tile { heights, kind });
                 }
-                course.line.push(((part.line)(along), part.pace));
+                course.line.push(((part.line)(along) + sway, part.pace));
+                course.rows.push(course.row_at(first));
                 course.slope.push(slope(along));
             }
             from -= part.drop;
         }
         course
+    }
+
+    fn row_at(&self, row: usize) -> Row {
+        let z = START as usize - 1 - row;
+        let tiles = &self.tiles[z * SIDE..][..SIDE];
+        let there = |t: &Option<Tile>| t.is_some();
+        let first = tiles.iter().position(there).unwrap_or(SIDE);
+        let last = tiles.iter().rposition(there).unwrap_or(0);
+        let heights = || tiles.iter().flatten().flat_map(|t| t.heights);
+        let rim = |x: usize| tiles[x].is_some_and(|t| t.kind == Kind::Rim);
+        Row {
+            tiles: [first, last],
+            heights: [
+                heights().fold(f32::MAX, f32::min),
+                heights().fold(f32::MIN, f32::max),
+            ],
+            closed: first <= last
+                && rim(first)
+                && rim(last)
+                && tiles[first..=last].iter().all(there),
+        }
+    }
+
+    /// How far it goes down under the track.
+    pub fn depth(&self) -> f32 {
+        if self.pillars { PILLAR } else { THICK + 1.0 }
     }
 
     /// Metres from start to end.
@@ -473,7 +485,8 @@ impl Course {
         }
     }
 
-    fn cell(&self, tree: &mut Octree, at: [usize; 3], size: usize) -> Link {
+    /// A cube of cells of a metre: its lowest corner, and its side.
+    pub fn cell(&self, tree: &mut Octree, at: [usize; 3], size: usize) -> Link {
         let [x, y, z] = at;
         if size == 1 {
             return match &self.tiles[z * SIDE + x] {
@@ -483,7 +496,9 @@ impl Course {
         }
         // Most of the world is empty.
         let rows = START as usize - self.line.len()..START as usize;
-        let (low, high) = (self.slope[self.slope.len() - 1] - 9.0, TOP + 9.0);
+        let deep = if self.pillars { PILLAR } else { 0.0 };
+        let last = self.slope[self.slope.len() - 1];
+        let (low, high) = (last - 9.0 - deep, self.top + 9.0);
         let beside = z >= rows.end || z + size <= rows.start;
         if beside || y as f32 > high || ((y + size) as f32) < low {
             return Link::EMPTY;
@@ -501,14 +516,26 @@ impl Course {
         let low = a.min(b).min(c).min(d);
         let high = a.max(b).max(c).max(d);
         let (bottom, top) = (y as f32, y as f32 + 1.0);
-        if bottom >= high || bottom < (low - THICK).floor() {
+        let progress = START as usize - 1 - z;
+        if bottom >= high {
             return Link::EMPTY;
         }
-        let progress = START as usize - 1 - z;
+        if bottom < (low - THICK).floor() {
+            // Two metres thick, under the way through.
+            let along = progress % APART;
+            let across = x as f32 + 0.5 - MIDDLE - self.line[progress].0;
+            let pillar = self.pillars && along < 2 && across.abs() < 1.01;
+            return if pillar && bottom > low - PILLAR {
+                tree.solid(self.first + RIMS + along as u16)
+            } else {
+                Link::EMPTY
+            };
+        }
         // Squares of two metres. Each stretch of the course has colours of its own.
         let square = (x / 2 + progress / 2) as u16 % 2;
         let colors = (progress / 60 % 4) as u16 * 2;
-        let material = square
+        let material = self.first
+            + square
             + match tile.kind {
                 Kind::Floor => colors,
                 Kind::Rim => RIMS,

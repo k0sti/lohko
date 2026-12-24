@@ -5,7 +5,7 @@ use glam::{DVec3, Mat3, Mat4, Quat, Vec3};
 
 use crate::{
     course::{Course, progress},
-    play::{Game, MOST, SPREAD, gate},
+    play::{Game, MOST, Phase, SPREAD, gate},
     sim::{Marble, RADIUS},
 };
 
@@ -13,6 +13,8 @@ use crate::{
 /// first and the last are as far apart as they can be. From high up the last is not much
 /// nearer than the first, and both can be seen well.
 const DOWN: [f32; 2] = [0.72, 1.2];
+/// While everyone waits in the land, it can be seen as far as the horizon.
+const OUTLOOK: f32 = 0.3;
 /// Metres from the first to the last at which it begins to rise.
 const TOGETHER: f32 = 10.0;
 /// How quickly it tilts, per second.
@@ -88,6 +90,9 @@ fn fit(points: &[Vec3], down: f32, room: f32, aspect: f32) -> Option<Vec3> {
 
 /// How far down to look at the marbles as they are now.
 fn tilt(game: &Game) -> f32 {
+    if game.is_in_land() && game.phase == Phase::Waiting {
+        return OUTLOOK;
+    }
     let along = || game.in_sight().into_iter().map(progress);
     let apart = along().fold(f32::MIN, f32::max) - along().fold(f32::MAX, f32::min);
     let part = ((apart - TOGETHER) / (SPREAD - TOGETHER)).clamp(0.0, 1.0);
