@@ -70,6 +70,7 @@ mod native {
 A marble race for up to six on one screen.
 
   --world             courses in the hills, woods and deserts of a big world
+  --roam              no race: roll through that world wherever you like
   --classic           the course that is always the same
   --seed N            begin with this course; every race has the next one
   --bots N            begin with N players that play by themselves
@@ -80,9 +81,15 @@ A marble race for up to six on one screen.
   --mute              begin without sound
   --no-music          begin without music
 
+The camera has all marbles in sight. The right stick turns it and moves it up and down, LT zooms
+in and LB out, and pressing the right stick puts it back. Keys: J L turn, I K up and down,
+U O zoom, H back.
 Gamepads: A joins. The left stick or D-pad rolls, A hops, X, RB or RT dashes. Menu starts, and
 View leaves.
-Keys: Space joins with WASD (Shift dashes), right Ctrl with the arrows (right Shift dashes).
+Two can play on the keyboard, and join with any of their keys:
+  WASD roll, Space hops, left Shift dashes, Q leaves
+  arrows roll, right Ctrl or the key left of right Shift hops, right Shift dashes,
+  Backspace leaves
 Enter starts, B adds a bot and N takes one away, C goes to another course, R starts over,
 M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
 
@@ -107,6 +114,7 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
                 let mut value = || args.next().ok_or(format!("{arg} needs a value"));
                 match arg.as_str() {
                     "--world" => options.kind = Kind::World,
+                    "--roam" => options.kind = Kind::Roam,
                     "--classic" => options.kind = Kind::Classic,
                     "--seed" => options.seed = Some(value()?.parse()?),
                     "--bots" => options.bots = value()?.parse()?,
@@ -139,6 +147,7 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
         (0..options.bots.min(MOST)).for_each(|_| _ = game.join(true));
         if let Some(file) = &options.wav {
             game.ready = true;
+            game.be_patient();
             let mut mixer = Mixer::new();
             mixer.plays = !options.no_music;
             return record(game, mixer, file, options.after.unwrap_or(10.0));
@@ -311,7 +320,11 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
             self.last_frame = now;
             let focused = state.window.has_focus();
             let size = state.window.inner_size();
-            let controls = self.hands.read(&mut self.game, focused);
+            let mut controls = self.hands.read(&mut self.game, focused);
+            self.eye.look(self.hands.look, &self.game, seconds);
+            for control in &mut controls {
+                control.go = self.eye.turned(control.go);
+            }
             if self.game.go(&controls, seconds) {
                 self.hands.done();
             }
@@ -338,12 +351,13 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
             self.scene.next(&mut self.game, &mut state.renderer);
             let size = state.window.inner_size();
             let aspect = size.width as f32 / size.height.max(1) as f32;
-            self.eye = Eye::new(&self.game, aspect);
+            self.eye = self.eye.moved(&self.game, aspect);
         }
 
         /// Let the bots race, and write a picture.
         fn shoot(&mut self, file: PathBuf) -> Result<(), Box<dyn Error>> {
             self.game.ready = true;
+            self.game.be_patient();
             self.game.start();
             let size = self.state.as_ref().ok_or("no window")?.window.inner_size();
             let aspect = size.width as f32 / size.height as f32;
@@ -396,7 +410,12 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
                     }
                 }
                 // Not by mistake in the middle of a race.
-                KeyCode::KeyC if matches!(self.game.phase, Phase::Waiting | Phase::Over) => {
+                KeyCode::KeyC
+                    if matches!(
+                        self.game.phase,
+                        Phase::Waiting | Phase::Over | Phase::Roaming
+                    ) =>
+                {
                     self.change();
                 }
                 KeyCode::KeyB => _ = self.game.join(true),

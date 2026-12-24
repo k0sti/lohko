@@ -369,7 +369,7 @@ pub fn hear(game: &mut Game, eye: &Eye, aspect: f32, mixer: &mut Mixer) {
     let (mood, seed) = game.tune;
     let part = match game.phase {
         Phase::Racing(Some(left)) if left < HASTE => Part::Haste,
-        Phase::Racing(_) => Part::Full,
+        Phase::Racing(_) | Phase::Roaming => Part::Full,
         _ => Part::Quiet,
     };
     scene.tune = Some(Tune { mood, seed, part });

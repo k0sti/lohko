@@ -131,6 +131,7 @@ version = "0.1.0"
 dependencies = [
  "atom",
  "atom-demo",
+ "atom-physics",
  "atom-render",
  "egui",
  "egui_glow",

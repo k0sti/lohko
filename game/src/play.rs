@@ -9,6 +9,7 @@ use crate::{
     course::{Course, GATE, Kind, progress},
     place::Site,
     sim::{Id, Marble, RADIUS, STEP, Sim},
+    soil::Soil,
 };
 
 pub const MOST: usize = 6;
@@ -22,13 +23,19 @@ const AIR: f32 = 0.35;
 const ICE: f32 = 0.3;
 /// Metres per second up.
 const HOP: f32 = 8.0;
+/// The same for those who roam: over the rims of the course.
+const LEAP: f32 = 10.5;
+/// They begin so many metres beside the start of the course.
+const BESIDE: f32 = 34.0;
 /// Metres per second more, and seconds until the next time.
 const DASH: f32 = 7.0;
 pub const DASH_PAUSE: f32 = 1.5;
 /// Seconds between a death and the return.
 pub const AWAY: f32 = 1.2;
 /// The last may be this far behind the first, in metres, so that all fit on the screen.
-pub const SPREAD: f32 = 45.0;
+pub const SPREAD: f32 = 100.0;
+/// While they roam, marbles this far from the middle of all are drawn back to it, in metres.
+pub const ROAM: f32 = 110.0;
 /// Marbles this far below the track have fallen.
 const FALLEN: f32 = 7.0;
 /// Returning marbles fall from this height.
@@ -88,6 +95,8 @@ pub enum Phase {
     /// Seconds left, once someone is in the goal.
     Racing(Option<f32>),
     Over,
+    /// There is no race.
+    Roaming,
 }
 
 /// Where something broke, for the picture.
@@ -149,6 +158,8 @@ pub struct Game {
     pub course: Arc<Course>,
     /// The land around the course, if there is any. Who touches it is lost.
     land: Option<Arc<Site>>,
+    /// If the marbles may go everywhere, all of the land is solid.
+    soil: Option<Soil>,
     triangles: Vec<[[f32; 3]; 3]>,
     sim: Sim,
     gate: Option<Id>,
@@ -197,6 +208,7 @@ impl Game {
             middle: course.at(GATE / 2.0, 0.0),
             course,
             land,
+            soil: None,
             triangles,
             gate: None,
             players: [None; MOST],
@@ -224,24 +236,79 @@ impl Game {
         self.triangles = self.course.triangles();
         self.ready = land.is_none();
         self.land = land;
+        self.soil = None;
         self.restart();
+    }
+
+    /// The same players in the land around a course, free to go where they like.
+    pub fn roam(&mut self, site: Arc<Site>) {
+        self.course = site.course.clone();
+        self.triangles.clear();
+        self.sim = Sim::new(&[]);
+        self.ready = false;
+        self.soil = Some(Soil::new(site.clone()));
+        self.land = Some(site);
+        self.restart();
+    }
+
+    pub fn roams(&self) -> bool {
+        self.soil.is_some()
+    }
+
+    /// Wait for the ground rather than hold the marbles.
+    pub fn be_patient(&mut self) {
+        if let Some(soil) = &mut self.soil {
+            soil.patient = true;
+        }
+    }
+
+    /// How high the land is at a place, if there is any.
+    pub fn ground(&self, place: Vec3) -> Option<f32> {
+        Some(self.land.as_ref()?.ground(place.x, place.z))
+    }
+
+    /// How high the track is at a place, or else the land.
+    pub fn cover(&self, place: Vec3) -> Option<f32> {
+        let track = self.course.height(place.x, place.z);
+        track.or_else(|| self.ground(place))
+    }
+
+    /// What is solid straight below a place, and which way it faces.
+    pub fn under(&self, place: Vec3) -> Option<(Vec3, Vec3)> {
+        self.sim.under(place)
     }
 
     /// Everyone back behind the gate.
     pub fn restart(&mut self) {
-        self.sim = Sim::new(&self.triangles);
-        let (middle, half) = gate(&self.course);
-        self.gate = Some(self.sim.gate(middle, half));
+        if self.roams() {
+            // The ground stays.
+            let old: Vec<Id> = self.rolling_ids().collect();
+            old.into_iter().for_each(|id| self.sim.remove(id));
+            self.gate = None;
+        } else {
+            self.sim = Sim::new(&self.triangles);
+            let (middle, half) = gate(&self.course);
+            self.gate = Some(self.sim.gate(middle, half));
+        }
         self.steel = (self.course.steel.iter())
             .map(|(progress, across)| Steel {
                 home: self.course.at(*progress, *across),
                 state: State::Away(0.0),
             })
+            .filter(|_| !self.roams())
             .collect();
-        self.phase = Phase::Waiting;
+        self.phase = match self.roams() {
+            true => Phase::Roaming,
+            false => Phase::Waiting,
+        };
         self.bursts.clear();
         self.time = 0.0;
-        self.middle = self.course.at(GATE / 2.0, 0.0);
+        let aside = if self.roams() { BESIDE } else { 0.0 };
+        self.middle = self.course.at(GATE / 2.0, 0.0) + Vec3::X * aside;
+        self.middle.y = self
+            .ground(self.middle)
+            .filter(|_| self.roams())
+            .unwrap_or(self.middle.y);
         for player in self.players.iter_mut().flatten() {
             player.deaths = 0;
             player.tired = 0.0;
@@ -325,6 +392,14 @@ impl Game {
         self.gate.is_some()
     }
 
+    fn rolling_ids(&self) -> impl Iterator<Item = Id> {
+        let players = self.players.iter().flatten();
+        players.filter_map(|p| match p.state {
+            State::Rolling(id) => Some(id),
+            _ => None,
+        })
+    }
+
     fn rolling(&self) -> impl Iterator<Item = (usize, &Marble)> {
         (0..MOST).filter_map(|i| Some((i, self.marble(i)?)))
     }
@@ -339,7 +414,7 @@ impl Game {
 
     /// Not below the track.
     fn on(&self, marble: &Marble) -> bool {
-        marble.place.y > self.course.level(progress(marble.place)) - 2.0
+        self.roams() || marble.place.y > self.course.level(progress(marble.place)) - 2.0
     }
 
     /// The middle of the players, or where it last was.
@@ -352,6 +427,30 @@ impl Game {
         (self.late / STEP).clamp(0.0, 1.0)
     }
 
+    /// The nearest place to the middle with room, on the course or beside it.
+    fn landing(&self, others: &[Vec3]) -> Option<Vec3> {
+        let level = |p: Vec3| Vec2::new(p.x, p.z);
+        // In growing circles.
+        let around = (0..400).map(|i| {
+            let (s, c) = (i as f32 * 2.4).sin_cos();
+            self.middle + Vec3::new(c, 0.0, s) * 0.9 * (i as f32).sqrt()
+        });
+        around
+            .filter(|p| {
+                others
+                    .iter()
+                    .all(|o| level(*o).distance(level(*p)) > 2.4 * RADIUS)
+            })
+            .find_map(|p| {
+                let y = match self.course.tile(p.x, p.z) {
+                    Some(t) if t.kind != Kind::Floor => return None,
+                    Some(_) => self.course.height(p.x, p.z)?,
+                    None => self.ground(p)?,
+                };
+                Some(Vec3::new(p.x, y, p.z))
+            })
+    }
+
     /// Put a player's marble in the middle of the others.
     fn enter(&mut self, i: usize) {
         let others: Vec<Vec3> = self
@@ -359,7 +458,11 @@ impl Game {
             .map(|(_, m)| m.place)
             .chain(self.steel().map(|m| m.place))
             .collect();
-        let Some(place) = self.course.nearest_safe(self.middle, &others) else {
+        let place = match self.roams() {
+            true => self.landing(&others),
+            false => self.course.nearest_safe(self.middle, &others),
+        };
+        let Some(place) = place else {
             return;
         };
         let up = match self.phase {
@@ -419,6 +522,7 @@ impl Game {
             player.tired = (player.tired - STEP).max(0.0);
             if let (State::Rolling(id), Some(marble)) = (player.state, self.marble(i)) {
                 let control = match player.bot {
+                    true if self.roams() => self.wander(i, marble),
                     true => self.steer(i, marble),
                     false => controls[i],
                 };
@@ -439,6 +543,22 @@ impl Game {
                 }
             }
             self.players[i] = Some(player);
+        }
+        if self.roams() {
+            for (id, push) in &mut pushes {
+                if let Some(marble) = self.sim.get(*id) {
+                    let back = (self.middle - marble.place) * Vec3::new(1.0, 0.0, 1.0);
+                    let over = ((back.length() - ROAM) / 15.0).clamp(0.0, 1.5);
+                    *push += back.normalize_or_zero() * over * PUSH;
+                }
+            }
+            let marbles: Vec<(Id, Vec3, Vec3)> = pushes
+                .iter()
+                .filter_map(|(id, _)| self.sim.get(*id).map(|m| (*id, m.place, m.speed)))
+                .collect();
+            if let Some(soil) = &mut self.soil {
+                soil.tend(&mut self.sim, &marbles);
+            }
         }
         pushes.extend(self.steel.iter().filter_map(|s| self.hunt(s)));
         self.sim.step(&pushes);
@@ -500,7 +620,8 @@ impl Game {
         let mut does = [None; 2];
         if control.hop && marble.stands {
             does[0] = Some(What::Hops);
-            push.y += (HOP - marble.speed.y.max(0.0)) / STEP;
+            let hop = if self.roams() { LEAP } else { HOP };
+            push.y += (hop - marble.speed.y.max(0.0)) / STEP;
         }
         if control.dash && *tired == 0.0 {
             let way = if go.length() > 0.2 { ahead } else { level };
@@ -509,6 +630,20 @@ impl Game {
             does[1] = Some(What::Dashes);
         }
         (push, does)
+    }
+
+    /// How a bot roams: around the others, somewhere else every few seconds.
+    fn wander(&self, i: usize, marble: &Marble) -> Control {
+        let time = self.time + 1.7 * i as f32;
+        let (s, c) = ((time / 5.0).floor() * 2.4 + i as f32).sin_cos();
+        let to = self.middle + Vec3::new(c, 0.0, s) * 28.0 - marble.place;
+        let go = Vec2::new(to.x, -to.z) / 6.0;
+        Control {
+            go: go.clamp_length_max(0.8),
+            // Over what is in the way.
+            hop: marble.stands && marble.speed.length() < 1.0 && time.fract() < 0.03,
+            dash: false,
+        }
     }
 
     /// How a bot plays: along the way through, no faster than is good there.
@@ -563,18 +698,23 @@ impl Game {
     /// Does the track, or that there is none, end this marble?
     fn dies(&self, marble: &Marble) -> Option<What> {
         let p = marble.place;
-        if p.y < self.course.level(progress(p)) - FALLEN {
+        if self.roams() {
+            // Through a hole in the ground, which should not be.
+            if self.ground(p).is_some_and(|g| p.y < g - 40.0) {
+                return Some(What::Breaks);
+            }
+        } else if p.y < self.course.level(progress(p)) - FALLEN {
             return Some(What::Breaks);
         }
         let tile = self.course.tile(p.x, p.z);
-        if let (None, Some(land)) = (tile, &self.land)
+        if let (None, Some(land), false) = (tile, &self.land, self.roams())
             && p.y < land.ground(p.x, p.z) + RADIUS + 0.1
         {
             return Some(What::Breaks);
         }
         let height = self.course.height(p.x, p.z);
         let lava = tile.is_some_and(|t| t.kind == Kind::Lava)
-            && height.is_some_and(|h| p.y - h < RADIUS + 0.15);
+            && height.is_some_and(|h| (-2.0..RADIUS + 0.15).contains(&(p.y - h)));
         lava.then_some(What::Melts)
     }
 
@@ -616,7 +756,7 @@ impl Game {
         let first = self.rolling().map(|(_, m)| along(m)).fold(0.0, f32::max);
         let behind: Vec<usize> = self
             .rolling()
-            .filter(|(_, m)| along(m) < first - SPREAD)
+            .filter(|(_, m)| !self.roams() && along(m) < first - SPREAD)
             .map(|(i, _)| i)
             .collect();
         behind
@@ -639,6 +779,7 @@ impl Game {
         let second = |left: f32| left > 0.0 && left.ceil() < (left + STEP).ceil();
         match &mut self.phase {
             Phase::Waiting | Phase::Over => {}
+            Phase::Roaming => self.time += STEP,
             Phase::Counting(left) => {
                 *left -= STEP;
                 let left = *left;
@@ -795,7 +936,7 @@ mod tests {
         (0..2).for_each(|_| _ = game.join(false));
         game.start();
         wait(&mut game, COUNT + 0.1);
-        let ahead = game.course.at(75.0, 0.0);
+        let ahead = game.course.way(130.0).0;
         carry(&mut game, 1, ahead + Vec3::Y * (RADIUS + CLEAR));
         wait(&mut game, AWAY + 0.5);
         assert_eq!(game.players[0].unwrap().deaths, 1);
@@ -817,7 +958,7 @@ mod tests {
             let to = Eye::new(&game, 16.0 / 9.0).place() - last;
             (to.y, to.z)
         };
-        let (near, far) = (from(3.0), from(SPREAD - 3.0));
+        let (near, far) = (from(3.0), from(42.0));
         assert!(far.0 > 2.0 * near.0, "{near:?} {far:?}");
         assert!(far.0 / far.1 > 1.5 * near.0 / near.1, "{near:?} {far:?}");
     }
@@ -940,6 +1081,28 @@ mod tests {
         );
         assert!(hidden * 50 < seen, "{seed}: {hidden} of {seen} hidden");
         home
+    }
+
+    #[test]
+    fn marbles_roam_the_land() {
+        let mut game = Game::new();
+        (0..MOST).for_each(|_| _ = game.join(true));
+        game.roam(Arc::new(Site::find(3)));
+        game.be_patient();
+        let start = game.middle();
+        let mut away = REST;
+        game.leave(0);
+        assert_eq!(game.join(false), Some(0));
+        away[0].go = Vec2::X;
+        for step in 0..40 * 60 {
+            away[0].hop = step % 50 == 0;
+            game.step(&away);
+        }
+        assert_eq!(game.rolling().count(), MOST);
+        let deaths: u32 = game.players.iter().flatten().map(|p| p.deaths).sum();
+        let far = game.marble(0).unwrap().place.distance(start);
+        println!("{far} m away, {deaths} deaths");
+        assert!(far > 60.0 && deaths < 4);
     }
 
     #[test]

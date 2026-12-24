@@ -39,12 +39,16 @@ pub enum Kind {
     Sky,
     /// By chance, in the land.
     World,
+    /// No race: the marbles go where they like in the land.
+    Roam,
     /// The one that is always the same.
     Classic,
 }
 
 /// The land is as fine as the course up to so many cells away.
 const DETAIL: f64 = 112.0;
+/// Farther if the marbles are far away, up to this.
+const MOST_DETAIL: f64 = 300.0;
 /// Milliseconds in which land is made before it is handed over.
 const PORTION: f64 = 20.0;
 /// Milliseconds in a frame for taking land over: before a race, and in it.
@@ -75,13 +79,16 @@ impl Sink for Portion {
     }
 }
 
+/// Where the camera is, and how far the finest cells go from there.
+type View = (DVec3, f64);
+
 /// Land that grows on a thread of its own, around the camera or the start of its course.
 struct Growing {
     seed: u32,
     site: Receiver<Arc<Site>>,
     portions: Receiver<Portion>,
     /// It ends when this does.
-    eyes: Sender<DVec3>,
+    eyes: Sender<View>,
 }
 
 impl Growing {
@@ -96,7 +103,7 @@ impl Growing {
             let eye = found.origin() + Eye::new(&start, 16.0 / 9.0).place().as_dvec3();
             let world = World::inlaid(&place::params(), Some(&Forms::default()), found.clone());
             if to_site.send(found).is_ok() {
-                grow(world, eye, &from_eyes, &to_portions);
+                grow(world, (eye, DETAIL), &from_eyes, &to_portions);
             }
         });
         Self {
@@ -109,14 +116,14 @@ impl Growing {
 }
 
 /// Make land until nobody wants it any more.
-fn grow(mut world: World, mut eye: DVec3, eyes: &Receiver<DVec3>, portions: &Sender<Portion>) {
+fn grow(mut world: World, mut eye: View, eyes: &Receiver<View>, portions: &Sender<Portion>) {
     loop {
         let mut portion = Portion::default();
-        world.update(eye, DETAIL, PORTION, &mut portion);
+        world.update(eye.0, eye.1, PORTION, &mut portion);
         portion.drawn.clone_from(&world.stream.drawn);
         portion.borders.clone_from(&world.stream.borders);
         let whole = world.stream.stats.pending == 0;
-        (portion.eye, portion.whole) = (eye, whole);
+        (portion.eye, portion.whole) = (eye.0, whole);
         if portions.send(portion).is_err() {
             return;
         }
@@ -158,10 +165,10 @@ impl Land {
         self.now = portion;
     }
 
-    fn update(&mut self, eye: DVec3, whole: bool, budget: f64, renderer: &mut Renderer) {
+    fn update(&mut self, (eye, detail): View, whole: bool, budget: f64, renderer: &mut Renderer) {
         let start = now_ms();
         // If the thread is gone, the land stays as it is.
-        _ = self.growing.eyes.send(eye);
+        _ = self.growing.eyes.send((eye, detail));
         while whole && !(self.now.whole && self.now.eye == eye) {
             let Ok(portion) = self.growing.portions.recv() else {
                 return;
@@ -190,6 +197,8 @@ pub struct Scene {
     next: Option<Growing>,
     /// Grass, flowers and so on, which are the same everywhere.
     plants: Option<Models>,
+    /// Where one sees through the land.
+    holes: Vec<(DVec3, f32)>,
 }
 
 /// The game goes on with the course of this number, which may have begun to grow.
@@ -204,7 +213,7 @@ fn open(kind: Kind, seed: u32, next: Option<Growing>, game: &mut Game) -> Around
     let around = match kind {
         Kind::Classic => sky(Course::new(), game),
         Kind::Sky => sky(Course::built(levels::plan(seed, TOP)), game),
-        Kind::World => {
+        Kind::World | Kind::Roam => {
             let grown = next.filter(|n| n.seed == seed);
             let growing = grown.unwrap_or_else(|| Growing::new(seed));
             let site = growing
@@ -212,7 +221,10 @@ fn open(kind: Kind, seed: u32, next: Option<Growing>, game: &mut Game) -> Around
                 .recv()
                 .expect("there is a place for each course");
             mood = place::mood(site.biome);
-            game.change(site.course.clone(), Some(site.clone()));
+            match kind {
+                Kind::Roam => game.roam(site.clone()),
+                _ => game.change(site.course.clone(), Some(site.clone())),
+            }
             Around::Land(Box::new(Land {
                 site,
                 growing,
@@ -232,7 +244,9 @@ impl Scene {
             seed,
             around: open(kind, seed, None, game),
             next: None,
-            plants: (kind == Kind::World).then(|| Models::new(&Forms::default())),
+            plants: matches!(kind, Kind::World | Kind::Roam)
+                .then(|| Models::new(&Forms::default())),
+            holes: Vec::new(),
         }
     }
 
@@ -253,7 +267,12 @@ impl Scene {
     pub fn name(&self) -> String {
         match &self.around {
             Around::Land(land) => {
-                format!("course {}  ·  {}", self.seed, Biome::name(land.site.biome))
+                let what = if self.kind == Kind::Roam {
+                    "place"
+                } else {
+                    "course"
+                };
+                format!("{what} {}  ·  {}", self.seed, Biome::name(land.site.biome))
             }
             _ if self.kind == Kind::Classic => "the classic course".into(),
             _ => format!("course {}", self.seed),
@@ -274,14 +293,19 @@ impl Scene {
             Around::Land(land) => {
                 let budget = if game.ready { CALM } else { BUSY };
                 let origin = land.site.origin();
-                land.update(origin + place, whole, budget, renderer);
+                let far = view::holes(game).map(|(p, _)| p.distance(eye.place()));
+                let far = far.fold(0.0, f32::max) as f64;
+                let detail = (1.2 * far + 20.0).clamp(DETAIL, MOST_DETAIL);
+                land.update((origin + place, detail), whole, budget, renderer);
+                let holes = view::holes(game).map(|(p, wide)| (origin + p.as_dvec3(), wide));
+                self.holes = holes.collect();
                 game.ready |= land.now.whole;
                 let budget = if whole { f64::INFINITY } else { budget };
                 if let Some(library) = self.plants.as_mut().and_then(|p| p.work(budget)) {
                     renderer.set_models(library);
                 }
                 // Not both at once, so that this one is done sooner.
-                if self.next.is_none() && !whole && game.ready {
+                if self.next.is_none() && !whole && game.ready && self.kind == Kind::World {
                     self.next = Some(Growing::new(self.seed.wrapping_add(1)));
                 }
                 renderer.set_loose(&moving, origin + around);
@@ -314,6 +338,7 @@ impl Scene {
                 smooth: 1.0,
                 plants: wide,
                 walls: wide,
+                holes: &self.holes,
             }),
         }
     }

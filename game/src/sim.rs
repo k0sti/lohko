@@ -2,8 +2,9 @@
 //! elsewhere: that one looks for contacts between steps, after which Rapier's checks fail
 //! when a touching marble comes or goes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
+use crate::soil::Chunk;
 use glam::{Quat, Vec3};
 use rapier3d::{
     math::{Pose, Vector},
@@ -65,6 +66,7 @@ pub struct Sim {
     world: PhysicsWorld,
     marbles: BTreeMap<Id, (RigidBodyHandle, Marble)>,
     gates: BTreeMap<Id, RigidBodyHandle>,
+    soil: HashMap<Chunk, ColliderHandle>,
     next: Id,
     /// Of the last step.
     pub knocks: Vec<Knock>,
@@ -74,23 +76,31 @@ fn vector(v: Vec3) -> Vector {
     Vector::from_array(v.to_array())
 }
 
+/// Something solid to roll on. None without triangles.
+pub fn surface(triangles: &[[[f32; 3]; 3]]) -> Option<ColliderBuilder> {
+    if triangles.is_empty() {
+        return None;
+    }
+    let points = triangles.iter().flatten().map(|p| Vector::from_array(*p));
+    let count = 3 * triangles.len() as u32;
+    let sides = (0..count).step_by(3).map(|i| [i, i + 1, i + 2]);
+    // Without the edges between triangles, marbles roll as over one surface.
+    let flags = TriMeshFlags::FIX_INTERNAL_EDGES | TriMeshFlags::DELETE_DEGENERATE_TRIANGLES;
+    let surface = ColliderBuilder::trimesh_with_flags(points.collect(), sides.collect(), flags);
+    Some(surface.ok()?.friction(1.0).restitution(0.0))
+}
+
 impl Sim {
+    /// With nothing solid if there are no triangles.
     pub fn new(course: &[[[f32; 3]; 3]]) -> Self {
         let mut world = PhysicsWorld::new();
         world.integration_parameters.dt = STEP;
         world.gravity = Vector::Y * -GRAVITY;
-        let points = course.iter().flatten().map(|p| Vector::from_array(*p));
-        let count = 3 * course.len() as u32;
-        let sides = (0..count).step_by(3).map(|i| [i, i + 1, i + 2]);
-        // Without the edges between triangles, marbles roll as over one surface.
-        let flags = TriMeshFlags::FIX_INTERNAL_EDGES | TriMeshFlags::DELETE_DEGENERATE_TRIANGLES;
-        let surface = ColliderBuilder::trimesh_with_flags(points.collect(), sides.collect(), flags);
-        let surface = surface.expect("the course has triangles");
-        world.insert(
-            RigidBodyBuilder::fixed(),
-            surface.friction(1.0).restitution(0.0),
-        );
+        if let Some(surface) = surface(course) {
+            world.insert(RigidBodyBuilder::fixed(), surface);
+        }
         Self {
+            soil: HashMap::new(),
             world,
             marbles: BTreeMap::new(),
             gates: BTreeMap::new(),
@@ -102,6 +112,42 @@ impl Sim {
     fn id(&mut self) -> Id {
         self.next += 1;
         self.next
+    }
+
+    /// Make a chunk of the land solid.
+    pub fn lay(&mut self, chunk: Chunk, solid: Option<ColliderBuilder>) {
+        self.lift(chunk);
+        if let Some(solid) = solid {
+            let handle = self.world.insert_collider(solid, None);
+            self.soil.insert(chunk, handle);
+        }
+    }
+
+    pub fn lift(&mut self, chunk: Chunk) {
+        if let Some(handle) = self.soil.remove(&chunk) {
+            self.world.remove_collider(handle);
+        }
+    }
+
+    /// Keep a marble where it is, or let it go on as it was.
+    pub fn hold(&mut self, id: Id, held: bool) {
+        if let Some((handle, _)) = self.marbles.get(&id) {
+            let body = &mut self.world.bodies[*handle];
+            if body.is_enabled() == held {
+                body.set_enabled(!held);
+            }
+        }
+    }
+
+    /// What is straight below a place, and which way it faces.
+    pub fn under(&self, place: Vec3) -> Option<(Vec3, Vec3)> {
+        let ray = Ray::new(vector(place), -Vector::Y);
+        let filter = QueryFilter::only_fixed();
+        let (_, hit) = self
+            .world
+            .cast_ray_and_get_normal(&ray, 80.0, true, filter)?;
+        let normal = Vec3::from_array(hit.normal.to_array());
+        Some((place - Vec3::Y * hit.time_of_impact, normal))
     }
 
     /// Something solid that stays, by its middle and half of its sides.

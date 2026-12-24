@@ -82,7 +82,7 @@ pub fn draw(
         let card = Rect::from_min_size(corner, size);
         painter.rect_filled(card, 7.0 * unit, DARK);
         let Some(player) = &game.players[i] else {
-            let text = "press A to join";
+            let text = "free: press A or a key";
             let font = FontId::proportional(13.0 * unit);
             let faint = Color32::from_gray(150);
             painter.text(card.center(), Align2::CENTER_CENTER, text, font, faint);
@@ -105,7 +105,10 @@ pub fn draw(
             State::Home(place) => format!("{} in the goal", ordinal(place)),
             State::Away(_) => "coming back".into(),
             State::Rolling(_) if player.bot => "bot".into(),
-            State::Rolling(_) => "rolling".into(),
+            State::Rolling(_) => {
+                let keys = hands.holders[i].and_then(Holder::keys);
+                keys.unwrap_or("gamepad").into()
+            }
         };
         let text = |y: f32, text: &str, size: f32, color: Color32| {
             let at = card.left_top() + Vec2::new(44.0, y) * unit;
@@ -140,14 +143,41 @@ pub fn draw(
             let text = match game.players.iter().any(Option::is_some) {
                 _ if !game.ready => "The land is growing ...",
                 true => "Menu or Enter starts",
-                false => "Press A on a gamepad, or Space, to join",
+                false => "Press A on a gamepad, W or an arrow key to join",
             };
             title(112.0, text, 22.0, Color32::WHITE);
             title(142.0, name, 18.0, gold);
-            let text = "stick rolls  ·  A hops  ·  X dashes  ·  keys: B adds a bot, \
-                        C another course, M mutes, T music";
-            title(168.0, text, 15.0, Color32::from_gray(225));
+            let help = [
+                "gamepad: left stick rolls, A hops, X dashes, View leaves",
+                "camera: right stick turns it, LT and LB zoom  ·  keys: J L I K, U O, H puts it back",
+                "keyboard 1: WASD rolls, Space hops, left Shift dashes, Q leaves",
+                "keyboard 2: arrows roll, right Ctrl or the key left of right Shift hops, right Shift dashes, Backspace leaves",
+                "B adds a bot  ·  C another course  ·  M mutes  ·  T music",
+            ];
+            for (i, text) in help.into_iter().enumerate() {
+                let y = 168.0 + 20.0 * i as f32;
+                title(y, text, 15.0, Color32::from_gray(225));
+            }
         }
+        Phase::Roaming
+            if game.time < 12.0 || !game.ready || game.players.iter().all(Option::is_none) =>
+        {
+            title(28.0, name, 20.0, gold);
+            let text = match game.ready {
+                true => "Roll wherever you like",
+                false => "The land is growing ...",
+            };
+            title(58.0, text, 22.0, Color32::WHITE);
+            let help = [
+                "join: A on a gamepad, W or an arrow key  ·  A or Space hops, X or Shift dashes",
+                "camera: right stick turns it, LT and LB zoom  ·  keys: J L I K, U O, H puts it back",
+                "B adds a bot  ·  C another place  ·  R back to the start  ·  M mutes  ·  T music",
+            ];
+            for (i, text) in help.into_iter().enumerate() {
+                title(86.0 + 20.0 * i as f32, text, 15.0, Color32::from_gray(225));
+            }
+        }
+        Phase::Roaming => {}
         Phase::Counting(left) => title(220.0, &left.ceil().to_string(), 130.0, gold),
         Phase::Racing(left) => {
             if game.time < 1.0 {

@@ -6,7 +6,10 @@ use atom_demo::{
     gamepads::Gamepads,
     pad::{self, Pad, button},
 };
-use atom_game::play::{Control, Game, MOST};
+use atom_game::{
+    play::{Control, Game, MOST},
+    view::Look,
+};
 use glam::Vec2;
 use winit::keyboard::KeyCode;
 
@@ -20,32 +23,62 @@ pub enum Holder {
     Lost,
 }
 
-/// Right, left, ahead, back, hop and dash.
-const KEYS: [[KeyCode; 6]; 2] = [
-    [
-        KeyCode::KeyD,
-        KeyCode::KeyA,
-        KeyCode::KeyW,
-        KeyCode::KeyS,
-        KeyCode::Space,
-        KeyCode::ShiftLeft,
-    ],
-    [
-        KeyCode::ArrowRight,
-        KeyCode::ArrowLeft,
-        KeyCode::ArrowUp,
-        KeyCode::ArrowDown,
-        KeyCode::ControlRight,
-        KeyCode::ShiftRight,
-    ],
+/// The keys of one player.
+struct Keys {
+    /// How the screen calls them.
+    name: &'static str,
+    right: KeyCode,
+    left: KeyCode,
+    ahead: KeyCode,
+    back: KeyCode,
+    /// Not all keyboards have a right Ctrl.
+    hop: [KeyCode; 2],
+    dash: KeyCode,
+    leave: KeyCode,
+}
+
+const KEYS: [Keys; 2] = [
+    Keys {
+        name: "WASD",
+        right: KeyCode::KeyD,
+        left: KeyCode::KeyA,
+        ahead: KeyCode::KeyW,
+        back: KeyCode::KeyS,
+        hop: [KeyCode::Space; 2],
+        dash: KeyCode::ShiftLeft,
+        leave: KeyCode::KeyQ,
+    },
+    Keys {
+        name: "arrows",
+        right: KeyCode::ArrowRight,
+        left: KeyCode::ArrowLeft,
+        ahead: KeyCode::ArrowUp,
+        back: KeyCode::ArrowDown,
+        hop: [KeyCode::ControlRight, KeyCode::Slash],
+        dash: KeyCode::ShiftRight,
+        leave: KeyCode::Backspace,
+    },
 ];
+
+impl Holder {
+    /// None for what everyone can see they hold.
+    pub fn keys(self) -> Option<&'static str> {
+        match self {
+            Self::Keys(half) => Some(KEYS[half].name),
+            _ => None,
+        }
+    }
+}
 
 /// What someone does with their hands in a frame.
 #[derive(Clone, Copy, Default)]
 struct Ask {
     control: Control,
+    /// These let a newcomer in, as hopping does.
     start: bool,
+    moves: bool,
     leave: bool,
+    look: Look,
 }
 
 pub struct Hands {
@@ -58,7 +91,20 @@ pub struct Hands {
     pub holders: [Option<Holder>; MOST],
     /// Buttons that went down but were not used in a step yet.
     waiting: [Control; MOST],
+    /// How all players together move the camera.
+    pub look: Look,
 }
+
+/// Move the camera left and right, up and down, away and near, and back to how it was.
+const LOOKS: [KeyCode; 7] = [
+    KeyCode::KeyL,
+    KeyCode::KeyJ,
+    KeyCode::KeyI,
+    KeyCode::KeyK,
+    KeyCode::KeyO,
+    KeyCode::KeyU,
+    KeyCode::KeyH,
+];
 
 fn ask(now: &Pad, before: &Pad) -> Ask {
     let held = |pad: &Pad, b: usize| pad.buttons[b] > 0.5;
@@ -76,7 +122,18 @@ fn ask(now: &Pad, before: &Pad) -> Ask {
             dash: [button::X, button::RB, button::RT].into_iter().any(pressed),
         },
         start: pressed(button::MENU),
+        // Sticks are never quite at rest.
+        moves: false,
         leave: pressed(button::VIEW),
+        look: {
+            let look = pad::stick(now.sticks[2], now.sticks[3]);
+            Look {
+                turn: look.x,
+                rise: -look.y,
+                away: axis(button::LB, button::LT),
+                reset: pressed(button::RIGHT_STICK),
+            }
+        },
     }
 }
 
@@ -89,6 +146,7 @@ impl Hands {
             pressed: HashSet::new(),
             holders: [None; MOST],
             waiting: [Control::default(); MOST],
+            look: Look::default(),
         }
     }
 
@@ -107,16 +165,26 @@ impl Hands {
     }
 
     fn ask_keys(&self, half: usize) -> Ask {
-        let [right, left, ahead, back, hop, dash] = KEYS[half];
-        let held = |key| self.held.contains(&key) as i8 as f32;
-        let go = Vec2::new(held(right) - held(left), held(ahead) - held(back));
+        let keys = &KEYS[half];
+        // A short tap counts too.
+        let pressed = |key: KeyCode| self.pressed.contains(&key);
+        let held = |key| (self.held.contains(&key) || pressed(key)) as i8 as f32;
+        let go = Vec2::new(
+            held(keys.right) - held(keys.left),
+            held(keys.ahead) - held(keys.back),
+        );
         Ask {
             control: Control {
                 go: go.clamp_length_max(1.0),
-                hop: self.pressed.contains(&hop),
-                dash: self.pressed.contains(&dash),
+                hop: keys.hop.into_iter().any(pressed),
+                dash: pressed(keys.dash),
             },
-            ..Ask::default()
+            start: false,
+            moves: [keys.right, keys.left, keys.ahead, keys.back]
+                .into_iter()
+                .any(pressed),
+            leave: pressed(keys.leave),
+            look: Look::default(),
         }
     }
 
@@ -132,12 +200,36 @@ impl Hands {
         for half in 0..KEYS.len() {
             asks.push((Holder::Keys(half), self.ask_keys(half)));
         }
+        let looks = self.ask_look();
         self.pressed.clear();
         self.before = pads;
         if !focused {
             asks.iter_mut().for_each(|(_, ask)| *ask = Ask::default());
         }
-        self.share(game, &asks)
+        let controls = self.share(game, &asks);
+        // Only of those who play, and of the keyboard.
+        let plays = |who: &Holder| self.holders.contains(&Some(*who));
+        let of = asks.iter().filter(|(who, _)| plays(who));
+        self.look = Look::default();
+        for look in of.map(|(_, ask)| ask.look).chain(focused.then_some(looks)) {
+            self.look = Look {
+                turn: (self.look.turn + look.turn).clamp(-1.0, 1.0),
+                rise: (self.look.rise + look.rise).clamp(-1.0, 1.0),
+                away: (self.look.away + look.away).clamp(-1.0, 1.0),
+                reset: self.look.reset || look.reset,
+            };
+        }
+        controls
+    }
+
+    fn ask_look(&self) -> Look {
+        let held = |i: usize| self.held.contains(&LOOKS[i]) as i8 as f32;
+        Look {
+            turn: held(0) - held(1),
+            rise: held(2) - held(3),
+            away: held(4) - held(5),
+            reset: self.pressed.contains(&LOOKS[6]),
+        }
     }
 
     fn share(&mut self, game: &mut Game, asks: &[(Holder, Ask)]) -> [Control; MOST] {
@@ -171,7 +263,7 @@ impl Hands {
                 if ask.start {
                     game.start();
                 }
-            } else if ask.control.hop || ask.start {
+            } else if ask.control.hop || ask.start || ask.moves {
                 self.join(game, *who);
             }
         }
@@ -234,6 +326,22 @@ mod tests {
         hands.share(&mut game, &pressing(1..4, button::A));
         assert_eq!(hands.holders[0], Some(Holder::Pad(3)));
         assert_eq!(game.players.iter().flatten().count(), 3);
+    }
+
+    #[test]
+    fn two_play_on_the_keyboard() {
+        let (mut hands, mut game) = (Hands::new(), Game::new());
+        for (i, key) in [KeyCode::KeyW, KeyCode::Slash].into_iter().enumerate() {
+            hands.key(key, true);
+            hands.read(&mut game, true);
+            assert_eq!(hands.holders[i], Some(Holder::Keys(i)));
+        }
+        hands.key(KeyCode::ArrowLeft, true);
+        let controls = hands.read(&mut game, true);
+        assert_eq!([controls[0].go, controls[1].go], [Vec2::Y, Vec2::NEG_X]);
+        hands.key(KeyCode::KeyQ, true);
+        hands.read(&mut game, true);
+        assert!(game.players[0].is_none() && game.players[1].is_some());
     }
 
     #[test]

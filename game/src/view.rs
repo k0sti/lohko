@@ -1,22 +1,37 @@
 //! The camera, and the triangles of all that moves.
 
 use atom_render::mesh::Vertex;
-use glam::{DVec3, Mat3, Mat4, Quat, Vec3};
+use glam::{DVec3, Mat3, Mat4, Quat, Vec2, Vec3};
 
 use crate::{
     course::{Course, progress},
-    play::{Game, MOST, Phase, SPREAD, gate},
+    play::{Game, MOST, Phase, gate},
     sim::{Marble, RADIUS},
 };
 
-/// How far the camera looks down, as angles: while the marbles are together, and when the
-/// first and the last are as far apart as they can be. From high up the last is not much
-/// nearer than the first, and both can be seen well.
+/// How far the camera looks down by itself, as angles: while the marbles are together, and
+/// when they are far apart. From high up the last is not much nearer than the first, and both
+/// can be seen well.
 const DOWN: [f32; 2] = [0.72, 1.2];
+/// The same as far as the players can turn it.
+const LOWEST: f32 = 0.16;
+const HIGHEST: f32 = 1.5;
 /// While everyone waits in the land, it can be seen as far as the horizon.
 const OUTLOOK: f32 = 0.3;
-/// Metres from the first to the last at which it begins to rise.
+/// Metres from the first to the last at which it begins to rise, and from which it does not
+/// rise any more.
 const TOGETHER: f32 = 10.0;
+const APART: f32 = 45.0;
+/// Times the usual distance, as far as the players can zoom.
+const ZOOMS: [f32; 2] = [0.35, 5.0];
+/// By how much the players turn it, tilt it and zoom in a second.
+const TURNS: f32 = 2.2;
+const TILTS: f32 = 1.0;
+const ZOOMS_BY: f32 = 1.3;
+/// Metres over the ground, at least.
+const OVER: f32 = 2.5;
+/// Around marbles behind trees and hills one can see through those, so many metres wide.
+const HOLE: f32 = 1.7;
 /// How quickly it tilts, per second.
 const TILT: f32 = 1.5;
 /// Half of its height of view, as an angle.
@@ -44,17 +59,35 @@ pub const COLORS: [[u8; 3]; MOST] = [
     [250, 134, 22],
 ];
 
-/// Looks down the course from behind, from where all marbles are in sight. The farther they
-/// are apart, the higher it is.
+/// How the players move the camera, each from -1 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    /// To the right, up, and away.
+    pub turn: f32,
+    pub rise: f32,
+    pub away: f32,
+    /// Back to how it moves by itself.
+    pub reset: bool,
+}
+
+/// Follows from behind, from where all marbles are in sight. The farther they are apart, the
+/// farther away and the higher it is. The players can turn, raise and move it.
 pub struct Eye {
     place: Vec3,
     down: f32,
+    /// To the right from looking down the course, as an angle.
+    yaw: f32,
+    /// What the players added to how far it looks down.
+    more: f32,
+    /// Times the usual distance.
+    zoom: f32,
 }
 
 /// Its right, up and ahead in the world.
-fn axes(down: f32) -> Mat3 {
+fn axes(down: f32, yaw: f32) -> Mat3 {
     let (s, c) = down.sin_cos();
-    Mat3::from_cols(Vec3::X, Vec3::new(0.0, c, -s), Vec3::new(0.0, -s, -c))
+    Mat3::from_rotation_y(-yaw)
+        * Mat3::from_cols(Vec3::X, Vec3::new(0.0, c, -s), Vec3::new(0.0, -s, -c))
 }
 
 /// How much is seen at a distance of 1: right and left, up and down.
@@ -64,12 +97,12 @@ fn spread(aspect: f32) -> [[f32; 2]; 2] {
 }
 
 /// The nearest place from which all points are seen with some room around them.
-fn fit(points: &[Vec3], down: f32, room: f32, aspect: f32) -> Option<Vec3> {
+fn fit(points: &[Vec3], axes: Mat3, zoom: f32, room: f32, aspect: f32) -> Option<Vec3> {
     let tan = spread(aspect);
-    let inverse = axes(down).transpose();
+    let inverse = axes.transpose();
     let points: Vec<Vec3> = points.iter().map(|p| inverse * *p).collect();
     let nearest = points.iter().map(|p| p.z).reduce(f32::min)?;
-    let mut at = Vec3::new(0.0, 0.0, nearest - NEAREST);
+    let mut at = Vec3::new(0.0, 0.0, nearest - NEAREST * zoom.min(1.0));
     let mut sides = [[0.0; 2]; 2];
     for (axis, sides) in sides.iter_mut().enumerate() {
         // At a distance d the view goes from `at - low * d` to `at + high * d`.
@@ -85,17 +118,20 @@ fn fit(points: &[Vec3], down: f32, room: f32, aspect: f32) -> Option<Vec3> {
         let [high, low] = tan[axis];
         at[axis] = (up + high * at.z - below - low * at.z) / 2.0;
     }
-    Some(axes(down) * at)
+    let middle = points.iter().map(|p| p.z).sum::<f32>() / points.len() as f32;
+    at.z -= (zoom - 1.0).max(0.0) * (middle - at.z);
+    Some(axes * at)
 }
 
-/// How far down to look at the marbles as they are now.
-fn tilt(game: &Game) -> f32 {
+/// How far down to look by itself at the marbles as they are now, turned by `yaw`.
+fn tilt(game: &Game, yaw: f32) -> f32 {
     if game.is_in_land() && game.phase == Phase::Waiting {
         return OUTLOOK;
     }
-    let along = || game.in_sight().into_iter().map(progress);
+    let (s, c) = yaw.sin_cos();
+    let along = || game.in_sight().into_iter().map(|p| p.x * s - p.z * c);
     let apart = along().fold(f32::MIN, f32::max) - along().fold(f32::MAX, f32::min);
-    let part = ((apart - TOGETHER) / (SPREAD - TOGETHER)).clamp(0.0, 1.0);
+    let part = ((apart - TOGETHER) / (APART - TOGETHER)).clamp(0.0, 1.0);
     let [low, high] = DOWN;
     low + (high - low) * part * part * (3.0 - 2.0 * part)
 }
@@ -104,32 +140,92 @@ impl Eye {
     pub fn new(game: &Game, aspect: f32) -> Self {
         let mut eye = Self {
             place: Vec3::ZERO,
-            down: tilt(game),
+            down: tilt(game, 0.0),
+            yaw: 0.0,
+            more: 0.0,
+            zoom: 1.0,
         };
-        eye.place = eye.wish(game, aspect);
+        eye.place = eye.wish(game, eye.down, aspect);
         eye
     }
 
-    fn wish(&self, game: &Game, aspect: f32) -> Vec3 {
+    /// The same for another course: the players keep their view.
+    pub fn moved(&self, game: &Game, aspect: f32) -> Self {
+        let mut eye = Self { ..*self };
+        eye.down = eye.wish_down(game, aspect);
+        eye.place = eye.wish(game, eye.down, aspect);
+        eye
+    }
+
+    /// Let the players move it.
+    pub fn look(&mut self, look: Look, game: &Game, seconds: f32) {
+        if look.reset {
+            (self.yaw, self.more, self.zoom) = (0.0, 0.0, 1.0);
+        }
+        self.yaw += look.turn * TURNS * seconds;
+        // No farther than it can go, or it would seem stuck on the way back.
+        let own = tilt(game, self.yaw);
+        self.more = (self.more + look.rise * TILTS * seconds).clamp(LOWEST - own, HIGHEST - own);
+        let [least, most] = ZOOMS;
+        self.zoom = (self.zoom * (look.away * ZOOMS_BY * seconds).exp()).clamp(least, most);
+    }
+
+    /// What the stick asks for, with ahead as the camera sees it, as a way in the world.
+    pub fn turned(&self, go: Vec2) -> Vec2 {
+        let (s, c) = self.yaw.sin_cos();
+        Vec2::new(go.x * c + go.y * s, go.y * c - go.x * s)
+    }
+
+    fn wish(&self, game: &Game, down: f32, aspect: f32) -> Vec3 {
         let mut points = game.in_sight();
         if points.is_empty() {
             points.push(game.middle());
         }
-        let first = points.iter().map(|p| progress(*p)).fold(0.0, f32::max);
+        // Less of it when close.
+        let near = self.zoom.min(1.0);
+        if game.roams() {
+            let speeds = (0..MOST).filter_map(|i| game.marble(i));
+            points.extend(speeds.map(|m| m.place + m.speed * 0.6 * near));
+        } else {
+            let first = points.iter().map(|p| progress(*p)).fold(0.0, f32::max);
+            let middle = game.middle();
+            // What is ahead, where the track goes.
+            let (ahead, _) = game.course.way(first + AHEAD * near);
+            points.push(Vec3::new((middle.x + ahead.x) / 2.0, ahead.y, ahead.z));
+        }
+        let axes = axes(down, self.yaw);
+        fit(&points, axes, self.zoom, ROOM, aspect).expect("there are points")
+    }
+
+    /// As far down as the players want, or farther if a hill is in the way.
+    fn wish_down(&self, game: &Game, aspect: f32) -> f32 {
+        let mut down = (tilt(game, self.yaw) + self.more).clamp(LOWEST, HIGHEST);
+        if !game.is_in_land() {
+            return down;
+        }
         let middle = game.middle();
-        // What is ahead, where the track goes.
-        let (ahead, _) = game.course.way(first + AHEAD);
-        points.push(Vec3::new((middle.x + ahead.x) / 2.0, ahead.y, ahead.z));
-        fit(&points, self.down, ROOM, aspect).expect("there are points")
+        let hidden = |down: f32| {
+            let from = self.wish(game, down, aspect);
+            (0..8).any(|i| {
+                let p = from.lerp(middle, i as f32 / 9.0);
+                game.cover(p)
+                    .is_some_and(|g| g + OVER * (1.0 - i as f32 / 8.0) > p.y)
+            })
+        };
+        while down < HIGHEST && hidden(down) {
+            down += 0.12;
+        }
+        down.min(HIGHEST)
     }
 
     pub fn follow(&mut self, game: &Game, aspect: f32, seconds: f32) {
-        self.down += (tilt(game) - self.down) * (1.0 - (-TILT * seconds).exp());
-        let wish = self.wish(game, aspect);
+        let down = self.wish_down(game, aspect);
+        self.down += (down - self.down) * (1.0 - (-TILT * seconds).exp());
+        let wish = self.wish(game, self.down, aspect);
         self.place += (wish - self.place) * (1.0 - (-HASTE * seconds).exp());
         // However late it is, everyone stays in sight: back off as far as that needs.
         let tan = spread(aspect);
-        let axes = axes(self.down);
+        let axes = axes(self.down, self.yaw);
         let inverse = axes.transpose();
         let mut at = inverse * self.place;
         for point in game.in_sight() {
@@ -141,6 +237,9 @@ impl Eye {
             }
         }
         self.place = axes * at;
+        if let Some(ground) = game.cover(self.place) {
+            self.place.y = self.place.y.max(ground + OVER);
+        }
     }
 
     pub fn place(&self) -> Vec3 {
@@ -149,11 +248,14 @@ impl Eye {
 
     /// For places relative to [`Self::place`].
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
-        let axes = axes(self.down);
+        let axes = axes(self.down, self.yaw);
         Mat4::perspective_rh_gl(2.0 * HALF, aspect, 1.0, 2000.0)
             * Mat4::look_to_rh(Vec3::ZERO, axes.z_axis, axes.y_axis)
     }
 }
+
+/// Corners of a shadow.
+const SIDES: usize = 16;
 
 /// Triangles relative to a place.
 struct Drawing {
@@ -199,9 +301,26 @@ impl Drawing {
         }
     }
 
+    /// On the land straight below.
+    fn shadow_on_land(&mut self, (under, normal): (Vec3, Vec3)) {
+        let u = normal.any_orthonormal_vector() * RADIUS * 0.9;
+        let v = normal.cross(u);
+        let middle = under + normal * 0.07;
+        let point = |i: usize| {
+            let (s, c) = (i as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos();
+            middle + u * c + v * s
+        };
+        for i in 0..SIDES {
+            self.face(
+                [middle, point(i), point(i + 1)],
+                [Vec3::ZERO; 3],
+                [44, 48, 66],
+            );
+        }
+    }
+
     /// On the track straight below. Without it nobody could tell where they will land.
     fn shadow(&mut self, course: &Course, place: Vec3) {
-        const SIDES: usize = 16;
         let Some(under) = course.height(place.x, place.z) else {
             return;
         };
@@ -257,6 +376,12 @@ fn sphere() -> &'static [([Vec3; 3], bool)] {
     &SPHERE
 }
 
+/// Where one should see through the land, and how wide around.
+pub fn holes(game: &Game) -> impl Iterator<Item = (Vec3, f32)> {
+    let marbles = (0..MOST).filter_map(|i| game.marble(i));
+    marbles.map(|m| (m.between(game.part()).0, HOLE))
+}
+
 /// All that moves, as triangles relative to a place near it.
 pub fn moving(game: &Game) -> (Vec<Vertex>, DVec3) {
     let mut drawing = Drawing {
@@ -269,7 +394,13 @@ pub fn moving(game: &Game) -> (Vec<Vertex>, DVec3) {
     let marbles: Vec<(&Marble, _, _)> = players.chain(steel).collect();
     for (marble, color, band) in marbles {
         let pose = marble.between(part);
-        drawing.shadow(&game.course, pose.0);
+        match game.roams() {
+            true => {
+                let under = game.under(pose.0);
+                under.into_iter().for_each(|u| drawing.shadow_on_land(u));
+            }
+            false => drawing.shadow(&game.course, pose.0),
+        }
         drawing.ball(pose, [color, band]);
     }
     if game.gate_closed() {
@@ -322,9 +453,13 @@ mod tests {
         let points = [Vec3::new(-40.0, 3.0, 5.0), Vec3::new(34.0, 0.0, -30.0)];
         let aspect = 1.6;
         for down in DOWN {
+            let yaw = 0.5;
             let eye = Eye {
-                place: fit(&points, down, 0.0, aspect).unwrap(),
+                place: fit(&points, axes(down, yaw), 0.35, 0.0, aspect).unwrap(),
                 down,
+                yaw,
+                more: 0.0,
+                zoom: 1.0,
             };
             let matrix = eye.view_projection(aspect);
             let seen = points.map(|p| matrix.project_point3(p - eye.place()));

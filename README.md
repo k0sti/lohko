@@ -121,14 +121,21 @@ so only on Linux.
 
     just game               # up to 6 gamepads, native window
     just game --world       # courses in the hills, woods and deserts of the huge scene
+    just game --roam        # no race: roll through that world wherever you like
     just game --bots 5      # with players that play by themselves
     just game --seed 21     # begin with a certain course; `--classic` for the first one made
 
 `game/` is a race for up to six on one screen, after Marble Madness, native only. Press A on a
-gamepad to join and Menu to start; `just game --help` lists the rest. The camera follows from
-behind and always has all marbles in sight. Who falls, melts in lava or is more than 45 m behind
+gamepad to join and Menu to start. Two more can play on the keyboard, with WASD and with the
+arrows, and Enter starts; `just game --help` lists the rest. The camera follows from
+behind and always has all marbles in sight. Who falls, melts in lava or is more than 100 m behind
 the first comes back in the middle of the others. Black steel marbles push. The farther the
-first and the last are apart, the higher the camera is. M mutes.
+first and the last are apart, the farther and higher the camera is. The right stick turns, raises
+and lowers it, LT and LB zoom, and pressing the stick puts it back (keys: J L, I K, U O, H).
+M mutes.
+
+With `--roam` the ground around each marble is made solid by `soil.rs`, on a thread of its own.
+Water carries marbles. One sees marbles through the trees and hills that are before them.
 
 Courses are made by chance from a number (`game/src/levels.rs`), and every race has the next one.
 With `--world`, `place.rs` looks for land that goes down as the course does, and `demo/src/inlay.rs`

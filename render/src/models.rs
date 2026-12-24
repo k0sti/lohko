@@ -93,6 +93,7 @@ impl Plants {
         gl: &glow::Context,
         matrix: Mat4,
         space: (f64, bool),
+        holes: &[f32],
         chunks: &[(&ChunkBuffers, Vec3)],
     ) -> Drawn {
         let models = self.ranges.len();
@@ -130,6 +131,7 @@ impl Plants {
         // SAFETY: the instance ranges lie within the uploaded data.
         unsafe {
             self.program.start(gl, matrix, Some(space));
+            gl.uniform_4_f32_slice(self.program.holes.as_ref(), holes);
             // Leaves and blades show both sides.
             gl.disable(glow::CULL_FACE);
             gl.bind_vertex_array(Some(self.array));

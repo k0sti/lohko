@@ -9,6 +9,7 @@ description = "A marble race for six gamepads on one screen, on a course that is
 [dependencies]
 atom = { path = ".." }
 atom-demo = { path = "../demo" }
+atom-physics = { path = "../physics" }
 atom-render = { path = "../render" }
 glam = "0.30"
 # As in vendor/holodeck-sim.
