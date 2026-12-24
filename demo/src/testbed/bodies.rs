@@ -62,6 +62,7 @@ impl Place {
     fn ground(&mut self) -> Huge<'_> {
         Huge {
             land: &mut self.world.land,
+            hard_water: false,
         }
     }
 
@@ -665,6 +666,14 @@ pub fn water() -> Outcome {
         physics.stand(&mut place.ground(), Some(top + DVec3::X * 4.0));
         wait(&mut physics, &mut place.ground(), 18);
         let at = places(&physics)[0];
+        // Hard water carries it.
+        let mut hard = place.ground();
+        hard.hard_water = true;
+        let mut physics = Physics::new(top);
+        hand.throw(&mut physics, sunk, top + DVec3::Y * 2.0, Vec3::ZERO);
+        wait(&mut physics, &mut hard, 3);
+        let high = places(&physics)[0].y - SEA_METRES;
+        ensure!((0.0..1.0).contains(&high), "{high} m over hard water");
         let floor = place.floor(at);
         ensure!(
             (at.y - floor).abs() < 1.5,

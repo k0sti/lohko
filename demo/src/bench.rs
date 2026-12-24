@@ -233,7 +233,10 @@ fn physics_heap() -> Measurement {
     let (x, z) = (2_193_000.0, 2_152_000.0);
     let mut land = World::grown(&Params::default(), Some(&Forms::default())).land;
     let top = DVec3::new(x, land.terrain.floor(x, 1e7, z).max(SEA_METRES), z);
-    let mut ground = Huge { land: &mut land };
+    let mut ground = Huge {
+        land: &mut land,
+        hard_water: false,
+    };
     let things = Things::default();
     let mut fall = || {
         let mut physics = Physics::new(top);
@@ -262,7 +265,10 @@ fn physics_ground() -> Measurement {
     let y = land.terrain.floor(x, 1e7, z).max(SEA_METRES);
     let mut at = 0;
     let mut load = |steps: i32| {
-        let mut ground = Huge { land: &mut land };
+        let mut ground = Huge {
+            land: &mut land,
+            hard_water: false,
+        };
         let first = (DVec3::new(x, y, z) / ground.size()).floor().as_ivec3();
         let mut triangles = 0;
         for _ in 0..steps {
