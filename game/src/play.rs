@@ -39,6 +39,8 @@ pub const LAST_CALL: f32 = 30.0;
 /// from where they wait.
 const SEES: f32 = 13.0;
 const LEASH: f32 = 16.0;
+/// The last seconds are counted aloud.
+const TICKS: f32 = 10.0;
 const GLASS_DENSITY: f32 = 1000.0;
 const STEEL_DENSITY: f32 = 2200.0;
 
@@ -70,6 +72,8 @@ pub struct Player {
     pub wins: u32,
     /// Seconds until the next dash.
     pub tired: f32,
+    /// Off the track, and lost.
+    falls: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,6 +96,47 @@ pub struct Burst {
     pub age: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum What {
+    Joins,
+    Leaves,
+    Hops,
+    Dashes,
+    /// These come with a change of speed, in metres per second.
+    Lands(f32),
+    /// Against a rim, the gate or a step.
+    Bumps(f32),
+    /// Two marbles, true if one is of steel.
+    Clacks(f32, bool),
+    /// Off the track.
+    Falls,
+    /// Far below it.
+    Breaks,
+    /// In lava.
+    Melts,
+    /// Too far behind the first.
+    StaysBehind,
+    /// Is back on the track.
+    Returns,
+    /// So many seconds until the gate opens.
+    Counts(u32),
+    Opens,
+    /// In the goal, as the first, second and so on.
+    Arrives(usize),
+    /// One of the last seconds.
+    Ticks,
+    Ends,
+}
+
+/// Something that can be heard.
+#[derive(Clone, Copy, Debug)]
+pub struct Event {
+    pub what: What,
+    pub place: Vec3,
+    /// None for steel, and for what concerns all.
+    pub player: Option<usize>,
+}
+
 struct Steel {
     home: Vec3,
     state: State,
@@ -106,6 +151,8 @@ pub struct Game {
     steel: Vec<Steel>,
     pub phase: Phase,
     pub bursts: Vec<Burst>,
+    /// What happened, for the one who shows the game to take.
+    pub events: Vec<Event>,
     /// Seconds since the gate opened.
     pub time: f32,
     /// Where the middle of the players last was.
@@ -140,6 +187,7 @@ impl Game {
             steel: Vec::new(),
             phase: Phase::Waiting,
             bursts: Vec::new(),
+            events: Vec::new(),
             time: 0.0,
             late: 0.0,
         };
@@ -184,7 +232,9 @@ impl Game {
             deaths: 0,
             wins: 0,
             tired: 0.0,
+            falls: false,
         });
+        self.tell(What::Joins, self.middle, Some(i));
         if self.phase != Phase::Over {
             self.enter(i);
         }
@@ -193,13 +243,21 @@ impl Game {
 
     /// Take a player out of the game.
     pub fn leave(&mut self, i: usize) {
-        if let Some(Player {
-            state: State::Rolling(id),
-            ..
-        }) = self.players[i].take()
-        {
+        let Some(player) = self.players[i].take() else {
+            return;
+        };
+        if let State::Rolling(id) = player.state {
             self.sim.remove(id);
         }
+        self.tell(What::Leaves, self.middle, Some(i));
+    }
+
+    fn tell(&mut self, what: What, place: Vec3, player: Option<usize>) {
+        self.events.push(Event {
+            what,
+            place,
+            player,
+        });
     }
 
     /// Go on, from waiting to the count, and from the end to the next race.
@@ -207,6 +265,7 @@ impl Game {
         match self.phase {
             Phase::Waiting if self.players.iter().any(Option::is_some) => {
                 self.phase = Phase::Counting(COUNT);
+                self.tell(What::Counts(COUNT as u32), self.middle, None);
             }
             Phase::Over => self.restart(),
             _ => {}
@@ -238,11 +297,15 @@ impl Game {
 
     /// What must be on the screen. Marbles that fall below the track are lost already.
     pub fn in_sight(&self) -> Vec<Vec3> {
-        let on = |m: &Marble| m.place.y > self.course.level(progress(m.place)) - 2.0;
         self.rolling()
-            .filter(|(_, m)| on(m))
+            .filter(|(_, m)| self.on(m))
             .map(|(_, m)| m.between(self.part()).0)
             .collect()
+    }
+
+    /// Not below the track.
+    fn on(&self, marble: &Marble) -> bool {
+        marble.place.y > self.course.level(progress(marble.place)) - 2.0
     }
 
     /// The middle of the players, or where it last was.
@@ -272,10 +335,11 @@ impl Game {
         let id = self.sim.marble(place + Vec3::Y * up, GLASS_DENSITY);
         if let Some(player) = &mut self.players[i] {
             player.state = State::Rolling(id);
+            player.falls = false;
         }
     }
 
-    fn lose(&mut self, i: usize) {
+    fn lose(&mut self, i: usize, how: What) {
         let Some(player) = &mut self.players[i] else {
             return;
         };
@@ -284,12 +348,13 @@ impl Game {
         };
         player.state = State::Away(AWAY);
         player.deaths += 1;
-        if let Some(marble) = self.sim.get(id) {
+        if let Some(place) = self.sim.get(id).map(|m| m.place) {
             self.bursts.push(Burst {
-                place: marble.place,
+                place,
                 player: Some(i),
                 age: 0.0,
             });
+            self.tell(how, place, Some(i));
         }
         self.sim.remove(id);
     }
@@ -312,6 +377,7 @@ impl Game {
     /// One step of the simulation.
     pub fn step(&mut self, controls: &[Control; MOST]) {
         let mut pushes = Vec::new();
+        let mut events = Vec::new();
         for i in 0..MOST {
             let Some(mut player) = self.players[i] else {
                 continue;
@@ -322,12 +388,28 @@ impl Game {
                     true => self.steer(i, marble),
                     false => controls[i],
                 };
-                pushes.push((id, self.push(marble, control, &mut player.tired)));
+                let (push, does) = self.push(marble, control, &mut player.tired);
+                pushes.push((id, push));
+                events.extend(does.into_iter().flatten().map(|what| Event {
+                    what,
+                    place: marble.place,
+                    player: Some(i),
+                }));
+                if !player.falls && !self.on(marble) {
+                    player.falls = true;
+                    events.push(Event {
+                        what: What::Falls,
+                        place: marble.place,
+                        player: Some(i),
+                    });
+                }
             }
             self.players[i] = Some(player);
         }
         pushes.extend(self.steel.iter().filter_map(|s| self.hunt(s)));
         self.sim.step(&pushes);
+        self.events.append(&mut events);
+        self.hear_knocks();
 
         self.bursts.iter_mut().for_each(|b| b.age += STEP);
         self.bursts.retain(|b| b.age < 1.0);
@@ -335,7 +417,40 @@ impl Game {
         self.pass_time();
     }
 
-    fn push(&self, marble: &Marble, control: Control, tired: &mut f32) -> Vec3 {
+    fn hear_knocks(&mut self) {
+        let player = |id: Id| {
+            let has = |p: &Option<Player>| p.is_some_and(|p| p.state == State::Rolling(id));
+            self.players.iter().position(has)
+        };
+        let events: Vec<Event> = (self.sim.knocks.iter())
+            .map(|knock| {
+                let strength = knock.by.length();
+                let who = player(knock.marble);
+                let what = match knock.other {
+                    Some(other) => {
+                        let steel = who.is_none() || player(other).is_none();
+                        What::Clacks(strength, steel)
+                    }
+                    None if knock.by.y > 0.7 * strength => What::Lands(strength),
+                    None => What::Bumps(strength),
+                };
+                Event {
+                    what,
+                    place: knock.place,
+                    player: who,
+                }
+            })
+            .collect();
+        self.events.extend(events);
+    }
+
+    /// The push for a marble, and what its player did for it.
+    fn push(
+        &self,
+        marble: &Marble,
+        control: Control,
+        tired: &mut f32,
+    ) -> (Vec3, [Option<What>; 2]) {
         let go = control.go.clamp_length_max(1.0);
         let ahead = Vec3::new(go.x, 0.0, -go.y);
         let level = Vec3::new(marble.speed.x, 0.0, marble.speed.z);
@@ -348,15 +463,18 @@ impl Game {
             (true, true) => (ahead * PUSH - level * DRAG) * ICE,
             (false, _) => ahead * PUSH * AIR,
         };
+        let mut does = [None; 2];
         if control.hop && marble.stands {
+            does[0] = Some(What::Hops);
             push.y += (HOP - marble.speed.y.max(0.0)) / STEP;
         }
         if control.dash && *tired == 0.0 {
             let way = if go.length() > 0.2 { ahead } else { level };
             push += way.normalize_or(Vec3::NEG_Z) * DASH / STEP;
             *tired = DASH_PAUSE;
+            does[1] = Some(What::Dashes);
         }
-        push
+        (push, does)
     }
 
     /// How a bot plays: along the way through, no faster than is good there.
@@ -409,25 +527,25 @@ impl Game {
     }
 
     /// Does the track, or that there is none, end this marble?
-    fn dies(&self, marble: &Marble) -> bool {
+    fn dies(&self, marble: &Marble) -> Option<What> {
         let p = marble.place;
         if p.y < self.course.level(progress(p)) - FALLEN {
-            return true;
+            return Some(What::Breaks);
         }
         let tile = self.course.tile(p.x, p.z);
         let height = self.course.height(p.x, p.z);
-        tile.is_some_and(|t| t.kind == Kind::Lava)
-            && height.is_some_and(|h| p.y - h < RADIUS + 0.15)
+        let lava = tile.is_some_and(|t| t.kind == Kind::Lava)
+            && height.is_some_and(|h| p.y - h < RADIUS + 0.15);
+        lava.then_some(What::Melts)
     }
 
     /// Who is lost, and who is in the goal?
     fn judge(&mut self) {
-        let lost: Vec<usize> = self
+        let lost: Vec<(usize, What)> = self
             .rolling()
-            .filter(|(_, m)| self.dies(m))
-            .map(|(i, _)| i)
+            .filter_map(|(i, m)| Some((i, self.dies(m)?)))
             .collect();
-        lost.into_iter().for_each(|i| self.lose(i));
+        lost.into_iter().for_each(|(i, how)| self.lose(i, how));
 
         if let Phase::Racing(left) = self.phase {
             let mut home: Vec<(usize, f32)> = self
@@ -446,6 +564,8 @@ impl Game {
                 }
                 player.state = State::Home(place);
                 player.wins += (place == 1) as u32;
+                let (goal, _) = self.course.way(self.course.goal);
+                self.tell(What::Arrives(place), goal, Some(i));
             }
             if left.is_none() && self.count(|s| matches!(s, State::Home(_))) > 0 {
                 self.phase = Phase::Racing(Some(LAST_CALL));
@@ -460,7 +580,9 @@ impl Game {
             .filter(|(_, m)| along(m) < first - SPREAD)
             .map(|(i, _)| i)
             .collect();
-        behind.into_iter().for_each(|i| self.lose(i));
+        behind
+            .into_iter()
+            .for_each(|i| self.lose(i, What::StaysBehind));
 
         let places: Vec<Vec3> = self.in_sight();
         if !places.is_empty() {
@@ -474,15 +596,21 @@ impl Game {
     }
 
     fn pass_time(&mut self) {
+        // Has a whole second begun, with so much left?
+        let second = |left: f32| left > 0.0 && left.ceil() < (left + STEP).ceil();
         match &mut self.phase {
             Phase::Waiting | Phase::Over => {}
             Phase::Counting(left) => {
                 *left -= STEP;
-                if *left <= 0.0 {
+                let left = *left;
+                if left <= 0.0 {
                     self.phase = Phase::Racing(None);
                     if let Some(gate) = self.gate.take() {
                         self.sim.remove(gate);
                     }
+                    self.tell(What::Opens, self.course.at(GATE, 0.0), None);
+                } else if second(left) {
+                    self.tell(What::Counts(left.ceil() as u32), self.middle, None);
                 }
             }
             Phase::Racing(left) => {
@@ -491,9 +619,13 @@ impl Game {
                     *left -= STEP;
                     *left <= 0.0
                 });
+                let ticks = left.is_some_and(|left| left <= TICKS && second(left));
                 let players = self.players.iter().flatten().count();
                 if over || players > 0 && self.count(|s| matches!(s, State::Home(_))) == players {
                     self.phase = Phase::Over;
+                    self.tell(What::Ends, self.middle, None);
+                } else if ticks {
+                    self.tell(What::Ticks, self.middle, None);
                 }
             }
         }
@@ -506,20 +638,26 @@ impl Game {
                 *left -= STEP;
                 if *left <= 0.0 && self.phase != Phase::Over {
                     self.enter(i);
+                    if let Some(place) = self.marble(i).map(|m| m.place) {
+                        self.tell(What::Returns, place, Some(i));
+                    }
                 }
             }
         }
         for i in 0..self.steel.len() {
             match self.steel[i].state {
                 State::Rolling(id) => {
-                    let Some(marble) = self.sim.get(id).filter(|m| self.dies(m)) else {
+                    let marble = self.sim.get(id);
+                    let Some((place, how)) = marble.and_then(|m| Some((m.place, self.dies(m)?)))
+                    else {
                         continue;
                     };
                     self.bursts.push(Burst {
-                        place: marble.place,
+                        place,
                         player: None,
                         age: 0.0,
                     });
+                    self.tell(how, place, None);
                     self.sim.remove(id);
                     self.steel[i].state = State::Away(4.0);
                 }
@@ -628,6 +766,105 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_rises_when_they_are_far_apart() {
+        let mut game = Game::new();
+        (0..2).for_each(|_| _ = game.join(false));
+        let up = Vec3::Y * (RADIUS + CLEAR);
+        // How high it is over the last, and how far behind.
+        let mut from = |apart: f32| {
+            let [last, first] = [22.0, 22.0 + apart].map(|p| game.course.at(p, 0.0) + up);
+            carry(&mut game, 0, last);
+            carry(&mut game, 1, first);
+            let to = Eye::new(&game, 16.0 / 9.0).place() - last;
+            (to.y, to.z)
+        };
+        let (near, far) = (from(3.0), from(SPREAD - 3.0));
+        assert!(far.0 > 2.0 * near.0, "{near:?} {far:?}");
+        assert!(far.0 / far.1 > 1.5 * near.0 / near.1, "{near:?} {far:?}");
+    }
+
+    #[test]
+    fn steel_marbles_wait_where_they_are_put() {
+        let mut game = Game::new();
+        wait(&mut game, 20.0);
+        assert_eq!(game.steel().count(), STEEL.len());
+        for (marble, steel) in game.steel().zip(&game.steel) {
+            assert!(marble.place.distance(steel.home) < 2.0, "{}", marble.place);
+        }
+        assert!(game.events.iter().all(|e| matches!(e.what, What::Lands(_))));
+    }
+
+    #[test]
+    fn what_happens_can_be_heard() {
+        let mut game = Game::new();
+        (0..2).for_each(|_| _ = game.join(false));
+        game.start();
+        wait(&mut game, COUNT + 0.1);
+        let told = |game: &mut Game| -> Vec<What> {
+            std::mem::take(&mut game.events)
+                .iter()
+                .map(|e| e.what)
+                .collect()
+        };
+        let joined = [What::Joins, What::Joins];
+        let counted = [
+            What::Counts(3),
+            What::Counts(2),
+            What::Counts(1),
+            What::Opens,
+        ];
+        let mut first = told(&mut game);
+        first.retain(|w| !matches!(w, What::Lands(_)));
+        assert_eq!(first, [&joined[..], &counted[..]].concat());
+
+        // Rolling and standing are not knocks.
+        let at = |game: &Game, p: f32, x: f32| game.course.at(p, x) + Vec3::Y * RADIUS;
+        let place = at(&game, 24.0, 0.0);
+        carry(&mut game, 0, place);
+        let place = at(&game, 24.0, 5.0);
+        carry(&mut game, 1, place);
+        wait(&mut game, 1.0);
+        assert_eq!(told(&mut game), []);
+
+        // One hops and lands.
+        let mut hop = REST;
+        hop[0].hop = true;
+        game.step(&hop);
+        wait(&mut game, 1.2);
+        let heard = told(&mut game);
+        assert_eq!(heard[0], What::Hops);
+        assert!(matches!(heard[1], What::Lands(s) if s > 3.0), "{heard:?}");
+
+        // One runs into the other.
+        let [a, b] = [-6.0, -4.0].map(|x| at(&game, 10.0, x));
+        carry(&mut game, 0, a);
+        carry(&mut game, 1, b);
+        let mut dash = REST;
+        dash[0] = Control {
+            go: Vec2::X,
+            hop: false,
+            dash: true,
+        };
+        game.step(&dash);
+        wait(&mut game, 0.3);
+        let heard = told(&mut game);
+        assert_eq!(heard[0], What::Dashes);
+        assert!(matches!(heard[1], What::Clacks(_, false)), "{heard:?}");
+
+        // One falls off the bridge, breaks and returns.
+        let place = at(&game, 180.0, 0.0);
+        carry(&mut game, 1, place);
+        let place = at(&game, 170.0, 0.0) + Vec3::X * 40.0;
+        carry(&mut game, 0, place);
+        wait(&mut game, 1.0);
+        let mut heard = told(&mut game);
+        heard.retain(|w| matches!(w, What::Falls | What::Breaks | What::StaysBehind));
+        assert_eq!(heard, [What::Falls, What::Breaks]);
+        wait(&mut game, AWAY);
+        assert!(told(&mut game).contains(&What::Returns));
+    }
+
+    #[test]
     fn bots_finish_and_all_stay_on_the_screen() {
         let mut game = Game::new();
         (0..MOST).for_each(|_| _ = game.join(true));
@@ -657,6 +894,14 @@ mod tests {
             }
         }
         let deaths: Vec<_> = game.players.iter().flatten().map(|p| p.deaths).collect();
+        let count = |what: fn(&What) -> bool| game.events.iter().filter(|e| what(&e.what)).count();
+        println!(
+            "lands {}, bumps {}, clacks {}, all {}",
+            count(|w| matches!(w, What::Lands(_))),
+            count(|w| matches!(w, What::Bumps(_))),
+            count(|w| matches!(w, What::Clacks(..))),
+            game.events.len()
+        );
         println!("{:.1} s, deaths {deaths:?}", game.time);
         println!("hidden: {hidden} of {seen_at_all}");
         assert!(

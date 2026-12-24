@@ -294,7 +294,7 @@ const PARTS: &[Part] = &[
 ];
 
 /// Where the steel marbles wait: their progress, and metres right of the middle.
-pub const STEEL: [(f32, f32); 3] = [(182.0, 0.0), (238.0, 4.0), (345.0, 4.0)];
+pub const STEEL: [(f32, f32); 3] = [(172.0, 0.0), (238.0, 4.0), (345.0, 4.0)];
 
 /// Colours by twos, for the squares of the track.
 const PALETTE: [[u8; 3]; 16] = [

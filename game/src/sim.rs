@@ -20,6 +20,14 @@ const GRAVITY: f32 = 18.0;
 /// A marble stands on what is this near below it.
 const NEAR: f32 = 0.12;
 
+/// A change of speed at once, in metres per second, that is a knock. Rolling over the edges of
+/// the course's triangles gives less.
+const KNOCK: f32 = 1.5;
+/// The same between two marbles.
+const CLACK: f32 = 0.6;
+/// Seconds after a knock in which a marble gives no other, as one can take several steps.
+const CALM: f32 = 0.09;
+
 /// A marble or a gate. No number is used twice.
 pub type Id = u32;
 
@@ -31,6 +39,18 @@ pub struct Marble {
     /// On something.
     pub stands: bool,
     before: (Vec3, Quat),
+    calm: f32,
+}
+
+/// A marble hit something.
+#[derive(Clone, Copy, Debug)]
+pub struct Knock {
+    pub marble: Id,
+    /// The other marble, if it was one.
+    pub other: Option<Id>,
+    pub place: Vec3,
+    /// How the speed of the marble changed.
+    pub by: Vec3,
 }
 
 impl Marble {
@@ -46,6 +66,8 @@ pub struct Sim {
     marbles: BTreeMap<Id, (RigidBodyHandle, Marble)>,
     gates: BTreeMap<Id, RigidBodyHandle>,
     next: Id,
+    /// Of the last step.
+    pub knocks: Vec<Knock>,
 }
 
 fn vector(v: Vec3) -> Vector {
@@ -73,6 +95,7 @@ impl Sim {
             marbles: BTreeMap::new(),
             gates: BTreeMap::new(),
             next: 0,
+            knocks: Vec::new(),
         }
     }
 
@@ -111,6 +134,7 @@ impl Sim {
             speed: Vec3::ZERO,
             stands: false,
             before: (place, Quat::IDENTITY),
+            calm: 0.0,
         };
         let id = self.id();
         self.marbles.insert(id, (handle, marble));
@@ -144,21 +168,70 @@ impl Sim {
         self.world.step();
 
         let ball = Ball::new(0.9 * RADIUS);
+        // What changed the speeds, other than gravity and the pushes.
+        let mut jolts: Vec<(Id, Vec3, Vec3)> = Vec::new();
         let options = ShapeCastOptions::with_max_time_of_impact(0.1 * RADIUS + NEAR);
-        for (handle, marble) in self.marbles.values_mut() {
+        for (id, (handle, marble)) in &mut self.marbles {
             let body = &self.world.bodies[*handle];
             let from = Pose::from_translation(body.translation());
             let others = QueryFilter::default().exclude_rigid_body(*handle);
             let under = self
                 .world
                 .cast_shape(&from, -Vector::Y, &ball, options, others);
+            let place = Vec3::from_array(body.translation().to_array());
+            let speed = Vec3::from_array(body.linvel().to_array());
+            let push = pushes
+                .iter()
+                .find(|(i, _)| i == id)
+                .map_or(Vec3::ZERO, |p| p.1);
+            jolts.push((
+                *id,
+                place,
+                speed - marble.speed - (push - Vec3::Y * GRAVITY) * STEP,
+            ));
             *marble = Marble {
-                place: Vec3::from_array(body.translation().to_array()),
+                place,
                 turn: Quat::from_array(body.rotation().to_array()),
-                speed: Vec3::from_array(body.linvel().to_array()),
+                speed,
                 stands: under.is_some(),
                 before: (marble.place, marble.turn),
+                calm: (marble.calm - STEP).max(0.0),
             };
+        }
+        self.listen(&jolts);
+    }
+
+    /// Find who knocked against what, by where the marbles are and how their speeds changed.
+    fn listen(&mut self, jolts: &[(Id, Vec3, Vec3)]) {
+        self.knocks.clear();
+        for (i, (marble, place, by)) in jolts.iter().enumerate() {
+            // Two marbles are pushed apart along the line between them.
+            let touching = jolts.iter().enumerate().find(|(_, (_, other, theirs))| {
+                let line = *place - *other;
+                let apart = line.normalize_or_zero();
+                let near = (0.01..2.0 * RADIUS + NEAR).contains(&line.length());
+                near && by.dot(apart) > CLACK && theirs.dot(apart) < 0.0
+            });
+            let (other, at) = match touching {
+                // The other one tells of it.
+                Some((j, _)) if j < i => continue,
+                Some((_, (other, at, _))) => (Some(*other), (*place + *at) / 2.0),
+                None => (None, *place - by.normalize_or_zero() * RADIUS),
+            };
+            let calm = &mut self.marbles.get_mut(marble).expect("it moved").1.calm;
+            if other.is_none() && by.length() < KNOCK || *calm > 0.0 {
+                continue;
+            }
+            *calm = CALM;
+            if let Some((_, other)) = other.and_then(|id| self.marbles.get_mut(&id)) {
+                other.calm = CALM;
+            }
+            self.knocks.push(Knock {
+                marble: *marble,
+                other,
+                place: at,
+                by: *by,
+            });
         }
     }
 }

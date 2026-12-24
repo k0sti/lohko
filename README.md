@@ -125,11 +125,13 @@ so only on Linux.
 `game/` is a race for up to six on one screen, after Marble Madness, native only. Press A on a
 gamepad to join and Menu to start; `just game --help` lists the rest. The camera follows from
 behind and always has all marbles in sight. Who falls, melts in lava or is more than 45 m behind
-the first comes back in the middle of the others. Black steel marbles push.
+the first comes back in the middle of the others. Black steel marbles push. The farther the
+first and the last are apart, the higher the camera is. M mutes.
 
 `game/src/course.rs` has the course as a table of parts, and makes an octree of it: the marbles
 roll on the same surface that is drawn. `play.rs` has the rules, `view.rs` the camera and
-`hands.rs` the gamepads and keys.
+`hands.rs` the gamepads and keys. There are no sound files: `synth.rs` computes all sounds and
+`sound.rs` mixes them. `--wav FILE` writes what a race of bots sounds like.
 
 ## Debug panel
 

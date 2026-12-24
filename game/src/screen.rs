@@ -136,7 +136,7 @@ pub fn draw(context: &egui::Context, game: &Game, hands: &Hands, project: impl F
                 false => "Press A on a gamepad, or Space, to join",
             };
             title(112.0, text, 22.0, Color32::WHITE);
-            let text = "stick rolls  ·  A hops  ·  X dashes  ·  B key adds a bot";
+            let text = "stick rolls  ·  A hops  ·  X dashes  ·  B key adds a bot  ·  M key mutes";
             title(142.0, text, 15.0, Color32::from_gray(225));
         }
         Phase::Counting(left) => title(220.0, &left.ceil().to_string(), 130.0, gold),

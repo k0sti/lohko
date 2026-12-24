@@ -12,15 +12,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod hands;
 #[cfg(not(target_arch = "wasm32"))]
 mod screen;
+#[cfg(not(target_arch = "wasm32"))]
+mod speaker;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use std::{error::Error, ffi::CString, fs, num::NonZeroU32, path::PathBuf, sync::Arc};
+    use std::{
+        error::Error,
+        ffi::CString,
+        fs,
+        num::NonZeroU32,
+        path::{Path, PathBuf},
+        sync::Arc,
+    };
 
     use atom_demo::now_ms;
     use atom_game::{
         play::{Control, Game, MOST},
         sim::STEP,
+        sound::{self, Mixer},
+        synth::RATE,
         view::{self, Eye},
     };
     use atom_render::{
@@ -50,7 +61,7 @@ mod native {
         window::{Fullscreen, Window, WindowId},
     };
 
-    use crate::{hands::Hands, screen};
+    use crate::{hands::Hands, screen, speaker::Speaker};
 
     const HELP: &str = "\
 A marble race for up to six on one screen.
@@ -58,18 +69,23 @@ A marble race for up to six on one screen.
   --bots N            begin with N players that play by themselves
   --fullscreen        fill the screen
   --screenshot FILE   let the bots race for a while, write a PNG and exit
+  --wav FILE          the same, but write what it sounds like
   --after SECONDS     how long (default 10)
+  --mute              begin without sound
 
 Gamepads: A joins. The left stick or D-pad rolls, A hops, X, RB or RT dashes. Menu starts, and
 View leaves.
 Keys: Space joins with WASD (Shift dashes), right Ctrl with the arrows (right Shift dashes).
-Enter starts, B adds a bot and N takes one away, R starts over, F11 fills the screen, Esc quits.";
+Enter starts, B adds a bot and N takes one away, M mutes, R starts over,
+F11 fills the screen, Esc quits.";
 
     #[derive(Default)]
     struct Options {
         bots: usize,
         fullscreen: bool,
         screenshot: Option<PathBuf>,
+        wav: Option<PathBuf>,
+        mute: bool,
         after: Option<f32>,
     }
 
@@ -83,6 +99,8 @@ Enter starts, B adds a bot and N takes one away, R starts over, F11 fills the sc
                     "--bots" => options.bots = value()?.parse()?,
                     "--fullscreen" => options.fullscreen = true,
                     "--screenshot" => options.screenshot = Some(value()?.into()),
+                    "--wav" => options.wav = Some(value()?.into()),
+                    "--mute" => options.mute = true,
                     "--after" => options.after = Some(value()?.parse()?),
                     "--help" | "-h" => return Ok(None),
                     _ => return Err(format!("unknown option {arg}; see --help").into()),
@@ -99,7 +117,15 @@ Enter starts, B adds a bot and N takes one away, R starts over, F11 fills the sc
         };
         let mut game = Game::new();
         (0..options.bots.min(MOST)).for_each(|_| _ = game.join(true));
+        if let Some(file) = &options.wav {
+            return record(game, file, options.after.unwrap_or(10.0));
+        }
         let mut shell = Shell {
+            // A picture needs no sound.
+            speaker: options
+                .screenshot
+                .is_none()
+                .then(|| Speaker::new(options.mute)),
             stream: Stream::new(atom_game::course::SIDE as f64),
             stored: game.course.stored(),
             eye: Eye::new(&game, 16.0 / 9.0),
@@ -112,6 +138,37 @@ Enter starts, B adds a bot and N takes one away, R starts over, F11 fills the sc
         };
         EventLoop::new()?.run_app(&mut shell)?;
         shell.error.map_or(Ok(()), Err)
+    }
+
+    /// Let the bots race, and write what is heard.
+    fn record(mut game: Game, file: &Path, seconds: f32) -> Result<(), Box<dyn Error>> {
+        let aspect = 16.0 / 9.0;
+        let (mut eye, mut mixer) = (Eye::new(&game, aspect), Mixer::new());
+        game.start();
+        let mut all = Vec::new();
+        let mut samples = vec![0.0; 2 * (RATE as f32 * STEP).round() as usize];
+        for _ in 0..(seconds / STEP) as u32 {
+            game.step(&[Control::default(); MOST]);
+            eye.follow(&game, aspect, STEP);
+            sound::hear(&mut game, &eye, aspect, &mut mixer);
+            mixer.fill(&mut samples);
+            let whole = samples.iter().map(|v| (v * 32767.0) as i16);
+            all.extend(whole.flat_map(i16::to_le_bytes));
+        }
+        // Two channels of two bytes.
+        let size = all.len() as u32;
+        let mut head = Vec::new();
+        head.extend(b"RIFF");
+        head.extend((36 + size).to_le_bytes());
+        head.extend(b"WAVEfmt ");
+        head.extend(16u32.to_le_bytes());
+        head.extend([1u16, 2].map(u16::to_le_bytes).concat());
+        head.extend([RATE, RATE * 4].map(u32::to_le_bytes).concat());
+        head.extend([4u16, 16].map(u16::to_le_bytes).concat());
+        head.extend(b"data");
+        head.extend(size.to_le_bytes());
+        fs::write(file, [head, all].concat())?;
+        Ok(())
     }
 
     struct State {
@@ -131,6 +188,7 @@ Enter starts, B adds a bot and N takes one away, R starts over, F11 fills the sc
         stream: Stream,
         eye: Eye,
         hands: Hands,
+        speaker: Option<Speaker>,
         state: Option<State>,
         error: Option<Box<dyn Error>>,
         last_frame: f64,
@@ -253,6 +311,9 @@ Enter starts, B adds a bot and N takes one away, R starts over, F11 fills the sc
             }
             let aspect = size.width as f32 / size.height.max(1) as f32;
             self.eye.follow(&self.game, aspect, seconds);
+            if let Some(speaker) = &self.speaker {
+                sound::hear(&mut self.game, &self.eye, aspect, &mut speaker.mixer());
+            }
             self.paint();
             if let Some(state) = &self.state {
                 state.window.pre_present_notify();
@@ -303,6 +364,12 @@ Enter starts, B adds a bot and N takes one away, R starts over, F11 fills the sc
                 KeyCode::Escape => event_loop.exit(),
                 KeyCode::Enter => self.game.start(),
                 KeyCode::KeyR => self.game.restart(),
+                KeyCode::KeyM => {
+                    if let Some(speaker) = &self.speaker {
+                        let mut mixer = speaker.mixer();
+                        mixer.muted = !mixer.muted;
+                    }
+                }
                 KeyCode::KeyB => _ = self.game.join(true),
                 KeyCode::KeyN => {
                     let bot = |i: &usize| self.game.players[*i].is_some_and(|p| p.bot);

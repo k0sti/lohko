@@ -5,12 +5,19 @@ use glam::{DVec3, Mat3, Mat4, Quat, Vec3};
 
 use crate::{
     course::{Course, progress},
-    play::{Game, MOST, gate},
+    play::{Game, MOST, SPREAD, gate},
     sim::{Marble, RADIUS},
 };
 
-/// How far the camera looks down, and half of its height of view, as angles.
-const DOWN: f32 = 0.72;
+/// How far the camera looks down, as angles: while the marbles are together, and when the
+/// first and the last are as far apart as they can be. From high up the last is not much
+/// nearer than the first, and both can be seen well.
+const DOWN: [f32; 2] = [0.72, 1.2];
+/// Metres from the first to the last at which it begins to rise.
+const TOGETHER: f32 = 10.0;
+/// How quickly it tilts, per second.
+const TILT: f32 = 1.5;
+/// Half of its height of view, as an angle.
 const HALF: f32 = 0.42;
 /// Metres around each marble that are on the screen too.
 const ROOM: f32 = 2.5;
@@ -35,15 +42,16 @@ pub const COLORS: [[u8; 3]; MOST] = [
     [250, 134, 22],
 ];
 
-/// Looks down the course from behind, always the same way, from where all marbles are in
-/// sight. Its place is right, up and ahead as seen from it.
+/// Looks down the course from behind, from where all marbles are in sight. The farther they
+/// are apart, the higher it is.
 pub struct Eye {
-    at: Vec3,
+    place: Vec3,
+    down: f32,
 }
 
 /// Its right, up and ahead in the world.
-fn axes() -> Mat3 {
-    let (s, c) = DOWN.sin_cos();
+fn axes(down: f32) -> Mat3 {
+    let (s, c) = down.sin_cos();
     Mat3::from_cols(Vec3::X, Vec3::new(0.0, c, -s), Vec3::new(0.0, -s, -c))
 }
 
@@ -54,9 +62,9 @@ fn spread(aspect: f32) -> [[f32; 2]; 2] {
 }
 
 /// The nearest place from which all points are seen with some room around them.
-fn fit(points: &[Vec3], room: f32, aspect: f32) -> Option<Vec3> {
+fn fit(points: &[Vec3], down: f32, room: f32, aspect: f32) -> Option<Vec3> {
     let tan = spread(aspect);
-    let inverse = axes().transpose();
+    let inverse = axes(down).transpose();
     let points: Vec<Vec3> = points.iter().map(|p| inverse * *p).collect();
     let nearest = points.iter().map(|p| p.z).reduce(f32::min)?;
     let mut at = Vec3::new(0.0, 0.0, nearest - NEAREST);
@@ -71,17 +79,29 @@ fn fit(points: &[Vec3], room: f32, aspect: f32) -> Option<Vec3> {
         *sides = [most(1.0, high), most(-1.0, low)];
         at.z = at.z.min(-(sides[0] + sides[1]) / (high + low));
     }
-    for (axis, [up, down]) in sides.into_iter().enumerate() {
+    for (axis, [up, below]) in sides.into_iter().enumerate() {
         let [high, low] = tan[axis];
-        at[axis] = (up + high * at.z - down - low * at.z) / 2.0;
+        at[axis] = (up + high * at.z - below - low * at.z) / 2.0;
     }
-    Some(at)
+    Some(axes(down) * at)
+}
+
+/// How far down to look at the marbles as they are now.
+fn tilt(game: &Game) -> f32 {
+    let along = || game.in_sight().into_iter().map(progress);
+    let apart = along().fold(f32::MIN, f32::max) - along().fold(f32::MAX, f32::min);
+    let part = ((apart - TOGETHER) / (SPREAD - TOGETHER)).clamp(0.0, 1.0);
+    let [low, high] = DOWN;
+    low + (high - low) * part * part * (3.0 - 2.0 * part)
 }
 
 impl Eye {
     pub fn new(game: &Game, aspect: f32) -> Self {
-        let mut eye = Self { at: Vec3::ZERO };
-        eye.at = eye.wish(game, aspect);
+        let mut eye = Self {
+            place: Vec3::ZERO,
+            down: tilt(game),
+        };
+        eye.place = eye.wish(game, aspect);
         eye
     }
 
@@ -95,32 +115,36 @@ impl Eye {
         // What is ahead, where the track goes.
         let (ahead, _) = game.course.way(first + AHEAD);
         points.push(Vec3::new((middle.x + ahead.x) / 2.0, ahead.y, ahead.z));
-        fit(&points, ROOM, aspect).expect("there are points")
+        fit(&points, self.down, ROOM, aspect).expect("there are points")
     }
 
     pub fn follow(&mut self, game: &Game, aspect: f32, seconds: f32) {
+        self.down += (tilt(game) - self.down) * (1.0 - (-TILT * seconds).exp());
         let wish = self.wish(game, aspect);
-        self.at += (wish - self.at) * (1.0 - (-HASTE * seconds).exp());
+        self.place += (wish - self.place) * (1.0 - (-HASTE * seconds).exp());
         // However late it is, everyone stays in sight: back off as far as that needs.
         let tan = spread(aspect);
-        let inverse = axes().transpose();
+        let axes = axes(self.down);
+        let inverse = axes.transpose();
+        let mut at = inverse * self.place;
         for point in game.in_sight() {
             let p = inverse * point;
             for axis in 0..2 {
-                let by = p[axis] - self.at[axis];
+                let by = p[axis] - at[axis];
                 let need = (by.abs() + LEAST) / tan[axis][(by < 0.0) as usize];
-                self.at.z = self.at.z.min(p.z - need);
+                at.z = at.z.min(p.z - need);
             }
         }
+        self.place = axes * at;
     }
 
     pub fn place(&self) -> Vec3 {
-        axes() * self.at
+        self.place
     }
 
     /// For places relative to [`Self::place`].
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
-        let axes = axes();
+        let axes = axes(self.down);
         Mat4::perspective_rh_gl(2.0 * HALF, aspect, 1.0, 2000.0)
             * Mat4::look_to_rh(Vec3::ZERO, axes.z_axis, axes.y_axis)
     }
@@ -292,13 +316,16 @@ mod tests {
     fn the_fit_is_tight() {
         let points = [Vec3::new(-40.0, 3.0, 5.0), Vec3::new(34.0, 0.0, -30.0)];
         let aspect = 1.6;
-        let eye = Eye {
-            at: fit(&points, 0.0, aspect).unwrap(),
-        };
-        let matrix = eye.view_projection(aspect);
-        let seen = points.map(|p| matrix.project_point3(p - eye.place()));
-        let most = |axis: usize| seen.iter().map(|p| p[axis].abs()).fold(0.0, f32::max);
-        let edge = most(0).max(most(1));
-        assert!((edge - 1.0).abs() < 1e-3, "{seen:?}");
+        for down in DOWN {
+            let eye = Eye {
+                place: fit(&points, down, 0.0, aspect).unwrap(),
+                down,
+            };
+            let matrix = eye.view_projection(aspect);
+            let seen = points.map(|p| matrix.project_point3(p - eye.place()));
+            let most = |axis: usize| seen.iter().map(|p| p[axis].abs()).fold(0.0, f32::max);
+            let edge = most(0).max(most(1));
+            assert!((edge - 1.0).abs() < 1e-3, "{seen:?}");
+        }
     }
 }
