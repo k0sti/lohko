@@ -13,6 +13,8 @@ mod cards;
 #[cfg(not(target_arch = "wasm32"))]
 mod forms;
 #[cfg(not(target_arch = "wasm32"))]
+mod gamepads;
+#[cfg(not(target_arch = "wasm32"))]
 mod guide;
 #[cfg(not(target_arch = "wasm32"))]
 mod panel;
@@ -98,10 +100,15 @@ F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its scr
 F3 the generator as a flow of functions, G goes to the ground.
 B throws something, X takes away all that was thrown.
 M goes from flying to walking and to a cube of the huge scene. Walking, Space jumps; WASD
-moves the cube, a drag turns it.";
+moves the cube, a drag turns it.
+
+Gamepad (natively on Linux only): the left stick moves and the right one looks. The triggers go
+down and up, A rises or jumps, LB or a pressed left stick is faster. X or RB throws, View takes
+away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except when flying.";
 
     use crate::{
         forms,
+        gamepads::Gamepads,
         panel::{self, Panel},
     };
 
@@ -372,6 +379,8 @@ moves the cube, a drag turns it.";
         app: App,
         /// None when offscreen.
         panel: Option<Panel>,
+        /// None when offscreen.
+        gamepads: Option<Gamepads>,
         surface: Surface<WindowSurface>,
         context: PossiblyCurrentContext,
         window: Window,
@@ -459,6 +468,7 @@ moves the cube, a drag turns it.";
             Ok(State {
                 app,
                 panel,
+                gamepads: (!self.options.offscreen()).then(Gamepads::new),
                 surface,
                 context,
                 window,
@@ -562,7 +572,10 @@ moves the cube, a drag turns it.";
             } else {
                 1.0
             };
-            state.app.travel(direction * boost, seconds);
+            if let (true, Some(gamepads)) = (state.window.has_focus(), &mut state.gamepads) {
+                gamepads.read(&mut state.app.pads);
+            }
+            state.app.steer(direction * boost, seconds);
             let size = state.window.inner_size();
             state.app.frame((size.width as i32, size.height as i32));
             if let Some(panel) = &mut state.panel {

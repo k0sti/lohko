@@ -97,6 +97,26 @@ too; on the web, V is the only key for them.
 
 Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 
+## Gamepad
+
+Plug one in at any time; it works along with the keys while the window has focus.
+
+| | |
+|---|---|
+| left stick, right stick | move, look around |
+| right and left trigger | up and down |
+| A | up; jump when walking |
+| LB, or the left stick pressed | faster |
+| D-pad up and down | zoom, except when flying |
+| X or RB | throw something |
+| View (Share, −) | take away all that was thrown |
+| B | go to the ground |
+| Y | fly, walk or cube |
+
+`demo/src/pad.rs` has this for both shells. The web page reads gamepads that the browser
+gives its standard mapping. The native app reads them from `/dev/input` (`demo/src/gamepads.rs`),
+so only on Linux.
+
 ## Debug panel
 
 Both shells have a panel for the huge scene (F1 hides the native one). It sets

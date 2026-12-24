@@ -700,7 +700,14 @@ function frame(now) {
   const boost = held.has("ShiftLeft") ? 5 : 1;
   const seconds = Math.min((now - last) / 1000, 0.1);
   last = now;
-  demo.travel(axis("KeyD", "KeyA") * boost, axis("Space", "KeyC") * boost, axis("KeyW", "KeyS") * boost, seconds);
+  if (document.hasFocus()) {
+    for (const pad of navigator.getGamepads?.() ?? []) {
+      // Of others it is not known which button is where.
+      if (pad?.connected && pad.mapping === "standard") demo.hear_pad(pad.axes, pad.buttons.map((b) => b.value));
+    }
+  }
+  const changed = demo.steer(axis("KeyD", "KeyA") * boost, axis("Space", "KeyC") * boost, axis("KeyW", "KeyS") * boost, seconds);
+  if (changed) sync();
   if ($("spin").checked) demo.drag(1, 0);
   demo.frame(width, height);
   frames += 1;

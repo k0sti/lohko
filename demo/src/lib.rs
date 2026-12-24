@@ -6,6 +6,7 @@ pub mod bench;
 pub mod flow;
 pub mod grow;
 pub mod landscape;
+pub mod pad;
 pub mod params;
 pub mod plants;
 pub mod scene;

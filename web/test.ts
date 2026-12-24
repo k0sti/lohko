@@ -241,6 +241,29 @@ async function controls() {
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.keyboard.press("KeyX");
   check((await status())[2] === "on foot", "X takes them away");
+
+  // A gamepad, as a browser gives it.
+  const hold = (axes: number[], ...held: number[]) => page.evaluate(([axes, held]) => {
+    const buttons = Array.from({ length: 17 }, (_, i) => ({ value: +held.includes(i) }));
+    navigator.getGamepads = () => [null, { connected: true, mapping: "standard", axes, buttons }] as any;
+    // It is read once in a frame.
+    return new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  }, [axes, held] as const);
+  const rest = [0, 0, 0, 0];
+  const unmoved = (await status())[1];
+  await hold([0, -1, 0, 0]);
+  await page.waitForTimeout(1500);
+  await hold(rest);
+  check((await status())[1] !== unmoved, `the left stick walks (${unmoved} to ${(await status())[1]})`);
+  await hold(rest, 2);
+  await hold(rest, 2);
+  await hold(rest);
+  check((await status())[2] === "on foot, 1 thing thrown", `X on a gamepad throws one thing (${(await status())[2]})`);
+  await hold(rest, 8);
+  await hold(rest, 3);
+  check((await status())[2].startsWith("cube of"), `Y goes on to the cube (${(await status())[2]})`);
+  check((await page.inputValue("#mode")) === "cube", "the panel follows the gamepad");
+  await hold(rest);
   await page.selectOption("#mode", "cube");
   await page.locator("#cube").evaluate((input: HTMLInputElement) => {
     input.value = "7";

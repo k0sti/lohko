@@ -12,6 +12,7 @@ use crate::{
         recipe::{self, Recipe},
         search::{DEPTH, Measures},
     },
+    pad::Pad,
     params,
     scene::Scene,
     testbed,
@@ -186,9 +187,21 @@ impl Demo {
         self.0.scroll(steps);
     }
 
-    /// Fly right, up and forward in the huge scene.
-    pub fn travel(&mut self, right: f32, up: f32, forward: f32, seconds: f32) {
-        self.0.travel(Vec3::new(right, up, forward), seconds);
+    /// The state of a gamepad with the standard mapping, for the next `steer`.
+    pub fn hear_pad(&mut self, sticks: &[f32], buttons: &[f32]) {
+        let mut pad = Pad::default();
+        pad.sticks.iter_mut().zip(sticks).for_each(|(p, v)| *p = *v);
+        pad.buttons
+            .iter_mut()
+            .zip(buttons)
+            .for_each(|(p, v)| *p = *v);
+        self.0.pads.hear(&pad);
+    }
+
+    /// Go right, up and forward by keys, and do what gamepads ask for. True if one
+    /// changed the settings.
+    pub fn steer(&mut self, right: f32, up: f32, forward: f32, seconds: f32) -> bool {
+        self.0.steer(Vec3::new(right, up, forward), seconds)
     }
 
     /// Put the flying camera at a place, `above` the ground.

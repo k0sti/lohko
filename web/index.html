@@ -89,7 +89,7 @@
   <label>Cell edges <input id="outlines" type="checkbox"></label>
   <label class="big">Plants <input id="plants" type="checkbox" checked></label>
   <label class="big" title="They hide the steps where levels of detail meet.">Walls between LODs <input id="walls" type="checkbox" checked></label>
-  <label class="big" title="Fly: WASD, Space and C. Walk: WASD, Space jumps. Cube: a drag turns, the wheel zooms, WASD moves it. M switches.">View <select id="mode"><option>fly<option>walk<option>cube</select></label>
+  <label class="big" title="Fly: WASD, Space and C. Walk: WASD, Space jumps. Cube: a drag turns, the wheel zooms, WASD moves it. M switches, as does Y on a gamepad.">View <select id="mode"><option>fly<option>walk<option>cube</select></label>
   <label class="big cube">Side <input id="cube" type="range" min="5" max="22" value="9"><output></output></label>
   <label>Spin <input id="spin" type="checkbox"></label>
   <p id="status">Loading…</p>
@@ -145,7 +145,8 @@
       <p id="plant-problem" role="alert" hidden></p>
     </details>
   </div>
-  <p class="hint">Drag to turn, wheel to move. In the huge scene WASD flies, Space and C go up and down, Shift is faster. In the others they move the point that the camera turns around. V switches between voxels and smooth.</p>
+  <p class="hint">Drag to turn, wheel to move. In the huge scene WASD flies, Space and C go up and down, Shift is faster. In the others they move the point that the camera turns around. V switches between voxels and smooth.
+Gamepad: sticks move and look, triggers go down and up, A rises or jumps, LB is faster, X throws, View clears, B goes to the ground, Y changes the view, the D-pad zooms.</p>
   <button id="bench">Run benchmark</button>
   <table id="results"></table>
 </aside>

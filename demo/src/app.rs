@@ -2,7 +2,7 @@
 
 use atom::{Link, Octree, Ray, Symmetry};
 use atom_physics::{EYE, Ground, Physics};
-use glam::{DVec3, Vec3};
+use glam::{DVec3, Vec2, Vec3};
 
 use crate::{
     camera::{Camera, Fly},
@@ -16,6 +16,7 @@ use crate::{
     landscape::START,
     mesh::View,
     now_ms,
+    pad::Pads,
     params::{Biome, Params, length},
     plants::models::{Forms, Models},
     render::{Chunks, Drawn, Pass, Renderer},
@@ -171,6 +172,7 @@ struct Opened {
 pub struct App {
     pub camera: Camera,
     pub fly: Fly,
+    pub pads: Pads,
     /// What falls, rolls and walks.
     physics: Physics,
     trunks: Trunks,
@@ -203,6 +205,7 @@ impl App {
                 yaw: 1.5,
                 pitch: -0.15,
             },
+            pads: Pads::default(),
             physics: Physics::new(DVec3::ZERO),
             trunks: Trunks::new(&settings.forms),
             thrown: 0,
@@ -464,6 +467,38 @@ impl App {
         } else {
             self.camera.zoom(steps)
         }
+    }
+
+    /// Do what the gamepads and keys ask for in a frame: `keys` go right, up and forward.
+    /// True if a gamepad changed the settings.
+    pub fn steer(&mut self, keys: Vec3, seconds: f32) -> bool {
+        let wish = self.pads.take();
+        let mode = wish.mode && self.huge();
+        if mode {
+            self.set(Settings {
+                mode: self.settings.mode.next(),
+                ..self.settings
+            });
+        }
+        if wish.land && self.huge() {
+            self.land();
+        }
+        if wish.clear {
+            self.clear();
+        }
+        if wish.turn != Vec2::ZERO {
+            let by = wish.turn * seconds;
+            self.drag(by.x, by.y);
+        }
+        // Flying, the wheel only goes ahead, as the stick does.
+        if wish.zoom != 0.0 && !(self.huge() && self.mode() == Mode::Fly) {
+            self.scroll(wish.zoom * seconds);
+        }
+        if wish.throw {
+            self.throw();
+        }
+        self.travel(keys + wish.direction, seconds);
+        mode
     }
 
     /// Fly right, up and forward for some seconds. Speed grows with altitude. In the
