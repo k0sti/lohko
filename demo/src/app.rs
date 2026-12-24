@@ -877,6 +877,7 @@ impl App {
                 smooth: self.settings.smooth,
                 plants: self.settings.plants,
                 walls: self.settings.walls,
+                holes: &[],
             }),
         }
     }

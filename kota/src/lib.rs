@@ -87,6 +87,7 @@ impl World {
                 smooth: 1.0,
                 plants: false,
                 walls: true,
+                holes: &[],
                 haze: true,
             }),
         };

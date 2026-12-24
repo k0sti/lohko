@@ -6,6 +6,10 @@ default:
 demo *ARGS:
     cargo run --release -p atom-demo -- {{ARGS}}
 
+# Play the marble race, with up to 6 gamepads; arguments as in `just game --help`
+game *ARGS:
+    cargo run --release -p atom-game -- {{ARGS}}
+
 # Build the WebGL2 demo into web/pkg
 build-web:
     cargo build --release -p atom-demo --lib --target wasm32-unknown-unknown

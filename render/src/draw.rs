@@ -174,8 +174,13 @@ const FRAGMENT: &str = "
 in vec4 v_color;
 in vec2 v_edge;
 uniform float edges; // 0 hides them
+uniform vec4 holes[HOLES]; // place and radius in pixels, and how far away they end
 out vec4 fragment;
 void main() {
+    for (int i = 0; i < HOLES; i++) {
+        bool near = 1.0 / gl_FragCoord.w < holes[i].w;
+        if (near && distance(gl_FragCoord.xy, holes[i].xy) < holes[i].z) discard;
+    }
     // Lines a pixel or so wide, until cells get too small for them.
     vec2 pixel = max(fwidth(v_edge), vec2(1e-6));
     vec2 away = (0.5 - abs(fract(v_edge) - 0.5)) / pixel;
@@ -191,6 +196,7 @@ pub(crate) struct Program {
     tint: Option<glow::UniformLocation>,
     fog: Option<glow::UniformLocation>,
     log_depth: Option<glow::UniformLocation>,
+    pub(crate) holes: Option<glow::UniformLocation>,
     edges: Option<glow::UniformLocation>,
     /// Only of patches, as the next two.
     smoothness: Option<glow::UniformLocation>,
@@ -207,7 +213,7 @@ impl Program {
                 (glow::FRAGMENT_SHADER, FRAGMENT),
             ] {
                 let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, &format!("{header}{source}"));
+                gl.shader_source(shader, &format!("{header}#define HOLES {HOLES}\n{source}"));
                 gl.compile_shader(shader);
                 if !gl.get_shader_compile_status(shader) {
                     return Err(gl.get_shader_info_log(shader));
@@ -226,6 +232,7 @@ impl Program {
                 tint: uniform("tint"),
                 fog: uniform("fog"),
                 log_depth: uniform("log_depth"),
+                holes: uniform("holes"),
                 edges: uniform("edges"),
                 smoothness: uniform("smoothness"),
                 shift: uniform("shift"),
@@ -252,9 +259,38 @@ impl Program {
             gl.uniform_matrix_4_f32_slice(self.view_projection.as_ref(), false, matrix.as_ref());
             gl.uniform_4_f32(self.tint.as_ref(), 0.0, 0.0, 0.0, 0.0);
             gl.uniform_1_f32(self.log_depth.as_ref(), log_depth);
+            gl.uniform_4_f32_slice(self.holes.as_ref(), &[0.0; 4 * HOLES]);
             gl.uniform_4_f32(self.fog.as_ref(), SKY[0], SKY[1], SKY[2], haze);
         }
     }
+}
+
+/// Holes that can be shown at once.
+const HOLES: usize = 6;
+/// Metres before a hole's place where it ends, so that the ground under that stays.
+const BEFORE: f32 = 4.0;
+
+/// As the shaders want them, for a camera at `base` and so many pixels up.
+type Holes = [f32; 4 * HOLES];
+
+fn holes(chunks: &Chunks, matrix: Mat4, (width, height): (i32, i32)) -> Holes {
+    let mut all = [0.0; 4 * HOLES];
+    let base = chunk_base(chunks.eye);
+    let up = matrix.row(1).truncate().length();
+    for (to, (place, radius)) in all.as_chunks_mut::<4>().0.iter_mut().zip(chunks.holes) {
+        let at = matrix * (*place - base).as_vec3().extend(1.0);
+        if at.w > BEFORE {
+            let pixels = |v: f32, size: i32| (v / at.w + 1.0) / 2.0 * size as f32;
+            let wide = radius * up / at.w / 2.0 * height as f32;
+            *to = [
+                pixels(at.x, width),
+                pixels(at.y, height),
+                wide,
+                at.w - BEFORE,
+            ];
+        }
+    }
+    all
 }
 
 pub struct Renderer {
@@ -354,6 +390,8 @@ pub struct Chunks<'a> {
     pub plants: bool,
     /// Close the gaps between LODs.
     pub walls: bool,
+    /// Places that can be seen through what is before them, and how wide around, in metres.
+    pub holes: &'a [(DVec3, f32)],
 }
 
 /// What a frame shows: the uploaded mesh, or chunks if given.
@@ -525,7 +563,7 @@ impl Renderer {
 
             let mut drawn = Drawn::default();
             if let Some(chunks) = &pass.chunks {
-                drawn = self.draw_chunks(matrix, chunks);
+                drawn = self.draw_chunks(matrix, chunks, holes(chunks, matrix, (width, height)));
             } else {
                 gl.uniform_4_f32(self.program.placement.as_ref(), 0.0, 0.0, 0.0, 1.0);
                 gl.bind_vertex_array(Some(self.triangles.0));
@@ -541,7 +579,7 @@ impl Renderer {
         }
     }
 
-    unsafe fn draw_chunks(&self, matrix: Mat4, chunks: &Chunks) -> Drawn {
+    unsafe fn draw_chunks(&self, matrix: Mat4, chunks: &Chunks, holes: Holes) -> Drawn {
         let gl = &self.gl;
         let planes = side_planes(matrix);
         let base = chunk_base(chunks.eye);
@@ -583,6 +621,7 @@ impl Renderer {
         unsafe {
             self.patches
                 .start(gl, matrix, Some((chunks.size, chunks.haze)));
+            gl.uniform_4_f32_slice(self.patches.holes.as_ref(), &holes);
             let shown = |on: bool| if on { 1.0 } else { 0.0 };
             gl.uniform_1_f32(self.patches.edges.as_ref(), shown(chunks.edges));
             gl.uniform_1_f32(self.patches.smoothness.as_ref(), chunks.smooth);
@@ -634,7 +673,7 @@ impl Renderer {
         if chunks.plants {
             let plants = unsafe {
                 self.plants
-                    .draw(gl, matrix, (chunks.size, chunks.haze), &visible)
+                    .draw(gl, matrix, (chunks.size, chunks.haze), &holes, &visible)
             };
             drawn.triangles += plants.triangles;
             drawn.plants = plants.plants;
@@ -673,6 +712,7 @@ impl Renderer {
         unsafe {
             self.patches
                 .start(gl, matrix, Some((chunks.size, chunks.haze)));
+            gl.uniform_4_f32_slice(self.patches.holes.as_ref(), &holes);
             gl.uniform_1_i32(self.patches.clear.as_ref(), 1);
             gl.uniform_3_i32(self.patches.shift.as_ref(), 0, 0, 0);
             gl.enable(glow::BLEND);

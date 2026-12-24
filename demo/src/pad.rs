@@ -106,7 +106,7 @@ impl Pads {
 }
 
 /// Without the dead middle, and no longer than 1 in any direction.
-fn stick(x: f32, y: f32) -> Vec2 {
+pub fn stick(x: f32, y: f32) -> Vec2 {
     let v = Vec2::new(x, y);
     let far = ((v.length() - DEAD) / (1.0 - DEAD)).clamp(0.0, 1.0);
     v.normalize_or_zero() * far

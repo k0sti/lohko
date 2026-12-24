@@ -5,13 +5,14 @@
 //! a cell gets the plane of the surface through it. How it is drawn is up to the
 //! renderer.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use atom::{Link, Node, Octree, Symmetry};
 
 use crate::{
     chunk::{MARGIN, Mesher},
     contour::Quick,
+    inlay::{self, Inlay},
     landscape::{Climate, Profile, Terrain, hash, ramp32},
     mesh::Plant,
     plants::{
@@ -168,6 +169,7 @@ pub struct Column {
     canopy: i32,
     /// With water, or only what is under it.
     wet: bool,
+    inlay: Option<Arc<dyn Inlay>>,
 }
 
 /// Samples from -2 to 34.
@@ -234,8 +236,11 @@ impl Column {
             walls: (5.0 * steepness).ceil() as i32,
             plants: Vec::new(),
             trees: Vec::new(),
-            canopy: 0,
+            canopy: (terrain.inlay.iter())
+                .find_map(|i| i.top(origin, cell_size(lod)))
+                .unwrap_or(0),
             wet,
+            inlay: terrain.inlay.clone(),
         };
         column.materials = (0..ROW * ROW)
             .map(|n| column.find_material(n % ROW - MARGIN, n / ROW - MARGIN))
@@ -303,7 +308,7 @@ impl Column {
             self.origin.map(|v| v - MARGIN * self.step),
             size + 2 * MARGIN * self.step,
         );
-        self.canopy = plants::cells::top(&self.trees);
+        self.canopy = self.canopy.max(plants::cells::top(&self.trees));
         // Finer chunks may have trees that are not shown here.
         let some = |c: &Climate| c.plants[0] + c.plants[1] > 0.0;
         if self.step > METRE && self.climates.iter().any(some) {
@@ -318,6 +323,21 @@ impl Column {
         Wood::new(&self.trees, [x, bottom, z], self.step, leaves)
     }
 
+    /// The place of a cell of the chunk from `bottom` up, in finest cells.
+    fn place(&self, bottom: i32, [x, y, z]: [i32; 3]) -> [i32; 3] {
+        [
+            self.origin[0] + x * self.step,
+            bottom + y * self.step,
+            self.origin[1] + z * self.step,
+        ]
+    }
+
+    /// Could something else than ground be in a cube of so many cells?
+    pub fn is_inlaid(&self, bottom: i32, cell: [i32; 3], size: i32) -> bool {
+        let inlay = self.inlay.as_ref();
+        inlay.is_some_and(|i| i.meets(self.place(bottom, cell), size * self.step))
+    }
+
     /// Lowest and highest surface, in finest cells.
     pub fn range(&self) -> (i32, i32) {
         let (lo, hi) = self.ranges[CHUNK_LEVELS as usize][0];
@@ -330,6 +350,7 @@ impl Column {
         let slack = self.slack * self.step;
         let (lo, hi) = self.range();
         bottom < (hi + slack).max(self.canopy) && bottom + size > lo - slack
+            || self.is_inlaid(bottom, [0; 3], CHUNK_CELLS as i32)
     }
 
     /// Surface at corner `i`, `j`, from 0 to `CHUNK_CELLS` inclusive, rounded
@@ -419,6 +440,9 @@ impl Column {
     /// The same in a cell, which may be under the surface: seen from the side, rock lies
     /// in level layers, `thick` in finest cells if there are any.
     pub fn color_at(&self, bottom: i32, [x, y, z]: [i32; 3], material: u16, thick: i32) -> [u8; 3] {
+        if let (Some(inlay), inlay::FIRST..) = (&self.inlay, material) {
+            return inlay.color(material);
+        }
         let height = bottom + y * self.step;
         let surface = self.corners(x, z).iter().min().unwrap() / FINE;
         if thick == 0
@@ -500,14 +524,15 @@ impl Column {
         let place = (z >> levels) * width + (x >> levels);
         let (lo, hi) = self.ranges[levels as usize][place as usize];
         let [low, high] = [y, y + size].map(|y| (bottom + y * self.step) * FINE);
-        if low >= hi && wood.is_none_or(|w| !w.meets(min, size)) {
+        let inlaid = self.is_inlaid(bottom, min, size);
+        if low >= hi && !inlaid && wood.is_none_or(|w| !w.meets(min, size)) {
             return Link::EMPTY;
         }
         if levels == 0 {
             return self.filled_cell(ground, bottom, wood, min);
         }
         // Not if the surface is the top, which shows the material of each square.
-        if high < lo {
+        if high < lo && !inlaid {
             let middle = sample(x + size / 2, z + size / 2);
             let material = if self.profiles.is_some() {
                 self.rock(x + size / 2, z + size / 2)
@@ -532,6 +557,12 @@ impl Column {
         wood: Option<&Wood>,
         cell: [i32; 3],
     ) -> Link {
+        if let Some(inlay) = &self.inlay {
+            let link = inlay.cell(&mut ground.tree, self.place(bottom, cell), self.step);
+            if link != Link::EMPTY {
+                return link;
+            }
+        }
         let link = self.cell(ground, bottom, cell);
         match wood.and_then(|w| w.at(cell)) {
             Some((full, material)) if link == Link::EMPTY => ground.eighths(full, material),
@@ -647,7 +678,8 @@ impl Column {
                     }
                     let link = self.filled_cell(ground, bottom, wood, [x, y, z]);
                     if link == Link::EMPTY {
-                        if self.profiles.is_none() && wood.is_none_or(|w| y >= w.top()) {
+                        let one = self.profiles.is_none() && self.inlay.is_none();
+                        if one && wood.is_none_or(|w| y >= w.top()) {
                             break;
                         }
                         continue;
