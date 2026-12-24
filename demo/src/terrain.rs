@@ -166,6 +166,8 @@ pub struct Column {
     /// in finest cells.
     trees: Vec<Rc<Tree>>,
     canopy: i32,
+    /// With water, or only what is under it.
+    wet: bool,
 }
 
 /// Samples from -2 to 34.
@@ -177,6 +179,15 @@ fn sample(i: i32, j: i32) -> usize {
 
 impl Column {
     pub fn new(terrain: &Terrain, lod: u8, x: u32, z: u32) -> Self {
+        Self::with(terrain, lod, [x, z], true)
+    }
+
+    /// The same without water: only what stops things. Ice does.
+    pub fn bed(terrain: &Terrain, lod: u8, x: u32, z: u32) -> Self {
+        Self::with(terrain, lod, [x, z], false)
+    }
+
+    fn with(terrain: &Terrain, lod: u8, [x, z]: [u32; 2], wet: bool) -> Self {
         let step = cell_size(lod + CHUNK_LEVELS);
         let origin = [x, z].map(|c| c as i32 * cell_size(lod));
         let position = |i: i32, axis: usize| origin[axis] + (i - MARGIN) * step;
@@ -185,7 +196,8 @@ impl Column {
             [(n % ROW, 0), (n / ROW, 1)].map(|(i, a)| position(i, a) as f64 / METRE as f64)
         };
         // In steps over FINE, then back to finest cells over FINE.
-        let round = |steps: f64| ((steps * FINE as f64 + 0.5) as i32 * step).max(SEA * FINE);
+        let least = if wet { SEA * FINE } else { 0 };
+        let round = |steps: f64| ((steps * FINE as f64 + 0.5) as i32 * step).max(least);
         let count = (ROW * ROW) as usize;
         let mut lowest = Vec::new();
         let (heights, climates, profiles): (Vec<i32>, Vec<Climate>, _) =
@@ -209,11 +221,39 @@ impl Column {
                     .unzip();
                 (heights, climates, None)
             };
+        let steepness = terrain.params().steepness(step as f64 / METRE as f64);
+        let mut column = Self {
+            step,
+            origin,
+            heights,
+            profiles,
+            ranges: Vec::new(),
+            climates,
+            materials: Vec::new(),
+            slack: (4.0 * steepness).ceil() as i32,
+            walls: (5.0 * steepness).ceil() as i32,
+            plants: Vec::new(),
+            trees: Vec::new(),
+            canopy: 0,
+            wet,
+        };
+        column.materials = (0..ROW * ROW)
+            .map(|n| column.find_material(n % ROW - MARGIN, n / ROW - MARGIN))
+            .collect();
+        if !wet {
+            for n in (0..ROW * ROW).filter(|n| column.materials[*n as usize] == ICE) {
+                let [i, j] = [n % ROW, n / ROW].map(|v| v.min(ROW - 2) - MARGIN);
+                for (i, j) in [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)] {
+                    let height = &mut column.heights[sample(i, j)];
+                    *height = (*height).max(SEA * FINE);
+                }
+            }
+        }
         // Cells go by exact depths there, which may be a little beyond.
-        let (lowest, rounded) = if profiles.is_some() {
+        let (lowest, rounded) = if column.profiles.is_some() {
             (&lowest, step)
         } else {
-            (&heights, 0)
+            (&column.heights, 0)
         };
 
         let mut width = CHUNK_CELLS as usize;
@@ -229,7 +269,7 @@ impl Column {
                     let at = sample((n % width) as i32, (n / width) as i32);
                     let row = ROW as usize;
                     of([at, at + 1, at + row, at + row + 1]
-                        .map(|i| (lowest[i] - rounded, heights[i] + rounded)))
+                        .map(|i| (lowest[i] - rounded, column.heights[i] + rounded)))
                 })
                 .collect::<Vec<_>>(),
         ];
@@ -245,24 +285,7 @@ impl Column {
             ranges.push(coarse);
             width = half;
         }
-        let steepness = terrain.params().steepness(step as f64 / METRE as f64);
-        let mut column = Self {
-            step,
-            origin,
-            heights,
-            profiles,
-            ranges,
-            climates,
-            materials: Vec::new(),
-            slack: (4.0 * steepness).ceil() as i32,
-            walls: (5.0 * steepness).ceil() as i32,
-            plants: Vec::new(),
-            trees: Vec::new(),
-            canopy: 0,
-        };
-        column.materials = (0..ROW * ROW)
-            .map(|n| column.find_material(n % ROW - MARGIN, n / ROW - MARGIN))
-            .collect();
+        column.ranges = ranges;
         let size = cell_size(lod);
         column.plants = plants::place(terrain.params(), origin, size, step, 0..3, |x, z| {
             column.spot(x, z)
@@ -560,14 +583,15 @@ impl Column {
             self.rock(x, z)
         };
         // Below the sea is ground or water.
-        if low + self.step <= SEA {
+        let wet = self.wet || self.materials[sample(x, z)] == ICE;
+        if wet && low + self.step <= SEA {
             return ground.tree.solid(material);
         }
         let depths: [f32; 8] = std::array::from_fn(|n| {
             let [i, up, j] = [0, 1, 2].map(|a| (n >> a & 1) as i32);
             let depth = profiles[sample(x + i, z + j)].depth(level + up);
             let water = (SEA - low) as f32 / self.step as f32 - up as f32;
-            depth.max(water)
+            if wet { depth.max(water) } else { depth }
         });
         if depths.iter().all(|d| *d <= 0.0) {
             Link::EMPTY
@@ -576,6 +600,17 @@ impl Column {
         } else {
             ground.tilted(depths.map(|d| d.clamp(-2.0, 2.0)), material)
         }
+    }
+
+    /// Is this square, at a place in finest cells, water?
+    pub fn is_water(&self, [x, z]: [i32; 2]) -> bool {
+        let [i, j] = [x - self.origin[0], z - self.origin[1]].map(|v| v.div_euclid(self.step));
+        self.materials[sample(i, j)] == WATER
+    }
+
+    /// Is there water anywhere in the chunk or beside it?
+    pub fn has_water(&self) -> bool {
+        self.materials.contains(&WATER)
     }
 
     /// Is a cell at least partly under the surface of the ground?

@@ -23,9 +23,50 @@ pub const LAVA: u16 = 10;
 pub const WOOD: u16 = 11;
 pub const LEAVES: u16 = 12;
 pub const BOULDER: u16 = 13;
+/// Of things.
+pub const PLANKS: u16 = 14;
+pub const IRON: u16 = 15;
+pub const RUBBER: u16 = 16;
+pub const PAINT: u16 = 17;
+
+/// How a material behaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Stops things.
+    Solid,
+    /// Things sink into it and are slowed.
+    Liquid,
+    /// Only looks: things go through.
+    Passable,
+}
+
+/// Lava is still as hard as rock, as nothing says how deep it is.
+pub fn state(material: u16) -> State {
+    match material {
+        WATER => State::Liquid,
+        LEAVES => State::Passable,
+        _ => State::Solid,
+    }
+}
+
+/// Kilograms per cubic metre. Things are light, as if partly hollow, so that one can push
+/// them.
+pub fn density(material: u16) -> f32 {
+    match material {
+        WOOD | PLANKS => 400.0,
+        IRON => 1200.0,
+        RUBBER | PAINT => 150.0,
+        SNOW => 300.0,
+        WATER | ICE => 1000.0,
+        LEAVES => 50.0,
+        DIRT | GRASS | SAND => 1600.0,
+        GOLD => 19300.0,
+        _ => 2600.0,
+    }
+}
 
 /// Demo material table.
-pub const PALETTE: [[u8; 3]; 14] = [
+pub const PALETTE: [[u8; 3]; 18] = [
     [226, 170, 62],
     [122, 124, 130],
     [118, 84, 54],
@@ -40,6 +81,10 @@ pub const PALETTE: [[u8; 3]; 14] = [
     [104, 80, 58],
     [88, 138, 54],
     [128, 128, 128],
+    [184, 142, 90],
+    [74, 78, 86],
+    [204, 74, 56],
+    [238, 228, 204],
 ];
 
 /// A tree cell is this many levels coarser than the finest voxels.

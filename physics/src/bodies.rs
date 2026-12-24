@@ -13,6 +13,9 @@ use holodeck_sim::{
 
 use crate::{EYE, Shape};
 
+/// Bodies in a liquid, and the height of its surface.
+pub type Wet = Rc<RefCell<BTreeMap<EntityId, f32>>>;
+
 pub const NAME: &str = "atom";
 
 /// Of the walker's body, a capsule: its radius, and half of the way between the middles
@@ -22,8 +25,7 @@ const HALF: f32 = 0.6;
 /// From the feet to the middle.
 const MIDDLE: f32 = HALF + RADIUS;
 const _: () = assert!(EYE < 2.0 * MIDDLE as f64);
-/// Kilograms per cubic metre: of loose things, as light wood, and of the walker.
-const LIGHT: f32 = 400.0;
+/// In kilograms.
 const WALKER: f32 = 80.0;
 /// Metres per second up, enough for a jump of about 1.2 m.
 const JUMP: f32 = 4.9;
@@ -36,6 +38,11 @@ const STEP: f32 = 0.4;
 /// ground and in the air.
 const GRIP: f32 = 40.0;
 const AIR: f32 = 12.0;
+/// How deep the feet of a swimmer are.
+const SWIM: f32 = 1.1;
+/// Share of the speed lost each second by what is all in a liquid. Things sink at 9.81 over
+/// this many metres per second.
+const DRAG: f32 = 4.0;
 
 /// A body to make. Positions are from the origin.
 pub enum Order {
@@ -45,7 +52,7 @@ pub enum Order {
         at: [f32; 3],
     },
     Loose {
-        shape: Shape,
+        shape: Rc<Shape>,
         at: [f32; 3],
         turn: [f32; 4],
         speed: [f32; 3],
@@ -85,7 +92,7 @@ impl State {
     }
 
     /// To make it again elsewhere.
-    pub fn order(&self, shape: Shape, by: [f32; 3]) -> Order {
+    pub fn order(&self, shape: Rc<Shape>, by: [f32; 3]) -> Order {
         let State {
             poses, speed, spin, ..
         } = self.moved(by);
@@ -125,12 +132,14 @@ pub struct Bodies {
     /// All but the ground.
     states: BTreeMap<EntityId, State>,
     walker: Option<Walker>,
+    wet: Wet,
 }
 
 impl Bodies {
-    pub fn new(order: Rc<RefCell<Option<Order>>>) -> Self {
+    pub fn new(order: Rc<RefCell<Option<Order>>>, wet: Wet) -> Self {
         Self {
             order,
+            wet,
             states: BTreeMap::new(),
             walker: None,
         }
@@ -180,6 +189,39 @@ impl Bodies {
         self.all().filter(|(_, speed, _)| *speed != [0.0; 3])
     }
 
+    /// Where each moving body's lowest point may be. A walker's are the feet.
+    pub fn lowest(&self) -> impl Iterator<Item = (EntityId, [f32; 3])> {
+        let moving = self.states.iter().filter(|(_, s)| s.speed != Vector::ZERO);
+        moving.map(|(&id, s)| {
+            let [x, y, z] = s.poses[1].translation.to_array();
+            (id, [x, y - s.reach, z])
+        })
+    }
+
+    /// Liquids slow what is in them.
+    fn slow(&self, api: &mut WorldApi<'_>) {
+        let walker = self.walker.map(|w| w.id);
+        for (&id, &top) in self
+            .wet
+            .borrow()
+            .iter()
+            .filter(|(id, _)| Some(**id) != walker)
+        {
+            let (Some(body), Some(state)) = (api.body(id), self.states.get(&id)) else {
+                continue;
+            };
+            // A force would keep awake what has come to rest.
+            if body.linear_velocity.length_squared() < 0.0025 {
+                continue;
+            }
+            let deep = top - (body.pose.translation.y - state.reach);
+            let share = (deep / (2.0 * state.reach)).clamp(0.0, 1.0);
+            let force = body.linear_velocity * (-DRAG * share * body.mass);
+            api.add_force_torque(id, force, Vector::ZERO)
+                .expect("it is ours");
+        }
+    }
+
     /// A walker goes by the forces that give the speed it wants.
     fn walk(&mut self, api: &mut WorldApi<'_>, dt: f32) {
         let Some(walker) = &mut self.walker else {
@@ -192,6 +234,13 @@ impl Bodies {
             [x, y, z] => (Vector::new(x, 0.0, z), y > 0.0),
             _ => (Vector::ZERO, false),
         };
+        // From the feet to the surface of what one wades or swims in.
+        let deep = self
+            .wet
+            .borrow()
+            .get(&id)
+            .map_or(0.0, |top| top - (at.y - MIDDLE));
+        wish *= 1.0 - 0.5 * (deep / SWIM).clamp(0.0, 1.0);
 
         // What is under the feet, by a ball a little smaller than they are.
         let ball = Ball::new(RADIUS - 0.02);
@@ -243,6 +292,17 @@ impl Bodies {
             Vector::new(change.x * share, change.y, change.z * share)
         };
         let change = match level {
+            _ if deep > SWIM - 0.1 => {
+                walker.stands = false;
+                // Up to where one swims, or out with a leap.
+                let up = if jump && deep < SWIM + 0.3 {
+                    JUMP
+                } else {
+                    ((deep - SWIM) * 3.0).min(1.5)
+                };
+                let by = (up - speed.y).clamp(-GRIP * dt, if jump { JUMP } else { GRIP * dt });
+                limited(Vector::new(wish.x - speed.x, by, wish.z - speed.z), AIR)
+            }
             Some(_) if jump => {
                 walker.stands = false;
                 limited(Vector::new(wish.x, JUMP, wish.z) - speed, GRIP)
@@ -266,21 +326,6 @@ impl Bodies {
         api.add_force_torque(id, force, Vector::ZERO)
             .expect("the walker is ours");
     }
-}
-
-/// The shape with its farthest point from the middle.
-fn collider(shape: &Shape) -> Result<(ColliderBuilder, f32), String> {
-    Ok(match shape {
-        Shape::Box([x, y, z]) => (
-            ColliderBuilder::cuboid(*x, *y, *z),
-            (x * x + y * y + z * z).sqrt(),
-        ),
-        Shape::Ball(radius) => (ColliderBuilder::ball(*radius), *radius),
-        Shape::Post(half, radius) => (
-            ColliderBuilder::cylinder(*half, *radius),
-            (half * half + radius * radius).sqrt(),
-        ),
-    })
 }
 
 fn surface(triangles: &[[[f32; 3]; 3]]) -> Result<ColliderBuilder, String> {
@@ -313,7 +358,6 @@ impl System for Bodies {
                 speed,
                 spin,
             } => {
-                let (collider, far) = collider(&shape)?;
                 let [x, y, z, w] = turn;
                 let pose =
                     Pose::from_parts(Vector::from_array(at), Rotation::from_xyzw(x, y, z, w));
@@ -323,9 +367,9 @@ impl System for Bodies {
                     .angvel(Vector::from_array(spin))
                     // As in grass, or balls would roll down each hill for ever.
                     .angular_damping(2.0);
-                let collider = collider.density(LIGHT).friction(0.7).restitution(0.25);
+                let collider = shape.collider().friction(0.7).restitution(0.25);
                 api.create_body(id, body, collider)?;
-                reach = Some(far);
+                reach = Some(shape.reach());
             }
             Order::Walker { feet } => {
                 let mut at = Vector::from_array(feet) + Vector::Y * MIDDLE;
@@ -360,6 +404,7 @@ impl System for Bodies {
     }
 
     fn pre_step(&mut self, api: &mut WorldApi<'_>, dt: f32) {
+        self.slow(api);
         self.walk(api, dt);
     }
 
