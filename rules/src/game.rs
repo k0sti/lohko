@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     power::{self, Cells, Role},
+    radio::{Band, Sender},
     states::States,
     store::{Id, Property, Store},
     tree::{Items, Kind, Model, Tree, Work, serves},
@@ -41,6 +42,10 @@ pub const DONE: Property<i64> = Property::new("done");
 /// Of a part: what it is, as [`Model`] writes it, and its lowest cell on the ship.
 pub const MODEL: Property<String> = Property::new("model");
 pub const PLACE: Property<[i32; 3]> = Property::new("place");
+/// Of a robot: what is built into it, by item.
+const FITTED: &str = "fitted";
+/// What a robot must have to be steered from afar.
+pub const RECEIVER: &str = "receiver";
 /// Of the ship: the place it lies at, if it is not home.
 pub const AT: Property<String> = Property::new("at");
 pub const HOME: &str = "shore";
@@ -189,6 +194,10 @@ pub enum Ask {
     /// Go into a treadwheel. [`Game::drive`] tells how well it is trodden.
     TakeWheel {
         wheel: Id,
+    },
+    /// Build something from the ship's stock into the robot, as a receiver or a computer.
+    Fit {
+        item: String,
     },
     /// Take the ship and all aboard to another place, by its name in the world.
     Sail {
@@ -405,6 +414,49 @@ impl Game {
         robot
     }
 
+    /// A robot of others now obeys, under this number, with the chassis and receiver it had.
+    pub fn adopt(&mut self, player: usize, chassis: &str) {
+        self.leave(player);
+        let robot = self.store.make();
+        self.store.set(robot, &PLAYER, player as i64);
+        self.store.set(robot, &CHASSIS, chassis.to_owned());
+        self.store.set(robot, &Property::of(FITTED, RECEIVER), 1i64);
+    }
+
+    pub fn fitted(&self, robot: Id, item: &str) -> bool {
+        let there = self.store.get(robot, &Property::<i64>::of(FITTED, item));
+        there.is_some_and(|n| n > 0)
+    }
+
+    /// Does the ship have this part, with power?
+    pub fn works(&self, part: &str) -> bool {
+        let live = |id| self.store.get(id, &LIVE) == Some(true);
+        self.parts()
+            .any(|(id, model, _)| model.part == part && live(id))
+    }
+
+    /// All that the ship can send with now: a transmitter with power, and its antennas, which
+    /// may stand anywhere on it.
+    pub fn senders(&self) -> Vec<Sender> {
+        let transmits = self.works("transmitter");
+        let sender = |model: &Model| {
+            let number = |name| self.tree.number(model, name);
+            Some(Sender {
+                range: number("range")?,
+                band: Band::of(number("data")?),
+            })
+        };
+        let radio = |model: &Model| self.kind(&model.to_string()) == Some(Kind::Radio);
+        self.parts()
+            .filter(|(id, model, _)| match self.number(model, "power") > 0.0 {
+                true => self.store.get(*id, &LIVE) == Some(true),
+                false => transmits,
+            })
+            .filter(|(_, model, _)| radio(model))
+            .filter_map(|(_, model, _)| sender(&model))
+            .collect()
+    }
+
     /// Take a player's robot away. The ship keeps what it had.
     pub fn leave(&mut self, player: usize) {
         let Some(robot) = self.robot(player) else {
@@ -418,6 +470,11 @@ impl Game {
             if let Some(model) = self.store.get(robot, &held) {
                 self.add(self.ship, &model, 1);
             }
+        }
+        let fitted = self.store.family::<i64>(robot, FITTED);
+        let fitted: Vec<String> = fitted.map(|(item, _)| item.to_owned()).collect();
+        for item in fitted {
+            self.add(self.ship, &item, 1);
         }
         self.store.remove(robot);
     }
@@ -729,6 +786,18 @@ impl Game {
                     up.clamp(0.0, 1.0),
                 );
             }
+            Ask::Fit { item } => {
+                self.free(robot)?;
+                let kinds = [Kind::Radio, Kind::Computer, Kind::Sensor];
+                if !self.kind(item).is_some_and(|k| kinds.contains(&k)) {
+                    return Err(no(item));
+                }
+                if self.fitted(robot, item) {
+                    return Err(Refusal::NoRoom);
+                }
+                self.take_exactly(self.ship, item, 1)?;
+                self.store.set(robot, &Property::of(FITTED, item), 1i64);
+            }
             Ask::Sail { place } => {
                 if !self.world.places.contains_key(place) || *place == self.here() {
                     return Err(no(place));
@@ -745,7 +814,7 @@ impl Game {
 
     /// Hard things need a drill that is good enough, and what has no hardness, like oil, a
     /// tool that does not drill.
-    fn can_dig(&self, robot: Id, material: &str) -> bool {
+    pub fn can_dig(&self, robot: Id, material: &str) -> bool {
         let tool = self.store.get(robot, &TOOL).map(|m| Model::read(&m));
         let digs = tool.as_ref().map(|t| self.tree.number(t, "digs"));
         match self.world.materials.get(material).and_then(|m| m.hardness) {
@@ -1015,6 +1084,10 @@ impl Game {
                     Kind::Engine => Role::Engine { power },
                     Kind::Propeller => Role::Propeller { wants },
                     Kind::Thruster => Role::Thruster { wants },
+                    // These are always on. They need power and no engine either.
+                    Kind::Radio | Kind::Computer | Kind::Sensor | Kind::Display => {
+                        Role::Thruster { wants: power }
+                    }
                     _ => Role::None,
                 }
             })

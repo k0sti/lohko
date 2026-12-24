@@ -106,7 +106,7 @@ fn menus(painter: &Painter, screen: Rect, unit: f32, game: &Game) {
             }
         }
         const ROWS: usize = 10;
-        let rows = menu::rows(&ship.rules, i, Tab::ALL[open.tab]);
+        let rows = game.rows(i, Tab::ALL[open.tab]);
         let row = open.row.min(rows.len().saturating_sub(1));
         let first = row
             .saturating_sub(ROWS / 2)
@@ -218,6 +218,35 @@ pub fn draw(context: &egui::Context, (game, name): (&Game, &str), hands: &Hands,
         );
     }
 
+    for rover in &game.rovers {
+        let Some(marble) = game.rover_marble(rover) else {
+            continue;
+        };
+        let name = rover.name();
+        for (tile, _, eye, matrix) in views {
+            let place = marble.between(game.part()).0 + Vec3::Y * 1.3;
+            let over = matrix.project_point3(place - *eye);
+            let seen = over.truncate().abs().max_element() < 1.0 && (0.0..1.0).contains(&over.z);
+            if !seen || place.distance(*eye) > 160.0 {
+                continue;
+            }
+            let part = tile.corner + tile.size * (over.truncate() + 1.0) / 2.0;
+            let at = Pos2::new(
+                screen.left() + part.x * screen.width(),
+                screen.bottom() - part.y * screen.height(),
+            );
+            let grey = Color32::from_gray(215);
+            write(
+                &painter,
+                at,
+                Align2::CENTER_BOTTOM,
+                &name,
+                14.0 * unit,
+                grey,
+            );
+        }
+    }
+
     if views.len() > 1 {
         for (tile, ..) in views {
             let corner = Pos2::new(
@@ -268,6 +297,13 @@ pub fn draw(context: &egui::Context, (game, name): (&Game, &str), hands: &Hands,
             State::Home(place) => format!("{} in the goal", ordinal(place)),
             State::Away(_) => "coming back".into(),
             State::Rolling(_) if working(game, i).is_some() => working(game, i).unwrap(),
+            State::Rolling(_) if game.steered(i).is_some() => {
+                let rover = game.steered(i).expect("it was just there");
+                match rover.signal {
+                    s if s > 0.0 => format!("steers {}: {:.0} %", rover.name(), 100.0 * s),
+                    _ => format!("{}: no signal", rover.name()),
+                }
+            }
             State::Rolling(_) if player.digs => "digs".into(),
             State::Rolling(_) if player.post == Some(Post::Helm) => "steers the ship".into(),
             State::Rolling(_) if player.post.is_some() => "treads the wheel".into(),

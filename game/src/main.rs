@@ -98,7 +98,8 @@ On the ship B attaches to the panel or the treadwheel and lets go. Ashore it dig
 heaps, and coming aboard unloads it. Y opens the menu: make things, build on the ship, change the
 chassis, sail elsewhere. In it the stick chooses, A does it and B closes. While building, the
 stick moves the part, X changes its height, A puts it there and B goes back. With thrusters, A
-and X at the panel rise and sink. The ship is saved every minute and at the end.
+and X at the panel rise and sink. With a transmitter and an antenna the Radio tab sends out robots,
+steers them from afar, and takes over those of others. The ship is saved every minute and at the end.
 Two can play on the keyboard, and join with any of their keys:
   WASD roll, Space hops, left Shift dashes, E attaches or digs,
        Tab opens the menu, Q leaves
@@ -403,7 +404,7 @@ M mutes, T turns the music off or on, F11 fills the screen, Esc quits.";
             let mut controls = self.hands.read(&mut self.game, focused);
             self.views.look(self.hands.look, &self.game, seconds);
             for (i, control) in controls.iter_mut().enumerate() {
-                control.go = self.views.eyes[self.views.of(i)].turned(control.go);
+                control.go = self.views.eyes[self.views.of(&self.game, i)].turned(control.go);
             }
             if self.game.go(&controls, seconds) {
                 self.hands.done();

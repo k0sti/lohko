@@ -11,6 +11,7 @@ use crate::{
     lode::Lode,
     menu::Menu,
     place::Site,
+    remote::{Rover, SEEN},
     ship::{Post, Ship},
     sim::{GRAVITY, Id, Marble, RADIUS, Ride, STEP, Sim, Thrust},
     soil::Soil,
@@ -72,7 +73,7 @@ const NUDGED: f32 = 0.7;
 const RESTS: f32 = 0.9;
 /// Who is this far from their post is not attached any more.
 const TORN: f32 = 2.0;
-const GLASS_DENSITY: f32 = 1000.0;
+pub(crate) const GLASS_DENSITY: f32 = 1000.0;
 const STEEL_DENSITY: f32 = 2200.0;
 
 /// What a player asks for in a step.
@@ -128,6 +129,29 @@ pub struct Player {
     pub(crate) climb: Option<f32>,
     /// Which way it last went, as an angle to the right.
     pub face: f32,
+}
+
+impl Player {
+    pub(crate) fn new(bot: bool) -> Self {
+        Self {
+            bot,
+            state: State::Away(0.0),
+            deaths: 0,
+            wins: 0,
+            tired: 0.0,
+            falls: false,
+            post: None,
+            spot: None,
+            goes: false,
+            panel: None,
+            pause: 0.0,
+            digs: false,
+            gait: Gait::default(),
+            weighs: false,
+            climb: None,
+            face: 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -212,6 +236,9 @@ pub struct Game {
     /// What can be dug here, and the rocks in the air that some of it lies on.
     pub lodes: Vec<Lode>,
     pub(crate) rocks: Vec<Id>,
+    /// Robots without a player in them, and the one that each player steers.
+    pub rovers: Vec<Rover>,
+    pub steers: [Option<usize>; MOST],
     /// Balls sink in the sand here.
     pub(crate) sinks: bool,
     /// The part that each player goes around the ship with. None to take one off.
@@ -267,6 +294,8 @@ impl Game {
             sim: Sim::new(&triangles),
             lodes: Vec::new(),
             rocks: Vec::new(),
+            rovers: Vec::new(),
+            steers: [None; MOST],
             sinks: false,
             carries: Default::default(),
             notes: Default::default(),
@@ -435,24 +464,7 @@ impl Game {
     /// Give a newcomer a marble. None if there are six already.
     pub fn join(&mut self, bot: bool) -> Option<usize> {
         let i = self.players.iter().position(Option::is_none)?;
-        self.players[i] = Some(Player {
-            bot,
-            state: State::Away(0.0),
-            deaths: 0,
-            wins: 0,
-            tired: 0.0,
-            falls: false,
-            post: None,
-            spot: None,
-            goes: false,
-            panel: None,
-            pause: 0.0,
-            digs: false,
-            gait: Gait::default(),
-            weighs: false,
-            climb: None,
-            face: 0.0,
-        });
+        self.players[i] = Some(Player::new(bot));
         if let Some(ship) = &mut self.ship {
             ship.rules.join(i);
             let gait = Gait::of(ship, i);
@@ -473,6 +485,7 @@ impl Game {
         if let State::Rolling(id) = player.state {
             self.sim.remove(id);
         }
+        self.steers[i] = None;
         if let Some(ship) = &mut self.ship {
             ship.rules.leave(i);
         }
@@ -535,13 +548,13 @@ impl Game {
 
     /// What must be on the screen. Marbles that fall below the track are lost already.
     pub fn in_sight(&self) -> Vec<Vec3> {
-        self.seen(&[true; MOST])
+        self.seen(&[true; SEEN])
     }
 
     /// The same of some players.
-    pub fn seen(&self, whom: &[bool; MOST]) -> Vec<Vec3> {
-        self.rolling()
-            .filter(|(i, _)| whom[*i])
+    pub fn seen(&self, whom: &[bool; SEEN]) -> Vec<Vec3> {
+        let all = (0..SEEN).filter_map(|i| Some((i, self.body(i)?)));
+        all.filter(|(i, _)| whom[*i])
             .filter(|(_, m)| self.on(m))
             .map(|(_, m)| m.between(self.part()).0)
             .collect()
@@ -681,6 +694,8 @@ impl Game {
     pub fn step(&mut self, controls: &[Control; MOST]) {
         let mut pushes = Vec::new();
         let mut events = Vec::new();
+        // What players do with the robots that they steer from afar.
+        let mut remote = [Control::default(); MOST];
         for i in 0..MOST {
             let Some(mut player) = self.players[i] else {
                 continue;
@@ -695,12 +710,15 @@ impl Game {
                 };
                 let marble = &marble.clone();
                 let own = self.ride().map_or(Vec3::ZERO, |r| r.own(marble.place));
-                let control = self.panel(i, &mut player, control, own);
+                let mut control = self.panel(i, &mut player, control, own);
+                if self.steers[i].is_some() {
+                    remote[i] = std::mem::take(&mut control);
+                }
                 let asked = control;
                 let control = self.aboard(i, &mut player, marble, control);
                 if self.ship.is_some() {
                     let take = asked.take && control.take;
-                    self.dig(i, &mut player, marble, Control { take, ..asked });
+                    self.dig(i, &mut player, marble, Control { take, ..asked }, false);
                     if std::mem::take(&mut player.weighs) {
                         self.sim.weigh(id, player.gait.weight);
                     }
@@ -723,6 +741,7 @@ impl Game {
             }
             self.players[i] = Some(player);
         }
+        pushes.extend(self.rove(&remote));
         if self.roams() {
             for (id, push) in &mut pushes {
                 if let Some(marble) = self.sim.get(*id) {
@@ -954,7 +973,7 @@ impl Game {
     }
 
     /// The push for a marble, and what its player did for it.
-    fn push(
+    pub(crate) fn push(
         &self,
         marble: &Marble,
         control: Control,

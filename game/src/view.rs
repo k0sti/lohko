@@ -1,6 +1,7 @@
 //! The camera, and the triangles of all that moves.
 
 use atom_render::mesh::Vertex;
+use atom_rules::radio::Lock;
 use glam::{DVec3, Mat3, Mat4, Quat, Vec2, Vec3};
 
 use crate::{
@@ -8,6 +9,7 @@ use crate::{
     crew::Base,
     lode::{self, Lode, ROCK},
     play::{Game, MOST, Phase, gate},
+    remote::SEEN,
     sim::{Marble, RADIUS},
 };
 
@@ -75,14 +77,15 @@ pub struct Look {
 /// Whom a view has in sight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Who {
-    pub players: [bool; MOST],
+    /// The players, and then the robots that they steer from afar.
+    pub players: [bool; SEEN],
     /// And the ship, if there is one and someone is on it.
     pub ship: bool,
 }
 
 impl Who {
     pub const ALL: Self = Self {
-        players: [true; MOST],
+        players: [true; SEEN],
         ship: true,
     };
 }
@@ -231,13 +234,13 @@ impl Eye {
         // Less of it when close.
         let near = self.zoom.min(1.0);
         if game.roams() {
-            let mine = (0..MOST).filter(|i| self.who.players[*i]);
-            let speeds = mine.clone().filter_map(|i| game.marble(i));
+            let mine = (0..SEEN).filter(|i| self.who.players[*i]);
+            let speeds = mine.clone().filter_map(|i| game.body(i));
             points.extend(speeds.map(|m| m.place + m.speed * 0.6 * near));
             // All of the ship, if anyone is on it.
             if let (Some(ship), Some(ride)) = (&game.ship, game.ride()) {
                 let on = |m: &Marble| ship.is_over(ride.own(m.place));
-                let mut near = mine.filter_map(|i| game.marble(i));
+                let mut near = mine.filter_map(|i| game.body(i));
                 if self.who.ship && (near.any(on) || game.in_sight().is_empty()) {
                     let (place, turn) = ride.between(game.part());
                     points.extend(ship.corners().map(|c| place + turn * c));
@@ -530,8 +533,8 @@ fn sphere() -> &'static [([Vec3; 3], bool)] {
 
 /// Where one should see through the land, and how wide around.
 pub fn holes(game: &Game, who: Who) -> impl Iterator<Item = (Vec3, f32)> {
-    let marbles = (0..MOST).filter(move |i| who.players[*i]);
-    let marbles = marbles.filter_map(|i| game.marble(i));
+    let marbles = (0..SEEN).filter(move |i| who.players[*i]);
+    let marbles = marbles.filter_map(|i| game.body(i));
     marbles.map(|m| (m.between(game.part()).0, HOLE))
 }
 
@@ -576,6 +579,32 @@ pub fn moving(game: &Game) -> (Vec<Vertex>, DVec3) {
             drawing.block(middle, look.half, turn * look.turn, look.color);
             if look.glows {
                 drawing.glow(from);
+            }
+        }
+        for rover in &game.rovers {
+            let Some(marble) = game.rover_marble(rover) else {
+                continue;
+            };
+            let steers = (0..MOST).find(|i| rover.key.is_some() && game.steers[*i] == rover.key);
+            // Those of others show how their radio is locked.
+            let own = match (rover.key, rover.lock) {
+                (Some(_), _) => steers.map_or([198, 204, 214], |i| COLORS[i]),
+                (None, Lock::Open) => [88, 190, 96],
+                (None, Lock::Code) => [232, 186, 60],
+                (None, Lock::Sealed) => [150, 52, 60],
+            };
+            let pose = marble.between(part);
+            let under = game.under(pose.0);
+            under.into_iter().for_each(|u| drawing.shadow_on_land(u));
+            let colors = [own, [70, 76, 92]];
+            match rover.body.gait.base {
+                Base::Ball => drawing.ball(pose, colors),
+                base => {
+                    let far = (marble.place.x + marble.place.z) / RADIUS;
+                    let drone = base == Base::Drone;
+                    let time = if drone { game.time * 5.0 } else { far };
+                    drawing.robot((pose.0, rover.body.face), base, time, colors);
+                }
             }
         }
         for lode in &game.lodes {

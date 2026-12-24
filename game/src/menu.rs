@@ -6,17 +6,27 @@ use atom_rules::{
     tree::{Kind, Model, Work},
 };
 
+use crate::remote::Order;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Make,
     Place,
     Wear,
     Learn,
+    Radio,
     Sail,
 }
 
 impl Tab {
-    pub const ALL: [Self; 5] = [Self::Make, Self::Place, Self::Wear, Self::Learn, Self::Sail];
+    pub const ALL: [Self; 6] = [
+        Self::Make,
+        Self::Place,
+        Self::Wear,
+        Self::Learn,
+        Self::Radio,
+        Self::Sail,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -24,6 +34,7 @@ impl Tab {
             Self::Place => "Build",
             Self::Wear => "Wear",
             Self::Learn => "Learn",
+            Self::Radio => "Radio",
             Self::Sail => "Sail",
         }
     }
@@ -35,6 +46,7 @@ pub enum Act {
     Ask(Ask),
     /// Go around the ship with a part, or with nothing to take one off.
     Carry(Option<String>),
+    Radio(Order),
     Nothing,
 }
 
@@ -104,6 +116,7 @@ fn made(rules: &Rules, text: String, work: &Work, ask: Ask) -> Option<Row> {
     })
 }
 
+/// All tabs but the radio, which knows where robots are and is in the game.
 pub fn rows(rules: &Rules, player: usize, tab: Tab) -> Vec<Row> {
     let stock = rules.stock(rules.ship());
     let kind = |item: &str| rules.tree.part(&Model::read(item)).map(|p| p.kind);
@@ -191,6 +204,7 @@ pub fn rows(rules: &Rules, player: usize, tab: Tab) -> Vec<Row> {
                 });
             }
         }
+        Tab::Radio => {}
         Tab::Sail => {
             let here = rules.here();
             for id in rules.harbours() {

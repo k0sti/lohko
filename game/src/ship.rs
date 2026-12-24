@@ -158,6 +158,7 @@ impl Ship {
             rules,
             ..Self::default()
         };
+        crate::remote::take_all_in(&mut ship);
         ship.measure();
         Ok(ship)
     }

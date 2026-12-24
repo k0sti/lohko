@@ -2,14 +2,14 @@
 //! what each kind of chassis can do.
 
 use atom_rules::{
-    game::{Ask, CHASSIS, Refusal},
+    game::{Ask, CHASSIS, Game as Rules, Refusal},
     tree::Model,
 };
 use glam::{Vec2, Vec3};
 
 use crate::{
     lode::{self, BITE, CHEWS, NEAR},
-    menu::{self, Act, Menu, Tab},
+    menu::{self, Act, Menu, Row, Tab},
     play::{Control, Game, MOST, Player, What},
     ship::Ship,
     sim::{Marble, STEP},
@@ -75,10 +75,13 @@ impl Gait {
     pub fn of(ship: &Ship, player: usize) -> Self {
         let rules = &ship.rules;
         let robot = rules.robot(player);
-        let Some(model) = robot.and_then(|r| rules.store().get(r, &CHASSIS)) else {
-            return Self::default();
-        };
-        let model = Model::read(&model);
+        let model = robot.and_then(|r| rules.store().get(r, &CHASSIS));
+        model.map_or(Self::default(), |m| Self::with(rules, &m))
+    }
+
+    /// On a chassis.
+    pub fn with(rules: &Rules, chassis: &str) -> Self {
+        let model = Model::read(chassis);
         let number = |name, or| rules.tree.number(&model, name).map_or(or, |v| v as f32);
         let (grip, weight) = (number("grip", 1.0), number("weight", 30.0));
         let (base, push, drag, hop) = match model.part.as_str() {
@@ -118,8 +121,21 @@ fn why(ship: &Ship, no: &Refusal) -> String {
 }
 
 impl Game {
-    /// Write something on a player's card for a while.
+    /// The rows of an open menu.
+    pub fn rows(&self, i: usize, tab: Tab) -> Vec<Row> {
+        match (&self.ship, tab) {
+            (_, Tab::Radio) => self.radio(i),
+            (Some(ship), _) => menu::rows(&ship.rules, i, tab),
+            (None, _) => Vec::new(),
+        }
+    }
+
+    /// Write something on a player's card for a while. For a robot, on that of who steers it.
     pub fn note(&mut self, i: usize, text: impl Into<String>) {
+        let steers = |i| (0..MOST).find(|p| self.steers[*p] == Some(i));
+        let Some(i) = Some(i).filter(|i| *i < MOST).or_else(|| steers(i)) else {
+            return;
+        };
         self.notes[i] = (text.into(), READ);
     }
 
@@ -172,7 +188,6 @@ impl Game {
     }
 
     fn browse(&mut self, i: usize, player: &mut Player, does: Control, menu: Menu, own: Vec3) {
-        let Some(ship) = &mut self.ship else { return };
         let [across, up] = Self::steps(player, does.tilt, STEPS[0]);
         let tabs = Tab::ALL.len();
         let mut menu = menu;
@@ -180,7 +195,7 @@ impl Game {
             menu.tab = (menu.tab as i32 + across).rem_euclid(tabs as i32) as usize;
             menu.row = 0;
         }
-        let rows = menu::rows(&ship.rules, i, Tab::ALL[menu.tab]);
+        let rows = self.rows(i, Tab::ALL[menu.tab]);
         let count = rows.len().max(1);
         menu.row = (menu.row.min(count - 1) as i32 - up).rem_euclid(count as i32) as usize;
         self.last_menu[i] = menu;
@@ -193,8 +208,18 @@ impl Game {
             self.note(i, more);
             return;
         }
+        if let Act::Radio(order) = &row.act {
+            let steers = self.steers[i];
+            let told = self.order(i, order);
+            if self.steers[i] != steers {
+                player.panel = None;
+            }
+            self.note(i, told.unwrap_or_else(|why| why));
+            return;
+        }
+        let Some(ship) = &mut self.ship else { return };
         match &row.act {
-            Act::Nothing => {}
+            Act::Nothing | Act::Radio(_) => {}
             Act::Carry(model) => {
                 self.carries[i] = model.clone();
                 player.panel = Some(Panel::Cursor {
@@ -323,8 +348,15 @@ impl Game {
     }
 
     /// Dig on until it is empty, or the robot goes away. Whoever comes aboard unloads.
-    pub(crate) fn dig(&mut self, i: usize, player: &mut Player, marble: &Marble, does: Control) {
-        if marble.aboard.is_some() {
+    pub(crate) fn dig(
+        &mut self,
+        i: usize,
+        player: &mut Player,
+        marble: &Marble,
+        does: Control,
+        beside: bool,
+    ) {
+        if marble.aboard.is_some() || beside {
             self.unload(i);
         }
         let lode = self.lode_at(marble.place);
@@ -363,7 +395,7 @@ impl Game {
                 let n = ship.rules.has(robot, &material);
                 self.lodes[lode].left -= count;
                 self.note(i, format!("{name} {n}, carries {}", carried + count));
-                self.tell(What::Knocks, marble.place, Some(i));
+                self.tell(What::Knocks, marble.place, Some(i).filter(|i| *i < MOST));
             }
             Err(no) => {
                 player.digs = false;
@@ -424,13 +456,15 @@ impl Game {
         let in_air = ship.rules.here() == "sky";
         self.sinks = ship.rules.here() == "desert";
         // To begin again does not fill them.
-        if self.lodes.is_empty() {
+        let fresh = self.lodes.is_empty();
+        if fresh {
             self.lodes = lode::lodes(site, &ship.rules.found_here(), in_air);
         }
         for lode in self.lodes.iter().filter(|l| l.floats) {
             let middle = lode.place - Vec3::Y * lode::ROCK.y;
             self.rocks.push(self.sim.gate(middle, lode::ROCK));
         }
+        self.lay_rovers(fresh);
     }
 
     /// Let a drone rise or sink. Gives the push that holds it up.
@@ -820,12 +854,15 @@ mod tests {
         };
         set(&mut game, 0, 125.0);
         assert_eq!(count(&game, &mut views), 2);
-        assert_eq!((views.of(0), views.of(1)), (0, 1));
+        assert_eq!((views.of(&game, 0), views.of(&game, 1)), (0, 1));
         // Two that are near each other share one.
         set(&mut game, 1, 135.0);
         set(&mut game, 0, 125.0);
         assert_eq!(count(&game, &mut views), 2);
-        assert_eq!((views.of(0), views.of(1), views.of(2)), (0, 0, 1));
+        assert_eq!(
+            (views.of(&game, 0), views.of(&game, 1), views.of(&game, 2)),
+            (0, 0, 1)
+        );
         // On the way back there is no flicker at the border.
         set(&mut game, 0, 80.0);
         set(&mut game, 1, 80.0);
@@ -833,6 +870,61 @@ mod tests {
         go_aboard(&mut game, 0);
         go_aboard(&mut game, 1);
         assert_eq!(count(&game, &mut views), 1);
+    }
+
+    #[test]
+    fn a_hull_of_steel_lies_deeper_than_one_of_wood() {
+        let mut deep = [0.0; 2];
+        for (deep, of) in deep.iter_mut().zip(["planks", "steel"]) {
+            let mut game = afloat(1, true);
+            let ship = game.ship.as_mut().unwrap();
+            // The outer blocks of the floor, one for one.
+            let floor: Vec<_> = (ship.rules.parts())
+                .filter(|(_, m, c)| m.part == "hull" && c.at[1] <= 0)
+                .map(|(id, _, c)| (id, c.at))
+                .collect();
+            let mut changed = 0;
+            for (part, place) in floor {
+                if ship.rules.ask(0, &Ask::Detach { part }).is_ok() {
+                    let model = format!("hull@{of}");
+                    ship.rules.ask(0, &Ask::Attach { model, place }).unwrap();
+                    changed += 1;
+                }
+            }
+            assert!(changed > 10, "{changed}");
+            let build = ship.build();
+            game.sim.refit(build);
+            wait(&mut game, 8.0);
+            let up = game.ride().unwrap().turn * Vec3::Y;
+            assert!(up.y > 0.98, "{of}: {up}");
+            *deep = game.sim.sea.unwrap() - game.ride().unwrap().place.y;
+        }
+        println!("wood {} m, steel {} m", deep[0], deep[1]);
+        assert!(deep[1] > deep[0] + 0.05);
+    }
+
+    #[test]
+    fn the_camera_keeps_its_place_with_menus_open() {
+        let mut game = afloat(3, false);
+        let mut views = Views::new(&game, 1.6);
+        // One is low in the picture, where the menu will be.
+        let low = game.ride().unwrap().place + Vec3::new(0.0, 2.0, 40.0);
+        put(&mut game, 2, low);
+        (0..240).for_each(|_| views.follow(&game, 1.6, STEP));
+        press(&mut game, 1, MENU);
+        assert!(game.players[1].unwrap().panel.is_some());
+        let mut does = [NONE; MOST];
+        for i in 0..900 {
+            // One goes overboard, in all directions.
+            does[0].go = Vec2::from_angle(i as f32 / 60.0);
+            does[0].hop = i % 60 == 0;
+            game.step(&does);
+            views.follow(&game, 1.6, STEP);
+            for eye in &views.eyes {
+                let far = eye.place().distance(game.ride().unwrap().place);
+                assert!(far < 400.0, "{far} m away in step {i}");
+            }
+        }
     }
 
     #[test]

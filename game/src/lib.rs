@@ -12,6 +12,7 @@ pub mod menu;
 pub mod music;
 pub mod place;
 pub mod play;
+pub mod remote;
 pub mod ship;
 pub mod sim;
 pub mod soil;

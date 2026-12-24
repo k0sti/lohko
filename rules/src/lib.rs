@@ -8,6 +8,7 @@
 
 pub mod game;
 pub mod power;
+pub mod radio;
 pub mod states;
 pub mod store;
 pub mod tree;

@@ -5,7 +5,8 @@ use glam::{Vec2, Vec3};
 
 use crate::{
     crew::Panel,
-    play::{Game, MOST, Player},
+    play::{Game, Player},
+    remote::SEEN,
     view::{CARDS, Eye, Look, Who},
 };
 
@@ -19,6 +20,8 @@ const JOIN: f32 = 45.0;
 
 /// The part of the screen that open menus cover, from below.
 const MENUS: f32 = 0.5;
+
+const MOST_COVERED: f32 = 0.85;
 
 /// A part of the screen, from its lower left corner, each from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,7 +40,7 @@ impl Tile {
 pub struct Views {
     /// The one with the ship comes last.
     pub eyes: Vec<Eye>,
-    away: [bool; MOST],
+    away: [bool; SEEN],
 }
 
 /// Where the views are: up to three one over the other on the left, and the rest on the right.
@@ -62,7 +65,7 @@ impl Views {
     pub fn new(game: &Game, aspect: f32) -> Self {
         let mut views = Self {
             eyes: vec![Eye::new(game, aspect)],
-            away: [false; MOST],
+            away: [false; SEEN],
         };
         views.sort(game, aspect);
         views
@@ -73,29 +76,29 @@ impl Views {
         let first = self.eyes.last().expect("there is always one");
         Self {
             eyes: vec![first.moved(game, aspect)],
-            away: [false; MOST],
+            away: [false; SEEN],
         }
     }
 
     /// Those who are away, by the views that they share.
     fn groups(&mut self, game: &Game) -> Vec<Who> {
         let everyone = Who {
-            players: [true; MOST],
+            players: [true; SEEN],
             ship: true,
         };
         let Some(ride) = game.ride().filter(|_| game.ship.is_some()) else {
             return vec![everyone];
         };
-        let places: [Option<Vec3>; MOST] = std::array::from_fn(|i| game.marble(i).map(|m| m.place));
+        let places: [Option<Vec3>; SEEN] = std::array::from_fn(|i| game.body(i).map(|m| m.place));
         for (away, place) in self.away.iter_mut().zip(places) {
             let far = place.map_or(0.0, |p| p.distance(ride.place));
             *away = far > if *away { MERGE } else { SPLIT };
         }
         let mut groups: Vec<Who> = Vec::new();
-        for i in (0..MOST).filter(|i| self.away[*i]) {
+        for i in (0..SEEN).filter(|i| self.away[*i]) {
             // Whoever had a view together keeps it for longer.
             let near = |group: &&mut Who| {
-                (0..MOST).filter(|j| group.players[*j]).any(|j| {
+                (0..SEEN).filter(|j| group.players[*j]).any(|j| {
                     let shared = |e: &Eye| !e.who.ship && e.who.players[i] && e.who.players[j];
                     let reach = if self.eyes.iter().any(shared) {
                         PART
@@ -109,7 +112,7 @@ impl Views {
             match groups.iter_mut().find(near) {
                 Some(group) => group.players[i] = true,
                 None => {
-                    let mut players = [false; MOST];
+                    let mut players = [false; SEEN];
                     players[i] = true;
                     groups.push(Who {
                         players,
@@ -119,7 +122,7 @@ impl Views {
             }
         }
         let home = self.away.map(|a| !a);
-        let anyone = (0..MOST).any(|i| home[i] && places[i].is_some());
+        let anyone = (0..SEEN).any(|i| home[i] && places[i].is_some());
         if anyone || groups.is_empty() {
             groups.push(Who {
                 players: home,
@@ -140,7 +143,7 @@ impl Views {
         let tiles = tiles(groups.len());
         let old = std::mem::take(&mut self.eyes);
         for (who, tile) in groups.into_iter().zip(tiles) {
-            let shares = |e: &&Eye| (0..MOST).any(|i| who.players[i] && e.who.players[i]);
+            let shares = |e: &&Eye| (0..SEEN).any(|i| who.players[i] && e.who.players[i]);
             let same = old.iter().find(|e| e.who.ship == who.ship && shares(e));
             let like = same.or_else(|| old.iter().find(shares)).or(old.last());
             let aspect = aspect * tile.size.x / tile.size.y;
@@ -162,7 +165,8 @@ impl Views {
         let high = if open { MENUS } else { CARDS / 2.0 };
         for (eye, tile) in self.eyes.iter_mut().zip(tiles(count)) {
             let covered = (high - tile.corner.y).max(0.0) / tile.size.y;
-            eye.covered = (2.0 * covered).min(1.0);
+            // Something must be left, or no place is far enough to see all.
+            eye.covered = (2.0 * covered).min(MOST_COVERED);
             eye.follow(game, aspect * tile.size.x / tile.size.y, seconds);
         }
     }
@@ -173,7 +177,8 @@ impl Views {
     }
 
     /// The number of the view that a player is in.
-    pub fn of(&self, player: usize) -> usize {
+    pub fn of(&self, game: &Game, player: usize) -> usize {
+        let player = game.looks_at(player);
         let sees = |e: &Eye| e.who.players[player];
         self.eyes.iter().position(sees).unwrap_or(0)
     }
@@ -185,7 +190,7 @@ mod tests {
 
     #[test]
     fn tiles_fill_the_screen() {
-        for count in 1..=MOST {
+        for count in 1..=SEEN {
             let all = tiles(count);
             assert_eq!(all.len(), count);
             let area: f32 = all.iter().map(|t| t.size.x * t.size.y).sum();

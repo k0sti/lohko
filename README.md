@@ -162,6 +162,9 @@ everything from the start and saves nothing.
   `menu.rs` the rows of the menus, and `lode.rs` what lies in the land.
 - `split.rs` gives whoever is more than 110 m from the ship a view, and takes it back at 90 m.
   Nobody gets farther than 260 m, so that one land is enough for all views.
+- `remote.rs` has the robots that are steered by radio, relays, what a computer does while the
+  signal is lost, and robots of others whose links can be taken over. How far radio goes is in
+  `rules/src/radio.rs`.
 - The ship is saved in `~/.local/share/atom-game/ship.txt` every minute, after each voyage and
   at the end. What was dug is not: the heaps are full again when the game is opened.
 
@@ -176,6 +179,8 @@ everything from the start and saves nothing.
   something can never be reached is refused, with all reasons.
 - `world.json` and `world.rs`: where materials are and how hard, and the first ship.
 - `power.rs`: parts that touch are one network and share its power. Wires are such parts.
+- `tests/whole.rs` plays from the first ship to all technologies. Run it after changing
+  `tree.json` or `world.json`: it fails if a place needs what is only found there.
 - `game.rs`: `Game::ask` is all that a robot can do, `Game::step` lets time pass, and
   `weight` and `pushes` are for the physics.
 
