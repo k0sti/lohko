@@ -4,6 +4,8 @@
 pub mod app;
 pub mod bench;
 pub mod flow;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod gamepads;
 pub mod grow;
 pub mod landscape;
 pub mod pad;

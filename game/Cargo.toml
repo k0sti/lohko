@@ -1,0 +1,27 @@
+[package]
+name = "atom-game"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "A marble race for six gamepads on one screen, on a course that is an ATOM world"
+
+[dependencies]
+atom = { path = ".." }
+atom-demo = { path = "../demo" }
+atom-render = { path = "../render" }
+glam = "0.30"
+# As in vendor/holodeck-sim.
+rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+egui = "0.33"
+egui_glow = { version = "0.33", features = ["winit"] }
+glow = "0.16"
+glutin = "0.32"
+glutin-winit = "0.5"
+png = "0.18"
+winit = "0.30"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+evdev = "0.13"

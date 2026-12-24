@@ -117,6 +117,20 @@ Plug one in at any time; it works along with the keys while the window has focus
 gives its standard mapping. The native app reads them from `/dev/input` (`demo/src/gamepads.rs`),
 so only on Linux.
 
+## Marble race
+
+    just game               # up to 6 gamepads, native window
+    just game --bots 5      # with players that play by themselves
+
+`game/` is a race for up to six on one screen, after Marble Madness, native only. Press A on a
+gamepad to join and Menu to start; `just game --help` lists the rest. The camera follows from
+behind and always has all marbles in sight. Who falls, melts in lava or is more than 45 m behind
+the first comes back in the middle of the others. Black steel marbles push.
+
+`game/src/course.rs` has the course as a table of parts, and makes an octree of it: the marbles
+roll on the same surface that is drawn. `play.rs` has the rules, `view.rs` the camera and
+`hands.rs` the gamepads and keys.
+
 ## Debug panel
 
 Both shells have a panel for the huge scene (F1 hides the native one). It sets

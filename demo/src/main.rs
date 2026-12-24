@@ -13,8 +13,6 @@ mod cards;
 #[cfg(not(target_arch = "wasm32"))]
 mod forms;
 #[cfg(not(target_arch = "wasm32"))]
-mod gamepads;
-#[cfg(not(target_arch = "wasm32"))]
 mod guide;
 #[cfg(not(target_arch = "wasm32"))]
 mod panel;
@@ -35,6 +33,7 @@ mod native {
     use atom_demo::{
         app::{App, Mode, Settings},
         bench::{self, Measurement},
+        gamepads::Gamepads,
         grow::recipe::Recipe,
         now_ms,
         params::TABLE,
@@ -108,7 +107,6 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
 
     use crate::{
         forms,
-        gamepads::Gamepads,
         panel::{self, Panel},
     };
 

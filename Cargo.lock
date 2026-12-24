@@ -126,6 +126,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "atom-game"
+version = "0.1.0"
+dependencies = [
+ "atom",
+ "atom-demo",
+ "atom-render",
+ "egui",
+ "egui_glow",
+ "evdev",
+ "glam 0.30.10",
+ "glow",
+ "glutin",
+ "glutin-winit",
+ "png",
+ "rapier3d",
+ "winit",
+]
+
+[[package]]
 name = "atom-kota"
 version = "0.1.0"
 dependencies = [

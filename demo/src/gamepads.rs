@@ -1,10 +1,11 @@
-//! Gamepads for the native app, straight from the Linux kernel, so that nothing has to be
+//! Gamepads for native apps, straight from the Linux kernel, so that nothing has to be
 //! installed. Other systems have none here; the web page has them everywhere.
 
 #[cfg(target_os = "linux")]
 pub use linux::Gamepads;
 
 #[cfg(not(target_os = "linux"))]
+#[derive(Default)]
 pub struct Gamepads;
 
 #[cfg(not(target_os = "linux"))]
@@ -13,7 +14,11 @@ impl Gamepads {
         Self
     }
 
-    pub fn read(&mut self, _: &mut atom_demo::pad::Pads) {}
+    pub fn read(&mut self, _: &mut crate::pad::Pads) {}
+
+    pub fn each(&mut self) -> Vec<(u32, crate::pad::Pad)> {
+        Vec::new()
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -28,7 +33,7 @@ mod linux {
         time::Duration,
     };
 
-    use atom_demo::pad::{Pad, Pads, button};
+    use crate::pad::{Pad, Pads, button};
     use evdev::{AbsoluteAxisCode as Axis, Device, KeyCode as Key};
 
     /// Between looks for new gamepads.
@@ -39,7 +44,15 @@ mod linux {
 
     pub struct Gamepads {
         found: Receiver<Device>,
-        open: Vec<Device>,
+        /// With their numbers.
+        open: Vec<(u32, Device)>,
+        next: u32,
+    }
+
+    impl Default for Gamepads {
+        fn default() -> Self {
+            Self::new()
+        }
     }
 
     impl Gamepads {
@@ -50,20 +63,31 @@ mod linux {
             Self {
                 found,
                 open: Vec::new(),
+                next: 0,
             }
         }
 
         /// Give the state of all of them.
         pub fn read(&mut self, pads: &mut Pads) {
-            self.open.extend(self.found.try_iter());
-            self.open.retain(|device| match state(device) {
+            self.each().iter().for_each(|(_, pad)| pads.hear(pad));
+        }
+
+        /// The state of each, with a number that it keeps until it is unplugged.
+        pub fn each(&mut self) -> Vec<(u32, Pad)> {
+            for device in self.found.try_iter() {
+                self.open.push((self.next, device));
+                self.next += 1;
+            }
+            let mut pads = Vec::new();
+            self.open.retain(|(number, device)| match state(device) {
                 Ok(pad) => {
-                    pads.hear(&pad);
+                    pads.push((*number, pad));
                     true
                 }
                 // Unplugged.
                 Err(_) => false,
             });
+            pads
         }
     }
 
