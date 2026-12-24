@@ -23,8 +23,8 @@ use crate::{
     },
     scene::{BOULDER, LEAVES, WOOD},
     terrain::{
-        CHUNK_CELLS, CHUNK_LEVELS, Column, Ground, METRE, METRE_LOD, SEA, WORLD_METRES, cell_size,
-        metres,
+        CHUNK_CELLS, CHUNK_LEVELS, Column, Ground, METRE, METRE_LOD, SEA, SEA_METRES, WORLD_METRES,
+        cell_size, metres,
     },
 };
 
@@ -47,6 +47,8 @@ pub struct Land {
     /// All that is shown, if not the whole world.
     region: Option<Region>,
     columns: HashMap<(u8, u32, u32), Rc<Column>>,
+    /// Those with water, without it.
+    beds: HashMap<(u8, u32, u32), Rc<Column>>,
 }
 
 impl World {
@@ -66,6 +68,7 @@ impl World {
                 finest: METRE_LOD + params.whole(Param::Subdivisions) as u8 - CHUNK_LEVELS,
                 region: None,
                 columns: HashMap::new(),
+                beds: HashMap::new(),
             },
             stream: Stream::new(WORLD_METRES),
         }
@@ -131,9 +134,13 @@ impl Land {
         self.finest
     }
 
-    /// A chunk with its plants, whether it is shown or not. None if no surface is in it.
+    /// What stops things in a chunk, whether it is shown or not: no leaves, and the sea
+    /// floor instead of water. None if no surface is in it.
     pub fn near(&mut self, (lod, [x, y, z]): Key) -> Option<Mesh> {
-        let column = self.column(lod, x, z);
+        let mut column = self.column(lod, x, z);
+        if column.has_water() {
+            column = self.bed(lod, x, z);
+        }
         let size = cell_size(lod);
         let bottom = y as i32 * size;
         if !column.may_split(bottom, size) {
@@ -200,16 +207,44 @@ impl Land {
         }
         let column = self.columns.entry((lod, x, z));
         let (terrain, forest) = (&self.terrain, &mut self.forest);
-        column
-            .or_insert_with(|| {
-                let mut column = Column::new(terrain, lod, x, z);
-                if let Some(forest) = forest {
-                    column.grow(forest, terrain, lod);
-                }
-                Rc::new(column)
-            })
-            .clone()
+        let make = || grown(Column::new(terrain, lod, x, z), forest, terrain, lod);
+        column.or_insert_with(make).clone()
     }
+
+    /// The same column without its water.
+    fn bed(&mut self, lod: u8, x: u32, z: u32) -> Rc<Column> {
+        if self.beds.len() >= CACHED_COLUMNS {
+            self.beds.clear();
+        }
+        let column = self.beds.entry((lod, x, z));
+        let (terrain, forest) = (&self.terrain, &mut self.forest);
+        let make = || grown(Column::bed(terrain, lod, x, z), forest, terrain, lod);
+        column.or_insert_with(make).clone()
+    }
+
+    /// Height of the water's surface over a place in it, both in metres.
+    pub fn water(&mut self, place: DVec3) -> Option<f64> {
+        let inside = |v: f64| (0.0..WORLD_METRES).contains(&v);
+        if place.y >= SEA_METRES || !inside(place.x) || !inside(place.z) {
+            return None;
+        }
+        let at = [place.x, place.z].map(|v| (v * METRE as f64) as i32);
+        let [x, z] = at.map(|v| (v / cell_size(self.finest)) as u32);
+        let column = self.column(self.finest, x, z);
+        column.is_water(at).then_some(SEA_METRES)
+    }
+}
+
+fn grown(
+    mut column: Column,
+    forest: &mut Option<Forest>,
+    terrain: &Terrain,
+    lod: u8,
+) -> Rc<Column> {
+    if let Some(forest) = forest {
+        column.grow(forest, terrain, lod);
+    }
+    Rc::new(column)
 }
 
 impl Source for Land {

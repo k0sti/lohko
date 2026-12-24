@@ -7,7 +7,7 @@
 pub mod cells;
 pub mod models;
 
-use glam::{Vec2, Vec3};
+use glam::Vec2;
 
 use crate::{
     landscape::{Climate, hash, ramp32},
@@ -422,47 +422,6 @@ pub(crate) fn circle(t: f32) -> Vec2 {
         2 => -p,
         _ => Vec2::new(p.y, -p.x),
     }
-}
-
-pub(crate) fn icosahedron() -> [[Vec3; 3]; 20] {
-    const T: f32 = std::f32::consts::GOLDEN_RATIO;
-    let points = [
-        [-1., T, 0.],
-        [1., T, 0.],
-        [-1., -T, 0.],
-        [1., -T, 0.],
-        [0., -1., T],
-        [0., 1., T],
-        [0., -1., -T],
-        [0., 1., -T],
-        [T, 0., -1.],
-        [T, 0., 1.],
-        [-T, 0., -1.],
-        [-T, 0., 1.],
-    ];
-    [
-        [0, 11, 5],
-        [0, 5, 1],
-        [0, 1, 7],
-        [0, 7, 10],
-        [0, 10, 11],
-        [1, 5, 9],
-        [5, 11, 4],
-        [11, 10, 2],
-        [10, 7, 6],
-        [7, 1, 8],
-        [3, 9, 4],
-        [3, 4, 2],
-        [3, 2, 6],
-        [3, 6, 8],
-        [3, 8, 9],
-        [4, 9, 5],
-        [2, 4, 11],
-        [6, 2, 10],
-        [8, 6, 7],
-        [9, 8, 1],
-    ]
-    .map(|t: [usize; 3]| t.map(|i| Vec3::from_array(points[i]).normalize()))
 }
 
 struct Random(u32);

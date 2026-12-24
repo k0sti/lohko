@@ -17,8 +17,9 @@ use crate::{
     params::Params,
     plants::models::Forms,
     scene::{PALETTE, Scene},
-    solid::{Huge, nth},
+    solid::Huge,
     terrain::{Column, SEA_METRES},
+    things::Things,
     world::{Key, Sink, World},
 };
 
@@ -233,12 +234,14 @@ fn physics_heap() -> Measurement {
     let mut land = World::grown(&Params::default(), Some(&Forms::default())).land;
     let top = DVec3::new(x, land.terrain.floor(x, 1e7, z).max(SEA_METRES), z);
     let mut ground = Huge { land: &mut land };
+    let things = Things::default();
     let mut fall = || {
         let mut physics = Physics::new(top);
         for i in 0..HEAP {
             let by = |k: usize| ((i * k % 11) as f64 - 5.0) * 0.16;
             let place = top + DVec3::new(by(3), 1.0 + i as f64 * 0.45, by(7));
-            physics.throw(nth(i), place, Vec3::ZERO);
+            let (kind, shape) = things.nth(i);
+            physics.throw(kind, shape, place, Vec3::ZERO);
         }
         for _ in 0..120 {
             physics.step(&mut ground, Vec3::ZERO);

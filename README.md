@@ -285,7 +285,14 @@ to `vendor/holodeck-sim`, as its repository is private: see `PROVENANCE.md` ther
 `just vendor-sim`.
 
 - `Ground` gives what is solid in a chunk: `demo/src/solid.rs` takes the surface of the
-  finest chunks, made without leaves. Trees and rocks are in it. Water is solid.
+  finest chunks, made without leaves, and with the sea floor instead of water. Trees and
+  rocks are in it.
+- What is thrown is made of cells: `demo/src/things.rs` makes each kind as a small octree
+  with cells of 1/16 m, in the materials of the ground. Its weight is that of its cells. What
+  others bump into is a ball or a smooth hull if it has no hollows, or else boxes.
+- A material is solid, liquid or passable (`scene::state`). Things sink into water, slowed,
+  and one swims in it. Lava is still as hard as rock, as nothing says how deep it is. In
+  worlds from files all is solid, as they do not tell water from glass.
 - Only chunks around what moves are solid. They are made when something comes near, on
   the thread that draws, and let go when nothing is there.
 - The simulation counts in `f32` around an origin that moves along, 512 m at a time.

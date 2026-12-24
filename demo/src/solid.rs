@@ -1,21 +1,18 @@
-//! What is solid in the demo's worlds, for [`atom_physics`], and the look of what is
-//! thrown into them.
+//! What is solid and liquid in the demo's worlds, for [`atom_physics`].
 
-use atom_physics::{Ground, Loose, Shape, Solid};
+use atom_physics::{Ground, Solid};
 use atom_render::{
     chunk::Mesher,
-    mesh::{Mesh, Vertex},
+    mesh::Mesh,
     stored::Stored,
     stream::{Key, Source, lod_size},
 };
-use glam::{Vec3, Vec3Swizzles};
+use glam::DVec3;
 
-use crate::{
-    plants::{self, circle},
-    world::Land,
-};
+use crate::world::Land;
 
-/// The huge world at its finest: what is drawn near the camera, but not leaves.
+/// The huge world at its finest: what is drawn near the camera, but not
+/// leaves, and the sea floor instead of water.
 pub struct Huge<'a> {
     pub land: &'a mut Land,
 }
@@ -52,6 +49,10 @@ impl Ground for Huge<'_> {
             triangles: surface(&mesh, self.size()),
         })
     }
+
+    fn liquid(&mut self, place: DVec3) -> Option<f64> {
+        self.land.water(place)
+    }
 }
 
 impl Ground for File<'_> {
@@ -66,95 +67,4 @@ impl Ground for File<'_> {
             triangles: surface(&mesh, self.size()),
         })
     }
-}
-
-/// What is thrown, one after another.
-pub fn nth(n: usize) -> Shape {
-    // Sizes differ a little.
-    let size = 0.8 + 0.1 * (n * 7 % 5) as f32;
-    match n % 3 {
-        0 => Shape::Box([0.4 * size, 0.3 * size, 0.3 * size]),
-        1 => Shape::Ball(0.35 * size),
-        _ => Shape::Post(0.45 * size, 0.27 * size),
-    }
-}
-
-const COLORS: [[f32; 3]; 6] = [
-    [214.0, 92.0, 66.0],
-    [236.0, 178.0, 62.0],
-    [92.0, 156.0, 206.0],
-    [232.0, 226.0, 212.0],
-    [142.0, 104.0, 176.0],
-    [96.0, 172.0, 122.0],
-];
-
-/// Triangles of something loose, with its middle at `at`.
-pub fn draw(thing: &Loose, at: Vec3, into: &mut Vec<Vertex>) {
-    let color = COLORS[thing.number * 5 % 6];
-    let [x, y, z, w] = thing.turn;
-    let axis = Vec3::new(x, y, z);
-    let turned = |v: Vec3| {
-        let t = 2.0 * axis.cross(v);
-        v + w * t + axis.cross(t)
-    };
-    // Two tones show how it turns.
-    let mut face = |points: [Vec3; 3], out: [Vec3; 3], dark: bool| {
-        let [a, b, c] = points;
-        let ahead = (b - a).cross(c - a).dot(out[0] + out[1] + out[2]) > 0.0;
-        let order = if ahead { [0, 1, 2] } else { [0, 2, 1] };
-        let [r, g, b] = color.map(|c| (c * if dark { 0.72 } else { 1.0 }) as u8);
-        into.extend(order.map(|i| {
-            let normal = turned(out[i].normalize_or(Vec3::Y)) * 127.0;
-            Vertex {
-                position: (at + turned(points[i])).to_array(),
-                normal: [normal.x as i8, normal.y as i8, normal.z as i8, 0],
-                color: [r, g, b, 255],
-            }
-        }));
-    };
-    match thing.shape {
-        Shape::Box(half) => {
-            let half = Vec3::from_array(*half);
-            for side in 0..6 {
-                let out = Vec3::from_array(patch_axis(side));
-                let (u, v) = (out.yzx().abs(), out.zxy().abs());
-                let corner = |a: f32, b: f32| (out + u * a + v * b) * half;
-                let [a, b, c, d] =
-                    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(a, b)| corner(a, b));
-                face([a, b, c], [out; 3], side < 2);
-                face([a, c, d], [out; 3], side < 2);
-            }
-        }
-        Shape::Ball(radius) => {
-            for (i, [a, b, c]) in plants::icosahedron().into_iter().enumerate() {
-                let [d, e, f] = [a + b, b + c, c + a].map(|p| p.normalize());
-                for t in [[a, d, f], [d, b, e], [f, e, c], [d, e, f]] {
-                    face(t.map(|p| p * *radius), t, i % 2 == 0);
-                }
-            }
-        }
-        Shape::Post(half, radius) => {
-            const SIDES: usize = 12;
-            let around = |i: usize| {
-                let p = circle(i as f32 / SIDES as f32);
-                Vec3::new(p.x, 0.0, p.y)
-            };
-            let up = Vec3::Y * *half;
-            for i in 0..SIDES {
-                let (p, q) = (around(i), around(i + 1));
-                let [a, b] = [p, q].map(|p| p * *radius);
-                face([a - up, b - up, b + up], [p, q, q], i % 6 < 3);
-                face([a - up, b + up, a + up], [p, q, p], i % 6 < 3);
-                for up in [up, -up] {
-                    face([up, a + up, b + up], [up; 3], true);
-                }
-            }
-        }
-    }
-}
-
-fn patch_axis(side: usize) -> [f32; 3] {
-    let mut axis = [0.0; 3];
-    axis[side / 2] = if side % 2 == 1 { 1.0 } else { -1.0 };
-    axis
 }

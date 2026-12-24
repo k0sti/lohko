@@ -7,6 +7,7 @@
 //! runs around an origin that follows what it is about.
 
 mod bodies;
+mod shape;
 
 use std::{
     cell::RefCell,
@@ -17,7 +18,8 @@ use std::{
 use glam::{DVec3, Vec3};
 use holodeck_sim::{EntityId, Inputs, Registry, World};
 
-use bodies::{Bodies, NAME, Order};
+use bodies::{Bodies, NAME, Order, Wet};
+pub use shape::{Piece, Shape, Weight};
 
 /// Height of a walker's eyes over the feet, in metres.
 pub const EYE: f64 = 1.7;
@@ -49,6 +51,11 @@ pub trait Ground {
     /// What is solid in a chunk, by its place in the grid of chunks from the world's
     /// origin. None if there is nothing. Positions are in metres from its low corner.
     fn load(&mut self, chunk: [i32; 3]) -> Option<Solid>;
+
+    /// If a place is in a liquid, the height of its surface above there.
+    fn liquid(&mut self, _place: DVec3) -> Option<f64> {
+        None
+    }
 }
 
 /// What is solid in a chunk.
@@ -58,22 +65,11 @@ pub struct Solid {
     pub triangles: Vec<[[f32; 3]; 3]>,
 }
 
-/// In metres, around the middle.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Shape {
-    /// Half of its sides.
-    Box([f32; 3]),
-    Ball(f32),
-    /// Upright: half of its height, and its radius.
-    Post(f32, f32),
-}
-
 /// Where something loose is, for drawing.
 #[derive(Clone, Copy, Debug)]
-pub struct Loose<'a> {
-    /// How many were thrown before it.
-    pub number: usize,
-    pub shape: &'a Shape,
+pub struct Loose {
+    /// What the caller said it is.
+    pub what: usize,
     pub position: DVec3,
     /// A quaternion: x, y, z and w.
     pub turn: [f32; 4],
@@ -83,21 +79,22 @@ pub struct Physics {
     world: World,
     /// What the next body is, for the system to pick up.
     order: Rc<RefCell<Option<Order>>>,
+    /// What is in a liquid in the next step.
+    wet: Wet,
     origin: DVec3,
     /// Bodies of each chunk that is solid now.
     chunks: BTreeMap<[i32; 3], Vec<EntityId>>,
-    /// What is loose with its number, the oldest first.
-    loose: BTreeMap<EntityId, (Shape, usize)>,
-    thrown: usize,
+    /// What is loose and what it is to the caller, the oldest first.
+    loose: BTreeMap<EntityId, (Rc<Shape>, usize)>,
     walker: Option<EntityId>,
     next: EntityId,
     /// Seconds that are not simulated yet.
     late: f64,
 }
 
-fn new_world(order: &Rc<RefCell<Option<Order>>>) -> World {
+fn new_world(order: &Rc<RefCell<Option<Order>>>, wet: &Wet) -> World {
     let mut world = World::new(RATE, &[], &Registry::default()).expect("a rate over 0");
-    let bodies = Bodies::new(order.clone());
+    let bodies = Bodies::new(order.clone(), wet.clone());
     world
         .add_system(Box::new(bodies))
         .expect("the only system there is");
@@ -107,22 +104,23 @@ fn new_world(order: &Rc<RefCell<Option<Order>>>) -> World {
 impl Physics {
     /// Nothing yet, around a place.
     pub fn new(place: DVec3) -> Self {
-        let order = Rc::default();
+        let (order, wet) = (Rc::default(), Wet::default());
         Self {
-            world: new_world(&order),
+            world: new_world(&order, &wet),
             order,
+            wet,
             origin: round(place),
             chunks: BTreeMap::new(),
             loose: BTreeMap::new(),
-            thrown: 0,
             walker: None,
             next: 0,
             late: 0.0,
         }
     }
 
-    /// Let something go at a place, with a speed in metres per second.
-    pub fn throw(&mut self, shape: Shape, place: DVec3, speed: Vec3) {
+    /// Let something go at a place, with a speed in metres per second. `what` comes back in
+    /// [`Loose`].
+    pub fn throw(&mut self, what: usize, shape: &Rc<Shape>, place: DVec3, speed: Vec3) {
         if self.loose.is_empty() && self.walker.is_none() {
             self.move_origin(round(place));
         }
@@ -139,8 +137,7 @@ impl Physics {
             spin: [0.0; 3],
         });
         if let Some(id) = id {
-            self.loose.insert(id, (shape, self.thrown));
-            self.thrown += 1;
+            self.loose.insert(id, (shape.clone(), what));
         }
     }
 
@@ -202,6 +199,7 @@ impl Physics {
             let place = self.origin + DVec3::from_array(place.map(f64::from));
             self.solidify(ground, place, Vec3::from_array(speed), reach);
         }
+        self.soak(ground);
         // Not in each step, as nothing depends on it.
         if self.world.tick().is_multiple_of(RATE as u64) {
             self.let_go(ground.size());
@@ -215,6 +213,19 @@ impl Physics {
         }
         let wishes = self.walker.map(|id| (id, wish.to_array().to_vec()));
         self.world.step(wishes.into_iter().collect::<Inputs>());
+    }
+
+    /// Find out what is in a liquid.
+    fn soak(&mut self, ground: &mut dyn Ground) {
+        let lowest: Vec<_> = self.bodies().lowest().collect();
+        let mut wet = self.wet.borrow_mut();
+        wet.clear();
+        for (id, place) in lowest {
+            let place = self.origin + DVec3::from_array(place.map(f64::from));
+            if let Some(top) = ground.liquid(place) {
+                wet.insert(id, (top - self.origin.y) as f32);
+            }
+        }
     }
 
     /// Forget the ground, as it has changed. It becomes solid again where it is needed.
@@ -236,12 +247,11 @@ impl Physics {
     }
 
     /// All that is loose, the oldest first.
-    pub fn loose(&self) -> impl Iterator<Item = Loose<'_>> {
-        self.loose.iter().filter_map(|(&id, (shape, number))| {
+    pub fn loose(&self) -> impl Iterator<Item = Loose> {
+        self.loose.iter().filter_map(|(&id, &(_, what))| {
             let (at, turn) = self.bodies().pose(id, self.part())?;
             Some(Loose {
-                number: *number,
-                shape,
+                what,
                 position: self.origin + DVec3::from_array(at.map(f64::from)),
                 turn,
             })
@@ -373,7 +383,7 @@ impl Physics {
     fn move_origin(&mut self, origin: DVec3) {
         self.origin = origin;
         self.chunks.clear();
-        self.world = new_world(&self.order);
+        self.world = new_world(&self.order, &self.wet);
     }
 }
 

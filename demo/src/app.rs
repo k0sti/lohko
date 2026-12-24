@@ -15,16 +15,18 @@ use crate::{
     },
     landscape::START,
     mesh::View,
+    models::Loose,
     now_ms,
     pad::Pads,
     params::{Biome, Params, length},
     plants::models::{Forms, Models},
     render::{Chunks, Drawn, Pass, Renderer},
     scene::{PALETTE, Scene},
-    solid::{self, File, Huge},
+    solid::{File, Huge},
     stored::Stored,
     stream::Stream,
     terrain::{SEA_METRES, WORLD_METRES},
+    things::{self, Things},
     world::World,
 };
 
@@ -181,7 +183,8 @@ pub struct App {
     pub pads: Pads,
     /// What falls, rolls and walks.
     physics: Physics,
-    /// How many things were thrown.
+    /// What can be thrown, and how many were.
+    things: Things,
     thrown: usize,
     /// Where the walker last stood.
     firm: DVec3,
@@ -212,6 +215,7 @@ impl App {
             },
             pads: Pads::default(),
             physics: Physics::new(DVec3::ZERO),
+            things: Things::default(),
             thrown: 0,
             firm: DVec3::ZERO,
             around: AROUND,
@@ -230,6 +234,8 @@ impl App {
         if settings.mode == Mode::Walk {
             app.look(START[0], START[1], 0.0, app.fly.yaw, app.fly.pitch);
         }
+        app.renderer
+            .set_things(things::library(app.settings.smooth));
         app.build_scene();
         Ok(app)
     }
@@ -260,6 +266,9 @@ impl App {
         }
         if old != new {
             self.meshed_eye = None;
+        }
+        if old.smooth != new.smooth {
+            self.renderer.set_things(things::library(new.smooth));
         }
         if old.forms != new.forms {
             self.models.want(&new.forms);
@@ -604,7 +613,6 @@ impl App {
         if !self.huge() {
             return false;
         }
-        let shape = solid::nth(self.thrown);
         let (place, speed) = if self.mode() == Mode::Cube {
             // Around the middle, each at another place.
             let by = |k: usize| ((self.thrown * k % 17) as f64 - 8.0) * 0.4;
@@ -619,8 +627,9 @@ impl App {
             let place = self.fly.position + (ahead * 1.2).as_dvec3();
             (place, ahead * THROW + Vec3::Y * 2.0)
         };
+        let (kind, shape) = self.things.nth(self.thrown);
+        self.physics.throw(kind, shape, place, speed);
         self.thrown += 1;
-        self.physics.throw(shape, place, speed);
         true
     }
 
@@ -633,7 +642,8 @@ impl App {
         for i in 0..count {
             let by = |k: usize| ((i * k % 11) as f64 - 5.0) * 0.16;
             let place = middle + DVec3::new(by(3), i as f64 * 0.45, by(7));
-            self.physics.throw(solid::nth(i), place, Vec3::ZERO);
+            let (kind, shape) = self.things.nth(i);
+            self.physics.throw(kind, shape, place, Vec3::ZERO);
         }
         self.thrown = count;
         for _ in 0..(seconds * atom_physics::RATE as f64) as u32 {
@@ -670,11 +680,13 @@ impl App {
         let (low, size) = self.world.shown();
         let cut = self.mode() == Mode::Cube;
         let inside = |p: DVec3| !cut || (p.clamp(low, low + size) == p);
-        let mut triangles = Vec::new();
-        for thing in self.physics.loose().filter(|t| inside(t.position)) {
-            solid::draw(&thing, (thing.position - around).as_vec3(), &mut triangles);
-        }
-        self.renderer.set_loose(&triangles, around);
+        let things = self.physics.loose().filter(|t| inside(t.position));
+        let things = things.map(|t| Loose {
+            model: t.what,
+            middle: (t.position - around).as_vec3().to_array(),
+            turn: t.turn,
+        });
+        self.renderer.set_loose(&things.collect::<Vec<_>>(), around);
     }
 
     /// Move the flying camera, keeping it inside the world and above ground.

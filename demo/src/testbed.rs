@@ -234,7 +234,7 @@ pub const SCREENS: &[Screen] = &[
     Screen {
         title: "Ways to see it",
         text: "The huge world can be flown over, walked on, or seen as a cube cut out of it. M goes from one to the next, and the panel has them too.\n\
-            On foot, WASD walks, Shift runs and Space jumps. Too steep ground and trunks stop you. Water carries you.\n\
+            On foot, WASD walks, Shift runs and Space jumps. Too steep ground and trunks stop you. In water you swim.\n\
             A cube has a side of 32 m to the whole world. A drag turns it, the wheel zooms and WASD moves the cube. Its cut sides show soil, rock and water. \
             Only what is in it is made, so it is a quick way to try the parameters.",
         views: &[
@@ -254,7 +254,9 @@ pub const SCREENS: &[Screen] = &[
         title: "Things that fall",
         text: "B throws a crate, a ball or a barrel, and X takes them all away. In the cube view they drop from above. On foot you push them, and can stand on them.\n\
             Holodeck's simulation moves them, 60 steps a second, the same on every machine. The world stays an octree: only the surface of the finest chunks near what moves is made solid, trees and rocks included, and let go again. \
-            Leaves are not solid, and water is as hard as ground.\n\
+            Leaves are not solid.\n\
+            Each thing is an octree of its own, with cells of 1/16 m. They have materials like those of the ground, and tell how heavy it is and what shape others bump into.\n\
+            Water slows what falls in, and things sink to the sea floor. One swims at the surface, at half the speed.\n\
             The simulation counts from a place near you, which moves along, so it is as exact anywhere in the 4,194 km.",
         views: &[
             ("A heap on the ground", "size=1 mode=walk things=40 look=2193000,2152000,0,0,-0.2"),
@@ -265,7 +267,10 @@ pub const SCREENS: &[Screen] = &[
             check("Things land the same natively and in a browser.", bodies::same),
             check("Crates stay stacked, and balls roll over the edges of chunks.", bodies::stacks),
             check("Nothing falls through the ground, however fast.", bodies::falling),
+            check("Whatever is thrown on level ground comes to rest.", bodies::resting),
             check("Things land in worlds from files.", bodies::files),
+            check("Weight and shape follow from the cells, hollows included.", bodies::cells),
+            check("Things sink to the sea floor, and one swims.", bodies::water),
             check("Trees stop those who walk, unless there are none.", bodies::trunks),
             check("One pushes crates and stands on them, and walls stop one.", bodies::pushing),
             check("Going far changes nothing, and keeps only the ground nearby.", bodies::far),

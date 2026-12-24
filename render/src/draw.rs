@@ -7,7 +7,7 @@ use glow::HasContext;
 
 use crate::{
     mesh::{Mesh, Plant, Vertex, lod_color},
-    models::{Library, Plants},
+    models::{Library, Loose, Plants, Things},
     patch::{self, CHUNK_CELLS, Patch, STEPS},
     stream::{Key, Sink, lod_size},
 };
@@ -115,6 +115,14 @@ layout(location = 4) in vec4 shape; // width, height, cosine and sine
 layout(location = 5) in vec4 leaves;
 vec3 turned(vec3 v) { return vec3(shape.z * v.x - shape.w * v.z, v.y, shape.w * v.x + shape.z * v.z); }
 #endif
+#ifdef THINGS
+layout(location = 3) in vec3 middle;
+layout(location = 4) in vec4 turn; // a quaternion
+vec3 turned(vec3 v) {
+    vec3 t = 2.0 * cross(turn.xyz, v);
+    return v + turn.w * t + cross(turn.xyz, t);
+}
+#endif
 uniform mat4 view_projection;
 uniform vec4 placement; // origin and scale
 uniform vec4 tint; // colour and strength
@@ -136,6 +144,10 @@ void main() {
     vec3 world = foot + turned(position * shape.xyx);
     vec3 n = turned(normal.xyz);
     vec3 base = color.rgb * mix(vec3(1.0), leaves.rgb, color.a);
+#elif defined(THINGS)
+    vec3 world = placement.xyz + middle + turned(position);
+    vec3 n = turned(normal.xyz);
+    vec3 base = color.rgb;
 #else
     vec3 world = placement.xyz + position * placement.w;
     vec3 n = normal.xyz;
@@ -175,12 +187,12 @@ void main() {
 pub(crate) struct Program {
     program: glow::Program,
     view_projection: Option<glow::UniformLocation>,
-    placement: Option<glow::UniformLocation>,
+    pub(crate) placement: Option<glow::UniformLocation>,
     tint: Option<glow::UniformLocation>,
     fog: Option<glow::UniformLocation>,
     log_depth: Option<glow::UniformLocation>,
     edges: Option<glow::UniformLocation>,
-    /// Only of patches, as the next.
+    /// Only of patches, as the next two.
     smoothness: Option<glow::UniformLocation>,
     shift: Option<glow::UniformLocation>,
     clear: Option<glow::UniformLocation>,
@@ -256,10 +268,9 @@ pub struct Renderer {
     lines: (glow::VertexArray, glow::Buffer),
     index_count: i32,
     line_count: i32,
-    /// Triangles that move, drawn among the chunks, around a place.
-    loose: (glow::VertexArray, glow::Buffer),
-    loose_count: i32,
-    loose_around: DVec3,
+    /// What moves, drawn among the chunks, around a place.
+    things: Things,
+    things_around: DVec3,
     offscreen: Option<Offscreen>,
 }
 
@@ -383,7 +394,7 @@ impl Renderer {
             let indices = gl.create_buffer()?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
             let lines = vertex_array(&gl)?;
-            let loose = vertex_array(&gl)?;
+            let things = Things::new(&gl, &format!("{header}#define THINGS\n"))?;
             gl.bind_vertex_array(None);
             Ok(Self {
                 chunks: HashMap::new(),
@@ -396,9 +407,8 @@ impl Renderer {
                 lines,
                 index_count: 0,
                 line_count: 0,
-                loose,
-                loose_count: 0,
-                loose_around: DVec3::ZERO,
+                things,
+                things_around: DVec3::ZERO,
                 offscreen: None,
             })
         }
@@ -416,6 +426,12 @@ impl Renderer {
     pub fn set_models(&mut self, library: Library) {
         // SAFETY: the context is current.
         unsafe { self.plants.upload(&self.gl, library) }
+    }
+
+    /// Use these models for things, in metres from their middles.
+    pub fn set_things(&mut self, library: Library) {
+        // SAFETY: the context is current.
+        unsafe { self.things.upload(&self.gl, library) }
     }
 
     /// Bytes of chunks on the GPU.
@@ -452,21 +468,12 @@ impl Renderer {
         self.line_count = mesh.lines.len() as i32;
     }
 
-    /// Draw these triangles with chunks from now on, in metres from a place that should be
+    /// Draw these things with chunks from now on, in metres from a place that should be
     /// near them.
-    pub fn set_loose(&mut self, triangles: &[Vertex], around: DVec3) {
-        self.loose_around = around;
-        if triangles.is_empty() && self.loose_count == 0 {
-            return;
-        }
-        self.loose_count = triangles.len() as i32;
-        let gl = &self.gl;
-        // SAFETY: the slice outlives the call, which copies it.
-        unsafe {
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.loose.1));
-            let bytes = bytemuck::cast_slice(triangles);
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
-        }
+    pub fn set_loose(&mut self, things: &[Loose], around: DVec3) {
+        self.things_around = around;
+        // SAFETY: the context is current.
+        unsafe { self.things.place(&self.gl, things) }
     }
 
     /// Draw to the bound framebuffer. Uncovered pixels get `alpha`.
@@ -608,17 +615,11 @@ impl Renderer {
             drawn.triangles += plants.triangles;
             drawn.plants = plants.plants;
         }
-        if self.loose_count > 0 {
-            let [x, y, z] = (self.loose_around - base).as_vec3().to_array();
-            // SAFETY: the count matches the uploaded buffer.
-            unsafe {
-                self.program
-                    .start(gl, matrix, Some((chunks.size, chunks.haze)));
-                gl.uniform_4_f32(self.program.placement.as_ref(), x, y, z, 1.0);
-                gl.bind_vertex_array(Some(self.loose.0));
-                gl.draw_arrays(glow::TRIANGLES, 0, self.loose_count);
-            }
-            drawn.triangles += self.loose_count as usize / 3;
+        if !self.things.is_empty() {
+            let around = (self.things_around - base).as_vec3();
+            // SAFETY: the context is current.
+            let space = (chunks.size, chunks.haze);
+            drawn.triangles += unsafe { self.things.draw(gl, matrix, space, around) };
         }
         placed.retain(|(buffers, ..)| buffers.patches.is_some_and(|(_, _, counts)| counts[8] > 0));
         if placed.is_empty() {
