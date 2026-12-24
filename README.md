@@ -149,6 +149,24 @@ is drawn. `play.rs` has the rules, `view.rs` the camera and
 `hands.rs` the gamepads and keys. There are no sound files: `synth.rs` computes all sounds and
 `sound.rs` mixes them. `--wav FILE` writes what a race of bots sounds like.
 
+## Rules of the home ship
+
+`rules/` has what the game of the home ship knows, without physics or pictures. The marble
+race does not use it yet.
+
+- `store.rs`: things with typed properties. All changes are listed, for the screen, for
+  others over a network, and to take back what was refused.
+- `states.rs`: states of a thing, kept in the store. A type says which events lead where.
+- `tree.json` and `tree.rs`: materials, recipes, parts and technologies. A tree in which
+  something can never be reached is refused, with all reasons.
+- `world.json` and `world.rs`: where materials are and how hard, and the first ship.
+- `power.rs`: parts that touch are one network and share its power. Wires are such parts.
+- `game.rs`: `Game::ask` is all that a robot can do, `Game::step` lets time pass, and
+  `weight` and `pushes` are for the physics.
+
+    cargo test -p atom-rules
+    cargo run -p atom-rules --example check rules/tree.json rules/world.json
+
 ## Debug panel
 
 Both shells have a panel for the huge scene (F1 hides the native one). It sets

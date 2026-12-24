@@ -1,0 +1,2398 @@
+{
+ "materials": {
+  "wood": {
+   "name": "Wood",
+   "tier": 1,
+   "found": true,
+   "weight": 600,
+   "strength": 1,
+   "conducts": false,
+   "note": "Trees. Hull, and fuel for the kiln."
+  },
+  "stone": {
+   "name": "Stone",
+   "tier": 1,
+   "found": true,
+   "weight": 2600,
+   "strength": 2,
+   "conducts": false,
+   "note": "Any plain rock. Kiln, furnace, concrete."
+  },
+  "sand": {
+   "name": "Sand",
+   "tier": 1,
+   "found": true,
+   "weight": 1600,
+   "strength": 0.1,
+   "conducts": false,
+   "note": "Glass, concrete, and later silicon."
+  },
+  "clay": {
+   "name": "Clay",
+   "tier": 1,
+   "found": true,
+   "weight": 1800,
+   "strength": 0.2,
+   "conducts": false,
+   "note": "River banks and pools. Kiln and brick."
+  },
+  "ice": {
+   "name": "Ice",
+   "tier": 1,
+   "found": true,
+   "weight": 917,
+   "strength": 0.3,
+   "conducts": false,
+   "note": "Snowy heights and cold shores. Water for batteries and concrete, cold for the superconductor."
+  },
+  "copper-ore": {
+   "name": "Copper ore",
+   "tier": 1,
+   "found": true,
+   "weight": 4000,
+   "strength": 1.5,
+   "conducts": false,
+   "note": "Green veins in bare rock."
+  },
+  "iron-ore": {
+   "name": "Iron ore",
+   "tier": 1,
+   "found": true,
+   "weight": 4500,
+   "strength": 1.5,
+   "conducts": false,
+   "note": "Rust-red veins in bare rock."
+  },
+  "planks": {
+   "name": "Planks",
+   "tier": 1,
+   "found": false,
+   "weight": 600,
+   "strength": 1,
+   "conducts": false,
+   "note": "Sawn wood."
+  },
+  "brick": {
+   "name": "Brick",
+   "tier": 1,
+   "found": false,
+   "weight": 1900,
+   "strength": 2,
+   "conducts": false,
+   "note": "Stands heat: furnace and vacuum chamber."
+  },
+  "copper": {
+   "name": "Copper",
+   "tier": 1,
+   "found": false,
+   "weight": 8900,
+   "strength": 2,
+   "conducts": true,
+   "note": "Carries power. Wires, coils, batteries."
+  },
+  "iron": {
+   "name": "Iron",
+   "tier": 1,
+   "found": false,
+   "weight": 7800,
+   "strength": 4,
+   "conducts": true,
+   "note": "First metal for tools."
+  },
+  "coal": {
+   "name": "Coal",
+   "tier": 2,
+   "found": true,
+   "weight": 1300,
+   "strength": 0.5,
+   "conducts": false,
+   "note": "Black seams. Heat for the furnace, and carbon for steel."
+  },
+  "limestone": {
+   "name": "Limestone",
+   "tier": 2,
+   "found": true,
+   "weight": 2500,
+   "strength": 1.5,
+   "conducts": false,
+   "note": "Pale cliffs. Glass and concrete."
+  },
+  "tin-ore": {
+   "name": "Tin ore",
+   "tier": 2,
+   "found": true,
+   "weight": 5000,
+   "strength": 1.5,
+   "conducts": false,
+   "note": "Turns copper into bronze."
+  },
+  "zinc-ore": {
+   "name": "Zinc ore",
+   "tier": 2,
+   "found": true,
+   "weight": 4000,
+   "strength": 1.5,
+   "conducts": false,
+   "note": "Hardens rubber; senses light."
+  },
+  "tree-sap": {
+   "name": "Tree sap",
+   "tier": 2,
+   "found": true,
+   "weight": 950,
+   "strength": 0.1,
+   "conducts": false,
+   "note": "Tapped from jungle trees. Rubber."
+  },
+  "steel": {
+   "name": "Steel",
+   "tier": 2,
+   "found": false,
+   "weight": 7850,
+   "strength": 8,
+   "conducts": true,
+   "note": "Strong and heavy."
+  },
+  "glass": {
+   "name": "Glass",
+   "tier": 2,
+   "found": false,
+   "weight": 2500,
+   "strength": 1,
+   "conducts": false,
+   "note": "See-through."
+  },
+  "concrete": {
+   "name": "Concrete",
+   "tier": 2,
+   "found": false,
+   "weight": 2400,
+   "strength": 3,
+   "conducts": false,
+   "note": "Foundations and the arc furnace."
+  },
+  "bronze": {
+   "name": "Bronze",
+   "tier": 2,
+   "found": false,
+   "weight": 8700,
+   "strength": 4,
+   "conducts": true,
+   "note": "Does not rust in the sea: propellers and hinges."
+  },
+  "rubber": {
+   "name": "Rubber",
+   "tier": 2,
+   "found": false,
+   "weight": 1100,
+   "strength": 0.5,
+   "conducts": false,
+   "note": "Grip and seals."
+  },
+  "gold-ore": {
+   "name": "Gold ore",
+   "tier": 3,
+   "found": true,
+   "weight": 3500,
+   "strength": 1.5,
+   "conducts": false,
+   "note": "Bright veins in red rock."
+  },
+  "oil": {
+   "name": "Oil",
+   "tier": 3,
+   "found": true,
+   "weight": 870,
+   "strength": 0.1,
+   "conducts": false,
+   "note": "Under the sand. Needs a pump, not a drill."
+  },
+  "silicon": {
+   "name": "Silicon",
+   "tier": 3,
+   "found": false,
+   "weight": 2330,
+   "strength": 1,
+   "conducts": false,
+   "note": "Made from sand. Circuits and solar panels."
+  },
+  "gold": {
+   "name": "Gold",
+   "tier": 3,
+   "found": false,
+   "weight": 19300,
+   "strength": 1,
+   "conducts": true,
+   "note": "Contacts that never corrode."
+  },
+  "plastic": {
+   "name": "Plastic",
+   "tier": 3,
+   "found": false,
+   "weight": 1100,
+   "strength": 1,
+   "conducts": false,
+   "note": "Casings, and the start of carbon fiber."
+  },
+  "lithium-salt": {
+   "name": "Lithium salt",
+   "tier": 4,
+   "found": true,
+   "weight": 2100,
+   "strength": 0.3,
+   "conducts": false,
+   "note": "White-pink crust on dry lakes."
+  },
+  "titanium-ore": {
+   "name": "Titanium ore",
+   "tier": 4,
+   "found": true,
+   "weight": 4500,
+   "strength": 2,
+   "conducts": false,
+   "note": "Black sand and basalt around volcanoes."
+  },
+  "bauxite": {
+   "name": "Bauxite",
+   "tier": 4,
+   "found": true,
+   "weight": 2500,
+   "strength": 1,
+   "conducts": false,
+   "note": "Red earth beside the salt flats. Aluminium."
+  },
+  "crystal": {
+   "name": "Crystal",
+   "tier": 4,
+   "found": true,
+   "weight": 2650,
+   "strength": 3,
+   "conducts": false,
+   "note": "In caves under volcanoes. Clear glass and hard drill tips."
+  },
+  "lithium": {
+   "name": "Lithium",
+   "tier": 4,
+   "found": false,
+   "weight": 534,
+   "strength": 0.5,
+   "conducts": true,
+   "note": "Lightest metal. Holds much power."
+  },
+  "titanium": {
+   "name": "Titanium",
+   "tier": 4,
+   "found": false,
+   "weight": 4500,
+   "strength": 9,
+   "conducts": true,
+   "note": "Strong as steel at about half the weight."
+  },
+  "aluminium": {
+   "name": "Aluminium",
+   "tier": 4,
+   "found": false,
+   "weight": 2700,
+   "strength": 4,
+   "conducts": true,
+   "note": "Light, cheap, middling strong."
+  },
+  "optical-glass": {
+   "name": "Optical glass",
+   "tier": 4,
+   "found": false,
+   "weight": 2600,
+   "strength": 1.5,
+   "conducts": false,
+   "note": "Clear enough to carry light for kilometres."
+  },
+  "carbon-fiber": {
+   "name": "Carbon fiber",
+   "tier": 4,
+   "found": false,
+   "weight": 1600,
+   "strength": 9,
+   "conducts": true,
+   "note": "Lightest strong material."
+  },
+  "rare-earths": {
+   "name": "Rare earths",
+   "tier": 5,
+   "found": true,
+   "weight": 5000,
+   "strength": 1.5,
+   "conducts": false,
+   "note": "Only in floating rocks and on the highest peaks."
+  },
+  "magnet-alloy": {
+   "name": "Magnet alloy",
+   "tier": 5,
+   "found": false,
+   "weight": 7500,
+   "strength": 4,
+   "conducts": true,
+   "note": "Small, very strong magnets."
+  },
+  "superconductor": {
+   "name": "Superconductor",
+   "tier": 5,
+   "found": false,
+   "weight": 6300,
+   "strength": 1,
+   "conducts": true,
+   "note": "Carries power without loss when cold."
+  }
+ },
+ "technologies": {
+  "gather": {
+   "name": "Gather",
+   "tier": 1,
+   "note": "Known from the start."
+  },
+  "kiln": {
+   "name": "Kiln",
+   "tier": 1,
+   "after": [
+    "gather"
+   ],
+   "wants": {
+    "stone": 10,
+    "clay": 10
+   },
+   "note": "Wood fire: brick, copper and iron."
+  },
+  "iron-tools": {
+   "name": "Iron tools",
+   "tier": 1,
+   "after": [
+    "kiln"
+   ],
+   "wants": {
+    "iron": 4
+   },
+   "note": "The drill opens the rocks of tier 2."
+  },
+  "wiring": {
+   "name": "Wiring",
+   "tier": 1,
+   "after": [
+    "kiln"
+   ],
+   "wants": {
+    "copper": 2
+   },
+   "note": "Parts that are apart can share power."
+  },
+  "simple-power": {
+   "name": "Simple power",
+   "tier": 1,
+   "after": [
+    "wiring"
+   ],
+   "wants": {
+    "wire": 4,
+    "iron": 2
+   },
+   "note": "Store power, and make it by rolling."
+  },
+  "furnace": {
+   "name": "Furnace",
+   "tier": 2,
+   "after": [
+    "iron-tools"
+   ],
+   "wants": {
+    "brick": 10,
+    "coal": 4
+   },
+   "note": "Coal fire: steel and glass."
+  },
+  "steelwork": {
+   "name": "Steelwork",
+   "tier": 2,
+   "after": [
+    "furnace"
+   ],
+   "wants": {
+    "steel": 5
+   },
+   "note": "Strong hulls and a harder drill."
+  },
+  "bronze": {
+   "name": "Bronze",
+   "tier": 2,
+   "after": [
+    "furnace"
+   ],
+   "wants": {
+    "tin-ore": 4,
+    "copper": 6
+   },
+   "note": "Metal that lasts in the sea."
+  },
+  "rubber": {
+   "name": "Rubber",
+   "tier": 2,
+   "after": [
+    "furnace"
+   ],
+   "wants": {
+    "tree-sap": 4,
+    "zinc-ore": 2
+   },
+   "note": "Grip and seals."
+  },
+  "concrete": {
+   "name": "Concrete",
+   "tier": 2,
+   "after": [
+    "furnace"
+   ],
+   "wants": {
+    "limestone": 6,
+    "sand": 10
+   },
+   "note": "Solid ground anywhere."
+  },
+  "motors": {
+   "name": "Motors",
+   "tier": 2,
+   "after": [
+    "steelwork",
+    "simple-power"
+   ],
+   "wants": {
+    "gear": 1,
+    "wire": 6
+   },
+   "note": "Power becomes movement."
+  },
+  "propellers": {
+   "name": "Propellers",
+   "tier": 2,
+   "after": [
+    "motors",
+    "bronze",
+    "rubber"
+   ],
+   "wants": {
+    "motor": 1,
+    "bronze": 4
+   },
+   "note": "A second and better ship engine; wind power."
+  },
+  "wheels": {
+   "name": "Wheels",
+   "tier": 2,
+   "after": [
+    "motors",
+    "rubber"
+   ],
+   "wants": {
+    "motor": 2,
+    "rubber": 4
+   },
+   "note": "Robots that can cross soft sand."
+  },
+  "sensors": {
+   "name": "Simple sensors",
+   "tier": 2,
+   "after": [
+    "motors",
+    "rubber"
+   ],
+   "wants": {
+    "glass": 4,
+    "coil": 1
+   },
+   "note": "Parts that notice things."
+  },
+  "plastics": {
+   "name": "Oil and plastic",
+   "tier": 3,
+   "after": [
+    "motors",
+    "rubber"
+   ],
+   "wants": {
+    "motor": 3,
+    "rubber": 8
+   },
+   "note": "Pump oil, make plastic."
+  },
+  "electronics": {
+   "name": "Electronics",
+   "tier": 3,
+   "after": [
+    "sensors",
+    "plastics"
+   ],
+   "wants": {
+    "plastic": 4,
+    "gold-ore": 4
+   },
+   "note": "The circuit: the small part inside all later ones."
+  },
+  "cameras": {
+   "name": "Cameras",
+   "tier": 3,
+   "after": [
+    "electronics"
+   ],
+   "wants": {
+    "circuit": 4,
+    "glass": 8
+   },
+   "note": "See from where a robot is."
+  },
+  "solar": {
+   "name": "Solar power",
+   "tier": 3,
+   "after": [
+    "electronics"
+   ],
+   "wants": {
+    "silicon": 4
+   },
+   "note": "Quiet power, by day."
+  },
+  "radio": {
+   "name": "Radio",
+   "tier": 3,
+   "after": [
+    "electronics"
+   ],
+   "wants": {
+    "circuit": 2,
+    "coil": 4
+   },
+   "note": "Remote control, on the medium band."
+  },
+  "computers": {
+   "name": "Computers",
+   "tier": 3,
+   "after": [
+    "electronics"
+   ],
+   "wants": {
+    "circuit": 8
+   },
+   "note": "Programs read sensors and drive motors."
+  },
+  "bands": {
+   "name": "Bands and relays",
+   "tier": 3,
+   "after": [
+    "radio"
+   ],
+   "wants": {
+    "transmitter": 1,
+    "receiver": 2
+   },
+   "note": "Long and short waves, and reaching past hills."
+  },
+  "codes": {
+   "name": "Codes and listening",
+   "tier": 3,
+   "after": [
+    "radio",
+    "computers",
+    "cameras"
+   ],
+   "wants": {
+    "computer": 1,
+    "receiver": 2
+   },
+   "note": "Hear others, and hide from them."
+  },
+  "legs": {
+   "name": "Legs",
+   "tier": 3,
+   "after": [
+    "computers",
+    "propellers"
+   ],
+   "wants": {
+    "hinge": 4,
+    "motor": 6
+   },
+   "note": "Robots that climb."
+  },
+  "arc-furnace": {
+   "name": "Arc furnace",
+   "tier": 4,
+   "after": [
+    "electronics",
+    "concrete"
+   ],
+   "wants": {
+    "concrete": 8,
+    "circuit": 6,
+    "bauxite": 2
+   },
+   "note": "Runs on electricity: aluminium and titanium."
+  },
+  "light-hulls": {
+   "name": "Light hulls",
+   "tier": 4,
+   "after": [
+    "arc-furnace"
+   ],
+   "wants": {
+    "aluminium": 4,
+    "titanium": 3
+   },
+   "note": "A hull that can be lifted."
+  },
+  "lithium-power": {
+   "name": "Lithium power",
+   "tier": 4,
+   "after": [
+    "arc-furnace"
+   ],
+   "wants": {
+    "lithium-salt": 4
+   },
+   "note": "Five times the energy at half the weight."
+  },
+  "optics": {
+   "name": "Optics",
+   "tier": 4,
+   "after": [
+    "arc-furnace",
+    "cameras"
+   ],
+   "wants": {
+    "crystal": 2
+   },
+   "note": "Glass fiber: data nobody hears."
+  },
+  "carbon": {
+   "name": "Carbon fiber",
+   "tier": 4,
+   "after": [
+    "arc-furnace",
+    "propellers"
+   ],
+   "wants": {
+    "plastic": 12
+   },
+   "note": "Light blades that bear great loads."
+  },
+  "crystal-tools": {
+   "name": "Crystal tools",
+   "tier": 4,
+   "after": [
+    "optics"
+   ],
+   "wants": {
+    "crystal": 6,
+    "drill": 3
+   },
+   "note": "The drill that cuts rare earths."
+  },
+  "encryption": {
+   "name": "Encryption",
+   "tier": 4,
+   "after": [
+    "codes",
+    "optics"
+   ],
+   "wants": {
+    "code-unit": 2,
+    "crystal": 4
+   },
+   "note": "Radio that others can only jam."
+  },
+  "thrusters": {
+   "name": "Thrusters",
+   "tier": 4,
+   "after": [
+    "light-hulls",
+    "lithium-power",
+    "carbon",
+    "computers"
+   ],
+   "wants": {
+    "titanium": 6,
+    "carbon-fiber": 4,
+    "lithium": 3
+   },
+   "note": "The ship flies."
+  },
+  "rare-metals": {
+   "name": "Rare metals",
+   "tier": 5,
+   "after": [
+    "thrusters",
+    "crystal-tools"
+   ],
+   "wants": {
+    "rare-earths": 4,
+    "thruster": 4
+   },
+   "note": "Vacuum chamber: magnets and superconductor."
+  },
+  "strong-drive": {
+   "name": "Strong drive",
+   "tier": 5,
+   "after": [
+    "rare-metals"
+   ],
+   "wants": {
+    "magnet-alloy": 2
+   },
+   "note": "Lift for heavy steel ships."
+  },
+  "radar": {
+   "name": "Radar",
+   "tier": 5,
+   "after": [
+    "rare-metals",
+    "bands"
+   ],
+   "wants": {
+    "superconductor": 1,
+    "dish": 1
+   },
+   "note": "See through dark and fog."
+  },
+  "long-range": {
+   "name": "Long-range radio",
+   "tier": 5,
+   "after": [
+    "rare-metals",
+    "bands"
+   ],
+   "wants": {
+    "superconductor": 2,
+    "relay": 2
+   },
+   "note": "Strong signals, aimed by two transmitters in step."
+  },
+  "drones": {
+   "name": "Drones",
+   "tier": 5,
+   "after": [
+    "strong-drive",
+    "bands"
+   ],
+   "wants": {
+    "strong-motor": 2,
+    "camera": 1
+   },
+   "note": "A flying robot body."
+  }
+ },
+ "recipes": {
+  "planks": {
+   "name": "Planks",
+   "technology": "gather",
+   "takes": {
+    "wood": 1
+   },
+   "gives": {
+    "planks": 2
+   },
+   "seconds": 2
+  },
+  "brick": {
+   "name": "Brick",
+   "technology": "kiln",
+   "at": "kiln",
+   "takes": {
+    "clay": 3,
+    "wood": 1
+   },
+   "gives": {
+    "brick": 3
+   },
+   "seconds": 6
+  },
+  "copper": {
+   "name": "Copper",
+   "technology": "kiln",
+   "at": "kiln",
+   "takes": {
+    "copper-ore": 2,
+    "wood": 1
+   },
+   "gives": {
+    "copper": 1
+   },
+   "seconds": 8
+  },
+  "iron": {
+   "name": "Iron",
+   "technology": "kiln",
+   "at": "kiln",
+   "takes": {
+    "iron-ore": 2,
+    "wood": 2
+   },
+   "gives": {
+    "iron": 1
+   },
+   "seconds": 10
+  },
+  "steel": {
+   "name": "Steel",
+   "technology": "furnace",
+   "at": "furnace",
+   "takes": {
+    "iron": 2,
+    "coal": 1
+   },
+   "gives": {
+    "steel": 2
+   },
+   "seconds": 10
+  },
+  "glass": {
+   "name": "Glass",
+   "technology": "furnace",
+   "at": "furnace",
+   "takes": {
+    "sand": 3,
+    "limestone": 1,
+    "coal": 1
+   },
+   "gives": {
+    "glass": 3
+   },
+   "seconds": 8
+  },
+  "bronze": {
+   "name": "Bronze",
+   "technology": "bronze",
+   "at": "furnace",
+   "takes": {
+    "copper": 3,
+    "tin-ore": 1,
+    "coal": 1
+   },
+   "gives": {
+    "bronze": 3
+   },
+   "seconds": 10
+  },
+  "rubber": {
+   "name": "Rubber",
+   "technology": "rubber",
+   "at": "furnace",
+   "takes": {
+    "tree-sap": 3,
+    "zinc-ore": 1
+   },
+   "gives": {
+    "rubber": 3
+   },
+   "seconds": 8,
+   "note": "Zinc hardens the sap."
+  },
+  "concrete": {
+   "name": "Concrete",
+   "technology": "concrete",
+   "at": "furnace",
+   "takes": {
+    "limestone": 1,
+    "sand": 2,
+    "stone": 2,
+    "ice": 1,
+    "coal": 1
+   },
+   "gives": {
+    "concrete": 4
+   },
+   "seconds": 10,
+   "note": "Burnt limestone is the cement; ice gives the water."
+  },
+  "plastic": {
+   "name": "Plastic",
+   "technology": "plastics",
+   "at": "furnace",
+   "takes": {
+    "oil": 2
+   },
+   "gives": {
+    "plastic": 3
+   },
+   "seconds": 8
+  },
+  "silicon": {
+   "name": "Silicon",
+   "technology": "electronics",
+   "at": "furnace",
+   "takes": {
+    "sand": 3,
+    "coal": 1
+   },
+   "gives": {
+    "silicon": 1
+   },
+   "seconds": 12
+  },
+  "gold": {
+   "name": "Gold",
+   "technology": "electronics",
+   "at": "furnace",
+   "takes": {
+    "gold-ore": 2,
+    "coal": 1
+   },
+   "gives": {
+    "gold": 1
+   },
+   "seconds": 12
+  },
+  "aluminium": {
+   "name": "Aluminium",
+   "technology": "arc-furnace",
+   "at": "arc-furnace",
+   "takes": {
+    "bauxite": 2
+   },
+   "gives": {
+    "aluminium": 1
+   },
+   "seconds": 12
+  },
+  "titanium": {
+   "name": "Titanium",
+   "technology": "arc-furnace",
+   "at": "arc-furnace",
+   "takes": {
+    "titanium-ore": 2,
+    "coal": 1
+   },
+   "gives": {
+    "titanium": 1
+   },
+   "seconds": 15
+  },
+  "lithium": {
+   "name": "Lithium",
+   "technology": "lithium-power",
+   "at": "arc-furnace",
+   "takes": {
+    "lithium-salt": 2
+   },
+   "gives": {
+    "lithium": 1
+   },
+   "seconds": 12
+  },
+  "optical-glass": {
+   "name": "Optical glass",
+   "technology": "optics",
+   "at": "arc-furnace",
+   "takes": {
+    "crystal": 1,
+    "glass": 2
+   },
+   "gives": {
+    "optical-glass": 2
+   },
+   "seconds": 15
+  },
+  "carbon-fiber": {
+   "name": "Carbon fiber",
+   "technology": "carbon",
+   "at": "arc-furnace",
+   "takes": {
+    "plastic": 2,
+    "coal": 1
+   },
+   "gives": {
+    "carbon-fiber": 2
+   },
+   "seconds": 15
+  },
+  "magnet-alloy": {
+   "name": "Magnet alloy",
+   "technology": "rare-metals",
+   "at": "vacuum-chamber",
+   "takes": {
+    "rare-earths": 1,
+    "iron": 2
+   },
+   "gives": {
+    "magnet-alloy": 2
+   },
+   "seconds": 20
+  },
+  "superconductor": {
+   "name": "Superconductor",
+   "technology": "rare-metals",
+   "at": "vacuum-chamber",
+   "takes": {
+    "rare-earths": 2,
+    "copper": 2,
+    "ice": 2
+   },
+   "gives": {
+    "superconductor": 2
+   },
+   "seconds": 25
+  }
+ },
+ "parts": {
+  "workbench": {
+   "name": "Workbench",
+   "technology": "gather",
+   "kind": "station",
+   "seconds": 5,
+   "size": [
+    3,
+    2,
+    2
+   ],
+   "numbers": {
+    "weight": 60
+   },
+   "note": "Small parts become bigger parts here.",
+   "takes": {
+    "planks": 8,
+    "stone": 2
+   }
+  },
+  "hull": {
+   "name": "Hull block",
+   "technology": "gather",
+   "kind": "hull",
+   "seconds": 4,
+   "size": [
+    2,
+    1,
+    2
+   ],
+   "numbers": {
+    "weight": 50,
+    "strength": 1,
+    "floats": 500
+   },
+   "of": {
+    "planks": {
+     "takes": {
+      "planks": 6
+     },
+     "numbers": {
+      "weight": 50,
+      "strength": 1
+     }
+    },
+    "steel": {
+     "takes": {
+      "steel": 5
+     },
+     "numbers": {
+      "weight": 195,
+      "strength": 8
+     },
+     "technology": "steelwork"
+    },
+    "aluminium": {
+     "takes": {
+      "aluminium": 4
+     },
+     "numbers": {
+      "weight": 60,
+      "strength": 4
+     },
+     "technology": "light-hulls"
+    },
+    "titanium": {
+     "takes": {
+      "titanium": 3
+     },
+     "numbers": {
+      "weight": 75,
+      "strength": 9
+     },
+     "technology": "light-hulls"
+    }
+   },
+   "note": "A hollow box of 1 x 1 x 0.5 m. Floors, walls and roofs are all made of it.",
+   "takes": {}
+  },
+  "doorway": {
+   "name": "Doorway",
+   "technology": "gather",
+   "kind": "hull",
+   "seconds": 5,
+   "size": [
+    2,
+    4,
+    1
+   ],
+   "numbers": {
+    "weight": 50,
+    "strength": 1
+   },
+   "note": "A robot of any chassis fits through.",
+   "takes": {
+    "planks": 8
+   }
+  },
+  "window": {
+   "name": "Window",
+   "technology": "furnace",
+   "kind": "hull",
+   "at": "workbench",
+   "seconds": 5,
+   "size": [
+    2,
+    2,
+    1
+   ],
+   "numbers": {
+    "weight": 50,
+    "strength": 1
+   },
+   "note": "See out, and keep rain from the parts.",
+   "takes": {
+    "glass": 4,
+    "planks": 2
+   }
+  },
+  "foundation": {
+   "name": "Foundation",
+   "technology": "concrete",
+   "kind": "hull",
+   "seconds": 6,
+   "size": [
+    4,
+    1,
+    4
+   ],
+   "numbers": {
+    "weight": 1400,
+    "strength": 3
+   },
+   "note": "Level ground for landing, a mast or a relay on a hill.",
+   "takes": {
+    "concrete": 6
+   }
+  },
+  "kiln": {
+   "name": "Kiln",
+   "technology": "kiln",
+   "kind": "station",
+   "seconds": 10,
+   "size": [
+    2,
+    3,
+    2
+   ],
+   "numbers": {
+    "weight": 300
+   },
+   "note": "Burns wood.",
+   "takes": {
+    "stone": 20,
+    "clay": 10
+   }
+  },
+  "furnace": {
+   "name": "Furnace",
+   "technology": "furnace",
+   "kind": "station",
+   "at": "workbench",
+   "seconds": 15,
+   "size": [
+    3,
+    4,
+    3
+   ],
+   "numbers": {
+    "weight": 450
+   },
+   "note": "Burns coal, hotter than the kiln.",
+   "takes": {
+    "brick": 16,
+    "stone": 8,
+    "iron": 2
+   }
+  },
+  "electronics-bench": {
+   "name": "Electronics bench",
+   "technology": "electronics",
+   "kind": "station",
+   "at": "workbench",
+   "seconds": 20,
+   "size": [
+    3,
+    3,
+    2
+   ],
+   "numbers": {
+    "weight": 180,
+    "power": 500
+   },
+   "note": "Clean and lit. Makes circuits and all that holds them.",
+   "takes": {
+    "steel": 6,
+    "glass": 4,
+    "wire": 8,
+    "lamp": 1
+   }
+  },
+  "arc-furnace": {
+   "name": "Arc furnace",
+   "technology": "arc-furnace",
+   "kind": "station",
+   "at": "workbench",
+   "seconds": 30,
+   "size": [
+    4,
+    4,
+    4
+   ],
+   "numbers": {
+    "weight": 900,
+    "power": 10000
+   },
+   "note": "Melts with electricity what coal cannot.",
+   "takes": {
+    "concrete": 10,
+    "steel": 8,
+    "circuit": 4,
+    "wire": 12
+   }
+  },
+  "vacuum-chamber": {
+   "name": "Vacuum chamber",
+   "technology": "rare-metals",
+   "kind": "station",
+   "at": "workbench",
+   "seconds": 40,
+   "size": [
+    4,
+    4,
+    4
+   ],
+   "numbers": {
+    "weight": 600,
+    "power": 15000
+   },
+   "note": "No air inside, so rare metals stay pure.",
+   "takes": {
+    "titanium": 8,
+    "optical-glass": 4,
+    "pump": 1,
+    "brick": 6,
+    "computer": 1
+   }
+  },
+  "drill": {
+   "name": "Drill",
+   "technology": "iron-tools",
+   "kind": "tool",
+   "at": "workbench",
+   "seconds": 6,
+   "size": [
+    1,
+    1,
+    2
+   ],
+   "numbers": {
+    "weight": 20,
+    "digs": 3
+   },
+   "of": {
+    "iron": {
+     "takes": {
+      "iron": 3
+     },
+     "numbers": {
+      "weight": 20,
+      "digs": 3
+     }
+    },
+    "steel": {
+     "takes": {
+      "steel": 4,
+      "gear": 1
+     },
+     "numbers": {
+      "weight": 22,
+      "digs": 4
+     },
+     "technology": "steelwork"
+    },
+    "crystal": {
+     "takes": {
+      "steel": 3,
+      "gear": 1,
+      "crystal": 3
+     },
+     "numbers": {
+      "weight": 20,
+      "digs": 5
+     },
+     "technology": "crystal-tools"
+    }
+   },
+   "note": "Fits on any robot. Each tip cuts one hardness further.",
+   "takes": {
+    "planks": 1
+   }
+  },
+  "pump": {
+   "name": "Pump",
+   "technology": "plastics",
+   "kind": "tool",
+   "at": "workbench",
+   "seconds": 10,
+   "size": [
+    2,
+    4,
+    2
+   ],
+   "numbers": {
+    "weight": 110,
+    "power": 800
+   },
+   "note": "Stands on oil and fills by itself.",
+   "takes": {
+    "motor": 1,
+    "steel": 3,
+    "rubber": 2
+   }
+  },
+  "gear": {
+   "name": "Gear",
+   "technology": "steelwork",
+   "kind": "component",
+   "at": "workbench",
+   "seconds": 3,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 8
+   },
+   "note": "Turns fast into strong.",
+   "takes": {
+    "steel": 1
+   }
+  },
+  "coil": {
+   "name": "Coil",
+   "technology": "motors",
+   "kind": "component",
+   "at": "workbench",
+   "seconds": 4,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 12
+   },
+   "note": "Copper around iron: a magnet that can be switched. In motors, radios and sensors.",
+   "takes": {
+    "copper": 2,
+    "iron": 1
+   }
+  },
+  "hinge": {
+   "name": "Hinge",
+   "technology": "propellers",
+   "kind": "component",
+   "at": "workbench",
+   "seconds": 4,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 12
+   },
+   "note": "Moves a rudder or a leg.",
+   "takes": {
+    "bronze": 1,
+    "steel": 1
+   }
+  },
+  "circuit": {
+   "name": "Circuit",
+   "technology": "electronics",
+   "kind": "circuit",
+   "at": "electronics-bench",
+   "seconds": 8,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 1
+   },
+   "note": "The small part inside everything of tier 3 and up.",
+   "takes": {
+    "silicon": 1,
+    "gold": 1,
+    "plastic": 1
+   }
+  },
+  "lens": {
+   "name": "Lens",
+   "technology": "cameras",
+   "kind": "component",
+   "at": "electronics-bench",
+   "seconds": 6,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 2
+   },
+   "note": "Gathers light into a picture.",
+   "takes": {
+    "glass": 2
+   }
+  },
+  "stabiliser": {
+   "name": "Stabiliser",
+   "technology": "thrusters",
+   "kind": "component",
+   "at": "electronics-bench",
+   "seconds": 15,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 50,
+    "power": 200
+   },
+   "note": "Keeps a flying ship level.",
+   "takes": {
+    "computer": 1,
+    "distance-sensor": 1,
+    "motor": 1
+   }
+  },
+  "strong-motor": {
+   "name": "Strong motor",
+   "technology": "strong-drive",
+   "kind": "component",
+   "at": "workbench",
+   "seconds": 15,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 40,
+    "power": 20000
+   },
+   "note": "Ten motors in the space of one.",
+   "takes": {
+    "magnet-alloy": 2,
+    "coil": 2,
+    "gear": 1
+   }
+  },
+  "wire": {
+   "name": "Wire",
+   "technology": "wiring",
+   "kind": "wire",
+   "seconds": 1,
+   "size": [
+    1,
+    1,
+    2
+   ],
+   "connects": true,
+   "numbers": {
+    "weight": 2,
+    "power": 20000,
+    "data": 1,
+    "range": 100
+   },
+   "of": {
+    "copper": {
+     "takes": {
+      "copper": 1
+     },
+     "numbers": {
+      "weight": 2,
+      "power": 20000,
+      "data": 1,
+      "range": 100
+     }
+    },
+    "optical-glass": {
+     "takes": {
+      "optical-glass": 1
+     },
+     "numbers": {
+      "weight": 1,
+      "power": 0,
+      "data": 100,
+      "range": 10000
+     },
+     "technology": "optics"
+    }
+   },
+   "note": "One metre. Joins parts that do not touch.",
+   "takes": {}
+  },
+  "battery": {
+   "name": "Battery",
+   "technology": "simple-power",
+   "kind": "battery",
+   "at": "workbench",
+   "seconds": 8,
+   "size": [
+    1,
+    1,
+    2
+   ],
+   "connects": true,
+   "numbers": {
+    "weight": 60,
+    "capacity": 2400000,
+    "power": 5000
+   },
+   "of": {
+    "copper": {
+     "takes": {
+      "copper": 4,
+      "iron": 2,
+      "ice": 2
+     },
+     "numbers": {
+      "weight": 60,
+      "capacity": 2400000,
+      "power": 5000
+     }
+    },
+    "lithium": {
+     "takes": {
+      "lithium": 3,
+      "copper": 2,
+      "plastic": 2,
+      "circuit": 1
+     },
+     "numbers": {
+      "weight": 30,
+      "capacity": 12000000,
+      "power": 40000
+     },
+     "technology": "lithium-power"
+    }
+   },
+   "note": "Gives power to what touches it.",
+   "takes": {}
+  },
+  "treadwheel": {
+   "name": "Treadwheel",
+   "technology": "simple-power",
+   "kind": "generator",
+   "at": "workbench",
+   "seconds": 10,
+   "size": [
+    3,
+    3,
+    2
+   ],
+   "connects": true,
+   "numbers": {
+    "weight": 80,
+    "power": 1000
+   },
+   "note": "A ball robot rolls inside it and charges the battery.",
+   "takes": {
+    "planks": 10,
+    "iron": 2,
+    "copper": 2
+   }
+  },
+  "wind-generator": {
+   "name": "Wind generator",
+   "technology": "propellers",
+   "kind": "generator",
+   "at": "workbench",
+   "seconds": 12,
+   "size": [
+    2,
+    8,
+    2
+   ],
+   "connects": true,
+   "numbers": {
+    "weight": 120,
+    "power": 2000
+   },
+   "note": "A motor and a propeller, used backwards.",
+   "takes": {
+    "motor": 1,
+    "propeller": 1,
+    "steel": 3
+   }
+  },
+  "solar-panel": {
+   "name": "Solar panel",
+   "technology": "solar",
+   "kind": "generator",
+   "at": "electronics-bench",
+   "seconds": 10,
+   "size": [
+    4,
+    1,
+    2
+   ],
+   "connects": true,
+   "numbers": {
+    "weight": 25,
+    "power": 1500
+   },
+   "note": "Works by day, with nothing to turn.",
+   "takes": {
+    "silicon": 2,
+    "glass": 2,
+    "steel": 1
+   }
+  },
+  "motor": {
+   "name": "Motor",
+   "technology": "motors",
+   "kind": "component",
+   "at": "workbench",
+   "seconds": 8,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 40,
+    "power": 2000
+   },
+   "note": "Turns power into turning.",
+   "takes": {
+    "coil": 2,
+    "gear": 1,
+    "steel": 1
+   }
+  },
+  "engine": {
+   "name": "Engine",
+   "technology": "motors",
+   "kind": "engine",
+   "at": "workbench",
+   "seconds": 15,
+   "size": [
+    2,
+    2,
+    2
+   ],
+   "connects": true,
+   "numbers": {
+    "weight": 100,
+    "power": 4000
+   },
+   "note": "Two motors in one frame, one for each propeller, so the ship can steer.",
+   "takes": {
+    "motor": 2,
+    "gear": 1,
+    "wire": 2
+   }
+  },
+  "propeller": {
+   "name": "Propeller",
+   "technology": "propellers",
+   "kind": "propeller",
+   "at": "workbench",
+   "seconds": 8,
+   "size": [
+    2,
+    2,
+    1
+   ],
+   "numbers": {
+    "weight": 30,
+    "thrust": 800,
+    "power": 2000
+   },
+   "of": {
+    "bronze": {
+     "takes": {
+      "bronze": 3
+     },
+     "numbers": {
+      "weight": 30,
+      "thrust": 800,
+      "power": 2000
+     }
+    },
+    "carbon-fiber": {
+     "takes": {
+      "carbon-fiber": 2
+     },
+     "numbers": {
+      "weight": 8,
+      "thrust": 1000,
+      "power": 2000
+     },
+     "technology": "carbon"
+    }
+   },
+   "note": "Two under the stern. Run one faster to turn.",
+   "takes": {
+    "rubber": 1
+   }
+  },
+  "rudder": {
+   "name": "Rudder",
+   "technology": "propellers",
+   "kind": "rudder",
+   "at": "workbench",
+   "seconds": 8,
+   "size": [
+    1,
+    2,
+    2
+   ],
+   "numbers": {
+    "weight": 35,
+    "turns": 30
+   },
+   "note": "Steers a ship with one propeller.",
+   "takes": {
+    "steel": 2,
+    "hinge": 1
+   }
+  },
+  "thruster": {
+   "name": "Thruster",
+   "technology": "thrusters",
+   "kind": "thruster",
+   "at": "workbench",
+   "seconds": 30,
+   "size": [
+    3,
+    2,
+    3
+   ],
+   "numbers": {
+    "weight": 150,
+    "thrust": 30000,
+    "power": 20000
+   },
+   "note": "A fan in a ring. Four lift a light ship.",
+   "takes": {
+    "titanium": 3,
+    "motor": 2,
+    "carbon-fiber": 4,
+    "circuit": 2,
+    "stabiliser": 1
+   }
+  },
+  "heavy-thruster": {
+   "name": "Heavy thruster",
+   "technology": "strong-drive",
+   "kind": "thruster",
+   "at": "workbench",
+   "seconds": 45,
+   "size": [
+    4,
+    3,
+    4
+   ],
+   "numbers": {
+    "weight": 250,
+    "thrust": 90000,
+    "power": 60000
+   },
+   "note": "Three thrusters in one: steel ships fly.",
+   "takes": {
+    "strong-motor": 2,
+    "titanium": 4,
+    "carbon-fiber": 4,
+    "superconductor": 1,
+    "stabiliser": 1
+   }
+  },
+  "panel": {
+   "name": "Control panel",
+   "technology": "sensors",
+   "kind": "panel",
+   "at": "workbench",
+   "seconds": 10,
+   "size": [
+    2,
+    2,
+    1
+   ],
+   "connects": true,
+   "numbers": {
+    "weight": 40
+   },
+   "note": "A robot attaches here to steer. The first ship has one already.",
+   "takes": {
+    "switch": 2,
+    "lamp": 1,
+    "steel": 2,
+    "wire": 4
+   }
+  },
+  "lamp": {
+   "name": "Lamp",
+   "technology": "sensors",
+   "kind": "display",
+   "at": "workbench",
+   "seconds": 3,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 2,
+    "power": 50
+   },
+   "note": "Light for caves and nights. Shows at a glance that a wire is live.",
+   "takes": {
+    "glass": 1,
+    "wire": 1
+   }
+  },
+  "switch": {
+   "name": "Switch",
+   "technology": "sensors",
+   "kind": "sensor",
+   "at": "workbench",
+   "seconds": 3,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 2
+   },
+   "note": "On, off, or pressed by what stands on it.",
+   "takes": {
+    "copper": 1,
+    "rubber": 1
+   }
+  },
+  "light-sensor": {
+   "name": "Light sensor",
+   "technology": "sensors",
+   "kind": "sensor",
+   "at": "workbench",
+   "seconds": 4,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 2
+   },
+   "note": "Tells day from dark, and sees a lamp.",
+   "takes": {
+    "glass": 1,
+    "zinc-ore": 1,
+    "wire": 1
+   }
+  },
+  "distance-sensor": {
+   "name": "Distance sensor",
+   "technology": "sensors",
+   "kind": "sensor",
+   "at": "workbench",
+   "seconds": 5,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 8,
+    "range": 30
+   },
+   "note": "Sends a click and waits for the echo.",
+   "takes": {
+    "coil": 1,
+    "rubber": 1,
+    "steel": 1
+   }
+  },
+  "camera": {
+   "name": "Camera",
+   "technology": "cameras",
+   "kind": "sensor",
+   "at": "electronics-bench",
+   "seconds": 10,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 5,
+    "power": 50,
+    "data": 50
+   },
+   "note": "A picture for a screen. Sent by radio it needs the short band.",
+   "takes": {
+    "lens": 1,
+    "circuit": 2,
+    "plastic": 1
+   }
+  },
+  "screen": {
+   "name": "Screen",
+   "technology": "cameras",
+   "kind": "display",
+   "at": "electronics-bench",
+   "seconds": 10,
+   "size": [
+    3,
+    2,
+    1
+   ],
+   "numbers": {
+    "weight": 12,
+    "power": 100
+   },
+   "note": "Camera pictures, and the map of radio reach.",
+   "takes": {
+    "glass": 2,
+    "circuit": 2,
+    "plastic": 1
+   }
+  },
+  "computer": {
+   "name": "Computer",
+   "technology": "computers",
+   "kind": "computer",
+   "at": "electronics-bench",
+   "seconds": 15,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "connects": true,
+   "numbers": {
+    "weight": 10,
+    "power": 100,
+    "steps": 1000
+   },
+   "note": "Runs a small program, such as \"come home when the signal is lost\".",
+   "takes": {
+    "circuit": 4,
+    "plastic": 2,
+    "steel": 1
+   }
+  },
+  "antenna": {
+   "name": "Rod antenna",
+   "technology": "radio",
+   "kind": "radio",
+   "at": "electronics-bench",
+   "seconds": 4,
+   "size": [
+    1,
+    4,
+    1
+   ],
+   "numbers": {
+    "weight": 6,
+    "range": 1000,
+    "data": 10
+   },
+   "note": "Medium band: commands and sensor readings.",
+   "takes": {
+    "steel": 1,
+    "copper": 1
+   }
+  },
+  "receiver": {
+   "name": "Receiver",
+   "technology": "radio",
+   "kind": "radio",
+   "at": "electronics-bench",
+   "seconds": 8,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 12,
+    "power": 20
+   },
+   "note": "A robot with one can be steered from afar.",
+   "takes": {
+    "circuit": 1,
+    "coil": 1,
+    "antenna": 1
+   }
+  },
+  "transmitter": {
+   "name": "Transmitter",
+   "technology": "radio",
+   "kind": "radio",
+   "at": "electronics-bench",
+   "seconds": 10,
+   "size": [
+    1,
+    2,
+    1
+   ],
+   "numbers": {
+    "weight": 25,
+    "power": 300
+   },
+   "note": "Sends. Who is in range can listen.",
+   "takes": {
+    "circuit": 2,
+    "coil": 2,
+    "antenna": 1
+   }
+  },
+  "long-antenna": {
+   "name": "Long antenna",
+   "technology": "bands",
+   "kind": "radio",
+   "at": "workbench",
+   "seconds": 12,
+   "size": [
+    1,
+    20,
+    1
+   ],
+   "numbers": {
+    "weight": 80,
+    "range": 10000,
+    "data": 1
+   },
+   "note": "Long band: far and past hills, simple commands only.",
+   "takes": {
+    "steel": 4,
+    "copper": 4
+   }
+  },
+  "dish": {
+   "name": "Dish",
+   "technology": "bands",
+   "kind": "radio",
+   "at": "electronics-bench",
+   "seconds": 12,
+   "size": [
+    3,
+    3,
+    2
+   ],
+   "numbers": {
+    "weight": 40,
+    "range": 300,
+    "data": 100
+   },
+   "note": "Short band: camera pictures, where the view is clear.",
+   "takes": {
+    "steel": 3,
+    "circuit": 1
+   }
+  },
+  "relay": {
+   "name": "Relay",
+   "technology": "bands",
+   "kind": "radio",
+   "at": "electronics-bench",
+   "seconds": 12,
+   "size": [
+    2,
+    2,
+    2
+   ],
+   "numbers": {
+    "weight": 45,
+    "power": 320
+   },
+   "note": "Hears and sends again. On a hill, on a robot, or on a fiber.",
+   "takes": {
+    "receiver": 1,
+    "transmitter": 1,
+    "plastic": 2
+   }
+  },
+  "code-unit": {
+   "name": "Code unit",
+   "technology": "codes",
+   "kind": "radio",
+   "at": "electronics-bench",
+   "seconds": 8,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 3,
+    "power": 20,
+    "security": 1
+   },
+   "note": "Simple code. A computer with enough traffic breaks it.",
+   "takes": {
+    "circuit": 2,
+    "plastic": 1
+   }
+  },
+  "listening-post": {
+   "name": "Listening post",
+   "technology": "codes",
+   "kind": "radio",
+   "at": "electronics-bench",
+   "seconds": 15,
+   "size": [
+    2,
+    2,
+    2
+   ],
+   "numbers": {
+    "weight": 40,
+    "power": 250
+   },
+   "note": "Records what others send, and breaks simple codes.",
+   "takes": {
+    "receiver": 1,
+    "computer": 1,
+    "screen": 1
+   }
+  },
+  "encryptor": {
+   "name": "Encryptor",
+   "technology": "encryption",
+   "kind": "radio",
+   "at": "electronics-bench",
+   "seconds": 15,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 16,
+    "power": 150,
+    "security": 2
+   },
+   "note": "One at each end. Others see only that someone is sending.",
+   "takes": {
+    "code-unit": 1,
+    "computer": 1,
+    "crystal": 1
+   }
+  },
+  "radar": {
+   "name": "Radar",
+   "technology": "radar",
+   "kind": "sensor",
+   "at": "electronics-bench",
+   "seconds": 30,
+   "size": [
+    4,
+    4,
+    4
+   ],
+   "numbers": {
+    "weight": 140,
+    "power": 3000,
+    "range": 3000
+   },
+   "note": "Finds ships, drones and hills in dark and fog.",
+   "takes": {
+    "dish": 1,
+    "transmitter": 1,
+    "receiver": 1,
+    "computer": 1,
+    "superconductor": 1
+   }
+  },
+  "strong-transmitter": {
+   "name": "Strong transmitter",
+   "technology": "long-range",
+   "kind": "radio",
+   "at": "electronics-bench",
+   "seconds": 30,
+   "size": [
+    2,
+    20,
+    2
+   ],
+   "numbers": {
+    "weight": 150,
+    "power": 5000,
+    "range": 50000,
+    "data": 1
+   },
+   "note": "Long band across the sea.",
+   "takes": {
+    "transmitter": 1,
+    "superconductor": 2,
+    "long-antenna": 1
+   }
+  },
+  "phase-unit": {
+   "name": "Phase unit",
+   "technology": "long-range",
+   "kind": "radio",
+   "at": "electronics-bench",
+   "seconds": 20,
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "numbers": {
+    "weight": 18,
+    "power": 200
+   },
+   "note": "Keeps two transmitters in step, which aims the signal.",
+   "takes": {
+    "computer": 1,
+    "circuit": 2,
+    "superconductor": 1
+   }
+  },
+  "ball": {
+   "name": "Ball chassis",
+   "technology": "gather",
+   "kind": "chassis",
+   "at": "workbench",
+   "seconds": 6,
+   "size": [
+    2,
+    2,
+    2
+   ],
+   "numbers": {
+    "weight": 30,
+    "grip": 1
+   },
+   "of": {
+    "planks": {
+     "takes": {
+      "planks": 6
+     },
+     "numbers": {
+      "weight": 30,
+      "grip": 1
+     }
+    },
+    "iron": {
+     "takes": {
+      "iron": 6
+     },
+     "numbers": {
+      "weight": 200,
+      "grip": 1
+     },
+     "technology": "iron-tools"
+    },
+    "rubber": {
+     "takes": {
+      "planks": 4,
+      "rubber": 3
+     },
+     "numbers": {
+      "weight": 40,
+      "grip": 3
+     },
+     "technology": "rubber"
+    }
+   },
+   "note": "The first robot. Another shell makes it heavier or gives grip.",
+   "takes": {}
+  },
+  "wheels": {
+   "name": "Wheel chassis",
+   "technology": "wheels",
+   "kind": "chassis",
+   "at": "workbench",
+   "seconds": 15,
+   "size": [
+    3,
+    2,
+    3
+   ],
+   "numbers": {
+    "weight": 150,
+    "power": 4000,
+    "grip": 4
+   },
+   "note": "Fast on land and good in sand.",
+   "takes": {
+    "motor": 2,
+    "rubber": 4,
+    "steel": 2
+   }
+  },
+  "legs": {
+   "name": "Leg chassis",
+   "technology": "legs",
+   "kind": "chassis",
+   "at": "electronics-bench",
+   "seconds": 20,
+   "size": [
+    2,
+    4,
+    2
+   ],
+   "numbers": {
+    "weight": 240,
+    "power": 8000,
+    "grip": 5
+   },
+   "note": "Climbs slopes and steps where balls roll back.",
+   "takes": {
+    "hinge": 4,
+    "motor": 4,
+    "computer": 1,
+    "steel": 2
+   }
+  },
+  "drone": {
+   "name": "Drone",
+   "technology": "drones",
+   "kind": "chassis",
+   "at": "electronics-bench",
+   "seconds": 40,
+   "size": [
+    3,
+    1,
+    3
+   ],
+   "numbers": {
+    "weight": 180,
+    "thrust": 6000,
+    "power": 6000
+   },
+   "note": "Flies on its own, looks around and carries a relay.",
+   "takes": {
+    "strong-motor": 2,
+    "carbon-fiber": 6,
+    "battery": 1,
+    "computer": 1,
+    "receiver": 1,
+    "camera": 1
+   }
+  }
+ }
+}

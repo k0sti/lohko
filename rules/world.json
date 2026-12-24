@@ -1,0 +1,1102 @@
+{
+ "about": "What tree.json has no field for. hardness: a drill cuts materials up to its number \"digs\"; a robot without a drill has 2. smoothing: 1 natural form, 0 sharp cells. palette: number in demo/src/scene.rs, where one exists.",
+ "materials": {
+  "wood": {
+   "colour": "#8a623c",
+   "hardness": 1,
+   "places": [
+    "shore",
+    "hills"
+   ],
+   "smoothing": 1,
+   "palette": 11
+  },
+  "stone": {
+   "colour": "#8b8f93",
+   "hardness": 2,
+   "places": [
+    "shore",
+    "hills"
+   ],
+   "smoothing": 1,
+   "palette": 1
+  },
+  "sand": {
+   "colour": "#dcc487",
+   "hardness": 1,
+   "places": [
+    "shore"
+   ],
+   "smoothing": 1,
+   "palette": 4
+  },
+  "clay": {
+   "colour": "#b0745a",
+   "hardness": 1,
+   "places": [
+    "shore"
+   ],
+   "smoothing": 1
+  },
+  "ice": {
+   "colour": "#a9d8e8",
+   "hardness": 1,
+   "places": [
+    "hills"
+   ],
+   "smoothing": 1,
+   "palette": 7
+  },
+  "copper-ore": {
+   "colour": "#4f9a83",
+   "hardness": 2,
+   "places": [
+    "hills"
+   ],
+   "smoothing": 1
+  },
+  "iron-ore": {
+   "colour": "#9c4a35",
+   "hardness": 2,
+   "places": [
+    "hills"
+   ],
+   "smoothing": 1
+  },
+  "planks": {
+   "colour": "#c79a62",
+   "smoothing": 0.2,
+   "palette": 14
+  },
+  "brick": {
+   "colour": "#b5533c",
+   "smoothing": 0.2
+  },
+  "copper": {
+   "colour": "#d07a45",
+   "smoothing": 0
+  },
+  "iron": {
+   "colour": "#737b84",
+   "smoothing": 0,
+   "palette": 15
+  },
+  "coal": {
+   "colour": "#2f3136",
+   "hardness": 3,
+   "places": [
+    "mountains"
+   ],
+   "smoothing": 1
+  },
+  "limestone": {
+   "colour": "#d9d3bd",
+   "hardness": 3,
+   "places": [
+    "mountains"
+   ],
+   "smoothing": 1
+  },
+  "tin-ore": {
+   "colour": "#6d5f73",
+   "hardness": 3,
+   "places": [
+    "mountains"
+   ],
+   "smoothing": 1
+  },
+  "zinc-ore": {
+   "colour": "#7f8f5c",
+   "hardness": 3,
+   "places": [
+    "mountains"
+   ],
+   "smoothing": 1
+  },
+  "tree-sap": {
+   "colour": "#e8dfc0",
+   "hardness": 1,
+   "places": [
+    "jungle"
+   ],
+   "smoothing": 1
+  },
+  "steel": {
+   "colour": "#a3adb8",
+   "smoothing": 0
+  },
+  "glass": {
+   "colour": "#a8dcd6",
+   "smoothing": 0
+  },
+  "concrete": {
+   "colour": "#b4b2ac",
+   "smoothing": 0
+  },
+  "bronze": {
+   "colour": "#a8803a",
+   "smoothing": 0
+  },
+  "rubber": {
+   "colour": "#3d3a3c",
+   "smoothing": 0.2,
+   "palette": 16
+  },
+  "gold-ore": {
+   "colour": "#c9a227",
+   "hardness": 4,
+   "places": [
+    "desert"
+   ],
+   "smoothing": 1
+  },
+  "oil": {
+   "colour": "#1d1a24",
+   "places": [
+    "desert"
+   ],
+   "smoothing": 1
+  },
+  "silicon": {
+   "colour": "#5b6480",
+   "smoothing": 0
+  },
+  "gold": {
+   "colour": "#f0c02c",
+   "smoothing": 0
+  },
+  "plastic": {
+   "colour": "#e5e2da",
+   "smoothing": 0
+  },
+  "lithium-salt": {
+   "colour": "#f0d9e6",
+   "hardness": 4,
+   "places": [
+    "saltflat"
+   ],
+   "smoothing": 1
+  },
+  "titanium-ore": {
+   "colour": "#45404f",
+   "hardness": 4,
+   "places": [
+    "volcano"
+   ],
+   "smoothing": 1
+  },
+  "bauxite": {
+   "colour": "#c4663f",
+   "hardness": 4,
+   "places": [
+    "saltflat"
+   ],
+   "smoothing": 1
+  },
+  "crystal": {
+   "colour": "#b795e6",
+   "hardness": 4,
+   "places": [
+    "volcano"
+   ],
+   "smoothing": 1
+  },
+  "lithium": {
+   "colour": "#d8b6cb",
+   "smoothing": 0
+  },
+  "titanium": {
+   "colour": "#8d96ad",
+   "smoothing": 0
+  },
+  "aluminium": {
+   "colour": "#d3d9de",
+   "smoothing": 0
+  },
+  "optical-glass": {
+   "colour": "#8fd3f2",
+   "smoothing": 0
+  },
+  "carbon-fiber": {
+   "colour": "#34393f",
+   "smoothing": 0
+  },
+  "rare-earths": {
+   "colour": "#e0589b",
+   "hardness": 5,
+   "places": [
+    "sky"
+   ],
+   "smoothing": 1
+  },
+  "magnet-alloy": {
+   "colour": "#6c4fb0",
+   "smoothing": 0
+  },
+  "superconductor": {
+   "colour": "#35c4c9",
+   "smoothing": 0
+  }
+ },
+ "places": {
+  "shore": {
+   "name": "Home shore",
+   "tier": 1,
+   "travel": "Roll off the ship",
+   "where": "Beaches, forest and river banks"
+  },
+  "hills": {
+   "name": "Hills",
+   "tier": 1,
+   "travel": "Roll inland",
+   "where": "Bare rock and snowy tops near the shore"
+  },
+  "mountains": {
+   "name": "Mountains",
+   "tier": 2,
+   "travel": "Sail, then the iron drill",
+   "where": "Limestone cliffs, coal seams"
+  },
+  "jungle": {
+   "name": "Jungle coast",
+   "tier": 2,
+   "travel": "Sail along the coast",
+   "where": "Jungle and swamp"
+  },
+  "desert": {
+   "name": "Desert and red rock",
+   "tier": 3,
+   "travel": "Wheels: balls sink in soft sand",
+   "where": "Dunes, terraced red rock"
+  },
+  "saltflat": {
+   "name": "Salt flats",
+   "tier": 4,
+   "travel": "Steel hull across the open sea",
+   "where": "Dry lakes on another coast"
+  },
+  "volcano": {
+   "name": "Volcanoes and their caves",
+   "tier": 4,
+   "travel": "Steel hull, then legs or relays",
+   "where": "Basalt, lava lakes, caves without signal"
+  },
+  "sky": {
+   "name": "Floating rocks and highest peaks",
+   "tier": 5,
+   "travel": "Fly",
+   "where": "Places no road reaches"
+  }
+ },
+ "start": {
+  "ship": {
+   "hull@planks": 76,
+   "doorway": 1,
+   "panel": 1,
+   "wire@copper": 13,
+   "battery@copper": 1,
+   "treadwheel": 1,
+   "engine": 1,
+   "workbench": 1,
+   "propeller@bronze": 2
+  },
+  "layout": [
+   [
+    "hull@planks",
+    [
+     -6,
+     0,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     0,
+     -6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     0,
+     -4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     0,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     0,
+     0
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     0,
+     2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     0,
+     4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     0,
+     6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     0,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     0,
+     -6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     0,
+     -4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     0,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     0,
+     0
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     0,
+     2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     0,
+     4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     0,
+     6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -2,
+     0,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -2,
+     0,
+     -6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -2,
+     0,
+     -4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -2,
+     0,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -2,
+     0,
+     0
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -2,
+     0,
+     2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -2,
+     0,
+     4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -2,
+     0,
+     6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     0,
+     0,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     0,
+     0,
+     -6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     0,
+     0,
+     -4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     0,
+     0,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     0,
+     0,
+     0
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     0,
+     0,
+     2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     0,
+     0,
+     4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     0,
+     0,
+     6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     0,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     0,
+     -6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     0,
+     -4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     0,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     0,
+     0
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     0,
+     2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     0,
+     4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     0,
+     6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     0,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     0,
+     -6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     0,
+     -4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     0,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     0,
+     0
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     0,
+     2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     0,
+     4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     0,
+     6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     1,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     1,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     1,
+     -6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     1,
+     -6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     1,
+     -4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     1,
+     -4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     1,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     1,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     2,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     2,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     2,
+     -6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     2,
+     -6
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     2,
+     -4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     2,
+     -4
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -6,
+     2,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     4,
+     2,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     1,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -2,
+     1,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     0,
+     1,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     1,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     2,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -2,
+     2,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     0,
+     2,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     2,
+     -8
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     1,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     1,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     -4,
+     2,
+     -2
+    ]
+   ],
+   [
+    "hull@planks",
+    [
+     2,
+     2,
+     -2
+    ]
+   ],
+   [
+    "doorway",
+    [
+     -1,
+     1,
+     -2
+    ]
+   ],
+   [
+    "panel",
+    [
+     0,
+     1,
+     0
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     0,
+     1,
+     1
+    ]
+   ],
+   [
+    "battery@copper",
+    [
+     0,
+     1,
+     3
+    ]
+   ],
+   [
+    "treadwheel",
+    [
+     1,
+     1,
+     3
+    ]
+   ],
+   [
+    "engine",
+    [
+     -1,
+     1,
+     5
+    ]
+   ],
+   [
+    "workbench",
+    [
+     -5,
+     1,
+     1
+    ]
+   ],
+   [
+    "propeller@bronze",
+    [
+     -5,
+     -2,
+     7
+    ]
+   ],
+   [
+    "propeller@bronze",
+    [
+     3,
+     -2,
+     7
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     1,
+     1,
+     6
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     2,
+     1,
+     6
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     3,
+     1,
+     6
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     3,
+     1,
+     8
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     3,
+     0,
+     8
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     3,
+     -1,
+     8
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     -2,
+     1,
+     6
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     -3,
+     1,
+     6
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     -4,
+     1,
+     6
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     -4,
+     1,
+     8
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     -4,
+     0,
+     8
+    ]
+   ],
+   [
+    "wire@copper",
+    [
+     -4,
+     -1,
+     8
+    ]
+   ]
+  ],
+  "robots": {
+   "ball@planks": 6
+  },
+  "digs": 2,
+  "rule": "Starting parts cannot be lost for good: one that sinks or breaks comes back to the home shore."
+ },
+ "dug": {
+  "stone": "stone",
+  "boulder": "stone",
+  "redrock": "stone",
+  "basalt": "stone",
+  "sand": "sand",
+  "snow": "ice",
+  "ice": "ice",
+  "wood": "wood",
+  "dirt": null,
+  "grass": null,
+  "leaves": null,
+  "water": null,
+  "lava": null
+ }
+}
