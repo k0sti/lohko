@@ -16,7 +16,7 @@ use crate::{
     cars::{self, Car},
     clips::Offset,
     components,
-    grid::Corner,
+    grid::{Corner, EMPTY},
     host::{Message, World},
     land::is_land,
     models::VOXELS,
@@ -215,6 +215,8 @@ struct Stale {
     /// Put somewhere else by a script.
     put: BTreeSet<Id>,
     blocks: Vec<(Id, [Corner; 2])>,
+    /// Nodes that have another land now.
+    lands: BTreeSet<Id>,
 }
 
 fn text<'a>(tree: &'a Tree, id: Id, name: &str) -> Option<&'a str> {
@@ -483,7 +485,7 @@ impl Sim {
             cost += steps;
             hit.into_iter().for_each(&mut meet);
             let (hit, steps) = over_land(world, *id, ray);
-            cost += steps * 8;
+            cost += steps;
             hit.into_iter().for_each(&mut meet);
         }
         (best, cost)
@@ -523,7 +525,7 @@ impl Sim {
                 | ("shape", _)
                 | ("node", "scale")
                 | ("model", "name" | "material" | "accent" | "part")
-                | ("cells", _) => {
+                | ("cells" | "terrain", _) => {
                     // Its shapes, and all below it, may belong to other bodies now.
                     let mut next = vec![id];
                     while let Some(id) = next.pop() {
@@ -535,6 +537,11 @@ impl Sim {
                         next.extend(tree.down(id));
                     }
                     stale.areas |= component == "shape" || property == "scale";
+                    if component == "terrain" {
+                        stale.lands.insert(id);
+                        // What sleeps may lie on nothing now.
+                        stale.areas = true;
+                    }
                 }
                 ("body", _) => _ = stale.tuned.insert(id),
                 ("node", "place" | "turn") => _ = stale.put.insert(id),
@@ -604,6 +611,12 @@ impl Sim {
             let there = |id: &Id| self.areas.iter().any(|a| a.id == *id);
             self.inside.retain(|(area, _)| there(area));
             self.world.wake_up_all(true);
+        }
+        for id in &stale.lands {
+            self.lift(world, *id, None);
+        }
+        for (id, bounds) in &stale.blocks {
+            self.lift(world, *id, Some(*bounds));
         }
         // Those that are driven come to where they are now.
         for (id, body) in &self.bodies {
@@ -1019,6 +1032,66 @@ impl Sim {
             around.take_point(vector(frame.put(at)));
         }
         self.wake_near(around);
+    }
+
+    /// Puts bodies on the ground whose middle is in it now, as land has only a surface: they would
+    /// fall for ever. With a box of changed cells, only those that are in what fills these.
+    fn lift(&mut self, world: &World, id: Id, bounds: Option<[Corner; 2]>) {
+        if !self.grounds.contains_key(&id) || world.land_level(id).is_none() {
+            return;
+        }
+        let frame = world.frame(id);
+        let seen = |p: Vector| frame.seen(p.to_array().map(f64::from));
+        let grid = world.fields.get(&id).map(|f| &f.state.grid);
+        let filled = |at: Corner| {
+            let Some([low, high]) = bounds else {
+                return true;
+            };
+            (0..3).all(|a| (low[a]..high[a]).contains(&at[a]))
+                && grid.and_then(|g| g.get(at, 0)) != Some(EMPTY)
+        };
+        let is_there = |b: &&Body| b.kind == Kind::Moving && !b.lost && !b.solids.is_empty();
+        let mut lifted = Vec::new();
+        for body in self.bodies.values().filter(is_there) {
+            let middle = seen(self.world.bodies[body.handle].center_of_mass());
+            let voxel = middle.map(|v| (v * VOXELS).floor() as i32);
+            if !filled(voxel) {
+                continue;
+            }
+            let around = body_box(&self.world, body.handle);
+            let ends = [around.mins, around.maxs].map(|p| p.to_array());
+            let (mut low, mut high) = (f64::MAX, f64::MIN);
+            for i in 0..8 {
+                let y = seen(Vector::from_array([0, 1, 2].map(|a| ends[i >> a & 1][a])))[1];
+                (low, high) = (low.min(y), high.max(y));
+            }
+            let Some(free) = world.free_over(id, voxel, high - low) else {
+                continue;
+            };
+            // The ground is smooth, and so is not where its cells end.
+            let size = number(&world.tree, id, "cells.size").unwrap_or(1.0);
+            let from = frame.put([middle[0], free + size, middle[2]]);
+            let down = frame.put([middle[0], free - 2.0 * size, middle[2]]);
+            let way = DVec3::from(down) - DVec3::from(from);
+            let ray = (from, way.normalize_or_zero().to_array(), way.length());
+            let hits = [through(world, id, ray).0, over_land(world, id, ray).0];
+            let near = hits.into_iter().flatten().map(|h| h.far);
+            let top = near
+                .min_by(f64::total_cmp)
+                .map_or(free, |far| free + size - far / frame.scale);
+            if top > middle[1] {
+                let up = -way.normalize_or_zero();
+                lifted.push((body.handle, up, (top - low) * frame.scale + 0.01));
+            }
+        }
+        for (handle, up, far) in lifted {
+            let own = &mut self.world.bodies[handle];
+            let mut at = *own.position();
+            at.translation += vector(up * far);
+            own.set_position(at, true);
+            let (speed, up) = (own.linvel(), vector(up));
+            own.set_linvel(speed - up * speed.dot(up).min(0.0), true);
+        }
     }
 
     /// Wakes what touches a box, as what it lies on may be gone.
@@ -1809,7 +1882,7 @@ fn chunks([low, high]: [Corner; 2]) -> impl Iterator<Item = Corner> {
     side(0).flat_map(move |x| side(1).flat_map(move |y| side(2).map(move |z| [x, y, z])))
 }
 
-/// The first that a ray meets of the land of a node.
+/// The first that a ray meets of the land of a node, and what a script pays for it.
 fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
     let frame = world.frame(id);
     let end: [f64; 3] = std::array::from_fn(|i| from[i] + along[i] * far);
@@ -1817,7 +1890,7 @@ fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, u
     let way = DVec3::from(frame.seen(end)) - start;
     let (long, along) = (way.length(), way.normalize_or_zero());
     let found = world.land(id, |lay, dug| lay.ray((start, along, long), dug));
-    let Some((hit, steps)) = found else {
+    let Some((hit, columns)) = found else {
         return (None, 0);
     };
     let hit = hit.map(|(there, face)| {
@@ -1830,7 +1903,7 @@ fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, u
             block: world.material_at(id, inside.to_array()).ok().flatten(),
         }
     });
-    (hit, steps)
+    (hit, world.asks(id, columns))
 }
 
 /// Goes from cell to cell through the blocks of a node, to the first that is solid.

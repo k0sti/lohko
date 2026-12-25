@@ -23,7 +23,7 @@ use crate::{
     clips::{self, Offset, Playing},
     components::{self, Owner, Who},
     input::{self, Input, Person},
-    land::Lay,
+    land::{self, Lay},
     models::{Look, Made, Models, VOXELS},
     outside::{Outside, Wish},
     package::{Kind, Package},
@@ -178,6 +178,8 @@ pub(crate) struct Doing {
     pub refusal: Option<String>,
     pub asks: Vec<Wish>,
     pub focus: Vec<(Id, Option<i64>)>,
+    /// The columns of land that it has asked about.
+    pub columns: RefCell<BTreeSet<(Id, [u32; 2])>>,
 }
 
 pub(crate) type Shared = Rc<RefCell<World>>;
@@ -432,6 +434,26 @@ impl World {
     }
 
     fn set(&mut self, id: Id, name: &str, value: Value) -> Result<(), String> {
+        if ["terrain.seed", "node.turn", "node.scale"].contains(&name) {
+            let has = |n: &str| {
+                if n == name {
+                    Some(&value)
+                } else {
+                    self.tree.get(id, n)
+                }
+            };
+            let package = self.package.as_ref();
+            // Without the module, that is what is told.
+            let can = package.is_none_or(|p| p.manifest.has("terrain"));
+            if can && has("terrain.seed").is_some_and(|v| *v != Value::Null) {
+                land::fits(has)?;
+            }
+        }
+        self.set_one(id, name, value)
+    }
+
+    /// Without a look at the others that it has to fit.
+    fn set_one(&mut self, id: Id, name: &str, value: Value) -> Result<(), String> {
         self.may(id)?;
         if is_look(name) && self.tree.get(id, "model.part").is_some() {
             return Err("a part has the shape of its model: use a node below it".into());
@@ -467,6 +489,10 @@ impl World {
                     }
                 }
                 self.tree.set(id, property.name, new);
+                if let (true, Some(doing)) = (name.starts_with("terrain."), &self.doing) {
+                    // Another land has to be made and paid for anew.
+                    doing.columns.borrow_mut().clear();
+                }
             }
         }
         Ok(())
@@ -801,6 +827,9 @@ impl Node {
         if !fits || !(1e-6..=1e6).contains(&own.scale) {
             return runtime_error!("the node would be too far, too large or too small there");
         }
+        if land::is_land(tree, self.id) && (own.angles() != [0.0; 3] || own.scale != 1.0) {
+            return runtime_error!("a node with `terrain` can't be turned or scaled there");
+        }
         if tree.depth(up) + tree.height(self.id) > tree::DEEPEST {
             let most = tree::DEEPEST;
             return runtime_error!("there can be {most} nodes below each other, not more");
@@ -995,7 +1024,9 @@ impl Node {
     #[koto_method]
     fn cell(&self, args: &[KValue]) -> Koto<KValue> {
         let at = place_of(args.first())?;
-        let found = self.world.borrow().material_at(self.id, at)?;
+        let world = self.world.borrow();
+        charge(world.asks_in(self.id, at, at))?;
+        let found = world.material_at(self.id, at)?;
         Ok(found.map_or(KValue::Null, |name| name.as_str().into()))
     }
 
@@ -1020,6 +1051,8 @@ impl Node {
         if let Some(level) = world.land_level(self.id) {
             // All of them are looked at, also where nothing is.
             charge(shape.cells(level).min(1e9) as usize / CELLS_A_STEP)?;
+            let [low, high] = around(&shape);
+            charge(world.asks_in(self.id, low, high))?;
         }
         let gone = world.shape(self.id, shape, Work::Dig, None)?;
         let mut counts = BTreeMap::<&str, usize>::new();
@@ -1507,9 +1540,23 @@ impl Node {
             return runtime_error!(TOO_MANY);
         }
         charge(cells as usize / CELLS_A_STEP)?;
-        world.shape(self.id, shape, work(number), None)?;
+        let work = work(number);
+        if matches!(work, Work::Paint(_)) {
+            let [low, high] = around(&shape);
+            charge(world.asks_in(self.id, low, high))?;
+        }
+        world.shape(self.id, shape, work, None)?;
         Ok(KValue::Null)
     }
+}
+
+/// The box around a shape, in metres.
+fn around(shape: &Shape) -> [[f64; 3]; 2] {
+    let [low, high] = match shape {
+        Shape::Box(low, high) => [*low, *high],
+        Shape::Ball(at, r) => [at.map(|v| v - r), at.map(|v| v + r)],
+    };
+    [low, high].map(|c| c.map(|v| v / VOXELS))
 }
 
 /// How many cells of a shape count as much as one instruction.
@@ -1616,7 +1663,10 @@ impl World {
         let mut told = Vec::new();
         let id = self.begin(Some(up), kind, &mut told)?;
         for (name, value) in values {
-            self.set(id, &name, value)?;
+            self.set_one(id, &name, value)?;
+        }
+        if land::is_land(&self.tree, id) {
+            land::fits(|name| self.tree.get(id, name))?;
         }
         self.finish(id, kind, &mut told)?;
         self.tell_made(told)?;

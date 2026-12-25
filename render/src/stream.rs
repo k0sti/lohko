@@ -95,6 +95,8 @@ struct Chunk {
     ready: bool,
     /// Finer chunks could show more.
     can_split: bool,
+    /// A box around changes that it does not show, as they are smaller than its cells.
+    missed: Option<[DVec3; 2]>,
     children: Option<Box<[Chunk; 8]>>,
 }
 
@@ -104,6 +106,7 @@ impl Chunk {
             key,
             ready: false,
             can_split: false,
+            missed: None,
             children: None,
         }
     }
@@ -171,9 +174,13 @@ impl Stream {
                 continue;
             }
             if chunk.ready {
-                if cell > (high - low).max_element() {
+                // Many small ones can be a large one together.
+                let [from, to] = chunk.missed.unwrap_or([low, high]);
+                let all = [from.min(low), to.max(high)];
+                if cell > (all[1] - all[0]).max_element() {
                     // Too small to be seen in it, but not in what is inside it.
                     chunk.can_split = true;
+                    chunk.missed = Some(all);
                 } else {
                     self.stale.insert(chunk.key);
                 }
@@ -297,6 +304,7 @@ impl Stream {
         self.stats.chunks += 1;
         let chunk = self.find(key).expect("wanted chunks have parents");
         chunk.ready = true;
+        chunk.missed = None;
         chunk.can_split = loaded.finer;
     }
 }

@@ -335,3 +335,228 @@ fn a_refused_message_leaves_the_land_as_it_was() {
         Some("dirt")
     );
 }
+
+/// The quarry with a script of its own besides `on_go`.
+fn with_script(changes: &[(&str, &str, &str)], script: &str, lines: &str) -> App {
+    let script = format!("{script}\nexport on_build");
+    let mut all = changes.to_vec();
+    all.push(("scripts/app.koto", "export on_build", &script));
+    let mut app = with(&all, lines).unwrap_or_else(|f| panic!("{f:?}"));
+    app.step();
+    app
+}
+
+fn ball(app: &App) -> [f64; 3] {
+    let tree = app.tree();
+    let ball = tree.find(root(app), "ball").unwrap();
+    tree.get(ball, "node.place").unwrap().three().unwrap()
+}
+
+fn post(app: &mut App, what: &str) {
+    app.post(root(app), what, []);
+    app.step();
+    assert_eq!(app.take_log(), Vec::<String>::new());
+}
+
+/// A ball in a room under the ground, which has its floor 10 m down.
+const ROOM: &str = "y = height 0, 0
+me.set 'y', y
+me.dig {box: (6, 4, 6), at: (0, y - 10, 0)}
+me.make 'ball', {name: 'ball', 'node.place': (0, y - 9, 0)}";
+
+#[test]
+fn a_room_under_the_sea_is_hollow() {
+    let changes = [("nodes/app.toml", "seed = 6", "seed = 7")];
+    let lines = "met = space.ray (0, 900, 0), (0, -1, 0), 9000
+bed = met.place[1]
+me.dig {box: (6, 4, 6), at: (0, bed - 10, 0)}
+up = space.ray (0, bed - 8, 0), (0, 1, 0), 50
+down = space.ray (0, bed - 8, 0), (0, -1, 0), 50
+me.set 'roof', up.place[1] - bed
+me.set 'floor', down.place[1] - bed";
+    let mut app = with(&changes, lines).unwrap();
+    app.step();
+    assert_eq!(go(&mut app), "");
+    assert!((number(&app, "roof") + 6.0).abs() < 0.5);
+    assert!((number(&app, "floor") + 10.0).abs() < 0.5);
+}
+
+#[test]
+fn what_is_buried_comes_to_the_surface() {
+    let fills = ["'sand'", "'brick'", "'crate'"];
+    for fill in fills {
+        let bury = format!(
+            "export on_bury = |me, msg|\n  me.fill {{ball: 1.5, at: me.find('ball').get('node.place')}}, {fill}"
+        );
+        let mut app = with_script(&[], &bury, ROOM);
+        assert_eq!(go(&mut app), "");
+        (0..200).for_each(|_| drop(app.step()));
+        let y = number(&app, "y");
+        let low = ball(&app)[1] - y;
+        assert!((-10.5..-9.0).contains(&low), "{fill}: {low}");
+        post(&mut app, "bury");
+        let high = ball(&app)[1] - y;
+        assert!((-9.0..-6.0).contains(&high), "{fill}: {high}");
+        (0..600).for_each(|_| drop(app.step()));
+        let after = ball(&app)[1] - y;
+        assert!((-10.5..-6.0).contains(&after), "{fill}: {after}");
+    }
+}
+
+#[test]
+fn a_heap_beside_a_ball_leaves_it_where_it_is() {
+    let heap = "export on_heap_up = |me, msg|\n  me.fill {ball: 0.8, at: (2, me.get('y') - 9.5, 2)}, 'sand'";
+    let mut app = with_script(&[], heap, ROOM);
+    assert_eq!(go(&mut app), "");
+    (0..300).for_each(|_| drop(app.step()));
+    let was = ball(&app);
+    post(&mut app, "heap_up");
+    (0..60).for_each(|_| drop(app.step()));
+    let now = ball(&app);
+    assert!(
+        (0..3).all(|a| (now[a] - was[a]).abs() < 0.05),
+        "{was:?} {now:?}"
+    );
+}
+
+#[test]
+fn another_land_is_solid_where_it_is_seen() {
+    let lines = "y = height 0, 0\nme.make 'ball', {name: 'ball', 'node.place': (0, y + 1, 0)}";
+    let other = "export on_other = |me, msg|
+  me.set msg.name, msg.value
+export on_look = |me, msg|
+  at = me.find('ball').get 'node.place'
+  met = space.ray (at[0], 5000, at[2]), (0, -1, 0), 9000, {without: me.find 'ball'}
+  me.set 'under', met.place[1]";
+    let place = [2_000_000.0, 2_100_000.0].map(Value::Float);
+    for (name, value, is_higher) in [
+        ("terrain.seed", Value::Int(9), false),
+        ("terrain.seed", Value::Int(12), true),
+        ("terrain.at", Value::List(place.to_vec()), true),
+    ] {
+        let mut app = with_script(&[], other, lines);
+        assert_eq!(go(&mut app), "");
+        (0..60).for_each(|_| drop(app.step()));
+        let was = ball(&app)[1];
+        let id = root(&app);
+        let with = [("name".into(), name.into()), ("value".into(), value)];
+        app.post(id, "other", with);
+        app.step();
+        assert_eq!(app.take_log(), Vec::<String>::new());
+        (0..120).for_each(|_| drop(app.step()));
+        post(&mut app, "look");
+        let (now, under) = (ball(&app)[1], number(&app, "under"));
+        assert!(now > under - 0.5, "{name}: {now} {under}");
+        assert_eq!(under > was, is_higher);
+        // It falls, or lies on the ground that has come over it.
+        assert!(if is_higher {
+            now < under + 3.0
+        } else {
+            now < was - 15.0
+        });
+    }
+}
+
+#[test]
+fn a_message_can_not_ask_about_too_much_land() {
+    let far = |n: i32| {
+        format!("n = 0\nfor i in 0..{n}\n  if me.cell((i * 16 - 8000, -50, 0))\n    n += 1")
+    };
+    assert_eq!(go(&mut doing(&far(20))), "");
+    let log = go(&mut doing(&far(400)));
+    assert!(log.contains("too many steps"), "{log}");
+    // The same places again cost no more.
+    assert_eq!(
+        go(&mut doing("for i in 0..300\n  me.cell (i % 10, -50, 0)")),
+        ""
+    );
+    // Those of another land do.
+    let lines = "for i in 0..300\n  me.set 'terrain.seed', i % 2 + 1\n  me.cell (0, -50, 0)";
+    assert!(go(&mut doing(lines)).contains("too many steps"));
+    // A long ray along the ground is still possible.
+    assert_eq!(
+        go(&mut doing("space.ray (3, 300, 5), (1, 0, 0.6), 1000")),
+        ""
+    );
+}
+
+#[test]
+fn what_was_made_before_costs_as_much() {
+    let mut refused = 0;
+    for n in (10..250).step_by(20) {
+        let mut app = doing(&format!("for i in 0..{n}\n  me.cell (i * 40, -50, 0)"));
+        let first = go(&mut app);
+        assert_eq!(first, go(&mut app), "{n}");
+        refused += usize::from(!first.is_empty());
+    }
+    assert!((1..11).contains(&refused), "{refused}");
+}
+
+#[test]
+fn land_has_cells_that_fit_and_stays_level() {
+    let size = "needs a `cells.size` of 0.125, 0.25, 0.5 or 1";
+    let level = "no `node.turn` and no `node.scale`";
+    for (new, said) in [
+        ("size = 0.5\n[node]\nturn = [0, 90, 0]", level),
+        ("size = 0.5\n[node]\nscale = 2", level),
+    ] {
+        let faults = with(&[("nodes/app.toml", "size = 0.5", new)], "null").err();
+        let faults = faults
+            .unwrap_or_default()
+            .iter()
+            .map(Fault::to_string)
+            .collect::<Vec<_>>();
+        assert!(faults.iter().any(|f| f.contains(said)), "{new}: {faults:?}");
+    }
+    assert!(
+        with(
+            &[(
+                "nodes/app.toml",
+                "size = 0.5",
+                "size = 0.5\n[node]\nturn = [0, 0, 0]"
+            )],
+            "null"
+        )
+        .is_ok()
+    );
+    let kinds = [("nodes/ball.toml", "[model]", "[cells]\nsize = 2\n[model]")];
+    let small = [("nodes/ball.toml", "[model]", "[cells]\nsize = 1\n[model]")];
+    for (changes, line, said) in [
+        (&kinds, "me.make 'ball', {'terrain.seed': 5}", size),
+        (
+            &kinds,
+            "ball = me.make 'ball', {}\nball.set 'terrain.seed', 5",
+            size,
+        ),
+        (
+            &small,
+            "me.make 'ball', {'terrain.seed': 5, 'node.turn': (0, 9, 0)}",
+            level,
+        ),
+        (
+            &small,
+            "ball = me.make 'ball', {'node.scale': 2}\nball.set 'terrain.seed', 5",
+            level,
+        ),
+        (&small, "me.set 'node.turn', (0, 90, 0)", level),
+        (&small, "me.set 'node.scale', 2", level),
+        (
+            &small,
+            "up = me.make 'digger', {'node.turn': (0, 90, 0)}\nball = me.make 'ball', {'terrain.seed': 5}\nball.move_to up",
+            "can't be turned or scaled there",
+        ),
+        (
+            &small,
+            "me.make 'ball', {'terrain.seed': 5, 'node.turn': (0, 0, 0)}",
+            "",
+        ),
+    ] {
+        let mut app = with(changes, line).unwrap();
+        app.step();
+        let log = go(&mut app);
+        assert!(
+            log.contains(said) && log.is_empty() == said.is_empty(),
+            "{line}: {log}"
+        );
+    }
+}
