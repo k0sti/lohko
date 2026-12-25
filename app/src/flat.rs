@@ -96,6 +96,8 @@ pub(crate) struct Seen<'a> {
     pub rings: Vec<Id>,
     pub under: Option<Id>,
     pub pressed: Option<Id>,
+    /// What each person has of the screen, if several share it: left, top, width and height.
+    pub parts: std::collections::BTreeMap<i64, [f64; 4]>,
     /// Who is at this machine.
     pub here: Option<&'a std::collections::BTreeSet<i64>>,
 }
@@ -187,7 +189,19 @@ impl<'f> Layout<'_, 'f> {
         // What follows something in the world is behind all else.
         tops.sort_by_key(|id| tree.get(*id, "follow.node").is_none());
         for id in tops {
-            self.top(id, room);
+            // What is for one person is in their part of the screen.
+            let part = match tree.get(id, "node.for") {
+                Some(Value::Int(person)) if tree.get(id, "follow.node").is_none() => {
+                    self.seen.parts.get(person)
+                }
+                _ => None,
+            };
+            let part = part.map_or(room, |part| {
+                let [left, top, wide, high] = part.map(|v| v as f32);
+                let at = room.min + Vec2::new(left, top) * room.size();
+                Rect::from_min_size(at, Vec2::new(wide, high) * room.size())
+            });
+            self.top(id, part);
         }
         self.out
     }

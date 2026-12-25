@@ -279,7 +279,7 @@ impl WebApp {
     pub fn seen(&self) -> bool {
         self.0.app().is_some_and(|app| {
             let tree = app.tree();
-            tree.ids().any(|id| is_flat(&tree, id)) || !app.things(0.0, 0.0).is_empty()
+            tree.ids().any(|id| is_flat(&tree, id)) || app.has_things()
         })
     }
 

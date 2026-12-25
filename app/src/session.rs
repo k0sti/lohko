@@ -164,7 +164,7 @@ impl Session {
             },
         };
         let land = app.world().first_land().is_some();
-        let world = land || !app.things(0.0, 0.0).is_empty();
+        let world = land || app.has_things();
         self.screen.lay(app, size, 1.0, world, &|_| None);
     }
 

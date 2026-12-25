@@ -688,6 +688,25 @@ fn one_hears_only_those_whom_one_sees() {
 }
 
 #[test]
+fn a_new_look_is_seen_by_guests() {
+    let mut world = open("guide", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        script.push_str(
+            "\n\nexport on_paint = |me, msg| me.find('robot').set 'model.material', 'coat'\n",
+        );
+    });
+    world.host.sit("keys", "Keyboard");
+    world.guest("Aino");
+    world.steps(4);
+    let seen = |app: &App| app.things(0.0, 0.0).len();
+    let count = seen(world.app());
+    assert!(count > 0);
+    post(&mut world, "paint");
+    assert_eq!(seen(world.app()), count);
+    assert_eq!(seen(world.guests[0].session.app().unwrap()), count);
+}
+
+#[test]
 fn what_nobody_waits_for_is_not_written_down() {
     // The guest, and then the host itself.
     for person in [2, 1] {

@@ -684,12 +684,13 @@ impl App {
         let things = self.physics.loose().filter(|t| inside(t.position));
         let things = things.map(|t| Loose {
             model: t.what,
+            casts: t.what,
             middle: (t.position - around).as_vec3().to_array(),
             turn: t.turn,
             size: [1.0; 3],
             dark: 0.0,
         });
-        self.renderer.set_loose(&things.collect::<Vec<_>>(), around);
+        self.renderer.set_loose(&things.collect::<Vec<_>>(), around, None);
     }
 
     /// Move the flying camera, keeping it inside the world and above ground.

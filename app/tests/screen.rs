@@ -536,3 +536,38 @@ fn a_button_that_nobody_hears_is_in_the_log() {
         "{log:?}"
     );
 }
+
+#[test]
+fn what_is_for_one_person_is_in_their_part_of_the_screen() {
+    let menu = Menu::new(|texts| {
+        texts.retain(|path, _| path == "app.toml");
+        let root = "[script]\nfile = \"scripts/two.koto\"\n";
+        texts.insert("nodes/app.toml".into(), root.into());
+        let script = "
+export on_start = |me, msg|
+  for p in 1..=2
+    eye = me.make 'node', {name: 'eye{p}', 'input.person': p}
+    eye.set 'camera.fov', 60
+    me.make 'own', {name: 'own{p}', 'node.for': p, 'text.text': 'Own {p}'}
+  me.make 'own', {name: 'all', 'text.text': 'All'}
+";
+        texts.insert("scripts/two.koto".into(), script.into());
+        texts.insert("nodes/node.toml".into(), "[camera]\n".into());
+        let own = "[box]\nat = \"top-left\"\n[button]\n[text]\ntext = \"\"\n";
+        texts.insert("screen/own.toml".into(), own.into());
+    });
+    let mut session = menu.session;
+    // The first gamepad belongs to who has the keys, and the second brings someone.
+    session.sit("gamepad", "One");
+    session.sit("gamepad", "Two");
+    session.step();
+    session.lay(SIZE);
+    let left: BTreeMap<String, f32> = session
+        .screen()
+        .places()
+        .into_iter()
+        .map(|(name, at)| (name, at[0]))
+        .collect();
+    assert!(left["Own 1"] < 100.0 && left["All"] < 100.0, "{left:?}");
+    assert!(left["Own 2"] > SIZE[0] / 2.0, "{left:?}");
+}

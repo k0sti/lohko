@@ -1,6 +1,8 @@
 //! Who sees what. Each node with `camera` is a view of the world for its person, and those of one
 //! machine share its screen.
 
+use std::collections::BTreeMap;
+
 use crate::{
     App,
     acts::has,
@@ -51,6 +53,18 @@ fn share(count: usize) -> Vec<[f64; 4]> {
 }
 
 impl App {
+    /// The part of the screen that each person has, if several share it.
+    pub(crate) fn parts(&self) -> BTreeMap<i64, [f64; 4]> {
+        let views = self.views(0.0);
+        if views.len() < 2 {
+            return BTreeMap::new();
+        }
+        let world = self.world();
+        let own = |v: View| Some((person(&world.tree, v.node)?, v.part));
+        // Someone may have more, as a mirror, and the first is what they look through.
+        views.into_iter().rev().filter_map(own).collect()
+    }
+
     /// What is seen on this machine, `between` this step and the next. Nothing if no camera is for
     /// anyone here.
     pub(crate) fn views(&self, between: f64) -> Vec<View> {

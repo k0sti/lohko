@@ -49,6 +49,8 @@ pub struct Thing {
     pub power: f32,
     /// It is a side of a block, which is made finer where one is near.
     pub(crate) detail: Option<Rc<Detail>>,
+    /// What throws its shadow, if not that.
+    pub(crate) casts: Option<Rc<Made>>,
 }
 
 fn matrix(frame: &Frame) -> DMat4 {
@@ -62,6 +64,11 @@ fn out_of_voxels() -> DMat4 {
 }
 
 impl App {
+    /// Is there anything in 3D? With blocks that were seen last time, not all has to be made.
+    pub fn has_things(&self) -> bool {
+        self.walls.any() || !self.things(0.0, 0.0).is_empty()
+    }
+
     /// All that is seen, `between` this step and the next: 0 to 1, or as `Guest::between` says. The small movements of models
     /// follow `seconds`, which nothing in the app knows.
     pub fn things(&self, between: f64, seconds: f32) -> Vec<Thing> {
@@ -97,6 +104,7 @@ impl App {
                         pose: at * out_of_voxels() * own.as_dmat4(),
                         power: *power,
                         detail: None,
+                        casts: None,
                     });
                 }
             }
@@ -215,6 +223,10 @@ impl Seen {
 }
 
 impl Walls {
+    fn any(&self) -> bool {
+        self.0.borrow().values().any(|seen| seen.count > 0)
+    }
+
     fn add(
         &self,
         world: &World,
@@ -260,6 +272,7 @@ impl Walls {
                 pose,
                 power: wall.power,
                 detail: wall.detail.clone(),
+                casts: None,
             })
         }));
     }
@@ -650,8 +663,9 @@ impl Picture {
                 Some(_) => eye.at().round(),
                 None => middle,
             };
+            let view = eye.view * Mat4::from_translation((around - eye.at()).as_vec3());
             self.renderer
-                .set_loose(&self.loose(&things, around), around + shift);
+                .set_loose(&self.loose(&things, around), around + shift, Some(view));
             let [left, top, wide, high] = eye.part;
             let (w, h) = (f64::from(size.0), f64::from(size.1));
             let x = [left, left + wide].map(|v| (v * w).round() as i32);
@@ -823,7 +837,7 @@ impl Picture {
             self.learn(&things);
             let (middle, reach) = self::around(&things);
             self.renderer
-                .set_loose(&self.loose(&things, middle), middle);
+                .set_loose(&self.loose(&things, middle), middle, None);
             let [r, g, b] = view.back.map(|c| f32::from(c) / 255.0);
             let mut sky = Sky {
                 colour: Vec3::new(r, g, b),
@@ -865,10 +879,15 @@ impl Picture {
         let mut late = false;
         let mut found: HashMap<(*const Detail, Finest), Option<Rc<Made>>> = HashMap::new();
         let full = self.library.vertices.len() > MOST_VERTICES;
+        // All flat sides of a size throw the same shadow, whatever they are made of.
+        let mut flat: BTreeMap<u8, Option<Rc<Made>>> = BTreeMap::new();
         for thing in things {
             let Some(detail) = &thing.detail else {
                 continue;
             };
+            let casts = flat.entry(detail.level);
+            let casts = casts.or_insert_with(|| world.models.cube(detail, Finest::Block));
+            thing.casts.clone_from(casts);
             let away = thing.pose.w_axis.truncate().distance(eye) / zoom;
             let mut finest = match away {
                 // One sees nothing of it, but it still throws a shadow.
@@ -902,9 +921,12 @@ impl Picture {
     /// Pieces that were not seen before go to the graphics card.
     fn learn(&mut self, things: &[Thing]) {
         let known = self.places.len();
-        for thing in things {
-            let piece = &thing.made.model.pieces[thing.piece];
-            let key = (thing.made.number, thing.piece);
+        let casts = things
+            .iter()
+            .filter_map(|t| Some((t.casts.as_ref()?, t.piece)));
+        for (made, piece) in things.iter().map(|t| (&t.made, t.piece)).chain(casts) {
+            let key = (made.number, piece);
+            let piece = &made.model.pieces[piece];
             self.places.entry(key).or_insert_with(|| {
                 let library = &mut self.library;
                 let (first, count) = (library.vertices.len(), piece.vertices.len());
@@ -930,8 +952,10 @@ impl Picture {
         let loose = things.iter().map(|thing| {
             let from = DMat4::from_translation(-middle) * thing.pose;
             let (size, turn, at) = from.as_mat4().to_scale_rotation_translation();
+            let casts = thing.casts.as_ref().unwrap_or(&thing.made);
             Loose {
                 model: self.places[&(thing.made.number, thing.piece)],
+                casts: self.places[&(casts.number, thing.piece)],
                 middle: at.to_array(),
                 turn: turn.to_array(),
                 size: size.to_array(),
@@ -1021,6 +1045,7 @@ fn alone(made: &Rc<Made>, power: f32, seconds: f32) -> Vec<Thing> {
                 * own,
             power,
             detail: None,
+            casts: None,
         })
     };
     pieces.filter_map(thing).collect()

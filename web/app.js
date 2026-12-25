@@ -736,7 +736,7 @@ function show(changed = true) {
   $("state").textContent = app.awake() ? "Awake" : "Asleep until something is pressed";
   $("log").append(...app.log().map((line) => make("code", line)));
   while ($("log").childElementCount > LINES) $("log").firstChild.remove();
-  if (changed) $("tree").replaceChildren(node(JSON.parse(app.tree())));
+  if (changed && $("tree").checkVisibility()) $("tree").replaceChildren(node(JSON.parse(app.tree())));
 }
 
 function node({ kind, name, properties, blocks, down }) {

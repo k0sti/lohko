@@ -243,6 +243,7 @@ impl Screen {
                     .collect(),
                 under: self.under,
                 pressed: self.pressed,
+                parts: app.parts(),
                 here: app.here.as_ref(),
             },
             at,

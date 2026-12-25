@@ -18,6 +18,7 @@ use crate::{
     grid::Corner,
     host::World,
     input::{self, Seats},
+    models::Look,
     outside::Answer,
     package::Package,
     place::Frame,
@@ -1166,8 +1167,13 @@ impl App {
             }
             world.tree.set_next(packet.next);
             for (id, all) in packet.set {
+                let looks = all.iter().any(|(name, _)| name.starts_with("model."));
                 for (name, value) in all {
                     world.tree.set(id, &name, value);
+                }
+                // The host makes a model when a node gets another look. What has no model is not seen.
+                if let Some(look) = looks.then(|| Look::of(&world.tree, id)).flatten() {
+                    _ = world.models.get(&look);
                 }
             }
             let mut changed = Vec::new();
