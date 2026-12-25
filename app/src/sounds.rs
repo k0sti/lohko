@@ -16,6 +16,7 @@ use crate::{
     components,
     files::Fault,
     host::World,
+    input,
     place::Frame,
     tree::{Id, Tree},
     value::Value,
@@ -165,8 +166,10 @@ impl Fade {
 }
 
 /// Something that sounds once.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Shot {
+    /// In which step.
+    pub when: u64,
     pub file: String,
     pub at: [f64; 3],
     pub volume: f64,
@@ -233,6 +236,8 @@ impl World {
     /// Takes away what has ended, and gives the nodes and files of those.
     pub fn tracks(&mut self) -> Vec<(Id, String)> {
         let now = self.now;
+        // Nobody listens, or someone who was away for long.
+        self.shots.retain(|s| s.when + 60 > now);
         self.levels.retain(|name, fade| {
             if !fade.goes_on(now) {
                 (fade.from, fade.steps) = (fade.to, 0);
@@ -297,6 +302,7 @@ impl World {
                 .unwrap_or(0.0),
         };
         Ok(Shot {
+            when: self.now,
             file: file.to_owned(),
             at,
             volume: number("sound.volume"),
@@ -309,6 +315,7 @@ impl World {
     }
 
     pub fn shoot(&mut self, shot: Shot) {
+        self.fired += 1;
         self.shots.push(shot);
     }
 }
@@ -323,6 +330,7 @@ pub struct Hearing {
 impl Hearing {
     /// All that is heard now. `eye` hears for an app that has no node with `ear`.
     pub fn listen(&mut self, app: &mut App, eye: Option<&Frame>) -> Scene {
+        let here = app.here.clone();
         let world = &mut *app.world_mut();
         let shots = std::mem::take(&mut world.shots);
         let (tree, now) = (&world.tree, world.now);
@@ -345,9 +353,13 @@ impl Hearing {
             self.was.insert(id, (now, at, speed));
             (frame, speed.as_vec3())
         };
-        let ears = tree
-            .ids()
-            .filter(|id| tree.get(*id, "ear.on") == Some(&Value::Flag(true)));
+        // In a shared world, others have ears too.
+        let mine = |id: &Id| match (input::person(tree, *id), &here) {
+            (Some(person), Some(here)) => here.contains(&person),
+            _ => true,
+        };
+        let on = |id: &Id| tree.get(*id, "ear.on") == Some(&Value::Flag(true));
+        let ears = tree.ids().filter(|id| on(id) && mine(id));
         let mut ears: Vec<(Frame, Vec3)> = ears.map(&mut follow).collect();
         if ears.is_empty() {
             ears.extend(eye.map(|eye| (*eye, Vec3::ZERO)));

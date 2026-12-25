@@ -72,17 +72,25 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   behind, with distance, by speed and through groups with filters. It is the same code natively
   and in a page. `app/src/sounds.rs` knows which nodes sound, and tells in the same step
   everywhere when a sound has ended.
+- With `shared = true` in `app.toml`, people on other machines can come in. `app/src/together.rs`
+  has both sides: the host runs the app, and a guest gets the files, the whole tree, and then what
+  has changed, 20 times a second. A guest sends only what its people press. `node.for` keeps a node
+  from all but one person. Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
+  carries the bytes over WebSockets, and `Session` is an app alone, as host or as guest.
 - `App::things` lists every stiff piece of the models with its place, and `Picture` draws
   them with `render/`.
 - `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists
   the changes.
 
+`just open app/tests/apps/plaza --host 0.0.0.0:7777` opens a shared app and writes an invitation.
+`just play --join INVITATION` goes there, and so does the page. `just play FOLDER --host ADDRESS`
+is a host that plays along.
+
 `just play app/tests/apps/yard` opens an app in a window, with keys, gamepads and sound.
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
 `just web-app` serves a page that opens folders, and draws their models and their tree.
-There is no window for apps on the desktop yet. `app/tests/apps/turret` has a model with parts,
-`app/tests/apps/garden` has blocks and rules, and `app/tests/apps/yard` has bodies, joints, a sun
-and a moon.
+`app/tests/apps/turret` has a model with parts, `app/tests/apps/garden` has blocks and rules, and `app/tests/apps/yard` has bodies,
+joints, a sun and a moon, and `app/tests/apps/plaza` is for several people.
 
 ## Space
 

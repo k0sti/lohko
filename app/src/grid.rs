@@ -26,6 +26,12 @@ pub(crate) fn corner(at: Corner, level: u8) -> Corner {
     at.map(|v| v >> level << level)
 }
 
+/// Is this the lowest corner of a cell that can be?
+pub(crate) fn is_cell(at: Corner, level: u8) -> bool {
+    let fits = |v: i32| (-FAR..FAR).contains(&v);
+    level < HIGHEST && at.into_iter().all(fits) && corner(at, level) == at
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(into = "Written", try_from = "Written")]
 pub(crate) struct Grid {

@@ -1,0 +1,1008 @@
+//! One world for people on several machines. The host runs the app. A guest has the same files and
+//! follows: it gets the whole tree when it comes, and then what has changed. It sends only what its
+//! people do. How the bytes travel is up to others.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use glam::{DMat3, DQuat, DVec3};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{
+    app::{App, STEPS_A_SECOND},
+    cells::{Moving, Place},
+    files::{Fault, Files},
+    grid::Corner,
+    host::World,
+    input::{self, Seats},
+    package::Package,
+    place::Frame,
+    sounds::{Fade, Shot, Track},
+    tree::{Change, Id},
+    value::Value,
+};
+
+/// Of what the two say to each other.
+const VERSION: u32 = 1;
+/// Steps between two packets.
+const PACE: f64 = 3.0;
+/// Steps after which something is said even if nothing happens.
+const QUIET: f64 = 300.0;
+/// What moves farther than this between two packets has jumped.
+const JUMP: f64 = 10.0;
+/// Bytes. Smaller ones are not packed.
+const SMALL: usize = 256;
+const MOST_BYTES: usize = 256 << 20;
+const MOST_DEVICES: usize = 16;
+const MOST_LINKS: usize = 256;
+const MOST_NAME: usize = 64;
+
+#[derive(Serialize, Deserialize)]
+enum ToHost {
+    Hello {
+        version: u32,
+        invitation: String,
+        name: String,
+        /// Only this machine knows it. Who comes back with it is the same person.
+        key: String,
+        /// Of the files that it has.
+        digest: Option<u64>,
+    },
+    Sit {
+        device: u32,
+        kind: String,
+        name: String,
+    },
+    Rise(u32),
+    Feel(Vec<(u32, String, f64)>),
+    Press {
+        person: i64,
+        action: String,
+        down: bool,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+enum ToGuest {
+    No(String),
+    Files(Files, Vec<Files>),
+    /// All there is.
+    Whole(Packet),
+    Packet(Packet),
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Packet {
+    now: u64,
+    /// The number of the next node.
+    next: u32,
+    gone: Vec<Id>,
+    /// Their numbers and kinds.
+    made: Vec<(Id, String)>,
+    /// Hung last below another, in this order.
+    hung: Vec<(Id, Option<Id>)>,
+    set: Vec<(Id, Values)>,
+    blocks: Vec<(Id, Cells)>,
+    moving: Vec<(Id, Vec<(Place, Moving)>)>,
+    tracks: Option<BTreeMap<Id, Track>>,
+    levels: Option<BTreeMap<String, Fade>>,
+    shots: Vec<Shot>,
+    rumbles: Vec<(i64, [f64; 2], f64)>,
+    /// Which person has which device of the guest.
+    people: Option<Vec<(u32, i64)>>,
+}
+
+fn pack(message: &impl Serialize) -> Arc<[u8]> {
+    let plain = postcard::to_stdvec(message).expect("all of it can be written");
+    let mut all = Vec::with_capacity(plain.len() + 1);
+    if plain.len() > SMALL {
+        all.push(1);
+        all.extend(miniz_oxide::deflate::compress_to_vec(&plain, 1));
+    } else {
+        all.push(0);
+        all.extend(plain);
+    }
+    all.into()
+}
+
+fn unpack<T: DeserializeOwned>(bytes: &[u8], most: usize) -> Result<T, String> {
+    let odd = || "that is not a message of ATOM".to_owned();
+    let (how, rest) = bytes.split_first().ok_or_else(odd)?;
+    let plain = match how {
+        0 => rest.to_vec(),
+        _ => miniz_oxide::inflate::decompress_to_vec_with_limit(rest, most).map_err(|_| odd())?,
+    };
+    postcard::from_bytes(&plain).map_err(|_| odd())
+}
+
+/// FNV-1a.
+pub(crate) fn digest(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> u64 {
+    let mut sum = 0xcbf2_9ce4_8422_2325u64;
+    let mut add = |byte: u8| sum = (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+    for part in parts {
+        let part = part.as_ref();
+        part.len().to_le_bytes().into_iter().for_each(&mut add);
+        part.iter().copied().for_each(&mut add);
+    }
+    sum
+}
+
+/// The same for two that have the same files, whatever their folders are called.
+fn digest_of(app: &Files, kits: &[Files]) -> u64 {
+    let all = std::iter::once(app).chain(kits);
+    digest(all.flat_map(|files| {
+        let texts = files.texts.iter().map(|(p, t)| (p, t.as_bytes()));
+        let sounds = files.sounds.iter().map(|(p, b)| (p, &b[..]));
+        let each = |(p, b): (&String, &[u8])| [p.as_bytes().to_vec(), b.to_vec()];
+        texts.chain(sounds).flat_map(each).collect::<Vec<_>>()
+    }))
+}
+
+type Values = Vec<(String, Option<Value>)>;
+/// Cells with one number, of any size.
+type Cells = Vec<(Corner, u8, u16)>;
+
+/// What has changed since the last packet. What it is now is looked up when that is sent.
+#[derive(Default)]
+struct News {
+    gone: BTreeSet<Id>,
+    made: BTreeSet<Id>,
+    /// By when they were hung last.
+    hung: BTreeMap<u64, Id>,
+    when: BTreeMap<Id, u64>,
+    set: BTreeMap<Id, BTreeSet<String>>,
+    /// Someone else may see them now.
+    seen: BTreeSet<Id>,
+    blocks: BTreeMap<Id, Vec<[Corner; 2]>>,
+    shots: Vec<Shot>,
+}
+
+impl News {
+    fn hang(&mut self, id: Id) {
+        let next = self.hung.keys().next_back().map_or(0, |n| n + 1);
+        if let Some(old) = self.when.insert(id, next) {
+            self.hung.remove(&old);
+        }
+        self.hung.insert(next, id);
+    }
+
+    fn note(&mut self, world: &World, changes: &[Change], private: bool) {
+        for change in changes {
+            match change {
+                Change::Made { id, .. } => {
+                    self.made.insert(*id);
+                    self.hang(*id);
+                }
+                Change::Gone { id, .. } => _ = self.gone.insert(*id),
+                Change::Moved { id, .. } => {
+                    self.hang(*id);
+                    if private {
+                        self.seen.extend(below(world, *id));
+                    }
+                }
+                Change::Set { id, name, .. } => {
+                    self.set.entry(*id).or_default().insert(name.clone());
+                    if name == "node.for" {
+                        self.seen.extend(below(world, *id));
+                    }
+                }
+                Change::Blocks { id, low, high } => {
+                    self.blocks.entry(*id).or_default().push([*low, *high]);
+                }
+            }
+        }
+    }
+}
+
+/// A node with all below it, from the top.
+fn below(world: &World, id: Id) -> Vec<Id> {
+    let mut all = vec![id];
+    let mut at = 0;
+    while at < all.len() {
+        all.extend(world.tree.down(all[at]));
+        at += 1;
+    }
+    all
+}
+
+/// Is a node there for one of these people?
+pub(crate) fn is_for(world: &World, id: Id, people: &dyn Fn(i64) -> bool) -> bool {
+    std::iter::successors(Some(id), |id| world.tree.up(*id)).all(|id| {
+        match world.tree.get(id, "node.for") {
+            Some(Value::Int(person)) => people(*person),
+            _ => true,
+        }
+    })
+}
+
+struct Link {
+    /// None until it has said who it is.
+    seats: Option<Seats>,
+    /// Its number of a device, and ours.
+    devices: BTreeMap<u32, i64>,
+    /// The nodes that it knows, if some are not for all.
+    seen: BTreeSet<Id>,
+    told: Option<Vec<(u32, i64)>>,
+    rumbles: Vec<(i64, [f64; 2], f64)>,
+}
+
+/// The side that runs the app.
+pub struct Host {
+    files: Arc<[u8]>,
+    digest: u64,
+    invitation: String,
+    links: BTreeMap<u32, Link>,
+    news: News,
+    /// Is anything only for one person?
+    private: bool,
+    now: u64,
+    since: f64,
+    fired: u64,
+    tracks: BTreeMap<Id, Track>,
+    levels: BTreeMap<String, Fade>,
+    stamps: BTreeMap<Id, u64>,
+    out: Vec<(u32, Arc<[u8]>)>,
+    dropped: Vec<u32>,
+}
+
+impl Host {
+    /// `app` runs these files. Only those who know the invitation come in. It must be made before
+    /// anyone sits down here: people in a save have to come back, or they leave.
+    pub fn new(
+        app: &mut App,
+        files: (Files, Vec<Files>),
+        invitation: &str,
+    ) -> Result<Self, String> {
+        if !app.package().manifest.shared {
+            return Err("the app is not made to be shared: app.toml has no `shared = true`".into());
+        }
+        app.nobody_here();
+        let world = app.world();
+        let (own, kits) = files;
+        let uses = &app.package().manifest.uses;
+        let kits: Vec<Files> = kits.into_iter().filter(|k| k.is_kit_of(uses)).collect();
+        Ok(Self {
+            digest: digest_of(&own, &kits),
+            files: pack(&ToGuest::Files(own, kits)),
+            invitation: invitation.to_owned(),
+            links: BTreeMap::new(),
+            news: News::default(),
+            private: world
+                .tree
+                .ids()
+                .any(|id| world.tree.get(id, "node.for").is_some()),
+            now: world.now,
+            since: 0.0,
+            fired: world.fired,
+            tracks: world.tracks.clone(),
+            levels: world.levels.clone(),
+            stamps: BTreeMap::new(),
+            out: Vec::new(),
+            dropped: Vec::new(),
+        })
+    }
+
+    /// Someone has a connection, with a new number. False if there are too many.
+    pub fn came(&mut self, link: u32) -> bool {
+        if self.links.len() >= MOST_LINKS {
+            return false;
+        }
+        let new = Link {
+            seats: None,
+            devices: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            told: None,
+            rumbles: Vec::new(),
+        };
+        self.links.insert(link, new);
+        true
+    }
+
+    /// The connection is gone. Its people stay for a while, in case they come back.
+    pub fn left(&mut self, app: &mut App, link: u32) {
+        if let Some(seats) = self.links.remove(&link).and_then(|l| l.seats) {
+            seats.lose(app);
+        }
+    }
+
+    /// Ends a connection from this side, after what is still to be sent.
+    pub fn drop_link(&mut self, app: &mut App, link: u32) {
+        self.left(app, link);
+        self.dropped.push(link);
+    }
+
+    /// How many other machines are here.
+    pub fn guests(&self) -> usize {
+        self.links.values().filter(|l| l.seats.is_some()).count()
+    }
+
+    /// What a guest says. After an error, its connection should be closed.
+    pub fn hear(&mut self, app: &mut App, link: u32, bytes: &[u8]) -> Result<(), String> {
+        let message: ToHost = unpack(bytes, 1 << 20)?;
+        let Some(own) = self.links.get_mut(&link) else {
+            return Err("it has no connection".into());
+        };
+        let long = |text: &str| text.len() > MOST_NAME;
+        let seats = match (message, &mut own.seats) {
+            (
+                ToHost::Hello {
+                    version,
+                    invitation,
+                    name,
+                    key,
+                    digest,
+                },
+                None,
+            ) => {
+                let why = if version != VERSION {
+                    "The host has another version of ATOM."
+                } else if invitation != self.invitation {
+                    "The invitation is not right."
+                } else if long(&name) || key.len() < 16 || long(&key) {
+                    "The name is too long."
+                } else {
+                    return self.welcome(app, link, (name, key, digest));
+                };
+                self.refuse(link, why);
+                return Err(why.into());
+            }
+            (_, None) => return Err("it has not said who it is".into()),
+            (ToHost::Hello { .. }, Some(_)) => return Err("it says hello twice".into()),
+            (message, Some(seats)) => (message, seats),
+        };
+        match seats {
+            (ToHost::Sit { device, kind, name }, seats) => {
+                let known = ["gamepad", "keys", "touch"].contains(&kind.as_str());
+                if !known || own.devices.len() >= MOST_DEVICES || own.devices.contains_key(&device)
+                {
+                    return Err("such a device can't be".into());
+                }
+                let name: String = name.chars().take(MOST_NAME).collect();
+                if let Some(id) = seats.sit(app, &kind, &name) {
+                    own.devices.insert(device, id);
+                }
+            }
+            (ToHost::Rise(device), seats) => {
+                if let Some(id) = own.devices.remove(&device) {
+                    seats.rise(app, id);
+                }
+            }
+            (ToHost::Feel(all), _) => {
+                for (device, control, far) in all {
+                    if !input::is_control(&control) {
+                        return Err("there is no such button".into());
+                    }
+                    if let Some(id) = own.devices.get(&device) {
+                        app.feel(*id, &control, far);
+                    }
+                }
+            }
+            (
+                ToHost::Press {
+                    person,
+                    action,
+                    down,
+                },
+                seats,
+            ) => {
+                let known = app.package().actions.iter().any(|a| a.name == action);
+                if !known || !seats.people().any(|p| p == person) {
+                    return Err("it can't press that".into());
+                }
+                app.press(person, &action, down);
+            }
+            (ToHost::Hello { .. }, _) => unreachable!("it was seen above"),
+        }
+        Ok(())
+    }
+
+    fn refuse(&mut self, link: u32, why: &str) {
+        self.out.push((link, pack(&ToGuest::No(why.to_owned()))));
+    }
+
+    fn welcome(
+        &mut self,
+        app: &mut App,
+        link: u32,
+        (name, key, has): (String, String, Option<u64>),
+    ) -> Result<(), String> {
+        let key = digest([key]);
+        // The same machine has a new connection, and the old one isn't known to be dead yet.
+        let same = |l: &Link| l.seats.as_ref().is_some_and(|s| s.key() == key);
+        let old: Vec<u32> = self
+            .links
+            .iter()
+            .filter(|(_, l)| same(l))
+            .map(|(n, _)| *n)
+            .collect();
+        for old in old {
+            self.refuse(old, "You have come in from somewhere else.");
+            self.drop_link(app, old);
+        }
+        let mut seats = Seats::far(key, &name);
+        if !seats.enter(app) {
+            let why = "The world is full.";
+            self.refuse(link, why);
+            return Err(why.into());
+        }
+        if has != Some(self.digest) {
+            self.out.push((link, self.files.clone()));
+        }
+        let own = self.links.get_mut(&link).expect("it was seen");
+        own.seats = Some(seats);
+        let whole = whole(&app.world(), own, self.private);
+        self.out.push((link, pack(&ToGuest::Whole(whole))));
+        Ok(())
+    }
+
+    /// Must be called after every step, with what that gave.
+    pub fn note(&mut self, app: &mut App, changes: &[Change]) {
+        let world = &mut *app.world_mut();
+        let secret = |c: &Change| matches!(c, Change::Set { name, .. } if name == "node.for");
+        if !self.private && changes.iter().any(secret) {
+            self.private = true;
+            let known = world.tree.ids().filter(|id| !self.news.made.contains(id));
+            let known: BTreeSet<Id> = known.chain(self.news.gone.iter().copied()).collect();
+            for link in self.links.values_mut() {
+                link.seen = known.clone();
+            }
+            // Those that this step made are not known either.
+            let made = |c: &Change| match c {
+                Change::Made { id, .. } => Some(*id),
+                _ => None,
+            };
+            for id in changes.iter().filter_map(made) {
+                self.links.values_mut().for_each(|l| _ = l.seen.remove(&id));
+            }
+        }
+        self.news.note(world, changes, self.private);
+        let new = (world.fired - self.fired).min(world.shots.len() as u64) as usize;
+        self.fired = world.fired;
+        let first = world.shots.len() - new;
+        self.news.shots.extend_from_slice(&world.shots[first..]);
+        let rumbles = &mut world.input.rumbles;
+        for link in self.links.values_mut() {
+            let Some(seats) = &link.seats else { continue };
+            let own = rumbles.extract_if(.., |(person, ..)| seats.people().any(|p| p == *person));
+            link.rumbles.extend(own);
+        }
+    }
+
+    /// Lets time go by. Then `take_out` has what is to be sent.
+    pub fn pass(&mut self, app: &App, seconds: f64) {
+        self.since += seconds * STEPS_A_SECOND;
+        let world = &*app.world();
+        // Not later than needed: the next steps come a little early or late.
+        if self.since < PACE - 0.5 {
+            return;
+        }
+        let people = |link: &Link| {
+            let seats = link.seats.as_ref();
+            let all = link.devices.iter();
+            all.filter_map(|(own, id)| Some((*own, seats?.person_with(*id)?)))
+                .collect::<Vec<_>>()
+        };
+        let still = self.now == world.now;
+        // Now and then a word, so that a guest knows that the host is there.
+        if still
+            && self.since < QUIET
+            && !self
+                .links
+                .values()
+                .any(|l| l.seats.is_some() && l.told.as_ref() != Some(&people(l)))
+        {
+            return;
+        }
+        self.since = 0.0;
+        self.now = world.now;
+        let news = std::mem::take(&mut self.news);
+        let mut common = Packet {
+            now: world.now,
+            next: world.tree.next(),
+            ..Packet::default()
+        };
+        if self.tracks != world.tracks {
+            self.tracks.clone_from(&world.tracks);
+            common.tracks = Some(world.tracks.clone());
+        }
+        if self.levels != world.levels {
+            self.levels.clone_from(&world.levels);
+            common.levels = Some(world.levels.clone());
+        }
+        common.shots.clone_from(&news.shots);
+        for (id, field) in &world.fields {
+            let state = &field.state;
+            if self.stamps.insert(*id, state.stamp) != Some(state.stamp) {
+                let all = state.moving.iter().map(|(p, m)| (*p, m.clone()));
+                common.moving.push((*id, all.collect()));
+            }
+        }
+        if !self.private {
+            fill(&mut common, world, &news, &|_| Know::Same);
+            let bytes = pack(&ToGuest::Packet(common));
+            let mut again: Option<Packet> = None;
+            for (number, link) in &mut self.links {
+                if link.seats.is_none() {
+                    continue;
+                }
+                let told = people(link);
+                if link.told.as_ref() == Some(&told) && link.rumbles.is_empty() {
+                    self.out.push((*number, bytes.clone()));
+                    continue;
+                }
+                // Only a few packets have more than all others get.
+                let own = again
+                    .take()
+                    .unwrap_or_else(|| match unpack(&bytes, MOST_BYTES) {
+                        Ok(ToGuest::Packet(packet)) => packet,
+                        _ => unreachable!("it was packed above"),
+                    });
+                let own = Packet {
+                    people: Some(told.clone()),
+                    rumbles: std::mem::take(&mut link.rumbles),
+                    ..own
+                };
+                link.told = Some(told);
+                self.out.push((*number, pack(&ToGuest::Packet(own))));
+            }
+            return;
+        }
+        for (number, link) in &mut self.links {
+            let Some(seats) = &link.seats else { continue };
+            let is_mine = |p| seats.people().any(|q| q == p);
+            let seen = &link.seen;
+            let know = |id| match (
+                seen.contains(&id),
+                world.tree.has(id) && is_for(world, id, &is_mine),
+            ) {
+                (true, true) => Know::Same,
+                (true, false) => Know::Gone,
+                (false, true) => Know::New,
+                (false, false) => Know::Nothing,
+            };
+            let mut packet = Packet {
+                now: common.now,
+                next: common.next,
+                levels: common.levels.clone(),
+                shots: common.shots.clone(),
+                rumbles: std::mem::take(&mut link.rumbles),
+                ..Packet::default()
+            };
+            fill(&mut packet, world, &news, &know);
+            let told = people(link);
+            if link.told.as_ref() != Some(&told) {
+                packet.people = Some(told.clone());
+                link.told = Some(told);
+            }
+            for id in &packet.gone {
+                link.seen.remove(id);
+            }
+            link.seen.extend(packet.made.iter().map(|(id, _)| *id));
+            let seen = &link.seen;
+            packet.tracks = common.tracks.clone().map(|mut t| {
+                t.retain(|id, _| seen.contains(id));
+                t
+            });
+            let moving = common.moving.iter().filter(|(id, _)| seen.contains(id));
+            packet.moving = moving.cloned().collect();
+            self.out.push((*number, pack(&ToGuest::Packet(packet))));
+        }
+    }
+
+    /// Bytes for connections, in the order that they must be sent in.
+    pub fn take_out(&mut self) -> Vec<(u32, Arc<[u8]>)> {
+        std::mem::take(&mut self.out)
+    }
+
+    /// Connections to close.
+    pub fn take_dropped(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.dropped)
+    }
+}
+
+/// What a guest knows of a node, and should.
+#[derive(PartialEq)]
+enum Know {
+    Same,
+    New,
+    Gone,
+    Nothing,
+}
+
+fn all_of(world: &World, id: Id) -> Values {
+    let all = world.tree.properties(id);
+    all.map(|(name, value)| (name.to_owned(), Some(value.clone())))
+        .collect()
+}
+
+fn blocks_of(world: &World, id: Id) -> Option<Cells> {
+    let grid = &world.fields.get(&id)?.state.grid;
+    let mut all = Vec::new();
+    grid.each(grid.bounds(), 0, &mut |at, size, number| {
+        if number != crate::grid::EMPTY {
+            all.push((at, size, number));
+        }
+    });
+    Some(all)
+}
+
+fn fill(packet: &mut Packet, world: &World, news: &News, know: &dyn Fn(Id) -> Know) {
+    let tree = &world.tree;
+    let made = |id: &Id| {
+        let new = know(*id) == Know::New;
+        new || (news.made.contains(id) && tree.has(*id) && know(*id) == Know::Same)
+    };
+    let others = news.seen.iter().filter(|id| !news.when.contains_key(id));
+    for id in news.hung.values().chain(others) {
+        if !tree.has(*id) || matches!(know(*id), Know::Gone | Know::Nothing) {
+            continue;
+        }
+        if made(id) {
+            packet.made.push((*id, tree.kind(*id).to_owned()));
+            packet.set.push((*id, all_of(world, *id)));
+            if let Some(all) = blocks_of(world, *id) {
+                packet.blocks.push((*id, all));
+            }
+        }
+        packet.hung.push((*id, tree.up(*id)));
+    }
+    let gone = news.gone.iter().chain(&news.seen);
+    let gone = gone.filter(|id| !tree.has(**id) || know(**id) == Know::Gone);
+    packet.gone = gone.copied().collect();
+    let knows = |id: &Id| tree.has(*id) && !made(id) && know(*id) == Know::Same;
+    for (id, names) in news.set.iter().filter(|(id, _)| knows(id)) {
+        let now = |name: &String| (name.clone(), tree.get(*id, name).cloned());
+        packet.set.push((*id, names.iter().map(now).collect()));
+    }
+    for (id, boxes) in news.blocks.iter().filter(|(id, _)| knows(id)) {
+        let Some(field) = world.fields.get(id) else {
+            continue;
+        };
+        let mut cells = BTreeMap::new();
+        for bounds in boxes {
+            field.state.grid.each(*bounds, 0, &mut |at, size, number| {
+                cells.insert((size, at), number);
+            });
+        }
+        // Large ones first: a smaller one inside is newer than nothing.
+        let all = cells.into_iter().rev().map(|((size, at), n)| (at, size, n));
+        packet.blocks.push((*id, all.collect()));
+    }
+}
+
+/// All that a guest should know.
+fn whole(world: &World, link: &mut Link, private: bool) -> Packet {
+    let tree = &world.tree;
+    let seats = link.seats.as_ref().expect("it has said who it is");
+    let is_mine = |p| seats.people().any(|q| q == p);
+    let all: Vec<Id> = tree.root().map_or(Vec::new(), |root| below(world, root));
+    let all: Vec<Id> = all
+        .into_iter()
+        .filter(|id| !private || is_for(world, *id, &is_mine))
+        .collect();
+    if private {
+        link.seen = all.iter().copied().collect();
+    }
+    let there: BTreeSet<Id> = all.iter().copied().collect();
+    let has = |id: &Id| there.contains(id);
+    let blocks = all
+        .iter()
+        .filter_map(|id| Some((*id, blocks_of(world, *id)?)));
+    let fields = world.fields.iter().filter(|(id, _)| has(id));
+    let moving = fields.map(|(id, field)| {
+        let all = field.state.moving.iter().map(|(p, m)| (*p, m.clone()));
+        (*id, all.collect())
+    });
+    let tracks = world.tracks.iter().filter(|(id, _)| has(id));
+    Packet {
+        now: world.now,
+        next: tree.next(),
+        made: all
+            .iter()
+            .map(|id| (*id, tree.kind(*id).to_owned()))
+            .collect(),
+        hung: all.iter().map(|id| (*id, tree.up(*id))).collect(),
+        set: all.iter().map(|id| (*id, all_of(world, *id))).collect(),
+        blocks: blocks.collect(),
+        moving: moving.collect(),
+        tracks: Some(tracks.map(|(id, t)| (*id, t.clone())).collect()),
+        levels: Some(world.levels.clone()),
+        ..Packet::default()
+    }
+}
+
+/// The side that follows.
+pub struct Guest {
+    invitation: String,
+    name: String,
+    key: String,
+    digest: Option<u64>,
+    app: Option<App>,
+    ready: bool,
+    /// Kind and name of each device, and what is held on it.
+    devices: BTreeMap<u32, (String, String, BTreeMap<String, f64>)>,
+    next: u32,
+    people: BTreeMap<u32, i64>,
+    feels: Vec<(u32, String, f64)>,
+    out: Vec<Arc<[u8]>>,
+    /// Steps since the last packet.
+    since: f64,
+    news: bool,
+}
+
+impl Guest {
+    /// `key` is made by chance, has at least 16 signs, and stays the same on a machine.
+    pub fn new(invitation: &str, name: &str, key: &str) -> Self {
+        Self {
+            invitation: invitation.to_owned(),
+            name: name.to_owned(),
+            key: key.to_owned(),
+            digest: None,
+            app: None,
+            ready: false,
+            devices: BTreeMap::new(),
+            next: 0,
+            people: BTreeMap::new(),
+            feels: Vec::new(),
+            out: Vec::new(),
+            since: 0.0,
+            news: false,
+        }
+    }
+
+    /// There is a new connection, the first one or another.
+    pub fn connected(&mut self) {
+        self.ready = false;
+        self.out.clear();
+        self.feels.clear();
+        self.say(&ToHost::Hello {
+            version: VERSION,
+            invitation: self.invitation.clone(),
+            name: self.name.clone(),
+            key: self.key.clone(),
+            digest: self.digest,
+        });
+    }
+
+    fn say(&mut self, message: &ToHost) {
+        self.out.push(pack(message));
+    }
+
+    /// What the host says. After an error, there is no point in trying again.
+    pub fn hear(&mut self, bytes: &[u8]) -> Result<(), String> {
+        match unpack(bytes, MOST_BYTES)? {
+            ToGuest::No(why) => return Err(why),
+            ToGuest::Files(own, kits) => {
+                let lines = |faults: Vec<Fault>| {
+                    let lines: Vec<String> = faults.iter().map(Fault::to_string).collect();
+                    lines.join("\n")
+                };
+                self.digest = Some(digest_of(&own, &kits));
+                let package = Package::load(own, kits).map_err(lines)?;
+                self.app = Some(App::load(package).map_err(lines)?);
+            }
+            ToGuest::Whole(packet) => {
+                let app = self.app.as_mut().ok_or("there are no files")?;
+                app.clear();
+                app.apply(packet, 0.0)?;
+                (self.ready, self.news, self.since) = (true, true, PACE);
+                self.people.clear();
+                let all: Vec<_> = self.devices.clone().into_iter().collect();
+                for (device, (kind, name, held)) in all {
+                    self.say(&ToHost::Sit { device, kind, name });
+                    let held = held
+                        .into_iter()
+                        .map(|(control, far)| (device, control, far));
+                    self.feels.extend(held);
+                }
+            }
+            ToGuest::Packet(packet) => {
+                let app = self.app.as_mut().filter(|_| self.ready);
+                let app = app.ok_or("a packet came too early")?;
+                if let Some(people) = &packet.people {
+                    self.people = people.iter().copied().collect();
+                    let here = self.people.values().copied().collect();
+                    app.here = Some(here);
+                }
+                app.apply(packet, self.since)?;
+                (self.news, self.since) = (true, 0.0);
+            }
+        }
+        Ok(())
+    }
+
+    /// The app as the host has it, once it is there.
+    pub fn app(&self) -> Option<&App> {
+        self.app.as_ref().filter(|_| self.ready)
+    }
+
+    pub fn app_mut(&mut self) -> Option<&mut App> {
+        self.app.as_mut().filter(|_| self.ready)
+    }
+
+    /// Lets time go by. Has anything changed since this was last asked?
+    pub fn pass(&mut self, seconds: f64) -> bool {
+        self.since = (self.since + seconds * STEPS_A_SECOND).min(PACE * 2.0);
+        std::mem::take(&mut self.news)
+    }
+
+    /// Does anything still move towards where the last packet has it?
+    pub fn awake(&self) -> bool {
+        self.news || self.since < PACE
+    }
+
+    /// For `App::things` and `App::sky`: steps since the last packet.
+    pub fn between(&self, part: f64) -> f64 {
+        (self.since + part).min(PACE)
+    }
+
+    pub fn sit(&mut self, kind: &str, name: &str) -> u32 {
+        self.next += 1;
+        let device = (kind.to_owned(), name.to_owned(), BTreeMap::new());
+        self.devices.insert(self.next, device);
+        if self.ready {
+            let device = self.next;
+            let (kind, name) = (kind.to_owned(), name.to_owned());
+            self.say(&ToHost::Sit { device, kind, name });
+        }
+        self.next
+    }
+
+    pub fn rise(&mut self, device: u32) {
+        self.flush();
+        if self.devices.remove(&device).is_some() && self.ready {
+            self.say(&ToHost::Rise(device));
+        }
+    }
+
+    pub fn feel(&mut self, device: u32, control: &str, far: f64) {
+        let Some((.., held)) = self.devices.get_mut(&device) else {
+            return;
+        };
+        if far == 0.0 {
+            held.remove(control);
+        } else {
+            held.insert(control.to_owned(), far);
+        }
+        if self.ready && self.feels.len() < 1000 {
+            self.feels.push((device, control.to_owned(), far));
+        }
+    }
+
+    pub fn press(&mut self, action: &str, down: bool) {
+        self.flush();
+        if let (true, Some(person)) = (self.ready, self.people.values().next().copied()) {
+            let action = action.to_owned();
+            self.say(&ToHost::Press {
+                person,
+                action,
+                down,
+            });
+        }
+    }
+
+    pub fn person_of(&self, device: u32) -> Option<i64> {
+        self.people.get(&device).copied()
+    }
+
+    fn flush(&mut self) {
+        if !self.feels.is_empty() {
+            let feels = std::mem::take(&mut self.feels);
+            self.say(&ToHost::Feel(feels));
+        }
+    }
+
+    /// Bytes for the host, in the order that they must be sent in.
+    pub fn take_out(&mut self) -> Vec<Arc<[u8]>> {
+        self.flush();
+        std::mem::take(&mut self.out)
+    }
+}
+
+impl App {
+    /// As before anything was there. The files stay.
+    fn clear(&mut self) {
+        let world = &mut *self.world_mut();
+        world.tree = Default::default();
+        world.fields.clear();
+        world.tracks.clear();
+        world.levels.clear();
+        world.shots.clear();
+        drop(std::mem::take(&mut world.queue));
+    }
+
+    /// Where a node is from the one above it, as it is drawn: a guest lets it move on smoothly.
+    pub(crate) fn drawn(&self, world: &World, id: Id, between: f64) -> Frame {
+        let to = world.own(id, world.now as f64 + between);
+        match self.slides.get(&id) {
+            Some(from) if between < PACE => mix(from, &to, between / PACE),
+            _ => to,
+        }
+    }
+
+    fn apply(&mut self, packet: Packet, since: f64) -> Result<(), String> {
+        let odd = || "the host has sent a tree that can't be".to_owned();
+        let moves = |(name, _): &(String, _)| name == "node.place" || name == "node.turn";
+        let mut slides = BTreeMap::new();
+        {
+            let world = self.world();
+            for (id, _) in packet.set.iter().filter(|(_, all)| all.iter().any(moves)) {
+                if world.tree.has(*id) {
+                    slides.insert(*id, self.drawn(&world, *id, since.min(PACE)));
+                }
+            }
+        }
+        {
+            let world = &mut *self.world_mut();
+            world.now = packet.now;
+            for id in packet.gone {
+                world.tree.cut(id);
+                world.fields.remove(&id);
+                world.tracks.remove(&id);
+            }
+            for (id, kind) in packet.made {
+                world.tree.put(id, &kind);
+            }
+            for (id, up) in packet.hung {
+                if !world.tree.hang_last(id, up) {
+                    return Err(odd());
+                }
+            }
+            world.tree.set_next(packet.next);
+            for (id, all) in packet.set {
+                for (name, value) in all {
+                    world.tree.set(id, &name, value);
+                }
+            }
+            for (id, cells) in packet.blocks {
+                let field = world.fields.entry(id).or_default();
+                for (at, size, number) in cells {
+                    if !crate::grid::is_cell(at, size) {
+                        return Err(odd());
+                    }
+                    field.state.grid.grow(at, at.map(|v| v + (1 << size)));
+                    field.state.grid.set(at, size, number);
+                }
+                world.stamp += 1;
+                field.state.stamp = world.stamp;
+            }
+            for (id, all) in packet.moving {
+                if let Some(field) = world.fields.get_mut(&id) {
+                    field.state.moving = std::rc::Rc::new(all.into_iter().collect());
+                    world.stamp += 1;
+                    field.state.stamp = world.stamp;
+                }
+            }
+            if let Some(tracks) = packet.tracks {
+                world.tracks = tracks;
+            }
+            if let Some(levels) = packet.levels {
+                world.levels = levels;
+            }
+            for shot in packet.shots {
+                world.shoot(shot);
+            }
+            world.input.rumbles.extend(packet.rumbles);
+            world.tree.take_changes();
+            slides.retain(|id, from| {
+                let to = world.own(*id, world.now as f64);
+                DVec3::from(from.at).distance(to.at.into()) < JUMP
+            });
+        }
+        self.slides = slides;
+        Ok(())
+    }
+}
+
+fn mix(from: &Frame, to: &Frame, part: f64) -> Frame {
+    let turn = |f: &Frame| DQuat::from_mat3(&DMat3::from_cols_array_2d(&f.turn).transpose());
+    let turned = turn(from).slerp(turn(to), part);
+    let turned = DMat3::from_quat(turned).transpose().to_cols_array_2d();
+    Frame {
+        at: DVec3::from(from.at).lerp(to.at.into(), part).to_array(),
+        turn: turned,
+        scale: from.scale + (to.scale - from.scale) * part,
+    }
+}

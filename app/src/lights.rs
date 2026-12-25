@@ -37,13 +37,13 @@ fn colour(tree: &Tree, id: Id, name: &str) -> Vec3 {
 }
 
 /// Where a node is, or nothing if it or one above it is not shown.
-fn seen(world: &World, id: Id, now: f64) -> Option<Frame> {
+fn seen(app: &App, world: &World, id: Id, between: f64) -> Option<Frame> {
     let mut frame: Option<Frame> = None;
     for id in std::iter::successors(Some(id), |id| world.tree.up(*id)) {
         if world.tree.get(id, "node.shown") == Some(&Value::Flag(false)) {
             return None;
         }
-        let own = world.own(id, now);
+        let own = app.drawn(world, id, between);
         frame = Some(frame.map_or(own, |inner| own.of_inner(&inner)));
     }
     frame
@@ -54,7 +54,7 @@ impl App {
     /// gets a clear day.
     pub fn sky(&self, between: f64) -> Sky {
         let world = self.world();
-        let (tree, now) = (&world.tree, world.now as f64 + between);
+        let tree = &world.tree;
         let with = |name: &'static str| tree.ids().filter(move |id| tree.get(*id, name).is_some());
         let mut sky = Sky::default();
         let lights: Vec<Id> = with("light.form").collect();
@@ -64,7 +64,9 @@ impl App {
                 .any(|(name, _)| name.starts_with("sky."))
         };
         let around = tree.ids().filter(has);
-        let around = around.filter(|id| seen(&world, *id, now).is_some()).last();
+        let around = around
+            .filter(|id| seen(self, &world, *id, between).is_some())
+            .last();
         if lights.is_empty() && around.is_none() {
             sky.lights.iter_mut().for_each(|l| l.shadows = true);
             return sky;
@@ -76,7 +78,7 @@ impl App {
             sky.fog = number(tree, id, "sky.fog");
         }
         let shine = lights.into_iter().filter_map(|id| {
-            let frame = seen(&world, id, now)?;
+            let frame = seen(self, &world, id, between)?;
             let strength = number(tree, id, "light.strength") * SUN;
             let shadows = value(tree, id, "light.shadows") == Some(Value::Flag(true));
             (strength > 0.0).then(|| Light {

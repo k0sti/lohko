@@ -22,7 +22,7 @@ impl Package {
         });
         let m = &self.manifest;
         json!({
-            "id": m.id, "name": m.name, "version": m.version, "people": m.people, "uses": m.uses,
+            "id": m.id, "name": m.name, "version": m.version, "people": m.people, "shared": m.shared, "uses": m.uses,
             "reads": m.reads, "writes": m.writes, "notes": self.notes,
             "sounds": self.sounds.files.len(),
             "actions": actions.collect::<Vec<_>>(),

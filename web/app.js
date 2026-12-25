@@ -8,7 +8,6 @@ const make = (tag, text = "", ...inner) => {
   element.append(...inner);
   return element;
 };
-const PERSON = 1;
 const STEP = 1000 / 60;
 const LINES = 200;
 let app, picture, actions = [], timer = 0;
@@ -64,6 +63,7 @@ async function crashed(error) {
 }
 
 async function start(files, kits) {
+  leave();
   stop();
   $("faults").hidden = $("running").hidden = true;
   document.title = "ATOM apps";
@@ -77,6 +77,11 @@ async function start(files, kits) {
   } catch (error) {
     return error instanceof WebAssembly.RuntimeError ? crashed(error) : faults(error.message);
   }
+  await opened();
+}
+
+/** Shows an app that is there now. */
+async function opened() {
   const about = JSON.parse(app.about());
   document.title = `${about.name} · ATOM`;
   $("about").textContent = `${about.name}, version ${about.version}`;
@@ -91,13 +96,78 @@ async function start(files, kits) {
   $("running").hidden = false;
   picture?.clear();
   Object.assign(look, START);
-  keys = app.sit("keys", "Keyboard");
+  if (!line) keys = app.sit("keys", "Keyboard");
   glass = $("stick").hidden ? 0 : app.sit("touch", "Touch screen");
   pads.clear();
   asking ||= requestAnimationFrame(ask);
   show();
   wake();
 }
+
+// The way to the host of a shared app. It is made anew whenever it breaks.
+const SILENCE = 15000;
+let line, watch = 0;
+function join(link, name) {
+  const [address, code] = link.trim().split(/#(.*)/s);
+  leave();
+  stop();
+  $("faults").hidden = $("running").hidden = true;
+  if (!/^wss?:\/\/[^/]/.test(address) || !code) return faults("An invitation looks like ws://192.168.1.5:7777/#letters.");
+  // Whoever comes back from this page is the same person, also after it was loaded again.
+  let key = sessionStorage.getItem("key");
+  if (!key) sessionStorage.setItem("key", key = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join(""));
+  app = WebApp.guest(code, name.trim().slice(0, 30), key);
+  keys = app.sit("keys", "Keyboard");
+  line = { address };
+  call();
+}
+function call() {
+  const own = line, session = app;
+  $("line").textContent = "Looking for the host…";
+  const socket = own.socket = new WebSocket(own.address);
+  socket.binaryType = "arraybuffer";
+  const heard = () => { clearTimeout(watch); watch = setTimeout(() => socket.close(), SILENCE); };
+  socket.onopen = () => { if (line === own) { heard(); app.connected(); talk(); } };
+  socket.onmessage = async ({ data }) => {
+    if (line !== own || app !== session) return socket.close();
+    heard();
+    const was = app.ready();
+    try {
+      app.hear(new Uint8Array(data));
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError) return leave(), crashed(error);
+      leave();
+      stop();
+      $("running").hidden = true;
+      return faults(error.message);
+    }
+    if (!was && app.ready()) {
+      $("line").textContent = "You are in the world of someone else.";
+      if (!own.opened) { own.opened = true; await opened(); }
+    }
+    talk();
+    wake();
+  };
+  socket.onclose = () => {
+    if (line !== own) return;
+    clearTimeout(watch);
+    $("line").textContent = "The connection is gone. Trying again…";
+    own.again = setTimeout(call, 1000);
+  };
+}
+/** Sends what people here have done. */
+function talk() {
+  if (line?.socket.readyState === WebSocket.OPEN) for (const bytes of app.say()) line.socket.send(bytes);
+}
+function leave() {
+  const old = line;
+  line = undefined;
+  clearTimeout(watch);
+  clearTimeout(old?.again);
+  old?.socket?.close();
+  $("line").textContent = "";
+}
+$("join").onsubmit = (e) => { e.preventDefault(); join($("link").value, $("name").value); };
 
 function stop() {
   clearTimeout(timer);
@@ -160,7 +230,8 @@ function press(action, down) {
   if (!app || !!action.down === down) return;
   action.down = down;
   action.element.classList.toggle("held", down);
-  app.press(PERSON, action.name, down);
+  app.press(action.name, down);
+  talk();
   wake();
 }
 
@@ -170,6 +241,7 @@ const held = new Set(), pads = new Map();
 function feel(device, control, far) {
   if (!app || !device) return;
   app.feel(device, control, far);
+  talk();
   wake();
 }
 for (const [event, down] of [["keydown", true], ["keyup", false]]) {
@@ -289,7 +361,7 @@ function paint() {
     const [width, height] = [canvas.clientWidth, canvas.clientHeight].map((n) => Math.max(1, Math.round(n * sharp)));
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
     const now = performance.now(), awake = app.awake();
-    const between = awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0;
+    const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
     const moves = picture.draw(app, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
     if (awake || (moves && !calm.matches)) draw();
   } catch (error) {
@@ -320,6 +392,7 @@ new ResizeObserver(draw).observe($("running"));
 calm.onchange = draw;
 
 function show(changed = true) {
+  if (!app.ready()) return;
   if (changed) draw();
   $("state").textContent = app.awake() ? "Awake" : "Asleep until something is pressed";
   $("log").append(...app.log().map((line) => make("code", line)));
@@ -349,4 +422,7 @@ $("folder").onchange = async () => {
   if (apps.length === 1) start(apps[0], kits);
   else if (!apps.length) { stop(); $("running").hidden = true; faults("There is no folder with app.toml in it."); }
 };
+// A link can hold an invitation.
+const invited = new URLSearchParams(location.hash.slice(1)).get("join");
+if (invited) $("link").value = invited;
 document.documentElement.dataset.ready = "";

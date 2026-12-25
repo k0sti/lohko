@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 
 use atom_render::draw::Renderer;
 use atom_sound::Mixer;
+use js_sys::Uint8Array;
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
-    App, Fault, Files, Hearing, Look, Package, Picture, Seats,
+    App, Fault, Files, Guest, Hearing, Look, Package, Picture, Session,
     package::{APP, KIT, id_of, uses_of},
     place::Frame,
 };
@@ -21,7 +22,7 @@ struct Folder {
 }
 
 #[wasm_bindgen]
-pub struct WebApp(App, Seats);
+pub struct WebApp(Session);
 
 /// Each fault on a line of its own.
 fn lines(faults: Vec<Fault>) -> JsError {
@@ -77,7 +78,7 @@ impl WebApp {
     ) -> Result<WebApp, JsError> {
         console_error_panic_hook::set_once();
         let app = App::start(package(app, kits, sounds)?, chance.into()).map_err(lines)?;
-        Ok(Self(app, Seats::default()))
+        Ok(Self(Session::alone(app)))
     }
 
     pub fn open(
@@ -88,37 +89,77 @@ impl WebApp {
     ) -> Result<WebApp, JsError> {
         console_error_panic_hook::set_once();
         let app = App::open(package(app, kits, sounds)?, saved).map_err(lines)?;
-        Ok(Self(app, Seats::default()))
+        Ok(Self(Session::alone(app)))
+    }
+
+    /// Goes to a host. There is no app until it has answered. `key` is made by chance, and is the
+    /// same as before for someone who comes back.
+    pub fn guest(invitation: &str, name: &str, key: &str) -> WebApp {
+        console_error_panic_hook::set_once();
+        Self(Session::guest(Guest::new(invitation, name, key)))
+    }
+
+    /// There is a new connection to the host.
+    pub fn connected(&mut self) {
+        if let Some(guest) = self.0.as_guest() {
+            guest.connected();
+        }
+    }
+
+    /// What the host says. An error is why it doesn't let us in.
+    pub fn hear(&mut self, bytes: &[u8]) -> Result<(), JsError> {
+        let guest = self.0.as_guest();
+        guest.map_or(Ok(()), |g| g.hear(bytes).map_err(|why| JsError::new(&why)))
+    }
+
+    /// Messages for the host, in their order.
+    pub fn say(&mut self) -> Vec<Uint8Array> {
+        let all = self.0.as_guest().map_or(Vec::new(), Guest::take_out);
+        all.iter().map(|b| Uint8Array::from(&b[..])).collect()
+    }
+
+    /// Is the app here?
+    pub fn ready(&self) -> bool {
+        self.0.app().is_some()
     }
 
     /// Whether anything in the tree has changed.
     pub fn step(&mut self) -> bool {
-        !self.0.step().is_empty()
+        self.0.step()
     }
 
     pub fn awake(&self) -> bool {
         self.0.awake()
     }
 
+    pub fn between(&self, part: f64) -> f64 {
+        self.0.between(part)
+    }
+
+    /// For tests. People come when they sit down.
     pub fn join(&mut self, person: u32) {
-        self.0.join(person.into());
+        if let Some(app) = self.0.app_mut() {
+            app.join(person.into());
+        }
     }
 
     pub fn leave(&mut self, person: u32) {
-        self.0.leave(person.into());
+        if let Some(app) = self.0.app_mut() {
+            app.leave(person.into());
+        }
     }
 
-    pub fn press(&mut self, person: u32, action: &str, down: bool) {
-        self.0.press(person.into(), action, down);
+    pub fn press(&mut self, action: &str, down: bool) {
+        self.0.press(action, down);
     }
 
     /// A device was plugged in: `keys`, `touch` or `gamepad`. Gives its number, or 0.
     pub fn sit(&mut self, kind: &str, name: &str) -> f64 {
-        self.1.sit(&mut self.0, kind, name).unwrap_or(0) as f64
+        self.0.sit(kind, name).unwrap_or(0) as f64
     }
 
     pub fn rise(&mut self, device: f64) {
-        self.1.rise(&mut self.0, device as i64);
+        self.0.rise(device as i64);
     }
 
     pub fn feel(&mut self, device: f64, control: &str, far: f64) {
@@ -131,7 +172,7 @@ impl WebApp {
 
     /// Four numbers for each: person, low, high and seconds.
     pub fn rumbles(&mut self) -> Vec<f64> {
-        let all = self.0.take_rumbles();
+        let all = self.0.app_mut().map_or(Vec::new(), App::take_rumbles);
         all.iter()
             .flat_map(|(p, [low, high], s)| [*p as f64, *low, *high, *s])
             .collect()
@@ -139,24 +180,26 @@ impl WebApp {
 
     /// As `App::shown`, in JSON.
     pub fn tree(&self) -> String {
-        self.0.shown().to_string()
+        let shown = self.0.app().map(App::shown);
+        shown.unwrap_or_default().to_string()
     }
 
     pub fn about(&self) -> String {
-        self.0.package().shown().to_string()
+        let shown = self.0.app().map(|app| app.package().shown());
+        shown.unwrap_or_default().to_string()
     }
 
     pub fn log(&mut self) -> Vec<String> {
-        self.0.take_log()
+        self.0.app_mut().map_or(Vec::new(), App::take_log)
     }
 
     /// Whether there is a model anywhere in it.
     pub fn seen(&self) -> bool {
-        !self.0.things(0.0, 0.0).is_empty()
+        self.0.app().is_some_and(|a| !a.things(0.0, 0.0).is_empty())
     }
 
     pub fn save(&self) -> String {
-        self.0.save()
+        self.0.app().map_or(String::new(), App::save)
     }
 }
 
@@ -202,7 +245,8 @@ impl WebPicture {
     ) -> bool {
         let size = (self.1.width() as i32, self.1.height() as i32);
         let look = Look { yaw, pitch, far };
-        self.0.draw(&app.0, size, look, between, seconds)
+        let app = app.0.app();
+        app.is_some_and(|app| self.0.draw(app, size, look, between, seconds))
     }
 }
 
@@ -224,7 +268,9 @@ impl WebMixer {
             turn: std::array::from_fn(|i| [e[3 + i], e[6 + i], e[9 + i]]),
             scale: 1.0,
         });
-        self.1.set(self.0.listen(&mut app.0, eye.as_ref()));
+        if let Some(app) = app.0.app_mut() {
+            self.1.set(self.0.listen(app, eye.as_ref()));
+        }
     }
 
     pub fn sounds(&self) -> bool {

@@ -1,0 +1,15 @@
+speed = 3
+
+export on_step = |me, msg|
+  x, z = me.action('right'), me.action('ahead')
+  if x != 0 or z != 0
+    at = me.get 'node.place'
+    me.set 'node.place', (at[0] + x * speed * msg.seconds, at[1], at[2] - z * speed * msg.seconds)
+
+export on_pressed = |me, msg|
+  match msg.action
+    'put' then
+      at = me.get 'node.place'
+      me.up().send 'put', {at: (at[0], 0.75, at[2] - 1)}
+    'ring' then me.play_sound 'sounds/bell.ogg'
+    'show' then me.up().send 'show', {person: me.get 'input.person'}

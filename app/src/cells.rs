@@ -773,8 +773,19 @@ impl World {
                 "the rules of {called} have stopped: more than {MOST_WAITING} cells were waiting"
             ));
         }
-        if let Some(all) = all {
-            self.tree.blocks(id, all);
+        // What is far from each other is told apart, so that others don't look at all between.
+        let mut near = BTreeMap::<Place, [Corner; 2]>::new();
+        for (level, at) in turns.iter().map(|t| t.place) {
+            let around = (level + 3, grid::corner(at, level + 3));
+            let end = at.map(|v| v + (1 << level));
+            let bounds = near.entry(around).or_insert([at, end]);
+            (0..3).for_each(|a| {
+                bounds[0][a] = bounds[0][a].min(at[a]);
+                bounds[1][a] = bounds[1][a].max(end[a]);
+            });
+        }
+        for bounds in near.into_values() {
+            self.tree.blocks(id, bounds);
         }
     }
 

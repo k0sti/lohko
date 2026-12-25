@@ -1,0 +1,26 @@
+export on_start = |me, msg|
+  me.fill {box: (14, 0.5, 14), at: (0, 0, 0)}, 'floor'
+
+export on_join = |me, msg|
+  walker = me.make 'walker', {name: 'walker{msg.person}', 'node.place': (2 * msg.person - 5, 0.25, 1), 'input.person': msg.person, called: msg.name}
+  # Nobody else gets to see it.
+  walker.make 'card', {name: 'card', 'node.for': msg.person, 'node.place': (0, 1.5, 0), number: 1 + (chance.roll() * 100).floor()}
+
+export on_leave = |me, msg|
+  walker = me.find 'walker{msg.person}'
+  if walker
+    walker.remove()
+
+export on_put = |me, msg| me.put msg.at, 'crate'
+
+# On the ground a card is for all, and in the hand only for its person.
+export on_show = |me, msg|
+  walker = me.find 'walker{msg.person}'
+  card = walker.find 'card'
+  if card
+    card.set 'node.for', null
+    card.move_to me
+  else
+    card = me.find 'card'
+    card.set 'node.for', msg.person
+    card.move_to walker

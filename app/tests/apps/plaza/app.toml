@@ -1,0 +1,8 @@
+# A world for several people. Each one walks about, puts blocks and holds a card.
+api = 1
+id = "plaza"
+name = "Plaza"
+version = "0.1"
+people = [1, 4]
+shared = true                    # people on other machines can come in
+rests = true                     # nothing happens while nobody is there

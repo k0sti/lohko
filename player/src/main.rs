@@ -22,7 +22,10 @@ mod native {
         time::{Duration, Instant},
     };
 
-    use atom_app::{AXES, App, BUTTONS, Fault, Hearing, Look, Picture, Seats, open_folder};
+    use atom_app::{
+        AXES, App, BUTTONS, Door, Fault, Guest, Hearing, Line, Look, Package, Picture, Session,
+        open_files, read_link, secret, write_save,
+    };
     use atom_demo::gamepads::Gamepads;
     use atom_render::draw::Renderer;
     use atom_sound::Mixer;
@@ -48,9 +51,12 @@ mod native {
     };
 
     const HELP: &str = "\
-atom-player FOLDER [--fullscreen] [--mute] [--save FILE] [--screenshot FILE [--after SECONDS]]
+atom-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
+atom-player --join INVITATION [--name NAME]
+            [--fullscreen] [--mute] [--screenshot FILE [--after SECONDS]]
 
-Opens an app in a window. --save goes on from that file if it is there, and writes it at the end
+Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
+--join goes to such a host. --save goes on from that file if it is there, and writes it at the end
 and whenever the app asks. Drag to look around, and turn the wheel to come closer. F11 fills the
 screen, F10 turns the sound off and on, and Escape quits.";
 
@@ -67,6 +73,10 @@ screen, F10 turns the sound off and on, and Escape quits.";
         fullscreen: bool,
         mute: bool,
         save: Option<PathBuf>,
+        host: Option<String>,
+        invitation: Option<String>,
+        join: Option<String>,
+        name: String,
         screenshot: Option<PathBuf>,
         after: f64,
     }
@@ -80,6 +90,10 @@ screen, F10 turns the sound off and on, and Escape quits.";
                 "--fullscreen" => all.fullscreen = true,
                 "--mute" => all.mute = true,
                 "--save" => all.save = Some(value()?.into()),
+                "--host" => all.host = Some(value()?),
+                "--invitation" => all.invitation = Some(value()?),
+                "--join" => all.join = Some(value()?),
+                "--name" => all.name = value()?,
                 "--screenshot" => all.screenshot = Some(value()?.into()),
                 "--after" => {
                     let text = value()?;
@@ -91,7 +105,7 @@ screen, F10 turns the sound off and on, and Escape quits.";
                 _ => all.folder = arg.into(),
             }
         }
-        if all.folder == Path::new("") {
+        if (all.folder == Path::new("")) != all.join.is_some() {
             return Err(HELP.into());
         }
         Ok(all)
@@ -113,30 +127,40 @@ screen, F10 turns the sound off and on, and Escape quits.";
             let lines: Vec<String> = faults.iter().map(Fault::to_string).collect();
             lines.join("\n")
         };
-        let package = open_folder(&options.folder).map_err(lines)?;
-        package.notes.iter().for_each(|note| eprintln!("{note}"));
-        println!("{} {}", package.manifest.name, package.manifest.version);
-        for action in &package.actions {
-            let pad = action.pad.iter().map(|p| format!("gamepad {p}"));
-            let ways: Vec<String> = action.keys.iter().cloned().chain(pad).collect();
-            println!("  {}: {}", action.hint, ways.join(", "));
-        }
-        let title = package.manifest.name.clone();
-        let saved = options.save.as_ref().filter(|f| f.exists());
-        let mut app = match saved {
-            Some(file) => {
-                let text = fs::read_to_string(file)?;
-                let named = |f| format!("{}: {}", file.display(), lines(f));
-                App::open(package, &text).map_err(named)?
-            }
-            None => {
-                let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-                let chance = since.map_or(1, |t| t.as_nanos() as u64);
-                App::start(package, chance).map_err(lines)?
+        let mut way = Way::None;
+        let mut title = "ATOM".to_owned();
+        let mut session = if let Some(link) = &options.join {
+            let (address, code) = read_link(link)?;
+            way = Way::Line(Line::to(address)?);
+            Session::guest(Guest::new(code, &options.name, &secret()))
+        } else {
+            let files = open_files(&options.folder).map_err(lines)?;
+            let package = Package::load(files.0.clone(), files.1.clone()).map_err(lines)?;
+            package.notes.iter().for_each(|note| eprintln!("{note}"));
+            title.clone_from(&package.manifest.name);
+            let app = match options.save.as_ref().filter(|f| f.exists()) {
+                Some(file) => {
+                    let text = fs::read_to_string(file)?;
+                    let named = |f| format!("{}: {}", file.display(), lines(f));
+                    App::open(package, &text).map_err(named)?
+                }
+                None => {
+                    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                    let chance = since.map_or(1, |t| t.as_nanos() as u64);
+                    App::start(package, chance).map_err(lines)?
+                }
+            };
+            if let Some(at) = &options.host {
+                let code = options.invitation.clone().unwrap_or_else(secret);
+                let door = Door::open(at).map_err(|e| format!("{at}: {e}"))?;
+                println!("The invitation is ws://{}/#{code}", door.at());
+                way = Way::Door(door);
+                Session::host(app, files, &code)?
+            } else {
+                Session::alone(app)
             }
         };
-        let mut seats = Seats::default();
-        let keys = seats.sit(&mut app, "keys", "Keyboard");
+        let keys = session.sit("keys", "Keyboard");
         let mut mixer = Mixer::new(RATE);
         mixer.muted = options.mute;
         let mixer = Arc::new(Mutex::new(mixer));
@@ -146,8 +170,9 @@ screen, F10 turns the sound off and on, and Escape quits.";
         }
         let mut shell = Shell {
             title,
-            app,
-            seats,
+            session,
+            way,
+            told: false,
             keys,
             pads: BTreeMap::new(),
             gamepads: Gamepads::new(),
@@ -192,11 +217,20 @@ screen, F10 turns the sound off and on, and Escape quits.";
         was: Vec<f64>,
     }
 
+    /// To other machines.
+    enum Way {
+        None,
+        Door(Door),
+        Line(Line),
+    }
+
     struct Shell {
         title: String,
         options: Options,
-        app: App,
-        seats: Seats,
+        session: Session,
+        way: Way,
+        /// Does the title say which app it is, and are the keys written down?
+        told: bool,
         keys: Option<i64>,
         pads: BTreeMap<u32, Pad>,
         gamepads: Gamepads,
@@ -277,7 +311,7 @@ screen, F10 turns the sound off and on, and Escape quits.";
                 if !there.iter().any(|(n, _)| *n == number)
                     && let Some(device) = self.pads.remove(&number).and_then(|p| p.device)
                 {
-                    self.seats.rise(&mut self.app, device);
+                    self.session.rise(device);
                 }
             }
             for (number, pad) in there {
@@ -288,13 +322,13 @@ screen, F10 turns the sound off and on, and Escape quits.";
                 let now = pad.buttons.iter().copied().chain(sticks);
                 let now: Vec<f64> = now.map(f64::from).collect();
                 let own = self.pads.entry(number).or_insert_with(|| Pad {
-                    device: self.seats.sit(&mut self.app, "gamepad", "Gamepad"),
+                    device: self.session.sit("gamepad", "Gamepad"),
                     was: vec![0.0; now.len()],
                 });
                 let Some(device) = own.device else { continue };
                 for ((name, new), old) in names.zip(&now).zip(&own.was) {
                     if new != old {
-                        self.app.feel(device, name, *new);
+                        self.session.feel(device, name, *new);
                     }
                 }
                 own.was = now;
@@ -307,62 +341,97 @@ screen, F10 turns the sound off and on, and Escape quits.";
             let passed = now.duration_since(self.before).as_secs_f64();
             self.before = now;
             self.behind = (self.behind + passed).min(BEHIND);
-            while self.behind >= STEP && self.app.awake() {
-                self.app.step();
+            self.tend()?;
+            while self.behind >= STEP && self.session.awake() {
+                self.session.step();
                 self.behind -= STEP;
             }
-            if !self.app.awake() {
+            if !self.session.awake() {
                 self.behind = 0.0;
             }
-            self.app
-                .take_log()
-                .iter()
-                .for_each(|line| eprintln!("{line}"));
-            // Nothing here can shake a gamepad yet.
-            self.app.take_rumbles();
-            if self.app.wants_save() {
+            self.tend()?;
+            self.tell();
+            let wants = self.session.app_mut().is_some_and(|app| {
+                app.take_log().iter().for_each(|line| eprintln!("{line}"));
+                // Nothing here can shake a gamepad yet.
+                app.take_rumbles();
+                app.wants_save()
+            });
+            if wants {
                 self.save();
             }
             let Some(state) = &mut self.state else {
                 return Ok(());
             };
+            let between = self.session.between(self.behind / STEP);
+            let Some(app) = self.session.app_mut() else {
+                return Ok(());
+            };
             let eye = state.picture.eye(self.look);
-            let scene = self.hearing.listen(&mut self.app, eye.as_ref());
-            lock(&self.mixer).set(scene);
+            lock(&self.mixer).set(self.hearing.listen(app, eye.as_ref()));
             let size = state.window.inner_size();
             let size = (size.width as i32, size.height as i32);
-            let between = self.behind / STEP;
             let seconds = self.began.elapsed().as_secs_f32() % 3600.0;
-            self.moves = state
-                .picture
-                .draw(&self.app, size, self.look, between, seconds);
+            self.moves = state.picture.draw(app, size, self.look, between, seconds);
             state.window.pre_present_notify();
             state.surface.swap_buffers(&state.context)?;
             Ok(())
         }
 
-        /// The app goes on if that fails.
-        fn save(&self) {
-            let Some(file) = &self.options.save else {
+        /// Takes what came from other machines, and sends what is for them.
+        fn tend(&mut self) -> Result<(), String> {
+            match &mut self.way {
+                Way::None => Ok(()),
+                Way::Door(door) => {
+                    door.tend(&mut self.session);
+                    Ok(())
+                }
+                Way::Line(line) => line.tend(&mut self.session),
+            }
+        }
+
+        /// Once the app is known: what it is, and what its keys do.
+        fn tell(&mut self) {
+            let Some(app) = self.session.app().filter(|_| !self.told) else {
                 return;
             };
-            // Never half a save, whatever happens meanwhile.
-            let new = file.with_extension("new");
-            let done = fs::write(&new, self.app.save()).and_then(|()| fs::rename(new, file));
-            if let Err(error) = done {
+            self.told = true;
+            let package = app.package();
+            println!("{} {}", package.manifest.name, package.manifest.version);
+            for action in &package.actions {
+                let pad = action.pad.iter().map(|p| format!("gamepad {p}"));
+                let ways: Vec<String> = action.keys.iter().cloned().chain(pad).collect();
+                println!("  {}: {}", action.hint, ways.join(", "));
+            }
+            if let Some(state) = &self.state {
+                state.window.set_title(&package.manifest.name);
+            }
+        }
+
+        /// The app goes on if that fails.
+        fn save(&self) {
+            if let (Some(file), Some(app)) = (&self.options.save, self.session.app())
+                && let Err(error) = write_save(file, app)
+            {
                 eprintln!("{}: {error}", file.display());
             }
         }
 
         fn shoot(&mut self, file: &Path) -> Result<(), Box<dyn Error>> {
             for _ in 0..(self.options.after / STEP) as u32 {
-                self.app.step();
+                self.tend()?;
+                self.session.step();
+                // Others need time as well.
+                if !matches!(self.way, Way::None) {
+                    std::thread::sleep(Duration::from_secs_f64(STEP));
+                }
             }
             self.frame()?;
             let state = self.state.as_mut().ok_or("no window")?;
             let size = state.window.inner_size();
             let whole = (size.width as i32, size.height as i32);
-            state.picture.draw(&self.app, whole, self.look, 0.0, 0.0);
+            let app = self.session.app().ok_or("the host doesn't answer")?;
+            state.picture.draw(app, whole, self.look, 0.0, 0.0);
             let (width, height) = (size.width as usize, size.height as usize);
             let mut pixels = vec![0; width * height * 4];
             // SAFETY: the buffer has room for all pixels.
@@ -405,7 +474,7 @@ screen, F10 turns the sound off and on, and Escape quits.";
                 _ => {
                     if let Some(keys) = self.keys {
                         // They are named as in browsers.
-                        self.app
+                        self.session
                             .feel(keys, &format!("{key:?}"), f64::from(u8::from(down)));
                     }
                 }
@@ -448,7 +517,11 @@ screen, F10 turns the sound off and on, and Escape quits.";
         /// While the app sleeps, only gamepads are asked, and nothing is drawn.
         fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
             self.ask();
-            if self.app.awake() || self.moves {
+            if let Err(why) = self.tend() {
+                self.error = Some(why.into());
+                event_loop.exit();
+            }
+            if self.session.awake() || self.moves {
                 self.redraw();
                 event_loop.set_control_flow(ControlFlow::Wait);
             } else {
@@ -481,8 +554,8 @@ screen, F10 turns the sound off and on, and Escape quits.";
                 WindowEvent::Focused(false) => {
                     // Keys that go up now are not told, so all are let go.
                     if let Some(keys) = self.keys.take() {
-                        self.seats.rise(&mut self.app, keys);
-                        self.keys = self.seats.sit(&mut self.app, "keys", "Keyboard");
+                        self.session.rise(keys);
+                        self.keys = self.session.sit("keys", "Keyboard");
                     }
                     self.dragging = false;
                     self.redraw();

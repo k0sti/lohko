@@ -1,0 +1,420 @@
+//! What the specification promises of worlds with people on several machines.
+
+use std::path::PathBuf;
+
+use std::time::{Duration, Instant};
+
+use atom_app::{
+    App, Door, Guest, Hearing, Line, Package, Seats, Session, Value, open_files, read_link,
+};
+
+const CODE: &str = "come-in";
+
+fn folder(name: &str) -> PathBuf {
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps")).join(name)
+}
+
+struct Far {
+    link: Option<u32>,
+    session: Session,
+}
+
+/// A host and guests, with nothing between them that could be slow.
+struct World {
+    host: Session,
+    guests: Vec<Far>,
+    links: u32,
+    bytes: usize,
+}
+
+fn open(name: &str, edit: impl Fn(&mut std::collections::BTreeMap<String, String>)) -> World {
+    let (mut app, kits) = open_files(&folder(name)).unwrap();
+    edit(&mut app.texts);
+    let package = Package::load(app.clone(), kits.clone()).unwrap_or_else(|f| panic!("{f:?}"));
+    let own = App::start(package, 7).unwrap_or_else(|f| panic!("{f:?}"));
+    let host = Session::host(own, (app, kits), CODE).unwrap();
+    World {
+        host,
+        guests: Vec::new(),
+        links: 0,
+        bytes: 0,
+    }
+}
+
+fn plaza() -> World {
+    open("plaza", |_| {})
+}
+
+impl World {
+    fn guest(&mut self, name: &str) -> usize {
+        let guest = Guest::new(CODE, name, &format!("{name}-0123456789abcdef"));
+        self.guests.push(Far {
+            link: None,
+            session: Session::guest(guest),
+        });
+        let at = self.guests.len() - 1;
+        self.connect(at);
+        self.guests[at].session.sit("keys", "Keyboard");
+        self.steps(4);
+        at
+    }
+
+    fn connect(&mut self, at: usize) {
+        self.links += 1;
+        let (host, _) = self.host.as_host().unwrap();
+        assert!(host.came(self.links));
+        let far = &mut self.guests[at];
+        far.link = Some(self.links);
+        far.session.as_guest().unwrap().connected();
+    }
+
+    fn cut(&mut self, at: usize) {
+        let link = self.guests[at].link.take().unwrap();
+        let (host, app) = self.host.as_host().unwrap();
+        host.left(app, link);
+    }
+
+    fn steps(&mut self, count: usize) {
+        for _ in 0..count {
+            for far in &mut self.guests {
+                let all = far.session.as_guest().unwrap().take_out();
+                let Some(link) = far.link else { continue };
+                let (host, app) = self.host.as_host().unwrap();
+                for bytes in all {
+                    host.hear(app, link, &bytes).unwrap();
+                }
+            }
+            self.host.step();
+            let (host, _) = self.host.as_host().unwrap();
+            for (link, bytes) in host.take_out() {
+                self.bytes += bytes.len();
+                if let Some(far) = self.guests.iter_mut().find(|f| f.link == Some(link)) {
+                    far.session.as_guest().unwrap().hear(&bytes).unwrap();
+                }
+            }
+            for far in &mut self.guests {
+                far.session.step();
+            }
+        }
+        assert_eq!(self.app().take_log(), Vec::<String>::new());
+    }
+
+    fn app(&mut self) -> &mut App {
+        self.host.app_mut().unwrap()
+    }
+
+    /// Steps until the last packet has all, and then compares all trees.
+    fn same(&mut self) {
+        for _ in 0..3 {
+            self.steps(1);
+            let own = self.host.app().unwrap();
+            let same = |f: &Far| {
+                let app = f.session.app().unwrap();
+                *app.tree() == *own.tree() && app.shown() == own.shown()
+            };
+            if self.guests.iter().filter(|f| f.link.is_some()).all(same) {
+                return;
+            }
+        }
+        panic!("a guest has another tree");
+    }
+}
+
+fn place(app: &App, name: &str) -> [f64; 3] {
+    let tree = app.tree();
+    let id = tree.find(tree.root().unwrap(), name).unwrap();
+    tree.get(id, "node.place").unwrap().three().unwrap()
+}
+
+/// Without cards, all have the same tree.
+fn open_cards() -> World {
+    open("plaza", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        *script = script.replace("'node.for': msg.person, ", "");
+    })
+}
+
+#[test]
+fn all_see_what_one_does() {
+    let mut world = open_cards();
+    world.host.sit("keys", "Keyboard");
+    let (ann, ben) = (world.guest("Ann"), world.guest("Ben"));
+    world.same();
+    let before = place(world.app(), "walker2");
+    world.guests[ann].session.feel(1, "KeyD", 1.0);
+    world.steps(60);
+    world.guests[ann].session.feel(1, "KeyD", 0.0);
+    world.same();
+    let after = place(world.guests[ben].session.app().unwrap(), "walker2");
+    let far = after[0] - before[0];
+    assert!((2.8..3.2).contains(&far), "{far}");
+
+    // And the host as well.
+    world.host.feel(1, "KeyW", 1.0);
+    world.steps(30);
+    world.guests[ben].session.feel(1, "Space", 1.0);
+    world.steps(2);
+    world.same();
+    let shown = world.guests[ann].session.app().unwrap().shown();
+    assert_eq!(shown["blocks"]["crate"], 1);
+    let walkers = shown["down"].as_array().unwrap();
+    let names = walkers.iter().map(|w| &w["properties"]["called"]);
+    let names: Vec<&str> = names.filter_map(|n| n.as_str()).collect();
+    assert_eq!(names, ["", "Ann", "Ben"]);
+}
+
+#[test]
+fn one_that_comes_late_or_back_has_the_same() {
+    let mut world = open_cards();
+    let ann = world.guest("Ann");
+    world.guests[ann].session.feel(1, "KeyA", 1.0);
+    world.guests[ann].session.feel(1, "Space", 1.0);
+    world.steps(100);
+    let ben = world.guest("Ben");
+    world.same();
+
+    // Ann is away for five seconds, and still holds the key when the connection is back.
+    world.cut(ann);
+    world.guests[ben].session.feel(1, "Space", 1.0);
+    let before = place(world.app(), "walker1");
+    world.steps(300);
+    assert_eq!(place(world.app(), "walker1"), before, "it was let go");
+    world.connect(ann);
+    world.steps(20);
+    world.same();
+    assert_eq!(world.guests[ann].session.person_of(1), Some(1));
+    assert!(place(world.app(), "walker1")[0] < before[0], "still held");
+
+    // And then for too long.
+    world.cut(ann);
+    world.steps(620);
+    let tree = world.app().tree();
+    assert!(tree.find(tree.root().unwrap(), "walker1").is_none());
+    drop(tree);
+    world.connect(ann);
+    world.steps(10);
+    world.same();
+}
+
+#[test]
+fn what_is_for_one_is_sent_to_nobody_else() {
+    let mut world = plaza();
+    world.host.sit("keys", "Keyboard");
+    let (ann, ben) = (world.guest("Ann"), world.guest("Ben"));
+    let cards = |world: &World, at: usize| {
+        let app = world.guests[at].session.app().unwrap();
+        let tree = app.tree();
+        let cards = tree.ids().filter(|id| tree.kind(*id) == "card");
+        cards
+            .map(|id| tree.get(id, "node.for").cloned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cards(&world, ann), [Some(Value::Int(2))]);
+    assert_eq!(cards(&world, ben), [Some(Value::Int(3))]);
+    world.guests[ann].session.feel(1, "KeyC", 1.0);
+    world.steps(5);
+    assert_eq!(cards(&world, ann), [None]);
+    assert_eq!(cards(&world, ben), [None, Some(Value::Int(3))]);
+
+    // Hidden again, from those who have seen it too.
+    world.guests[ann].session.feel(1, "KeyC", 0.0);
+    world.steps(2);
+    world.guests[ann].session.feel(1, "KeyC", 1.0);
+    world.steps(5);
+    assert_eq!(cards(&world, ann), [Some(Value::Int(2))]);
+    assert_eq!(cards(&world, ben), [Some(Value::Int(3))]);
+}
+
+#[test]
+fn sounds_are_heard_by_all_once() {
+    let mut world = plaza();
+    let (ann, ben) = (world.guest("Ann"), world.guest("Ben"));
+    world.guests[ann].session.feel(1, "KeyB", 1.0);
+    let mut heard = [0, 0];
+    let mut ears = [Hearing::default(), Hearing::default()];
+    for _ in 0..12 {
+        world.steps(1);
+        for (at, ears) in [ann, ben].into_iter().zip(&mut ears) {
+            let app = world.guests[at].session.app_mut().unwrap();
+            heard[at] += ears.listen(app, None).shots.len();
+        }
+    }
+    assert_eq!(heard, [1, 1]);
+}
+
+#[test]
+fn a_guest_moves_on_smoothly() {
+    let mut world = plaza();
+    let ann = world.guest("Ann");
+    world.guests[ann].session.feel(1, "KeyD", 1.0);
+    world.steps(30);
+    let at = |world: &World| {
+        let session = &world.guests[ann].session;
+        let app = session.app().unwrap();
+        let tree = app.tree();
+        let id = tree.find(tree.root().unwrap(), "walker1").unwrap();
+        let things = app.things(session.between(0.0), 0.0);
+        things.iter().find(|t| t.of == id).unwrap().pose.w_axis.x
+    };
+    let mut old = at(&world);
+    for _ in 0..30 {
+        world.steps(1);
+        let new = at(&world);
+        assert!((0.03..0.07).contains(&(new - old)), "{}", new - old);
+        old = new;
+    }
+}
+
+#[test]
+fn time_rests_while_nobody_is_there() {
+    let mut world = plaza();
+    world.steps(1);
+    assert!(!world.host.awake());
+    let ann = world.guest("Ann");
+    assert!(world.host.awake());
+    let was = place(world.app(), "ball");
+    world.steps(10);
+    assert_ne!(place(world.app(), "ball"), was);
+    world.cut(ann);
+    world.steps(610);
+    assert!(!world.host.awake());
+}
+
+#[test]
+fn only_those_who_may_come_in() {
+    let mut world = plaza();
+    let mut say = |code: &str, name: &str| {
+        let key = format!("{name}-0123456789abcdef");
+        let mut guest = Guest::new(code, name, &key);
+        guest.connected();
+        world.links += 1;
+        let (host, app) = world.host.as_host().unwrap();
+        host.came(world.links);
+        for bytes in guest.take_out() {
+            if let Err(why) = host.hear(app, world.links, &bytes) {
+                let out = host.take_out();
+                let last = &out.last().unwrap().1;
+                assert!(guest.hear(last).is_err());
+                return why;
+            }
+        }
+        String::new()
+    };
+    assert_eq!(say("wrong", "Eve"), "The invitation is not right.");
+    for name in ["Ann", "Ben", "Cid", "Dan"] {
+        assert_eq!(say(CODE, name), "");
+    }
+    assert_eq!(say(CODE, "Eli"), "The world is full.");
+
+    // What makes no sense ends the connection, and nothing else.
+    let (host, app) = world.host.as_host().unwrap();
+    for bytes in [&[][..], &[0, 200, 1, 2], &[1, 9, 9, 9], &[0, 3, 0]] {
+        assert!(host.came(99));
+        assert!(host.hear(app, 99, bytes).is_err());
+    }
+}
+
+#[test]
+fn an_app_must_want_to_be_shared() {
+    let files = open_files(&folder("yard")).unwrap();
+    let package = Package::load(files.0.clone(), files.1.clone()).unwrap();
+    let app = App::start(package, 1).unwrap();
+    let why = Session::host(app, files, CODE).err().unwrap();
+    assert!(why.contains("shared = true"), "{why}");
+}
+
+#[test]
+fn people_in_a_save_come_back_or_leave() {
+    let (app, kits) = open_files(&folder("plaza")).unwrap();
+    let load = || Package::load(app.clone(), kits.clone()).unwrap();
+    let mut own = App::start(load(), 1).unwrap();
+    Seats::default().sit(&mut own, "keys", "Keyboard");
+    own.step();
+    let mut again = App::open(load(), &own.save()).unwrap();
+    assert_eq!(*again.tree(), *own.tree());
+    let mut seats = Seats::default();
+    seats.sit(&mut again, "keys", "Keyboard");
+    again.step();
+    let walkers = |app: &App| {
+        let tree = app.tree();
+        tree.ids().filter(|id| tree.kind(*id) == "walker").count()
+    };
+    assert_eq!(walkers(&again), 1, "it is the same person");
+    let mut host = Session::host(again, (app.clone(), kits.clone()), CODE).unwrap();
+    (0..610).for_each(|_| _ = host.step());
+    assert_eq!(walkers(host.app().unwrap()), 0);
+}
+
+/// Steps both sides until something is so.
+fn until(host: &mut (Session, Door), guests: &mut [(Session, Line)], so: impl Fn(&App) -> bool) {
+    let begun = Instant::now();
+    loop {
+        host.1.tend(&mut host.0);
+        host.0.step();
+        host.1.tend(&mut host.0);
+        for (guest, line) in guests.iter_mut() {
+            line.tend(guest).unwrap();
+            guest.step();
+        }
+        if guests.iter().all(|(g, _)| g.app().is_some_and(&so)) {
+            return;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(20), "it takes long");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn two_come_in_through_the_network() {
+    let world = open_cards();
+    let mut host = (world.host, Door::open("127.0.0.1:0").unwrap());
+    let link = format!("ws://{}/#{CODE}", host.1.at());
+    let mut guests: Vec<(Session, Line)> = ["Ann", "Ben"]
+        .map(|name| {
+            let (address, code) = read_link(&link).unwrap();
+            let guest = Guest::new(code, name, &format!("{name}-0123456789abcdef"));
+            let mut session = Session::guest(guest);
+            session.sit("keys", "Keyboard");
+            (session, Line::to(address).unwrap())
+        })
+        .into();
+    let walkers = |app: &App| {
+        let tree = app.tree();
+        tree.ids().filter(|id| tree.kind(*id) == "walker").count()
+    };
+    until(&mut host, &mut guests, |app| walkers(app) == 2);
+    guests[0].0.feel(1, "Space", 1.0);
+    let crates = |app: &App| app.shown()["blocks"]["crate"].as_i64();
+    until(&mut host, &mut guests, |app| crates(app) == Some(1));
+
+    // One closes, and the other goes on.
+    guests.remove(0);
+    until(&mut host, &mut guests, |app| walkers(app) == 1);
+
+    // Who has the wrong letters hears why.
+    let mut wrong = Session::guest(Guest::new("no", "Eve", "Eve-0123456789abcdef"));
+    let mut line = Line::to(read_link(&link).unwrap().0).unwrap();
+    let begun = Instant::now();
+    let why = loop {
+        host.1.tend(&mut host.0);
+        if let Err(why) = line.tend(&mut wrong) {
+            break why;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(20), "it takes long");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(why, "The invitation is not right.");
+}
+
+/// Prints how much is sent. Run with `--nocapture`.
+#[test]
+fn it_takes_little() {
+    let mut world = plaza();
+    let ann = world.guest("Ann");
+    println!("to come in: {} bytes", world.bytes);
+    world.guests[ann].session.feel(1, "KeyD", 1.0);
+    world.bytes = 0;
+    world.steps(600);
+    println!("a second: {} bytes", world.bytes / 10);
+    assert!(world.bytes / 10 < 10_000);
+}

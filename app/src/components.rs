@@ -59,12 +59,14 @@ const fn plain(name: &'static str, holds: Holds) -> Property {
 
 const FAR: f64 = 1e9;
 
-static KNOWN: [Property; 67] = [
+static KNOWN: [Property; 68] = [
     property("node.name", Holds::Text, || Some("".into())),
     property("node.place", Holds::Three, || Some([0.0; 3].into())),
     property("node.turn", Holds::Three, || Some([0.0; 3].into())),
     property("node.scale", Holds::Number(1e-6, 1e6), || Some(1.into())),
     property("node.shown", Holds::Flag, || Some(true.into())),
+    // Only this person gets it.
+    plain("node.for", Holds::Whole),
     // From [links] and [bind]: which properties follow an action or a sum.
     Property {
         who: Who::Engine,

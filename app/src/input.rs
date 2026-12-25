@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{App, package::Action, tree::Id, value::Value};
+use crate::{App, host::World, package::Action, tree::Id, value::Value};
 
 /// By their places, as makers write different letters on them.
 pub const BUTTONS: [&str; 17] = [
@@ -89,6 +89,11 @@ pub(crate) fn is_key(name: &str) -> bool {
 /// Is it on a gamepad?
 pub(crate) fn on_pad(name: &str) -> bool {
     BUTTONS.contains(&name) || AXES.contains(&name)
+}
+
+/// Something on a device of any kind.
+pub(crate) fn is_control(name: &str) -> bool {
+    on_pad(name) || is_key(name) || name == "touch-x" || name == "touch-y"
 }
 
 impl Device {
@@ -324,27 +329,144 @@ impl App {
     }
 }
 
+/// Steps until one who has lost the connection counts as gone.
+const PATIENCE: u64 = 600;
+
+/// Someone who uses the app.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Person {
+    pub name: String,
+    /// The same for all who are at one machine. 0 is the one that runs the app.
+    key: u64,
+    /// Since which step they are away, if they are.
+    pub away: Option<u64>,
+}
+
+impl World {
+    /// Those who were away for too long.
+    pub fn lost(&mut self) -> Vec<(i64, String)> {
+        let now = self.now;
+        let over = |p: &mut Person| p.away.is_some_and(|since| now > since + PATIENCE);
+        let gone = self.people.extract_if(.., |_, p| over(p));
+        gone.map(|(person, p)| (person, p.name)).collect()
+    }
+}
+
+impl App {
+    fn tell_person(&mut self, what: &str, person: i64, name: &str) {
+        let root = self.tree().root().expect("an app has a root");
+        let with = [
+            ("person".into(), person.into()),
+            ("name".into(), name.into()),
+        ];
+        self.post(root, what, with);
+    }
+
+    pub fn join(&mut self, person: i64) {
+        self.join_as(person, "", 0);
+    }
+
+    fn join_as(&mut self, person: i64, name: &str, key: u64) {
+        let new = Person {
+            name: name.into(),
+            key,
+            away: None,
+        };
+        self.world_mut().people.insert(person, new);
+        self.tell_person("join", person, name);
+    }
+
+    pub fn leave(&mut self, person: i64) {
+        let gone = self.world_mut().people.remove(&person);
+        self.tell_person("leave", person, &gone.unwrap_or_default().name);
+    }
+
+    /// After opening a save: those who were there then have to come back, or they leave.
+    pub fn nobody_here(&mut self) {
+        let world = &mut *self.world_mut();
+        for person in world.people.values_mut() {
+            person.away.get_or_insert(world.now);
+        }
+    }
+}
+
 /// Who plays with what on one machine. The first person has the keys and the first gamepad, and
 /// each further gamepad brings one more, as many as the app takes.
 #[derive(Default)]
 pub struct Seats {
     here: Vec<(i64, Vec<i64>)>,
+    name: String,
+    key: u64,
 }
 
 impl Seats {
-    pub fn sit(&mut self, app: &mut App, kind: &str, name: &str) -> Option<i64> {
-        let most = app.package().manifest.people[1];
-        let pads = self.pads(app, 1);
-        let person = if kind != "gamepad" || pads == 0 {
-            1
-        } else {
-            let free = (2..=most).find(|p| !self.here.iter().any(|(q, _)| q == p));
-            free.unwrap_or(1)
-        };
-        if !self.here.iter().any(|(p, _)| *p == person) {
-            self.here.push((person, Vec::new()));
-            app.join(person);
+    /// Of another machine.
+    pub(crate) fn far(key: u64, name: &str) -> Self {
+        Self {
+            here: Vec::new(),
+            name: name.into(),
+            key,
         }
+    }
+
+    pub(crate) fn key(&self) -> u64 {
+        self.key
+    }
+
+    pub fn people(&self) -> impl Iterator<Item = i64> {
+        self.here.iter().map(|(person, _)| *person)
+    }
+
+    pub(crate) fn person_with(&self, device: i64) -> Option<i64> {
+        let own = self.here.iter().find(|(_, all)| all.contains(&device))?;
+        Some(own.0)
+    }
+
+    /// Lets one more person of this machine in: one who was away, or a new one. False if there is
+    /// no room.
+    pub(crate) fn enter(&mut self, app: &mut App) -> bool {
+        let most = app.package().manifest.people[1];
+        let key = self.key;
+        let known = {
+            let people = &mut app.world_mut().people;
+            let mut all = people.iter_mut();
+            let here: Vec<i64> = self.people().collect();
+            let own = |id: &i64| key == 0 && !here.contains(id);
+            let back = all.find(|(id, p)| p.key == key && (p.away.is_some() || own(id)));
+            back.map(|(id, p)| {
+                p.away = None;
+                *id
+            })
+        };
+        let free = |app: &App| (1..=most).find(|p| !app.world().people.contains_key(p));
+        let Some(person) = known.or_else(|| free(app)) else {
+            return false;
+        };
+        if known.is_none() {
+            app.join_as(person, &self.name, key);
+        }
+        self.here.push((person, Vec::new()));
+        self.tell(app);
+        true
+    }
+
+    /// On the machine that runs the app, what is only for others is not shown.
+    fn tell(&self, app: &mut App) {
+        if self.key == 0 {
+            app.here = Some(self.people().collect());
+        }
+    }
+
+    pub fn sit(&mut self, app: &mut App, kind: &str, name: &str) -> Option<i64> {
+        if self.here.is_empty() && !self.enter(app) {
+            return None;
+        }
+        let first = self.here[0].0;
+        let person = if kind != "gamepad" || self.pads(app, first) == 0 || !self.enter(app) {
+            first
+        } else {
+            self.here.last()?.0
+        };
         let id = app.plug(kind, name, Some(person))?;
         let own = self.here.iter_mut().find(|(p, _)| *p == person)?;
         own.1.push(id);
@@ -355,13 +477,8 @@ impl Seats {
         let world = app.world();
         let own = self.here.iter().filter(|(p, _)| *p == person);
         let own = own.flat_map(|(_, all)| all);
-        let pad = |id: &&i64| {
-            world
-                .input
-                .devices
-                .get(id)
-                .is_some_and(|d| d.kind == "gamepad")
-        };
+        let devices = &world.input.devices;
+        let pad = |id: &&i64| devices.get(id).is_some_and(|d| d.kind == "gamepad");
         own.filter(pad).count()
     }
 
@@ -371,13 +488,32 @@ impl Seats {
         for (_, own) in &mut self.here {
             own.retain(|d| *d != device);
         }
+        let first = self.here.first().map(|(person, _)| *person);
         self.here.retain(|(person, own)| {
-            let stays = *person == 1 || !own.is_empty();
+            let stays = Some(*person) == first || !own.is_empty();
             if !stays {
                 app.leave(*person);
             }
             stays
         });
+        self.tell(app);
+    }
+
+    /// The machine is no longer heard. What its people held is let go, and they may come back.
+    pub(crate) fn lose(self, app: &mut App) {
+        for (person, devices) in self.here {
+            devices.into_iter().for_each(|id| app.unplug(id));
+            let world = &mut *app.world_mut();
+            if let Some(person) = world.people.get_mut(&person) {
+                person.away = Some(world.now);
+            }
+            let held = |d: &Device| d.kind == SCREEN && d.person == Some(person);
+            let screens = world.input.devices.iter().filter(|(_, d)| held(d));
+            let screens: Vec<i64> = screens.map(|(id, _)| *id).collect();
+            screens
+                .into_iter()
+                .for_each(|id| _ = world.input.remove(id));
+        }
     }
 }
 

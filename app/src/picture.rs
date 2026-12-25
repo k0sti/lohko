@@ -48,7 +48,7 @@ fn out_of_voxels() -> DMat4 {
 }
 
 impl App {
-    /// All that is seen, `between` this step and the next: 0 to 1. The small movements of models
+    /// All that is seen, `between` this step and the next: 0 to 1, or as `Guest::between` says. The small movements of models
     /// follow `seconds`, which nothing in the app knows.
     pub fn things(&self, between: f64, seconds: f32) -> Vec<Thing> {
         let world = self.world();
@@ -62,7 +62,13 @@ impl App {
             if world.tree.get(id, "node.shown") == Some(&Value::Flag(false)) {
                 continue;
             }
-            let at = up * matrix(&world.own(id, now));
+            let mine = |person| self.here.as_ref().is_none_or(|h| h.contains(&person));
+            if let Some(Value::Int(person)) = world.tree.get(id, "node.for")
+                && !mine(*person)
+            {
+                continue;
+            }
+            let at = up * matrix(&self.drawn(&world, id, between));
             let (model, part) = seen(&world, id, model);
             if let Some((made, power)) = &model {
                 let pieces = made.model.pieces.iter().enumerate();

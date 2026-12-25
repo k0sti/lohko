@@ -57,7 +57,7 @@ try {
       for (const [path, bytes] of sounds) all.add(folder, path, Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0)));
       const a = new WebApp(app, kits, 5, all);
       a.join(1); a.step();
-      for (const action of actions) for (const down of [true, false]) { a.press(1, action, down); a.step(); }
+      for (const action of actions) for (const down of [true, false]) { a.press(action, down); a.step(); }
       for (let i = 0; i < 200; i++) a.step();
       return a.save();
     }, [JSON.stringify(folder(name)), kits, actions as readonly string[]] as const);
@@ -227,6 +227,63 @@ try {
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
   await canvas.waitFor({ state: "hidden", timeout: 3000 });
 
+  // Two pages and a native host in one world.
+  const host = Bun.spawn([native, join(apps, "plaza"), "--host", "127.0.0.1:0", "--invitation", "come-in"], { stdout: "pipe", stderr: "inherit" });
+  try {
+    const { value } = await host.stdout.getReader().read();
+    const link = /ws:\S+/.exec(new TextDecoder().decode(value))![0];
+    const other = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    other.on("pageerror", (e) => errors.push(e.message));
+    const ways: { close(): unknown }[] = [];
+    await other.routeWebSocket(/^ws:/, (way) => { way.connectToServer(); ways.push(way); });
+    await other.goto(`${server.url}app.html#join=${encodeURIComponent(link)}`);
+    await other.waitForSelector("html[data-ready]");
+    const enter = async (page: typeof other, name: string, link: string) => {
+      await page.locator("#link").fill(link);
+      await page.locator("#name").fill(name);
+      await page.getByRole("button", { name: "Join" }).click();
+    };
+    await enter(page, "Eve", link.replace("come-in", "wrong"));
+    await page.getByText("The invitation is not right.").waitFor({ timeout: 5000 });
+    check(true, "a page doesn't get in without the right invitation");
+    await enter(page, "Ann", link);
+    await page.getByText('called: "Ann"').waitFor({ timeout: 5000 });
+    await enter(other, "Ben", link);
+    await other.getByText('called: "Ben"').waitFor({ timeout: 5000 });
+    await page.getByText('called: "Ben"').waitFor({ timeout: 5000 });
+    const card = (page: typeof other) => page.getByText(/^node.for: /).allTextContents();
+    same([await card(page), await card(other)], [["node.for: 1"], ["node.for: 2"]], "two pages are in one world, and each has only its own card");
+    await page.locator("h1").click();
+    await page.keyboard.press("Space");
+    await other.getByText("1 crate").waitFor({ timeout: 5000 });
+    check(true, "what one does is seen by the other");
+    const place = (page: typeof other) => page.locator("#tree li", { hasText: 'called: "Ann"' }).last().getByText("node.place").first().textContent();
+    const before = await place(other);
+    await page.keyboard.down("KeyD");
+    await page.waitForTimeout(600);
+    await page.keyboard.up("KeyD");
+    await page.waitForTimeout(300);
+    check(await place(other) !== before && await place(other) === await place(page), "and when one walks, both have the same place");
+    await other.locator("#picture").screenshot({ path: join(import.meta.dir, "../output/app-plaza.png") });
+
+    ways.at(-1)!.close();
+    await other.getByText("Trying again").waitFor({ timeout: 5000 });
+    await page.keyboard.press("Space");
+    await other.getByText("You are in the world").waitFor({ timeout: 8000 });
+    await page.waitForTimeout(300);
+    const tree = (page: typeof other) => page.locator("#tree").evaluate((e) => [...e.querySelectorAll("li")].filter((l) => !/card/.test(l.querySelector("b")!.textContent!)).map((l) => [...l.children].filter((c) => c.tagName === "CODE").map((c) => c.textContent).join()).filter((t) => !/ball/.test(t)));
+    same(await tree(other), await tree(page), "one that lost its connection comes back to the same tree");
+    same(await card(other), ["node.for: 2"], "as the same person");
+    await other.close();
+  } finally {
+    host.kill();
+    await host.exited;
+  }
+  await page.getByText("Trying again").waitFor({ timeout: 20000 });
+  check(true, "a page says so when the host is gone");
+  await page.setInputFiles("#folder", join(apps, "lamp"));
+  await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
+
   // The engine crashes. The page says so, and the next app opens.
   await page.evaluate(async () => {
     const { WebApp } = await import("./pkg/atom_app.js?0" as string);
@@ -238,7 +295,7 @@ try {
 
   await page.setInputFiles("#folder", apps);
   await page.getByRole("button", { name: "broken" }).waitFor();
-  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "lamp", "needs", "turret", "yard"], "a folder of apps lists them");
+  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "lamp", "needs", "plaza", "turret", "yard"], "a folder of apps lists them");
   await page.getByRole("button", { name: "needs" }).click();
   await page.getByText('greeting: "from the app"').waitFor({ timeout: 3000 });
   check(true, "an app finds its kit in the same folder");

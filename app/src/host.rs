@@ -21,7 +21,7 @@ use crate::{
     cells::{Field, MOST_CELLS, Shape, State, TOO_MANY, Work},
     clips::{self, Offset, Playing},
     components::{self, Owner, Who},
-    input::{self, Input},
+    input::{self, Input, Person},
     models::{Look, Made, Models, VOXELS},
     package::{Kind, Package},
     physics::{Push, Pushed},
@@ -80,6 +80,9 @@ pub(crate) struct World {
     pub masses: BTreeMap<Id, f64>,
     #[serde(default)]
     pub input: Input,
+    /// Those who are here, and those who may come back.
+    #[serde(default)]
+    pub people: BTreeMap<i64, Person>,
     /// The sounds that play on nodes.
     #[serde(default)]
     pub tracks: BTreeMap<Id, Track>,
@@ -89,6 +92,9 @@ pub(crate) struct World {
     /// What sounds once, until the host listens.
     #[serde(skip)]
     pub shots: Vec<Shot>,
+    /// How many there have been.
+    #[serde(skip)]
+    pub fired: u64,
     #[serde(skip)]
     pub sounds: Rc<Sounds>,
     /// What scripts push in this step.

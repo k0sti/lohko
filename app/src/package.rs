@@ -38,6 +38,10 @@ pub struct Manifest {
     pub version: String,
     /// The fewest and the most who use it at once.
     pub people: [i64; 2],
+    /// Can people on other machines come in?
+    pub shared: bool,
+    /// Does time stand still while nobody is there?
+    pub rests: bool,
     /// The kind of the node that all others are below.
     pub root: String,
     pub uses: Vec<String>,
@@ -379,7 +383,8 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
         return Err(vec![Fault::new(APP, text)]);
     }
     let known = [
-        "api", "id", "name", "version", "people", "root", "uses", "modules", "asks",
+        "api", "id", "name", "version", "people", "shared", "rests", "root", "uses", "modules",
+        "asks",
     ];
     reader.only(&table, &known, "");
     reader.api(&table);
@@ -388,6 +393,8 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
         name: reader.text(&table, "name", true).unwrap_or_default(),
         version: reader.text(&table, "version", true).unwrap_or_default(),
         people: [1, 1],
+        shared: reader.flag(&table, "shared"),
+        rests: reader.flag(&table, "rests"),
         root: reader
             .text(&table, "root", false)
             .unwrap_or_else(|| "app".into()),
@@ -518,6 +525,17 @@ impl<'a> Reader<'a> {
                 text
             }
         }
+    }
+
+    fn flag(&mut self, table: &Table, key: &str) -> bool {
+        let Some(value) = table.get(key) else {
+            return false;
+        };
+        let flag = value.get_ref().as_bool();
+        if flag.is_none() {
+            self.at(value, &format!("`{key}` is true or false"));
+        }
+        flag.unwrap_or(false)
     }
 
     fn texts(&mut self, table: &Table, key: &str) -> Vec<String> {

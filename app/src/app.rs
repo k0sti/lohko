@@ -55,6 +55,10 @@ pub struct App {
     pub(crate) walls: Walls,
     /// Bodies and joints. They follow from the tree too.
     physics: Physics,
+    /// Whose machine this is, if there are others.
+    pub(crate) here: Option<BTreeSet<i64>>,
+    /// Of a guest: where nodes were drawn when the last packet came.
+    pub(crate) slides: BTreeMap<Id, Frame>,
 }
 
 #[derive(Serialize)]
@@ -176,7 +180,7 @@ impl App {
     }
 
     /// Runs all scripts once and lets them check the app's files.
-    fn load(package: Package) -> Result<Self, Vec<Fault>> {
+    pub(crate) fn load(package: Package) -> Result<Self, Vec<Fault>> {
         let package = Rc::new(package);
         let world: Shared = Rc::new(RefCell::new(World::default()));
         world.borrow_mut().set_kinds(Rc::new(package.kinds.clone()));
@@ -205,6 +209,8 @@ impl App {
             sums: Sums::default(),
             walls: Walls::default(),
             physics: Physics::default(),
+            here: None,
+            slides: BTreeMap::new(),
         };
         allow(LOADING);
         let mut faults = Vec::new();
@@ -407,22 +413,15 @@ impl App {
         self.world.borrow_mut().queue.push_back(message);
     }
 
-    fn tell_root(&mut self, what: &str, person: i64) {
-        let root = self.tree().root().expect("an app has a root");
-        self.post(root, what, [("person".into(), person.into())]);
-    }
-
-    pub fn join(&mut self, person: i64) {
-        self.tell_root("join", person);
-    }
-
-    pub fn leave(&mut self, person: i64) {
-        self.tell_root("leave", person);
-    }
-
     /// Is there anything to do without someone pressing something? If not, no step is needed.
     pub fn awake(&self) -> bool {
         let world = self.world.borrow();
+        if self.package.manifest.rests && world.people.is_empty() {
+            return false;
+        }
+        if world.people.values().any(|p| p.away.is_some()) {
+            return true;
+        }
         let still = self.steppers.is_empty() && self.players.is_empty();
         let calm = !world.fields.values().any(Field::awake);
         let rests = !self.physics.awake(&world.tree);
@@ -476,6 +475,11 @@ impl App {
         let world = &mut *world;
         world.now += 1;
         world.weigh();
+        for (person, name) in world.lost() {
+            let root = world.tree.root().expect("an app has a root");
+            let with = [("person", person.into()), ("name", name.as_str().into())];
+            world.queue.push_back(from_engine(root, "leave", with));
+        }
         for (person, action, down) in world.input.step(&self.package.actions) {
             let what = if down { "pressed" } else { "released" };
             let tree = &world.tree;
@@ -624,6 +628,7 @@ impl App {
         if let Some(input) = doing.input {
             world.input = input;
         }
+        world.fired -= world.shots.len().saturating_sub(doing.shots) as u64;
         world.shots.truncate(doing.shots);
         if let Some(levels) = doing.levels {
             world.levels = levels;

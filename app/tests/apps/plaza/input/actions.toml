@@ -1,0 +1,28 @@
+[right]
+hint = "Walk left or right"
+kind = "axis"
+keys = ["KeyA", "KeyD"]
+pad = "left-stick-x"
+touch = "stick"
+
+[ahead]
+hint = "Walk back or ahead"
+kind = "axis"
+keys = ["KeyS", "KeyW"]
+pad = "left-stick-y"
+touch = "stick-y"
+
+[put]
+hint = "Put a crate"
+keys = ["Space"]
+pad = "south"
+
+[ring]
+hint = "Ring the bell"
+keys = ["KeyB"]
+pad = "west"
+
+[show]
+hint = "Show your card to all, or take it back"
+keys = ["KeyC"]
+pad = "north"

@@ -18,15 +18,22 @@ glam = "0.30"
 koto = "=0.16.1"
 koto_lexer = "=0.16.1"
 libm = "0.2.16"
+miniz_oxide = { version = "0.8", features = ["with-alloc"] }
+postcard = { version = "1.2", features = ["use-std"] }
 # The same version and features as in vendor/holodeck-sim.
 rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }
-serde = { version = "1.0.230", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }
 toml = { version = "0.9", features = ["preserve_order"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = "0.4"
+tungstenite = "0.30"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"
 # Must equal the installed wasm-bindgen CLI version.
 glow = "0.16"
+js-sys = "0.3"
 wasm-bindgen = "=0.2.130"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement", "WebGl2RenderingContext"] }

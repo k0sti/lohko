@@ -1,0 +1,19 @@
+[script]
+file = "scripts/app.koto"
+
+[cells]
+size = 0.5
+
+[child.ball]
+node.place = [0, 4, -3]
+model.name = "ball"
+model.material = "stone"
+body.kind = "moving"
+body.bounce = 0.8
+
+[child.sun]
+node.turn = [-50, 30, 0]
+light.form = "sun"
+
+[child.eye]
+node.place = [0, 1, 0]

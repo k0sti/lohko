@@ -7,6 +7,8 @@ use std::{
     sync::Arc,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::package::{self, Package};
 
 /// What is wrong in a file.
@@ -49,7 +51,7 @@ const MOST_IN_FILE: u64 = 64 << 10;
 const MOST_IN_ALL: u64 = 4 << 20;
 const DEEPEST: usize = 8;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Files {
     /// What the folder is called, for faults.
     pub folder: String,
@@ -162,6 +164,13 @@ fn belongs(path: &str) -> bool {
     known && text && path.split('/').all(|part| !part.starts_with('.'))
 }
 
+impl Files {
+    pub(crate) fn is_kit_of(&self, uses: &[String]) -> bool {
+        let id = self.texts.get(package::KIT).and_then(|t| package::id_of(t));
+        id.is_some_and(|id| uses.contains(&id))
+    }
+}
+
 fn is_sound(path: &str) -> bool {
     let end = path.rsplit_once('.').map(|(_, end)| end);
     path.starts_with("sounds/")
@@ -259,8 +268,21 @@ pub fn find_kits(app: &Path, ids: &[String]) -> Result<Vec<Files>, Vec<Fault>> {
 
 /// An app with the kits it uses, which are looked for beside it.
 pub fn open_folder(path: &Path) -> Result<Package, Vec<Fault>> {
+    let (app, kits) = open_files(path)?;
+    Package::load(app, kits)
+}
+
+/// Writes a save. There is never half of one, whatever happens meanwhile.
+pub fn write_save(file: &Path, app: &crate::App) -> std::io::Result<()> {
+    let new = file.with_extension("new");
+    fs::write(&new, app.save())?;
+    fs::rename(new, file)
+}
+
+/// The files of an app, and of the kits it uses.
+pub fn open_files(path: &Path) -> Result<(Files, Vec<Files>), Vec<Fault>> {
     let app = Files::from_folder(path)?;
     let uses = app.texts.get(package::APP).map(|t| package::uses_of(t));
     let kits = find_kits(path, &uses.unwrap_or_default())?;
-    Package::load(app, kits)
+    Ok((app, kits))
 }

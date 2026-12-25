@@ -1,0 +1,10 @@
+[model]
+name = "walker"
+material = "wood"
+
+[script]
+file = "scripts/walker.koto"
+step = 60
+
+[properties]
+called = ""

@@ -266,6 +266,55 @@ impl Tree {
         self.changes.push(Change::Blocks { id, low, high });
     }
 
+    pub(crate) fn next(&self) -> u32 {
+        self.next
+    }
+
+    // For one who follows a tree somewhere else, and gives the numbers that nodes have there.
+
+    pub(crate) fn set_next(&mut self, next: u32) {
+        self.next = next;
+    }
+
+    /// A node that hangs nowhere yet.
+    pub(crate) fn put(&mut self, id: Id, kind: &str) {
+        self.nodes.entry(id).or_insert_with(|| Node {
+            kind: kind.to_owned(),
+            up: None,
+            down: Vec::new(),
+            properties: BTreeMap::new(),
+        });
+    }
+
+    /// Takes one node away. Those below it hang nowhere.
+    pub(crate) fn cut(&mut self, id: Id) {
+        if let Some(spot) = self.spot(id) {
+            self.unhang(spot);
+        }
+        for down in self.nodes.remove(&id).map_or(Vec::new(), |n| n.down) {
+            if let Some(node) = self.nodes.get_mut(&down) {
+                node.up = None;
+            }
+        }
+    }
+
+    /// False if that can't be.
+    pub(crate) fn hang_last(&mut self, id: Id, up: Option<Id>) -> bool {
+        let Some(up) = up else {
+            return self.root() == Some(id);
+        };
+        let deep = self.depth(up) + self.height(id) > DEEPEST;
+        if !self.has(id) || !self.has(up) || self.below(up, id) || deep {
+            return false;
+        }
+        if let Some(spot) = self.spot(id) {
+            self.unhang(spot);
+        }
+        let last = self.nodes[&up].down.len();
+        self.hang(id, (up, last));
+        true
+    }
+
     /// A moment to go back to with `undo`, until the changes are taken.
     pub fn mark(&self) -> usize {
         self.changes.len()

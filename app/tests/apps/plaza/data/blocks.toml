@@ -1,0 +1,7 @@
+[floor]
+size = 16
+material = "stone"
+
+[crate]
+size = 16
+material = "wood"
