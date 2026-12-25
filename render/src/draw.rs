@@ -6,7 +6,7 @@ use glam::{DVec3, Mat4, Vec3, Vec4};
 use glow::HasContext;
 
 use crate::{
-    light::{self, Ball, LIGHTS, Lit, RINGS, SHADED, Shadows, Sky},
+    light::{self, Ball, LAMPS, LIGHTS, Lamps, Lit, RINGS, SHADED, Shadows, Sky},
     mesh::{Mesh, Plant, Vertex, lod_color},
     models::{Library, Loose, Plants, Things},
     patch::{self, CHUNK_CELLS, Patch, STEPS},
@@ -139,10 +139,12 @@ uniform int shaded; // the first ones, with shadows
 #ifdef SHADOWS
 out vec3 v_shine; // all light that no shadow takes away
 out vec2 v_sun; // how much of each light with shadows falls on it
+out float v_haze;
+#else
+out vec3 v_base; // its own colour, as far as haze doesn't hide it
+#endif
 out vec3 v_place;
 out vec3 v_normal;
-out float v_haze;
-#endif
 out vec4 v_color;
 out vec2 v_edge; // whole on the edges of cells
 // Patches and meshes share edges.
@@ -194,14 +196,15 @@ void main() {
     }
     float haze = 1.0 - exp(-gl_Position.w * fog.w);
     base = mix(base, tint.rgb, tint.w);
+    v_place = world;
+    v_normal = n;
 #ifdef SHADOWS
     v_color.rgb = base;
     v_shine = shine;
     v_sun = sun;
-    v_place = world;
-    v_normal = n;
     v_haze = haze;
 #else
+    v_base = base * (1.0 - haze);
     v_color.rgb = mix(base * shine, fog.rgb, haze);
 #endif
 }";
@@ -214,12 +217,34 @@ in vec4 v_color;
 in vec2 v_edge;
 uniform float edges; // 0 hides them
 uniform vec4 holes[HOLES]; // place and radius in pixels, and how far away they end
+uniform int lamps;
+uniform vec4 lamp_at[LAMPS]; // and 1 over the reach, squared
+uniform vec4 lamp_to[LAMPS]; // and the cosine where a cone ends
+uniform vec4 lamp_colour[LAMPS]; // and the cosine from which on it is as bright as it gets
+in vec3 v_place;
+in vec3 v_normal;
 out vec4 fragment;
+// What comes here from the lamps.
+vec3 near_light() {
+    vec3 sum = vec3(0.0);
+    float wide = length(v_normal);
+    // What glows has no direction.
+    if (wide < 0.1) return sum;
+    vec3 normal = v_normal / wide;
+    for (int i = 0; i < lamps; i++) {
+        vec3 way = lamp_at[i].xyz - v_place;
+        float left = 1.0 - dot(way, way) * lamp_at[i].w;
+        if (left <= 0.0) continue;
+        way /= max(length(way), 1e-4);
+        float falls = max(dot(normal, way), 0.0) * left * left;
+        falls *= smoothstep(lamp_to[i].w, lamp_colour[i].w, -dot(way, lamp_to[i].xyz));
+        sum += lamp_colour[i].rgb * falls;
+    }
+    return sum;
+}
 #ifdef SHADOWS
 in vec3 v_shine;
 in vec2 v_sun;
-in vec3 v_place;
-in vec3 v_normal;
 in float v_haze;
 uniform vec4 fog;
 uniform vec3 light_colour[LIGHTS];
@@ -244,6 +269,8 @@ float comes(int light) {
     }
     return 1.0;
 }
+#else
+in vec3 v_base;
 #endif
 void main() {
     for (int i = 0; i < HOLES; i++) {
@@ -261,7 +288,10 @@ void main() {
     for (int i = 0; i < shaded; i++) {
         if (v_sun[i] > 0.0) shine += light_colour[i] * v_sun[i] * comes(i);
     }
+    if (lamps > 0) shine += near_light();
     color = mix(color * shine, fog.rgb, v_haze);
+#else
+    if (lamps > 0) color += v_base * near_light();
 #endif
     fragment = vec4(color * (1.0 - 0.6 * line * seen * edges), v_color.a);
 }
@@ -284,6 +314,8 @@ pub(crate) struct Program {
     light: [Option<glow::UniformLocation>; 6],
     /// Of the shadows: matrices, how wide pixels are, and the pictures.
     shadows: [Option<glow::UniformLocation>; 3],
+    /// Of the lamps: how many, where they are, where they point, and their colours.
+    lamps: [Option<glow::UniformLocation>; 4],
 }
 
 impl Program {
@@ -291,7 +323,7 @@ impl Program {
         unsafe {
             let program = gl.create_program()?;
             let numbers = format!(
-                "#define HOLES {HOLES}\n#define LIGHTS {LIGHTS}\n#define SHADED {SHADED}\n#define RINGS {RINGS}\n"
+                "#define HOLES {HOLES}\n#define LIGHTS {LIGHTS}\n#define SHADED {SHADED}\n#define RINGS {RINGS}\n#define LAMPS {LAMPS}\n"
             );
             for (kind, source) in [
                 (glow::VERTEX_SHADER, VERTEX),
@@ -332,6 +364,7 @@ impl Program {
                 ]
                 .map(uniform),
                 shadows: ["rings", "pixels", "shadows"].map(uniform),
+                lamps: ["lamps", "lamp_at", "lamp_to", "lamp_colour"].map(uniform),
                 program,
             })
         }
@@ -369,6 +402,13 @@ impl Program {
             gl.uniform_3_f32_slice(from, lit.from.as_flattened());
             gl.uniform_3_f32_slice(colours, lit.colours.as_flattened());
             gl.uniform_1_i32(lights, lit.lights);
+            let [count, at, to, colours] = self.lamps.each_ref().map(Option::as_ref);
+            gl.uniform_1_i32(count, lit.lamps.count);
+            if lit.lamps.count > 0 {
+                gl.uniform_4_f32_slice(at, lit.lamps.at.as_flattened());
+                gl.uniform_4_f32_slice(to, lit.lamps.to.as_flattened());
+                gl.uniform_4_f32_slice(colours, lit.lamps.colours.as_flattened());
+            }
             let [rings, pixels, shadows] = self.shadows.each_ref().map(Option::as_ref);
             // Without shadows, all lights are plain ones.
             let shades = if shadows.is_some() {
@@ -613,7 +653,7 @@ impl Renderer {
     }
 
     /// The light from now on. Things and loose triangles throw shadows and are in them. Chunks and
-    /// plants only get the light.
+    /// plants only get the light. Lamps light all of them, without shadows.
     pub fn set_sky(&mut self, sky: Sky) {
         let layers = Shadows::layers(&sky);
         self.sky = sky;
@@ -748,7 +788,14 @@ impl Renderer {
                 }
                 None => pass.view_projection,
             };
-            let lit = self.shade(matrix, pass.chunks.as_ref(), target);
+            let mut lit = self.shade(matrix, pass.chunks.as_ref(), target);
+            // Without chunks, all places count from the middle of the world.
+            let eye = pass.chunks.as_ref().map_or(DVec3::ZERO, |c| c.eye);
+            let base = pass
+                .chunks
+                .as_ref()
+                .map_or(DVec3::ZERO, |_| chunk_base(eye));
+            lit.lamps = Lamps::new(&self.sky, eye, base, &side_planes(matrix));
             gl.viewport(left, low, width, height);
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(clip[0], clip[1], clip[2].max(0), clip[3].max(0));

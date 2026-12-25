@@ -59,11 +59,15 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   `on_entered`, `on_left` and `on_broke` tell what happened. `app/src/physics.rs` makes all of
   it from the tree, with Rapier, and writes places and speeds back. `app/src/seams.rs` lets
   things slide over blocks without stumbling where two meet.
-- A node with `light` is a sun: it shines on everything, the way that the node looks, so turning
+- A node with `light.form` sun shines on everything, the way that the node looks, so turning
   the node changes the time of day. `sky` has the colour behind all, the light from all around
   and fog. Up to four lights count, and the first two with `light.shadows` throw shadows. An app
   with neither has a clear day. `app/src/lights.rs` reads them, and `render/src/light.rs` draws
   what each light sees in three rings, fine near the viewer and coarse far away.
+- With `light.form` lamp a node lights what is near it on all sides, and with cone only the way that
+  it looks, `light.cone` degrees wide. Nothing is left of it after `light.reach` metres. Lamps light
+  the ground and plants too, throw no shadows and shine through walls. In each picture the 16
+  nearest count. An app with lamps but neither a sun nor a sky keeps its clear day.
 - `app/src/input.rs` has the devices: keys, gamepads and touch as the host gives them, and
   virtual gamepads that scripts press, which nothing can tell from real ones. `input/actions.toml`
   makes named actions of them, for the nodes with that `input.person`. `[links]` in a node puts

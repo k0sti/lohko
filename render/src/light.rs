@@ -1,16 +1,18 @@
-//! What lights a picture: lights that shine on everything from one side, with shadows, and the
-//! light from all around.
+//! What lights a picture: lights that shine on everything from one side, with shadows, the light
+//! from all around, and lamps that light what is near them.
 //!
 //! Shadows are looked up in pictures from each light of how far it sees. There are three for a
 //! light, each wider than the one before, so shadows are fine near the viewer and reach far.
 
-use glam::{DMat4, DVec3, Mat4, Vec3, Vec4};
+use glam::{DMat4, DVec3, Mat4, Vec3, Vec4, Vec4Swizzles};
 use glow::HasContext;
 
 /// Lights that shine on everything, at once.
 pub const LIGHTS: usize = 4;
 /// Those of them that throw shadows.
 pub const SHADED: usize = 2;
+/// Lamps that light one picture, at once.
+pub const LAMPS: usize = 16;
 /// Pictures of a light.
 pub(crate) const RINGS: usize = 3;
 /// Pixels on a side of each.
@@ -26,6 +28,20 @@ pub struct Light {
     pub shadows: bool,
 }
 
+/// Lights what is near it. It throws no shadows, so it also shines through walls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lamp {
+    /// In metres, as the eye.
+    pub at: DVec3,
+    /// With its strength: 1 gives a surface close by its own colour.
+    pub colour: Vec3,
+    /// Metres after which nothing is left of it.
+    pub reach: f32,
+    /// Where it points and how wide it shines, in degrees from side to side. Without it, all
+    /// around.
+    pub cone: Option<(Vec3, f32)>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sky {
     /// What is behind all else, and what fog looks like.
@@ -37,6 +53,8 @@ pub struct Sky {
     pub fog: f32,
     /// At most [`LIGHTS`] count, and of those with shadows the first [`SHADED`] throw them.
     pub lights: Vec<Light>,
+    /// In each picture the nearest [`LAMPS`] count, of those whose light can be seen in it.
+    pub lamps: Vec<Lamp>,
 }
 
 impl Default for Sky {
@@ -52,7 +70,60 @@ impl Default for Sky {
                 colour: Vec3::splat(0.55),
                 shadows: false,
             }],
+            lamps: Vec::new(),
         }
+    }
+}
+
+/// How much of a cone gets darker towards its edge.
+const EDGE: f32 = 0.2;
+
+/// Lamps, as shaders want them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Lamps {
+    pub count: i32,
+    /// Where each is, and 1 over its reach, squared.
+    pub at: [[f32; 4]; LAMPS],
+    /// Where it points, and the cosine from which on it is dark.
+    pub to: [[f32; 4]; LAMPS],
+    /// Its colour, and the cosine from which on it is as bright as it gets.
+    pub colours: [[f32; 4]; LAMPS],
+}
+
+impl Lamps {
+    /// `planes` are the sides of what is seen, facing inward and counted from `base`, as places are
+    /// in shaders. The nearest to the eye come first.
+    pub fn new(sky: &Sky, eye: DVec3, base: DVec3, planes: &[Vec4]) -> Self {
+        let mut all = Self::default();
+        if sky.lamps.is_empty() {
+            return all;
+        }
+        let place = |lamp: &Lamp| (lamp.at - base).as_vec3();
+        let seen = |lamp: &&Lamp| {
+            let at = place(lamp).extend(1.0);
+            let inside = |p: &Vec4| p.dot(at) + lamp.reach * p.xyz().length() > 0.0;
+            lamp.reach > 0.0 && planes.iter().all(inside)
+        };
+        let mut lamps: Vec<&Lamp> = sky.lamps.iter().filter(seen).collect();
+        let far = |lamp: &Lamp| lamp.at.distance(eye) - f64::from(lamp.reach);
+        lamps.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        lamps.truncate(LAMPS);
+        all.count = lamps.len() as i32;
+        for (i, lamp) in lamps.into_iter().enumerate() {
+            all.at[i] = place(lamp).extend(lamp.reach.powi(-2)).to_array();
+            // All around is a cone that nothing is outside of.
+            let (to, dark, bright) = match lamp.cone {
+                Some((to, wide)) => {
+                    let half = wide.to_radians() / 2.0;
+                    let to = to.try_normalize().unwrap_or(Vec3::NEG_Y);
+                    (to, half.cos(), (half * (1.0 - EDGE)).cos())
+                }
+                None => (Vec3::ZERO, -2.0, -1.0),
+            };
+            all.to[i] = to.extend(dark).to_array();
+            all.colours[i] = lamp.colour.extend(bright).to_array();
+        }
+        all
     }
 }
 
@@ -76,10 +147,12 @@ pub(crate) struct Lit {
     pub lights: i32,
     /// [`RINGS`] for each light with shadows.
     pub rings: Vec<Ring>,
+    pub lamps: Lamps,
 }
 
 impl Lit {
-    /// `seen` tells how to look at the shadows of a light, or gives nothing if there are none.
+    /// Without lamps yet. `seen` tells how to look at the shadows of a light, or gives nothing if
+    /// there are none.
     pub fn new(sky: &Sky, seen: impl Fn(Vec3) -> Option<[Ring; RINGS]>) -> Self {
         let mut lights: Vec<&Light> = shaded(sky).collect();
         let shades = lights.len();
@@ -96,6 +169,7 @@ impl Lit {
             colours: Default::default(),
             lights: lights.len() as i32,
             rings: Vec::new(),
+            lamps: Lamps::default(),
         };
         for (i, light) in lights.iter().enumerate() {
             let to = light.to.try_normalize().unwrap_or(Vec3::NEG_Y);
@@ -415,5 +489,66 @@ mod tests {
         assert_eq!(lit.colours.map(|c| c[0]), [2.0, 3.0, 1.0, 4.0]);
         assert_eq!(Shadows::layers(&sky), 6);
         assert_eq!(Shadows::layers(&Sky::default()), 0);
+    }
+
+    fn lamp(at: [f64; 3], reach: f32) -> Lamp {
+        Lamp {
+            at: at.into(),
+            colour: Vec3::ONE,
+            reach,
+            cone: None,
+        }
+    }
+
+    fn with(lamps: Vec<Lamp>) -> Sky {
+        Sky {
+            lamps,
+            ..Sky::default()
+        }
+    }
+
+    #[test]
+    fn the_nearest_lamps_count() {
+        let sky = with(
+            (1..=40)
+                .rev()
+                .map(|i| lamp([0.0, 0.0, -f64::from(i)], 1.0))
+                .collect(),
+        );
+        let lamps = Lamps::new(&sky, DVec3::ZERO, DVec3::ZERO, &[]);
+        assert_eq!(lamps.count, LAMPS as i32);
+        let far: Vec<f32> = lamps.at.iter().map(|at| -at[2]).collect();
+        let wanted: Vec<f32> = (1..=LAMPS).map(|i| i as f32).collect();
+        assert_eq!(far, wanted);
+        // Close to the eye they are exact, however far away from the middle of the world.
+        let away = DVec3::X * 4e6;
+        let sky = with(vec![lamp([4e6 + 0.25, 0.0, 0.0], 2.0)]);
+        let lamps = Lamps::new(&sky, away, away, &[]);
+        assert_eq!(lamps.at[0], [0.25, 0.0, 0.0, 0.25]);
+    }
+
+    #[test]
+    fn lamps_whose_light_is_not_seen_are_left_out() {
+        // Only what is before z = 0 is seen, and planes need not have a length of 1.
+        let plane = [Vec4::new(0.0, 0.0, -3.0, 0.0)];
+        let count = |z: f64| {
+            let sky = with(vec![lamp([0.0, 0.0, z], 2.0)]);
+            Lamps::new(&sky, DVec3::ZERO, DVec3::ZERO, &plane).count
+        };
+        // One behind it still lights what is before it.
+        assert_eq!([-5.0, 1.9, 2.1].map(count), [1, 1, 0]);
+    }
+
+    #[test]
+    fn a_cone_gets_dark_towards_its_edge() {
+        let cone = Lamp {
+            cone: Some((Vec3::NEG_Y * 3.0, 90.0)),
+            ..lamp([0.0; 3], 5.0)
+        };
+        let lamps = Lamps::new(&with(vec![cone]), DVec3::ZERO, DVec3::ZERO, &[]);
+        let ([x, y, z, dark], bright) = (lamps.to[0], lamps.colours[0][3]);
+        assert_eq!([x, y, z], [0.0, -1.0, 0.0]);
+        assert!((dark - 0.5f32.sqrt()).abs() < 1e-6);
+        assert!(bright > dark && bright < 1.0);
     }
 }

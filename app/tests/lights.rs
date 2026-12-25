@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use atom_app::{App, Fault, Files, Package};
-use atom_render::light::{Light, Sky};
-use glam::Vec3;
+use atom_render::light::{Lamp, Light, Sky};
+use glam::{DVec3, Vec3};
 
 fn package(nodes: &str, script: &str) -> Result<Package, Vec<Fault>> {
     let folder = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/yard"));
@@ -115,6 +115,55 @@ fn scripts_change_the_time_of_day() {
 }
 
 #[test]
+fn lamps_light_what_is_near() {
+    let sky = sky("
+[child.ship]
+node.place = [10, 2, 0]
+node.turn = [0, 90, 0]
+[child.ship.child.lamp]
+node.place = [0, 1, -3]
+light.form = 'lamp'
+light.colour = '#ff0000'
+light.strength = 2
+[child.ship.child.front]
+light.form = 'cone'
+light.reach = 25
+light.cone = 60
+");
+    // They change nothing about the day.
+    assert_eq!((sky.lights.len(), sky.above), (1, Sky::default().above));
+    let [lamp, front] = sky.lamps[..] else {
+        panic!("{:?}", sky.lamps);
+    };
+    // On what holds it.
+    assert!(
+        lamp.at.distance(DVec3::new(7.0, 3.0, 0.0)) < 1e-9,
+        "{lamp:?}"
+    );
+    near(lamp.colour, [1.1, 0.0, 0.0]);
+    assert_eq!((lamp.reach, lamp.cone), (10.0, None));
+    let Lamp { reach, cone, .. } = front;
+    let (to, wide) = cone.unwrap();
+    near(to, [-1.0, 0.0, 0.0]);
+    assert_eq!((reach, wide), (25.0, 60.0));
+}
+
+#[test]
+fn a_hidden_lamp_is_off() {
+    let lamp = "[child.arm]\n[child.arm.child.lamp]\nlight.form = 'lamp'\n";
+    assert_eq!(world(lamp, "0").sky(0.0).lamps.len(), 1);
+    for script in [
+        "me.find('arm').set 'node.shown', false",
+        "me.find('lamp').set 'light.strength', 0",
+    ] {
+        assert_eq!(world(lamp, script).sky(0.0).lamps, [], "{script}");
+    }
+    // With a sky and no sun, a lamp is all there is.
+    let night = sky(&format!("{lamp}[sky]\nstrength = 0"));
+    assert_eq!((night.lights.len(), night.lamps.len()), (0, 1));
+}
+
+#[test]
 fn faults_have_places() {
     let faults = |nodes: &str| {
         let made = package(nodes, "export on_go = |me, msg| 0\n");
@@ -122,13 +171,13 @@ fn faults_have_places() {
         faults.iter().map(|f| format!("{f}\n")).collect::<String>()
     };
     let all = faults(
-        "[light]\nform = 'lamp'\ncolour = 'red'\nstrength = 11\nreach = 5\n[sky]\nfog = -1\nsun = 1",
+        "[light]\nform = 'fire'\ncolour = 'red'\nstrength = 11\nreach = 0\n[sky]\nfog = -1\nsun = 1",
     );
     for (line, about) in [
         (4, "sun"),
         (5, "#rrggbb"),
         (6, "10"),
-        (7, "light.reach"),
+        (7, "0.01"),
         (9, "0"),
         (10, "sky.sun"),
     ] {

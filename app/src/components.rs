@@ -233,13 +233,20 @@ static KNOWN: &[Property] = &[
     property("camera.far", Holds::Number(0.01, 1e6), || Some(2000.into())),
     // Left, top, width and height, as shares of the screen. Without it, views share the screen.
     plain("camera.part", Holds::Four),
-    // Shines on everything, the way that its node looks.
-    plain("light.form", Holds::One(&["sun"])),
+    // A sun shines on everything, the way that its node looks. A lamp lights what is near on all
+    // sides, and a cone only the way that its node looks.
+    plain("light.form", Holds::One(&["sun", "lamp", "cone"])),
     property("light.colour", Holds::Colour, || Some("#ffffff".into())),
     property("light.strength", Holds::Number(0.0, 10.0), || {
         Some(1.into())
     }),
     property("light.shadows", Holds::Flag, || Some(true.into())),
+    // Of lamps and cones: metres after which nothing is left of the light.
+    property("light.reach", Holds::Number(0.01, 1000.0), || {
+        Some(10.into())
+    }),
+    // Degrees from side to side.
+    property("light.cone", Holds::Number(1.0, 179.0), || Some(45.into())),
     // What is behind all else, the light from all around, and how far one sees in fog.
     property("sky.colour", Holds::Colour, || Some("#b3c9e0".into())),
     property("sky.light", Holds::Colour, || Some("#ffffff".into())),
@@ -310,7 +317,7 @@ pub(crate) fn is_component(name: &str) -> bool {
 }
 
 pub(crate) fn no_component(name: &str) -> String {
-    if LATER.contains(&name) || name.starts_with("cells.") || name.starts_with("light.") {
+    if LATER.contains(&name) || name.starts_with("cells.") {
         format!("`{name}` is not built yet in this version of the engine")
     } else {
         format!("there is no component `{name}`")
@@ -345,7 +352,7 @@ pub(crate) fn owner(name: &str) -> Result<Owner, String> {
         return Ok(Owner::Engine(property));
     }
     match name.split_once('.') {
-        Some(("cells", "smoothing") | ("light", "reach" | "cone")) => Err(no_component(name)),
+        Some(("cells", "smoothing")) => Err(no_component(name)),
         Some((component, _)) if is_component(component) => {
             Err(format!("there is no property `{name}`"))
         }

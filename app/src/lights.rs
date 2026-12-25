@@ -1,6 +1,6 @@
 //! What lights an app: its nodes with `light`, and its `sky`.
 
-use atom_render::light::{Light, Sky};
+use atom_render::light::{Lamp, Light, Sky};
 use glam::{DVec3, Vec3};
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     value::Value,
 };
 
-/// Of a sun with the strength 1. The rest of the light comes from all around.
+/// Of a sun with the strength 1, and of a lamp close to it. The rest of the light comes from all around.
 const SUN: f32 = 0.55;
 /// Of that, on what looks up and on what looks down.
 const AROUND: [f32; 2] = [0.54, 0.30];
@@ -57,14 +57,33 @@ impl App {
         tree.ids().any(|id| crate::acts::has(tree, id, "sky"))
     }
 
-    /// The light, `between` this step and the next: 0 to 1. An app with neither a light nor a sky
-    /// gets a clear day.
+    /// The light, `between` this step and the next: 0 to 1. An app with neither a sun nor a sky
+    /// gets a clear day, also if it has lamps.
     pub fn sky(&self, between: f64) -> Sky {
         let world = self.world();
         let tree = &world.tree;
         let with = |name: &'static str| tree.ids().filter(move |id| tree.get(*id, name).is_some());
         let mut sky = Sky::default();
-        let lights: Vec<Id> = with("light.form").collect();
+        let form = |id: Id| tree.get(id, "light.form").and_then(Value::text);
+        let (suns, lamps): (Vec<Id>, Vec<Id>) =
+            with("light.form").partition(|id| form(*id) == Some("sun"));
+        let shines = |id: Id| {
+            let frame = seen(self, &world, id, between)?;
+            let strength = number(tree, id, "light.strength") * SUN;
+            let colour = colour(tree, id, "light.colour") * strength;
+            (strength > 0.0).then_some((frame, colour))
+        };
+        let lamps = lamps.into_iter().filter_map(|id| {
+            let (frame, colour) = shines(id)?;
+            let ahead = || DVec3::from(frame.ahead()).as_vec3();
+            Some(Lamp {
+                at: frame.at.into(),
+                colour,
+                reach: number(tree, id, "light.reach"),
+                cone: (form(id) == Some("cone")).then(|| (ahead(), number(tree, id, "light.cone"))),
+            })
+        });
+        sky.lamps = lamps.collect();
         // The one that was made last counts.
         let has = |id: &Id| {
             tree.properties(*id)
@@ -74,7 +93,7 @@ impl App {
         let around = around
             .filter(|id| seen(self, &world, *id, between).is_some())
             .last();
-        if lights.is_empty() && around.is_none() {
+        if suns.is_empty() && around.is_none() {
             sky.lights.iter_mut().for_each(|l| l.shadows = true);
             return sky;
         }
@@ -84,13 +103,12 @@ impl App {
             [sky.above, sky.below] = AROUND.map(|part| light * part);
             sky.fog = number(tree, id, "sky.fog");
         }
-        let shine = lights.into_iter().filter_map(|id| {
-            let frame = seen(self, &world, id, between)?;
-            let strength = number(tree, id, "light.strength") * SUN;
+        let shine = suns.into_iter().filter_map(|id| {
+            let (frame, colour) = shines(id)?;
             let shadows = value(tree, id, "light.shadows") == Some(Value::Flag(true));
-            (strength > 0.0).then(|| Light {
+            Some(Light {
                 to: DVec3::from(frame.ahead()).as_vec3(),
-                colour: colour(tree, id, "light.colour") * strength,
+                colour,
                 shadows,
             })
         });
