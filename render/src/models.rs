@@ -195,6 +195,9 @@ pub(crate) struct Things {
     models: [glow::Buffer; 2],
     instances: glow::Buffer,
     ranges: Vec<(u32, u32)>,
+    /// How many bytes of vertices and indices are in `models`, and how many have room there.
+    filled: [usize; 2],
+    room: [usize; 2],
     /// How many of each model, one after another in `instances`.
     counts: Vec<usize>,
     /// Around each model, and around each thing.
@@ -227,19 +230,50 @@ impl Things {
                 models: [vertices, indices],
                 instances: gl.create_buffer()?,
                 ranges: Vec::new(),
+                filled: [0; 2],
+                room: [0; 2],
                 counts: Vec::new(),
             })
         }
     }
 
     pub unsafe fn upload(&mut self, gl: &glow::Context, library: Library) {
-        unsafe { upload(gl, self.array, self.models, &library) };
+        (self.filled, self.room) = ([0; 2], [0; 2]);
+        self.ranges.clear();
+        self.models_in.clear();
+        unsafe { self.grow(gl, &library) };
+    }
+
+    /// Takes over what a library has more than the last one, which must have begun the same.
+    pub unsafe fn grow(&mut self, gl: &glow::Context, library: &Library) {
+        let all: [&[u8]; 2] = [
+            bytemuck::cast_slice(&library.vertices),
+            bytemuck::cast_slice(&library.indices),
+        ];
+        let targets = [glow::ARRAY_BUFFER, glow::ELEMENT_ARRAY_BUFFER];
+        // SAFETY: the slices outlive the calls, which copy them into buffers with room for them.
+        unsafe {
+            gl.bind_vertex_array(Some(self.array));
+            for i in 0..2 {
+                gl.bind_buffer(targets[i], Some(self.models[i]));
+                if all[i].len() > self.room[i] || self.room[i] == 0 {
+                    self.room[i] = (all[i].len() * 2).clamp(1 << 16, i32::MAX as usize);
+                    gl.buffer_data_size(targets[i], self.room[i] as i32, glow::DYNAMIC_DRAW);
+                    self.filled[i] = 0;
+                }
+                let from = self.filled[i];
+                gl.buffer_sub_data_u8_slice(targets[i], from as i32, &all[i][from..]);
+                self.filled[i] = all[i].len();
+            }
+            gl.bind_vertex_array(None);
+        }
         let of = |&(first, count): &(u32, u32)| {
             let own = &library.indices[first as usize..][..count as usize];
             light::ball(own.iter().map(|i| library.vertices[*i as usize].position))
         };
-        self.models_in = library.ranges.iter().map(of).collect();
-        self.ranges = library.ranges;
+        let more = &library.ranges[self.ranges.len()..];
+        self.models_in.extend(more.iter().map(of));
+        self.ranges.extend_from_slice(more);
     }
 
     /// How far around all of them reach, from the place that they are around.

@@ -334,10 +334,10 @@ struct Ground {
 /// How many times their size away cells of land are cut in smaller ones.
 const DETAIL: f64 = 96.0;
 /// Metres from the eye up to which blocks have all details, and up to which they have voxels.
-const NEAR: f64 = 7.0;
-const MIDDLE: f64 = 40.0;
+const NEAR: f64 = 4.0;
+const MIDDLE: f64 = 16.0;
 /// Milliseconds for each picture, to make details in.
-const MAKING: f64 = 8.0;
+const MAKING: f64 = 4.0;
 /// No more details are made when the graphics card has so many.
 const MOST_VERTICES: usize = 6_000_000;
 /// Milliseconds for each picture, to make land in. A quarter of the time that a picture takes, if
@@ -773,6 +773,8 @@ impl Picture {
             };
             let away = thing.pose.w_axis.truncate().distance(eye);
             let mut finest = match away {
+                // One sees nothing of it, but it still throws a shadow.
+                _ if !looks_at(thing, detail, eye) => Finest::Block,
                 ..NEAR => Finest::Unit,
                 ..MIDDLE => Finest::Voxel,
                 _ => Finest::Block,
@@ -816,7 +818,7 @@ impl Picture {
             });
         }
         if self.places.len() != known {
-            self.renderer.set_things(self.library.clone());
+            self.renderer.grow_things(&self.library);
         }
     }
 
@@ -833,6 +835,20 @@ impl Picture {
             }
         });
         loose.collect()
+    }
+}
+
+/// Is an eye in front of a side of a block?
+fn looks_at(thing: &Thing, detail: &Detail, eye: DVec3) -> bool {
+    let eye = thing.pose.inverse().transform_point3(eye).to_array();
+    let (axis, up) = (thing.piece / 2, thing.piece % 2 == 1);
+    let wide = f64::from(1u32 << detail.level);
+    // Blocks stand on their place, with it in the middle.
+    let low = if axis == 1 { 0.0 } else { -wide / 2.0 };
+    if up {
+        eye[axis] > low + wide
+    } else {
+        eye[axis] < low
     }
 }
 

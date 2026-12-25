@@ -686,6 +686,12 @@ impl Renderer {
         unsafe { self.things.upload(&self.gl, library) }
     }
 
+    /// More of these have come after those that were there.
+    pub fn grow_things(&mut self, library: &Library) {
+        // SAFETY: the context is current.
+        unsafe { self.things.grow(&self.gl, library) }
+    }
+
     /// Bytes of chunks on the GPU.
     pub fn chunk_bytes(&self) -> usize {
         self.chunks.values().map(|c| c.bytes).sum()
