@@ -1,0 +1,280 @@
+//! Shapes become voxels, and voxels a mesh. Every voxel is full, empty or cut by a plane. Faces on
+//! the grid give full ones, whose edges stay hard. Bevels and curves give cut ones, which ATOM's
+//! mesher turns into slopes.
+
+use std::collections::{HashMap, HashSet};
+
+use atom::{Link, Octree, Symmetry};
+use atom_render::{
+    contour,
+    mesh::{Mesh, Vertex, View},
+};
+use glam::{IVec3, Vec3, vec3};
+
+use crate::{
+    maker::{MOST_WIDE, Mode, Shape},
+    material::Materials,
+};
+
+/// Most voxels in the box around a part.
+const MOST_VOXELS: i64 = 8 << 20;
+/// Most voxels that all shapes of a part are looked at in.
+const MOST_WORK: i64 = 200 << 20;
+
+#[derive(Clone, Copy)]
+enum Cell {
+    Empty,
+    Full(u16),
+    Cut { away: f32, normal: Vec3, m: u16 },
+}
+
+/// Adds the number of voxels that are not empty to `voxels`.
+pub(crate) fn build(
+    shapes: &[Shape],
+    materials: &Materials,
+    voxels: &mut usize,
+) -> Result<Vec<Vertex>, String> {
+    let adds = || shapes.iter().filter(|s| s.mode == Mode::Add);
+    if adds().next().is_none() {
+        return Ok(Vec::new());
+    }
+    let lo = adds().fold(Vec3::splat(1e9), |a, s| a.min(s.lo)).floor();
+    let hi = adds().fold(Vec3::splat(-1e9), |a, s| a.max(s.hi)).ceil();
+    let wide = (hi - lo).max_element();
+    let size = (hi - lo).max(Vec3::ONE).as_ivec3();
+    let volume = |v: IVec3| v.as_i64vec3().element_product();
+    if wide > MOST_WIDE || volume(size) > MOST_VOXELS {
+        return Err(format!(
+            "a part of {size} voxels is too large: {MOST_WIDE} a side, and {MOST_VOXELS} in all"
+        ));
+    }
+    let n = (wide.max(1.0) as u32).next_power_of_two() as i32;
+    let ranges = shapes.iter().map(|s| {
+        let from = (s.lo - lo).floor().max(Vec3::ZERO).as_ivec3();
+        (from, (s.hi - lo).ceil().as_ivec3().min(size))
+    });
+    let ranges: Vec<_> = ranges.collect();
+    let work = ranges.iter().map(|(a, b)| volume((b - a).max(IVec3::ZERO)));
+    if work.sum::<i64>() > MOST_WORK {
+        return Err("a part has too many large shapes".into());
+    }
+    let mut grid = Grid {
+        cells: vec![Cell::Empty; volume(size) as usize],
+        size,
+    };
+    for (shape, (from, to)) in shapes.iter().zip(ranges) {
+        for z in from.z..to.z {
+            for y in from.y..to.y {
+                for x in from.x..to.x {
+                    let p = lo + vec3(x as f32, y as f32, z as f32) + 0.5;
+                    let place = grid.place([x, y, z]);
+                    let cell = &mut grid.cells[place];
+                    *cell = shape.over(*cell, p, materials);
+                }
+            }
+        }
+    }
+    let some = grid.cells.iter().filter(|c| !matches!(c, Cell::Empty));
+    *voxels += some.count();
+    let mut tree = Octree::new(Symmetry::None);
+    let root = grid.grow(&mut tree, [0; 3], n);
+    let view = View {
+        palette: &materials.shades,
+        eye: Vec3::ZERO,
+        max_lod: n.trailing_zeros() as u8,
+        detail: 0.0,
+        tint_lod: false,
+        outlines: false,
+        smooth: 1.0,
+    };
+    let mesh = contour::build(&tree, root, &view);
+    let mut vertices = merge(&mesh, n as f32, lo);
+    for v in &mut vertices {
+        let [r, g, b, _] = v.color;
+        v.color[3] = if materials.glows([r, g, b]) { 0 } else { 255 };
+    }
+    Ok(vertices)
+}
+
+struct Grid {
+    cells: Vec<Cell>,
+    size: IVec3,
+}
+
+impl Grid {
+    fn place(&self, [x, y, z]: [i32; 3]) -> usize {
+        ((z * self.size.y + y) * self.size.x + x) as usize
+    }
+
+    fn grow(&self, tree: &mut Octree, min: [i32; 3], size: i32) -> Link {
+        if min.iter().zip(self.size.to_array()).any(|(a, b)| *a >= b) {
+            return Link::EMPTY;
+        }
+        if size > 1 {
+            let half = size / 2;
+            let children = std::array::from_fn(|i| {
+                let at = [0, 1, 2].map(|a| min[a] + (i as i32 >> a & 1) * half);
+                self.grow(tree, at, half)
+            });
+            return tree.branch(children);
+        }
+        match self.cells[self.place(min)] {
+            Cell::Empty => Link::EMPTY,
+            Cell::Full(m) => tree.solid(m),
+            Cell::Cut { away, normal, m } => {
+                let point = Vec3::splat(0.5) - normal * away;
+                tree.plane(point.as_dvec3().to_array(), normal.as_dvec3().to_array(), m)
+            }
+        }
+    }
+}
+
+impl Shape {
+    fn over(&self, cell: Cell, p: Vec3, materials: &Materials) -> Cell {
+        let away = (self.field)(p);
+        let mine = materials.shade(self.m, p);
+        if self.mode == Mode::Paint {
+            return match cell {
+                Cell::Full(_) if away < 0.0 => Cell::Full(mine),
+                Cell::Cut {
+                    away: a, normal, ..
+                } if away < 0.0 => Cell::Cut {
+                    away: a,
+                    normal,
+                    m: mine,
+                },
+                other => other,
+            };
+        }
+        if away > 1.0 {
+            return cell;
+        }
+        let e = 0.05;
+        let d = |a: Vec3| (self.field)(p + a) - (self.field)(p - a);
+        let slope = vec3(d(Vec3::X * e), d(Vec3::Y * e), d(Vec3::Z * e));
+        let normal = slope.try_normalize().unwrap_or(Vec3::Y);
+        let reach = normal.abs().element_sum() / 2.0 - 0.01;
+        if away >= reach {
+            return cell;
+        }
+        let full = away <= -reach;
+        if self.mode == Mode::Cut {
+            return match cell {
+                Cell::Empty => cell,
+                _ if full => Cell::Empty,
+                Cell::Full(m) => Cell::Cut {
+                    away: -away,
+                    normal: -normal,
+                    m,
+                },
+                Cell::Cut { away: a, .. } if a > -away => cell,
+                Cell::Cut { m, .. } => Cell::Cut {
+                    away: -away,
+                    normal: -normal,
+                    m,
+                },
+            };
+        }
+        let cut = Cell::Cut {
+            away,
+            normal,
+            m: mine,
+        };
+        match cell {
+            _ if full => Cell::Full(mine),
+            Cell::Full(_) => cell,
+            // Two that share a voxel: whichever fills more of it.
+            Cell::Cut { away: a, .. } if a < away => cell,
+            _ => cut,
+        }
+    }
+}
+
+/// Flat faces on the grid that look the same become one.
+fn merge(mesh: &Mesh, size: f32, lo: Vec3) -> Vec<Vertex> {
+    type Plane = (usize, bool, i32, [u8; 4]);
+    let mut flat: HashMap<Plane, Vec<[i32; 2]>> = HashMap::new();
+    let mut out = Vec::new();
+    let whole = |v: f32| (v - v.round()).abs() < 2e-3;
+    let place = |v: &Vertex| Vec3::from(v.position) * size;
+    let mut i = 0;
+    while i < mesh.indices.len() {
+        let at = |k: usize| mesh.vertices[mesh.indices[k] as usize];
+        // A quad is two triangles that share their first corner and an edge.
+        let quad = i + 6 <= mesh.indices.len()
+            && mesh.indices[i] == mesh.indices[i + 3]
+            && mesh.indices[i + 2] == mesh.indices[i + 4];
+        if quad {
+            let v = [at(i), at(i + 1), at(i + 2), at(i + 5)];
+            let p = v.map(|v| place(&v));
+            let side = (0..3).find(|a| v[0].normal[*a].unsigned_abs() == 127);
+            if let Some(a) = side
+                && p.iter().all(|p| whole(p.x) && whole(p.y) && whole(p.z))
+            {
+                let low = p[0].min(p[1]).min(p[2]).min(p[3]).round().as_ivec3();
+                let high = p[0].max(p[1]).max(p[2]).max(p[3]).round().as_ivec3();
+                let (u, w) = ((a + 1) % 3, (a + 2) % 3);
+                if high[u] - low[u] == 1 && high[w] - low[w] == 1 {
+                    let key = (a, v[0].normal[a] > 0, low[a], v[0].color);
+                    flat.entry(key).or_default().push([low[u], low[w]]);
+                    i += 6;
+                    continue;
+                }
+            }
+        }
+        for k in i..i + 3 {
+            let v = at(k);
+            out.push(Vertex {
+                position: (place(&v) + lo).to_array(),
+                ..v
+            });
+        }
+        i += 3;
+    }
+    let mut flat: Vec<_> = flat.into_iter().collect();
+    flat.sort_by_key(|(k, _)| *k);
+    for ((a, up, level, color), mut cells) in flat {
+        cells.sort_by_key(|c| [c[1], c[0]]);
+        let mut left: HashSet<[i32; 2]> = cells.iter().copied().collect();
+        for [u, w] in cells {
+            if !left.contains(&[u, w]) {
+                continue;
+            }
+            let mut wide = 1;
+            while left.contains(&[u + wide, w]) {
+                wide += 1;
+            }
+            let mut high = 1;
+            while (0..wide).all(|i| left.contains(&[u + i, w + high])) {
+                high += 1;
+            }
+            for i in 0..wide {
+                for j in 0..high {
+                    left.remove(&[u + i, w + j]);
+                }
+            }
+            let corner = |i: i32, j: i32| {
+                let mut p = [0.0; 3];
+                p[a] = level as f32;
+                // A little more, as larger faces meet the corners of smaller ones between their own.
+                let more = |i: i32| if i == 0 { -0.012 } else { 0.012 };
+                p[(a + 1) % 3] = (u + i * wide) as f32 + more(i);
+                p[(a + 2) % 3] = (w + j * high) as f32 + more(j);
+                (Vec3::from(p) + lo).to_array()
+            };
+            let mut normal = [0; 4];
+            normal[a] = if up { 127 } else { -127 };
+            let order = if up {
+                [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)]
+            } else {
+                [(0, 0), (1, 1), (1, 0), (0, 0), (0, 1), (1, 1)]
+            };
+            out.extend(order.map(|(i, j)| Vertex {
+                position: corner(i, j),
+                normal,
+                color,
+            }));
+        }
+    }
+    out
+}

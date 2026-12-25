@@ -2,7 +2,11 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use koto::prelude::{CompilerSettings, ModuleLoader};
+use atom_models::{Material, Materials, Pattern};
+use koto::{
+    prelude::{CompilerSettings, ModuleLoader},
+    runtime,
+};
 use koto_lexer::{Lexer, Token};
 use toml::{
     Spanned,
@@ -10,7 +14,7 @@ use toml::{
 };
 
 use crate::{
-    components::{self, Owner},
+    components::{self, Owner, Who},
     files::{Fault, Files},
     host::DEEPEST,
     tree,
@@ -43,12 +47,21 @@ pub struct Kind {
     pub name: String,
     pub properties: BTreeMap<String, Value>,
     pub below: Vec<Kind>,
+    /// What parts of its model get, and the line of each.
+    pub(crate) parts: BTreeMap<String, (Option<u32>, Kind)>,
 }
 
 impl Kind {
     /// How many nodes are below each other in it.
     pub(crate) fn height(&self) -> usize {
         1 + self.below.iter().map(Self::height).max().unwrap_or(0)
+    }
+
+    /// Itself, and all kinds that are only in it.
+    pub(crate) fn all(&self) -> Vec<&Self> {
+        let parts = self.parts.values().map(|(_, kind)| kind);
+        let below = self.below.iter().chain(parts).flat_map(Self::all);
+        std::iter::once(self).chain(below).collect()
     }
 }
 
@@ -68,6 +81,7 @@ pub struct Package {
     pub manifest: Manifest,
     pub kinds: BTreeMap<String, Kind>,
     pub actions: Vec<Action>,
+    pub(crate) materials: BTreeMap<String, Material>,
     /// What this version of the engine leaves alone.
     pub notes: Vec<String>,
     /// Which folder each file is from, and its text.
@@ -87,6 +101,7 @@ impl Package {
             manifest,
             kinds: BTreeMap::new(),
             actions: Vec::new(),
+            materials: BTreeMap::new(),
             notes: Vec::new(),
             files,
         };
@@ -104,6 +119,26 @@ impl Package {
         match self.files.get(path) {
             Some((kit, _)) if !kit.is_empty() => format!("{kit}/{path}"),
             _ => path.to_owned(),
+        }
+    }
+
+    /// An error of Koto, with the file and the line where it came up.
+    pub(crate) fn fault(&self, path: &str, error: &runtime::Error) -> Fault {
+        let place = error.trace.iter().find_map(|frame| {
+            let path = frame.chunk.path.as_ref()?;
+            let span = frame.chunk.debug_info.get_source_span(frame.instruction)?;
+            Some((path.to_string(), span.start.line + 1))
+        });
+        let text = error.error.to_string();
+        let text: Vec<&str> = text.split_whitespace().collect();
+        let (path, line) = match place {
+            Some((path, line)) => (path, Some(line)),
+            None => (path.to_owned(), None),
+        };
+        Fault {
+            file: self.label(&path),
+            line,
+            text: text.join(" "),
         }
     }
 
@@ -134,8 +169,13 @@ impl Package {
                         self.actions = reader.actions(&table);
                     }
                 }
-                ("scripts", "koto") => reader.script(path),
-                ("data", "toml") => _ = reader.table(),
+                ("scripts" | "models", "koto") => reader.script(path),
+                ("data", "toml") => {
+                    let table = reader.table();
+                    if name == "materials" || name.starts_with("materials/") {
+                        reader.materials(&table.unwrap_or_default(), &mut self.materials);
+                    }
+                }
                 ("data", "json") => {
                     if let Err(error) = serde_json::from_str::<serde_json::Value>(text) {
                         let line = error.line() as u32;
@@ -484,6 +524,22 @@ impl<'a> Reader<'a> {
                         kind.below.push(below);
                     }
                 }
+                "part" => {
+                    for (part, value) in inner.iter() {
+                        let (at, part) = (part, part.get_ref().as_ref());
+                        let Some(table) = value.get_ref().as_table() else {
+                            self.at(value, "a part of the model is a table");
+                            continue;
+                        };
+                        for own in ["part", "model"].iter().filter(|k| table.contains_key(**k)) {
+                            let text = format!("a part can't have `{own}`: put it into a child");
+                            self.at(at, &text);
+                        }
+                        let below = self.kind(&format!("{name}/{part}"), table, files);
+                        let line = self.line(at.span());
+                        kind.parts.insert(part.to_owned(), (line, below));
+                    }
+                }
                 _ if components::is_component(key) => {
                     for (name, value) in inner.iter() {
                         let full = format!("{key}.{}", name.get_ref());
@@ -507,6 +563,14 @@ impl<'a> Reader<'a> {
                 .is_some_and(|t| !t.contains_key("file"))
         {
             self.at(key, "`script` needs a `file`");
+        }
+        if let Some((key, _)) = table.get_key_value("part")
+            && !kind.properties.contains_key("model.name")
+        {
+            self.at(
+                key,
+                "`part` needs `model.name`: the parts are those of the model",
+            );
         }
         if name.matches('/').count() > tree::DEEPEST {
             self.fault(None, "has too many nodes below each other");
@@ -539,6 +603,9 @@ impl<'a> Reader<'a> {
     fn property(&mut self, name: &str, value: &Spanned<DeValue>, kind: &mut Kind) {
         match components::owner(name) {
             Ok(Owner::Engine(property)) => {
+                if property.who == Who::Engine {
+                    return self.at(value, &format!("`{name}` is set by the engine"));
+                }
                 let Some(got) = self.value(value) else {
                     return;
                 };
@@ -549,6 +616,49 @@ impl<'a> Reader<'a> {
             }
             Ok(Owner::App) => unreachable!("a component is the engine's"),
             Err(text) => self.at(value, &text),
+        }
+    }
+
+    fn materials(&mut self, table: &Table, all: &mut BTreeMap<String, Material>) {
+        for (key, value) in table.iter() {
+            let name = key.get_ref().to_string();
+            let Some(inner) = value.get_ref().as_table() else {
+                self.at(value, "a material is a table");
+                continue;
+            };
+            let mut material = Material::default();
+            let colour = self.text(inner, "colour", false);
+            match colour.as_deref().and_then(colour_of) {
+                Some(colour) => material.colour = colour,
+                None => self.at(key, "a material needs a `colour`, as \"#8b949f\""),
+            }
+            if let Some(pattern) = self.text(inner, "pattern", false) {
+                match Pattern::ALL.iter().find(|(name, _)| *name == pattern) {
+                    Some((_, pattern)) => material.pattern = *pattern,
+                    None => {
+                        let all = Pattern::ALL.map(|(name, _)| name).join(", ");
+                        self.at(&inner["pattern"], &format!("a pattern is one of {all}"));
+                    }
+                }
+            }
+            for (key, value) in inner.iter() {
+                match (key.get_ref().as_ref(), self.value(value)) {
+                    ("spread", Some(got)) => match got.number() {
+                        Some(n) if (0.0..=0.5).contains(&n) => material.spread = n as f32,
+                        _ => self.at(value, "`spread` is a number from 0 to 0.5"),
+                    },
+                    ("glows", Some(Value::Flag(glows))) => material.glows = glows,
+                    ("glows", Some(_)) => self.at(value, "`glows` is true or false"),
+                    // What else a material is, such as its weight, is for others.
+                    _ => {}
+                }
+            }
+            if all.insert(name.clone(), material).is_some() {
+                self.at(key, &format!("there are two materials called `{name}`"));
+            }
+        }
+        if all.len() > Materials::MOST {
+            self.fault(None, format!("there can be {} materials", Materials::MOST));
         }
     }
 
@@ -637,4 +747,12 @@ impl<'a> Reader<'a> {
             self.fault(line, error.error.to_string());
         }
     }
+}
+
+/// As #rrggbb.
+fn colour_of(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#')?;
+    let fits = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
+    let all = u32::from_str_radix(digits, 16).ok().filter(|_| fits)?;
+    Some([16, 8, 0].map(|by| (all >> by) as u8))
 }

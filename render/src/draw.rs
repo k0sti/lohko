@@ -118,6 +118,8 @@ vec3 turned(vec3 v) { return vec3(shape.z * v.x - shape.w * v.z, v.y, shape.w * 
 #ifdef THINGS
 layout(location = 3) in vec3 middle;
 layout(location = 4) in vec4 turn; // a quaternion
+layout(location = 5) in vec4 size; // and how dark what glows is
+const vec3 DARK = vec3(0.227, 0.251, 0.314);
 vec3 turned(vec3 v) {
     vec3 t = 2.0 * cross(turn.xyz, v);
     return v + turn.w * t + cross(turn.xyz, t);
@@ -145,9 +147,9 @@ void main() {
     vec3 n = turned(normal.xyz);
     vec3 base = color.rgb * mix(vec3(1.0), leaves.rgb, color.a);
 #elif defined(THINGS)
-    vec3 world = placement.xyz + middle + turned(position);
-    vec3 n = turned(normal.xyz);
-    vec3 base = color.rgb;
+    vec3 world = placement.xyz + middle + turned(position * size.xyz);
+    vec3 n = turned(normal.xyz * (min(size.x, min(size.y, size.z)) / size.xyz));
+    vec3 base = mix(color.rgb, DARK, (1.0 - color.a) * size.w);
 #else
     vec3 world = placement.xyz + position * placement.w;
     vec3 n = normal.xyz;

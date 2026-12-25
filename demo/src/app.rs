@@ -686,6 +686,8 @@ impl App {
             model: t.what,
             middle: (t.position - around).as_vec3().to_array(),
             turn: t.turn,
+            size: [1.0; 3],
+            dark: 0.0,
         });
         self.renderer.set_loose(&things.collect::<Vec<_>>(), around);
     }

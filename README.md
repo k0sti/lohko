@@ -36,18 +36,25 @@ are actors on those nodes and send each other messages. The interface is specifi
 Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 
 - `Package` is the app and its kits, read and checked. All faults come at once, with file
-  and line. A component that is not built yet is a fault. Now there are `node`, `script`
-  and `input.person`.
+  and line. A component that is not built yet is a fault. Now there are `node`, `model`,
+  `script` and `input.person`.
 - `App` runs it. An actor handles one message at a time, whole or not at all, and changes
   only its own node and those below it. The order is fixed, time is counted in steps of
   1/60 s, and chance is saved, so every machine gives the same.
 - `App::save` has all that the next steps depend on, and `App::open` goes on from it.
 - What scripts hold is fixed once the app is loaded. What must change is in properties.
+- `models/` turns a model file, `models/*.koto`, into voxels and polygons, once. A model has
+  parts and sockets, which become nodes below the node that shows it. Their places count
+  from where the model has them, so 0 is as made. `me.play` plays a clip of the file and
+  `me.aim` turns a part to a place. Materials are in `data/materials.toml`.
+- `App::things` lists every stiff piece of the models with its place, and `Picture` draws
+  them with `render/`.
 - `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists
   the changes.
 
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
-`just web-app` serves a page that opens folders. Nothing is drawn yet but the tree itself.
+`just web-app` serves a page that opens folders, and draws their models and their tree.
+There is no window for apps on the desktop yet. `app/tests/apps/turret` has a model with parts.
 
 ## Space
 

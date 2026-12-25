@@ -1,0 +1,13 @@
+# x and z are around 0, y goes up from 0. 16 voxels are one block, half a metre.
+export make = |m|
+  lithium = m.material == 'lithium'
+  m.bevel (0, 0, 0), (28, 28, 16), 2, if lithium then 'shell' else 'iron'
+  m.box (0, 2, 0), (30, 3, 18), 'frame'
+  m.box (0, 23, 0), (30, 3, 18), m.accent
+  for x in (-7, 7)
+    m.rod 'y', (x, 30, 0), 3, 5, if lithium then 'lithium' else 'copper'
+    m.rod 'y', (x, 28.5, 0), 4, 1, 'frame'
+  m.cut ||
+    m.box (0, 8, 8), (22, 12, 2), 'frame'
+  for i in 0..4
+    m.box (-7.5 + i * 5, 9, 7), (4, 10, 1), 'live'

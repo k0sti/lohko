@@ -31,7 +31,7 @@ try {
   await page.waitForSelector("html[data-ready]");
 
   const kits = JSON.stringify([folder("kit")]);
-  for (const [name, actions] of [["lamp", ["toggle"]], ["checklist", ["new"]], ["needs", []]] as const) {
+  for (const [name, actions] of [["lamp", ["toggle"]], ["turret", ["aim", "fire", "power"]], ["checklist", ["new"]], ["needs", []]] as const) {
     const file = join(tmpdir(), `atom-app-${process.pid}.json`);
     const orders = ["--chance", "5", "--join", "1", ...actions.flatMap((a) => ["--press", a]), "--steps", "30", "--save", file];
     const run = Bun.spawnSync([native, join(apps, name), ...orders]);
@@ -121,6 +121,45 @@ try {
   check(true, "and then the page rests");
   await page.screenshot({ path: join(import.meta.dir, "../output/app.png") });
 
+  check(await page.locator("#picture").isHidden(), "an app without models has no picture");
+
+  // The turret, seen. A picture is compared with another one of the same size.
+  const canvas = page.locator("#picture");
+  const picture = async () => {
+    await page.evaluate(() => new Promise((f) => requestAnimationFrame(() => requestAnimationFrame(f))));
+    return (await canvas.screenshot()).toString("base64");
+  };
+  const wait = async (name: string) => {
+    await page.getByRole("button", { name }).click();
+    // It was asleep before this, too.
+    await page.waitForTimeout(100);
+    await page.getByText("Asleep").waitFor({ timeout: 5000 });
+    return picture();
+  };
+  await page.setInputFiles("#folder", join(apps, "turret"));
+  await canvas.waitFor({ timeout: 5000 });
+  await page.getByText("Asleep").waitFor({ timeout: 5000 });
+  const first = await picture();
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-turret.png") });
+  const aimed = await wait("Aim at the battery");
+  check(aimed !== first, "the turret turns in the picture");
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-turret-aimed.png") });
+  check(await wait("Fire") === aimed, "and is as it was after the recoil");
+  const dark = await wait("Power on or off");
+  check(dark !== aimed && await wait("Power on or off") === aimed, "its lights go off and on");
+  await canvas.hover();
+  await page.mouse.down();
+  await page.mouse.move(400, 500, { steps: 4 });
+  await page.mouse.up();
+  const dragged = await picture();
+  await canvas.press("ArrowUp");
+  const lifted = await picture();
+  check(dragged !== aimed && lifted !== dragged, "one can look around by pointer and by keys");
+  await page.screenshot({ path: join(import.meta.dir, "../output/app-models.png") });
+  await page.setInputFiles("#folder", join(apps, "lamp"));
+  await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
+  await canvas.waitFor({ state: "hidden", timeout: 3000 });
+
   // The engine crashes. The page says so, and the next app opens.
   await page.evaluate(async () => {
     const { WebApp } = await import("./pkg/atom_app.js?0" as string);
@@ -132,7 +171,7 @@ try {
 
   await page.setInputFiles("#folder", apps);
   await page.getByRole("button", { name: "broken" }).waitFor();
-  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "lamp", "needs"], "a folder of apps lists them");
+  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "lamp", "needs", "turret"], "a folder of apps lists them");
   await page.getByRole("button", { name: "needs" }).click();
   await page.getByText('greeting: "from the app"').waitFor({ timeout: 3000 });
   check(true, "an app finds its kit in the same folder");

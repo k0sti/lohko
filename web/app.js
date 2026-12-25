@@ -11,7 +11,7 @@ const make = (tag, text = "", ...inner) => {
 const PERSON = 1;
 const STEP = 1000 / 60;
 const LINES = 200;
-let app, actions = [], timer = 0;
+let app, picture, actions = [], timer = 0;
 
 /** The engine. After a crash it can't be used again, and a new one is made. */
 let WebApp, made = 0;
@@ -19,6 +19,11 @@ async function engine() {
   const module = await import(`./pkg/atom_app.js?${made++}`);
   await module.default({ module_or_path: new URL("./pkg/atom_app_bg.wasm", import.meta.url) });
   WebApp = module.WebApp;
+  try {
+    picture = new module.WebPicture($("picture"));
+  } catch {
+    picture = undefined; // Without WebGL2 there is the tree still.
+  }
 }
 
 /** Folders with app.toml or share.toml, however deep the chosen one holds them. */
@@ -73,6 +78,8 @@ async function start(files, kits) {
   $("actions").replaceChildren(...actions.map(button));
   $("log").replaceChildren(...about.notes.map((note) => make("code", note)));
   $("running").hidden = false;
+  picture?.clear();
+  Object.assign(look, START);
   app.join(PERSON);
   show();
   wake();
@@ -124,6 +131,7 @@ function wake() {
   if (timer || !app) return;
   next = performance.now();
   timer = setTimeout(run);
+  draw();
 }
 function run() {
   timer = 0;
@@ -140,7 +148,56 @@ function run() {
   if (app.awake()) timer = setTimeout(run, Math.max(0, next - performance.now()));
 }
 
+// The picture. It is drawn again only when something in it has changed or moves.
+const START = { yaw: 0.6, pitch: 0.4, far: 2.8 };
+const look = { ...START };
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+let frame = 0;
+function draw() {
+  frame ||= requestAnimationFrame(paint);
+}
+function paint() {
+  frame = 0;
+  const canvas = $("picture");
+  if (!app || !picture) return;
+  try {
+    canvas.hidden = !app.seen();
+    if (canvas.hidden) return;
+    const sharp = Math.min(devicePixelRatio, 2);
+    const [width, height] = [canvas.clientWidth, canvas.clientHeight].map((n) => Math.max(1, Math.round(n * sharp)));
+    if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
+    const now = performance.now(), awake = app.awake();
+    const between = awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0;
+    const moves = picture.draw(app, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
+    if (awake || (moves && !calm.matches)) draw();
+  } catch (error) {
+    crashed(error);
+  }
+}
+function turn(yaw, pitch, far = 1) {
+  look.yaw += yaw;
+  look.pitch = Math.min(1.5, Math.max(-0.3, look.pitch + pitch));
+  look.far = Math.min(12, Math.max(1.2, look.far * far));
+  draw();
+}
+$("picture").onpointerdown = (e) => $("picture").setPointerCapture(e.pointerId);
+$("picture").onpointermove = (e) => { if (e.buttons) turn(e.movementX * -0.008, e.movementY * 0.008); };
+$("picture").addEventListener("wheel", (e) => { e.preventDefault(); turn(0, 0, Math.exp(Math.sign(e.deltaY) * 0.12)); }, { passive: false });
+$("picture").onkeydown = (e) => {
+  const by = { ArrowLeft: [-0.1, 0], ArrowRight: [0.1, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1], "+": [0, 0, 0.9], "-": [0, 0, 1.1] }[e.key];
+  if (!by) return;
+  e.preventDefault();
+  e.stopPropagation();
+  turn(...by);
+};
+$("picture").addEventListener("webglcontextlost", (e) => e.preventDefault());
+// All that was in the graphics card is gone.
+$("picture").addEventListener("webglcontextrestored", async () => { if (app) await crashed(new Error("the graphics card was reset")); else await engine(); });
+new ResizeObserver(draw).observe($("running"));
+calm.onchange = draw;
+
 function show(changed = true) {
+  if (changed) draw();
   $("state").textContent = app.awake() ? "Awake" : "Asleep until something is pressed";
   $("log").append(...app.log().map((line) => make("code", line)));
   while ($("log").childElementCount > LINES) $("log").firstChild.remove();

@@ -1,0 +1,11 @@
+[aim]
+hint = "Aim at the battery"
+keys = ["KeyA"]
+
+[fire]
+hint = "Fire"
+keys = ["Space"]
+
+[power]
+hint = "Power on or off"
+keys = ["KeyP"]

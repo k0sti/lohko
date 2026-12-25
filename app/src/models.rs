@@ -1,0 +1,532 @@
+//! Model files: Koto that draws with the calls of `atom-models`. What was made is kept, so a file
+//! runs once for each material and accent.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
+
+use atom_models::{Axis, Hold, Kept, Maker, Mat, Materials, Model, Motion};
+use glam::{DVec3, Vec3};
+use koto::{
+    prelude::*,
+    runtime::{self, Result as Koto, allow, left},
+};
+
+use crate::{
+    clips::Clip,
+    files::Fault,
+    host,
+    package::Package,
+    tree::{Id, Tree},
+    value::Value,
+};
+
+/// Most instructions for one model.
+const MODEL: u64 = 200_000_000;
+/// Most different ones in an app.
+const MOST: usize = 512;
+/// How many voxels are a metre.
+pub(crate) const VOXELS: f64 = 32.0;
+
+/// Which model, of what.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Look {
+    pub name: String,
+    pub material: Option<String>,
+    pub accent: Option<String>,
+}
+
+impl Look {
+    pub fn of(tree: &Tree, id: Id) -> Option<Self> {
+        let text = |name| tree.get(id, name).and_then(Value::text).map(str::to_owned);
+        Some(Self {
+            name: text("model.name")?,
+            material: text("model.material"),
+            accent: text("model.accent"),
+        })
+    }
+}
+
+/// A model that was made for an app.
+pub struct Made {
+    /// A number of its own among those of the app.
+    pub(crate) number: usize,
+    pub model: Model,
+    pub(crate) clips: BTreeMap<String, Clip>,
+}
+
+impl Made {
+    pub(crate) fn part(&self, name: &str) -> Option<usize> {
+        self.model.parts.iter().position(|p| p.name == name)
+    }
+}
+
+/// All models of an app.
+#[derive(Default)]
+pub(crate) struct Models {
+    materials: Rc<Materials>,
+    vm: RefCell<KotoVm>,
+    /// What each file exports, by the name of the model.
+    files: BTreeMap<String, KMap>,
+    made: RefCell<BTreeMap<Look, Rc<Made>>>,
+    log: Rc<RefCell<Vec<String>>>,
+    package: Option<Rc<Package>>,
+}
+
+impl Models {
+    /// Runs all model files once. They draw nothing yet.
+    pub fn load(package: &Rc<Package>, faults: &mut Vec<Fault>) -> Self {
+        let sources = package.clone();
+        let vm = KotoVm::with_settings(KotoVmSettings {
+            run_import_tests: false,
+            sources: Some(Box::new(move |name| {
+                let path = path(name);
+                let text = sources.files.get(&path)?.1.clone();
+                Some((path, text))
+            })),
+            ..Default::default()
+        });
+        let log = Rc::new(RefCell::new(Vec::new()));
+        host::bare(vm.prelude(), &log);
+        let mut models = Self {
+            materials: Rc::new(Materials::new(package.materials.clone())),
+            files: BTreeMap::new(),
+            made: RefCell::default(),
+            log,
+            package: Some(package.clone()),
+            vm: RefCell::new(vm),
+        };
+        let vm = models.vm.get_mut();
+        for file in package.files.keys() {
+            let name = file.strip_prefix("models/");
+            let Some(name) = name.and_then(|n| n.strip_suffix(".koto")) else {
+                continue;
+            };
+            match host::exports(vm, name) {
+                Ok(exports) => _ = models.files.insert(name.to_owned(), exports),
+                Err(error) => faults.push(package.fault(file, &error)),
+            }
+        }
+        for held in [vm.prelude(), vm.exports()] {
+            runtime::fix(&held.clone().into());
+        }
+        for (name, exports) in &models.files {
+            if !runtime::fix(&exports.clone().into()) {
+                faults.push(Fault::new(package.label(&path(name)), host::ITERATOR));
+            }
+        }
+        models
+    }
+
+    pub fn take_log(&self) -> Vec<String> {
+        self.log.take()
+    }
+
+    pub fn known(&self, look: &Look) -> Option<Rc<Made>> {
+        self.made.borrow().get(look).cloned()
+    }
+
+    /// Makes a model, unless it is there. An error has the file and the line.
+    pub fn get(&self, look: &Look) -> Result<Rc<Made>, Fault> {
+        if let Some(made) = self.known(look) {
+            return Ok(made);
+        }
+        let path = path(&look.name);
+        let label = |text: String| {
+            let label = self.package.as_ref().map(|p| p.label(&path));
+            Fault::new(label.unwrap_or(path.clone()), text)
+        };
+        let Some(exports) = self.files.get(&look.name) else {
+            return Err(label("is not there".into()));
+        };
+        let Some(make) = exports.get("make") else {
+            return Err(label("has no `export make = |m|`".into()));
+        };
+        let number = self.made.borrow().len();
+        if number >= MOST {
+            return Err(label(format!("there are {MOST} different models already")));
+        }
+        for name in [&look.material, &look.accent].into_iter().flatten() {
+            if self.materials.find(name).is_none() {
+                return Err(label(format!("there is no material `{name}`")));
+            }
+        }
+        // It may be called while a script runs, which has its own limit.
+        let before = left();
+        allow(MODEL);
+        let made = self.make(look, make, exports);
+        allow(before);
+        let (model, clips) = made.map_err(|error| match (&self.package, error) {
+            (Some(package), Error::Koto(error)) => package.fault(&path, &error),
+            (_, Error::Koto(error)) => label(error.to_string()),
+            (_, Error::Text(text)) => label(text),
+        })?;
+        let made = Rc::new(Made {
+            number,
+            model,
+            clips,
+        });
+        self.made.borrow_mut().insert(look.clone(), made.clone());
+        Ok(made)
+    }
+
+    fn make(
+        &self,
+        look: &Look,
+        make: KValue,
+        exports: &KMap,
+    ) -> Result<(Model, BTreeMap<String, Clip>), Error> {
+        let maker = Rc::new(RefCell::new(Maker::new(self.materials.clone())));
+        let m = calls(&maker);
+        let text = |name: &Option<String>| match name {
+            Some(name) => name.as_str().into(),
+            None => KValue::Null,
+        };
+        m.insert("material", text(&look.material));
+        m.insert("accent", text(&look.accent));
+        let result = self.vm.borrow_mut().call_function(make, &[m.into()]);
+        result.map_err(Error::Koto)?;
+        // A function of `m` that a script has kept draws into this empty one.
+        let maker = maker.replace(Maker::new(self.materials.clone()));
+        let model = maker.build().map_err(Error::Text)?;
+        let mut clips = BTreeMap::new();
+        if let Some(value) = exports.get("clips") {
+            let value = host::from_koto(&value).map_err(Error::Text)?;
+            let Value::Map(all) = value else {
+                return Err(Error::Text("`clips` is a map of clips".into()));
+            };
+            let parts: Vec<&str> = model.parts.iter().map(|p| p.name.as_str()).collect();
+            for (name, value) in all {
+                let clip = Clip::read(&value, &parts)
+                    .map_err(|text| Error::Text(format!("clip `{name}`: {text}")))?;
+                clips.insert(name, clip);
+            }
+        }
+        Ok((model, clips))
+    }
+}
+
+enum Error {
+    Koto(runtime::Error),
+    Text(String),
+}
+
+fn path(name: &str) -> String {
+    format!("models/{name}.koto")
+}
+
+/// What a call was given, one after another.
+struct Given<'a> {
+    values: &'a [KValue],
+    maker: &'a RefCell<Maker>,
+    /// How it is called, for errors.
+    usage: &'static str,
+    next: Cell<usize>,
+}
+
+impl Given<'_> {
+    fn next(&self, expected: &str) -> Koto<&KValue> {
+        let at = self.next.replace(self.next.get() + 1);
+        match self.values.get(at) {
+            Some(value) => Ok(value),
+            None => self.odd(expected, None),
+        }
+    }
+
+    fn odd<T>(&self, expected: &str, got: Option<&KValue>) -> Koto<T> {
+        let got = got.map_or("nothing".into(), |v| v.type_as_string());
+        runtime_error!("m.{}: {expected} was expected, not {got}", self.usage)
+    }
+
+    fn float(&self) -> Koto<f64> {
+        match self.next("a number")? {
+            KValue::Number(n) => Ok(f64::from(n)),
+            other => self.odd("a number", Some(other)),
+        }
+    }
+
+    fn number(&self) -> Koto<f32> {
+        Ok(self.float()? as f32)
+    }
+
+    fn numbers<const N: usize>(&self) -> Koto<[f32; N]> {
+        let mut all = [0.0; N];
+        for n in &mut all {
+            *n = self.number()?;
+        }
+        Ok(all)
+    }
+
+    fn count(&self) -> Koto<usize> {
+        let n = self.float()?;
+        if n.fract() != 0.0 || !(0.0..=1e9).contains(&n) {
+            return runtime_error!("m.{}: a whole number was expected, not {n}", self.usage);
+        }
+        Ok(n as usize)
+    }
+
+    fn place(&self) -> Koto<DVec3> {
+        let value = self.next("three numbers")?;
+        match host::from_koto(value).ok().as_ref().and_then(Value::three) {
+            Some(three) => Ok(DVec3::from_array(three)),
+            None => self.odd("three numbers", Some(value)),
+        }
+    }
+
+    fn at(&self) -> Koto<Vec3> {
+        Ok(self.place()?.as_vec3())
+    }
+
+    fn text(&self, expected: &str) -> Koto<&str> {
+        match self.next(expected)? {
+            KValue::Str(text) => Ok(text.as_str()),
+            other => self.odd(expected, Some(other)),
+        }
+    }
+
+    fn axis(&self) -> Koto<Axis> {
+        match self.text("an axis")? {
+            "x" => Ok(Axis::X),
+            "y" => Ok(Axis::Y),
+            "z" => Ok(Axis::Z),
+            other => runtime_error!("m.{}: an axis is x, y or z, not `{other}`", self.usage),
+        }
+    }
+
+    fn material(&self) -> Koto<Mat> {
+        let value = self.next("a material")?;
+        let KValue::Str(name) = value else {
+            let more = "a material (is `model.material` or `model.accent` set?)";
+            return self.odd(more, Some(value));
+        };
+        match self.maker.borrow().materials().find(name) {
+            Some(m) => Ok(m),
+            None => runtime_error!("there is no material `{name}`"),
+        }
+    }
+
+    fn function(&self) -> Koto<KValue> {
+        let value = self.next("a function")?;
+        if value.is_callable() {
+            Ok(value.clone())
+        } else {
+            self.odd("a function", Some(value))
+        }
+    }
+
+    fn end(&self) -> Koto<()> {
+        if self.values.len() > self.next.get() {
+            return runtime_error!("m.{}: it was given too much", self.usage);
+        }
+        Ok(())
+    }
+}
+
+type Shared = Rc<RefCell<Maker>>;
+
+/// Lets a function draw within something.
+fn within(vm: &KotoVm, maker: &Shared, kept: Kept, f: KValue) -> Koto<()> {
+    let result = vm.spawn_shared_vm().call_function(f, &[]);
+    maker.borrow_mut().close(kept);
+    result.map(|_| ())
+}
+
+/// `m`, with all that a model file can call.
+fn calls(maker: &Shared) -> KMap {
+    let m = KMap::with_type("m");
+    macro_rules! shape {
+        ($name:literal, $usage:literal, |$m:ident, $a:ident| $do:expr) => {{
+            let maker = maker.clone();
+            m.add_fn($name, move |ctx| {
+                let values = ctx.args().to_vec();
+                let $a = Given {
+                    values: &values,
+                    maker: &maker,
+                    usage: concat!($name, " ", $usage),
+                    next: Cell::new(0),
+                };
+                // The values are read before the maker is borrowed.
+                let draw = $do;
+                $a.end()?;
+                let mut $m = maker.borrow_mut();
+                draw(&mut $m)?;
+                Ok(KValue::Null)
+            });
+        }};
+    }
+    type M<'a> = &'a mut Maker;
+    shape!("box", "at, size, material", |m, a| {
+        let (at, size, of) = (a.at()?, a.at()?, a.material()?);
+        move |m: M| m.cuboid(at, size, of)
+    });
+    shape!("bevel", "at, size, cut, material", |m, a| {
+        let (at, size, k, of) = (a.at()?, a.at()?, a.number()?, a.material()?);
+        move |m: M| m.bevel(at, size, k, of)
+    });
+    shape!("rounded", "at, size, radius, material", |m, a| {
+        let (at, size, r, of) = (a.at()?, a.at()?, a.number()?, a.material()?);
+        move |m: M| m.rounded(at, size, r, of)
+    });
+    shape!("taper", "at, size, top, material", |m, a| {
+        let (at, size, top, of) = (a.at()?, a.at()?, a.number()?, a.material()?);
+        move |m: M| m.taper(at, size, top, of)
+    });
+    shape!("rod", "axis, at, radius, length, material", |m, a| {
+        let (axis, at) = (a.axis()?, a.at()?);
+        let ([r, long], of) = (a.numbers()?, a.material()?);
+        move |m: M| m.cone(axis, at, [r, r, long], of)
+    });
+    shape!("cone", "axis, at, radius, end, length, material", |m, a| {
+        let (axis, at, numbers, of) = (a.axis()?, a.at()?, a.numbers()?, a.material()?);
+        move |m: M| m.cone(axis, at, numbers, of)
+    });
+    shape!("ring", "axis, at, radius, thick, wide, material", |m, a| {
+        let (axis, at, numbers, of) = (a.axis()?, a.at()?, a.numbers()?, a.material()?);
+        move |m: M| m.ring(axis, at, numbers, of)
+    });
+    shape!("tube", "axis, at, radius, thick, material", |m, a| {
+        let (axis, at, numbers, of) = (a.axis()?, a.at()?, a.numbers()?, a.material()?);
+        move |m: M| m.tube(axis, at, numbers, of)
+    });
+    shape!("ball", "at, radius, material", |m, a| {
+        let (at, r, of) = (a.at()?, a.number()?, a.material()?);
+        move |m: M| m.ball(at, r, of)
+    });
+    shape!("egg", "at, radii, material", |m, a| {
+        let (at, radii, of) = (a.at()?, a.at()?, a.material()?);
+        move |m: M| m.egg(at, radii, of)
+    });
+    shape!("bar", "from, to, radius, material", |m, a| {
+        let (from, to, r, of) = (a.at()?, a.at()?, a.number()?, a.material()?);
+        move |m: M| m.bar(from, to, r, of)
+    });
+    shape!(
+        "prism",
+        "sides, at, radius, end, length, material",
+        |m, a| {
+            let (sides, at, numbers, of) = (a.count()?, a.at()?, a.numbers()?, a.material()?);
+            move |m: M| m.prism(sides, at, numbers, of)
+        }
+    );
+    shape!("lump", "at, radius, seed, material", |m, a| {
+        let (at, r, seed, of) = (a.at()?, a.number()?, a.count()?, a.material()?);
+        move |m: M| m.lump(at, r, seed as u32, of)
+    });
+    shape!("socket", "name, at", |m, a| {
+        let name = a.text("a name")?.to_owned();
+        let at = a.place()?;
+        move |m: M| m.socket(&name, at)
+    });
+
+    let own = maker.clone();
+    m.add_fn("land", move |ctx| {
+        let values = ctx.args().to_vec();
+        let a = Given {
+            values: &values,
+            maker: &own,
+            usage: "land half, top, material, height",
+            next: Cell::new(0),
+        };
+        let ([half, top], of, height) = (a.numbers()?, a.material()?, a.function()?);
+        a.end()?;
+        let (wide, from) = Maker::heights(half)?;
+        let mut vm = ctx.vm.spawn_shared_vm();
+        let mut heights = Vec::with_capacity(wide * wide);
+        for z in 0..wide {
+            for x in 0..wide {
+                let place = [x, z].map(|i| KValue::from(f64::from(from) + i as f64 / 2.0));
+                match vm.call_function(height.clone(), &place)? {
+                    KValue::Number(n) => heights.push(f64::from(n) as f32),
+                    other => return a.odd("a height", Some(&other)),
+                }
+            }
+        }
+        own.borrow_mut().land(half, top, of, heights)?;
+        Ok(KValue::Null)
+    });
+
+    macro_rules! holds {
+        ($name:literal, $usage:literal, |$a:ident| $hold:expr) => {{
+            let maker = maker.clone();
+            m.add_fn($name, move |ctx| {
+                let values = ctx.args().to_vec();
+                let $a = Given {
+                    values: &values,
+                    maker: &maker,
+                    usage: concat!($name, " ", $usage),
+                    next: Cell::new(0),
+                };
+                let hold = $hold;
+                let f = $a.function()?;
+                $a.end()?;
+                let kept = maker.borrow_mut().open(hold)?;
+                within(ctx.vm, &maker, kept, f)?;
+                Ok(KValue::Null)
+            });
+        }};
+    }
+    holds!("cut", "function", |a| Hold::Cut);
+    holds!("paint", "function", |a| Hold::Paint);
+    holds!("turn", "axis, degrees, at, function", |a| Hold::Turn(
+        a.axis()?,
+        a.float()?,
+        a.place()?
+    ));
+    holds!("spin", "axis, at, speed, function", |a| Hold::Motion(
+        Motion::Spin(a.axis()?, a.at()?, a.number()?)
+    ));
+    holds!("swing", "axis, at, far, speed, function", |a| Hold::Motion(
+        Motion::Swing(a.axis()?, a.at()?, a.number()?, a.number()?)
+    ));
+    holds!("bob", "far, speed, function", |a| Hold::Motion(
+        Motion::Bob(a.number()?, a.number()?)
+    ));
+    holds!("flame", "at, phase, function", |a| Hold::Motion(
+        Motion::Flame(a.at()?, a.number()?)
+    ));
+    holds!("blink", "speed, phase, function", |a| Hold::Motion(
+        Motion::Blink(a.number()?, a.number()?)
+    ));
+
+    let own = maker.clone();
+    m.add_fn("around", move |ctx| {
+        let values = ctx.args().to_vec();
+        let a = Given {
+            values: &values,
+            maker: &own,
+            usage: "around axis, count, at, function",
+            next: Cell::new(0),
+        };
+        let (axis, count, at, f) = (a.axis()?, a.count()?, a.place()?, a.function()?);
+        a.end()?;
+        for i in 0..count {
+            let degrees = i as f64 * 360.0 / count as f64;
+            let kept = own.borrow_mut().open(Hold::Turn(axis, degrees, at))?;
+            within(ctx.vm, &own, kept, f.clone())?;
+        }
+        Ok(KValue::Null)
+    });
+
+    let own = maker.clone();
+    m.add_fn("part", move |ctx| {
+        let values = ctx.args().to_vec();
+        let a = Given {
+            values: &values,
+            maker: &own,
+            usage: "part name, pivot, function",
+            next: Cell::new(0),
+        };
+        let name = a.text("a name")?;
+        let (pivot, f) = (a.place()?, a.function()?);
+        a.end()?;
+        if name == "seconds" {
+            return runtime_error!("a part can't be called `seconds`: clips use that word");
+        }
+        let kept = own.borrow_mut().part(name, pivot)?;
+        within(ctx.vm, &own, kept, f)?;
+        Ok(KValue::Null)
+    });
+    m
+}

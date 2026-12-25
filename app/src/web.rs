@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use atom_render::draw::Renderer;
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
+use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
-    App, Fault, Files, Package,
+    App, Fault, Files, Look, Package, Picture,
     package::{APP, KIT, id_of, uses_of},
 };
 
@@ -91,7 +93,49 @@ impl WebApp {
         self.0.take_log()
     }
 
+    /// Whether there is a model anywhere in it.
+    pub fn seen(&self) -> bool {
+        !self.0.things(0.0, 0.0).is_empty()
+    }
+
     pub fn save(&self) -> String {
         self.0.save()
+    }
+}
+
+/// Draws apps on a canvas.
+#[wasm_bindgen]
+pub struct WebPicture(Picture, HtmlCanvasElement);
+
+#[wasm_bindgen]
+impl WebPicture {
+    #[wasm_bindgen(constructor)]
+    pub fn new(canvas: HtmlCanvasElement) -> Result<WebPicture, JsValue> {
+        let context = canvas
+            .get_context("webgl2")?
+            .ok_or("WebGL2 is not available")?
+            .dyn_into::<WebGl2RenderingContext>()?;
+        let gl = glow::Context::from_webgl2_context(context);
+        Ok(Self(Picture::new(Renderer::new(gl)?), canvas))
+    }
+
+    /// For another app.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// As `Picture::draw`, on the whole canvas.
+    pub fn draw(
+        &mut self,
+        app: &WebApp,
+        yaw: f32,
+        pitch: f32,
+        far: f32,
+        between: f64,
+        seconds: f32,
+    ) -> bool {
+        let size = (self.1.width() as i32, self.1.height() as i32);
+        let look = Look { yaw, pitch, far };
+        self.0.draw(&app.0, size, look, between, seconds)
     }
 }

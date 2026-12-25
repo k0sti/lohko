@@ -1,0 +1,24 @@
+export make = |m|
+  for x in (-25, 25)
+    for z in (-38, 38)
+      wheel = x, 11, z
+      m.spin 'x', wheel, 5, ||
+        m.rod 'x', wheel, 11, 9, 'rubber'
+        m.rod 'x', wheel, 6.5, 10, 'metal'
+        m.around 'x', 5, wheel, ||
+          m.box (x, 12, z), (11, 5, 2), 'frame'
+  m.bevel (0, 8, 0), (58, 17, 122), 4, m.accent
+  m.cut ||
+    for x in (-26, 26)
+      for z in (-38, 38)
+        m.rod 'x', (x, 11, z), 13.5, 14, m.accent
+  m.bevel (0, 6, 0), (44, 6, 118), 1, 'frame'
+  m.taper (0, 25, -8), (52, 17, 62), 40, 'glass'
+  m.bevel (0, 41, -8), (41, 3, 40), 1, m.accent
+  m.paint ||
+    m.box (0, 25, -8), (60, 17, 3), m.accent
+    m.box (0, 20, 0), (60, 1, 130), 'shell'
+  for x in (-21, 21)
+    m.box (x, 17, 60.5), (10, 4, 2), 'hot'
+    m.box (x, 17, -60.5), (10, 4, 2), 'ember'
+  m.box (0, 13, 60.5), (26, 6, 2), 'dark'

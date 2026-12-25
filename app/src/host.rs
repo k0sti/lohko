@@ -16,9 +16,11 @@ use koto::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    components::{self, Owner},
+    clips::{self, Offset, Playing},
+    components::{self, Owner, Who},
+    models::{Look, Made, Models, VOXELS},
     package::{Kind, Package},
-    place::Frame,
+    place::{self, Frame},
     tree::{self, Change, Id, Tree},
     value::Value,
 };
@@ -73,6 +75,8 @@ pub(crate) struct World {
     pub doing: Option<Doing>,
     #[serde(skip)]
     kinds: Rc<BTreeMap<String, Kind>>,
+    #[serde(skip)]
+    pub models: Rc<Models>,
 }
 
 /// What one message has done so far, besides the tree. It counts only if all goes well.
@@ -116,7 +120,24 @@ impl World {
     }
 
     /// A node of a kind, with those below it. All that have a script are told, from the top.
-    pub fn make(&mut self, up: Option<Id>, kind: &Kind, told: &mut Vec<Id>) -> Id {
+    /// After an error, what is half made must be undone.
+    pub fn make(&mut self, up: Option<Id>, kind: &Kind, told: &mut Vec<Id>) -> Result<Id, String> {
+        let id = self.begin(up, kind, told)?;
+        self.finish(id, kind, told)?;
+        Ok(id)
+    }
+
+    /// The node itself. Its model may still change before the rest comes.
+    fn begin(&mut self, up: Option<Id>, kind: &Kind, told: &mut Vec<Id>) -> Result<Id, String> {
+        if self.tree.len() >= MOST_NODES {
+            return Err(format!("there are {MOST_NODES} nodes, and can't be more"));
+        }
+        if up.is_some_and(|up| self.tree.depth(up) + 1 > tree::DEEPEST) {
+            let most = tree::DEEPEST;
+            return Err(format!(
+                "there can be {most} nodes below each other, not more"
+            ));
+        }
         let id = self.tree.make(up, &kind.name);
         for (name, value) in &kind.properties {
             self.tree.set(id, name, Some(value.clone()));
@@ -124,10 +145,166 @@ impl World {
         if kind.properties.contains_key("script.file") {
             told.push(id);
         }
+        Ok(id)
+    }
+
+    fn finish(&mut self, id: Id, kind: &Kind, told: &mut Vec<Id>) -> Result<(), String> {
+        self.fit(id, told)?;
         for below in &kind.below {
-            self.make(Some(id), below, told);
+            self.make(Some(id), below, told)?;
         }
-        id
+        Ok(())
+    }
+
+    /// The model of a node, if it has one.
+    pub fn made(&self, id: Id) -> Option<Rc<Made>> {
+        self.models.known(&Look::of(&self.tree, id)?)
+    }
+
+    /// The nodes that are parts of a node's model, from the top.
+    fn parts(&self, id: Id) -> Vec<(String, Id)> {
+        let mut all: Vec<(String, Id)> = Vec::new();
+        let mut next = VecDeque::from([id]);
+        while let Some(at) = next.pop_front() {
+            for &down in self.tree.down(at) {
+                if let Some(name) = self.tree.get(down, "model.part").and_then(Value::text) {
+                    all.push((name.to_owned(), down));
+                    next.push_back(down);
+                }
+            }
+        }
+        all
+    }
+
+    /// Gives a node the parts of its model. Those that are there stay, with all below them.
+    pub fn fit(&mut self, id: Id, told: &mut Vec<Id>) -> Result<(), String> {
+        let made = match Look::of(&self.tree, id) {
+            Some(look) => Some(self.models.get(&look).map_err(|fault| fault.to_string())?),
+            None => None,
+        };
+        let parts = made.as_ref().map_or(&[][..], |m| &m.model.parts);
+        let old = self.parts(id);
+        if parts.len() <= 1 && old.is_empty() {
+            return Ok(());
+        }
+        let mut nodes = BTreeMap::from([(String::new(), id)]);
+        for (name, node) in old {
+            if !self.tree.has(node) {
+                continue;
+            }
+            let part = parts.iter().find(|p| p.name == name);
+            let up = part.map(|p| nodes.get(&parts[p.up].name).copied());
+            if up.is_some_and(|up| up == self.tree.up(node)) {
+                nodes.insert(name, node);
+            } else {
+                self.tree.remove(node);
+            }
+        }
+        let kinds = self.kinds.clone();
+        let own = self.tree.kind(id).to_owned();
+        let kind = kinds.values().flat_map(Kind::all).find(|k| k.name == own);
+        for part in parts.iter().skip(1) {
+            if nodes.contains_key(&part.name) {
+                continue;
+            }
+            let up = nodes[&parts[part.up].name];
+            let plain = Kind {
+                name: format!("{own}/{}", part.name),
+                ..Kind::default()
+            };
+            let more = kind.and_then(|k| k.parts.get(&part.name));
+            let more = more.map_or(&plain, |(_, kind)| kind);
+            let node = self.begin(Some(up), more, told)?;
+            for name in ["node.name", "model.part"] {
+                self.tree.set(node, name, Some(part.name.as_str().into()));
+            }
+            self.finish(node, more, told)?;
+            nodes.insert(part.name.clone(), node);
+        }
+        Ok(())
+    }
+
+    /// Where a node is from the one above it. A part is where its model and clips have it, and its
+    /// own place and turn count from there. `now` can be between two steps.
+    pub fn own(&self, id: Id, now: f64) -> Frame {
+        let own = Frame::own(&self.tree, id);
+        let Some((rest, offset)) = self.posed(id, now) else {
+            return own;
+        };
+        if offset == Offset::NONE {
+            return rest.of_inner(&own);
+        }
+        let by = Frame::of_model(
+            offset.place.map(|n| n / VOXELS),
+            place::turn(offset.turn),
+            offset.scale,
+        );
+        rest.of_inner(&own).of_inner(&by)
+    }
+
+    /// Where the model has a part, and how far clips have moved it.
+    fn posed(&self, id: Id, now: f64) -> Option<(Frame, Offset)> {
+        let name = self.tree.get(id, "model.part")?.text()?;
+        let up = |id: &Id| self.tree.up(*id);
+        let mut above = std::iter::successors(up(&id), up);
+        let owner = above.find(|id| self.tree.get(*id, "model.part").is_none())?;
+        let made = self.made(owner)?;
+        let number = made.part(name)?;
+        let part = &made.model.parts[number];
+        // Rows, where glam has columns.
+        let turn = part.turn.transpose().to_cols_array_2d();
+        let rest = Frame::of_model((part.place / VOXELS).to_array(), turn, 1.0);
+        let playing = Playing::all(self.tree.get(owner, "model.clips"));
+        let offset = clips::offset(&made.clips, &playing, number, now);
+        Some((rest, offset))
+    }
+
+    /// A node in the world, now.
+    pub fn frame(&self, id: Id) -> Frame {
+        let now = self.now as f64;
+        let mut frame = self.own(id, now);
+        let mut up = self.tree.up(id);
+        while let Some(id) = up {
+            frame = self.own(id, now).of_inner(&frame);
+            up = self.tree.up(id);
+        }
+        frame
+    }
+
+    /// Turns a node so that its front is towards a place. Gives the degrees that are left.
+    fn aim(&mut self, id: Id, to: [f64; 3], axes: [bool; 2], most: f64) -> Result<f64, String> {
+        self.may(id)?;
+        let mut from = Frame::own(&self.tree, id);
+        from.turn = place::turn([0.0; 3]);
+        if let Some((rest, _)) = self.posed(id, self.now as f64) {
+            from = rest.of_inner(&from);
+        }
+        if let Some(up) = self.tree.up(id) {
+            from = self.frame(up).of_inner(&from);
+        }
+        let [x, y, z] = from.seen(to);
+        let flat = (x * x + z * z).sqrt();
+        if !(flat + y.abs()).is_finite() || flat + y.abs() < 1e-9 {
+            return Ok(0.0);
+        }
+        let old = self.tree.get(id, "node.turn").and_then(Value::three);
+        let mut turn = old.unwrap_or_default();
+        let heading = if flat < 1e-9 {
+            turn[1].to_radians()
+        } else {
+            libm::atan2(-x, -z)
+        };
+        let wanted = [libm::atan2(y, flat), heading].map(f64::to_degrees);
+        let mut left = 0.0f64;
+        for i in (0..2).filter(|i| axes[*i]) {
+            // The shorter way round.
+            let far = (wanted[i] - turn[i] + 180.0).rem_euclid(360.0) - 180.0;
+            let by = far.clamp(-most, most);
+            turn[i] = if by == far { wanted[i] } else { turn[i] + by };
+            left = left.max((far - by).abs());
+        }
+        self.set(id, "node.turn", turn.into())?;
+        Ok(left)
     }
 
     /// May the actor change this node?
@@ -145,8 +322,38 @@ impl World {
         Ok(doing)
     }
 
+    /// Sets a property. Another model brings its parts, and may need the messages for them.
+    fn change(&mut self, id: Id, name: &str, value: Value) -> Result<(), String> {
+        let mark = self.tree.mark();
+        self.set(id, name, value)?;
+        let mut told = Vec::new();
+        let fitted = if is_look(name) {
+            self.fit(id, &mut told)
+        } else {
+            Ok(())
+        };
+        let done = fitted.and_then(|()| self.tell_made(told));
+        if done.is_err() {
+            // A script can catch this, and must not find what is half made.
+            self.tree.undo(mark);
+        }
+        done
+    }
+
+    fn tell_made(&mut self, told: Vec<Id>) -> Result<(), String> {
+        for id in told {
+            let mut message = self.message(id, "made", BTreeMap::new())?;
+            message.from = None;
+            self.doing()?.out.push(message);
+        }
+        Ok(())
+    }
+
     fn set(&mut self, id: Id, name: &str, value: Value) -> Result<(), String> {
         self.may(id)?;
+        if is_look(name) && self.tree.get(id, "model.part").is_some() {
+            return Err("a part has the shape of its model: use a node below it".into());
+        }
         let size = value.size();
         if self.tree.size() + size > MOST_HELD {
             return Err("the properties of the app hold too much".into());
@@ -157,9 +364,11 @@ impl World {
         match components::owner(name)? {
             Owner::App => self.tree.set(id, name, new),
             Owner::Engine(property) => {
-                if property.fixed {
-                    let name = property.name;
-                    return Err(format!("`{name}` can't change while the app runs"));
+                let name = property.name;
+                match property.who {
+                    Who::Anyone => {}
+                    Who::Files => return Err(format!("`{name}` can't change while the app runs")),
+                    Who::Engine => return Err(format!("`{name}` is set by the engine")),
                 }
                 if let Some(value) = &new {
                     property.check(value)?;
@@ -344,7 +553,7 @@ impl Node {
         if !world.tree.has(self.id) {
             return runtime_error!("the node is gone");
         }
-        Ok(Frame::of(&world.tree, self.id))
+        Ok(world.frame(self.id))
     }
 }
 
@@ -379,7 +588,7 @@ impl Node {
             return runtime_error!("a value for `{name}` was expected");
         };
         let value = from_koto(value)?;
-        self.world.borrow_mut().set(self.id, name, value)?;
+        self.world.borrow_mut().change(self.id, name, value)?;
         Ok(KValue::Null)
     }
 
@@ -412,29 +621,18 @@ impl Node {
         let Some(kind) = kinds.get(name) else {
             return runtime_error!("there is no nodes/{name}.toml");
         };
-        if world.tree.len() >= MOST_NODES {
-            return runtime_error!("there are {MOST_NODES} nodes, and can't be more");
-        }
         if world.tree.depth(self.id) + kind.height() > tree::DEEPEST {
             let most = tree::DEEPEST;
             return runtime_error!("there can be {most} nodes below each other, not more");
         }
-        let mut told = Vec::new();
-        let id = world.make(Some(self.id), kind, &mut told);
-        for (name, value) in values {
-            if let Err(error) = world.set(id, &name, value) {
-                // A script can catch this, and must not find one that is half made.
-                world.tree.remove(id);
-                return runtime_error!(error);
-            }
-        }
-        for id in told {
-            let mut message = world.message(id, "made", BTreeMap::new())?;
-            message.from = None;
-            world.doing()?.out.push(message);
+        let mark = world.tree.mark();
+        let made = world.make_with(self.id, kind, values);
+        if made.is_err() {
+            // A script can catch this, and must not find one that is half made.
+            world.tree.undo(mark);
         }
         drop(world);
-        Ok(Self::value(&self.world, id))
+        Ok(Self::value(&self.world, made?))
     }
 
     #[koto_method]
@@ -455,8 +653,11 @@ impl Node {
         let mut world = self.world.borrow_mut();
         world.may(self.id)?;
         world.may(up)?;
+        if world.tree.get(self.id, "model.part").is_some() {
+            return runtime_error!("a part stays in its model");
+        }
+        let own = world.frame(self.id).within(&world.frame(up));
         let tree = &mut world.tree;
-        let own = Frame::of(tree, self.id).within(&Frame::of(tree, up));
         let fits = own.at.iter().chain([&own.scale]).all(|n| n.is_finite());
         if !fits || !(1e-6..=1e6).contains(&own.scale) {
             return runtime_error!("the node would be too far, too large or too small there");
@@ -508,6 +709,101 @@ impl Node {
     #[koto_method]
     fn ahead(&self) -> Koto<KValue> {
         Ok(three(self.frame()?.ahead()))
+    }
+
+    /// Turns it towards a node or a place, at most so many degrees. Gives how many are left.
+    #[koto_method]
+    fn aim(&self, args: &[KValue]) -> Koto<KValue> {
+        let to = match args.first() {
+            Some(KValue::Object(_)) => {
+                let to = node(args, 0)?;
+                let world = self.world.borrow();
+                if !world.tree.has(to) {
+                    return runtime_error!("the node is gone");
+                }
+                world.frame(to).at
+            }
+            Some(other) => match from_koto(other)?.three() {
+                Some(at) => at,
+                None => return runtime_error!("a node or a place was expected"),
+            },
+            None => return runtime_error!("a node or a place was expected"),
+        };
+        let mut options = Options::read(args, 1)?;
+        let axes = match options.text("axis")?.as_deref() {
+            None => [true, true],
+            Some("x") => [true, false],
+            Some("y") => [false, true],
+            Some(other) => {
+                return runtime_error!("`axis` is x, for up and down, or y, not {other}");
+            }
+        };
+        let most = options.number("most", f64::INFINITY)?;
+        options.end()?;
+        if most < 0.0 {
+            return runtime_error!("`most` can't be less than 0");
+        }
+        let left = self.world.borrow_mut().aim(self.id, to, axes, most)?;
+        Ok(left.into())
+    }
+
+    /// Plays a clip of the node's model.
+    #[koto_method]
+    fn play(&self, args: &[KValue]) -> Koto<KValue> {
+        let name = text(args, 0, "the name of a clip")?;
+        let mut options = Options::read(args, 1)?;
+        let speed = options.number("speed", 1.0)?;
+        let blend = options.number("blend", 0.0)?;
+        let looped = options.flag("repeat")?;
+        options.end()?;
+        if speed == 0.0 || speed.abs() > 1000.0 || !(0.0..=600.0).contains(&blend) {
+            return runtime_error!("`speed` can't be 0 or over 1000, and `blend` is 0 to 600");
+        }
+        let mut world = self.world.borrow_mut();
+        let by = world.may(self.id)?.actor;
+        let Some(made) = world.made(self.id) else {
+            return runtime_error!("{} has no model with clips", world.called(self.id));
+        };
+        if !made.clips.contains_key(name) {
+            return runtime_error!("its model has no clip `{name}`");
+        }
+        let mut playing = Playing::all(world.tree.get(self.id, "model.clips"));
+        playing.retain(|p| p.name != name);
+        playing.push(Playing {
+            name: name.to_owned(),
+            by,
+            since: world.now as i64,
+            speed,
+            looped,
+            blend,
+            stop: None,
+            ended: false,
+        });
+        world.clips(self.id, &playing);
+        Ok(KValue::Null)
+    }
+
+    /// Takes a clip away, at once or in `blend` seconds.
+    #[koto_method]
+    fn stop(&self, args: &[KValue]) -> Koto<KValue> {
+        let name = text(args, 0, "the name of a clip")?;
+        let mut options = Options::read(args, 1)?;
+        let blend = options.number("blend", 0.0)?;
+        options.end()?;
+        let mut world = self.world.borrow_mut();
+        world.may(self.id)?;
+        let now = world.now as i64;
+        let mut playing = Playing::all(world.tree.get(self.id, "model.clips"));
+        if blend > 0.0 {
+            let one = playing
+                .iter_mut()
+                .filter(|p| p.name == name && p.stop.is_none());
+            one.for_each(|p| p.stop = Some((now, blend)));
+        } else {
+            playing.retain(|p| p.name != name);
+        }
+        world.clips(self.id, &playing);
+        Ok(KValue::Null)
     }
 
     /// The actor gets `changed` when it changes.
@@ -568,9 +864,82 @@ impl KotoObject for Node {
     }
 }
 
-/// All that scripts can call besides nodes. Koto's own ways to files, programs and the clock are
-/// taken out.
-pub(crate) fn prelude(prelude: &KMap, world: &Shared, package: &Rc<Package>) {
+/// What a call was given as a map, such as `{speed: 2}`.
+struct Options(BTreeMap<String, Value>);
+
+impl Options {
+    fn read(args: &[KValue], at: usize) -> Koto<Self> {
+        Ok(Self(values(args, at)?))
+    }
+
+    fn number(&mut self, name: &str, otherwise: f64) -> Koto<f64> {
+        match self.0.remove(name) {
+            None => Ok(otherwise),
+            Some(value) => match value.number() {
+                Some(n) => Ok(n),
+                None => runtime_error!("`{name}` is a number, not {}", value.kind()),
+            },
+        }
+    }
+
+    fn flag(&mut self, name: &str) -> Koto<bool> {
+        match self.0.remove(name) {
+            None => Ok(false),
+            Some(Value::Flag(flag)) => Ok(flag),
+            Some(other) => runtime_error!("`{name}` is true or false, not {}", other.kind()),
+        }
+    }
+
+    fn text(&mut self, name: &str) -> Koto<Option<String>> {
+        match self.0.remove(name) {
+            None => Ok(None),
+            Some(Value::Text(text)) => Ok(Some(text)),
+            Some(other) => runtime_error!("`{name}` is text, not {}", other.kind()),
+        }
+    }
+
+    fn end(self) -> Koto<()> {
+        match self.0.keys().next() {
+            Some(name) => runtime_error!("there is no option `{name}`"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl World {
+    fn clips(&mut self, id: Id, playing: &[Playing]) {
+        let list: Vec<Value> = playing.iter().map(Playing::to_value).collect();
+        let list = (!list.is_empty()).then_some(Value::List(list));
+        self.tree.set(id, "model.clips", list);
+    }
+
+    /// A node with values of its own, which count before its parts are made.
+    fn make_with(
+        &mut self,
+        up: Id,
+        kind: &Kind,
+        values: BTreeMap<String, Value>,
+    ) -> Result<Id, String> {
+        let mut told = Vec::new();
+        let id = self.begin(Some(up), kind, &mut told)?;
+        for (name, value) in values {
+            self.set(id, &name, value)?;
+        }
+        self.finish(id, kind, &mut told)?;
+        self.tell_made(told)?;
+        Ok(id)
+    }
+}
+
+/// Which model it is, and of what.
+fn is_look(name: &str) -> bool {
+    ["model.name", "model.material", "model.accent"].contains(&name)
+}
+
+pub(crate) const ITERATOR: &str = "holds an iterator, which can be used only once: add .to_list()";
+
+/// Koto's own ways to files, programs and the clock are taken out.
+fn closed(prelude: &KMap) {
     for name in ["io", "os"] {
         prelude.remove(name);
     }
@@ -579,6 +948,49 @@ pub(crate) fn prelude(prelude: &KMap, world: &Shared, package: &Rc<Package>) {
             koto.remove(name);
         }
     }
+}
+
+/// For model files, which know nothing of the app: they can only write to a log.
+pub(crate) fn bare(prelude: &KMap, log: &Rc<RefCell<Vec<String>>>) {
+    closed(prelude);
+    for name in ["log", "print"] {
+        let log = log.clone();
+        prelude.add_fn(name, move |ctx| {
+            let line = line(ctx)?;
+            let mut log = log.borrow_mut();
+            if log.len() < MOST_LINES {
+                log.push(line);
+            }
+            Ok(KValue::Null)
+        });
+    }
+}
+
+fn line(ctx: &mut CallContext) -> Koto<String> {
+    let mut line = String::new();
+    for value in ctx.args().to_vec() {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line += &ctx.vm.value_to_string(&value)?;
+    }
+    Ok(line)
+}
+
+/// Runs a script, unless it has run, and gives what it exports.
+pub(crate) fn exports(vm: &mut KotoVm, name: &str) -> Koto<KMap> {
+    let text = format!("import '{name}'");
+    let settings = CompilerSettings::default();
+    let chunk = ModuleLoader::default().compile_script(&text, None, settings)?;
+    match vm.run(chunk)? {
+        KValue::Map(exports) => Ok(exports),
+        _ => unreachable!("a module is a map"),
+    }
+}
+
+/// All that scripts can call besides nodes.
+pub(crate) fn prelude(prelude: &KMap, world: &Shared, package: &Rc<Package>) {
+    closed(prelude);
     let shared = world.clone();
     prelude.add_fn("refuse", move |ctx| {
         let why = text(ctx.args(), 0, "the reason")?.to_owned();
@@ -590,13 +1002,7 @@ pub(crate) fn prelude(prelude: &KMap, world: &Shared, package: &Rc<Package>) {
     for name in ["log", "print"] {
         let shared = world.clone();
         prelude.add_fn(name, move |ctx| {
-            let mut line = String::new();
-            for value in ctx.args().to_vec() {
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                line += &ctx.vm.value_to_string(&value)?;
-            }
+            let line = line(ctx)?;
             shared.borrow_mut().log(line);
             Ok(KValue::Null)
         });

@@ -1,0 +1,20 @@
+[script]
+file = "scripts/app.koto"
+
+[child.target]
+node.place = [3.0, 0.7, -3.0]
+
+[child.target.model]
+name = "battery"
+material = "lithium"
+accent = "power"
+
+[child.turret.model]
+name = "turret"
+accent = "sensing"
+
+[child.turret.script]
+file = "scripts/turret.koto"
+
+[child.turret.part.muzzle.child.spark]
+node.shown = false

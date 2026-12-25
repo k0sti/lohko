@@ -8,15 +8,18 @@ use std::{
 
 use koto::{
     prelude::*,
-    runtime::{self, allow, fix, left},
+    runtime::{allow, fix, left},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    clips::{self, Playing},
     components,
     files::Fault,
     host::{self, Doing, Message, Shared, World},
+    models::{Look, Models},
     package::Package,
+    place::Frame,
     tree::{Change, Id, Tree},
     value::Value,
 };
@@ -38,6 +41,8 @@ pub struct App {
     scripts: HashMap<String, KMap>,
     /// Those that want `step`, with how often a second. It follows from the tree.
     steppers: BTreeMap<Id, f64>,
+    /// Those whose clips still change something. It follows from the tree too.
+    players: BTreeSet<Id>,
 }
 
 #[derive(Serialize)]
@@ -64,7 +69,10 @@ impl App {
         let mut world = app.world.borrow_mut();
         world.chance = chance;
         let mut told = Vec::new();
-        let root = world.make(None, &kind, &mut told);
+        let root = world.make(None, &kind, &mut told).map_err(|text| {
+            let file = format!("nodes/{}.toml", app.package.manifest.root);
+            vec![Fault::new(app.package.label(&file), text)]
+        })?;
         let made = told.into_iter().map(|id| (id, "made"));
         for (to, what) in made.chain([(root, "start")]) {
             world.queue.push_back(from_engine(to, what, []));
@@ -90,7 +98,25 @@ impl App {
         let mut app = Self::load(package)?;
         let kinds = Rc::new(app.package.kinds.clone());
         world.set_kinds(kinds);
+        world.models = app.world.borrow().models.clone();
+        let ids: Vec<Id> = world.tree.ids().collect();
+        let looks = ids.iter().filter_map(|id| Look::of(&world.tree, *id));
+        let faults = looks.filter_map(|look| world.models.get(&look).err());
+        let mut faults: Vec<Fault> = faults.collect();
+        if !faults.is_empty() {
+            faults.sort();
+            faults.dedup();
+            return Err(faults);
+        }
         if saved.version != version {
+            // Its models may have other parts now.
+            let mut told = Vec::new();
+            for id in ids {
+                world.fit(id, &mut told).map_err(fault)?;
+            }
+            for id in told {
+                world.queue.push_back(from_engine(id, "made", []));
+            }
             let root = world.tree.root().expect("a sound tree has one");
             let old = saved.version.as_str().into();
             let message = from_engine(root, "upgrade", [("version", old)]);
@@ -98,6 +124,9 @@ impl App {
         }
         for id in world.tree.ids() {
             app.steppers.extend(rate(&world.tree, id).map(|r| (id, r)));
+            if plays(&world, id) {
+                app.players.insert(id);
+            }
         }
         world.log.append(&mut app.world.borrow_mut().log);
         *app.world.borrow_mut() = world;
@@ -126,6 +155,7 @@ impl App {
             vm,
             scripts: HashMap::new(),
             steppers: BTreeMap::new(),
+            players: BTreeSet::new(),
         };
         allow(LOADING);
         let mut faults = Vec::new();
@@ -135,24 +165,26 @@ impl App {
             let Some(name) = name.and_then(|n| n.strip_suffix(".koto")) else {
                 continue;
             };
-            match app.exports(name) {
+            match host::exports(&mut app.vm, name) {
                 Ok(exports) => {
                     app.check(&path, &exports, &mut faults);
                     app.scripts.insert(path, exports);
                 }
-                Err(error) => faults.push(app.fault(&path, &error)),
+                Err(error) => faults.push(app.package.fault(&path, &error)),
             }
         }
+        let models = Models::load(&app.package, &mut faults);
         // From here on, what scripts hold is the same for all actors and in every save.
         for held in [app.vm.prelude(), app.vm.exports()] {
             fix(&held.clone().into());
         }
         for (path, exports) in &app.scripts {
             if !fix(&exports.clone().into()) {
-                let text = "holds an iterator, which can be used only once: add .to_list()";
-                faults.push(Fault::new(app.package.label(path), text));
+                faults.push(Fault::new(app.package.label(path), host::ITERATOR));
             }
         }
+        app.looks(&models, &mut faults);
+        app.world.borrow_mut().models = Rc::new(models);
         // The same one comes from each script that imports the one with the fault.
         faults.sort();
         faults.dedup();
@@ -163,13 +195,41 @@ impl App {
         }
     }
 
-    fn exports(&mut self, name: &str) -> runtime::Result<KMap> {
-        let text = format!("import '{name}'");
-        let settings = CompilerSettings::default();
-        let chunk = ModuleLoader::default().compile_script(&text, None, settings)?;
-        match self.vm.run(chunk)? {
-            KValue::Map(exports) => Ok(exports),
-            _ => unreachable!("a module is a map"),
+    /// Makes the models that the kinds of nodes name, so that their faults come now.
+    fn looks(&self, models: &Models, faults: &mut Vec<Fault>) {
+        for (file, kind) in &self.package.kinds {
+            let label = self.package.label(&format!("nodes/{file}.toml"));
+            for kind in kind.all() {
+                let text = |name: &str| {
+                    let value = kind.properties.get(name).and_then(Value::text);
+                    value.map(str::to_owned)
+                };
+                let Some(name) = text("model.name") else {
+                    continue;
+                };
+                let look = Look {
+                    name,
+                    material: text("model.material"),
+                    accent: text("model.accent"),
+                };
+                match models.get(&look) {
+                    Ok(made) => {
+                        for (name, (line, _)) in &kind.parts {
+                            if made.part(name).is_none() {
+                                faults.push(Fault {
+                                    file: label.clone(),
+                                    line: *line,
+                                    text: format!("the model {} has no part `{name}`", look.name),
+                                });
+                            }
+                        }
+                    }
+                    Err(fault) => {
+                        let text = format!("its model has a fault: {fault}");
+                        faults.push(Fault::new(&label, text));
+                    }
+                }
+            }
         }
     }
 
@@ -191,27 +251,7 @@ impl App {
                 }
                 _ => faults.push(odd()),
             },
-            Err(error) => faults.push(self.fault(path, &error)),
-        }
-    }
-
-    /// An error of Koto, with the file and the line where it came up.
-    fn fault(&self, path: &str, error: &runtime::Error) -> Fault {
-        let place = error.trace.iter().find_map(|frame| {
-            let path = frame.chunk.path.as_ref()?;
-            let span = frame.chunk.debug_info.get_source_span(frame.instruction)?;
-            Some((path.to_string(), span.start.line + 1))
-        });
-        let text = error.error.to_string();
-        let text: Vec<&str> = text.split_whitespace().collect();
-        let (path, line) = match place {
-            Some((path, line)) => (path, Some(line)),
-            None => (path.to_owned(), None),
-        };
-        Fault {
-            file: self.package.label(&path),
-            line,
-            text: text.join(" "),
+            Err(error) => faults.push(self.package.fault(path, &error)),
         }
     }
 
@@ -219,13 +259,24 @@ impl App {
         &self.package
     }
 
+    pub(crate) fn world(&self) -> Ref<'_, World> {
+        self.world.borrow()
+    }
+
     pub fn tree(&self) -> Ref<'_, Tree> {
         Ref::map(self.world.borrow(), |w| &w.tree)
     }
 
+    /// Where a node is in the world.
+    pub fn place(&self, id: Id) -> Frame {
+        self.world().frame(id)
+    }
+
     /// What scripts have written, and their faults.
     pub fn take_log(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.world.borrow_mut().log)
+        let world = &mut *self.world.borrow_mut();
+        world.log.extend(world.models.take_log());
+        std::mem::take(&mut world.log)
     }
 
     /// Whether a script has asked to save since this was last asked.
@@ -280,7 +331,8 @@ impl App {
     /// Is there anything to do without someone pressing something? If not, no step is needed.
     pub fn awake(&self) -> bool {
         let world = self.world.borrow();
-        !(world.queue.is_empty() && world.later.is_empty() && self.steppers.is_empty())
+        let still = self.steppers.is_empty() && self.players.is_empty();
+        !(still && world.queue.is_empty() && world.later.is_empty())
     }
 
     /// 1/60 s. Gives all that has changed in the tree.
@@ -320,6 +372,21 @@ impl App {
             message.round = 0;
             world.queue.push_back(message);
         }
+        self.players.retain(|id| {
+            let Some(made) = world.made(*id) else {
+                return false;
+            };
+            let playing = Playing::all(world.tree.get(*id, "model.clips"));
+            let (left, ended) = clips::passed(&made.clips, playing, now as i64);
+            let list = left.iter().map(Playing::to_value).collect::<Vec<_>>();
+            let list = (!list.is_empty()).then_some(Value::List(list));
+            world.tree.set(*id, "model.clips", list);
+            for (by, name) in ended {
+                let with = [("clip", name.as_str().into()), ("node", Value::Node(*id))];
+                world.queue.push_back(from_engine(by, "clip_ended", with));
+            }
+            left.iter().any(|p| p.goes_on(now as i64))
+        });
         for (&id, &rate) in &self.steppers {
             let count = |step: u64| (step as f64 * rate / STEPS_A_SECOND).floor();
             // One that has not handled its last step gets no other: they would pile up.
@@ -412,7 +479,7 @@ impl App {
         let called = world.called(message.to);
         if let Some(error) = error {
             drop(world);
-            let fault = self.fault(&path, &error);
+            let fault = self.package.fault(&path, &error);
             let line = format!("{fault} ({name} of {called})");
             self.world.borrow_mut().log(line);
         } else if let Some(why) = refusal {
@@ -452,6 +519,11 @@ impl App {
                         None => _ = self.steppers.remove(id),
                     }
                 }
+                Change::Set { id, name, .. } if name == "model.clips" => {
+                    if plays(world, *id) {
+                        self.players.insert(*id);
+                    }
+                }
                 Change::Gone { id, .. } => {
                     world.watches.retain(|(of, _, by)| of != id && by != id);
                 }
@@ -464,6 +536,12 @@ impl App {
 fn rate(tree: &Tree, id: Id) -> Option<f64> {
     let rate = tree.get(id, "script.step")?.number()?;
     (rate > 0.0).then_some(rate)
+}
+
+/// Does a clip on it still change something?
+fn plays(world: &World, id: Id) -> bool {
+    let playing = Playing::all(world.tree.get(id, "model.clips"));
+    playing.iter().any(|p| p.goes_on(world.now as i64))
 }
 
 fn from_engine<const N: usize>(to: Id, what: &str, with: [(&str, Value); N]) -> Message {

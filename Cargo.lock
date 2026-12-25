@@ -107,7 +107,11 @@ version = "0.1.0"
 name = "atom-app"
 version = "0.1.0"
 dependencies = [
+ "atom-models",
+ "atom-render",
  "console_error_panic_hook",
+ "glam 0.30.10",
+ "glow",
  "koto",
  "koto_lexer",
  "libm",
@@ -115,6 +119,7 @@ dependencies = [
  "serde_json",
  "toml",
  "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -171,6 +176,16 @@ dependencies = [
  "glow",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "atom-models"
+version = "0.1.0"
+dependencies = [
+ "atom",
+ "atom-render",
+ "glam 0.30.10",
+ "libm",
 ]
 
 [[package]]

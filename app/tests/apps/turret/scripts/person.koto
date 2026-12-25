@@ -1,0 +1,1 @@
+export on_pressed = |me, msg| me.root().find('turret').send msg.action

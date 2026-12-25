@@ -17,7 +17,7 @@ pub struct Frame {
 }
 
 /// `libm` gives the same on every machine.
-fn turn([x, y, z]: Three) -> [Three; 3] {
+pub(crate) fn turn([x, y, z]: Three) -> [Three; 3] {
     let [(sx, cx), (sy, cy), (sz, cz)] = [x, y, z].map(|a| libm::sincos(a.to_radians()));
     [
         [cy * cz + sy * sx * sz, sy * sx * cz - cy * sz, sy * cx],
@@ -28,7 +28,7 @@ fn turn([x, y, z]: Three) -> [Three; 3] {
 
 impl Frame {
     /// The node in the frame of its parent.
-    fn own(tree: &Tree, id: Id) -> Self {
+    pub(crate) fn own(tree: &Tree, id: Id) -> Self {
         let three = |name| tree.get(id, name).and_then(Value::three);
         let scale = tree.get(id, "node.scale").and_then(Value::number);
         Self {
@@ -43,15 +43,35 @@ impl Frame {
         let mut frame = Self::own(tree, id);
         let mut up = tree.up(id);
         while let Some(id) = up {
-            let parent = Self::own(tree, id);
-            frame = Self {
-                at: parent.put(frame.at),
-                turn: times(&parent.turn, &frame.turn),
-                scale: parent.scale * frame.scale,
-            };
+            frame = Self::own(tree, id).of_inner(&frame);
             up = tree.up(id);
         }
         frame
+    }
+
+    /// One that is in this, as seen from where this is.
+    pub fn of_inner(&self, inner: &Self) -> Self {
+        Self {
+            at: self.put(inner.at),
+            turn: times(&self.turn, &inner.turn),
+            scale: self.scale * inner.scale,
+        }
+    }
+
+    /// From places and turns of a model file, whose front is +Z.
+    pub(crate) fn of_model(at: Three, turn: [Three; 3], scale: f64) -> Self {
+        let sign = [-1.0, 1.0, -1.0];
+        Self {
+            at: std::array::from_fn(|i| at[i] * sign[i]),
+            turn: std::array::from_fn(|i| std::array::from_fn(|k| turn[i][k] * sign[i] * sign[k])),
+            scale,
+        }
+    }
+
+    /// A place of the one that this is in, as seen from here.
+    pub fn seen(&self, at: Three) -> Three {
+        let from: Three = std::array::from_fn(|i| at[i] - self.at[i]);
+        transposed(&self.turn).map(|row| dot(row, from) / self.scale)
     }
 
     /// A place of this frame, in the one that this is in.

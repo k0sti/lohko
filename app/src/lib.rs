@@ -2,10 +2,13 @@
 //! those nodes and send each other messages. Nothing here knows of any app.
 
 mod app;
+mod clips;
 mod components;
 mod files;
 mod host;
+mod models;
 mod package;
+mod picture;
 pub mod place;
 mod shown;
 mod tree;
@@ -15,6 +18,8 @@ mod web;
 
 pub use app::App;
 pub use files::{Fault, Files, find_kits, open_folder};
+pub use models::Made;
 pub use package::{Action, Kind, Manifest, Package};
+pub use picture::{Look, Picture, Thing};
 pub use tree::{Change, Id, Tree};
 pub use value::Value;

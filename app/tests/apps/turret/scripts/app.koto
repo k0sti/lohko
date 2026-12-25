@@ -1,0 +1,4 @@
+export on_join = |me, msg|
+  me.make 'person', {name: 'person-{msg.person}', 'input.person': msg.person}
+export on_leave = |me, msg|
+  me.find('person-{msg.person}').remove()

@@ -1,0 +1,12 @@
+# The turret turns by this script, 3 degrees at a time. The recoil is a clip of its model.
+export on_aim = |me, msg|
+  target = me.root().find 'target'
+  left = me.find('turret').aim target, {axis: 'y', most: 3}
+  up = me.find('barrel').aim target, {axis: 'x', most: 3}
+  if left + up > 0
+    me.after 0.01, 'aim'
+export on_fire = |me, msg|
+  me.play 'recoil'
+  me.set 'shots', me.get('shots', 0) + 1
+export on_clip_ended = |me, msg| me.set 'ended', msg.clip
+export on_power = |me, msg| me.set 'model.power', 1 - me.get('model.power')

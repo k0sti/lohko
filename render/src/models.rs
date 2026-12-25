@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// All models, one after another. [`Plant::model`] is the place in `ranges`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Library {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -178,6 +178,10 @@ pub struct Loose {
     pub middle: [f32; 3],
     /// A quaternion: x, y, z and w.
     pub turn: [f32; 4],
+    /// How much larger it is along its own axes. 1 is as made.
+    pub size: [f32; 3],
+    /// 1 where what glows is dark: vertices with an alpha of 0.
+    pub dark: f32,
 }
 
 /// Draws all things of a model at once.
@@ -191,8 +195,8 @@ pub(crate) struct Things {
     counts: Vec<usize>,
 }
 
-/// Of a middle and a turn.
-const NUMBERS: usize = 7;
+/// Of a middle, a turn, a size and how dark it is.
+const NUMBERS: usize = 11;
 
 impl Things {
     pub unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
@@ -201,7 +205,7 @@ impl Things {
             let (array, vertices) = vertex_array(gl)?;
             let indices = gl.create_buffer()?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
-            for i in 3..5 {
+            for i in 3..6 {
                 gl.enable_vertex_attrib_array(i);
                 gl.vertex_attrib_divisor(i, 1);
             }
@@ -228,7 +232,8 @@ impl Things {
         for (model, count) in self.counts.iter_mut().enumerate() {
             for thing in things.iter().filter(|t| t.model == model) {
                 let ([a, b, c], [x, y, z, w]) = (thing.middle, thing.turn);
-                numbers.push([a, b, c, x, y, z, w]);
+                let [u, v, t] = thing.size;
+                numbers.push([a, b, c, x, y, z, w, u, v, t, thing.dark]);
                 *count += 1;
             }
         }
@@ -272,6 +277,7 @@ impl Things {
                 let at = first_thing * stride;
                 gl.vertex_attrib_pointer_f32(3, 3, glow::FLOAT, false, stride, at);
                 gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, at + 12);
+                gl.vertex_attrib_pointer_f32(5, 4, glow::FLOAT, false, stride, at + 28);
                 gl.draw_elements_instanced(
                     glow::TRIANGLES,
                     count as i32,

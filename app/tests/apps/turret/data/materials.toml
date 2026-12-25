@@ -1,0 +1,87 @@
+# Some of the visual style.
+
+[shell]
+colour = "#d3d7dc"
+pattern = "plate"
+spread = 0.035
+
+[frame]
+colour = "#2f343d"
+pattern = "plate"
+spread = 0.1
+
+[metal]
+colour = "#8b949f"
+pattern = "plate"
+spread = 0.06
+
+[dark]
+colour = "#1b1e25"
+pattern = "plate"
+spread = 0.1
+
+[live]
+colour = "#62f0e4"
+pattern = "plain"
+spread = 0.0
+glows = true
+
+[hot]
+colour = "#ffb347"
+pattern = "plain"
+spread = 0.0
+
+[ember]
+colour = "#e2461c"
+pattern = "rock"
+spread = 0.18
+
+[copper]
+colour = "#c87443"
+pattern = "plate"
+spread = 0.06
+
+[iron]
+colour = "#737b84"
+pattern = "plate"
+spread = 0.08
+
+[steel]
+colour = "#a3adb8"
+pattern = "plate"
+spread = 0.05
+
+[glass]
+colour = "#a8dcd6"
+pattern = "plain"
+spread = 0.0
+
+[bronze]
+colour = "#a8803a"
+pattern = "plate"
+spread = 0.07
+
+[rubber]
+colour = "#38363a"
+pattern = "plate"
+spread = 0.1
+
+[lithium]
+colour = "#d8b6cb"
+pattern = "plate"
+spread = 0.04
+
+[sensing]
+colour = "#25a8c7"
+pattern = "plate"
+spread = 0.05
+
+[movement]
+colour = "#d9434e"
+pattern = "plate"
+spread = 0.05
+
+[power]
+colour = "#3db36b"
+pattern = "plate"
+spread = 0.05

@@ -7,16 +7,25 @@ pub(crate) enum Holds {
     Flag,
     Text,
     Three,
+    List,
     Whole,
     /// From the first to the second.
     Number(f64, f64),
 }
 
+/// Who sets a property.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Who {
+    Anyone,
+    /// Only the files: it can't change while the app runs.
+    Files,
+    Engine,
+}
+
 pub(crate) struct Property {
     pub name: &'static str,
     holds: Holds,
-    /// Only the files say it: it can't change while the app runs.
-    pub fixed: bool,
+    pub who: Who,
     /// What it is when nobody has said.
     first: fn() -> Option<Value>,
 }
@@ -28,19 +37,19 @@ const fn property(name: &'static str, holds: Holds, first: fn() -> Option<Value>
     Property {
         name,
         holds,
-        fixed: false,
+        who: Who::Anyone,
         first,
     }
 }
 
-static KNOWN: [Property; 9] = [
+static KNOWN: [Property; 15] = [
     property("node.name", Holds::Text, || Some("".into())),
     property("node.place", Holds::Three, || Some([0.0; 3].into())),
     property("node.turn", Holds::Three, || Some([0.0; 3].into())),
     property("node.scale", Holds::Number(1e-6, 1e6), || Some(1.into())),
     property("node.shown", Holds::Flag, || Some(true.into())),
     Property {
-        fixed: true,
+        who: Who::Files,
         ..property("script.file", Holds::Text, || None)
     },
     property("script.step", Holds::Number(0.0, 60.0), || Some(0.into())),
@@ -48,13 +57,27 @@ static KNOWN: [Property; 9] = [
         Some(MESSAGE.into())
     }),
     property("input.person", Holds::Whole, || None),
+    property("model.name", Holds::Text, || None),
+    property("model.material", Holds::Text, || None),
+    property("model.accent", Holds::Text, || None),
+    property("model.power", Holds::Number(0.0, 1.0), || Some(1.into())),
+    // Which part of the model above it a node is.
+    Property {
+        who: Who::Engine,
+        ..property("model.part", Holds::Text, || None)
+    },
+    // What plays on it, as `clips::Playing`.
+    Property {
+        who: Who::Engine,
+        ..property("model.clips", Holds::List, || None)
+    },
 ];
 
 /// Those of the specification that nothing acts on yet. An app that needs one can't work.
-const LATER: [&str; 26] = [
+const LATER: [&str; 25] = [
     "area", "bar", "body", "box", "button", "camera", "cells", "ear", "field", "follow", "group",
-    "joint", "light", "list", "model", "path", "picture", "reach", "scroll", "shape", "sky",
-    "sound", "terrain", "text", "view", "car",
+    "joint", "light", "list", "path", "picture", "reach", "scroll", "shape", "sky", "sound",
+    "terrain", "text", "view", "car",
 ];
 
 pub(crate) enum Owner {
@@ -100,6 +123,7 @@ impl Property {
             Holds::Flag => (matches!(value, Value::Flag(_)), "true or false".into()),
             Holds::Text => (matches!(value, Value::Text(_)), "text".into()),
             Holds::Three => (value.three().is_some(), "a list of three numbers".into()),
+            Holds::List => (matches!(value, Value::List(_)), "a list".into()),
             Holds::Whole => (matches!(value, Value::Int(_)), "a whole number".into()),
             Holds::Number(least, most) => {
                 let fits = value.number().is_some_and(|n| (least..=most).contains(&n));

@@ -1,0 +1,10 @@
+export make = |m|
+  hub = 0, 18, 0
+  m.rod 'z', (0, 18, -6), 2.5, 12, 'metal'
+  m.ring 'z', (0, 18, -4), 3.5, 3, 3, 'rubber'
+  m.spin 'z', hub, 2.4, ||
+    m.rod 'z', (0, 18, 1), 4.5, 6, m.accent
+    m.cone 'z', (0, 18, 6), 4.5, 1, 5, m.accent
+    m.around 'z', 3, hub, ||
+      m.turn 'x', 28, hub, ||
+        m.egg (10, 18, 0), (8, 6, 1.7), m.material
