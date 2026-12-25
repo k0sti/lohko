@@ -192,13 +192,32 @@ impl Blocks {
             if own.shown.len() + 1 + usize::from(LARGEST) > MOST_NUMBERS {
                 faults.push(Fault::new(
                     "data/materials",
-                    format!("there can be {MOST_NUMBERS} blocks and sizes of materials"),
+                    format!(
+                        "there can be {MOST_NUMBERS} blocks and sizes of materials: {}",
+                        own.largest(None)
+                    ),
                 ));
                 break;
             }
             own.material(name.clone(), None);
         }
         own
+    }
+
+    /// The three that take most numbers, with one that has none yet.
+    fn largest(&self, more: Option<(&str, usize)>) -> String {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for shown in &self.shown {
+            if let Some(block) = self.all.get(shown.block) {
+                *counts.entry(&block.id).or_default() += 1;
+            }
+        }
+        counts.extend(more);
+        let mut counts: Vec<(&str, usize)> = counts.into_iter().collect();
+        counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let say = |(id, count): &(&str, usize)| format!("`{id}` takes {count}");
+        let most: Vec<String> = counts.iter().take(3).map(say).collect();
+        most.join(", ")
     }
 
     /// Cells of a material in all sizes. Rules and tables can't name them.
@@ -624,7 +643,10 @@ impl Blocks {
             keys.odd(None, "its name has the same hash as that of another block");
         }
         if first + count > MOST_NUMBERS + 1 || self.catalogue.add(kind).is_none() {
-            let text = format!("there can be {MOST_NUMBERS} blocks, each state counted");
+            let text = format!(
+                "there can be {MOST_NUMBERS} blocks, each size, shape, state and variant counted: {}",
+                self.largest(Some((&row.name, count)))
+            );
             let most = self.all.iter().max_by_key(|b| b.count);
             let most = most.filter(|b| usize::from(b.count) > count);
             let (id, count) = most.map_or((&row.name, count), |b| (&b.id, b.count.into()));

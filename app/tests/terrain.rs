@@ -335,3 +335,62 @@ fn a_refused_message_leaves_the_land_as_it_was() {
         Some("dirt")
     );
 }
+
+const WALLS: &str = "[brick]\nsize = [4, 8]\nmaterial = \"brick\"\n
+[wall]\nsize = 16\nparts = [\"brick\", \"brick\", \"brick\", \"brick\", \"brick\", \"brick\", \"brick\", \"brick\"]\n
+[crate]";
+
+/// A wall stands on land that nobody has changed, until the land below it is dug away.
+#[test]
+fn a_wall_falls_when_the_land_below_is_dug() {
+    let rule = "[wall-falls]\nblock = \"wall\"\nbelow = { within = \"empty\", least = 4 }\nbecomes = \"empty\"\n";
+    let mut files = Files::from_folder(&folder()).unwrap();
+    files.texts.insert("rules/walls.toml".into(), rule.into());
+    let mut change = |path: &str, old: &str, new: &str| {
+        let text = files.texts.get_mut(path).unwrap();
+        assert!(text.contains(old), "{path} has no {old}");
+        *text = text.replacen(old, new, 1);
+    };
+    change("data/blocks.toml", "[crate]", WALLS);
+    change(
+        "nodes/app.toml",
+        "size = 0.5",
+        "size = 0.125\nrules = [\"walls\"]",
+    );
+    // The wall is as deep in the ground as it can be with all of its base on land.
+    let script = "
+export on_go = |me, msg|
+  y = (height(5, 5) * 2).floor() / 2 - 0.5
+  me.set 'high', y
+  me.put (5.1, y + 0.1, 5.1), 'wall'
+export on_hole = |me, msg|
+  me.dig {box: (0.25, 0.25, 0.25), at: (5.125, me.get('high'), 5.125), size: 4}
+export on_under = |me, msg|
+  me.dig {box: (0.5, 0.5, 0.5), at: (5.25, me.get('high') - 0.5, 5.25)}
+";
+    files
+        .texts
+        .get_mut("scripts/app.koto")
+        .unwrap()
+        .push_str(script);
+    let package = Package::load(files, vec![]).unwrap_or_else(|f| panic!("{f:?}"));
+    let mut app = App::start(package, 1).unwrap_or_else(|f| panic!("{f:?}"));
+    app.step();
+    let send = |app: &mut App, what: &str| {
+        app.post(root(app), what, []);
+        (0..40).for_each(|_| drop(app.step()));
+        assert_eq!(app.take_log().join("\n"), "");
+    };
+    let count = |app: &App, id: &str| app.blocks(root(app)).get(id).copied().unwrap_or(0);
+    send(&mut app, "go");
+    assert_eq!(count(&app, "wall"), 1, "it stands on the land");
+    let mut other = App::open(app.package().clone(), &app.save()).unwrap();
+    send(&mut app, "under");
+    assert_eq!(count(&app, "wall"), 0, "nothing is below it");
+    // Where a piece of a wall goes, there is air and not the ground that was there before.
+    send(&mut other, "hole");
+    let y = number(&other, "high");
+    assert_eq!((count(&other, "wall"), count(&other, "brick")), (0, 7));
+    assert_eq!(other.material(root(&other), [5.1, y + 0.1, 5.1]), None);
+    assert!(other.material(root(&other), [5.4, y + 0.1, 5.1]).is_some());
+}

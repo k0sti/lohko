@@ -240,9 +240,7 @@ impl State {
                 });
             };
             if size >= level {
-                grid::cells(at, size, level, bounds)
-                    .into_iter()
-                    .for_each(one);
+                grid::cells(at, size, level, bounds).for_each(one);
             } else if grid::corner(at, level) == at {
                 one(at);
             }

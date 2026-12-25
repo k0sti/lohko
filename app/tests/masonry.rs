@@ -343,7 +343,7 @@ fn sides_that_nobody_sees_are_not_drawn() {
         "",
         "me.put (0.1, 0.1, 0.1), 'stone'\nme.put (0.6, 0.1, 0.1), 'wall'",
     );
-    assert_eq!(app.things(0.0, 0.0).len(), 5 + 20 + 0);
+    assert_eq!(app.things(0.0, 0.0).len(), 5 + 20);
     let app = empty(
         "",
         "me.put (0.1, 0.1, 0.1), 'stone'\nme.put (0.6, 0.1, 0.1), 'window'",
@@ -382,6 +382,10 @@ fn faults_have_file_and_line() {
             "`variants` is a whole number from 1 to 64",
         ),
         ("size = [16, 16]\nmaterial = \"stone\"", "or a list of them"),
+        (
+            "size = [1, 2, 4, 8, 16]\nmaterial = \"stone\"\nvariants = 64\nstate.b = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]\nstate.c = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]\nstate.d = [0, 1, 2]",
+            "variant counted: `a` takes 97500, `stone` takes 2",
+        ),
         (
             "size = 16\nmaterial = \"stone\"\ndetail = \"lace\"",
             "there is no detail `lace`",

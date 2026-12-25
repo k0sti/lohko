@@ -10,6 +10,18 @@ export on_start = |me, msg|
   me.fill {box: (1, 0.5, 1), at: (-2.5, -0.5, 3)}, 'water'
 
 # A hole through the wall, in pieces of 12.5 cm.
+export on_pressed = |me, msg|
+  # Each hole is beside the last one.
+  n = me.get 'holes'
+  match msg.action
+    'hole' then
+      me.set 'holes', (n + 1) % 5
+      me.send 'hole', {at: (n - 1.75, 0.7, -0.75)}
+    'base' then me.dig {box: (1, 0.25, 0.5), at: (1.5, -0.25, -0.75), size: 8}
+    'brick' then
+      for i in 0..4
+        me.put (i * 0.5 - 0.75, 0.05, 2.25), 'brick', {size: 2.pow(i)}
+
 export on_hole = |me, msg| me.set 'gone', me.dig {ball: 0.35, at: msg.at, size: 4}
 
 export on_dig = |me, msg|
