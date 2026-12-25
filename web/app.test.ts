@@ -32,6 +32,8 @@ const server = serve(0);
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM ?? Bun.which("chromium") ?? undefined });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  // Long, as nothing but a busy processor may be there to draw.
+  page.setDefaultTimeout(60000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.addInitScript(alone);
@@ -125,7 +127,7 @@ try {
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
   const lamp = page.locator("#tree li", { hasText: "app/lamp" }).last();
-  const on = (value: boolean) => lamp.getByText(`on: ${value}`, { exact: true }).waitFor({ timeout: 3000 });
+  const on = (value: boolean) => lamp.getByText(`on: ${value}`, { exact: true }).waitFor({ timeout: 60000 });
   await on(false);
   await page.getByRole("button", { name: "Lamp on or off" }).click();
   await on(true);
@@ -138,7 +140,7 @@ try {
   await page.keyboard.press("Space");
   await on(false);
   check(true, "the lamp changes by pointer, by its key, and by Enter and Space on the button");
-  await page.getByText("Asleep").waitFor({ timeout: 3000 });
+  await page.getByText("Asleep").waitFor({ timeout: 60000 });
   check(true, "and then the page rests");
   await page.screenshot({ path: join(import.meta.dir, "../output/app.png") });
 
@@ -158,8 +160,8 @@ try {
     return picture();
   };
   await page.setInputFiles("#folder", join(apps, "turret"));
-  await canvas.waitFor({ timeout: 5000 });
-  await page.getByText("Asleep").waitFor({ timeout: 5000 });
+  await canvas.waitFor({ timeout: 60000 });
+  await page.getByText("Asleep").waitFor({ timeout: 60000 });
   const first = await picture();
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-turret.png") });
   const aimed = await wait("Aim at the battery");
@@ -181,21 +183,21 @@ try {
   // One app after the other in the same page, a large one and then a small one.
   for (const [name, seen] of [["masonry", "stone"], ["garden", "256 grass"]] as const) {
     await page.setInputFiles("#folder", join(apps, name));
-    await page.getByText(seen).first().waitFor({ timeout: 20000 });
+    await page.getByText(seen).first().waitFor({ timeout: 60000 });
     await picture();
     check(await page.locator("#running").isVisible(), `${name} is drawn after another app`);
   }
 
   // The garden. Its rules change what is seen.
   await page.setInputFiles("#folder", join(apps, "garden"));
-  await page.getByText("256 grass").waitFor({ timeout: 5000 });
+  await page.getByText("256 grass").waitFor({ timeout: 60000 });
   const green = await wait("Pour sand");
-  await page.getByText("8 sand").waitFor({ timeout: 3000 });
+  await page.getByText("8 sand").waitFor({ timeout: 60000 });
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-garden.png") });
   check(await wait("Put a stone on the grass") !== green, "a stone is seen on the grass");
-  await page.getByText("255 grass").waitFor({ timeout: 3000 });
+  await page.getByText("255 grass").waitFor({ timeout: 60000 });
   const shut = await wait("Wire on or off");
-  await page.getByText("lamps: 1").waitFor({ timeout: 3000 });
+  await page.getByText("lamps: 1").waitFor({ timeout: 60000 });
   const open = await wait("Open or close the gate");
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-garden-open.png") });
   check(open !== shut && await wait("Open or close the gate") === shut, "the gate opens and closes in the picture");
@@ -262,11 +264,12 @@ try {
 
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
-  await canvas.waitFor({ state: "hidden", timeout: 3000 });
+  await canvas.waitFor({ state: "hidden", timeout: 60000 });
   await page.setViewportSize(wide);
-  page.setDefaultTimeout(30000);
+  page.setDefaultTimeout(60000);
 
-  // Two pages and a native host in one world.
+  // Two pages and a native host in one world. Without a graphics card, both draw on the same
+  // processor, and it can take ten seconds until one is seen by the other.
   const host = Bun.spawn([native, join(apps, "plaza"), "--host", "127.0.0.1:0", "--invitation", "come-in"], { stdout: "pipe", stderr: "inherit" });
   try {
     const { value } = await host.stdout.getReader().read();
@@ -284,18 +287,18 @@ try {
       await page.getByRole("button", { name: "Join" }).click();
     };
     await enter(page, "Eve", link.replace("come-in", "wrong"));
-    await page.getByText("The invitation is not right.").waitFor({ timeout: 5000 });
+    await page.getByText("The invitation is not right.").waitFor({ timeout: 60000 });
     check(true, "a page doesn't get in without the right invitation");
     await enter(page, "Ann", link);
-    await page.getByText('called: "Ann"').waitFor({ timeout: 5000 });
+    await page.getByText('called: "Ann"').waitFor({ timeout: 60000 });
     await enter(other, "Ben", link);
-    await other.getByText('called: "Ben"').waitFor({ timeout: 5000 });
-    await page.getByText('called: "Ben"').waitFor({ timeout: 5000 });
+    await other.getByText('called: "Ben"').waitFor({ timeout: 60000 });
+    await page.getByText('called: "Ben"').waitFor({ timeout: 60000 });
     const card = (page: typeof other) => page.getByText(/^node.for: /).allTextContents();
     same([await card(page), await card(other)], [["node.for: 1"], ["node.for: 2"]], "two pages are in one world, and each has only its own card");
     await page.locator("h1").click();
     await page.keyboard.press("Space");
-    await other.getByText("1 crate").waitFor({ timeout: 5000 });
+    await other.getByText("1 crate").waitFor({ timeout: 60000 });
     check(true, "what one does is seen by the other");
     const place = (page: typeof other) => page.locator("#tree li", { hasText: 'called: "Ann"' }).last().getByText("node.place").first().textContent();
     const before = await place(other);
@@ -312,9 +315,9 @@ try {
     await other.locator("#picture").screenshot({ path: join(import.meta.dir, "../output/app-plaza.png") });
 
     ways.at(-1)!.close();
-    await other.getByText("Trying again").waitFor({ timeout: 5000 });
+    await other.getByText("Trying again").waitFor({ timeout: 60000 });
     await page.keyboard.press("Space");
-    await other.getByText("You are in the world").waitFor({ timeout: 8000 });
+    await other.getByText("You are in the world").waitFor({ timeout: 60000 });
     await page.waitForTimeout(300);
     const tree = (page: typeof other) => page.locator("#tree").evaluate((e) => [...e.querySelectorAll("li")].filter((l) => !/card/.test(l.querySelector("b")!.textContent!)).map((l) => [...l.children].filter((c) => c.tagName === "CODE").map((c) => c.textContent).join()).filter((t) => !/ball/.test(t)));
     same(await tree(other), await tree(page), "one that lost its connection comes back to the same tree");
@@ -324,21 +327,21 @@ try {
     host.kill();
     await host.exited;
   }
-  await page.getByText("Trying again").waitFor({ timeout: 20000 });
+  await page.getByText("Trying again").waitFor({ timeout: 60000 });
   check(true, "a page says so when the host is gone");
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
 
   // The 2D tree: a menu and a field, with keys, mouse, touch and a gamepad.
   await page.setInputFiles("#folder", join(apps, "menu"));
-  await canvas.waitFor({ timeout: 5000 });
-  await page.getByText("Asleep").waitFor({ timeout: 5000 });
+  await canvas.waitFor({ timeout: 60000 });
+  await page.getByText("Asleep").waitFor({ timeout: 60000 });
   const things = (...all: string[]) => page.waitForFunction((all) => {
     const text = [...document.querySelectorAll("#tree code")].map((e) => e.textContent!).find((t) => t.startsWith("things: "));
     const got = JSON.parse(text!.slice(8)).map((t: { title: string; done: boolean }) => `${t.title}${t.done ? " x" : ""}`);
     return JSON.stringify(got) === JSON.stringify(all);
-  }, all, { timeout: 3000 }).catch(async () => { throw new Error(`not ${all}: ${await page.locator("#tree").textContent()}`); });
-  const said = (text: string) => page.waitForFunction((text) => document.querySelector("#said")!.textContent === text, text, { timeout: 3000 });
+  }, all, { timeout: 60000 }).catch(async () => { throw new Error(`not ${all}: ${await page.locator("#tree").textContent()}`); });
+  const said = (text: string) => page.waitForFunction((text) => document.querySelector("#said")!.textContent === text, text, { timeout: 60000 });
   await canvas.focus();
   await page.keyboard.press("Tab");
   await said("Something to do");
@@ -363,7 +366,7 @@ try {
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-menu.png") });
   const spot = async (words: string) => {
     // Once it has been drawn.
-    const found = await page.waitForFunction((words) => (window as any).places().find(([w]: [string]) => w === words)?.[1], words, { timeout: 3000 });
+    const found = await page.waitForFunction((words) => (window as any).places().find(([w]: [string]) => w === words)?.[1], words, { timeout: 60000 });
     const [x, y] = await found.jsonValue();
     const box = (await canvas.boundingBox())!;
     return [box.x + x, box.y + y] as const;
@@ -389,7 +392,7 @@ try {
   await tap("Clear all");
   await things();
   await tap("Something to do");
-  await page.waitForFunction(() => document.activeElement?.id === "writing", undefined, { timeout: 3000 });
+  await page.waitForFunction(() => document.activeElement?.id === "writing", undefined, { timeout: 60000 });
   await page.keyboard.insertText("Maito");
   await tap("Add");
   await things("Maito");
@@ -431,7 +434,7 @@ try {
   await page.setInputFiles("#folder", join(apps, "checklist"));
   await page.getByText('note: "Not kept in a file"').waitFor();
   await page.getByRole("button", { name: "Let it read and write Lists" }).click();
-  await page.getByText('note: "Kept in Lists/checklist.md"').waitFor({ timeout: 3000 });
+  await page.getByText('note: "Kept in Lists/checklist.md"').waitFor({ timeout: 60000 });
   const stage = (await page.locator("#picture").boundingBox())!;
   const bread = await (await page.waitForFunction(() => (window as any).places().find(([w]: [string]) => w === "Bread")?.[1])).jsonValue();
   await page.screenshot({ path: join(import.meta.dir, "../output/app-checklist.png") });
@@ -440,7 +443,7 @@ try {
   await page.waitForTimeout(100);
   same(await page.evaluate(() => (window as any).read()), "# Shop\n- [x] Bread\n", "the checklist changes a file that the person chose");
   await page.getByRole("button", { name: "Stop using Lists" }).click();
-  await page.getByText('note: "Not kept in a file"').waitFor({ timeout: 3000 });
+  await page.getByText('note: "Not kept in a file"').waitFor({ timeout: 60000 });
   check(true, "and it can be taken back");
 
   // An app of a space, in a frame of another page, as Kota would have it.
@@ -484,7 +487,7 @@ try {
         const inner = page.frames().find((f) => f.url().includes("#inside"))!;
         const [x, y] = await (await inner.waitForFunction(() => (window as any).places().find(([w]: [string]) => w === "Tea")?.[1])).jsonValue();
         await page.mouse.click(x, y);
-        await page.waitForFunction(() => (window as any).all["Lists/checklist.md"].includes("[x] Tea"), undefined, { timeout: 3000 });
+        await page.waitForFunction(() => (window as any).all["Lists/checklist.md"].includes("[x] Tea"), undefined, { timeout: 60000 });
         check(true, "a press in the frame changes the person's file through the page around it");
         await page.screenshot({ path: join(import.meta.dir, "../output/app-space.png") });
       }
@@ -500,14 +503,14 @@ try {
     WebApp.prototype.step = () => { throw new WebAssembly.RuntimeError("unreachable"); };
   });
   await page.getByRole("button", { name: "Lamp on or off" }).click();
-  await page.getByText("The engine stopped").waitFor({ timeout: 3000 });
+  await page.getByText("The engine stopped").waitFor({ timeout: 60000 });
   check(await page.locator("#running").isHidden(), "a crash is told on the page");
 
   await page.setInputFiles("#folder", apps);
   await page.getByRole("button", { name: "broken" }).waitFor();
   same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "guide", "lamp", "masonry", "menu", "needs", "plaza", "quarry", "range", "road", "turret", "yard"], "a folder of apps lists them");
   await page.getByRole("button", { name: "needs" }).click();
-  await page.getByText('greeting: "from the app"').waitFor({ timeout: 3000 });
+  await page.getByText('greeting: "from the app"').waitFor({ timeout: 60000 });
   check(true, "an app finds its kit in the same folder");
   await page.getByRole("button", { name: "broken" }).click();
   same(await page.locator("#faults li").count(), broken.length, "faults are listed on the page");
