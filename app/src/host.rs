@@ -1804,6 +1804,16 @@ pub(crate) fn prelude(
         Ok(KValue::Tuple(all.into()))
     });
     let shared = world.clone();
+    blocks.add_fn("hash", move |ctx| {
+        let (id, states) = (
+            text(ctx.args(), 0, "the id of a block")?,
+            values(ctx.args(), 1)?,
+        );
+        let world = shared.borrow();
+        let number = world.blocks.number(id, &states, 0)?;
+        Ok(world.blocks.hash(number).into())
+    });
+    let shared = world.clone();
     blocks.add_fn("rule", move |ctx| {
         let name = text(ctx.args(), 0, "the name of a rule")?.to_owned();
         let keys = values(ctx.args(), 1)?;

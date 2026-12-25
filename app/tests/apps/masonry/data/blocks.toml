@@ -1,0 +1,50 @@
+# With several sizes, a block is made of itself in the next smaller one.
+[stone]
+size = [1, 2, 4, 8, 16]
+material = "stone"
+shapes = ["full", "slab", "stairs"]
+variants = 4
+state.mossy = [false, true]
+look = [{ when = { mossy = true }, material = "moss" }]
+
+[brick]
+size = [1, 2, 4, 8]
+material = "brick"
+variants = 3
+
+# `parts` are in the order of the octree: first x, then y, then z. A list is a choice.
+[wall]
+size = 16
+variants = 6
+parts = ["brick", "brick", "brick", ["brick", "brick", "stone"], "brick", ["brick", "brick", "stone"], "brick", "brick"]
+
+[window]
+size = 16
+parts = ["beam", "beam", "empty", "empty", "beam", "beam", "empty", "empty"]
+
+[beam]
+size = [1, 2, 4, 8, 16]
+material = "planks"
+shapes = ["full", "slab", "stairs"]
+
+[plate]
+size = 16
+material = "steel"
+
+[cloth]
+size = 16
+material = "cloth"
+
+[plaster]
+size = 16
+material = "plaster"
+
+[carving]
+size = 16
+material = "plaster"
+detail = "carved"
+
+[water]
+size = 16
+material = "water"
+solid = false

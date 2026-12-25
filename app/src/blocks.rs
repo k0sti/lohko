@@ -442,8 +442,10 @@ impl Blocks {
         breaks.then(|| self.catalogue.parts(self.seen_at(number, at)))?
     }
 
-    pub fn hash(&self, number: u16) -> u64 {
-        self.catalogue.hash(number)
+    /// 16 digits: eight for the kind, then one for `n`, one for the shape, four for the state and
+    /// two for the variant.
+    pub fn hash(&self, number: u16) -> String {
+        format!("{:016x}", self.catalogue.hash(number))
     }
 
     /// Is there such a block? A shape needs parts, which the smallest size may not have.
@@ -924,6 +926,28 @@ impl Blocks {
             Value::List(list) if !list.is_empty() => {
                 for value in list {
                     all.0.append(&mut self.set(value)?.0);
+                }
+            }
+            Value::Map(map) if !map.contains_key("is") && map.contains_key("hash") => {
+                let text = map["hash"].text().filter(|_| map.len() == 1);
+                let digit = |c: char| c == '?' || c.is_ascii_digit() || ('a'..='f').contains(&c);
+                let part = text.filter(|t| (1..=16).contains(&t.len()) && t.chars().all(digit));
+                let Some(part) = part else {
+                    let text = "`hash` alone, as its first digits: 0 to 9, a to f, or ? for any";
+                    return Err(text.into());
+                };
+                let fits = |n: &u16| {
+                    let own = self.hash(*n);
+                    self.is(*n)
+                        && own
+                            .chars()
+                            .zip(part.chars())
+                            .all(|(a, b)| b == '?' || a == b)
+                };
+                let found = (1..=self.shown.len() as u16).filter(fits);
+                all.0.extend(found.map(|n| (n, n)));
+                if all.0.is_empty() {
+                    return Err(format!("no block has a hash like `{part}`"));
                 }
             }
             Value::Map(map) => {

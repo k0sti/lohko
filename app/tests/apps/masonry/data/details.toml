@@ -1,0 +1,46 @@
+# Rules that repeat themselves in each smaller cell. `shade` is one of the four shades of the
+# material, and `deep` how many units of 0.8 cm are cut away.
+[tufts]
+first = "green"
+
+[tufts.green]
+shade = 1
+becomes = { green = 10, light = 4, dark = 4, gap = 1 }
+
+[tufts.light]
+shade = 0
+becomes = { light = 6, green = 3 }
+
+[tufts.dark]
+shade = 2
+deep = 1
+becomes = { dark = 6, green = 2, gap = 2 }
+
+[tufts.gap]
+shade = 3
+deep = 3
+becomes = { gap = 4, dark = 2 }
+
+# A carpet that is cut away again and again.
+[carved]
+first = "square"
+
+[carved.square]
+shade = 1
+parts = ["square", "hollow", "hollow", "square", "hollow", "square", "square", "hollow"]
+until = 4
+then = "plain"
+
+[carved.hollow]
+shade = 2
+deep = 2
+parts = ["hollow", "square", "square", "square", "square", "square", "square", "hollow"]
+until = 4
+then = "low"
+
+[carved.plain]
+shade = 0
+
+[carved.low]
+shade = 3
+deep = 2

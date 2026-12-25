@@ -797,3 +797,32 @@ fn several_dig_in_one_land() {
         );
     }
 }
+
+/// Guests have the same pieces, also of blocks that broke before they came.
+#[test]
+fn broken_blocks_are_the_same_for_guests() {
+    let mut world = open("masonry", |_| {});
+    world.guest("anna");
+    let hole = |world: &mut World, at: [f64; 3]| {
+        let app = world.app();
+        let root = app.tree().root().unwrap();
+        app.post(root, "hole", [("at".to_owned(), at.into())]);
+        world.steps(6);
+    };
+    hole(&mut world, [0.25, 0.75, -0.75]);
+    world.guest("bert");
+    hole(&mut world, [-1.25, 0.75, -0.75]);
+    world.same();
+    let own = world.host.app().unwrap();
+    let root = own.tree().root().unwrap();
+    for guest in &world.guests {
+        let app = guest.session.app().unwrap();
+        assert_eq!(app.blocks(root), own.blocks(root));
+        for x in -20..20 {
+            for y in 0..16 {
+                let at = [f64::from(x) / 8.0 + 0.01, f64::from(y) / 8.0 + 0.01, -0.7];
+                assert_eq!(app.block(root, at), own.block(root, at), "{at:?}");
+            }
+        }
+    }
+}
