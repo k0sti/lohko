@@ -72,6 +72,8 @@ mod there {
     const RATE: u32 = 48_000;
     /// 10 ms.
     const PART: usize = RATE as usize / 100;
+    /// Samples that can wait to be sent: 100 ms.
+    pub(super) const MOST: usize = PART * 10;
     /// Speech near a microphone has about this loudness, and counts as loud.
     const LOUD: f32 = 0.12;
 
@@ -117,7 +119,11 @@ mod there {
                 _ = hear.send(samples.to_vec());
             };
             // Without one, others are heard all the same.
-            let lost = |why| eprintln!("voice: {why}");
+            let silent = level.clone();
+            let lost = move |why| {
+                silent.store(0, Ordering::Relaxed);
+                eprintln!("voice: {why}");
+            };
             let microphone = Microphone::open(title, RATE, take, lost);
             let over = Arc::new(AtomicBool::new(false));
             let (address, token, end) = (address.to_owned(), token.to_owned(), over.clone());
@@ -229,17 +235,32 @@ mod there {
         Ok(())
     }
 
+    /// Waits for what the microphone hears, and adds all that there is. Only the newest is kept:
+    /// parts are sent as fast as they are spoken, so one that is late would stay so for ever. False
+    /// at the end.
+    pub(super) async fn take_in(
+        left: &mut Vec<i16>,
+        heard: &mut UnboundedReceiver<Vec<f32>>,
+    ) -> bool {
+        let Some(first) = heard.recv().await else {
+            return false;
+        };
+        let mut next = Some(first);
+        while let Some(part) = next {
+            left.extend(part.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16));
+            next = heard.try_recv().ok();
+        }
+        let over = left.len().saturating_sub(MOST);
+        left.drain(..over);
+        true
+    }
+
     /// What the microphone hears, in parts of 10 ms.
     async fn send(mut heard: UnboundedReceiver<Vec<f32>>, source: NativeAudioSource) {
+        // What was said before one was in the room is for nobody.
+        while heard.try_recv().is_ok() {}
         let mut left: Vec<i16> = Vec::new();
-        while let Some(part) = heard.recv().await {
-            let whole = part.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16);
-            left.extend(whole);
-            // What has waited for long is not worth hearing any more.
-            let most = PART * 50;
-            if left.len() > most {
-                left.drain(..left.len() - most);
-            }
+        while take_in(&mut left, &mut heard).await {
             while left.len() >= PART {
                 let data: Vec<i16> = left.drain(..PART).collect();
                 let frame = AudioFrame {
@@ -262,8 +283,24 @@ mod tests {
 
     use tokio::sync::mpsc::unbounded_channel;
 
-    use super::there::stay;
+    use super::there::{MOST, stay, take_in};
     use crate::Settings;
+
+    #[tokio::test]
+    async fn only_the_newest_waits_to_be_sent() {
+        let (hear, mut heard) = unbounded_channel();
+        // Two seconds that came while nobody took them.
+        for part in 0..200 {
+            hear.send(vec![part as f32 / 400.0; 480]).unwrap();
+        }
+        let mut left = Vec::new();
+        assert!(take_in(&mut left, &mut heard).await);
+        assert_eq!(left.len(), MOST);
+        assert_eq!(left.last(), Some(&((199.0 / 400.0 * 32767.0) as i16)));
+        assert!(heard.is_empty());
+        drop(hear);
+        assert!(!take_in(&mut left, &mut heard).await);
+    }
 
     /// Needs a server of LiveKit: ATOM_LIVEKIT is its address, with the key and secret below.
     #[tokio::test(flavor = "multi_thread")]
@@ -278,11 +315,13 @@ mod tests {
         );
         let settings = Settings::read(&text).unwrap();
         let room = settings.voice.as_ref().unwrap();
+        // One of its own, as those of an earlier run may not have left yet.
+        let name = format!("test-{}", atom_app::secret());
         let mut people = Vec::new();
         for person in 1..=2 {
             let (hear, heard) = unbounded_channel();
             let (tell, news) = mpsc::channel();
-            let (address, token) = (address.clone(), room.token("a-test", person));
+            let (address, token) = (address.clone(), room.token(&name, person));
             tokio::spawn(async move { stay(&address, &token, heard, tell).await.unwrap() });
             people.push((hear, news));
         }

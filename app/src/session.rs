@@ -23,8 +23,8 @@ pub struct Session {
     /// The camera through which the world is pressed now.
     held: Option<Id>,
     errands: Vec<Errand>,
-    /// How loud the first person speaks, as the app knows it.
-    level: f64,
+    /// Who here speaks how loud, as the app knows it.
+    loud: Option<(i64, f64)>,
 }
 
 /// What an app wants of the machine that it is on. Each with a number needs an answer.
@@ -40,6 +40,8 @@ pub enum Errand {
     Enter(u32, i64),
     /// This guest can go to that room.
     Room { address: String, token: String },
+    /// The host is gone: leave the room, and turn off what listens. Ask for a room again later.
+    Leave,
 }
 
 enum Side {
@@ -68,7 +70,7 @@ impl Session {
             felt: BTreeMap::new(),
             held: None,
             errands: Vec::new(),
-            level: 0.0,
+            loud: None,
         }
     }
 
@@ -113,6 +115,8 @@ impl Session {
     pub fn listened(&mut self, number: u64, sound: Result<Vec<u8>, String>) {
         match &mut self.side {
             Side::Own(app, ..) => match sound {
+                // It may have been given up meanwhile. Then nobody else should get it.
+                Ok(_) if !app.world().waits_for(number) => {}
                 Ok(sound) => self.errands.push(Errand::Transcribe(number, sound)),
                 Err(why) => app.answer(number, Answer::Refused(why)),
             },
@@ -120,16 +124,18 @@ impl Session {
         }
     }
 
-    /// Someone here speaks so loud, 0 to 1.
+    /// The first person here speaks so loud, 0 to 1. Without a microphone that is 0.
     pub fn loud(&mut self, level: f64) {
-        let person = self.first();
-        let level = step_of(level);
-        if self.level == level {
+        let Some(person) = self.someone() else {
             return;
-        }
-        self.level = level;
+        };
+        let level = step_of(level);
         match &mut self.side {
-            Side::Own(app, ..) => app.loud(person, level),
+            Side::Own(..) if self.loud == Some((person, level)) => {}
+            Side::Own(app, ..) => {
+                self.loud = Some((person, level));
+                app.loud(person, level);
+            }
             Side::Guest(guest) => guest.loud(person, level),
         }
     }

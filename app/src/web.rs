@@ -322,8 +322,8 @@ impl WebApp {
                 Errand::Room { address, token } => {
                     json!({ "room": { "address": address, "token": token } })
                 }
-                // A page is never a host.
-                Errand::Enter(..) => return None,
+                // A page is never a host, and knows itself when its line breaks.
+                Errand::Enter(..) | Errand::Leave => return None,
             })
         });
         let all: Vec<serde_json::Value> = all.collect();
@@ -348,6 +348,14 @@ impl WebApp {
     /// How loud the person here speaks, 0 to 1.
     pub fn loud(&mut self, level: f64) {
         self.0.loud(level);
+    }
+
+    /// The connection to the host is gone. Whoever is in the room where voices are must leave it, and
+    /// can ask again when there is another connection.
+    pub fn lost(&mut self) {
+        if let Some(guest) = self.0.as_guest() {
+            guest.lost();
+        }
     }
 
     /// Asks the host for the room where voices are. The answer is `room` in `errands`.

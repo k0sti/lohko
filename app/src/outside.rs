@@ -289,6 +289,11 @@ impl World {
         self.outside.waiting.values().any(|a| a.until.is_some())
     }
 
+    /// Does anyone still wait for this answer?
+    pub fn waits_for(&self, number: u64) -> bool {
+        self.outside.waiting.contains_key(&number)
+    }
+
     /// Gives up what has taken too long.
     pub fn give_up(&mut self) {
         let late = |a: &Asked| a.until.is_some_and(|step| step <= self.now);

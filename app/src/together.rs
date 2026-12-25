@@ -252,6 +252,9 @@ struct Link {
     rumbles: Vec<(i64, [f64; 2], f64)>,
     /// Whom it was asked to listen to, and for what.
     listens: BTreeMap<u64, i64>,
+    /// What it knows of sounds and speech, if some are not for all.
+    tracks: BTreeMap<Id, Track>,
+    speaking: BTreeMap<Id, Speaking>,
 }
 
 /// The side that runs the app.
@@ -326,6 +329,8 @@ impl Host {
             told: None,
             rumbles: Vec::new(),
             listens: BTreeMap::new(),
+            tracks: BTreeMap::new(),
+            speaking: BTreeMap::new(),
         };
         self.links.insert(link, new);
         true
@@ -334,6 +339,8 @@ impl Host {
     /// The connection is gone. Its people stay for a while, in case they come back.
     pub fn left(&mut self, app: &mut App, link: u32) {
         if let Some(seats) = self.links.remove(&link).and_then(|l| l.seats) {
+            // Nobody will tell any more that they are silent.
+            seats.people().for_each(|person| app.loud(person, 0.0));
             seats.lose(app);
         }
     }
@@ -434,6 +441,8 @@ impl Host {
                 // Only what was asked for: nobody can speak for others.
                 if own.listens.remove(&number).is_some() {
                     match sound {
+                        // It may have been given up meanwhile. Then nobody else should get it.
+                        Ok(_) if !app.world().waits_for(number) => {}
                         Ok(sound) => self.errands.push(Errand::Transcribe(number, sound)),
                         Err(why) => {
                             let why = why.chars().take(MOST_WHY).collect();
@@ -535,6 +544,8 @@ impl Host {
             let known: BTreeSet<Id> = known.chain(self.news.gone.iter().copied()).collect();
             for link in self.links.values_mut() {
                 link.seen = known.clone();
+                link.tracks.clone_from(&self.tracks);
+                link.speaking.clone_from(&self.speaking);
             }
             // Those that this step made are not known either.
             let made = |c: &Change| match c {
@@ -602,10 +613,10 @@ impl Host {
         }
         if self.speaking != world.talk.speaking {
             let old = std::mem::replace(&mut self.speaking, world.talk.speaking.clone());
-            let new = self.speaking.values().map(|s| s.number);
-            let new = new.filter(|n| !old.values().any(|s| s.number == *n));
-            common.speech = speech_of(world, new);
-            common.speaking = Some(self.speaking.clone());
+            if !self.private {
+                common.speech = speech_of(world, new_in(&self.speaking, &old));
+                common.speaking = Some(self.speaking.clone());
+            }
         }
         common.shots.clone_from(&news.shots);
         common.focus.clone_from(&news.focus);
@@ -679,17 +690,17 @@ impl Host {
             }
             link.seen.extend(packet.made.iter().map(|(id, _)| *id));
             let seen = &link.seen;
-            packet.tracks = common.tracks.clone().map(|mut t| {
-                t.retain(|id, _| seen.contains(id));
-                t
-            });
-            packet.speaking = common.speaking.clone().map(|mut s| {
-                s.retain(|id, _| seen.contains(id));
-                s
-            });
-            if let Some(own) = &packet.speaking {
-                let heard = |(n, _): &&(u64, _)| own.values().any(|s| s.number == *n);
-                packet.speech = common.speech.iter().filter(heard).cloned().collect();
+            // Also what has sounded for a while, if it can be seen only now.
+            let tracks = seen_of(&world.tracks, seen);
+            if link.tracks != tracks {
+                link.tracks.clone_from(&tracks);
+                packet.tracks = Some(tracks);
+            }
+            let speaking = seen_of(&world.talk.speaking, seen);
+            if link.speaking != speaking {
+                let old = std::mem::replace(&mut link.speaking, speaking.clone());
+                packet.speech = speech_of(world, new_in(&speaking, &old));
+                packet.speaking = Some(speaking);
             }
             let moving = common.moving.iter().filter(|(id, _)| seen.contains(id));
             packet.moving = moving.cloned().collect();
@@ -778,6 +789,20 @@ fn fill(packet: &mut Packet, world: &World, news: &News, know: &dyn Fn(Id) -> Kn
     }
 }
 
+fn seen_of<T: Clone>(all: &BTreeMap<Id, T>, seen: &BTreeSet<Id>) -> BTreeMap<Id, T> {
+    let all = all.iter().filter(|(id, _)| seen.contains(id));
+    all.map(|(id, one)| (*id, one.clone())).collect()
+}
+
+/// The numbers of speeches that were not there before.
+fn new_in<'a>(
+    now: &'a BTreeMap<Id, Speaking>,
+    old: &'a BTreeMap<Id, Speaking>,
+) -> impl Iterator<Item = u64> + 'a {
+    let known = |n: &u64| old.values().any(|s| s.number == *n);
+    now.values().map(|s| s.number).filter(move |n| !known(n))
+}
+
 fn speech_of(world: &World, all: impl Iterator<Item = u64>) -> Vec<(u64, Vec<u8>)> {
     let bytes = |n| Some((n, world.talk.sounds.get(&n)?.bytes.to_vec()));
     all.filter_map(bytes).collect()
@@ -806,9 +831,10 @@ fn whole(world: &World, link: &mut Link, private: bool) -> Packet {
         let all = field.state.moving.iter().map(|(p, m)| (*p, m.clone()));
         (*id, all.collect())
     });
-    let tracks = world.tracks.iter().filter(|(id, _)| has(id));
-    let speaking = world.talk.speaking.iter().filter(|(id, _)| has(id));
-    let speaking: BTreeMap<Id, Speaking> = speaking.map(|(id, s)| (*id, s.clone())).collect();
+    let tracks = seen_of(&world.tracks, &there);
+    let speaking = seen_of(&world.talk.speaking, &there);
+    link.tracks.clone_from(&tracks);
+    link.speaking.clone_from(&speaking);
     Packet {
         now: world.now,
         next: tree.next(),
@@ -820,7 +846,7 @@ fn whole(world: &World, link: &mut Link, private: bool) -> Packet {
         set: all.iter().map(|id| (*id, all_of(world, *id))).collect(),
         blocks: blocks.collect(),
         moving: moving.collect(),
-        tracks: Some(tracks.map(|(id, t)| (*id, t.clone())).collect()),
+        tracks: Some(tracks),
         levels: Some(world.levels.clone()),
         speech: speech_of(world, speaking.values().map(|s| s.number)),
         speaking: Some(speaking),
@@ -836,6 +862,10 @@ pub struct Guest {
     digest: Option<u64>,
     app: Option<App>,
     ready: bool,
+    /// Is the host there now? What it has sent stays when it is not.
+    linked: bool,
+    /// Who here was last told to be how loud.
+    loud: Option<(i64, f64)>,
     /// Kind and name of each device, and what is held on it.
     devices: BTreeMap<u32, (String, String, BTreeMap<String, f64>)>,
     next: u32,
@@ -858,6 +888,8 @@ impl Guest {
             digest: None,
             app: None,
             ready: false,
+            linked: false,
+            loud: None,
             devices: BTreeMap::new(),
             next: 0,
             people: BTreeMap::new(),
@@ -869,8 +901,18 @@ impl Guest {
         }
     }
 
+    /// The connection is gone. The room of voices belonged to it, and so did what was listened for.
+    pub fn lost(&mut self) {
+        if std::mem::take(&mut self.linked) {
+            self.errands.clear();
+            self.errands.push(Errand::Leave);
+        }
+        self.loud = None;
+    }
+
     /// There is a new connection, the first one or another.
     pub fn connected(&mut self) {
+        self.lost();
         self.ready = false;
         self.out.clear();
         self.feels.clear();
@@ -905,6 +947,7 @@ impl Guest {
                 app.clear();
                 app.apply(packet, 0.0)?;
                 (self.ready, self.news, self.since) = (true, true, PACE);
+                self.linked = true;
                 self.people.clear();
                 let all: Vec<_> = self.devices.clone().into_iter().collect();
                 for (device, (kind, name, held)) in all {
@@ -1023,21 +1066,22 @@ impl Guest {
     }
 
     pub(crate) fn listened(&mut self, number: u64, sound: Result<Vec<u8>, String>) {
-        if self.ready {
+        if self.linked {
             self.say(&ToHost::Heard(number, sound));
         }
     }
 
     pub(crate) fn loud(&mut self, person: i64, level: f64) {
-        if self.ready {
+        if self.linked && self.loud != Some((person, level)) {
+            self.loud = Some((person, level));
             self.say(&ToHost::Loud(person, level));
         }
     }
 
     /// Asks the host for the room where voices are. The answer is `Errand::Room`. False if it is
-    /// too early for that.
+    /// too early for that, or the host is not there.
     pub fn enter(&mut self) -> bool {
-        let person = self.people().min().filter(|_| self.ready);
+        let person = self.people().min().filter(|_| self.linked);
         if let Some(person) = person {
             self.say(&ToHost::Enter(person));
         }
@@ -1108,6 +1152,7 @@ impl App {
                 world.tree.cut(id);
                 world.fields.remove(&id);
                 world.tracks.remove(&id);
+                world.talk.forget(id);
             }
             for (id, kind) in packet.made {
                 world.tree.put(id, &kind);

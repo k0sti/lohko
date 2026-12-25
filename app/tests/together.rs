@@ -614,6 +614,131 @@ fn only_those_who_allow_voice_come_to_the_room() {
     }
 }
 
+/// What a node of the guide's root has, at the host.
+fn post(world: &mut World, what: &str) {
+    let app = world.app();
+    let root = app.tree().root().unwrap();
+    app.post(root, what, []);
+    world.steps(4);
+}
+
+/// Voices that sound at a guest, and what is said there in words.
+fn hears(world: &mut World) -> (usize, usize) {
+    let app = world.guests[0].session.app_mut().unwrap();
+    let voices = Hearing::default().listen(app, None).voices.len();
+    (voices, app.speaking().len())
+}
+
+#[test]
+fn one_hears_only_those_whom_one_sees() {
+    let mut world = open("guide", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        script.push_str("\n\nexport on_hide = |me, msg| me.find('robot').set 'node.for', 1\n");
+        script.push_str("\nexport on_show = |me, msg| me.find('robot').set 'node.for', null\n");
+    });
+    world.host.sit("keys", "Keyboard");
+    world.app().able(["say"]);
+    world.app().allow("speech", true);
+    world.guest("Aino");
+    talk(&mut world, 9);
+    let errands = wanted(&mut world);
+    let [Errand::Wish(number, _)] = errands[..] else {
+        panic!("{errands:?}");
+    };
+    world.host.answer(number, Answer::Said(wav(5.0).into()));
+    world.steps(4);
+    assert_eq!(hears(&mut world), (1, 1));
+    // It goes away while it speaks, and comes back before it has said all.
+    for _ in 0..2 {
+        post(&mut world, "hide");
+        assert_eq!(hears(&mut world), (0, 0));
+        post(&mut world, "show");
+        assert_eq!(hears(&mut world), (1, 1));
+    }
+    world.steps(300);
+    assert_eq!(hears(&mut world), (0, 0));
+}
+
+#[test]
+fn what_nobody_waits_for_is_not_written_down() {
+    // The guest, and then the host itself.
+    for person in [2, 1] {
+        let mut world = harbour(&["speech"]);
+        talk(&mut world, person);
+        let mut errands = world.host.errands();
+        world.steps(2);
+        errands.append(&mut world.guests[0].session.errands());
+        let [Errand::Listen(number, _)] = errands[..] else {
+            panic!("{errands:?}");
+        };
+        world.steps(61 * 60);
+        assert!(words(world.app()).contains("did not hear"));
+        world.host.errands();
+        let session = match person {
+            1 => &mut world.host,
+            _ => &mut world.guests[0].session,
+        };
+        session.listened(number, Ok(wav(1.0)));
+        world.steps(2);
+        assert!(world.host.errands().is_empty());
+    }
+}
+
+#[test]
+fn who_is_gone_is_silent_and_asks_for_a_room_again() {
+    let mut world = harbour(&["voice"]);
+    let loud = |world: &mut World| {
+        let tree = world.app().tree();
+        let person = tree.find(tree.root().unwrap(), "person2").unwrap();
+        let mouth = tree.find(person, "mouth").unwrap();
+        tree.get(mouth, "voice.loudness").and_then(Value::number)
+    };
+    let guest = |world: &mut World, level| {
+        world.guests[0].session.loud(level);
+        world.steps(4);
+    };
+    guest(&mut world, 1.0);
+    assert_eq!(loud(&mut world), Some(1.0));
+    let own = world.guests[0].session.as_guest().unwrap();
+    assert!(own.enter());
+
+    world.cut(0);
+    world.guests[0].session.as_guest().unwrap().lost();
+    world.steps(4);
+    assert_eq!(loud(&mut world), None);
+    let far = &mut world.guests[0].session;
+    assert!(matches!(far.errands()[..], [Errand::Leave]));
+    assert!(!far.as_guest().unwrap().enter());
+    // The world is still shown, and what is said now reaches nobody.
+    assert!(far.app().is_some());
+    guest(&mut world, 1.0);
+
+    world.connect(0);
+    // Nobody knows yet who is who, and that must not end the connection.
+    guest(&mut world, 1.0);
+    world.steps(4);
+    assert!(world.guests[0].session.errands().is_empty());
+    guest(&mut world, 1.0);
+    assert_eq!(loud(&mut world), Some(1.0));
+    guest(&mut world, 0.0);
+    assert_eq!(loud(&mut world), None);
+    assert!(world.guests[0].session.as_guest().unwrap().enter());
+    world.steps(2);
+    let errands = world.host.errands();
+    assert!(
+        errands.iter().any(|e| matches!(e, Errand::Enter(2, 2))),
+        "{errands:?}"
+    );
+
+    // A new connection says the same if nobody has seen the old one break.
+    world.cut(0);
+    world.connect(0);
+    assert!(matches!(
+        world.guests[0].session.errands()[..],
+        [Errand::Leave]
+    ));
+}
+
 #[test]
 fn nobody_is_on_a_host_until_someone_sits_down() {
     let mut world = plaza();

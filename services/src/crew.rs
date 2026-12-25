@@ -92,15 +92,25 @@ impl Crew {
                         host.room(link, &address, &token);
                     }
                 }
-                Errand::Room { address, token } => self.enter(&address, &token),
+                Errand::Room { address, token } if self.voice.is_none() => {
+                    self.enter(&address, &token);
+                }
+                Errand::Room { .. } => {}
+                Errand::Leave => {
+                    self.microphones.clear();
+                    self.leave(session);
+                    self.asked = None;
+                }
             }
         }
         for (number, answer) in self.services.answers() {
             session.answer(number, answer);
         }
         for (number, sound) in self.heard.1.try_iter() {
-            self.microphones.remove(&number);
-            session.listened(number, sound);
+            // One that was turned off has nothing to say any more.
+            if self.microphones.remove(&number).is_some() {
+                session.listened(number, sound);
+            }
         }
         self.voices(session);
     }
@@ -157,6 +167,17 @@ impl Crew {
         }
     }
 
+    /// Out of the room where voices are.
+    fn leave(&mut self, session: &mut Session) {
+        let Some(voice) = self.voice.take() else {
+            return;
+        };
+        if let Some(app) = session.app_mut() {
+            voice.people().for_each(|person| app.voice(person, None));
+        }
+        session.loud(0.0);
+    }
+
     fn voices(&mut self, session: &mut Session) {
         if let Some(voice) = &mut self.voice {
             let level = voice.level();
@@ -167,10 +188,7 @@ impl Crew {
                 }
             }
             if voice.over() {
-                if let Some(app) = session.app_mut() {
-                    voice.people().for_each(|person| app.voice(person, None));
-                }
-                self.voice = None;
+                self.leave(session);
                 self.asked = Some(Instant::now());
             }
             return;
@@ -179,11 +197,16 @@ impl Crew {
         if !late || !self.allowed.iter().any(|n| n == "voice") {
             return;
         }
-        self.asked = Some(Instant::now());
         let person = session.someone();
         if let Some(guest) = session.as_guest() {
-            guest.enter();
-        } else if let Some(person) = person
+            // While the host is not there, nobody is asked.
+            if guest.enter() {
+                self.asked = Some(Instant::now());
+            }
+            return;
+        }
+        self.asked = Some(Instant::now());
+        if let Some(person) = person
             && session
                 .as_host()
                 .is_some_and(|(_, app)| app.allows("voice"))
