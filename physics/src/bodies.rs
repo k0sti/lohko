@@ -29,6 +29,8 @@ const _: () = assert!(EYE < 2.0 * MIDDLE as f64);
 const WALKER: f32 = 80.0;
 /// Metres per second up, enough for a jump of about 1.2 m.
 const JUMP: f32 = 4.9;
+/// The fastest that a walker goes up a slope.
+const CLIMB: f32 = 4.0;
 /// How much of a direction out of the ground must be up to stand on it: up to a slope of
 /// 1.6 metres up for one ahead.
 const LEVEL: f32 = 0.53;
@@ -125,6 +127,8 @@ pub struct Walker {
     id: EntityId,
     /// On something level enough.
     stands: bool,
+    /// Going up from a jump, so what is under the feet doesn't hold it.
+    jumps: bool,
 }
 
 pub struct Bodies {
@@ -254,10 +258,11 @@ impl Bodies {
             options,
             &[id],
         );
+        walker.jumps &= speed.y > 0.0;
         let near = if walker.stands { STEP } else { 0.04 };
         let level = under
             .map(|(_, hit)| (hit.normal1, gap(hit.time_of_impact)))
-            .filter(|(out, gap)| out.y >= LEVEL && *gap < near && speed.y < JUMP / 2.0);
+            .filter(|(out, gap)| out.y >= LEVEL && *gap < near && !walker.jumps);
 
         // Walls and steep ground take away what goes into them, or feet would climb them.
         let others: Vec<EntityId> = self.states.keys().copied().collect();
@@ -296,6 +301,7 @@ impl Bodies {
                 walker.stands = false;
                 // Up to where one swims, or out with a leap.
                 let up = if jump && deep < SWIM + 0.3 {
+                    walker.jumps = true;
                     JUMP
                 } else {
                     ((deep - SWIM) * 3.0).min(1.5)
@@ -305,12 +311,13 @@ impl Bodies {
             }
             Some(_) if jump => {
                 walker.stands = false;
+                walker.jumps = true;
                 limited(Vector::new(wish.x, JUMP, wish.z) - speed, GRIP)
             }
             Some((out, gap)) => {
                 walker.stands = true;
                 // Along the slope, and down to it if it falls away.
-                let up = -(out.x * wish.x + out.z * wish.z) / out.y;
+                let up = (-(out.x * wish.x + out.z * wish.z) / out.y).min(CLIMB);
                 let down = (gap - 0.01).max(0.0) * 12.0;
                 limited(Vector::new(wish.x, up - down, wish.z) - speed, GRIP)
             }
@@ -319,7 +326,9 @@ impl Bodies {
                 // Without a wish it flies on.
                 let to = if wish == Vector::ZERO { speed } else { wish };
                 let change = limited(Vector::new(to.x, speed.y, to.z) - speed, AIR);
-                change - fall * dt
+                // Only a jump takes one up. The end of a slope is no ramp to fly from.
+                let ramp = if walker.jumps { 0.0 } else { speed.y.max(0.0) };
+                change - fall * dt - Vector::Y * ramp
             }
         };
         let force = (change / dt + fall) * body.mass;
@@ -381,7 +390,11 @@ impl System for Bodies {
                     at.y += 0.6 - hit.time_of_impact - RADIUS + MIDDLE + 0.01;
                 }
                 self.stand(api, id, at, Vector::ZERO)?;
-                self.walker = Some(Walker { id, stands: true });
+                self.walker = Some(Walker {
+                    id,
+                    stands: true,
+                    jumps: false,
+                });
                 reach = Some(MIDDLE);
             }
             Order::Moved(walker, state) => {
@@ -420,7 +433,8 @@ impl System for Bodies {
     }
 
     fn hash(&self, h: &mut StateHasher) {
-        h.bytes(&[self.stands() as u8]);
+        let jumps = self.walker.is_some_and(|w| w.jumps);
+        h.bytes(&[self.stands() as u8 + 2 * jumps as u8]);
     }
 }
 
