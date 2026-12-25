@@ -1,0 +1,15 @@
+# A shared harbour with a robot that listens, thinks and speaks. People hear each other from
+# where they stand. Each of these can be missing, and then the robot has its own few words.
+api = 1
+id = "guide-robot"
+name = "Guide robot"
+version = "0.2"
+people = [1, 8]
+shared = true
+rests = true
+modules = ["voice", "speech", "mind"]
+
+[asks]
+voice = "People hear each other in the world"
+speech = "The robot hears you when you talk to it, and answers aloud"
+mind = "The robot thinks of its answers with a language model"

@@ -1,0 +1,26 @@
+[model]
+name = "person"
+material = "coat"
+
+[input]
+person = 0                       # set when someone joins
+
+[script]
+file = "scripts/person.koto"
+step = 60
+
+[child.mouth]                    # their own voice comes from here
+node.place = [0, 1.0, 0]
+voice.near = 2
+voice.far = 40
+
+[child.mouth.child.lamp]         # and it shows who speaks
+node.place = [0, 0.6, 0]
+shape.form = "ball"
+shape.size = [0.12, 0.12, 0.12]
+bind."node.shown" = "voice.loudness"
+
+[child.eye]
+node.place = [0, 2, 3.5]
+node.turn = [-12, 0, 0]
+ear.on = true

@@ -18,15 +18,18 @@ use crate::{
     grid::Corner,
     host::World,
     input::{self, Seats},
+    outside::Answer,
     package::Package,
     place::Frame,
+    session::Errand,
     sounds::{Fade, Shot, Track},
+    talk::{Speaking, Speech},
     tree::{Change, Id},
     value::Value,
 };
 
 /// Of what the two say to each other.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -39,6 +42,7 @@ const MOST_BYTES: usize = 256 << 20;
 const MOST_DEVICES: usize = 16;
 const MOST_LINKS: usize = 256;
 const MOST_NAME: usize = 64;
+const MOST_WHY: usize = 200;
 
 #[derive(Serialize, Deserialize)]
 enum ToHost {
@@ -64,6 +68,12 @@ enum ToHost {
         down: bool,
     },
     Act(i64, Id, Act),
+    /// What someone there has said, as a WAV file, or why nothing was heard.
+    Heard(u64, Result<Vec<u8>, String>),
+    /// This person would like to hear the others, and be heard.
+    Enter(i64),
+    /// How loud someone speaks there.
+    Loud(i64, f64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,6 +83,13 @@ enum ToGuest {
     /// All there is.
     Whole(Packet),
     Packet(Packet),
+    /// Listen to this person until they stop.
+    Listen(u64, i64),
+    /// Where voices are, and what lets one in.
+    Room {
+        address: String,
+        token: String,
+    },
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -90,6 +107,9 @@ struct Packet {
     moving: Vec<(Id, Vec<(Place, Moving)>)>,
     tracks: Option<BTreeMap<Id, Track>>,
     levels: Option<BTreeMap<String, Fade>>,
+    speaking: Option<BTreeMap<Id, Speaking>>,
+    /// The sounds of those that are new.
+    speech: Vec<(u64, Vec<u8>)>,
     shots: Vec<Shot>,
     rumbles: Vec<(i64, [f64; 2], f64)>,
     focus: Vec<(Id, Option<i64>)>,
@@ -230,6 +250,8 @@ struct Link {
     seen: BTreeSet<Id>,
     told: Option<Vec<(u32, i64)>>,
     rumbles: Vec<(i64, [f64; 2], f64)>,
+    /// Whom it was asked to listen to, and for what.
+    listens: BTreeMap<u64, i64>,
 }
 
 /// The side that runs the app.
@@ -246,6 +268,8 @@ pub struct Host {
     fired: u64,
     tracks: BTreeMap<Id, Track>,
     levels: BTreeMap<String, Fade>,
+    speaking: BTreeMap<Id, Speaking>,
+    pub(crate) errands: Vec<Errand>,
     stamps: BTreeMap<Id, u64>,
     out: Vec<(u32, Arc<[u8]>)>,
     dropped: Vec<u32>,
@@ -282,6 +306,8 @@ impl Host {
             fired: world.fired,
             tracks: world.tracks.clone(),
             levels: world.levels.clone(),
+            speaking: world.talk.speaking.clone(),
+            errands: Vec::new(),
             stamps: BTreeMap::new(),
             out: Vec::new(),
             dropped: Vec::new(),
@@ -299,6 +325,7 @@ impl Host {
             seen: BTreeSet::new(),
             told: None,
             rumbles: Vec::new(),
+            listens: BTreeMap::new(),
         };
         self.links.insert(link, new);
         true
@@ -403,9 +430,60 @@ impl Host {
                 }
                 app.act(person, node, act);
             }
+            (ToHost::Heard(number, sound), _) => {
+                // Only what was asked for: nobody can speak for others.
+                if own.listens.remove(&number).is_some() {
+                    match sound {
+                        Ok(sound) => self.errands.push(Errand::Transcribe(number, sound)),
+                        Err(why) => {
+                            let why = why.chars().take(MOST_WHY).collect();
+                            app.answer(number, Answer::Refused(why));
+                        }
+                    }
+                }
+            }
+            (ToHost::Enter(person), seats) => {
+                if !seats.people().any(|p| p == person) {
+                    return Err("it is not that person".into());
+                }
+                self.errands.push(Errand::Enter(link, person));
+            }
+            (ToHost::Loud(person, level), seats) => {
+                if !seats.people().any(|p| p == person) || !level.is_finite() {
+                    return Err("it is not that person".into());
+                }
+                app.loud(person, level);
+            }
             (ToHost::Hello { .. }, _) => unreachable!("it was seen above"),
         }
         Ok(())
+    }
+
+    /// Asks the machine of a person to listen to them. False if nobody there has that number.
+    pub(crate) fn listen(&mut self, number: u64, person: i64) -> bool {
+        let has = |l: &Link| {
+            let seats = l.seats.as_ref();
+            seats.is_some_and(|s| s.people().any(|p| p == person))
+        };
+        let Some((to, link)) = self.links.iter_mut().find(|(_, l)| has(l)) else {
+            return false;
+        };
+        // What was not answered was given up long ago.
+        if link.listens.len() >= MOST_DEVICES {
+            link.listens.pop_first();
+        }
+        link.listens.insert(number, person);
+        self.out.push((*to, pack(&ToGuest::Listen(number, person))));
+        true
+    }
+
+    /// Lets a guest into the room where voices are, as `Errand::Enter` asked.
+    pub fn room(&mut self, link: u32, address: &str, token: &str) {
+        let (address, token) = (address.to_owned(), token.to_owned());
+        if self.links.contains_key(&link) {
+            self.out
+                .push((link, pack(&ToGuest::Room { address, token })));
+        }
     }
 
     fn refuse(&mut self, link: u32, why: &str) {
@@ -522,6 +600,13 @@ impl Host {
             self.levels.clone_from(&world.levels);
             common.levels = Some(world.levels.clone());
         }
+        if self.speaking != world.talk.speaking {
+            let old = std::mem::replace(&mut self.speaking, world.talk.speaking.clone());
+            let new = self.speaking.values().map(|s| s.number);
+            let new = new.filter(|n| !old.values().any(|s| s.number == *n));
+            common.speech = speech_of(world, new);
+            common.speaking = Some(self.speaking.clone());
+        }
         common.shots.clone_from(&news.shots);
         common.focus.clone_from(&news.focus);
         for (id, field) in &world.fields {
@@ -598,6 +683,14 @@ impl Host {
                 t.retain(|id, _| seen.contains(id));
                 t
             });
+            packet.speaking = common.speaking.clone().map(|mut s| {
+                s.retain(|id, _| seen.contains(id));
+                s
+            });
+            if let Some(own) = &packet.speaking {
+                let heard = |(n, _): &&(u64, _)| own.values().any(|s| s.number == *n);
+                packet.speech = common.speech.iter().filter(heard).cloned().collect();
+            }
             let moving = common.moving.iter().filter(|(id, _)| seen.contains(id));
             packet.moving = moving.cloned().collect();
             self.out.push((*number, pack(&ToGuest::Packet(packet))));
@@ -685,6 +778,11 @@ fn fill(packet: &mut Packet, world: &World, news: &News, know: &dyn Fn(Id) -> Kn
     }
 }
 
+fn speech_of(world: &World, all: impl Iterator<Item = u64>) -> Vec<(u64, Vec<u8>)> {
+    let bytes = |n| Some((n, world.talk.sounds.get(&n)?.bytes.to_vec()));
+    all.filter_map(bytes).collect()
+}
+
 /// All that a guest should know.
 fn whole(world: &World, link: &mut Link, private: bool) -> Packet {
     let tree = &world.tree;
@@ -709,6 +807,8 @@ fn whole(world: &World, link: &mut Link, private: bool) -> Packet {
         (*id, all.collect())
     });
     let tracks = world.tracks.iter().filter(|(id, _)| has(id));
+    let speaking = world.talk.speaking.iter().filter(|(id, _)| has(id));
+    let speaking: BTreeMap<Id, Speaking> = speaking.map(|(id, s)| (*id, s.clone())).collect();
     Packet {
         now: world.now,
         next: tree.next(),
@@ -722,6 +822,8 @@ fn whole(world: &World, link: &mut Link, private: bool) -> Packet {
         moving: moving.collect(),
         tracks: Some(tracks.map(|(id, t)| (*id, t.clone())).collect()),
         levels: Some(world.levels.clone()),
+        speech: speech_of(world, speaking.values().map(|s| s.number)),
+        speaking: Some(speaking),
         ..Packet::default()
     }
 }
@@ -743,6 +845,7 @@ pub struct Guest {
     /// Steps since the last packet.
     since: f64,
     news: bool,
+    pub(crate) errands: Vec<Errand>,
 }
 
 impl Guest {
@@ -762,6 +865,7 @@ impl Guest {
             out: Vec::new(),
             since: 0.0,
             news: false,
+            errands: Vec::new(),
         }
     }
 
@@ -821,6 +925,21 @@ impl Guest {
                 }
                 app.apply(packet, self.since)?;
                 (self.news, self.since) = (true, 0.0);
+            }
+            ToGuest::Listen(number, person) => {
+                // Only who is here decides about the microphone here.
+                let allowed = self.app.as_ref().is_some_and(|a| a.allows("speech"));
+                if allowed && self.people().any(|p| p == person) {
+                    self.errands.push(Errand::Listen(number, person));
+                } else {
+                    let why = "the person has not allowed `speech`".to_owned();
+                    self.say(&ToHost::Heard(number, Err(why)));
+                }
+            }
+            ToGuest::Room { address, token } => {
+                if self.app.as_ref().is_some_and(|a| a.allows("voice")) {
+                    self.errands.push(Errand::Room { address, token });
+                }
             }
         }
         Ok(())
@@ -903,6 +1022,28 @@ impl Guest {
         }
     }
 
+    pub(crate) fn listened(&mut self, number: u64, sound: Result<Vec<u8>, String>) {
+        if self.ready {
+            self.say(&ToHost::Heard(number, sound));
+        }
+    }
+
+    pub(crate) fn loud(&mut self, person: i64, level: f64) {
+        if self.ready {
+            self.say(&ToHost::Loud(person, level));
+        }
+    }
+
+    /// Asks the host for the room where voices are. The answer is `Errand::Room`. False if it is
+    /// too early for that.
+    pub fn enter(&mut self) -> bool {
+        let person = self.people().min().filter(|_| self.ready);
+        if let Some(person) = person {
+            self.say(&ToHost::Enter(person));
+        }
+        person.is_some()
+    }
+
     pub(crate) fn people(&self) -> impl Iterator<Item = i64> {
         self.people.values().copied()
     }
@@ -934,6 +1075,8 @@ impl App {
         world.tracks.clear();
         world.levels.clear();
         world.shots.clear();
+        world.talk.speaking.clear();
+        world.talk.sounds.clear();
         drop(std::mem::take(&mut world.queue));
     }
 
@@ -1004,6 +1147,17 @@ impl App {
             }
             if let Some(levels) = packet.levels {
                 world.levels = levels;
+            }
+            for (number, bytes) in packet.speech {
+                // One that can't be read is silent.
+                if let Ok(speech) = Speech::read(bytes.into()) {
+                    world.talk.sounds.insert(number, speech);
+                }
+            }
+            if let Some(speaking) = packet.speaking {
+                let sounds = &mut world.talk.sounds;
+                sounds.retain(|n, _| speaking.values().any(|s| s.number == *n));
+                world.talk.speaking = speaking;
             }
             for shot in packet.shots {
                 world.shoot(shot);

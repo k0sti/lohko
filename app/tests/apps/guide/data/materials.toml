@@ -1,0 +1,6 @@
+stone = { colour = "#8d949c", pattern = "rock", spread = 0.14 }
+wood = { colour = "#9c6b3f", pattern = "grain", spread = 0.12 }
+shell = { colour = "#d9dde2", pattern = "plate", spread = 0.04 }
+frame = { colour = "#2f343d", pattern = "plate", spread = 0.1 }
+live = { colour = "#62f0e4", glows = true }
+coat = { colour = "#c0533f", pattern = "plain", spread = 0.06 }

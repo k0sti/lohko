@@ -4,6 +4,8 @@ use std::{io::Cursor, sync::Arc};
 
 use lewton::inside_ogg::OggStreamReader;
 
+use crate::Live;
+
 /// Longer ones are read while they play.
 const SHORT: f64 = 10.0;
 
@@ -21,6 +23,8 @@ enum Data {
     /// The channels take turns.
     Whole(Arc<[i16]>),
     Ogg(Arc<[u8]>),
+    /// It has no end, and nothing of it can be heard twice.
+    Live(Live),
 }
 
 type Reader = OggStreamReader<Cursor<Arc<[u8]>>>;
@@ -79,6 +83,16 @@ impl Sound {
             channels,
             data,
         })
+    }
+
+    /// Something that comes in while it plays.
+    pub fn live(rate: u32, live: Live) -> Self {
+        Self {
+            rate,
+            frames: u64::MAX,
+            channels: 1,
+            data: Data::Live(live),
+        }
     }
 
     pub fn seconds(&self) -> f64 {
@@ -189,6 +203,8 @@ pub(crate) struct Playing {
     window: Vec<i16>,
     begins: u64,
     pub over: bool,
+    /// Of what comes in: is it waited for?
+    waits: bool,
 }
 
 impl Playing {
@@ -206,6 +222,7 @@ impl Playing {
             ogg: None,
             window: Vec::new(),
             begins: 0,
+            waits: true,
         }
     }
 
@@ -264,6 +281,9 @@ impl Playing {
     pub fn next(&mut self, by: f64) -> [f32; 2] {
         if self.over {
             return [0.0; 2];
+        }
+        if let Data::Live(live) = &self.sound.data {
+            return [live.read(&mut self.at, &mut self.waits, by); 2];
         }
         let frames = self.sound.frames;
         let (whole, part) = (self.at as u64, self.at.fract() as f32);

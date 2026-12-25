@@ -10,12 +10,45 @@ pub fn speak(name: &str, rate: u32, fill: impl FnMut(&mut [f32]) + Send + 'stati
     let _ = (name, rate, fill);
 }
 
+/// A microphone that is on. It is off again when this is dropped.
+pub struct Ear {
+    #[cfg(target_os = "linux")]
+    _on: std::sync::mpsc::Sender<()>,
+}
+
+impl Ear {
+    /// Gives `take` what the microphone hears: one channel at so many samples a second. If there is
+    /// none, `lost` is told why.
+    #[cfg(target_os = "linux")]
+    pub fn open(
+        name: &str,
+        rate: u32,
+        take: impl FnMut(&[f32]) + Send + 'static,
+        lost: impl FnOnce(String) + Send + 'static,
+    ) -> Self {
+        let (on, off) = std::sync::mpsc::channel();
+        linux::hear(name, rate, take, lost, off);
+        Self { _on: on }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn open(
+        _: &str,
+        _: u32,
+        _: impl FnMut(&[f32]) + Send + 'static,
+        lost: impl FnOnce(String) + Send + 'static,
+    ) -> Self {
+        lost("a microphone is heard only on Linux yet".into());
+        Self {}
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::{
         error::Error,
         ffi::CString,
-        sync::{Arc, Mutex, PoisonError},
+        sync::{Arc, Mutex, PoisonError, mpsc::Receiver},
         thread,
         time::Duration,
     };
@@ -24,7 +57,7 @@ mod linux {
     use pulseaudio::{
         AsPlaybackSource, Client,
         protocol::{
-            ChannelMap, PlaybackStreamParams, SampleFormat, SampleSpec,
+            ChannelMap, PlaybackStreamParams, RecordStreamParams, SampleFormat, SampleSpec,
             stream::{BufferAttr, StreamFlags},
         },
     };
@@ -51,6 +84,59 @@ mod linux {
                 }
                 // It may come, or come back.
                 thread::sleep(Duration::from_secs(2));
+            }
+        });
+    }
+
+    /// Until nobody holds the other end of `off`.
+    pub fn hear(
+        name: &str,
+        rate: u32,
+        mut take: impl FnMut(&[f32]) + Send + 'static,
+        lost: impl FnOnce(String) + Send + 'static,
+        off: Receiver<()>,
+    ) {
+        let name = CString::new(name).unwrap_or_default();
+        let params = RecordStreamParams {
+            sample_spec: SampleSpec {
+                format: SampleFormat::Float32Le,
+                channels: 1,
+                sample_rate: rate,
+            },
+            channel_map: ChannelMap::mono(),
+            buffer_attr: BufferAttr {
+                // 10 ms.
+                fragment_size: rate / 100 * 4,
+                ..BufferAttr::default()
+            },
+            flags: StreamFlags {
+                adjust_latency: true,
+                ..StreamFlags::default()
+            },
+            ..RecordStreamParams::default()
+        };
+        let mut samples = Vec::new();
+        let sink = move |bytes: &[u8]| {
+            samples.clear();
+            samples.extend(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from_le_bytes(*b)),
+            );
+            take(&samples);
+        };
+        thread::spawn(move || {
+            let hear = || -> Result<(), Box<dyn Error>> {
+                let client = Client::from_env(&name)?;
+                let _stream = block_on(client.create_record_stream(params, sink))?;
+                // It ends with an error when the other end is dropped, as nothing is ever sent.
+                let _ = off.recv();
+                Ok(())
+            };
+            if let Err(error) = hear() {
+                lost(format!("there is no microphone: {error}"));
             }
         });
     }

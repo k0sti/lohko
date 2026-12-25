@@ -29,8 +29,16 @@ impl Docs {
         names: &[&str],
     ) -> Result<Option<Self>, String> {
         let asks = app.asks();
-        if let Some(name) = names.iter().find(|n| !asks.contains_key(**n)) {
+        let known = |n: &str| asks.contains_key(n) || app.reasons().contains_key(n);
+        if let Some(name) = names.iter().find(|n| !known(n)) {
             return Err(format!("the app doesn't ask for `{name}`"));
+        }
+        for (name, why) in app
+            .reasons()
+            .iter()
+            .filter(|(n, _)| !names.contains(&n.as_str()))
+        {
+            eprintln!("It asks for {name}: {why}. --allow {name} lets it.");
         }
         for (name, writes) in asks.iter().filter(|(n, _)| !names.contains(&n.as_str())) {
             let does = if *writes { "read and write" } else { "read" };
@@ -38,18 +46,16 @@ impl Docs {
                 "It would like to {does} files in `{name}`: --docs FOLDER --allow {name} lets it."
             );
         }
-        let Some(folder) = folder else {
-            return match names {
-                [] => Ok(None),
-                _ => Err("--docs says where your files are".into()),
-            };
-        };
-        let docs = Self::new(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        if folder.is_none() && names.iter().any(|n| asks.contains_key(*n)) {
+            return Err("--docs says where your files are".into());
+        }
+        let docs = folder
+            .map(|folder| Self::new(folder).map_err(|e| format!("{}: {e}", folder.display())));
         names.iter().for_each(|name| app.allow(name, true));
-        Ok(Some(docs))
+        docs.transpose()
     }
 
-    /// Does what the scripts of an app have asked for.
+    /// Does what the scripts of an app have asked for. For those that ask for nothing but files.
     pub fn tend(&self, app: &mut App) {
         for (number, wish) in app.take_wishes() {
             app.answer(number, self.fulfil(&wish));
@@ -68,6 +74,7 @@ impl Docs {
                 version,
             } => self.write(path, text, version.as_deref()),
             Wish::List { folder } => self.list(folder),
+            _ => Err("that is not a file".into()),
         };
         done.unwrap_or_else(Answer::Refused)
     }

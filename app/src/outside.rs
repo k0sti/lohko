@@ -1,18 +1,28 @@
-//! What scripts ask of the world outside: files of the person's own. The engine only passes that
-//! on. The program or the page around it does it, and the answer comes back as a message, so the
+//! What scripts ask of the world outside: files of the person's own, speech, and answers of a
+//! language model. The engine only passes that on. The program or the page around it does it, and the answer comes back as a message, so the
 //! same messages always give the same world.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{App, Value, app::from_engine, host::World, package::Manifest, tree::Id};
+use crate::{
+    App, Value,
+    app::{STEPS_A_SECOND, from_engine},
+    host::World,
+    package::Manifest,
+    talk::{MOST_ASKED as MOST_LETTERS, MOST_SAID, Sends, Speech, Turn},
+    tree::Id,
+};
 
 /// The largest file that an app can read or write.
 pub const MOST_TEXT: usize = 1 << 20;
 /// So many answers can be waited for at once.
 const MOST_ASKED: usize = 32;
 const LONGEST_PATH: usize = 240;
+/// Seconds until something other than a file is given up, and until someone has said all.
+const PATIENCE: f64 = 30.0;
+const HEARING: f64 = 60.0;
 
 /// What a script asked for. Paths count from the folder of the person's own files.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,6 +39,25 @@ pub enum Wish {
     },
     List {
         folder: String,
+    },
+    /// Text to speech.
+    Say {
+        text: String,
+        voice: Option<String>,
+        language: Option<String>,
+    },
+    /// Speech to text, of one person until they stop.
+    Hear {
+        person: i64,
+    },
+    /// A language model. The last turn is what is asked now.
+    Ask {
+        about: String,
+        /// The messages that it can send, and what they do.
+        may: Vec<(String, String)>,
+        talk: Vec<Turn>,
+        /// The name of a talk that goes on.
+        keep: Option<String>,
     },
 }
 
@@ -47,6 +76,20 @@ pub enum Answer {
     Listed {
         names: Vec<String>,
     },
+    /// A sound file with the speech.
+    #[serde(skip)]
+    Said(std::sync::Arc<[u8]>),
+    Heard {
+        text: String,
+        language: Option<String>,
+    },
+    Answered {
+        text: String,
+        #[serde(default)]
+        tokens: u32,
+        #[serde(default)]
+        sends: Sends,
+    },
     /// Why it was not done.
     Refused(String),
 }
@@ -56,6 +99,9 @@ pub enum Answer {
 pub(crate) struct Asked {
     by: Id,
     wish: Wish,
+    /// The step in which it is given up.
+    #[serde(default)]
+    until: Option<u64>,
 }
 
 /// What an app has asked for and what it may.
@@ -69,6 +115,9 @@ pub(crate) struct Outside {
     /// Who opens the app says it each time.
     #[serde(skip)]
     pub allowed: BTreeSet<String>,
+    /// What there is to do it with: `say`, `hear` and `ask`.
+    #[serde(skip)]
+    able: BTreeSet<String>,
 }
 
 /// The version of a text: the same for the same text on every machine.
@@ -102,10 +151,22 @@ fn folder_of<'a>(folders: &'a [String], path: &str) -> Option<&'a String> {
 }
 
 impl Wish {
+    /// Of a file or a folder.
     fn path(&self) -> &str {
         match self {
             Self::Read { path } | Self::Write { path, .. } => path,
             Self::List { folder } => folder,
+            _ => "",
+        }
+    }
+
+    /// The part of the engine that it needs, and what must be there to do it with.
+    fn module(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Say { .. } => Some(("speech", "say")),
+            Self::Hear { .. } => Some(("speech", "hear")),
+            Self::Ask { .. } => Some(("mind", "ask")),
+            _ => None,
         }
     }
 
@@ -114,11 +175,19 @@ impl Wish {
             Self::Read { .. } => "docs.read",
             Self::Write { .. } => "docs.write",
             Self::List { .. } => "docs.list",
+            _ => "",
         }
     }
 
-    /// Which folder must be allowed for it. A fault is one of the app's.
-    fn needs<'a>(&self, manifest: &'a Manifest) -> Result<&'a String, String> {
+    /// What must be allowed for it: a folder, `speech` or `mind`. A fault is one of the app's.
+    fn needs<'a>(&self, manifest: &'a Manifest) -> Result<&'a str, String> {
+        if let Some((module, _)) = self.module() {
+            return if manifest.has(module) {
+                Ok(module)
+            } else {
+                Err(format!("app.toml has no `{module}` in `modules`"))
+            };
+        }
         let path = self.path();
         if !is_path(path) {
             return Err(format!("`{path}` is not a path, as `Lists/today.md`"));
@@ -127,7 +196,7 @@ impl Wish {
             Self::Write { .. } => (&manifest.writes, "write"),
             _ => (&manifest.reads, "read"),
         };
-        folder_of(folders, path).ok_or_else(|| {
+        folder_of(folders, path).map(String::as_str).ok_or_else(|| {
             format!("app.toml doesn't ask for `{path}`: name its folder in `[asks]`, `{key}`")
         })
     }
@@ -145,6 +214,21 @@ impl World {
                 "a file can have {MOST_TEXT} bytes, not {}",
                 text.len()
             ));
+        }
+        let long = |text: &str, most: usize| match text.chars().count() {
+            0 => Err("there is no text".into()),
+            count if count > most => Err(format!("a text can have {most} letters, not {count}")),
+            _ => Ok(()),
+        };
+        match &wish {
+            Wish::Say { text, .. } => long(text, MOST_SAID)?,
+            Wish::Ask { about, talk, .. } => {
+                long(&talk.last().expect("something is asked").text, MOST_LETTERS)?;
+                if !about.is_empty() {
+                    long(about, MOST_LETTERS)?;
+                }
+            }
+            _ => {}
         }
         let Some(doing) = &mut self.doing else {
             return Err("this can be used only while a message is handled".into());
@@ -167,22 +251,56 @@ impl World {
                 Asked {
                     by,
                     wish: wish.clone(),
+                    until: wish.module().map(|_| {
+                        let hears = matches!(wish, Wish::Hear { .. });
+                        let seconds = if hears { HEARING } else { PATIENCE };
+                        self.now + (seconds * STEPS_A_SECOND) as u64
+                    }),
                 },
             );
             let package = self.package.clone();
-            let folder = package.as_ref().and_then(|p| wish.needs(&p.manifest).ok());
-            match folder {
-                Some(folder) if !self.outside.allowed.contains(folder) => {
-                    let why = format!("the person has not allowed `{folder}`");
-                    self.answer(number, Answer::Refused(why));
+            let name = package.as_ref().and_then(|p| wish.needs(&p.manifest).ok());
+            let why = match (name, wish.module()) {
+                (Some(name), _) if !self.outside.allowed.contains(name) => {
+                    format!("the person has not allowed `{name}`")
                 }
-                _ => self.outside.new.push(number),
-            }
+                (_, Some((module, how))) if !self.outside.able.contains(how) => {
+                    format!("there is nothing for `{module}` here")
+                }
+                (_, Some((_, how))) if !self.talk.count(how, self.now) => {
+                    "that was too often in a minute".into()
+                }
+                _ => {
+                    self.outside.new.push(number);
+                    continue;
+                }
+            };
+            self.answer(number, Answer::Refused(why));
         }
     }
 
-    fn answer(&mut self, number: u64, answer: Answer) {
-        let Some(Asked { by, wish }) = self.outside.waiting.remove(&number) else {
+    /// Is something allowed, and is there anything to do it with?
+    pub fn can(&self, name: &str, how: &str) -> bool {
+        self.outside.allowed.contains(name) && self.outside.able.contains(how)
+    }
+
+    /// Does anyone wait for something that will be given up?
+    pub fn waits(&self) -> bool {
+        self.outside.waiting.values().any(|a| a.until.is_some())
+    }
+
+    /// Gives up what has taken too long.
+    pub fn give_up(&mut self) {
+        let late = |a: &Asked| a.until.is_some_and(|step| step <= self.now);
+        let all = self.outside.waiting.iter();
+        let late: Vec<u64> = all.filter(|(_, a)| late(a)).map(|(n, _)| *n).collect();
+        for number in late {
+            self.answer(number, Answer::Refused("it has taken too long".into()));
+        }
+    }
+
+    pub(crate) fn answer(&mut self, number: u64, answer: Answer) {
+        let Some(Asked { by, wish, .. }) = self.outside.waiting.remove(&number) else {
             return;
         };
         if !self.tree.has(by) || !self.room() {
@@ -190,7 +308,41 @@ impl World {
         }
         let path = |name: &'static str| (name, Value::from(wish.path()));
         let or_null = |text: Option<String>| text.map_or(Value::Null, |t| t.as_str().into());
+        let answer = match (answer, &wish) {
+            (Answer::Said(bytes), Wish::Say { text, .. }) => match Speech::read(bytes) {
+                Ok(speech) => return self.say(by, number, text, speech),
+                Err(why) => Answer::Refused(why),
+            },
+            (answer, _) => answer,
+        };
         let message = match answer {
+            Answer::Said(_) => return,
+            Answer::Heard { text, language } => {
+                let Wish::Hear { person } = wish else { return };
+                let with = [
+                    ("person", person.into()),
+                    ("text", text.as_str().into()),
+                    ("language", or_null(language)),
+                ];
+                from_engine(by, "heard", with)
+            }
+            Answer::Answered {
+                text,
+                tokens,
+                sends,
+            } => return self.answered(by, &wish, &text, tokens, &sends),
+            Answer::Refused(why) if wish.module().is_some() => {
+                let why = ("why", why.as_str().into());
+                match wish {
+                    Wish::Say { text, .. } => {
+                        from_engine(by, "unsaid", [("text", text.as_str().into()), why])
+                    }
+                    Wish::Hear { person } => {
+                        from_engine(by, "unheard", [("person", person.into()), why])
+                    }
+                    _ => from_engine(by, "unanswered", [why]),
+                }
+            }
             Answer::Read { text, version } => from_engine(
                 by,
                 "read",
@@ -235,9 +387,23 @@ impl App {
         reads.chain(writes).collect()
     }
 
-    /// The person lets the app use a folder that it asks for, or no longer.
+    /// What else it asks for, as `voice`, and its reason.
+    pub fn reasons(&self) -> &BTreeMap<String, String> {
+        &self.package().manifest.reasons
+    }
+
+    pub fn allows(&self, name: &str) -> bool {
+        self.world().outside.allowed.contains(name)
+    }
+
+    /// What there is to do wishes with here: `say`, `hear` and `ask`. Others are refused at once.
+    pub fn able<'a>(&mut self, all: impl IntoIterator<Item = &'a str>) {
+        self.world_mut().outside.able = all.into_iter().map(str::to_owned).collect();
+    }
+
+    /// The person lets the app use a folder that it asks for, or something else, or no longer.
     pub fn allow(&mut self, name: &str, yes: bool) {
-        if !self.asks().contains_key(name) {
+        if !self.asks().contains_key(name) && !self.reasons().contains_key(name) {
             return;
         }
         let mut world = self.world_mut();
@@ -284,6 +450,59 @@ impl App {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Paper(pub BTreeMap<String, String>);
 
+/// What stands for speech and a language model in tests.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Others {
+    pub docs: Paper,
+    waiting: Vec<(u64, Wish)>,
+    /// What people have said that nobody has listened to yet.
+    pub spoken: Vec<(i64, String)>,
+    /// What the model will answer.
+    pub thought: Vec<(String, Sends)>,
+    /// All that nodes have said.
+    pub said: Vec<String>,
+}
+
+impl Others {
+    pub fn tend(&mut self, app: &mut App) {
+        self.waiting.extend(app.take_wishes());
+        self.waiting.retain(|(number, wish)| {
+            let answer = match wish {
+                Wish::Say { text, .. } => {
+                    self.said.push(text.clone());
+                    // As long as it takes to say it.
+                    let count = text.chars().count() * 1000 / 16;
+                    Answer::Said(atom_sound::mono(4000, &vec![0; count * 4]).into())
+                }
+                Wish::Hear { person } => {
+                    let Some(at) = self.spoken.iter().position(|(p, _)| p == person) else {
+                        return true;
+                    };
+                    let text = self.spoken.remove(at).1;
+                    Answer::Heard {
+                        text,
+                        language: Some("en".into()),
+                    }
+                }
+                Wish::Ask { .. } => {
+                    if self.thought.is_empty() {
+                        return true;
+                    }
+                    let (text, sends) = self.thought.remove(0);
+                    Answer::Answered {
+                        text,
+                        tokens: 10,
+                        sends,
+                    }
+                }
+                wish => self.docs.fulfil(wish),
+            };
+            app.answer(*number, answer);
+            false
+        });
+    }
+}
+
 impl Paper {
     pub fn fulfil(&mut self, wish: &Wish) -> Answer {
         match wish {
@@ -318,12 +537,7 @@ impl Paper {
                     names: names.into_iter().collect(),
                 }
             }
-        }
-    }
-
-    pub fn tend(&mut self, app: &mut App) {
-        for (number, wish) in app.take_wishes() {
-            app.answer(number, self.fulfil(&wish));
+            _ => Answer::Refused("that is not a file".into()),
         }
     }
 }

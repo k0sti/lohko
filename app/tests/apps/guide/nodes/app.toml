@@ -1,0 +1,42 @@
+[script]
+file = "scripts/app.koto"
+
+[cells]
+size = 0.5
+
+[child.sun]
+node.turn = [-50, 30, 0]
+light.form = "sun"
+
+[child.pier]
+node.place = [-5, 0.25, -5]
+model.name = "sign"
+model.material = "wood"
+
+[child.cafe]
+node.place = [5, 0.25, -5]
+model.name = "sign"
+model.material = "coat"
+
+[child.robot]
+node.place = [0, 0.25, -2]
+node.turn = [0, 180, 0]
+model.name = "robot"
+model.material = "shell"
+script.file = "scripts/robot.koto"
+# How far its own voice is heard.
+sound.near = 3
+sound.far = 25
+
+[child.robot.properties]
+words = "Press Talk to talk to me"
+listens = false
+
+# What it says is also written, for those who don't hear it.
+[child.robot.child.panel]
+box.form = "column"
+box.at = "bottom"
+box.colour = "frame"
+
+[child.robot.child.panel.child.words]
+bind."text.text" = "words"

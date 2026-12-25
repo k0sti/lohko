@@ -212,6 +212,14 @@ static KNOWN: &[Property] = &[
     property("sound.flat", Holds::Flag, || Some(false.into())),
     // In sounds/groups.toml.
     plain("sound.group", Holds::Text),
+    // Where the voice of a person comes from, if they are on another machine and speak.
+    plain("voice.person", Holds::Whole),
+    property("voice.near", Holds::Number(0.01, FAR), || Some(2.into())),
+    property("voice.far", Holds::Number(0.01, FAR), || Some(30.into())),
+    plain("voice.cone", Holds::Number(0.0, 360.0)),
+    property("voice.flat", Holds::Flag, || Some(false.into())),
+    plain("voice.group", Holds::Text),
+    fact("voice.loudness", Holds::Number(0.0, 1.0)),
     plain("ear.on", Holds::Flag),
     // What a person sees, from this node and ahead. Whose it is comes from the nearest
     // `input.person`, if nobody is said.

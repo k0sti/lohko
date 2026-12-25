@@ -31,6 +31,7 @@ use crate::{
     place::{self, Frame},
     sounds::{Fade, MOST_SHOTS, Shot, Sounds, Track},
     space::space,
+    talk::Talk,
     tree::{self, Change, Id, Tree},
     value::Value,
 };
@@ -112,6 +113,8 @@ pub(crate) struct World {
     /// What scripts wait for from the world outside.
     #[serde(default)]
     pub outside: Outside,
+    #[serde(default)]
+    pub talk: Talk,
     /// What scripts push in this step.
     #[serde(skip)]
     pub pushes: Vec<Pushed>,
@@ -1050,6 +1053,25 @@ impl Node {
         Ok(KValue::Null)
     }
 
+    /// Text to speech, from where the node is, with the settings of its `sound`.
+    #[koto_method]
+    fn say(&self, args: &[KValue]) -> Koto<KValue> {
+        let text = text(args, 0, "what to say")?.to_owned();
+        let mut options = Options::read(args, 1)?;
+        let (voice, language) = (options.text("voice")?, options.text("language")?);
+        options.end()?;
+        let mut world = self.world.borrow_mut();
+        if world.doing()?.actor != self.id {
+            return runtime_error!("a node speaks only for itself: send it a message to say this");
+        }
+        world.ask(Wish::Say {
+            text,
+            voice,
+            language,
+        })?;
+        Ok(KValue::Null)
+    }
+
     /// How far the person of this node presses an action, −1 to 1.
     #[koto_method]
     fn action(&self, args: &[KValue]) -> Koto<KValue> {
@@ -1312,6 +1334,79 @@ fn screen(world: &Shared) -> KMap {
     });
     all
 }
+
+/// `speech` of scripts.
+fn speech(world: &Shared) -> KMap {
+    let all = KMap::with_type("speech");
+    let shared = world.clone();
+    all.add_fn("hear", move |ctx| {
+        let Some(KValue::Number(person)) = ctx.args().first() else {
+            return runtime_error!("the number of a person was expected");
+        };
+        let person = i64::from(*person);
+        shared.borrow_mut().ask(Wish::Hear { person })?;
+        Ok(KValue::Null)
+    });
+    for (name, how) in [("can_say", "say"), ("can_hear", "hear")] {
+        let shared = world.clone();
+        all.add_fn(name, move |_| Ok(shared.borrow().can("speech", how).into()));
+    }
+    all
+}
+
+/// `mind` of scripts.
+fn mind(world: &Shared) -> KMap {
+    let all = KMap::with_type("mind");
+    let shared = world.clone();
+    all.add_fn("ask", move |ctx| {
+        let asked = text(ctx.args(), 0, "what to ask")?;
+        let mut options = Options::read(ctx.args(), 1)?;
+        let about = options.text("about")?.unwrap_or_default();
+        let keep = options.text("keep")?;
+        let may = match options.0.remove("may") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::List(list)) => {
+                let names = list
+                    .iter()
+                    .map(|v| Some((v.text()?.to_owned(), String::new())));
+                names.collect::<Option<_>>().ok_or(MAY)?
+            }
+            Some(Value::Map(map)) => {
+                let each = map
+                    .iter()
+                    .map(|(k, v)| Some((k.clone(), v.text()?.to_owned())));
+                each.collect::<Option<_>>().ok_or(MAY)?
+            }
+            _ => return runtime_error!(MAY),
+        };
+        options.end()?;
+        let odd = |(name, _): &(String, String)| {
+            let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+            name.is_empty() || name.len() > 40 || !name.chars().all(plain)
+        };
+        if may.len() > 16 || may.iter().any(odd) {
+            return runtime_error!(MAY);
+        }
+        charge(asked.len() / 16)?;
+        let mut world = shared.borrow_mut();
+        let by = world.doing()?.actor;
+        let talk = world.talk.with(by, keep.as_deref(), asked);
+        world.ask(Wish::Ask {
+            about,
+            may,
+            talk,
+            keep,
+        })?;
+        Ok(KValue::Null)
+    });
+    let shared = world.clone();
+    all.add_fn("can_ask", move |_| {
+        Ok(shared.borrow().can("mind", "ask").into())
+    });
+    all
+}
+
+const MAY: &str = "`may` is up to 16 names of messages, as ['point_to'], or with what each does, as {point_to: 'Points at a place'}";
 
 /// `sound` of scripts.
 fn sound(world: &Shared) -> KMap {
@@ -1662,6 +1757,9 @@ pub(crate) fn prelude(
         Ok(shared.borrow().outside.allowed.contains(name).into())
     });
     prelude.insert("asks", asks);
+
+    prelude.insert("speech", speech(world));
+    prelude.insert("mind", mind(world));
 
     let blocks = KMap::with_type("blocks");
     let shared = world.clone();

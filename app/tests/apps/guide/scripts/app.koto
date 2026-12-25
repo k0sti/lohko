@@ -1,0 +1,11 @@
+export on_start = |me, msg|
+  me.fill {box: (16, 0.5, 14), at: (0, 0, 0)}, 'quay'
+  me.fill {box: (2, 0.5, 8), at: (-5, 0, -11)}, 'plank'
+
+export on_join = |me, msg|
+  me.make 'person', {name: 'person{msg.person}', 'node.place': (2 * msg.person - 5, 0.25, 3), 'input.person': msg.person}
+
+export on_leave = |me, msg|
+  person = me.find 'person{msg.person}'
+  if person
+    person.remove()

@@ -18,12 +18,16 @@ use crate::{
     host::World,
     input,
     place::Frame,
+    talk::voice_of,
     tree::{Id, Tree},
     value::Value,
 };
 
 /// Between two times that a host listens. The oldest give way.
 pub(crate) const MOST_SHOTS: usize = 256;
+/// Beside the numbers of nodes with a sound: what is said, and the voices of people.
+const SPEECH: u64 = 1 << 63;
+const VOICES: u64 = 3 << 62;
 /// Metres a second. What is faster was put elsewhere.
 const FASTEST: f64 = 200.0;
 
@@ -54,7 +58,7 @@ impl Sounds {
             ("sound.file", Some(file)) if !self.files.contains_key(file) => {
                 Err(format!("there is no sound `{file}`"))
             }
-            ("sound.group", Some(group)) if self.group(group).is_none() => {
+            ("sound.group" | "voice.group", Some(group)) if self.group(group).is_none() => {
                 Err(format!("there is no group `{group}` in sounds/groups.toml"))
             }
             _ => Ok(()),
@@ -400,6 +404,50 @@ impl Hearing {
             // One that has begun again is another one.
             let key = u64::from(id.0) << 32 | (track.first & 0xffff_ffff);
             scene.voices.push((key, voice));
+        }
+        for (id, speaking) in &world.talk.speaking {
+            let Some(speech) = world.talk.sounds.get(&speaking.number) else {
+                continue;
+            };
+            let (frame, speed) = follow(*id);
+            let voice = Voice {
+                sound: speech.sound.clone(),
+                repeat: false,
+                from: now.saturating_sub(speaking.first) as f64 / STEPS_A_SECOND,
+                volume: number(tree, *id, "sound.volume") as f32,
+                pitch: 1.0,
+                place: near(frame.at),
+                speed,
+                near: number(tree, *id, "sound.near") as f32,
+                far: number(tree, *id, "sound.far") as f32,
+                cone: None,
+                flat: flag(tree, *id, "sound.flat"),
+                group: group(text(tree, *id, "sound.group")),
+            };
+            scene.voices.push((SPEECH | speaking.number, voice));
+        }
+        if !world.talk.voices.is_empty() {
+            for id in tree.ids() {
+                let sound = voice_of(tree, id).and_then(|p| world.talk.voices.get(&p));
+                let Some(sound) = sound else { continue };
+                let (frame, speed) = follow(id);
+                let wide = tree.get(id, "voice.cone").and_then(Value::number);
+                let voice = Voice {
+                    sound: sound.clone(),
+                    repeat: false,
+                    from: 0.0,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    place: near(frame.at),
+                    speed,
+                    near: number(tree, id, "voice.near") as f32,
+                    far: number(tree, id, "voice.far") as f32,
+                    cone: wide.map(|wide| (toward(frame.ahead()), wide as f32)),
+                    flat: flag(tree, id, "voice.flat"),
+                    group: group(text(tree, id, "voice.group")),
+                };
+                scene.voices.push((VOICES | u64::from(id.0), voice));
+            }
         }
         scene.shots = shots
             .into_iter()

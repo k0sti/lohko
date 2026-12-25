@@ -2,11 +2,16 @@
 
 use std::path::PathBuf;
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use atom_app::{
-    App, Door, Guest, Hearing, Line, Package, Seats, Session, Value, open_files, read_link,
+    Answer, App, Door, Errand, Guest, Hearing, Line, Package, Seats, Session, Value, Wish,
+    open_files, read_link,
 };
+use atom_sound::{Live, Sound};
 
 const CODE: &str = "come-in";
 
@@ -417,4 +422,194 @@ fn it_takes_little() {
     world.steps(600);
     println!("a second: {} bytes", world.bytes / 10);
     assert!(world.bytes / 10 < 10_000);
+}
+
+/// A harbour where the host and one guest are, and everything is allowed at both.
+fn harbour(guest_allows: &[&str]) -> World {
+    let mut world = open("guide", |_| {});
+    world.host.sit("keys", "Keyboard");
+    let app = world.app();
+    app.able(["say", "hear", "ask"]);
+    for name in ["voice", "speech", "mind"] {
+        app.allow(name, true);
+    }
+    world.guest("Aino");
+    let own = world.guests[0].session.app_mut().unwrap();
+    guest_allows.iter().for_each(|name| own.allow(name, true));
+    world.steps(2);
+    world
+}
+
+/// So many seconds of silence.
+fn wav(seconds: f64) -> Vec<u8> {
+    atom_sound::mono(16_000, &vec![0; (seconds * 16_000.0) as usize])
+}
+
+fn words(app: &App) -> String {
+    let tree = app.tree();
+    let robot = tree.find(tree.root().unwrap(), "robot").unwrap();
+    tree.get(robot, "words").unwrap().text().unwrap().to_owned()
+}
+
+fn talk(world: &mut World, person: i64) {
+    let app = world.app();
+    let robot = app
+        .tree()
+        .find(app.tree().root().unwrap(), "robot")
+        .unwrap();
+    app.post(robot, "talk", [("person".into(), person.into())]);
+    world.steps(3);
+}
+
+/// What the host is asked for after all have heard of it.
+fn wanted(world: &mut World) -> Vec<Errand> {
+    let mut all = world.host.errands();
+    world.steps(2);
+    all.append(&mut world.host.errands());
+    all
+}
+
+#[test]
+fn a_guest_is_heard_only_as_they_allow() {
+    let mut world = harbour(&["speech"]);
+    talk(&mut world, 2);
+    assert!(wanted(&mut world).is_empty());
+    let errands = world.guests[0].session.errands();
+    let [Errand::Listen(number, 2)] = errands[..] else {
+        panic!("{errands:?}");
+    };
+    world.guests[0].session.listened(number, Ok(wav(1.0)));
+    world.steps(2);
+    let errands = world.host.errands();
+    let [Errand::Transcribe(same, bytes)] = &errands[..] else {
+        panic!("{errands:?}");
+    };
+    assert_eq!((*same, bytes.len()), (number, wav(1.0).len()));
+    // What was not asked for is nothing.
+    world.guests[0].session.listened(number, Ok(wav(1.0)));
+    world.steps(2);
+    assert!(world.host.errands().is_empty());
+    let heard = Answer::Heard {
+        text: "Hello".into(),
+        language: None,
+    };
+    world.host.answer(number, heard);
+    world.steps(2);
+    assert_eq!(words(world.app()), "I am thinking …");
+
+    let mut world = harbour(&[]);
+    talk(&mut world, 2);
+    let errands = wanted(&mut world);
+    assert!(matches!(errands[..], [Errand::Wish(_, Wish::Say { .. })]));
+    assert!(world.guests[0].session.errands().is_empty());
+    assert!(words(world.app()).contains("did not hear"));
+}
+
+#[test]
+fn the_host_is_listened_to_at_the_host() {
+    let mut world = harbour(&["speech"]);
+    talk(&mut world, 1);
+    let errands = world.host.errands();
+    assert!(matches!(errands[..], [Errand::Listen(_, 1)]), "{errands:?}");
+    assert!(world.guests[0].session.errands().is_empty());
+}
+
+#[test]
+fn what_is_said_reaches_all_and_those_who_come_later() {
+    let mut world = harbour(&[]);
+    talk(&mut world, 9);
+    let errands = wanted(&mut world);
+    let [Errand::Wish(number, Wish::Say { text, .. })] = &errands[..] else {
+        panic!("{errands:?}");
+    };
+    assert!(text.contains("did not hear"));
+    world.host.answer(*number, Answer::Said(wav(2.0).into()));
+    world.steps(3);
+    world.guest("Eino");
+    let voices = |session: &mut Session| {
+        let app = session.app_mut().unwrap();
+        Hearing::default().listen(app, None).voices.len()
+    };
+    assert_eq!(voices(&mut world.host), 1);
+    for far in &mut world.guests {
+        assert_eq!(voices(&mut far.session), 1);
+        assert_eq!(far.session.app().unwrap().speaking().len(), 1);
+    }
+    // It ends for all, though nobody says so.
+    world.steps(120);
+    assert_eq!(voices(&mut world.host), 0);
+    assert!(
+        world
+            .guests
+            .iter_mut()
+            .all(|far| voices(&mut far.session) == 0)
+    );
+}
+
+#[test]
+fn a_broken_speech_is_only_not_said() {
+    let mut world = harbour(&[]);
+    for bytes in [&b"RIFF"[..], b"", b"<html>"] {
+        talk(&mut world, 9);
+        let errands = wanted(&mut world);
+        let [Errand::Wish(number, _)] = errands[..] else {
+            panic!("{errands:?}");
+        };
+        world.host.answer(number, Answer::Said(bytes.into()));
+        world.steps(2);
+        assert!(world.app().speaking().is_empty());
+    }
+}
+
+#[test]
+fn one_sees_who_speaks_and_hears_them_from_their_mouth() {
+    let mut world = harbour(&["voice"]);
+    let loud = |app: &App, person: i64| {
+        let tree = app.tree();
+        let root = tree.root().unwrap();
+        let person = tree.find(root, &format!("person{person}")).unwrap();
+        let mouth = tree.find(person, "mouth").unwrap();
+        tree.get(mouth, "voice.loudness").and_then(Value::number)
+    };
+    world.guests[0].session.loud(0.6);
+    world.steps(3);
+    assert_eq!(loud(world.app(), 2), Some(0.5));
+    assert_eq!(loud(world.app(), 1), None);
+    assert_eq!(loud(world.guests[0].session.app().unwrap(), 2), Some(0.5));
+    world.guests[0].session.loud(0.01);
+    world.steps(3);
+    assert_eq!(loud(world.app(), 2), None);
+
+    // Their voice comes from where they are, at 1 as at 2.
+    let live = Arc::new(Sound::live(48_000, Live::new(48_000)));
+    world.app().voice(2, Some(live.clone()));
+    let app = world.app();
+    let scene = Hearing::default().listen(app, None);
+    assert_eq!(scene.voices.len(), 1);
+    assert_eq!((scene.voices[0].1.near, scene.voices[0].1.far), (2.0, 40.0));
+    // One stands two metres to the right of the other.
+    let at = scene.voices[0].1.place[0];
+    assert!((f64::from(at) - 2.0).abs() < 0.01, "{at}");
+    world.app().voice(2, None);
+    let app = world.app();
+    assert!(Hearing::default().listen(app, None).voices.is_empty());
+}
+
+#[test]
+fn only_those_who_allow_voice_come_to_the_room() {
+    for (allows, comes) in [(&["voice"][..], true), (&[], false)] {
+        let mut world = harbour(allows);
+        assert!(world.guests[0].session.as_guest().unwrap().enter());
+        world.steps(2);
+        let errands = world.host.errands();
+        let [Errand::Enter(link, 2)] = errands[..] else {
+            panic!("{errands:?}");
+        };
+        let (host, _) = world.host.as_host().unwrap();
+        host.room(link, "ws://127.0.0.1:1", "a.b.c");
+        world.steps(2);
+        let errands = world.guests[0].session.errands();
+        let came = matches!(&errands[..], [Errand::Room { token, .. }] if token == "a.b.c");
+        assert_eq!(came, comes, "{errands:?}");
+    }
 }

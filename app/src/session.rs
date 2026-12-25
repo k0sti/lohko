@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Act, App, Clip, Files, Guest, Host, How, Id, Key, Look, Picture, Point, Seats, screen::Screen,
+    Act, Answer, App, Clip, Files, Guest, Host, How, Id, Key, Look, Picture, Point, Seats, Wish,
+    screen::Screen, talk::step_of,
 };
 
 const STEP: f64 = 1.0 / 60.0;
@@ -21,6 +22,24 @@ pub struct Session {
     felt: BTreeMap<i64, (String, BTreeMap<String, f64>)>,
     /// The camera through which the world is pressed now.
     held: Option<Id>,
+    errands: Vec<Errand>,
+    /// How loud the first person speaks, as the app knows it.
+    level: f64,
+}
+
+/// What an app wants of the machine that it is on. Each with a number needs an answer.
+#[derive(Clone, Debug)]
+pub enum Errand {
+    /// With files, speech or a language model. For `answer`.
+    Wish(u64, Wish),
+    /// Turn the microphone on, until this person has said something. For `listened`.
+    Listen(u64, i64),
+    /// Write down what is said in this WAV file. For `answer`.
+    Transcribe(u64, Vec<u8>),
+    /// A guest wants to go to the room where voices are. For `Host::room`.
+    Enter(u32, i64),
+    /// This guest can go to that room.
+    Room { address: String, token: String },
 }
 
 enum Side {
@@ -48,6 +67,70 @@ impl Session {
             screen: Screen::default(),
             felt: BTreeMap::new(),
             held: None,
+            errands: Vec::new(),
+            level: 0.0,
+        }
+    }
+
+    /// What is to be done here since the last time.
+    pub fn errands(&mut self) -> Vec<Errand> {
+        let mut all = std::mem::take(&mut self.errands);
+        match &mut self.side {
+            Side::Own(app, seats, role) => {
+                for (number, wish) in app.take_wishes() {
+                    let Wish::Hear { person } = wish else {
+                        all.push(Errand::Wish(number, wish));
+                        continue;
+                    };
+                    let far = match role {
+                        Role::Host(host) => host.listen(number, person),
+                        Role::Alone => false,
+                    };
+                    // One without a device is there only in tests.
+                    if seats.people().any(|p| p == person) {
+                        all.push(Errand::Listen(number, person));
+                    } else if !far {
+                        let why = "there is no such person";
+                        app.answer(number, Answer::Refused(why.into()));
+                    }
+                }
+                if let Role::Host(host) = role {
+                    all.append(&mut host.errands);
+                }
+            }
+            Side::Guest(guest) => all.append(&mut guest.errands),
+        }
+        all
+    }
+
+    pub fn answer(&mut self, number: u64, answer: Answer) {
+        if let Side::Own(app, ..) = &mut self.side {
+            app.answer(number, answer);
+        }
+    }
+
+    /// What the microphone has heard of someone, as a WAV file, or why it has not.
+    pub fn listened(&mut self, number: u64, sound: Result<Vec<u8>, String>) {
+        match &mut self.side {
+            Side::Own(app, ..) => match sound {
+                Ok(sound) => self.errands.push(Errand::Transcribe(number, sound)),
+                Err(why) => app.answer(number, Answer::Refused(why)),
+            },
+            Side::Guest(guest) => guest.listened(number, sound),
+        }
+    }
+
+    /// Someone here speaks so loud, 0 to 1.
+    pub fn loud(&mut self, level: f64) {
+        let person = self.first();
+        let level = step_of(level);
+        if self.level == level {
+            return;
+        }
+        self.level = level;
+        match &mut self.side {
+            Side::Own(app, ..) => app.loud(person, level),
+            Side::Guest(guest) => guest.loud(person, level),
         }
     }
 
@@ -83,7 +166,7 @@ impl Session {
     }
 
     /// The first of the people here, who has the keys and the mouse.
-    fn first(&self) -> i64 {
+    pub fn first(&self) -> i64 {
         let first = match &self.side {
             Side::Own(_, seats, _) => seats.people().next(),
             Side::Guest(guest) => guest.people().min(),

@@ -10,7 +10,7 @@ use koto::{
     runtime::{Result as Koto, allow, left},
 };
 
-use crate::{App, Fault, Package, acts::Act, host, outside::Paper, tree::Id, value::Value};
+use crate::{App, Fault, Package, acts::Act, host, outside::Others, tree::Id, value::Value};
 
 /// Instructions for one test, besides those of the app.
 const MOST: u64 = 4_000_000_000;
@@ -25,7 +25,7 @@ pub struct Played {
 
 #[derive(Clone, KotoCopy, KotoType)]
 #[koto(type_name = "App")]
-struct Play(Rc<RefCell<App>>, Rc<RefCell<Paper>>);
+struct Play(Rc<RefCell<App>>, Rc<RefCell<Others>>);
 
 fn whole(args: &[KValue], at: usize, of: &str) -> Koto<i64> {
     match args.get(at) {
@@ -149,14 +149,52 @@ impl Play {
         let path = text(args, 0, "the path of a file")?;
         if args.len() > 1 {
             let new = text(args, 1, "a text")?;
-            self.1.borrow_mut().0.insert(path, new);
+            self.1.borrow_mut().docs.0.insert(path, new);
             return Ok(KValue::Null);
         }
-        let paper = self.1.borrow();
-        Ok(paper
+        let others = self.1.borrow();
+        Ok(others
+            .docs
             .0
             .get(&path)
             .map_or(KValue::Null, |t| t.as_str().into()))
+    }
+
+    /// A person says something, to whoever listens to them now or next.
+    #[koto_method]
+    fn speak(&self, args: &[KValue]) -> Koto<KValue> {
+        let spoken = (whole(args, 0, "a person")?, text(args, 1, "what they say")?);
+        self.1.borrow_mut().spoken.push(spoken);
+        self.steps(2.0);
+        Ok(KValue::Null)
+    }
+
+    /// What the language model will answer, and what it sends, as {point_to: 'Pier'}.
+    #[koto_method]
+    fn think(&self, args: &[KValue]) -> Koto<KValue> {
+        let answer = text(args, 0, "an answer")?;
+        let sends = match args.get(1).map(host::from_koto).transpose()? {
+            None => Vec::new(),
+            Some(Value::Map(map)) => {
+                let each = map
+                    .iter()
+                    .map(|(k, v)| Some((k.clone(), v.text()?.to_owned())));
+                each.collect::<Option<_>>()
+                    .ok_or("each message has a text")?
+            }
+            Some(_) => return runtime_error!("messages are a map, as {{point_to: 'Pier'}}"),
+        };
+        self.1.borrow_mut().thought.push((answer, sends));
+        self.steps(2.0);
+        Ok(KValue::Null)
+    }
+
+    /// All that was said aloud since this was last asked.
+    #[koto_method]
+    fn said(&self) -> KValue {
+        let said = std::mem::take(&mut self.1.borrow_mut().said);
+        let all: Vec<KValue> = said.iter().map(|text| text.as_str().into()).collect();
+        KValue::Tuple(all.into())
     }
 
     /// So many steps of 1/60 s, or one.
@@ -226,6 +264,7 @@ impl Play {
                 // Nodes that the test holds are of this world.
                 let mut app = self.0.borrow_mut();
                 app.become_of(new);
+                app.able(["say", "hear", "ask"]);
                 Ok(KValue::Null)
             }
             Err(faults) => {
@@ -263,7 +302,8 @@ pub fn play(
             keys.filter(|k| k.starts_with("test_")).collect::<Vec<_>>()
         };
         for test in names {
-            let app = App::start(package.clone(), chance)?;
+            let mut app = App::start(package.clone(), chance)?;
+            app.able(["say", "hear", "ask"]);
             let (mut vm, package) = (vm(&app), app.package().clone());
             let app = Play(Rc::new(RefCell::new(app)), Rc::default());
             allow(MOST);

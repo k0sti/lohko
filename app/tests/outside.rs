@@ -141,3 +141,12 @@ fn scripts_can_ask_only_for_what_app_toml_names() {
     assert!(go("Lists/../b").0.contains("not a path"));
     assert!(go("Lists/a").1.contains("has not allowed `Lists`"));
 }
+
+#[test]
+fn the_guide_robot_plays_its_tests() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/guide");
+    let all = play(&open_folder(folder.as_ref()).unwrap(), 1, &mut |_| {}).unwrap();
+    let wrong: Vec<_> = all.iter().filter_map(|t| t.wrong.as_ref()).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(all.len(), 7);
+}

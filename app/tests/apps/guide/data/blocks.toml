@@ -1,0 +1,7 @@
+[quay]
+size = 16
+material = "stone"
+
+[plank]
+size = 16
+material = "wood"

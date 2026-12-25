@@ -1,0 +1,19 @@
+[right]
+hint = "Walk left or right"
+kind = "axis"
+keys = ["KeyA", "KeyD"]
+pad = "left-stick-x"
+touch = "stick"
+
+[ahead]
+hint = "Walk back or ahead"
+kind = "axis"
+keys = ["KeyS", "KeyW"]
+pad = "left-stick-y"
+touch = "stick-y"
+
+[talk]
+hint = "Talk to the robot"
+keys = ["KeyT"]
+pad = "south"
+touch = "button"

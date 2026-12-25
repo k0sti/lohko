@@ -1,0 +1,67 @@
+words = |app| app.root().find('robot').get 'words'
+arm = |app| app.root().find('robot').find('arm').get 'node.turn'
+
+talk = |app|
+  app.press 1, 'talk'
+  app.wait 0.1
+
+export test_it_works_when_nothing_is_allowed = |app|
+  app.join 1
+  talk app
+  assert words(app).contains 'Good day'
+  app.wait 1
+  assert_eq app.said(), ()
+
+export test_it_hears_thinks_and_answers = |app|
+  app.allow 'speech'
+  app.allow 'mind'
+  app.join 1
+  before = arm app
+  talk app
+  assert words(app).contains 'listening'
+  app.speak 1, 'Where can I get coffee?'
+  assert words(app).contains 'thinking'
+  app.think 'In the cafe, on the right.', {point_to: 'cafe'}
+  assert_eq words(app), 'In the cafe, on the right.'
+  assert_eq app.said(), ('In the cafe, on the right.',)
+  assert arm(app) != before
+
+export test_a_model_can_send_only_what_it_may = |app|
+  app.allow 'speech'
+  app.allow 'mind'
+  app.join 1
+  talk app
+  app.speak 1, 'Hello'
+  app.think 'Hello.', {talk: 'pier', point_to: 'the moon'}
+  assert_eq words(app), 'Hello.'
+
+export test_it_has_words_of_its_own_without_a_model = |app|
+  app.allow 'speech'
+  app.join 1
+  talk app
+  app.speak 1, 'Where is the Pier?'
+  assert_eq app.said(), ('That is the pier, on the left.',)
+
+export test_it_gives_up_when_nobody_says_anything = |app|
+  app.allow 'speech'
+  app.join 1
+  talk app
+  app.wait 61
+  assert words(app).contains 'did not hear'
+
+export test_it_does_not_wait_for_ever_for_an_answer = |app|
+  app.allow 'speech'
+  app.allow 'mind'
+  app.join 1
+  talk app
+  app.speak 1, 'Hello'
+  app.wait 31
+  assert words(app).contains 'can not think'
+
+export test_it_can_be_saved_while_it_listens = |app|
+  app.allow 'speech'
+  app.join 1
+  talk app
+  app.reopen()
+  app.wait 1
+  assert not words(app).contains 'listening'

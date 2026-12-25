@@ -480,6 +480,8 @@ impl App {
             && rests
             && !world.input.awake()
             && !world.sounding()
+            && !world.waits()
+            && !world.talk.awake()
             && world.acts.is_empty()
             && world.queue.is_empty()
             && world.later.is_empty())
@@ -556,6 +558,8 @@ impl App {
             let with = [("file", file.as_str().into())];
             world.queue.push_back(from_engine(id, "sound_ended", with));
         }
+        world.give_up();
+        world.talks();
         follow::link(world, self.followers.iter());
         let mut behind = BTreeSet::new();
         for message in &mut world.queue {
@@ -770,6 +774,7 @@ impl App {
                 Change::Gone { id, .. } => {
                     self.followers.remove(id);
                     world.tracks.remove(id);
+                    world.talk.forget(*id);
                     heard.remove(id);
                     world.fields.remove(id);
                     world.watches.retain(|(of, _, by)| of != id && by != id);

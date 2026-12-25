@@ -52,6 +52,8 @@ pub struct Manifest {
     /// Folders of the person that it wants to read, and to write. Nothing gives them yet.
     pub reads: Vec<String>,
     pub writes: Vec<String>,
+    /// What else it asks for, as `voice`, and why. The person reads it.
+    pub reasons: BTreeMap<String, String>,
     /// Heavy parts of the engine that it uses.
     pub modules: Vec<String>,
 }
@@ -431,7 +433,9 @@ pub(crate) fn id_of(text: &str) -> Option<String> {
 }
 
 /// Heavy parts of the engine. Only apps that name them get them.
-const MODULES: [&str; 1] = ["cars"];
+const MODULES: [&str; 4] = ["cars", "voice", "speech", "mind"];
+/// Those that reach beyond the app. The person has to allow them.
+const REACHING: [&str; 3] = ["voice", "speech", "mind"];
 
 type Table<'a> = DeTable<'a>;
 
@@ -473,6 +477,7 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
         uses: reader.texts(&table, "uses"),
         reads: Vec::new(),
         writes: Vec::new(),
+        reasons: BTreeMap::new(),
         modules: reader.texts(&table, "modules"),
     };
     if let Some(value) = table.get("people") {
@@ -497,9 +502,22 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
     }
     if let Some(asks) = table.get("asks") {
         if let Some(inner) = asks.get_ref().as_table() {
-            reader.only(inner, &["read", "write"], "asks.");
+            reader.only(
+                inner,
+                &["read", "write", "voice", "speech", "mind"],
+                "asks.",
+            );
             all.reads = reader.texts(inner, "read");
             all.writes = reader.texts(inner, "write");
+            for name in REACHING.into_iter().filter(|n| inner.contains_key(*n)) {
+                if !all.has(name) {
+                    let text = format!("`{name}` is not in `modules`");
+                    reader.at(&inner[name], &text);
+                }
+                let why = reader.text(inner, name, false).unwrap_or_default();
+                all.reasons
+                    .insert(name.into(), why.chars().take(200).collect());
+            }
             let odd = |path: &String| !is_path(path);
             for path in all.reads.iter().chain(&all.writes).filter(|p| odd(p)) {
                 reader.at(asks, &format!("`{path}` is not the path of a folder"));
@@ -507,6 +525,11 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
         } else {
             reader.at(asks, "`asks` is a table with `read` and `write`");
         }
+    }
+    let silent = |n: &&str| all.has(n) && all.reasons.get(*n).is_none_or(String::is_empty);
+    for name in REACHING.into_iter().filter(silent) {
+        let text = format!("`{name}` needs a reason in `[asks]`, which the person reads");
+        reader.at(&table["modules"], &text);
     }
     Ok(all)
 }

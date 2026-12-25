@@ -1,0 +1,49 @@
+# What someone says to it goes to a language model, and the answer is said aloud.
+# Each part may be missing: then the robot has only its own few words.
+about = 'You are a guide robot in a small harbour. There is a pier and a cafe. Answer in one or two short sentences.'
+places = {pier: 'the pier, on the left', cafe: 'the cafe, on the right'}
+
+# It is always written, and heard by those who are near if there is speech.
+tell = |me, text|
+  me.set 'words', text
+  me.say text
+
+export on_talk = |me, msg|
+  if me.get 'listens'
+    return
+  if speech.can_hear()
+    me.set 'listens', true
+    me.set 'words', 'I am listening …'
+    speech.hear msg.person
+  else
+    tell me, 'Good day. The pier is on the left and the cafe on the right.'
+
+# Finds a place in what was said, and points at it.
+point = |me, text|
+  for name, where in places
+    if text.to_lowercase().contains name
+      me.find('arm').aim me.root().find name
+      return where
+  null
+
+export on_heard = |me, msg|
+  me.set 'listens', false
+  if mind.can_ask()
+    me.set 'words', 'I am thinking …'
+    return mind.ask msg.text, {about: about, may: {point_to: 'Points at a place: pier or cafe'}, keep: 'talk'}
+  where = point me, msg.text
+  tell me, if where then 'That is {where}.' else 'I heard you, but I only know the pier and the cafe.'
+
+export on_unheard = |me, msg|
+  me.set 'listens', false
+  tell me, 'I did not hear you. The pier is on the left and the cafe on the right.'
+
+# What a model says is only text. It does nothing until this script does it.
+export on_answered = |me, msg|
+  if msg.text != ''
+    tell me, msg.text
+
+# The one thing that it may ask for. The script checks it, as it comes from outside.
+export on_point_to = |me, msg| point me, msg.name
+
+export on_unanswered = |me, msg| tell me, 'I can not think of an answer now.'
