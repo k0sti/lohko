@@ -48,6 +48,16 @@ export help = |app| throw 'nobody calls it'",
 }
 
 #[test]
+fn a_test_waits_a_day_at_once_while_nothing_happens() {
+    let all = played(
+        "export test_a = |app|
+  for _ in 0..24
+    app.wait 3600",
+    );
+    assert_eq!(all, [None]);
+}
+
+#[test]
 fn each_test_gets_a_new_app_and_enough_time() {
     let all = played(
         "export test_a = |app|

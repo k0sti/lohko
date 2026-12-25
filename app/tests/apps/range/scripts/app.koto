@@ -19,3 +19,5 @@ export on_near = |me, msg|
 
 export on_crate = |me, msg| me.make 'crate', {name: 'crate', 'node.place': msg.at}
 export on_hole = |me, msg| me.dig {box: (1, 0.5, 1), at: msg.at}
+
+export on_has = |me, msg| me.set 'has.{msg.item}', msg.count

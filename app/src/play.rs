@@ -59,8 +59,12 @@ impl Play {
 
     fn steps(&self, count: f64) {
         self.with(|app| {
-            for _ in 0..count.clamp(0.0, LONGEST) as u64 {
+            let mut left = count.clamp(0.0, LONGEST) as u64;
+            while left > 0 {
+                // Waiting for work to be done takes no time where nothing else happens.
+                left -= app.doze(left - 1);
                 app.step();
+                left -= 1;
             }
         });
     }
@@ -95,11 +99,12 @@ impl Play {
         let person = whole(args, 0, "a person")?;
         let action = text(args, 1, "an action")?;
         let ways = match args.get(2) {
-            Some(KValue::Bool(down)) => vec![*down],
-            _ => vec![true, false],
+            Some(KValue::Bool(down)) => vec![*down as u8 as f64],
+            Some(KValue::Number(far)) => vec![f64::from(far).clamp(-1.0, 1.0)],
+            _ => vec![1.0, 0.0],
         };
-        for down in ways {
-            self.with(|app| app.press(person, &action, down));
+        for far in ways {
+            self.with(|app| app.lean(person, &action, far));
             self.steps(1.0);
         }
         Ok(KValue::Null)

@@ -313,9 +313,14 @@ impl App {
 
     /// A person presses an action or lets it go, by whatever the host shows for it.
     pub fn press(&mut self, person: i64, action: &str, down: bool) {
+        self.lean(person, action, down as u8 as f64);
+    }
+
+    /// As `press`, for an axis: how far, from -1 to 1.
+    pub fn lean(&mut self, person: i64, action: &str, far: f64) {
         let input = &mut self.world_mut().input;
         if let Some(id) = input.screen(person) {
-            input.feel(id, action, down as u8 as f64);
+            input.feel(id, action, far);
         }
     }
 

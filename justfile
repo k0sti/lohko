@@ -32,6 +32,10 @@ test-app: build-app
     cargo build --release -p atom-app
     cd web && bun install --frozen-lockfile && bun run test:app
 
+# Play the tests of the apps in Kota, and check that the engine has nothing of theirs
+test-apps FOLDER="~/kota/personal/atom/Apps":
+    ATOM_APPS="$(realpath {{FOLDER}})" cargo test --release -p atom-app --test apps
+
 # Build the WebGL2 demo into web/pkg
 build-web:
     cargo build --release -p atom-demo --lib --target wasm32-unknown-unknown

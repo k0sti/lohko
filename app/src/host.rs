@@ -684,6 +684,29 @@ impl Node {
         Ok(first.map_or(KValue::Null, |v| to_koto(&self.world, &v)))
     }
 
+    /// All properties of one of the app's own components, by what follows the dot: `me.all 'item'`.
+    #[koto_method]
+    fn all(&self, args: &[KValue]) -> Koto<KValue> {
+        let name = text(args, 0, "the first part of a name")?;
+        let start = format!("{}.", name.trim_end_matches('.'));
+        let world = self.world.borrow();
+        world.get(self.id, &format!("{start}x")).or_else(|why| {
+            // One of the engine has no property `x`, but may have others.
+            if world.tree.has(self.id) {
+                Ok(None)
+            } else {
+                Err(why)
+            }
+        })?;
+        let all = KMap::new();
+        let own = world.tree.properties(self.id);
+        for (name, value) in own.filter_map(|(n, v)| Some((n.strip_prefix(&start)?, v))) {
+            charge(1 + value.size())?;
+            all.insert(name, to_koto(&self.world, value));
+        }
+        Ok(all.into())
+    }
+
     #[koto_method]
     fn set(&self, args: &[KValue]) -> Koto<KValue> {
         let name = text(args, 0, "the name of a property")?;

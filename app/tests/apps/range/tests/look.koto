@@ -67,3 +67,13 @@ export test_the_same_after_a_save = |app|
 export test_a_wrong_ray_is_refused = |app|
   why = app.send app.root(), 'look', {start: (0, 0, 0), along: (0, 0, 0), far: 1, without: null}
   assert why.contains 'a direction'
+
+export test_a_node_gives_all_of_one_kind_of_its_properties = |app|
+  root = app.root()
+  assert_eq root.all('has'), {}
+  app.send root, 'has', {item: 'apple', count: 2}
+  app.send root, 'has', {item: 'pear', count: 3}
+  assert_eq root.all('has'), {apple: 2, pear: 3}
+  # What is taken away is not there any more.
+  app.send root, 'has', {item: 'apple', count: null}
+  assert_eq root.all('has'), {pear: 3}

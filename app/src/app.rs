@@ -446,6 +446,22 @@ impl App {
         self.world.borrow_mut().queue.push_back(message);
     }
 
+    /// Goes ahead, at most so many steps, to just before one in which there is something to do.
+    /// Gives how many steps that was. Nothing would have happened in them.
+    pub fn doze(&mut self, most: u64) -> u64 {
+        let later = std::mem::take(&mut self.world.borrow_mut().later);
+        let awake = self.awake();
+        let mut world = self.world.borrow_mut();
+        world.later = later;
+        if awake {
+            return 0;
+        }
+        let next = world.later.iter().map(|(at, _)| *at).min();
+        let free = next.map_or(most, |at| at.saturating_sub(world.now + 1).min(most));
+        world.now += free;
+        free
+    }
+
     /// Is there anything to do without someone pressing something? If not, no step is needed.
     pub fn awake(&self) -> bool {
         let world = self.world.borrow();
