@@ -160,7 +160,8 @@ try {
   await page.close();
 
   if (livekit) {
-    const host = Bun.spawn([join(release, "atom-host"), guide, "127.0.0.1:0", "--invitation", "come-in", "--allow", "voice", "--services", settings], { stdout: "pipe", stderr: "inherit" });
+    const start = (port: string) => Bun.spawn([join(release, "atom-host"), guide, `127.0.0.1:${port}`, "--invitation", "come-in", "--allow", "voice", "--services", settings], { stdout: "pipe", stderr: "inherit" });
+    let host = start("0");
     try {
       const { value } = await host.stdout.getReader().read();
       const link = /ws:\S+/.exec(new TextDecoder().decode(value))![0];
@@ -178,6 +179,13 @@ try {
       check(!await hears(ben, 2), "but doesn't hear it before allowing voices");
       await ben.getByRole("button", { name: "Allow voice" }).click();
       check(await hears(ben, 60), "then Ben hears Ann", await log(ben));
+      check(await hears(ann, 60), "and Ann hears Ben", await log(ann));
+      host.kill();
+      await host.exited;
+      await ann.waitForTimeout(3000);
+      check(!await hears(ann, 2), "nobody is heard when the host is gone");
+      host = start(new URL(link).port);
+      check(await hears(ben, 60), "Ben hears Ann again when it is back", await log(ben));
       check(await hears(ann, 60), "and Ann hears Ben", await log(ann));
       await ben.getByRole("button", { name: "Allow voice" }).click();
       await ann.waitForTimeout(2500);

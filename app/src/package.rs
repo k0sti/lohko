@@ -311,15 +311,12 @@ impl Package {
                     .keys()
                     .any(|name| name.starts_with("terrain."))
                 {
-                    let size = kind.properties.get("cells.size").and_then(Value::number);
-                    let text = if !self.manifest.has("terrain") {
-                        TERRAIN
-                    } else if size.and_then(land::halvings).is_none() {
-                        "`terrain` needs a `cells.size` of 0.125, 0.25, 0.5 or 1"
+                    let fits = if self.manifest.has("terrain") {
+                        land::fits(|name| kind.properties.get(name))
                     } else {
-                        ""
+                        Err(TERRAIN)
                     };
-                    if !text.is_empty() {
+                    if let Err(text) = fits {
                         faults.push(Fault::new(self.home(file), text));
                         continue;
                     }

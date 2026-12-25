@@ -84,6 +84,24 @@ pub(crate) fn is_land(tree: &Tree, id: Id) -> bool {
     tree.get(id, "terrain.seed").is_some()
 }
 
+/// What a column of chunks costs that a message asks about, in steps of its script. All that it
+/// asks about count, also those that are there already, so that every machine stops at the same.
+const COLUMN: usize = 100;
+
+/// Can a node with these properties have land?
+pub(crate) fn fits<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Result<(), &'static str> {
+    let size = get("cells.size").and_then(Value::number);
+    if size.and_then(halvings).is_none() {
+        return Err("`terrain` needs a `cells.size` of 0.125, 0.25, 0.5 or 1");
+    }
+    let turn = get("node.turn").and_then(Value::three).unwrap_or_default();
+    let scale = get("node.scale").and_then(Value::number).unwrap_or(1.0);
+    if turn != [0.0; 3] || scale != 1.0 {
+        return Err("a node with `terrain` has no `node.turn` and no `node.scale`");
+    }
+    Ok(())
+}
+
 /// What makes one land another: its seed, and which place of it is at the node.
 type Which = (Option<Value>, Option<Value>);
 
@@ -213,6 +231,18 @@ impl Lay {
             .collect()
     }
 
+    /// The columns of chunks over and under a box, in metres from the node.
+    pub fn columns(&self, low: [f64; 3], high: [f64; 3]) -> Vec<[u32; 2]> {
+        let (origin, wide) = (self.origin(), self.wide());
+        let most = f64::from((1u32 << self.land.finest()) - 1);
+        let [from, to] = [low, high].map(|v| {
+            let at = (DVec3::from(v) + origin) / wide;
+            [at.x, at.z].map(|v| v.floor().clamp(0.0, most) as u32)
+        });
+        let side = |a: usize| from[a]..=to[a];
+        side(0).flat_map(|x| side(1).map(move |z| [x, z])).collect()
+    }
+
     /// The chunks whose surface can be another one after a change in a box, in voxels.
     pub fn around(&self, bounds: [Corner; 2]) -> Vec<[u32; 3]> {
         let [low, high] = self.metres(bounds);
@@ -245,12 +275,12 @@ impl Lay {
     }
 
     /// The first of the land that a ray meets, in metres from the node: how far, and which way it
-    /// looks. Also how many chunks were in the way.
+    /// looks. Also the columns of chunks that were looked at.
     pub fn ray(
         &mut self,
         (from, along, far): (DVec3, DVec3, f64),
         dug: &Dug,
-    ) -> (Option<(f64, DVec3)>, usize) {
+    ) -> (Option<(f64, DVec3)>, BTreeSet<[u32; 2]>) {
         let wide = self.wide();
         let start = (from + self.origin()) / wide;
         let most = i64::from(1u32 << self.land.finest());
@@ -263,7 +293,8 @@ impl Lay {
         let mut best: Option<(f64, DVec3)> = None;
         let mut tried = BTreeSet::new();
         let mut began = 0.0;
-        for steps in 1..=REACH {
+        let mut columns = BTreeSet::new();
+        for _ in 0..REACH {
             let next = |a: usize| {
                 if along[a].abs() < 1e-12 {
                     return f64::INFINITY;
@@ -288,7 +319,9 @@ impl Lay {
                 if !inside || !tried.insert(at) {
                     continue;
                 }
-                let Some(shape) = self.solid(at.map(|c| c as u32), dug) else {
+                let at = at.map(|c| c as u32);
+                columns.insert([at[0], at[2]]);
+                let Some(shape) = self.solid(at, dug) else {
                     continue;
                 };
                 let hit = rays
@@ -303,12 +336,12 @@ impl Lay {
                 }
             }
             if best.is_some_and(|(far, _)| far <= end * wide) || ends[a] * wide > far {
-                return (best, steps);
+                return (best, columns);
             }
             chunk[a] += if along[a] > 0.0 { 1 } else { -1 };
             began = end;
         }
-        (best, REACH)
+        (best, columns)
     }
 
     /// Cells in a box have changed.
@@ -383,6 +416,50 @@ impl World {
             origin: lay.origin,
         };
         Some(f(lay, &dug))
+    }
+
+    /// The steps that a script pays for what it asks about the land, if it has not asked in the same
+    /// message before.
+    pub fn asks(&self, id: Id, columns: impl IntoIterator<Item = [u32; 2]>) -> usize {
+        let Some(doing) = &self.doing else { return 0 };
+        let mut known = doing.columns.borrow_mut();
+        let new = columns.into_iter().filter(|c| known.insert((id, *c)));
+        new.count() * COLUMN
+    }
+
+    /// The same for a box, in metres from the node.
+    pub fn asks_in(&self, id: Id, low: [f64; 3], high: [f64; 3]) -> usize {
+        let columns = self.land(id, |lay, _| lay.columns(low, high));
+        self.asks(id, columns.unwrap_or_default())
+    }
+
+    /// Where something that is so tall can stand over a place that is in the ground or in a block:
+    /// the lower end of the first free cells, in metres from the node. None if it is not in one.
+    pub fn free_over(&self, id: Id, at: Corner, tall: f64) -> Option<f64> {
+        let level = self.land_level(id)?;
+        let grid = self.fields.get(&id).map(|f| &f.state.grid);
+        self.land(id, |lay, _| {
+            let mut is_full = |at: Corner| match grid.and_then(|g| g.get(at, 0)) {
+                None | Some(EMPTY) => lay.natural(at).is_some(),
+                Some(AIR) => false,
+                Some(number) => self.blocks.shown(number).is_some_and(|s| s.solid),
+            };
+            if !is_full(at) {
+                return None;
+            }
+            let size = 1 << level;
+            let needs = (tall * VOXELS / f64::from(size)).ceil().max(1.0) as i32;
+            let (x, z) = (at[0], at[2]);
+            let (mut y, mut free) = (at[1].div_euclid(size) * size, 0);
+            while free < needs {
+                y += size;
+                if y >= FAR {
+                    return None;
+                }
+                free = if is_full([x, y, z]) { 0 } else { free + 1 };
+            }
+            Some(f64::from(y - (needs - 1) * size) / VOXELS)
+        })?
     }
 
     /// The land that is drawn: there can be several, but only the first is seen.

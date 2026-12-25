@@ -661,6 +661,7 @@ impl App {
             refusal: None,
             asks: Vec::new(),
             focus: Vec::new(),
+            columns: RefCell::default(),
         });
         drop(world);
 

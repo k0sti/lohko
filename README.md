@@ -562,6 +562,8 @@ terrain has measured 80% slower then.
   grow only on the topmost ground.
 - Only apps can change the land, and at most 100,000 cells of it at once. Water does
   not flow: a hole beside the sea stays dry. An app shows one land, the first one.
+- A node with land can't be turned or scaled. If one above it is, the land is solid there, but is
+  drawn as if it were not.
 - A jungle takes several times as long to load as bare ground, as its trees are cells.
 - Changing what plants are grown from makes the whole world anew.
 - Rivers run at sea level only; valleys in higher land are dry. There are no
