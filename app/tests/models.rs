@@ -287,6 +287,30 @@ fn a_clip_goes_over_another_and_a_script_below_both() {
 }
 
 #[test]
+fn the_oldest_of_too_many_clips_gives_way() {
+    let mut model = "export make = |m| m.part 'leaf', (0, 0, 0), || 1\nexport clips =\n".to_owned();
+    for i in 0..40 {
+        model += &format!(
+            "  c{i}:\n    seconds: 1\n    leaf:\n      place: [[0, (0, 0, 0)], [1, (1, 0, 0)]]\n"
+        );
+    }
+    let script = "export on_start = |me, msg|\n  for i in 0..40\n    me.play 'c{i}', {blend: 9}";
+    let node = "[model]\nname = \"many\"\n[script]\nfile = \"scripts/app.koto\"";
+    let mut app = with(&[
+        ("models/many.koto", &model),
+        ("nodes/app.toml", node),
+        ("scripts/app.koto", script),
+    ])
+    .unwrap();
+    app.step();
+    let root = app.tree().root().unwrap();
+    let Value::List(list) = get(&app, root, "model.clips") else {
+        panic!("{:?}", app.take_log())
+    };
+    assert_eq!(list.len(), 32);
+}
+
+#[test]
 fn another_model_or_material_keeps_what_it_can() {
     let mut app = turret();
     let muzzle = part(&app, "muzzle");

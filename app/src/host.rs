@@ -29,6 +29,8 @@ use crate::{
 const MOST_NODES: usize = 100_000;
 const MOST_MESSAGES: usize = 100_000;
 const MOST_LINES: usize = 1000;
+/// That go on at once on a node. The oldest gives way.
+const MOST_CLIPS: usize = 32;
 const MOST_VALUES: usize = 100_000;
 const MOST_WATCHES: usize = 100_000;
 /// As `Value::size` counts it: for all properties, and for all messages that wait.
@@ -769,6 +771,9 @@ impl Node {
         }
         let mut playing = Playing::all(world.tree.get(self.id, "model.clips"));
         playing.retain(|p| p.name != name);
+        if playing.len() == MOST_CLIPS {
+            playing.remove(0);
+        }
         playing.push(Playing {
             name: name.to_owned(),
             by,
