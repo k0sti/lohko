@@ -412,10 +412,10 @@ mod tests {
             ..Material::default()
         };
         let all = Rc::new(Materials::new(BTreeMap::from([(
-            "stone".to_owned(),
+            "rough".to_owned(),
             stone,
         )])));
-        let mat = all.find("stone").unwrap();
+        let mat = all.find("rough").unwrap();
         (all, mat)
     }
 

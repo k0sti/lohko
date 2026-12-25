@@ -55,6 +55,7 @@ const COMMON: &[&str] = &[
     "lamp",
     "materials",
     "of",
+    "parts",
     "radio",
     "screen",
     "start",

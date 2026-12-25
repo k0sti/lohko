@@ -337,7 +337,7 @@ const DETAIL: f64 = 96.0;
 const SHARP: f64 = 720.0;
 /// Metres from an eye that sees 60 degrees up to which blocks have all details, and up to which they
 /// have voxels. One that sees less sees farther.
-const NEAR: f64 = 4.0;
+const NEAR: f64 = 6.0;
 const MIDDLE: f64 = 64.0;
 /// Milliseconds for each picture, to make details in.
 const MAKING: f64 = 4.0;

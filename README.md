@@ -53,6 +53,18 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   at. `app/src/grid.rs` is an octree that changes in place, which the engine's own doesn't.
   A material of `data/materials.toml` can fill cells without being a block, and `me.cell` tells
   the material at a place.
+- A block can be made of smaller blocks. With `size = [1, 2, 4, 8, 16]` a kind comes in all of
+  these sizes, and `parts` names eight blocks of half the size. `shapes` leaves eighths out, as a slab
+  or stairs, and `variants` gives blocks that differ a little; which one a place has follows from the
+  place, so a large area stays one cell. `me.dig {ball: 0.3, at, size: 4}` breaks blocks down to 4
+  voxels. Rules hold in every size, and `{ within = "empty", least = 4 }` asks if half of a cell or
+  more is empty. Size, shape and variant are states, for scripts, rules and saves. Each block has a
+  hash of 16 digits, `blocks.hash id, states`, and a rule can ask for its beginning:
+  `{ hash = "????????6" }` is all that is 16 voxels wide. `catalogue/` keeps the list, and
+  `app/tests/apps/masonry` shows it.
+- Near the eye, blocks have details of 0.8 cm. Each `pattern` of a material has a rule that
+  repeats itself in smaller and smaller cells, and `data/details.toml` can have others, which
+  `detail` names in a material or a block. `models/src/detail.rs` makes them. Models are as before.
 - With the module `terrain`, a node with `cells` and `terrain.seed` has a land under it, 4,194 km
   wide with the sea at height 0. `terrain.at` is the place of it at the node, and the other
   settings are those of the demo. The same five calls change it. Its cells keep only what was
