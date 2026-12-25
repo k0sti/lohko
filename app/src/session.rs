@@ -157,7 +157,8 @@ impl Session {
                 None => return,
             },
         };
-        let world = !app.things(0.0, 0.0).is_empty();
+        let land = app.world().first_land().is_some();
+        let world = land || !app.things(0.0, 0.0).is_empty();
         self.screen.lay(app, size, 1.0, world, &|_| None);
     }
 

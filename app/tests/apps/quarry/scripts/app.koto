@@ -1,0 +1,28 @@
+from ground import height
+
+export on_start = |me, msg|
+  me.find('eye').set 'node.place', (0, height(0, 0) + 5, 8)
+
+export on_join = |me, msg|
+  x = 3 * msg.person - 6
+  me.make 'digger', {name: 'digger{msg.person}', 'node.place': (x, height(x, 0), 0), 'input.person': msg.person}
+
+export on_leave = |me, msg|
+  digger = me.find 'digger{msg.person}'
+  if digger
+    digger.remove()
+
+export on_dig = |me, msg|
+  gone = me.dig {ball: 1.5, at: msg.at}
+  dug = me.get 'dug'
+  all = {}
+  for name, count in dug
+    all.insert name, count
+  for name, count in gone
+    all.insert name, count + (all.get(name) or 0)
+  me.set 'dug', all
+
+export on_heap = |me, msg| me.fill {ball: 1.5, at: msg.at}, 'sand'
+export on_pave = |me, msg| me.paint {ball: 1.5, at: msg.at}, 'brick'
+export on_build = |me, msg| me.put msg.at, 'crate'
+export on_drop = |me, msg| me.make 'ball', {name: 'ball', 'node.place': msg.at}

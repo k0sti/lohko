@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     files::Fault,
     grid::EMPTY,
+    land::NATURAL,
     models::{Look, Models},
     package::Package,
     value::Value,
@@ -122,6 +123,8 @@ pub(crate) struct Shown {
     /// The clip that begins with the state, and its seconds.
     pub clip: Option<(String, f64)>,
     pub solid: bool,
+    /// It is a part of the land, of this material. The land draws it, and makes it solid.
+    pub natural: Option<u16>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -130,6 +133,9 @@ pub(crate) struct Blocks {
     ids: BTreeMap<String, usize>,
     /// By the numbers, which begin with 1.
     shown: Vec<Shown>,
+    /// Cells of a material that are no blocks, by its name and their level. Those of land have
+    /// names that begin with `land/`.
+    materials: BTreeMap<(String, u8), u16>,
     /// Does any have a node?
     pub nodes: bool,
 }
@@ -144,7 +150,82 @@ impl Blocks {
             own.add(row, package, &mut found);
             faults.append(&mut found);
         }
+        if package.manifest.has("terrain") {
+            for (name, material) in NATURAL.iter().filter(|(name, _)| *name != "water") {
+                own.material(format!("land/{name}"), Some(*material));
+            }
+        }
+        // Numbers of the ones before stay the same when there are too many of these.
+        for name in package.materials.keys() {
+            if own.shown.len() + 1 + usize::from(LARGEST) > MOST_NUMBERS {
+                faults.push(Fault::new(
+                    "data/materials",
+                    format!("there can be {MOST_NUMBERS} blocks and sizes of materials"),
+                ));
+                break;
+            }
+            own.material(name.clone(), None);
+        }
         own
+    }
+
+    /// Cells of a material in all sizes. Rules and tables can't name them.
+    fn material(&mut self, name: String, natural: Option<u16>) {
+        for level in 0..=LARGEST {
+            self.shown.push(Shown {
+                block: self.all.len(),
+                material: natural.is_none().then(|| name.clone()),
+                power: 1.0,
+                solid: true,
+                natural,
+                ..Shown::default()
+            });
+            let first = self.shown.len() as u16;
+            self.materials.insert((name.clone(), level), first);
+            self.all.push(Block {
+                id: format!("#{name}"),
+                level,
+                node: None,
+                tags: Vec::new(),
+                states: Vec::new(),
+                first,
+                count: 1,
+            });
+        }
+    }
+
+    /// The number of a cell of a material. On land, those of the app come before its own.
+    pub fn cell(&self, name: &str, level: u8, on_land: bool) -> Option<u16> {
+        let of = |name: String| self.materials.get(&(name, level)).copied();
+        let own = of(name.to_owned()).filter(|_| !name.contains('/'));
+        own.or_else(|| of(format!("land/{name}")).filter(|_| on_land))
+    }
+
+    /// The number of a cell of the land itself.
+    pub fn of_land(&self, material: u16, level: u8) -> Option<u16> {
+        let name = format!("land/{}", crate::land::name(material)?);
+        self.materials.get(&(name, level)).copied()
+    }
+
+    /// Of which material of the land a cell is.
+    pub fn natural(&self, number: u16) -> Option<u16> {
+        self.shown(number)?.natural
+    }
+
+    /// What is written in a save for a number, so that it is found again.
+    pub fn written(&self, number: u16) -> (&str, States) {
+        match self.of(number) {
+            Some(block) => (&block.id, block.states_of(number)),
+            None => ("empty", States::new()),
+        }
+    }
+
+    pub fn read(&self, id: &str, level: u8, states: &States) -> Option<u16> {
+        if let Some(name) = id.strip_prefix('#') {
+            return self.materials.get(&(name.to_owned(), level)).copied();
+        }
+        let number = self.number(id, states, 0).ok()?;
+        (self.level(number) == Some(level)).then_some(number)
     }
 
     fn add(&mut self, row: &Row, package: &Package, faults: &mut Vec<Fault>) {
@@ -330,10 +411,10 @@ impl Blocks {
     pub fn models(&mut self, package: &Package, models: &Models, faults: &mut Vec<Fault>) {
         let mut seen = BTreeSet::new();
         for shown in &mut self.shown {
+            let Some(look) = &shown.model else { continue };
             let id = &self.all[shown.block].id;
             let row = package.blocks.iter().find(|r| r.name == *id);
             let row = row.expect("the block is from there");
-            let Some(look) = &shown.model else { continue };
             match models.get(look) {
                 Ok(made) => {
                     if let Some((name, seconds)) = &mut shown.clip {
@@ -404,10 +485,10 @@ impl Blocks {
         Ok(block.first + number as u16)
     }
 
-    /// For scripts and saves: the id, and the states.
+    /// For scripts: the id or the name of the material, and the states.
     pub fn named(&self, number: u16) -> (&str, States) {
         match self.of(number) {
-            Some(block) => (&block.id, block.states_of(number)),
+            Some(block) => (block.name(), block.states_of(number)),
             None => ("empty", States::new()),
         }
     }
@@ -466,6 +547,15 @@ impl Blocks {
 }
 
 impl Block {
+    /// The id, or the name of the material.
+    pub fn name(&self) -> &str {
+        let name = self.id.strip_prefix('#').unwrap_or(&self.id);
+        match self.id.strip_prefix("#land/") {
+            Some(name) => name,
+            None => name,
+        }
+    }
+
     fn states_of(&self, number: u16) -> States {
         let mut left = usize::from(number - self.first);
         let mut all = States::new();

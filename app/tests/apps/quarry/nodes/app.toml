@@ -1,0 +1,23 @@
+[script]
+file = "scripts/app.koto"
+
+# The land follows from its seed. The cells say what people have changed about it.
+[cells]
+size = 0.5
+
+[terrain]
+seed = 6
+trees = 0
+bushes = 0.5
+
+[properties]
+dug = {}
+
+[child.sun]
+node.turn = [-42, 35, 0]
+light.form = "sun"
+
+[child.eye]
+node.place = [0, 12, 16]
+node.turn = [-30, 0, 0]
+camera.far = 1000000

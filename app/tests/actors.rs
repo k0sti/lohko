@@ -401,7 +401,7 @@ fn endless_and_odd_scripts_are_faults() {
             "me.set 'node.colour', 1",
             "there is no property `node.colour`",
         ),
-        ("me.set 'terrain.seed', 1", "`terrain` is not built yet"),
+        ("me.set 'terrain.seed', 1", "`terrain` needs `modules = "),
         ("me.set 'script.file', 'x'", "can't change while"),
         ("me.make 'nothing'", "there is no nodes/nothing.toml"),
         ("me.after -1, 'x'", "seconds were expected"),

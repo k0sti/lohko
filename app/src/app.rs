@@ -134,8 +134,7 @@ impl App {
         }
         let mut numbers = BTreeMap::new();
         for (old, (level, id, states)) in &saved.blocks {
-            let new = world.blocks.number(id, states, 0);
-            match new.ok().filter(|n| world.blocks.level(*n) == Some(*level)) {
+            match world.blocks.read(id, *level, states) {
                 Some(new) => _ = numbers.insert(*old, new),
                 None => world.log(format!(
                     "the block `{id}` of the save is not there any more"
@@ -406,6 +405,11 @@ impl App {
         (name.to_owned(), states)
     }
 
+    /// The material at a place in a node, of a block or of its land. None where nothing is.
+    pub fn material(&self, id: Id, at: [f64; 3]) -> Option<String> {
+        self.world().material_at(id, at).ok().flatten()
+    }
+
     /// How many blocks of each kind a node has.
     pub fn blocks(&self, id: Id) -> BTreeMap<String, usize> {
         self.world().count(id)
@@ -427,7 +431,7 @@ impl App {
     pub fn save(&self) -> String {
         let world = &*self.world.borrow();
         let named = |n: u16| {
-            let (id, states) = world.blocks.named(n);
+            let (id, states) = world.blocks.written(n);
             (n, (world.blocks.level(n).unwrap_or(0), id, states))
         };
         let saving = Saving {
@@ -693,6 +697,7 @@ impl App {
             if let Some(field) = world.fields.get_mut(&id) {
                 field.state = state;
             }
+            world.cells_restored(id);
         }
         world.chance = chance;
         if let Some(input) = doing.input {

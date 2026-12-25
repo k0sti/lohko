@@ -47,7 +47,7 @@ impl Ground for Huge<'_> {
 
     fn load(&mut self, chunk: [i32; 3]) -> Option<Solid> {
         let key = key(self.land.finest(), chunk)?;
-        let mesh = self.land.near(key, self.hard_water)?;
+        let mesh = self.land.near(key, self.hard_water, None)?;
         Some(Solid {
             triangles: surface(&mesh, self.size()),
         })

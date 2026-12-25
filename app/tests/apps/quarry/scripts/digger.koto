@@ -1,0 +1,22 @@
+from ground import height
+speed = 4
+
+export on_step = |me, msg|
+  x, z = me.action('right'), me.action('ahead')
+  at = me.get 'node.place'
+  x, z = at[0] + x * speed * msg.seconds, at[2] - z * speed * msg.seconds
+  y = height x, z
+  # Others may dig where one stands.
+  if x != at[0] or y != at[1] or z != at[2]
+    me.set 'node.place', (x, y, z)
+
+export on_pressed = |me, msg|
+  at = me.get 'node.place'
+  x, z = at[0], at[2] - 3
+  y = height x, z
+  match msg.action
+    'dig' then me.up().send 'dig', {at: (x, y, z)}
+    'heap' then me.up().send 'heap', {at: (x, y, z)}
+    'pave' then me.up().send 'pave', {at: (x, y, z)}
+    'build' then me.up().send 'build', {at: (x, y + 0.25, z)}
+    'drop' then me.up().send 'drop', {at: (x, y + 3, z)}

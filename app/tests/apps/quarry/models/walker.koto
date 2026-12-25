@@ -1,0 +1,3 @@
+export make = |m|
+  m.box (0, 14, 0), (12, 28, 8), m.material
+  m.ball (0, 34, 0), 6, m.material

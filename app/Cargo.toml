@@ -14,6 +14,7 @@ bytemuck = "1.24"
 atom-models = { path = "../models" }
 atom-render = { path = "../render" }
 atom-sound = { path = "../sound" }
+atom-terrain = { path = "../terrain" }
 glam = "0.30"
 # Lays out and draws text. The font is the one that comes with it.
 epaint = { version = "0.33", default-features = false, features = ["bytemuck"] }

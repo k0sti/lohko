@@ -1,0 +1,9 @@
+# A huge land that several people dig in at once.
+api = 1
+id = "quarry"
+name = "Quarry"
+version = "0.1"
+people = [1, 4]
+shared = true
+rests = true
+modules = ["terrain"]

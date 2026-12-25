@@ -1,0 +1,439 @@
+//! Land under an app, from a seed. The cells of its node say only what was changed about it, so
+//! all of a huge world fits in a save, and guests make the same land for themselves.
+
+use std::collections::{BTreeSet, HashMap};
+
+use atom_render::stream::lod_size;
+use atom_terrain::{
+    changes::{Change, Changes},
+    landscape::START,
+    materials as natural,
+    params::{Info, Param, Params, TABLE},
+    plants::models::Forms,
+    terrain::{CHUNK_CELLS, METRE, SEA, SEA_METRES, WORLD_METRES},
+    world::Land,
+};
+use glam::DVec3;
+use rapier3d::prelude::{Ray, SharedShape};
+
+use crate::{
+    blocks::Blocks,
+    grid::{AIR, Corner, EMPTY, FAR, Grid},
+    host::World,
+    models::VOXELS,
+    solids,
+    tree::{Id, Tree},
+    value::Value,
+};
+
+/// Voxels along the finest cell of the terrain.
+const STEP: i32 = VOXELS as i32 / METRE;
+/// Chunks whose surface is kept.
+const KEPT: usize = 4096;
+/// A ray goes through so many chunks of land at most.
+const REACH: usize = 1024;
+/// How far the surface of a chunk reaches out of it, as a share of its width.
+const BULGE: f64 = 1.0 / CHUNK_CELLS as f64;
+/// Changes that a picture has not seen yet. If there are more, they count as one.
+const NEWS: usize = 256;
+
+/// What land is made of, by the names that scripts use.
+pub(crate) const NATURAL: [(&str, u16); 13] = [
+    ("basalt", natural::BASALT),
+    ("boulder", natural::BOULDER),
+    ("dirt", natural::DIRT),
+    ("grass", natural::GRASS),
+    ("ice", natural::ICE),
+    ("lava", natural::LAVA),
+    ("leaves", natural::LEAVES),
+    ("redrock", natural::REDROCK),
+    ("sand", natural::SAND),
+    ("snow", natural::SNOW),
+    ("stone", natural::STONE),
+    ("water", natural::WATER),
+    ("wood", natural::WOOD),
+];
+
+/// The name of a material of the land.
+pub(crate) fn name(material: u16) -> Option<&'static str> {
+    NATURAL
+        .iter()
+        .find(|(_, m)| *m == material)
+        .map(|(n, _)| *n)
+}
+
+/// The name of the property for a setting of the terrain, if apps have it.
+fn property(info: &Info) -> Option<String> {
+    match info.param {
+        // The size of its cells says it, or it is about how much is drawn.
+        Param::Subdivisions | Param::ObjectRange | Param::ObjectDetail => None,
+        Param::Vertical => Some("terrain.overhangs".into()),
+        _ => Some(format!("terrain.{}", info.key.replace('-', "_"))),
+    }
+}
+
+/// How many times a metre is halved for cells of this size, if land can have them.
+pub(crate) fn halvings(size: f64) -> Option<u8> {
+    [1.0, 0.5, 0.25, 0.125]
+        .iter()
+        .position(|s| *s == size)
+        .map(|n| n as u8)
+}
+
+pub(crate) fn is_land(tree: &Tree, id: Id) -> bool {
+    tree.get(id, "terrain.seed").is_some()
+}
+
+/// What makes one land another: its seed, and which place of it is at the node.
+type Which = (Option<Value>, Option<Value>);
+
+fn which(tree: &Tree, id: Id) -> Which {
+    let own = |name| tree.get(id, name).cloned();
+    (own("terrain.seed"), own("terrain.at"))
+}
+
+/// The land of a node, as far as it was made.
+pub(crate) struct Lay {
+    which: Which,
+    pub land: Land,
+    /// The node, in the finest cells of the terrain.
+    origin: [i32; 3],
+    /// The surface of the smallest chunks, in metres from the node.
+    shapes: HashMap<[u32; 3], Option<SharedShape>>,
+    /// Boxes in voxels that were changed since a picture has asked.
+    news: Vec<[Corner; 2]>,
+    /// No picture has asked for it yet.
+    fresh: bool,
+}
+
+/// What the cells of a node say of its land.
+pub(crate) struct Dug<'a> {
+    grid: Option<&'a Grid>,
+    blocks: &'a Blocks,
+    origin: [i32; 3],
+}
+
+impl Dug<'_> {
+    /// A cube of the terrain as a box in voxels. None if the node's cells don't reach there.
+    fn bounds(&self, low: [i32; 3], size: i32) -> Option<[Corner; 2]> {
+        let edge = |by: i32| {
+            std::array::from_fn(|a| {
+                let far = i64::from(low[a] + by - self.origin[a]) * i64::from(STEP);
+                far.clamp(i64::from(-FAR), i64::from(FAR)) as i32
+            })
+        };
+        let [low, high]: [Corner; 2] = [edge(0), edge(size)];
+        (0..3).all(|a| low[a] < high[a]).then_some([low, high])
+    }
+}
+
+impl Changes for Dug<'_> {
+    fn meets(&self, low: [i32; 3], size: i32) -> bool {
+        let Some(grid) = self.grid else { return false };
+        self.bounds(low, size).is_some_and(|b| grid.has(b))
+    }
+
+    fn at(&self, low: [i32; 3], size: i32) -> Option<Change> {
+        let [from, to] = self.bounds(low, size)?;
+        let middle = std::array::from_fn(|a| from[a] + (to[a] - from[a]) / 2);
+        match self.grid?.get(middle, 0)? {
+            EMPTY => None,
+            AIR => Some(Change::Air),
+            number => Some(match self.blocks.natural(number) {
+                Some(material) => Change::Of(material),
+                None => Change::Taken,
+            }),
+        }
+    }
+}
+
+impl Lay {
+    fn new(tree: &Tree, id: Id) -> Self {
+        let mut params = Params::default();
+        let number = |name: &str| tree.get(id, name).and_then(Value::number);
+        for info in &TABLE {
+            if let Some(value) = property(info).and_then(|name| number(&name)) {
+                params.set(info.param, value);
+            }
+        }
+        let size = number("cells.size").and_then(halvings).unwrap_or(0);
+        params.set(Param::Subdivisions, size.into());
+        let at = tree.get(id, "terrain.at").and_then(place).unwrap_or(START);
+        // Whole metres, so that its cells and those of the node are the same.
+        let [x, z] = at.map(|v| v.round() as i32 * METRE);
+        Self {
+            which: which(tree, id),
+            land: Land::new(&params, Some(&Forms::default())),
+            origin: [x, SEA, z],
+            shapes: HashMap::new(),
+            news: Vec::new(),
+            fresh: true,
+        }
+    }
+
+    /// Is it another one than when this was last asked?
+    pub fn is_fresh(&mut self) -> bool {
+        std::mem::take(&mut self.fresh)
+    }
+
+    /// The node, in metres from the corner of the terrain.
+    pub fn origin(&self) -> DVec3 {
+        DVec3::from(self.origin.map(|v| f64::from(v) / f64::from(METRE)))
+    }
+
+    /// Metres along the smallest chunk.
+    fn wide(&self) -> f64 {
+        lod_size(WORLD_METRES, self.land.finest())
+    }
+
+    /// What the seed has put into the cell with this voxel. Water fills nothing.
+    pub fn natural(&mut self, at: Corner) -> Option<u16> {
+        let origin = self.origin;
+        let cell = std::array::from_fn(|a| origin[a] + at[a].div_euclid(STEP));
+        self.land.holds(cell)
+    }
+
+    /// Is there water over what is solid?
+    pub fn water(&mut self, at: DVec3) -> Option<f64> {
+        let origin = self.origin();
+        self.land.water(at + origin).map(|y| y - SEA_METRES)
+    }
+
+    /// The chunks whose surface touches a box, in metres from the node.
+    pub fn chunks(&self, low: [f64; 3], high: [f64; 3]) -> Vec<[u32; 3]> {
+        let (origin, wide) = (self.origin(), self.wide());
+        let most = f64::from((1u32 << self.land.finest()) - 1);
+        let [from, to] = [(low, -BULGE), (high, BULGE)].map(|(v, more)| {
+            let at = (DVec3::from(v) + origin) / wide + more;
+            at.to_array().map(|v| v.floor().clamp(0.0, most) as u32)
+        });
+        let side = |a: usize| from[a]..=to[a];
+        side(0)
+            .flat_map(|x| side(1).flat_map(move |y| side(2).map(move |z| [x, y, z])))
+            .collect()
+    }
+
+    /// The chunks whose surface can be another one after a change in a box, in voxels.
+    pub fn around(&self, bounds: [Corner; 2]) -> Vec<[u32; 3]> {
+        let [low, high] = self.metres(bounds);
+        let more = 2.0 * self.wide() / f64::from(CHUNK_CELLS);
+        self.chunks((low - more).to_array(), (high + more).to_array())
+    }
+
+    /// What stops things in a chunk, in metres from the node.
+    pub fn solid(&mut self, chunk: [u32; 3], dug: &Dug) -> Option<SharedShape> {
+        if let Some(shape) = self.shapes.get(&chunk) {
+            return shape.clone();
+        }
+        if self.shapes.len() >= KEPT {
+            self.shapes.clear();
+        }
+        let wide = self.wide();
+        let low = DVec3::from(chunk.map(f64::from)) * wide - self.origin();
+        let mesh = self
+            .land
+            .near((self.land.finest(), chunk), false, Some(dug));
+        let points: Vec<DVec3> = mesh
+            .iter()
+            .flat_map(|m| m.surface().iter().flat_map(|p| p.triangles()))
+            .flatten()
+            .map(|p| low + DVec3::from(p.map(f64::from)) * wide)
+            .collect();
+        let shape = (!points.is_empty()).then(|| solids::surface(&points));
+        self.shapes.insert(chunk, shape.clone());
+        shape
+    }
+
+    /// The first of the land that a ray meets, in metres from the node: how far, and which way it
+    /// looks. Also how many chunks were in the way.
+    pub fn ray(
+        &mut self,
+        (from, along, far): (DVec3, DVec3, f64),
+        dug: &Dug,
+    ) -> (Option<(f64, DVec3)>, usize) {
+        let wide = self.wide();
+        let start = (from + self.origin()) / wide;
+        let most = i64::from(1u32 << self.land.finest());
+        let mut chunk = start.to_array().map(|v| v.floor() as i64);
+        // One that goes exactly along the edge of a triangle can slip through. Then another one
+        // beside it counts.
+        let aside = DVec3::splat((from.abs().max_element() * 1e-6).max(5e-4));
+        let rays = [DVec3::ZERO, aside]
+            .map(|by| Ray::new(solids::vector(from + by), solids::vector(along)));
+        let mut best: Option<(f64, DVec3)> = None;
+        let mut tried = BTreeSet::new();
+        let mut began = 0.0;
+        for steps in 1..=REACH {
+            let next = |a: usize| {
+                if along[a].abs() < 1e-12 {
+                    return f64::INFINITY;
+                }
+                let edge = chunk[a] + i64::from(along[a] > 0.0);
+                (edge as f64 - start[a]) / along[a]
+            };
+            let ends = [0, 1, 2].map(next);
+            let a = (0..3)
+                .min_by(|a, b| ends[*a].total_cmp(&ends[*b]))
+                .unwrap_or(0);
+            let end = ends[a].min(far / wide);
+            // The surface of a chunk is smooth, and so can reach into the one beside it.
+            let ways = [began, end].map(|far| start + along * far);
+            let low = (ways[0].min(ways[1]) - BULGE).to_array();
+            let high = (ways[0].max(ways[1]) + BULGE).to_array();
+            let side = |a: usize| low[a].floor() as i64..=high[a].floor() as i64;
+            for at in
+                side(0).flat_map(|x| side(1).flat_map(move |y| side(2).map(move |z| [x, y, z])))
+            {
+                let inside = at.iter().all(|c| (0..most).contains(c));
+                if !inside || !tried.insert(at) {
+                    continue;
+                }
+                let Some(shape) = self.solid(at.map(|c| c as u32), dug) else {
+                    continue;
+                };
+                let hit = rays
+                    .iter()
+                    .find_map(|ray| shape.cast_local_ray_and_get_normal(ray, far as f32, false));
+                let Some(hit) = hit else { continue };
+                let there = f64::from(hit.time_of_impact);
+                if best.is_none_or(|(far, _)| there < far) {
+                    let out = DVec3::from(hit.normal.to_array().map(f64::from));
+                    // It has no inside, but a ray from below still looks at its lower side.
+                    best = Some((there, if out.dot(along) > 0.0 { -out } else { out }));
+                }
+            }
+            if best.is_some_and(|(far, _)| far <= end * wide) || ends[a] * wide > far {
+                return (best, steps);
+            }
+            chunk[a] += if along[a] > 0.0 { 1 } else { -1 };
+            began = end;
+        }
+        (best, REACH)
+    }
+
+    /// Cells in a box have changed.
+    fn change(&mut self, bounds: [Corner; 2]) {
+        self.forget(bounds);
+        self.news.push(bounds);
+        if self.news.len() > NEWS {
+            let all = std::mem::take(&mut self.news).into_iter();
+            self.news.extend(all.reduce(|a, b| {
+                let low = std::array::from_fn(|i| a[0][i].min(b[0][i]));
+                [low, std::array::from_fn(|i| a[1][i].max(b[1][i]))]
+            }));
+        }
+    }
+
+    fn forget(&mut self, bounds: [Corner; 2]) {
+        let [low, high] = self.metres(bounds);
+        let (origin, wide) = (self.origin(), self.wide());
+        // The cells beside a chunk count for its edge.
+        let more = 2.0 * wide / f64::from(CHUNK_CELLS);
+        self.shapes.retain(|chunk, _| {
+            let from = DVec3::from(chunk.map(f64::from)) * wide - origin;
+            let apart = from.cmpgt(high + more) | (from + wide).cmplt(low - more);
+            apart.any()
+        });
+    }
+
+    /// A box in voxels, in metres from the node.
+    fn metres(&self, bounds: [Corner; 2]) -> [DVec3; 2] {
+        bounds.map(|c| DVec3::from(c.map(f64::from)) / VOXELS)
+    }
+
+    /// The boxes that were changed since this was last asked, in metres from the corner of the
+    /// terrain.
+    pub fn news(&mut self) -> Vec<[DVec3; 2]> {
+        let origin = self.origin();
+        let news = std::mem::take(&mut self.news).into_iter();
+        news.map(|b| self.metres(b).map(|v| v + origin)).collect()
+    }
+}
+
+/// Two numbers, as `[x, z]`.
+pub(crate) fn place(value: &Value) -> Option<[f64; 2]> {
+    let Value::List(list) = value else {
+        return None;
+    };
+    let far = |v: &f64| (0.0..=WORLD_METRES).contains(v);
+    match list.as_slice() {
+        [x, z] => Some([x.number().filter(far)?, z.number().filter(far)?]),
+        _ => None,
+    }
+}
+
+impl World {
+    /// Does something with the land of a node, if it has one.
+    pub fn land<T>(&self, id: Id, f: impl FnOnce(&mut Lay, &Dug) -> T) -> Option<T> {
+        if !is_land(&self.tree, id) {
+            return None;
+        }
+        let mut lands = self.lands.borrow_mut();
+        let new = lands
+            .get(&id)
+            .is_none_or(|lay| lay.which != which(&self.tree, id));
+        if new {
+            lands.retain(|id, _| is_land(&self.tree, *id));
+            lands.insert(id, Lay::new(&self.tree, id));
+        }
+        let lay = lands.get_mut(&id).expect("it was made");
+        let dug = Dug {
+            grid: self.fields.get(&id).map(|f| &f.state.grid),
+            blocks: &self.blocks,
+            origin: lay.origin,
+        };
+        Some(f(lay, &dug))
+    }
+
+    /// The land that is drawn: there can be several, but only the first is seen.
+    pub fn first_land(&self) -> Option<Id> {
+        let has = self
+            .package
+            .as_ref()
+            .is_some_and(|p| p.manifest.has("terrain"));
+        let mut ids = self.tree.ids().filter(|_| has);
+        ids.find(|id| is_land(&self.tree, *id))
+    }
+
+    /// Cells of a node have changed in a box, or are again what they were.
+    pub fn cells_changed(&self, id: Id, bounds: [Corner; 2]) {
+        if let Some(lay) = self.lands.borrow_mut().get_mut(&id) {
+            lay.change(bounds);
+        }
+    }
+
+    /// A message was refused: what was looked at while it was handled is not so.
+    pub fn cells_restored(&self, id: Id) {
+        if let Some(lay) = self.lands.borrow_mut().get_mut(&id) {
+            for bounds in lay.news.clone() {
+                lay.forget(bounds);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::{Owner, owner};
+
+    #[test]
+    fn settings_are_those_of_the_terrain() {
+        let mut count = 0;
+        for info in &TABLE {
+            let Some(name) = property(info) else { continue };
+            let Ok(Owner::Engine(known)) = owner(&name) else {
+                panic!("{name}");
+            };
+            let fits = |v: f64| known.check(&Value::Float(v)).is_ok();
+            assert!(fits(info.min) && fits(info.max), "{name}");
+            assert!(!fits(info.min - 0.01) && !fits(info.max + 0.01), "{name}");
+            let first = known.first().and_then(|v| v.number());
+            // Without a seed there is no land.
+            let wanted = (name != "terrain.seed").then_some(info.default);
+            assert_eq!(first, wanted, "{name}");
+            count += 1;
+        }
+        assert_eq!(count, TABLE.len() - 3);
+    }
+}

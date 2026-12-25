@@ -18,6 +18,7 @@ use crate::{
     components,
     grid::Corner,
     host::{Message, World},
+    land::is_land,
     models::VOXELS,
     place::Frame,
     seams::{Seams, Sweeps},
@@ -45,6 +46,10 @@ const EDGE: f64 = 0.1;
 const NEARS: f64 = 30.0;
 /// Names of layers.
 const LAYERS: usize = 32;
+/// Chunks of land that stay solid when nothing is near them any more.
+const MOST_LAND: usize = 512;
+/// Metres.
+const SEA_DEPTH: f64 = 10_000.0;
 /// How many times more forces are worked out for bodies with joints.
 const PASSES: usize = 7;
 
@@ -76,6 +81,8 @@ struct Body {
 struct Ground {
     body: Id,
     chunks: BTreeMap<Corner, Vec<ColliderHandle>>,
+    /// The land, by its smallest chunks. None where nothing is solid.
+    land: BTreeMap<[u32; 3], Option<ColliderHandle>>,
 }
 
 struct Joint {
@@ -475,6 +482,9 @@ impl Sim {
             let (hit, steps) = through(world, *id, ray);
             cost += steps;
             hit.into_iter().for_each(&mut meet);
+            let (hit, steps) = over_land(world, *id, ray);
+            cost += steps * 8;
+            hit.into_iter().for_each(&mut meet);
         }
         (best, cost)
     }
@@ -805,7 +815,8 @@ impl Sim {
                 }
                 "cells" => {
                     let chunks = BTreeMap::new();
-                    self.grounds.insert(id, Ground { body, chunks });
+                    let land = BTreeMap::new();
+                    self.grounds.insert(id, Ground { body, chunks, land });
                 }
                 "model" => {
                     let part = text(tree, id, "model.part");
@@ -961,8 +972,9 @@ impl Sim {
                     self.wake_near(around);
                 }
                 if let Some(ground) = self.grounds.get_mut(&id) {
-                    let all = std::mem::take(&mut ground.chunks);
-                    for handle in all.into_values().flatten() {
+                    let all = std::mem::take(&mut ground.chunks).into_values().flatten();
+                    let land = std::mem::take(&mut ground.land).into_values().flatten();
+                    for handle in all.chain(land) {
                         self.world.remove_collider(handle);
                     }
                 }
@@ -993,7 +1005,10 @@ impl Sim {
             .iter()
             .filter_map(|c| ground.chunks.remove(c))
             .collect();
-        for handle in gone.into_iter().flatten() {
+        let near = world.land(id, |lay, _| lay.around([low, high]));
+        let near = near.into_iter().flatten();
+        let land = near.filter_map(|c| ground.land.remove(&c).flatten());
+        for handle in gone.into_iter().flatten().chain(land.collect::<Vec<_>>()) {
             self.world.remove_collider(handle);
         }
         let frame = world.frame(id);
@@ -1034,6 +1049,7 @@ impl Sim {
             )
         });
         let boxes: Vec<_> = boxes.collect();
+        self.near_land(world, boxes.iter().map(|(_, around)| *around).collect());
         let mut wanted: Vec<(Id, Corner)> = Vec::new();
         for (id, ground) in &self.grounds {
             let Some(field) = world.fields.get(id) else {
@@ -1083,6 +1099,99 @@ impl Sim {
                 ground.chunks.insert(chunk, made);
             }
         }
+    }
+
+    /// Makes the land solid near something that moves.
+    fn near_land(&mut self, world: &World, boxes: Vec<Aabb>) {
+        let ids: Vec<Id> = self.grounds.keys().copied().collect();
+        for id in ids {
+            let frame = world.frame(id);
+            let chunks = |boxes: &[Aabb]| -> Option<BTreeSet<[u32; 3]>> {
+                world.land(id, |lay, _| {
+                    let touched = boxes.iter().flat_map(|around| {
+                        let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
+                        for i in 0..8 {
+                            let ends = [around.mins, around.maxs].map(|p| p.to_array());
+                            let at = std::array::from_fn(|a| f64::from(ends[i >> a & 1][a]));
+                            let at = frame.seen(at);
+                            (0..3).for_each(|a| {
+                                low[a] = low[a].min(at[a]);
+                                high[a] = high[a].max(at[a]);
+                            });
+                        }
+                        lay.chunks(low, high)
+                    });
+                    touched.collect()
+                })
+            };
+            let Some(wanted) = chunks(&boxes) else {
+                continue;
+            };
+            let body = self.grounds[&id].body;
+            if self.grounds[&id].land.len() > MOST_LAND {
+                // Also where something sleeps.
+                let moving = self
+                    .bodies
+                    .values()
+                    .filter(|b| b.kind == Kind::Moving && !b.lost);
+                let all = moving.map(|b| body_box(&self.world, b.handle).loosened(1.0));
+                let mut keep = chunks(&all.collect::<Vec<_>>()).unwrap_or_default();
+                keep.extend(&wanted);
+                let ground = self.grounds.get_mut(&id).expect("it was there");
+                let far = |c: &[u32; 3]| !keep.contains(c);
+                let gone: Vec<_> = ground.land.keys().copied().filter(far).collect();
+                let gone = gone.iter().filter_map(|c| ground.land.remove(c).flatten());
+                for handle in gone.collect::<Vec<_>>() {
+                    self.world.remove_collider(handle);
+                }
+            }
+            let place = Frame {
+                scale: 1.0,
+                ..world.frame(body)
+            };
+            let at = frame.within(&place);
+            let grip = world.models.material(None).grip;
+            for chunk in wanted {
+                if self.grounds[&id].land.contains_key(&chunk) {
+                    continue;
+                }
+                let shape = world.land(id, |lay, dug| lay.solid(chunk, dug)).flatten();
+                let made = shape.map(|shape| {
+                    let solid = Solid {
+                        shape,
+                        at,
+                        heft: Heft::default(),
+                        grip,
+                        lumps: Vec::new(),
+                    };
+                    self.insert(body, self.bodies[&body].handle, solid)
+                });
+                self.dress(world, body, made.as_slice());
+                let ground = self.grounds.get_mut(&id).expect("it was there");
+                ground.land.insert(chunk, made);
+            }
+        }
+    }
+
+    /// The sea of the land where a body is, as an area with water.
+    fn sea(&self, world: &World, middle: [f64; 3]) -> Option<Area> {
+        self.grounds.keys().find_map(|id| {
+            let frame = world.frame(*id);
+            let [x, y, z] = frame.seen(middle);
+            let top = world.land(*id, |lay, _| lay.water([x, y.min(-0.05), z].into()))??;
+            let low = [x, top - SEA_DEPTH, z];
+            Some(Area {
+                id: *id,
+                form: Some(("box".into(), vec![1e4, SEA_DEPTH, 1e4])),
+                frame: Frame {
+                    at: frame.put(low),
+                    ..frame
+                },
+                gravity: None,
+                wind: None,
+                liquid: Some(1000.0),
+            })
+        })
     }
 
     /// New colliders of a body get what `tune` has given to the others.
@@ -1419,7 +1528,8 @@ impl Sim {
         let gravity = everywhere.clone().find_map(|a| a.gravity);
         let gravity = gravity.unwrap_or(DVec3::Y * -GRAVITY);
         self.world.gravity = vector(gravity);
-        if self.areas.is_empty() {
+        let land = self.grounds.keys().any(|id| is_land(&world.tree, *id));
+        if self.areas.is_empty() && !land {
             return;
         }
         for (id, body) in &self.bodies {
@@ -1465,8 +1575,10 @@ impl Sim {
             }
             let mut wet = 0.0;
             let liquid = |a: &&Area| a.liquid.is_some();
-            if self.areas.iter().any(|a| liquid(&a)) {
-                let (f, t, w) = floats(&self.world, body, &self.areas, down);
+            let sea = land.then(|| self.sea(world, middle)).flatten();
+            if sea.is_some() || self.areas.iter().any(|a| liquid(&a)) {
+                let areas = || sea.iter().chain(&self.areas);
+                let (f, t, w) = floats(&self.world, body, &areas, down);
                 force += f;
                 torque += t;
                 wet = w;
@@ -1631,7 +1743,12 @@ impl Sim {
 
 /// What a liquid does to a body: it lifts what is in it by its size, and holds it back. Gives the
 /// force, the torque and how much of the body is wet.
-fn floats(world: &PhysicsWorld, body: &Body, areas: &[Area], down: DVec3) -> (Vector, Vector, f32) {
+fn floats<'a, I: DoubleEndedIterator<Item = &'a Area>>(
+    world: &PhysicsWorld,
+    body: &Body,
+    areas: &dyn Fn() -> I,
+    down: DVec3,
+) -> (Vector, Vector, f32) {
     let own = &world.bodies[body.handle];
     let (middle, mass) = (own.center_of_mass(), own.mass());
     let (mut force, mut torque, mut wet) = (Vector::ZERO, Vector::ZERO, 0.0);
@@ -1640,7 +1757,7 @@ fn floats(world: &PhysicsWorld, body: &Body, areas: &[Area], down: DVec3) -> (Ve
         for lump in lumps {
             let place = at.transform_point(Vector::from_array(lump.at.to_array()));
             let far = place.to_array().map(f64::from);
-            let there = areas.iter().rev().filter_map(|a| {
+            let there = areas().rev().filter_map(|a| {
                 let half = matrix(&a.frame).y_axis.as_vec3();
                 let half = at.inverse_transform_vector(Vector::from_array(half.to_array()));
                 let half = half.abs().to_array();
@@ -1692,6 +1809,30 @@ fn chunks([low, high]: [Corner; 2]) -> impl Iterator<Item = Corner> {
     side(0).flat_map(move |x| side(1).flat_map(move |y| side(2).map(move |z| [x, y, z])))
 }
 
+/// The first that a ray meets of the land of a node.
+fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
+    let frame = world.frame(id);
+    let end: [f64; 3] = std::array::from_fn(|i| from[i] + along[i] * far);
+    let start = DVec3::from(frame.seen(from));
+    let way = DVec3::from(frame.seen(end)) - start;
+    let (long, along) = (way.length(), way.normalize_or_zero());
+    let found = world.land(id, |lay, dug| lay.ray((start, along, long), dug));
+    let Some((hit, steps)) = found else {
+        return (None, 0);
+    };
+    let hit = hit.map(|(there, face)| {
+        let inside = start + along * there - face * 0.05;
+        let [a, b] = [DVec3::ZERO, face].map(|v| DVec3::from(frame.put(v.to_array())));
+        Hit {
+            node: id,
+            far: there * far / long.max(1e-9),
+            face: (b - a).normalize_or_zero().to_array(),
+            block: world.material_at(id, inside.to_array()).ok().flatten(),
+        }
+    });
+    (hit, steps)
+}
+
 /// Goes from cell to cell through the blocks of a node, to the first that is solid.
 fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
     let Some(field) = world.fields.get(&id) else {
@@ -1740,7 +1881,12 @@ fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usi
         steps += 1;
         let voxel = cell.map(|v| ((v as f64 + 0.5) * size).floor() as i32);
         let block = field.state.at(&world.blocks, voxel).map(|(n, _)| n);
-        let solid = block.filter(|n| world.blocks.shown(*n).is_some_and(|s| s.solid));
+        let solid = block.filter(|n| {
+            world
+                .blocks
+                .shown(*n)
+                .is_some_and(|s| s.solid && s.natural.is_none())
+        });
         if let Some(number) = solid {
             let mut face = DVec3::ZERO;
             match side {

@@ -221,6 +221,7 @@ dependencies = [
  "atom-models",
  "atom-render",
  "atom-sound",
+ "atom-terrain",
  "bytemuck",
  "console_error_panic_hook",
  "epaint",
@@ -252,6 +253,7 @@ dependencies = [
  "atom",
  "atom-physics",
  "atom-render",
+ "atom-terrain",
  "bytemuck",
  "console_error_panic_hook",
  "egui",
@@ -381,6 +383,16 @@ dependencies = [
  "glam 0.30.10",
  "lewton",
  "pulseaudio",
+]
+
+[[package]]
+name = "atom-terrain"
+version = "0.1.0"
+dependencies = [
+ "atom",
+ "atom-render",
+ "glam 0.30.10",
+ "web-sys",
 ]
 
 [[package]]

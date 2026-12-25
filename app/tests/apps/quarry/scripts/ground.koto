@@ -1,0 +1,4 @@
+# How high the ground is at a place.
+export height = |x, z|
+  met = space.ray (x, 900, z), (0, -1, 0), 2000
+  if met then met.place[1] else 0

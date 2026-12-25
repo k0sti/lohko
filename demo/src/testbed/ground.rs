@@ -18,7 +18,7 @@ use crate::{
         models::Forms,
     },
     scene::{ICE, WATER},
-    terrain::{Column, DEPTH, Ground, METRE, SEA, SEA_METRES, WORLD_METRES, cell_size},
+    terrain::{Column, DEPTH, Ground, METRE, SEA, SEA_METRES, WORLD_METRES, With, cell_size},
     world::{Key, Seams, Sink, World, distance},
 };
 
@@ -315,7 +315,7 @@ pub fn bounds() -> Outcome {
                 for fine in surfaces(&terrain, place, 1.0) {
                     let fine = ((fine * METRE as f64) as i32).max(SEA);
                     ensure!(
-                        column.may_split(fine, 1),
+                        column.may_split(fine, 1, With::default()),
                         "{changes}, LOD {lod} {x},{z}: {fine} outside {:?}",
                         column.range()
                     );
@@ -346,10 +346,10 @@ struct Builder(Ground, Mesher);
 impl Builder {
     fn chunk(&mut self, column: &Column, bottom: i32) -> Shape {
         let Self(ground, mesher) = self;
-        let node = column.build(ground, bottom, None);
+        let node = column.build(ground, bottom, With::default());
         mesher.clear();
         mesher.put(&ground.tree, node, [0; 3], 32);
-        column.margin(ground, bottom, None, mesher);
+        column.margin(ground, bottom, With::default(), mesher);
         mesher.build(&ground.tree, &Seams::new(column, bottom))
     }
 }

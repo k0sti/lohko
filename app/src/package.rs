@@ -22,7 +22,7 @@ use crate::{
     files::{Fault, Files},
     follow::{self, Sum},
     host::DEEPEST,
-    input,
+    input, land,
     outside::is_path,
     sounds::{self, Sounds},
     style::{Pixels, Style},
@@ -172,6 +172,9 @@ impl Package {
     pub(crate) fn check(&self, name: &str, value: &Value) -> Result<(), String> {
         self.sounds.check(name, value)?;
         self.style.check(name, value)?;
+        if name.starts_with("terrain.") && !self.manifest.has("terrain") {
+            return Err(TERRAIN.into());
+        }
         match value.text() {
             Some(car) if name == "car.name" && !self.cars.contains_key(car) => {
                 Err(format!("`car.name`: there is no data/cars/{car}.toml"))
@@ -282,6 +285,24 @@ impl Package {
                     let text = "`car` needs `modules = [\"cars\"]` in app.toml";
                     faults.push(Fault::new(self.home(file), text));
                     continue;
+                }
+                if kind
+                    .properties
+                    .keys()
+                    .any(|name| name.starts_with("terrain."))
+                {
+                    let size = kind.properties.get("cells.size").and_then(Value::number);
+                    let text = if !self.manifest.has("terrain") {
+                        TERRAIN
+                    } else if size.and_then(land::halvings).is_none() {
+                        "`terrain` needs a `cells.size` of 0.125, 0.25, 0.5 or 1"
+                    } else {
+                        ""
+                    };
+                    if !text.is_empty() {
+                        faults.push(Fault::new(self.home(file), text));
+                        continue;
+                    }
                 }
                 for (name, value) in &kind.properties {
                     if let Err(text) = self.check(name, value) {
@@ -432,8 +453,10 @@ pub(crate) fn id_of(text: &str) -> Option<String> {
     Some(table.get_ref().get("id")?.get_ref().as_str()?.to_owned())
 }
 
+const TERRAIN: &str = "`terrain` needs `modules = [\"terrain\"]` in app.toml";
+
 /// Heavy parts of the engine. Only apps that name them get them.
-const MODULES: [&str; 4] = ["cars", "voice", "speech", "mind"];
+const MODULES: [&str; 5] = ["cars", "terrain", "voice", "speech", "mind"];
 /// Those that reach beyond the app. The person has to allow them.
 const REACHING: [&str; 3] = ["voice", "speech", "mind"];
 

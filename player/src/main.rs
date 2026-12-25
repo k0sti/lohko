@@ -488,6 +488,7 @@ the screen, and Escape back from there.";
             let whole = (size.width as i32, size.height as i32);
             self.session.app().ok_or("the host doesn't answer")?;
             let shot = shot(&state.window, self.look, 0.0, 0.0);
+            state.picture.whole = true;
             self.session.draw(&mut state.picture, &shot);
             let (width, height) = (size.width as usize, size.height as usize);
             let mut pixels = vec![0; width * height * 4];

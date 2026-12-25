@@ -624,3 +624,51 @@ fn nobody_is_on_a_host_until_someone_sits_down() {
     assert!(keys.is_some() && world.host.someone().is_some());
     assert_ne!(world.host.someone(), world.guests[0].session.someone());
 }
+
+#[test]
+fn several_dig_in_one_land() {
+    let mut world = open("quarry", |_| {});
+    let (ann, ben) = (world.guest("Ann"), world.guest("Ben"));
+    let tap = |world: &mut World, who: usize, key: &str| {
+        world.guests[who].session.feel(1, key, 1.0);
+        world.steps(2);
+        world.guests[who].session.feel(1, key, 0.0);
+        world.steps(2);
+    };
+    // Both at once, and each what the other did.
+    for who in [ann, ben] {
+        world.guests[who].session.feel(1, "Space", 1.0);
+    }
+    world.steps(2);
+    for who in [ann, ben] {
+        world.guests[who].session.feel(1, "Space", 0.0);
+    }
+    world.steps(2);
+    tap(&mut world, ann, "KeyP");
+    tap(&mut world, ben, "KeyH");
+    let bytes = world.bytes;
+    let cam = world.guest("Cam");
+    // Only what was changed is sent, and not the land.
+    let sent = world.bytes - bytes;
+    assert!(sent < 20_000, "{sent}");
+    world.same();
+    let all = |app: &App| {
+        let root = app.tree().root().unwrap();
+        let mut all = Vec::new();
+        for i in 0..40 * 24 * 24 {
+            let [x, y, z] = [i % 40, i / 40 % 24, i / 960].map(|v| f64::from(v) * 0.5);
+            all.push(app.material(root, [x - 9.75, y + 20.25, z - 8.75]));
+        }
+        all
+    };
+    let own = all(world.app());
+    for name in ["brick", "sand", "grass"] {
+        assert!(own.iter().any(|m| m.as_deref() == Some(name)), "{name}");
+    }
+    for who in [ann, ben, cam] {
+        assert!(
+            all(world.guests[who].session.app().unwrap()) == own,
+            "{who}"
+        );
+    }
+}

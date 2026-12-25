@@ -3,7 +3,7 @@
 //! until all eight are ready, so there are never holes or overlaps. Leaving an
 //! area drops its finer chunks.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use atom::Address;
 use glam::DVec3;
@@ -129,6 +129,8 @@ pub struct Stream {
     pub borders: Vec<u8>,
     pub stats: Stats,
     region: Option<Region>,
+    /// Chunks that show what is not so any more.
+    stale: BTreeSet<Key>,
 }
 
 #[derive(Default)]
@@ -151,6 +153,32 @@ impl Stream {
             borders: Vec::new(),
             stats: Stats::default(),
             region: None,
+            stale: BTreeSet::new(),
+        }
+    }
+
+    /// Something in a box, in metres, is not as it was. What shows it is loaded again by the next
+    /// updates, the finest first, and stays as it is until then.
+    pub fn again(&mut self, low: DVec3, high: DVec3) {
+        let mut next = vec![&mut self.top];
+        while let Some(chunk) = next.pop() {
+            let size = lod_size(self.size, chunk.key.0);
+            let at = DVec3::from_array(chunk.key.1.map(|c| c as f64 * size));
+            let cell = size / CHUNK_CELLS as f64;
+            // Cells beside a chunk count for its edge.
+            let more = 2.0 * cell;
+            if at.cmpgt(high + more).any() || (at + size).cmplt(low - more).any() {
+                continue;
+            }
+            if chunk.ready {
+                if cell > (high - low).max_element() {
+                    // Too small to be seen in it, but not in what is inside it.
+                    chunk.can_split = true;
+                } else {
+                    self.stale.insert(chunk.key);
+                }
+            }
+            next.extend(chunk.children.iter_mut().flat_map(|c| c.iter_mut()));
         }
     }
 
@@ -213,6 +241,16 @@ impl Stream {
             reach
         };
         let late = || late.is_some_and(|late| late());
+        while let Some(key) = self.stale.pop_last() {
+            if self.find(key).is_some_and(|c| c.ready) {
+                self.stats.chunks -= 1;
+                sink.remove(key);
+                self.load(source, key, sink);
+            }
+            if late() {
+                break;
+            }
+        }
         loop {
             let mut selection = Selection::default();
             let region = self.region.as_ref();
@@ -227,7 +265,7 @@ impl Stream {
                 self.borders = borders(&selection.drawn, self.region.as_ref());
                 self.drawn = selection.drawn;
             }
-            self.stats.pending = selection.wanted.len();
+            self.stats.pending = selection.wanted.len() + self.stale.len();
             if selection.wanted.is_empty() || late() {
                 return;
             }
@@ -241,8 +279,15 @@ impl Stream {
         }
     }
 
+    fn find(&mut self, (lod, coord): Key) -> Option<&mut Chunk> {
+        let mut chunk = &mut self.top;
+        for level in (0..lod).rev() {
+            chunk = &mut chunk.children.as_mut()?[octant(coord, level)];
+        }
+        Some(chunk)
+    }
+
     fn load(&mut self, source: &mut impl Source, key: Key, sink: &mut impl Sink) {
-        let (lod, coord) = key;
         let loaded = source.load(key, &mut self.mesher);
         if let Some(mesh) = loaded.mesh
             && (mesh.triangles() > 0 || !mesh.plants.is_empty())
@@ -250,11 +295,7 @@ impl Stream {
             sink.insert(key, &mesh);
         }
         self.stats.chunks += 1;
-        let mut chunk = &mut self.top;
-        for level in (0..lod).rev() {
-            chunk = &mut chunk.children.as_mut().expect("wanted chunks have parents")
-                [octant(coord, level)];
-        }
+        let chunk = self.find(key).expect("wanted chunks have parents");
         chunk.ready = true;
         chunk.can_split = loaded.finer;
     }

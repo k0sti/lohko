@@ -12,8 +12,10 @@ use atom_render::{
 use glam::DVec3;
 
 use crate::{
+    changes::Changes,
     inlay::Inlay,
     landscape::Terrain,
+    materials::{BOULDER, LEAVES, WOOD},
     now_ms,
     params::{Param, Params},
     plants::{
@@ -22,10 +24,9 @@ use crate::{
         circle,
         models::Forms,
     },
-    scene::{BOULDER, LEAVES, WOOD},
     terrain::{
         CHUNK_CELLS, CHUNK_LEVELS, Column, Ground, METRE, METRE_LOD, SEA, SEA_METRES, WORLD_METRES,
-        cell_size, metres,
+        With, cell_size, metres,
     },
 };
 
@@ -50,6 +51,8 @@ pub struct Land {
     columns: HashMap<(u8, u32, u32), Rc<Column>>,
     /// Those with water, without it.
     beds: HashMap<(u8, u32, u32), Rc<Column>>,
+    /// What grows in chunks that were asked for a cell.
+    woods: HashMap<Key, Option<Rc<Wood>>>,
 }
 
 impl World {
@@ -61,16 +64,7 @@ impl World {
     /// With trees grown from these forms, if any.
     pub fn grown(params: &Params, forms: Option<&Forms>) -> Self {
         Self {
-            land: Land {
-                terrain: Terrain::new(params),
-                ground: Ground::default(),
-                root: Link::EMPTY,
-                forest: forms.map(Forest::new),
-                finest: METRE_LOD + params.whole(Param::Subdivisions) as u8 - CHUNK_LEVELS,
-                region: None,
-                columns: HashMap::new(),
-                beds: HashMap::new(),
-            },
+            land: Land::new(params, forms),
             stream: Stream::new(WORLD_METRES),
         }
     }
@@ -138,6 +132,43 @@ impl World {
 }
 
 impl Land {
+    /// With trees grown from these forms, if any.
+    pub fn new(params: &Params, forms: Option<&Forms>) -> Self {
+        Self {
+            terrain: Terrain::new(params),
+            ground: Ground::default(),
+            root: Link::EMPTY,
+            forest: forms.map(Forest::new),
+            finest: METRE_LOD + params.whole(Param::Subdivisions) as u8 - CHUNK_LEVELS,
+            region: None,
+            columns: HashMap::new(),
+            beds: HashMap::new(),
+            woods: HashMap::new(),
+        }
+    }
+
+    /// What fills the smallest cell at a place, in finest cells, as the seed gave it. Water
+    /// fills nothing.
+    pub fn holds(&mut self, at: [i32; 3]) -> Option<u16> {
+        let size = cell_size(self.finest);
+        if at.iter().any(|v| !(0..cell_size(0)).contains(v)) {
+            return None;
+        }
+        let [x, y, z] = at.map(|v| (v / size) as u32);
+        let column = self.bed(self.finest, x, z);
+        let bottom = y as i32 * size;
+        if !column.may_split(bottom, size, With::default()) && bottom > column.range().1 {
+            return None;
+        }
+        if self.woods.len() >= CACHED_COLUMNS {
+            self.woods.clear();
+        }
+        let wood = self.woods.entry((self.finest, [x, y, z]));
+        let wood = wood.or_insert_with(|| column.wood(bottom, true).map(Rc::new));
+        let cell = at.map(|v| v % size / column.step);
+        column.holds(bottom, cell, wood.as_deref())
+    }
+
     /// LOD of the smallest chunks.
     pub fn finest(&self) -> u8 {
         self.finest
@@ -145,29 +176,31 @@ impl Land {
 
     /// What stops things in a chunk, whether it is shown or not: no leaves, and the sea
     /// floor instead of water unless that is hard. None if no surface is in it.
-    pub fn near(&mut self, (lod, [x, y, z]): Key, hard_water: bool) -> Option<Mesh> {
+    pub fn near(
+        &mut self,
+        (lod, [x, y, z]): Key,
+        hard_water: bool,
+        changes: Option<&dyn Changes>,
+    ) -> Option<Mesh> {
         let mut column = self.column(lod, x, z);
         if !hard_water && column.has_water() {
             column = self.bed(lod, x, z);
         }
         let size = cell_size(lod);
         let bottom = y as i32 * size;
-        if !column.may_split(bottom, size) {
+        if !column.may_split(bottom, size, changed(changes)) {
             return None;
         }
         // One walks through leaves.
         let wood = column.wood(bottom, false);
-        let node = column.build(&mut self.ground, bottom, wood.as_ref());
+        let with = With {
+            wood: wood.as_ref(),
+            changes,
+        };
+        let node = column.build(&mut self.ground, bottom, with);
         let mesher = &mut Mesher::default();
         let ground = &mut self.ground;
-        let mesh = chunk_mesh(
-            mesher,
-            ground,
-            node,
-            (&column, wood.as_ref()),
-            bottom,
-            (0, 0),
-        );
+        let mesh = chunk_mesh(mesher, ground, node, (&column, with), bottom, (0, 0));
         self.ground.sweep(&mut self.root);
         Some(mesh)
     }
@@ -256,8 +289,48 @@ fn grown(
     Rc::new(column)
 }
 
+fn changed(changes: Option<&dyn Changes>) -> With<'_> {
+    With {
+        wood: None,
+        changes,
+    }
+}
+
+/// Land with what was changed about it, as a source of chunks.
+pub struct Changed<'a> {
+    pub land: &'a mut Land,
+    pub changes: &'a dyn Changes,
+}
+
+impl Source for Changed<'_> {
+    fn load(&mut self, key: Key, mesher: &mut Mesher) -> Loaded {
+        self.land.load_with(key, mesher, Some(self.changes))
+    }
+
+    fn merged(&mut self, key: Key) {
+        self.land.merged(key);
+    }
+}
+
 impl Source for Land {
     fn load(&mut self, key: Key, mesher: &mut Mesher) -> Loaded {
+        self.load_with(key, mesher, None)
+    }
+
+    fn merged(&mut self, key: Key) {
+        let (tree, address) = (&mut self.ground.tree, address(key));
+        let short = tree.truncate(tree.get(self.root, &address), CHUNK_LEVELS);
+        self.root = tree.set(self.root, &address, short);
+    }
+}
+
+impl Land {
+    fn load_with(
+        &mut self,
+        key: Key,
+        mesher: &mut Mesher,
+        changes: Option<&dyn Changes>,
+    ) -> Loaded {
         let (lod, coord) = key;
         let sides = match within(self.region.as_ref(), key) {
             Within::Inside(sides) if self.region.is_some() => sides,
@@ -274,7 +347,7 @@ impl Source for Land {
         let size = cell_size(lod);
         let bottom = coord[1] as i32 * size;
         // Anything else is buried or open air, and draws nothing unless it is cut.
-        let surface = column.may_split(bottom, size);
+        let surface = column.may_split(bottom, size, changed(changes));
         if !surface && sides == 0 {
             return Loaded {
                 mesh: None,
@@ -282,7 +355,11 @@ impl Source for Land {
             };
         }
         let wood = column.wood(bottom, true);
-        let node = column.build(&mut self.ground, bottom, wood.as_ref());
+        let with = With {
+            wood: wood.as_ref(),
+            changes,
+        };
+        let node = column.build(&mut self.ground, bottom, with);
         self.root = self.ground.tree.set(self.root, &address(key), node);
         let soil = self
             .region
@@ -291,7 +368,7 @@ impl Source for Land {
             mesher,
             &mut self.ground,
             node,
-            (&column, wood.as_ref()),
+            (&column, with),
             bottom,
             (sides, soil),
         );
@@ -301,25 +378,20 @@ impl Source for Land {
             finer: surface && lod < self.finest,
         }
     }
-
-    fn merged(&mut self, key: Key) {
-        let (tree, address) = (&mut self.ground.tree, address(key));
-        let short = tree.truncate(tree.get(self.root, &address), CHUNK_LEVELS);
-        self.root = tree.set(self.root, &address, short);
-    }
 }
 
 fn chunk_mesh(
     mesher: &mut Mesher,
     ground: &mut Ground,
     node: Link,
-    (column, wood): (&Column, Option<&Wood>),
+    (column, with): (&Column, With),
     bottom: i32,
     (sides, soil): (u8, i32),
 ) -> Mesh {
     mesher.clear();
     mesher.put(&ground.tree, node, [0; 3], CHUNK_CELLS as i32);
-    column.margin(ground, bottom, wood, mesher);
+    let wood = with.wood;
+    column.margin(ground, bottom, with, mesher);
     if sides != 0 {
         mesher.cut(&mut ground.tree, sides, |cell| {
             match wood.and_then(|w| w.at(cell)) {
@@ -330,7 +402,7 @@ fn chunk_mesh(
     }
     let seams = Seams {
         soil,
-        wood,
+        with,
         ..Seams::new(column, bottom)
     };
     let shape = mesher.build(&ground.tree, &seams);
@@ -341,7 +413,19 @@ fn chunk_mesh(
     let stands = |p: &&Plant| {
         !plants::who(p.model).0.is_ground() && (low..low + size).contains(&p.instance.position[1])
     };
-    let mut plants: Vec<Plant> = column.plants.iter().filter(stands).copied().collect();
+    // Nothing grows where the ground was changed.
+    let [left, back] = column.corner();
+    let left_alone = |p: &&Plant| {
+        let foot = p
+            .instance
+            .position
+            .map(|v| (v * METRE as f32).floor() as i32);
+        let foot = [left + foot[0], SEA + foot[1], back + foot[2]];
+        let near = foot.map(|v| v - column.step);
+        with.changes.is_none_or(|c| !c.meets(near, 2 * column.step))
+    };
+    let plants = column.plants.iter().filter(stands).filter(left_alone);
+    let mut plants: Vec<Plant> = plants.copied().collect();
     for plant in &mut plants {
         plant.instance.position[1] -= low;
     }
@@ -358,7 +442,7 @@ pub struct Seams<'a> {
     top: i32,
     /// Of the layers in a cut through the ground, if there are any.
     soil: i32,
-    wood: Option<&'a Wood>,
+    with: With<'a>,
 }
 
 impl<'a> Seams<'a> {
@@ -368,14 +452,16 @@ impl<'a> Seams<'a> {
             column,
             top,
             soil: 0,
-            wood: None,
+            with: With::default(),
         }
     }
 }
 
 impl Outside for Seams<'_> {
     fn color(&self, cell: [i32; 3], material: u16) -> [u8; 3] {
-        if let (Some(wood), WOOD | LEAVES | BOULDER) = (self.wood, material) {
+        if let (Some(wood), WOOD | LEAVES | BOULDER) = (self.with.wood, material)
+            && wood.at(cell).is_some()
+        {
             return wood.color(cell);
         }
         let bottom = self.top - CHUNK_CELLS as i32 * self.column.step;
@@ -391,12 +477,13 @@ impl Outside for Seams<'_> {
 
     fn walls(&self, [x, y, z]: [i32; 3]) -> i32 {
         // Nothing hangs from a crown.
-        if self.wood.is_some_and(|w| w.at([x, y, z]).is_some()) {
+        if self.with.wood.is_some_and(|w| w.at([x, y, z]).is_some()) {
             return 1;
         }
         // Nor from a bridge.
         let bottom = self.top - CHUNK_CELLS as i32 * self.column.step;
-        if self.column.is_inlaid(bottom, [x, y, z], 1) {
+        let inlaid = self.column.is_inlaid(bottom, [x, y, z], 1);
+        if inlaid || self.column.is_touched(bottom, [x, y, z], 1, self.with) {
             return 1;
         }
         let bottom = bottom + y * self.column.step;

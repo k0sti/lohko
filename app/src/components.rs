@@ -1,7 +1,9 @@
 //! The properties that the engine knows. A component is a group of them: `node.place` is one of
 //! `node`. All other properties belong to the app.
 
-use crate::{package::colour_of, paths::points, value::Value};
+use atom_terrain::{landscape::START, terrain::WORLD_METRES};
+
+use crate::{land, package::colour_of, paths::points, value::Value};
 
 pub(crate) enum Holds {
     Flag,
@@ -24,6 +26,8 @@ pub(crate) enum Holds {
     /// Width and height on the screen.
     Four,
     Two,
+    /// A place in the land.
+    Land,
     /// From the first to the second.
     Number(f64, f64),
 }
@@ -67,6 +71,18 @@ const fn fact(name: &'static str, holds: Holds) -> Property {
     Property {
         who: Who::Engine,
         ..plain(name, holds)
+    }
+}
+
+/// A setting of the land. It can't change while the app runs, as nothing would fit any more.
+const fn land(
+    name: &'static str,
+    [least, most]: [f64; 2],
+    first: fn() -> Option<Value>,
+) -> Property {
+    Property {
+        who: Who::Files,
+        ..property(name, Holds::Number(least, most), first)
     }
 }
 
@@ -123,6 +139,54 @@ static KNOWN: &[Property] = &[
         ..property("cells.rules", Holds::List, || None)
     },
     property("cells.solid", Holds::Flag, || Some(true.into())),
+    // A node with a seed and cells has land. Its cells say what is not as the seed made it. The
+    // others are as in the table of the terrain, where they are explained.
+    plain("terrain.seed", Holds::Number(1.0, 999.0)),
+    // Which place of the land is at the node, in metres from its corner. The sea is at height 0.
+    property("terrain.at", Holds::Land, || {
+        Some(Value::List(START.map(Value::Float).to_vec()))
+    }),
+    land("terrain.overhangs", [0.0, 4.0], || Some(Value::Float(0.0))),
+    land("terrain.size", [0.1, 4.0], || Some(Value::Float(0.25))),
+    land("terrain.shift", [-3.0, 3.0], || Some(Value::Float(0.0))),
+    land("terrain.height", [0.1, 3.0], || Some(Value::Float(1.0))),
+    land("terrain.mountains", [0.0, 2.5], || Some(Value::Float(1.0))),
+    land("terrain.hills", [0.0, 2.5], || Some(Value::Float(1.0))),
+    land("terrain.land", [-0.4, 0.4], || Some(Value::Float(0.0))),
+    land("terrain.temperature", [-0.5, 0.5], || {
+        Some(Value::Float(0.0))
+    }),
+    land("terrain.moisture", [-0.5, 0.5], || Some(Value::Float(0.0))),
+    land("terrain.volcanoes", [0.0, 100.0], || {
+        Some(Value::Float(40.0))
+    }),
+    land("terrain.volcano_height", [0.0, 3.0], || {
+        Some(Value::Float(1.0))
+    }),
+    land("terrain.volcano_size", [-3.0, 1.5], || {
+        Some(Value::Float(0.0))
+    }),
+    land("terrain.rivers", [0.0, 3.0], || Some(Value::Float(1.0))),
+    land("terrain.river_size", [-2.0, 2.0], || {
+        Some(Value::Float(0.0))
+    }),
+    land("terrain.dunes", [0.0, 3.0], || Some(Value::Float(1.0))),
+    land("terrain.red_rock", [0.0, 3.0], || Some(Value::Float(1.0))),
+    land("terrain.red_rock_size", [-2.0, 2.0], || {
+        Some(Value::Float(0.0))
+    }),
+    land("terrain.swamps", [0.0, 1.0], || Some(Value::Float(1.0))),
+    land("terrain.swamp_size", [-2.0, 2.0], || {
+        Some(Value::Float(0.0))
+    }),
+    land("terrain.trees", [0.0, 4.0], || Some(Value::Float(1.0))),
+    land("terrain.tree_size", [0.25, 4.0], || Some(Value::Float(1.0))),
+    land("terrain.bushes", [0.0, 4.0], || Some(Value::Float(1.0))),
+    land("terrain.bush_size", [0.25, 4.0], || Some(Value::Float(1.0))),
+    land("terrain.grass", [0.0, 4.0], || Some(Value::Float(1.0))),
+    land("terrain.grass_size", [0.25, 4.0], || {
+        Some(Value::Float(1.0))
+    }),
     plain("body.kind", Holds::One(&["fixed", "moving", "driven"])),
     plain("body.mass", Holds::Number(1e-6, FAR)),
     plain("body.friction", Holds::Number(0.0, 10.0)),
@@ -305,7 +369,7 @@ pub(crate) const PLACES: [&str; 9] = [
 ];
 
 /// Those of the specification that nothing acts on yet. An app that needs one can't work.
-const LATER: [&str; 2] = ["reach", "terrain"];
+const LATER: [&str; 1] = ["reach"];
 
 pub(crate) enum Owner {
     Engine(&'static Property),
@@ -417,6 +481,10 @@ impl Property {
             Holds::Two => (
                 two(value).is_some(),
                 "a list of two numbers, from 0 to 10000".into(),
+            ),
+            Holds::Land => (
+                land::place(value).is_some(),
+                format!("a list of two numbers, from 0 to {WORLD_METRES}"),
             ),
             Holds::Size => (
                 sizes(value).is_some(),

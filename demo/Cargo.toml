@@ -13,6 +13,7 @@ crate-type = ["rlib", "cdylib"]
 atom = { path = ".." }
 atom-physics = { path = "../physics" }
 atom-render = { path = "../render" }
+atom-terrain = { path = "../terrain" }
 bytemuck = { version = "1.24", features = ["derive"] }
 glam = "0.30"
 glow = "0.16"
@@ -32,4 +33,4 @@ evdev = "0.13"
 console_error_panic_hook = "0.1"
 # Must equal the installed wasm-bindgen CLI version.
 wasm-bindgen = "=0.2.130"
-web-sys = { version = "0.3", features = ["Document", "HtmlCanvasElement", "Performance", "WebGl2RenderingContext", "Window"] }
+web-sys = { version = "0.3", features = ["Document", "HtmlCanvasElement", "WebGl2RenderingContext"] }

@@ -12,6 +12,12 @@ use atom_render::{
     flat::{Corner, Flat, Pixels, Sheet},
     light::Sky,
     models::{Library, Loose},
+    stream::Stream,
+};
+use atom_terrain::{
+    plants::models::{Forms, Models as Plants},
+    terrain::WORLD_METRES,
+    world::Changed,
 };
 use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
 
@@ -282,7 +288,27 @@ pub struct Picture {
     flat: Option<Flat>,
     /// What was seen in the last picture.
     eyes: Vec<Eye>,
+    land: Option<Ground>,
+    plants: Option<Plants>,
+    /// Each picture waits for all of the land. Otherwise it comes in while one looks.
+    pub whole: bool,
 }
+
+/// The land that is drawn.
+struct Ground {
+    node: Id,
+    stream: Stream,
+    /// From places in the world to those of the terrain.
+    shift: DVec3,
+    /// When it was last looked at.
+    last: f64,
+}
+
+/// How many times their size away cells of land are cut in smaller ones.
+const DETAIL: f64 = 96.0;
+/// Milliseconds for each picture, to make land in. A quarter of the time that a picture takes, if
+/// that is more: land would else come very slowly where pictures are slow.
+const BUDGET: [f64; 2] = [12.0, 50.0];
 
 /// Who sees a part of the screen.
 struct Eye {
@@ -348,6 +374,9 @@ impl Picture {
             around: None,
             flat: None,
             eyes: Vec::new(),
+            land: None,
+            plants: None,
+            whole: false,
         }
     }
 
@@ -357,6 +386,9 @@ impl Picture {
         self.library = Library::default();
         self.around = None;
         self.eyes.clear();
+        if let Some(old) = self.land.take() {
+            old.stream.clear(&mut self.renderer);
+        }
         if let Some(flat) = &mut self.flat {
             flat.keep(self.renderer.gl(), |_| false);
         }
@@ -421,13 +453,13 @@ impl Picture {
             self.around = None;
         }
         let mut sky = app.sky(between);
-        if things.is_empty() && !app.has_sky() {
+        let has_land = app.world().first_land().is_some();
+        if things.is_empty() && !app.has_sky() && !has_land {
             // Nothing but the 2D tree is there, and it has the colours of the style.
             let dark = app.package().style.colour("dark").unwrap_or_default();
             sky.colour = Vec3::from(dark.map(|c| f32::from(c) / 255.0));
         }
         let colour = sky.colour;
-        self.renderer.set_sky(sky);
         let aspect = |[_, _, wide, high]: [f64; 4]| {
             (f64::from(size.0) * wide / (f64::from(size.1.max(1)) * high)) as f32
         };
@@ -460,6 +492,10 @@ impl Picture {
             };
             views.into_iter().map(eye).collect()
         };
+        let waits = self.grow(app);
+        let shift = self.land.as_ref().map_or(DVec3::ZERO, |l| l.shift);
+        sky.lamps.iter_mut().for_each(|lamp| lamp.at += shift);
+        self.renderer.set_sky(sky);
         if self.eyes.len() > 1 || self.eyes[0].part != [0.0, 0.0, 1.0, 1.0] {
             self.renderer.clear(colour.to_array());
         }
@@ -470,16 +506,76 @@ impl Picture {
                 None => middle,
             };
             self.renderer
-                .set_loose(&self.loose(&things, around), around);
+                .set_loose(&self.loose(&things, around), around + shift);
             let [left, top, wide, high] = eye.part;
             let (w, h) = (f64::from(size.0), f64::from(size.1));
             let x = [left, left + wide].map(|v| (v * w).round() as i32);
             let y = [top + high, top].map(|v| ((1.0 - v) * h).round() as i32);
             let part = [x[0], y[0], x[1] - x[0], y[1] - y[0]];
-            self.renderer.draw_at(&pass(eye.view, eye.at()), part, 1.0);
+            let mut pass = pass(eye.view, eye.at() + shift);
+            if let (Some(land), Some(chunks)) = (&self.land, &mut pass.chunks) {
+                chunks.keys = &land.stream.drawn;
+                chunks.borders = &land.stream.borders;
+                chunks.size = WORLD_METRES;
+                (chunks.haze, chunks.plants, chunks.walls) = (true, true, true);
+            }
+            self.renderer.draw_at(&pass, part, 1.0);
         }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
-        things.iter().any(moves)
+        waits || things.iter().any(moves)
+    }
+
+    /// Makes the land that the first eye sees. Whether some of it is still to come.
+    fn grow(&mut self, app: &App) -> bool {
+        let world = app.world();
+        let node = world.first_land();
+        let fresh = node.and_then(|id| world.land(id, |lay, _| lay.is_fresh()));
+        let other = self.land.as_ref().is_some_and(|l| Some(l.node) != node);
+        if (other || fresh == Some(true))
+            && let Some(old) = self.land.take()
+        {
+            old.stream.clear(&mut self.renderer);
+        }
+        let (Some(node), Some(eye)) = (node, self.eyes.first()) else {
+            return false;
+        };
+        let ground = self.land.get_or_insert_with(|| Ground {
+            node,
+            stream: Stream::new(WORLD_METRES),
+            shift: DVec3::ZERO,
+            last: f64::INFINITY,
+        });
+        let plants = self
+            .plants
+            .get_or_insert_with(|| Plants::new(&Forms::default()));
+        let start = atom_terrain::now_ms();
+        let budget = if self.whole {
+            f64::INFINITY
+        } else {
+            ((start - ground.last) / 4.0).clamp(BUDGET[0], BUDGET[1])
+        };
+        ground.last = start;
+        let late = || atom_terrain::now_ms() - start >= budget;
+        let late: Option<&dyn Fn() -> bool> = budget.is_finite().then_some(&late);
+        let at = DVec3::from(world.frame(node).at);
+        world.land(node, |lay, dug| {
+            ground.shift = lay.origin() - at;
+            for [low, high] in lay.news() {
+                ground.stream.again(low, high);
+            }
+            let source = &mut Changed {
+                land: &mut lay.land,
+                changes: dug,
+            };
+            let eye = eye.at() + ground.shift;
+            ground
+                .stream
+                .update(source, eye, DETAIL, late, &mut self.renderer);
+        });
+        if let Some(library) = plants.work(budget) {
+            self.renderer.set_models(library);
+        }
+        ground.stream.stats.pending > 0 || plants.missing() > 0
     }
 
     /// The 2D tree over the picture, with `sharp` pixels in a point. Whether anything in it moves by
@@ -506,7 +602,13 @@ impl Picture {
             })?;
             Some([x as f32 * points[0], y as f32 * points[1]])
         };
-        screen.lay(app, points, sharp, around.is_some(), &at);
+        screen.lay(
+            app,
+            points,
+            sharp,
+            around.is_some() || self.land.is_some(),
+            &at,
+        );
         let drawn = screen.drawn(sharp);
         if self.flat.is_none() {
             self.flat = Flat::new(self.renderer.gl()).ok();

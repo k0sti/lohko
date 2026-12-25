@@ -2,8 +2,8 @@
 
 A recursive octree world model. The `atom` crate at the root has no
 dependencies and holds the octree. `render/` draws octrees, `physics/` lets things fall
-and walk on them; scenes and the
-terrain generator live in `demo/`. The design is in the
+and walk on them; `terrain/` makes huge lands from a seed, with their plants, and scenes live
+in `demo/`. The design is in the
 Kota space ATOM, `Design/ATOM.md`.
 
 ## Octree
@@ -36,8 +36,7 @@ are actors on those nodes and send each other messages. The interface is specifi
 Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 
 - `Package` is the app and its kits, read and checked. All faults come at once, with file
-  and line. A component that is not built yet is a fault. Now there are `node`, `model`,
-  `script`, `cells`, `body`, `shape`, `joint`, `area`, `light`, `sky` and `input.person`.
+  and line. A component that is not built yet, such as `reach`, is a fault.
 - `App` runs it. An actor handles one message at a time, whole or not at all, and changes
   only its own node and those below it. The order is fixed, time is counted in steps of
   1/60 s, and chance is saved, so every machine gives the same.
@@ -52,6 +51,14 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   `cells` holds them: `me.put`, `me.block`, `me.fill`, `me.paint` and `me.dig`. All blocks
   look at the world as it was, and then change at once. Only those near a change are looked
   at. `app/src/grid.rs` is an octree that changes in place, which the engine's own doesn't.
+  A material of `data/materials.toml` can fill cells without being a block, and `me.cell` tells
+  the material at a place.
+- With the module `terrain`, a node with `cells` and `terrain.seed` has a land under it, 4,194 km
+  wide with the sea at height 0. `terrain.at` is the place of it at the node, and the other
+  settings are those of the demo. The same five calls change it. Its cells keep only what was
+  changed, so a save and what guests get stay small, and each machine makes the same land from the
+  seed. Things fall and roll on it, float in the sea, and `space.ray` meets it. `app/src/land.rs`
+  makes it, as far as someone sees it or something moves there.
 - A node with `body` stands, moves by the laws of physics or is driven, and `joint` hangs it on
   another: hinge, slider, ball, fixed or spring, with limits and motors. Its form comes from
   its model, its blocks or `shape`, and its weight from their materials. `area` gives gravity,
@@ -105,6 +112,7 @@ is a host that plays along.
 `just web-app` serves a page that opens folders, and draws their models and their tree.
 `app/tests/apps/turret` has a model with parts, `app/tests/apps/garden` has blocks and rules, and `app/tests/apps/yard` has bodies,
 joints, a sun and a moon, `app/tests/apps/plaza` is for several people,
+`app/tests/apps/quarry` is a huge land where several people dig,
 `app/tests/apps/guide` has a robot to talk to, `app/tests/apps/range` has cameras and rays, `app/tests/apps/road` has a car, and `app/tests/apps/menu` is only a 2D tree.
 
 An app reaches none of the person's own files unless `[asks]` in its app.toml names a folder and
@@ -143,7 +151,9 @@ secret = "$LIVEKIT_SECRET"
 `just play app/tests/apps/guide --allow speech --allow mind` talks to the guide robot, and
 `atom-host FOLDER 0.0.0.0:7777 --allow voice` (in `services/`) is a host without a window. No app
 and no guest ever gets a key: the host makes each guest a token for the room of voices, and the
-page asks its own server. Voices need `just voice`, which builds with WebRTC. Outside a browser
+page asks its own server. A recording goes to whoever runs the app, and from there to the service
+in `[hear]`. Everyone in the room of voices gets every voice: how far one is heard is worked out by
+each listener, so distance and `node.for` keep nothing secret. Voices need `just voice`, which builds with WebRTC. Outside a browser
 nothing takes the sound of the speakers out of the microphone, so use headphones there.
 `just test-talk` tests all of it in a browser, and with ATOM_LIVEKIT also the voices.
 
@@ -265,7 +275,7 @@ With `--roam` the ground around each marble is made solid by `soil.rs`, on a thr
 Water carries marbles. One sees marbles through the trees and hills that are before them.
 
 Courses are made by chance from a number (`game/src/levels.rs`), and every race has the next one.
-With `--world`, `place.rs` looks for land that goes down as the course does, and `demo/src/inlay.rs`
+With `--world`, `place.rs` looks for land that goes down as the course does, and `terrain/src/inlay.rs`
 is how the course gets among the cells of the terrain, which makes room for it by cuttings,
 embankments and ravines. The land grows on a thread of its own, that of the next course while
 there is a race on this one. Each course has music too, composed from its number and the land
@@ -324,7 +334,7 @@ the panel can take you there. Coarser voxels also bring coarser plants nearby.
 
     just demo --set subdivisions=3 --set trees=2    # `--help` lists all
 
-All parameters come from the table in `demo/src/params.rs`. With `size=1` the rest
+All parameters come from the table in `terrain/src/params.rs`. With `size=1` the rest
 give the same world as before there were parameters; the default is now 0.25.
 
 ### Terrain spectrum
@@ -369,9 +379,9 @@ sliders: their waves overlap from 8 m to 3 km, so bars cannot tell them apart.
 
 ## LOD and the huge terrain
 
-`demo/src/landscape.rs` gives the height and climate at any point from a seed,
-and `demo/src/terrain.rs` makes cells of them at any LOD. Waves too short for a
-LOD are left out of it. `demo/src/world.rs` puts them in one ATOM tree, and
+`terrain/src/landscape.rs` gives the height and climate at any point from a seed,
+and `terrain/src/terrain.rs` makes cells of them at any LOD. Waves too short for a
+LOD are left out of it. `terrain/src/world.rs` puts them in one ATOM tree, and
 `render/src/stream.rs` streams it:
 
 - An octree node is a chunk, drawn with the cells five levels below it
@@ -407,13 +417,13 @@ swamp and desert, with colours that blend across borders. Some also have their
 own landforms: dunes, terraced red rock, swamp pools, and volcanoes with lava
 lakes. Rivers cut valleys to the sea.
 
-`demo/src/plants.rs` places 15 kinds of trees, bushes, grass and flowers, and rocks.
+`terrain/src/plants.rs` places 15 kinds of trees, bushes, grass and flowers, and rocks.
 Each kind is grown from a form (see below), in three individuals. Any form can stand for any kind: *Plants grown from* in the panel
 lists them, *Plant as this* in the form scene takes the one shown there, and so does
 
     just demo --plant oak:tree:3122 --plant jungle-tree:artificial:1777
 
-Trees, bushes, cacti and rocks are cells of the ground. `demo/src/plants/cells.rs` keeps
+Trees, bushes, cacti and rocks are cells of the ground. `terrain/src/plants/cells.rs` keeps
 how full a form is at each size of cell, and puts the trees that reach into a chunk
 into its cells, at any turn and size. So they are drawn, hit and coarsened like the
 ground. What stands where depends only on the seed, the place and the size of the cells,
@@ -421,7 +431,7 @@ so chunks agree at their edges. Trees a few cells wide are moved to stand in lin
 the cells, by less than one, and those smaller than a cell are left out.
 
 Ferns, reeds, grass and flowers are thinner than cells. They are instances, drawn on the
-surface, of models in four levels of detail. `demo/src/plants/models.rs` makes these in
+surface, of models in four levels of detail. `terrain/src/plants/models.rs` makes these in
 the background, on threads or, on the web, a little in each frame.
 
 Coarser chunks show fewer, larger plants from among those of finer ones. Trees show to
@@ -432,7 +442,7 @@ about 6 km; beyond that, forests only colour the ground.
 
 ## Grown forms
 
-`demo/src/grow.rs` grows forms by a cellular automaton on an octree. The form scene (6)
+`terrain/src/grow.rs` grows forms by a cellular automaton on an octree. The form scene (6)
 shows one, and the plants of the huge world are grown so. A step starts from the root: each cell gets a new value from
 its parent's new value, its children's last ones, and its depth and place, and may open
 one level deeper. Children are heard down to the *form depth* (5). Below it values only
@@ -445,14 +455,14 @@ A rule is a `Rule`; there are two kinds, each with numbers that a seed draws:
 - `table`: cells have one of a few states, and a random table gives the next. For
   crystals, buildings and other artificial forms.
 
-`demo/src/grow/search.rs` scores seeds by how much they are like a tree, conifer, bush,
+`terrain/src/grow/search.rs` scores seeds by how much they are like a tree, conifer, bush,
 tuft of grass or artificial form, and has presets that were found so.
 
 In the form scene, the panel steps, runs and resets the growth, changes every number,
 draws a seed or a random one, searches for good seeds and keeps favourites. WASD, Space
 and C move the point that the camera turns around. A form is also a text, such as
 `tree:4539,shade=0.8`, to copy or to open with `just demo --form tree:4539,shade=0.8`.
-`demo/src/grow/local.rs` makes its cells finer where the camera is near, a few at a time.
+`terrain/src/grow/local.rs` makes its cells finer where the camera is near, a few at a time.
 
     just forms output/forms.png presets
     just forms output/forms.png tree 0 5000 18      # the best 18 of 5000 seeds
@@ -548,14 +558,16 @@ terrain has measured 80% slower then.
   ground until loading catches up. LODs switch without a blend.
 - Peaks only a cell or two wide come out lower and blockier than the height
   function has them. It shows with the *height* and *mountains* parameters far up.
-- The huge terrain cannot be edited. With a Y multiplier it loads slowly on the web,
-  which has one thread, and plants grow only on the topmost ground.
+- With a Y multiplier the huge terrain loads slowly on the web, which has one thread, and plants
+  grow only on the topmost ground.
+- Only apps can change the land, and at most 100,000 cells of it at once. Water does
+  not flow: a hole beside the sea stays dry. An app shows one land, the first one.
 - A jungle takes several times as long to load as bare ground, as its trees are cells.
 - Changing what plants are grown from makes the whole world anew.
 - Rivers run at sea level only; valleys in higher land are dry. There are no
   lakes above the sea.
-- Only things and loose triangles throw shadows and are in them. Chunks of terrain and plants
-  get the light alone. Everything that throws shadows is drawn three times more for each light:
+- Only things and loose triangles throw shadows, on each other and on the terrain. Hills and trees
+  throw none, and plants are in none. Everything that throws shadows is drawn three times more for each light:
   1,000 crates took 14 ms with one and 5.5 ms without, on a laptop without its own graphics card.
 - See-through materials that touch each other show no border between them.
 - In the small scenes, a moved camera rebuilds the whole mesh.

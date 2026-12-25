@@ -1,0 +1,38 @@
+[right]
+hint = "Go left or right"
+kind = "axis"
+keys = ["KeyA", "KeyD"]
+pad = "left-stick-x"
+touch = "stick"
+
+[ahead]
+hint = "Go back or ahead"
+kind = "axis"
+keys = ["KeyS", "KeyW"]
+pad = "left-stick-y"
+touch = "stick-y"
+
+[dig]
+hint = "Dig a hole ahead"
+keys = ["Space"]
+pad = "south"
+
+[heap]
+hint = "Heap up sand ahead"
+keys = ["KeyH"]
+pad = "west"
+
+[pave]
+hint = "Pave the ground ahead with brick"
+keys = ["KeyP"]
+pad = "east"
+
+[build]
+hint = "Put a crate ahead"
+keys = ["KeyB"]
+pad = "north"
+
+[drop]
+hint = "Drop a ball ahead"
+keys = ["KeyR"]
+pad = "right-bumper"

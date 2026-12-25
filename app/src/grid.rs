@@ -12,6 +12,8 @@ const HIGHEST: u8 = 21;
 /// Places go from `-FAR` up to `FAR`.
 pub(crate) const FAR: i32 = 1 << (HIGHEST - 1);
 pub(crate) const EMPTY: u16 = 0;
+/// Where land was dug away. `EMPTY` is as the land was.
+pub(crate) const AIR: u16 = u16::MAX - 1;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Cell {
@@ -279,6 +281,24 @@ impl Grid {
         go(&self.root, ([-half; 3], self.level), (low, high), level, f);
     }
 
+    /// Is anything in a box but `EMPTY`?
+    pub fn has(&self, [low, high]: [Corner; 2]) -> bool {
+        fn go(cell: &Cell, at: Corner, here: u8, low: Corner, high: Corner) -> bool {
+            let size = 1i32 << here;
+            if (0..3).any(|a| at[a] >= high[a] || at[a] + size <= low[a]) {
+                return false;
+            }
+            match cell {
+                Cell::One(n) => *n != EMPTY,
+                Cell::Many(cells) => {
+                    (0..8).any(|i| go(&cells[i], octant(at, here - 1, i), here - 1, low, high))
+                }
+            }
+        }
+        let half = 1i32 << (self.level - 1);
+        go(&self.root, [-half; 3], self.level, low, high)
+    }
+
     /// Where something can be: outside of this all is empty.
     pub fn bounds(&self) -> [Corner; 2] {
         let half = 1i32 << (self.level - 1);
@@ -289,7 +309,10 @@ impl Grid {
     pub fn renumber(&mut self, to: &dyn Fn(u16) -> u16) {
         fn go(cell: &Cell, to: &dyn Fn(u16) -> u16) -> Cell {
             match cell {
-                Cell::One(n) => Cell::One(if *n == EMPTY { EMPTY } else { to(*n) }),
+                Cell::One(n) => Cell::One(match *n {
+                    EMPTY | AIR => *n,
+                    n => to(n),
+                }),
                 Cell::Many(cells) => joined(std::array::from_fn(|i| go(&cells[i], to))),
             }
         }
@@ -411,6 +434,8 @@ mod tests {
             all.filter(|at| grid.get(*at, 0) == Some(number)).count()
         };
         assert_eq!(count(&grid, 5), 16 * 4 * 4);
+        assert!(grid.has([[9, 3, 3], [20, 20, 20]]) && grid.has([[-32; 3], [32; 3]]));
+        assert!(!grid.has([[10, 0, 0], [20, 4, 4]]) && !grid.has([[-6, 4, 0], [10, 9, 4]]));
         grid.fill([[-32; 3], [32; 3]], 1, &|_, _| Some(true), &|old| {
             (old == Some(5)).then_some(6)
         });

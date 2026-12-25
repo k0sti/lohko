@@ -1123,6 +1123,7 @@ impl App {
                     world.tree.set(id, &name, value);
                 }
             }
+            let mut changed = Vec::new();
             for (id, cells) in packet.blocks {
                 let field = world.fields.entry(id).or_default();
                 for (at, size, number) in cells {
@@ -1131,9 +1132,13 @@ impl App {
                     }
                     field.state.grid.grow(at, at.map(|v| v + (1 << size)));
                     field.state.grid.set(at, size, number);
+                    changed.push((id, [at, at.map(|v| v + (1 << size))]));
                 }
                 world.stamp += 1;
                 field.state.stamp = world.stamp;
+            }
+            for (id, bounds) in changed {
+                world.cells_changed(id, bounds);
             }
             for (id, all) in packet.moving {
                 if let Some(field) = world.fields.get_mut(&id) {

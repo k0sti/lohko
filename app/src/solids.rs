@@ -337,7 +337,7 @@ pub(crate) fn model(made: &Made, part: usize, at: Frame, grip: f32, exact: bool)
     all
 }
 
-fn surface(points: &[DVec3]) -> SharedShape {
+pub(crate) fn surface(points: &[DVec3]) -> SharedShape {
     let sides = (0..points.len() as u32 / 3).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]);
     // Without the edges between triangles, things roll as over one surface.
     let flags = TriMeshFlags::FIX_INTERNAL_EDGES | TriMeshFlags::DELETE_DEGENERATE_TRIANGLES;
@@ -398,7 +398,10 @@ pub(crate) fn blocks(
     let mut around: BTreeMap<u8, BTreeSet<Corner>> = BTreeMap::new();
     let mut kinds = BTreeMap::new();
     for (&number, &count) in &found {
-        let Some(shown) = blocks.shown(number).filter(|s| s.solid) else {
+        let Some(shown) = blocks
+            .shown(number)
+            .filter(|s| s.solid && s.natural.is_none())
+        else {
             continue;
         };
         let look = shown.model.as_ref().and_then(|l| l.material.as_deref());

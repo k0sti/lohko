@@ -464,6 +464,8 @@ pub struct Renderer {
     gl: glow::Context,
     program: Program,
     patches: Program,
+    /// The same, with the shadows of things.
+    patches_shaded: Program,
     plants: Plants,
     chunks: HashMap<Key, ChunkBuffers>,
     triangles: (glow::VertexArray, glow::Buffer),
@@ -600,12 +602,11 @@ impl Renderer {
         unsafe {
             let program = Program::new(&gl, &format!("{header}#define SHADOWS\n"))?;
             let casts = Program::new(&gl, &format!("{header}#define CASTS\n"))?;
-            let patches = Program::new(
-                &gl,
-                &format!(
-                    "{header}#define PATCHES\n#define CELLS {CHUNK_CELLS}.0\n#define STEPS {STEPS}\n"
-                ),
-            )?;
+            let header_patches = format!(
+                "{header}#define PATCHES\n#define CELLS {CHUNK_CELLS}.0\n#define STEPS {STEPS}\n"
+            );
+            let patches = Program::new(&gl, &header_patches)?;
+            let patches_shaded = Program::new(&gl, &format!("{header_patches}#define SHADOWS\n"))?;
             let plants = Plants::new(&gl, &format!("{header}#define PLANTS\n"))?;
             let triangles = vertex_array(&gl)?;
             let indices = gl.create_buffer()?;
@@ -619,6 +620,7 @@ impl Renderer {
                 gl,
                 program,
                 patches,
+                patches_shaded,
                 plants,
                 triangles,
                 indices,
@@ -652,8 +654,8 @@ impl Renderer {
         }
     }
 
-    /// The light from now on. Things and loose triangles throw shadows and are in them. Chunks and
-    /// plants only get the light. Lamps light all of them, without shadows.
+    /// The light from now on. Things and loose triangles throw shadows, on each other and on chunks.
+    /// Plants only get the light, and like chunks throw none. Lamps light all, without shadows.
     pub fn set_sky(&mut self, sky: Sky) {
         let layers = Shadows::layers(&sky);
         self.sky = sky;
@@ -870,6 +872,12 @@ impl Renderer {
 
     unsafe fn draw_chunks(&self, matrix: Mat4, chunks: &Chunks, holes: Holes, lit: &Lit) -> Drawn {
         let gl = &self.gl;
+        // Things throw shadows on the land. Looking them up costs, so only when there are some.
+        let patches = if lit.rings.is_empty() {
+            &self.patches
+        } else {
+            &self.patches_shaded
+        };
         let planes = side_planes(matrix);
         let base = chunk_base(chunks.eye);
         let mut drawn = Drawn::default();
@@ -908,19 +916,18 @@ impl Renderer {
         };
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            self.patches
-                .start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
-            gl.uniform_4_f32_slice(self.patches.holes.as_ref(), &holes);
+            patches.start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
+            gl.uniform_4_f32_slice(patches.holes.as_ref(), &holes);
             let shown = |on: bool| if on { 1.0 } else { 0.0 };
-            gl.uniform_1_f32(self.patches.edges.as_ref(), shown(chunks.edges));
-            gl.uniform_1_f32(self.patches.smoothness.as_ref(), chunks.smooth);
+            gl.uniform_1_f32(patches.edges.as_ref(), shown(chunks.edges));
+            gl.uniform_1_f32(patches.smoothness.as_ref(), chunks.smooth);
             let shift = |by: [i32; 3]| {
-                gl.uniform_3_i32(self.patches.shift.as_ref(), by[0], by[1], by[2]);
+                gl.uniform_3_i32(patches.shift.as_ref(), by[0], by[1], by[2]);
             };
             shift([0; 3]);
             for (buffers, placement, lod, _) in &placed {
                 if let Some((array, _, counts)) = buffers.patches {
-                    place(&self.patches, *placement, *lod);
+                    place(patches, *placement, *lod);
                     gl.bind_vertex_array(Some(array));
                     gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, counts[0]);
                     drawn.triangles += 2 * counts[0] as usize;
@@ -936,7 +943,7 @@ impl Renderer {
                 if !chunks.walls || *borders == 0 {
                     continue;
                 }
-                place(&self.patches, *placement, *lod);
+                place(patches, *placement, *lod);
                 gl.bind_vertex_array(Some(array));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
                 let mut first = counts[0];
@@ -1005,11 +1012,10 @@ impl Renderer {
         placed.sort_by(|a, b| far(&b.1).total_cmp(&far(&a.1)));
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            self.patches
-                .start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
-            gl.uniform_4_f32_slice(self.patches.holes.as_ref(), &holes);
-            gl.uniform_1_i32(self.patches.clear.as_ref(), 1);
-            gl.uniform_3_i32(self.patches.shift.as_ref(), 0, 0, 0);
+            patches.start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
+            gl.uniform_4_f32_slice(patches.holes.as_ref(), &holes);
+            gl.uniform_1_i32(patches.clear.as_ref(), 1);
+            gl.uniform_3_i32(patches.shift.as_ref(), 0, 0, 0);
             gl.enable(glow::BLEND);
             // What is behind keeps its alpha, or the page would show through.
             gl.blend_func_separate(
@@ -1021,7 +1027,7 @@ impl Renderer {
             gl.depth_mask(false);
             for (buffers, placement, lod, _) in &placed {
                 if let Some((array, buffer, counts)) = buffers.patches {
-                    place(&self.patches, *placement, *lod);
+                    place(patches, *placement, *lod);
                     gl.bind_vertex_array(Some(array));
                     gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
                     patches_from(gl, counts[..8].iter().sum());
@@ -1032,7 +1038,7 @@ impl Renderer {
             }
             gl.depth_mask(true);
             gl.disable(glow::BLEND);
-            gl.uniform_1_i32(self.patches.clear.as_ref(), 0);
+            gl.uniform_1_i32(patches.clear.as_ref(), 0);
         }
         drawn
     }

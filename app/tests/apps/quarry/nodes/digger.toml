@@ -1,0 +1,7 @@
+[model]
+name = "walker"
+material = "wood"
+
+[script]
+file = "scripts/digger.koto"
+step = 60

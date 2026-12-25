@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     blocks::{Blocks, MIXED, Plan, States},
     clips::Playing,
-    grid::{self, Corner, EMPTY, FAR, Grid, Within},
+    grid::{self, AIR, Corner, EMPTY, FAR, Grid, Within},
     host::{Message, World, chance},
+    land::is_land,
     models::VOXELS,
     tree::Id,
     value::Value,
@@ -21,6 +22,8 @@ use crate::{
 /// In one shape.
 pub(crate) const MOST_CELLS: f64 = 1e6;
 pub(crate) const TOO_MANY: &str = "a shape can have 1000000 blocks, not more";
+/// Cells of land that are looked at one by one.
+const MOST_DUG: f64 = 1e5;
 /// That wait for rules.
 const MOST_WAITING: usize = 2_000_000;
 /// How many cells rules look at in a step. After more than that they rest.
@@ -190,7 +193,7 @@ impl State {
             return MIXED;
         }
         match self.grid.get(at, level) {
-            Some(EMPTY) => EMPTY,
+            Some(EMPTY | AIR) => EMPTY,
             Some(number) if blocks.level(number) >= Some(level) => number,
             _ => MIXED,
         }
@@ -252,6 +255,7 @@ impl Field {
             self.state
                 .grid
                 .each(bounds, level, &mut |at, wide, number| {
+                    let number = if number == AIR { EMPTY } else { number };
                     let whole = number == EMPTY || blocks.level(number) == Some(level);
                     if wide < level || !whole {
                         return;
@@ -308,6 +312,7 @@ impl Field {
                 self.state
                     .grid
                     .each(bounds, level, &mut |from, wide, number| {
+                        let number = if number == AIR { EMPTY } else { number };
                         let whole = number == EMPTY || blocks.level(number) == Some(level);
                         let about = plan.about(level, number).filter(|_| wide >= level && whole);
                         let Some(about) = about else { return };
@@ -387,8 +392,19 @@ impl World {
         if self.tree.get(id, "cells.size").is_none() {
             return Err(format!("{} has no `cells`", self.called(id)));
         }
-        let number = self.blocks.number(block, states, old)?;
         let finest = self.tree.get(id, "cells.size").and_then(Value::number);
+        let known = block == "empty" || self.blocks.known(block).is_ok();
+        let cell = finest.filter(|_| !known).and_then(|size| {
+            let level = level_of(size)?;
+            self.blocks.cell(block, level, is_land(&self.tree, id))
+        });
+        if let Some(number) = cell {
+            return match states.keys().next() {
+                Some(name) => Err(format!("`{block}` has no state `{name}`")),
+                None => Ok(number),
+            };
+        }
+        let number = self.blocks.number(block, states, old)?;
         let size = self
             .blocks
             .level(number)
@@ -424,8 +440,11 @@ impl World {
         let place = match (self.blocks.level(number), old) {
             (Some(level), _) => (level, grid::corner(voxel, level)),
             (None, Some((_, place))) => place,
-            // Smaller ones can't be there: the voxel is empty.
-            (None, None) => return Ok(()),
+            (None, None) => match self.land_level(id) {
+                Some(level) => (level, grid::corner(voxel, level)),
+                // Smaller ones can't be there: the voxel is empty.
+                None => return Ok(()),
+            },
         };
         let was = old.filter(|(_, p)| *p == place).map(|(n, _)| n);
         if was == Some(number) {
@@ -481,6 +500,10 @@ impl World {
             Work::Dig => 0,
         };
         let [mut low, mut high] = shape.bounds(level)?;
+        let land = self.land_level(id);
+        // What is left where something goes away.
+        let none = if land.is_some() { AIR } else { EMPTY };
+        let ground = self.ground_in(id, shape, work)?;
         let state = &mut self.fields.entry(id).or_default().state;
 
         // What goes away: blocks whose middle is in it, and larger ones that a new one touches.
@@ -520,12 +543,12 @@ impl World {
                     high[a] = high[a].max(bounds[1][a]);
                 });
                 state.grid.fill(bounds, own, &within, &|old| {
-                    (blocks.level(old?) == Some(own)).then_some(EMPTY)
+                    (blocks.level(old?) == Some(own)).then_some(none)
                 });
             }
         } else {
             for (own, at) in whole {
-                state.grid.set(at, own, EMPTY);
+                state.grid.set(at, own, none);
                 (0..3).for_each(|a| {
                     low[a] = low[a].min(at[a]);
                     high[a] = high[a].max(at[a] + (1 << own));
@@ -540,6 +563,23 @@ impl World {
                 Work::Dig => {}
             }
         }
+        if let (Some(own), false) = (land, ground.is_empty()) {
+            for (at, number) in ground {
+                let new = match work {
+                    Work::Paint(new) => new,
+                    _ => {
+                        *gone.entry(number).or_default() += 1;
+                        AIR
+                    }
+                };
+                state.grid.set(at, own, new);
+            }
+            let bounds = shape.bounds(own)?;
+            (0..3).for_each(|a| {
+                low[a] = low[a].min(bounds[0][a]);
+                high[a] = high[a].max(bounds[1][a]);
+            });
+        }
         let bounds = [low, high];
         let one = match (was, work) {
             (Some(old), Work::Fill(new)) => Some((old, new)),
@@ -550,7 +590,96 @@ impl World {
         self.tell_made(told)?;
         self.touched.push((id, bounds));
         self.tree.blocks(id, bounds);
+        self.cells_changed(id, bounds);
         Ok(gone)
+    }
+
+    /// The level of the smallest cells of a node with land.
+    pub fn land_level(&self, id: Id) -> Option<u8> {
+        let size = self.tree.get(id, "cells.size").and_then(Value::number);
+        size.filter(|_| is_land(&self.tree, id)).and_then(level_of)
+    }
+
+    /// The cells of untouched ground in a shape that are dug or painted, with their numbers.
+    fn ground_in(&self, id: Id, shape: Shape, work: Work) -> Result<Vec<(Corner, u16)>, String> {
+        let Some(level) = self.land_level(id) else {
+            return Ok(Vec::new());
+        };
+        match work {
+            Work::Fill(_) => return Ok(Vec::new()),
+            Work::Paint(new) if self.blocks.level(new) != Some(level) => return Ok(Vec::new()),
+            _ => {}
+        }
+        if shape.cells(level) > MOST_DUG {
+            return Err(format!(
+                "{MOST_DUG} cells of land can change at once, not more"
+            ));
+        }
+        let bounds = shape.bounds(level)?;
+        let grid = self.fields.get(&id).map(|f| &f.state.grid);
+        let half = (1 << level) / 2;
+        let found = self.land(id, |lay, _| {
+            let mut all = Vec::new();
+            for at in grid::cells([-FAR; 3], 21, level, bounds) {
+                let untouched = grid.is_none_or(|g| g.get(at, level) == Some(EMPTY));
+                if !untouched || shape.within(at, level, level) != Some(true) {
+                    continue;
+                }
+                let material = lay.natural(at.map(|v| v + half));
+                let number = material.and_then(|m| self.blocks.of_land(m, level));
+                all.extend(number.map(|n| (at, n)));
+            }
+            all
+        });
+        Ok(found.unwrap_or_default())
+    }
+
+    /// The material at a place in a node, in metres from it. None if nothing is there.
+    pub fn material_at(&self, id: Id, at: [f64; 3]) -> Result<Option<String>, String> {
+        if let Some((number, _)) = self.block_at(id, at)? {
+            let look = self.blocks.shown(number).map(|s| {
+                let of_model = s.model.as_ref().and_then(|l| l.material.clone());
+                s.material.clone().or(of_model)
+            });
+            let name = || self.blocks.named(number).0.to_owned();
+            return Ok(Some(look.flatten().unwrap_or_else(name)));
+        }
+        let voxel = voxel(at)?;
+        let dug = self.fields.get(&id).map(|f| f.state.grid.get(voxel, 0));
+        let found = self.land(id, |lay, _| {
+            let ground = lay.natural(voxel).filter(|_| dug != Some(Some(AIR)));
+            ground.and_then(crate::land::name).or_else(|| {
+                let wet = lay.water(at.into()).is_some_and(|top| at[1] < top);
+                wet.then_some("water")
+            })
+        });
+        Ok(found.flatten().map(str::to_owned))
+    }
+
+    /// Is untouched ground in a cell?
+    fn is_ground(&self, id: Id, at: Corner, level: u8) -> bool {
+        let found = self.land(id, |lay, _| {
+            let end = (1 << level) - 1;
+            let mut corners = (0..8).map(|i| [0, 1, 2].map(|a| at[a] + (i >> a & 1) * end));
+            let half = end / 2 + 1;
+            lay.natural(at.map(|v| v + half)).is_some()
+                || corners.any(|at| lay.natural(at).is_some())
+        });
+        found.unwrap_or(false)
+    }
+
+    /// The number of a cell as rules see it. Untouched ground is as cells with something else.
+    fn seen(&self, id: Id, at: Corner, level: u8) -> u16 {
+        let state = &self.fields[&id].state;
+        let number = state.seen(&self.blocks, at, level);
+        if number == EMPTY
+            && is_land(&self.tree, id)
+            && state.grid.get(at, level) == Some(EMPTY)
+            && self.is_ground(id, at, level)
+        {
+            return MIXED;
+        }
+        number
     }
 
     /// Nodes and clips of the blocks in a box, after a change there. `one` is what a single block
@@ -679,7 +808,7 @@ impl World {
     }
 
     fn round(&mut self, id: Id, clock: u64) {
-        let (plan, blocks) = (self.plan(id), self.blocks.clone());
+        let plan = self.plan(id);
         let field = self.fields.get_mut(&id).expect("no field goes here");
         let due = |every: u32| clock.is_multiple_of(u64::from(every));
         let mut cells = Vec::new();
@@ -690,22 +819,23 @@ impl World {
         }
         cells.sort_unstable();
         cells.dedup();
-        let state = &field.state;
+        field.rest = (cells.len() / PACE) as u32;
         let (mut turns, mut again) = (Vec::new(), Vec::new());
+        let mut luck = self.chance;
         for &(level, at) in &cells {
-            let number = state.seen(&blocks, at, level);
+            let number = self.seen(id, at, level);
             let Some(about) = plan.about(level, number) else {
                 continue;
             };
             for rule in plan.rules(about).filter(|r| due(r.every)) {
                 let mut seen = |by: [i32; 3]| {
                     let at = [0, 1, 2].map(|a| at[a] + (by[a] << level));
-                    state.seen(&blocks, at, level)
+                    self.seen(id, at, level)
                 };
                 let Some(new) = rule.fits(number, &mut seen) else {
                     continue;
                 };
-                if rule.chance.is_some_and(|c| chance(&mut self.chance) >= c) {
+                if rule.chance.is_some_and(|c| chance(&mut luck) >= c) {
                     again.push((rule.every, (level, at)));
                     continue;
                 }
@@ -719,7 +849,8 @@ impl World {
                 break;
             }
         }
-        field.rest = (cells.len() / PACE) as u32;
+        self.chance = luck;
+        let field = self.fields.get_mut(&id).expect("no field goes here");
         for (every, place) in again {
             field.waiting.entry(every).or_default().push(place);
         }
@@ -730,14 +861,16 @@ impl World {
         let blocks = self.blocks.clone();
         let mut all: Option<[Corner; 2]> = None;
         let mut told = Vec::new();
+        let none = if is_land(&self.tree, id) { AIR } else { EMPTY };
         for turn in turns {
             let (level, at) = turn.place;
-            let state = &mut self.fields.get_mut(&id).expect("no field goes here").state;
             // One of another size may have changed there in this round.
-            if state.seen(&blocks, at, level) != turn.old {
+            if self.seen(id, at, level) != turn.old {
                 continue;
             }
-            state.grid.set(at, level, turn.new);
+            let state = &mut self.fields.get_mut(&id).expect("no field goes here").state;
+            let new = if turn.new == EMPTY { none } else { turn.new };
+            state.grid.set(at, level, new);
             let bounds = [at, at.map(|v| v + (1 << level))];
             let all = all.get_or_insert(bounds);
             (0..3).for_each(|a| {
@@ -785,6 +918,7 @@ impl World {
             });
         }
         for bounds in near.into_values() {
+            self.cells_changed(id, bounds);
             self.tree.blocks(id, bounds);
         }
     }
@@ -810,6 +944,7 @@ impl World {
             grid.each(grid.bounds(), 0, &mut |_, _, n| _ = all.insert(n));
         }
         all.remove(&EMPTY);
+        all.remove(&AIR);
         all
     }
 
@@ -858,7 +993,7 @@ impl World {
             } else {
                 usize::from(grid::corner(at, block.level) == at)
             };
-            *all.entry(block.id.clone()).or_default() += count;
+            *all.entry(block.name().to_owned()).or_default() += count;
         });
         all.retain(|_, n| *n > 0);
         all
@@ -901,6 +1036,11 @@ impl Moving {
     pub fn playing(&self, by: Id) -> Playing {
         Playing::once(&self.clip, by, self.since, self.back)
     }
+}
+
+/// The level of cells that are this many metres wide.
+fn level_of(size: f64) -> Option<u8> {
+    (0..=8).find(|l| f64::from(1 << l) / VOXELS == size)
 }
 
 fn voxel(at: [f64; 3]) -> Result<Corner, String> {

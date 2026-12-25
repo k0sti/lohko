@@ -9,17 +9,23 @@ use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use atom::{Link, Node, Octree, Symmetry};
 
-use crate::{
+use atom_render::{
     chunk::{MARGIN, Mesher},
     contour::Quick,
+    mesh::Plant,
+};
+
+use crate::{
+    changes::{Change, Changes},
     inlay::{self, Inlay},
     landscape::{Climate, Profile, Terrain, hash, ramp32},
-    mesh::Plant,
+    materials::{
+        BASALT, DIRT, GRASS, ICE, LAVA, LEAVES, PALETTE, REDROCK, SAND, SNOW, STONE, WATER,
+    },
     plants::{
         self, Spot,
         cells::{Forest, Tree, Wood},
     },
-    scene::{BASALT, DIRT, GRASS, ICE, LAVA, LEAVES, PALETTE, REDROCK, SAND, SNOW, STONE, WATER},
 };
 
 /// LOD of the finest cells possible, three levels below one metre.
@@ -170,6 +176,13 @@ pub struct Column {
     /// With water, or only what is under it.
     wet: bool,
     inlay: Option<Arc<dyn Inlay>>,
+}
+
+/// What is in the ground of a chunk besides the ground itself.
+#[derive(Clone, Copy, Default)]
+pub struct With<'a> {
+    pub wood: Option<&'a Wood>,
+    pub changes: Option<&'a dyn Changes>,
 }
 
 /// Samples from -2 to 34.
@@ -323,6 +336,11 @@ impl Column {
         Wood::new(&self.trees, [x, bottom, z], self.step, leaves)
     }
 
+    /// Where it begins, in finest cells.
+    pub fn corner(&self) -> [i32; 2] {
+        self.origin
+    }
+
     /// The place of a cell of the chunk from `bottom` up, in finest cells.
     fn place(&self, bottom: i32, [x, y, z]: [i32; 3]) -> [i32; 3] {
         [
@@ -345,12 +363,13 @@ impl Column {
     }
 
     /// Could finer LODs have surface in the cell from `bottom` up?
-    pub fn may_split(&self, bottom: i32, size: i32) -> bool {
+    pub fn may_split(&self, bottom: i32, size: i32, with: With) -> bool {
         // Left-out waves and slopes within a sample.
         let slack = self.slack * self.step;
         let (lo, hi) = self.range();
         bottom < (hi + slack).max(self.canopy) && bottom + size > lo - slack
             || self.is_inlaid(bottom, [0; 3], CHUNK_CELLS as i32)
+            || self.is_touched(bottom, [0; 3], CHUNK_CELLS as i32, with)
     }
 
     /// Surface at corner `i`, `j`, from 0 to `CHUNK_CELLS` inclusive, rounded
@@ -506,8 +525,8 @@ impl Column {
 
     /// The chunk from `bottom` up as octree nodes, down to its finest cells
     /// where the surface passes.
-    pub fn build(&self, ground: &mut Ground, bottom: i32, wood: Option<&Wood>) -> Link {
-        self.part(ground, bottom, wood, [0; 3], CHUNK_LEVELS)
+    pub fn build(&self, ground: &mut Ground, bottom: i32, with: With) -> Link {
+        self.part(ground, bottom, with, [0; 3], CHUNK_LEVELS)
     }
 
     /// A cell of the chunk, `levels` above the finest. `min` is in finest cells.
@@ -515,7 +534,7 @@ impl Column {
         &self,
         ground: &mut Ground,
         bottom: i32,
-        wood: Option<&Wood>,
+        with: With,
         min: [i32; 3],
         levels: u8,
     ) -> Link {
@@ -525,14 +544,15 @@ impl Column {
         let (lo, hi) = self.ranges[levels as usize][place as usize];
         let [low, high] = [y, y + size].map(|y| (bottom + y * self.step) * FINE);
         let inlaid = self.is_inlaid(bottom, min, size);
-        if low >= hi && !inlaid && wood.is_none_or(|w| !w.meets(min, size)) {
+        let touched = self.is_touched(bottom, min, size, with);
+        if low >= hi && !inlaid && !touched && with.wood.is_none_or(|w| !w.meets(min, size)) {
             return Link::EMPTY;
         }
         if levels == 0 {
-            return self.filled_cell(ground, bottom, wood, min);
+            return self.filled_cell(ground, bottom, with, min);
         }
         // Not if the surface is the top, which shows the material of each square.
-        if high < lo && !inlaid {
+        if high < lo && !inlaid && !touched {
             let middle = sample(x + size / 2, z + size / 2);
             let material = if self.profiles.is_some() {
                 self.rock(x + size / 2, z + size / 2)
@@ -544,26 +564,28 @@ impl Column {
         let children = std::array::from_fn(|i| {
             let half = size / 2;
             let min = [0, 1, 2].map(|a| min[a] + (i as i32 >> a & 1) * half);
-            self.part(ground, bottom, wood, min, levels - 1)
+            self.part(ground, bottom, with, min, levels - 1)
         });
         ground.tree.branch(children)
     }
 
     /// A finest cell with what grows in it, also of the margin.
-    fn filled_cell(
-        &self,
-        ground: &mut Ground,
-        bottom: i32,
-        wood: Option<&Wood>,
-        cell: [i32; 3],
-    ) -> Link {
+    fn filled_cell(&self, ground: &mut Ground, bottom: i32, with: With, cell: [i32; 3]) -> Link {
         if let Some(inlay) = &self.inlay {
             let link = inlay.cell(&mut ground.tree, self.place(bottom, cell), self.step);
             if link != Link::EMPTY {
                 return link;
             }
         }
-        let link = self.cell(ground, bottom, cell);
+        let mut wood = with.wood;
+        let is_changed = |n| self.change(bottom, beside(cell, n), with).is_some();
+        let link = if self.is_touched(bottom, cell, 1, with) && (0..27).any(is_changed) {
+            // What stood there is gone too.
+            wood = wood.filter(|_| self.change(bottom, cell, with).is_none());
+            self.changed_cell(ground, bottom, cell, with)
+        } else {
+            self.cell(ground, bottom, cell)
+        };
         match wood.and_then(|w| w.at(cell)) {
             Some((full, material)) if link == Link::EMPTY => ground.eighths(full, material),
             // A trunk hides the ground at its foot.
@@ -576,6 +598,112 @@ impl Column {
             }
             _ => link,
         }
+    }
+
+    /// Is something changed in a cube of so many cells, or right beside it?
+    pub fn is_touched(&self, bottom: i32, cell: [i32; 3], size: i32, with: With) -> bool {
+        let low = self.place(bottom, cell).map(|v| v - self.step);
+        with.changes
+            .is_some_and(|c| c.meets(low, (size + 2) * self.step))
+    }
+
+    fn change(&self, bottom: i32, cell: [i32; 3], with: With) -> Option<Change> {
+        let change = with.changes?.at(self.place(bottom, cell), self.step)?;
+        // Where the sea is over the ground, it fills what is dug. Over it is air anyway.
+        let [x, z] = [cell[0], cell[2]].map(|v| v.clamp(-MARGIN, CHUNK_CELLS as i32 + MARGIN - 1));
+        let flooded = change == Change::Air && self.materials[sample(x, z)] == WATER;
+        (!flooded).then_some(change)
+    }
+
+    /// How deep the middle of a cell is in the ground as its seed gave it, in cells.
+    fn middle(&self, bottom: i32, [x, y, z]: [i32; 3]) -> f32 {
+        // Beyond the margin it goes on as at its edge.
+        let [x, z] = [x, z].map(|v| v.clamp(-MARGIN, CHUNK_CELLS as i32 + MARGIN - 1));
+        let low = bottom + y * self.step;
+        match &self.profiles {
+            Some(profiles) => self.depths(profiles, low, [x, z]).iter().sum::<f32>() / 8.0,
+            None => {
+                let height = self
+                    .corners(x, z)
+                    .iter()
+                    .map(|h| h - low * FINE)
+                    .sum::<i32>();
+                height as f32 / (4 * FINE * self.step) as f32 - 0.5
+            }
+        }
+    }
+
+    /// A finest cell where something is changed in it or beside it. Edges of what was dug or
+    /// heaped up are cut off, and what was not touched stays as it is.
+    fn changed_cell(&self, ground: &mut Ground, bottom: i32, cell: [i32; 3], with: With) -> Link {
+        let own = self.change(bottom, cell, with);
+        if own == Some(Change::Taken) {
+            return Link::EMPTY;
+        }
+        // The little that was in a cell over something else is gone.
+        let below = beside(cell, 4);
+        if own.is_none()
+            && self.change(bottom, below, with) == Some(Change::Taken)
+            && self.middle(bottom, cell) <= 0.0
+        {
+            return Link::EMPTY;
+        }
+        // Of the cells around it, from -1 in the air to 1 in the ground.
+        let full: [f32; 27] = std::array::from_fn(|n| {
+            let at = beside(cell, n);
+            let natural = || self.middle(bottom, at).clamp(-1.0, 1.0);
+            match self.change(bottom, at, with) {
+                Some(Change::Air) => -1.0,
+                Some(Change::Taken) => 1.0,
+                Some(Change::Of(_)) => Some(natural()).filter(|v| *v > 0.0).unwrap_or(1.0),
+                None => natural(),
+            }
+        });
+        let depths: [f32; 8] = std::array::from_fn(|corner| {
+            let first = [0, 1, 2].map(|a| corner >> a & 1);
+            let around = (0..8).map(|i| {
+                let [x, y, z] = [0, 1, 2].map(|a| first[a] + (i >> a & 1));
+                full[(y * 3 + z) * 3 + x]
+            });
+            around.sum::<f32>() / 8.0
+        });
+        if depths.iter().all(|d| *d <= 0.0) {
+            return Link::EMPTY;
+        }
+        let material = if let Some(Change::Of(material)) = own {
+            material
+        } else if full[13] > 0.0 {
+            self.layer(bottom, cell, self.soil())
+        } else {
+            // Only a little of the ground beside it is in it: that below it first.
+            let of = |n: usize| match self.change(bottom, beside(cell, n), with) {
+                Some(Change::Of(material)) => Some(material),
+                None if full[n] > 0.0 => Some(self.layer(bottom, beside(cell, n), self.soil())),
+                _ => None,
+            };
+            let order = [4, 12, 14, 10, 16, 3, 5, 1, 7, 22];
+            let found = order.into_iter().find_map(of);
+            found.unwrap_or_else(|| self.layer(bottom, cell, self.soil()))
+        };
+        if depths.iter().all(|d| *d >= 0.0) {
+            ground.tree.solid(material)
+        } else {
+            ground.tilted(depths, material)
+        }
+    }
+
+    /// How thick the soil over the rock is, in finest cells.
+    fn soil(&self) -> i32 {
+        (2 * METRE).max(2 * self.step)
+    }
+
+    /// What fills a cell of the chunk as its seed gave it, if anything does. Water does not.
+    pub fn holds(&self, bottom: i32, cell: [i32; 3], wood: Option<&Wood>) -> Option<u16> {
+        let grown = wood.and_then(|w| w.at(cell));
+        if let Some((_, material)) = grown.filter(|(full, _)| full.count_ones() >= 4) {
+            return Some(material);
+        }
+        (self.middle(bottom, cell) > 0.0).then(|| self.layer(bottom, cell, self.soil()))
     }
 
     /// A finest cell, also of the margin.
@@ -604,26 +732,18 @@ impl Column {
         [x, y, z]: [i32; 3],
     ) -> Link {
         let low = bottom + y * self.step;
-        let level = low / self.step;
         // Close below the top there is soil, or water.
         let top = *self.corners(x, z).iter().min().unwrap() / FINE;
-        let soil = (2 * METRE).max(2 * self.step);
-        let material = if low + soil >= top || low < SEA {
+        let material = if low + self.soil() >= top || low < SEA {
             self.materials[sample(x, z)]
         } else {
             self.rock(x, z)
         };
         // Below the sea is ground or water.
-        let wet = self.wet || self.materials[sample(x, z)] == ICE;
-        if wet && low + self.step <= SEA {
+        if self.is_wet(x, z) && low + self.step <= SEA {
             return ground.tree.solid(material);
         }
-        let depths: [f32; 8] = std::array::from_fn(|n| {
-            let [i, up, j] = [0, 1, 2].map(|a| (n >> a & 1) as i32);
-            let depth = profiles[sample(x + i, z + j)].depth(level + up);
-            let water = (SEA - low) as f32 / self.step as f32 - up as f32;
-            if wet { depth.max(water) } else { depth }
-        });
+        let depths = self.depths(profiles, low, [x, z]);
         if depths.iter().all(|d| *d <= 0.0) {
             Link::EMPTY
         } else if depths.iter().all(|d| *d >= 0.0) {
@@ -631,6 +751,21 @@ impl Column {
         } else {
             ground.tilted(depths.map(|d| d.clamp(-2.0, 2.0)), material)
         }
+    }
+
+    fn is_wet(&self, x: i32, z: i32) -> bool {
+        self.wet || self.materials[sample(x, z)] == ICE
+    }
+
+    /// How deep the corners of a cell are in the ground, or in water, in cells.
+    fn depths(&self, profiles: &[Profile], low: i32, [x, z]: [i32; 2]) -> [f32; 8] {
+        let wet = self.is_wet(x, z);
+        std::array::from_fn(|n| {
+            let [i, up, j] = [0, 1, 2].map(|a| (n >> a & 1) as i32);
+            let depth = profiles[sample(x + i, z + j)].depth(low / self.step + up);
+            let water = (SEA - low) as f32 / self.step as f32 - up as f32;
+            if wet { depth.max(water) } else { depth }
+        })
     }
 
     /// Is this square, at a place in finest cells, water?
@@ -660,15 +795,11 @@ impl Column {
     }
 
     /// Give the mesher the cells around the chunk.
-    pub fn margin(
-        &self,
-        ground: &mut Ground,
-        bottom: i32,
-        wood: Option<&Wood>,
-        mesher: &mut Mesher,
-    ) {
+    pub fn margin(&self, ground: &mut Ground, bottom: i32, with: With, mesher: &mut Mesher) {
         let end = CHUNK_CELLS as i32;
         let inside = 0..end;
+        let whole = end + 2 * MARGIN;
+        let touched = self.is_touched(bottom, [-MARGIN; 3], whole, with);
         for z in -MARGIN..end + MARGIN {
             for x in -MARGIN..end + MARGIN {
                 let within = inside.contains(&x) && inside.contains(&z);
@@ -676,10 +807,10 @@ impl Column {
                     if within && inside.contains(&y) {
                         continue;
                     }
-                    let link = self.filled_cell(ground, bottom, wood, [x, y, z]);
+                    let link = self.filled_cell(ground, bottom, with, [x, y, z]);
                     if link == Link::EMPTY {
-                        let one = self.profiles.is_none() && self.inlay.is_none();
-                        if one && wood.is_none_or(|w| y >= w.top()) {
+                        let one = self.profiles.is_none() && self.inlay.is_none() && !touched;
+                        if one && with.wood.is_none_or(|w| y >= w.top()) {
                             break;
                         }
                         continue;
@@ -773,6 +904,12 @@ fn in_parallel<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T
             .flat_map(|p| p.expect("making ground does not panic"))
             .collect()
     })
+}
+
+/// One of the 27 cells around a cell, which is number 13: x goes first, then z and y.
+fn beside(cell: [i32; 3], n: usize) -> [i32; 3] {
+    let by = [n % 3, n / 9, n / 3 % 3];
+    [0, 1, 2].map(|a| cell[a] + by[a] as i32 - 1)
 }
 
 fn blend(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {

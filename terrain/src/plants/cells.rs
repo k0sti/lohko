@@ -14,8 +14,8 @@ use super::{
 use crate::{
     grow::{Grid, LEAF, OTHER, PALETTE},
     landscape::Terrain,
+    materials::{BOULDER, LEAVES, WOOD},
     params::Param,
-    scene::{BOULDER, LEAVES, WOOD},
     terrain::{CHUNK_CELLS, CHUNK_LEVELS, METRE, SEA, SEA_METRES, cell_size},
 };
 

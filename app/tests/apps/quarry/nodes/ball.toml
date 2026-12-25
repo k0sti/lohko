@@ -1,0 +1,6 @@
+[model]
+name = "ball"
+material = "stone"
+
+[body]
+kind = "moving"

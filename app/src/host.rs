@@ -23,6 +23,7 @@ use crate::{
     clips::{self, Offset, Playing},
     components::{self, Owner, Who},
     input::{self, Input, Person},
+    land::Lay,
     models::{Look, Made, Models, VOXELS},
     outside::{Outside, Wish},
     package::{Kind, Package},
@@ -149,6 +150,9 @@ pub(crate) struct World {
     pub touched: Vec<(Id, [[i32; 3]; 2])>,
     #[serde(skip)]
     pub stamp: u64,
+    /// Land under nodes, as far as it was made. It follows from their properties and cells.
+    #[serde(skip)]
+    pub lands: RefCell<BTreeMap<Id, Lay>>,
     /// The names of those in input/actions.toml.
     #[serde(skip)]
     pub actions: Rc<BTreeSet<String>>,
@@ -987,6 +991,14 @@ impl Node {
         Ok(all.into())
     }
 
+    /// The material at a place, of a block or of the land, or null if nothing is there.
+    #[koto_method]
+    fn cell(&self, args: &[KValue]) -> Koto<KValue> {
+        let at = place_of(args.first())?;
+        let found = self.world.borrow().material_at(self.id, at)?;
+        Ok(found.map_or(KValue::Null, |name| name.as_str().into()))
+    }
+
     /// Fills a shape with a block, whatever was there.
     #[koto_method]
     fn fill(&self, args: &[KValue]) -> Koto<KValue> {
@@ -1005,6 +1017,10 @@ impl Node {
         let shape = shape(args)?;
         let mut world = self.world.borrow_mut();
         world.block(self.id, "empty", &States::new(), 0)?;
+        if let Some(level) = world.land_level(self.id) {
+            // All of them are looked at, also where nothing is.
+            charge(shape.cells(level).min(1e9) as usize / CELLS_A_STEP)?;
+        }
         let gone = world.shape(self.id, shape, Work::Dig, None)?;
         let mut counts = BTreeMap::<&str, usize>::new();
         for (number, count) in &gone {
