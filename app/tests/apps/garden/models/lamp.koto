@@ -1,0 +1,4 @@
+export make = |m|
+  m.box (0, 0, 0), (8, 2, 8), 'steel'
+  m.box (0, 2, 0), (2, 6, 2), 'steel'
+  m.box (0, 8, 0), (6, 6, 6), 'light'

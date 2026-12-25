@@ -2,19 +2,16 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use crate::{
-    app::App,
-    package::Package,
-    tree::{Id, Tree},
-    value::Value,
-};
+use crate::{app::App, host::World, package::Package, tree::Id, value::Value};
 
 impl App {
-    /// The tree from the root: `{id, kind, name, properties, down}`. A node in a property is shown
+    /// The tree from the root: `{id, kind, name, properties, down}`, with
+    /// `blocks` for those that have some: how many of each kind. A node in a property is shown
     /// as `{node: id}`.
     pub fn shown(&self) -> Json {
-        let tree = self.tree();
-        tree.root().map_or(Json::Null, |root| node(&tree, root))
+        let world = self.world();
+        let root = world.tree.root();
+        root.map_or(Json::Null, |root| node(&world, root))
     }
 }
 
@@ -32,14 +29,20 @@ impl Package {
     }
 }
 
-fn node(tree: &Tree, id: Id) -> Json {
+fn node(world: &World, id: Id) -> Json {
+    let tree = &world.tree;
     let mut properties = Map::new();
     for (name, value) in tree.properties(id).filter(|(name, _)| *name != "node.name") {
         properties.insert(name.to_owned(), plain(value));
     }
-    let down: Vec<Json> = tree.down(id).iter().map(|d| node(tree, *d)).collect();
+    let down: Vec<Json> = tree.down(id).iter().map(|d| node(world, *d)).collect();
     let name = tree.get(id, "node.name").map_or(Json::Null, plain);
-    json!({"id": id.0, "kind": tree.kind(id), "name": name, "properties": properties, "down": down})
+    let mut shown = json!({"id": id.0, "kind": tree.kind(id), "name": name, "properties": properties, "down": down});
+    let blocks = world.count(id);
+    if !blocks.is_empty() {
+        shown["blocks"] = json!(blocks);
+    }
+    shown
 }
 
 fn plain(value: &Value) -> Json {

@@ -204,8 +204,9 @@ function show(changed = true) {
   if (changed) $("tree").replaceChildren(node(JSON.parse(app.tree())));
 }
 
-function node({ kind, name, properties, down }) {
+function node({ kind, name, properties, blocks, down }) {
   const values = Object.entries(properties).map(([key, value]) => make("code", `${key}: ${JSON.stringify(value)}`));
+  if (blocks) values.push(make("code", `blocks: ${Object.entries(blocks).map(([id, count]) => `${count} ${id}`).join(", ")}`));
   const item = make("li", "", make("b", name || kind), ...(name ? [make("small", `  ${kind}`)] : []), ...values);
   if (down.length) item.append(make("ul", "", ...down.map(node)));
   return item;

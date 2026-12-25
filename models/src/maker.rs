@@ -564,6 +564,29 @@ impl Maker {
     }
 }
 
+impl Model {
+    /// Each piece as six, by where its faces look: -x, +x, -y, +y, -z and +z.
+    pub fn sides(mut self) -> Self {
+        let split = |piece: Piece| {
+            let mut sides = [const { Vec::new() }; 6];
+            for face in piece.vertices.chunks(3) {
+                let normal = face[0].normal;
+                let axis = (0..3)
+                    .max_by_key(|a| normal[*a].unsigned_abs())
+                    .unwrap_or(0);
+                sides[axis * 2 + usize::from(normal[axis] > 0)].extend_from_slice(face);
+            }
+            sides.map(|vertices| Piece {
+                part: piece.part,
+                motions: piece.motions.clone(),
+                vertices,
+            })
+        };
+        self.pieces = self.pieces.into_iter().flat_map(split).collect();
+        self
+    }
+}
+
 impl Piece {
     pub fn moves(&self) -> bool {
         !self.motions.is_empty()

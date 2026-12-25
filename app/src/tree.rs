@@ -46,6 +46,12 @@ pub enum Change {
         old: Option<Value>,
         new: Option<Value>,
     },
+    /// Blocks of a node, from the first corner up to but not including the second, in voxels.
+    Blocks {
+        id: Id,
+        low: [i32; 3],
+        high: [i32; 3],
+    },
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -255,6 +261,11 @@ impl Tree {
         });
     }
 
+    /// Writes down that blocks of a node have changed.
+    pub(crate) fn blocks(&mut self, id: Id, [low, high]: [[i32; 3]; 2]) {
+        self.changes.push(Change::Blocks { id, low, high });
+    }
+
     /// A moment to go back to with `undo`, until the changes are taken.
     pub fn mark(&self) -> usize {
         self.changes.len()
@@ -285,6 +296,8 @@ impl Tree {
                     self.nodes.insert(id, node);
                     self.hang(id, from);
                 }
+                // They are kept elsewhere, and taken back there.
+                Change::Blocks { .. } => {}
                 Change::Moved { id, from, to } => {
                     self.unhang(to);
                     self.hang(id, from);

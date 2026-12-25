@@ -47,6 +47,11 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   parts and sockets, which become nodes below the node that shows it. Their places count
   from where the model has them, so 0 is as made. `me.play` plays a clip of the file and
   `me.aim` turns a part to a place. Materials are in `data/materials.toml`.
+- `data/blocks.toml` names kinds of blocks, 1 to 256 voxels wide, with states, and
+  `rules/*.toml` says when a block becomes another by what is next to it. A node with
+  `cells` holds them: `me.put`, `me.block`, `me.fill`, `me.paint` and `me.dig`. All blocks
+  look at the world as it was, and then change at once. Only those near a change are looked
+  at. `app/src/grid.rs` is an octree that changes in place, which the engine's own doesn't.
 - `App::things` lists every stiff piece of the models with its place, and `Picture` draws
   them with `render/`.
 - `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists
@@ -54,7 +59,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
 `just web-app` serves a page that opens folders, and draws their models and their tree.
-There is no window for apps on the desktop yet. `app/tests/apps/turret` has a model with parts.
+There is no window for apps on the desktop yet. `app/tests/apps/turret` has a model with parts, and
+`app/tests/apps/garden` has blocks and rules.
 
 ## Space
 

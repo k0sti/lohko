@@ -19,6 +19,7 @@ use crate::{
     files::Fault,
     host,
     package::Package,
+    place::Frame,
     tree::{Id, Tree},
     value::Value,
 };
@@ -61,6 +62,14 @@ impl Made {
     pub(crate) fn part(&self, name: &str) -> Option<usize> {
         self.model.parts.iter().position(|p| p.name == name)
     }
+
+    /// Where a part is on the one that it hangs on, without clips.
+    pub(crate) fn rest(&self, number: usize) -> Frame {
+        let part = &self.model.parts[number];
+        // Rows, where glam has columns.
+        let turn = part.turn.transpose().to_cols_array_2d();
+        Frame::of_model((part.place / VOXELS).to_array(), turn, 1.0)
+    }
 }
 
 /// All models of an app.
@@ -71,6 +80,8 @@ pub(crate) struct Models {
     /// What each file exports, by the name of the model.
     files: BTreeMap<String, KMap>,
     made: RefCell<BTreeMap<Look, Rc<Made>>>,
+    /// Sides of blocks, by material and level.
+    cubes: RefCell<BTreeMap<(String, u8), Rc<Made>>>,
     log: Rc<RefCell<Vec<String>>>,
     package: Option<Rc<Package>>,
 }
@@ -94,6 +105,7 @@ impl Models {
             materials: Rc::new(Materials::new(package.materials.clone())),
             files: BTreeMap::new(),
             made: RefCell::default(),
+            cubes: RefCell::default(),
             log,
             package: Some(package.clone()),
             vm: RefCell::new(vm),
@@ -126,6 +138,26 @@ impl Models {
 
     pub fn known(&self, look: &Look) -> Option<Rc<Made>> {
         self.made.borrow().get(look).cloned()
+    }
+
+    /// A cube of one material, `2^level` voxels wide, with a piece for each side.
+    pub fn cube(&self, material: &str, level: u8) -> Option<Rc<Made>> {
+        let key = (material.to_owned(), level);
+        if let Some(made) = self.cubes.borrow().get(&key) {
+            return Some(made.clone());
+        }
+        let mut maker = Maker::new(self.materials.clone());
+        let mat = self.materials.find(material)?;
+        let size = Vec3::splat(f32::from(1u16 << level));
+        maker.cuboid(Vec3::ZERO, size, mat).ok()?;
+        let made = Rc::new(Made {
+            // Those of files count from the other end.
+            number: usize::MAX - self.cubes.borrow().len(),
+            model: maker.build().ok()?.sides(),
+            clips: BTreeMap::new(),
+        });
+        self.cubes.borrow_mut().insert(key, made.clone());
+        Some(made)
     }
 
     /// Makes a model, unless it is there. An error has the file and the line.

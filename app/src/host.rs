@@ -3,6 +3,7 @@
 
 use std::{
     cell::RefCell,
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
 };
@@ -16,6 +17,8 @@ use koto::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    blocks::{Blocks, Plan, Row, Sets, States},
+    cells::{Field, MOST_CELLS, Shape, State, TOO_MANY, Work},
     clips::{self, Offset, Playing},
     components::{self, Owner, Who},
     models::{Look, Made, Models, VOXELS},
@@ -66,6 +69,9 @@ pub(crate) struct World {
     pub chance: u64,
     /// In steps of 1/60 s.
     pub now: u64,
+    /// The blocks of nodes with `cells`.
+    #[serde(default)]
+    pub fields: BTreeMap<Id, Field>,
     /// How much the messages held that waited when this step began.
     #[serde(skip)]
     carried: usize,
@@ -76,9 +82,24 @@ pub(crate) struct World {
     #[serde(skip)]
     pub doing: Option<Doing>,
     #[serde(skip)]
-    kinds: Rc<BTreeMap<String, Kind>>,
+    pub kinds: Rc<BTreeMap<String, Kind>>,
     #[serde(skip)]
     pub models: Rc<Models>,
+    #[serde(skip)]
+    pub blocks: Rc<Blocks>,
+    #[serde(skip)]
+    pub sets: Rc<Sets>,
+    /// Rules that scripts make while the app is loaded.
+    #[serde(skip)]
+    pub rows: Vec<Row>,
+    /// By `cells.rules`.
+    #[serde(skip)]
+    pub plans: BTreeMap<Vec<String>, Rc<Plan>>,
+    /// Where scripts have changed blocks, in voxels.
+    #[serde(skip)]
+    pub touched: Vec<(Id, [[i32; 3]; 2])>,
+    #[serde(skip)]
+    pub stamp: u64,
 }
 
 /// What one message has done so far, besides the tree. It counts only if all goes well.
@@ -89,6 +110,8 @@ pub(crate) struct Doing {
     pub later: Vec<(u64, Message)>,
     pub watches: Vec<(Id, String, Id)>,
     pub save: bool,
+    /// What the blocks of nodes were before.
+    pub cells: BTreeMap<Id, State>,
     pub refusal: Option<String>,
 }
 
@@ -236,12 +259,7 @@ impl World {
         if offset == Offset::NONE {
             return rest.of_inner(&own);
         }
-        let by = Frame::of_model(
-            offset.place.map(|n| n / VOXELS),
-            place::turn(offset.turn),
-            offset.scale,
-        );
-        rest.of_inner(&own).of_inner(&by)
+        rest.of_inner(&own).of_inner(&offset.frame())
     }
 
     /// Where the model has a part, and how far clips have moved it.
@@ -252,10 +270,7 @@ impl World {
         let owner = above.find(|id| self.tree.get(*id, "model.part").is_none())?;
         let made = self.made(owner)?;
         let number = made.part(name)?;
-        let part = &made.model.parts[number];
-        // Rows, where glam has columns.
-        let turn = part.turn.transpose().to_cols_array_2d();
-        let rest = Frame::of_model((part.place / VOXELS).to_array(), turn, 1.0);
+        let rest = made.rest(number);
         let playing = Playing::all(self.tree.get(owner, "model.clips"));
         let offset = clips::offset(&made.clips, &playing, number, now);
         Some((rest, offset))
@@ -310,7 +325,7 @@ impl World {
     }
 
     /// May the actor change this node?
-    fn may(&self, id: Id) -> Result<&Doing, String> {
+    pub fn may(&self, id: Id) -> Result<&Doing, String> {
         let Some(doing) = &self.doing else {
             return Err("nodes are there only while a message is handled".into());
         };
@@ -342,7 +357,7 @@ impl World {
         done
     }
 
-    fn tell_made(&mut self, told: Vec<Id>) -> Result<(), String> {
+    pub fn tell_made(&mut self, told: Vec<Id>) -> Result<(), String> {
         for id in told {
             let mut message = self.message(id, "made", BTreeMap::new())?;
             message.from = None;
@@ -421,16 +436,25 @@ impl World {
         })
     }
 
-    /// From 0 up to 1. Splitmix64.
     fn roll(&mut self) -> Result<f64, String> {
         self.doing()?;
-        self.chance = self.chance.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.chance;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^= z >> 31;
-        Ok((z >> 11) as f64 / (1u64 << 53) as f64)
+        Ok(chance(&mut self.chance))
     }
+
+    /// Can one more message wait?
+    pub fn room(&self) -> bool {
+        self.queue.len() + self.later.len() < MOST_MESSAGES && self.carried <= MOST_HELD
+    }
+}
+
+/// From 0 up to 1. Splitmix64.
+pub(crate) fn chance(state: &mut u64) -> f64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// From Koto. What is in lists and maps is copied, so no two actors ever share something that
@@ -811,6 +835,62 @@ impl Node {
         Ok(KValue::Null)
     }
 
+    /// Puts a block where a place is, or takes the one there away with `empty`.
+    #[koto_method]
+    fn put(&self, args: &[KValue]) -> Koto<KValue> {
+        let at = place_of(args.first())?;
+        let block = text(args, 1, "the id of a block")?;
+        let states = values(args, 2)?;
+        self.world.borrow_mut().put(self.id, at, block, &states)?;
+        Ok(KValue::Null)
+    }
+
+    /// The block at a place: its id as `is`, and its states.
+    #[koto_method]
+    fn block(&self, args: &[KValue]) -> Koto<KValue> {
+        let at = place_of(args.first())?;
+        let world = self.world.borrow();
+        let found = world.block_at(self.id, at)?;
+        let (id, states) = world.blocks.named(found.map_or(0, |(number, _)| number));
+        let all = KMap::with_capacity(states.len() + 1);
+        all.insert("is", id);
+        for (name, value) in &states {
+            all.insert(name.as_str(), to_koto(&self.world, value));
+        }
+        Ok(all.into())
+    }
+
+    /// Fills a shape with a block, whatever was there.
+    #[koto_method]
+    fn fill(&self, args: &[KValue]) -> Koto<KValue> {
+        self.fill_with(args, Work::Fill)
+    }
+
+    /// Changes the blocks in a shape to another one of the same size. Emptiness stays.
+    #[koto_method]
+    fn paint(&self, args: &[KValue]) -> Koto<KValue> {
+        self.fill_with(args, Work::Paint)
+    }
+
+    /// Takes the blocks in a shape away, and gives how many there were of each.
+    #[koto_method]
+    fn dig(&self, args: &[KValue]) -> Koto<KValue> {
+        let shape = shape(args)?;
+        let mut world = self.world.borrow_mut();
+        world.block(self.id, "empty", &States::new(), 0)?;
+        let gone = world.shape(self.id, shape, Work::Dig, None)?;
+        let mut counts = BTreeMap::<&str, usize>::new();
+        for (number, count) in &gone {
+            *counts.entry(world.blocks.named(*number).0).or_default() += count;
+        }
+        charge(counts.values().sum::<usize>() / CELLS_A_STEP)?;
+        let all = KMap::with_capacity(counts.len());
+        for (id, count) in counts {
+            all.insert(id, count as i64);
+        }
+        Ok(all.into())
+    }
+
     /// The actor gets `changed` when it changes.
     #[koto_method]
     fn watch(&self, args: &[KValue]) -> Koto<KValue> {
@@ -866,6 +946,76 @@ impl KotoObject for Node {
             KValue::Object(o) => o.cast::<Node>().is_ok_and(|o| o.id == self.id),
             _ => false,
         })
+    }
+}
+
+impl Node {
+    fn fill_with(&self, args: &[KValue], work: impl Fn(u16) -> Work) -> Koto<KValue> {
+        let shape = shape(args)?;
+        let block = text(args, 1, "the id of a block")?;
+        let states = values(args, 2)?;
+        let mut world = self.world.borrow_mut();
+        let number = world.block(self.id, block, &states, 0)?;
+        if number == 0 {
+            return runtime_error!("to take blocks away, use `dig`");
+        }
+        let level = world.blocks.level(number).unwrap_or(0);
+        let cells = shape.cells(level);
+        // One without a value is too much as well.
+        if !matches!(
+            cells.partial_cmp(&MOST_CELLS),
+            Some(Ordering::Less | Ordering::Equal)
+        ) {
+            return runtime_error!(TOO_MANY);
+        }
+        charge(cells as usize / CELLS_A_STEP)?;
+        world.shape(self.id, shape, work(number), None)?;
+        Ok(KValue::Null)
+    }
+}
+
+/// How many cells of a shape count as much as one instruction.
+const CELLS_A_STEP: usize = 16;
+
+fn place_of(value: Option<&KValue>) -> Koto<[f64; 3]> {
+    let three = match value {
+        Some(value) => from_koto(value)?.three(),
+        None => None,
+    };
+    match three {
+        Some(at) => Ok(at),
+        None => runtime_error!("a place was expected, as (1, 0, 2)"),
+    }
+}
+
+/// `{box: (x, y, z), at}` with `at` in the middle of its floor, or `{ball: radius, at}`. In metres,
+/// where voxels are wanted.
+fn shape(args: &[KValue]) -> Koto<Shape> {
+    let usage = "a shape is {box: (4, 1, 4), at: (0, 0, 0)} or {ball: 2, at: (0, 0, 0)}";
+    let Some(value) = args.first() else {
+        return runtime_error!(usage);
+    };
+    let Value::Map(mut map) = from_koto(value)? else {
+        return runtime_error!(usage);
+    };
+    let at = map.remove("at").as_ref().and_then(Value::three);
+    let (size, radius) = (map.remove("box"), map.remove("ball"));
+    let shape = match (at, size, radius) {
+        (Some([x, y, z]), Some(size), None) => size.three().map(|[w, h, d]| {
+            let low = [x - w / 2.0, y, z - d / 2.0];
+            let high = [x + w / 2.0, y + h, z + d / 2.0];
+            let fits = [w, h, d].iter().all(|v| *v > 0.0);
+            fits.then(|| Shape::Box(low.map(|v| v * VOXELS), high.map(|v| v * VOXELS)))
+        }),
+        (Some(at), None, Some(radius)) => radius.number().map(|r| {
+            let at = at.map(|v| v * VOXELS);
+            (r > 0.0).then_some(Shape::Ball(at, r * VOXELS))
+        }),
+        _ => None,
+    };
+    match shape.flatten().filter(|_| map.is_empty()) {
+        Some(shape) => Ok(shape),
+        None => runtime_error!(usage),
     }
 }
 
@@ -1035,6 +1185,33 @@ pub(crate) fn prelude(prelude: &KMap, world: &Shared, package: &Rc<Package>) {
         Ok(KValue::Null)
     });
     prelude.insert("save", save);
+
+    let blocks = KMap::with_type("blocks");
+    let shared = world.clone();
+    blocks.add_fn("of", move |ctx| {
+        let tag = text(ctx.args(), 0, "a tag")?;
+        let world = shared.borrow();
+        let all = world.blocks.tagged(tag.trim_start_matches('#'));
+        let all: Vec<KValue> = all.into_iter().map(KValue::from).collect();
+        Ok(KValue::Tuple(all.into()))
+    });
+    let shared = world.clone();
+    blocks.add_fn("rule", move |ctx| {
+        let name = text(ctx.args(), 0, "the name of a rule")?.to_owned();
+        let keys = values(ctx.args(), 1)?;
+        let mut world = shared.borrow_mut();
+        if world.doing.is_some() {
+            return runtime_error!("rules are made only while the app is loaded, above `export`");
+        }
+        world.rows.push(Row {
+            file: "a script".into(),
+            line: None,
+            name,
+            keys: keys.into_iter().map(|(k, v)| (k, (None, v))).collect(),
+        });
+        Ok(KValue::Null)
+    });
+    prelude.insert("blocks", blocks);
 
     let files = KMap::with_type("files");
     let (package, shared) = (package.clone(), world.clone());

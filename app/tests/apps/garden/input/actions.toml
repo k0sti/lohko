@@ -1,0 +1,15 @@
+[sand]
+hint = "Pour sand"
+keys = ["KeyS"]
+
+[stone]
+hint = "Put a stone on the grass"
+keys = ["KeyT"]
+
+[wire]
+hint = "Wire on or off"
+keys = ["KeyW"]
+
+[gate]
+hint = "Open or close the gate"
+keys = ["KeyG"]

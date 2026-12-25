@@ -2,9 +2,12 @@
 //! those nodes and send each other messages. Nothing here knows of any app.
 
 mod app;
+mod blocks;
+mod cells;
 mod clips;
 mod components;
 mod files;
+mod grid;
 mod host;
 mod models;
 mod package;

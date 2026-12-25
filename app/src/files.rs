@@ -36,8 +36,8 @@ impl fmt::Display for Fault {
 }
 
 /// Folders that belong to the interface. All else in the folder is left alone.
-const FOLDERS: [&str; 9] = [
-    "data", "input", "models", "nodes", "screen", "scripts", "shapes", "sounds", "tests",
+const FOLDERS: [&str; 10] = [
+    "data", "input", "models", "nodes", "rules", "screen", "scripts", "shapes", "sounds", "tests",
 ];
 const TEXTS: [&str; 3] = ["json", "koto", "toml"];
 const MOST_FILES: usize = 128;

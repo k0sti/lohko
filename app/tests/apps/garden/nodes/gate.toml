@@ -1,0 +1,6 @@
+# While a gate stands, it has this node. The block is changed by the node with the blocks.
+[script]
+file = "scripts/gate.koto"
+
+[properties]
+used = 0

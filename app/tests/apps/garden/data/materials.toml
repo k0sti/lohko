@@ -1,0 +1,7 @@
+stone = { colour = "#8d949c", pattern = "rock", spread = 0.14 }
+dirt = { colour = "#6f4e37", pattern = "rock", spread = 0.12 }
+grass = { colour = "#5c9a45", pattern = "rock", spread = 0.1 }
+sand = { colour = "#d9c184", pattern = "plain", spread = 0.05 }
+copper = { colour = "#c0703a", pattern = "plate", spread = 0.08 }
+steel = { colour = "#59636e", pattern = "plate", spread = 0.08 }
+light = { colour = "#ffe08a", glows = true }

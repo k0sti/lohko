@@ -13,12 +13,15 @@ use koto::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    blocks::{self, Blocks, States},
+    cells::Field,
     clips::{self, Playing},
     components,
     files::Fault,
     host::{self, Doing, Message, Shared, World},
     models::{Look, Models},
     package::Package,
+    picture::Walls,
     place::Frame,
     tree::{Change, Id, Tree},
     value::Value,
@@ -43,6 +46,8 @@ pub struct App {
     steppers: BTreeMap<Id, f64>,
     /// Those whose clips still change something. It follows from the tree too.
     players: BTreeSet<Id>,
+    /// What is seen of the blocks of nodes. It follows from them.
+    pub(crate) walls: Walls,
 }
 
 #[derive(Serialize)]
@@ -50,6 +55,8 @@ struct Saving<'a> {
     format: u32,
     id: &'a str,
     version: &'a str,
+    /// What the numbers of blocks mean in it: size, id and states.
+    blocks: BTreeMap<u16, (u8, &'a str, States)>,
     world: &'a World,
 }
 
@@ -58,6 +65,8 @@ struct Saved {
     format: u32,
     id: String,
     version: String,
+    #[serde(default)]
+    blocks: BTreeMap<u16, (u8, String, States)>,
     world: World,
 }
 
@@ -98,7 +107,25 @@ impl App {
         let mut app = Self::load(package)?;
         let kinds = Rc::new(app.package.kinds.clone());
         world.set_kinds(kinds);
-        world.models = app.world.borrow().models.clone();
+        {
+            let new = app.world.borrow();
+            world.models = new.models.clone();
+            world.blocks = new.blocks.clone();
+            world.sets = new.sets.clone();
+        }
+        let mut numbers = BTreeMap::new();
+        for (old, (level, id, states)) in &saved.blocks {
+            let new = world.blocks.number(id, states, 0);
+            match new.ok().filter(|n| world.blocks.level(*n) == Some(*level)) {
+                Some(new) => _ = numbers.insert(*old, new),
+                None => world.log(format!(
+                    "the block `{id}` of the save is not there any more"
+                )),
+            }
+        }
+        if !world.renumber(&numbers) {
+            return Err(fault("is broken".into()));
+        }
         let ids: Vec<Id> = world.tree.ids().collect();
         let looks = ids.iter().filter_map(|id| Look::of(&world.tree, *id));
         let faults = looks.filter_map(|look| world.models.get(&look).err());
@@ -114,6 +141,7 @@ impl App {
             for id in ids {
                 world.fit(id, &mut told).map_err(fault)?;
             }
+            world.refit(&mut told).map_err(fault)?;
             for id in told {
                 world.queue.push_back(from_engine(id, "made", []));
             }
@@ -156,9 +184,12 @@ impl App {
             scripts: HashMap::new(),
             steppers: BTreeMap::new(),
             players: BTreeSet::new(),
+            walls: Walls::default(),
         };
         allow(LOADING);
         let mut faults = Vec::new();
+        let mut blocks = Blocks::new(&app.package, &mut faults);
+        app.world.borrow_mut().blocks = Rc::new(blocks.clone());
         let paths: Vec<String> = app.package.files.keys().cloned().collect();
         for path in paths {
             let name = path.strip_prefix("scripts/");
@@ -184,7 +215,16 @@ impl App {
             }
         }
         app.looks(&models, &mut faults);
-        app.world.borrow_mut().models = Rc::new(models);
+        blocks.models(&app.package, &models, &mut faults);
+        let rows = std::mem::take(&mut app.world.borrow_mut().rows);
+        let sets = blocks::sets(&app.package, &rows, &blocks, &mut faults);
+        app.rules(&sets, &mut faults);
+        {
+            let mut world = app.world.borrow_mut();
+            world.models = Rc::new(models);
+            world.blocks = Rc::new(blocks);
+            world.sets = Rc::new(sets);
+        }
         // The same one comes from each script that imports the one with the fault.
         faults.sort();
         faults.dedup();
@@ -233,6 +273,28 @@ impl App {
         }
     }
 
+    /// Do nodes name only rules that are there?
+    fn rules(&self, sets: &blocks::Sets, faults: &mut Vec<Fault>) {
+        for (file, kind) in &self.package.kinds {
+            for kind in kind.all() {
+                let Some(Value::List(names)) = kind.properties.get("cells.rules") else {
+                    continue;
+                };
+                for name in names {
+                    let known = name.text().is_some_and(|n| sets.contains_key(n));
+                    if !known {
+                        let name = name.text().unwrap_or("?");
+                        let text = format!(
+                            "`cells.rules`: there is no rules/{name}.toml, and no script makes a rule `{name}`"
+                        );
+                        let file = self.package.label(&format!("nodes/{file}.toml"));
+                        faults.push(Fault::new(file, text));
+                    }
+                }
+            }
+        }
+    }
+
     fn check(&mut self, path: &str, exports: &KMap, faults: &mut Vec<Fault>) {
         let Some(check) = exports.get("on_check") else {
             return;
@@ -272,6 +334,19 @@ impl App {
         self.world().frame(id)
     }
 
+    /// The block at a place in a node, in metres from it: its id, or `empty`, and its states.
+    pub fn block(&self, id: Id, at: [f64; 3]) -> (String, BTreeMap<String, Value>) {
+        let world = self.world();
+        let found = world.block_at(id, at).ok().flatten();
+        let (name, states) = world.blocks.named(found.map_or(0, |(number, _)| number));
+        (name.to_owned(), states)
+    }
+
+    /// How many blocks of each kind a node has.
+    pub fn blocks(&self, id: Id) -> BTreeMap<String, usize> {
+        self.world().count(id)
+    }
+
     /// What scripts have written, and their faults.
     pub fn take_log(&mut self) -> Vec<String> {
         let world = &mut *self.world.borrow_mut();
@@ -286,11 +361,17 @@ impl App {
 
     /// All that the next steps depend on.
     pub fn save(&self) -> String {
+        let world = &*self.world.borrow();
+        let named = |n: u16| {
+            let (id, states) = world.blocks.named(n);
+            (n, (world.blocks.level(n).unwrap_or(0), id, states))
+        };
         let saving = Saving {
             format: FORMAT,
             id: &self.package.manifest.id,
             version: &self.package.manifest.version,
-            world: &self.world.borrow(),
+            blocks: world.numbers().into_iter().map(named).collect(),
+            world,
         };
         serde_json::to_string(&saving).expect("all of it can be written")
     }
@@ -332,7 +413,8 @@ impl App {
     pub fn awake(&self) -> bool {
         let world = self.world.borrow();
         let still = self.steppers.is_empty() && self.players.is_empty();
-        !(still && world.queue.is_empty() && world.later.is_empty())
+        let calm = !world.fields.values().any(Field::awake);
+        !(still && calm && world.queue.is_empty() && world.later.is_empty())
     }
 
     /// 1/60 s. Gives all that has changed in the tree.
@@ -349,6 +431,10 @@ impl App {
             drop(world);
             spent += self.handle(message);
         }
+        // Now rules change the blocks, and what they tell comes in the next step.
+        let mark = self.tree().mark();
+        self.world.borrow_mut().rounds();
+        self.settle(mark, 0);
         self.world.borrow_mut().tree.take_changes()
     }
 
@@ -445,6 +531,7 @@ impl App {
             later: Vec::new(),
             watches: Vec::new(),
             save: false,
+            cells: BTreeMap::new(),
             refusal: None,
         });
         drop(world);
@@ -475,6 +562,12 @@ impl App {
             return spent;
         };
         world.tree.undo(mark);
+        world.touched.clear();
+        for (id, state) in doing.cells {
+            if let Some(field) = world.fields.get_mut(&id) {
+                field.state = state;
+            }
+        }
         world.chance = chance;
         let called = world.called(message.to);
         if let Some(error) = error {
@@ -525,11 +618,13 @@ impl App {
                     }
                 }
                 Change::Gone { id, .. } => {
+                    world.fields.remove(id);
                     world.watches.retain(|(of, _, by)| of != id && by != id);
                 }
                 _ => {}
             }
         }
+        world.wake();
     }
 }
 

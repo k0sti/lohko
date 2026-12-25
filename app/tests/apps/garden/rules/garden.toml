@@ -1,0 +1,35 @@
+# When all that a rule says is true of a block, the block becomes another.
+[grass-dies]
+block = "grass"
+above = "stone"
+becomes = "dirt"
+
+[grass-spreads]
+block = "dirt"
+above = "empty"
+beside = "grass"                 # any of the four at its sides
+chance = 0.1
+every = 2                        # seconds
+becomes = "grass"
+
+# Sand falls by two rules. Both see the world as it was, so no sand is lost.
+[sand-comes]
+block = "empty"
+above = "sand"
+becomes = "sand"
+
+[sand-goes]
+block = "sand"
+below = "empty"
+becomes = "empty"
+
+[lamp-lights]
+block = { is = "lamp", lit = false }
+beside = { is = "wire", on = true }
+becomes = { is = "lamp", lit = true }
+tells = "lit"                    # the node with the blocks gets on_lit
+
+[lamp-goes-out]
+block = { is = "lamp", lit = true }
+not = { beside = { is = "wire", on = true } }
+becomes = { is = "lamp", lit = false }

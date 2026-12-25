@@ -31,7 +31,7 @@ try {
   await page.waitForSelector("html[data-ready]");
 
   const kits = JSON.stringify([folder("kit")]);
-  for (const [name, actions] of [["lamp", ["toggle"]], ["turret", ["aim", "fire", "power"]], ["checklist", ["new"]], ["needs", []]] as const) {
+  for (const [name, actions] of [["lamp", ["toggle"]], ["turret", ["aim", "fire", "power"]], ["checklist", ["new"]], ["garden", ["sand", "stone", "wire", "gate"]], ["needs", []]] as const) {
     const file = join(tmpdir(), `atom-app-${process.pid}.json`);
     const orders = ["--chance", "5", "--join", "1", ...actions.flatMap((a) => ["--press", a]), "--steps", "30", "--save", file];
     const run = Bun.spawnSync([native, join(apps, name), ...orders]);
@@ -156,6 +156,21 @@ try {
   const lifted = await picture();
   check(dragged !== aimed && lifted !== dragged, "one can look around by pointer and by keys");
   await page.screenshot({ path: join(import.meta.dir, "../output/app-models.png") });
+
+  // The garden. Its rules change what is seen.
+  await page.setInputFiles("#folder", join(apps, "garden"));
+  await page.getByText("256 grass").waitFor({ timeout: 5000 });
+  const green = await wait("Pour sand");
+  await page.getByText("8 sand").waitFor({ timeout: 3000 });
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-garden.png") });
+  check(await wait("Put a stone on the grass") !== green, "a stone is seen on the grass");
+  await page.getByText("255 grass").waitFor({ timeout: 3000 });
+  const shut = await wait("Wire on or off");
+  await page.getByText("lamps: 1").waitFor({ timeout: 3000 });
+  const open = await wait("Open or close the gate");
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-garden-open.png") });
+  check(open !== shut && await wait("Open or close the gate") === shut, "the gate opens and closes in the picture");
+
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
   await canvas.waitFor({ state: "hidden", timeout: 3000 });
@@ -171,7 +186,7 @@ try {
 
   await page.setInputFiles("#folder", apps);
   await page.getByRole("button", { name: "broken" }).waitFor();
-  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "lamp", "needs", "turret"], "a folder of apps lists them");
+  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "lamp", "needs", "turret"], "a folder of apps lists them");
   await page.getByRole("button", { name: "needs" }).click();
   await page.getByText('greeting: "from the app"').waitFor({ timeout: 3000 });
   check(true, "an app finds its kit in the same folder");

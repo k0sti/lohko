@@ -1,0 +1,32 @@
+wire_at = (2.25, 0.75, 2.25)
+
+export on_start = |me, msg|
+  me.fill {box: (8, 1, 8), at: (0, -0.5, 0)}, 'dirt'
+  me.fill {box: (8, 0.5, 8), at: (0, 0, 0)}, 'grass'
+  me.put wire_at, 'wire'
+  me.put (2.75, 0.75, 2.25), 'lamp'
+  me.put (-1.5, 1, 2.5), 'gate'
+
+export on_pressed = |me, msg|
+  match msg.action
+    'sand' then me.fill {box: (1, 1, 1), at: (-2, 3, -2)}, 'sand'
+    'stone' then me.put (1.25, 0.75, -1.25), 'stone'
+    'wire' then me.send 'switch', {at: wire_at}
+    'gate' then
+      gate = me.down().find |node| node.get('used') != null
+      gate.send 'use'
+
+# Someone switches the wire at a place on or off.
+export on_switch = |me, msg|
+  wire = me.block msg.at
+  if wire.is != 'wire'
+    refuse 'There is no wire'
+  me.put msg.at, 'wire', {on: not wire.on}
+
+export on_turn_gate = |me, msg|
+  gate = me.block msg.at
+  me.put msg.at, 'gate', {open: not gate.open}
+
+# From the rule lamp-lights.
+export on_lit = |me, msg|
+  me.add 'lamps', 1

@@ -1,0 +1,41 @@
+# A block fills a cell. Its size is 1, 2, 4, 8, 16, 32 … voxels, and 16 are half a metre.
+[stone]
+size = 16
+material = "stone"
+
+[dirt]
+size = 16
+material = "dirt"
+tags = ["soil"]
+
+[grass]
+size = 16
+material = "grass"
+tags = ["soil"]
+
+[sand]
+size = 16
+material = "sand"
+
+[wire]
+size = 16
+model = "wire"
+material = "copper"
+solid = false
+state.on = [false, true]         # the first is how it begins
+
+[lamp]
+size = 16
+model = "lamp"
+state.lit = [false, true]
+look = [
+  { when = { lit = false }, power = 0 },
+  { when = { lit = true }, power = 1 },
+]
+
+[gate]
+size = 32
+model = "gate"
+node = "gate"                    # a node of this kind while it stands, with a script
+state.open = [false, true]
+look = [{ when = { open = true }, clip = "open", solid = false }]

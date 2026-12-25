@@ -3,7 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use crate::{tree::Id, value::Value};
+use crate::{
+    models::VOXELS,
+    place::{self, Frame},
+    tree::Id,
+    value::Value,
+};
 
 type Three = [f64; 3];
 
@@ -40,6 +45,11 @@ impl Offset {
         turn: [0.0; 3],
         scale: 1.0,
     };
+
+    pub fn frame(&self) -> Frame {
+        let place = self.place.map(|n| n / VOXELS);
+        Frame::of_model(place, place::turn(self.turn), self.scale)
+    }
 }
 
 /// A clip on a node, as `model.clips` has it.
@@ -141,6 +151,20 @@ fn mix(a: Three, b: Three, by: f64) -> Three {
 }
 
 impl Playing {
+    /// A clip that plays once, for a block. `by` is no one who is told.
+    pub fn once(name: &str, by: Id, since: i64, back: bool) -> Self {
+        Self {
+            name: name.to_owned(),
+            by,
+            since,
+            speed: if back { -1.0 } else { 1.0 },
+            looped: false,
+            blend: 0.0,
+            stop: None,
+            ended: false,
+        }
+    }
+
     pub fn to_value(&self) -> Value {
         let mut map: BTreeMap<String, Value> = [
             ("name", self.name.as_str().into()),

@@ -14,6 +14,7 @@ use toml::{
 };
 
 use crate::{
+    blocks::Row,
     components::{self, Owner, Who},
     files::{Fault, Files},
     host::DEEPEST,
@@ -82,6 +83,10 @@ pub struct Package {
     pub kinds: BTreeMap<String, Kind>,
     pub actions: Vec<Action>,
     pub(crate) materials: BTreeMap<String, Material>,
+    /// The kinds of blocks, in the order of the files.
+    pub(crate) blocks: Vec<Row>,
+    /// The files with rules, by their names.
+    pub(crate) rules: BTreeMap<String, Vec<Row>>,
     /// What this version of the engine leaves alone.
     pub notes: Vec<String>,
     /// Which folder each file is from, and its text.
@@ -102,6 +107,8 @@ impl Package {
             kinds: BTreeMap::new(),
             actions: Vec::new(),
             materials: BTreeMap::new(),
+            blocks: Vec::new(),
+            rules: BTreeMap::new(),
             notes: Vec::new(),
             files,
         };
@@ -174,7 +181,13 @@ impl Package {
                     let table = reader.table();
                     if name == "materials" || name.starts_with("materials/") {
                         reader.materials(&table.unwrap_or_default(), &mut self.materials);
+                    } else if name == "blocks" || name.starts_with("blocks/") {
+                        self.blocks.extend(reader.rows(&table.unwrap_or_default()));
                     }
+                }
+                ("rules", "toml") => {
+                    let rows = reader.table().map(|table| reader.rows(&table));
+                    self.rules.insert(name.to_owned(), rows.unwrap_or_default());
                 }
                 ("data", "json") => {
                     if let Err(error) = serde_json::from_str::<serde_json::Value>(text) {
@@ -572,6 +585,12 @@ impl<'a> Reader<'a> {
                 "`part` needs `model.name`: the parts are those of the model",
             );
         }
+        if let Some((key, value)) = table.get_key_value("cells")
+            && let Some(inner) = value.get_ref().as_table()
+            && !inner.contains_key("size")
+        {
+            self.at(key, "`cells` needs a `size`");
+        }
         if name.matches('/').count() > tree::DEEPEST {
             self.fault(None, "has too many nodes below each other");
         }
@@ -617,6 +636,28 @@ impl<'a> Reader<'a> {
             Ok(Owner::App) => unreachable!("a component is the engine's"),
             Err(text) => self.at(value, &text),
         }
+    }
+
+    /// Tables of tables, for what is understood only when all files are read.
+    fn rows(&mut self, table: &Table) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for (name, value) in table.iter() {
+            let Some(inner) = value.get_ref().as_table() else {
+                self.at(value, "only tables belong here, as [stone]");
+                continue;
+            };
+            let keys = inner.iter().filter_map(|(key, value)| {
+                let line = self.line(key.span());
+                Some((key.get_ref().to_string(), (line, self.value(value)?)))
+            });
+            rows.push(Row {
+                name: name.get_ref().to_string(),
+                keys: keys.collect(),
+                file: self.file.clone(),
+                line: self.line(name.span()),
+            });
+        }
+        rows
     }
 
     fn materials(&mut self, table: &Table, all: &mut BTreeMap<String, Material>) {

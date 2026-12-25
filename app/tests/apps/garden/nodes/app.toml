@@ -1,0 +1,12 @@
+[script]
+file = "scripts/app.koto"
+
+[cells]
+size = 0.5
+rules = ["garden"]
+
+[input]
+person = 1
+
+[properties]
+lamps = 0

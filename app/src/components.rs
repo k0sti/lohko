@@ -42,7 +42,7 @@ const fn property(name: &'static str, holds: Holds, first: fn() -> Option<Value>
     }
 }
 
-static KNOWN: [Property; 15] = [
+static KNOWN: [Property; 17] = [
     property("node.name", Holds::Text, || Some("".into())),
     property("node.place", Holds::Three, || Some([0.0; 3].into())),
     property("node.turn", Holds::Three, || Some([0.0; 3].into())),
@@ -71,13 +71,23 @@ static KNOWN: [Property; 15] = [
         who: Who::Engine,
         ..property("model.clips", Holds::List, || None)
     },
+    // A node with it can have blocks: how wide the smallest are, in metres.
+    Property {
+        who: Who::Files,
+        ..property("cells.size", Holds::Number(1.0 / 32.0, 8.0), || None)
+    },
+    // Files in rules/, and rules of scripts.
+    Property {
+        who: Who::Files,
+        ..property("cells.rules", Holds::List, || None)
+    },
 ];
 
 /// Those of the specification that nothing acts on yet. An app that needs one can't work.
-const LATER: [&str; 25] = [
-    "area", "bar", "body", "box", "button", "camera", "cells", "ear", "field", "follow", "group",
-    "joint", "light", "list", "path", "picture", "reach", "scroll", "shape", "sky", "sound",
-    "terrain", "text", "view", "car",
+const LATER: [&str; 24] = [
+    "area", "bar", "body", "box", "button", "camera", "ear", "field", "follow", "group", "joint",
+    "light", "list", "path", "picture", "reach", "scroll", "shape", "sky", "sound", "terrain",
+    "text", "view", "car",
 ];
 
 pub(crate) enum Owner {
@@ -90,7 +100,7 @@ pub(crate) fn is_component(name: &str) -> bool {
 }
 
 pub(crate) fn no_component(name: &str) -> String {
-    if LATER.contains(&name) {
+    if LATER.contains(&name) || name.starts_with("cells.") {
         format!("`{name}` is not built yet in this version of the engine")
     } else {
         format!("there is no component `{name}`")
@@ -104,6 +114,7 @@ pub(crate) fn owner(name: &str) -> Result<Owner, String> {
         return Ok(Owner::Engine(property));
     }
     match name.split_once('.') {
+        Some(("cells", "solid" | "smoothing")) => Err(no_component(name)),
         Some((component, _)) if is_component(component) => {
             Err(format!("there is no property `{name}`"))
         }

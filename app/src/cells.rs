@@ -1,0 +1,902 @@
+//! The blocks of a node with `cells`: what scripts do to them, and the rounds in which rules
+//! change them. A round looks at the blocks as they were, and then changes all at once.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    blocks::{Blocks, MIXED, Plan, States},
+    clips::Playing,
+    grid::{self, Corner, EMPTY, FAR, Grid, Within},
+    host::{Message, World, chance},
+    models::VOXELS,
+    tree::Id,
+    value::Value,
+};
+
+/// In one shape.
+pub(crate) const MOST_CELLS: f64 = 1e6;
+pub(crate) const TOO_MANY: &str = "a shape can have 1000000 blocks, not more";
+/// That wait for rules.
+const MOST_WAITING: usize = 2_000_000;
+/// How many cells rules look at in a step. After more than that they rest.
+const PACE: usize = 20_000;
+
+/// A cell: its level and its lowest corner, in voxels.
+pub(crate) type Place = (u8, Corner);
+
+/// The clip of a block that has just changed its state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Moving {
+    pub since: i64,
+    pub clip: String,
+    /// It runs from its end to its beginning.
+    pub back: bool,
+}
+
+/// What a refused message takes back. A copy costs little.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct State {
+    pub grid: Grid,
+    #[serde(with = "pairs")]
+    nodes: Rc<BTreeMap<Place, Id>>,
+    #[serde(with = "pairs")]
+    pub moving: Rc<BTreeMap<Place, Moving>>,
+    /// Another one after each change, for those who keep a picture of it.
+    #[serde(skip)]
+    pub stamp: u64,
+}
+
+/// JSON has only text as keys.
+mod pairs {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer, T: Serialize>(
+        map: &Rc<BTreeMap<Place, T>>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        to.collect_seq(map.iter())
+    }
+
+    pub fn deserialize<'a, D: Deserializer<'a>, T: Deserialize<'a>>(
+        from: D,
+    ) -> Result<Rc<BTreeMap<Place, T>>, D::Error> {
+        let all = Vec::<(Place, T)>::deserialize(from)?;
+        Ok(Rc::new(all.into_iter().collect()))
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Field {
+    pub state: State,
+    /// The cells that rules must look at, by how often those rules hold.
+    waiting: BTreeMap<u32, Vec<Place>>,
+    /// Steps in which rules held.
+    clock: u64,
+    /// Steps to wait after much work.
+    rest: u32,
+    /// Too much has changed at once, and no rule holds any more.
+    stopped: bool,
+}
+
+/// In voxels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Shape {
+    Box([f64; 3], [f64; 3]),
+    Ball([f64; 3], f64),
+}
+
+impl Shape {
+    fn cell((level, at): Place) -> Self {
+        Self::Box(
+            at.map(f64::from),
+            at.map(|v| f64::from(v) + f64::from(1 << level)),
+        )
+    }
+
+    /// The cells of a level around it.
+    fn bounds(&self, level: u8) -> Result<[Corner; 2], String> {
+        let (low, high) = match *self {
+            Self::Box(low, high) => (low, high),
+            Self::Ball(at, r) => (at.map(|v| v - r), at.map(|v| v + r)),
+        };
+        let far = f64::from(FAR);
+        // Written so that a place without a value is too far as well.
+        let fits = low.iter().all(|v| *v >= -far) && high.iter().all(|v| *v <= far);
+        if !fits {
+            return Err("blocks are at most 32 km from their node".into());
+        }
+        let size = 1 << level;
+        Ok([
+            grid::corner(low.map(|v| v.floor() as i32), level),
+            grid::corner(high.map(|v| v.ceil() as i32 + size - 1), level),
+        ])
+    }
+
+    /// About how many cells of a level it takes.
+    pub fn cells(&self, level: u8) -> f64 {
+        let size = f64::from(1 << level);
+        let around = match self {
+            Self::Box(low, high) => (0..3).map(|a| high[a] - low[a]).collect::<Vec<_>>(),
+            Self::Ball(_, r) => vec![r * 2.0; 3],
+        };
+        around.iter().map(|v| (v / size).max(1.0)).product()
+    }
+
+    /// Does it have the middles of the cells of a level that are in a larger cell?
+    fn within(&self, at: Corner, size: u8, level: u8) -> Within {
+        let half = f64::from(1 << level) / 2.0;
+        let first = at.map(|v| f64::from(v) + half);
+        let last = at.map(|v| f64::from(v) + f64::from(1 << size) - half);
+        match self {
+            Self::Box(low, high) => {
+                if (0..3).any(|a| last[a] < low[a] || first[a] >= high[a]) {
+                    return Some(false);
+                }
+                let all = (0..3).all(|a| first[a] >= low[a] && last[a] < high[a]);
+                all.then_some(true)
+            }
+            Self::Ball(middle, r) => {
+                let (mut near, mut far) = (0.0, 0.0);
+                for a in 0..3 {
+                    let (from, to) = (first[a] - middle[a], last[a] - middle[a]);
+                    far += from.abs().max(to.abs()).powi(2);
+                    near += from.max(-to).max(0.0).powi(2);
+                }
+                if near > r * r {
+                    return Some(false);
+                }
+                (far <= r * r).then_some(true)
+            }
+        }
+    }
+
+    /// Does it take any cell of a level in a larger one?
+    fn touches(&self, at: Corner, size: u8, level: u8) -> bool {
+        match self.within(at, size, level) {
+            Some(all) => all,
+            None if size <= level => false,
+            None => (0..8).any(|i| self.touches(grid::octant(at, size - 1, i), size - 1, level)),
+        }
+    }
+}
+
+/// What to do with the cells of a shape.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Work {
+    Fill(u16),
+    /// Only where there is a block of the same size.
+    Paint(u16),
+    Dig,
+}
+
+impl State {
+    /// The block at a voxel, and its cell.
+    pub fn at(&self, blocks: &Blocks, at: Corner) -> Option<(u16, Place)> {
+        let number = self.grid.get(at, 0)?;
+        let level = blocks.level(number)?;
+        Some((number, (level, grid::corner(at, level))))
+    }
+
+    /// The number of a cell as rules see it.
+    fn seen(&self, blocks: &Blocks, at: Corner, level: u8) -> u16 {
+        // What is too far away is neither empty nor anything else.
+        if at.iter().any(|v| !(-FAR..FAR).contains(v)) {
+            return MIXED;
+        }
+        match self.grid.get(at, level) {
+            Some(EMPTY) => EMPTY,
+            Some(number) if blocks.level(number) >= Some(level) => number,
+            _ => MIXED,
+        }
+    }
+
+    /// Whole blocks in a box, each with its number.
+    fn blocks(&self, blocks: &Blocks, bounds: [Corner; 2], f: &mut dyn FnMut(u16, Place)) {
+        self.grid.each(bounds, 0, &mut |at, size, number| {
+            let Some(level) = blocks.level(number) else {
+                return;
+            };
+            if size >= level {
+                for at in grid::cells(at, size, level, bounds) {
+                    f(number, (level, at));
+                }
+            } else if grid::corner(at, level) == at {
+                f(number, (level, at));
+            }
+        });
+    }
+}
+
+/// The keys of a map that touch a box.
+fn inside<T>(map: &BTreeMap<Place, T>, [low, high]: [Corner; 2]) -> Vec<Place> {
+    let levels = map.keys().next().zip(map.keys().next_back());
+    let Some(((first, _), (last, _))) = levels else {
+        return Vec::new();
+    };
+    let of_level = |level: u8| {
+        let size = 1 << level;
+        let from = (level, [low[0] - size + 1, i32::MIN, i32::MIN]);
+        let to = (level, [high[0], i32::MIN, i32::MIN]);
+        let touches = move |at: &Corner| (0..3).all(|a| at[a] < high[a] && at[a] + size > low[a]);
+        let keys = map.range(from..to).map(|(k, _)| *k);
+        keys.filter(move |(_, at)| touches(at))
+    };
+    (*first..=*last).flat_map(of_level).collect()
+}
+
+impl Field {
+    pub fn awake(&self) -> bool {
+        !self.state.moving.is_empty() || self.waiting.values().any(|w| !w.is_empty())
+    }
+
+    /// Something in a box has changed: rules must look at it, and at what is beside it.
+    fn wake(&mut self, plan: &Plan, blocks: &Blocks, [low, high]: [Corner; 2]) {
+        if self.stopped {
+            return;
+        }
+        for &level in plan.levels.keys() {
+            let size = 1 << level;
+            let bounds = [
+                low.map(|v| (v - size).max(-FAR)),
+                high.map(|v| (v + size).min(FAR)),
+            ];
+            // So that the emptiness around it is seen.
+            self.state.grid.grow(bounds[0], bounds[1]);
+            let waiting = &mut self.waiting;
+            self.state
+                .grid
+                .each(bounds, level, &mut |at, wide, number| {
+                    let whole = number == EMPTY || blocks.level(number) == Some(level);
+                    if wide < level || !whole {
+                        return;
+                    }
+                    let Some(about) = plan.about(level, number) else {
+                        return;
+                    };
+                    for &every in &about.every {
+                        let cells = grid::cells(at, wide, level, bounds).map(|at| (level, at));
+                        waiting.entry(every).or_default().extend(cells);
+                    }
+                });
+        }
+    }
+
+    /// The same for many cells. Those that several of them touch are looked up once.
+    fn wake_all(
+        &mut self,
+        plan: &Plan,
+        blocks: &Blocks,
+        places: impl Iterator<Item = Place> + Clone,
+        all: Option<[Corner; 2]>,
+    ) {
+        let Some([low, high]) = all.filter(|_| !self.stopped) else {
+            return;
+        };
+        for &level in plan.levels.keys() {
+            let size = 1 << level;
+            let near = |low: Corner, high: Corner| {
+                [
+                    low.map(|v| (v - size).max(-FAR)),
+                    high.map(|v| (v + size).min(FAR)),
+                ]
+            };
+            let [low, high] = near(low, high);
+            self.state.grid.grow(low, high);
+            // A bit for each cell, 16 by 16 by 16 together.
+            let chunk = level + 4;
+            let mut chunks = BTreeMap::<Corner, Box<[u16; 256]>>::new();
+            for (own, at) in places.clone() {
+                let bounds = near(at, at.map(|v| v + (1 << own)));
+                let from = grid::corner(bounds[0], chunk);
+                for at in grid::cells(from, 22, chunk, bounds) {
+                    let marks = chunks.entry(at).or_insert_with(|| Box::new([0; 256]));
+                    for cell in grid::cells(at, chunk, level, bounds) {
+                        let [x, y, z] = [0, 1, 2].map(|a| ((cell[a] - at[a]) >> level) as usize);
+                        marks[y << 4 | z] |= 1 << x;
+                    }
+                }
+            }
+            for (at, marks) in chunks {
+                let end = at.map(|v| v + (1 << chunk));
+                let bounds = [at, end];
+                self.state
+                    .grid
+                    .each(bounds, level, &mut |from, wide, number| {
+                        let whole = number == EMPTY || blocks.level(number) == Some(level);
+                        let about = plan.about(level, number).filter(|_| wide >= level && whole);
+                        let Some(about) = about else { return };
+                        for cell in grid::cells(from, wide, level, bounds) {
+                            let [x, y, z] =
+                                [0, 1, 2].map(|a| ((cell[a] - at[a]) >> level) as usize);
+                            if marks[y << 4 | z] >> x & 1 == 1 {
+                                for every in &about.every {
+                                    self.waiting.entry(*every).or_default().push((level, cell));
+                                }
+                            }
+                        }
+                    });
+            }
+        }
+    }
+
+    /// Each one once, in a fixed order.
+    fn sort(&mut self) {
+        for waiting in self.waiting.values_mut() {
+            waiting.sort_unstable();
+            waiting.dedup();
+        }
+        self.waiting.retain(|_, w| !w.is_empty());
+    }
+
+    /// Clips of blocks that are still there, and nodes likewise. Numbers may be others now.
+    fn sound(&self) -> bool {
+        let far = |(level, at): &Place| {
+            *level > 8
+                || grid::corner(*at, *level) != *at
+                || at.iter().any(|v| !(-FAR..FAR).contains(v))
+        };
+        let waiting = self.waiting.values().flatten();
+        !waiting
+            .chain(self.state.nodes.keys())
+            .chain(self.state.moving.keys())
+            .any(far)
+    }
+}
+
+/// The middle of the floor of a cell, in metres.
+pub(crate) fn floor((level, at): Place) -> [f64; 3] {
+    let half = f64::from(1 << level) / 2.0;
+    let [x, y, z] = at.map(f64::from);
+    [x + half, y, z + half].map(|v| v / VOXELS)
+}
+
+/// A round changes this: where, from what, to what, and by which rule.
+struct Turn<'a> {
+    place: Place,
+    old: u16,
+    new: u16,
+    rule: &'a str,
+    tells: Option<&'a str>,
+}
+
+impl World {
+    /// The rules that hold in a node.
+    fn plan(&mut self, id: Id) -> Rc<Plan> {
+        let names: Vec<String> = match self.tree.get(id, "cells.rules") {
+            Some(Value::List(list)) => list.iter().filter_map(|v| Some(v.text()?.into())).collect(),
+            _ => Vec::new(),
+        };
+        if let Some(plan) = self.plans.get(&names) {
+            return plan.clone();
+        }
+        let short: Vec<&str> = names.iter().map(String::as_str).collect();
+        let plan = Rc::new(Plan::new(&short, &self.sets));
+        self.plans.insert(names, plan.clone());
+        plan
+    }
+
+    /// The number of a block, and what it takes to change a node's blocks.
+    pub fn block(&self, id: Id, block: &str, states: &States, old: u16) -> Result<u16, String> {
+        self.may(id)?;
+        if self.tree.get(id, "cells.size").is_none() {
+            return Err(format!("{} has no `cells`", self.called(id)));
+        }
+        let number = self.blocks.number(block, states, old)?;
+        let finest = self.tree.get(id, "cells.size").and_then(Value::number);
+        let size = self
+            .blocks
+            .level(number)
+            .map(|l| f64::from(1 << l) / VOXELS);
+        if size < finest && size.is_some() {
+            let called = self.called(id);
+            return Err(format!("`{block}` is smaller than the cells of {called}"));
+        }
+        Ok(number)
+    }
+
+    /// The block at a place in a node, in metres from it.
+    pub fn block_at(&self, id: Id, at: [f64; 3]) -> Result<Option<(u16, Place)>, String> {
+        if !self.tree.has(id) {
+            return Err("the node is gone".into());
+        }
+        let at = voxel(at)?;
+        let field = self.fields.get(&id);
+        Ok(field.and_then(|f| f.state.at(&self.blocks, at)))
+    }
+
+    /// Puts one block, for a script. The states that it doesn't name stay as they are.
+    pub fn put(
+        &mut self,
+        id: Id,
+        at: [f64; 3],
+        block: &str,
+        states: &States,
+    ) -> Result<(), String> {
+        let old = self.block_at(id, at)?;
+        let number = self.block(id, block, states, old.map_or(EMPTY, |(n, _)| n))?;
+        let voxel = voxel(at)?;
+        let place = match (self.blocks.level(number), old) {
+            (Some(level), _) => (level, grid::corner(voxel, level)),
+            (None, Some((_, place))) => place,
+            // Smaller ones can't be there: the voxel is empty.
+            (None, None) => return Ok(()),
+        };
+        let was = old.filter(|(_, p)| *p == place).map(|(n, _)| n);
+        if was == Some(number) {
+            return Ok(());
+        }
+        let work = if number == EMPTY {
+            Work::Dig
+        } else {
+            Work::Fill(number)
+        };
+        self.shape(id, Shape::cell(place), work, was)?;
+        Ok(())
+    }
+
+    /// Changes all blocks in a shape, or nothing if that can't be. Gives how many of each number
+    /// were taken away. `was` is the block that is the only one there, if there is one.
+    pub fn shape(
+        &mut self,
+        id: Id,
+        shape: Shape,
+        work: Work,
+        was: Option<u16>,
+    ) -> Result<BTreeMap<u16, usize>, String> {
+        let state = self.fields.get(&id).map(|f| f.state.clone());
+        let mark = self.tree.mark();
+        let done = self.shaped(id, shape, work, was);
+        match (&done, state) {
+            (Ok(_), before) => {
+                let before = before.unwrap_or_default();
+                if let Some(doing) = &mut self.doing {
+                    doing.cells.entry(id).or_insert(before);
+                }
+            }
+            // A script can catch this, and must not find what is half made.
+            (Err(_), before) => {
+                self.tree.undo(mark);
+                self.fields.entry(id).or_default().state = before.unwrap_or_default();
+            }
+        }
+        done
+    }
+
+    fn shaped(
+        &mut self,
+        id: Id,
+        shape: Shape,
+        work: Work,
+        was: Option<u16>,
+    ) -> Result<BTreeMap<u16, usize>, String> {
+        let blocks = self.blocks.clone();
+        let level = match work {
+            Work::Fill(n) | Work::Paint(n) => blocks.level(n).unwrap_or(0),
+            Work::Dig => 0,
+        };
+        let [mut low, mut high] = shape.bounds(level)?;
+        let state = &mut self.fields.entry(id).or_default().state;
+
+        // What goes away: blocks whose middle is in it, and larger ones that a new one touches.
+        let (mut gone, mut whole) = (BTreeMap::<u16, usize>::new(), Vec::new());
+        let mut count = 0.0;
+        if !matches!(work, Work::Paint(_)) {
+            state.blocks(&blocks, [low, high], &mut |number, (own, at)| {
+                count += 1.0;
+                if count > MOST_CELLS {
+                    return;
+                }
+                let takes = if own > level && work != Work::Dig {
+                    shape.touches(at, own, level)
+                } else {
+                    let at_level = if work == Work::Dig { own } else { level };
+                    let cell = grid::corner(at, at_level);
+                    shape.within(cell, at_level, at_level) == Some(true)
+                };
+                if takes {
+                    *gone.entry(number).or_default() += 1;
+                    if own > level {
+                        whole.push((own, at));
+                    }
+                }
+            });
+        }
+        if count > MOST_CELLS {
+            return Err(TOO_MANY.into());
+        }
+        if work == Work::Dig {
+            let levels: BTreeSet<u8> = gone.keys().filter_map(|n| blocks.level(*n)).collect();
+            for own in levels {
+                let within = |at, size| shape.within(at, size, own);
+                let bounds = shape.bounds(own)?;
+                (0..3).for_each(|a| {
+                    low[a] = low[a].min(bounds[0][a]);
+                    high[a] = high[a].max(bounds[1][a]);
+                });
+                state.grid.fill(bounds, own, &within, &|old| {
+                    (blocks.level(old?) == Some(own)).then_some(EMPTY)
+                });
+            }
+        } else {
+            for (own, at) in whole {
+                state.grid.set(at, own, EMPTY);
+                (0..3).for_each(|a| {
+                    low[a] = low[a].min(at[a]);
+                    high[a] = high[a].max(at[a] + (1 << own));
+                });
+            }
+            let within = |at, size| shape.within(at, size, level);
+            match work {
+                Work::Paint(new) => state.grid.fill([low, high], level, &within, &|old| {
+                    (blocks.level(old?) == Some(level)).then_some(new)
+                }),
+                Work::Fill(new) => state.grid.fill([low, high], level, &within, &|_| Some(new)),
+                Work::Dig => {}
+            }
+        }
+        let bounds = [low, high];
+        let one = match (was, work) {
+            (Some(old), Work::Fill(new)) => Some((old, new)),
+            _ => None,
+        };
+        let mut told = Vec::new();
+        self.follow(id, bounds, one, &mut told)?;
+        self.tell_made(told)?;
+        self.touched.push((id, bounds));
+        self.tree.blocks(id, bounds);
+        Ok(gone)
+    }
+
+    /// Nodes and clips of the blocks in a box, after a change there. `one` is what a single block
+    /// was and is.
+    fn follow(
+        &mut self,
+        id: Id,
+        bounds: [Corner; 2],
+        one: Option<(u16, u16)>,
+        told: &mut Vec<Id>,
+    ) -> Result<(), String> {
+        let blocks = self.blocks.clone();
+        self.stamp += 1;
+        let (stamp, now) = (self.stamp, self.now as i64);
+        let Some(field) = self.fields.get_mut(&id) else {
+            return Ok(());
+        };
+        let state = &mut field.state;
+        state.stamp = stamp;
+
+        let begun = one.and_then(|(old, new)| {
+            let (from, to) = (blocks.shown(old)?, blocks.shown(new)?);
+            (from.block == to.block).then_some((blocks.level(old)?, from, to))
+        });
+        if let Some((level, from, to)) = begun {
+            turn(state, (level, bounds[0]), &from.clip, &to.clip, now);
+        } else if !state.moving.is_empty() {
+            let gone = inside(&state.moving, bounds);
+            if !gone.is_empty() {
+                let moving = Rc::make_mut(&mut state.moving);
+                gone.iter().for_each(|place| _ = moving.remove(place));
+            }
+        }
+
+        if begun.is_some() || (!blocks.nodes && state.nodes.is_empty()) {
+            return Ok(());
+        }
+        let mut gone = Vec::new();
+        for place in inside(&state.nodes, bounds) {
+            let node = state.nodes[&place];
+            let here = state.at(&blocks, place.1).filter(|(_, p)| *p == place);
+            let kind = here.and_then(|(n, _)| blocks.of(n)?.node.as_deref());
+            // It may have taken itself away. That is no reason for another one.
+            if kind.is_none() || (self.tree.has(node) && kind != Some(self.tree.kind(node))) {
+                gone.push((place, node));
+            }
+        }
+        if !gone.is_empty() {
+            let nodes = Rc::make_mut(&mut state.nodes);
+            for (place, node) in gone {
+                nodes.remove(&place);
+                self.tree.remove(node);
+            }
+        }
+        let mut new = Vec::new();
+        state.blocks(&blocks, bounds, &mut |number, place| {
+            let kind = blocks.of(number).and_then(|b| b.node.as_ref());
+            if let Some(kind) = kind.filter(|_| !state.nodes.contains_key(&place)) {
+                new.push((place, kind));
+            }
+        });
+        let kinds = self.kinds.clone();
+        for (place, kind) in new {
+            let node = self.make(Some(id), &kinds[kind], told)?;
+            let at = floor(place);
+            self.tree.set(node, "node.place", Some(at.into()));
+            let state = &mut self.fields.get_mut(&id).expect("it was there").state;
+            Rc::make_mut(&mut state.nodes).insert(place, node);
+        }
+        Ok(())
+    }
+
+    /// Rules must look at what scripts have changed.
+    pub fn wake(&mut self) {
+        for (id, bounds) in std::mem::take(&mut self.touched) {
+            let (plan, blocks) = (self.plan(id), self.blocks.clone());
+            if let Some(field) = self.fields.get_mut(&id) {
+                field.wake(&plan, &blocks, bounds);
+                field.sort();
+            }
+        }
+    }
+
+    /// One step of all rules, and of the clips of blocks.
+    pub fn rounds(&mut self) {
+        let ids: Vec<Id> = self.fields.keys().copied().collect();
+        for id in ids {
+            self.ended(id);
+            let field = self.fields.get_mut(&id).expect("no field goes here");
+            if field.waiting.is_empty() {
+                continue;
+            }
+            if field.rest > 0 {
+                field.rest -= 1;
+                continue;
+            }
+            field.clock += 1;
+            let clock = field.clock;
+            let due = |every: &u32| clock.is_multiple_of(u64::from(*every));
+            if field.waiting.keys().any(due) {
+                self.round(id, clock);
+            }
+        }
+    }
+
+    /// Clips that have come to their end.
+    fn ended(&mut self, id: Id) {
+        let (blocks, now) = (self.blocks.clone(), self.now as i64);
+        let state = &mut self.fields.get_mut(&id).expect("no field goes here").state;
+        let over = |(place, moving): (&Place, &Moving)| {
+            let number = state.at(&blocks, place.1).filter(|(_, p)| p == place);
+            let model = number.and_then(|(n, _)| blocks.shown(n)?.model.as_ref());
+            let made = model.and_then(|look| self.models.known(look));
+            let clip = made.as_ref().and_then(|m| m.clips.get(&moving.clip));
+            let over = clip.is_none_or(|c| (now - moving.since) as f64 / 60.0 >= c.seconds);
+            over.then_some(*place)
+        };
+        let over: Vec<Place> = state.moving.iter().filter_map(over).collect();
+        if over.is_empty() {
+            return;
+        }
+        let moving = Rc::make_mut(&mut state.moving);
+        over.iter().for_each(|place| _ = moving.remove(place));
+        self.stamp += 1;
+        state.stamp = self.stamp;
+    }
+
+    fn round(&mut self, id: Id, clock: u64) {
+        let (plan, blocks) = (self.plan(id), self.blocks.clone());
+        let field = self.fields.get_mut(&id).expect("no field goes here");
+        let due = |every: u32| clock.is_multiple_of(u64::from(every));
+        let mut cells = Vec::new();
+        for (every, waiting) in &mut field.waiting {
+            if due(*every) {
+                cells.append(waiting);
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        let state = &field.state;
+        let (mut turns, mut again) = (Vec::new(), Vec::new());
+        for &(level, at) in &cells {
+            let number = state.seen(&blocks, at, level);
+            let Some(about) = plan.about(level, number) else {
+                continue;
+            };
+            for rule in plan.rules(about).filter(|r| due(r.every)) {
+                let mut seen = |by: [i32; 3]| {
+                    let at = [0, 1, 2].map(|a| at[a] + (by[a] << level));
+                    state.seen(&blocks, at, level)
+                };
+                let Some(new) = rule.fits(number, &mut seen) else {
+                    continue;
+                };
+                if rule.chance.is_some_and(|c| chance(&mut self.chance) >= c) {
+                    again.push((rule.every, (level, at)));
+                    continue;
+                }
+                turns.push(Turn {
+                    place: (level, at),
+                    old: number,
+                    new,
+                    rule: &rule.name,
+                    tells: rule.tells.as_deref(),
+                });
+                break;
+            }
+        }
+        field.rest = (cells.len() / PACE) as u32;
+        for (every, place) in again {
+            field.waiting.entry(every).or_default().push(place);
+        }
+        self.apply(id, &plan, &turns);
+    }
+
+    fn apply(&mut self, id: Id, plan: &Plan, turns: &[Turn]) {
+        let blocks = self.blocks.clone();
+        let mut all: Option<[Corner; 2]> = None;
+        let mut told = Vec::new();
+        for turn in turns {
+            let (level, at) = turn.place;
+            let state = &mut self.fields.get_mut(&id).expect("no field goes here").state;
+            // One of another size may have changed there in this round.
+            if state.seen(&blocks, at, level) != turn.old {
+                continue;
+            }
+            state.grid.set(at, level, turn.new);
+            let bounds = [at, at.map(|v| v + (1 << level))];
+            let all = all.get_or_insert(bounds);
+            (0..3).for_each(|a| {
+                all[0][a] = all[0][a].min(bounds[0][a]);
+                all[1][a] = all[1][a].max(bounds[1][a]);
+            });
+            let one = Some((turn.old, turn.new));
+            if let Err(text) = self.follow(id, bounds, one, &mut told) {
+                self.log(format!("the rule {}: {text}", turn.rule));
+            }
+            if let Some(what) = turn.tells {
+                let with = [
+                    ("at", floor(turn.place).into()),
+                    ("block", blocks.named(turn.new).0.into()),
+                    ("rule", turn.rule.into()),
+                ];
+                self.tell(id, what, with);
+            }
+        }
+        for id in told {
+            self.tell(id, "made", []);
+        }
+        // Only now, when all have changed.
+        let field = self.fields.get_mut(&id).expect("no field goes here");
+        field.wake_all(plan, &blocks, turns.iter().map(|t| t.place), all);
+        field.sort();
+        let count: usize = field.waiting.values().map(Vec::len).sum();
+        if count > MOST_WAITING {
+            field.stopped = true;
+            field.waiting.clear();
+            let called = self.called(id);
+            self.log(format!(
+                "the rules of {called} have stopped: more than {MOST_WAITING} cells were waiting"
+            ));
+        }
+        if let Some(all) = all {
+            self.tree.blocks(id, all);
+        }
+    }
+
+    fn tell<const N: usize>(&mut self, to: Id, what: &str, with: [(&str, Value); N]) {
+        if !self.room() {
+            return self.log("too many messages are waiting, and one of a rule is lost".into());
+        }
+        self.queue.push_back(Message {
+            to,
+            from: None,
+            what: what.to_owned(),
+            with: with.map(|(k, v)| (k.to_owned(), v)).into(),
+            round: 0,
+        });
+    }
+
+    /// The numbers that a save must name.
+    pub fn numbers(&self) -> BTreeSet<u16> {
+        let mut all = BTreeSet::new();
+        for field in self.fields.values() {
+            let grid = &field.state.grid;
+            grid.each(grid.bounds(), 0, &mut |_, _, n| _ = all.insert(n));
+        }
+        all.remove(&EMPTY);
+        all
+    }
+
+    /// After loading: gives blocks the numbers that they have now. False if the save is broken.
+    pub fn renumber(&mut self, to: &BTreeMap<u16, u16>) -> bool {
+        let mut fields = self.fields.iter();
+        if !fields.all(|(id, field)| self.tree.has(*id) && field.sound()) {
+            return false;
+        }
+        for field in self.fields.values_mut() {
+            field
+                .state
+                .grid
+                .renumber(&|n| to.get(&n).copied().unwrap_or(EMPTY));
+            self.stamp += 1;
+            field.state.stamp = self.stamp;
+        }
+        true
+    }
+
+    /// For another version of the app: nodes for its blocks, and all is looked at by its rules.
+    pub fn refit(&mut self, told: &mut Vec<Id>) -> Result<(), String> {
+        let ids: Vec<Id> = self.fields.keys().copied().collect();
+        for id in ids {
+            let bounds = self.fields[&id].state.grid.bounds();
+            self.follow(id, bounds, None, told)?;
+            self.touched.push((id, bounds));
+        }
+        self.wake();
+        Ok(())
+    }
+
+    /// How many blocks of each kind a node has.
+    pub fn count(&self, id: Id) -> BTreeMap<String, usize> {
+        let mut all = BTreeMap::new();
+        let Some(field) = self.fields.get(&id) else {
+            return all;
+        };
+        let grid = &field.state.grid;
+        grid.each(grid.bounds(), 0, &mut |at, size, number| {
+            let Some(block) = self.blocks.of(number) else {
+                return;
+            };
+            let count = if size >= block.level {
+                1 << (3 * (size - block.level))
+            } else {
+                usize::from(grid::corner(at, block.level) == at)
+            };
+            *all.entry(block.id.clone()).or_default() += count;
+        });
+        all.retain(|_, n| *n > 0);
+        all
+    }
+}
+
+/// The clip of a block that has another state now.
+fn turn(
+    state: &mut State,
+    place: Place,
+    from: &Option<(String, f64)>,
+    to: &Option<(String, f64)>,
+    now: i64,
+) {
+    if from == to {
+        return;
+    }
+    let Some(((clip, seconds), back)) = (match (from, to) {
+        (_, Some(to)) => Some((to, false)),
+        (Some(from), None) => Some((from, true)),
+        (None, None) => None,
+    }) else {
+        return;
+    };
+    let moving = Rc::make_mut(&mut state.moving);
+    let steps = (seconds * 60.0) as i64;
+    // One that turns around on its way goes on from there.
+    let since = match moving.get(&place) {
+        Some(old) if old.clip == *clip && old.back != back => {
+            now - (steps - (now - old.since)).max(0)
+        }
+        _ => now,
+    };
+    let clip = clip.clone();
+    moving.insert(place, Moving { since, clip, back });
+}
+
+impl Moving {
+    /// As for the clip of a node.
+    pub fn playing(&self, by: Id) -> Playing {
+        Playing::once(&self.clip, by, self.since, self.back)
+    }
+}
+
+fn voxel(at: [f64; 3]) -> Result<Corner, String> {
+    let far = f64::from(FAR) / VOXELS;
+    if at.iter().all(|v| *v >= -far && *v < far) {
+        Ok(at.map(|v| (v * VOXELS).floor() as i32))
+    } else {
+        Err("blocks are at most 32 km from their node".into())
+    }
+}

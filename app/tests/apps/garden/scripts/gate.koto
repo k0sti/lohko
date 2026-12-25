@@ -1,0 +1,3 @@
+export on_use = |me, msg|
+  me.add 'used', 1
+  me.up().send 'turn_gate', {at: me.get 'node.place'}
