@@ -10,7 +10,8 @@ use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
-    App, Fault, Files, Guest, Hearing, Look, Package, Picture, Session,
+    App, Fault, Files, Guest, Hearing, Key, Look, Package, Picture, Point, Session, Shot,
+    acts::is_flat,
     package::{APP, KIT, id_of, uses_of},
     place::Frame,
 };
@@ -24,13 +25,19 @@ struct Folder {
 #[wasm_bindgen]
 pub struct WebApp(Session);
 
+/// Pages let people write in a field of the browser, which has its own way to copy.
+fn page(mut session: Session) -> WebApp {
+    session.screen().letters = true;
+    WebApp(session)
+}
+
 /// Each fault on a line of its own.
 fn lines(faults: Vec<Fault>) -> JsError {
     let lines: Vec<String> = faults.iter().map(Fault::to_string).collect();
     JsError::new(&lines.join("\n"))
 }
 
-/// Files with sounds, by folder. They are not text, so they don't fit into the JSON.
+/// Sounds and pictures, by folder. They are not text, so they don't fit into the JSON.
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct WebSounds(BTreeMap<String, Vec<(String, Vec<u8>)>>);
@@ -59,7 +66,7 @@ fn package(app: &str, kits: &str, sounds: Option<WebSounds>) -> Result<Package, 
     });
     let mut read = |f: Folder| {
         let own = sounds.remove(&f.folder).unwrap_or_default();
-        Files::from_texts(&f.folder, f.texts)?.with_sounds(own)
+        Files::from_texts(&f.folder, f.texts)?.with_bytes(own)
     };
     let app = read(app).map_err(lines)?;
     let kits = kits.into_iter().map(read).collect::<Result<_, _>>();
@@ -78,7 +85,7 @@ impl WebApp {
     ) -> Result<WebApp, JsError> {
         console_error_panic_hook::set_once();
         let app = App::start(package(app, kits, sounds)?, chance.into()).map_err(lines)?;
-        Ok(Self(Session::alone(app)))
+        Ok(page(Session::alone(app)))
     }
 
     pub fn open(
@@ -89,14 +96,14 @@ impl WebApp {
     ) -> Result<WebApp, JsError> {
         console_error_panic_hook::set_once();
         let app = App::open(package(app, kits, sounds)?, saved).map_err(lines)?;
-        Ok(Self(Session::alone(app)))
+        Ok(page(Session::alone(app)))
     }
 
     /// Goes to a host. There is no app until it has answered. `key` is made by chance, and is the
     /// same as before for someone who comes back.
     pub fn guest(invitation: &str, name: &str, key: &str) -> WebApp {
         console_error_panic_hook::set_once();
-        Self(Session::guest(Guest::new(invitation, name, key)))
+        page(Session::guest(Guest::new(invitation, name, key)))
     }
 
     /// There is a new connection to the host.
@@ -166,6 +173,63 @@ impl WebApp {
         self.0.feel(device as i64, control, far);
     }
 
+    /// A key goes down. True if it was for the 2D tree, and `feel` must not get it.
+    pub fn key(&mut self, device: f64, code: &str, shift: bool, ctrl: bool) -> bool {
+        let key = Key {
+            code,
+            text: None,
+            shift,
+            ctrl,
+        };
+        // The page goes on after the last one.
+        self.0.key(device as i64, &key, &mut String::new(), false)
+    }
+
+    /// 0 is down, 1 moves and 2 is up, at a place in points. True if something of the 2D tree is
+    /// there.
+    pub fn point(&mut self, x: f32, y: f32, how: u8, touch: bool) -> bool {
+        let how = match how {
+            0 => Point::Down,
+            1 => Point::Move,
+            _ => Point::Up,
+        };
+        self.0.point([x, y], how, touch)
+    }
+
+    pub fn wheel(&mut self, x: f32, y: f32, by: f32) -> bool {
+        self.0.wheel([x, y], by)
+    }
+
+    pub fn away(&mut self) {
+        self.0.screen().away();
+    }
+
+    /// Text, from where to where it is selected, and whether it can have more than one line, in
+    /// JSON. Nothing if nobody writes.
+    pub fn writing(&self) -> Option<String> {
+        let all = self.0.writing()?;
+        Some(serde_json::to_string(&all).expect("it can be written"))
+    }
+
+    pub fn write(&mut self, text: &str, from: u32, to: u32) {
+        self.0.write(text, from as usize, to as usize);
+    }
+
+    /// What has the focus in the 2D tree, for those who don't see it.
+    pub fn said(&self) -> String {
+        self.0.said().unwrap_or_default().to_owned()
+    }
+
+    /// As `Screen::places`, in JSON.
+    pub fn places(&mut self) -> String {
+        serde_json::to_string(&self.0.screen().places()).expect("it can be written")
+    }
+
+    /// Does the 2D tree look different from when it was last drawn?
+    pub fn stale(&mut self) -> bool {
+        self.0.screen().stale()
+    }
+
     pub fn person_of(&self, device: f64) -> Option<f64> {
         self.0.person_of(device as i64).map(|p| p as f64)
     }
@@ -193,9 +257,12 @@ impl WebApp {
         self.0.app_mut().map_or(Vec::new(), App::take_log)
     }
 
-    /// Whether there is a model anywhere in it.
+    /// Whether there is anything to draw.
     pub fn seen(&self) -> bool {
-        self.0.app().is_some_and(|a| !a.things(0.0, 0.0).is_empty())
+        self.0.app().is_some_and(|app| {
+            let tree = app.tree();
+            tree.ids().any(|id| is_flat(&tree, id)) || !app.things(0.0, 0.0).is_empty()
+        })
     }
 
     pub fn save(&self) -> String {
@@ -233,20 +300,26 @@ impl WebPicture {
         })
     }
 
-    /// As `Picture::draw`, on the whole canvas.
+    /// As `Session::draw`, on the whole canvas, with `sharp` pixels in a point.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
-        app: &WebApp,
+        app: &mut WebApp,
+        sharp: f32,
         yaw: f32,
         pitch: f32,
         far: f32,
         between: f64,
         seconds: f32,
     ) -> bool {
-        let size = (self.1.width() as i32, self.1.height() as i32);
-        let look = Look { yaw, pitch, far };
-        let app = app.0.app();
-        app.is_some_and(|app| self.0.draw(app, size, look, between, seconds))
+        let shot = Shot {
+            size: (self.1.width() as i32, self.1.height() as i32),
+            sharp,
+            look: Look { yaw, pitch, far },
+            between,
+            seconds,
+        };
+        app.0.draw(&mut self.0, &shot)
     }
 }
 

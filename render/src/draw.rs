@@ -600,6 +600,10 @@ impl Renderer {
         }
     }
 
+    pub fn gl(&self) -> &glow::Context {
+        &self.gl
+    }
+
     pub fn description(&self) -> String {
         // SAFETY: simple query.
         unsafe {
@@ -707,7 +711,12 @@ impl Renderer {
 
     /// In a part of the picture: its left and lower side, width and height.
     pub fn draw_at(&self, pass: &Pass, part: [i32; 4], alpha: f32) -> Drawn {
-        self.draw_to(None, pass, part, alpha)
+        self.draw_to(None, pass, part, part, alpha)
+    }
+
+    /// Only what of the part is within `clip`, which is given in the same way.
+    pub fn draw_within(&self, pass: &Pass, part: [i32; 4], clip: [i32; 4]) -> Drawn {
+        self.draw_to(None, pass, part, clip, 1.0)
     }
 
     fn draw_to(
@@ -715,6 +724,7 @@ impl Renderer {
         target: Option<glow::Framebuffer>,
         pass: &Pass,
         part: [i32; 4],
+        clip: [i32; 4],
         alpha: f32,
     ) -> Drawn {
         let gl = &self.gl;
@@ -731,7 +741,7 @@ impl Renderer {
             let lit = self.shade(matrix, pass.chunks.as_ref(), target);
             gl.viewport(left, low, width, height);
             gl.enable(glow::SCISSOR_TEST);
-            gl.scissor(left, low, width, height);
+            gl.scissor(clip[0], clip[1], clip[2].max(0), clip[3].max(0));
             let [r, g, b] = lit.colour.to_array();
             gl.clear_color(r, g, b, alpha);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
@@ -993,7 +1003,7 @@ impl Renderer {
             self.gl
                 .bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
             let part = [0, 0, target.size.0, target.size.1];
-            let drawn = self.draw_to(Some(target.framebuffer), pass, part, 0.0);
+            let drawn = self.draw_to(Some(target.framebuffer), pass, part, part, 0.0);
             self.gl.read_pixels(
                 0,
                 0,

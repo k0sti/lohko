@@ -140,19 +140,31 @@ impl Sum {
         }
     }
 
+    /// As it is to be read.
+    fn text(&self, tree: &Tree, id: Id) -> String {
+        let number = |n: f64| {
+            // Two digits are enough for people, and none for what is whole.
+            let text = format!("{n:.2}");
+            let text = text.trim_end_matches('0').trim_end_matches('.');
+            if text == "-0" { "0" } else { text }.to_owned()
+        };
+        let Self::Name(name) = self else {
+            return number(self.of(tree, id));
+        };
+        match found(tree, id, name) {
+            Some(Value::Text(text)) => text,
+            Some(Value::Flag(flag)) => flag.to_string(),
+            other => other.and_then(|v| v.number()).map_or(String::new(), number),
+        }
+    }
+
     fn of(&self, tree: &Tree, id: Id) -> f64 {
         match self {
             Self::Number(n) => *n,
-            Self::Name(name) => {
-                let name = if name == "name" { "node.name" } else { name };
-                let mut all = std::iter::successors(Some(id), |id| tree.up(*id));
-                let found = all.find_map(|id| tree.get(id, name).cloned());
-                let found = found.or_else(|| components::first(name));
-                match found {
-                    Some(Value::Flag(flag)) => flag as u8 as f64,
-                    other => other.and_then(|v| v.number()).unwrap_or(0.0),
-                }
-            }
+            Self::Name(name) => match found(tree, id, name) {
+                Some(Value::Flag(flag)) => flag as u8 as f64,
+                other => other.and_then(|v| v.number()).unwrap_or(0.0),
+            },
             Self::Two(sign, both) => {
                 let [a, b] = [&both[0], &both[1]].map(|s| s.of(tree, id));
                 match sign {
@@ -177,14 +189,22 @@ impl Sum {
     }
 }
 
-/// Can a number be put there by the engine, over and over?
-pub(crate) fn can_follow(name: &str) -> Result<(), String> {
+/// A property of the node, or of the nearest above it that has one.
+pub(crate) fn found(tree: &Tree, id: Id, name: &str) -> Option<Value> {
+    let name = if name == "name" { "node.name" } else { name };
+    let mut all = std::iter::successors(Some(id), |id| tree.up(*id));
+    let found = all.find_map(|id| tree.get(id, name).cloned());
+    found.or_else(|| components::first(name))
+}
+
+/// Can a number or a text be put there by the engine, over and over?
+pub(crate) fn can_follow(name: &str, bind: bool) -> Result<(), String> {
     match components::owner(name)? {
         Owner::App => Ok(()),
         Owner::Engine(p) if p.who != Who::Anyone => {
             Err(format!("`{name}` can't change while the app runs"))
         }
-        Owner::Engine(p) if p.fit(0.0).is_none() => {
+        Owner::Engine(p) if p.fit(0.0).is_none() && !(bind && components::holds_text(p.name)) => {
             Err(format!("`{name}` is not a number, and can't follow one"))
         }
         Owner::Engine(_) => Ok(()),
@@ -195,7 +215,7 @@ pub(crate) fn can_follow(name: &str) -> Result<(), String> {
 pub(crate) struct Sums(HashMap<String, Rc<Sum>>);
 
 pub(crate) fn follows(tree: &Tree, id: Id) -> bool {
-    ["node.links", "node.bind"]
+    ["node.links", "node.bind", "list.of"]
         .iter()
         .any(|n| tree.get(id, n).is_some())
 }
@@ -215,6 +235,10 @@ fn put(world: &mut World, id: Id, name: &str, number: f64) -> bool {
         Ok(Owner::Engine(property)) => property.fit(number),
         _ => Some(Value::Float(number)),
     };
+    keep(world, id, name, value)
+}
+
+fn keep(world: &mut World, id: Id, name: &str, value: Option<Value>) -> bool {
     let changes = value.is_some() && world.tree.get(id, name) != value.as_ref();
     if changes {
         world.tree.set(id, name, value);
@@ -246,8 +270,13 @@ impl Sums {
                         Some(sum)
                     });
                     if let Some(sum) = sum {
-                        let number = sum.of(&world.tree, id);
-                        changed |= put(world, id, &name, number);
+                        changed |= if components::holds_text(&name) {
+                            let text = sum.text(&world.tree, id);
+                            keep(world, id, &name, Some(Value::Text(text)))
+                        } else {
+                            let number = sum.of(&world.tree, id);
+                            put(world, id, &name, number)
+                        };
                     }
                 }
             }
@@ -278,6 +307,17 @@ mod tests {
         ] {
             assert_eq!(Sum::read(text).unwrap().of(&tree, id), wanted, "{text}");
         }
+    }
+
+    #[test]
+    fn sums_are_written_out() {
+        let mut tree = Tree::default();
+        let id = tree.make(None, "a");
+        tree.set(id, "note", Some("Hei".into()));
+        tree.set(id, "part", Some(Value::Float(0.256)));
+        let text = |sum: &str| Sum::read(sum).unwrap().text(&tree, id);
+        let all = ["note", "part", "part * 100 - 5.6", "0 - 0.001", "missing"].map(text);
+        assert_eq!(all, ["Hei", "0.26", "20", "0", ""]);
     }
 
     #[test]

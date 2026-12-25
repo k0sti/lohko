@@ -1,0 +1,40 @@
+export on_wrote = |me, msg|
+  me.set 'typed', msg.text
+
+add = |me, node|
+  title = me.get 'typed'
+  if title == null or title == ''
+    me.set 'note', 'Write something first'
+    return
+  things = (me.get 'things').to_list()
+  things.push {title: title, done: false}
+  me.set 'things', things
+  me.set 'note', '{title} was added'
+  me.add 'left', 1
+  me.set 'typed', ''
+  field = me.find 'field'
+  field.set 'field.text', ''
+  screen.focus field
+
+export on_add = |me, msg|
+  add me, msg.node
+
+export on_confirmed = |me, msg|
+  add me, msg.node
+
+export on_turn = |me, msg|
+  at = msg.node.get 'list.item'
+  things = (me.get 'things').to_list()
+  now = not things[at].done
+  things[at].done = now
+  me.set 'things', things
+  me.add 'left', if now then -1 else 1
+  me.add 'done', if now then 1 else -1
+
+export on_clear = |me, msg|
+  me.set 'things', []
+  me.set 'left', 0
+  me.set 'done', 0
+
+export on_focused = |me, msg|
+  me.set 'last', msg.node.get 'node.name'

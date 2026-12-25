@@ -10,6 +10,7 @@ description = "Opens an app from its folder in a window, with keys, gamepads and
 atom-app = { path = "../app" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 atom-demo = { path = "../demo" }
 atom-render = { path = "../render" }
 atom-sound = { path = "../sound" }

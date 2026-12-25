@@ -18,7 +18,7 @@ const same = (got: unknown, expected: unknown, what: string) =>
 function folder(name: string) {
   const root = join(apps, name);
   const files = (readdirSync(root, { recursive: true }) as string[]).filter((p) => statSync(join(root, p)).isFile());
-  const [sounds, texts] = [true, false].map((s) => files.filter((p) => /\.(ogg|wav)$/.test(p) === s));
+  const [sounds, texts] = [true, false].map((s) => files.filter((p) => /\.(ogg|wav|png)$/.test(p) === s));
   return {
     folder: name, texts: Object.fromEntries(texts.map((p) => [p, readFileSync(join(root, p), "utf8")])),
     sounds: sounds.map((p) => [p, readFileSync(join(root, p)).toString("base64")]),
@@ -262,8 +262,13 @@ try {
     await page.keyboard.down("KeyD");
     await page.waitForTimeout(600);
     await page.keyboard.up("KeyD");
-    await page.waitForTimeout(300);
-    check(await place(other) !== before && await place(other) === await place(page), "and when one walks, both have the same place");
+    // Without a graphics card, a picture can take a quarter of a second.
+    let [there, here] = [before, ""] as (string | null)[];
+    for (let i = 0; i < 20 && (there === before || there !== here); i++) {
+      await page.waitForTimeout(250);
+      [there, here] = [await place(other), await place(page)];
+    }
+    check(there !== before && there === here, "and when one walks, both have the same place", `${before} ${there} ${here}`);
     await other.locator("#picture").screenshot({ path: join(import.meta.dir, "../output/app-plaza.png") });
 
     ways.at(-1)!.close();
@@ -284,7 +289,98 @@ try {
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
 
+  // The 2D tree: a menu and a field, with keys, mouse, touch and a gamepad.
+  await page.setInputFiles("#folder", join(apps, "menu"));
+  await canvas.waitFor({ timeout: 5000 });
+  await page.getByText("Asleep").waitFor({ timeout: 5000 });
+  const things = (...all: string[]) => page.waitForFunction((all) => {
+    const text = [...document.querySelectorAll("#tree code")].map((e) => e.textContent!).find((t) => t.startsWith("things: "));
+    const got = JSON.parse(text!.slice(8)).map((t: { title: string; done: boolean }) => `${t.title}${t.done ? " x" : ""}`);
+    return JSON.stringify(got) === JSON.stringify(all);
+  }, all, { timeout: 3000 }).catch(async () => { throw new Error(`not ${all}: ${await page.locator("#tree").textContent()}`); });
+  const said = (text: string) => page.waitForFunction((text) => document.querySelector("#said")!.textContent === text, text, { timeout: 3000 });
+  await canvas.focus();
+  await page.keyboard.press("Tab");
+  await said("Something to do");
+  await page.keyboard.type("Leipää 🍞");
+  await page.keyboard.press("Enter");
+  await things("Leipää 🍞");
+  await page.keyboard.type("one two");
+  await page.keyboard.press("Control+Shift+ArrowLeft");
+  await page.keyboard.press("Control+KeyX");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Control+KeyV");
+  await page.keyboard.press("Tab");
+  await said("Add");
+  await page.keyboard.press("Space");
+  await things("Leipää 🍞", "twoone ");
+  await page.keyboard.press("ArrowDown");
+  await said("Leipää 🍞");
+  await page.keyboard.press("Enter");
+  await things("Leipää 🍞 x", "twoone ");
+  check(true, "a menu and a field work with keys, also to cut and paste");
+  await page.waitForTimeout(100);
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-menu.png") });
+  const spot = async (words: string) => {
+    // Once it has been drawn.
+    const found = await page.waitForFunction((words) => (window as any).places().find(([w]: [string]) => w === words)?.[1], words, { timeout: 3000 });
+    const [x, y] = await found.jsonValue();
+    const box = (await canvas.boundingBox())!;
+    return [box.x + x, box.y + y] as const;
+  };
+  await page.mouse.click(...await spot("twoone "));
+  await things("Leipää 🍞 x", "twoone  x");
+  await page.mouse.click(...await spot("Clear all"));
+  await things();
+  await page.mouse.click(...await spot("Something to do"));
+  await page.keyboard.type("abc def");
+  await page.mouse.dblclick(...await spot("abc def"));
+  await page.keyboard.press("Control+KeyA");
+  await page.keyboard.type("x");
+  await page.keyboard.press("Enter");
+  await things("x");
+  check(true, "and with the mouse");
+  const touches = await page.context().newCDPSession(page);
+  const tap = async (words: string) => {
+    const [x, y] = await spot(words);
+    await touches.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await touches.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  await tap("Clear all");
+  await things();
+  await tap("Something to do");
+  await page.waitForFunction(() => document.activeElement?.id === "writing", undefined, { timeout: 3000 });
+  await page.keyboard.insertText("Maito");
+  await tap("Add");
+  await things("Maito");
+  check(true, "and by touch, with the letters of the phone");
+  await page.evaluate(() => {
+    const pad = { index: 0, id: "Pad", connected: true, mapping: "standard", axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ value: 0, pressed: false })) };
+    navigator.getGamepads = () => [pad] as any;
+    (window as any).press = async (button: number) => {
+      for (const value of [1, 0]) {
+        pad.buttons[button].value = value;
+        await new Promise((f) => setTimeout(f, 80));
+      }
+    };
+    dispatchEvent(new Event("gamepadconnected"));
+  });
+  const press = async (...all: number[]) => { for (const b of all) await page.evaluate((b) => (window as any).press(b), b); };
+  await page.locator("h1").click();
+  await press(1, 13);
+  await said("Something to do");
+  await press(0, 15, 0);
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-letters.png") });
+  await press(9);
+  await things("Maito", "w");
+  await press(13, 0);
+  await things("Maito x", "w");
+  check(true, "and with a gamepad alone, which writes with letters on the screen");
+  await page.evaluate(() => { navigator.getGamepads = () => []; });
+
   // The engine crashes. The page says so, and the next app opens.
+  await page.setInputFiles("#folder", join(apps, "lamp"));
+  await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
   await page.evaluate(async () => {
     const { WebApp } = await import("./pkg/atom_app.js?0" as string);
     WebApp.prototype.step = () => { throw new WebAssembly.RuntimeError("unreachable"); };
@@ -295,7 +391,7 @@ try {
 
   await page.setInputFiles("#folder", apps);
   await page.getByRole("button", { name: "broken" }).waitFor();
-  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "lamp", "needs", "plaza", "turret", "yard"], "a folder of apps lists them");
+  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "lamp", "menu", "needs", "plaza", "turret", "yard"], "a folder of apps lists them");
   await page.getByRole("button", { name: "needs" }).click();
   await page.getByText('greeting: "from the app"').waitFor({ timeout: 3000 });
   check(true, "an app finds its kit in the same folder");

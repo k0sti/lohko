@@ -45,7 +45,8 @@ const FOLDERS: [&str; 10] = [
 const TEXTS: [&str; 3] = ["json", "koto", "toml"];
 const SOUNDS: [&str; 2] = ["ogg", "wav"];
 const MOST_SOUNDS: usize = 512;
-const MOST_OF_SOUNDS: u64 = 64 << 20;
+/// Of sounds and pictures.
+const MOST_BYTES: u64 = 64 << 20;
 const MOST_FILES: usize = 128;
 const MOST_IN_FILE: u64 = 64 << 10;
 const MOST_IN_ALL: u64 = 4 << 20;
@@ -56,8 +57,8 @@ pub struct Files {
     /// What the folder is called, for faults.
     pub folder: String,
     pub texts: BTreeMap<String, String>,
-    /// The bytes of those in sounds/.
-    pub sounds: BTreeMap<String, Arc<[u8]>>,
+    /// The bytes of those that are no text: in sounds/, and pictures in screen/.
+    pub bytes: BTreeMap<String, Arc<[u8]>>,
 }
 
 impl Files {
@@ -71,7 +72,7 @@ impl Files {
         let files = Self {
             folder: folder.to_owned(),
             texts: texts.collect(),
-            sounds: BTreeMap::new(),
+            bytes: BTreeMap::new(),
         };
         let mut faults = Vec::new();
         let sizes = files.texts.iter().map(|(p, t)| (p.clone(), t.len() as u64));
@@ -83,16 +84,17 @@ impl Files {
         }
     }
 
-    /// With sounds, as `sounds/bell.ogg`. Other files are left out.
-    pub fn with_sounds(
+    /// With sounds and pictures, as `sounds/bell.ogg` and `screen/drill.png`. Other files are left
+    /// out.
+    pub fn with_bytes(
         mut self,
-        sounds: impl IntoIterator<Item = (String, Vec<u8>)>,
+        all: impl IntoIterator<Item = (String, Vec<u8>)>,
     ) -> Result<Self, Vec<Fault>> {
-        let sounds = sounds.into_iter().filter(|(path, _)| is_sound(path));
-        self.sounds = sounds.map(|(p, bytes)| (p, bytes.into())).collect();
+        let all = all.into_iter().filter(|(path, _)| has_bytes(path));
+        self.bytes = all.map(|(p, bytes)| (p, bytes.into())).collect();
         let mut faults = Vec::new();
-        let sizes = self.sounds.values().map(|b| b.len() as u64);
-        sound_limits(&self.folder, sizes, &mut faults);
+        let sizes = self.bytes.values().map(|b| b.len() as u64);
+        byte_limits(&self.folder, sizes, &mut faults);
         if faults.is_empty() {
             Ok(self)
         } else {
@@ -117,8 +119,8 @@ impl Files {
             }
         }
         let size = |p: &String| fs::metadata(path.join(p)).map_or(0, |m| m.len());
-        let heard: Vec<String> = found.extract_if(.., |p| is_sound(p)).collect();
-        sound_limits(&folder, heard.iter().map(size), &mut faults);
+        let heard: Vec<String> = found.extract_if(.., |p| has_bytes(p)).collect();
+        byte_limits(&folder, heard.iter().map(size), &mut faults);
         limits(
             &folder,
             found.iter().map(|p| (p.clone(), size(p))),
@@ -134,10 +136,10 @@ impl Files {
                 Err(error) => faults.push(Fault::new(name, error.to_string())),
             }
         }
-        let mut sounds = BTreeMap::new();
+        let mut all = BTreeMap::new();
         for name in heard {
             match fs::read(path.join(&name)) {
-                Ok(bytes) => _ = sounds.insert(name, bytes.into()),
+                Ok(bytes) => _ = all.insert(name, bytes.into()),
                 Err(error) => faults.push(Fault::new(name, error.to_string())),
             }
         }
@@ -145,7 +147,7 @@ impl Files {
             Ok(Self {
                 folder,
                 texts,
-                sounds,
+                bytes: all,
             })
         } else {
             Err(faults)
@@ -171,22 +173,23 @@ impl Files {
     }
 }
 
-fn is_sound(path: &str) -> bool {
-    let end = path.rsplit_once('.').map(|(_, end)| end);
-    path.starts_with("sounds/")
-        && end.is_some_and(|end| SOUNDS.contains(&end))
+fn has_bytes(path: &str) -> bool {
+    let end = path.rsplit_once('.').map_or("", |(_, end)| end);
+    let sound = path.starts_with("sounds/") && SOUNDS.contains(&end);
+    (sound || path.starts_with("screen/") && end == "png")
         && path.split('/').all(|part| !part.starts_with('.'))
 }
 
-fn sound_limits(folder: &str, sizes: impl Iterator<Item = u64>, faults: &mut Vec<Fault>) {
+fn byte_limits(folder: &str, sizes: impl Iterator<Item = u64>, faults: &mut Vec<Fault>) {
     let sizes: Vec<u64> = sizes.collect();
     if sizes.len() > MOST_SOUNDS {
-        let text = format!("has {} sounds, and can have {MOST_SOUNDS}", sizes.len());
+        let count = sizes.len();
+        let text = format!("has {count} sounds and pictures, and can have {MOST_SOUNDS}");
         faults.push(Fault::new(folder, text));
     }
     let all: u64 = sizes.iter().sum();
-    if all > MOST_OF_SOUNDS {
-        let text = format!("has {all} bytes of sounds, and can have {MOST_OF_SOUNDS}");
+    if all > MOST_BYTES {
+        let text = format!("has {all} bytes of sounds and pictures, and can have {MOST_BYTES}");
         faults.push(Fault::new(folder, text));
     }
 }
@@ -205,7 +208,7 @@ fn walk(root: &Path, at: &str, depth: usize, found: &mut Vec<String>) -> std::io
         let kind = entry.file_type()?;
         if kind.is_dir() {
             walk(root, &name, depth + 1, found)?;
-        } else if kind.is_file() && (belongs(&name) || is_sound(&name)) {
+        } else if kind.is_file() && (belongs(&name) || has_bytes(&name)) {
             found.push(name);
         }
     }

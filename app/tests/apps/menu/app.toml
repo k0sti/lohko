@@ -1,0 +1,7 @@
+# Nothing but a 2D tree: what is to be done, and a menu to choose from.
+api = 1
+id = "menu"
+name = "Things to do"
+version = "0.1"
+people = [1, 2]
+shared = true

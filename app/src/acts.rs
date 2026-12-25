@@ -1,0 +1,254 @@
+//! What people do in the 2D tree, and lists that make nodes. Where things are on a screen is not
+//! known here: `screen.rs` works that out on each machine, and says only what was done.
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    App, Value,
+    app::from_engine,
+    components::{self, Owner},
+    edit, follow,
+    host::World,
+    tree::{Id, Tree},
+};
+
+/// What a person has done with a node of the 2D tree.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Act {
+    /// A button.
+    Chosen,
+    Focused,
+    /// A field has this text now.
+    Wrote(String),
+    /// Enter was pressed in a field.
+    Confirmed,
+    /// Points from the top.
+    Scrolled(f64),
+}
+
+pub(crate) type Done = (i64, Id, Act);
+
+const MOST_ACTS: usize = 1000;
+/// Nodes for the items of one list.
+const MOST_ITEMS: usize = 1000;
+const FLAT: [&str; 9] = [
+    "bar", "box", "button", "field", "list", "picture", "scroll", "text", "view",
+];
+
+/// Has a node any property of this component?
+pub(crate) fn has(tree: &Tree, id: Id, component: &str) -> bool {
+    let own = |name: &str| name.split('.').next() == Some(component);
+    tree.properties(id).any(|(name, _)| own(name))
+}
+
+/// Is a node one of the 2D tree?
+pub(crate) fn is_flat(tree: &Tree, id: Id) -> bool {
+    let own = |name: &str| FLAT.contains(&name.split('.').next().unwrap_or(name));
+    tree.properties(id).any(|(name, _)| own(name))
+}
+
+pub(crate) fn value(tree: &Tree, id: Id, name: &str) -> Option<Value> {
+    tree.get(id, name)
+        .cloned()
+        .or_else(|| components::first(name))
+}
+
+/// Can this person see it?
+fn is_there(tree: &Tree, id: Id, person: i64) -> bool {
+    tree.has(id)
+        && std::iter::successors(Some(id), |id| tree.up(*id)).all(|id| {
+            let other = tree
+                .get(id, "node.for")
+                .is_some_and(|p| *p != Value::Int(person));
+            tree.get(id, "node.shown") != Some(&Value::Flag(false)) && !other
+        })
+}
+
+impl App {
+    /// A person did something in the 2D tree. It counts in the next step, if it is still possible.
+    pub fn act(&mut self, person: i64, node: Id, act: Act) {
+        let acts = &mut self.world_mut().acts;
+        let full = acts.len() >= MOST_ACTS;
+        match (acts.last_mut(), &act) {
+            // Only the last of many matters.
+            (Some((p, n, Act::Wrote(old))), Act::Wrote(new)) if (*p, *n) == (person, node) => {
+                old.clone_from(new);
+            }
+            (Some((p, n, Act::Scrolled(old))), Act::Scrolled(new))
+                if (*p, *n) == (person, node) =>
+            {
+                *old = *new;
+            }
+            _ if full => {}
+            _ => acts.push((person, node, act)),
+        }
+    }
+
+    pub(crate) fn acts(&mut self, world: &mut World) {
+        for (person, id, act) in std::mem::take(&mut world.acts) {
+            if !is_there(&world.tree, id, person) {
+                continue;
+            }
+            let (needs, mut what) = match &act {
+                Act::Chosen => ("button", "chosen".to_owned()),
+                Act::Focused => ("", "focused".into()),
+                Act::Wrote(_) => ("field", "wrote".into()),
+                Act::Confirmed => ("field", "confirmed".into()),
+                Act::Scrolled(_) => ("scroll", String::new()),
+            };
+            if !needs.is_empty() && !has(&world.tree, id, needs) {
+                continue;
+            }
+            let mut with = vec![("node", Value::Node(id)), ("person", person.into())];
+            let mut asked = false;
+            match act {
+                Act::Chosen => {
+                    if world.tree.get(id, "button.ready") == Some(&Value::Flag(false)) {
+                        continue;
+                    }
+                    if let Some(Value::Text(name)) = world.tree.get(id, "button.sends") {
+                        (what, asked) = (name.clone(), true);
+                    }
+                }
+                Act::Wrote(text) => {
+                    let text: String = text.chars().take(edit::MOST).collect();
+                    let text = Value::Text(text);
+                    if world.tree.get(id, "field.text") == Some(&text) {
+                        continue;
+                    }
+                    world.tree.set(id, "field.text", Some(text.clone()));
+                    with.push(("text", text));
+                }
+                Act::Confirmed => {
+                    let text = value(&world.tree, id, "field.text");
+                    with.push(("text", text.unwrap_or(Value::Null)));
+                }
+                Act::Scrolled(at) => {
+                    let at = Value::Float(at.clamp(0.0, 1e9));
+                    world.tree.set(id, "scroll.at", Some(at));
+                    continue;
+                }
+                Act::Focused => {}
+            }
+            // The nearest that knows what to do.
+            let handler = format!("on_{what}");
+            let knows = |id: &Id| {
+                let file = world.tree.get(*id, "script.file").and_then(Value::text);
+                let script = file.and_then(|file| self.scripts.get(file));
+                script.is_some_and(|s| s.get(handler.as_str()).is_some())
+            };
+            let to = std::iter::successors(Some(id), |id| world.tree.up(*id)).find(knows);
+            if let Some(to) = to {
+                let mut message = from_engine(to, &what, []);
+                message.with = with.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+                world.queue.push_back(message);
+            } else if asked {
+                let called = world.called(id);
+                world.log(format!(
+                    "{called} sends {what}, and no script at it or above has {handler}"
+                ));
+            }
+        }
+    }
+
+    /// Makes the nodes of lists fit their items. Whether any has changed.
+    pub(crate) fn lists(&mut self) -> bool {
+        let world = &mut *self.world.borrow_mut();
+        let ids: Vec<Id> = self.followers.iter().copied().collect();
+        let mut changed = false;
+        self.listed.retain(|id, _| world.tree.has(*id));
+        for id in ids {
+            let text = |name| world.tree.get(id, name).and_then(Value::text);
+            let (Some(of), Some(kind)) = (text("list.of"), text("list.kind")) else {
+                continue;
+            };
+            let kind = kind.to_owned();
+            let items = match follow::found(&world.tree, id, of) {
+                Some(Value::List(items)) => items,
+                _ => Vec::new(),
+            };
+            let now = (kind, items);
+            if self.listed.get(&id) != Some(&now) {
+                changed |= fill(world, id, &now.0, &now.1);
+                self.listed.insert(id, now);
+            }
+        }
+        changed
+    }
+}
+
+/// By list: the kind and the items that its nodes were made for.
+pub(crate) type Listed = HashMap<Id, (String, Vec<Value>)>;
+
+fn fill(world: &mut World, id: Id, kind: &str, items: &[Value]) -> bool {
+    let mark = world.tree.mark();
+    let item = |world: &World, id: Id| match world.tree.get(id, "list.item") {
+        Some(Value::Int(number)) => Some(*number),
+        _ => None,
+    };
+    let made = world.tree.down(id).iter();
+    let mut made: Vec<Id> = made
+        .copied()
+        .filter(|d| item(world, *d).is_some())
+        .collect();
+    // Those of another kind, and those that are too many.
+    let count = items.len().min(MOST_ITEMS);
+    let kinds = world.kinds.clone();
+    let from = kinds.get(kind);
+    made.retain(|d| {
+        let stays = from.is_some_and(|k| world.tree.kind(*d) == k.name)
+            && item(world, *d).is_some_and(|n| n >= 0 && (n as usize) < count);
+        if !stays {
+            world.tree.remove(*d);
+        }
+        stays
+    });
+    let made: BTreeMap<i64, Id> = made
+        .into_iter()
+        .filter_map(|d| Some((item(world, d)?, d)))
+        .collect();
+    for (number, value) in items.iter().enumerate().take(count) {
+        let node = match (made.get(&(number as i64)), from) {
+            (Some(node), _) => *node,
+            (None, Some(from)) => {
+                let (mut told, before) = (Vec::new(), world.tree.mark());
+                match world.make(Some(id), from, &mut told) {
+                    Ok(node) => {
+                        for id in told {
+                            world.queue.push_back(from_engine(id, "made", []));
+                        }
+                        node
+                    }
+                    Err(why) => {
+                        world.tree.undo(before);
+                        let called = world.called(id);
+                        world.log(format!("the list {called}: {why}"));
+                        break;
+                    }
+                }
+            }
+            _ => break,
+        };
+        let own = |name: &str, value: Value| (name.to_owned(), value);
+        let mut all = vec![own("list.item", Value::Int(number as i64))];
+        match value {
+            Value::Map(map) => all.extend(map.iter().map(|(k, v)| own(k, v.clone()))),
+            other => all.push(own("item", other.clone())),
+        }
+        for (name, value) in all {
+            let fits = match components::owner(&name) {
+                Ok(Owner::App) => Ok(()),
+                Ok(Owner::Engine(_)) if name == "list.item" => Ok(()),
+                _ => Err(format!("an item of a list can't have `{name}`")),
+            };
+            if let Err(why) = fits {
+                world.log(why);
+            } else if world.tree.get(node, &name) != Some(&value) {
+                world.tree.set(node, &name, Some(value));
+            }
+        }
+    }
+    !world.tree.since(mark).is_empty()
+}

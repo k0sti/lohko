@@ -19,6 +19,8 @@ pub(crate) enum Holds {
     Other,
     /// One, two or three numbers, each more than 0.
     Size,
+    /// Width and height on the screen.
+    Two,
     /// From the first to the second.
     Number(f64, f64),
 }
@@ -59,7 +61,7 @@ const fn plain(name: &'static str, holds: Holds) -> Property {
 
 const FAR: f64 = 1e9;
 
-static KNOWN: [Property; 68] = [
+static KNOWN: &[Property] = &[
     property("node.name", Holds::Text, || Some("".into())),
     property("node.place", Holds::Three, || Some([0.0; 3].into())),
     property("node.turn", Holds::Three, || Some([0.0; 3].into())),
@@ -185,13 +187,60 @@ static KNOWN: [Property; 68] = [
     property("sky.light", Holds::Colour, || Some("#ffffff".into())),
     property("sky.strength", Holds::Number(0.0, 10.0), || Some(1.into())),
     property("sky.fog", Holds::Number(0.0, FAR), || Some(0.into())),
+    // The 2D tree. A place and a size are in points, which are pixels on a screen of old.
+    property("box.form", Holds::One(&["column", "row", "stack"]), || {
+        Some("column".into())
+    }),
+    property("box.gap", Holds::Number(0.0, 1000.0), || Some(8.into())),
+    plain("box.pad", Holds::Number(0.0, 1000.0)),
+    plain("box.at", Holds::One(&PLACES)),
+    // 0 is what it needs, and up to 1 a share of the room that there is.
+    plain("box.size", Holds::Two),
+    // As #rrggbb, or the name of one in the style.
+    plain("box.colour", Holds::Text),
+    property("text.text", Holds::Text, || Some("".into())),
+    property("text.size", Holds::Number(4.0, 400.0), || Some(16.into())),
+    plain("text.colour", Holds::Text),
+    // In screen/, as `icons/drill.png`.
+    plain("picture.file", Holds::Text),
+    // A category of the style.
+    plain("picture.badge", Holds::Text),
+    plain("view.model", Holds::Text),
+    plain("view.material", Holds::Text),
+    plain("view.accent", Holds::Text),
+    property("bar.part", Holds::Number(0.0, 1.0), || Some(0.into())),
+    plain("bar.colour", Holds::Text),
+    property("button.ready", Holds::Flag, || Some(true.into())),
+    plain("button.sends", Holds::Text),
+    property("field.text", Holds::Text, || Some("".into())),
+    plain("field.hint", Holds::Text),
+    property("field.lines", Holds::Number(1.0, 100.0), || Some(1.into())),
+    // The name of a property with a list, and the kind of the node for each item.
+    plain("list.of", Holds::Text),
+    plain("list.kind", Holds::Text),
+    Property {
+        who: Who::Engine,
+        ..plain("list.item", Holds::Whole)
+    },
+    // In points, from the top.
+    property("scroll.at", Holds::Number(0.0, FAR), || Some(0.into())),
+    plain("follow.node", Holds::Other),
+];
+
+pub(crate) const PLACES: [&str; 9] = [
+    "top-left",
+    "top",
+    "top-right",
+    "left",
+    "middle",
+    "right",
+    "bottom-left",
+    "bottom",
+    "bottom-right",
 ];
 
 /// Those of the specification that nothing acts on yet. An app that needs one can't work.
-const LATER: [&str; 15] = [
-    "bar", "box", "button", "camera", "field", "follow", "list", "path", "picture", "reach",
-    "scroll", "terrain", "text", "view", "car",
-];
+const LATER: [&str; 5] = ["camera", "path", "reach", "terrain", "car"];
 
 pub(crate) enum Owner {
     Engine(&'static Property),
@@ -208,6 +257,23 @@ pub(crate) fn no_component(name: &str) -> String {
     } else {
         format!("there is no component `{name}`")
     }
+}
+
+/// What a component is that has nothing said about it, as `[button]` alone.
+pub(crate) fn bare(name: &str) -> Option<(&'static str, Value)> {
+    if !["area", "bar", "box", "button", "field", "scroll", "text"].contains(&name) {
+        return None;
+    }
+    let own = |p: &&Property| p.who == Who::Anyone && p.name.split('.').next() == Some(name);
+    KNOWN
+        .iter()
+        .filter(own)
+        .find_map(|p| Some((p.name, p.first()?)))
+}
+
+/// Can text be put there by the engine?
+pub(crate) fn holds_text(name: &str) -> bool {
+    matches!(owner(name), Ok(Owner::Engine(p)) if matches!(p.holds, Holds::Text))
 }
 
 /// Whose a property is. `name` is short for `node.name`.
@@ -271,6 +337,10 @@ impl Property {
                 let fits = matches!(value, Value::Node(_) | Value::Text(_));
                 (fits, "a node or the name of one".into())
             }
+            Holds::Two => (
+                two(value).is_some(),
+                "a list of two numbers, from 0 to 10000".into(),
+            ),
             Holds::Size => (
                 sizes(value).is_some(),
                 "a number, or a list of two or three, each more than 0".into(),
@@ -291,6 +361,16 @@ impl Property {
         };
         Err(format!("`{}` is {expected}, not {got}", self.name))
     }
+}
+
+/// Width and height on the screen.
+pub(crate) fn two(value: &Value) -> Option<[f64; 2]> {
+    let Value::List(list) = value else {
+        return None;
+    };
+    let [a, b] = list.as_slice() else { return None };
+    let both = [a.number()?, b.number()?];
+    both.iter().all(|n| (0.0..=1e4).contains(n)).then_some(both)
 }
 
 /// One, two or three sizes, in metres.

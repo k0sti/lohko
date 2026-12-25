@@ -8,6 +8,7 @@ pub mod camera;
 pub mod chunk;
 pub mod contour;
 pub mod draw;
+pub mod flat;
 pub mod light;
 pub mod mesh;
 pub mod models;

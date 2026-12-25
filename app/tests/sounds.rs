@@ -246,7 +246,7 @@ fn faults_have_places() {
     )
     .unwrap();
     let files = files
-        .with_sounds([("sounds/a.ogg".to_owned(), b"OggS nothing".to_vec())])
+        .with_bytes([("sounds/a.ogg".to_owned(), b"OggS nothing".to_vec())])
         .unwrap();
     let got = Package::load(files, vec![]).err().unwrap();
     assert!(

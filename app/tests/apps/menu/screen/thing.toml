@@ -1,0 +1,12 @@
+# One for each of `things`.
+[button]
+sends = "turn"
+
+[child.mark]
+box.size = [14, 14]
+box.colour = "off"
+[child.mark.child.in]
+box.colour = "on"
+bind."node.shown" = "done"
+[child.title]
+bind."text.text" = "title"

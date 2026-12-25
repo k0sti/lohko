@@ -1,0 +1,57 @@
+[script]
+file = "scripts/app.koto"
+
+[properties]
+things = []
+left = 0
+done = 0
+note = "Write what is to be done"
+
+[box]
+form = "row"
+gap = 24
+size = [1, 1]
+
+[child.lists.box]
+size = [0.6, 1]
+gap = 10
+[child.lists.child.title.text]
+text = "Things to do"
+size = 28
+[child.lists.child.new.box]
+form = "row"
+[child.lists.child.new.child.field.field]
+hint = "Something to do"
+[child.lists.child.new.child.add]
+button.sends = "add"
+text.text = "Add"
+[child.lists.child.note]
+text.colour = "metal"
+bind."text.text" = "note"
+[child.lists.child.scroll.scroll]
+[child.lists.child.scroll.child.list.list]
+of = "things"
+kind = "thing"
+
+[child.side.box]
+colour = "frame"
+at = "top"
+size = [200, 0]
+[child.side.child.model]
+view.model = "lamp"
+view.material = "steel"
+view.accent = "green"
+[child.side.child.left]
+bind."text.text" = "left"
+text.size = 24
+[child.side.child.bar]
+bind."bar.part" = "done / max(1, left + done)"
+[child.side.child.clear]
+button.sends = "clear"
+text.text = "Clear all"
+box.colour = "dark"
+bind."button.ready" = "min(1, left + done)"
+[child.side.child.power]
+box.form = "row"
+picture.badge = "power"
+text.text = "Power"

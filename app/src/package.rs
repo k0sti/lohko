@@ -22,6 +22,7 @@ use crate::{
     host::DEEPEST,
     input,
     sounds::{self, Sounds},
+    style::{Pixels, Style},
     tree,
     value::Value,
 };
@@ -96,6 +97,7 @@ pub struct Package {
     /// The files with rules, by their names.
     pub(crate) rules: BTreeMap<String, Vec<Row>>,
     pub(crate) sounds: Sounds,
+    pub(crate) style: Style,
     /// What this version of the engine leaves alone.
     pub notes: Vec<String>,
     /// Which folder each file is from, and its text.
@@ -110,7 +112,7 @@ impl Package {
             return Err(vec![Fault::new(APP, "is not there")]);
         };
         let manifest = manifest(text, &mut faults)?;
-        let heard = heard(&mut app, &mut kits, &manifest.uses, &mut faults);
+        let (heard, pictures) = heard(&mut app, &mut kits, &manifest.uses, &mut faults);
         let files = merge(app, kits, &manifest.uses, &mut faults);
         let mut package = Self {
             manifest,
@@ -122,6 +124,10 @@ impl Package {
             sounds: Sounds {
                 files: heard,
                 ..Sounds::default()
+            },
+            style: Style {
+                pictures,
+                ..Style::default()
             },
             notes: Vec::new(),
             files,
@@ -140,6 +146,27 @@ impl Package {
         match self.files.get(path) {
             Some((kit, _)) if !kit.is_empty() => format!("{kit}/{path}"),
             _ => path.to_owned(),
+        }
+    }
+
+    /// The file that a kind is from, for faults.
+    pub(crate) fn home(&self, kind: &str) -> String {
+        let flat = format!("screen/{kind}.toml");
+        if self.files.contains_key(&flat) {
+            return self.label(&flat);
+        }
+        self.label(&format!("nodes/{kind}.toml"))
+    }
+
+    /// Is what a property names there?
+    pub(crate) fn check(&self, name: &str, value: &Value) -> Result<(), String> {
+        self.sounds.check(name, value)?;
+        self.style.check(name, value)?;
+        match value.text() {
+            Some(kind) if name == "list.kind" && !self.kinds.contains_key(kind) => {
+                Err(format!("`list.kind`: there is no kind `{kind}`"))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -179,7 +206,10 @@ impl Package {
                 faults,
             };
             match (folder, end) {
-                ("nodes", "toml") => {
+                ("nodes" | "screen", "toml") => {
+                    if folder == "screen" && files.contains_key(&format!("nodes/{name}.toml")) {
+                        reader.fault(None, format!("there is a nodes/{name}.toml too"));
+                    }
                     if let Some(table) = reader.table() {
                         let kind = reader.kind(name, &table, &files);
                         self.kinds.insert(name.to_owned(), kind);
@@ -207,10 +237,12 @@ impl Package {
                     let rows = reader.table().map(|table| reader.rows(&table));
                     self.rules.insert(name.to_owned(), rows.unwrap_or_default());
                 }
-                ("data", "json") => {
-                    if let Err(error) = serde_json::from_str::<serde_json::Value>(text) {
-                        let line = error.line() as u32;
-                        reader.fault(Some(line), error.to_string());
+                ("data", "json") => _ = reader.json(),
+                ("screen", "json") if name == "style" => {
+                    if let Some(json) = reader.json()
+                        && let Err(text) = self.style.read(&json)
+                    {
+                        reader.fault(None, text);
                     }
                 }
                 _ => {
@@ -225,8 +257,8 @@ impl Package {
         for (file, kind) in &self.kinds {
             for kind in kind.all() {
                 for (name, value) in &kind.properties {
-                    if let Err(text) = self.sounds.check(name, value) {
-                        faults.push(Fault::new(self.label(&format!("nodes/{file}.toml")), text));
+                    if let Err(text) = self.check(name, value) {
+                        faults.push(Fault::new(self.home(file), text));
                     }
                 }
                 let Some(Value::Map(links)) = kind.properties.get("node.links") else {
@@ -235,44 +267,56 @@ impl Package {
                 for name in links.values().filter_map(Value::text) {
                     if !self.actions.iter().any(|a| a.name == name) {
                         let text = format!("there is no action `{name}` in input/actions.toml");
-                        faults.push(Fault::new(self.label(&format!("nodes/{file}.toml")), text));
+                        faults.push(Fault::new(self.home(file), text));
                     }
                 }
             }
         }
         if !self.kinds.contains_key(&self.manifest.root) {
             let file = format!("nodes/{}.toml", self.manifest.root);
+            let other = format!("screen/{}.toml", self.manifest.root);
             // It may be there, with faults of its own.
-            if !self.files.contains_key(&file) {
+            if !self.files.contains_key(&file) && !self.files.contains_key(&other) {
                 faults.push(Fault::new(file, "is not there, and is the root"));
             }
         }
     }
 }
 
-/// Reads the sounds of the app and of the kits that it uses.
+type Heard = BTreeMap<String, Arc<Sound>>;
+type Seen = BTreeMap<String, Arc<Pixels>>;
+
+/// Reads the sounds and pictures of the app and of the kits that it uses.
 fn heard(
     app: &mut Files,
     kits: &mut [Files],
     uses: &[String],
     faults: &mut Vec<Fault>,
-) -> BTreeMap<String, Arc<Sound>> {
-    let mut all = BTreeMap::new();
-    let mut read = |id: &str, path: String, bytes, faults: &mut Vec<Fault>| {
+) -> (Heard, Seen) {
+    let (mut all, mut pictures) = (Heard::new(), Seen::new());
+    let mut read = |id: &str, path: String, bytes: Arc<[u8]>, faults: &mut Vec<Fault>| {
         let label = format!("{id}{}{path}", if id.is_empty() { "" } else { "/" });
-        match Sound::read(bytes) {
-            Ok(sound) => _ = all.insert(path, Arc::new(sound)),
-            Err(text) => faults.push(Fault::new(label, text)),
+        let result = if let Some(name) = path.strip_prefix("screen/") {
+            Pixels::read(&bytes).map(|pixels| {
+                let number = pictures.len();
+                let pixels = Pixels { number, ..pixels };
+                pictures.insert(name.to_owned(), Arc::new(pixels));
+            })
+        } else {
+            Sound::read(bytes).map(|sound| _ = all.insert(path, Arc::new(sound)))
+        };
+        if let Err(text) = result {
+            faults.push(Fault::new(label, text));
         }
     };
-    let own = std::mem::take(&mut app.sounds);
+    let own = std::mem::take(&mut app.bytes);
     let mut from: BTreeMap<String, String> = BTreeMap::new();
     for kit in kits {
         let id = kit.texts.get(KIT).and_then(|t| id_of(t));
         let Some(id) = id.filter(|id| uses.contains(id)) else {
             continue;
         };
-        for (path, bytes) in std::mem::take(&mut kit.sounds) {
+        for (path, bytes) in std::mem::take(&mut kit.bytes) {
             // The app can settle it with a file of its own.
             if own.contains_key(&path) {
                 continue;
@@ -289,7 +333,7 @@ fn heard(
     for (path, bytes) in own {
         read("", path, bytes, faults);
     }
-    all
+    (all, pictures)
 }
 
 fn merge(
@@ -478,6 +522,16 @@ impl<'a> Reader<'a> {
         errors.is_empty().then(|| table.into_inner())
     }
 
+    fn json(&mut self) -> Option<serde_json::Value> {
+        match serde_json::from_str(self.text) {
+            Ok(json) => Some(json),
+            Err(error) => {
+                self.fault(Some(error.line() as u32), error.to_string());
+                None
+            }
+        }
+    }
+
     fn only(&mut self, table: &Table, known: &[&str], prefix: &str) {
         for (key, _) in table.iter() {
             if !known.contains(&key.get_ref().as_ref()) {
@@ -627,7 +681,7 @@ impl<'a> Reader<'a> {
                                 self.at(value, "text was expected");
                                 continue;
                             };
-                            if let Err(why) = follow::can_follow(&name) {
+                            if let Err(why) = follow::can_follow(&name, key == "bind") {
                                 self.at(value, &why);
                             }
                             if key == "bind"
@@ -671,6 +725,11 @@ impl<'a> Reader<'a> {
                     }
                 }
                 _ if components::is_component(key) => {
+                    if inner.is_empty()
+                        && let Some((name, value)) = components::bare(key)
+                    {
+                        kind.properties.insert(name.to_owned(), value);
+                    }
                     for (name, value) in inner.iter() {
                         let full = format!("{key}.{}", name.get_ref());
                         self.property(&full, value, &mut kind);

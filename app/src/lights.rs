@@ -50,6 +50,13 @@ fn seen(app: &App, world: &World, id: Id, between: f64) -> Option<Frame> {
 }
 
 impl App {
+    /// Does it say what is behind all else?
+    pub(crate) fn has_sky(&self) -> bool {
+        let world = self.world();
+        let tree = &world.tree;
+        tree.ids().any(|id| crate::acts::has(tree, id, "sky"))
+    }
+
     /// The light, `between` this step and the next: 0 to 1. An app with neither a light nor a sky
     /// gets a clear day.
     pub fn sky(&self, between: f64) -> Sky {

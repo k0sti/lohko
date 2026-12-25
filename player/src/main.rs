@@ -23,8 +23,8 @@ mod native {
     };
 
     use atom_app::{
-        AXES, App, BUTTONS, Door, Fault, Guest, Hearing, Line, Look, Package, Picture, Session,
-        open_files, read_link, secret, write_save,
+        AXES, App, BUTTONS, Clip, Door, Fault, Guest, Hearing, Key, Line, Look, Package, Picture,
+        Point, Session, Shot, open_files, read_link, secret, write_save,
     };
     use atom_demo::gamepads::Gamepads;
     use atom_render::draw::Renderer;
@@ -43,9 +43,9 @@ mod native {
     use winit::{
         application::ApplicationHandler,
         dpi::LogicalSize,
-        event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+        event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
         event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-        keyboard::{KeyCode, PhysicalKey},
+        keyboard::{KeyCode, ModifiersState, PhysicalKey},
         raw_window_handle::HasWindowHandle,
         window::{Fullscreen, Window, WindowId},
     };
@@ -58,7 +58,8 @@ atom-player --join INVITATION [--name NAME]
 Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
 and whenever the app asks. Drag to look around, and turn the wheel to come closer. F11 fills the
-screen, F10 turns the sound off and on, and Escape quits.";
+screen, F10 turns the sound off and on, and Escape quits. Tab goes to the first button or field on
+the screen, and Escape back from there.";
 
     const RATE: u32 = 48_000;
     const STEP: f64 = 1.0 / 60.0;
@@ -185,6 +186,9 @@ screen, F10 turns the sound off and on, and Escape quits.";
             },
             pointer: None,
             dragging: false,
+            finger: None,
+            modifiers: ModifiersState::empty(),
+            copied: Copied::default(),
             behind: 0.0,
             before: Instant::now(),
             began: Instant::now(),
@@ -217,6 +221,36 @@ screen, F10 turns the sound off and on, and Escape quits.";
         was: Vec<f64>,
     }
 
+    /// What was copied, also in other windows. Without a desktop, only here.
+    #[derive(Default)]
+    struct Copied {
+        system: Option<arboard::Clipboard>,
+        own: String,
+    }
+
+    impl Copied {
+        fn system(&mut self) -> Option<&mut arboard::Clipboard> {
+            if self.system.is_none() {
+                self.system = arboard::Clipboard::new().ok();
+            }
+            self.system.as_mut()
+        }
+    }
+
+    impl Clip for Copied {
+        fn get(&mut self) -> Option<String> {
+            let text = self.system().and_then(|c| c.get_text().ok());
+            Some(text.unwrap_or_else(|| self.own.clone()))
+        }
+
+        fn set(&mut self, text: String) {
+            self.own.clone_from(&text);
+            if let Some(system) = self.system() {
+                let _ = system.set_text(text);
+            }
+        }
+    }
+
     /// To other machines.
     enum Way {
         None,
@@ -239,6 +273,10 @@ screen, F10 turns the sound off and on, and Escape quits.";
         look: Look,
         pointer: Option<(f64, f64)>,
         dragging: bool,
+        /// The first finger on the glass.
+        finger: Option<u64>,
+        modifiers: ModifiersState,
+        copied: Copied,
         /// Seconds that the app still has to take steps for.
         behind: f64,
         before: Instant,
@@ -369,10 +407,9 @@ screen, F10 turns the sound off and on, and Escape quits.";
             };
             let eye = state.picture.eye(self.look);
             lock(&self.mixer).set(self.hearing.listen(app, eye.as_ref()));
-            let size = state.window.inner_size();
-            let size = (size.width as i32, size.height as i32);
             let seconds = self.began.elapsed().as_secs_f32() % 3600.0;
-            self.moves = state.picture.draw(app, size, self.look, between, seconds);
+            let shot = shot(&state.window, self.look, between, seconds);
+            self.moves = self.session.draw(&mut state.picture, &shot);
             state.window.pre_present_notify();
             state.surface.swap_buffers(&state.context)?;
             Ok(())
@@ -430,8 +467,9 @@ screen, F10 turns the sound off and on, and Escape quits.";
             let state = self.state.as_mut().ok_or("no window")?;
             let size = state.window.inner_size();
             let whole = (size.width as i32, size.height as i32);
-            let app = self.session.app().ok_or("the host doesn't answer")?;
-            state.picture.draw(app, whole, self.look, 0.0, 0.0);
+            self.session.app().ok_or("the host doesn't answer")?;
+            let shot = shot(&state.window, self.look, 0.0, 0.0);
+            self.session.draw(&mut state.picture, &shot);
             let (width, height) = (size.width as usize, size.height as usize);
             let mut pixels = vec![0; width * height * 4];
             // SAFETY: the buffer has room for all pixels.
@@ -481,6 +519,17 @@ screen, F10 turns the sound off and on, and Escape quits.";
             }
         }
 
+        /// Where the mouse or a finger is, in points. True if the 2D tree has something there.
+        fn point(&mut self, at: (f64, f64), how: Point, touch: bool) -> bool {
+            let sharp = self.state.as_ref().map_or(1.0, |s| s.window.scale_factor());
+            let at = [(at.0 / sharp) as f32, (at.1 / sharp) as f32];
+            let own = self.session.point(at, how, touch);
+            if self.session.screen().stale() {
+                self.redraw();
+            }
+            own
+        }
+
         fn turn(&mut self, yaw: f64, pitch: f64, far: f64) {
             self.look.yaw += yaw as f32;
             self.look.pitch = (self.look.pitch + pitch as f32).clamp(-0.3, 1.5);
@@ -491,6 +540,17 @@ screen, F10 turns the sound off and on, and Escape quits.";
             if let Some(state) = &self.state {
                 state.window.request_redraw();
             }
+        }
+    }
+
+    fn shot(window: &Window, look: Look, between: f64, seconds: f32) -> Shot {
+        let size = window.inner_size();
+        Shot {
+            size: (size.width as i32, size.height as i32),
+            sharp: window.scale_factor() as f32,
+            look,
+            between,
+            seconds,
         }
     }
 
@@ -521,7 +581,7 @@ screen, F10 turns the sound off and on, and Escape quits.";
                 self.error = Some(why.into());
                 event_loop.exit();
             }
-            if self.session.awake() || self.moves {
+            if self.session.awake() || self.moves || self.session.screen().stale() {
                 self.redraw();
                 event_loop.set_control_flow(ControlFlow::Wait);
             } else {
@@ -542,14 +602,27 @@ screen, F10 turns the sound off and on, and Escape quits.";
                     }
                     self.redraw();
                 }
+                WindowEvent::ModifiersChanged(now) => self.modifiers = now.state(),
                 WindowEvent::KeyboardInput { event, .. } => {
-                    if let PhysicalKey::Code(key) = event.physical_key
-                        && !event.repeat
-                    {
-                        let down = event.state == ElementState::Pressed;
-                        self.key(key, down, event_loop);
-                        self.redraw();
+                    let PhysicalKey::Code(code) = event.physical_key else {
+                        return;
+                    };
+                    let down = event.state == ElementState::Pressed;
+                    let name = format!("{code:?}");
+                    let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
+                    let key = Key {
+                        code: &name,
+                        text: event.text.as_deref(),
+                        shift: self.modifiers.shift_key(),
+                        // On some keyboards, AltGr looks like Ctrl and Alt.
+                        ctrl: ctrl && !self.modifiers.alt_key(),
+                    };
+                    let keys = self.keys.unwrap_or_default();
+                    let own = down && self.session.key(keys, &key, &mut self.copied, true);
+                    if !own && !event.repeat {
+                        self.key(code, down, event_loop);
                     }
+                    self.redraw();
                 }
                 WindowEvent::Focused(false) => {
                     // Keys that go up now are not told, so all are let go.
@@ -558,6 +631,43 @@ screen, F10 turns the sound off and on, and Escape quits.";
                         self.keys = self.session.sit("keys", "Keyboard");
                     }
                     self.dragging = false;
+                    self.session.screen().away();
+                    self.redraw();
+                }
+                WindowEvent::CursorLeft { .. } if !self.dragging => {
+                    self.session.screen().away();
+                    self.redraw();
+                }
+                WindowEvent::Touch(touch) => {
+                    let at = (touch.location.x, touch.location.y);
+                    let how = match touch.phase {
+                        TouchPhase::Started if self.finger.is_none() => {
+                            self.finger = Some(touch.id);
+                            Point::Down
+                        }
+                        _ if self.finger != Some(touch.id) => return,
+                        TouchPhase::Moved => Point::Move,
+                        TouchPhase::Ended => {
+                            self.finger = None;
+                            Point::Up
+                        }
+                        _ => {
+                            self.finger = None;
+                            self.session.screen().away();
+                            return;
+                        }
+                    };
+                    let own = self.point(at, how, true);
+                    match how {
+                        Point::Down => self.dragging = !own,
+                        Point::Up => self.dragging = false,
+                        Point::Move => {
+                            if let (true, Some(old)) = (self.dragging, self.pointer) {
+                                self.turn((old.0 - at.0) * 0.008, (at.1 - old.1) * 0.008, 1.0);
+                            }
+                        }
+                    }
+                    self.pointer = Some(at);
                     self.redraw();
                 }
                 WindowEvent::MouseInput {
@@ -565,13 +675,18 @@ screen, F10 turns the sound off and on, and Escape quits.";
                     button: MouseButton::Left,
                     ..
                 } => {
-                    self.dragging = state == ElementState::Pressed;
+                    let down = state == ElementState::Pressed;
+                    let how = if down { Point::Down } else { Point::Up };
+                    let own = self.pointer.is_some_and(|at| self.point(at, how, false));
+                    self.dragging = down && !own;
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     let now = (position.x, position.y);
                     if let (true, Some(old)) = (self.dragging, self.pointer) {
                         self.turn((old.0 - now.0) * 0.008, (now.1 - old.1) * 0.008, 1.0);
                         self.redraw();
+                    } else {
+                        self.point(now, Point::Move, false);
                     }
                     self.pointer = Some(now);
                 }
@@ -580,7 +695,12 @@ screen, F10 turns the sound off and on, and Escape quits.";
                         MouseScrollDelta::LineDelta(_, y) => f64::from(y),
                         MouseScrollDelta::PixelDelta(by) => by.y / 60.0,
                     };
-                    self.turn(0.0, 0.0, (-0.12 * up).exp());
+                    let sharp = self.state.as_ref().map_or(1.0, |s| s.window.scale_factor());
+                    let at = self.pointer.unwrap_or_default();
+                    let at = [(at.0 / sharp) as f32, (at.1 / sharp) as f32];
+                    if !self.session.wheel(at, up as f32 * -48.0) {
+                        self.turn(0.0, 0.0, (-0.12 * up).exp());
+                    }
                     self.redraw();
                 }
                 WindowEvent::RedrawRequested => {

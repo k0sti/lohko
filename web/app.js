@@ -41,7 +41,7 @@ async function folders(files) {
     if (own && /\.(toml|json|koto)$/.test(path)) {
       // More than the engine takes is enough for it to say so.
       own.texts[path.slice(own.path.length + 1)] = await file.slice(0, 1 << 17).text();
-    } else if (own && /\.(ogg|wav)$/.test(path)) {
+    } else if (own && /\.(ogg|wav|png)$/.test(path)) {
       own.sounds.push([path.slice(own.path.length + 1), file]);
     }
   }
@@ -246,7 +246,9 @@ function feel(device, control, far) {
 }
 for (const [event, down] of [["keydown", true], ["keyup", false]]) {
   addEventListener(event, (e) => {
-    if (e.repeat || !e.code) return;
+    if (e.repeat || !e.code || e.target === writing) return;
+    // The canvas has asked already.
+    if (down && e.target !== $("picture") && flatKey(e)) return;
     // A button has its own use for keys, and the browser for those with Ctrl.
     if (down && (e.target instanceof HTMLButtonElement || e.ctrlKey || e.altKey || e.metaKey)) return;
     if (!down && !held.has(e.code)) return;
@@ -333,6 +335,7 @@ function run() {
   next = Math.max(next, now - 250);
   try {
     for (; next <= now && app.awake(); next += STEP) changed = app.step() || changed;
+    tell();
   } catch (error) {
     return crashed(error);
   }
@@ -352,6 +355,7 @@ function draw() {
 }
 function paint() {
   frame = 0;
+  tell();
   const canvas = $("picture");
   if (!app || !picture) return;
   try {
@@ -362,8 +366,8 @@ function paint() {
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
     const now = performance.now(), awake = app.awake();
     const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
-    const moves = picture.draw(app, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
-    if (awake || (moves && !calm.matches)) draw();
+    const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
+    if (awake || app.stale() || (moves && !calm.matches)) draw();
   } catch (error) {
     crashed(error);
   }
@@ -375,10 +379,98 @@ function turn(yaw, pitch, far = 1) {
   listen();
   draw();
 }
-$("picture").onpointerdown = (e) => $("picture").setPointerCapture(e.pointerId);
-$("picture").onpointermove = (e) => { if (e.buttons) turn(e.movementX * -0.008, e.movementY * 0.008); };
-$("picture").addEventListener("wheel", (e) => { e.preventDefault(); turn(0, 0, Math.exp(Math.sign(e.deltaY) * 0.12)); }, { passive: false });
+// What the 2D tree doesn't want turns the camera.
+let turning = false;
+function point(e, how) {
+  if (!app || !e.isPrimary) return false;
+  const own = app.point(e.offsetX, e.offsetY, how, e.pointerType !== "mouse");
+  flat();
+  return own;
+}
+$("picture").onpointerdown = (e) => {
+  $("picture").setPointerCapture(e.pointerId);
+  if (e.button === 0) turning = !point(e, 0);
+};
+$("picture").onpointermove = (e) => {
+  if (turning && e.buttons) turn(e.movementX * -0.008, e.movementY * 0.008);
+  else point(e, 1);
+};
+$("picture").onpointerup = (e) => { if (e.button === 0) { point(e, 2); turning = false; } };
+$("picture").onpointercancel = $("picture").onpointerleave = () => { app?.away(); draw(); };
+$("picture").addEventListener("wheel", (e) => {
+  e.preventDefault();
+  if (!app) return;
+  if (app.wheel(e.offsetX, e.offsetY, e.deltaMode ? e.deltaY * 40 : e.deltaY)) flat();
+  else turn(0, 0, Math.exp(Math.sign(e.deltaY) * 0.12));
+}, { passive: false });
+
+// The 2D tree. Text is written in a field of the browser that nobody sees, and the engine draws it.
+const writing = $("writing");
+/** Places in the text: the engine counts letters, and the browser halves of some. */
+const letters = (text, at) => [...text.slice(0, at)].length;
+const halves = (text, at) => [...text].slice(0, at).join("").length;
+/** After anything was done in the 2D tree. */
+function flat() {
+  talk();
+  wake();
+  tell();
+  draw();
+}
+let spoken = "", shown = "", composing = false;
+/** The field as it is, to compare. */
+const now = () => JSON.stringify([writing.value, writing.selectionStart, writing.selectionEnd]);
+/** The browser tells late that a selection changed. What a person did there must not be undone before that. */
+function take() {
+  if (composing || document.activeElement !== writing || now() === shown || !app?.writing()) return;
+  const { value, selectionStart, selectionEnd, selectionDirection } = writing;
+  const ends = [selectionStart, selectionEnd].map((at) => letters(value, at));
+  if (selectionDirection === "backward") ends.reverse();
+  app.write(value, ...ends);
+  shown = now();
+}
+function tell() {
+  if (!app?.ready() || composing) return;
+  take();
+  const own = JSON.parse(app.writing() ?? "null"), here = document.activeElement;
+  if (own) {
+    const [text, from, to, many] = own;
+    writing.enterKeyHint = many ? "enter" : "done";
+    if (writing.value !== text) writing.value = text;
+    if (here !== writing) writing.focus({ preventScroll: true });
+    const [low, high] = [Math.min(from, to), Math.max(from, to)].map((at) => halves(text, at));
+    if (writing.selectionStart !== low || writing.selectionEnd !== high) writing.setSelectionRange(low, high, to < from ? "backward" : "forward");
+    shown = now();
+  } else if (here === writing) $("picture").focus({ preventScroll: true });
+  const said = app.said();
+  if (said !== spoken) $("said").textContent = spoken = said;
+}
+writing.oninput = flat;
+writing.addEventListener("compositionstart", () => { composing = true; });
+for (const end of ["compositionend", "blur"]) writing.addEventListener(end, () => { if (composing) { composing = false; flat(); } });
+document.addEventListener("selectionchange", () => { if (document.activeElement === writing && now() !== shown) flat(); });
+/** True if a key was for the 2D tree. Then neither the app nor the browser gets it. */
+function flatKey(e) {
+  const from = e.target;
+  const plain = from === $("picture") || from === writing;
+  if (!app?.ready() || e.isComposing || e.altKey || (!plain && (from !== document.body || e.code === "Tab"))) return false;
+  if (from === writing) {
+    take();
+    const many = JSON.parse(app.writing() ?? "[]")[3];
+    const own = ["Tab", "Escape", ...(many ? [] : ["Enter", "NumpadEnter", "ArrowUp", "ArrowDown"])];
+    if (!own.includes(e.code) && !(many && e.ctrlKey && e.code === "Enter")) return false;
+  } else if (e.ctrlKey || e.metaKey) return false;
+  if (!app.key(keys, e.code, e.shiftKey, e.ctrlKey)) {
+    // Tab leaves the picture after the last one.
+    if (e.code === "Tab" && from === writing) { app.key(keys, "Escape", false, false); flat(); }
+    return false;
+  }
+  e.preventDefault();
+  flat();
+  return true;
+}
+writing.onkeydown = (e) => { flatKey(e); };
 $("picture").onkeydown = (e) => {
+  if (flatKey(e)) return e.stopPropagation();
   const by = { ArrowLeft: [-0.1, 0], ArrowRight: [0.1, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1], "+": [0, 0, 0.9], "-": [0, 0, 1.1] }[e.key];
   if (!by) return;
   e.preventDefault();
@@ -423,6 +515,8 @@ $("folder").onchange = async () => {
   else if (!apps.length) { stop(); $("running").hidden = true; faults("There is no folder with app.toml in it."); }
 };
 // A link can hold an invitation.
+// For tests: the words of all that can be reached in the 2D tree, and the middle of each.
+window.places = () => JSON.parse(app.places()).map(([words, [x, y, w, h]]) => [words, [x + w / 2, y + h / 2]]);
 const invited = new URLSearchParams(location.hash.slice(1)).get("join");
 if (invited) $("link").value = invited;
 document.documentElement.dataset.ready = "";

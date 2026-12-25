@@ -13,6 +13,7 @@ use koto::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    acts::Listed,
     blocks::{self, Blocks, States},
     cells::Field,
     clips::{self, Playing},
@@ -40,16 +41,16 @@ const FORMAT: u32 = 1;
 
 pub struct App {
     package: Rc<Package>,
-    world: Shared,
+    pub(crate) world: Shared,
     vm: KotoVm,
     /// What each script exports, by its path.
-    scripts: HashMap<String, KMap>,
+    pub(crate) scripts: HashMap<String, KMap>,
     /// Those that want `step`, with how often a second. It follows from the tree.
     steppers: BTreeMap<Id, f64>,
     /// Those whose clips still change something. It follows from the tree too.
     players: BTreeSet<Id>,
     /// Those with properties that follow others.
-    followers: BTreeSet<Id>,
+    pub(crate) followers: BTreeSet<Id>,
     sums: Sums,
     /// What is seen of the blocks of nodes. It follows from them.
     pub(crate) walls: Walls,
@@ -59,6 +60,8 @@ pub struct App {
     pub(crate) here: Option<BTreeSet<i64>>,
     /// Of a guest: where nodes were drawn when the last packet came.
     pub(crate) slides: BTreeMap<Id, Frame>,
+    /// What lists have made nodes for.
+    pub(crate) listed: Listed,
 }
 
 #[derive(Serialize)]
@@ -90,8 +93,10 @@ impl App {
         world.chance = chance;
         let mut told = Vec::new();
         let root = world.make(None, &kind, &mut told).map_err(|text| {
-            let file = format!("nodes/{}.toml", app.package.manifest.root);
-            vec![Fault::new(app.package.label(&file), text)]
+            vec![Fault::new(
+                app.package.home(&app.package.manifest.root),
+                text,
+            )]
         })?;
         let made = told.into_iter().map(|id| (id, "made"));
         for (to, what) in made.chain([(root, "start")]) {
@@ -125,6 +130,7 @@ impl App {
             world.sets = new.sets.clone();
             world.actions = new.actions.clone();
             world.sounds = new.sounds.clone();
+            world.package = new.package.clone();
         }
         let mut numbers = BTreeMap::new();
         for (old, (level, id, states)) in &saved.blocks {
@@ -198,6 +204,7 @@ impl App {
         let names = package.actions.iter().map(|a| a.name.clone());
         world.borrow_mut().actions = Rc::new(names.collect());
         world.borrow_mut().sounds = Rc::new(package.sounds.clone());
+        world.borrow_mut().package = Some(package.clone());
         let mut app = Self {
             package,
             world,
@@ -211,6 +218,7 @@ impl App {
             physics: Physics::default(),
             here: None,
             slides: BTreeMap::new(),
+            listed: Listed::new(),
         };
         allow(LOADING);
         let mut faults = Vec::new();
@@ -264,12 +272,23 @@ impl App {
     /// Makes the models that the kinds of nodes name, so that their faults come now.
     fn looks(&self, models: &Models, faults: &mut Vec<Fault>) {
         for (file, kind) in &self.package.kinds {
-            let label = self.package.label(&format!("nodes/{file}.toml"));
+            let label = self.package.home(file);
             for kind in kind.all() {
                 let text = |name: &str| {
                     let value = kind.properties.get(name).and_then(Value::text);
                     value.map(str::to_owned)
                 };
+                if let Some(name) = text("view.model") {
+                    let look = Look {
+                        name,
+                        material: text("view.material"),
+                        accent: text("view.accent"),
+                    };
+                    if let Err(fault) = models.get(&look) {
+                        let text = format!("its model has a fault: {fault}");
+                        faults.push(Fault::new(&label, text));
+                    }
+                }
                 let Some(name) = text("model.name") else {
                     continue;
                 };
@@ -313,8 +332,7 @@ impl App {
                         let text = format!(
                             "`cells.rules`: there is no rules/{name}.toml, and no script makes a rule `{name}`"
                         );
-                        let file = self.package.label(&format!("nodes/{file}.toml"));
-                        faults.push(Fault::new(file, text));
+                        faults.push(Fault::new(self.package.home(file), text));
                     }
                 }
             }
@@ -430,6 +448,7 @@ impl App {
             && rests
             && !world.input.awake()
             && !world.sounding()
+            && world.acts.is_empty()
             && world.queue.is_empty()
             && world.later.is_empty())
     }
@@ -437,6 +456,7 @@ impl App {
     /// 1/60 s. Gives all that has changed in the tree.
     pub fn step(&mut self) -> Vec<Change> {
         let mark = self.tree().mark();
+        self.world.borrow_mut().focus.clear();
         self.gather();
         self.settle(mark, 0);
         let mut spent = 0;
@@ -465,14 +485,23 @@ impl App {
             let world = &mut *self.world.borrow_mut();
             self.sums.bind(world, self.followers.iter());
         }
-        self.settle(mark, 0);
+        if self.lists() {
+            self.settle(mark, 0);
+            // What lists have made follows from the start.
+            let mark = self.tree().mark();
+            self.sums
+                .bind(&mut self.world.borrow_mut(), self.followers.iter());
+            self.settle(mark, 0);
+        } else {
+            self.settle(mark, 0);
+        }
         self.world.borrow_mut().tree.take_changes()
     }
 
     /// What is to be done in this step: first what was left, then what is due, then `step`.
     fn gather(&mut self) {
-        let mut world = self.world.borrow_mut();
-        let world = &mut *world;
+        let shared = self.world.clone();
+        let world = &mut *shared.borrow_mut();
         world.now += 1;
         world.weigh();
         for (person, name) in world.lost() {
@@ -490,6 +519,7 @@ impl App {
                 world.queue.push_back(from_engine(id, what, with));
             }
         }
+        self.acts(world);
         for (id, file) in world.tracks() {
             let with = [("file", file.as_str().into())];
             world.queue.push_back(from_engine(id, "sound_ended", with));
@@ -588,6 +618,7 @@ impl App {
             shots: world.shots.len(),
             levels: None,
             refusal: None,
+            focus: Vec::new(),
         });
         drop(world);
 
@@ -607,6 +638,7 @@ impl App {
             world.queue.extend(doing.out);
             world.later.extend(doing.later);
             world.save |= doing.save;
+            world.focus.extend(doing.focus);
             drop(world);
             self.settle(mark, message.round);
             // They count from now on, not for what this message has changed.
@@ -685,7 +717,9 @@ impl App {
                         self.players.insert(*id);
                     }
                 }
-                Change::Set { id, name, .. } if name == "node.links" || name == "node.bind" => {
+                Change::Set { id, name, .. }
+                    if name == "node.links" || name == "node.bind" || name == "list.of" =>
+                {
                     self.followers.insert(*id);
                 }
                 Change::Gone { id, .. } => {

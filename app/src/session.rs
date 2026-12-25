@@ -1,7 +1,9 @@
 //! An app as the machine of a person has it: alone, as the host of others, or as a guest. A window
 //! and a page treat all three alike.
 
-use crate::{App, Files, Guest, Host, Seats};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{App, Clip, Files, Guest, Host, Key, Look, Picture, Point, Seats, screen::Screen};
 
 const STEP: f64 = 1.0 / 60.0;
 
@@ -10,16 +12,166 @@ enum Role {
     Host(Box<Host>),
 }
 
-pub struct Session(Side);
+pub struct Session {
+    side: Side,
+    screen: Screen,
+    /// What is held on each device, as the app knows it.
+    felt: BTreeMap<i64, (String, BTreeMap<String, f64>)>,
+}
 
 enum Side {
     Own(Box<App>, Seats, Role),
     Guest(Box<Guest>),
 }
 
+/// How it is looked at.
+#[derive(Clone, Copy, Debug)]
+pub struct Shot {
+    /// In pixels.
+    pub size: (i32, i32),
+    /// Pixels in a point.
+    pub sharp: f32,
+    pub look: Look,
+    /// As `Session::between` gives it.
+    pub between: f64,
+    pub seconds: f32,
+}
+
 impl Session {
+    fn of(side: Side) -> Self {
+        Self {
+            side,
+            screen: Screen::default(),
+            felt: BTreeMap::new(),
+        }
+    }
+
+    /// Draws the world and the 2D tree. Whether anything moves by itself.
+    pub fn draw(&mut self, picture: &mut Picture, shot: &Shot) -> bool {
+        let app = match &self.side {
+            Side::Own(app, ..) => &**app,
+            Side::Guest(guest) => match guest.app() {
+                Some(app) => app,
+                None => return false,
+            },
+        };
+        let moves = picture.draw(app, shot.size, shot.look, shot.between, shot.seconds);
+        let screen = &mut self.screen;
+        picture.draw_over(app, screen, shot.size, shot.sharp, shot.seconds) || moves
+    }
+
+    /// Lays out the 2D tree without drawing it, on a screen of so many points.
+    pub fn lay(&mut self, size: [f32; 2]) {
+        let app = match &self.side {
+            Side::Own(app, ..) => &**app,
+            Side::Guest(guest) => match guest.app() {
+                Some(app) => app,
+                None => return,
+            },
+        };
+        let world = !app.things(0.0, 0.0).is_empty();
+        self.screen.lay(app, size, 1.0, world, &|_| None);
+    }
+
+    pub fn screen(&mut self) -> &mut Screen {
+        &mut self.screen
+    }
+
+    /// The first of the people here, who has the keys and the mouse.
+    fn first(&self) -> i64 {
+        let first = match &self.side {
+            Side::Own(_, seats, _) => seats.people().next(),
+            Side::Guest(guest) => guest.people().min(),
+        };
+        first.unwrap_or(1)
+    }
+
+    /// What was done in the 2D tree goes to the app.
+    fn tell(&mut self) {
+        for (person, node, act) in self.screen.take_acts() {
+            match &mut self.side {
+                Side::Own(app, ..) => app.act(person, node, act),
+                Side::Guest(guest) => guest.act(person, node, act),
+            }
+        }
+    }
+
+    /// Who just went to the 2D tree lets go of all that moves something in the world.
+    fn let_go(&mut self, person: i64) {
+        let felt = std::mem::take(&mut self.felt);
+        for (device, (kind, mut held)) in felt {
+            if self.person_of(device) == Some(person) {
+                for control in std::mem::take(&mut held).into_keys() {
+                    self.pass_on(device, &control, 0.0);
+                }
+            }
+            self.felt.insert(device, (kind, held));
+        }
+    }
+
+    fn pass_on(&mut self, device: i64, control: &str, far: f64) {
+        match &mut self.side {
+            Side::Own(app, ..) => app.feel(device, control, far),
+            Side::Guest(guest) => guest.feel(device as u32, control, far),
+        }
+    }
+
+    /// A key goes down on these keys. True if it was for the 2D tree. Then it must not be given to
+    /// `feel`. `round` is whether Tab goes on with the first after the last.
+    pub fn key(&mut self, device: i64, key: &Key, clip: &mut dyn Clip, round: bool) -> bool {
+        let person = self.person_of(device).unwrap_or_else(|| self.first());
+        let had = self.screen.has(person);
+        let own = self.screen.key(person, key, clip, round);
+        self.after(person, had);
+        own
+    }
+
+    fn after(&mut self, person: i64, had: bool) {
+        if !had && self.screen.has(person) {
+            self.let_go(person);
+        }
+        self.tell();
+    }
+
+    /// A mouse or a finger at a place in points. True if there is something of the 2D tree.
+    pub fn point(&mut self, at: [f32; 2], how: Point, touch: bool) -> bool {
+        let person = self.first();
+        let had = self.screen.has(person);
+        let own = self.screen.point(person, at, how, touch);
+        self.after(person, had);
+        own
+    }
+
+    pub fn wheel(&mut self, at: [f32; 2], by: f32) -> bool {
+        let person = self.first();
+        let own = self.screen.wheel(person, at, by);
+        self.tell();
+        own
+    }
+
+    /// What the first person writes, as `Screen::writing` gives it.
+    pub fn writing(&self) -> Option<(&str, usize, usize, bool)> {
+        self.screen.writing(self.first())
+    }
+
+    pub fn write(&mut self, text: &str, from: usize, to: usize) {
+        let person = self.first();
+        self.screen.set_writing(person, text, from, to);
+        self.tell();
+    }
+
+    /// What the first person is at in the 2D tree, in words.
+    pub fn said(&self) -> Option<&str> {
+        self.screen.said(self.first())
+    }
+
+    /// Does the first person use the 2D tree now?
+    pub fn busy(&self) -> bool {
+        self.screen.has(self.first())
+    }
+
     pub fn alone(app: App) -> Self {
-        Self(Side::Own(Box::new(app), Seats::default(), Role::Alone))
+        Self::of(Side::Own(Box::new(app), Seats::default(), Role::Alone))
     }
 
     /// Others can come in, if they know the invitation. The app runs these files.
@@ -30,37 +182,37 @@ impl Session {
     ) -> Result<Self, String> {
         let host = Host::new(&mut app, files, invitation)?;
         let role = Role::Host(Box::new(host));
-        Ok(Self(Side::Own(Box::new(app), Seats::default(), role)))
+        Ok(Self::of(Side::Own(Box::new(app), Seats::default(), role)))
     }
 
     pub fn guest(guest: Guest) -> Self {
-        Self(Side::Guest(Box::new(guest)))
+        Self::of(Side::Guest(Box::new(guest)))
     }
 
     /// None while a guest waits for the host.
     pub fn app(&self) -> Option<&App> {
-        match &self.0 {
+        match &self.side {
             Side::Own(app, ..) => Some(app),
             Side::Guest(guest) => guest.app(),
         }
     }
 
     pub fn app_mut(&mut self) -> Option<&mut App> {
-        match &mut self.0 {
+        match &mut self.side {
             Side::Own(app, ..) => Some(app),
             Side::Guest(guest) => guest.app_mut(),
         }
     }
 
     pub fn as_host(&mut self) -> Option<(&mut Host, &mut App)> {
-        match &mut self.0 {
+        match &mut self.side {
             Side::Own(app, _, Role::Host(host)) => Some((host, app)),
             _ => None,
         }
     }
 
     pub fn as_guest(&mut self) -> Option<&mut Guest> {
-        match &mut self.0 {
+        match &mut self.side {
             Side::Guest(guest) => Some(guest),
             Side::Own(..) => None,
         }
@@ -68,7 +220,9 @@ impl Session {
 
     /// Lets a sixtieth of a second go by. Whether anything has changed.
     pub fn step(&mut self) -> bool {
-        match &mut self.0 {
+        self.screen.pass(STEP);
+        self.tell();
+        let changed = match &mut self.side {
             Side::Own(app, _, role) => {
                 // While guests are in a world that rests, only the host has something to do.
                 let rests = matches!(role, Role::Host(_)) && !app.awake();
@@ -80,21 +234,45 @@ impl Session {
                 !changes.is_empty()
             }
             Side::Guest(guest) => guest.pass(STEP),
-        }
+        };
+        self.agree();
+        changed || self.screen.stale()
+    }
+
+    fn agree(&mut self) {
+        let here: Vec<i64> = match &self.side {
+            Side::Own(_, seats, _) => seats.people().collect(),
+            Side::Guest(guest) => guest
+                .people()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        let (app, sure) = match &mut self.side {
+            Side::Own(app, ..) => (&mut **app, true),
+            Side::Guest(guest) => match guest.app_mut() {
+                Some(app) => (app, false),
+                None => return,
+            },
+        };
+        self.screen.agree(app, sure);
+        let wanted = std::mem::take(&mut app.world_mut().focus);
+        self.screen.wants(&wanted, &here);
     }
 
     /// Must steps be taken, also if nobody presses anything?
     pub fn awake(&self) -> bool {
-        match &self.0 {
+        let goes_on = match &self.side {
             Side::Own(app, _, Role::Alone) => app.awake(),
             Side::Own(app, _, Role::Host(host)) => app.awake() || host.guests() > 0,
             Side::Guest(guest) => guest.awake(),
-        }
+        };
+        goes_on || self.screen.awake()
     }
 
     /// For what is drawn `part` of a step after the last one.
     pub fn between(&self, part: f64) -> f64 {
-        match &self.0 {
+        match &self.side {
             Side::Own(..) => part,
             Side::Guest(guest) => guest.between(part),
         }
@@ -102,29 +280,50 @@ impl Session {
 
     /// A device was plugged in: `keys`, `touch` or `gamepad`. Gives its number.
     pub fn sit(&mut self, kind: &str, name: &str) -> Option<i64> {
-        match &mut self.0 {
+        let device = match &mut self.side {
             Side::Own(app, seats, _) => seats.sit(app, kind, name),
             Side::Guest(guest) => Some(guest.sit(kind, name).into()),
-        }
+        }?;
+        self.felt.insert(device, (kind.to_owned(), BTreeMap::new()));
+        Some(device)
     }
 
     pub fn rise(&mut self, device: i64) {
-        match &mut self.0 {
+        self.felt.remove(&device);
+        match &mut self.side {
             Side::Own(app, seats, _) => seats.rise(app, device),
             Side::Guest(guest) => guest.rise(device as u32),
         }
     }
 
+    /// Something is pressed so far. What a gamepad does in the 2D tree doesn't reach the app.
     pub fn feel(&mut self, device: i64, control: &str, far: f64) {
-        match &mut self.0 {
-            Side::Own(app, ..) => app.feel(device, control, far),
-            Side::Guest(guest) => guest.feel(device as u32, control, far),
+        let person = self.person_of(device);
+        let pad = self
+            .felt
+            .get(&device)
+            .is_some_and(|(kind, _)| kind == "gamepad");
+        if let Some(person) = person.filter(|_| pad) {
+            let had = self.screen.has(person);
+            let own = self.screen.pad(person, control, far);
+            self.after(person, had);
+            if own {
+                return;
+            }
         }
+        if let Some((_, held)) = self.felt.get_mut(&device) {
+            if far == 0.0 {
+                held.remove(control);
+            } else {
+                held.insert(control.to_owned(), far);
+            }
+        }
+        self.pass_on(device, control, far);
     }
 
     /// The first person here presses an action, or lets it go.
     pub fn press(&mut self, action: &str, down: bool) {
-        match &mut self.0 {
+        match &mut self.side {
             Side::Own(app, seats, _) => {
                 let first = seats.people().next();
                 app.press(first.unwrap_or(1), action, down);
@@ -134,7 +333,7 @@ impl Session {
     }
 
     pub fn person_of(&self, device: i64) -> Option<i64> {
-        match &self.0 {
+        match &self.side {
             Side::Own(app, ..) => app.person_of(device),
             Side::Guest(guest) => guest.person_of(device as u32),
         }

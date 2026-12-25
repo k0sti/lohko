@@ -9,6 +9,8 @@ use std::{
 
 use atom_render::{
     draw::{Chunks, Pass, Renderer},
+    flat::{Corner, Flat, Pixels, Sheet},
+    light::Sky,
     models::{Library, Loose},
 };
 use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
@@ -21,6 +23,7 @@ use crate::{
     host::World,
     models::{Made, VOXELS},
     place::Frame,
+    screen::Screen,
     tree::Id,
     value::Value,
 };
@@ -275,6 +278,9 @@ pub struct Picture {
     library: Library,
     /// The middle of what was there first, and how far it reaches.
     around: Option<(DVec3, f64)>,
+    flat: Option<Flat>,
+    /// From the world around `around` to the screen, in the last picture.
+    view: Mat4,
 }
 
 /// Where someone looks from.
@@ -303,6 +309,8 @@ impl Picture {
             places: HashMap::new(),
             library: Library::default(),
             around: None,
+            flat: None,
+            view: Mat4::IDENTITY,
         }
     }
 
@@ -311,6 +319,9 @@ impl Picture {
         self.places.clear();
         self.library = Library::default();
         self.around = None;
+        if let Some(flat) = &mut self.flat {
+            flat.keep(self.renderer.gl(), |_| false);
+        }
     }
 
     /// Where the camera is, once something has been drawn.
@@ -336,8 +347,161 @@ impl Picture {
         seconds: f32,
     ) -> bool {
         let things = app.things(between, seconds);
+        self.learn(&things);
+        let (middle, reach) = *self.around.get_or_insert_with(|| around(&things));
+        if things.is_empty() {
+            self.around = None;
+        }
+        self.renderer
+            .set_loose(&self.loose(&things, middle), middle);
+        let mut sky = app.sky(between);
+        if things.is_empty() && !app.has_sky() {
+            // Nothing but the 2D tree is there, and it has the colours of the style.
+            let dark = app.package().style.colour("dark").unwrap_or_default();
+            sky.colour = Vec3::from(dark.map(|c| f32::from(c) / 255.0));
+        }
+        self.renderer.set_sky(sky);
+        let away = reach * f64::from(look.far);
+        let to = look.from();
+        let near = (away * 0.02).clamp(1e-3, 1.0) as f32;
+        let aspect = size.0 as f32 / size.1.max(1) as f32;
+        let view = Mat4::perspective_rh_gl(0.6, aspect, near, (away + reach * 50.0) as f32)
+            * Mat4::look_to_rh(Vec3::ZERO, -to.as_vec3(), Vec3::Y);
+        self.view = view * Mat4::from_translation((-to * away).as_vec3());
+        self.renderer
+            .draw(&pass(view, middle + to * away), size, 1.0);
+        let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
+        things.iter().any(moves)
+    }
+
+    /// The 2D tree over the picture, with `sharp` pixels in a point. Whether anything in it moves by
+    /// itself.
+    pub fn draw_over(
+        &mut self,
+        app: &App,
+        screen: &mut Screen,
+        size: (i32, i32),
+        sharp: f32,
+        seconds: f32,
+    ) -> bool {
+        let points = [size.0 as f32 / sharp, size.1 as f32 / sharp];
+        let around = self.around;
+        let view = self.view;
+        let at = |id: Id| {
+            let (middle, _) = around?;
+            let at = (DVec3::from(app.place(id).at) - middle).as_vec3();
+            let at = view * at.extend(1.0);
+            let [x, y] = [at.x / at.w, at.y / at.w];
+            (at.w > 0.0).then_some([(x + 1.0) / 2.0 * points[0], (1.0 - y) / 2.0 * points[1]])
+        };
+        screen.lay(app, points, sharp, around.is_some(), &at);
+        let drawn = screen.drawn(sharp);
+        if self.flat.is_none() {
+            self.flat = Flat::new(self.renderer.gl()).ok();
+        }
+        let Some(flat) = &mut self.flat else {
+            return false;
+        };
+        let gl = self.renderer.gl();
+        let letters = if flat.has(LETTERS) {
+            drawn.letters
+        } else {
+            Some(screen.all_letters())
+        };
+        if let Some(delta) = letters {
+            let epaint::ImageData::Color(image) = &delta.image;
+            let pixels = Pixels {
+                size: image.size,
+                rows: image.as_raw(),
+                at: delta.pos,
+            };
+            flat.set(gl, LETTERS, &pixels);
+        }
+        let pictures = &app.package().style.pictures;
+        let mut sheets = Vec::new();
+        for part in &drawn.meshes {
+            let epaint::Primitive::Mesh(mesh) = &part.primitive else {
+                continue;
+            };
+            let picture = match mesh.texture_id {
+                epaint::TextureId::User(number) => number,
+                epaint::TextureId::Managed(_) => LETTERS,
+            };
+            if !flat.has(picture)
+                && let Some(own) = pictures.values().find(|p| p.number as u64 == picture)
+            {
+                // Alpha is worked in, as in all that is drawn here.
+                let worked = own.rows.as_chunks::<4>().0.iter().flat_map(|p| {
+                    let by = |c: u8| (u32::from(c) * u32::from(p[3]) / 255) as u8;
+                    [by(p[0]), by(p[1]), by(p[2]), p[3]]
+                });
+                let rows: Vec<u8> = worked.collect();
+                let pixels = Pixels {
+                    size: own.size.map(|n| n as usize),
+                    rows: &rows,
+                    at: None,
+                };
+                flat.set(gl, picture, &pixels);
+            }
+            sheets.push(Sheet {
+                picture,
+                clip: pixels_of(part.clip_rect, size, sharp),
+                corners: bytemuck::cast_slice::<epaint::Vertex, Corner>(&mesh.vertices),
+                indices: &mesh.indices,
+            });
+        }
+        flat.draw(gl, &sheets, size, sharp);
+        let mut moves = false;
+        for view in drawn.views {
+            let world = app.world();
+            let Ok(made) = world.models.get(&view.look) else {
+                continue;
+            };
+            let things = alone(&made, view.power, seconds);
+            moves |= view.power > 0.0 && made.model.pieces.iter().any(|p| p.moves());
+            drop(world);
+            self.learn(&things);
+            let (middle, reach) = self::around(&things);
+            self.renderer
+                .set_loose(&self.loose(&things, middle), middle);
+            let [r, g, b] = view.back.map(|c| f32::from(c) / 255.0);
+            let mut sky = Sky {
+                colour: Vec3::new(r, g, b),
+                ..Sky::default()
+            };
+            sky.lights.iter_mut().for_each(|l| l.shadows = false);
+            self.renderer.set_sky(sky);
+            let look = Look {
+                yaw: 0.6,
+                pitch: 0.4,
+                far: 3.6,
+            };
+            let to = look.from();
+            let away = reach * f64::from(look.far);
+            let (near, far) = ((away * 0.1) as f32, (away * 4.0) as f32);
+            let aspect = view.rect.width() / view.rect.height().max(1.0);
+            let matrix = Mat4::perspective_rh_gl(0.6, aspect, near, far)
+                * Mat4::look_to_rh(Vec3::ZERO, -to.as_vec3(), Vec3::Y);
+            // The renderer counts from the foot of the screen.
+            let up = |[x, y, w, h]: [i32; 4]| [x, size.1 - y - h, w, h];
+            let whole = {
+                let min = (view.rect.min.to_vec2() * sharp).round();
+                let by = (view.rect.size() * sharp).round();
+                [min.x as i32, min.y as i32, by.x as i32, by.y as i32]
+            };
+            let clip = pixels_of(view.clip.intersect(view.rect), size, sharp);
+            if clip[2] > 0 && clip[3] > 0 {
+                let pass = pass(matrix, middle + to * away);
+                self.renderer.draw_within(&pass, up(whole), up(clip));
+            }
+        }
+        moves
+    }
+
+    /// Pieces that were not seen before go to the graphics card.
+    fn learn(&mut self, things: &[Thing]) {
         let known = self.places.len();
-        for thing in &things {
+        for thing in things {
             let piece = &thing.made.model.pieces[thing.piece];
             let key = (thing.made.number, thing.piece);
             self.places.entry(key).or_insert_with(|| {
@@ -353,10 +517,9 @@ impl Picture {
         if self.places.len() != known {
             self.renderer.set_things(self.library.clone());
         }
-        let (middle, reach) = *self.around.get_or_insert_with(|| around(&things));
-        if things.is_empty() {
-            self.around = None;
-        }
+    }
+
+    fn loose(&self, things: &[Thing], middle: DVec3) -> Vec<Loose> {
         let loose = things.iter().map(|thing| {
             let from = DMat4::from_translation(-middle) * thing.pose;
             let (size, turn, at) = from.as_mat4().to_scale_rotation_translation();
@@ -368,34 +531,65 @@ impl Picture {
                 dark: 1.0 - thing.power,
             }
         });
-        self.renderer.set_loose(&loose.collect::<Vec<_>>(), middle);
-        self.renderer.set_sky(app.sky(between));
-        let away = reach * f64::from(look.far);
-        let to = look.from();
-        let near = (away * 0.02).clamp(1e-3, 1.0) as f32;
-        let aspect = size.0 as f32 / size.1.max(1) as f32;
-        let view = Mat4::perspective_rh_gl(0.6, aspect, near, (away + reach * 50.0) as f32)
-            * Mat4::look_to_rh(Vec3::ZERO, -to.as_vec3(), Vec3::Y);
-        let pass = Pass {
-            view_projection: view,
-            chunks: Some(Chunks {
-                keys: &[],
-                size: 1.0,
-                borders: &[],
-                eye: middle + to * away,
-                haze: false,
-                tint_lod: false,
-                edges: false,
-                smooth: 1.0,
-                plants: false,
-                walls: false,
-                holes: &[],
-            }),
-        };
-        self.renderer.draw(&pass, size, 1.0);
-        let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
-        things.iter().any(moves)
+        loose.collect()
     }
+}
+
+/// The number of the picture with all letters. Those of apps count from 0.
+const LETTERS: u64 = u64::MAX;
+
+fn pass(view: Mat4, eye: DVec3) -> Pass<'static> {
+    Pass {
+        view_projection: view,
+        chunks: Some(Chunks {
+            keys: &[],
+            size: 1.0,
+            borders: &[],
+            eye,
+            haze: false,
+            tint_lod: false,
+            edges: false,
+            smooth: 1.0,
+            plants: false,
+            walls: false,
+            holes: &[],
+        }),
+    }
+}
+
+/// Left, top, width and height, within the screen.
+fn pixels_of(rect: epaint::Rect, (width, height): (i32, i32), sharp: f32) -> [i32; 4] {
+    let x = |v: f32| (v * sharp).round().clamp(0.0, width as f32) as i32;
+    let y = |v: f32| (v * sharp).round().clamp(0.0, height as f32) as i32;
+    let (left, top) = (x(rect.min.x), y(rect.min.y));
+    [left, top, x(rect.max.x) - left, y(rect.max.y) - top]
+}
+
+/// A model that stands nowhere, with its front to who looks.
+fn alone(made: &Rc<Made>, power: f32, seconds: f32) -> Vec<Thing> {
+    let mut frames: Vec<Frame> = Vec::new();
+    for number in 0..made.model.parts.len() {
+        let own = made.rest(number);
+        frames.push(match frames.get(made.model.parts[number].up) {
+            Some(up) => up.of_inner(&own),
+            None => own,
+        });
+    }
+    let pieces = made.model.pieces.iter().enumerate();
+    let thing = |(number, piece): (usize, &atom_models::Piece)| {
+        let own = piece.pose(seconds, power)?.as_dmat4();
+        Some(Thing {
+            of: Id(0),
+            made: made.clone(),
+            piece: number,
+            pose: DMat4::from_rotation_y(std::f64::consts::PI)
+                * matrix(&frames[piece.part])
+                * out_of_voxels()
+                * own,
+            power,
+        })
+    };
+    pieces.filter_map(thing).collect()
 }
 
 /// The middle of all things, and how far they reach from there.

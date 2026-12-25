@@ -11,6 +11,7 @@ use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
+    acts::Act,
     app::{App, STEPS_A_SECOND},
     cells::{Moving, Place},
     files::{Fault, Files},
@@ -25,7 +26,7 @@ use crate::{
 };
 
 /// Of what the two say to each other.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -62,6 +63,7 @@ enum ToHost {
         action: String,
         down: bool,
     },
+    Act(i64, Id, Act),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,6 +92,7 @@ struct Packet {
     levels: Option<BTreeMap<String, Fade>>,
     shots: Vec<Shot>,
     rumbles: Vec<(i64, [f64; 2], f64)>,
+    focus: Vec<(Id, Option<i64>)>,
     /// Which person has which device of the guest.
     people: Option<Vec<(u32, i64)>>,
 }
@@ -134,7 +137,7 @@ fn digest_of(app: &Files, kits: &[Files]) -> u64 {
     let all = std::iter::once(app).chain(kits);
     digest(all.flat_map(|files| {
         let texts = files.texts.iter().map(|(p, t)| (p, t.as_bytes()));
-        let sounds = files.sounds.iter().map(|(p, b)| (p, &b[..]));
+        let sounds = files.bytes.iter().map(|(p, b)| (p, &b[..]));
         let each = |(p, b): (&String, &[u8])| [p.as_bytes().to_vec(), b.to_vec()];
         texts.chain(sounds).flat_map(each).collect::<Vec<_>>()
     }))
@@ -157,6 +160,7 @@ struct News {
     seen: BTreeSet<Id>,
     blocks: BTreeMap<Id, Vec<[Corner; 2]>>,
     shots: Vec<Shot>,
+    focus: Vec<(Id, Option<i64>)>,
 }
 
 impl News {
@@ -393,6 +397,12 @@ impl Host {
                 }
                 app.press(person, &action, down);
             }
+            (ToHost::Act(person, node, act), seats) => {
+                if !seats.people().any(|p| p == person) {
+                    return Err("it is not that person".into());
+                }
+                app.act(person, node, act);
+            }
             (ToHost::Hello { .. }, _) => unreachable!("it was seen above"),
         }
         Ok(())
@@ -462,6 +472,7 @@ impl Host {
         self.fired = world.fired;
         let first = world.shots.len() - new;
         self.news.shots.extend_from_slice(&world.shots[first..]);
+        self.news.focus.extend_from_slice(&world.focus);
         let rumbles = &mut world.input.rumbles;
         for link in self.links.values_mut() {
             let Some(seats) = &link.seats else { continue };
@@ -512,6 +523,7 @@ impl Host {
             common.levels = Some(world.levels.clone());
         }
         common.shots.clone_from(&news.shots);
+        common.focus.clone_from(&news.focus);
         for (id, field) in &world.fields {
             let state = &field.state;
             if self.stamps.insert(*id, state.stamp) != Some(state.stamp) {
@@ -567,6 +579,7 @@ impl Host {
                 next: common.next,
                 levels: common.levels.clone(),
                 shots: common.shots.clone(),
+                focus: common.focus.clone(),
                 rumbles: std::mem::take(&mut link.rumbles),
                 ..Packet::default()
             };
@@ -883,6 +896,17 @@ impl Guest {
         }
     }
 
+    pub(crate) fn act(&mut self, person: i64, node: Id, act: Act) {
+        self.flush();
+        if self.ready {
+            self.say(&ToHost::Act(person, node, act));
+        }
+    }
+
+    pub(crate) fn people(&self) -> impl Iterator<Item = i64> {
+        self.people.values().copied()
+    }
+
     pub fn person_of(&self, device: u32) -> Option<i64> {
         self.people.get(&device).copied()
     }
@@ -985,6 +1009,7 @@ impl App {
                 world.shoot(shot);
             }
             world.input.rumbles.extend(packet.rumbles);
+            world.focus.extend(packet.focus);
             world.tree.take_changes();
             slides.retain(|id, from| {
                 let to = world.own(*id, world.now as f64);

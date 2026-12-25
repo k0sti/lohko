@@ -17,6 +17,7 @@ use koto::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    acts::Done,
     blocks::{Blocks, Plan, Row, Sets, States},
     cells::{Field, MOST_CELLS, Shape, State, TOO_MANY, Work},
     clips::{self, Offset, Playing},
@@ -97,6 +98,14 @@ pub(crate) struct World {
     pub fired: u64,
     #[serde(skip)]
     pub sounds: Rc<Sounds>,
+    #[serde(skip)]
+    pub package: Option<Rc<Package>>,
+    /// What people have done in the 2D tree since the last step.
+    #[serde(default)]
+    pub acts: Vec<Done>,
+    /// Where scripts want the focus in this step, and for whom. For all if nobody is said.
+    #[serde(skip)]
+    pub focus: Vec<(Id, Option<i64>)>,
     /// What scripts push in this step.
     #[serde(skip)]
     pub pushes: Vec<Pushed>,
@@ -151,6 +160,7 @@ pub(crate) struct Doing {
     pub shots: usize,
     pub levels: Option<BTreeMap<String, Fade>>,
     pub refusal: Option<String>,
+    pub focus: Vec<(Id, Option<i64>)>,
 }
 
 pub(crate) type Shared = Rc<RefCell<World>>;
@@ -427,7 +437,17 @@ impl World {
                 }
                 if let Some(value) = &new {
                     property.check(value)?;
-                    self.sounds.check(name, value)?;
+                    if let Some(package) = &self.package {
+                        package.check(name, value)?;
+                    }
+                    if name == "view.model" {
+                        let name = value.text().unwrap_or_default().to_owned();
+                        let look = Look {
+                            name,
+                            ..Look::default()
+                        };
+                        self.models.get(&look).map_err(|f| f.to_string())?;
+                    }
                 }
                 self.tree.set(id, property.name, new);
             }
@@ -1239,6 +1259,27 @@ fn fire(world: &mut World, shot: Shot) -> Koto<()> {
     Ok(())
 }
 
+/// `screen` of scripts.
+fn screen(world: &Shared) -> KMap {
+    let all = KMap::with_type("screen");
+    let shared = world.clone();
+    all.add_fn("focus", move |ctx| {
+        let id = node(ctx.args(), 0)?;
+        let person = match ctx.args().get(1) {
+            None => None,
+            Some(KValue::Number(n)) => Some(n.into()),
+            _ => return runtime_error!("the person is a number"),
+        };
+        let mut world = shared.borrow_mut();
+        let doing = world.doing()?;
+        if doing.focus.len() < 16 {
+            doing.focus.push((id, person));
+        }
+        Ok(KValue::Null)
+    });
+    all
+}
+
 /// `sound` of scripts.
 fn sound(world: &Shared) -> KMap {
     let all = KMap::with_type("sound");
@@ -1567,6 +1608,7 @@ pub(crate) fn prelude(prelude: &KMap, world: &Shared, package: &Rc<Package>) {
     prelude.insert("blocks", blocks);
 
     prelude.insert("input", devices(world));
+    prelude.insert("screen", screen(world));
     prelude.insert("sound", sound(world));
 
     let files = KMap::with_type("files");

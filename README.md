@@ -77,6 +77,10 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   has changed, 20 times a second. A guest sends only what its people press. `node.for` keeps a node
   from all but one person. Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
   carries the bytes over WebSockets, and `Session` is an app alone, as host or as guest.
+- Nodes in `screen/*.toml` are the 2D tree: boxes, texts, pictures, live models, bars, buttons,
+  fields and lists. `app/src/flat.rs` says where everything is, `app/src/screen.rs` has the focus
+  and the fields for gamepad, keys, mouse and touch, and `app/src/acts.rs` makes messages of what
+  people do. `screen/style.json` changes the colours. An app without models is only this.
 - `App::things` lists every stiff piece of the models with its place, and `Picture` draws
   them with `render/`.
 - `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists
@@ -90,7 +94,8 @@ is a host that plays along.
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
 `just web-app` serves a page that opens folders, and draws their models and their tree.
 `app/tests/apps/turret` has a model with parts, `app/tests/apps/garden` has blocks and rules, and `app/tests/apps/yard` has bodies,
-joints, a sun and a moon, and `app/tests/apps/plaza` is for several people.
+joints, a sun and a moon, `app/tests/apps/plaza` is for several people,
+and `app/tests/apps/menu` is only a 2D tree.
 
 ## Space
 
