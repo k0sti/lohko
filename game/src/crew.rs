@@ -362,6 +362,15 @@ impl Game {
         let lode = self.lode_at(marble.place);
         if does.take && player.post.is_none() {
             player.digs = lode.is_some() && !player.digs;
+            if lode.is_none() {
+                self.note(
+                    i,
+                    match marble.aboard {
+                        Some(_) => "Nothing here to attach to",
+                        None => "Nothing here to dig: go to a heap",
+                    },
+                );
+            }
             player.pause = 0.0;
         }
         let Some(lode) = lode.filter(|_| player.digs && player.post.is_none()) else {

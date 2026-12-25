@@ -74,6 +74,15 @@ impl Holder {
             _ => None,
         }
     }
+
+    /// What hops, dashes and attaches, as it is written on them.
+    pub fn buttons(self) -> [&'static str; 3] {
+        match self {
+            Self::Keys(0) => ["Space", "Shift", "E"],
+            Self::Keys(_) => ["right Ctrl", "right Shift", "."],
+            _ => ["A", "X", "B"],
+        }
+    }
 }
 
 /// What someone does with their hands in a frame.

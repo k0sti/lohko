@@ -60,7 +60,7 @@ fn line(painter: &Painter, at: Pos2, wide: f32, text: &str, size: f32, color: Co
 }
 
 /// Above the card of each player: what they have open, or what was last told to them.
-fn menus(painter: &Painter, screen: Rect, unit: f32, game: &Game) {
+fn menus(painter: &Painter, screen: Rect, unit: f32, game: &Game, hands: &Hands) {
     let Some(ship) = &game.ship else { return };
     let gap = 8.0 * unit;
     let foot = screen.bottom() - 62.0 * unit;
@@ -161,13 +161,14 @@ fn menus(painter: &Painter, screen: Rect, unit: f32, game: &Game) {
             );
             at.y -= 18.0 * unit;
         }
+        let [hop, dash, take] = hands.holders[i].unwrap_or(Holder::Lost).buttons();
         let hint = match player.panel {
             Some(Panel::Cursor { .. }) => match game.carries(i) {
                 Some(model) => format!(
-                    "{}: A puts, X height, B back",
+                    "{}: {hop} puts, {dash} height, {take} back",
                     menu::name(&ship.rules, model)
                 ),
-                None => "A takes off, X height, B back".into(),
+                None => format!("{hop} takes off, {dash} height, {take} back"),
             },
             None if player.digs || player.bot => continue,
             None => {
@@ -176,13 +177,16 @@ fn menus(painter: &Painter, screen: Rect, unit: f32, game: &Game) {
                     continue;
                 };
                 let lode = &game.lodes[lode];
-                format!("B digs {}", menu::name(&ship.rules, &lode.material))
+                format!("{take} digs {}", menu::name(&ship.rules, &lode.material))
             }
             Some(Panel::Menu(_)) => continue,
         };
         write(painter, at, Align2::CENTER_BOTTOM, &hint, size, color(i));
     }
 }
+
+/// Metres from a player at which heaps have their names over them.
+const NAMED: f32 = 16.0;
 
 /// A view: where it is, whom it follows, from where, and how it looks.
 pub type Shown = (Tile, Who, Vec3, Mat4);
@@ -243,6 +247,70 @@ pub fn draw(context: &egui::Context, (game, name): (&Game, &str), hands: &Hands,
                 &name,
                 14.0 * unit,
                 grey,
+            );
+        }
+    }
+
+    if let (Some(ship), Some(ride)) = (&game.ship, game.ride()) {
+        for (tile, who, eye, matrix) in views {
+            let on = |over: glam::Vec2| {
+                let part = tile.corner + tile.size * (over + 1.0) / 2.0;
+                Pos2::new(
+                    screen.left() + part.x * screen.width(),
+                    screen.bottom() - part.y * screen.height(),
+                )
+            };
+            // Names of the heaps near someone.
+            let near: Vec<Vec3> = (0..atom_game::remote::SEEN)
+                .filter(|i| who.players[*i])
+                .filter_map(|i| Some(game.body(i)?.place))
+                .collect();
+            for lode in game.lodes.iter().filter(|l| l.left > 0) {
+                let over = matrix.project_point3(lode.place + Vec3::Y * 1.1 - *eye);
+                let seen = over.truncate().abs().max_element() < 1.0;
+                if seen && near.iter().any(|p| p.distance(lode.place) < NAMED) {
+                    let name = menu::name(&ship.rules, &lode.material);
+                    let pale = Color32::from_rgb(255, 240, 200);
+                    let at = on(over.truncate());
+                    write(
+                        &painter,
+                        at,
+                        Align2::CENTER_BOTTOM,
+                        &name,
+                        13.0 * unit,
+                        pale,
+                    );
+                }
+            }
+            // Which way the ship is, if it is not in the picture.
+            let at = *matrix * (ride.place - *eye).extend(1.0);
+            let way = at.truncate().truncate();
+            let seen = at.w > 0.0 && (way / at.w).abs().max_element() < 0.98;
+            let far = near.iter().map(|p| p.distance(ride.place));
+            let far = far.fold(f32::INFINITY, f32::min);
+            if seen || !far.is_finite() {
+                continue;
+            }
+            let edge = way / (way.x.abs() / 0.88).max(way.y.abs() / 0.72).max(1e-6);
+            let (at, to) = (on(edge), on(edge * 1.06) - on(edge));
+            let to = to.normalized();
+            let side = Vec2::new(-to.y, to.x);
+            let tip = [to * 15.0, side * 8.0, side * -8.0].map(|v| at + v * unit);
+            let line = Stroke::new(1.5 * unit, Color32::BLACK);
+            painter.add(egui::Shape::convex_polygon(
+                tip.to_vec(),
+                Color32::WHITE,
+                line,
+            ));
+            let text = format!("ship {far:.0} m");
+            let from = at - to * 14.0 * unit;
+            write(
+                &painter,
+                from,
+                Align2::CENTER_CENTER,
+                &text,
+                14.0 * unit,
+                Color32::WHITE,
             );
         }
     }
@@ -336,7 +404,7 @@ pub fn draw(context: &egui::Context, (game, name): (&Game, &str), hands: &Hands,
         painter.rect_filled(bar, 0.0, color(i));
     }
 
-    menus(&painter, screen, unit, game);
+    menus(&painter, screen, unit, game, hands);
 
     let title = |y: f32, text: &str, size: f32, color: Color32| {
         let at = Pos2::new(screen.center().x, screen.top() + y * unit);

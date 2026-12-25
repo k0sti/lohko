@@ -67,6 +67,8 @@ const SWIM: f32 = 0.4;
 /// more than so many metres per second in a second.
 const HELD: [f32; 2] = [40.0, 11.0];
 const MOST_HELD: f32 = 60.0;
+/// The same ashore: enough for steep slopes, but others can push it away.
+const BRAKES: f32 = 22.0;
 /// Who rests on the deck stays there, unless something moves them so many metres.
 const NUDGED: f32 = 0.7;
 /// Slower than this is at rest.
@@ -129,6 +131,8 @@ pub struct Player {
     pub(crate) climb: Option<f32>,
     /// Which way it last went, as an angle to the right.
     pub face: f32,
+    /// Where it stands ashore with its brakes on.
+    stays: Option<Vec3>,
 }
 
 impl Player {
@@ -150,6 +154,7 @@ impl Player {
             weighs: false,
             climb: None,
             face: 0.0,
+            stays: None,
         }
     }
 }
@@ -1011,6 +1016,20 @@ impl Game {
             push -= level * WADES * wet;
         }
         push.y += soars.unwrap_or(0.0);
+        // Robots have brakes, or they would roll off every beach.
+        let rests = go.length() < 0.1 && !control.hop && !control.dash && soars.is_none();
+        if aboard_ship && rests && marble.stands && marble.aboard.is_none() && wet < 0.3 {
+            let near = |at: &Vec3| (*at - marble.place).with_y(0.0).length() < NUDGED;
+            player.stays = player.stays.filter(near);
+            if player.stays.is_none() && level.length() < RESTS {
+                player.stays = Some(marble.place);
+            }
+            let back = player.stays.map_or(Vec3::ZERO, |at| at - marble.place);
+            let brake = back * HELD[0] - level * HELD[1];
+            push += brake.with_y(0.0).clamp_length_max(BRAKES);
+        } else {
+            player.stays = None;
+        }
         if go.length() > 0.1 {
             player.face = go.x.atan2(go.y);
         }
