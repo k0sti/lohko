@@ -4,3 +4,18 @@ file = "scripts/item.koto"
 [properties]
 title = ""
 done = false
+line = 0                         # where it is in the file
+
+[button]
+sends = "turn"
+
+[child.open]
+box.size = [14, 14]
+box.colour = "off"
+bind."node.shown" = "1 - done"
+[child.done]
+box.size = [14, 14]
+box.colour = "on"
+bind."node.shown" = "done"
+[child.title]
+bind."text.text" = "title"

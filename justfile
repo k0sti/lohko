@@ -32,6 +32,14 @@ test-app: build-app
     cargo build --release -p atom-app
     cd web && bun install --frozen-lockfile && bun run test:app
 
+# Collect what a page around an app needs, in dist/space: `space.js` there tells how
+build-space: build-app
+    rm -rf dist/space
+    mkdir -p dist/space/pkg
+    cp web/app.html web/app.js web/speaker.js web/space.js dist/space/
+    cp web/pkg/atom_app.js web/pkg/atom_app_bg.wasm dist/space/pkg/
+    cd dist/space && sha256sum app.html app.js speaker.js space.js pkg/* > SHA256SUMS
+
 # Play the tests of the apps in Kota, and check that the engine has nothing of theirs
 test-apps FOLDER="~/kota/personal/atom/Apps":
     ATOM_APPS="$(realpath {{FOLDER}})" cargo test --release -p atom-app --test apps

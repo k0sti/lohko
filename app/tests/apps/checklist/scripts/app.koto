@@ -1,8 +1,90 @@
-export on_new = |me, msg|
-  if msg.title == ''
+# Lines as `- [ ] Bread` are things to do. All other lines of the file stay as they are.
+file = 'Lists/checklist.md'
+open, done = '- [ ] ', '- [x] '
+
+# Writes the file, unless it is being written or isn't read yet. Then that follows.
+keep = |me|
+  if not asks.has 'Lists'
+    return
+  if me.get('busy') != false
+    me.set 'more', true
+    return
+  me.set 'busy', true
+  text = me.get('lines').intersperse('\n').to_string()
+  docs.write file, '{text}\n', me.get('version')
+
+put = |me, title, is_done, line|
+  me.find('items').make 'item', {title: title, done: is_done, line: line}
+  if not is_done
+    me.add 'left', 1
+
+items = |me| me.find('items').down()
+
+add = |me, title|
+  if title == ''
     refuse 'Write what is to be done'
-  me.make 'item', {title: msg.title}
-  me.add 'left', 1
+  lines = me.get('lines').to_list()
+  lines.push '{open}{title}'
+  me.set 'lines', lines
+  put me, title, false, (size lines) - 1
+  keep me
+
+export on_new = |me, msg| add me, msg.title
+
+export on_confirmed = |me, msg|
+  add me, msg.text
+  msg.node.set 'field.text', ''
 
 export on_turned = |me, msg|
   me.add 'left', if msg.done then -1 else 1
+  lines = me.get('lines').to_list()
+  title = lines[msg.line][(size open)..]
+  lines[msg.line] = '{if msg.done then done else open}{title}'
+  me.set 'lines', lines
+  keep me
+
+# The person lets it use their folder, or no longer.
+export on_allowed = |me, msg|
+  if msg.yes
+    me.set 'busy', true
+    me.set 'note', 'Reading...'
+    docs.read file
+  else
+    me.set 'note', 'Not kept in a file'
+
+export on_read = |me, msg|
+  me.set 'version', msg.version
+  own = me.get 'lines'
+  lines = if msg.text == null then [] else msg.text.lines().to_list()
+  # What was written down before there was a file goes to its end.
+  if me.get('version_known') != true
+    lines.extend own
+  me.set 'version_known', true
+  for item in items me
+    item.remove()
+  me.set 'left', 0
+  me.set 'lines', lines
+  for i, line in lines.enumerate()
+    if line.starts_with(open) or line.starts_with(done)
+      put me, line[(size open)..], line.starts_with(done), i
+  me.set 'busy', false
+  me.set 'note', 'Kept in {file}'
+  if me.get('more') == true or (size lines) > (if msg.text == null then 0 else msg.text.lines().count())
+    me.set 'more', false
+    keep me
+
+export on_written = |me, msg|
+  me.set 'version', msg.version
+  me.set 'busy', false
+  if me.get('more') == true
+    me.set 'more', false
+    keep me
+
+# Someone else has changed the file: theirs counts.
+export on_refused = |me, msg|
+  if msg.of == 'docs.write'
+    me.set 'more', false
+    me.set 'note', 'The file was changed elsewhere. Reading it again.'
+    docs.read file
+  else if msg.of == 'docs.read'
+    me.set 'note', msg.why

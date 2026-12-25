@@ -182,6 +182,7 @@ impl App {
         world.log.append(&mut app.world.borrow_mut().log);
         *app.world.borrow_mut() = world;
         app.physics.borrow_mut().open(&mut app.world.borrow_mut());
+        app.forget_wishes();
         Ok(app)
     }
 
@@ -649,6 +650,7 @@ impl App {
             shots: world.shots.len(),
             levels: None,
             refusal: None,
+            asks: Vec::new(),
             focus: Vec::new(),
         });
         drop(world);
@@ -670,6 +672,7 @@ impl App {
             world.later.extend(doing.later);
             world.save |= doing.save;
             world.focus.extend(doing.focus);
+            world.asked(message.to, doing.asks);
             drop(world);
             self.settle(mark, message.round);
             // They count from now on, not for what this message has changed.

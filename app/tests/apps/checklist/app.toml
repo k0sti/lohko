@@ -1,8 +1,8 @@
-# An app that is not a game: no world, no physics, no step.
+# A list of things to do, kept in a file of the person's own. No world, no physics, no step.
 api = 1
 id = "checklist"
 name = "Checklist"
-version = "0.1"
+version = "0.2"
 
 [asks]                           # what it wants of the person's own files
 read = ["Lists"]

@@ -9,6 +9,8 @@ mod cars;
 mod cells;
 mod clips;
 mod components;
+#[cfg(not(target_arch = "wasm32"))]
+mod docs;
 mod edit;
 mod files;
 mod flat;
@@ -18,6 +20,7 @@ mod host;
 mod input;
 mod lights;
 mod models;
+mod outside;
 mod package;
 mod paths;
 mod physics;
@@ -42,9 +45,12 @@ mod wire;
 
 pub use acts::{Act, How};
 pub use app::App;
+#[cfg(not(target_arch = "wasm32"))]
+pub use docs::Docs;
 pub use files::{Fault, Files, find_kits, open_files, open_folder, write_save};
 pub use input::{AXES, BUTTONS, Seats};
 pub use models::Made;
+pub use outside::{Answer, MOST_TEXT, Wish, version_of};
 pub use package::{Action, Kind, Manifest, Package};
 pub use picture::{Along, Look, Picture, Thing};
 pub use play::{Played, play};

@@ -378,6 +378,80 @@ try {
   check(true, "and with a gamepad alone, which writes with letters on the screen");
   await page.evaluate(() => { navigator.getGamepads = () => []; });
 
+  // The person's own files. The browser's private folder stands for one that they choose.
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const lists = await root.getDirectoryHandle("mine", { create: true });
+    const out = await (await lists.getFileHandle("checklist.md", { create: true })).createWritable();
+    await out.write("# Shop\n- [ ] Bread\n");
+    await out.close();
+    (window as any).showDirectoryPicker = async () => lists;
+    (window as any).read = async () => (await (await lists.getFileHandle("checklist.md")).getFile()).text().catch(() => ""); // It may be written just now.
+  });
+  await page.setInputFiles("#folder", join(apps, "checklist"));
+  await page.getByText('note: "Not kept in a file"').waitFor();
+  await page.getByRole("button", { name: "Let it read and write Lists" }).click();
+  await page.getByText('note: "Kept in Lists/checklist.md"').waitFor({ timeout: 3000 });
+  const stage = (await page.locator("#picture").boundingBox())!;
+  const bread = await (await page.waitForFunction(() => (window as any).places().find(([w]: [string]) => w === "Bread")?.[1])).jsonValue();
+  await page.screenshot({ path: join(import.meta.dir, "../output/app-checklist.png") });
+  await page.mouse.click(stage.x + bread[0], stage.y + bread[1]);
+  await page.waitForFunction(async () => (await (window as any).read()).includes("[x] Bread"));
+  await page.waitForTimeout(100);
+  same(await page.evaluate(() => (window as any).read()), "# Shop\n- [x] Bread\n", "the checklist changes a file that the person chose");
+  await page.getByRole("button", { name: "Stop using Lists" }).click();
+  await page.getByText('note: "Not kept in a file"').waitFor({ timeout: 3000 });
+  check(true, "and it can be taken back");
+
+  // An app of a space, in a frame of another page, as Kota would have it.
+  for (const name of ["checklist", "needs", "broken"]) {
+    const got = await page.evaluate(async ([app, kit]) => {
+      const { openSpace } = await import("./space.js" as string);
+      const files = ({ texts, sounds }: any) => ({
+        list: () => [...Object.keys(texts), ...sounds.map(([p]: any) => p), "Notes/not of the app.md"],
+        read: async (path: string) => path in texts ? new TextEncoder().encode(texts[path]).buffer
+          : Uint8Array.from(atob(sounds.find(([p]: any) => p === path)[1]), (c) => c.charCodeAt(0)).buffer,
+      });
+      const frame = document.createElement("iframe");
+      Object.assign(frame.style, { position: "fixed", inset: 0, width: "100%", height: "100%", border: 0, zIndex: 9 });
+      document.body.append(frame);
+      const all: Record<string, string> = { "Lists/checklist.md": "- [ ] Tea\n" }, asked: string[] = [], reached: string[] = [];
+      (window as any).all = all;
+      const docs = {
+        read: async (path: string) => { reached.push(path); return { text: all[path] ?? null, version: all[path] ?? null }; },
+        write: async (path: string, text: string, version: string | null) => {
+          if ((all[path] ?? null) !== version) throw new Error("changed");
+          all[path] = text;
+          return { version: text };
+        },
+        list: async () => [],
+      };
+      const allow = (asks: object) => { asked.push(JSON.stringify(asks)); return Object.keys(asks); };
+      const running = await openSpace(frame, { engine: "app.html?closed", files: files(app), kits: () => [files(kit)], allow, docs })
+        .catch((e: Error) => e.message);
+      if (typeof running === "string") { frame.remove(); return { why: running }; }
+      (window as any).running = running;
+      await new Promise((done) => setTimeout(done, 700));
+      let reach = "reached";
+      try { frame.contentWindow!.document; } catch { reach = "closed"; }
+      return { name: running.about.name, asked, reached, reach, saved: JSON.parse(await running.save()).world !== undefined };
+    }, [folder(name), folder("kit")] as const);
+    if (name === "broken") same((got as any).why?.split("\n").length, broken.length, "a frame tells the faults of an app");
+    else {
+      const lists = name === "checklist";
+      same(got, { name: lists ? "Checklist" : (got as any).name, asked: lists ? ['{"Lists":true}'] : [], reached: lists ? ["Lists/checklist.md"] : [], reach: "closed", saved: true }, `${name} runs in a frame of another page`);
+      if (lists) {
+        const inner = page.frames().find((f) => f.url().includes("#inside"))!;
+        const [x, y] = await (await inner.waitForFunction(() => (window as any).places().find(([w]: [string]) => w === "Tea")?.[1])).jsonValue();
+        await page.mouse.click(x, y);
+        await page.waitForFunction(() => (window as any).all["Lists/checklist.md"].includes("[x] Tea"), undefined, { timeout: 3000 });
+        check(true, "a press in the frame changes the person's file through the page around it");
+        await page.screenshot({ path: join(import.meta.dir, "../output/app-space.png") });
+      }
+      await page.evaluate(async () => { await (window as any).running.close(); document.querySelector("iframe")!.remove(); });
+    }
+  }
+
   // The engine crashes. The page says so, and the next app opens.
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();

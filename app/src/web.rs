@@ -10,7 +10,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
-    App, Fault, Files, Guest, Hearing, Key, Look, Package, Picture, Point, Session, Shot,
+    Answer, App, Fault, Files, Guest, Hearing, Key, Look, Package, Picture, Point, Session, Shot,
     acts::is_flat,
     package::{APP, KIT, id_of, uses_of},
     place::Frame,
@@ -24,6 +24,12 @@ struct Folder {
 
 #[wasm_bindgen]
 pub struct WebApp(Session);
+
+/// The version of a text, for files that a page reads and writes.
+#[wasm_bindgen]
+pub fn version_of(text: &str) -> String {
+    crate::version_of(text)
+}
 
 /// Pages let people write in a field of the browser, which has its own way to copy.
 fn page(mut session: Session) -> WebApp {
@@ -272,6 +278,33 @@ impl WebApp {
             let tree = app.tree();
             tree.ids().any(|id| is_flat(&tree, id)) || !app.things(0.0, 0.0).is_empty()
         })
+    }
+
+    /// What the app asks for, as JSON: each folder, and whether it writes there too.
+    pub fn asks(&self) -> String {
+        let all = self.0.app().map(App::asks);
+        serde_json::to_string(&all.unwrap_or_default()).expect("it can be written")
+    }
+
+    pub fn allow(&mut self, name: &str, yes: bool) {
+        if let Some(app) = self.0.app_mut() {
+            app.allow(name, yes);
+        }
+    }
+
+    /// What scripts want of the world outside, as JSON: `[[1, {"do": "read", "path": "…"}]]`.
+    pub fn wishes(&mut self) -> String {
+        let all = self.0.app_mut().map(App::take_wishes);
+        serde_json::to_string(&all.unwrap_or_default()).expect("it can be written")
+    }
+
+    /// As `{"read": {"text": "…"}}`, with its version, or `{"refused": "why"}`.
+    pub fn answer(&mut self, number: f64, answer: &str) -> Result<(), JsError> {
+        let answer: Answer = serde_json::from_str(answer)?;
+        if let Some(app) = self.0.app_mut() {
+            app.answer(number as u64, answer);
+        }
+        Ok(())
     }
 
     pub fn save(&self) -> String {

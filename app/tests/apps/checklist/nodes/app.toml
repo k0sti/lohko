@@ -3,3 +3,33 @@ file = "scripts/app.koto"
 
 [properties]
 left = 0
+note = "Not kept in a file"
+lines = []                       # of the file, as they are
+
+[box]
+form = "column"
+at = "middle"
+gap = 10
+colour = "frame"
+
+[child.title.text]
+text = "Checklist"
+size = 28
+
+[child.field]
+field.hint = "What is to be done"
+box.size = [320, 0]
+
+[child.items.box]
+gap = 4
+
+[child.left.box]
+form = "row"
+[child.left.child.count]
+bind."text.text" = "left"
+[child.left.child.words]
+text.text = "left to do"
+
+[child.note]
+text.colour = "metal"
+bind."text.text" = "note"

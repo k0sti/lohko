@@ -10,7 +10,7 @@ use koto::{
     runtime::{Result as Koto, allow, left},
 };
 
-use crate::{App, Fault, Package, acts::Act, host, tree::Id, value::Value};
+use crate::{App, Fault, Package, acts::Act, host, outside::Paper, tree::Id, value::Value};
 
 /// Instructions for one test, besides those of the app.
 const MOST: u64 = 4_000_000_000;
@@ -25,7 +25,7 @@ pub struct Played {
 
 #[derive(Clone, KotoCopy, KotoType)]
 #[koto(type_name = "App")]
-struct Play(Rc<RefCell<App>>);
+struct Play(Rc<RefCell<App>>, Rc<RefCell<Paper>>);
 
 fn whole(args: &[KValue], at: usize, of: &str) -> Koto<i64> {
     match args.get(at) {
@@ -62,6 +62,7 @@ impl Play {
             let mut left = count.clamp(0.0, LONGEST) as u64;
             while left > 0 {
                 // Waiting for work to be done takes no time where nothing else happens.
+                self.1.borrow_mut().tend(app);
                 left -= app.doze(left - 1);
                 app.step();
                 left -= 1;
@@ -130,6 +131,32 @@ impl Play {
         });
         self.steps(1.0);
         Ok(KValue::Null)
+    }
+
+    /// The person allows something that app.toml asks for, or no longer.
+    #[koto_method]
+    fn allow(&self, args: &[KValue]) -> Koto<KValue> {
+        let name = text(args, 0, "what app.toml asks for")?;
+        let yes = !matches!(args.get(1), Some(KValue::Bool(false)));
+        self.with(|app| app.allow(&name, yes));
+        self.steps(1.0);
+        Ok(KValue::Null)
+    }
+
+    /// The text of a file of the person's own, or null. With a text, writes it as they would.
+    #[koto_method]
+    fn doc(&self, args: &[KValue]) -> Koto<KValue> {
+        let path = text(args, 0, "the path of a file")?;
+        if args.len() > 1 {
+            let new = text(args, 1, "a text")?;
+            self.1.borrow_mut().0.insert(path, new);
+            return Ok(KValue::Null);
+        }
+        let paper = self.1.borrow();
+        Ok(paper
+            .0
+            .get(&path)
+            .map_or(KValue::Null, |t| t.as_str().into()))
     }
 
     /// So many steps of 1/60 s, or one.
@@ -238,7 +265,7 @@ pub fn play(
         for test in names {
             let app = App::start(package.clone(), chance)?;
             let (mut vm, package) = (vm(&app), app.package().clone());
-            let app = Play(Rc::new(RefCell::new(app)));
+            let app = Play(Rc::new(RefCell::new(app)), Rc::default());
             allow(MOST);
             let run = |vm: &mut KotoVm| {
                 let exports = host::exports(vm, &name)?;

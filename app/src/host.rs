@@ -24,6 +24,7 @@ use crate::{
     components::{self, Owner, Who},
     input::{self, Input, Person},
     models::{Look, Made, Models, VOXELS},
+    outside::{Outside, Wish},
     package::{Kind, Package},
     paths::path,
     physics::{Physics, Push, Pushed},
@@ -108,6 +109,9 @@ pub(crate) struct World {
     /// Where scripts want the focus in this step, and for whom. For all if nobody is said.
     #[serde(skip)]
     pub focus: Vec<(Id, Option<i64>)>,
+    /// What scripts wait for from the world outside.
+    #[serde(default)]
+    pub outside: Outside,
     /// What scripts push in this step.
     #[serde(skip)]
     pub pushes: Vec<Pushed>,
@@ -165,6 +169,7 @@ pub(crate) struct Doing {
     pub shots: usize,
     pub levels: Option<BTreeMap<String, Fade>>,
     pub refusal: Option<String>,
+    pub asks: Vec<Wish>,
     pub focus: Vec<(Id, Option<i64>)>,
 }
 
@@ -1612,6 +1617,51 @@ pub(crate) fn prelude(
         Ok(KValue::Null)
     });
     prelude.insert("save", save);
+
+    let docs = KMap::with_type("docs");
+    let shared = world.clone();
+    docs.add_fn("read", move |ctx| {
+        let path = text(ctx.args(), 0, "the path of a file")?.to_owned();
+        shared.borrow_mut().ask(Wish::Read { path })?;
+        Ok(KValue::Null)
+    });
+    let shared = world.clone();
+    docs.add_fn("write", move |ctx| {
+        let args = ctx.args();
+        let path = text(args, 0, "the path of a file")?.to_owned();
+        let content = text(args, 1, "what to write")?.to_owned();
+        let version = match args.get(2) {
+            Some(KValue::Str(version)) => Some(version.to_string()),
+            Some(KValue::Null) => None,
+            _ => {
+                return runtime_error!(
+                    "the version that was read was expected, or null for a new file"
+                );
+            }
+        };
+        charge(content.len() / 16)?;
+        shared.borrow_mut().ask(Wish::Write {
+            path,
+            text: content,
+            version,
+        })?;
+        Ok(KValue::Null)
+    });
+    let shared = world.clone();
+    docs.add_fn("list", move |ctx| {
+        let folder = text(ctx.args(), 0, "the path of a folder")?.to_owned();
+        shared.borrow_mut().ask(Wish::List { folder })?;
+        Ok(KValue::Null)
+    });
+    prelude.insert("docs", docs);
+
+    let asks = KMap::with_type("asks");
+    let shared = world.clone();
+    asks.add_fn("has", move |ctx| {
+        let name = text(ctx.args(), 0, "what app.toml asks for")?;
+        Ok(shared.borrow().outside.allowed.contains(name).into())
+    });
+    prelude.insert("asks", asks);
 
     let blocks = KMap::with_type("blocks");
     let shared = world.clone();

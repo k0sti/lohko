@@ -1,0 +1,92 @@
+// Opens an app of a space in a frame. For the page around it, such as Kota's page of a space, which
+// knows the person and what they may read. The frame has no origin of its own, so it reaches
+// neither that page nor the network's cookies: all goes through the calls below.
+//
+//   const running = await openSpace(frame, {
+//     engine: "https://…/app.html",
+//     files: { list: () => ["app.toml", …], read: (path) => ArrayBuffer },
+//     kits: (ids) => [{ list, read }, …],                    // spaces with a share.toml of that id
+//     allow: (asks, about) => ["Lists"],                     // asks the person: {Lists: true} writes too
+//     docs: { read, write, list },                           // their own files, as told at `errand`
+//     saved: "…",                                            // of an earlier `running.save()`
+//   });
+
+const TEXTS = /^(app\.toml|share\.toml|(data|input|models|nodes|rules|screen|scripts|shapes|sounds|tests)\/.+\.(toml|json|koto))$/;
+const BYTES = /^(sounds\/.+\.(ogg|wav)|screen\/.+\.png)$/;
+// More than an app may have. The engine tells the exact limits.
+const MOST_FILES = 1000, MOST_BYTES = 80 << 20;
+
+async function folder(name, { list, read }) {
+  const paths = (await list()).filter((p) => TEXTS.test(p) || BYTES.test(p));
+  if (paths.length > MOST_FILES) throw new Error(`${name} has ${paths.length} files`);
+  const own = { folder: name, texts: {}, bytes: [] };
+  let all = 0;
+  await Promise.all(paths.map(async (path) => {
+    const bytes = await read(path);
+    all += bytes.byteLength;
+    if (all > MOST_BYTES) throw new Error(`${name} is too large`);
+    if (TEXTS.test(path)) own.texts[path] = new TextDecoder().decode(bytes);
+    else own.bytes.push([path, bytes]);
+  }));
+  return own;
+}
+
+/** The ids in `uses`, without reading all of TOML: the engine does that, and tells what is wrong. */
+export function uses(manifest) {
+  const [, list = ""] = /^\s*uses\s*=\s*\[([^\]]*)\]/m.exec(manifest) ?? [];
+  return [...list.matchAll(/["']([^"']+)["']/g)].map(([, id]) => id);
+}
+
+export async function openSpace(frame, { engine, files, kits, allow, docs, saved }) {
+  const app = await folder("app", files);
+  const ids = uses(app.texts["app.toml"] ?? "");
+  const found = await Promise.all((ids.length ? await kits(ids) : []).map((kit, i) => folder(`kit-${i}`, kit)));
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("allow", "gamepad; autoplay");
+  const { port1: port, port2: other } = new MessageChannel();
+  const waiting = new Map();
+  const next = (t) => new Promise((done) => waiting.set(t, done));
+  const ready = next("ready"), told = Promise.race([next("opened"), next("failed")]);
+  const allowed = new Set();
+  let asks = {};
+
+  // Asked once more here, as the frame is not trusted.
+  async function errand({ do: what, path, folder, text, version }) {
+    const at = path ?? folder;
+    const name = [...allowed].find((n) => at === n || at?.startsWith(`${n}/`));
+    if (!name || at.split("/").some((p) => !p || p.startsWith(".")) || /[\\:]/.test(at)) return { refused: `\`${at}\` is not allowed` };
+    try {
+      // `read` gives {text, version}, both null if it isn't there. `write` gives {version}, and
+      // throws if the file has another version than the one given.
+      if (what === "read") return { read: await docs.read(at) };
+      if (what === "list") return { listed: { names: await docs.list(at) } };
+      if (what === "write" && asks[name]) return { written: await docs.write(at, text, version ?? null) };
+      return { refused: "it is not allowed" };
+    } catch (error) {
+      return { refused: error.message };
+    }
+  }
+  port.onmessage = async ({ data }) => {
+    if (data.t === "wish") port.postMessage({ t: "answer", number: data.number, answer: await errand(data.wish) });
+    else { waiting.get(data.t)?.(data); waiting.delete(data.t); }
+  };
+  await new Promise((done) => { frame.onload = done; frame.src = `${engine}#inside`; });
+  frame.contentWindow.postMessage({ t: "atom" }, "*", [other]);
+  await ready;
+  port.postMessage({ t: "open", app, kits: found, saved, allowed: [] });
+  const result = await told;
+  if (result.t === "failed") throw new Error(result.why);
+  asks = result.asks;
+  const change = (name, yes) => {
+    if (!(name in asks)) return;
+    allowed[yes ? "add" : "delete"](name);
+    port.postMessage({ t: "allow", name, yes });
+  };
+  if (Object.keys(asks).length) for (const name of await allow(asks, result.about)) change(name, true);
+  return {
+    about: result.about,
+    allow: change,
+    save: async () => { const save = next("saved"); port.postMessage({ t: "save" }); return (await save).save; },
+    close: async () => { const closed = next("closed"); port.postMessage({ t: "close" }); await closed; port.close(); frame.src = "about:blank"; },
+  };
+}

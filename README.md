@@ -103,6 +103,14 @@ is a host that plays along.
 joints, a sun and a moon, `app/tests/apps/plaza` is for several people,
 `app/tests/apps/range` has cameras and rays, `app/tests/apps/road` has a car, and `app/tests/apps/menu` is only a 2D tree.
 
+An app reaches none of the person's own files unless `[asks]` in its app.toml names a folder and
+the person allows it. `just open app/tests/apps/checklist --docs ~/Documents --allow Lists` does so,
+and the page has a button for it. `app/src/outside.rs` has what scripts can ask of the world
+outside, and `app/src/docs.rs` does it on a disk.
+
+Another page can open an app in a frame, as Kota could for a space with app.toml: `web/space.js`
+gives it the files, and `just build-space` collects what is needed.
+
 An app brings its own tests in `tests/*.koto`, and `just open FOLDER --test` plays them. Real apps
 and the kits that they share are in the space ATOM, in `Apps/`: home ship is one of them, and it
 has the rules of `game/` and `rules/` without their Rust. Drift is another, with cars. `just test-apps` plays the tests of all

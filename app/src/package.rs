@@ -23,6 +23,7 @@ use crate::{
     follow::{self, Sum},
     host::DEEPEST,
     input,
+    outside::is_path,
     sounds::{self, Sounds},
     style::{Pixels, Style},
     tree,
@@ -499,7 +500,7 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
             reader.only(inner, &["read", "write"], "asks.");
             all.reads = reader.texts(inner, "read");
             all.writes = reader.texts(inner, "write");
-            let odd = |path: &String| path.split('/').any(|p| p.is_empty() || p.starts_with('.'));
+            let odd = |path: &String| !is_path(path);
             for path in all.reads.iter().chain(&all.writes).filter(|p| odd(p)) {
                 reader.at(asks, &format!("`{path}` is not the path of a folder"));
             }

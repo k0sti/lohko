@@ -9,6 +9,7 @@ const make = (tag, text = "", ...inner) => {
   return element;
 };
 const STEP = 1000 / 60;
+const inside = parent !== window && location.hash === "#inside";
 const LINES = 200;
 let app, picture, actions = [], timer = 0;
 
@@ -62,7 +63,7 @@ async function crashed(error) {
   await engine();
 }
 
-async function start(files, kits) {
+async function start(files, kits, saved) {
   leave();
   stop();
   $("faults").hidden = $("running").hidden = true;
@@ -73,7 +74,8 @@ async function start(files, kits) {
     sounds.add(folder, path, new Uint8Array(await file.arrayBuffer()));
   }
   try {
-    app = new WebApp(JSON.stringify(files), JSON.stringify(kits), crypto.getRandomValues(new Uint32Array(1))[0], sounds);
+    const texts = [files, kits].map((all) => JSON.stringify(all));
+    app = saved ? WebApp.open(...texts, saved, sounds) : new WebApp(...texts, crypto.getRandomValues(new Uint32Array(1))[0], sounds);
   } catch (error) {
     return error instanceof WebAssembly.RuntimeError ? crashed(error) : faults(error.message);
   }
@@ -81,6 +83,70 @@ async function start(files, kits) {
 }
 
 /** Shows an app that is there now. */
+// The person's own files, for apps that ask for some. A page gets them folder by folder: which one
+// stands for `Lists` is up to the person. In a frame, the page around it has them.
+let own = new Map();
+function asks() {
+  own = new Map();
+  const all = Object.entries(JSON.parse(app.asks()));
+  $("asks").hidden = inside || !all.length;
+  $("asks").querySelector(".row").replaceChildren(...all.map(([name, writes]) => {
+    const words = () => own.has(name) ? `Stop using ${name}` : `Let it ${writes ? "read and write" : "read"} ${name}…`;
+    const element = make("button", words());
+    element.onclick = async () => {
+      const here = app;
+      if (own.has(name)) own.delete(name);
+      else if (!window.showDirectoryPicker) return $("log").append(make("code", "This browser can't let a page use a folder. Chrome and Edge can."));
+      else try {
+        const folder = await showDirectoryPicker({ id: "atom", mode: writes ? "readwrite" : "read" });
+        if (app !== here) return;
+        own.set(name, folder);
+      } catch { return; } // They changed their mind.
+      element.textContent = words();
+      app.allow(name, own.has(name));
+      wake();
+    };
+    return element;
+  }));
+}
+const MOST_TEXT = 1 << 20;
+async function fulfil(wish) {
+  const path = wish.path ?? wish.folder;
+  const [name, folder] = [...own].find(([n]) => path === n || path.startsWith(`${n}/`)) ?? [];
+  if (!folder) return { refused: "it is not allowed any more" };
+  const parts = path.slice(name.length + 1).split("/").filter(Boolean);
+  const last = wish.do === "list" ? undefined : parts.pop();
+  const missing = (e) => { if (e.name === "NotFoundError") return null; throw e; };
+  try {
+    let at = folder;
+    for (const part of parts) at = at && await at.getDirectoryHandle(part, { create: wish.do === "write" }).catch(missing);
+    if (wish.do === "list") {
+      const names = [];
+      if (at) for await (const [n, { kind }] of at.entries()) if (!n.startsWith(".")) names.push(kind === "directory" ? `${n}/` : n);
+      return { listed: { names: names.sort() } };
+    }
+    const file = await (at && await at.getFileHandle(last).catch(missing))?.getFile();
+    if (file?.size > MOST_TEXT) return { refused: `\`${path}\` is too large` };
+    const text = file ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer()) : null;
+    const version = text === null ? null : module.version_of(text);
+    if (wish.do === "read") return { read: { text, version } };
+    if (version !== (wish.version ?? null)) return { refused: `\`${path}\` has changed meanwhile` };
+    const out = await (await at.getFileHandle(last, { create: true })).createWritable();
+    await out.write(wish.text);
+    await out.close();
+    return { written: { version: module.version_of(wish.text) } };
+  } catch (error) {
+    return { refused: `\`${path}\`: ${error.message}` };
+  }
+}
+function errands() {
+  const here = app;
+  for (const [number, wish] of JSON.parse(app.wishes())) {
+    if (around) { around.postMessage({ t: "wish", number, wish }); continue; }
+    fulfil(wish).then((answer) => { if (app === here) { app.answer(number, JSON.stringify(answer)); wake(); } });
+  }
+}
+
 async function opened() {
   const about = JSON.parse(app.about());
   document.title = `${about.name} · ATOM`;
@@ -94,6 +160,7 @@ async function opened() {
   if (about.sounds) await speakers();
   $("log").replaceChildren(...about.notes.map((note) => make("code", note)));
   $("running").hidden = false;
+  asks();
   picture?.clear();
   Object.assign(look, START);
   if (!line) keys = app.sit("keys", "Keyboard");
@@ -339,6 +406,7 @@ function run() {
   } catch (error) {
     return crashed(error);
   }
+  errands();
   rumble();
   listen();
   show(changed);
@@ -504,7 +572,35 @@ function node({ kind, name, properties, blocks, down }) {
   return item;
 }
 
-await engine();
+// In a frame of another page, such as that of a Kota space. It hands over the files of the app and
+// does what the app wants of the person's own: see space.js.
+let around;
+function framed(booted) {
+  document.documentElement.classList.add("inside");
+  addEventListener("message", async ({ source, data, ports: [port] }) => {
+    if (source !== parent || data?.t !== "atom" || around) return;
+    around = port;
+    await booted;
+    port.onmessage = async ({ data }) => {
+      if (data.t === "open") {
+        const all = [data.app, ...data.kits].map((f) => ({ ...f, sounds: f.bytes.map(([path, bytes]) => [path, new Blob([bytes])]) }));
+        await start(all[0], all.slice(1), data.saved);
+        if (app) for (const name of data.allowed) app.allow(name, true);
+        port.postMessage(app ? { t: "opened", about: JSON.parse(app.about()), asks: JSON.parse(app.asks()) } : { t: "failed", why: $("faults").querySelector("ul").innerText });
+      } else if (!app) return;
+      else if (data.t === "answer") app.answer(data.number, JSON.stringify(data.answer));
+      else if (data.t === "allow") app.allow(data.name, data.yes);
+      else if (data.t === "save") return port.postMessage({ t: "saved", save: app.save() });
+      else if (data.t === "close") { stop(); return port.postMessage({ t: "closed" }); }
+      wake();
+    };
+    port.postMessage({ t: "ready" });
+  });
+}
+
+const booted = engine();
+if (inside) framed(booted);
+await booted;
 $("pick").onclick = () => $("folder").click();
 $("folder").onchange = async () => {
   const all = await folders([...$("folder").files]);

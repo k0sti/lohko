@@ -23,8 +23,8 @@ mod native {
     };
 
     use atom_app::{
-        AXES, App, BUTTONS, Clip, Door, Fault, Guest, Hearing, Key, Line, Look, Package, Picture,
-        Point, Session, Shot, open_files, read_link, secret, write_save,
+        AXES, App, BUTTONS, Clip, Docs, Door, Fault, Guest, Hearing, Key, Line, Look, Package,
+        Picture, Point, Session, Shot, open_files, read_link, secret, write_save,
     };
     use atom_demo::gamepads::Gamepads;
     use atom_render::draw::Renderer;
@@ -52,12 +52,14 @@ mod native {
 
     const HELP: &str = "\
 atom-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
+            [--docs FOLDER --allow NAME]
 atom-player --join INVITATION [--name NAME]
             [--fullscreen] [--mute] [--screenshot FILE [--after SECONDS]]
 
 Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
-and whenever the app asks. Drag to look around, and turn the wheel to come closer. F11 fills the
+and whenever the app asks. --docs is where your own files are, and --allow lets the app use a
+folder there that it asks for. Drag to look around, and turn the wheel to come closer. F11 fills the
 screen, F10 turns the sound off and on, and Escape quits. Tab goes to the first button or field on
 the screen, and Escape back from there.";
 
@@ -80,6 +82,8 @@ the screen, and Escape back from there.";
         name: String,
         screenshot: Option<PathBuf>,
         after: f64,
+        docs: Option<PathBuf>,
+        allow: Vec<String>,
     }
 
     fn options() -> Result<Options, String> {
@@ -96,6 +100,8 @@ the screen, and Escape back from there.";
                 "--join" => all.join = Some(value()?),
                 "--name" => all.name = value()?,
                 "--screenshot" => all.screenshot = Some(value()?.into()),
+                "--docs" => all.docs = Some(value()?.into()),
+                "--allow" => all.allow.push(value()?),
                 "--after" => {
                     let text = value()?;
                     all.after = text.parse().map_err(|_| format!("{text}: seconds?"))?;
@@ -130,6 +136,7 @@ the screen, and Escape back from there.";
         };
         let mut way = Way::None;
         let mut title = "ATOM".to_owned();
+        let mut docs = None;
         let mut session = if let Some(link) = &options.join {
             let (address, code) = read_link(link)?;
             way = Way::Line(Line::to(address)?);
@@ -139,7 +146,7 @@ the screen, and Escape back from there.";
             let package = Package::load(files.0.clone(), files.1.clone()).map_err(lines)?;
             package.notes.iter().for_each(|note| eprintln!("{note}"));
             title.clone_from(&package.manifest.name);
-            let app = match options.save.as_ref().filter(|f| f.exists()) {
+            let mut app = match options.save.as_ref().filter(|f| f.exists()) {
                 Some(file) => {
                     let text = fs::read_to_string(file)?;
                     let named = |f| format!("{}: {}", file.display(), lines(f));
@@ -151,6 +158,8 @@ the screen, and Escape back from there.";
                     App::start(package, chance).map_err(lines)?
                 }
             };
+            let names: Vec<&str> = options.allow.iter().map(String::as_str).collect();
+            docs = Docs::for_app(&mut app, options.docs.as_deref(), &names)?;
             if let Some(at) = &options.host {
                 let code = options.invitation.clone().unwrap_or_else(secret);
                 let door = Door::open(at).map_err(|e| format!("{at}: {e}"))?;
@@ -173,6 +182,7 @@ the screen, and Escape back from there.";
             title,
             session,
             way,
+            docs,
             told: false,
             keys,
             pads: BTreeMap::new(),
@@ -263,6 +273,7 @@ the screen, and Escape back from there.";
         options: Options,
         session: Session,
         way: Way,
+        docs: Option<Docs>,
         /// Does the title say which app it is, and are the keys written down?
         told: bool,
         keys: Option<i64>,
@@ -390,6 +401,9 @@ the screen, and Escape back from there.";
             self.tend()?;
             self.tell();
             let wants = self.session.app_mut().is_some_and(|app| {
+                if let Some(docs) = &self.docs {
+                    docs.tend(app);
+                }
                 app.take_log().iter().for_each(|line| eprintln!("{line}"));
                 // Nothing here can shake a gamepad yet.
                 app.take_rumbles();

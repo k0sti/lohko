@@ -7,8 +7,8 @@ use atom_sound::Mixer;
 
 const HELP: &str =
     "atom-app FOLDER [--join PERSON] [--press ACTION] [--steps COUNT] [--chance NUMBER]
-         [--save FILE] [--from FILE] [--listen FILE]
-atom-app FOLDER --host ADDRESS [--invitation TEXT] [--save FILE]
+         [--save FILE] [--from FILE] [--listen FILE] [--docs FOLDER --allow NAME]
+atom-app FOLDER --host ADDRESS [--invitation TEXT] [--save FILE] [--docs FOLDER --allow NAME]
 atom-app FOLDER --test
 
 Opens an app and does what follows, in that order. Then it writes the tree.
@@ -18,6 +18,9 @@ Opens an app and does what follows, in that order. Then it writes the tree.
 
 --host opens the app for people on other machines, as 0.0.0.0:7777, until it is stopped. With
 --save it goes on from that file if it is there, and writes it now and then.
+
+--docs is where your own files are, and --allow lets the app use a folder there that it asks for in
+app.toml. It can be there several times. Without them it reaches none of your files.
 
 --test plays the tests of the app, tests/*.koto.";
 
@@ -64,6 +67,7 @@ fn host(
     code: Option<&String>,
     save: Option<&Path>,
     chance: u64,
+    orders: &[[String; 2]],
 ) -> Result<(), String> {
     use atom_app::{Door, Package, Session, open_files, secret, write_save};
     use std::time::{Duration, Instant};
@@ -80,6 +84,8 @@ fn host(
         }
         None => App::start(package, chance).map_err(lines)?,
     };
+    let mut app = app;
+    let docs = docs(&mut app, orders)?;
     let code = code.cloned().unwrap_or_else(secret);
     let mut session = Session::host(app, files, &code)?;
     let mut door = Door::open(at).map_err(|e| format!("{at}: {e}"))?;
@@ -95,6 +101,9 @@ fn host(
         changed |= session.step();
         door.tend(&mut session);
         let app = session.app_mut().expect("a host has the app");
+        if let Some(docs) = &docs {
+            docs.tend(app);
+        }
         app.take_log().iter().for_each(|line| eprintln!("{line}"));
         let now = Instant::now();
         let due = app.wants_save() || (changed && now - saved > Duration::from_secs(30));
@@ -111,8 +120,24 @@ fn host(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn host(_: &str, _: &str, _: Option<&String>, _: Option<&Path>, _: u64) -> Result<(), String> {
+fn host(
+    _: &str,
+    _: &str,
+    _: Option<&String>,
+    _: Option<&Path>,
+    _: u64,
+    _: &[[String; 2]],
+) -> Result<(), String> {
     Err("a page can't be a host".into())
+}
+
+/// The person's own files, if they let the app have some.
+#[cfg(not(target_arch = "wasm32"))]
+fn docs(app: &mut App, orders: &[[String; 2]]) -> Result<Option<atom_app::Docs>, String> {
+    let all = |key| orders.iter().filter(move |o| o[0] == key).map(|o| &o[1]);
+    let names: Vec<&str> = all("--allow").map(String::as_str).collect();
+    let folder = all("--docs").next().map(Path::new);
+    atom_app::Docs::for_app(app, folder, &names)
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -131,13 +156,20 @@ fn run(args: &[String]) -> Result<(), String> {
             .map_err(|_| format!("{text}: a number?"))
     };
     if let Some(at) = find("--host") {
-        let known = ["--host", "--invitation", "--save", "--chance"];
+        let known = [
+            "--host",
+            "--invitation",
+            "--save",
+            "--chance",
+            "--docs",
+            "--allow",
+        ];
         if orders.iter().any(|o| !known.contains(&o[0].as_str())) {
             return Err(HELP.into());
         }
         let chance = find("--chance").map_or(Ok(1), number)?;
         let (code, save) = (find("--invitation"), find("--save"));
-        return host(folder, at, code, save.map(Path::new), chance as u64);
+        return host(folder, at, code, save.map(Path::new), chance as u64, orders);
     }
     let package = open_folder(Path::new(folder)).map_err(lines)?;
     for note in &package.notes {
@@ -150,9 +182,15 @@ fn run(args: &[String]) -> Result<(), String> {
         let chance = find("--chance").map_or(Ok(1), number)?;
         App::start(package, chance as u64).map_err(lines)?
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let docs = docs(&mut app, orders)?;
     let mut listener = find("--listen").map(|_| (Hearing::default(), Mixer::new(RATE)));
     let mut heard = Vec::new();
     let mut step = |app: &mut App| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(docs) = &docs {
+            docs.tend(app);
+        }
         app.step();
         if let Some((hearing, mixer)) = &mut listener {
             let mut part = [0.0; RATE as usize / 60 * 2];
@@ -181,7 +219,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 }
             }
             "--save" => std::fs::write(value, app.save()).map_err(|e| format!("{value}: {e}"))?,
-            "--chance" | "--from" | "--listen" => {}
+            "--chance" | "--from" | "--listen" | "--docs" | "--allow" => {}
             _ => return Err(HELP.into()),
         }
     }

@@ -1,0 +1,48 @@
+file = 'Lists/checklist.md'
+check = |yes, why| if not yes then throw why
+
+new = |app, title| app.send app.root(), 'new', {title: title}
+
+export test_it_works_without_files = |app|
+  new app, 'Bread'
+  app.wait 1
+  assert_eq app.root().get('left'), 1
+  assert_eq app.doc(file), null
+  check new(app, '') != null, 'an empty one is refused'
+  app.allow 'Pictures'
+  assert_eq app.root().get('note'), 'Not kept in a file'
+
+export test_it_reads_and_writes_and_keeps_what_is_not_its_own = |app|
+  app.doc file, '# Shop\n\n- [ ] Bread\n- [x] Milk\nThanks!\n'
+  app.allow 'Lists'
+  app.wait 0.2
+  assert_eq app.root().get('left'), 1
+  new app, 'Tea'
+  bread = app.root().find('items').down().find(|n| (n.get 'title') == 'Bread')
+  app.send bread, 'turn'
+  app.wait 0.2
+  assert_eq app.doc(file), '# Shop\n\n- [x] Bread\n- [x] Milk\nThanks!\n- [ ] Tea\n'
+
+export test_what_was_there_before_the_file_goes_into_it = |app|
+  new app, 'Bread'
+  app.allow 'Lists'
+  app.wait 0.2
+  assert_eq app.doc(file), '- [ ] Bread\n'
+
+export test_a_change_from_elsewhere_is_never_lost = |app|
+  app.doc file, '- [ ] Bread\n'
+  app.allow 'Lists'
+  app.wait 0.2
+  app.doc file, '- [ ] Bread\n- [ ] Coffee\n'
+  new app, 'Tea'
+  app.wait 0.2
+  check app.doc(file).contains('Coffee'), app.doc(file)
+  assert_eq app.root().get('left'), 2
+
+export test_it_can_be_taken_back = |app|
+  app.allow 'Lists'
+  app.wait 0.2
+  app.allow 'Lists', false
+  new app, 'Tea'
+  app.wait 0.2
+  assert_eq app.doc(file), null
