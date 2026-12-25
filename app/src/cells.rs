@@ -197,7 +197,7 @@ impl State {
     }
 
     /// Whole blocks in a box, each with its number.
-    fn blocks(&self, blocks: &Blocks, bounds: [Corner; 2], f: &mut dyn FnMut(u16, Place)) {
+    pub fn blocks(&self, blocks: &Blocks, bounds: [Corner; 2], f: &mut dyn FnMut(u16, Place)) {
         self.grid.each(bounds, 0, &mut |at, size, number| {
             let Some(level) = blocks.level(number) else {
                 return;

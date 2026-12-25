@@ -37,7 +37,7 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 
 - `Package` is the app and its kits, read and checked. All faults come at once, with file
   and line. A component that is not built yet is a fault. Now there are `node`, `model`,
-  `script` and `input.person`.
+  `script`, `cells`, `body`, `shape`, `joint`, `area` and `input.person`.
 - `App` runs it. An actor handles one message at a time, whole or not at all, and changes
   only its own node and those below it. The order is fixed, time is counted in steps of
   1/60 s, and chance is saved, so every machine gives the same.
@@ -52,6 +52,13 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   `cells` holds them: `me.put`, `me.block`, `me.fill`, `me.paint` and `me.dig`. All blocks
   look at the world as it was, and then change at once. Only those near a change are looked
   at. `app/src/grid.rs` is an octree that changes in place, which the engine's own doesn't.
+- A node with `body` stands, moves by the laws of physics or is driven, and `joint` hangs it on
+  another: hinge, slider, ball, fixed or spring, with limits and motors. Its form comes from
+  its model, its blocks or `shape`, and its weight from their materials. `area` gives gravity,
+  wind or a liquid to a place. `me.push`, `me.kick` and `me.twist` move bodies, and `on_hit`,
+  `on_entered`, `on_left` and `on_broke` tell what happened. `app/src/physics.rs` makes all of
+  it from the tree, with Rapier, and writes places and speeds back. `app/src/seams.rs` lets
+  things slide over blocks without stumbling where two meet.
 - `App::things` lists every stiff piece of the models with its place, and `Picture` draws
   them with `render/`.
 - `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists
@@ -59,8 +66,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
 `just web-app` serves a page that opens folders, and draws their models and their tree.
-There is no window for apps on the desktop yet. `app/tests/apps/turret` has a model with parts, and
-`app/tests/apps/garden` has blocks and rules.
+There is no window for apps on the desktop yet. `app/tests/apps/turret` has a model with parts,
+`app/tests/apps/garden` has blocks and rules, and `app/tests/apps/yard` has bodies and joints.
 
 ## Space
 

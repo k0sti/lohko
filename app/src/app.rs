@@ -21,6 +21,7 @@ use crate::{
     host::{self, Doing, Message, Shared, World},
     models::{Look, Models},
     package::Package,
+    physics::Physics,
     picture::Walls,
     place::Frame,
     tree::{Change, Id, Tree},
@@ -48,6 +49,8 @@ pub struct App {
     players: BTreeSet<Id>,
     /// What is seen of the blocks of nodes. It follows from them.
     pub(crate) walls: Walls,
+    /// Bodies and joints. They follow from the tree too.
+    physics: Physics,
 }
 
 #[derive(Serialize)]
@@ -158,6 +161,7 @@ impl App {
         }
         world.log.append(&mut app.world.borrow_mut().log);
         *app.world.borrow_mut() = world;
+        app.physics.opened = true;
         Ok(app)
     }
 
@@ -185,6 +189,7 @@ impl App {
             steppers: BTreeMap::new(),
             players: BTreeSet::new(),
             walls: Walls::default(),
+            physics: Physics::default(),
         };
         allow(LOADING);
         let mut faults = Vec::new();
@@ -414,7 +419,8 @@ impl App {
         let world = self.world.borrow();
         let still = self.steppers.is_empty() && self.players.is_empty();
         let calm = !world.fields.values().any(Field::awake);
-        !(still && calm && world.queue.is_empty() && world.later.is_empty())
+        let rests = !self.physics.awake(&world.tree);
+        !(still && calm && rests && world.queue.is_empty() && world.later.is_empty())
     }
 
     /// 1/60 s. Gives all that has changed in the tree.
@@ -431,9 +437,17 @@ impl App {
             drop(world);
             spent += self.handle(message);
         }
-        // Now rules change the blocks, and what they tell comes in the next step.
+        // Now rules change the blocks, and then bodies move. What that tells comes in the next step.
         let mark = self.tree().mark();
-        self.world.borrow_mut().rounds();
+        {
+            let world = &mut *self.world.borrow_mut();
+            world.rounds();
+            for message in self.physics.step(world, &self.players) {
+                if world.room() {
+                    world.queue.push_back(message);
+                }
+            }
+        }
         self.settle(mark, 0);
         self.world.borrow_mut().tree.take_changes()
     }
@@ -532,6 +546,7 @@ impl App {
             watches: Vec::new(),
             save: false,
             cells: BTreeMap::new(),
+            pushes: world.pushes.len(),
             refusal: None,
         });
         drop(world);
@@ -563,6 +578,7 @@ impl App {
         };
         world.tree.undo(mark);
         world.touched.clear();
+        world.pushes.truncate(doing.pushes);
         for (id, state) in doing.cells {
             if let Some(field) = world.fields.get_mut(&id) {
                 field.state = state;
@@ -639,7 +655,7 @@ fn plays(world: &World, id: Id) -> bool {
     playing.iter().any(|p| p.goes_on(world.now as i64))
 }
 
-fn from_engine<const N: usize>(to: Id, what: &str, with: [(&str, Value); N]) -> Message {
+pub(crate) fn from_engine<const N: usize>(to: Id, what: &str, with: [(&str, Value); N]) -> Message {
     Message {
         to,
         from: None,

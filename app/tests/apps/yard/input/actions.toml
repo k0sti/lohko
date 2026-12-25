@@ -1,0 +1,19 @@
+[drop]
+hint = "Drop a crate and a ball"
+keys = ["KeyS"]
+
+[aim]
+hint = "Turn the turret"
+keys = ["KeyT"]
+
+[kick]
+hint = "Kick the ball at the door"
+keys = ["KeyK"]
+
+[lift]
+hint = "Lift up or down"
+keys = ["KeyL"]
+
+[hole]
+hint = "Take the floor under the crates away"
+keys = ["KeyH"]

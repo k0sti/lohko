@@ -115,6 +115,7 @@ dependencies = [
  "koto",
  "koto_lexer",
  "libm",
+ "rapier3d",
  "serde",
  "serde_json",
  "toml",

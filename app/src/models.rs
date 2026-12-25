@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 
-use atom_models::{Axis, Hold, Kept, Maker, Mat, Materials, Model, Motion};
+use atom_models::{Axis, Hold, Kept, Maker, Mat, Material, Materials, Model, Motion};
 use glam::{DVec3, Vec3};
 use koto::{
     prelude::*,
@@ -130,6 +130,12 @@ impl Models {
             }
         }
         models
+    }
+
+    /// What a material is, or one that is like water if it has no name.
+    pub fn material(&self, name: Option<&str>) -> Material {
+        let found = name.and_then(|n| self.materials.find(n));
+        found.map_or_else(Material::default, |m| *self.materials.get(m))
     }
 
     pub fn take_log(&self) -> Vec<String> {

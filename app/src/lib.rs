@@ -11,9 +11,12 @@ mod grid;
 mod host;
 mod models;
 mod package;
+mod physics;
 mod picture;
 pub mod place;
+mod seams;
 mod shown;
+mod solids;
 mod tree;
 mod value;
 #[cfg(target_arch = "wasm32")]

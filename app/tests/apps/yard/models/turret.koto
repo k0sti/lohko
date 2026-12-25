@@ -1,0 +1,16 @@
+# Each part has a pivot and becomes a node of its own under the model's node.
+export make = |m|
+  m.rod 'y', (0, 8, 0), 14, 16, 'frame'
+  m.part 'turret', (0, 16, 0), ||
+    m.bevel (0, 16, 0), (24, 12, 24), 3, m.accent
+    m.part 'barrel', (0, 22, 12), ||
+      m.rod 'z', (0, 22, 24), 3, 24, 'steel'
+      m.box (0, 25, 18), (2, 1, 8), 'live'
+      m.socket 'muzzle', (0, 22, 36)
+
+# Movements that the engine plays: a part, what changes, and [seconds, value].
+export clips =
+  recoil:
+    seconds: 0.3
+    barrel:
+      place: [[0, (0, 0, 0)], [0.05, (0, 0, -6)], [0.3, (0, 0, 0)]]

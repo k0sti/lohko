@@ -6,7 +6,7 @@ use glam::{DAffine3, DMat3, DVec3, Mat4, Vec3, vec3};
 
 use crate::{
     material::{Mat, Materials, noise},
-    mesh,
+    mesh::{self, Bulk},
 };
 use atom_render::mesh::Vertex;
 
@@ -98,6 +98,7 @@ pub struct Piece {
     motions: Vec<(Mat4, Motion)>,
     /// Alpha is 0 where it glows.
     pub vertices: Vec<Vertex>,
+    pub bulk: Bulk,
 }
 
 pub struct Model {
@@ -534,7 +535,8 @@ impl Maker {
         let mut pieces = Vec::new();
         let mut voxels = 0;
         for group in self.groups.iter().filter(|g| !g.shapes.is_empty()) {
-            let mut vertices = mesh::build(&group.shapes, &self.materials, &mut voxels)?;
+            let (mut vertices, mut bulk) =
+                mesh::build(&group.shapes, &self.materials, &mut voxels)?;
             let mut motions = Vec::new();
             let mut at = group;
             while at.motion != Motion::Still {
@@ -547,6 +549,7 @@ impl Maker {
                 for v in &mut vertices {
                     v.position = (Vec3::from(v.position) - pivot).to_array();
                 }
+                bulk.centre -= self.parts[group.part].pivot;
             } else {
                 motions[0].0 = Mat4::from_translation(-pivot) * motions[0].0;
             }
@@ -554,6 +557,7 @@ impl Maker {
                 part: group.part,
                 motions,
                 vertices,
+                bulk,
             });
         }
         Ok(Model {
@@ -580,6 +584,8 @@ impl Model {
                 part: piece.part,
                 motions: piece.motions.clone(),
                 vertices,
+                // It is of all sides together.
+                bulk: piece.bulk,
             })
         };
         self.pieces = self.pieces.into_iter().flat_map(split).collect();

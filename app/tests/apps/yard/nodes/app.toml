@@ -1,0 +1,79 @@
+[script]
+file = "scripts/app.koto"
+
+[cells]
+size = 0.5
+rules = []
+
+[input]
+person = 1
+
+[properties]
+hits = 0
+wet = 0
+
+# The turret turns by the motors of its joints.
+[child.turret]
+node.place = [-3, 0.5, -3]
+
+[child.turret.model]
+name = "turret"
+accent = "sensing"
+
+[child.turret.body]
+kind = "fixed"
+
+[child.turret.part.turret]
+body.kind = "moving"
+joint.form = "hinge"
+joint.axis = [0, 1, 0]
+joint.speed = 90
+joint.goal = 0
+
+[child.turret.part.barrel]
+body.kind = "moving"
+joint.form = "hinge"
+joint.axis = [1, 0, 0]
+joint.least = -10
+joint.most = 60
+joint.speed = 45
+joint.goal = 0
+
+[child.door]
+node.place = [3.5, 0.52, -3]
+model.name = "door"
+model.material = "wood"
+body.kind = "moving"
+joint.form = "hinge"
+joint.least = -110
+joint.most = 110
+
+[child.lift]
+node.place = [-3, 0.6, 3]
+model.name = "lift"
+body.kind = "moving"
+joint.form = "slider"
+joint.least = 0
+joint.most = 2
+joint.speed = 1
+joint.goal = 0
+
+# Water in a basin of blocks.
+[child.pond]
+node.place = [3, 0.5, 3]
+shape.form = "box"
+shape.size = [3, 0.9, 3]
+area.liquid = 1000
+script.file = "scripts/pond.koto"
+
+[child.plank]
+node.place = [3, 1.6, 3]
+model.name = "plank"
+model.material = "wood"
+body.kind = "moving"
+
+[child.rock]
+node.place = [3.6, 2.2, 3.6]
+model.name = "ball"
+model.material = "stone"
+body.kind = "moving"

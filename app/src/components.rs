@@ -8,7 +8,14 @@ pub(crate) enum Holds {
     Text,
     Three,
     List,
+    Texts,
     Whole,
+    /// One of these.
+    One(&'static [&'static str]),
+    /// A node, or the name of one.
+    Other,
+    /// One, two or three numbers, each more than 0.
+    Size,
     /// From the first to the second.
     Number(f64, f64),
 }
@@ -42,7 +49,14 @@ const fn property(name: &'static str, holds: Holds, first: fn() -> Option<Value>
     }
 }
 
-static KNOWN: [Property; 17] = [
+/// A property without a first value.
+const fn plain(name: &'static str, holds: Holds) -> Property {
+    property(name, holds, || None)
+}
+
+const FAR: f64 = 1e9;
+
+static KNOWN: [Property; 46] = [
     property("node.name", Holds::Text, || Some("".into())),
     property("node.place", Holds::Three, || Some([0.0; 3].into())),
     property("node.turn", Holds::Three, || Some([0.0; 3].into())),
@@ -81,13 +95,61 @@ static KNOWN: [Property; 17] = [
         who: Who::Files,
         ..property("cells.rules", Holds::List, || None)
     },
+    property("cells.solid", Holds::Flag, || Some(true.into())),
+    plain("body.kind", Holds::One(&["fixed", "moving", "driven"])),
+    plain("body.mass", Holds::Number(1e-6, FAR)),
+    plain("body.friction", Holds::Number(0.0, 10.0)),
+    property("body.bounce", Holds::Number(0.0, 1.0), || Some(0.into())),
+    property("body.drag", Holds::Number(0.0, 1000.0), || Some(0.into())),
+    property("body.turn_drag", Holds::Number(0.0, 1000.0), || {
+        Some(Value::Float(0.1))
+    }),
+    property("body.gravity", Holds::Number(-100.0, 100.0), || {
+        Some(1.into())
+    }),
+    property("body.speed", Holds::Three, || Some([0.0; 3].into())),
+    property("body.spin", Holds::Three, || Some([0.0; 3].into())),
+    plain("body.layer", Holds::Text),
+    plain("body.meets", Holds::Texts),
+    plain(
+        "shape.form",
+        Holds::One(&["model", "cells", "ball", "box", "capsule", "none"]),
+    ),
+    plain("shape.size", Holds::Size),
+    plain(
+        "joint.form",
+        Holds::One(&["hinge", "slider", "ball", "spring", "fixed"]),
+    ),
+    plain("joint.with", Holds::Other),
+    property("joint.axis", Holds::Three, || Some([0.0, 1.0, 0.0].into())),
+    plain("joint.least", Holds::Number(-FAR, FAR)),
+    plain("joint.most", Holds::Number(-FAR, FAR)),
+    plain("joint.speed", Holds::Number(-FAR, FAR)),
+    plain("joint.goal", Holds::Number(-FAR, FAR)),
+    plain("joint.force", Holds::Number(0.0, FAR)),
+    plain("joint.breaks", Holds::Number(0.0, FAR)),
+    // Where it is now, in degrees or metres.
+    Property {
+        who: Who::Engine,
+        ..plain("joint.at", Holds::Number(-FAR, FAR))
+    },
+    // Where the two were from each other when it was made: a place and a turn.
+    Property {
+        who: Who::Engine,
+        ..plain("joint.rest", Holds::List)
+    },
+    // An area that only tells who comes and goes needs nothing else.
+    property("area.on", Holds::Flag, || Some(true.into())),
+    plain("area.gravity", Holds::Three),
+    plain("area.wind", Holds::Three),
+    // Kilograms in a cubic metre: 1000 is water.
+    plain("area.liquid", Holds::Number(0.0, 1e5)),
 ];
 
 /// Those of the specification that nothing acts on yet. An app that needs one can't work.
-const LATER: [&str; 24] = [
-    "area", "bar", "body", "box", "button", "camera", "ear", "field", "follow", "group", "joint",
-    "light", "list", "path", "picture", "reach", "scroll", "shape", "sky", "sound", "terrain",
-    "text", "view", "car",
+const LATER: [&str; 20] = [
+    "bar", "box", "button", "camera", "ear", "field", "follow", "group", "light", "list", "path",
+    "picture", "reach", "scroll", "sky", "sound", "terrain", "text", "view", "car",
 ];
 
 pub(crate) enum Owner {
@@ -114,7 +176,7 @@ pub(crate) fn owner(name: &str) -> Result<Owner, String> {
         return Ok(Owner::Engine(property));
     }
     match name.split_once('.') {
-        Some(("cells", "solid" | "smoothing")) => Err(no_component(name)),
+        Some(("cells", "smoothing")) => Err(no_component(name)),
         Some((component, _)) if is_component(component) => {
             Err(format!("there is no property `{name}`"))
         }
@@ -135,6 +197,23 @@ impl Property {
             Holds::Text => (matches!(value, Value::Text(_)), "text".into()),
             Holds::Three => (value.three().is_some(), "a list of three numbers".into()),
             Holds::List => (matches!(value, Value::List(_)), "a list".into()),
+            Holds::Texts => {
+                let texts = |list: &Vec<Value>| list.iter().all(|v| v.text().is_some());
+                let fits = matches!(value, Value::List(list) if texts(list));
+                (fits, "a list of texts".into())
+            }
+            Holds::One(all) => {
+                let fits = value.text().is_some_and(|t| all.contains(&t));
+                (fits, all.join(", "))
+            }
+            Holds::Other => {
+                let fits = matches!(value, Value::Node(_) | Value::Text(_));
+                (fits, "a node or the name of one".into())
+            }
+            Holds::Size => (
+                sizes(value).is_some(),
+                "a number, or a list of two or three, each more than 0".into(),
+            ),
             Holds::Whole => (matches!(value, Value::Int(_)), "a whole number".into()),
             Holds::Number(least, most) => {
                 let fits = value.number().is_some_and(|n| (least..=most).contains(&n));
@@ -144,10 +223,21 @@ impl Property {
         if fits {
             return Ok(());
         }
-        let got = match value.number() {
-            Some(n) => n.to_string(),
-            None => value.kind().into(),
+        let got = match (value.number(), value.text(), &self.holds) {
+            (Some(n), ..) => n.to_string(),
+            (None, Some(text), Holds::One(_)) => format!("`{text}`"),
+            _ => value.kind().into(),
         };
         Err(format!("`{}` is {expected}, not {got}", self.name))
     }
+}
+
+/// One, two or three sizes, in metres.
+pub(crate) fn sizes(value: &Value) -> Option<Vec<f64>> {
+    let all: Vec<f64> = match value {
+        Value::List(list) => list.iter().map(Value::number).collect::<Option<_>>()?,
+        other => vec![other.number()?],
+    };
+    let fits = (1..=3).contains(&all.len()) && all.iter().all(|n| (1e-3..=1e5).contains(n));
+    fits.then_some(all)
 }

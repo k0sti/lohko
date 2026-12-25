@@ -690,7 +690,18 @@ impl<'a> Reader<'a> {
                     },
                     ("glows", Some(Value::Flag(glows))) => material.glows = glows,
                     ("glows", Some(_)) => self.at(value, "`glows` is true or false"),
-                    // What else a material is, such as its weight, is for others.
+                    ("weight", Some(got)) => match got.number() {
+                        Some(n) if (0.01..=1e5).contains(&n) => material.weight = n as f32,
+                        _ => self.at(
+                            value,
+                            "`weight` is kilograms in a cubic metre, from 0.01 to 100000",
+                        ),
+                    },
+                    ("grip", Some(got)) => match got.number() {
+                        Some(n) if (0.0..=10.0).contains(&n) => material.grip = n as f32,
+                        _ => self.at(value, "`grip` is a number from 0 to 10"),
+                    },
+                    // What else a material is, such as its hardness, is for others.
                     _ => {}
                 }
             }

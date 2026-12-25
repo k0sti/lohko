@@ -35,7 +35,7 @@ impl Pattern {
     ];
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
     pub colour: [u8; 3],
     pub pattern: Pattern,
@@ -43,6 +43,23 @@ pub struct Material {
     pub spread: f32,
     /// It is dark without power.
     pub glows: bool,
+    /// Kilograms in a cubic metre.
+    pub weight: f32,
+    /// How much it holds what slides on it: 0 is ice, 1 is rubber.
+    pub grip: f32,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Self {
+            colour: [0; 3],
+            pattern: Pattern::default(),
+            spread: 0.0,
+            glows: false,
+            weight: 1000.0,
+            grip: 0.6,
+        }
+    }
 }
 
 const SHADES: usize = 4;
@@ -84,6 +101,15 @@ impl Materials {
         glowing
             .into_iter()
             .any(|(m, shades)| m.glows && shades.contains(&colour))
+    }
+
+    pub fn get(&self, m: Mat) -> &Material {
+        &self.all[usize::from(m.0)]
+    }
+
+    /// The material that a shade belongs to.
+    pub(crate) fn of_shade(&self, shade: u16) -> &Material {
+        &self.all[usize::from(shade) / SHADES]
     }
 
     /// The shade at a place, as a number in `shades`.

@@ -1,0 +1,533 @@
+//! What is solid of a node: the shape of its model, its blocks, or a ball, a box or a capsule. And
+//! how heavy that is.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::{DMat3, DQuat, DVec3, Vec3};
+use rapier3d::{
+    math::{IVector, Pose, Rotation, Vector},
+    prelude::*,
+};
+
+use crate::{
+    blocks::Blocks,
+    cells::State,
+    components,
+    grid::Corner,
+    host::World,
+    models::{Made, Models, VOXELS},
+    place::Frame,
+    tree::Id,
+    value::Value,
+};
+
+/// Blocks become solid in cubes of this many voxels, which is the size of the largest block.
+pub(crate) const CHUNK: u8 = 8;
+/// Of one size in such a cube. If there are more, what is all the same counts as larger ones.
+const MOST_CUBES: usize = 40_000;
+
+/// The weight of something and how it is spread, from the place of its body.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Heft {
+    pub weight: f64,
+    centre: DVec3,
+    /// The sum of weight times the products of how far it is from the centre.
+    spread: DMat3,
+}
+
+impl Default for Heft {
+    fn default() -> Self {
+        Self {
+            weight: 0.0,
+            centre: DVec3::ZERO,
+            spread: DMat3::ZERO,
+        }
+    }
+}
+
+fn product(a: DVec3) -> DMat3 {
+    DMat3::from_cols(a * a.x, a * a.y, a * a.z)
+}
+
+impl Heft {
+    pub fn new(weight: f64, squares: DVec3) -> Self {
+        Self {
+            weight,
+            centre: DVec3::ZERO,
+            spread: DMat3::from_diagonal(squares * weight),
+        }
+    }
+
+    fn cuboid(weight: f64, size: DVec3) -> Self {
+        Self::new(weight, size * size / 12.0)
+    }
+
+    fn moved(self, turn: DMat3, by: DVec3) -> Self {
+        Self {
+            weight: self.weight,
+            centre: turn * self.centre + by,
+            spread: turn * self.spread * turn.transpose(),
+        }
+    }
+
+    fn at(self, frame: &Frame) -> Self {
+        self.moved(matrix(frame), frame.at.into())
+    }
+
+    pub fn and(self, other: Self) -> Self {
+        let weight = self.weight + other.weight;
+        if weight <= 0.0 {
+            return self;
+        }
+        let centre = (self.centre * self.weight + other.centre * other.weight) / weight;
+        let from = |one: &Self| one.spread + product(one.centre - centre) * one.weight;
+        Self {
+            weight,
+            centre,
+            spread: from(&self) + from(&other),
+        }
+    }
+
+    /// As Rapier wants it, with another weight if one is given.
+    pub fn properties(&self, weight: Option<f64>) -> MassProperties {
+        let more = weight.map_or(1.0, |w| w / self.weight);
+        let (axes, squares) = principal(self.spread);
+        // Around an axis counts what is far from it along the other two. Nothing is thinner than
+        // a centimetre, or it would spin without end.
+        let weight = self.weight * more;
+        let least = weight * 1e-4;
+        let s = (squares * more).max(DVec3::splat(least));
+        let around = DVec3::new(s.y + s.z, s.z + s.x, s.x + s.y);
+        let turn = DQuat::from_mat3(&axes).normalize().to_array();
+        MassProperties::with_principal_inertia_frame(
+            vector(self.centre),
+            weight as f32,
+            vector(around),
+            Rotation::from_array(turn.map(|v| v as f32)),
+        )
+    }
+}
+
+/// The axes of a symmetric matrix, and its values along them. By Jacobi, with nothing but roots, so
+/// it is the same on every machine.
+fn principal(mut m: DMat3) -> (DMat3, DVec3) {
+    let mut axes = DMat3::IDENTITY;
+    for _ in 0..12 {
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            let off = m.col(q)[p];
+            if off.abs() <= 1e-15 * (m.col(p)[p].abs() + m.col(q)[q].abs()) {
+                continue;
+            }
+            let theta = (m.col(q)[q] - m.col(p)[p]) / (2.0 * off);
+            let sign = if theta < 0.0 { -1.0 } else { 1.0 };
+            let t = sign / (theta.abs() + (theta * theta + 1.0).sqrt());
+            let c = 1.0 / (t * t + 1.0).sqrt();
+            let s = t * c;
+            let mut turn = DMat3::IDENTITY;
+            turn.col_mut(p)[p] = c;
+            turn.col_mut(q)[q] = c;
+            turn.col_mut(q)[p] = s;
+            turn.col_mut(p)[q] = -s;
+            m = turn.transpose() * m * turn;
+            axes *= turn;
+        }
+    }
+    (axes, DVec3::new(m.x_axis.x, m.y_axis.y, m.z_axis.z))
+}
+
+/// Something without hollows, to see how much of it is in a liquid: from the solid's own place.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Lump {
+    pub at: Vec3,
+    pub half: Vec3,
+    /// In cubic metres.
+    pub volume: f32,
+}
+
+pub(crate) struct Solid {
+    pub shape: SharedShape,
+    /// Where it is from the body, without a scale.
+    pub at: Frame,
+    /// From the body too.
+    pub heft: Heft,
+    pub grip: f32,
+    pub lumps: Vec<Lump>,
+}
+
+pub(crate) fn vector(v: impl Into<[f64; 3]>) -> Vector {
+    Vector::from_array(v.into().map(|v| v as f32))
+}
+
+/// Of a turn, by its columns.
+pub(crate) fn matrix(frame: &Frame) -> DMat3 {
+    DMat3::from_cols_array_2d(&frame.turn).transpose()
+}
+
+pub(crate) fn pose(frame: &Frame) -> Pose {
+    let turn = DQuat::from_mat3(&matrix(frame)).normalize().to_array();
+    let turn = Rotation::from_array(turn.map(|v| v as f32));
+    Pose::from_parts(vector(frame.at), turn)
+}
+
+pub(crate) fn frame(pose: &Pose) -> Frame {
+    let turn = DQuat::from_array(pose.rotation.to_array().map(f64::from)).normalize();
+    Frame {
+        at: pose.translation.to_array().map(f64::from),
+        turn: DMat3::from_quat(turn).transpose().to_cols_array_2d(),
+        scale: 1.0,
+    }
+}
+
+/// Eight lumps for what fills about `part` of a box.
+fn lumps(low: Vec3, high: Vec3, volume: f32) -> Vec<Lump> {
+    let half = (high - low) / 4.0;
+    let of = |i: i32| {
+        let side = Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32);
+        Lump {
+            at: low + half * (side * 2.0 + 1.0),
+            half,
+            volume: volume / 8.0,
+        }
+    };
+    (0..8).map(of).collect()
+}
+
+/// The shape that `shape.form` and `shape.size` name, `at` the node.
+pub(crate) fn plain(world: &World, id: Id, form: &str, at: Frame) -> Result<Solid, String> {
+    let size = world.tree.get(id, "shape.size");
+    let size = size.and_then(components::sizes).unwrap_or_default();
+    let s = at.scale;
+    let name = world.tree.get(id, "model.material").and_then(Value::text);
+    let material = world.models.material(name);
+    let weight = f64::from(material.weight);
+    let (shape, heft, middle, half, volume) = match (form, size.as_slice()) {
+        ("ball", [r]) => {
+            let r = r * s;
+            let volume = 4.0 / 3.0 * std::f64::consts::PI * r * r * r;
+            let heft = Heft::new(volume * weight, DVec3::splat(r * r / 5.0));
+            let shape = SharedShape::ball(r as f32);
+            (shape, heft, DVec3::ZERO, DVec3::splat(r), volume)
+        }
+        ("box", [x, y, z]) => {
+            let size = DVec3::new(*x, *y, *z) * s;
+            let volume = size.x * size.y * size.z;
+            let half = size / 2.0;
+            let shape = SharedShape::cuboid(half.x as f32, half.y as f32, half.z as f32);
+            let heft = Heft::cuboid(volume * weight, size);
+            (shape, heft, DVec3::Y * half.y, half, volume)
+        }
+        ("capsule", [r, high]) => {
+            if *high < r * 2.0 {
+                return Err("a capsule is at least as high as it is wide".into());
+            }
+            let (r, long) = (r * s, (high - r * 2.0) * s);
+            let pi = std::f64::consts::PI;
+            let (rod, ends) = (pi * r * r * long, 4.0 / 3.0 * pi * r * r * r);
+            let aside = rod * r * r / 4.0 + ends * r * r / 5.0;
+            // Each end is half a ball, whose middle of weight is 3/8 out.
+            let out = long / 2.0 + r * 3.0 / 8.0;
+            let end = ends * (r * r * (1.0 / 5.0 - 9.0 / 64.0) + out * out);
+            let up = rod * long * long / 12.0 + end;
+            let volume = rod + ends;
+            let squares = DVec3::new(aside, up, aside) / volume;
+            let half = DVec3::new(r, r + long / 2.0, r);
+            let shape = SharedShape::capsule_y((long / 2.0) as f32, r as f32);
+            let heft = Heft::new(volume * weight, squares);
+            (shape, heft, DVec3::Y * half.y, half, volume)
+        }
+        ("ball", _) => return Err("a ball needs `shape.size`, its radius".into()),
+        ("box", _) => return Err("a box needs `shape.size`, three numbers".into()),
+        _ => return Err("a capsule needs `shape.size`: its radius and its height".into()),
+    };
+    let at = Frame {
+        at: (DVec3::from(at.at) + matrix(&at) * middle).to_array(),
+        scale: 1.0,
+        ..at
+    };
+    Ok(Solid {
+        shape,
+        heft: heft.at(&at),
+        at,
+        grip: material.grip,
+        lumps: lumps(-half.as_vec3(), half.as_vec3(), volume as f32),
+    })
+}
+
+/// From the voxels of a model, whose front is +Z, to metres.
+fn out(p: DVec3, scale: f64) -> DVec3 {
+    p * DVec3::new(-1.0, 1.0, -1.0) * scale / VOXELS
+}
+
+/// Every stiff piece of a part of a model. Exact if `exact`, else each a hull.
+pub(crate) fn model(made: &Made, part: usize, at: Frame, grip: f32, exact: bool) -> Vec<Solid> {
+    let mut all = Vec::new();
+    let place = Frame { scale: 1.0, ..at };
+    for piece in made.model.pieces.iter().filter(|p| p.part == part) {
+        // Flames are not solid, and have no pose without power.
+        let Some(own) = piece.pose(0.0, 0.0) else {
+            continue;
+        };
+        let bulk = &piece.bulk;
+        if bulk.weight <= 0.0 {
+            continue;
+        }
+        let own = own.as_dmat4();
+        // To a sixteenth of a voxel, so that corners of neighbouring faces are the same.
+        let point = |v: &[f32; 3]| {
+            let p = own.transform_point3(Vec3::from(*v).as_dvec3());
+            out((p * 16.0).round() / 16.0, at.scale)
+        };
+        let points: Vec<DVec3> = piece.vertices.iter().map(|v| point(&v.position)).collect();
+        let Some(first) = points.first() else {
+            continue;
+        };
+        let low = points.iter().fold(*first, |a, p| a.min(*p));
+        let high = points.iter().fold(*first, |a, p| a.max(*p));
+        let shape = if exact {
+            surface(&points)
+        } else {
+            hull(&points, low, high)
+        };
+        let size = at.scale / VOXELS;
+        let [xx, yy, zz, xy, yz, zx] = bulk.squares;
+        let spread = DMat3::from_cols(
+            DVec3::new(xx, xy, zx),
+            DVec3::new(xy, yy, yz),
+            DVec3::new(zx, yz, zz),
+        );
+        let turn = DMat3::from_diagonal(DVec3::new(-1.0, 1.0, -1.0)) * DMat3::from_mat4(own);
+        let more = at.scale.powi(3);
+        let heft = Heft {
+            weight: bulk.weight * more,
+            centre: DVec3::ZERO,
+            spread: spread * (more * size * size),
+        };
+        let centre = out(own.transform_point3(bulk.centre), at.scale);
+        let volume = (bulk.volume * size.powi(3)) as f32;
+        all.push(Solid {
+            shape,
+            at: place,
+            heft: heft.moved(turn, centre).at(&place),
+            grip,
+            lumps: lumps(low.as_vec3(), high.as_vec3(), volume),
+        });
+    }
+    all
+}
+
+fn surface(points: &[DVec3]) -> SharedShape {
+    let sides = (0..points.len() as u32 / 3).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]);
+    // Without the edges between triangles, things roll as over one surface.
+    let flags = TriMeshFlags::FIX_INTERNAL_EDGES | TriMeshFlags::DELETE_DEGENERATE_TRIANGLES;
+    let all: Vec<Vector> = points.iter().map(|p| vector(*p)).collect();
+    let made = SharedShape::trimesh_with_flags(all.clone(), sides.clone().collect(), flags);
+    // One that is not closed has no inside. Its triangles are solid all the same.
+    made.or_else(|_| SharedShape::trimesh(all, sides.collect()))
+        .unwrap_or_else(|_| SharedShape::ball(0.001))
+}
+
+/// All that is between the points that are farthest out, in many directions.
+fn hull(points: &[DVec3], low: DVec3, high: DVec3) -> SharedShape {
+    let mut far: Vec<DVec3> = Vec::new();
+    for i in 0..125 {
+        let way = [i % 5, i / 5 % 5, i / 25].map(|v| f64::from(v - 2));
+        if way.iter().all(|v| v.abs() < 2.0) {
+            continue;
+        }
+        let way = DVec3::from(way);
+        let mut best = points[0];
+        for p in points {
+            if p.dot(way) > best.dot(way) {
+                best = *p;
+            }
+        }
+        if !far.contains(&best) {
+            far.push(best);
+        }
+    }
+    let corner = |p: &DVec3| (0..3).all(|a| p[a] == low[a] || p[a] == high[a]);
+    let half = ((high - low) / 2.0).max(DVec3::splat(0.001));
+    let whole = far.len() == 8 && far.iter().all(corner);
+    let far: Vec<Vector> = far.iter().map(|p| vector(*p)).collect();
+    if let Some(hull) = (!whole).then(|| SharedShape::convex_hull(&far)).flatten() {
+        return hull;
+    }
+    let middle = Pose::from_translation(vector((low + high) / 2.0));
+    let cuboid = SharedShape::cuboid(half.x as f32, half.y as f32, half.z as f32);
+    SharedShape::compound(vec![(middle, cuboid)])
+}
+
+/// What is solid of the blocks in a box, `at` their node.
+pub(crate) fn blocks(
+    state: &State,
+    (blocks, models): (&Blocks, &Models),
+    bounds: [Corner; 2],
+    at: Frame,
+) -> Vec<Solid> {
+    let mut found: BTreeMap<u16, usize> = BTreeMap::new();
+    // What is around the box too, so that nothing stumbles where two boxes meet.
+    let wide = [
+        bounds[0].map(|v| v.saturating_sub(1)),
+        bounds[1].map(|v| v.saturating_add(1)),
+    ];
+    state.blocks(blocks, wide, &mut |n, _| *found.entry(n).or_default() += 1);
+    // By size, grip and weight.
+    let mut all: BTreeMap<(u8, u32, u32), Vec<Corner>> = BTreeMap::new();
+    let mut around: BTreeMap<u8, BTreeSet<Corner>> = BTreeMap::new();
+    let mut kinds = BTreeMap::new();
+    for (&number, &count) in &found {
+        let Some(shown) = blocks.shown(number).filter(|s| s.solid) else {
+            continue;
+        };
+        let look = shown.model.as_ref().and_then(|l| l.material.as_deref());
+        let material = models.material(shown.material.as_deref().or(look));
+        let level = blocks.level(number).unwrap_or(0);
+        let kind = (material.grip.to_bits(), material.weight.to_bits());
+        kinds.insert(number, (level, kind, count > MOST_CUBES));
+    }
+    let one_size = |(level, _, many): (u8, _, bool), size: u8| {
+        if many {
+            size.clamp(level, CHUNK)
+        } else {
+            level
+        }
+    };
+    state.grid.each(wide, 0, &mut |low, size, number| {
+        let Some(&kind) = kinds.get(&number) else {
+            return;
+        };
+        let level = one_size(kind, size);
+        let cells = crate::grid::cells(low, size.max(level), level, wide);
+        let cells = cells.map(|at| at.map(|v| v >> level));
+        around.entry(level).or_default().extend(cells);
+    });
+    state.grid.each(bounds, 0, &mut |low, size, number| {
+        let Some(&kind) = kinds.get(&number) else {
+            return;
+        };
+        let level = one_size(kind, size);
+        let (_, (grip, weight), _) = kind;
+        let cubes = all.entry((level, grip, weight)).or_default();
+        if size < level {
+            // Its first corner stands for all of it.
+            if crate::grid::corner(low, level) == low {
+                cubes.push(low.map(|v| v >> level));
+            }
+            return;
+        }
+        let cells = crate::grid::cells(low, size, level, bounds);
+        cubes.extend(cells.into_iter().map(|at| at.map(|v| v >> level)));
+    });
+    let place = Frame { scale: 1.0, ..at };
+    let solids = all.into_iter().filter(|(_, cubes)| !cubes.is_empty());
+    solids
+        .map(|((level, grip, weight), cubes)| {
+            let size = f64::from(1u32 << level) / VOXELS * at.scale;
+            let weight = f64::from(f32::from_bits(weight)) * size.powi(3);
+            let (lumps, heft) = heap(&cubes, size, weight);
+            let voxels = |cubes: &mut dyn Iterator<Item = &Corner>| {
+                let cubes: Vec<IVector> = cubes.map(|c| IVector::from_array(*c)).collect();
+                Voxels::new(Vector::splat(size as f32), &cubes)
+            };
+            let own: BTreeSet<Corner> = cubes.iter().copied().collect();
+            let mut shape = voxels(&mut cubes.iter());
+            let mut beside = around[&level]
+                .iter()
+                .filter(|c| !own.contains(*c))
+                .peekable();
+            if beside.peek().is_some() {
+                shape.combine_voxel_states(&mut voxels(&mut beside), IVector::ZERO);
+            }
+            Solid {
+                shape: SharedShape::new(shape),
+                heft: heft.at(&place),
+                at: place,
+                grip: f32::from_bits(grip),
+                lumps,
+            }
+        })
+        .collect()
+}
+
+/// Cubes as at most 64 lumps, and what they weigh together.
+fn heap(cubes: &[Corner], size: f64, weight: f64) -> (Vec<Lump>, Heft) {
+    let low: Corner = std::array::from_fn(|a| cubes.iter().map(|c| c[a]).min().unwrap_or(0));
+    let high: Corner = std::array::from_fn(|a| cubes.iter().map(|c| c[a]).max().unwrap_or(0));
+    let step: Corner = std::array::from_fn(|a| (high[a] - low[a]) / 4 + 1);
+    let mut heaps: BTreeMap<Corner, (usize, DVec3, DVec3)> = BTreeMap::new();
+    for cube in cubes {
+        let key = std::array::from_fn(|a| (cube[a] - low[a]) / step[a]);
+        let at = DVec3::from(cube.map(f64::from)) + 0.5;
+        let (count, first, second) = heaps.entry(key).or_default();
+        *count += 1;
+        *first += at;
+        *second += at * at;
+    }
+    let mut lumps = Vec::new();
+    for (count, first, _) in heaps.values() {
+        let count = *count as f64;
+        lumps.push(Lump {
+            at: (*first / count * size).as_vec3(),
+            half: Vec3::splat((size * libm::cbrt(count) / 2.0) as f32),
+            volume: (count * size.powi(3)) as f32,
+        });
+    }
+    // The products of different axes are needed too, so each cube is added by itself.
+    let n = cubes.len() as f64;
+    let middle = heaps.values().fold(DVec3::ZERO, |a, h| a + h.1) / n;
+    let mut spread = DMat3::from_diagonal(DVec3::splat(n / 12.0));
+    for cube in cubes {
+        spread += product(DVec3::from(cube.map(f64::from)) + 0.5 - middle);
+    }
+    let heft = Heft {
+        weight: weight * n,
+        centre: middle * size,
+        spread: spread * (weight * size * size),
+    };
+    (lumps, heft)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_halves_weigh_as_much_as_the_whole() {
+        let size = DVec3::new(1.0, 2.0, 3.0);
+        let whole = Heft::cuboid(12.0, size);
+        let half = Heft::cuboid(6.0, DVec3::new(1.0, 1.0, 3.0));
+        let at = |y: f64| half.moved(DMat3::IDENTITY, DVec3::Y * y);
+        let both = at(-0.5).and(at(0.5));
+        assert!((both.weight - 12.0).abs() < 1e-12 && both.centre.length() < 1e-12);
+        assert!((both.spread - whole.spread).abs_diff_eq(DMat3::ZERO, 1e-9));
+    }
+
+    #[test]
+    fn a_turned_box_has_the_same_axes() {
+        let turn = DMat3::from_quat(DQuat::from_xyzw(0.1, 0.5, -0.3, 0.8).normalize());
+        let turned = Heft::cuboid(5.0, DVec3::new(1.0, 2.0, 3.0)).moved(turn, DVec3::ONE);
+        let (axes, values) = principal(turned.spread);
+        let back = axes * DMat3::from_diagonal(values) * axes.transpose();
+        assert!(back.abs_diff_eq(turned.spread, 1e-9));
+        let mut got = values.to_array();
+        got.sort_by(f64::total_cmp);
+        for (got, size) in got.iter().zip([1.0, 2.0, 3.0]) {
+            assert!((got - 5.0 * size * size / 12.0).abs() < 1e-9);
+        }
+        assert!((axes.determinant() - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cubes_weigh_as_the_box_that_they_fill() {
+        let mut cubes = Vec::new();
+        for i in 0..4 * 2 * 6 {
+            cubes.push([i % 4, i / 4 % 2, i / 8]);
+        }
+        let (lumps, heft) = heap(&cubes, 0.5, 2.0);
+        let whole = Heft::cuboid(96.0, DVec3::new(2.0, 1.0, 3.0));
+        assert!((heft.spread - whole.spread).abs_diff_eq(DMat3::ZERO, 1e-9));
+        assert!(heft.centre.abs_diff_eq(DVec3::new(1.0, 0.5, 1.5), 1e-12));
+        let volume: f32 = lumps.iter().map(|l| l.volume).sum();
+        assert!((volume - 6.0).abs() < 1e-5);
+    }
+}

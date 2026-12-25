@@ -1,0 +1,6 @@
+[model]
+name = "crate"
+material = "wood"
+
+[body]
+kind = "moving"

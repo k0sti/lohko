@@ -31,9 +31,9 @@ try {
   await page.waitForSelector("html[data-ready]");
 
   const kits = JSON.stringify([folder("kit")]);
-  for (const [name, actions] of [["lamp", ["toggle"]], ["turret", ["aim", "fire", "power"]], ["checklist", ["new"]], ["garden", ["sand", "stone", "wire", "gate"]], ["needs", []]] as const) {
+  for (const [name, actions] of [["lamp", ["toggle"]], ["turret", ["aim", "fire", "power"]], ["checklist", ["new"]], ["garden", ["sand", "stone", "wire", "gate"]], ["yard", ["drop", "aim", "lift", "kick", "hole"]], ["needs", []]] as const) {
     const file = join(tmpdir(), `atom-app-${process.pid}.json`);
-    const orders = ["--chance", "5", "--join", "1", ...actions.flatMap((a) => ["--press", a]), "--steps", "30", "--save", file];
+    const orders = ["--chance", "5", "--join", "1", ...actions.flatMap((a) => ["--press", a]), "--steps", "200", "--save", file];
     const run = Bun.spawnSync([native, join(apps, name), ...orders]);
     if (run.exitCode) throw new Error(run.stderr.toString());
     const expected = await Bun.file(file).text();
@@ -43,7 +43,7 @@ try {
       const a = new WebApp(app, kits, 5);
       a.join(1); a.step();
       for (const action of actions) for (const down of [true, false]) { a.press(1, action, down); a.step(); }
-      for (let i = 0; i < 30; i++) a.step();
+      for (let i = 0; i < 200; i++) a.step();
       return a.save();
     }, [JSON.stringify(folder(name)), kits, actions as readonly string[]] as const);
     check(got === expected, `${name}: the same save in the browser as native`, `\n  ${got}\n  ${expected}`);
@@ -129,11 +129,11 @@ try {
     await page.evaluate(() => new Promise((f) => requestAnimationFrame(() => requestAnimationFrame(f))));
     return (await canvas.screenshot()).toString("base64");
   };
-  const wait = async (name: string) => {
+  const wait = async (name: string, timeout = 5000) => {
     await page.getByRole("button", { name }).click();
     // It was asleep before this, too.
     await page.waitForTimeout(100);
-    await page.getByText("Asleep").waitFor({ timeout: 5000 });
+    await page.getByText("Asleep").waitFor({ timeout });
     return picture();
   };
   await page.setInputFiles("#folder", join(apps, "turret"));
@@ -171,6 +171,17 @@ try {
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-garden-open.png") });
   check(open !== shut && await wait("Open or close the gate") === shut, "the gate opens and closes in the picture");
 
+  // The yard. Things fall, float and hang on joints.
+  await page.setInputFiles("#folder", join(apps, "yard"));
+  await page.getByText("wet: 2").waitFor({ timeout: 10000 });
+  await page.getByText("Asleep").waitFor({ timeout: 20000 });
+  const calm = await picture();
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-yard.png") });
+  check(await wait("Drop a crate and a ball", 20000) !== calm, "a crate and a ball lie in the yard");
+  const up = await wait("Lift up or down", 20000);
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-yard-up.png") });
+  check(await wait("Lift up or down", 20000) !== up, "the lift goes up and down");
+
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
   await canvas.waitFor({ state: "hidden", timeout: 3000 });
@@ -186,7 +197,7 @@ try {
 
   await page.setInputFiles("#folder", apps);
   await page.getByRole("button", { name: "broken" }).waitFor();
-  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "lamp", "needs", "turret"], "a folder of apps lists them");
+  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "lamp", "needs", "turret", "yard"], "a folder of apps lists them");
   await page.getByRole("button", { name: "needs" }).click();
   await page.getByText('greeting: "from the app"').waitFor({ timeout: 3000 });
   check(true, "an app finds its kit in the same folder");

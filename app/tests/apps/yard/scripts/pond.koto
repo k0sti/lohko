@@ -1,0 +1,2 @@
+export on_entered = |me, msg| me.root().send 'splash', {by: 1}
+export on_left = |me, msg| me.root().send 'splash', {by: -1}

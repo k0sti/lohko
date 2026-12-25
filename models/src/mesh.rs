@@ -9,7 +9,7 @@ use atom_render::{
     contour,
     mesh::{Mesh, Vertex, View},
 };
-use glam::{IVec3, Vec3, vec3};
+use glam::{DVec3, IVec3, Vec3, vec3};
 
 use crate::{
     maker::{MOST_WIDE, Mode, Shape},
@@ -28,15 +28,31 @@ enum Cell {
     Cut { away: f32, normal: Vec3, m: u16 },
 }
 
+/// How much there is of a piece, and where. Lengths are voxels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bulk {
+    pub volume: f64,
+    /// In kilograms.
+    pub weight: f64,
+    /// The middle of its weight.
+    pub centre: DVec3,
+    /// Its weight times the squares of how far it is from the centre along x, y and z, and times
+    /// the products xy, yz and zx.
+    pub squares: [f64; 6],
+}
+
+/// How many voxels are a cubic metre.
+const CUBIC_METRE: f64 = 32.0 * 32.0 * 32.0;
+
 /// Adds the number of voxels that are not empty to `voxels`.
 pub(crate) fn build(
     shapes: &[Shape],
     materials: &Materials,
     voxels: &mut usize,
-) -> Result<Vec<Vertex>, String> {
+) -> Result<(Vec<Vertex>, Bulk), String> {
     let adds = || shapes.iter().filter(|s| s.mode == Mode::Add);
     if adds().next().is_none() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Bulk::default()));
     }
     let lo = adds().fold(Vec3::splat(1e9), |a, s| a.min(s.lo)).floor();
     let hi = adds().fold(Vec3::splat(-1e9), |a, s| a.max(s.hi)).ceil();
@@ -76,6 +92,7 @@ pub(crate) fn build(
     }
     let some = grid.cells.iter().filter(|c| !matches!(c, Cell::Empty));
     *voxels += some.count();
+    let bulk = grid.bulk(lo.as_dvec3(), materials);
     let mut tree = Octree::new(Symmetry::None);
     let root = grid.grow(&mut tree, [0; 3], n);
     let view = View {
@@ -93,7 +110,7 @@ pub(crate) fn build(
         let [r, g, b, _] = v.color;
         v.color[3] = if materials.glows([r, g, b]) { 0 } else { 255 };
     }
-    Ok(vertices)
+    Ok((vertices, bulk))
 }
 
 struct Grid {
@@ -104,6 +121,53 @@ struct Grid {
 impl Grid {
     fn place(&self, [x, y, z]: [i32; 3]) -> usize {
         ((z * self.size.y + y) * self.size.x + x) as usize
+    }
+
+    fn bulk(&self, lo: DVec3, materials: &Materials) -> Bulk {
+        let mut bulk = Bulk::default();
+        let (mut first, mut second) = (DVec3::ZERO, [0.0; 6]);
+        for (i, cell) in self.cells.iter().enumerate() {
+            let (part, m) = match cell {
+                Cell::Empty => continue,
+                Cell::Full(m) => (1.0, m),
+                // What a plane at that distance from the middle leaves, near enough.
+                Cell::Cut { away, m, .. } => (f64::from(0.5 - away).clamp(0.0, 1.0), m),
+            };
+            let (i, wide, high) = (i as i32, self.size.x, self.size.y);
+            let at = IVec3::new(i % wide, i / wide % high, i / wide / high);
+            // From the corner of the grid, where the numbers are small.
+            let p = at.as_dvec3() + 0.5;
+            let weight = part * f64::from(materials.of_shade(*m).weight) / CUBIC_METRE;
+            bulk.volume += part;
+            bulk.weight += weight;
+            first += p * weight;
+            let pairs = [
+                p.x * p.x,
+                p.y * p.y,
+                p.z * p.z,
+                p.x * p.y,
+                p.y * p.z,
+                p.z * p.x,
+            ];
+            let own = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0].map(|v| v / 12.0);
+            for (k, sum) in second.iter_mut().enumerate() {
+                *sum += (pairs[k] + own[k]) * weight;
+            }
+        }
+        if bulk.weight > 0.0 {
+            let c = first / bulk.weight;
+            let pairs = [
+                c.x * c.x,
+                c.y * c.y,
+                c.z * c.z,
+                c.x * c.y,
+                c.y * c.z,
+                c.z * c.x,
+            ];
+            bulk.squares = std::array::from_fn(|k| second[k] - pairs[k] * bulk.weight);
+            bulk.centre = c + lo;
+        }
+        bulk
     }
 
     fn grow(&self, tree: &mut Octree, min: [i32; 3], size: i32) -> Link {

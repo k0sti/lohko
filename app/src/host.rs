@@ -23,6 +23,7 @@ use crate::{
     components::{self, Owner, Who},
     models::{Look, Made, Models, VOXELS},
     package::{Kind, Package},
+    physics::{Push, Pushed},
     place::{self, Frame},
     tree::{self, Change, Id, Tree},
     value::Value,
@@ -72,6 +73,12 @@ pub(crate) struct World {
     /// The blocks of nodes with `cells`.
     #[serde(default)]
     pub fields: BTreeMap<Id, Field>,
+    /// What bodies that move weigh, in kilograms.
+    #[serde(default)]
+    pub masses: BTreeMap<Id, f64>,
+    /// What scripts push in this step.
+    #[serde(skip)]
+    pub pushes: Vec<Pushed>,
     /// How much the messages held that waited when this step began.
     #[serde(skip)]
     carried: usize,
@@ -112,6 +119,8 @@ pub(crate) struct Doing {
     pub save: bool,
     /// What the blocks of nodes were before.
     pub cells: BTreeMap<Id, State>,
+    /// How many pushes there were before.
+    pub pushes: usize,
     pub refusal: Option<String>,
 }
 
@@ -263,7 +272,7 @@ impl World {
     }
 
     /// Where the model has a part, and how far clips have moved it.
-    fn posed(&self, id: Id, now: f64) -> Option<(Frame, Offset)> {
+    pub fn posed(&self, id: Id, now: f64) -> Option<(Frame, Offset)> {
         let name = self.tree.get(id, "model.part")?.text()?;
         let up = |id: &Id| self.tree.up(*id);
         let mut above = std::iter::successors(up(&id), up);
@@ -597,6 +606,11 @@ impl Node {
             charge(value.size())?;
             return Ok(to_koto(&self.world, &value));
         }
+        if name == "body.mass"
+            && let Some(mass) = self.world.borrow().masses.get(&self.id)
+        {
+            return Ok((*mass).into());
+        }
         if let Some(other) = args.get(1) {
             return Ok(other.clone());
         }
@@ -835,6 +849,24 @@ impl Node {
         Ok(KValue::Null)
     }
 
+    /// Pushes its body during this step, in newtons as the world sees it.
+    #[koto_method]
+    fn push(&self, args: &[KValue]) -> Koto<KValue> {
+        self.pushes(args, Push::Force)
+    }
+
+    /// Pushes its body at once, in newton seconds.
+    #[koto_method]
+    fn kick(&self, args: &[KValue]) -> Koto<KValue> {
+        self.pushes(args, Push::Kick)
+    }
+
+    /// Turns its body during this step, in newton metres around the axes of the world.
+    #[koto_method]
+    fn twist(&self, args: &[KValue]) -> Koto<KValue> {
+        self.pushes(args, Push::Twist)
+    }
+
     /// Puts a block where a place is, or takes the one there away with `empty`.
     #[koto_method]
     fn put(&self, args: &[KValue]) -> Koto<KValue> {
@@ -950,6 +982,33 @@ impl KotoObject for Node {
 }
 
 impl Node {
+    /// Without a place, a body is pushed in its middle, and through a node below it at that node.
+    fn pushes(&self, args: &[KValue], how: Push) -> Koto<KValue> {
+        let much = match args.first().map(from_koto).transpose()?.as_ref() {
+            Some(value) => value.three(),
+            None => None,
+        };
+        let Some(much) = much else {
+            return runtime_error!("how much was expected, as (0, 100, 0)");
+        };
+        let mut at = match args.get(1) {
+            Some(_) if matches!(how, Push::Twist) => {
+                return runtime_error!("a twist has no place");
+            }
+            Some(at) => Some(place_of(Some(at))?),
+            None => None,
+        };
+        let mut world = self.world.borrow_mut();
+        world.may(self.id)?;
+        let body = world.pushed(self.id)?;
+        world.may(body)?;
+        if body != self.id && at.is_none() {
+            at = Some(world.frame(self.id).at);
+        }
+        world.pushes.push((body, how, much, at));
+        Ok(KValue::Null)
+    }
+
     fn fill_with(&self, args: &[KValue], work: impl Fn(u16) -> Work) -> Koto<KValue> {
         let shape = shape(args)?;
         let block = text(args, 1, "the id of a block")?;

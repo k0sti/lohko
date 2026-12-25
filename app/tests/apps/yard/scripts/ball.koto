@@ -1,0 +1,1 @@
+export on_hit = |me, msg| me.root().send 'bumped', {how_hard: msg.how_hard}

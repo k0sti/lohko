@@ -613,7 +613,7 @@ fn mistakes_are_told() {
     let bare = ("bare", "[node]\nshown = true", "");
     let cases = [
         ("me.get 'script.stp'", "there is no property `script.stp`"),
-        ("me.get 'body.mass', 5", "`body` is not built yet"),
+        ("me.get 'camera.fov', 5", "`camera` is not built yet"),
         ("me.watch 'node.plase'", "there is no property `node.plase`"),
         (
             "me.send 'x', {what: 1}",
