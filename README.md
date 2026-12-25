@@ -117,7 +117,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 
 `just open app/tests/apps/plaza --host 0.0.0.0:7777` opens a shared app and writes an invitation.
 `just play --join INVITATION` goes there, and so does the page. `just play FOLDER --host ADDRESS`
-is a host that plays along.
+is a host that plays along. `app.html#visit=INVITATION`, with the invitation written as
+`encodeURIComponent` gives it, is a page for that one world: it asks for a name and fills the window.
 
 `just play app/tests/apps/yard` opens an app in a window, with keys, gamepads and sound.
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
@@ -167,7 +168,9 @@ EU, so the key must be of a project there. For one in the US, set `address` in b
 and no guest ever gets a key: the host makes each guest a token for the room of voices, and the
 page asks its own server. A recording goes to whoever runs the app, and from there to the service
 in `[hear]`. Everyone in the room of voices gets every voice: how far one is heard is worked out by
-each listener, so distance and `node.for` keep nothing secret. Voices need `just voice`, which builds with WebRTC. Outside a browser
+each listener, so distance and `node.for` keep nothing secret. Voices need `just voice`, which builds with WebRTC.
+In a window the microphone is off until F9 turns it on, and the title tells which. The page of one
+world has a button for it. Outside a browser
 nothing takes the sound of the speakers out of the microphone, so use headphones there.
 `just test-talk` tests all of it in a browser, and with ATOM_LIVEKIT also the voices.
 

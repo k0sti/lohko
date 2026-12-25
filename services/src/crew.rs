@@ -32,6 +32,8 @@ pub struct Crew {
     /// Of this world, so that voices of two never meet.
     room: String,
     voice: Option<Voice>,
+    /// Does the person want to be heard?
+    speaks: bool,
     asked: Option<Instant>,
 }
 
@@ -65,8 +67,19 @@ impl Crew {
             heard: channel(),
             room: format!("atom-{}", secret()),
             voice: None,
+            speaks: false,
             asked: None,
         }
+    }
+
+    /// Lets others hear the person, or no longer. Nobody does until this was called.
+    pub fn speak(&mut self, yes: bool) {
+        self.speaks = yes;
+    }
+
+    /// Does the person want others to hear them, in an app that may have voices?
+    pub fn speaks(&self) -> bool {
+        self.speaks && self.allowed.iter().any(|name| name == "voice")
     }
 
     /// After every step, and before what is new is sent to others.
@@ -157,7 +170,7 @@ impl Crew {
     }
 
     fn enter(&mut self, address: &str, token: &str) {
-        match Voice::enter(&self.title, address, token) {
+        match Voice::enter(address, token) {
             Ok(voice) => self.voice = Some(voice),
             Err(why) => {
                 eprintln!("voice: {why}");
@@ -180,6 +193,7 @@ impl Crew {
 
     fn voices(&mut self, session: &mut Session) {
         if let Some(voice) = &mut self.voice {
+            voice.speak(&self.title, self.speaks);
             let level = voice.level();
             session.loud(level);
             if let Some(app) = session.app_mut() {

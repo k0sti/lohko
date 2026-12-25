@@ -11,6 +11,8 @@ const make = (tag, text = "", ...inner) => {
 const STEP = 1000 / 60;
 const inside = parent !== window && location.hash === "#inside";
 const LINES = 200;
+// A page that is only for one world, whose link holds an invitation. It shows no more than that.
+const visit = new URLSearchParams(location.hash.slice(1)).get("visit");
 let app, picture, actions = [], timer = 0;
 
 /** The engine. After a crash it can't be used again, and a new one is made. */
@@ -89,7 +91,10 @@ let own = new Map();
 function asks() {
   own = new Map();
   const all = Object.entries(JSON.parse(app.asks())), reasons = Object.entries(JSON.parse(app.reasons()) ?? {});
-  $("asks").hidden = inside || !(all.length + reasons.length);
+  // Who comes in has read that they will hear others.
+  $("asks").hidden = inside || !!visit || !(all.length + reasons.length);
+  $("speak").hidden = !(visit && reasons.some(([name]) => name === "voice"));
+  if (visit) for (const [name] of reasons) if (name === "voice") allow(name, true);
   $("why").replaceChildren(...reasons.map(([name, why]) => make("li", why, make("small", ` (${WHAT[name] ?? name})`))));
   $("asks").querySelector(".row").replaceChildren(...reasons.map(([name]) => {
     const element = make("button", `Allow ${name}`);
@@ -245,7 +250,7 @@ function deaf() {
 }
 
 // The voices of others, each from where they stand. The host says where the room is.
-let room, asked = 0;
+let room, asked = 0, speaks = !visit;
 function voices(yes) {
   clearInterval(asked);
   room?.leave();
@@ -262,7 +267,7 @@ async function enter({ address, token }) {
   const own = room = { leave() {
     if (over) return;
     over = true;
-    own.out?.();
+    own.out?.leave();
     own.microphone?.close();
     for (const person of [...there.keys()]) gone(person);
     if (app === here) app.loud(0);
@@ -273,19 +278,34 @@ async function enter({ address, token }) {
     there.delete(person);
     if (app === here) { app.voice(person, undefined); listen(); }
   };
-  try {
-    let level = 0;
-    own.microphone = await microphone((samples) => {
+  // Their microphone is sent only while they want it, and is closed otherwise.
+  let level = 0, turn = 0;
+  own.speak = async () => {
+    const mine = ++turn, late = () => over || mine !== turn;
+    const old = own.microphone;
+    own.microphone = undefined;
+    old?.close();
+    if (old && own.out) await own.out.hush(old.track);
+    if (app === here) { app.loud(level = 0); talk(); }
+    if (!speaks || late()) return;
+    const next = await microphone((samples) => {
       const loud = Math.min(1, Math.hypot(...samples) / Math.sqrt(samples.length) / 0.12);
       level = Math.max(loud, level - samples.length / audio.sampleRate * 2, 0);
-      if (app === here && !over) { app.loud(level); talk(); }
-    }).catch((error) => { $("log").append(make("code", `No microphone: ${error.message}`)); });
+      if (app === here && !late()) { app.loud(level); talk(); }
+    });
     // They may have changed their mind while the browser asked.
-    if (over) return own.microphone?.close();
+    if (late()) return next.close();
+    own.microphone = next;
+    if (own.out) await own.out.speak(next.track);
+  };
+  const silent = (error) => { $("log").append(make("code", `No microphone: ${error.message}`)); };
+  try {
+    if (!visit) await own.speak().catch(silent);
+    if (over) return;
     const { enter } = await import("./pkg/voice.js");
     if (over) return;
     const out = await enter({
-      address, token, microphone: own.microphone?.track, gone, over: own.leave,
+      address, token, gone, over: own.leave,
       came(person, track) {
         gone(person);
         const live = new module.WebLive(audio.sampleRate), stream = new MediaStream([track]);
@@ -297,12 +317,39 @@ async function enter({ address, token }) {
         if (app === here) { app.voice(person, live.copy()); listen(); }
       },
     });
-    if (over) out(); else own.out = out;
+    if (over) return out.leave();
+    own.out = out;
+    if (visit) $("line").textContent = "";
+    if (own.microphone) await out.speak(own.microphone.track);
+    // It was turned on before, and the room is another one now.
+    else if (visit && speaks) await own.speak().catch((error) => { silent(error); mute(); });
   } catch (error) {
     $("log").append(make("code", `No voices: ${error.message}`));
+    if (visit) $("line").textContent = "Voices don't work now. Trying again…";
     own.leave();
   }
 }
+
+/** Turns the microphone on or off, and always shows which. */
+function mute() {
+  speaks = false;
+  const button = $("speak");
+  button.ariaPressed = false;
+  button.textContent = "Microphone is off";
+}
+$("speak").onclick = async () => {
+  if (speaks) { mute(); return room?.speak(); }
+  speaks = true;
+  $("speak").ariaPressed = true;
+  $("speak").textContent = "Microphone is ON";
+  try {
+    await sounding();
+    await room?.speak();
+  } catch (error) {
+    mute();
+    $("line").textContent = `There is no microphone: ${error.message}`;
+  }
+};
 
 async function opened() {
   const about = JSON.parse(app.about());
@@ -319,6 +366,7 @@ async function opened() {
   if (sounds) await speakers();
   $("log").replaceChildren(...about.notes.map((note) => make("code", note)));
   $("running").hidden = false;
+  if (visit) $("join").hidden = true;
   asks();
   picture?.clear();
   Object.assign(look, START);
@@ -368,7 +416,7 @@ function call() {
       return faults(error.message);
     }
     if (!was && app.ready()) {
-      $("line").textContent = "You are in the world of someone else.";
+      $("line").textContent = visit ? "" : "You are in the world of someone else.";
       if (!own.opened) { own.opened = true; await opened(); }
       else {
         // The app may have come anew, and then it knows nothing of this person's choices.
@@ -719,7 +767,7 @@ writing.onkeydown = (e) => { flatKey(e); };
 $("picture").onkeydown = (e) => {
   if (flatKey(e)) return e.stopPropagation();
   const by = { ArrowLeft: [-0.1, 0], ArrowRight: [0.1, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1], "+": [0, 0, 0.9], "-": [0, 0, 1.1] }[e.key];
-  if (!by) return;
+  if (!by || actions.some((action) => action.keys.includes(e.code))) return;
   e.preventDefault();
   e.stopPropagation();
   turn(...by);
@@ -736,7 +784,7 @@ function show(changed = true) {
   $("state").textContent = app.awake() ? "Awake" : "Asleep until something is pressed";
   $("log").append(...app.log().map((line) => make("code", line)));
   while ($("log").childElementCount > LINES) $("log").firstChild.remove();
-  if (changed) $("tree").replaceChildren(node(JSON.parse(app.tree())));
+  if (changed && !visit) $("tree").replaceChildren(node(JSON.parse(app.tree())));
 }
 
 function node({ kind, name, properties, blocks, down }) {
@@ -794,5 +842,11 @@ $("folder").onchange = async () => {
 // For tests: the words of all that can be reached in the 2D tree, and the middle of each.
 window.places = () => JSON.parse(app.places()).map(([words, [x, y, w, h]]) => [words, [x + w / 2, y + h / 2]]);
 const invited = new URLSearchParams(location.hash.slice(1)).get("join");
-if (invited) $("link").value = invited;
+if (invited ?? visit) $("link").value = invited ?? visit;
+if (visit) {
+  document.documentElement.classList.add("visit");
+  $("about").textContent = "You hear the others from where they stand. They hear you only while you have your microphone on, and it is off until you turn it on.";
+  $("join").querySelector("button").textContent = "Come in";
+  $("name").focus();
+}
 document.documentElement.dataset.ready = "";

@@ -38,6 +38,15 @@
   .inside :is(h1, #about, #join, .two, #apps, #pick, #actions, #hearing, #ways) { display: none; }
   .inside .row { margin: 0; } .inside canvas { height: 100vh; margin: 0; border: 0; } .inside #stick { position: fixed; left: 20px; bottom: 20px; margin: 0; }
   #faults { border-left: 5px solid #d9434e; }
+  /* One world and nothing else, over all of the page. */
+  .visit :is(h1, .two, #apps, #pick, #ways, #join label, #link) { display: none; }
+  .visit main { max-width: 34rem; } .visit canvas { position: fixed; inset: 0; width: 100vw; height: 100dvh; margin: 0; border: 0; }
+  .visit #line { position: fixed; z-index: 1; left: 50%; bottom: 12px; translate: -50%; margin: 0; padding: 6px 12px; background: var(--panel); }
+  .visit #running button { background: var(--panel); } .visit #running #speak[aria-pressed="true"] { background: #d9434e; color: #fff; border-color: #fff; } .visit #running #loud[aria-pressed="true"] { background: var(--accent); }
+  .visit #hearing { position: fixed; z-index: 1; right: 12px; top: 12px; margin: 0; }
+  .visit #stick { position: fixed; z-index: 1; left: 20px; bottom: 20px; margin: 0; background: #0003; }
+  .visit #actions { position: fixed; z-index: 1; right: 12px; bottom: 20px; margin: 0; max-width: 45vw; justify-content: flex-end; } .visit #actions small { display: none; }
+  @media (hover: hover) and (pointer: fine) { .visit :is(#stick, #actions) { display: none; } }
 </style>
 <main>
   <h1>ATOM apps</h1>
@@ -50,7 +59,7 @@
   <div id="running" hidden>
     <section id="asks" hidden><h2>It asks for something of yours</h2><p>It works without it, too. What you allow, it can use until you close it.</p><ul id="why"></ul><div class="row"></div></section>
     <div class="row" id="actions"></div>
-    <div class="row" id="hearing" hidden><button id="loud" aria-pressed="true">Sound</button></div>
+    <div class="row" id="hearing" hidden><button id="speak" aria-pressed="false" hidden>Microphone is off</button><button id="loud" aria-pressed="true">Sound</button></div>
     <p id="ways"></p>
     <div id="stage"><canvas id="picture" tabindex="0" role="application" aria-label="Picture of the app. Tab goes to its buttons and fields. Drag or use the arrow keys to look around, and the wheel or plus and minus to come closer." hidden></canvas><textarea id="writing" aria-label="Text of a field in the app" tabindex="-1" autocomplete="off" spellcheck="false"></textarea><p id="said" role="status"></p></div>
     <div id="stick" hidden><i></i></div>

@@ -345,7 +345,7 @@ const MAKING: f64 = 4.0;
 const MOST_VERTICES: usize = 6_000_000;
 /// Milliseconds for each picture, to make land in. A quarter of the time that a picture takes, if
 /// that is more: land would else come very slowly where pictures are slow.
-const BUDGET: [f64; 2] = [12.0, 50.0];
+const BUDGET: [f64; 2] = [12.0, 200.0];
 
 /// Who sees a part of the screen.
 struct Eye {

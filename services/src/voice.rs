@@ -18,8 +18,12 @@ mod not_there {
     pub(crate) enum Voice {}
 
     impl Voice {
-        pub fn enter(_: &str, _: &str, _: &str) -> Result<Self, String> {
+        pub fn enter(_: &str, _: &str) -> Result<Self, String> {
             Err("this program is built without it: --features voice".into())
+        }
+
+        pub fn speak(&mut self, _: &str, _: bool) {
+            match *self {}
         }
 
         pub fn level(&self) -> f64 {
@@ -65,7 +69,7 @@ mod there {
     };
     use tokio::{
         runtime::Runtime,
-        sync::mpsc::{UnboundedReceiver, unbounded_channel},
+        sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
     };
 
     /// WebRTC's own.
@@ -86,7 +90,9 @@ mod there {
         news: mpsc::Receiver<News>,
         level: Arc<AtomicU32>,
         over: Arc<AtomicBool>,
-        _microphone: Microphone,
+        /// Only while the person wants to be heard.
+        microphone: Option<Microphone>,
+        hear: UnboundedSender<Vec<f32>>,
         runtime: Option<Runtime>,
     }
 
@@ -99,7 +105,7 @@ mod there {
     }
 
     impl Voice {
-        pub fn enter(title: &str, address: &str, token: &str) -> Result<Self, String> {
+        pub fn enter(address: &str, token: &str) -> Result<Self, String> {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -108,23 +114,6 @@ mod there {
             let (tell, news) = mpsc::channel();
             let (hear, heard) = unbounded_channel::<Vec<f32>>();
             let level = Arc::new(AtomicU32::new(0));
-            let own = level.clone();
-            let take = move |samples: &[f32]| {
-                // It goes up at once and down slowly, so that it doesn't flicker between words.
-                let now = (loudness(samples) / LOUD).min(1.0);
-                let old = f32::from_bits(own.load(Ordering::Relaxed));
-                let seconds = samples.len() as f32 / RATE as f32;
-                let new = now.max(old - seconds * 2.0).max(0.0);
-                own.store(new.to_bits(), Ordering::Relaxed);
-                _ = hear.send(samples.to_vec());
-            };
-            // Without one, others are heard all the same.
-            let silent = level.clone();
-            let lost = move |why| {
-                silent.store(0, Ordering::Relaxed);
-                eprintln!("voice: {why}");
-            };
-            let microphone = Microphone::open(title, RATE, take, lost);
             let over = Arc::new(AtomicBool::new(false));
             let (address, token, end) = (address.to_owned(), token.to_owned(), over.clone());
             runtime.spawn(async move {
@@ -138,9 +127,39 @@ mod there {
                 news,
                 level,
                 over,
-                _microphone: microphone,
+                microphone: None,
+                hear,
                 runtime: Some(runtime),
             })
+        }
+
+        /// Opens the microphone, or closes it. `title` is what the system shows for it.
+        pub fn speak(&mut self, title: &str, yes: bool) {
+            if yes == self.microphone.is_some() {
+                return;
+            }
+            self.microphone = None;
+            self.level.store(0, Ordering::Relaxed);
+            if !yes {
+                return;
+            }
+            let (own, hear) = (self.level.clone(), self.hear.clone());
+            let take = move |samples: &[f32]| {
+                // It goes up at once and down slowly, so that it doesn't flicker between words.
+                let now = (loudness(samples) / LOUD).min(1.0);
+                let old = f32::from_bits(own.load(Ordering::Relaxed));
+                let seconds = samples.len() as f32 / RATE as f32;
+                let new = now.max(old - seconds * 2.0).max(0.0);
+                own.store(new.to_bits(), Ordering::Relaxed);
+                _ = hear.send(samples.to_vec());
+            };
+            // Without one, others are heard all the same.
+            let silent = self.level.clone();
+            let lost = move |why| {
+                silent.store(0, Ordering::Relaxed);
+                eprintln!("voice: {why}");
+            };
+            self.microphone = Some(Microphone::open(title, RATE, take, lost));
         }
 
         /// How loud the person here speaks, 0 to 1.
@@ -375,5 +394,137 @@ mod tests {
         });
         let loud = loud.await.unwrap();
         assert!(loud > 0.3, "{loud}");
+    }
+
+    /// How loud a tone is in every second sample from `first` on.
+    fn loud(sound: &[f32], first: usize, tone: f32) -> f32 {
+        let [mut a, mut b] = [0.0f32; 2];
+        for (i, v) in sound.iter().skip(first).step_by(2).enumerate() {
+            let at = i as f32 * tone * std::f32::consts::TAU / 48_000.0;
+            a += v * at.cos();
+            b += v * at.sin();
+        }
+        a.hypot(b) * 4.0 / sound.len() as f32
+    }
+
+    /// Someone made up, for worlds that are tried out: it presses keys, sends a tone instead of what
+    /// a microphone hears, and writes where everyone is and how loud each tone is in both ears.
+    /// ATOM_GUEST is an invitation, a name, its tone, the tones to listen for, and keys with seconds,
+    /// with `|` between: `ws://127.0.0.1:7777/#code|Dan|700|400,900|KeyW 2,- 5`.
+    #[test]
+    fn a_guest_made_up() {
+        use atom_app::{Errand, Guest, Hearing, Line, Session, read_link, secret};
+
+        let Ok(text) = std::env::var("ATOM_GUEST") else {
+            eprintln!("ATOM_GUEST is not set: skipped");
+            return;
+        };
+        let parts: Vec<&str> = text.split('|').collect();
+        let [link, name, tone, tones, keys] = parts[..] else {
+            panic!("{text}")
+        };
+        let tone: f32 = tone.parse().unwrap();
+        let tones: Vec<f32> = tones.split(',').map(|t| t.parse().unwrap()).collect();
+        let mut keys = keys.split(',').map(|k| {
+            let (key, seconds) = k.split_once(' ').unwrap();
+            (key, (seconds.parse::<f64>().unwrap() * 60.0) as usize)
+        });
+        let (address, code) = read_link(link).unwrap();
+        let mut line = Line::to(address).unwrap();
+        let mut session = Session::guest(Guest::new(code, name, &secret()));
+        let device = session.sit("keys", "Keyboard").unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (hear, heard) = unbounded_channel();
+        let (tell, news) = mpsc::channel();
+        let mut room = Some((heard, tell));
+        let mut hearing = Hearing::default();
+        let mut mixer = atom_sound::Mixer::new(48_000);
+        let (mut second, mut now) = (Vec::new(), None::<(&str, usize)>);
+        let began = std::time::Instant::now();
+        for step in 0usize.. {
+            let due = std::time::Duration::from_secs_f64(step as f64 / 60.0);
+            std::thread::sleep(due.saturating_sub(began.elapsed()));
+            line.tend(&mut session).unwrap();
+            session.step();
+            // A tone of a second, and then half of one without.
+            let wave = |i: usize| {
+                let at = step * 800 + i;
+                let on = if at % 72_000 < 48_000 { 0.4 } else { 0.0 };
+                (at as f32 * tone * std::f32::consts::TAU / 48_000.0).sin() * on
+            };
+            _ = hear.send((0..800).map(wave).collect());
+            session.loud(if step * 800 % 72_000 < 48_000 {
+                1.0
+            } else {
+                0.0
+            });
+            for errand in session.errands() {
+                if let Errand::Room { address, token } = errand
+                    && let Some((heard, tell)) = room.take()
+                {
+                    println!("{name} goes to the room of voices");
+                    runtime.spawn(async move {
+                        let end = stay(&address, &token, heard, tell).await;
+                        println!("the room of voices has ended: {end:?}");
+                    });
+                }
+            }
+            if room.is_some() && step % 300 == 60 {
+                session.as_guest().unwrap().enter();
+            }
+            if let Some(app) = session.app_mut() {
+                if !app.allows("voice") {
+                    app.allow("voice", true);
+                }
+                for (person, sound) in news.try_iter() {
+                    app.voice(person, sound);
+                }
+                mixer.set(hearing.listen(app, None));
+                let mut part = [0.0; 1600];
+                mixer.fill(&mut part);
+                second.extend(part);
+                // As long as all tones and their silence.
+                if second.len() >= 144_000 {
+                    let tree = app.tree();
+                    let there = tree.ids().filter_map(|id| {
+                        let get = |name| tree.get(id, name).cloned();
+                        let [x, y, z] = get("node.place")?.three()?;
+                        let yaw = get("look.yaw").and_then(|v| v.number()).unwrap_or(0.0);
+                        let called = get("called")?;
+                        let called = called.text()?;
+                        Some(format!("{called} {x:.1} {y:.1} {z:.1} yaw {yaw:.0}"))
+                    });
+                    let there: Vec<String> = there.collect();
+                    let ears = tones.iter().map(|t| {
+                        format!(
+                            "{t}: {:.4} {:.4}",
+                            loud(&second, 0, *t),
+                            loud(&second, 1, *t)
+                        )
+                    });
+                    let ears: Vec<String> = ears.collect();
+                    println!("{name} | {} | {}", there.join("; "), ears.join("; "));
+                    second.clear();
+                }
+                now = match now.take() {
+                    Some((key, 0)) => {
+                        if key != "-" {
+                            session.feel(device, key, 0.0);
+                        }
+                        None
+                    }
+                    Some((key, left)) => Some((key, left - 1)),
+                    None => {
+                        let Some(next) = keys.next() else { break };
+                        // Nothing is pressed for a while.
+                        if next.0 != "-" {
+                            session.feel(device, next.0, 1.0);
+                        }
+                        Some(next)
+                    }
+                };
+            }
+            line.tend(&mut session).unwrap();
+        }
     }
 }
