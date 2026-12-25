@@ -10,7 +10,12 @@ export async function enter({ address, token, microphone, came, gone, over }) {
   });
   room.on(RoomEvent.TrackUnsubscribed, (track, _, person) => gone(Number(person.identity)));
   room.on(RoomEvent.Disconnected, () => over());
-  await room.connect(address, token);
-  if (microphone) await room.localParticipant.publishTrack(microphone, { name: "voice", source: Track.Source.Microphone });
+  try {
+    await room.connect(address, token);
+    if (microphone) await room.localParticipant.publishTrack(microphone, { name: "voice", source: Track.Source.Microphone });
+  } catch (error) {
+    await room.disconnect();
+    throw error;
+  }
   return () => room.disconnect();
 }

@@ -13,7 +13,7 @@ async function start() {
   const settings = process.env.ATOM_HOST ? [process.env.ATOM_HOST] : [];
   const child = Bun.spawn([program, ...settings], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
   const waiting = new Map<number, (line: object) => void>();
-  let number = 0, able: (names: string[]) => void;
+  let number = 0, ended = false, able: (names: string[]) => void;
   const first = new Promise<string[]>((done) => { able = done; });
   (async () => {
     let text = "";
@@ -26,11 +26,13 @@ async function start() {
         waiting.delete(line.number);
       }
     }
+    ended = true;
     able([]);
     for (const done of waiting.values()) done({ answer: { refused: "it has ended" } });
     started = undefined;
   })();
   return { able: await first, ask: (what: object) => new Promise<object>((done) => {
+    if (ended) return done({ answer: { refused: "it has ended" } });
     waiting.set(++number, done);
     child.stdin.write(`${JSON.stringify({ ...what, number })}\n`);
     child.stdin.flush();

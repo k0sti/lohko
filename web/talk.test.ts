@@ -71,6 +71,15 @@ async function open(size = { width: 1280, height: 800 }) {
   await page.addInitScript(() => {
     // A real gamepad on the desk must not play along.
     navigator.getGamepads = () => [];
+    // Which microphones are on, and one that waits for the person's answer.
+    const all = [] as MediaStream[], devices = navigator.mediaDevices, open = devices.getUserMedia.bind(devices);
+    (window as any).microphones = () => all.filter((s) => s.getTracks().some((t) => t.readyState === "live")).length;
+    devices.getUserMedia = async (what) => {
+      await (window as any).question;
+      const stream = await open(what);
+      all.push(stream);
+      return stream;
+    };
     // All that was shown, as a slow page can be looked at too late.
     const seen = (window as any).seen = new Set<string>();
     new MutationObserver(() => document.querySelectorAll("body *").forEach((e) => {
@@ -127,6 +136,22 @@ try {
   // The recording of the microphone starts anew, so it can be asked again.
   check(asked.length >= 2 && asked[0].system.includes("guide robot") && asked[0].messages.at(-1).content.includes?.("pier") !== false, "the model got what was said", JSON.stringify(asked));
   await page.locator("#picture").screenshot({ path: join(import.meta.dir, "../output/app-guide.png") });
+
+  const microphones = (many: number) => page.waitForFunction((many) => (window as any).microphones() === many, many, { timeout: 8000 }).then(() => true, () => false);
+  const speech = page.getByRole("button", { name: "Allow speech" });
+  check(await microphones(0), "the microphone is off when the person has stopped");
+  await talk.click();
+  check(await microphones(1), "it is on while the app listens", await log(page));
+  await speech.click();
+  check(await microphones(0), "it goes off when the person takes it back", await log(page));
+  await speech.click();
+  await page.evaluate(() => { (window as any).question = new Promise((f) => { (window as any).agree = f; }); });
+  await talk.click();
+  await page.waitForTimeout(500);
+  await speech.click();
+  await page.evaluate(() => (window as any).agree());
+  await page.waitForTimeout(1000);
+  check(await microphones(0), "it stays off when the browser's question is answered too late", await log(page));
 
   for (const headers of [{}, { origin: "https://example.com", "sec-fetch-site": "cross-site" }, { origin: "null", "sec-fetch-site": "same-origin" }]) {
     const reply = await fetch(`${server.url}services`, { headers: headers as Record<string, string> });

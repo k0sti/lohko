@@ -120,8 +120,8 @@ function asks() {
   }));
 }
 const WHAT = {
-  voice: "the others hear your microphone, and you hear them",
-  speech: "it listens to your microphone when you talk to it, and speaks",
+  voice: "all who are in the world get what your microphone hears, and you hear them",
+  speech: "it speaks, and listens to your microphone when it asks for that, until you stop. What you say goes to the machine that runs the app, and can go from there to a service that writes it down",
   mind: "what you say or write to it can go to a language model",
 };
 const allowed = new Set();
@@ -130,6 +130,7 @@ function allow(name, yes) {
   allowed[yes ? "add" : "delete"](name);
   app.allow(name, yes);
   if (name === "voice") voices(yes);
+  if (name === "speech" && !yes) deaf();
   wake();
 }
 const MOST_TEXT = 1 << 20;
@@ -219,19 +220,28 @@ function ear(stream, take) {
 async function hear() {
   await sounding();
   const listener = new module.WebListener(audio.sampleRate);
-  let own;
+  let own, quit, over = false;
   try {
     return await new Promise((done, fail) => {
+      hears.add(quit = () => fail(new Error("it is not allowed any more")));
       microphone((samples) => {
-        if (!listener.hear(samples)) return;
+        if (over || !listener.hear(samples)) return;
         const sound = listener.take();
         if (sound) done(sound); else fail(new Error("nothing was said"));
-      }).then((m) => { own = m; }, fail);
+      // The browser may have asked the person for so long that nobody waits any more.
+      }).then((m) => { if (over) m.close(); else own = m; }, fail);
     });
   } finally {
+    over = true;
+    hears.delete(quit);
     own?.close();
     listener.free();
   }
+}
+const hears = new Set();
+/** Stops listening to what someone says. */
+function deaf() {
+  for (const quit of [...hears]) quit();
 }
 
 // The voices of others, each from where they stand. The host says where the room is.
@@ -270,7 +280,10 @@ async function enter({ address, token }) {
       level = Math.max(loud, level - samples.length / audio.sampleRate * 2, 0);
       if (app === here && !over) { app.loud(level); talk(); }
     }).catch((error) => { $("log").append(make("code", `No microphone: ${error.message}`)); });
+    // They may have changed their mind while the browser asked.
+    if (over) return own.microphone?.close();
     const { enter } = await import("./pkg/voice.js");
+    if (over) return;
     const out = await enter({
       address, token, microphone: own.microphone?.track, gone, over: own.leave,
       came(person, track) {
@@ -384,6 +397,7 @@ $("join").onsubmit = (e) => { e.preventDefault(); join($("link").value, $("name"
 
 function stop() {
   voices(false);
+  deaf();
   allowed.clear();
   clearTimeout(timer);
   timer = 0;
