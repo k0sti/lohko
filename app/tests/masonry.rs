@@ -463,3 +463,54 @@ fn a_size_below_the_cells_is_refused() {
     let log = app.take_log().join("\n");
     assert!(log.contains("`size` is smaller than the cells of"), "{log}");
 }
+
+/// Though a whole floor is one cell.
+#[test]
+fn blocks_beside_each_other_look_different() {
+    for id in ["stone", "plate"] {
+        let app = empty(
+            "",
+            &format!("me.fill {{box: (4, 4, 4), at: (0, 0, 0)}}, '{id}'"),
+        );
+        let looks: std::collections::BTreeSet<usize> = app
+            .things(0.0, 0.0)
+            .iter()
+            .map(|t| std::rc::Rc::as_ptr(&t.made).addr())
+            .collect();
+        assert_eq!(looks.len(), 4, "{id}");
+    }
+}
+
+/// `cargo test --release -p atom-app --test masonry -- --ignored --nocapture`
+#[test]
+#[ignore = "it measures"]
+fn how_much_it_takes() {
+    let ms = |from: std::time::Instant| from.elapsed().as_secs_f64() * 1000.0;
+    for wide in [16, 32, 64] {
+        let lines = format!(
+            "me.set 'script.limit', 1000000
+me.fill {{box: ({wide}, 0.5, {wide}), at: (0, 0, 0)}}, 'stone'
+me.fill {{box: ({wide}, 4, 0.5), at: (0, 0.5, 0.25)}}, 'wall'"
+        );
+        let from = std::time::Instant::now();
+        let mut app = empty("", &lines);
+        let opened = ms(from);
+        let from = std::time::Instant::now();
+        let seen = app.things(0.0, 0.0).len();
+        let first = ms(from);
+        let from = std::time::Instant::now();
+        app.things(0.0, 0.0);
+        let again = ms(from);
+        let from = std::time::Instant::now();
+        send(&mut app, "hole", [("at", [0.25, 1.75, 0.25].into())]);
+        let dug = ms(from);
+        let from = std::time::Instant::now();
+        app.things(0.0, 0.0);
+        println!(
+            "{wide} m: opened in {opened:.1} ms, {seen} sides first in {first:.1} ms and then in \
+             {again:.2}, a hole in {dug:.2} ms and seen in {:.1}, {} bytes saved",
+            ms(from),
+            app.save().len()
+        );
+    }
+}

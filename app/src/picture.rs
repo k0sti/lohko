@@ -199,7 +199,6 @@ fn still(world: &World, state: &State) -> Vec<Wall> {
             return;
         }
         let tile = level.min(TILE);
-        let variant = blocks.variant(number);
         let mut look = |seed: u32| {
             let found = made.entry((number, seed)).or_insert_with(|| {
                 let detail = Detail {
@@ -228,7 +227,8 @@ fn still(world: &World, state: &State) -> Vec<Wall> {
                 if all.len() >= MOST_SEEN || state.covers(blocks, (tile, beside)) {
                     continue;
                 }
-                let seed = match variant {
+                // A cell may be many blocks by place, which look different.
+                let seed = match blocks.variant(blocks.seen_at(number, place)) {
                     Some(variant) if level == tile => variant.into(),
                     _ => mix(&place.map(|v| (v >> tile) as u32)) % LOOKS,
                 };
@@ -765,6 +765,7 @@ impl Picture {
     /// too long comes with a later picture, and then this gives true.
     fn refine(&self, world: &World, things: &mut [Thing], eye: DVec3, start: f64) -> bool {
         let mut late = false;
+        let mut found: HashMap<(*const Detail, Finest), Option<Rc<Made>>> = HashMap::new();
         let full = self.library.vertices.len() > MOST_VERTICES;
         for thing in things {
             let Some(detail) = &thing.detail else {
@@ -776,6 +777,12 @@ impl Picture {
                 ..MIDDLE => Finest::Voxel,
                 _ => Finest::Block,
             };
+            let key = |finest| (Rc::as_ptr(detail), finest);
+            if let Some(made) = found.get(&key(finest)) {
+                thing.made = made.clone().unwrap_or_else(|| thing.made.clone());
+                continue;
+            }
+            let wanted = key(finest);
             if finest == Finest::Unit && !world.models.has_cube(detail, finest) {
                 let slow = !self.whole && atom_terrain::now_ms() - start > MAKING;
                 late |= slow && !full;
@@ -783,7 +790,9 @@ impl Picture {
                     finest = Finest::Voxel;
                 }
             }
-            if let Some(made) = world.models.cube(detail, finest) {
+            let made = world.models.cube(detail, finest);
+            found.insert(wanted, made.clone());
+            if let Some(made) = made {
                 thing.made = made;
             }
         }

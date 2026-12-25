@@ -250,19 +250,23 @@ impl Things {
     pub unsafe fn place(&mut self, gl: &glow::Context, things: &[Loose]) {
         self.counts = vec![0; self.ranges.len()];
         self.things_in.clear();
-        let mut numbers: Vec<[f32; NUMBERS]> = Vec::with_capacity(things.len());
-        for (model, count) in self.counts.iter_mut().enumerate() {
-            for thing in things.iter().filter(|t| t.model == model) {
-                let ([a, b, c], [x, y, z, w]) = (thing.middle, thing.turn);
-                let [u, v, t] = thing.size;
-                numbers.push([a, b, c, x, y, z, w, u, v, t, thing.dark]);
-                *count += 1;
-                let (middle, reach) = self.models_in[model];
-                let size = Vec3::from(thing.size);
-                let at = Quat::from_array(thing.turn) * (middle * size);
-                let reach = reach * size.abs().max_element();
-                self.things_in.push((Vec3::from(thing.middle) + at, reach));
-            }
+        // Those of a model come one after the other.
+        let mut order: Vec<&Loose> = things
+            .iter()
+            .filter(|t| t.model < self.ranges.len())
+            .collect();
+        order.sort_by_key(|t| t.model);
+        let mut numbers: Vec<[f32; NUMBERS]> = Vec::with_capacity(order.len());
+        for thing in order {
+            let ([a, b, c], [x, y, z, w]) = (thing.middle, thing.turn);
+            let [u, v, t] = thing.size;
+            numbers.push([a, b, c, x, y, z, w, u, v, t, thing.dark]);
+            self.counts[thing.model] += 1;
+            let (middle, reach) = self.models_in[thing.model];
+            let size = Vec3::from(thing.size);
+            let at = Quat::from_array(thing.turn) * (middle * size);
+            let reach = reach * size.abs().max_element();
+            self.things_in.push((Vec3::from(thing.middle) + at, reach));
         }
         if numbers.is_empty() {
             return;
