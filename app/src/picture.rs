@@ -7,6 +7,8 @@ use std::{
     rc::Rc,
 };
 
+use atom_catalogue::mix;
+use atom_models::detail::Finest;
 use atom_render::{
     draw::{Chunks, Pass, Renderer},
     flat::{Corner, Flat, Pixels, Sheet},
@@ -28,7 +30,7 @@ use crate::{
     clips::{self, Playing},
     grid,
     host::World,
-    models::{Made, VOXELS},
+    models::{Detail, Made, VOXELS},
     place::Frame,
     screen::Screen,
     tree::Id,
@@ -45,6 +47,8 @@ pub struct Thing {
     /// From the voxels of the piece to metres in the world.
     pub pose: DMat4,
     pub power: f32,
+    /// It is a side of a block, which is made finer where one is near.
+    pub(crate) detail: Option<Rc<Detail>>,
 }
 
 fn matrix(frame: &Frame) -> DMat4 {
@@ -92,6 +96,7 @@ impl App {
                         piece: number,
                         pose: at * out_of_voxels() * own.as_dmat4(),
                         power: *power,
+                        detail: None,
                     });
                 }
             }
@@ -107,6 +112,8 @@ impl App {
 const MOST_SEEN: usize = 200_000;
 /// Sides of larger blocks are put together from those of 32 voxels.
 const TILE: u8 = 5;
+/// How many looks there are of a block without variants of its own.
+const LOOKS: u32 = 4;
 
 /// A side of a block, or a piece of its model, from the node with the blocks.
 struct Wall {
@@ -114,6 +121,7 @@ struct Wall {
     piece: usize,
     pose: DMat4,
     power: f32,
+    detail: Option<Rc<Detail>>,
 }
 
 /// What is seen of the blocks of each node, and for which stamp of them.
@@ -166,6 +174,7 @@ impl Walls {
                 piece: wall.piece,
                 pose,
                 power: wall.power,
+                detail: wall.detail.clone(),
             })
         }));
     }
@@ -176,7 +185,8 @@ fn still(world: &World, state: &State) -> Vec<Wall> {
     let (blocks, grid) = (&world.blocks, &state.grid);
     let bounds = grid.bounds();
     let mut all = Vec::new();
-    grid.each(bounds, 0, &mut |at, size, number| {
+    let mut made = HashMap::new();
+    state.leaves(blocks, bounds, &mut |at, size, number| {
         let (Some(shown), Some(level)) = (blocks.shown(number), blocks.level(number)) else {
             return;
         };
@@ -189,9 +199,19 @@ fn still(world: &World, state: &State) -> Vec<Wall> {
             return;
         }
         let tile = level.min(TILE);
-        let material = shown.material.as_deref().unwrap_or_default();
-        let Some(made) = world.models.cube(material, tile) else {
-            return;
+        let variant = blocks.variant(number);
+        let mut look = |seed: u32| {
+            let found = made.entry((number, seed)).or_insert_with(|| {
+                let detail = Detail {
+                    material: shown.material.as_deref()?.into(),
+                    rule: shown.detail.as_deref().map(Rc::from),
+                    level: tile,
+                    seed,
+                };
+                let made = world.models.cube(&detail, Finest::Voxel)?;
+                Some((made, Rc::new(detail)))
+            });
+            found.clone()
         };
         let (wide, step) = (1i32 << size, 1i32 << tile);
         for side in 0..6 {
@@ -205,13 +225,19 @@ fn still(world: &World, state: &State) -> Vec<Wall> {
             for place in grid::cells(at, size, tile, [low, high]) {
                 let mut beside = place;
                 beside[axis] += if up { step } else { -step };
-                let other = grid.get(beside, tile);
-                let hidden = other.and_then(|n| blocks.shown(n));
-                if hidden.is_some_and(|s| s.model.is_none()) || all.len() >= MOST_SEEN {
+                if all.len() >= MOST_SEEN || state.covers(blocks, (tile, beside)) {
                     continue;
                 }
+                let seed = match variant {
+                    Some(variant) if level == tile => variant.into(),
+                    _ => mix(&place.map(|v| (v >> tile) as u32)) % LOOKS,
+                };
+                let Some((made, detail)) = look(seed) else {
+                    return;
+                };
                 all.push(Wall {
-                    made: made.clone(),
+                    made,
+                    detail: Some(detail),
                     piece: side,
                     pose: DMat4::from_translation(cells::floor((tile, place)).into())
                         * DMat4::from_scale(DVec3::splat(1.0 / VOXELS)),
@@ -260,6 +286,7 @@ fn model(
             made: made.clone(),
             piece,
             power: shown.power,
+            detail: None,
         });
     }
 }
@@ -306,6 +333,13 @@ struct Ground {
 
 /// How many times their size away cells of land are cut in smaller ones.
 const DETAIL: f64 = 96.0;
+/// Metres from the eye up to which blocks have all details, and up to which they have voxels.
+const NEAR: f64 = 7.0;
+const MIDDLE: f64 = 40.0;
+/// Milliseconds for each picture, to make details in.
+const MAKING: f64 = 8.0;
+/// No more details are made when the graphics card has so many.
+const MOST_VERTICES: usize = 6_000_000;
 /// Milliseconds for each picture, to make land in. A quarter of the time that a picture takes, if
 /// that is more: land would else come very slowly where pictures are slow.
 const BUDGET: [f64; 2] = [12.0, 50.0];
@@ -446,8 +480,7 @@ impl Picture {
         between: f64,
         seconds: f32,
     ) -> bool {
-        let things = app.things(between, seconds);
-        self.learn(&things);
+        let mut things = app.things(between, seconds);
         let (middle, reach) = *self.around.get_or_insert_with(|| around(&things));
         if things.is_empty() {
             self.around = None;
@@ -499,7 +532,23 @@ impl Picture {
         if self.eyes.len() > 1 || self.eyes[0].part != [0.0, 0.0, 1.0, 1.0] {
             self.renderer.clear(colour.to_array());
         }
+        let start = atom_terrain::now_ms();
+        let mut late = false;
         for eye in &self.eyes {
+            late |= self.refine(&app.world(), &mut things, eye.at(), start);
+        }
+        self.learn(&things);
+        for at in 0..self.eyes.len() {
+            if self.eyes.len() > 1 {
+                self.refine(
+                    &app.world(),
+                    &mut things,
+                    self.eyes[at].at(),
+                    f64::NEG_INFINITY,
+                );
+                self.learn(&things);
+            }
+            let eye = &self.eyes[at];
             // Places are given from near the eye, as they are too coarse from far away.
             let around = match eye.node {
                 Some(_) => eye.at().round(),
@@ -522,7 +571,7 @@ impl Picture {
             self.renderer.draw_at(&pass, part, 1.0);
         }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
-        waits || things.iter().any(moves)
+        waits || late || things.iter().any(moves)
     }
 
     /// Makes the land that the first eye sees. Whether some of it is still to come.
@@ -712,6 +761,35 @@ impl Picture {
         moves
     }
 
+    /// Sides of blocks get their details where the eye is near, and are flat far away. What takes
+    /// too long comes with a later picture, and then this gives true.
+    fn refine(&self, world: &World, things: &mut [Thing], eye: DVec3, start: f64) -> bool {
+        let mut late = false;
+        let full = self.library.vertices.len() > MOST_VERTICES;
+        for thing in things {
+            let Some(detail) = &thing.detail else {
+                continue;
+            };
+            let away = thing.pose.w_axis.truncate().distance(eye);
+            let mut finest = match away {
+                ..NEAR => Finest::Unit,
+                ..MIDDLE => Finest::Voxel,
+                _ => Finest::Block,
+            };
+            if finest == Finest::Unit && !world.models.has_cube(detail, finest) {
+                let slow = !self.whole && atom_terrain::now_ms() - start > MAKING;
+                late |= slow && !full;
+                if slow || full {
+                    finest = Finest::Voxel;
+                }
+            }
+            if let Some(made) = world.models.cube(detail, finest) {
+                thing.made = made;
+            }
+        }
+        late
+    }
+
     /// Pieces that were not seen before go to the graphics card.
     fn learn(&mut self, things: &[Thing]) {
         let known = self.places.len();
@@ -809,6 +887,7 @@ fn alone(made: &Rc<Made>, power: f32, seconds: f32) -> Vec<Thing> {
                 * out_of_voxels()
                 * own,
             power,
+            detail: None,
         })
     };
     pieces.filter_map(thing).collect()

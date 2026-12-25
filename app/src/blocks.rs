@@ -3,9 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use atom_catalogue::{Catalogue, FULL, Kind, Part, SHAPES};
+
 use crate::{
     files::Fault,
-    grid::EMPTY,
+    grid::{self, Corner, EMPTY},
     land::NATURAL,
     models::{Look, Models},
     package::Package,
@@ -19,6 +21,8 @@ const MOST_NUMBERS: usize = 60_000;
 /// 256 voxels.
 const LARGEST: u8 = 8;
 const MOST_RULES: usize = 4096;
+/// Of one kind.
+const MOST_VARIANTS: i64 = 64;
 
 /// A table of a file, or what a script gives instead.
 #[derive(Clone, Debug)]
@@ -100,12 +104,11 @@ fn flag(value: &Value) -> Option<bool> {
 #[derive(Clone, Debug)]
 pub(crate) struct Block {
     pub id: String,
-    /// It is `2^level` voxels wide.
-    pub level: u8,
     /// The kind of the node that it has while it stands.
     pub node: Option<String>,
     tags: Vec<String>,
-    /// What each state can be. The first is how it begins.
+    /// What each state can be. The first is how it begins. If it says so in its file, its size and
+    /// its shape are the first ones, and its variant the last.
     states: Vec<(String, Vec<Value>)>,
     first: u16,
     count: u16,
@@ -116,6 +119,18 @@ pub(crate) struct Block {
 pub(crate) struct Shown {
     /// Its place among the blocks.
     pub block: usize,
+    /// It is `2^level` voxels wide.
+    pub level: u8,
+    /// It is drawn and solid by itself, and not by its parts.
+    pub whole: bool,
+    /// It can be broken into its parts.
+    pub breaks: bool,
+    /// Which variant one sees follows from its place.
+    by_place: bool,
+    /// Nothing can be seen through it.
+    pub dense: bool,
+    /// The rule for its details, if it is not that of the material.
+    pub detail: Option<String>,
     /// Without a model, all of the block is of its material.
     pub model: Option<Look>,
     pub material: Option<String>,
@@ -138,6 +153,22 @@ pub(crate) struct Blocks {
     materials: BTreeMap<(String, u8), u16>,
     /// Does any have a node?
     pub nodes: bool,
+    /// What is made of what. Its kinds are in the order of `all`, and its numbers the same.
+    catalogue: Catalogue,
+    /// The parts that files name, until all kinds are known.
+    named: Vec<Named>,
+    /// Can any be broken?
+    pub breaking: bool,
+}
+
+/// The parts of a block in one of its states.
+#[derive(Clone, Debug)]
+struct Named {
+    row: Row,
+    line: Option<u32>,
+    kind: usize,
+    state: u16,
+    parts: Vec<Value>,
 }
 
 pub(crate) type States = BTreeMap<String, Value>;
@@ -150,6 +181,7 @@ impl Blocks {
             own.add(row, package, &mut found);
             faults.append(&mut found);
         }
+        own.join(faults);
         if package.manifest.has("terrain") {
             for (name, material) in NATURAL.iter().filter(|(name, _)| *name != "water") {
                 own.material(format!("land/{name}"), Some(*material));
@@ -172,8 +204,14 @@ impl Blocks {
     /// Cells of a material in all sizes. Rules and tables can't name them.
     fn material(&mut self, name: String, natural: Option<u16>) {
         for level in 0..=LARGEST {
+            let kind = Kind::new(&format!("#{name}"), vec![level], vec![FULL], 1, 0);
+            if self.catalogue.add(kind).is_none() {
+                return;
+            }
             self.shown.push(Shown {
                 block: self.all.len(),
+                level,
+                whole: true,
                 material: natural.is_none().then(|| name.clone()),
                 power: 1.0,
                 solid: true,
@@ -184,7 +222,6 @@ impl Blocks {
             self.materials.insert((name.clone(), level), first);
             self.all.push(Block {
                 id: format!("#{name}"),
-                level,
                 node: None,
                 tags: Vec::new(),
                 states: Vec::new(),
@@ -224,8 +261,253 @@ impl Blocks {
         if let Some(name) = id.strip_prefix('#') {
             return self.materials.get(&(name.to_owned(), level)).copied();
         }
-        let number = self.number(id, states, 0).ok()?;
+        let block = self.known(id).ok()?;
+        // The file may have got sizes since then, or lost variants.
+        let mut states = states.clone();
+        if block.can("size").is_some() {
+            states.insert("size".into(), Value::Int(1 << level));
+        }
+        if let Some(variant) = states.get("variant")
+            && !block
+                .can("variant")
+                .is_some_and(|all| all.contains(variant))
+        {
+            states.remove("variant");
+        }
+        let number = self.number(id, &states, 0).ok()?;
         (self.level(number) == Some(level)).then_some(number)
+    }
+
+    /// Finds the parts of all kinds, now that each is known.
+    fn join(&mut self, faults: &mut Vec<Fault>) {
+        for named in std::mem::take(&mut self.named) {
+            match self.parts_of(&named) {
+                Ok(parts) => self.catalogue.set_parts(named.kind, named.state, parts),
+                Err(text) => faults.push(named.row.fault(named.line, format!("`parts`: {text}"))),
+            }
+        }
+        for at in 0..self.shown.len() {
+            let number = at as u16 + 1;
+            let breaks = self.catalogue.parts(self.seen_as_first(number)).is_some();
+            let key = self.catalogue.key(number);
+            let by_place = |k: atom_catalogue::Key| {
+                k.variant == 0 && self.catalogue.kinds()[k.kind].variants > 0
+            };
+            self.shown[at].by_place = key.is_some_and(by_place);
+            self.shown[at].breaks = breaks;
+            self.breaking |= breaks;
+        }
+        // The small ones first, as the others are made of them. Then those that can be several.
+        let mut order: Vec<usize> = (0..self.shown.len()).collect();
+        order.sort_by_key(|at| (self.shown[*at].level, self.shown[*at].by_place));
+        for at in order {
+            let (own, number) = (&self.shown[at], at as u16 + 1);
+            self.shown[at].dense = if own.whole {
+                own.model.is_none()
+            } else if own.by_place {
+                let variants = self.catalogue.kinds()[own.block].variants;
+                (1..=u16::from(variants)).all(|v| self.is_dense(number + v))
+            } else {
+                let parts = self.catalogue.parts(number);
+                parts.is_some_and(|all| all.into_iter().all(|n| self.is_dense(n)))
+            };
+        }
+    }
+
+    /// Is nothing seen through it?
+    pub fn is_dense(&self, number: u16) -> bool {
+        self.shown(number).is_some_and(|s| s.dense)
+    }
+
+    /// What is drawn and solid by itself in a block, down to its smallest parts, where they touch a
+    /// box. Blocks by place come as the variant that one sees.
+    pub fn leaves(
+        &self,
+        number: u16,
+        (level, at): (u8, Corner),
+        [low, high]: [Corner; 2],
+        f: &mut dyn FnMut(u16, (u8, Corner)),
+    ) {
+        let size = 1 << level;
+        if (0..3).any(|a| at[a] >= high[a] || at[a] + size <= low[a]) {
+            return;
+        }
+        let number = self.seen_at(number, at);
+        if self.shown(number).is_some_and(|s| s.whole) {
+            return f(number, (level, at));
+        }
+        for (i, part) in self.parts_at(number, at).into_iter().flatten().enumerate() {
+            if part != EMPTY {
+                let at = grid::octant(at, level - 1, i);
+                self.leaves(part, (level - 1, at), [low, high], f);
+            }
+        }
+    }
+
+    /// The part of a block that has a cell in it: the largest that is `whole`, or the one of that
+    /// level. `EMPTY` where nothing is.
+    pub fn part_with(
+        &self,
+        mut number: u16,
+        (mut level, mut at): (u8, Corner),
+        cell: (u8, Corner),
+    ) -> u16 {
+        while level > cell.0 && self.shown(number).is_some_and(|s| !s.whole) {
+            level -= 1;
+            let i = (0..3).fold(0, |i, a| i | ((cell.1[a] >> level & 1) as usize) << a);
+            let Some(parts) = self.parts_at(number, at) else {
+                return EMPTY;
+            };
+            (number, at) = (parts[i], grid::octant(at, level, i));
+        }
+        self.seen_at(number, at)
+    }
+
+    /// The first variant of a block by place.
+    fn seen_as_first(&self, number: u16) -> u16 {
+        match self.catalogue.key(number) {
+            Some(key) if key.variant == 0 && self.catalogue.kinds()[key.kind].variants > 0 => {
+                number + 1
+            }
+            _ => number,
+        }
+    }
+
+    fn parts_of(&self, named: &Named) -> Result<atom_catalogue::Parts, String> {
+        let half = self.catalogue.kinds()[named.kind].levels[0]
+            .checked_sub(1)
+            .ok_or("a block of one voxel has none")?;
+        let one = |value: &Value| {
+            let (id, states) = match value {
+                Value::Text(id) => (id.as_str(), States::new()),
+                Value::Map(map) => {
+                    let mut states = map.clone();
+                    match states.remove("is") {
+                        Some(Value::Text(id)) => return self.part(&id, &states, half),
+                        _ => return Err("needs `is`, as { is = \"stone\", mossy = true }".into()),
+                    }
+                }
+                _ => return Err("each one is an id, an id with states, or a list of them".into()),
+            };
+            self.part(id, &states, half)
+        };
+        let list = named.parts.iter().map(|value| match value {
+            Value::List(list) if !list.is_empty() => list.iter().map(one).collect(),
+            value => Ok(vec![one(value)?]),
+        });
+        let list: Vec<Vec<Part>> = list.collect::<Result<_, String>>()?;
+        list.try_into()
+            .map_err(|_| "there are eight of them".into())
+    }
+
+    fn part(&self, id: &str, states: &States, half: u8) -> Result<Part, String> {
+        if id == "empty" {
+            return Ok(Part::Empty);
+        }
+        let at = *self
+            .ids
+            .get(id)
+            .ok_or(format!("there is no block `{id}`"))?;
+        let own = ["size", "shape", "variant"];
+        if let Some(name) = own.iter().find(|n| states.contains_key(**n)) {
+            return Err(format!("`{name}` can't be chosen for a part"));
+        }
+        if !self.catalogue.kinds()[at].levels.contains(&half) {
+            let size = 1 << half;
+            return Err(format!(
+                "`{id}` doesn't come in {size} voxels, half of this"
+            ));
+        }
+        let key = self.catalogue.key(self.number(id, states, 0)?);
+        Ok(Part::Of(at, key.map_or(0, |k| k.state)))
+    }
+
+    /// The block that one sees at a place, which is one of the variants if it is by place.
+    pub fn seen_at(&self, number: u16, at: [i32; 3]) -> u16 {
+        match self.shown(number) {
+            Some(shown) if shown.by_place => self.catalogue.shown(number, at),
+            _ => number,
+        }
+    }
+
+    /// The variant of a block. None if its kind has none.
+    pub fn variant(&self, number: u16) -> Option<u8> {
+        let key = self.catalogue.key(number)?;
+        (self.catalogue.kinds()[key.kind].variants > 0).then_some(key.variant)
+    }
+
+    /// What a block at a place is made of, in octant order. None if it can't be broken.
+    pub fn parts_at(&self, number: u16, at: [i32; 3]) -> Option<[u16; 8]> {
+        let breaks = self.shown(number)?.breaks;
+        breaks.then(|| self.catalogue.parts(self.seen_at(number, at)))?
+    }
+
+    pub fn hash(&self, number: u16) -> u64 {
+        self.catalogue.hash(number)
+    }
+
+    /// Is there such a block? A shape needs parts, which the smallest size may not have.
+    fn is(&self, number: u16) -> bool {
+        self.shown(number).is_none_or(|s| s.whole || s.breaks)
+    }
+
+    /// The number of a block that takes the place of an old one. If it is another kind, it keeps
+    /// the size, the shape and the variant that the old one had.
+    pub fn turned(&self, id: &str, states: &States, old: u16) -> Result<u16, String> {
+        let (Some(before), Some(level)) = (self.of(old), self.level(old)) else {
+            if id != "empty"
+                && self.known(id)?.can("size").is_some_and(|all| all.len() > 1)
+                && !states.contains_key("size")
+            {
+                return Err(format!("needs `size`, as `{id}` comes in several"));
+            }
+            return self.number(id, states, old);
+        };
+        if id == "empty" || before.id == id {
+            return self.number(id, states, old);
+        }
+        let new = self.known(id)?;
+        let mut all = states.clone();
+        if new
+            .can("size")
+            .is_some_and(|all| all.contains(&Value::Int(1 << level)))
+        {
+            all.entry("size".into()).or_insert(Value::Int(1 << level));
+        }
+        let had = before.states_of(old);
+        for name in ["variant", "shape"] {
+            let had = had
+                .get(name)
+                .filter(|v| new.can(name).is_some_and(|all| all.contains(v)));
+            if let (Some(had), false) = (had, all.contains_key(name)) {
+                all.insert(name.into(), had.clone());
+                if self.number(id, &all, 0).is_err() {
+                    all.remove(name);
+                }
+            }
+        }
+        self.number(id, &all, old)
+    }
+
+    /// What a block in a painted shape becomes. None if the new kind doesn't come in its size.
+    pub fn painted(&self, new: u16, states: &States, old: u16) -> Option<u16> {
+        let (block, level) = (self.of(new)?, self.level(old)?);
+        if block.can("size").is_none()
+            && block.can("shape").is_none()
+            && block.can("variant").is_none()
+        {
+            return (self.level(new) == Some(level)).then_some(new);
+        }
+        let number = self.turned(&block.id, states, old).ok()?;
+        (self.level(number) == Some(level)).then_some(number)
+    }
+
+    /// The levels of all blocks of the kind of a number.
+    pub fn levels(&self, number: u16) -> &[u8] {
+        match self.shown(number) {
+            Some(shown) => &self.catalogue.kinds()[shown.block].levels,
+            None => &[],
+        }
     }
 
     fn add(&mut self, row: &Row, package: &Package, faults: &mut Vec<Fault>) {
@@ -238,13 +520,46 @@ impl Blocks {
             keys.odd(None, "there are two blocks with this name");
         }
         let size = "a power of two from 1 to 256, in voxels";
-        let level = keys.take("size", size, |v| match v {
+        let expected = format!("{size}, or a list of them");
+        let level = |v: &Value| match v {
             Value::Int(n) => (0..=LARGEST).find(|l| 1i64 << l == *n),
             _ => None,
+        };
+        let sized = matches!(row.keys.get("size"), Some((_, Value::List(_))));
+        let levels = keys.take("size", &expected, |v| match v {
+            Value::List(list) => {
+                let mut all = list.iter().map(level).collect::<Option<Vec<_>>>()?;
+                all.sort_unstable_by(|a, b| b.cmp(a));
+                all.dedup();
+                (all.len() == list.len() && !all.is_empty()).then_some(all)
+            }
+            v => Some(vec![level(v)?]),
         });
         if !row.keys.contains_key("size") {
             keys.odd(None, format!("needs `size`, {size}"));
         }
+        let levels = levels.unwrap_or_else(|| vec![0]);
+        let expected = "a list of some of full, slab and stairs, with full as the first";
+        let shapes = keys.take("shapes", expected, |v| {
+            let mut all = Vec::new();
+            for name in texts(v)? {
+                let found = SHAPES.iter().enumerate().filter(|(_, (shape, _))| {
+                    *shape == name || name == "stairs" && shape.starts_with("stairs-")
+                });
+                let before = all.len();
+                all.extend(found.map(|(at, _)| at as u8));
+                if all.len() == before {
+                    return None;
+                }
+            }
+            let twice = (1..all.len()).any(|i| all[..i].contains(&all[i]));
+            (!twice && all.first() == Some(&FULL)).then_some(all)
+        });
+        let expected = format!("a whole number from 1 to {MOST_VARIANTS}");
+        let variants = keys.take("variants", &expected, |v| match v {
+            Value::Int(n) => (1..=MOST_VARIANTS).contains(n).then_some(*n),
+            _ => None,
+        });
         let node = keys.text("node");
         if let Some(name) = node.as_ref().filter(|n| !package.kinds.contains_key(*n)) {
             let line = row.keys["node"].0;
@@ -266,20 +581,55 @@ impl Blocks {
             };
             map.iter().map(one).collect::<Option<Vec<_>>>()
         });
-        let states = states.unwrap_or_default();
+        let mut states = states.unwrap_or_default();
+        let own: usize = states
+            .iter()
+            .fold(1, |all, (_, values)| all.saturating_mul(values.len()));
+        // What the file gives in the new way counts as states, for rules, scripts and saves.
+        let mut more = Vec::new();
+        if sized {
+            let sizes = levels.iter().map(|l| Value::Int(1 << l)).collect();
+            more.push(("size".to_owned(), sizes));
+        }
+        if let Some(shapes) = &shapes {
+            let names = shapes.iter().map(|s| SHAPES[usize::from(*s)].0.into());
+            more.push(("shape".to_owned(), names.collect()));
+        }
+        let last = variants.map(|n| ("variant".to_owned(), (0..=n).map(Value::Int).collect()));
+        if let Some((name, _)) = states
+            .iter()
+            .find(|(name, _)| more.iter().chain(&last).any(|(other, _)| other == name))
+        {
+            keys.odd(None, format!("`{name}` can't be a state too"));
+        }
+        states.splice(0..0, more);
+        states.extend(last);
         let tags = keys
             .take("tags", "a list of texts", texts)
             .unwrap_or_default();
         let first = self.shown.len() + 1;
         let sizes = states.iter().map(|(_, values)| values.len());
         let count = sizes.fold(1usize, |all, n| all.saturating_mul(n));
-        if first + count > MOST_NUMBERS + 1 {
+        let shapes = shapes.unwrap_or_else(|| vec![FULL]);
+        let kind = Kind::new(
+            &row.name,
+            levels,
+            shapes,
+            own.try_into().unwrap_or(u16::MAX),
+            variants.unwrap_or(0) as u8,
+        );
+        if self.catalogue.kinds().iter().any(|k| k.hash == kind.hash) {
+            keys.odd(None, "its name has the same hash as that of another block");
+        }
+        if first + count > MOST_NUMBERS + 1 || self.catalogue.add(kind).is_none() {
             let text = format!("there can be {MOST_NUMBERS} blocks, each state counted");
-            return keys.odd(None, text);
+            let most = self.all.iter().max_by_key(|b| b.count);
+            let most = most.filter(|b| usize::from(b.count) > count);
+            let (id, count) = most.map_or((&row.name, count), |b| (&b.id, b.count.into()));
+            return keys.odd(None, format!("{text}. `{id}` takes most, {count}"));
         }
         let block = Block {
             id: row.name.clone(),
-            level: level.unwrap_or(0),
             node,
             tags,
             states,
@@ -297,7 +647,7 @@ impl Blocks {
         let row = keys.row;
         let line = row.keys.get("look").and_then(|(line, _)| *line);
         let base = Row {
-            keys: ["model", "material", "accent", "solid"]
+            keys: ["model", "material", "accent", "solid", "parts", "detail"]
                 .iter()
                 .filter_map(|k| Some((k.to_string(), keys.left.remove(k)?.clone())))
                 .collect(),
@@ -334,6 +684,7 @@ impl Blocks {
             }
             parts.push((when, look));
         }
+        let parts_of_look = parts.clone();
         let mut read = Vec::new();
         for (when, part) in &parts {
             let mut keys = Keys::new(part, keys.faults);
@@ -346,7 +697,24 @@ impl Blocks {
                 }),
                 keys.text("clip"),
                 keys.take("solid", "true or false", flag),
+                keys.text("detail"),
+                keys.take("parts", "a list of eight", |v| match v {
+                    Value::List(list) if list.len() == 8 => Some(list.clone()),
+                    _ => None,
+                }),
             );
+            if let Some(name) = &look.6
+                && !package.details.contains_key(name)
+            {
+                keys.odd(
+                    part.keys["detail"].0,
+                    format!("there is no detail `{name}`"),
+                );
+            }
+            if look.7.is_some() && self.catalogue.kinds()[self.all.len()].levels.len() > 1 {
+                let text = "`parts` are for a block with one size: others are made of themselves";
+                keys.odd(part.keys["parts"].0, text);
+            }
             if let Some(name) = look
                 .1
                 .as_ref()
@@ -360,21 +728,27 @@ impl Blocks {
             keys.end();
             read.push((when, look));
         }
-        let mut bare = false;
+        let (mut bare, mut formless, mut both) = (false, false, false);
         for at in 0..block.count {
             let states = block.states_of(block.first + at);
+            let key = self.catalogue.key(block.first + at);
+            let key = key.expect("it was added");
+            let kind = &self.catalogue.kinds()[key.kind];
+            let level = kind.levels[key.size];
+            let mut parts = None;
             let mut shown = Shown {
                 block: self.all.len(),
+                level,
                 power: 1.0,
                 solid: true,
                 ..Shown::default()
             };
             let (mut model, mut accent) = (None, None);
-            for (when, look) in &read {
+            for ((when, look), (_, row)) in read.iter().zip(&parts_of_look) {
                 if when.iter().any(|(k, v)| states.get(k) != Some(v)) {
                     continue;
                 }
-                let (name, material, other, power, clip, solid) = look;
+                let (name, material, other, power, clip, solid, detail, own) = look;
                 for (to, from) in [
                     (&mut model, name),
                     (&mut shown.material, material),
@@ -386,6 +760,12 @@ impl Blocks {
                 }
                 shown.power = power.map_or(shown.power, |p| p as f32);
                 shown.solid = solid.unwrap_or(shown.solid);
+                if detail.is_some() {
+                    shown.detail = detail.clone();
+                }
+                if let Some(own) = own {
+                    parts = Some((own, row.keys["parts"].0));
+                }
                 if clip.is_some() {
                     shown.clip = clip.clone().map(|name| (name, 0.0));
                 }
@@ -395,7 +775,25 @@ impl Blocks {
                 material: shown.material.clone(),
                 accent,
             });
-            bare |= shown.model.is_none() && shown.material.is_none();
+            let full = self.catalogue.is_full(key);
+            let made = parts.is_some() || kind.levels.contains(&level.wrapping_sub(1));
+            bare |= shown.model.is_none() && shown.material.is_none() && parts.is_none();
+            // The smallest size of several needs no shapes, as there it can't be chosen.
+            formless |= !full && !made && kind.levels.len() == 1;
+            both |= shown.model.is_some() && (parts.is_some() || block.count_of_forms() > 1);
+            shown.whole = shown.model.is_some() || shown.material.is_some() && full;
+            if let (Some((parts, line)), 0, 0) = (parts, key.variant, key.shape) {
+                self.named.push(Named {
+                    row: Row {
+                        keys: BTreeMap::new(),
+                        ..keys.row.clone()
+                    },
+                    line,
+                    kind: key.kind,
+                    state: key.state,
+                    parts: parts.clone(),
+                });
+            }
             if shown.model.is_none() && shown.clip.is_some() {
                 keys.odd(line, "a `clip` needs a `model`");
             }
@@ -403,6 +801,13 @@ impl Blocks {
         }
         if bare {
             keys.odd(None, "needs a `material` or a `model`");
+        }
+        if formless {
+            keys.odd(None, "`shapes` need `parts`, or the next smaller size too");
+        }
+        if both {
+            let text = "a block with a `model` has one size and no `parts`, `shapes` or `variants`";
+            keys.odd(None, text);
         }
         keys.end();
     }
@@ -447,7 +852,7 @@ impl Blocks {
     }
 
     pub fn level(&self, number: u16) -> Option<u8> {
-        self.of(number).map(|b| b.level)
+        self.shown(number).map(|s| s.level)
     }
 
     pub fn tagged(&self, tag: &str) -> Vec<&str> {
@@ -482,7 +887,11 @@ impl Blocks {
             let at = values.iter().position(|v| *v == all[name]);
             number = number * values.len() + at.expect("it was checked");
         }
-        Ok(block.first + number as u16)
+        let number = block.first + number as u16;
+        if !self.is(number) {
+            return Err(format!("the smallest `{id}` has no shape but `full`"));
+        }
+        Ok(number)
     }
 
     /// For scripts: the id or the name of the material, and the states.
@@ -531,6 +940,11 @@ impl Blocks {
                         return Err("`empty` and `mixed` have no states".into());
                     };
                     block.check(&states)?;
+                    if block.can("variant").is_some()
+                        && states.get("variant") == Some(&Value::Int(0))
+                    {
+                        return Err("has a `variant` from 1 on".into());
+                    }
                     let fits = |n: &u16| {
                         let own = block.states_of(*n);
                         states.iter().all(|(k, v)| own.get(k) == Some(v))
@@ -554,6 +968,19 @@ impl Block {
             Some(name) => name,
             None => name,
         }
+    }
+
+    /// What a state can be. None if it has no such state.
+    fn can(&self, name: &str) -> Option<&[Value]> {
+        let found = self.states.iter().find(|(n, _)| n == name);
+        found.map(|(_, values)| &values[..])
+    }
+
+    fn count_of_forms(&self) -> usize {
+        let own = ["size", "shape", "variant"].iter();
+        own.filter_map(|name| self.can(name))
+            .map(<[_]>::len)
+            .product()
     }
 
     fn states_of(&self, number: u16) -> States {
@@ -582,10 +1009,10 @@ impl Block {
 
 /// Numbers, as ranges with both ends in them.
 #[derive(Clone, Debug, Default)]
-struct Set(Vec<(u16, u16)>);
+pub(crate) struct Set(Vec<(u16, u16)>);
 
 impl Set {
-    fn has(&self, number: u16) -> bool {
+    pub fn has(&self, number: u16) -> bool {
         self.0.iter().any(|(a, b)| (*a..=*b).contains(&number))
     }
 
@@ -602,6 +1029,19 @@ struct Need {
     least: usize,
     most: usize,
     not: bool,
+    /// How much of a cell must be of the set, from and to, if not all of it. In 512ths.
+    share: Option<[u32; 2]>,
+}
+
+/// How large a cell is, for [`Around::share`].
+pub(crate) const WHOLE: u32 = 512;
+
+/// What a rule can see from the cell that it is about.
+pub(crate) trait Around {
+    /// The number of a cell beside it, or of itself. Blocks by place are the variant that one sees.
+    fn seen(&mut self, by: [i32; 3]) -> u16;
+    /// How much of a cell is of a set, up to [`WHOLE`].
+    fn share(&mut self, by: [i32; 3], set: &Set) -> u32;
 }
 
 #[derive(Clone, Debug)]
@@ -616,6 +1056,8 @@ pub(crate) struct Rule {
     pub tells: Option<String>,
     /// What each number that it is about becomes.
     to: BTreeMap<u16, u16>,
+    /// Which ones it is about, if it names variants: a block by place is one of them or not.
+    own: Option<Set>,
     needs: Vec<Need>,
 }
 
@@ -644,7 +1086,7 @@ fn places(side: &str) -> Option<Vec<[i32; 3]>> {
 }
 
 impl Rule {
-    pub fn new(row: &Row, blocks: &Blocks, faults: &mut Vec<Fault>) -> Option<Self> {
+    pub fn new(row: &Row, blocks: &Blocks, faults: &mut Vec<Fault>) -> Vec<Self> {
         let before = faults.len();
         let mut keys = Keys::new(row, faults);
         let mut needs = Vec::new();
@@ -683,38 +1125,57 @@ impl Rule {
             v.number().filter(|n| (0.0..=1.0).contains(n))
         });
         let tells = keys.text("tells");
-        let mut to = BTreeMap::new();
-        let mut level = 0;
+        let mut all = BTreeMap::new();
+        let mut own = None;
         if let (Some((line, block)), Some((other, becomes))) = (block, becomes) {
             match blocks.set(block) {
                 Ok(set) => match change(&set, becomes, blocks) {
-                    Ok(found) => (to, level) = found,
+                    Ok(found) => {
+                        all = found;
+                        let part = |n: u16| !set.has(n);
+                        own = all
+                            .values()
+                            .any(|to| to.keys().any(|n| part(*n)))
+                            .then_some(set);
+                    }
                     Err(text) => keys.odd(*other, text),
                 },
                 Err(text) => keys.odd(*line, format!("`block` {text}")),
             }
         }
         keys.end();
-        (faults.len() == before).then(|| Self {
+        if faults.len() > before {
+            return Vec::new();
+        }
+        let of_level = |(level, to)| Self {
             name: row.name.clone(),
             level,
             every: ((every.unwrap_or(0.1) * 60.0).round() as u32).max(1),
             chance: chance.filter(|c| *c < 1.0),
-            tells,
+            tells: tells.clone(),
             to,
-            needs,
-        })
+            own: own.clone(),
+            needs: needs.clone(),
+        };
+        all.into_iter().map(of_level).collect()
     }
 
-    /// What a cell with this number becomes, if all is as the rule says. `seen` tells what is
-    /// beside it.
-    pub fn fits(&self, number: u16, seen: &mut dyn FnMut([i32; 3]) -> u16) -> Option<u16> {
+    /// What a cell with this number becomes, if all is as the rule says.
+    pub fn fits(&self, number: u16, around: &mut dyn Around) -> Option<u16> {
         let to = *self.to.get(&number)?;
+        if let Some(own) = &self.own
+            && !own.has(around.seen([0; 3]))
+        {
+            return None;
+        }
         for need in &self.needs {
             let (mut found, mut left) = (0, need.places.len());
             for place in &need.places {
                 left -= 1;
-                found += usize::from(need.set.has(seen(*place)));
+                found += usize::from(match need.share {
+                    None => need.set.has(around.seen(*place)),
+                    Some([from, to]) => (from..=to).contains(&around.share(*place, &need.set)),
+                });
                 // More can't change the answer.
                 if found > need.most || found + left < need.least {
                     break;
@@ -735,7 +1196,33 @@ fn need(side: &str, value: &Value, not: bool, blocks: &Blocks) -> Result<Need, S
     let places = places(side).ok_or("is no side")?;
     let (mut least, mut most) = (1, places.len());
     let mut value = value.clone();
-    if let ("around", Value::Map(map)) = (side, &mut value) {
+    let mut share = None;
+    if let Value::Map(map) = &mut value
+        && !map.contains_key("is")
+        && let Some(within) = map.remove("within")
+    {
+        if side == "around" {
+            return Err("can't have `within`: name a side".into());
+        }
+        let mut limits = [1, 8];
+        for (name, to) in ["least", "most"].into_iter().zip(&mut limits) {
+            match map.remove(name) {
+                None => {}
+                Some(Value::Int(n)) if (0..=8).contains(&n) => *to = n as u32,
+                Some(_) => return Err(format!("has `{name}` from 0 to 8, in eighths")),
+            }
+        }
+        if let Some(name) = map.keys().next() {
+            return Err(format!(
+                "has `{name}` beside `within`, where only `least` and `most` can be"
+            ));
+        }
+        if limits[0] > limits[1] {
+            return Err("has more as `least` than as `most`".into());
+        }
+        share = Some(limits.map(|n| n * WHOLE / 8));
+        value = within;
+    } else if let ("around", Value::Map(map)) = (side, &mut value) {
         if map.contains_key("most") {
             least = 0;
         }
@@ -756,11 +1243,14 @@ fn need(side: &str, value: &Value, not: bool, blocks: &Blocks) -> Result<Need, S
         least,
         most,
         not,
+        share,
     })
 }
 
-/// What each number of a set becomes, and the level of the cells.
-fn change(set: &Set, becomes: &Value, blocks: &Blocks) -> Result<(BTreeMap<u16, u16>, u8), String> {
+/// What each number of a set becomes, by the level of the cells.
+type Turns = BTreeMap<u8, BTreeMap<u16, u16>>;
+
+fn change(set: &Set, becomes: &Value, blocks: &Blocks) -> Result<Turns, String> {
     if set.has(MIXED) {
         return Err("a rule can't change what is `mixed`".into());
     }
@@ -775,20 +1265,40 @@ fn change(set: &Set, becomes: &Value, blocks: &Blocks) -> Result<(BTreeMap<u16, 
         }
         _ => return Err("`becomes` is an id, or an id with states".into()),
     };
-    let mut to = BTreeMap::new();
-    let mut levels = BTreeSet::new();
-    for number in set.numbers() {
-        let new = blocks.number(&id, &states, number);
+    // Those by place may be a variant that the set has.
+    let mut numbers: BTreeSet<u16> = set.numbers().collect();
+    let by_place = |n: &u16| {
+        let key = blocks.catalogue.key(*n)?;
+        Some(n - u16::from(key.variant))
+    };
+    numbers.extend(set.numbers().filter_map(|n| by_place(&n)));
+    let mut all = Turns::new();
+    let mut several = false;
+    let mut nothing = true;
+    for number in numbers.into_iter().filter(|n| blocks.is(*n)) {
+        let new = blocks.turned(&id, &states, number);
         let new = new.map_err(|text| format!("`becomes`: {text}"))?;
-        levels.extend([number, new].into_iter().filter_map(|n| blocks.level(n)));
-        to.insert(number, new);
+        for n in [number, new] {
+            several |= blocks.of(n).is_some_and(|b| b.can("size").is_some());
+        }
+        let level = match (blocks.level(number), blocks.level(new)) {
+            (Some(a), Some(b)) if a != b => return Err(OWN_SIZE.into()),
+            (Some(level), _) | (None, Some(level)) => level,
+            (None, None) => continue,
+        };
+        nothing = false;
+        all.entry(level).or_default().insert(number, new);
     }
-    match levels.len() {
-        0 => Err("`empty` becomes `empty`: that changes nothing".into()),
-        1 => Ok((to, levels.pop_first().expect("there is one"))),
-        _ => Err("a block can only become one of its own size, or `empty`".into()),
+    if nothing {
+        return Err("`empty` becomes `empty`: that changes nothing".into());
     }
+    if all.len() > 1 && !several {
+        return Err(OWN_SIZE.into());
+    }
+    Ok(all)
 }
+
+const OWN_SIZE: &str = "a block can only become one of its own size, or `empty`";
 
 /// All rules of an app: those of each file, and those of scripts under their own names.
 pub(crate) type Sets = BTreeMap<String, Vec<Rule>>;
@@ -810,7 +1320,7 @@ pub(crate) fn sets(
         if let Some(row) = rows.first().filter(|_| all.contains_key(name)) {
             faults.push(row.fault(None, "there are rules of this name already"));
         }
-        let rules = rows.iter().filter_map(|row| Rule::new(row, blocks, faults));
+        let rules = rows.iter().flat_map(|row| Rule::new(row, blocks, faults));
         let rules = rules.collect();
         all.insert(name.clone(), rules);
     }

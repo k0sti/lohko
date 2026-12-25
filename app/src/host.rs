@@ -982,7 +982,8 @@ impl Node {
         let at = place_of(args.first())?;
         let world = self.world.borrow();
         let found = world.block_at(self.id, at)?;
-        let (id, states) = world.blocks.named(found.map_or(0, |(number, _)| number));
+        let seen = |(number, (_, at))| world.blocks.seen_at(number, at);
+        let (id, states) = world.blocks.named(found.map_or(0, seen));
         let all = KMap::with_capacity(states.len() + 1);
         all.insert("is", id);
         for (name, value) in &states {
@@ -1002,26 +1003,31 @@ impl Node {
     /// Fills a shape with a block, whatever was there.
     #[koto_method]
     fn fill(&self, args: &[KValue]) -> Koto<KValue> {
-        self.fill_with(args, Work::Fill)
+        self.fill_with(args, false)
     }
 
     /// Changes the blocks in a shape to another one of the same size. Emptiness stays.
     #[koto_method]
     fn paint(&self, args: &[KValue]) -> Koto<KValue> {
-        self.fill_with(args, Work::Paint)
+        self.fill_with(args, true)
     }
 
-    /// Takes the blocks in a shape away, and gives how many there were of each.
+    /// Takes the blocks in a shape away, and gives how many there were of each. With `size` it
+    /// breaks them down to so many voxels, and takes only what is in the shape.
     #[koto_method]
     fn dig(&self, args: &[KValue]) -> Koto<KValue> {
-        let shape = shape(args)?;
+        let (shape, size) = shape_and(args, Some("size"))?;
         let mut world = self.world.borrow_mut();
         world.block(self.id, "empty", &States::new(), 0)?;
         if let Some(level) = world.land_level(self.id) {
             // All of them are looked at, also where nothing is.
             charge(shape.cells(level).min(1e9) as usize / CELLS_A_STEP)?;
         }
-        let gone = world.shape(self.id, shape, Work::Dig, None)?;
+        let size = match size {
+            Some(size) => Some(world.dig_size(self.id, &size)?),
+            None => None,
+        };
+        let gone = world.shape(self.id, shape, Work::Dig(size), None)?;
         let mut counts = BTreeMap::<&str, usize>::new();
         for (number, count) in &gone {
             *counts.entry(world.blocks.named(*number).0).or_default() += count;
@@ -1488,7 +1494,7 @@ impl Node {
         Ok(KValue::Null)
     }
 
-    fn fill_with(&self, args: &[KValue], work: impl Fn(u16) -> Work) -> Koto<KValue> {
+    fn fill_with(&self, args: &[KValue], paint: bool) -> Koto<KValue> {
         let shape = shape(args)?;
         let block = text(args, 1, "the id of a block")?;
         let states = values(args, 2)?;
@@ -1507,7 +1513,12 @@ impl Node {
             return runtime_error!(TOO_MANY);
         }
         charge(cells as usize / CELLS_A_STEP)?;
-        world.shape(self.id, shape, work(number), None)?;
+        let work = if paint {
+            Work::Paint(number, &states)
+        } else {
+            Work::Fill(number)
+        };
+        world.shape(self.id, shape, work, None)?;
         Ok(KValue::Null)
     }
 }
@@ -1529,6 +1540,11 @@ fn place_of(value: Option<&KValue>) -> Koto<[f64; 3]> {
 /// `{box: (x, y, z), at}` with `at` in the middle of its floor, or `{ball: radius, at}`. In metres,
 /// where voxels are wanted.
 fn shape(args: &[KValue]) -> Koto<Shape> {
+    Ok(shape_and(args, None)?.0)
+}
+
+/// The same with one more key, which may be there.
+fn shape_and(args: &[KValue], more: Option<&str>) -> Koto<(Shape, Option<Value>)> {
     let usage = "a shape is {box: (4, 1, 4), at: (0, 0, 0)} or {ball: 2, at: (0, 0, 0)}";
     let Some(value) = args.first() else {
         return runtime_error!(usage);
@@ -1536,6 +1552,7 @@ fn shape(args: &[KValue]) -> Koto<Shape> {
     let Value::Map(mut map) = from_koto(value)? else {
         return runtime_error!(usage);
     };
+    let more = more.and_then(|key| map.remove(key));
     let at = map.remove("at").as_ref().and_then(Value::three);
     let (size, radius) = (map.remove("box"), map.remove("ball"));
     let shape = match (at, size, radius) {
@@ -1552,7 +1569,7 @@ fn shape(args: &[KValue]) -> Koto<Shape> {
         _ => None,
     };
     match shape.flatten().filter(|_| map.is_empty()) {
-        Some(shape) => Ok(shape),
+        Some(shape) => Ok((shape, more)),
         None => runtime_error!(usage),
     }
 }

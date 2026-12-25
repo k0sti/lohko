@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    blocks::{Blocks, MIXED, Plan, States},
+    blocks::{Around, Blocks, MIXED, Plan, Set, States, WHOLE},
     clips::Playing,
     grid::{self, AIR, Corner, EMPTY, FAR, Grid, Within},
     host::{Message, World, chance},
@@ -171,11 +171,12 @@ impl Shape {
 
 /// What to do with the cells of a shape.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Work {
+pub(crate) enum Work<'a> {
     Fill(u16),
-    /// Only where there is a block of the same size.
-    Paint(u16),
-    Dig,
+    /// Only where there is a block of the same size. What the states don't name stays.
+    Paint(u16, &'a States),
+    /// Breaks blocks down to a level, if there is one.
+    Dig(Option<u8>),
 }
 
 impl State {
@@ -197,6 +198,141 @@ impl State {
             Some(number) if blocks.level(number) >= Some(level) => number,
             _ => MIXED,
         }
+    }
+
+    /// Breaks a block where something touches it, down to a level. What is empty in it becomes
+    /// `none`.
+    fn split(
+        &mut self,
+        blocks: &Blocks,
+        (number, (level, at)): (u16, Place),
+        to: u8,
+        none: u16,
+        touches: &dyn Fn(Corner, u8) -> bool,
+    ) {
+        let Some(parts) = blocks.parts_at(number, at).filter(|_| level > to) else {
+            return;
+        };
+        for (i, part) in parts.into_iter().enumerate() {
+            let place = (level - 1, grid::octant(at, level - 1, i));
+            let new = if part == EMPTY { none } else { part };
+            self.grid.set(place.1, place.0, new);
+            if part != EMPTY && touches(place.1, place.0) {
+                self.split(blocks, (part, place), to, none, touches);
+            }
+        }
+    }
+
+    /// What is drawn and solid by itself in a box, as the cells of the grid: of a block with parts
+    /// these come one by one.
+    pub fn leaves(&self, blocks: &Blocks, bounds: [Corner; 2], f: &mut dyn FnMut(Corner, u8, u16)) {
+        self.grid.each(bounds, 0, &mut |at, size, number| {
+            let Some(shown) = blocks.shown(number) else {
+                return;
+            };
+            let level = shown.level;
+            if shown.whole {
+                return f(at, size, number);
+            }
+            let mut one = |at| {
+                blocks.leaves(number, (level, at), bounds, &mut |n, (level, at)| {
+                    f(at, level, n)
+                });
+            };
+            if size >= level {
+                grid::cells(at, size, level, bounds)
+                    .into_iter()
+                    .for_each(one);
+            } else if grid::corner(at, level) == at {
+                one(at);
+            }
+        });
+    }
+
+    /// Is a cell full, so that nothing is seen through it?
+    pub fn covers(&self, blocks: &Blocks, (level, at): Place) -> bool {
+        let Some(number) = self.grid.get(at, level) else {
+            return false;
+        };
+        let Some(own) = blocks.level(number) else {
+            return false;
+        };
+        if own <= level || blocks.is_dense(number) {
+            return blocks.is_dense(number);
+        }
+        let whole = (own, grid::corner(at, own));
+        blocks.is_dense(blocks.part_with(number, whole, (level, at)))
+    }
+
+    /// How much of a cell is of a set, in parts of [`WHOLE`], as far as one can see three sizes
+    /// down. `ground` tells of land where nothing was changed.
+    fn share(
+        &self,
+        blocks: &Blocks,
+        (level, at): Place,
+        set: &Set,
+        ground: &dyn Fn(Corner, u8) -> bool,
+    ) -> u32 {
+        struct Look<'a>(&'a Blocks, &'a Set);
+        impl Look<'_> {
+            fn below(&self, level: u8, all: u32, f: &mut dyn FnMut(usize) -> u32) -> u32 {
+                if level == 0 || all < 8 {
+                    return 0;
+                }
+                (0..8).map(f).sum()
+            }
+
+            /// Of a cell in a block that is as large or larger.
+            fn block(&self, number: u16, place: Place, cell: Place, all: u32) -> u32 {
+                let Self(blocks, set) = self;
+                if set.has(blocks.seen_at(number, place.1)) {
+                    return all;
+                }
+                let (level, at) = place;
+                let Some(parts) = blocks.parts_at(number, at) else {
+                    return 0;
+                };
+                let part = |i: usize| (parts[i], (level - 1, grid::octant(at, level - 1, i)));
+                if level > cell.0 {
+                    let i =
+                        (0..3).fold(0, |i, a| i | ((cell.1[a] >> (level - 1) & 1) as usize) << a);
+                    let (number, place) = part(i);
+                    return self.block(number, place, cell, all);
+                }
+                self.below(level, all, &mut |i| {
+                    let (number, place) = part(i);
+                    self.block(number, place, place, all / 8)
+                })
+            }
+
+            fn cell(
+                &self,
+                grid: &Grid,
+                (level, at): Place,
+                all: u32,
+                ground: &dyn Fn(Corner, u8) -> bool,
+            ) -> u32 {
+                let Self(blocks, set) = self;
+                if at.iter().any(|v| !(-FAR..FAR).contains(v)) {
+                    return 0;
+                }
+                let number = grid.get(at, level);
+                match (number, number.and_then(|n| blocks.level(n))) {
+                    (Some(n), None) if n != EMPTY || !ground(at, level) => {
+                        return if set.has(EMPTY) { all } else { 0 };
+                    }
+                    (Some(n), Some(own)) if own >= level => {
+                        return self.block(n, (own, grid::corner(at, own)), (level, at), all);
+                    }
+                    _ => {}
+                }
+                self.below(level, all, &mut |i| {
+                    let place = (level - 1, grid::octant(at, level - 1, i));
+                    self.cell(grid, place, all / 8, ground)
+                })
+            }
+        }
+        Look(blocks, set).cell(&self.grid, (level, at), WHOLE, ground)
     }
 
     /// Whole blocks in a box, each with its number.
@@ -416,6 +552,21 @@ impl World {
         Ok(number)
     }
 
+    /// The level down to which a script may break blocks, from a size in voxels.
+    pub fn dig_size(&self, id: Id, size: &Value) -> Result<u8, String> {
+        let level = match size {
+            Value::Int(n) => (0..=8).find(|l| 1i64 << l == *n),
+            _ => None,
+        };
+        let level = level.ok_or("`size` is a power of two from 1 to 256, in voxels")?;
+        let finest = self.tree.get(id, "cells.size").and_then(Value::number);
+        if finest.is_some_and(|f| f64::from(1u32 << level) / VOXELS < f) {
+            let called = self.called(id);
+            return Err(format!("`size` is smaller than the cells of {called}"));
+        }
+        Ok(level)
+    }
+
     /// The block at a place in a node, in metres from it.
     pub fn block_at(&self, id: Id, at: [f64; 3]) -> Result<Option<(u16, Place)>, String> {
         if !self.tree.has(id) {
@@ -451,7 +602,7 @@ impl World {
             return Ok(());
         }
         let work = if number == EMPTY {
-            Work::Dig
+            Work::Dig(None)
         } else {
             Work::Fill(number)
         };
@@ -496,8 +647,8 @@ impl World {
     ) -> Result<BTreeMap<u16, usize>, String> {
         let blocks = self.blocks.clone();
         let level = match work {
-            Work::Fill(n) | Work::Paint(n) => blocks.level(n).unwrap_or(0),
-            Work::Dig => 0,
+            Work::Fill(n) | Work::Paint(n, _) => blocks.level(n).unwrap_or(0),
+            Work::Dig(size) => size.unwrap_or(0),
         };
         let [mut low, mut high] = shape.bounds(level)?;
         let land = self.land_level(id);
@@ -506,25 +657,66 @@ impl World {
         let ground = self.ground_in(id, shape, work)?;
         let state = &mut self.fields.entry(id).or_default().state;
 
+        // Blocks with parts break where they are touched.
+        let to = match work {
+            Work::Fill(_) => Some(level),
+            Work::Dig(size) => size,
+            Work::Paint(..) => None,
+        };
+        if let Some(to) = to.filter(|_| blocks.breaking) {
+            let (mut touched, mut count) = (Vec::new(), 0.0);
+            state.blocks(&blocks, [low, high], &mut |number, place| {
+                count += 1.0;
+                let (own, at) = place;
+                if count <= MOST_CELLS
+                    && own > to
+                    && blocks.shown(number).is_some_and(|s| s.breaks)
+                    && shape.within(at, own, to) != Some(true)
+                    && shape.touches(at, own, to)
+                {
+                    touched.push((number, place));
+                }
+            });
+            if count > MOST_CELLS {
+                return Err(TOO_MANY.into());
+            }
+            let touches =
+                |at, size| shape.within(at, size, to) != Some(true) && shape.touches(at, size, to);
+            for (number, (own, at)) in touched {
+                state.split(&blocks, (number, (own, at)), to, none, &touches);
+                (0..3).for_each(|a| {
+                    low[a] = low[a].min(at[a]);
+                    high[a] = high[a].max(at[a] + (1 << own));
+                });
+            }
+        }
+
         // What goes away: blocks whose middle is in it, and larger ones that a new one touches.
         let (mut gone, mut whole) = (BTreeMap::<u16, usize>::new(), Vec::new());
         let mut count = 0.0;
-        if !matches!(work, Work::Paint(_)) {
+        if !matches!(work, Work::Paint(..)) {
             state.blocks(&blocks, [low, high], &mut |number, (own, at)| {
                 count += 1.0;
                 if count > MOST_CELLS {
                     return;
                 }
-                let takes = if own > level && work != Work::Dig {
+                let dig = matches!(work, Work::Dig(_));
+                let takes = if own > level && !dig {
                     shape.touches(at, own, level)
+                } else if let (Work::Dig(Some(to)), true) = (
+                    work,
+                    own > level && blocks.shown(number).is_some_and(|s| s.breaks),
+                ) {
+                    // It would have been broken if only some of it went.
+                    shape.within(at, own, to) == Some(true)
                 } else {
-                    let at_level = if work == Work::Dig { own } else { level };
+                    let at_level = if dig { own } else { level };
                     let cell = grid::corner(at, at_level);
                     shape.within(cell, at_level, at_level) == Some(true)
                 };
                 if takes {
                     *gone.entry(number).or_default() += 1;
-                    if own > level {
+                    if own > level || matches!(work, Work::Dig(Some(_))) {
                         whole.push((own, at));
                     }
                 }
@@ -533,7 +725,7 @@ impl World {
         if count > MOST_CELLS {
             return Err(TOO_MANY.into());
         }
-        if work == Work::Dig {
+        if work == Work::Dig(None) {
             let levels: BTreeSet<u8> = gone.keys().filter_map(|n| blocks.level(*n)).collect();
             for own in levels {
                 let within = |at, size| shape.within(at, size, own);
@@ -556,17 +748,28 @@ impl World {
             }
             let within = |at, size| shape.within(at, size, level);
             match work {
-                Work::Paint(new) => state.grid.fill([low, high], level, &within, &|old| {
-                    (blocks.level(old?) == Some(level)).then_some(new)
-                }),
+                Work::Paint(new, states) => {
+                    for &level in blocks.levels(new) {
+                        let within = |at, size| shape.within(at, size, level);
+                        let bounds = shape.bounds(level)?;
+                        (0..3).for_each(|a| {
+                            low[a] = low[a].min(bounds[0][a]);
+                            high[a] = high[a].max(bounds[1][a]);
+                        });
+                        state.grid.fill(bounds, level, &within, &|old| {
+                            let old = old.filter(|n| blocks.level(*n) == Some(level))?;
+                            blocks.painted(new, states, old)
+                        });
+                    }
+                }
                 Work::Fill(new) => state.grid.fill([low, high], level, &within, &|_| Some(new)),
-                Work::Dig => {}
+                Work::Dig(_) => {}
             }
         }
         if let (Some(own), false) = (land, ground.is_empty()) {
             for (at, number) in ground {
                 let new = match work {
-                    Work::Paint(new) => new,
+                    Work::Paint(new, _) => new,
                     _ => {
                         *gone.entry(number).or_default() += 1;
                         AIR
@@ -601,13 +804,18 @@ impl World {
     }
 
     /// The cells of untouched ground in a shape that are dug or painted, with their numbers.
-    fn ground_in(&self, id: Id, shape: Shape, work: Work) -> Result<Vec<(Corner, u16)>, String> {
+    fn ground_in(
+        &self,
+        id: Id,
+        shape: Shape,
+        work: Work<'_>,
+    ) -> Result<Vec<(Corner, u16)>, String> {
         let Some(level) = self.land_level(id) else {
             return Ok(Vec::new());
         };
         match work {
             Work::Fill(_) => return Ok(Vec::new()),
-            Work::Paint(new) if self.blocks.level(new) != Some(level) => return Ok(Vec::new()),
+            Work::Paint(new, _) if self.blocks.level(new) != Some(level) => return Ok(Vec::new()),
             _ => {}
         }
         if shape.cells(level) > MOST_DUG {
@@ -636,7 +844,11 @@ impl World {
 
     /// The material at a place in a node, in metres from it. None if nothing is there.
     pub fn material_at(&self, id: Id, at: [f64; 3]) -> Result<Option<String>, String> {
-        if let Some((number, _)) = self.block_at(id, at)? {
+        if let Some((number, place)) = self.block_at(id, at)? {
+            let number = self.blocks.part_with(number, place, (0, voxel(at)?));
+            if number == EMPTY {
+                return Ok(None);
+            }
             let look = self.blocks.shown(number).map(|s| {
                 let of_model = s.model.as_ref().and_then(|l| l.material.clone());
                 s.material.clone().or(of_model)
@@ -828,11 +1040,13 @@ impl World {
                 continue;
             };
             for rule in plan.rules(about).filter(|r| due(r.every)) {
-                let mut seen = |by: [i32; 3]| {
-                    let at = [0, 1, 2].map(|a| at[a] + (by[a] << level));
-                    self.seen(id, at, level)
+                let mut near = Near {
+                    world: self,
+                    id,
+                    level,
+                    at,
                 };
-                let Some(new) = rule.fits(number, &mut seen) else {
+                let Some(new) = rule.fits(number, &mut near) else {
                     continue;
                 };
                 if rule.chance.is_some_and(|c| chance(&mut luck) >= c) {
@@ -985,18 +1199,50 @@ impl World {
         };
         let grid = &field.state.grid;
         grid.each(grid.bounds(), 0, &mut |at, size, number| {
-            let Some(block) = self.blocks.of(number) else {
+            let (Some(block), Some(level)) = (self.blocks.of(number), self.blocks.level(number))
+            else {
                 return;
             };
-            let count = if size >= block.level {
-                1 << (3 * (size - block.level))
+            let count = if size >= level {
+                1 << (3 * (size - level))
             } else {
-                usize::from(grid::corner(at, block.level) == at)
+                usize::from(grid::corner(at, level) == at)
             };
             *all.entry(block.name().to_owned()).or_default() += count;
         });
         all.retain(|_, n| *n > 0);
         all
+    }
+}
+
+/// What is around a cell of a node with blocks.
+struct Near<'a> {
+    world: &'a World,
+    id: Id,
+    level: u8,
+    at: Corner,
+}
+
+impl Near<'_> {
+    fn by(&self, by: [i32; 3]) -> Corner {
+        [0, 1, 2].map(|a| self.at[a] + (by[a] << self.level))
+    }
+}
+
+impl Around for Near<'_> {
+    fn seen(&mut self, by: [i32; 3]) -> u16 {
+        let at = self.by(by);
+        let number = self.world.seen(self.id, at, self.level);
+        self.world.blocks.seen_at(number, at)
+    }
+
+    fn share(&mut self, by: [i32; 3], set: &Set) -> u32 {
+        let place = (self.level, self.by(by));
+        let world = self.world;
+        let has_land = is_land(&world.tree, self.id);
+        let ground = |at, level| has_land && world.is_ground(self.id, at, level);
+        let state = &world.fields[&self.id].state;
+        state.share(&world.blocks, place, set, &ground)
     }
 }
 

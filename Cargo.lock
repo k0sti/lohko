@@ -218,6 +218,7 @@ version = "0.1.0"
 name = "atom-app"
 version = "0.1.0"
 dependencies = [
+ "atom-catalogue",
  "atom-models",
  "atom-render",
  "atom-sound",

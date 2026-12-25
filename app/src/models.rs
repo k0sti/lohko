@@ -7,7 +7,10 @@ use std::{
     rc::Rc,
 };
 
-use atom_models::{Axis, Hold, Kept, Maker, Mat, Material, Materials, Model, Motion};
+use atom_models::{
+    Axis, Hold, Kept, Maker, Mat, Material, Materials, Model, Motion,
+    detail::{Finest, Rule, block},
+};
 use glam::{DVec3, Vec3};
 use koto::{
     prelude::*,
@@ -50,6 +53,17 @@ impl Look {
     }
 }
 
+/// How a full block of a material looks.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Detail {
+    pub material: Rc<str>,
+    /// If it is not that of the material.
+    pub rule: Option<Rc<str>>,
+    pub level: u8,
+    /// Others look a little different.
+    pub seed: u32,
+}
+
 /// A model that was made for an app.
 pub struct Made {
     /// A number of its own among those of the app.
@@ -80,8 +94,8 @@ pub(crate) struct Models {
     /// What each file exports, by the name of the model.
     files: BTreeMap<String, KMap>,
     made: RefCell<BTreeMap<Look, Rc<Made>>>,
-    /// Sides of blocks, by material and level.
-    cubes: RefCell<BTreeMap<(String, u8), Rc<Made>>>,
+    /// Sides of blocks.
+    cubes: RefCell<BTreeMap<(Detail, Finest), Rc<Made>>>,
     log: Rc<RefCell<Vec<String>>>,
     package: Option<Rc<Package>>,
 }
@@ -146,24 +160,47 @@ impl Models {
         self.made.borrow().get(look).cloned()
     }
 
-    /// A cube of one material, `2^level` voxels wide, with a piece for each side.
-    pub fn cube(&self, material: &str, level: u8) -> Option<Rc<Made>> {
-        let key = (material.to_owned(), level);
+    /// A full block of a material with a piece for each side, as fine as is asked.
+    pub fn cube(&self, detail: &Detail, finest: Finest) -> Option<Rc<Made>> {
+        let key = (detail.clone(), finest);
         if let Some(made) = self.cubes.borrow().get(&key) {
             return Some(made.clone());
         }
-        let mut maker = Maker::new(self.materials.clone());
-        let mat = self.materials.find(material)?;
-        let size = Vec3::splat(f32::from(1u16 << level));
-        maker.cuboid(Vec3::ZERO, size, mat).ok()?;
+        let mat = self.materials.find(&detail.material)?;
+        let rule = self.package.as_ref().and_then(|p| {
+            let name = detail.rule.as_deref();
+            let name = name.or_else(|| p.detailed.get(&*detail.material).map(String::as_str));
+            p.details.get(name?)
+        });
+        let own;
+        let rule = match rule {
+            Some(rule) => rule,
+            None => {
+                own = Rule::built_in(self.materials.get(mat).pattern);
+                &own
+            }
+        };
+        let model = block(
+            &self.materials,
+            mat,
+            rule,
+            detail.level,
+            detail.seed,
+            finest,
+        );
         let made = Rc::new(Made {
             // Those of files count from the other end.
             number: usize::MAX - self.cubes.borrow().len(),
-            model: maker.build().ok()?.sides(),
+            model: model.ok()?,
             clips: BTreeMap::new(),
         });
         self.cubes.borrow_mut().insert(key, made.clone());
         Some(made)
+    }
+
+    /// Is it made already?
+    pub fn has_cube(&self, detail: &Detail, finest: Finest) -> bool {
+        self.cubes.borrow().contains_key(&(detail.clone(), finest))
     }
 
     /// Makes a model, unless it is there. An error has the file and the line.
