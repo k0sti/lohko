@@ -247,6 +247,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "atom-catalogue"
+version = "0.1.0"
+dependencies = [
+ "atom",
+]
+
+[[package]]
 name = "atom-demo"
 version = "0.1.0"
 dependencies = [
@@ -307,6 +314,7 @@ name = "atom-models"
 version = "0.1.0"
 dependencies = [
  "atom",
+ "atom-catalogue",
  "atom-render",
  "glam 0.30.10",
  "libm",

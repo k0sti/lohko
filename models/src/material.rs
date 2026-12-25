@@ -107,6 +107,16 @@ impl Materials {
         &self.all[usize::from(m.0)]
     }
 
+    /// Its four shades. The alpha is 0 where it glows.
+    pub(crate) fn colours(&self, m: Mat) -> [[u8; 4]; SHADES] {
+        let first = usize::from(m.0) * SHADES;
+        let alpha = if self.get(m).glows { 0 } else { 255 };
+        std::array::from_fn(|i| {
+            let [r, g, b] = self.shades[first + i];
+            [r, g, b, alpha]
+        })
+    }
+
     /// The material that a shade belongs to.
     pub(crate) fn of_shade(&self, shade: u16) -> &Material {
         &self.all[usize::from(shade) / SHADES]

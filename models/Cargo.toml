@@ -9,5 +9,6 @@ description = "Makes models with moving parts from shapes, as meshes of cut voxe
 [dependencies]
 atom = { path = ".." }
 atom-render = { path = "../render" }
+atom-catalogue = { path = "../catalogue" }
 glam = "0.30"
 libm = "0.2.16"

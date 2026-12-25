@@ -640,6 +640,16 @@ fn back(vertices: &mut Vec<Vertex>, axis: usize, up: bool) {
 }
 
 impl Piece {
+    /// One of the model itself that doesn't move.
+    pub(crate) fn still(vertices: Vec<Vertex>, bulk: Bulk) -> Self {
+        Self {
+            part: 0,
+            motions: Vec::new(),
+            vertices,
+            bulk,
+        }
+    }
+
     pub fn moves(&self) -> bool {
         !self.motions.is_empty()
     }
