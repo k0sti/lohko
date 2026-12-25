@@ -821,7 +821,13 @@ impl Picture {
                 library.ranges.len() - 1
             });
         }
-        if self.places.len() != known {
+        if self.places.len() == known {
+            return;
+        }
+        // The renderer may still have those of another app.
+        if known == 0 {
+            self.renderer.set_things(self.library.clone());
+        } else {
             self.renderer.grow_things(&self.library);
         }
     }

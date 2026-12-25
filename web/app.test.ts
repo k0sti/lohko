@@ -178,6 +178,14 @@ try {
   check(dragged !== aimed && lifted !== dragged, "one can look around by pointer and by keys");
   await page.screenshot({ path: join(import.meta.dir, "../output/app-models.png") });
 
+  // One app after the other in the same page, a large one and then a small one.
+  for (const [name, seen] of [["masonry", "stone"], ["garden", "256 grass"]] as const) {
+    await page.setInputFiles("#folder", join(apps, name));
+    await page.getByText(seen).first().waitFor({ timeout: 20000 });
+    await picture();
+    check(await page.locator("#running").isVisible(), `${name} is drawn after another app`);
+  }
+
   // The garden. Its rules change what is seen.
   await page.setInputFiles("#folder", join(apps, "garden"));
   await page.getByText("256 grass").waitFor({ timeout: 5000 });
