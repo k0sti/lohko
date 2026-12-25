@@ -37,7 +37,7 @@ fn colour(tree: &Tree, id: Id, name: &str) -> Vec3 {
 }
 
 /// Where a node is, or nothing if it or one above it is not shown.
-fn seen(app: &App, world: &World, id: Id, between: f64) -> Option<Frame> {
+pub(crate) fn seen(app: &App, world: &World, id: Id, between: f64) -> Option<Frame> {
     let mut frame: Option<Frame> = None;
     for id in std::iter::successors(Some(id), |id| world.tree.up(*id)) {
         if world.tree.get(id, "node.shown") == Some(&Value::Flag(false)) {

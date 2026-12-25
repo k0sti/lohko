@@ -25,9 +25,10 @@ use crate::{
     input::{self, Input, Person},
     models::{Look, Made, Models, VOXELS},
     package::{Kind, Package},
-    physics::{Push, Pushed},
+    physics::{Physics, Push, Pushed},
     place::{self, Frame},
     sounds::{Fade, MOST_SHOTS, Shot, Sounds, Track},
+    space::space,
     tree::{self, Change, Id, Tree},
     value::Value,
 };
@@ -114,6 +115,9 @@ pub(crate) struct World {
     carried: usize,
     #[serde(skip)]
     pub log: Vec<String>,
+    /// For tests: why messages of the engine were refused.
+    #[serde(skip)]
+    pub answers: Option<Vec<String>>,
     #[serde(skip)]
     pub save: bool,
     #[serde(skip)]
@@ -1538,7 +1542,12 @@ pub(crate) fn exports(vm: &mut KotoVm, name: &str) -> Koto<KMap> {
 }
 
 /// All that scripts can call besides nodes.
-pub(crate) fn prelude(prelude: &KMap, world: &Shared, package: &Rc<Package>) {
+pub(crate) fn prelude(
+    prelude: &KMap,
+    world: &Shared,
+    package: &Rc<Package>,
+    physics: &Rc<RefCell<Physics>>,
+) {
     closed(prelude);
     let shared = world.clone();
     prelude.add_fn("refuse", move |ctx| {
@@ -1610,6 +1619,7 @@ pub(crate) fn prelude(prelude: &KMap, world: &Shared, package: &Rc<Package>) {
     prelude.insert("input", devices(world));
     prelude.insert("screen", screen(world));
     prelude.insert("sound", sound(world));
+    prelude.insert("space", space(world, physics));
 
     let files = KMap::with_type("files");
     let (package, shared) = (package.clone(), world.clone());

@@ -2,13 +2,14 @@
 
 use std::{path::Path, process::ExitCode};
 
-use atom_app::{App, Fault, Hearing, open_folder};
+use atom_app::{App, Fault, Hearing, open_folder, play};
 use atom_sound::Mixer;
 
 const HELP: &str =
     "atom-app FOLDER [--join PERSON] [--press ACTION] [--steps COUNT] [--chance NUMBER]
          [--save FILE] [--from FILE] [--listen FILE]
 atom-app FOLDER --host ADDRESS [--invitation TEXT] [--save FILE]
+atom-app FOLDER --test
 
 Opens an app and does what follows, in that order. Then it writes the tree.
 --press is by the last person who joined, and is let go again a step later.
@@ -16,7 +17,9 @@ Opens an app and does what follows, in that order. Then it writes the tree.
 --from goes on from a file that --save has written, and comes first.
 
 --host opens the app for people on other machines, as 0.0.0.0:7777, until it is stopped. With
---save it goes on from that file if it is there, and writes it now and then.";
+--save it goes on from that file if it is there, and writes it now and then.
+
+--test plays the tests of the app, tests/*.koto.";
 
 /// Samples a second.
 const RATE: u32 = 48_000;
@@ -35,6 +38,22 @@ fn main() -> ExitCode {
 fn lines(faults: Vec<Fault>) -> String {
     let lines: Vec<String> = faults.iter().map(Fault::to_string).collect();
     lines.join("\n")
+}
+
+/// Plays the tests of an app, and says how each went.
+fn test(folder: &str) -> Result<(), String> {
+    let package = open_folder(Path::new(folder)).map_err(lines)?;
+    let all = play(&package, 1, &mut |test| match &test.wrong {
+        None => println!("ok    {}", test.name),
+        Some(why) => println!("WRONG {}\n  {why}", test.name),
+    })
+    .map_err(lines)?;
+    let wrong = all.iter().filter(|t| t.wrong.is_some()).count();
+    match (all.len(), wrong) {
+        (0, _) => Err("there are no tests: functions `test_...` in tests/*.koto".into()),
+        (_, 0) => Ok(()),
+        (count, wrong) => Err(format!("{wrong} of {count} tests went wrong")),
+    }
 }
 
 /// Runs an app for people on other machines.
@@ -100,6 +119,9 @@ fn run(args: &[String]) -> Result<(), String> {
     let Some((folder, rest)) = args.split_first().filter(|(f, _)| !f.starts_with('-')) else {
         return Err(HELP.into());
     };
+    if rest == ["--test"] {
+        return test(folder);
+    }
     let (orders, []) = rest.as_chunks::<2>() else {
         return Err(HELP.into());
     };

@@ -1,0 +1,283 @@
+//! Plays the tests of an app, tests/*.koto. A test is a function that an app is given to, in place
+//! of people: it presses, waits and looks at the nodes.
+
+use std::{cell::RefCell, rc::Rc};
+
+use koto::{
+    derive::*,
+    prelude::*,
+    runtime,
+    runtime::{Result as Koto, allow, left},
+};
+
+use crate::{App, Fault, Package, acts::Act, host, tree::Id, value::Value};
+
+/// Instructions for one test, besides those of the app.
+const MOST: u64 = 4_000_000_000;
+/// Steps at once: ten hours.
+const LONGEST: f64 = 60.0 * 60.0 * 600.0;
+
+/// A test, and why it failed if it did.
+pub struct Played {
+    pub name: String,
+    pub wrong: Option<String>,
+}
+
+#[derive(Clone, KotoCopy, KotoType)]
+#[koto(type_name = "App")]
+struct Play(Rc<RefCell<App>>);
+
+fn whole(args: &[KValue], at: usize, of: &str) -> Koto<i64> {
+    match args.get(at) {
+        Some(KValue::Number(n)) => Ok(i64::from(*n)),
+        _ => runtime_error!("{of} was expected, as a number"),
+    }
+}
+
+fn text(args: &[KValue], at: usize, of: &str) -> Koto<String> {
+    match args.get(at) {
+        Some(KValue::Str(text)) => Ok(text.to_string()),
+        _ => runtime_error!("{of} was expected, as text"),
+    }
+}
+
+fn node(args: &[KValue], at: usize) -> Koto<Id> {
+    match args.get(at).map(host::from_koto).transpose()? {
+        Some(Value::Node(id)) => Ok(id),
+        _ => runtime_error!("a node was expected"),
+    }
+}
+
+impl Play {
+    /// Scripts of the app count their own instructions, not those of the test.
+    fn with<T>(&self, act: impl FnOnce(&mut App) -> T) -> T {
+        let own = left();
+        let result = act(&mut self.0.borrow_mut());
+        allow(own);
+        result
+    }
+
+    fn steps(&self, count: f64) {
+        self.with(|app| {
+            for _ in 0..count.clamp(0.0, LONGEST) as u64 {
+                app.step();
+            }
+        });
+    }
+
+    fn koto(&self, value: &Value) -> KValue {
+        let world = self.0.borrow().world.clone();
+        host::to_koto(&world, value)
+    }
+}
+
+#[koto_impl]
+impl Play {
+    #[koto_method]
+    fn join(&self, args: &[KValue]) -> Koto<KValue> {
+        let person = whole(args, 0, "a person")?;
+        self.with(|app| app.join(person));
+        self.steps(1.0);
+        Ok(KValue::Null)
+    }
+
+    #[koto_method]
+    fn leave(&self, args: &[KValue]) -> Koto<KValue> {
+        let person = whole(args, 0, "a person")?;
+        self.with(|app| app.leave(person));
+        self.steps(1.0);
+        Ok(KValue::Null)
+    }
+
+    /// Presses an action and lets go, or only one of these.
+    #[koto_method]
+    fn press(&self, args: &[KValue]) -> Koto<KValue> {
+        let person = whole(args, 0, "a person")?;
+        let action = text(args, 1, "an action")?;
+        let ways = match args.get(2) {
+            Some(KValue::Bool(down)) => vec![*down],
+            _ => vec![true, false],
+        };
+        for down in ways {
+            self.with(|app| app.press(person, &action, down));
+            self.steps(1.0);
+        }
+        Ok(KValue::Null)
+    }
+
+    /// Chooses a button of the 2D tree.
+    #[koto_method]
+    fn choose(&self, args: &[KValue]) -> Koto<KValue> {
+        let (person, node) = (whole(args, 0, "a person")?, node(args, 1)?);
+        self.with(|app| app.act(person, node, Act::Chosen));
+        self.steps(1.0);
+        Ok(KValue::Null)
+    }
+
+    /// Writes a text into a field of the 2D tree, and Enter.
+    #[koto_method]
+    fn write(&self, args: &[KValue]) -> Koto<KValue> {
+        let (person, node) = (whole(args, 0, "a person")?, node(args, 1)?);
+        let text = text(args, 2, "a text")?;
+        self.with(|app| {
+            app.act(person, node, Act::Wrote(text));
+            app.act(person, node, Act::Confirmed);
+        });
+        self.steps(1.0);
+        Ok(KValue::Null)
+    }
+
+    /// So many steps of 1/60 s, or one.
+    #[koto_method]
+    fn step(&self, args: &[KValue]) -> Koto<KValue> {
+        let count = match args.first() {
+            None => 1,
+            _ => whole(args, 0, "how many steps")?,
+        };
+        self.steps(count as f64);
+        Ok(KValue::Null)
+    }
+
+    #[koto_method]
+    fn wait(&self, args: &[KValue]) -> Koto<KValue> {
+        let Some(KValue::Number(seconds)) = args.first() else {
+            return runtime_error!("seconds were expected");
+        };
+        self.steps((f64::from(*seconds) * crate::app::STEPS_A_SECOND).ceil());
+        Ok(KValue::Null)
+    }
+
+    #[koto_method]
+    fn root(&self) -> KValue {
+        let root = self.0.borrow().tree().root();
+        self.koto(&root.map_or(Value::Null, Value::Node))
+    }
+
+    /// Sends a message as the engine would, and takes a step. Gives why it was refused, if it was.
+    #[koto_method]
+    fn send(&self, args: &[KValue]) -> Koto<KValue> {
+        let (to, what) = (node(args, 0)?, text(args, 1, "the name of a message")?);
+        let with = match args.get(2).map(host::from_koto).transpose()? {
+            None => Default::default(),
+            Some(Value::Map(map)) => map,
+            Some(_) => return runtime_error!("the values are a map, as {{count: 2}}"),
+        };
+        self.with(|app| {
+            app.world_mut().answers = Some(Vec::new());
+            app.post(to, &what, with);
+            app.step();
+        });
+        let answers = self.0.borrow().world_mut().answers.take();
+        let why = answers.and_then(|all| all.into_iter().next());
+        Ok(why.map_or(KValue::Null, |why| why.as_str().into()))
+    }
+
+    /// What was written to the log since this was last asked.
+    #[koto_method]
+    fn log(&self) -> KValue {
+        let log = self.0.borrow_mut().take_log();
+        let all: Vec<KValue> = log.iter().map(|line| line.as_str().into()).collect();
+        KValue::Tuple(all.into())
+    }
+
+    /// Saves the app and opens it again from there.
+    #[koto_method]
+    fn reopen(&self) -> Koto<KValue> {
+        let own = left();
+        let new = {
+            let app = self.0.borrow();
+            App::open(app.package().clone(), &app.save())
+        };
+        allow(own);
+        match new {
+            Ok(new) => {
+                // Nodes that the test holds are of this world.
+                let mut app = self.0.borrow_mut();
+                app.become_of(new);
+                Ok(KValue::Null)
+            }
+            Err(faults) => {
+                let all: Vec<String> = faults.iter().map(Fault::to_string).collect();
+                Err(runtime::Error::from(all.join("\n")))
+            }
+        }
+    }
+}
+
+impl KotoObject for Play {}
+
+/// Plays all tests of an app, each in a new one. `each` is told of one when it has ended.
+pub fn play(
+    package: &Package,
+    chance: u64,
+    each: &mut dyn FnMut(&Played),
+) -> Result<Vec<Played>, Vec<Fault>> {
+    let mut all = Vec::new();
+    let files = package.files.iter();
+    let tests = files.filter(|(path, (from, _))| {
+        // Those of kits are played with the apps that kits bring for it.
+        path.starts_with("tests/") && path.ends_with(".koto") && from.is_empty()
+    });
+    for (path, _) in tests {
+        let name = path.trim_end_matches(".koto").to_owned();
+        let names = {
+            let app = App::start(package.clone(), chance)?;
+            allow(MOST);
+            let mut vm = vm(&app);
+            let exports = host::exports(&mut vm, &name);
+            let exports = exports.map_err(|e| vec![app.package().fault(path, &e)])?;
+            let exports = exports.data();
+            let keys = exports.iter().map(|(key, _)| key.to_string());
+            keys.filter(|k| k.starts_with("test_")).collect::<Vec<_>>()
+        };
+        for test in names {
+            let app = App::start(package.clone(), chance)?;
+            let (mut vm, package) = (vm(&app), app.package().clone());
+            let app = Play(Rc::new(RefCell::new(app)));
+            allow(MOST);
+            let run = |vm: &mut KotoVm| {
+                let exports = host::exports(vm, &name)?;
+                let function = exports.get(test.as_str()).unwrap_or(KValue::Null);
+                vm.call_function(function, &[KObject::from(app.clone()).into()])
+            };
+            let wrong = run(&mut vm).err().map(|e| {
+                let log = app.0.borrow_mut().take_log();
+                let log = log.iter().rev().take(10).rev();
+                let log: String = log.map(|line| format!("\n  log: {line}")).collect();
+                format!("{}{log}", package.fault(path, &e))
+            });
+            let played = Played {
+                name: format!("{name}: {test}"),
+                wrong,
+            };
+            each(&played);
+            all.push(played);
+        }
+    }
+    Ok(all)
+}
+
+/// Tests see the same nodes and files as the scripts of the app, which run apart from them.
+fn vm(app: &App) -> KotoVm {
+    let sources = app.package().clone();
+    let vm = KotoVm::with_settings(KotoVmSettings {
+        run_import_tests: false,
+        sources: Some(Box::new(move |name| {
+            let path = if name.starts_with("tests/") {
+                format!("{name}.koto")
+            } else {
+                format!("scripts/{name}.koto")
+            };
+            let text = sources.files.get(&path)?.1.clone();
+            Some((path, text))
+        })),
+        ..Default::default()
+    });
+    host::prelude(
+        vm.prelude(),
+        &app.world,
+        &Rc::new(app.package().clone()),
+        &app.physics,
+    );
+    vm
+}

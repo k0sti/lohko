@@ -153,8 +153,22 @@ pub(crate) struct Physics {
     /// The tree was looked at once.
     known: bool,
     /// The app goes on from a save, where all that touches was told already.
-    pub opened: bool,
+    opened: bool,
+    /// A script looks for what is in the way, so all that is solid is needed, though nothing moves.
+    asked: bool,
 }
+
+/// What a ray meets first.
+pub(crate) struct Hit {
+    pub node: Id,
+    pub far: f64,
+    /// Which way the surface looks.
+    pub face: [f64; 3],
+    pub block: Option<String>,
+}
+
+/// Where it begins, which way it goes, and how far.
+type Ray3 = ([f64; 3], [f64; 3], f64);
 
 struct Sim {
     world: PhysicsWorld,
@@ -284,6 +298,38 @@ impl Physics {
         }
     }
 
+    /// The app goes on from a save.
+    pub fn open(&mut self, world: &mut World) {
+        self.opened = true;
+        if world.tree.ids().any(|id| moves(&world.tree, id)) {
+            self.ready(world);
+        }
+    }
+
+    /// All that is solid is there, as the tree has it now.
+    fn ready(&mut self, world: &mut World) -> &mut Sim {
+        let new = self.sim.is_none();
+        let opened = std::mem::take(&mut self.opened);
+        let sim = self.sim.get_or_insert_with(|| Sim::new(opened));
+        if new {
+            let mut stale = Stale::default();
+            sim.look_at_all(world, &mut stale);
+            sim.refresh(world, stale, &BTreeSet::new());
+        }
+        sim
+    }
+
+    /// What is in the way, but for a node and all below it. Also how much work it was.
+    pub fn ray(
+        &mut self,
+        world: &mut World,
+        ray: Ray3,
+        without: Option<Id>,
+    ) -> (Option<Hit>, usize) {
+        self.asked = true;
+        self.ready(world).ray(world, ray, without)
+    }
+
     /// One step, after all that scripts and rules have changed in it. Gives what is told.
     pub fn step(&mut self, world: &mut World, players: &BTreeSet<Id>) -> Vec<Message> {
         let pushes = std::mem::take(&mut world.pushes);
@@ -304,7 +350,7 @@ impl Physics {
             self.movers = ids.filter(|id| moves(&world.tree, *id)).collect();
             self.known = true;
         }
-        if self.movers.is_empty() {
+        if self.movers.is_empty() && !self.asked {
             if self.sim.take().is_some() {
                 world.masses.clear();
             }
@@ -361,6 +407,58 @@ impl Sim {
             played: BTreeSet::new(),
             quiet,
         }
+    }
+
+    fn ray(&self, world: &World, ray: Ray3, without: Option<Id>) -> (Option<Hit>, usize) {
+        let (from, along, far) = ray;
+        let mut best: Option<Hit> = None;
+        let mut cost = 0;
+        let left_out = |id: Id| without.is_some_and(|w| world.tree.below(id, w));
+        let mut meet = |hit: Hit| {
+            // Of two that are as far, always the same one.
+            let nearer = best
+                .as_ref()
+                .is_none_or(|b| hit.far < b.far || (hit.far == b.far && hit.node < b.node));
+            if nearer && hit.far <= far {
+                best = Some(hit);
+            }
+        };
+        let own = Ray::new(vector(from), vector(along));
+        for body in self.bodies.values().filter(|b| !b.lost) {
+            let place = self.world.bodies[body.handle].position();
+            for (node, collider, _) in &body.solids {
+                if left_out(*node) {
+                    continue;
+                }
+                cost += 1;
+                let collider = &self.world.colliders[*collider];
+                let within = collider.position_wrt_parent().copied();
+                let at = *place * within.unwrap_or(Pose::IDENTITY);
+                let shape = collider.shape();
+                if !shape
+                    .compute_aabb(&at)
+                    .intersects_local_ray(&own, far as f32)
+                {
+                    continue;
+                }
+                cost += 4;
+                if let Some(hit) = shape.cast_ray_and_get_normal(&at, &own, far as f32, true) {
+                    let face = [hit.normal.x, hit.normal.y, hit.normal.z];
+                    meet(Hit {
+                        node: *node,
+                        far: f64::from(hit.time_of_impact),
+                        face: face.map(f64::from),
+                        block: None,
+                    });
+                }
+            }
+        }
+        for id in self.grounds.keys().filter(|id| !left_out(**id)) {
+            let (hit, steps) = through(world, *id, ray);
+            cost += steps;
+            hit.into_iter().for_each(&mut meet);
+        }
+        (best, cost)
     }
 
     fn look_at_all(&self, world: &World, stale: &mut Stale) {
@@ -1527,4 +1625,87 @@ fn of_chunk(chunk: Corner) -> [Corner; 2] {
 fn chunks([low, high]: [Corner; 2]) -> impl Iterator<Item = Corner> {
     let side = move |a: usize| (low[a] >> CHUNK)..((high[a] + (1 << CHUNK) - 1) >> CHUNK);
     side(0).flat_map(move |x| side(1).flat_map(move |y| side(2).map(move |z| [x, y, z])))
+}
+
+/// Goes from cell to cell through the blocks of a node, to the first that is solid.
+fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
+    let Some(field) = world.fields.get(&id) else {
+        return (None, 0);
+    };
+    let frame = world.frame(id);
+    let size = number(&world.tree, id, "cells.size").unwrap_or(1.0) * VOXELS;
+    let bounds = field.state.grid.bounds();
+    let start = DVec3::from(frame.seen(from)) * VOXELS / size;
+    let end: [f64; 3] = std::array::from_fn(|i| from[i] + along[i] * far);
+    let way = DVec3::from(frame.seen(end)) * VOXELS / size - start;
+    // The share of the way where it comes into the box with all blocks, and where it leaves.
+    let (mut enters, mut leaves) = (0.0f64, 1.0f64);
+    let mut side = None;
+    for a in 0..3 {
+        let [low, high] = [bounds[0][a], bounds[1][a]].map(|v| f64::from(v) / size);
+        if way[a].abs() < 1e-12 {
+            if !(low..high).contains(&start[a]) {
+                return (None, 1);
+            }
+            continue;
+        }
+        let ends = [(low - start[a]) / way[a], (high - start[a]) / way[a]];
+        let first = ends[0].min(ends[1]);
+        if first > enters {
+            (enters, side) = (first, Some(a));
+        }
+        leaves = leaves.min(ends[0].max(ends[1]));
+    }
+    if enters >= leaves {
+        return (None, 1);
+    }
+    let at = start + way * enters;
+    let mut cell: [i64; 3] = std::array::from_fn(|a| {
+        let on = at[a].round();
+        // On the edge, it is the cell that lies ahead.
+        if (at[a] - on).abs() < 1e-9 {
+            on as i64 - i64::from(way[a] < 0.0)
+        } else {
+            at[a].floor() as i64
+        }
+    });
+    let mut steps = 0;
+    let mut now = enters;
+    while now < leaves {
+        steps += 1;
+        let voxel = cell.map(|v| ((v as f64 + 0.5) * size).floor() as i32);
+        let block = field.state.at(&world.blocks, voxel).map(|(n, _)| n);
+        let solid = block.filter(|n| world.blocks.shown(*n).is_some_and(|s| s.solid));
+        if let Some(number) = solid {
+            let mut face = DVec3::ZERO;
+            match side {
+                Some(a) => face[a] = -way[a].signum(),
+                // It began inside.
+                None => face = -way.normalize(),
+            }
+            let [a, b] = [DVec3::ZERO, face].map(|v| DVec3::from(frame.put(v.to_array())));
+            let hit = Hit {
+                node: id,
+                far: now * far,
+                face: (b - a).normalize_or_zero().to_array(),
+                block: Some(world.blocks.named(number).0.to_owned()),
+            };
+            return (Some(hit), steps);
+        }
+        let next = |a: usize| {
+            if way[a].abs() < 1e-12 {
+                return f64::INFINITY;
+            }
+            let edge = cell[a] + i64::from(way[a] > 0.0);
+            (edge as f64 - start[a]) / way[a]
+        };
+        let ends = [0, 1, 2].map(next);
+        let a = (0..3)
+            .min_by(|a, b| ends[*a].total_cmp(&ends[*b]))
+            .unwrap_or(0);
+        now = ends[a];
+        cell[a] += if way[a] > 0.0 { 1 } else { -1 };
+        side = Some(a);
+    }
+    (None, steps)
 }

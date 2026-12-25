@@ -26,6 +26,16 @@ pub enum Act {
     Confirmed,
     /// Points from the top.
     Scrolled(f64),
+    /// At the world, through a camera: from where, which way, where that is in the view, as shares
+    /// from its left and top, and whether it is pressed, moved or let go.
+    Pointed([f64; 3], [f64; 3], [f64; 2], How),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum How {
+    Down,
+    Move,
+    Up,
 }
 
 pub(crate) type Done = (i64, Id, Act);
@@ -81,6 +91,12 @@ impl App {
             {
                 *old = *new;
             }
+            (
+                Some((p, n, Act::Pointed(from, along, at, How::Move))),
+                Act::Pointed(f, a, t, How::Move),
+            ) if (*p, *n) == (person, node) => {
+                (*from, *along, *at) = (*f, *a, *t);
+            }
             _ if full => {}
             _ => acts.push((person, node, act)),
         }
@@ -97,6 +113,7 @@ impl App {
                 Act::Wrote(_) => ("field", "wrote".into()),
                 Act::Confirmed => ("field", "confirmed".into()),
                 Act::Scrolled(_) => ("scroll", String::new()),
+                Act::Pointed(..) => ("camera", "pointed".into()),
             };
             if !needs.is_empty() && !has(&world.tree, id, needs) {
                 continue;
@@ -129,6 +146,26 @@ impl App {
                     let at = Value::Float(at.clamp(0.0, 1e9));
                     world.tree.set(id, "scroll.at", Some(at));
                     continue;
+                }
+                Act::Pointed(from, along, at, how) => {
+                    let all = from.iter().chain(&along).chain(&at);
+                    if !all.into_iter().all(|v| v.is_finite() && v.abs() < 1e9) {
+                        continue;
+                    }
+                    let how = match how {
+                        How::Down => "down",
+                        How::Move => "move",
+                        How::Up => "up",
+                    };
+                    let at = at.map(Value::Float).to_vec();
+                    with.extend([
+                        ("from", Value::Null),
+                        ("start", from.into()),
+                        ("along", along.into()),
+                        ("at", Value::List(at)),
+                        ("how", how.into()),
+                    ]);
+                    with.retain(|(name, _)| *name != "from");
                 }
                 Act::Focused => {}
             }

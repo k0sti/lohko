@@ -379,11 +379,14 @@ function turn(yaw, pitch, far = 1) {
   listen();
   draw();
 }
-// What the 2D tree doesn't want turns the camera.
+// What neither the 2D tree nor a camera of the app wants turns the camera around everything.
 let turning = false;
 function point(e, how) {
   if (!app || !e.isPrimary) return false;
-  const own = app.point(e.offsetX, e.offsetY, how, e.pointerType !== "mouse");
+  let own = app.point(e.offsetX, e.offsetY, how, e.pointerType !== "mouse");
+  const { clientWidth: w, clientHeight: h } = $("picture");
+  // A camera of the app is told where in the world that is.
+  if (!own && picture) own = app.aim(picture, e.offsetX / w, e.offsetY / h, how);
   flat();
   return own;
 }
@@ -396,7 +399,8 @@ $("picture").onpointermove = (e) => {
   else point(e, 1);
 };
 $("picture").onpointerup = (e) => { if (e.button === 0) { point(e, 2); turning = false; } };
-$("picture").onpointercancel = $("picture").onpointerleave = () => { app?.away(); draw(); };
+$("picture").onpointercancel = (e) => { point(e, 2); app?.away(); draw(); };
+$("picture").onpointerleave = () => { app?.away(); draw(); };
 $("picture").addEventListener("wheel", (e) => {
   e.preventDefault();
   if (!app) return;

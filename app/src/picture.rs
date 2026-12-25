@@ -17,6 +17,7 @@ use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
 
 use crate::{
     app::App,
+    cameras::View,
     cells::{self, State},
     clips::{self, Playing},
     grid,
@@ -279,9 +280,45 @@ pub struct Picture {
     /// The middle of what was there first, and how far it reaches.
     around: Option<(DVec3, f64)>,
     flat: Option<Flat>,
-    /// From the world around `around` to the screen, in the last picture.
-    view: Mat4,
+    /// What was seen in the last picture.
+    eyes: Vec<Eye>,
 }
+
+/// Who sees a part of the screen.
+struct Eye {
+    /// The camera. None for the one that goes around everything.
+    node: Option<Id>,
+    frame: Frame,
+    /// From around the eye to its part of the screen.
+    view: Mat4,
+    /// Left, top, width and height, as shares of the screen.
+    part: [f64; 4],
+}
+
+impl Eye {
+    fn at(&self) -> DVec3 {
+        self.frame.at.into()
+    }
+
+    /// Is this place on the screen in its part?
+    fn within(&self, [x, y]: [f64; 2]) -> bool {
+        let [left, top, wide, high] = self.part;
+        (left..left + wide).contains(&x) && (top..top + high).contains(&y)
+    }
+
+    /// Where on the screen a place is, as shares of it. Nothing if this eye doesn't see it.
+    fn sees(&self, at: DVec3) -> Option<[f64; 2]> {
+        let at = self.view * (at - self.at()).as_vec3().extend(1.0);
+        let [x, y] = [at.x / at.w, at.y / at.w].map(f64::from);
+        let [left, top, wide, high] = self.part;
+        (at.w > 0.0 && x.abs() <= 1.0 && y.abs() <= 1.0)
+            .then_some([left + (x + 1.0) / 2.0 * wide, top + (1.0 - y) / 2.0 * high])
+    }
+}
+
+/// A way into the world from a place on the screen: through which camera, from where, which way,
+/// and where in the view that is.
+pub type Along = (Id, [f64; 3], [f64; 3], [f64; 2]);
 
 /// Where someone looks from.
 #[derive(Clone, Copy, Debug)]
@@ -310,7 +347,7 @@ impl Picture {
             library: Library::default(),
             around: None,
             flat: None,
-            view: Mat4::IDENTITY,
+            eyes: Vec::new(),
         }
     }
 
@@ -319,22 +356,53 @@ impl Picture {
         self.places.clear();
         self.library = Library::default();
         self.around = None;
+        self.eyes.clear();
         if let Some(flat) = &mut self.flat {
             flat.keep(self.renderer.gl(), |_| false);
         }
     }
 
+    /// Which way into the world a place on the screen is, given in shares of the screen. `to` is a
+    /// camera that is held already, also where its part ends.
+    pub fn along(&self, [x, y]: [f64; 2], to: Option<Id>) -> Option<Along> {
+        let eye = match to {
+            Some(id) => self.eyes.iter().find(|e| e.node == Some(id)),
+            None => self.eyes.iter().rev().find(|e| e.within([x, y])),
+        }?;
+        let [left, top, wide, high] = eye.part;
+        let at = [(x - left) / wide, (y - top) / high];
+        let near = Vec3::new(at[0] as f32 * 2.0 - 1.0, 1.0 - at[1] as f32 * 2.0, -1.0);
+        let along = eye.view.inverse().project_point3(near).as_dvec3();
+        Some((
+            eye.node?,
+            eye.frame.at,
+            along.normalize_or_zero().to_array(),
+            at,
+        ))
+    }
+
     /// Where the camera is, once something has been drawn.
     pub fn eye(&self, look: Look) -> Option<Frame> {
+        if let Some(eye) = self.eyes.first().filter(|e| e.node.is_some()) {
+            return Some(eye.frame);
+        }
         let (middle, reach) = self.around?;
+        Some(Frame {
+            at: (middle + look.from() * reach * f64::from(look.far)).to_array(),
+            ..self.around_all(look)
+        })
+    }
+
+    /// Which way someone looks who goes around everything.
+    fn around_all(&self, look: Look) -> Frame {
         let to = look.from();
         let right = DVec3::new(f64::from(look.yaw).cos(), 0.0, -f64::from(look.yaw).sin());
         let up = to.cross(right);
-        Some(Frame {
-            at: (middle + to * reach * f64::from(look.far)).to_array(),
+        Frame {
+            at: [0.0; 3],
             turn: std::array::from_fn(|i| [right[i], up[i], to[i]]),
             scale: 1.0,
-        })
+        }
     }
 
     /// Whether anything moves by itself, so that the next picture is another one.
@@ -352,24 +420,64 @@ impl Picture {
         if things.is_empty() {
             self.around = None;
         }
-        self.renderer
-            .set_loose(&self.loose(&things, middle), middle);
         let mut sky = app.sky(between);
         if things.is_empty() && !app.has_sky() {
             // Nothing but the 2D tree is there, and it has the colours of the style.
             let dark = app.package().style.colour("dark").unwrap_or_default();
             sky.colour = Vec3::from(dark.map(|c| f32::from(c) / 255.0));
         }
+        let colour = sky.colour;
         self.renderer.set_sky(sky);
-        let away = reach * f64::from(look.far);
-        let to = look.from();
-        let near = (away * 0.02).clamp(1e-3, 1.0) as f32;
-        let aspect = size.0 as f32 / size.1.max(1) as f32;
-        let view = Mat4::perspective_rh_gl(0.6, aspect, near, (away + reach * 50.0) as f32)
-            * Mat4::look_to_rh(Vec3::ZERO, -to.as_vec3(), Vec3::Y);
-        self.view = view * Mat4::from_translation((-to * away).as_vec3());
-        self.renderer
-            .draw(&pass(view, middle + to * away), size, 1.0);
+        let aspect = |[_, _, wide, high]: [f64; 4]| {
+            (f64::from(size.0) * wide / (f64::from(size.1.max(1)) * high)) as f32
+        };
+        let views = app.views(between);
+        self.eyes = if views.is_empty() {
+            let frame = Frame {
+                at: (middle + look.from() * reach * f64::from(look.far)).to_array(),
+                ..self.around_all(look)
+            };
+            let away = reach * f64::from(look.far);
+            let near = (away * 0.02).clamp(1e-3, 1.0) as f32;
+            let part = [0.0, 0.0, 1.0, 1.0];
+            let lens = [0.6, aspect(part), near, (away + reach * 50.0) as f32];
+            vec![Eye {
+                node: None,
+                view: sight(&frame, lens),
+                frame,
+                part,
+            }]
+        } else {
+            let eye = |view: View| {
+                let lens = [view.fov, view.near, view.far].map(|v| v as f32);
+                let lens = [lens[0], aspect(view.part), lens[1], lens[2]];
+                Eye {
+                    node: Some(view.node),
+                    view: sight(&view.frame, lens),
+                    frame: view.frame,
+                    part: view.part,
+                }
+            };
+            views.into_iter().map(eye).collect()
+        };
+        if self.eyes.len() > 1 || self.eyes[0].part != [0.0, 0.0, 1.0, 1.0] {
+            self.renderer.clear(colour.to_array());
+        }
+        for eye in &self.eyes {
+            // Places are given from near the eye, as they are too coarse from far away.
+            let around = match eye.node {
+                Some(_) => eye.at().round(),
+                None => middle,
+            };
+            self.renderer
+                .set_loose(&self.loose(&things, around), around);
+            let [left, top, wide, high] = eye.part;
+            let (w, h) = (f64::from(size.0), f64::from(size.1));
+            let x = [left, left + wide].map(|v| (v * w).round() as i32);
+            let y = [top + high, top].map(|v| ((1.0 - v) * h).round() as i32);
+            let part = [x[0], y[0], x[1] - x[0], y[1] - y[0]];
+            self.renderer.draw_at(&pass(eye.view, eye.at()), part, 1.0);
+        }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
         things.iter().any(moves)
     }
@@ -386,13 +494,17 @@ impl Picture {
     ) -> bool {
         let points = [size.0 as f32 / sharp, size.1 as f32 / sharp];
         let around = self.around;
-        let view = self.view;
+        let eyes = &self.eyes;
         let at = |id: Id| {
-            let (middle, _) = around?;
-            let at = (DVec3::from(app.place(id).at) - middle).as_vec3();
-            let at = view * at.extend(1.0);
-            let [x, y] = [at.x / at.w, at.y / at.w];
-            (at.w > 0.0).then_some([(x + 1.0) / 2.0 * points[0], (1.0 - y) / 2.0 * points[1]])
+            let at = app.place(id).at.into();
+            let mut all = eyes.iter().enumerate();
+            let [x, y] = all.find_map(|(i, eye)| {
+                // Another view may be drawn over it.
+                let seen = eye.sees(at)?;
+                let over = eyes[i + 1..].iter().any(|e| e.within(seen));
+                (!over).then_some(seen)
+            })?;
+            Some([x as f32 * points[0], y as f32 * points[1]])
         };
         screen.lay(app, points, sharp, around.is_some(), &at);
         let drawn = screen.drawn(sharp);
@@ -537,6 +649,14 @@ impl Picture {
 
 /// The number of the picture with all letters. Those of apps count from 0.
 const LETTERS: u64 = u64::MAX;
+
+/// From around an eye to its part of the screen. `lens` is how much it sees from top to bottom, how
+/// wide its part is for its height, and from where to where it sees.
+fn sight(frame: &Frame, [fov, aspect, near, far]: [f32; 4]) -> Mat4 {
+    let turn = DMat3::from_cols_array_2d(&frame.turn).transpose();
+    let [up, back] = [turn.y_axis, turn.z_axis].map(|v| v.normalize_or_zero().as_vec3());
+    Mat4::perspective_rh_gl(fov, aspect, near, far) * Mat4::look_to_rh(Vec3::ZERO, -back, up)
+}
 
 fn pass(view: Mat4, eye: DVec3) -> Pass<'static> {
     Pass {

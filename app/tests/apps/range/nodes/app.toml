@@ -1,0 +1,25 @@
+[script]
+file = "scripts/app.koto"
+
+[cells]
+size = 0.5
+
+[properties]
+met = false
+
+# It only stands there: no body moves in this app until a crate is made.
+[child.wall]
+node.place = [0, 0.5, -4]
+shape.form = "box"
+shape.size = [4, 2, 0.5]
+body.kind = "fixed"
+
+[child.wall.child.ball]
+node.place = [0, 2.5, 0]
+model.name = "ball"
+model.material = "rubber"
+
+[child.above]
+node.place = [0, 12, 0]
+node.turn = [-90, 0, 0]
+camera.fov = 60

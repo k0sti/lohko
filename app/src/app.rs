@@ -55,7 +55,7 @@ pub struct App {
     /// What is seen of the blocks of nodes. It follows from them.
     pub(crate) walls: Walls,
     /// Bodies and joints. They follow from the tree too.
-    physics: Physics,
+    pub(crate) physics: Rc<RefCell<Physics>>,
     /// Whose machine this is, if there are others.
     pub(crate) here: Option<BTreeSet<i64>>,
     /// Of a guest: where nodes were drawn when the last packet came.
@@ -181,8 +181,22 @@ impl App {
         world.input.opened();
         world.log.append(&mut app.world.borrow_mut().log);
         *app.world.borrow_mut() = world;
-        app.physics.opened = true;
+        app.physics.borrow_mut().open(&mut app.world.borrow_mut());
         Ok(app)
+    }
+
+    /// Becomes another one of the same app, for tests. Who holds nodes of this one finds those of
+    /// the other.
+    pub(crate) fn become_of(&mut self, new: Self) {
+        let world = std::mem::take(&mut *new.world.borrow_mut());
+        let physics = std::mem::take(&mut *new.physics.borrow_mut());
+        *self.world.borrow_mut() = world;
+        *self.physics.borrow_mut() = physics;
+        self.steppers = new.steppers;
+        self.players = new.players;
+        self.followers = new.followers;
+        self.walls = Walls::default();
+        self.listed = Listed::new();
     }
 
     /// Runs all scripts once and lets them check the app's files.
@@ -200,7 +214,8 @@ impl App {
             })),
             ..Default::default()
         });
-        host::prelude(vm.prelude(), &world, &package);
+        let physics = Rc::new(RefCell::new(Physics::default()));
+        host::prelude(vm.prelude(), &world, &package, &physics);
         let names = package.actions.iter().map(|a| a.name.clone());
         world.borrow_mut().actions = Rc::new(names.collect());
         world.borrow_mut().sounds = Rc::new(package.sounds.clone());
@@ -215,7 +230,7 @@ impl App {
             followers: BTreeSet::new(),
             sums: Sums::default(),
             walls: Walls::default(),
-            physics: Physics::default(),
+            physics,
             here: None,
             slides: BTreeMap::new(),
             listed: Listed::new(),
@@ -442,7 +457,7 @@ impl App {
         }
         let still = self.steppers.is_empty() && self.players.is_empty();
         let calm = !world.fields.values().any(Field::awake);
-        let rests = !self.physics.awake(&world.tree);
+        let rests = !self.physics.borrow().awake(&world.tree);
         !(still
             && calm
             && rests
@@ -475,7 +490,7 @@ impl App {
         {
             let world = &mut *self.world.borrow_mut();
             world.rounds();
-            for message in self.physics.step(world, &self.players) {
+            for message in self.physics.borrow_mut().step(world, &self.players) {
                 if world.room() {
                     world.queue.push_back(message);
                 }
@@ -669,9 +684,20 @@ impl App {
         if let Some(error) = error {
             drop(world);
             let fault = self.package.fault(&path, &error);
+            if message.from.is_none()
+                && let Some(answers) = &mut self.world.borrow_mut().answers
+            {
+                answers.push(fault.to_string());
+            }
             let line = format!("{fault} ({name} of {called})");
             self.world.borrow_mut().log(line);
         } else if let Some(why) = refusal {
+            if message.from.is_none()
+                && let Some(answers) = &mut world.answers
+            {
+                answers.push(why);
+                return spent;
+            }
             match message.from {
                 // No answer to an answer: two could go on refusing each other for ever.
                 Some(from) if message.what != "refused" => {

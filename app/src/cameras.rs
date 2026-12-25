@@ -1,0 +1,156 @@
+//! Who sees what. Each node with `camera` is a view of the world for its person, and those of one
+//! machine share its screen.
+
+use crate::{
+    App,
+    acts::has,
+    components::{self, four},
+    lights::seen,
+    place::Frame,
+    tree::{Id, Tree},
+    value::Value,
+};
+
+/// Views on one screen.
+const MOST: usize = 8;
+
+pub(crate) struct View {
+    pub node: Id,
+    pub frame: Frame,
+    /// From top to bottom, in radians.
+    pub fov: f64,
+    /// Metres from the camera, from where to where it sees.
+    pub near: f64,
+    pub far: f64,
+    /// Left, top, width and height, as shares of the screen.
+    pub part: [f64; 4],
+}
+
+/// Whose camera it is: the person it says, or that of the nearest node at or above it.
+fn person(tree: &Tree, id: Id) -> Option<i64> {
+    let whole = |id, name| match tree.get(id, name) {
+        Some(Value::Int(person)) => Some(*person),
+        _ => None,
+    };
+    let mut up = std::iter::successors(Some(id), |id| tree.up(*id));
+    whole(id, "camera.of").or_else(|| up.find_map(|id| whole(id, "input.person")))
+}
+
+/// Parts of a screen for so many views: rows of about as many as there are columns.
+fn share(count: usize) -> Vec<[f64; 4]> {
+    let columns = (1..).find(|c| c * c >= count).unwrap_or(1);
+    let rows = count.div_ceil(columns.max(1));
+    let high = 1.0 / rows.max(1) as f64;
+    let part = |i: usize| {
+        let row = i / columns;
+        // The last ones share what is left of their row.
+        let wide = 1.0 / columns.min(count - row * columns) as f64;
+        [(i % columns) as f64 * wide, row as f64 * high, wide, high]
+    };
+    (0..count).map(part).collect()
+}
+
+impl App {
+    /// What is seen on this machine, `between` this step and the next. Nothing if no camera is for
+    /// anyone here.
+    pub(crate) fn views(&self, between: f64) -> Vec<View> {
+        let world = self.world();
+        let tree = &world.tree;
+        let mut all: Vec<(Option<i64>, View, bool)> = Vec::new();
+        for id in tree.ids().filter(|id| has(tree, *id, "camera")) {
+            let person = person(tree, id);
+            let here = |p: i64| self.here.as_ref().is_none_or(|h| h.contains(&p));
+            let on = tree.get(id, "camera.on") != Some(&Value::Flag(false));
+            if !on || !person.is_none_or(here) {
+                continue;
+            }
+            let Some(frame) = seen(self, &world, id, between) else {
+                continue;
+            };
+            let number = |name| {
+                let own = tree.get(id, name).cloned();
+                let value = own.or_else(|| components::first(name));
+                value.and_then(|v| v.number()).unwrap_or(1.0)
+            };
+            let part = tree.get(id, "camera.part").and_then(four);
+            let near = number("camera.near");
+            let view = View {
+                node: id,
+                frame,
+                fov: number("camera.fov").to_radians(),
+                near,
+                far: number("camera.far").max(near * 2.0),
+                part: part.unwrap_or_default(),
+            };
+            if part.is_none() {
+                // The one made last is the one that a person looks through.
+                all.retain(|(p, _, own)| *own || *p != person);
+            }
+            all.push((person, view, part.is_some()));
+        }
+        // Someone has a view of their own: what is for all is not needed.
+        if all.iter().any(|(p, _, own)| p.is_some() && !own) {
+            all.retain(|(p, _, own)| *own || p.is_some());
+        }
+        all.sort_by_key(|(person, view, own)| (*own, *person, view.node));
+        all.truncate(MOST);
+        let free = all.iter().filter(|(.., own)| !own).count();
+        let parts = share(free);
+        for ((_, view, _), part) in all.iter_mut().zip(parts) {
+            view.part = part;
+        }
+        all.into_iter().map(|(_, view, _)| view).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nobody of whom this is asked has a window: the parts of the screen, and whose they are.
+    fn seen_by(app: &mut App, here: &[i64]) -> Vec<(String, [f64; 4])> {
+        app.here = Some(here.iter().copied().collect());
+        let views = app.views(0.0);
+        let world = app.world();
+        let name = |v: &View| {
+            let up = world.tree.up(v.node).map(|u| world.called(u));
+            (up.unwrap_or_default(), v.part)
+        };
+        views.iter().map(name).collect()
+    }
+
+    #[test]
+    fn each_person_sees_through_their_own_camera() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/range");
+        let package = crate::open_folder(folder.as_ref()).unwrap();
+        let mut app = App::start(package, 1).unwrap();
+        app.step();
+        let whole = [0.0, 0.0, 1.0, 1.0];
+        // Before anyone has come, there is the one for all.
+        let all = seen_by(&mut app, &[1]);
+        assert_eq!(all.len(), 1);
+        assert!(!all[0].0.contains("person"), "{all:?}");
+        for person in 1..=3 {
+            app.join(person);
+        }
+        app.step();
+        let one = seen_by(&mut app, &[2]);
+        assert_eq!(one.len(), 1);
+        assert!(one[0].0.contains("person2") && one[0].1 == whole, "{one:?}");
+        let two = seen_by(&mut app, &[1, 3]);
+        assert_eq!(two.len(), 2);
+        assert!(two[0].0.contains("person1") && two[1].0.contains("person3"));
+        assert_eq!(two[1].1, [0.5, 0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn views_fill_the_screen() {
+        for count in 1..=MOST {
+            let all = share(count);
+            let sum: f64 = all.iter().map(|[_, _, w, h]| w * h).sum();
+            assert_eq!(all.len(), count);
+            assert!((sum - 1.0).abs() < 1e-9, "{count}: {all:?}");
+        }
+        assert_eq!(share(2), [[0.0, 0.0, 0.5, 1.0], [0.5, 0.0, 0.5, 1.0]]);
+    }
+}

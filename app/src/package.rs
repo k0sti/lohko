@@ -224,7 +224,7 @@ impl Package {
                     let rows = reader.table().map(|table| reader.rows(&table));
                     self.sounds.groups = sounds::groups(rows.unwrap_or_default(), faults);
                 }
-                ("scripts" | "models", "koto") => reader.script(path),
+                ("scripts" | "models" | "tests", "koto") => reader.script(path),
                 ("data", "toml") => {
                     let table = reader.table();
                     if name == "materials" || name.starts_with("materials/") {

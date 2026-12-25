@@ -1,0 +1,6 @@
+# Cameras, looking for what is in the way, and what is near.
+api = 1
+id = "range"
+name = "Range"
+version = "0.1"
+people = [1, 4]

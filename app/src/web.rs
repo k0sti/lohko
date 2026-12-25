@@ -31,6 +31,14 @@ fn page(mut session: Session) -> WebApp {
     WebApp(session)
 }
 
+fn point(how: u8) -> Point {
+    match how {
+        0 => Point::Down,
+        1 => Point::Move,
+        _ => Point::Up,
+    }
+}
+
 /// Each fault on a line of its own.
 fn lines(faults: Vec<Fault>) -> JsError {
     let lines: Vec<String> = faults.iter().map(Fault::to_string).collect();
@@ -188,12 +196,13 @@ impl WebApp {
     /// 0 is down, 1 moves and 2 is up, at a place in points. True if something of the 2D tree is
     /// there.
     pub fn point(&mut self, x: f32, y: f32, how: u8, touch: bool) -> bool {
-        let how = match how {
-            0 => Point::Down,
-            1 => Point::Move,
-            _ => Point::Up,
-        };
-        self.0.point([x, y], how, touch)
+        self.0.point([x, y], point(how), touch)
+    }
+
+    /// The same for what the 2D tree doesn't want, at a place given in shares of the picture. True
+    /// if a camera of the app is there.
+    pub fn aim(&mut self, picture: &WebPicture, x: f64, y: f64, how: u8) -> bool {
+        self.0.aim(&picture.0, [x, y], point(how))
     }
 
     pub fn wheel(&mut self, x: f32, y: f32, by: f32) -> bool {

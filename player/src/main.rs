@@ -523,7 +523,13 @@ the screen, and Escape back from there.";
         fn point(&mut self, at: (f64, f64), how: Point, touch: bool) -> bool {
             let sharp = self.state.as_ref().map_or(1.0, |s| s.window.scale_factor());
             let at = [(at.0 / sharp) as f32, (at.1 / sharp) as f32];
-            let own = self.session.point(at, how, touch);
+            let mut own = self.session.point(at, how, touch);
+            if let Some(state) = self.state.as_ref().filter(|_| !own) {
+                let size = state.window.inner_size();
+                let part = |v: f32, whole: u32| f64::from(v) * sharp / f64::from(whole.max(1));
+                let at = [part(at[0], size.width), part(at[1], size.height)];
+                own = self.session.aim(&state.picture, at, how);
+            }
             if self.session.screen().stale() {
                 self.redraw();
             }

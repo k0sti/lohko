@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{App, Clip, Files, Guest, Host, Key, Look, Picture, Point, Seats, screen::Screen};
+use crate::{
+    Act, App, Clip, Files, Guest, Host, How, Id, Key, Look, Picture, Point, Seats, screen::Screen,
+};
 
 const STEP: f64 = 1.0 / 60.0;
 
@@ -17,6 +19,8 @@ pub struct Session {
     screen: Screen,
     /// What is held on each device, as the app knows it.
     felt: BTreeMap<i64, (String, BTreeMap<String, f64>)>,
+    /// The camera through which the world is pressed now.
+    held: Option<Id>,
 }
 
 enum Side {
@@ -43,6 +47,7 @@ impl Session {
             side,
             screen: Screen::default(),
             felt: BTreeMap::new(),
+            held: None,
         }
     }
 
@@ -140,6 +145,33 @@ impl Session {
         let own = self.screen.point(person, at, how, touch);
         self.after(person, had);
         own
+    }
+
+    /// A mouse or a finger is at a place on the screen, given in shares of it, where the 2D tree has
+    /// nothing. True if a camera of the app is there, so that this is for the app.
+    pub fn aim(&mut self, picture: &Picture, at: [f64; 2], how: Point) -> bool {
+        let held = self.held.filter(|_| how != Point::Down);
+        let Some((node, start, along, at)) = picture.along(at, held) else {
+            self.held = None;
+            return false;
+        };
+        // One that only passes by does nothing.
+        if held.is_none() && how != Point::Down {
+            return true;
+        }
+        let how = match how {
+            Point::Down => How::Down,
+            Point::Move => How::Move,
+            Point::Up => How::Up,
+        };
+        self.held = (how != How::Up).then_some(node);
+        let person = self.first();
+        let act = Act::Pointed(start, along, at, how);
+        match &mut self.side {
+            Side::Own(app, ..) => app.act(person, node, act),
+            Side::Guest(guest) => guest.act(person, node, act),
+        }
+        true
     }
 
     pub fn wheel(&mut self, at: [f32; 2], by: f32) -> bool {

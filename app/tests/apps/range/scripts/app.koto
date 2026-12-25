@@ -1,0 +1,21 @@
+export on_start = |me, msg|
+  me.fill {box: (12, 0.5, 12), at: (0, 0, 0)}, 'floor'
+  me.fill {box: (12, 0.5, 2), at: (0, 0.5, 5)}, 'water'
+
+export on_join = |me, msg|
+  me.make 'person', {name: 'person{msg.person}', 'node.place': (msg.person * 2 - 5, 0.5, 2), 'input.person': msg.person}
+
+export on_leave = |me, msg| me.find('person{msg.person}').remove()
+
+export on_look = |me, msg|
+  if msg.without
+    met = space.ray msg.start, msg.along, msg.far, {without: me.find msg.without}
+  else
+    met = space.ray msg.start, msg.along, msg.far
+  me.set 'met', met
+
+export on_near = |me, msg|
+  me.set 'met', space.near(msg.at, msg.metres).each(|n| n.get 'name').to_list()
+
+export on_crate = |me, msg| me.make 'crate', {name: 'crate', 'node.place': msg.at}
+export on_hole = |me, msg| me.dig {box: (1, 0.5, 1), at: msg.at}

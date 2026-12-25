@@ -1,0 +1,6 @@
+# Whoever points at the ground goes there.
+export on_pointed = |me, msg|
+  if msg.how == 'down'
+    met = space.ray msg.start, msg.along, 100, {without: me}
+    if met and met.block == 'floor'
+      me.set 'node.place', met.place

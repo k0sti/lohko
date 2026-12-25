@@ -1,0 +1,10 @@
+[model]
+name = "crate"
+material = "steel"
+
+[script]
+file = "scripts/person.koto"
+
+[child.eye]
+node.place = [0, 1, 0]
+camera.fov = 70

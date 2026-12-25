@@ -709,6 +709,16 @@ impl Renderer {
         self.draw_at(pass, [0, 0, width, height], alpha)
     }
 
+    /// All of the picture in one colour, before parts of it are drawn.
+    pub fn clear(&self, [r, g, b]: [f32; 3]) {
+        // SAFETY: nothing else is needed for it.
+        unsafe {
+            self.gl.disable(glow::SCISSOR_TEST);
+            self.gl.clear_color(r, g, b, 1.0);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+    }
+
     /// In a part of the picture: its left and lower side, width and height.
     pub fn draw_at(&self, pass: &Pass, part: [i32; 4], alpha: f32) -> Drawn {
         self.draw_to(None, pass, part, part, alpha)

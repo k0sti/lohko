@@ -20,6 +20,7 @@ pub(crate) enum Holds {
     /// One, two or three numbers, each more than 0.
     Size,
     /// Width and height on the screen.
+    Four,
     Two,
     /// From the first to the second.
     Number(f64, f64),
@@ -175,6 +176,18 @@ static KNOWN: &[Property] = &[
     // In sounds/groups.toml.
     plain("sound.group", Holds::Text),
     plain("ear.on", Holds::Flag),
+    // What a person sees, from this node and ahead. Whose it is comes from the nearest
+    // `input.person`, if nobody is said.
+    property("camera.on", Holds::Flag, || Some(true.into())),
+    plain("camera.of", Holds::Whole),
+    // Degrees from top to bottom.
+    property("camera.fov", Holds::Number(1.0, 170.0), || Some(50.into())),
+    property("camera.near", Holds::Number(1e-3, 1e4), || {
+        Some(Value::Float(0.1))
+    }),
+    property("camera.far", Holds::Number(0.01, 1e6), || Some(2000.into())),
+    // Left, top, width and height, as shares of the screen. Without it, views share the screen.
+    plain("camera.part", Holds::Four),
     // Shines on everything, the way that its node looks.
     plain("light.form", Holds::One(&["sun"])),
     property("light.colour", Holds::Colour, || Some("#ffffff".into())),
@@ -240,7 +253,7 @@ pub(crate) const PLACES: [&str; 9] = [
 ];
 
 /// Those of the specification that nothing acts on yet. An app that needs one can't work.
-const LATER: [&str; 5] = ["camera", "path", "reach", "terrain", "car"];
+const LATER: [&str; 4] = ["path", "reach", "terrain", "car"];
 
 pub(crate) enum Owner {
     Engine(&'static Property),
@@ -261,7 +274,11 @@ pub(crate) fn no_component(name: &str) -> String {
 
 /// What a component is that has nothing said about it, as `[button]` alone.
 pub(crate) fn bare(name: &str) -> Option<(&'static str, Value)> {
-    if !["area", "bar", "box", "button", "field", "scroll", "text"].contains(&name) {
+    if ![
+        "area", "bar", "box", "button", "camera", "field", "scroll", "text",
+    ]
+    .contains(&name)
+    {
         return None;
     }
     let own = |p: &&Property| p.who == Who::Anyone && p.name.split('.').next() == Some(name);
@@ -337,6 +354,10 @@ impl Property {
                 let fits = matches!(value, Value::Node(_) | Value::Text(_));
                 (fits, "a node or the name of one".into())
             }
+            Holds::Four => (
+                four(value).is_some(),
+                "a list of four numbers from 0 to 1: left, top, width and height".into(),
+            ),
             Holds::Two => (
                 two(value).is_some(),
                 "a list of two numbers, from 0 to 10000".into(),
@@ -361,6 +382,17 @@ impl Property {
         };
         Err(format!("`{}` is {expected}, not {got}", self.name))
     }
+}
+
+/// Four shares of a screen that are within it.
+pub(crate) fn four(value: &Value) -> Option<[f64; 4]> {
+    let Value::List(list) = value else {
+        return None;
+    };
+    let all: Vec<f64> = list.iter().filter_map(Value::number).collect();
+    let [x, y, w, h] = <[f64; 4]>::try_from(all).ok()?;
+    let fits = x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0;
+    (fits && x + w <= 1.0 + 1e-6 && y + h <= 1.0 + 1e-6).then_some([x, y, w, h])
 }
 
 /// Width and height on the screen.
