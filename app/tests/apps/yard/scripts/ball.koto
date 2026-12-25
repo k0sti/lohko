@@ -1,1 +1,5 @@
-export on_hit = |me, msg| me.root().send 'bumped', {how_hard: msg.how_hard}
+export on_hit = |me, msg|
+  loud = msg.how_hard / 4
+  if loud > 0.05
+    me.play_sound 'sounds/bump.wav', {volume: loud.min(1), pitch: 0.9 + 0.2 * chance.roll()}
+  me.root().send 'bumped', {how_hard: msg.how_hard}

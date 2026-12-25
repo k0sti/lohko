@@ -20,6 +20,7 @@ pub mod place;
 mod seams;
 mod shown;
 mod solids;
+mod sounds;
 mod tree;
 mod value;
 #[cfg(target_arch = "wasm32")]
@@ -31,5 +32,6 @@ pub use input::{AXES, BUTTONS, Seats};
 pub use models::Made;
 pub use package::{Action, Kind, Manifest, Package};
 pub use picture::{Look, Picture, Thing};
+pub use sounds::Hearing;
 pub use tree::{Change, Id, Tree};
 pub use value::Value;

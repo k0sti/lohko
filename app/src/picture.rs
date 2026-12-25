@@ -281,6 +281,15 @@ pub struct Look {
     pub far: f32,
 }
 
+impl Look {
+    /// From what is seen towards the eye.
+    fn from(&self) -> DVec3 {
+        let (s, c) = f64::from(self.yaw).sin_cos();
+        let (u, d) = f64::from(self.pitch).sin_cos();
+        DVec3::new(s * d, u, c * d)
+    }
+}
+
 impl Picture {
     pub fn new(renderer: Renderer) -> Self {
         Self {
@@ -296,6 +305,19 @@ impl Picture {
         self.places.clear();
         self.library = Library::default();
         self.around = None;
+    }
+
+    /// Where the camera is, once something has been drawn.
+    pub fn eye(&self, look: Look) -> Option<Frame> {
+        let (middle, reach) = self.around?;
+        let to = look.from();
+        let right = DVec3::new(f64::from(look.yaw).cos(), 0.0, -f64::from(look.yaw).sin());
+        let up = to.cross(right);
+        Some(Frame {
+            at: (middle + to * reach * f64::from(look.far)).to_array(),
+            turn: std::array::from_fn(|i| [right[i], up[i], to[i]]),
+            scale: 1.0,
+        })
     }
 
     /// Whether anything moves by itself, so that the next picture is another one.
@@ -343,9 +365,7 @@ impl Picture {
         self.renderer.set_loose(&loose.collect::<Vec<_>>(), middle);
         self.renderer.set_sky(app.sky(between));
         let away = reach * f64::from(look.far);
-        let (s, c) = f64::from(look.yaw).sin_cos();
-        let (u, d) = f64::from(look.pitch).sin_cos();
-        let to = DVec3::new(s * d, u, c * d);
+        let to = look.from();
         let near = (away * 0.02).clamp(1e-3, 1.0) as f32;
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view = Mat4::perspective_rh_gl(0.6, aspect, near, (away + reach * 50.0) as f32)

@@ -21,3 +21,7 @@ keys = ["KeyH"]
 [night]
 hint = "Day or night"
 keys = ["KeyN"]
+
+[bell]
+hint = "Ring the bell at the door"
+keys = ["KeyB"]

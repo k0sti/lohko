@@ -208,7 +208,8 @@ impl Input {
             self.look(all, &mut told);
         }
         self.changed = gather(&mut self.actions, &most);
-        self.devices.retain(|_, d| d.kind != SCREEN || !d.held.is_empty());
+        self.devices
+            .retain(|_, d| d.kind != SCREEN || !d.held.is_empty());
         told
     }
 

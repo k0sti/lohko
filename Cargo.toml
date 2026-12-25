@@ -7,7 +7,7 @@ publish = false
 description = "Advanced Terrain Optimized Model — recursive octree cells"
 
 [workspace]
-members = ["app", "demo", "game", "kota", "models", "physics", "render", "rules", "vendor/holodeck-sim"]
+members = ["app", "demo", "game", "kota", "models", "physics", "player", "render", "rules", "sound", "vendor/holodeck-sim"]
 exclude = ["vendor/koto_runtime"]
 
 [patch.crates-io]

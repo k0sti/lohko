@@ -28,18 +28,29 @@ export on_kick = |me, msg|
   much = -6 * ball.get 'body.mass'
   ball.kick (0, 0, much)
 
+export on_bell = |me, msg| me.find('door').play_sound 'sounds/bell.ogg', {near: 4}
+
 export on_lift = |me, msg|
   lift = me.find 'lift'
+  motor = me.find 'motor'
+  motor.set 'sound.playing', true
+  motor.set 'sound.pitch', if lift.get('joint.goal') == 0 then 1.2 else 0.9
+  # It moves a metre a second.
+  me.after 2, 'lifted'
   lift.set 'joint.goal', if lift.get('joint.goal') == 0 then 2 else 0
 
 export on_hole = |me, msg|
   me.dig {box: (2, 0.5, 2), at: (0, 0, 0)}
+
+export on_lifted = |me, msg| me.find('motor').set 'sound.playing', false
 
 export on_night = |me, msg|
   sun = me.find 'sun'
   day = not sun.get 'node.shown'
   sun.set 'node.shown', day
   me.find('moon').set 'node.shown', not day
+  me.find('crickets').set 'sound.playing', not day
+  sound.fade 'night.volume', (if day then 0 else 1), 3
   sky = me.find 'sky'
   sky.set 'sky.colour', if day then '#b3c9e0' else '#0d1424'
   sky.set 'sky.strength', if day then 1 else 0.3

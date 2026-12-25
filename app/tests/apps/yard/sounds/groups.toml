@@ -1,0 +1,6 @@
+[world]
+volume = 0.8
+
+[night]
+in = "world"
+volume = 0

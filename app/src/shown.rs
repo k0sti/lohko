@@ -24,6 +24,7 @@ impl Package {
         json!({
             "id": m.id, "name": m.name, "version": m.version, "people": m.people, "uses": m.uses,
             "reads": m.reads, "writes": m.writes, "notes": self.notes,
+            "sounds": self.sounds.files.len(),
             "actions": actions.collect::<Vec<_>>(),
         })
     }

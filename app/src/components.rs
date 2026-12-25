@@ -59,7 +59,7 @@ const fn plain(name: &'static str, holds: Holds) -> Property {
 
 const FAR: f64 = 1e9;
 
-static KNOWN: [Property; 56] = [
+static KNOWN: [Property; 67] = [
     property("node.name", Holds::Text, || Some("".into())),
     property("node.place", Holds::Three, || Some([0.0; 3].into())),
     property("node.turn", Holds::Three, || Some([0.0; 3].into())),
@@ -156,6 +156,21 @@ static KNOWN: [Property; 56] = [
     plain("area.wind", Holds::Three),
     // Kilograms in a cubic metre: 1000 is water.
     plain("area.liquid", Holds::Number(0.0, 1e5)),
+    // In sounds/. It plays if it repeats, unless `sound.playing` says otherwise.
+    plain("sound.file", Holds::Text),
+    plain("sound.playing", Holds::Flag),
+    property("sound.repeat", Holds::Flag, || Some(false.into())),
+    property("sound.volume", Holds::Number(0.0, 10.0), || Some(1.into())),
+    property("sound.pitch", Holds::Number(0.01, 16.0), || Some(1.into())),
+    // Metres: loudest up to the first, and silent from the second on.
+    property("sound.near", Holds::Number(0.01, FAR), || Some(2.into())),
+    property("sound.far", Holds::Number(0.01, FAR), || Some(50.into())),
+    // Degrees, if it sounds only ahead.
+    plain("sound.cone", Holds::Number(0.0, 360.0)),
+    property("sound.flat", Holds::Flag, || Some(false.into())),
+    // In sounds/groups.toml.
+    plain("sound.group", Holds::Text),
+    plain("ear.on", Holds::Flag),
     // Shines on everything, the way that its node looks.
     plain("light.form", Holds::One(&["sun"])),
     property("light.colour", Holds::Colour, || Some("#ffffff".into())),
@@ -171,9 +186,9 @@ static KNOWN: [Property; 56] = [
 ];
 
 /// Those of the specification that nothing acts on yet. An app that needs one can't work.
-const LATER: [&str; 18] = [
-    "bar", "box", "button", "camera", "ear", "field", "follow", "group", "list", "path", "picture",
-    "reach", "scroll", "sound", "terrain", "text", "view", "car",
+const LATER: [&str; 15] = [
+    "bar", "box", "button", "camera", "field", "follow", "list", "path", "picture", "reach",
+    "scroll", "terrain", "text", "view", "car",
 ];
 
 pub(crate) enum Owner {

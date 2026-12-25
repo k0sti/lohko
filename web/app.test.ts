@@ -18,7 +18,11 @@ const same = (got: unknown, expected: unknown, what: string) =>
 function folder(name: string) {
   const root = join(apps, name);
   const files = (readdirSync(root, { recursive: true }) as string[]).filter((p) => statSync(join(root, p)).isFile());
-  return { folder: name, texts: Object.fromEntries(files.map((p) => [p, readFileSync(join(root, p), "utf8")])) };
+  const [sounds, texts] = [true, false].map((s) => files.filter((p) => /\.(ogg|wav)$/.test(p) === s));
+  return {
+    folder: name, texts: Object.fromEntries(texts.map((p) => [p, readFileSync(join(root, p), "utf8")])),
+    sounds: sounds.map((p) => [p, readFileSync(join(root, p)).toString("base64")]),
+  };
 }
 
 const server = serve(0);
@@ -27,6 +31,14 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    const connect = AudioWorkletNode.prototype.connect as any;
+    AudioWorkletNode.prototype.connect = function (this: AudioWorkletNode, to: any) {
+      const ears = (window as any).ears = this.context.createAnalyser();
+      connect.call(this, ears);
+      return connect.call(this, to);
+    } as any;
+  });
   await page.goto(`${server.url}app.html`);
   await page.waitForSelector("html[data-ready]");
 
@@ -39,8 +51,11 @@ try {
     const expected = await Bun.file(file).text();
     await Bun.file(file).delete();
     const got = await page.evaluate(async ([app, kits, actions]) => {
-      const { WebApp } = await import("./pkg/atom_app.js?0" as string);
-      const a = new WebApp(app, kits, 5);
+      const { WebApp, WebSounds } = await import("./pkg/atom_app.js?0" as string);
+      const { folder, sounds } = JSON.parse(app);
+      const all = new WebSounds();
+      for (const [path, bytes] of sounds) all.add(folder, path, Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0)));
+      const a = new WebApp(app, kits, 5, all);
       a.join(1); a.step();
       for (const action of actions) for (const down of [true, false]) { a.press(1, action, down); a.step(); }
       for (let i = 0; i < 200; i++) a.step();
@@ -185,6 +200,28 @@ try {
   const night = await wait("Day or night");
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-yard-night.png") });
   check(night !== day && await wait("Day or night") === day, "it gets dark, and light again");
+
+  // What the page plays is heard by a listener beside the speakers.
+  const loudness = (time = 700) => page.evaluate(async (time) => {
+    const ears = (window as any).ears as AnalyserNode;
+    let most = 0;
+    for (const until = performance.now() + time; performance.now() < until;) {
+      const all = new Float32Array(ears.fftSize);
+      ears.getFloatTimeDomainData(all);
+      most = Math.max(most, ...all.map(Math.abs));
+      await new Promise((f) => setTimeout(f, 10));
+    }
+    return most;
+  }, time);
+  check(await loudness() === 0, "the yard is quiet");
+  await page.getByRole("button", { name: "Ring the bell" }).click();
+  check(await loudness() > 0.001, "and one hears its bell");
+  await page.getByRole("button", { name: "Day or night" }).click();
+  await page.waitForTimeout(3500);
+  check(await loudness(2500) > 0.05, "crickets sing at night, also when nothing else goes on");
+  await page.getByRole("button", { name: "Sound" }).click();
+  await page.waitForTimeout(200);
+  check(await loudness() === 0, "and the sound can be turned off");
 
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();

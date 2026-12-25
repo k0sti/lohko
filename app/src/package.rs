@@ -1,8 +1,9 @@
 //! An app that has been read and checked: its own files and those of its kits as one.
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use atom_models::{Material, Materials, Pattern};
+use atom_sound::Sound;
 use koto::{
     prelude::{CompilerSettings, ModuleLoader},
     runtime,
@@ -19,7 +20,9 @@ use crate::{
     files::{Fault, Files},
     follow::{self, Sum},
     host::DEEPEST,
-    input, tree,
+    input,
+    sounds::{self, Sounds},
+    tree,
     value::Value,
 };
 
@@ -88,6 +91,7 @@ pub struct Package {
     pub(crate) blocks: Vec<Row>,
     /// The files with rules, by their names.
     pub(crate) rules: BTreeMap<String, Vec<Row>>,
+    pub(crate) sounds: Sounds,
     /// What this version of the engine leaves alone.
     pub notes: Vec<String>,
     /// Which folder each file is from, and its text.
@@ -96,12 +100,13 @@ pub struct Package {
 
 impl Package {
     /// All faults at once. `kits` are those that the app uses.
-    pub fn load(app: Files, kits: Vec<Files>) -> Result<Self, Vec<Fault>> {
+    pub fn load(mut app: Files, mut kits: Vec<Files>) -> Result<Self, Vec<Fault>> {
         let mut faults = Vec::new();
         let Some(text) = app.texts.get(APP) else {
             return Err(vec![Fault::new(APP, "is not there")]);
         };
         let manifest = manifest(text, &mut faults)?;
+        let heard = heard(&mut app, &mut kits, &manifest.uses, &mut faults);
         let files = merge(app, kits, &manifest.uses, &mut faults);
         let mut package = Self {
             manifest,
@@ -110,6 +115,10 @@ impl Package {
             materials: BTreeMap::new(),
             blocks: Vec::new(),
             rules: BTreeMap::new(),
+            sounds: Sounds {
+                files: heard,
+                ..Sounds::default()
+            },
             notes: Vec::new(),
             files,
         };
@@ -177,6 +186,10 @@ impl Package {
                         self.actions = reader.actions(&table);
                     }
                 }
+                ("sounds", "toml") if name == "groups" => {
+                    let rows = reader.table().map(|table| reader.rows(&table));
+                    self.sounds.groups = sounds::groups(rows.unwrap_or_default(), faults);
+                }
                 ("scripts" | "models", "koto") => reader.script(path),
                 ("data", "toml") => {
                     let table = reader.table();
@@ -207,6 +220,11 @@ impl Package {
         self.files = files;
         for (file, kind) in &self.kinds {
             for kind in kind.all() {
+                for (name, value) in &kind.properties {
+                    if let Err(text) = self.sounds.check(name, value) {
+                        faults.push(Fault::new(self.label(&format!("nodes/{file}.toml")), text));
+                    }
+                }
                 let Some(Value::Map(links)) = kind.properties.get("node.links") else {
                     continue;
                 };
@@ -226,6 +244,48 @@ impl Package {
             }
         }
     }
+}
+
+/// Reads the sounds of the app and of the kits that it uses.
+fn heard(
+    app: &mut Files,
+    kits: &mut [Files],
+    uses: &[String],
+    faults: &mut Vec<Fault>,
+) -> BTreeMap<String, Arc<Sound>> {
+    let mut all = BTreeMap::new();
+    let mut read = |id: &str, path: String, bytes, faults: &mut Vec<Fault>| {
+        let label = format!("{id}{}{path}", if id.is_empty() { "" } else { "/" });
+        match Sound::read(bytes) {
+            Ok(sound) => _ = all.insert(path, Arc::new(sound)),
+            Err(text) => faults.push(Fault::new(label, text)),
+        }
+    };
+    let own = std::mem::take(&mut app.sounds);
+    let mut from: BTreeMap<String, String> = BTreeMap::new();
+    for kit in kits {
+        let id = kit.texts.get(KIT).and_then(|t| id_of(t));
+        let Some(id) = id.filter(|id| uses.contains(id)) else {
+            continue;
+        };
+        for (path, bytes) in std::mem::take(&mut kit.sounds) {
+            // The app can settle it with a file of its own.
+            if own.contains_key(&path) {
+                continue;
+            }
+            if let Some(other) = from.get(&path) {
+                let text = format!("is in `{other}` too, and only one can be used");
+                faults.push(Fault::new(format!("{id}/{path}"), text));
+                continue;
+            }
+            from.insert(path.clone(), id.clone());
+            read(&id, path, bytes, faults);
+        }
+    }
+    for (path, bytes) in own {
+        read("", path, bytes, faults);
+    }
+    all
 }
 
 fn merge(

@@ -12,6 +12,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 atom-models = { path = "../models" }
 atom-render = { path = "../render" }
+atom-sound = { path = "../sound" }
 glam = "0.30"
 # The runtime is our own copy, vendor/koto_runtime.
 koto = "=0.16.1"

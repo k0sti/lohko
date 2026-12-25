@@ -17,6 +17,7 @@ glam = "0.30"
 rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+atom-sound = { path = "../sound" }
 egui = "0.33"
 egui_glow = { version = "0.33", features = ["winit"] }
 glow = "0.16"
@@ -24,11 +25,6 @@ glutin = "0.32"
 glutin-winit = "0.5"
 png = "0.18"
 winit = "0.30"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-futures-executor = "0.3"
-# Speaks to the server itself, so no libraries of the system are needed to build.
-pulseaudio = "0.3"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 evdev = "0.13"

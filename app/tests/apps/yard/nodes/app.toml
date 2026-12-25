@@ -58,6 +58,13 @@ joint.most = 2
 joint.speed = 1
 joint.goal = 0
 
+[child.lift.child.motor]
+sound.file = "sounds/motor.wav"
+sound.repeat = true
+sound.playing = false
+sound.near = 3
+sound.group = "world"
+
 # Water in a basin of blocks.
 [child.pond]
 node.place = [3, 0.5, 3]
@@ -91,6 +98,13 @@ node.shown = false
 light.form = "sun"
 light.colour = "#a9c0ff"
 light.strength = 0.5
+
+[child.crickets]
+sound.file = "sounds/crickets.ogg"
+sound.repeat = true
+sound.playing = false
+sound.flat = true
+sound.group = "night"
 
 [child.sky]
 sky.colour = "#b3c9e0"

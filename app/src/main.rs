@@ -2,15 +2,20 @@
 
 use std::{path::Path, process::ExitCode};
 
-use atom_app::{App, Fault, open_folder};
+use atom_app::{App, Fault, Hearing, open_folder};
+use atom_sound::Mixer;
 
 const HELP: &str =
     "atom-app FOLDER [--join PERSON] [--press ACTION] [--steps COUNT] [--chance NUMBER]
-         [--save FILE] [--from FILE]
+         [--save FILE] [--from FILE] [--listen FILE]
 
 Opens an app and does what follows, in that order. Then it writes the tree.
 --press is by the last person who joined, and is let go again a step later.
+--listen writes what a node with `ear` hears of all that into a WAV file.
 --from goes on from a file that --save has written, and comes first.";
+
+/// Samples a second.
+const RATE: u32 = 48_000;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -50,29 +55,44 @@ fn run(args: &[String]) -> Result<(), String> {
         let chance = find("--chance").map_or(Ok(1), number)?;
         App::start(package, chance as u64).map_err(lines)?
     };
+    let mut listener = find("--listen").map(|_| (Hearing::default(), Mixer::new(RATE)));
+    let mut heard = Vec::new();
+    let mut step = |app: &mut App| {
+        app.step();
+        if let Some((hearing, mixer)) = &mut listener {
+            let mut part = [0.0; RATE as usize / 60 * 2];
+            mixer.set(hearing.listen(app, None));
+            mixer.fill(&mut part);
+            heard.extend(part);
+        }
+    };
     let mut person = 1;
     for [order, value] in orders {
         match order.as_str() {
             "--join" => {
                 person = number(value)?;
                 app.join(person);
-                app.step();
+                step(&mut app);
             }
             "--press" => {
                 for down in [true, false] {
                     app.press(person, value, down);
-                    app.step();
+                    step(&mut app);
                 }
             }
             "--steps" => {
                 for _ in 0..number(value)? {
-                    app.step();
+                    step(&mut app);
                 }
             }
             "--save" => std::fs::write(value, app.save()).map_err(|e| format!("{value}: {e}"))?,
-            "--chance" | "--from" => {}
+            "--chance" | "--from" | "--listen" => {}
             _ => return Err(HELP.into()),
         }
+    }
+    if let Some(file) = find("--listen") {
+        let wav = atom_sound::wav(RATE, &heard);
+        std::fs::write(file, wav).map_err(|e| format!("{file}: {e}"))?;
     }
     for line in app.take_log() {
         eprintln!("{line}");

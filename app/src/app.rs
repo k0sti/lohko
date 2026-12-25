@@ -120,6 +120,7 @@ impl App {
             world.blocks = new.blocks.clone();
             world.sets = new.sets.clone();
             world.actions = new.actions.clone();
+            world.sounds = new.sounds.clone();
         }
         let mut numbers = BTreeMap::new();
         for (old, (level, id, states)) in &saved.blocks {
@@ -192,6 +193,7 @@ impl App {
         host::prelude(vm.prelude(), &world, &package);
         let names = package.actions.iter().map(|a| a.name.clone());
         world.borrow_mut().actions = Rc::new(names.collect());
+        world.borrow_mut().sounds = Rc::new(package.sounds.clone());
         let mut app = Self {
             package,
             world,
@@ -428,6 +430,7 @@ impl App {
             && calm
             && rests
             && !world.input.awake()
+            && !world.sounding()
             && world.queue.is_empty()
             && world.later.is_empty())
     }
@@ -482,6 +485,10 @@ impl App {
                 let with = [("action", action.as_str().into())];
                 world.queue.push_back(from_engine(id, what, with));
             }
+        }
+        for (id, file) in world.tracks() {
+            let with = [("file", file.as_str().into())];
+            world.queue.push_back(from_engine(id, "sound_ended", with));
         }
         follow::link(world, self.followers.iter());
         let mut behind = BTreeSet::new();
@@ -574,6 +581,8 @@ impl App {
             cells: BTreeMap::new(),
             pushes: world.pushes.len(),
             input: None,
+            shots: world.shots.len(),
+            levels: None,
             refusal: None,
         });
         drop(world);
@@ -615,6 +624,10 @@ impl App {
         if let Some(input) = doing.input {
             world.input = input;
         }
+        world.shots.truncate(doing.shots);
+        if let Some(levels) = doing.levels {
+            world.levels = levels;
+        }
         let called = world.called(message.to);
         if let Some(error) = error {
             drop(world);
@@ -650,8 +663,12 @@ impl App {
             host::seen(world, world.tree.since(mark), round)
         };
         world.queue.extend(seen);
+        let mut heard = BTreeSet::new();
         for change in world.tree.since(mark) {
             match change {
+                Change::Set { id, name, .. } if name.starts_with("sound.") => {
+                    heard.insert(*id);
+                }
                 Change::Set { id, name, .. } if name == "script.step" => {
                     match rate(&world.tree, *id) {
                         Some(rate) => _ = self.steppers.insert(*id, rate),
@@ -668,11 +685,16 @@ impl App {
                 }
                 Change::Gone { id, .. } => {
                     self.followers.remove(id);
+                    world.tracks.remove(id);
+                    heard.remove(id);
                     world.fields.remove(id);
                     world.watches.retain(|(of, _, by)| of != id && by != id);
                 }
                 _ => {}
             }
+        }
+        for id in heard {
+            world.tune(id);
         }
         world.wake();
     }

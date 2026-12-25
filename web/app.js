@@ -14,9 +14,9 @@ const LINES = 200;
 let app, picture, actions = [], timer = 0;
 
 /** The engine. After a crash it can't be used again, and a new one is made. */
-let WebApp, made = 0;
+let module, WebApp, made = 0;
 async function engine() {
-  const module = await import(`./pkg/atom_app.js?${made++}`);
+  module = await import(`./pkg/atom_app.js?${made++}`);
   await module.default({ module_or_path: new URL("./pkg/atom_app_bg.wasm", import.meta.url) });
   WebApp = module.WebApp;
   try {
@@ -32,7 +32,7 @@ async function folders(files) {
   const all = [];
   for (const [path] of paths) {
     const [, folder, name] = /^(.*?)\/?(app\.toml|share\.toml)$/.exec(path) ?? [];
-    if (name) all.push({ path: folder, folder: folder.split("/").pop(), kit: name === "share.toml", texts: {} });
+    if (name) all.push({ path: folder, folder: folder.split("/").pop(), kit: name === "share.toml", texts: {}, sounds: [] });
   }
   // nodes/app.toml is a node of the app around it, not another app.
   const inside = (path, a) => path.startsWith(`${a.path}/`);
@@ -42,6 +42,8 @@ async function folders(files) {
     if (own && /\.(toml|json|koto)$/.test(path)) {
       // More than the engine takes is enough for it to say so.
       own.texts[path.slice(own.path.length + 1)] = await file.slice(0, 1 << 17).text();
+    } else if (own && /\.(ogg|wav)$/.test(path)) {
+      own.sounds.push([path.slice(own.path.length + 1), file]);
     }
   }
   return outer.sort((a, b) => a.folder.localeCompare(b.folder));
@@ -66,8 +68,12 @@ async function start(files, kits) {
   $("faults").hidden = $("running").hidden = true;
   document.title = "ATOM apps";
   $("about").textContent = files.folder;
+  const sounds = new module.WebSounds();
+  for (const { folder, sounds: own } of [files, ...kits]) for (const [path, file] of own) {
+    sounds.add(folder, path, new Uint8Array(await file.arrayBuffer()));
+  }
   try {
-    app = new WebApp(JSON.stringify(files), JSON.stringify(kits), crypto.getRandomValues(new Uint32Array(1))[0]);
+    app = new WebApp(JSON.stringify(files), JSON.stringify(kits), crypto.getRandomValues(new Uint32Array(1))[0], sounds);
   } catch (error) {
     return error instanceof WebAssembly.RuntimeError ? crashed(error) : faults(error.message);
   }
@@ -79,6 +85,8 @@ async function start(files, kits) {
   $("actions").replaceChildren(...actions.filter((a) => !a.axis).map(button));
   $("ways").textContent = actions.filter((a) => a.axis && a.keys.length).map((a) => `${a.hint}: ${a.keys.join(" and ")}`).join(" · ");
   $("stick").hidden = !actions.some((a) => a.touch?.startsWith("stick"));
+  $("hearing").hidden = !about.sounds;
+  if (about.sounds) await speakers();
   $("log").replaceChildren(...about.notes.map((note) => make("code", note)));
   $("running").hidden = false;
   picture?.clear();
@@ -97,7 +105,45 @@ function stop() {
   const old = app;
   app = undefined;
   old?.free();
+  mixer?.free();
+  mixer = undefined;
 }
+
+// The mixer of the engine makes the samples here, a little ahead, and speaker.js plays them.
+const AHEAD = 0.07, PART = 512;
+let audio, speaker, mixer, sent = 0;
+async function speakers() {
+  try {
+    if (!audio) {
+      audio = new AudioContext({ latencyHint: "interactive" });
+      await audio.audioWorklet.addModule("speaker.js");
+      speaker = new AudioWorkletNode(audio, "speaker", { numberOfInputs: 0, outputChannelCount: [2] });
+      speaker.port.onmessage = ({ data }) => pour(data);
+      speaker.connect(audio.destination);
+    }
+    mixer = new module.WebMixer(audio.sampleRate);
+    mixer.mute($("loud").ariaPressed !== "true");
+  } catch (error) {
+    mixer = undefined;
+    $("log").append(make("code", `No sound: ${error.message}`));
+  }
+}
+function pour(played) {
+  if (mixer?.sounds()) {
+    for (; sent - played < audio.sampleRate * AHEAD; sent += PART) speaker.port.postMessage(mixer.fill(PART));
+  } else if (sent === played) audio.suspend();
+}
+function listen() {
+  if (!app || !mixer) return;
+  mixer.listen(app, picture?.eye(look.yaw, look.pitch, look.far) ?? []);
+  // Browsers let a page sound only after the person has done something on it.
+  if (mixer.sounds() && audio.state !== "running") audio.resume();
+}
+$("loud").onclick = () => {
+  const loud = $("loud").ariaPressed !== "true";
+  $("loud").ariaPressed = loud;
+  mixer?.mute(!loud);
+};
 
 function button(action) {
   const element = make("button", action.hint);
@@ -219,6 +265,7 @@ function run() {
     return crashed(error);
   }
   rumble();
+  listen();
   show(changed);
   if (app.awake()) timer = setTimeout(run, Math.max(0, next - performance.now()));
 }
@@ -253,6 +300,7 @@ function turn(yaw, pitch, far = 1) {
   look.yaw += yaw;
   look.pitch = Math.min(1.5, Math.max(-0.3, look.pitch + pitch));
   look.far = Math.min(12, Math.max(1.2, look.far * far));
+  listen();
   draw();
 }
 $("picture").onpointerdown = (e) => $("picture").setPointerCapture(e.pointerId);

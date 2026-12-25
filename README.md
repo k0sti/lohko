@@ -68,11 +68,16 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   virtual gamepads that scripts press, which nothing can tell from real ones. `input/actions.toml`
   makes named actions of them, for the nodes with that `input.person`. `[links]` in a node puts
   an action straight into a property, and `[bind]` a sum of other properties.
+- `sound/` reads Ogg Vorbis and WAV files and mixes them for two ears: from the side, from
+  behind, with distance, by speed and through groups with filters. It is the same code natively
+  and in a page. `app/src/sounds.rs` knows which nodes sound, and tells in the same step
+  everywhere when a sound has ended.
 - `App::things` lists every stiff piece of the models with its place, and `Picture` draws
   them with `render/`.
 - `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists
   the changes.
 
+`just play app/tests/apps/yard` opens an app in a window, with keys, gamepads and sound.
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
 `just web-app` serves a page that opens folders, and draws their models and their tree.
 There is no window for apps on the desktop yet. `app/tests/apps/turret` has a model with parts,

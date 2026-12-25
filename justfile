@@ -10,6 +10,10 @@ demo *ARGS:
 game *ARGS:
     cargo run --release -p atom-game -- {{ARGS}}
 
+# Open an app from its folder in a window; arguments as in `just play`
+play *ARGS:
+    cargo run --release -q -p atom-player -- {{ARGS}}
+
 # Open an app from its folder, without a picture; arguments as in `just open`
 open *ARGS:
     cargo run --release -q -p atom-app -- {{ARGS}}

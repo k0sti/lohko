@@ -26,6 +26,7 @@ use crate::{
     package::{Kind, Package},
     physics::{Push, Pushed},
     place::{self, Frame},
+    sounds::{Fade, MOST_SHOTS, Shot, Sounds, Track},
     tree::{self, Change, Id, Tree},
     value::Value,
 };
@@ -79,6 +80,17 @@ pub(crate) struct World {
     pub masses: BTreeMap<Id, f64>,
     #[serde(default)]
     pub input: Input,
+    /// The sounds that play on nodes.
+    #[serde(default)]
+    pub tracks: BTreeMap<Id, Track>,
+    /// What scripts have changed of groups, as `music.volume`.
+    #[serde(default)]
+    pub levels: BTreeMap<String, Fade>,
+    /// What sounds once, until the host listens.
+    #[serde(skip)]
+    pub shots: Vec<Shot>,
+    #[serde(skip)]
+    pub sounds: Rc<Sounds>,
     /// What scripts push in this step.
     #[serde(skip)]
     pub pushes: Vec<Pushed>,
@@ -129,6 +141,9 @@ pub(crate) struct Doing {
     pub pushes: usize,
     /// What was pressed before, if it has changed.
     pub input: Option<Input>,
+    /// How many sounds there were before, and how groups were set.
+    pub shots: usize,
+    pub levels: Option<BTreeMap<String, Fade>>,
     pub refusal: Option<String>,
 }
 
@@ -406,6 +421,7 @@ impl World {
                 }
                 if let Some(value) = &new {
                     property.check(value)?;
+                    self.sounds.check(name, value)?;
                 }
                 self.tree.set(id, property.name, new);
             }
@@ -956,6 +972,25 @@ impl Node {
         Ok(KValue::Null)
     }
 
+    /// Once, from where the node is, with the settings of its `sound`. Its own file if none is said.
+    #[koto_method]
+    fn play_sound(&self, args: &[KValue]) -> Koto<KValue> {
+        let mut world = self.world.borrow_mut();
+        world.may(self.id)?;
+        let file = match args.first() {
+            None => world.tree.get(self.id, "sound.file").cloned(),
+            Some(_) => Some(text(args, 0, "the path of a sound")?.into()),
+        };
+        let Some(file) = file.as_ref().and_then(Value::text) else {
+            return runtime_error!("the path of a sound was expected, as 'sounds/bell.ogg'");
+        };
+        let at = world.frame(self.id).at;
+        let shot = world.shot(Some(self.id), file, at)?;
+        let shot = louder(shot, Options::read(args, 1)?)?;
+        fire(&mut world, shot)?;
+        Ok(KValue::Null)
+    }
+
     /// How far the person of this node presses an action, −1 to 1.
     #[koto_method]
     fn action(&self, args: &[KValue]) -> Koto<KValue> {
@@ -1166,6 +1201,69 @@ fn devices(world: &Shared) -> KMap {
             let much = [low, high].map(|n| n.clamp(0.0, 1.0));
             rumbles.push((person as i64, much, seconds.clamp(0.0, 5.0)));
         }
+        Ok(KValue::Null)
+    });
+    all
+}
+
+/// With its own `volume` and `pitch`, times those of the node.
+fn louder(mut shot: Shot, mut options: Options) -> Koto<Shot> {
+    shot.volume *= options.number("volume", 1.0)?;
+    shot.pitch *= options.number("pitch", 1.0)?;
+    shot.near = options.number("near", shot.near)?;
+    shot.far = options.number("far", shot.far)?;
+    shot.group = options.text("group")?.or(shot.group);
+    options.end()?;
+    let odd = !(0.0..=100.0).contains(&shot.volume) || !(0.01..=16.0).contains(&shot.pitch);
+    if odd || shot.near <= 0.0 || shot.far <= 0.0 {
+        return runtime_error!("`volume` is 0 to 100, `pitch` 0.01 to 16, and the others over 0");
+    }
+    Ok(shot)
+}
+
+fn fire(world: &mut World, shot: Shot) -> Koto<()> {
+    if let Some(group) = &shot.group {
+        world.sounds.check("sound.group", &group.as_str().into())?;
+    }
+    world.doing()?;
+    // More at once is only noise.
+    if world.shots.len() < MOST_SHOTS {
+        world.shoot(shot);
+    }
+    Ok(())
+}
+
+/// `sound` of scripts.
+fn sound(world: &Shared) -> KMap {
+    let all = KMap::with_type("sound");
+    let shared = world.clone();
+    all.add_fn("once", move |ctx| {
+        let file = text(ctx.args(), 0, "the path of a sound")?;
+        let at = place_of(ctx.args().get(1))?;
+        let mut world = shared.borrow_mut();
+        let shot = louder(world.shot(None, file, at)?, Options::read(ctx.args(), 2)?)?;
+        fire(&mut world, shot)?;
+        Ok(KValue::Null)
+    });
+    let shared = world.clone();
+    all.add_fn("fade", move |ctx| {
+        let name = text(
+            ctx.args(),
+            0,
+            "a group and what to change, as 'music.volume',",
+        )?;
+        let [Some(KValue::Number(to)), seconds] = [ctx.args().get(1), ctx.args().get(2)] else {
+            return runtime_error!("a number to fade to was expected");
+        };
+        let seconds = match seconds {
+            Some(KValue::Number(n)) => n.into(),
+            None => 0.0,
+            _ => return runtime_error!("the seconds are a number"),
+        };
+        let mut world = shared.borrow_mut();
+        let before = world.levels.clone();
+        world.doing()?.levels.get_or_insert(before);
+        world.fade(name, to.into(), seconds)?;
         Ok(KValue::Null)
     });
     all
@@ -1463,6 +1561,7 @@ pub(crate) fn prelude(prelude: &KMap, world: &Shared, package: &Rc<Package>) {
     prelude.insert("blocks", blocks);
 
     prelude.insert("input", devices(world));
+    prelude.insert("sound", sound(world));
 
     let files = KMap::with_type("files");
     let (package, shared) = (package.clone(), world.clone());
