@@ -17,8 +17,9 @@ use crate::{
     blocks::Row,
     components::{self, Owner, Who},
     files::{Fault, Files},
+    follow::{self, Sum},
     host::DEEPEST,
-    tree,
+    input, tree,
     value::Value,
 };
 
@@ -204,6 +205,19 @@ impl Package {
             }
         }
         self.files = files;
+        for (file, kind) in &self.kinds {
+            for kind in kind.all() {
+                let Some(Value::Map(links)) = kind.properties.get("node.links") else {
+                    continue;
+                };
+                for name in links.values().filter_map(Value::text) {
+                    if !self.actions.iter().any(|a| a.name == name) {
+                        let text = format!("there is no action `{name}` in input/actions.toml");
+                        faults.push(Fault::new(self.label(&format!("nodes/{file}.toml")), text));
+                    }
+                }
+            }
+        }
         if !self.kinds.contains_key(&self.manifest.root) {
             let file = format!("nodes/{}.toml", self.manifest.root);
             // It may be there, with faults of its own.
@@ -524,6 +538,31 @@ impl<'a> Reader<'a> {
             };
             match key {
                 "properties" => self.own(inner, "", &mut kind),
+                "links" | "bind" => {
+                    let mut all = BTreeMap::new();
+                    for (name, value) in inner.iter() {
+                        // `car.throttle` can be written with quotes or without.
+                        let mut found = Vec::new();
+                        texts(name.get_ref(), value, &mut found);
+                        for (name, value, text) in found {
+                            let Some(text) = text else {
+                                self.at(value, "text was expected");
+                                continue;
+                            };
+                            if let Err(why) = follow::can_follow(&name) {
+                                self.at(value, &why);
+                            }
+                            if key == "bind"
+                                && let Err(why) = Sum::read(&text)
+                            {
+                                self.at(value, &why);
+                            }
+                            all.insert(name, Value::Text(text));
+                        }
+                    }
+                    let name = format!("node.{key}");
+                    kind.properties.insert(name, Value::Map(all));
+                }
                 "child" => {
                     for (child, value) in inner.iter() {
                         let child = child.get_ref().as_ref();
@@ -728,14 +767,46 @@ impl<'a> Reader<'a> {
                 self.at(&inner["kind"], &text);
             }
             let name = name.get_ref().to_string();
+            let axis = kind.as_deref() == Some("axis");
+            let keys: Vec<String> = self
+                .texts(inner, "keys")
+                .iter()
+                .map(|k| input::key(k))
+                .collect();
+            if let Some(odd) = keys.iter().find(|k| !input::is_key(k)) {
+                let text =
+                    format!("there is no key `{odd}`. Keys are named as KeyW, Space or ArrowUp.");
+                self.at(&inner["keys"], &text);
+            }
+            if axis && !matches!(keys.len(), 0 | 2) {
+                self.at(&inner["keys"], "an axis has two keys: back and on");
+            }
+            let pad = self.text(inner, "pad", false);
+            if let Some(odd) = pad.as_ref().filter(|p| !input::on_pad(p)) {
+                let all = [&input::BUTTONS[..], &input::AXES[..]].concat().join(", ");
+                self.at(
+                    &inner["pad"],
+                    &format!("there is no `{odd}`. There are {all}."),
+                );
+            }
+            let touch = self.text(inner, "touch", false);
+            if touch
+                .as_ref()
+                .is_some_and(|t| !input::TOUCH.contains(&t.as_str()))
+            {
+                self.at(
+                    &inner["touch"],
+                    &format!("`touch` is one of {}", input::TOUCH.join(", ")),
+                );
+            }
             all.push(Action {
                 hint: self
                     .text(inner, "hint", false)
                     .unwrap_or_else(|| name.clone()),
-                axis: kind.as_deref() == Some("axis"),
-                keys: self.texts(inner, "keys"),
-                pad: self.text(inner, "pad", false),
-                touch: self.text(inner, "touch", false),
+                axis,
+                keys,
+                pad,
+                touch,
                 name,
             });
         }
@@ -797,6 +868,23 @@ impl<'a> Reader<'a> {
         if let Err(error) = ModuleLoader::default().compile_script(self.text, path, settings) {
             let line = error.source.as_ref().map(|s| s.span.start.line + 1);
             self.fault(line, error.error.to_string());
+        }
+    }
+}
+
+/// The texts in tables within each other, by their whole names.
+fn texts<'t, 'a>(
+    name: &str,
+    value: &'t Spanned<DeValue<'a>>,
+    found: &mut Vec<(String, &'t Spanned<DeValue<'a>>, Option<String>)>,
+) {
+    match value.get_ref().as_table() {
+        Some(inner) => inner.iter().for_each(|(key, value)| {
+            texts(&format!("{name}.{}", key.get_ref()), value, found);
+        }),
+        None => {
+            let text = value.get_ref().as_str().map(str::to_owned);
+            found.push((name.to_owned(), value, text));
         }
     }
 }

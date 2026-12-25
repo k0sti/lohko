@@ -21,6 +21,7 @@ use crate::{
     cells::{Field, MOST_CELLS, Shape, State, TOO_MANY, Work},
     clips::{self, Offset, Playing},
     components::{self, Owner, Who},
+    input::{self, Input},
     models::{Look, Made, Models, VOXELS},
     package::{Kind, Package},
     physics::{Push, Pushed},
@@ -76,6 +77,8 @@ pub(crate) struct World {
     /// What bodies that move weigh, in kilograms.
     #[serde(default)]
     pub masses: BTreeMap<Id, f64>,
+    #[serde(default)]
+    pub input: Input,
     /// What scripts push in this step.
     #[serde(skip)]
     pub pushes: Vec<Pushed>,
@@ -107,6 +110,9 @@ pub(crate) struct World {
     pub touched: Vec<(Id, [[i32; 3]; 2])>,
     #[serde(skip)]
     pub stamp: u64,
+    /// The names of those in input/actions.toml.
+    #[serde(skip)]
+    pub actions: Rc<BTreeSet<String>>,
 }
 
 /// What one message has done so far, besides the tree. It counts only if all goes well.
@@ -121,6 +127,8 @@ pub(crate) struct Doing {
     pub cells: BTreeMap<Id, State>,
     /// How many pushes there were before.
     pub pushes: usize,
+    /// What was pressed before, if it has changed.
+    pub input: Option<Input>,
     pub refusal: Option<String>,
 }
 
@@ -412,6 +420,15 @@ impl World {
         components::owner(name)?;
         let name = if name == "name" { "node.name" } else { name };
         Ok(self.tree.get(id, name).cloned())
+    }
+
+    /// The devices, to be changed by a script.
+    fn hands(&mut self) -> Result<&mut Input, String> {
+        if self.doing()?.input.is_none() {
+            let before = self.input.clone();
+            self.doing()?.input = Some(before);
+        }
+        Ok(&mut self.input)
     }
 
     fn doing(&mut self) -> Result<&mut Doing, String> {
@@ -939,6 +956,18 @@ impl Node {
         Ok(KValue::Null)
     }
 
+    /// How far the person of this node presses an action, −1 to 1.
+    #[koto_method]
+    fn action(&self, args: &[KValue]) -> Koto<KValue> {
+        let name = text(args, 0, "the name of an action")?;
+        let world = self.world.borrow();
+        if !world.actions.contains(name) {
+            return runtime_error!("there is no action `{name}` in input/actions.toml");
+        }
+        let person = input::person(&world.tree, self.id);
+        Ok(person.map_or(0.0, |p| world.input.action(p, name)).into())
+    }
+
     #[koto_method]
     fn send(&self, args: &[KValue]) -> Koto<KValue> {
         let what = text(args, 0, "the name of a message")?;
@@ -979,6 +1008,167 @@ impl KotoObject for Node {
             _ => false,
         })
     }
+}
+
+/// A gamepad that scripts press.
+#[derive(Clone, KotoCopy, KotoType)]
+#[koto(type_name = "Device")]
+struct Pad {
+    id: i64,
+    world: Shared,
+}
+
+impl Pad {
+    fn feel(&self, control: &str, far: f64) -> Koto<()> {
+        let mut world = self.world.borrow_mut();
+        let hands = world.hands()?;
+        match hands.devices.get(&self.id) {
+            Some(device) if device.kind == input::VIRTUAL => {}
+            Some(_) => return runtime_error!("only a virtual device can be pressed by a script"),
+            None => return runtime_error!("the device is gone"),
+        }
+        hands.feel(self.id, control, far);
+        Ok(())
+    }
+}
+
+#[koto_impl]
+impl Pad {
+    /// A button of a gamepad, or a key. All the way, if not said how far.
+    #[koto_method]
+    fn press(&self, args: &[KValue]) -> Koto<KValue> {
+        let name = text(args, 0, "the name of a button")?;
+        let key = input::key(name);
+        let name = if input::on_pad(name) { name } else { &key };
+        if !input::on_pad(name) && !input::is_key(name) {
+            let all = input::BUTTONS.join(", ");
+            return runtime_error!(
+                "there is no button `{name}`. There are {all}, and keys as KeyW."
+            );
+        }
+        let far = match args.get(1) {
+            None => 1.0,
+            Some(KValue::Number(n)) => f64::from(n),
+            Some(KValue::Bool(down)) => *down as u8 as f64,
+            _ => return runtime_error!("how far is a number from 0 to 1"),
+        };
+        self.feel(name, far)?;
+        Ok(KValue::Null)
+    }
+
+    /// `left` or `right`, and how far to the right and up.
+    #[koto_method]
+    fn stick(&self, args: &[KValue]) -> Koto<KValue> {
+        let name = text(args, 0, "left or right")?;
+        let name = name.trim_end_matches("-stick");
+        let [Some(KValue::Number(x)), Some(KValue::Number(y))] = [args.get(1), args.get(2)] else {
+            return runtime_error!("x and y were expected, each from -1 to 1");
+        };
+        if name != "left" && name != "right" {
+            return runtime_error!("a stick is left or right, not `{name}`");
+        }
+        self.feel(&format!("{name}-stick-x"), x.into())?;
+        self.feel(&format!("{name}-stick-y"), y.into())?;
+        Ok(KValue::Null)
+    }
+
+    #[koto_method]
+    fn remove(&self) -> Koto<KValue> {
+        self.world.borrow_mut().hands()?.remove(self.id);
+        Ok(KValue::Null)
+    }
+}
+
+impl KotoObject for Pad {
+    fn display(&self, ctx: &mut DisplayContext) -> Koto<()> {
+        ctx.append(format!("device {}", self.id));
+        Ok(())
+    }
+}
+
+/// A device, or its number.
+fn device(args: &[KValue], at: usize) -> Koto<i64> {
+    match args.get(at) {
+        Some(KValue::Object(object)) => Ok(object.cast::<Pad>()?.id),
+        Some(KValue::Number(n)) => Ok(n.into()),
+        _ => runtime_error!("a device or its number was expected"),
+    }
+}
+
+/// `input` of scripts.
+fn devices(world: &Shared) -> KMap {
+    let all = KMap::with_type("input");
+    let shared = world.clone();
+    all.add_fn("devices", move |_| {
+        let world = shared.borrow();
+        let list = world.input.seen().map(|(id, device)| {
+            let map = KMap::new();
+            map.insert("device", id);
+            map.insert("kind", device.kind.as_str());
+            map.insert("name", device.name.as_str());
+            map.insert("person", device.person.map_or(KValue::Null, KValue::from));
+            KValue::from(map)
+        });
+        Ok(KValue::Tuple(list.collect::<Vec<_>>().into()))
+    });
+    let shared = world.clone();
+    all.add_fn("read", move |ctx| {
+        let id = device(ctx.args(), 0)?;
+        let map = KMap::new();
+        if let Some(device) = shared.borrow().input.devices.get(&id) {
+            charge(device.held.len())?;
+            for (name, far) in &device.held {
+                map.insert(name.as_str(), *far);
+            }
+        }
+        Ok(map.into())
+    });
+    let shared = world.clone();
+    all.add_fn("virtual", move |ctx| {
+        let name = text(ctx.args(), 0, "a name")?;
+        let mut world = shared.borrow_mut();
+        let own = |d: &input::Device| d.kind == input::VIRTUAL && d.name == name;
+        let found = world.input.devices.iter().find(|(_, d)| own(d));
+        let id = match found.map(|(id, _)| *id) {
+            Some(id) => id,
+            None => world.hands()?.add(input::VIRTUAL, name, None)?,
+        };
+        let world = shared.clone();
+        Ok(KObject::from(Pad { id, world }).into())
+    });
+    let shared = world.clone();
+    all.add_fn("give", move |ctx| {
+        let id = device(ctx.args(), 0)?;
+        let person = match ctx.args().get(1) {
+            Some(KValue::Number(n)) => Some(n.into()),
+            Some(KValue::Null) => None,
+            _ => return runtime_error!("a person or null was expected"),
+        };
+        shared.borrow_mut().hands()?.give(id, person)?;
+        Ok(KValue::Null)
+    });
+    let shared = world.clone();
+    all.add_fn("rumble", move |ctx| {
+        let numbers: Vec<f64> = ctx
+            .args()
+            .iter()
+            .filter_map(|v| match v {
+                KValue::Number(n) => Some(n.into()),
+                _ => None,
+            })
+            .collect();
+        let [person, low, high, seconds] = numbers[..] else {
+            return runtime_error!("person, low, high and seconds were expected");
+        };
+        let mut world = shared.borrow_mut();
+        let rumbles = &mut world.hands()?.rumbles;
+        if rumbles.len() < 100 {
+            let much = [low, high].map(|n| n.clamp(0.0, 1.0));
+            rumbles.push((person as i64, much, seconds.clamp(0.0, 5.0)));
+        }
+        Ok(KValue::Null)
+    });
+    all
 }
 
 impl Node {
@@ -1271,6 +1461,8 @@ pub(crate) fn prelude(prelude: &KMap, world: &Shared, package: &Rc<Package>) {
         Ok(KValue::Null)
     });
     prelude.insert("blocks", blocks);
+
+    prelude.insert("input", devices(world));
 
     let files = KMap::with_type("files");
     let (package, shared) = (package.clone(), world.clone());

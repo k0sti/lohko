@@ -75,12 +75,18 @@ async function start(files, kits) {
   document.title = `${about.name} · ATOM`;
   $("about").textContent = `${about.name}, version ${about.version}`;
   actions = about.actions;
-  $("actions").replaceChildren(...actions.map(button));
+  // One with a button on the glass is always there. An axis has keys, a gamepad or the stick.
+  $("actions").replaceChildren(...actions.filter((a) => !a.axis).map(button));
+  $("ways").textContent = actions.filter((a) => a.axis && a.keys.length).map((a) => `${a.hint}: ${a.keys.join(" and ")}`).join(" · ");
+  $("stick").hidden = !actions.some((a) => a.touch?.startsWith("stick"));
   $("log").replaceChildren(...about.notes.map((note) => make("code", note)));
   $("running").hidden = false;
   picture?.clear();
   Object.assign(look, START);
-  app.join(PERSON);
+  keys = app.sit("keys", "Keyboard");
+  glass = $("stick").hidden ? 0 : app.sit("touch", "Touch screen");
+  pads.clear();
+  asking ||= requestAnimationFrame(ask);
   show();
   wake();
 }
@@ -112,18 +118,86 @@ function press(action, down) {
   wake();
 }
 
+// What people hold goes to the engine as it is, and the engine makes actions of it.
+let keys = 0, glass = 0;
+const held = new Set(), pads = new Map();
+function feel(device, control, far) {
+  if (!app || !device) return;
+  app.feel(device, control, far);
+  wake();
+}
 for (const [event, down] of [["keydown", true], ["keyup", false]]) {
   addEventListener(event, (e) => {
+    if (e.repeat || !e.code) return;
     // A button has its own use for keys, and the browser for those with Ctrl.
     if (down && (e.target instanceof HTMLButtonElement || e.ctrlKey || e.altKey || e.metaKey)) return;
-    for (const action of actions) {
-      if (!action.keys.includes(e.code) || (!down && !action.down)) continue;
+    if (!down && !held.has(e.code)) return;
+    held[down ? "add" : "delete"](e.code);
+    for (const action of actions) if (action.keys.includes(e.code)) {
       e.preventDefault();
-      if (!e.repeat) press(action, down);
+      action.element?.classList.toggle("held", down);
     }
+    feel(keys, e.code, +down);
   });
 }
-addEventListener("blur", () => actions.forEach((action) => press(action, false)));
+addEventListener("blur", () => {
+  actions.forEach((action) => press(action, false));
+  for (const code of held) feel(keys, code, 0);
+  held.clear();
+  document.querySelectorAll(".held").forEach((e) => e.classList.remove("held"));
+});
+
+/** Gamepads tell nothing by themselves, so they are asked, also while the app sleeps. */
+const NAMES = ["south", "east", "west", "north", "left-bumper", "right-bumper", "left-trigger", "right-trigger", "view", "menu",
+  "left-stick", "right-stick", "up", "down", "left", "right", "home"];
+const AXES = ["left-stick-x", "left-stick-y", "right-stick-x", "right-stick-y"];
+let asking = 0;
+function ask() {
+  asking = 0;
+  const there = [...navigator.getGamepads()].filter((p) => p?.connected && p.mapping === "standard");
+  for (const [index, own] of pads) if (!app || !there.some((p) => p.index === index)) {
+    app?.rise(own.device);
+    pads.delete(index);
+    wake();
+  }
+  if (!app) return;
+  for (const pad of there) {
+    if (!pads.has(pad.index)) {
+      pads.set(pad.index, { device: app.sit("gamepad", pad.id), was: {} });
+      wake();
+    }
+    const { device, was } = pads.get(pad.index);
+    const now = [...pad.buttons.slice(0, NAMES.length).map((b, i) => [NAMES[i], b.value]),
+      ...pad.axes.slice(0, 4).map((a, i) => [AXES[i], i % 2 ? -a : a])];
+    for (const [name, far] of now) if ((was[name] ?? 0) !== far) feel(device, name, was[name] = far);
+  }
+  if (there.length) asking = requestAnimationFrame(ask);
+}
+for (const event of ["gamepadconnected", "gamepaddisconnected"]) addEventListener(event, () => { asking ||= requestAnimationFrame(ask); });
+function rumble() {
+  const all = app.rumbles();
+  for (let i = 0; i < all.length; i += 4) {
+    const [person, low, high, seconds] = all.slice(i, i + 4);
+    for (const [index, { device }] of pads) if (app.person_of(device) === person) {
+      const motor = navigator.getGamepads()[index]?.vibrationActuator;
+      motor?.playEffect?.("dual-rumble", { duration: seconds * 1000, strongMagnitude: low, weakMagnitude: high })?.catch(() => {});
+    }
+  }
+}
+
+// A stick on the glass, for actions that ask for one.
+function stick(e) {
+  const box = $("stick").getBoundingClientRect(), up = e.type === "pointerup" || e.type === "pointercancel";
+  if (!up && !e.buttons) return;
+  if (e.type === "pointerdown") $("stick").setPointerCapture(e.pointerId);
+  let [x, y] = up ? [0, 0] : [(e.clientX - box.left) / box.width * 2 - 1, 1 - (e.clientY - box.top) / box.height * 2];
+  const far = Math.max(1, Math.hypot(x, y));
+  [x, y] = [x / far, y / far];
+  $("stick").firstElementChild.style.translate = `${x * 40}px ${-y * 40}px`;
+  feel(glass, "touch-x", x);
+  feel(glass, "touch-y", y);
+}
+for (const event of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) $("stick").addEventListener(event, stick);
 
 // Steps are taken only while there is something to do. Then the page rests.
 let next = 0;
@@ -144,6 +218,7 @@ function run() {
   } catch (error) {
     return crashed(error);
   }
+  rumble();
   show(changed);
   if (app.awake()) timer = setTimeout(run, Math.max(0, next - performance.now()));
 }

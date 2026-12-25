@@ -8,6 +8,7 @@ pub(crate) enum Holds {
     Text,
     Three,
     List,
+    Map,
     Texts,
     Whole,
     /// One of these.
@@ -58,12 +59,21 @@ const fn plain(name: &'static str, holds: Holds) -> Property {
 
 const FAR: f64 = 1e9;
 
-static KNOWN: [Property; 54] = [
+static KNOWN: [Property; 56] = [
     property("node.name", Holds::Text, || Some("".into())),
     property("node.place", Holds::Three, || Some([0.0; 3].into())),
     property("node.turn", Holds::Three, || Some([0.0; 3].into())),
     property("node.scale", Holds::Number(1e-6, 1e6), || Some(1.into())),
     property("node.shown", Holds::Flag, || Some(true.into())),
+    // From [links] and [bind]: which properties follow an action or a sum.
+    Property {
+        who: Who::Engine,
+        ..plain("node.links", Holds::Map)
+    },
+    Property {
+        who: Who::Engine,
+        ..plain("node.bind", Holds::Map)
+    },
     Property {
         who: Who::Files,
         ..property("script.file", Holds::Text, || None)
@@ -210,12 +220,23 @@ impl Property {
         (self.first)()
     }
 
+    /// A number as what it holds, within what it can be. None if it holds something else.
+    pub fn fit(&self, number: f64) -> Option<Value> {
+        match self.holds {
+            Holds::Number(least, most) => Some(Value::Float(number.clamp(least, most))),
+            Holds::Flag => Some(Value::Flag(number >= 0.5)),
+            Holds::Whole => Some(Value::Int(number.round() as i64)),
+            _ => None,
+        }
+    }
+
     pub fn check(&self, value: &Value) -> Result<(), String> {
         let (fits, expected) = match self.holds {
             Holds::Flag => (matches!(value, Value::Flag(_)), "true or false".into()),
             Holds::Text => (matches!(value, Value::Text(_)), "text".into()),
             Holds::Three => (value.three().is_some(), "a list of three numbers".into()),
             Holds::List => (matches!(value, Value::List(_)), "a list".into()),
+            Holds::Map => (matches!(value, Value::Map(_)), "a map".into()),
             Holds::Texts => {
                 let texts = |list: &Vec<Value>| list.iter().all(|v| v.text().is_some());
                 let fits = matches!(value, Value::List(list) if texts(list));

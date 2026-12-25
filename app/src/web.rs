@@ -8,7 +8,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
-    App, Fault, Files, Look, Package, Picture,
+    App, Fault, Files, Look, Package, Picture, Seats,
     package::{APP, KIT, id_of, uses_of},
 };
 
@@ -19,7 +19,7 @@ struct Folder {
 }
 
 #[wasm_bindgen]
-pub struct WebApp(App);
+pub struct WebApp(App, Seats);
 
 /// Each fault on a line of its own.
 fn lines(faults: Vec<Fault>) -> JsError {
@@ -50,13 +50,13 @@ impl WebApp {
     pub fn new(app: &str, kits: &str, chance: u32) -> Result<WebApp, JsError> {
         console_error_panic_hook::set_once();
         let app = App::start(package(app, kits)?, chance.into()).map_err(lines)?;
-        Ok(Self(app))
+        Ok(Self(app, Seats::default()))
     }
 
     pub fn open(app: &str, kits: &str, saved: &str) -> Result<WebApp, JsError> {
         console_error_panic_hook::set_once();
         let app = App::open(package(app, kits)?, saved).map_err(lines)?;
-        Ok(Self(app))
+        Ok(Self(app, Seats::default()))
     }
 
     /// Whether anything in the tree has changed.
@@ -78,6 +78,31 @@ impl WebApp {
 
     pub fn press(&mut self, person: u32, action: &str, down: bool) {
         self.0.press(person.into(), action, down);
+    }
+
+    /// A device was plugged in: `keys`, `touch` or `gamepad`. Gives its number, or 0.
+    pub fn sit(&mut self, kind: &str, name: &str) -> f64 {
+        self.1.sit(&mut self.0, kind, name).unwrap_or(0) as f64
+    }
+
+    pub fn rise(&mut self, device: f64) {
+        self.1.rise(&mut self.0, device as i64);
+    }
+
+    pub fn feel(&mut self, device: f64, control: &str, far: f64) {
+        self.0.feel(device as i64, control, far);
+    }
+
+    pub fn person_of(&self, device: f64) -> Option<f64> {
+        self.0.person_of(device as i64).map(|p| p as f64)
+    }
+
+    /// Four numbers for each: person, low, high and seconds.
+    pub fn rumbles(&mut self) -> Vec<f64> {
+        let all = self.0.take_rumbles();
+        all.iter()
+            .flat_map(|(p, [low, high], s)| [*p as f64, *low, *high, *s])
+            .collect()
     }
 
     /// As `App::shown`, in JSON.

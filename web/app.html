@@ -23,7 +23,9 @@
   ul { list-style: none; margin: 0; padding: 0; } ul ul { margin-left: 8px; padding-left: 14px; border-left: 1px solid var(--line); }
   li { margin: 6px 0; } small { color: var(--soft); }
   code { font: 13px/1.5 ui-monospace, monospace; display: block; }
-  .row:empty { display: none; }
+  #stick { width: 120px; height: 120px; border: 1px solid var(--line); border-radius: 50%; display: grid; place-items: center; margin: 0 0 20px; touch-action: none; cursor: grab; }
+  #stick i { width: 44px; height: 44px; border-radius: 50%; background: var(--accent); pointer-events: none; }
+  #ways:empty, .row:empty { display: none; }
   canvas { display: block; width: 100%; height: min(56vh, 560px); margin-bottom: 20px; border: 1px solid var(--hair); touch-action: none; cursor: grab; }
   #faults { border-left: 5px solid #d9434e; }
 </style>
@@ -35,7 +37,9 @@
   <section id="faults" role="alert" hidden><h2>It can't be opened yet</h2><ul></ul></section>
   <div id="running" hidden>
     <div class="row" id="actions"></div>
+    <p id="ways"></p>
     <canvas id="picture" tabindex="0" role="img" aria-label="Picture of the app. Drag or use the arrow keys to look around, and the wheel or plus and minus to come closer." hidden></canvas>
+    <div id="stick" hidden><i></i></div>
     <div class="two">
       <section><h2>Tree</h2><ul id="tree"></ul></section>
       <section><h2>Log</h2><small id="state"></small><div id="log"></div></section>

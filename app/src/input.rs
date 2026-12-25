@@ -1,0 +1,391 @@
+//! What people hold: gamepads, keys, touch, and controllers that scripts press. Each step reads
+//! them once, before all else, and makes named actions of them.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{App, package::Action, tree::Id, value::Value};
+
+/// By their places, as makers write different letters on them.
+pub const BUTTONS: [&str; 17] = [
+    "south",
+    "east",
+    "west",
+    "north",
+    "left-bumper",
+    "right-bumper",
+    "left-trigger",
+    "right-trigger",
+    "view",
+    "menu",
+    "left-stick",
+    "right-stick",
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+];
+/// −1 is left and down.
+pub const AXES: [&str; 4] = [
+    "left-stick-x",
+    "left-stick-y",
+    "right-stick-x",
+    "right-stick-y",
+];
+/// On the glass, drawn by the host.
+pub(crate) const TOUCH: [&str; 4] = ["button", "stick", "stick-x", "stick-y"];
+const MOST_DEVICES: usize = 64;
+/// How far a stick lies when nobody touches it.
+const DEAD: f64 = 0.15;
+/// From here on, an action is pressed, and it is let go below the second.
+const PRESSED: [f64; 2] = [0.5, 0.4];
+/// What a person presses without a device of their own, by the names of actions.
+const SCREEN: &str = "screen";
+pub(crate) const VIRTUAL: &str = "virtual";
+
+/// By person and name.
+type Actions = BTreeMap<i64, BTreeMap<String, (f64, bool)>>;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Device {
+    pub kind: String,
+    pub name: String,
+    pub person: Option<i64>,
+    /// How far what isn't at rest is pressed, −1 to 1.
+    pub held: BTreeMap<String, f64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Input {
+    pub devices: BTreeMap<i64, Device>,
+    next: i64,
+    /// What has been done with them since the last step.
+    events: VecDeque<(i64, String, f64)>,
+    /// How far each person presses each action, and whether that counts as pressed.
+    actions: Actions,
+    /// Must actions be looked at again?
+    changed: bool,
+    /// For the hosts of these people: low and high, 0 to 1, and seconds.
+    #[serde(skip)]
+    pub rumbles: Vec<(i64, [f64; 2], f64)>,
+}
+
+/// `a` is short for `KeyA`, and `5` for `Digit5`. Others are as browsers name them.
+pub(crate) fn key(name: &str) -> String {
+    match name.as_bytes() {
+        [c] if c.is_ascii_alphabetic() => format!("Key{}", c.to_ascii_uppercase() as char),
+        [c] if c.is_ascii_digit() => format!("Digit{name}"),
+        _ => name.to_owned(),
+    }
+}
+
+pub(crate) fn is_key(name: &str) -> bool {
+    let fits = name.bytes().all(|c| c.is_ascii_alphanumeric());
+    fits && (2..=20).contains(&name.len()) && name.starts_with(|c: char| c.is_ascii_uppercase())
+}
+
+/// Is it on a gamepad?
+pub(crate) fn on_pad(name: &str) -> bool {
+    BUTTONS.contains(&name) || AXES.contains(&name)
+}
+
+impl Device {
+    fn at(&self, control: &str) -> f64 {
+        self.held.get(control).copied().unwrap_or(0.0)
+    }
+
+    /// How far an action is pressed on it.
+    fn does(&self, action: &Action) -> f64 {
+        if self.kind == SCREEN {
+            return self.at(&action.name);
+        }
+        let pad = action.pad.as_ref().map_or(0.0, |name| {
+            let at = self.at(name);
+            if AXES.contains(&name.as_str()) {
+                (at.abs() - DEAD).max(0.0) / (1.0 - DEAD) * at.signum()
+            } else {
+                at
+            }
+        });
+        let keys = match action.keys.as_slice() {
+            [back, on] if action.axis => self.at(on) - self.at(back),
+            keys => keys.iter().map(|k| self.at(k)).fold(0.0, f64::max),
+        };
+        let touch = match action.touch.as_deref() {
+            Some("stick" | "stick-x") => self.at("touch-x"),
+            Some("stick-y") => self.at("touch-y"),
+            _ => 0.0,
+        };
+        [pad, keys, touch].into_iter().fold(0.0, further)
+    }
+}
+
+/// The one that is farther from rest.
+fn further(a: f64, b: f64) -> f64 {
+    if b.abs() > a.abs() { b } else { a }
+}
+
+/// Keeps what is farther. Has anything changed?
+fn gather(to: &mut Actions, from: &Actions) -> bool {
+    let mut changed = false;
+    for (person, own) in from {
+        for (name, (far, _)) in own {
+            let all = to.entry(*person).or_default();
+            let (old, _) = all.entry(name.clone()).or_default();
+            let new = further(*old, *far);
+            changed |= new != *old;
+            *old = new;
+        }
+    }
+    changed
+}
+
+impl Input {
+    pub fn add(&mut self, kind: &str, name: &str, person: Option<i64>) -> Result<i64, String> {
+        if self.devices.len() >= MOST_DEVICES {
+            return Err(format!("there can be {MOST_DEVICES} devices"));
+        }
+        self.next += 1;
+        let device = Device {
+            kind: kind.into(),
+            name: name.into(),
+            person,
+            held: BTreeMap::new(),
+        };
+        self.devices.insert(self.next, device);
+        Ok(self.next)
+    }
+
+    pub fn remove(&mut self, id: i64) -> bool {
+        self.events.retain(|(of, ..)| *of != id);
+        self.changed = true;
+        self.devices.remove(&id).is_some()
+    }
+
+    pub fn give(&mut self, id: i64, person: Option<i64>) -> Result<(), String> {
+        let device = self.devices.get_mut(&id).ok_or("the device is gone")?;
+        device.person = person;
+        self.changed = true;
+        Ok(())
+    }
+
+    /// Something is pressed so far from now on.
+    pub fn feel(&mut self, id: i64, control: &str, far: f64) {
+        if self.devices.contains_key(&id) && far.is_finite() && self.events.len() < 10_000 {
+            let far = far.clamp(-1.0, 1.0);
+            self.events.push_back((id, control.to_owned(), far));
+        }
+    }
+
+    pub fn awake(&self) -> bool {
+        self.changed || !self.events.is_empty()
+    }
+
+    /// Reads all devices. Gives who has pressed an action or let it go, in that order. What is
+    /// pressed and let go at once is told too, and counts as pressed until the next step.
+    pub fn step(&mut self, all: &[Action]) -> Vec<(i64, String, bool)> {
+        let mut told = Vec::new();
+        let mut most = Actions::new();
+        for (id, control, far) in std::mem::take(&mut self.events) {
+            let Some(device) = self.devices.get_mut(&id) else {
+                continue;
+            };
+            let flips = (device.at(&control).abs() >= PRESSED[0]) != (far.abs() >= PRESSED[0]);
+            if far == 0.0 {
+                device.held.remove(&control);
+            } else {
+                device.held.insert(control, far);
+            }
+            self.changed = true;
+            if flips {
+                self.look(all, &mut told);
+                gather(&mut most, &self.actions);
+            }
+        }
+        if self.changed {
+            self.look(all, &mut told);
+        }
+        self.changed = gather(&mut self.actions, &most);
+        self.devices.retain(|_, d| d.kind != SCREEN || !d.held.is_empty());
+        told
+    }
+
+    /// Works out the actions anew.
+    fn look(&mut self, all: &[Action], told: &mut Vec<(i64, String, bool)>) {
+        let mut now = Actions::new();
+        for device in self.devices.values() {
+            let Some(person) = device.person else {
+                continue;
+            };
+            let own = now.entry(person).or_default();
+            let mut add = |name: &str, far: f64| {
+                if far != 0.0 {
+                    let (sum, _) = own.entry(name.to_owned()).or_default();
+                    *sum = further(*sum, far);
+                }
+            };
+            if device.kind == SCREEN {
+                device.held.iter().for_each(|(name, far)| add(name, *far));
+            } else {
+                all.iter().for_each(|a| add(&a.name, device.does(a)));
+            }
+        }
+        for (person, own) in &self.actions {
+            for (name, (_, down)) in own {
+                let new = now.entry(*person).or_default().entry(name.clone());
+                new.or_default().1 = *down;
+            }
+        }
+        for (person, own) in &mut now {
+            for (name, (far, down)) in own.iter_mut() {
+                let new = far.abs() >= PRESSED[*down as usize];
+                if new != *down {
+                    told.push((*person, name.clone(), new));
+                    *down = new;
+                }
+            }
+            own.retain(|_, (far, _)| *far != 0.0);
+        }
+        now.retain(|_, own| !own.is_empty());
+        self.actions = now;
+        self.changed = false;
+    }
+
+    pub fn action(&self, person: i64, name: &str) -> f64 {
+        let own = self.actions.get(&person).and_then(|own| own.get(name));
+        own.map_or(0.0, |(far, _)| *far)
+    }
+
+    /// In a save, only what scripts press is there still. All else was let go.
+    pub fn opened(&mut self) {
+        let real = self.devices.extract_if(.., |_, d| d.kind != VIRTUAL);
+        self.changed |= real.count() > 0;
+        let there = |id: &i64| self.devices.contains_key(id);
+        self.events.retain(|(id, ..)| there(id));
+    }
+
+    fn screen(&mut self, person: i64) -> Option<i64> {
+        let own = |d: &Device| d.kind == SCREEN && d.person == Some(person);
+        let found = self.devices.iter().find(|(_, d)| own(d)).map(|(id, _)| *id);
+        found.or_else(|| self.add(SCREEN, SCREEN, Some(person)).ok())
+    }
+
+    /// Those that scripts see.
+    pub fn seen(&self) -> impl Iterator<Item = (i64, &Device)> {
+        let all = self.devices.iter().map(|(id, d)| (*id, d));
+        all.filter(|(_, d)| d.kind != SCREEN)
+    }
+}
+
+impl App {
+    /// A device was plugged in: a `gamepad`, `keys` or `touch`. Gives its number.
+    pub fn plug(&mut self, kind: &str, name: &str, person: Option<i64>) -> Option<i64> {
+        let id = self.world_mut().input.add(kind, name, person).ok()?;
+        self.tell_device(id, true);
+        Some(id)
+    }
+
+    pub fn unplug(&mut self, device: i64) {
+        if self.world_mut().input.remove(device) {
+            self.tell_device(device, false);
+        }
+    }
+
+    fn tell_device(&mut self, id: i64, came: bool) {
+        let root = self.tree().root().expect("an app has a root");
+        let with = [("device".into(), id.into()), ("came".into(), came.into())];
+        self.post(root, "device", with);
+    }
+
+    /// How far something on a device is pressed from now on, −1 to 1. Keys are named as browsers
+    /// do, by their place: `KeyW`. A stick on the glass is `touch-x` and `touch-y`.
+    pub fn feel(&mut self, device: i64, control: &str, far: f64) {
+        self.world_mut().input.feel(device, control, far);
+    }
+
+    /// A person presses an action or lets it go, by whatever the host shows for it.
+    pub fn press(&mut self, person: i64, action: &str, down: bool) {
+        let input = &mut self.world_mut().input;
+        if let Some(id) = input.screen(person) {
+            input.feel(id, action, down as u8 as f64);
+        }
+    }
+
+    /// What gamepads should do: whose, how strongly the slow and the fast motor, and for how long.
+    pub fn take_rumbles(&mut self) -> Vec<(i64, [f64; 2], f64)> {
+        std::mem::take(&mut self.world_mut().input.rumbles)
+    }
+
+    pub fn person_of(&self, device: i64) -> Option<i64> {
+        self.world().input.devices.get(&device)?.person
+    }
+}
+
+/// Who plays with what on one machine. The first person has the keys and the first gamepad, and
+/// each further gamepad brings one more, as many as the app takes.
+#[derive(Default)]
+pub struct Seats {
+    here: Vec<(i64, Vec<i64>)>,
+}
+
+impl Seats {
+    pub fn sit(&mut self, app: &mut App, kind: &str, name: &str) -> Option<i64> {
+        let most = app.package().manifest.people[1];
+        let pads = self.pads(app, 1);
+        let person = if kind != "gamepad" || pads == 0 {
+            1
+        } else {
+            let free = (2..=most).find(|p| !self.here.iter().any(|(q, _)| q == p));
+            free.unwrap_or(1)
+        };
+        if !self.here.iter().any(|(p, _)| *p == person) {
+            self.here.push((person, Vec::new()));
+            app.join(person);
+        }
+        let id = app.plug(kind, name, Some(person))?;
+        let own = self.here.iter_mut().find(|(p, _)| *p == person)?;
+        own.1.push(id);
+        Some(id)
+    }
+
+    fn pads(&self, app: &App, person: i64) -> usize {
+        let world = app.world();
+        let own = self.here.iter().filter(|(p, _)| *p == person);
+        let own = own.flat_map(|(_, all)| all);
+        let pad = |id: &&i64| {
+            world
+                .input
+                .devices
+                .get(id)
+                .is_some_and(|d| d.kind == "gamepad")
+        };
+        own.filter(pad).count()
+    }
+
+    /// The first person stays, also without a device.
+    pub fn rise(&mut self, app: &mut App, device: i64) {
+        app.unplug(device);
+        for (_, own) in &mut self.here {
+            own.retain(|d| *d != device);
+        }
+        self.here.retain(|(person, own)| {
+            let stays = *person == 1 || !own.is_empty();
+            if !stays {
+                app.leave(*person);
+            }
+            stays
+        });
+    }
+}
+
+/// Whose actions a node gets: those of the person at it, or at the nearest above it.
+pub(crate) fn person(tree: &crate::Tree, id: Id) -> Option<i64> {
+    std::iter::successors(Some(id), |id| tree.up(*id)).find_map(|id| {
+        match tree.get(id, "input.person") {
+            Some(Value::Int(person)) => Some(*person),
+            _ => None,
+        }
+    })
+}

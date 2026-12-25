@@ -64,6 +64,7 @@ fn calm(app: &mut App) -> usize {
 
 fn press(app: &mut App, action: &str) {
     app.press(1, action, true);
+    app.press(1, action, false);
     app.step();
 }
 

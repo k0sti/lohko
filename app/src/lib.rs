@@ -7,8 +7,10 @@ mod cells;
 mod clips;
 mod components;
 mod files;
+mod follow;
 mod grid;
 mod host;
+mod input;
 mod lights;
 mod models;
 mod package;
@@ -25,6 +27,7 @@ mod web;
 
 pub use app::App;
 pub use files::{Fault, Files, find_kits, open_folder};
+pub use input::{AXES, BUTTONS, Seats};
 pub use models::Made;
 pub use package::{Action, Kind, Manifest, Package};
 pub use picture::{Look, Picture, Thing};

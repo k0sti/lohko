@@ -1,7 +1,7 @@
 //! An app that runs: it hands messages to actors, one at a time and always in the same order.
 
 use std::{
-    cell::{Ref, RefCell},
+    cell::{Ref, RefCell, RefMut},
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
@@ -18,6 +18,7 @@ use crate::{
     clips::{self, Playing},
     components,
     files::Fault,
+    follow::{self, Sums},
     host::{self, Doing, Message, Shared, World},
     models::{Look, Models},
     package::Package,
@@ -47,6 +48,9 @@ pub struct App {
     steppers: BTreeMap<Id, f64>,
     /// Those whose clips still change something. It follows from the tree too.
     players: BTreeSet<Id>,
+    /// Those with properties that follow others.
+    followers: BTreeSet<Id>,
+    sums: Sums,
     /// What is seen of the blocks of nodes. It follows from them.
     pub(crate) walls: Walls,
     /// Bodies and joints. They follow from the tree too.
@@ -115,6 +119,7 @@ impl App {
             world.models = new.models.clone();
             world.blocks = new.blocks.clone();
             world.sets = new.sets.clone();
+            world.actions = new.actions.clone();
         }
         let mut numbers = BTreeMap::new();
         for (old, (level, id, states)) in &saved.blocks {
@@ -158,7 +163,11 @@ impl App {
             if plays(&world, id) {
                 app.players.insert(id);
             }
+            if follow::follows(&world.tree, id) {
+                app.followers.insert(id);
+            }
         }
+        world.input.opened();
         world.log.append(&mut app.world.borrow_mut().log);
         *app.world.borrow_mut() = world;
         app.physics.opened = true;
@@ -181,6 +190,8 @@ impl App {
             ..Default::default()
         });
         host::prelude(vm.prelude(), &world, &package);
+        let names = package.actions.iter().map(|a| a.name.clone());
+        world.borrow_mut().actions = Rc::new(names.collect());
         let mut app = Self {
             package,
             world,
@@ -188,6 +199,8 @@ impl App {
             scripts: HashMap::new(),
             steppers: BTreeMap::new(),
             players: BTreeSet::new(),
+            followers: BTreeSet::new(),
+            sums: Sums::default(),
             walls: Walls::default(),
             physics: Physics::default(),
         };
@@ -330,6 +343,10 @@ impl App {
         self.world.borrow()
     }
 
+    pub(crate) fn world_mut(&self) -> RefMut<'_, World> {
+        self.world.borrow_mut()
+    }
+
     pub fn tree(&self) -> Ref<'_, Tree> {
         Ref::map(self.world.borrow(), |w| &w.tree)
     }
@@ -401,31 +418,25 @@ impl App {
         self.tell_root("leave", person);
     }
 
-    /// A person presses a button or lets it go. All nodes with that `input.person` are told.
-    pub fn press(&mut self, person: i64, action: &str, down: bool) {
-        let what = if down { "pressed" } else { "released" };
-        let wanted = Value::Int(person);
-        let tree = self.tree();
-        let of_person = |id: &Id| tree.get(*id, "input.person") == Some(&wanted);
-        let to: Vec<Id> = tree.ids().filter(of_person).collect();
-        drop(tree);
-        for id in to {
-            self.post(id, what, [("action".into(), action.into())]);
-        }
-    }
-
     /// Is there anything to do without someone pressing something? If not, no step is needed.
     pub fn awake(&self) -> bool {
         let world = self.world.borrow();
         let still = self.steppers.is_empty() && self.players.is_empty();
         let calm = !world.fields.values().any(Field::awake);
         let rests = !self.physics.awake(&world.tree);
-        !(still && calm && rests && world.queue.is_empty() && world.later.is_empty())
+        !(still
+            && calm
+            && rests
+            && !world.input.awake()
+            && world.queue.is_empty()
+            && world.later.is_empty())
     }
 
     /// 1/60 s. Gives all that has changed in the tree.
     pub fn step(&mut self) -> Vec<Change> {
+        let mark = self.tree().mark();
         self.gather();
+        self.settle(mark, 0);
         let mut spent = 0;
         while spent < STEP {
             let mut world = self.world.borrow_mut();
@@ -448,6 +459,10 @@ impl App {
                 }
             }
         }
+        {
+            let world = &mut *self.world.borrow_mut();
+            self.sums.bind(world, self.followers.iter());
+        }
         self.settle(mark, 0);
         self.world.borrow_mut().tree.take_changes()
     }
@@ -458,6 +473,17 @@ impl App {
         let world = &mut *world;
         world.now += 1;
         world.weigh();
+        for (person, action, down) in world.input.step(&self.package.actions) {
+            let what = if down { "pressed" } else { "released" };
+            let tree = &world.tree;
+            let own = |id: &Id| tree.get(*id, "input.person") == Some(&Value::Int(person));
+            let to: Vec<Id> = tree.ids().filter(own).collect();
+            for id in to {
+                let with = [("action", action.as_str().into())];
+                world.queue.push_back(from_engine(id, what, with));
+            }
+        }
+        follow::link(world, self.followers.iter());
         let mut behind = BTreeSet::new();
         for message in &mut world.queue {
             message.round = 0;
@@ -547,6 +573,7 @@ impl App {
             save: false,
             cells: BTreeMap::new(),
             pushes: world.pushes.len(),
+            input: None,
             refusal: None,
         });
         drop(world);
@@ -585,6 +612,9 @@ impl App {
             }
         }
         world.chance = chance;
+        if let Some(input) = doing.input {
+            world.input = input;
+        }
         let called = world.called(message.to);
         if let Some(error) = error {
             drop(world);
@@ -633,7 +663,11 @@ impl App {
                         self.players.insert(*id);
                     }
                 }
+                Change::Set { id, name, .. } if name == "node.links" || name == "node.bind" => {
+                    self.followers.insert(*id);
+                }
                 Change::Gone { id, .. } => {
+                    self.followers.remove(id);
                     world.fields.remove(id);
                     world.watches.retain(|(of, _, by)| of != id && by != id);
                 }

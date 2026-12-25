@@ -64,6 +64,10 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   and fog. Up to four lights count, and the first two with `light.shadows` throw shadows. An app
   with neither has a clear day. `app/src/lights.rs` reads them, and `render/src/light.rs` draws
   what each light sees in three rings, fine near the viewer and coarse far away.
+- `app/src/input.rs` has the devices: keys, gamepads and touch as the host gives them, and
+  virtual gamepads that scripts press, which nothing can tell from real ones. `input/actions.toml`
+  makes named actions of them, for the nodes with that `input.person`. `[links]` in a node puts
+  an action straight into a property, and `[bind]` a sum of other properties.
 - `App::things` lists every stiff piece of the models with its place, and `Picture` draws
   them with `render/`.
 - `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists

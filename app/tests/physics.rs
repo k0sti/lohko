@@ -801,6 +801,7 @@ fn the_yard_is_the_same_each_time() {
         let mut app = yard();
         for action in ["drop", "aim", "lift", "kick", "hole"] {
             app.press(1, action, true);
+            app.press(1, action, false);
             steps(&mut app, 40);
         }
         assert_eq!(app.take_log(), Vec::<String>::new());
