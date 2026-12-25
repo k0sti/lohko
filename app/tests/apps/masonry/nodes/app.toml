@@ -1,0 +1,25 @@
+[script]
+file = "scripts/app.koto"
+
+[cells]
+size = 0.03125
+rules = ["masonry"]
+
+
+[properties]
+fallen = 0
+holes = 0
+
+[child.sun]
+node.turn = [-48, -38, 0]
+light.form = "sun"
+light.strength = 1.1
+
+[child.sky]
+sky.colour = "#b3c9e0"
+sky.light = "#e4eeff"
+
+[child.eye]
+node.place = [0.6, 2.0, 5.2]
+node.turn = [-14, 6, 0]
+camera.fov = 60

@@ -49,7 +49,7 @@ try {
   await page.waitForSelector("html[data-ready]");
 
   const kits = JSON.stringify([folder("kit")]);
-  for (const [name, actions] of [["lamp", ["toggle"]], ["turret", ["aim", "fire", "power"]], ["checklist", ["new"]], ["garden", ["sand", "stone", "wire", "gate"]], ["yard", ["drop", "aim", "lift", "kick", "hole"]], ["road", ["go"]], ["quarry", ["dig", "pave", "heap", "build", "drop"]], ["needs", []]] as const) {
+  for (const [name, actions] of [["lamp", ["toggle"]], ["turret", ["aim", "fire", "power"]], ["checklist", ["new"]], ["garden", ["sand", "stone", "wire", "gate"]], ["yard", ["drop", "aim", "lift", "kick", "hole"]], ["road", ["go"]], ["quarry", ["dig", "pave", "heap", "build", "drop"]], ["masonry", ["hole", "base", "brick", "hole"]], ["needs", []]] as const) {
     const file = join(tmpdir(), `atom-app-${process.pid}.json`);
     const orders = ["--chance", "5", "--join", "1", ...actions.flatMap((a) => ["--press", a]), "--steps", "200", "--save", file];
     const run = Bun.spawnSync([native, join(apps, name), ...orders]);
@@ -177,6 +177,14 @@ try {
   const lifted = await picture();
   check(dragged !== aimed && lifted !== dragged, "one can look around by pointer and by keys");
   await page.screenshot({ path: join(import.meta.dir, "../output/app-models.png") });
+
+  // One app after the other in the same page, a large one and then a small one.
+  for (const [name, seen] of [["masonry", "stone"], ["garden", "256 grass"]] as const) {
+    await page.setInputFiles("#folder", join(apps, name));
+    await page.getByText(seen).first().waitFor({ timeout: 20000 });
+    await picture();
+    check(await page.locator("#running").isVisible(), `${name} is drawn after another app`);
+  }
 
   // The garden. Its rules change what is seen.
   await page.setInputFiles("#folder", join(apps, "garden"));
@@ -497,7 +505,7 @@ try {
 
   await page.setInputFiles("#folder", apps);
   await page.getByRole("button", { name: "broken" }).waitFor();
-  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "guide", "lamp", "menu", "needs", "plaza", "quarry", "range", "road", "turret", "yard"], "a folder of apps lists them");
+  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "guide", "lamp", "masonry", "menu", "needs", "plaza", "quarry", "range", "road", "turret", "yard"], "a folder of apps lists them");
   await page.getByRole("button", { name: "needs" }).click();
   await page.getByText('greeting: "from the app"').waitFor({ timeout: 3000 });
   check(true, "an app finds its kit in the same folder");

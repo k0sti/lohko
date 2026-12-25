@@ -9,6 +9,7 @@ mod cars;
 mod cells;
 mod clips;
 mod components;
+mod details;
 #[cfg(not(target_arch = "wasm32"))]
 mod docs;
 mod edit;

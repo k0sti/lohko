@@ -1,0 +1,14 @@
+[hole]
+hint = "Break a hole in the wall"
+keys = ["Space"]
+pad = "south"
+
+[base]
+hint = "Break the ground below the wall"
+keys = ["KeyB"]
+pad = "west"
+
+[brick]
+hint = "Put bricks of all sizes on the ground"
+keys = ["KeyP"]
+pad = "east"

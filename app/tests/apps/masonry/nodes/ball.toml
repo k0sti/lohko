@@ -1,0 +1,6 @@
+[model]
+name = "ball"
+material = "steel"
+
+[body]
+kind = "moving"

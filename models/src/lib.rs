@@ -2,6 +2,7 @@
 //! full or cut by a plane, and then meshes. A model has parts that can move, and small movements of
 //! its own. Nothing here knows of any model.
 
+pub mod detail;
 mod maker;
 mod material;
 mod mesh;

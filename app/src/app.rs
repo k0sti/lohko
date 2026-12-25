@@ -401,7 +401,8 @@ impl App {
     pub fn block(&self, id: Id, at: [f64; 3]) -> (String, BTreeMap<String, Value>) {
         let world = self.world();
         let found = world.block_at(id, at).ok().flatten();
-        let (name, states) = world.blocks.named(found.map_or(0, |(number, _)| number));
+        let seen = |(number, (_, at))| world.blocks.seen_at(number, at);
+        let (name, states) = world.blocks.named(found.map_or(0, seen));
         (name.to_owned(), states)
     }
 

@@ -1,0 +1,8 @@
+stone = { colour = "#8d949c", pattern = "rock", spread = 0.14, weight = 2600, grip = 0.8 }
+moss = { colour = "#5f8a3f", pattern = "rock", spread = 0.16, detail = "tufts" }
+brick = { colour = "#a9503b", pattern = "brick", spread = 0.14, weight = 1900 }
+planks = { colour = "#a9794a", pattern = "grain", spread = 0.14, weight = 550 }
+steel = { colour = "#8b949f", pattern = "plate", spread = 0.1, weight = 7800 }
+cloth = { colour = "#b8504f", pattern = "weave", spread = 0.1, weight = 300 }
+plaster = { colour = "#d9d3bd", pattern = "plain", spread = 0.05, weight = 1200 }
+water = { colour = "#3a7ea1", pattern = "plain", spread = 0.05 }

@@ -1,0 +1,39 @@
+export on_start = |me, msg|
+  me.fill {box: (12, 0.5, 12), at: (0, -0.5, 0)}, 'stone'
+  me.fill {box: (5, 2, 0.5), at: (0, 0, -0.75)}, 'wall'
+  me.fill {box: (1, 0.5, 0.5), at: (0, 1, -0.75)}, 'window'
+  me.fill {box: (5, 0.5, 0.5), at: (0, 2, -0.75)}, 'beam', {shape: 'slab'}
+  for i, id in ('plate', 'beam', 'cloth', 'plaster', 'carving').enumerate()
+    me.put (i * 0.75 - 1.75, 0.1, 1.25), id
+  me.put (2.25, 0.1, 0.25), 'stone', {shape: 'stairs-north'}
+  me.put (2.25, 0.1, 0.75), 'stone', {shape: 'slab'}
+  me.fill {box: (1, 0.5, 1), at: (-2.5, -0.5, 3)}, 'water'
+
+# A hole through the wall, in pieces of 12.5 cm.
+export on_pressed = |me, msg|
+  # Each hole is beside the last one.
+  n = me.get 'holes'
+  match msg.action
+    'hole' then
+      me.set 'holes', (n + 1) % 5
+      me.send 'hole', {at: (n - 1.75, 0.7, -0.75)}
+    'base' then me.dig {box: (1, 0.25, 0.5), at: (1.5, -0.25, -0.75), size: 8}
+    'brick' then
+      for i in 0..4
+        me.put (i * 0.5 - 0.75, 0.05, 2.25), 'brick', {size: 2.pow(i)}
+
+export on_hole = |me, msg| me.set 'gone', me.dig {ball: 0.35, at: msg.at, size: 4}
+
+export on_dig = |me, msg|
+  size = msg.size
+  me.dig {box: msg.box, at: msg.at, size}
+
+export on_fell = |me, msg| me.add 'fallen', 1
+export on_put = |me, msg| me.put msg.at, msg.block, msg.states
+export on_paint = |me, msg| me.paint {box: msg.box, at: msg.at}, msg.block, msg.states
+export on_ball = |me, msg| me.make 'ball', {name: 'ball', 'node.place': msg.at}
+export on_what = |me, msg| me.set 'what', me.block msg.at
+export on_hash = |me, msg| me.set 'hash', blocks.hash(msg.block, msg.states)
+export on_both = |me, msg|
+  me.dig {ball: 0.35, at: msg.at, size: 4}
+  refuse 'no'

@@ -392,7 +392,14 @@ pub(crate) fn blocks(
         bounds[0].map(|v| v.saturating_sub(1)),
         bounds[1].map(|v| v.saturating_add(1)),
     ];
-    state.blocks(blocks, wide, &mut |n, _| *found.entry(n).or_default() += 1);
+    state.leaves(blocks, wide, &mut |at, size, n| {
+        let level = blocks.level(n).unwrap_or(0);
+        let count = match size >= level {
+            true => crate::grid::cells(at, size, level, wide).count(),
+            false => usize::from(crate::grid::corner(at, level) == at),
+        };
+        *found.entry(n).or_default() += count;
+    });
     // By size, grip and weight.
     let mut all: BTreeMap<(u8, u32, u32), Vec<Corner>> = BTreeMap::new();
     let mut around: BTreeMap<u8, BTreeSet<Corner>> = BTreeMap::new();
@@ -417,7 +424,7 @@ pub(crate) fn blocks(
             level
         }
     };
-    state.grid.each(wide, 0, &mut |low, size, number| {
+    state.leaves(blocks, wide, &mut |low, size, number| {
         let Some(&kind) = kinds.get(&number) else {
             return;
         };
@@ -426,7 +433,7 @@ pub(crate) fn blocks(
         let cells = cells.map(|at| at.map(|v| v >> level));
         around.entry(level).or_default().extend(cells);
     });
-    state.grid.each(bounds, 0, &mut |low, size, number| {
+    state.leaves(blocks, bounds, &mut |low, size, number| {
         let Some(&kind) = kinds.get(&number) else {
             return;
         };

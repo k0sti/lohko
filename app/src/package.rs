@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
-use atom_models::{Material, Materials, Pattern};
+use atom_models::{Material, Materials, Pattern, detail::Rule};
 use atom_sound::Sound;
 use holodeck_vehicle::CarParams;
 use koto::{
@@ -19,6 +19,7 @@ use crate::{
     blocks::Row,
     cars::Sheets,
     components::{self, Owner, Who},
+    details,
     files::{Fault, Files},
     follow::{self, Sum},
     host::DEEPEST,
@@ -99,6 +100,10 @@ pub struct Package {
     pub kinds: BTreeMap<String, Kind>,
     pub actions: Vec<Action>,
     pub(crate) materials: BTreeMap<String, Material>,
+    /// The rules for details that materials name.
+    pub(crate) detailed: BTreeMap<String, String>,
+    /// Rules for details, from data/details.toml.
+    pub(crate) details: BTreeMap<String, Rule>,
     /// The kinds of blocks, in the order of the files.
     pub(crate) blocks: Vec<Row>,
     /// The files with rules, by their names.
@@ -128,6 +133,8 @@ impl Package {
             kinds: BTreeMap::new(),
             actions: Vec::new(),
             materials: BTreeMap::new(),
+            detailed: BTreeMap::new(),
+            details: BTreeMap::new(),
             blocks: Vec::new(),
             cars: Sheets::new(),
             rules: BTreeMap::new(),
@@ -208,6 +215,7 @@ impl Package {
 
     fn read(&mut self, faults: &mut Vec<Fault>) {
         let files = std::mem::take(&mut self.files);
+        let mut named = Vec::new();
         for (path, (kit, text)) in &files {
             let label = if kit.is_empty() {
                 path.clone()
@@ -244,7 +252,12 @@ impl Package {
                 ("data", "toml") => {
                     let table = reader.table();
                     if name == "materials" || name.starts_with("materials/") {
-                        reader.materials(&table.unwrap_or_default(), &mut self.materials);
+                        let table = table.unwrap_or_default();
+                        reader.materials(&table, &mut self.materials);
+                        named.extend(reader.detailed(&table));
+                    } else if name == "details" || name.starts_with("details/") {
+                        let rows = reader.rows(&table.unwrap_or_default());
+                        details::read(rows, &mut self.details, faults);
                     } else if name == "blocks" || name.starts_with("blocks/") {
                         self.blocks.extend(reader.rows(&table.unwrap_or_default()));
                     } else if let Some(car) = name.strip_prefix("cars/")
@@ -278,6 +291,13 @@ impl Package {
             }
         }
         self.files = files;
+        for (material, detail, fault) in named {
+            if self.details.contains_key(&detail) {
+                self.detailed.insert(material, detail);
+            } else {
+                faults.push(fault);
+            }
+        }
         for (file, kind) in &self.kinds {
             for kind in kind.all() {
                 let car = kind.properties.keys().any(|name| name.starts_with("car."));
@@ -936,6 +956,26 @@ impl<'a> Reader<'a> {
             });
         }
         rows
+    }
+
+    /// The materials that name a rule for details, the rule, and the fault if there is none.
+    fn detailed(&mut self, table: &Table) -> Vec<(String, String, Fault)> {
+        let mut all = Vec::new();
+        for (key, value) in table.iter() {
+            let Some(inner) = value.get_ref().as_table() else {
+                continue;
+            };
+            if let Some(detail) = self.text(inner, "detail", false) {
+                let name = key.get_ref().to_string();
+                let fault = Fault {
+                    file: self.file.clone(),
+                    line: self.line(inner["detail"].span()),
+                    text: format!("{name}: there is no detail `{detail}`"),
+                };
+                all.push((name, detail, fault));
+            }
+        }
+        all
     }
 
     fn materials(&mut self, table: &Table, all: &mut BTreeMap<String, Material>) {

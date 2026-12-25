@@ -1,0 +1,13 @@
+# Stone in any size and shape grows mossy beside water, and keeps its size, shape and variant.
+[moss-comes]
+block = { is = "stone", mossy = false }
+beside = "water"
+chance = 0.2
+becomes = { is = "stone", mossy = true }
+
+# A wall falls when at least half of what is below it is gone.
+[wall-falls]
+block = "wall"
+below = { within = "empty", least = 4 }
+becomes = "empty"
+tells = "fell"
