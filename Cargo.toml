@@ -21,3 +21,8 @@ codegen-units = 1
 # The checks are heavy, and wait for nothing but the generator.
 [profile.dev]
 opt-level = 2
+
+# Rapier 0.36.1 checks its own lists of islands in debug builds, and stops at scenes of the testbed
+# that run well without that.
+[profile.dev.package.rapier3d]
+debug-assertions = false

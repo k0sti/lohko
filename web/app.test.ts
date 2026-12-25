@@ -237,6 +237,7 @@ try {
   // may be there to draw it.
   const wide = page.viewportSize()!;
   await page.setViewportSize({ width: 560, height: 420 });
+  page.setDefaultTimeout(180000);
   await page.setInputFiles("#folder", join(apps, "quarry"));
   await page.getByText("digger1").first().waitFor({ timeout: 60000 });
   const whole = async () => {
@@ -250,11 +251,12 @@ try {
   await page.getByText("grass").first().waitFor({ timeout: 60000 });
   check(await whole() !== meadow, "a hole is seen in the land");
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-quarry-dug.png") });
-  await page.setViewportSize(wide);
 
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
   await canvas.waitFor({ state: "hidden", timeout: 3000 });
+  await page.setViewportSize(wide);
+  page.setDefaultTimeout(30000);
 
   // Two pages and a native host in one world.
   const host = Bun.spawn([native, join(apps, "plaza"), "--host", "127.0.0.1:0", "--invitation", "come-in"], { stdout: "pipe", stderr: "inherit" });

@@ -9,10 +9,8 @@ description = "Kota's worlds in a browser worker, for Kota's world-app page"
 [lib]
 crate-type = ["rlib", "cdylib"]
 
-[dependencies]
-atom-render = { path = "../render" }
-
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+atom-render = { path = "../render" }
 glam = "0.30"
 glow = "0.16"
 # Must equal the installed wasm-bindgen CLI version.

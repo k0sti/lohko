@@ -304,8 +304,10 @@ struct Ground {
     last: f64,
 }
 
-/// How many times their size away cells of land are cut in smaller ones.
+/// How many times their size away cells of land are cut in smaller ones, and from how many pixels
+/// of height on. In a lower picture, far cells would else be too small to be seen.
 const DETAIL: f64 = 96.0;
+const SHARP: f64 = 720.0;
 /// Milliseconds for each picture, to make land in. A quarter of the time that a picture takes, if
 /// that is more: land would else come very slowly where pictures are slow.
 const BUDGET: [f64; 2] = [12.0, 50.0];
@@ -492,7 +494,7 @@ impl Picture {
             };
             views.into_iter().map(eye).collect()
         };
-        let waits = self.grow(app);
+        let waits = self.grow(app, f64::from(size.1));
         let shift = self.land.as_ref().map_or(DVec3::ZERO, |l| l.shift);
         sky.lamps.iter_mut().for_each(|lamp| lamp.at += shift);
         self.renderer.set_sky(sky);
@@ -526,7 +528,7 @@ impl Picture {
     }
 
     /// Makes the land that the first eye sees. Whether some of it is still to come.
-    fn grow(&mut self, app: &App) -> bool {
+    fn grow(&mut self, app: &App, high: f64) -> bool {
         let world = app.world();
         let node = world.first_land();
         let fresh = node.and_then(|id| world.land(id, |lay, _| lay.is_fresh()));
@@ -557,6 +559,7 @@ impl Picture {
         ground.last = start;
         let late = || atom_terrain::now_ms() - start >= budget;
         let late: Option<&dyn Fn() -> bool> = budget.is_finite().then_some(&late);
+        let detail = DETAIL * (high / SHARP).clamp(0.25, 1.0);
         let at = DVec3::from(world.frame(node).at);
         world.land(node, |lay, dug| {
             ground.shift = lay.origin() - at;
@@ -570,7 +573,7 @@ impl Picture {
             let eye = eye.at() + ground.shift;
             ground
                 .stream
-                .update(source, eye, DETAIL, late, &mut self.renderer);
+                .update(source, eye, detail, late, &mut self.renderer);
         });
         if let Some(library) = plants.work(budget) {
             self.renderer.set_models(library);
