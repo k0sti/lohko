@@ -1,0 +1,23 @@
+export on_start = |me, msg|
+  me.find('plate').fill {box: (800, 8, 800), at: (0, -4, 0)}, 'floor'
+
+export on_gone = |me, msg| me.find('car').remove()
+
+export on_car = |me, msg|
+  me.make 'car', {name: msg.name, 'node.place': msg.at, 'node.turn': msg.turn}
+
+export on_do = |me, msg|
+  car = me.find 'car'
+  for key, value in msg.all
+    car.set 'car.{key}', value
+
+export on_line = |me, msg|
+  me.set 'line', path.nearest(msg.at)
+
+export on_far = |me, msg|
+  me.set 'line', path.at(me.find('line'), msg.along)
+
+# One that starts and turns, by itself.
+export on_pressed = |me, msg|
+  if msg.action == 'go' and me.find('car') == null
+    me.make 'car', {name: 'car', 'car.throttle': 0.9, 'car.steer': 0.3, 'car.clutch': 0.6}

@@ -1,0 +1,12 @@
+# Packaging for files of Holodeck's `vehicle` crate, which are kept byte for byte: see PROVENANCE.md.
+[package]
+name = "holodeck-vehicle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libm = "0.2"
+rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"

@@ -1,7 +1,7 @@
 //! The properties that the engine knows. A component is a group of them: `node.place` is one of
 //! `node`. All other properties belong to the app.
 
-use crate::{package::colour_of, value::Value};
+use crate::{package::colour_of, paths::points, value::Value};
 
 pub(crate) enum Holds {
     Flag,
@@ -15,6 +15,8 @@ pub(crate) enum Holds {
     One(&'static [&'static str]),
     /// As #rrggbb.
     Colour,
+    /// Places of a line, at least two.
+    Points,
     /// A node, or the name of one.
     Other,
     /// One, two or three numbers, each more than 0.
@@ -58,6 +60,14 @@ const fn property(name: &'static str, holds: Holds, first: fn() -> Option<Value>
 /// A property without a first value.
 const fn plain(name: &'static str, holds: Holds) -> Property {
     property(name, holds, || None)
+}
+
+/// What the engine tells.
+const fn fact(name: &'static str, holds: Holds) -> Property {
+    Property {
+        who: Who::Engine,
+        ..plain(name, holds)
+    }
 }
 
 const FAR: f64 = 1e9;
@@ -161,6 +171,33 @@ static KNOWN: &[Property] = &[
     plain("area.wind", Holds::Three),
     // Kilograms in a cubic metre: 1000 is water.
     plain("area.liquid", Holds::Number(0.0, 1e5)),
+    // With the module `cars`: a body on four tyres. The name is that of a file in data/cars/.
+    plain("car.name", Holds::Text),
+    property("car.throttle", Holds::Number(0.0, 1.0), || Some(0.into())),
+    property("car.brake", Holds::Number(0.0, 1.0), || Some(0.into())),
+    // Left is less than 0.
+    property("car.steer", Holds::Number(-1.0, 1.0), || Some(0.into())),
+    property("car.handbrake", Holds::Number(0.0, 1.0), || Some(0.into())),
+    // 1 is pressed down: the engine turns freely.
+    property("car.clutch", Holds::Number(0.0, 1.0), || Some(0.into())),
+    // Which gear it goes to: -1 is reverse, and 0 none.
+    property("car.gear", Holds::Whole, || Some(1.into())),
+    // Names of nodes below that are its wheels: front left and right, rear left and right.
+    plain("car.wheels", Holds::Texts),
+    // What it does now: metres a second ahead, degrees between where it looks and where it goes,
+    // turns of the engine a minute, how much its tyres slide, and how many are on the ground.
+    fact("car.speed", Holds::Number(-FAR, FAR)),
+    fact("car.slip", Holds::Number(-180.0, 180.0)),
+    fact("car.revs", Holds::Number(0.0, FAR)),
+    fact("car.in_gear", Holds::Whole),
+    fact("car.stalled", Holds::Flag),
+    fact("car.skid", Holds::Number(0.0, 1.0)),
+    fact("car.on_ground", Holds::Whole),
+    fact("car.state", Holds::List),
+    // A line through the world, and how wide a road on it is.
+    plain("path.points", Holds::Points),
+    property("path.closed", Holds::Flag, || Some(false.into())),
+    property("path.width", Holds::Number(0.01, 1e4), || Some(6.into())),
     // In sounds/. It plays if it repeats, unless `sound.playing` says otherwise.
     plain("sound.file", Holds::Text),
     plain("sound.playing", Holds::Flag),
@@ -253,7 +290,7 @@ pub(crate) const PLACES: [&str; 9] = [
 ];
 
 /// Those of the specification that nothing acts on yet. An app that needs one can't work.
-const LATER: [&str; 4] = ["path", "reach", "terrain", "car"];
+const LATER: [&str; 2] = ["reach", "terrain"];
 
 pub(crate) enum Owner {
     Engine(&'static Property),
@@ -342,6 +379,10 @@ impl Property {
                 let fits = matches!(value, Value::List(list) if texts(list));
                 (fits, "a list of texts".into())
             }
+            Holds::Points => (
+                points(value).is_some(),
+                "a list of 2 to 1000 places that are apart, as [[0, 0, 0], [0, 0, 20]]".into(),
+            ),
             Holds::One(all) => {
                 let fits = value.text().is_some_and(|t| all.contains(&t));
                 (fits, all.join(", "))

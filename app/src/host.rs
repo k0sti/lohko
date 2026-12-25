@@ -25,6 +25,7 @@ use crate::{
     input::{self, Input, Person},
     models::{Look, Made, Models, VOXELS},
     package::{Kind, Package},
+    paths::path,
     physics::{Physics, Push, Pushed},
     place::{self, Frame},
     sounds::{Fade, MOST_SHOTS, Shot, Sounds, Track},
@@ -1643,6 +1644,7 @@ pub(crate) fn prelude(
     prelude.insert("screen", screen(world));
     prelude.insert("sound", sound(world));
     prelude.insert("space", space(world, physics));
+    prelude.insert("path", path(world));
 
     let files = KMap::with_type("files");
     let (package, shared) = (package.clone(), world.clone());

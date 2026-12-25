@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DQuat, DVec3, Vec3};
+use holodeck_vehicle::CarParams;
 use rapier3d::{
     math::{IVector, Pose, Rotation, Vector},
     prelude::*,
@@ -251,6 +252,27 @@ pub(crate) fn plain(world: &World, id: Id, form: &str, at: Frame) -> Result<Soli
         grip: material.grip,
         lumps: lumps(-half.as_vec3(), half.as_vec3(), volume as f32),
     })
+}
+
+/// The body of a car, without its wheels. The node is on the ground under its middle.
+pub(crate) fn car(sheet: &CarParams, at: Frame) -> Solid {
+    let [w, h, l] = sheet.chassis.body_size_m;
+    let half = Vec3::new(w, h, l) / 2.0;
+    let middle = DVec3::Y * f64::from(sheet.chassis.body_bottom_clearance_m + half.y);
+    let at = Frame {
+        at: (DVec3::from(at.at) + matrix(&at) * middle).to_array(),
+        scale: 1.0,
+        ..at
+    };
+    Solid {
+        shape: SharedShape::cuboid(half.x, half.y, half.z),
+        // What it weighs is in its sheet.
+        heft: Heft::cuboid(sheet.chassis.mass_kg.into(), half.as_dvec3() * 2.0).at(&at),
+        at,
+        // Metal that slides, and no rubber.
+        grip: 0.4,
+        lumps: lumps(-half, half, w * h * l),
+    }
 }
 
 /// From the voxels of a model, whose front is +Z, to metres.

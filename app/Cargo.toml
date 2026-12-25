@@ -29,6 +29,7 @@ postcard = { version = "1.2", features = ["use-std"] }
 rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }
+holodeck-vehicle = { path = "../vendor/holodeck-vehicle" }
 toml = { version = "0.9", features = ["preserve_order"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

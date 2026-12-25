@@ -1,0 +1,8 @@
+# A car on a plate, to test the module `cars` and lines through the world.
+api = 1
+id = "road"
+name = "Road"
+version = "1"
+people = [1, 1]
+root = "app"
+modules = ["cars"]

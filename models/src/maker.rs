@@ -569,7 +569,8 @@ impl Maker {
 }
 
 impl Model {
-    /// Each piece as six, by where its faces look: -x, +x, -y, +y, -z and +z.
+    /// Each piece as six, by where its faces look: -x, +x, -y, +y, -z and +z. For boxes that are
+    /// drawn in great numbers, as each of the six gets a plain face just below its own.
     pub fn sides(mut self) -> Self {
         let split = |piece: Piece| {
             let mut sides = [const { Vec::new() }; 6];
@@ -579,6 +580,9 @@ impl Model {
                     .max_by_key(|a| normal[*a].unsigned_abs())
                     .unwrap_or(0);
                 sides[axis * 2 + usize::from(normal[axis] > 0)].extend_from_slice(face);
+            }
+            for (side, vertices) in sides.iter_mut().enumerate() {
+                back(vertices, side / 2, side % 2 == 1);
             }
             sides.map(|vertices| Piece {
                 part: piece.part,
@@ -591,6 +595,48 @@ impl Model {
         self.pieces = self.pieces.into_iter().flat_map(split).collect();
         self
     }
+}
+
+/// Where large faces meet small ones, their edges round to other pixels far away, and what is
+/// behind would shine through. So there is a face of one colour, half a voxel below.
+fn back(vertices: &mut Vec<Vertex>, axis: usize, up: bool) {
+    let Some(first) = vertices.first().copied() else {
+        return;
+    };
+    let count = vertices.len() as u32;
+    let color = std::array::from_fn(|i| {
+        let sum: u32 = vertices.iter().map(|v| u32::from(v.color[i])).sum();
+        (sum / count) as u8
+    });
+    let (mut low, mut high) = (first.position, first.position);
+    for vertex in &*vertices {
+        for a in 0..3 {
+            low[a] = low[a].min(vertex.position[a]);
+            high[a] = high[a].max(vertex.position[a]);
+        }
+    }
+    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+    let corner = |k: usize| {
+        let mut position = low;
+        position[axis] = if up {
+            high[axis] - 0.5
+        } else {
+            low[axis] + 0.5
+        };
+        position[u] = if k == 1 || k == 2 { high[u] } else { low[u] };
+        position[v] = if k >= 2 { high[v] } else { low[v] };
+        Vertex {
+            position,
+            color,
+            ..first
+        }
+    };
+    let order = if up {
+        [0, 1, 2, 0, 2, 3]
+    } else {
+        [0, 2, 1, 0, 3, 2]
+    };
+    vertices.extend(order.map(corner));
 }
 
 impl Piece {

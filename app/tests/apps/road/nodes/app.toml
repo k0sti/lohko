@@ -1,0 +1,18 @@
+[script]
+file = "scripts/app.koto"
+
+[child.plate]
+cells.size = 8
+
+[child.line]
+path.points = [
+  [0, 0, 0], [0, 0, -25], [0, 0, -50], [25, 0, -75], [50, 0, -50], [50, 0, -25], [50, 0, 0], [25, 0, 25],
+]
+path.closed = true
+path.width = 8
+
+[child.slope]
+node.place = [100, 0, 0]
+node.turn = [10, 0, 0]
+shape.form = "box"
+shape.size = [20, 1, 60]

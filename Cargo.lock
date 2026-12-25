@@ -135,6 +135,7 @@ dependencies = [
  "getrandom",
  "glam 0.30.10",
  "glow",
+ "holodeck-vehicle",
  "js-sys",
  "koto",
  "koto_lexer",
@@ -1240,6 +1241,16 @@ version = "0.1.0"
 dependencies = [
  "libm",
  "rapier3d",
+]
+
+[[package]]
+name = "holodeck-vehicle"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "rapier3d",
+ "serde",
+ "toml",
 ]
 
 [[package]]

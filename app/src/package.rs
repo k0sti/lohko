@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use atom_models::{Material, Materials, Pattern};
 use atom_sound::Sound;
+use holodeck_vehicle::CarParams;
 use koto::{
     prelude::{CompilerSettings, ModuleLoader},
     runtime,
@@ -16,6 +17,7 @@ use toml::{
 
 use crate::{
     blocks::Row,
+    cars::Sheets,
     components::{self, Owner, Who},
     files::{Fault, Files},
     follow::{self, Sum},
@@ -49,6 +51,8 @@ pub struct Manifest {
     /// Folders of the person that it wants to read, and to write. Nothing gives them yet.
     pub reads: Vec<String>,
     pub writes: Vec<String>,
+    /// Heavy parts of the engine that it uses.
+    pub modules: Vec<String>,
 }
 
 /// What a node is made from.
@@ -97,6 +101,8 @@ pub struct Package {
     /// The files with rules, by their names.
     pub(crate) rules: BTreeMap<String, Vec<Row>>,
     pub(crate) sounds: Sounds,
+    /// The kinds of cars, from data/cars/.
+    pub(crate) cars: Sheets,
     pub(crate) style: Style,
     /// What this version of the engine leaves alone.
     pub notes: Vec<String>,
@@ -120,6 +126,7 @@ impl Package {
             actions: Vec::new(),
             materials: BTreeMap::new(),
             blocks: Vec::new(),
+            cars: Sheets::new(),
             rules: BTreeMap::new(),
             sounds: Sounds {
                 files: heard,
@@ -163,6 +170,9 @@ impl Package {
         self.sounds.check(name, value)?;
         self.style.check(name, value)?;
         match value.text() {
+            Some(car) if name == "car.name" && !self.cars.contains_key(car) => {
+                Err(format!("`car.name`: there is no data/cars/{car}.toml"))
+            }
             Some(kind) if name == "list.kind" && !self.kinds.contains_key(kind) => {
                 Err(format!("`list.kind`: there is no kind `{kind}`"))
             }
@@ -231,6 +241,14 @@ impl Package {
                         reader.materials(&table.unwrap_or_default(), &mut self.materials);
                     } else if name == "blocks" || name.starts_with("blocks/") {
                         self.blocks.extend(reader.rows(&table.unwrap_or_default()));
+                    } else if let Some(car) = name.strip_prefix("cars/")
+                        && self.manifest.has("cars")
+                        && table.is_some()
+                    {
+                        match CarParams::from_toml("", text) {
+                            Ok(sheet) => _ = self.cars.insert(car.to_owned(), sheet),
+                            Err(why) => reader.car(&why),
+                        }
                     }
                 }
                 ("rules", "toml") => {
@@ -256,6 +274,12 @@ impl Package {
         self.files = files;
         for (file, kind) in &self.kinds {
             for kind in kind.all() {
+                let car = kind.properties.keys().any(|name| name.starts_with("car."));
+                if car && !self.manifest.has("cars") {
+                    let text = "`car` needs `modules = [\"cars\"]` in app.toml";
+                    faults.push(Fault::new(self.home(file), text));
+                    continue;
+                }
                 for (name, value) in &kind.properties {
                     if let Err(text) = self.check(name, value) {
                         faults.push(Fault::new(self.home(file), text));
@@ -405,6 +429,9 @@ pub(crate) fn id_of(text: &str) -> Option<String> {
     Some(table.get_ref().get("id")?.get_ref().as_str()?.to_owned())
 }
 
+/// Heavy parts of the engine. Only apps that name them get them.
+const MODULES: [&str; 1] = ["cars"];
+
 type Table<'a> = DeTable<'a>;
 
 struct Reader<'a> {
@@ -445,6 +472,7 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
         uses: reader.texts(&table, "uses"),
         reads: Vec::new(),
         writes: Vec::new(),
+        modules: reader.texts(&table, "modules"),
     };
     if let Some(value) = table.get("people") {
         match reader.value(value) {
@@ -458,7 +486,11 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
             None => {}
         }
     }
-    for module in reader.texts(&table, "modules") {
+    for module in all
+        .modules
+        .iter()
+        .filter(|m| !MODULES.contains(&m.as_str()))
+    {
         let text = format!("there is no module `{module}` in this version of the engine");
         reader.at(&table["modules"], &text);
     }
@@ -494,7 +526,33 @@ fn share(text: &str, faults: &mut Vec<Fault>) -> Option<String> {
     faults.is_empty().then_some(id)
 }
 
+impl Manifest {
+    /// Does the app use a module of the engine?
+    pub(crate) fn has(&self, module: &str) -> bool {
+        self.modules.iter().any(|m| m == module)
+    }
+}
+
 impl<'a> Reader<'a> {
+    /// What is wrong with a car: `:LINE: text`, or an error over several lines from its TOML.
+    fn car(&mut self, why: &str) {
+        let why = why.trim_start_matches(':');
+        let (line, text) = match why.split_once(": ") {
+            Some((line, text)) if line.parse::<u32>().is_ok() => (line.parse().ok(), text),
+            _ => (None, why),
+        };
+        // The last line of an error of TOML says what is wrong.
+        let line = line.or_else(|| {
+            let from = why.split_once("at line ")?.1;
+            from.split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        });
+        let text = text.trim().lines().last().unwrap_or_default().to_owned();
+        self.fault(line, text);
+    }
+
     fn fault(&mut self, line: Option<u32>, text: impl Into<String>) {
         self.faults.push(Fault {
             file: self.file.clone(),

@@ -1,0 +1,4 @@
+[go]
+hint = "A car that starts and turns"
+keys = ["Space"]
+pad = "south"

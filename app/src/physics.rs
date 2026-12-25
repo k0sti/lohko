@@ -13,6 +13,7 @@ use rapier3d::{
 
 use crate::{
     app::from_engine,
+    cars::{self, Car},
     clips::Offset,
     components,
     grid::Corner,
@@ -177,6 +178,9 @@ struct Sim {
     bodies: BTreeMap<Id, Body>,
     grounds: BTreeMap<Id, Ground>,
     joints: BTreeMap<Id, Joint>,
+    cars: BTreeMap<Id, Car>,
+    /// There is something new to stand on, that casts don't find yet.
+    fresh: bool,
     areas: Vec<Area>,
     /// Which body the shape of a node belongs to.
     held: BTreeMap<Id, Id>,
@@ -188,6 +192,8 @@ struct Sim {
     /// Those whose clips moved something in the last step.
     played: BTreeSet<Id>,
     quiet: bool,
+    /// It has made no step yet.
+    new: bool,
 }
 
 /// What has to be made anew.
@@ -234,6 +240,10 @@ fn form(tree: &Tree, id: Id) -> Option<&str> {
     }
     if let Some(form) = text(tree, id, "shape.form") {
         return Some(form).filter(|f| *f != "none");
+    }
+    // The wheels of its model are no part of it.
+    if text(tree, id, "car.name").is_some() {
+        return Some("car");
     }
     let solid = tree.get(id, "cells.solid") != Some(&Value::Flag(false));
     if solid && tree.get(id, "cells.size").is_some() {
@@ -293,6 +303,8 @@ impl Physics {
     /// Does anything still move? `tree` counts before the first step.
     pub fn awake(&self, tree: &Tree) -> bool {
         match &self.sim {
+            // Before its first step it doesn't know yet what is at rest.
+            Some(sim) if sim.new => sim.bodies.values().any(|b| b.kind == Kind::Moving),
             Some(sim) => sim.world.active_bodies().any(|(_, b)| b.is_dynamic()),
             None => !self.known && tree.ids().any(|id| moves(tree, id)),
         }
@@ -374,11 +386,14 @@ impl Physics {
         let mut told = Vec::new();
         sim.areas(world, &mut told);
         sim.near(world);
+        sim.drive(world);
         sim.world.step_with_events(&Seams, &());
         sim.write(world);
+        sim.driven(world);
         sim.read_joints(world, &mut told);
         sim.hits(&mut told);
         sim.quiet = false;
+        sim.new = false;
         told
     }
 }
@@ -399,6 +414,8 @@ impl Sim {
             bodies: BTreeMap::new(),
             grounds: BTreeMap::new(),
             joints: BTreeMap::new(),
+            cars: BTreeMap::new(),
+            fresh: false,
             areas: Vec::new(),
             held: BTreeMap::new(),
             layers: vec![String::new()],
@@ -406,6 +423,7 @@ impl Sim {
             inside: BTreeSet::new(),
             played: BTreeSet::new(),
             quiet,
+            new: true,
         }
     }
 
@@ -491,6 +509,7 @@ impl Sim {
             match (component, property) {
                 ("body", "speed" | "spin") => _ = stale.speeds.insert(id),
                 ("body", "kind" | "mass")
+                | ("car", "name")
                 | ("shape", _)
                 | ("node", "scale")
                 | ("model", "name" | "material" | "accent" | "part")
@@ -598,6 +617,7 @@ impl Sim {
     /// Makes a body anew, or takes it away if there is none any more.
     fn make(&mut self, world: &mut World, id: Id) {
         let old = self.bodies.remove(&id);
+        self.cars.remove(&id);
         if let Some(old) = &old {
             self.world.remove_body(old.handle);
             self.held.retain(|_, body| *body != id);
@@ -649,9 +669,15 @@ impl Sim {
             // Without a shape it is like a small ball.
             Heft::new(wanted.unwrap_or(1.0), DVec3::splat(0.01))
         };
-        let properties = heft.properties(wanted);
+        let mut properties = heft.properties(wanted);
+        let car = cars::sheet(world, id).filter(|_| kind == Kind::Moving);
+        if let Some(sheet) = car {
+            let more = wanted.map_or(1.0, |w| w as f32 / sheet.chassis.mass_kg);
+            properties = cars::heft(sheet, more);
+        }
         if kind == Kind::Moving {
-            let mass = wanted.unwrap_or(heft.weight);
+            let own = car.map_or(heft.weight, |c| c.chassis.mass_kg.into());
+            let mass = wanted.unwrap_or(own);
             world.masses.insert(id, mass);
         }
         let mut solids = Vec::new();
@@ -678,6 +704,37 @@ impl Sim {
         self.bodies.insert(id, body);
         self.tune(world, id);
         self.hurry(world, id);
+        self.cars.remove(&id);
+        if kind == Kind::Moving {
+            let car = Car::new(world, id, &mut self.world, handle);
+            self.cars.extend(car.map(|car| (id, car)));
+        }
+    }
+
+    /// What the tyres of cars do in this step.
+    fn drive(&mut self, world: &World) {
+        if self.cars.is_empty() {
+            return;
+        }
+        if std::mem::take(&mut self.fresh) {
+            self.world.detect_collisions(&Seams, &());
+        }
+        for (id, car) in &mut self.cars {
+            let body = &self.bodies[id];
+            if !body.lost {
+                car.before(world, *id, &mut self.world, body.handle);
+            }
+        }
+    }
+
+    /// What cars tell after it.
+    fn driven(&mut self, world: &mut World) {
+        for (id, car) in &mut self.cars {
+            let body = &self.bodies[id];
+            if !body.lost {
+                car.after(world, *id, &mut self.world, body.handle);
+            }
+        }
     }
 
     fn insert(&mut self, body: Id, to: RigidBodyHandle, solid: Solid) -> ColliderHandle {
@@ -696,6 +753,7 @@ impl Sim {
             .friction_combine_rule(CoefficientCombineRule::GeometricMean)
             .restitution_combine_rule(CoefficientCombineRule::Max)
             .user_data(u128::from(body.0));
+        self.fresh = true;
         self.world.insert_collider(collider, Some(to))
     }
 
@@ -772,6 +830,10 @@ impl Sim {
                     let solids = solids::model(&made, part, at, grip, exact);
                     found.extend(solids.into_iter().map(|s| (id, s)));
                 }
+                "car" => {
+                    let sheet = cars::sheet(world, id);
+                    found.extend(sheet.map(|s| (id, solids::car(s, at))));
+                }
                 form => match solids::plain(world, id, form, at) {
                     Ok(solid) => found.push((id, solid)),
                     Err(text) => faults.push(format!("{}: {text}", world.called(id))),
@@ -787,10 +849,13 @@ impl Sim {
             return;
         };
         let handle = body.handle;
+        let car = text(tree, id, "car.name").is_some();
         let get = |name: &str, first: f64| number(tree, id, name).unwrap_or(first) as f32;
         let own = &mut self.world.bodies[handle];
         own.set_linear_damping(get("body.drag", 0.0));
-        own.set_angular_damping(get("body.turn_drag", 0.1));
+        // The air and the tyres of a car do that.
+        let turns = if car { 0.0 } else { 0.1 };
+        own.set_angular_damping(get("body.turn_drag", turns));
         own.set_gravity_scale(get("body.gravity", 1.0), true);
         own.wake_up(true);
         let mut full = false;

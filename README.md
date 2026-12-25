@@ -84,6 +84,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - A node with `camera` is what someone sees the world through, `input.person` or `camera.of` says
   who. People at one screen share it. `app/src/cameras.rs` picks them, and `space.ray` and
   `space.near` in `app/src/space.rs` tell scripts what is in the way and what is around.
+- `app/src/cars.rs` drives cars on four tyres, for apps that ask for the module `cars`. The engine,
+  gears and tyres are Holodeck's, in `vendor/holodeck-vehicle`, and a file in `data/cars/` of the
+  app gives their numbers. `app/src/paths.rs` tells scripts where they are on a road.
 - `App::things` lists every stiff piece of the models with its place, and `Picture` draws
   them with `render/`.
 - `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists
@@ -98,11 +101,11 @@ is a host that plays along.
 `just web-app` serves a page that opens folders, and draws their models and their tree.
 `app/tests/apps/turret` has a model with parts, `app/tests/apps/garden` has blocks and rules, and `app/tests/apps/yard` has bodies,
 joints, a sun and a moon, `app/tests/apps/plaza` is for several people,
-`app/tests/apps/range` has cameras and rays, and `app/tests/apps/menu` is only a 2D tree.
+`app/tests/apps/range` has cameras and rays, `app/tests/apps/road` has a car, and `app/tests/apps/menu` is only a 2D tree.
 
 An app brings its own tests in `tests/*.koto`, and `just open FOLDER --test` plays them. Real apps
 and the kits that they share are in the space ATOM, in `Apps/`: home ship is one of them, and it
-has the rules of `game/` and `rules/` without their Rust. `just test-apps` plays the tests of all
+has the rules of `game/` and `rules/` without their Rust. Drift is another, with cars. `just test-apps` plays the tests of all
 of them, and checks that the engine has no id of theirs in it.
 
 ## Space

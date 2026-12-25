@@ -18,7 +18,7 @@ use crate::{
 /// Metres.
 const FAR: f64 = 10_000.0;
 
-fn three(args: &[KValue], at: usize, of: &str) -> Koto<[f64; 3]> {
+pub(crate) fn three(args: &[KValue], at: usize, of: &str) -> Koto<[f64; 3]> {
     let value = args.get(at).map(host::from_koto).transpose()?;
     match value {
         Some(Value::Node(_)) | None => runtime_error!("{of} was expected, as (0, 1, 0)"),
@@ -29,7 +29,7 @@ fn three(args: &[KValue], at: usize, of: &str) -> Koto<[f64; 3]> {
     }
 }
 
-fn number(args: &[KValue], at: usize) -> Option<f64> {
+pub(crate) fn number(args: &[KValue], at: usize) -> Option<f64> {
     match args.get(at) {
         Some(KValue::Number(n)) => Some(f64::from(*n)).filter(|n| n.is_finite()),
         _ => None,

@@ -1,0 +1,126 @@
+check = |yes, why| if not yes then throw why
+
+make = |app, at = (0, 0, 0), turn = (0, 0, 0)|
+  app.send app.root(), 'car', {name: 'car', at, turn}
+  app.root().find 'car'
+
+pedals = |app, all|
+  why = app.send app.root(), 'do', {all}
+  check why == null, why
+
+# As who drives it well: takes the next gear in time.
+race = |app, car, until_speed, most|
+  steps, since = 0, 0
+  while car.get('car.speed') < until_speed and steps < most * 60
+    gear = car.get 'car.in_gear'
+    clutch = if gear == 1 then ((3500 - car.get('car.revs')) / 3000).clamp(0, 1) else 0
+    # Once it has a gear, the engine needs a moment to come down to it.
+    if car.get('car.revs') > 7000 and since > 30
+      gear, since = gear + 1, 0
+    else
+      gear = car.get('car.gear')
+    # It is sent in a step of its own.
+    pedals app, {throttle: 0.85, clutch, gear}
+    steps += 1
+    since += 1
+  steps / 60
+
+export test_it_stands_on_its_wheels = |app|
+  car = make app
+  pedals app, {clutch: 1, handbrake: 1}
+  app.wait 3
+  at = car.place()
+  check at[0].abs() < 0.01 and at[1].abs() < 0.02 and at[2].abs() < 0.05, 'it is at {at}'
+  assert_eq car.get('car.on_ground'), 4
+  a, d = car.find('a').get('node.place'), car.find('d').get('node.place')
+  # Front left, and rear right.
+  check a[0] < -0.7 and a[2] < -1.2, 'the first wheel is at {a}'
+  check d[0] > 0.7 and d[2] > 1.2, 'the last wheel is at {d}'
+  check (a[1] + at[1] - 0.316).abs() < 0.02, 'it is {a[1]} high'
+
+export test_it_reaches_100_km_an_hour_as_in_holodeck = |app|
+  car = make app
+  app.wait 0.5
+  seconds = race app, car, 27.78, 12
+  check seconds > 5 and seconds < 8.5, 'it took {seconds} s'
+  check car.place()[2] < -50 and car.place()[0].abs() < 1, 'it went ahead: {car.place()}'
+  check car.find('a').get('node.turn')[0] != 0, 'the wheels turn'
+  # And it stops within about 45 m.
+  start = car.place()[2]
+  pedals app, {throttle: 0, brake: 1, clutch: 1}
+  app.wait 4
+  far = start - car.place()[2]
+  check far > 25 and far < 60 and car.get('car.speed').abs() < 0.5, 'it stopped after {far} m, at {car.get 'car.speed'}'
+
+export test_it_turns_to_the_side_of_the_wheel = |app|
+  for side in (-1, 1)
+    car = make app
+    race app, car, 10, 6
+    pedals app, {throttle: 0.2, steer: side * 0.15}
+    app.wait 1.5
+    x = car.place()[0]
+    check x * side > 1, 'steered to {side} it came to {x}'
+    turn = car.find('a').get('node.turn')[1]
+    check turn * side < -3, 'its wheel is at {turn}'
+    app.send app.root(), 'gone', {}
+
+export test_a_locked_rear_slides = |app|
+  car = make app
+  race app, car, 16, 8
+  # Round to the left. The front of the car looks left of where it goes, which is a slip to the right.
+  pedals app, {throttle: 0, steer: -0.6, handbrake: 1, clutch: 1}
+  app.wait 0.9
+  slip = car.get 'car.slip'
+  check slip < -15, 'it slips {slip} degrees'
+  check car.get('car.skid') > 0.3, 'its tyres slide {car.get 'car.skid'}'
+
+export test_it_goes_back_only_from_a_stand = |app|
+  car = make app
+  race app, car, 8, 6
+  pedals app, {throttle: 0, gear: -1}
+  app.wait 0.5
+  check car.get('car.in_gear') >= 0, 'it is in gear {car.get 'car.in_gear'}'
+  pedals app, {brake: 1, clutch: 1}
+  app.wait 3
+  assert_eq car.get('car.in_gear'), -1
+  pedals app, {brake: 0, throttle: 0.6, clutch: 0.75}
+  app.wait 2
+  check car.get('car.speed') < -1, 'it goes {car.get 'car.speed'}, {car.get 'car.revs'} {car.get 'car.stalled'} {car.get 'car.in_gear'} {car.get 'car.clutch'}'
+
+export test_a_handbrake_holds_on_a_slope_and_all_rests = |app|
+  car = make app, (100, 1.6, 0), (10, 0, 0)
+  pedals app, {handbrake: 1, clutch: 1}
+  app.wait 3
+  start = car.place()
+  app.wait 10
+  now = car.place()
+  check (start[2] - now[2]).abs() < 0.01, 'it went from {start} to {now}'
+
+export test_a_save_goes_on_the_same = |app|
+  car = make app
+  race app, car, 14, 8
+  # In the middle of a change of gear, and of a turn.
+  pedals app, {throttle: 1, steer: 0.4, gear: car.get('car.in_gear') + 1}
+  app.step 3
+  app.reopen()
+  car = app.root().find 'car'
+  assert_eq car.get('car.on_ground'), 4
+  app.wait 1
+  check car.get('car.in_gear') == car.get('car.gear'), 'it changed its gear from {car.get 'car.in_gear'} to {car.get 'car.gear'}, {car.get 'car.state'}'
+
+export test_a_line_knows_what_is_near = |app|
+  line = |at|
+    app.send app.root(), 'line', {at}
+    app.root().get 'line'
+  l = line (3, 0, -20)
+  check (l.beside - 3).abs() < 0.6, 'to the right: {l}'
+  check l.ahead[2] < -0.95 and l.width == 8, 'it goes ahead: {l}'
+  check line((-3, 0, -20)).beside < -2, 'to the left'
+  # Closed, so there is a way back.
+  l = line (25, 0, 22)
+  check l.far < 12, 'it is closed: {l}'
+  app.send app.root(), 'far', {along: 10}
+  a = app.root().get 'line'
+  app.send app.root(), 'far', {along: 10 + a.length}
+  b = app.root().get('line').place
+  check (a.place[2] - b[2]).abs() < 0.01, 'around it is the same: {a.place} {b}'

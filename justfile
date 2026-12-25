@@ -74,6 +74,21 @@ vendor-sim REV:
     sed -i -E "s/at \`[0-9a-f]{40}\`/at \`$rev\`/" vendor/holodeck-sim/PROVENANCE.md
     echo "Now at $rev. Compare its Cargo.toml by hand, and run just test."
 
+# Copy Holodeck's cars at a revision, as `vendor-sim` does
+vendor-car REV:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    from="${HOLODECK:-$HOME/work/holodeck}"
+    rev=$(git -C "$from" rev-parse --verify "{{REV}}^{commit}")
+    new=$(mktemp -d)
+    trap 'rm -r "$new"' EXIT
+    for file in drivetrain input m params path tire vehicle; do
+        git -C "$from" show "$rev:vehicle/src/$file.rs" > "$new/$file.rs"
+    done
+    cp "$new"/*.rs vendor/holodeck-vehicle/src/
+    sed -i -E "s/at \`[0-9a-f]{40}\`/at \`$rev\`/" vendor/holodeck-vehicle/PROVENANCE.md
+    echo "Now at $rev. Run just test."
+
 # Run the testbed natively and in the browser; writes output/testbed/index.html
 test *ARGS: build-web
     cargo build --release -p atom-demo
