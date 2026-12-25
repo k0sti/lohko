@@ -192,6 +192,11 @@ fn sample(i: i32, j: i32) -> usize {
     ((j + MARGIN) * ROW + i + MARGIN) as usize
 }
 
+/// The square that stands for one beyond the margin: the last one before it.
+fn known(square: [i32; 2]) -> [i32; 2] {
+    square.map(|v| v.clamp(-MARGIN, CHUNK_CELLS as i32 + MARGIN - 1))
+}
+
 impl Column {
     pub fn new(terrain: &Terrain, lod: u8, x: u32, z: u32) -> Self {
         Self::with(terrain, lod, [x, z], true)
@@ -609,16 +614,18 @@ impl Column {
 
     fn change(&self, bottom: i32, cell: [i32; 3], with: With) -> Option<Change> {
         let change = with.changes?.at(self.place(bottom, cell), self.step)?;
-        // Where the sea is over the ground, it fills what is dug. Over it is air anyway.
-        let [x, z] = [cell[0], cell[2]].map(|v| v.clamp(-MARGIN, CHUNK_CELLS as i32 + MARGIN - 1));
-        let flooded = change == Change::Air && self.materials[sample(x, z)] == WATER;
+        // Where the sea is over the ground, it fills what is dug, but it stops nothing. Over it is
+        // air anyway.
+        let [x, z] = known([cell[0], cell[2]]);
+        let sea = self.wet && self.materials[sample(x, z)] == WATER;
+        let flooded = sea && change == Change::Air;
         (!flooded).then_some(change)
     }
 
     /// How deep the middle of a cell is in the ground as its seed gave it, in cells.
     fn middle(&self, bottom: i32, [x, y, z]: [i32; 3]) -> f32 {
         // Beyond the margin it goes on as at its edge.
-        let [x, z] = [x, z].map(|v| v.clamp(-MARGIN, CHUNK_CELLS as i32 + MARGIN - 1));
+        let [x, z] = known([x, z]);
         let low = bottom + y * self.step;
         match &self.profiles {
             Some(profiles) => self.depths(profiles, low, [x, z]).iter().sum::<f32>() / 8.0,
@@ -824,6 +831,7 @@ impl Column {
     /// What a cut through the ground shows in a cell, in cells from the chunk's corner:
     /// layers under the surface, `soil` thick in finest cells.
     pub fn layer(&self, bottom: i32, [x, y, z]: [i32; 3], soil: i32) -> u16 {
+        let [x, z] = known([x, z]);
         let (at, middle) = (sample(x, z), bottom + y * self.step + self.step / 2);
         let material = self.materials[at];
         let depth = self.corners(x, z).iter().min().unwrap() / FINE - middle;

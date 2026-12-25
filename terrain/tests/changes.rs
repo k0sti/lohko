@@ -1,14 +1,21 @@
 //! What is dug into the land and heaped up on it, in what is drawn and in what is solid.
 
-use atom_render::{chunk::Mesher, mesh::Mesh, stream::Source};
+use std::collections::HashMap;
+
+use atom_render::{
+    chunk::Mesher,
+    mesh::Mesh,
+    stream::{Key, Sink, Source, Stream},
+};
 use atom_terrain::{
     changes::{Change, Changes},
     landscape::START,
     materials::{SAND, STONE},
     params::{Param, Params},
-    terrain::{CHUNK_CELLS, METRE, SEA, cell_size},
+    terrain::{CHUNK_CELLS, METRE, SEA, WORLD_METRES, cell_size},
     world::{Changed, Land},
 };
+use glam::DVec3;
 
 /// Boxes in finest cells. The last one that has a cell counts.
 #[derive(Default)]
@@ -266,4 +273,80 @@ fn the_sea_fills_what_is_dug_in_it() {
         changes,
     };
     assert!(same(&calm, &changed.load(key, mesher).mesh));
+}
+
+/// The corners of each chunk that is there.
+#[derive(Default)]
+struct Kept(HashMap<Key, Vec<[f32; 3]>>);
+
+impl Sink for Kept {
+    fn insert(&mut self, key: Key, mesh: &Mesh) {
+        let patches = mesh.surface().iter();
+        let all = patches.flat_map(|p| p.triangles()).flatten();
+        self.0.insert(key, all.collect());
+    }
+
+    fn remove(&mut self, key: Key) {
+        self.0.remove(&key);
+    }
+}
+
+#[test]
+fn many_small_holes_are_seen_from_far_away_as_one() {
+    let mut params = Params::default();
+    params.set(Param::Subdivisions, 0.0);
+    let mut land = Land::new(&params, None);
+    let [x, z] = place();
+    let y = top(&mut land, [x, z]);
+    let metres = |v: [i32; 3]| DVec3::from(v.map(f64::from)) / f64::from(METRE);
+    let near = metres([x, y + 2 * METRE, z]);
+    let far = near + DVec3::Y * 6000.0;
+    let (mut stream, mut seen) = (Stream::new(WORLD_METRES), Kept::default());
+    stream.update(&mut land, near, 32.0, None, &mut seen);
+
+    let wide = 80 * METRE;
+    let from = [x - wide, y - wide, z - wide];
+    let hole = Boxes(vec![(from, [x + wide, y + wide, z + wide], Change::Air)]);
+    let step = 4 * METRE;
+    for i in 0..40 * 40 * 40 {
+        let by = [i % 40, i / 40 % 40, i / 1600];
+        let low: [i32; 3] = std::array::from_fn(|a| from[a] + by[a] * step);
+        stream.again(metres(low), metres(low.map(|v| v + step)));
+    }
+    let mut land = Changed {
+        land: &mut land,
+        changes: &hole,
+    };
+    stream.update(&mut land, near, 32.0, None, &mut seen);
+    stream.update(&mut land, far, 32.0, None, &mut seen);
+    let (mut other, mut new) = (Stream::new(WORLD_METRES), Kept::default());
+    other.update(&mut land, far, 32.0, None, &mut new);
+    assert_eq!(stream.drawn, other.drawn);
+    for key in &stream.drawn {
+        assert!(seen.0.get(key) == new.0.get(key), "{key:?}");
+    }
+}
+
+#[test]
+fn one_can_dig_at_every_edge_of_a_chunk() {
+    let mut land = land();
+    let [x, z] = place();
+    let y = top(&mut land, [x, z]);
+    let lod = land.finest();
+    let wide = cell_size(lod);
+    let corner = [x, y, z].map(|v| v.div_euclid(wide) * wide);
+    // Holes of all sizes in and beside the cells around the chunk.
+    for i in 0..13 * 13 {
+        let (a, b) = (i % 13 - 6, i / 13 - 6);
+        for far in [0, wide] {
+            let low = [corner[0] + far + a, y - 9, corner[2] + far + b];
+            let high = [low[0] + 1 + i % 5, y + 1 + i % 3, low[2] + 1 + i % 4];
+            let hole = Boxes(vec![(low, high, Change::Air)]);
+            for up in -1..=1 {
+                let key = [corner[0], corner[1] + up * wide, corner[2]];
+                let key = key.map(|v| (v / wide) as u32);
+                land.near((lod, key), false, Some(&hole));
+            }
+        }
+    }
 }
