@@ -690,7 +690,8 @@ impl App {
             size: [1.0; 3],
             dark: 0.0,
         });
-        self.renderer.set_loose(&things.collect::<Vec<_>>(), around, None);
+        self.renderer
+            .set_loose(&things.collect::<Vec<_>>(), around, None);
     }
 
     /// Move the flying camera, keeping it inside the world and above ground.
