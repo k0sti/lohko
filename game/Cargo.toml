@@ -12,19 +12,26 @@ atom-demo = { path = "../demo" }
 atom-physics = { path = "../physics" }
 atom-render = { path = "../render" }
 atom-rules = { path = "../rules" }
+egui = "0.33"
+egui_glow = "0.33"
 glam = "0.30"
+glow = "0.16"
 # As in vendor/holodeck-sim.
 rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 atom-sound = { path = "../sound" }
-egui = "0.33"
 egui_glow = { version = "0.33", features = ["winit"] }
-glow = "0.16"
 glutin = "0.32"
 glutin-winit = "0.5"
 png = "0.18"
 winit = "0.30"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+# Must equal the installed wasm-bindgen CLI version.
+wasm-bindgen = "=0.2.130"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "WebGl2RenderingContext"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 evdev = "0.13"

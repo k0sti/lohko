@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ATOM marbles</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #10131e; color: #f1f3fa; font: 17px/1.5 system-ui, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; outline: 0; }
+  main { position: fixed; inset: 0; overflow: auto; display: grid; place-items: center; padding: 24px; background: #10131ee0; }
+  main[hidden] { display: none; }
+  main > div { max-width: 34rem; }
+  h1 { margin: 0 0 8px; font-size: 42px; line-height: 1.1; color: #ffd65c; }
+  p { margin: 0 0 18px; }
+  label { display: block; margin-bottom: 18px; }
+  select, button { font: inherit; border-radius: 8px; padding: 10px 14px; }
+  select { color: inherit; background: #1f2436; border: 1px solid #59617d; }
+  button { border: 0; background: #ffd65c; color: #10131e; font-weight: 700; padding: 12px 26px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 3px solid #7cc7ff; outline-offset: 3px; }
+  #state { min-height: 1.5em; margin-top: 14px; }
+</style>
+<canvas id="picture" tabindex="0" aria-label="The race"></canvas>
+<main id="menu"><div>
+  <h1>ATOM marbles</h1>
+  <p>Roll your marble down the course before the others. There is a new course after every race.</p>
+  <p>Join with W or an arrow key, and press Enter to start. W A S D rolls, Space hops and left Shift dashes. Up to six can play on this screen: two on the keyboard, the others with gamepads.</p>
+  <label>Computer players <select id="bots"><option>0<option>1<option>2<option selected>3<option>4<option>5</select></label>
+  <button id="play" disabled>Play</button>
+  <p id="state" role="status">Loading…</p>
+</div></main>
+<script type="module" src="page.js"></script>
+</html>

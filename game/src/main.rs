@@ -1,4 +1,5 @@
-//! The window of the game, with gamepads, keys and what is written on the screen.
+//! The window of the game, with gamepads, keys and what is written on the screen. In a browser
+//! `web` takes the place of the window.
 
 #[cfg(target_arch = "wasm32")]
 fn main() {}
@@ -8,14 +9,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     native::main()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod hands;
-#[cfg(not(target_arch = "wasm32"))]
+// A page has only the courses in the sky: land grows on a thread of its own.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod scene;
-#[cfg(not(target_arch = "wasm32"))]
 mod screen;
 #[cfg(not(target_arch = "wasm32"))]
 mod speaker;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {

@@ -2,16 +2,26 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use atom_demo::{
-    gamepads::Gamepads,
-    pad::{self, Pad, button},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use atom_demo::gamepads::Gamepads;
+use atom_demo::pad::{self, Pad, button};
 use atom_game::{
     play::{Control, Game, MOST},
     view::Look,
 };
 use glam::Vec2;
+#[cfg(not(target_arch = "wasm32"))]
 use winit::keyboard::KeyCode;
+
+#[cfg(target_arch = "wasm32")]
+use crate::web::{Gamepads, KeyCode};
+
+/// Not all keyboards have a right Ctrl. In a browser, Ctrl with the W of the other player would
+/// close the page.
+#[cfg(not(target_arch = "wasm32"))]
+const HOPS: [KeyCode; 2] = [KeyCode::ControlRight, KeyCode::Slash];
+#[cfg(target_arch = "wasm32")]
+const HOPS: [KeyCode; 2] = [KeyCode::Slash; 2];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Holder {
@@ -31,7 +41,6 @@ struct Keys {
     left: KeyCode,
     ahead: KeyCode,
     back: KeyCode,
-    /// Not all keyboards have a right Ctrl.
     hop: [KeyCode; 2],
     dash: KeyCode,
     take: KeyCode,
@@ -58,7 +67,7 @@ const KEYS: [Keys; 2] = [
         left: KeyCode::ArrowLeft,
         ahead: KeyCode::ArrowUp,
         back: KeyCode::ArrowDown,
-        hop: [KeyCode::ControlRight, KeyCode::Slash],
+        hop: HOPS,
         dash: KeyCode::ShiftRight,
         take: KeyCode::Period,
         menu: KeyCode::Comma,
