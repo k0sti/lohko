@@ -333,9 +333,10 @@ struct Ground {
 
 /// How many times their size away cells of land are cut in smaller ones.
 const DETAIL: f64 = 96.0;
-/// Metres from the eye up to which blocks have all details, and up to which they have voxels.
+/// Metres from an eye that sees 60 degrees up to which blocks have all details, and up to which they
+/// have voxels. One that sees less sees farther.
 const NEAR: f64 = 4.0;
-const MIDDLE: f64 = 16.0;
+const MIDDLE: f64 = 64.0;
 /// Milliseconds for each picture, to make details in.
 const MAKING: f64 = 4.0;
 /// No more details are made when the graphics card has so many.
@@ -352,6 +353,8 @@ struct Eye {
     /// From around the eye to its part of the screen.
     view: Mat4,
     /// Left, top, width and height, as shares of the screen.
+    /// How large things look, beside an eye that sees 60 degrees.
+    zoom: f64,
     part: [f64; 4],
 }
 
@@ -509,6 +512,7 @@ impl Picture {
             vec![Eye {
                 node: None,
                 view: sight(&frame, lens),
+                zoom: zoom(lens[0]),
                 frame,
                 part,
             }]
@@ -519,6 +523,7 @@ impl Picture {
                 Eye {
                     node: Some(view.node),
                     view: sight(&view.frame, lens),
+                    zoom: zoom(lens[0]),
                     frame: view.frame,
                     part: view.part,
                 }
@@ -535,17 +540,12 @@ impl Picture {
         let start = atom_terrain::now_ms();
         let mut late = false;
         for eye in &self.eyes {
-            late |= self.refine(&app.world(), &mut things, eye.at(), start);
+            late |= self.refine(&app.world(), &mut things, eye, start);
         }
         self.learn(&things);
         for at in 0..self.eyes.len() {
             if self.eyes.len() > 1 {
-                self.refine(
-                    &app.world(),
-                    &mut things,
-                    self.eyes[at].at(),
-                    f64::NEG_INFINITY,
-                );
+                self.refine(&app.world(), &mut things, &self.eyes[at], f64::NEG_INFINITY);
                 self.learn(&things);
             }
             let eye = &self.eyes[at];
@@ -763,7 +763,8 @@ impl Picture {
 
     /// Sides of blocks get their details where the eye is near, and are flat far away. What takes
     /// too long comes with a later picture, and then this gives true.
-    fn refine(&self, world: &World, things: &mut [Thing], eye: DVec3, start: f64) -> bool {
+    fn refine(&self, world: &World, things: &mut [Thing], eye: &Eye, start: f64) -> bool {
+        let (eye, zoom) = (eye.at(), eye.zoom);
         let mut late = false;
         let mut found: HashMap<(*const Detail, Finest), Option<Rc<Made>>> = HashMap::new();
         let full = self.library.vertices.len() > MOST_VERTICES;
@@ -771,7 +772,7 @@ impl Picture {
             let Some(detail) = &thing.detail else {
                 continue;
             };
-            let away = thing.pose.w_axis.truncate().distance(eye);
+            let away = thing.pose.w_axis.truncate().distance(eye) / zoom;
             let mut finest = match away {
                 // One sees nothing of it, but it still throws a shadow.
                 _ if !looks_at(thing, detail, eye) => Finest::Block,
@@ -836,6 +837,10 @@ impl Picture {
         });
         loose.collect()
     }
+}
+
+fn zoom(fov: f32) -> f64 {
+    30f64.to_radians().tan() / f64::from(fov / 2.0).tan()
 }
 
 /// Is an eye in front of a side of a block?

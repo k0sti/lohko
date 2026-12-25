@@ -192,7 +192,14 @@ impl Rule {
     }
 }
 
-/// A side of a block: for each unit how deep it is cut, and its shade.
+const COLOURS: usize = 3 * STEPS as usize + 1;
+/// Between two shades of a material, for a voxel whose units have both.
+const STEPS: u8 = 4;
+/// The units of a voxel that are looked at: one in each row and each column, so that a line of
+/// units along an edge counts as the quarter that it is.
+const LOOKED_AT: [[i32; 2]; STEPS as usize] = [[0, 1], [1, 3], [2, 0], [3, 2]];
+
+/// A side of a block: for each unit or voxel how deep it is cut, and its shade in steps.
 fn side(
     rule: &Rule,
     wide: i32,
@@ -213,6 +220,16 @@ fn side(
             unit[axis] = if up { wide - 1 } else { 0 };
             unit[(axis + 1) % 3] = u * cell;
             unit[(axis + 2) % 3] = w * cell;
+            if finest != Finest::Unit && cell == UNITS {
+                let shades = LOOKED_AT.map(|[i, j]| {
+                    let mut unit = unit;
+                    unit[(axis + 1) % 3] += i;
+                    unit[(axis + 2) % 3] += j;
+                    rule.at(unit, wide, 1, seed).shade
+                });
+                all.push((0, shades.iter().sum()));
+                continue;
+            }
             let kind = rule.at(unit, wide, cell, seed);
             // Never deeper than it is far from the edge, so that the sides don't meet inside.
             let far = u.min(w).min(across - 1 - u).min(across - 1 - w);
@@ -221,15 +238,15 @@ fn side(
             } else {
                 0
             };
-            all.push((deep, kind.shade));
+            all.push((deep, kind.shade * STEPS));
         }
     }
     all
 }
 
 struct Mesh<'a> {
-    /// The four shades, and the alpha.
-    colours: [[u8; 4]; 4],
+    /// The four shades with steps between them, and the alpha.
+    colours: [[u8; 4]; COLOURS],
     wide: f32,
     out: &'a mut Vec<Vertex>,
 }
@@ -324,7 +341,7 @@ impl Mesh<'_> {
                     low[axis] = levels[0].min(levels[1]);
                     high[axis] = levels[0].max(levels[1]);
                     (low[along_axis], high[along_axis]) = (start * cell, k * cell);
-                    let colour = self.colours[usize::from((shade + 1).min(3))];
+                    let colour = self.colours[usize::from(shade + STEPS).min(COLOURS - 1)];
                     self.face(across_axis, a.0 < b.0, low, high, colour);
                 }
             }
@@ -345,7 +362,16 @@ pub fn block(
     let level = level.min(LARGEST);
     let wide = UNITS << level;
     let mut model = Maker::new(materials.clone()).build()?;
-    let mut colours = materials.colours(material);
+    let shades = materials.colours(material);
+    let mut colours: [[u8; 4]; COLOURS] = std::array::from_fn(|i| {
+        let (at, part) = (i / usize::from(STEPS), i as u32 % u32::from(STEPS));
+        let next = shades[(at + 1).min(3)];
+        let between = |k: usize| {
+            let (a, b) = (u32::from(shades[at][k]), u32::from(next[k]));
+            ((a * (u32::from(STEPS) - part) + b * part) / u32::from(STEPS)) as u8
+        };
+        std::array::from_fn(between)
+    });
     let sides = (0..6).map(|i| side(rule, wide, finest, seed, i / 2, i % 2 == 1));
     let mut sides: Vec<_> = sides.collect();
     if finest == Finest::Block {
@@ -504,6 +530,22 @@ mod tests {
             if finest == Finest::Block {
                 assert!(made.pieces.iter().all(|p| p.vertices.len() == 6));
             }
+        }
+    }
+
+    /// So nothing gets darker or lighter where the details begin.
+    #[test]
+    fn voxels_are_as_bright_as_their_units() {
+        for (name, pattern) in Pattern::ALL {
+            let rule = Rule::built_in(pattern);
+            let mean = |finest| {
+                let all: Vec<_> = (0..8)
+                    .flat_map(|seed| side(&rule, 64, finest, seed, 1, true))
+                    .collect();
+                all.iter().map(|(_, shade)| f64::from(*shade)).sum::<f64>() / all.len() as f64
+            };
+            let (units, voxels) = (mean(Finest::Unit), mean(Finest::Voxel));
+            assert!((units - voxels).abs() < 0.25, "{name}: {units} {voxels}");
         }
     }
 
