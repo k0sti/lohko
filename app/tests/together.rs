@@ -614,6 +614,34 @@ fn only_those_who_allow_voice_come_to_the_room() {
     }
 }
 
+#[test]
+fn a_new_host_lets_them_in_too() {
+    let mut old = harbour(&["voice"]);
+    old.guests[0].session.as_guest().unwrap().lost();
+    assert!(matches!(
+        old.guests[0].session.errands()[..],
+        [Errand::Leave]
+    ));
+    let mut world = open("guide", |_| {});
+    world.app().allow("voice", true);
+    world.guests = old.guests;
+    world.connect(0);
+    world.steps(4);
+    let far = &mut world.guests[0].session;
+    assert!(far.app().unwrap().allows("voice"));
+    assert!(far.as_guest().unwrap().enter());
+    world.steps(2);
+    let errands = world.host.errands();
+    let [Errand::Enter(link, 1)] = errands[..] else {
+        panic!("{errands:?}");
+    };
+    let (host, _) = world.host.as_host().unwrap();
+    host.room(link, "ws://127.0.0.1:1", "a.b.c");
+    world.steps(2);
+    let errands = world.guests[0].session.errands();
+    assert!(matches!(errands[..], [Errand::Room { .. }]), "{errands:?}");
+}
+
 /// What a node of the guide's root has, at the host.
 fn post(world: &mut World, what: &str) {
     let app = world.app();

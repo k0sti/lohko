@@ -146,7 +146,9 @@ pub(crate) fn digest(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> u64 {
     let mut add = |byte: u8| sum = (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
     for part in parts {
         let part = part.as_ref();
-        part.len().to_le_bytes().into_iter().for_each(&mut add);
+        // As many bytes on the web as natively.
+        let long = part.len() as u64;
+        long.to_le_bytes().into_iter().for_each(&mut add);
         part.iter().copied().for_each(&mut add);
     }
     sum

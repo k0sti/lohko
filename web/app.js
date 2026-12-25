@@ -370,6 +370,11 @@ function call() {
     if (!was && app.ready()) {
       $("line").textContent = "You are in the world of someone else.";
       if (!own.opened) { own.opened = true; await opened(); }
+      else {
+        // The app may have come anew, and then it knows nothing of this person's choices.
+        app.able(await services);
+        if (app === session) for (const name of allowed) app.allow(name, true);
+      }
     }
     talk();
     wake();
@@ -377,6 +382,10 @@ function call() {
   socket.onclose = () => {
     if (line !== own) return;
     clearTimeout(watch);
+    // Nobody waits for what is said now, and the host may have another room when it is back.
+    if (app === session) app.lost();
+    room?.leave();
+    deaf();
     $("line").textContent = "The connection is gone. Trying again…";
     own.again = setTimeout(call, 1000);
   };
