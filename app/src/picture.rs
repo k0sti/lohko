@@ -3,7 +3,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
@@ -26,9 +26,9 @@ use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
 use crate::{
     app::App,
     cameras::View,
-    cells::{self, State},
+    cells::{self, Moving, Place, State},
     clips::{self, Playing},
-    grid,
+    grid::{self, Corner as Voxel, Grid},
     host::World,
     models::{Detail, Made, VOXELS},
     place::Frame,
@@ -124,11 +124,95 @@ struct Wall {
     detail: Option<Rc<Detail>>,
 }
 
-/// What is seen of the blocks of each node, and for which stamp of them.
+/// What is seen of the blocks of each node.
 #[derive(Default)]
 pub(crate) struct Walls(RefCell<BTreeMap<Id, Seen>>);
 
-type Seen = (u64, Rc<Vec<Wall>>);
+/// Chunks of this level have a list of their own, so that a change takes little time.
+const CHUNK: u8 = 7;
+
+type Looks = HashMap<(u16, u32), Option<(Rc<Made>, Rc<Detail>)>>;
+
+#[derive(Default)]
+struct Seen {
+    /// What it was made for. The grid shares with the one that is there now what is the same.
+    stamp: u64,
+    grid: Grid,
+    moving: Rc<BTreeMap<Place, Moving>>,
+    /// Those with something to see, by their lowest corner.
+    chunks: BTreeMap<Voxel, Vec<Wall>>,
+    count: usize,
+    /// Chunks to look at again. Some stay here when there are too many sides.
+    stale: BTreeSet<Voxel>,
+    looks: Looks,
+}
+
+impl Seen {
+    fn update(&mut self, world: &World, state: &State) {
+        self.stamp = state.stamp;
+        let blocks = &world.blocks;
+        let (stale, chunks) = (&mut self.stale, &self.chunks);
+        state.grid.changes(&self.grid, &mut |at, size, number| {
+            // Sides of what is beside it may come or go.
+            let edge = 1 << TILE;
+            let end = at.map(|v| v + (1 << size));
+            let low = at.map(|v| (v - edge) >> CHUNK);
+            let high = end.map(|v| (v + edge - 1) >> CHUNK);
+            // Nothing is seen inside a large one that is full or empty, but something may have been.
+            let is_plain = blocks.shown(number).is_none() || blocks.is_dense(number);
+            let inside = |chunk: Voxel| {
+                let from = chunk.map(|v| v << CHUNK);
+                is_plain && (0..3).all(|a| from[a] > at[a] && from[a] + (1 << CHUNK) < end[a])
+            };
+            if is_plain && size > CHUNK {
+                let was = chunks.keys().filter(|chunk| {
+                    (0..3).all(|a| (low[a]..=high[a]).contains(&(chunk[a] >> CHUNK)))
+                });
+                stale.extend(was);
+            }
+            for x in low[0]..=high[0] {
+                for y in low[1]..=high[1] {
+                    let mut z = low[2];
+                    while z <= high[2] {
+                        if inside([x, y, z]) {
+                            // On to the last one that is not.
+                            z = ((end[2] - 1) >> CHUNK).max(z + 1);
+                            continue;
+                        }
+                        stale.insert([x, y, z].map(|v| v << CHUNK));
+                        z += 1;
+                    }
+                }
+            }
+        });
+        if !Rc::ptr_eq(&self.moving, &state.moving) {
+            let one = |a: &BTreeMap<Place, Moving>, b: &BTreeMap<Place, Moving>| {
+                let new = a.keys().filter(|k| !b.contains_key(*k));
+                new.map(|(_, at)| grid::corner(*at, CHUNK))
+                    .collect::<Vec<_>>()
+            };
+            self.stale.extend(one(&self.moving, &state.moving));
+            self.stale.extend(one(&state.moving, &self.moving));
+        }
+        (self.grid, self.moving) = (state.grid.clone(), state.moving.clone());
+        for chunk in &self.stale {
+            self.count -= self.chunks.remove(chunk).map_or(0, |c| c.len());
+        }
+        while self.count < MOST_SEEN
+            && let Some(chunk) = self.stale.pop_first()
+        {
+            let room = MOST_SEEN - self.count;
+            let walls = still(world, state, chunk, room, &mut self.looks);
+            self.count += walls.len();
+            if walls.len() == room {
+                self.stale.insert(chunk);
+            }
+            if !walls.is_empty() {
+                self.chunks.insert(chunk, walls);
+            }
+        }
+    }
+}
 
 impl Walls {
     fn add(
@@ -145,9 +229,9 @@ impl Walls {
         let state = &field.state;
         let mut kept = self.0.borrow_mut();
         kept.retain(|id, _| world.fields.contains_key(id));
-        let (stamp, walls) = kept.entry(id).or_default();
-        if *stamp != state.stamp {
-            (*stamp, *walls) = (state.stamp, Rc::new(still(world, state)));
+        let seen = kept.entry(id).or_default();
+        if seen.stamp != state.stamp {
+            seen.update(world, state);
         }
         let mut moving = Vec::new();
         for (&(level, place), one) in state.moving.iter() {
@@ -162,7 +246,8 @@ impl Walls {
                 );
             }
         }
-        all.extend(walls.iter().chain(&moving).filter_map(|wall| {
+        let walls = seen.chunks.values().flatten();
+        all.extend(walls.chain(&moving).filter_map(|wall| {
             let piece = &wall.made.model.pieces[wall.piece];
             let mut pose = at * wall.pose;
             if piece.moves() {
@@ -180,19 +265,20 @@ impl Walls {
     }
 }
 
-/// All blocks whose clips don't move now.
-fn still(world: &World, state: &State) -> Vec<Wall> {
-    let (blocks, grid) = (&world.blocks, &state.grid);
-    let bounds = grid.bounds();
+/// All blocks in a chunk whose clips don't move now, but no more than there is room for.
+fn still(world: &World, state: &State, chunk: Voxel, room: usize, looks: &mut Looks) -> Vec<Wall> {
+    let blocks = &world.blocks;
+    let bounds = [chunk, chunk.map(|v| v + (1 << CHUNK))];
     let mut all = Vec::new();
-    let mut made = HashMap::new();
     state.leaves(blocks, bounds, &mut |at, size, number| {
         let (Some(shown), Some(level)) = (blocks.shown(number), blocks.level(number)) else {
             return;
         };
         if shown.model.is_some() {
             for place in grid::cells(at, size, level, bounds) {
-                if all.len() < MOST_SEEN && !state.moving.contains_key(&(level, place)) {
+                // One that is larger than a chunk is in the first of its own.
+                let is_here = grid::corner(place, CHUNK) == chunk;
+                if is_here && all.len() < room && !state.moving.contains_key(&(level, place)) {
                     model(world, number, (level, place), None, &mut all);
                 }
             }
@@ -200,7 +286,7 @@ fn still(world: &World, state: &State) -> Vec<Wall> {
         }
         let tile = level.min(TILE);
         let mut look = |seed: u32| {
-            let found = made.entry((number, seed)).or_insert_with(|| {
+            let found = looks.entry((number, seed)).or_insert_with(|| {
                 let detail = Detail {
                     material: shown.material.as_deref()?.into(),
                     rule: shown.detail.as_deref().map(Rc::from),
@@ -221,10 +307,17 @@ fn still(world: &World, state: &State) -> Vec<Wall> {
             } else {
                 high[axis] = low[axis] + step;
             }
+            for a in 0..3 {
+                low[a] = low[a].max(bounds[0][a]);
+                high[a] = high[a].min(bounds[1][a]);
+            }
+            if (0..3).any(|a| low[a] >= high[a]) {
+                continue;
+            }
             for place in grid::cells(at, size, tile, [low, high]) {
                 let mut beside = place;
                 beside[axis] += if up { step } else { -step };
-                if all.len() >= MOST_SEEN || state.covers(blocks, (tile, beside)) {
+                if all.len() >= room || state.covers(blocks, (tile, beside)) {
                     continue;
                 }
                 // A cell may be many blocks by place, which look different.
@@ -246,6 +339,7 @@ fn still(world: &World, state: &State) -> Vec<Wall> {
             }
         }
     });
+    all.truncate(room);
     all
 }
 

@@ -485,6 +485,66 @@ fn blocks_beside_each_other_look_different() {
     }
 }
 
+/// Sides are found again only near what has changed, and must be as if all were.
+#[test]
+fn what_is_seen_after_changes_is_what_is_there() {
+    let lines = "me.fill {box: (24, 3, 24), at: (0, -3, 0)}, 'stone'
+me.fill {box: (12, 2, 0.5), at: (0, 0, 0.25)}, 'wall'
+me.fill {box: (3, 0.5, 0.5), at: (0, 1, 0.25)}, 'window'";
+    let sides = |app: &App| {
+        let one = |t: &atom_app::Thing| {
+            let at = t.pose.to_cols_array().map(|v| (v * 1024.0).round() as i64);
+            let first = t.made.model.pieces[t.piece].vertices.len();
+            (at, t.piece, first)
+        };
+        let mut all: Vec<_> = app.things(0.0, 0.0).iter().map(one).collect();
+        all.sort_unstable();
+        all
+    };
+    let mut app = empty(MOSS, lines);
+    let mut roll = 7u32;
+    let mut dice = |most: u32| {
+        roll = roll.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f64::from((roll >> 16) % (most * 8)) / 8.0
+    };
+    let before = sides(&app);
+    for round in 0..40 {
+        let at = [dice(20) - 10.0, dice(4) - 3.0, dice(6) - 3.0];
+        match round % 5 {
+            0 | 1 => send(&mut app, "hole", [("at", at.into())]),
+            2 => {
+                let wide = [dice(8) + 0.5, 0.5, dice(8) + 0.5];
+                let with = [
+                    ("box", wide.into()),
+                    ("at", at.into()),
+                    ("size", Value::Int(16)),
+                ];
+                send(&mut app, "dig", with);
+            }
+            3 => {
+                let block = ["water", "stone", "brick", "window"][round / 5 % 4];
+                let states = Value::Map(Default::default());
+                let with = [
+                    ("at", at.into()),
+                    ("block", block.into()),
+                    ("states", states),
+                ];
+                send(&mut app, "put", with);
+            }
+            // It is refused, so all of it is undone.
+            _ => {
+                send(&mut app, "both", [("at", at.into())]);
+                app.take_log();
+            }
+        }
+        clean(&mut app);
+        let seen = sides(&app);
+        let fresh = App::open(app.package().clone(), &app.save()).unwrap();
+        assert!(seen == sides(&fresh), "round {round}");
+    }
+    assert_ne!(before, sides(&app));
+}
+
 /// `cargo test --release -p atom-app --test masonry -- --ignored --nocapture`
 #[test]
 #[ignore = "it measures"]

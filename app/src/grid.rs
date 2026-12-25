@@ -281,6 +281,32 @@ impl Grid {
         go(&self.root, ([-half; 3], self.level), (low, high), level, f);
     }
 
+    /// Gives each cell that has another number than in an older grid, with the new one, as large as
+    /// it is stored: some of it may have been the same. What the two share takes no time.
+    pub fn changes(&self, old: &Self, f: &mut dyn FnMut(Corner, u8, u16)) {
+        fn go(old: &Cell, new: &Cell, at: Corner, here: u8, f: &mut dyn FnMut(Corner, u8, u16)) {
+            match (old, new) {
+                (Cell::Many(a), Cell::Many(b)) if Rc::ptr_eq(a, b) => {}
+                (Cell::One(a), Cell::One(b)) if a == b => {}
+                (_, Cell::One(n)) => f(at, here, *n),
+                (_, Cell::Many(cells)) => {
+                    for (i, new) in cells.iter().enumerate() {
+                        let old = match old {
+                            Cell::One(_) => old,
+                            Cell::Many(cells) => &cells[i],
+                        };
+                        go(old, new, octant(at, here - 1, i), here - 1, f);
+                    }
+                }
+            }
+        }
+        let (mut old, mut new) = (old.clone(), self.clone());
+        let half = 1i32 << (old.level.max(new.level) - 1);
+        old.grow([-half; 3], [half; 3]);
+        new.grow([-half; 3], [half; 3]);
+        go(&old.root, &new.root, [-half; 3], new.level, f);
+    }
+
     /// Is anything in a box but `EMPTY`?
     pub fn has(&self, [low, high]: [Corner; 2]) -> bool {
         fn go(cell: &Cell, at: Corner, here: u8, low: Corner, high: Corner) -> bool {
@@ -353,6 +379,33 @@ mod tests {
             x ^= x >> 7;
             x ^= x << 17;
             (x % u64::from(most)) as i32
+        }
+    }
+
+    #[test]
+    fn changes_are_all_that_differs() {
+        let mut roll = rolls();
+        let mut grid = Grid::default();
+        for round in 0..40 {
+            let old = grid.clone();
+            for _ in 0..roll(4) {
+                let (level, wide) = (roll(3) as u8, 8 + 2 * round);
+                let at = [0; 3].map(|_| roll(2 * wide as u32) - wide);
+                grid.set(corner(at, level), level, roll(3) as u16);
+            }
+            for (a, b) in [(&old, &grid), (&grid, &old)] {
+                let mut found = BTreeMap::new();
+                b.changes(a, &mut |at, size, n| {
+                    let all = cells(at, size, 0, [at, at.map(|v| v + (1 << size))]);
+                    all.for_each(|at| assert_eq!(found.insert(at, n), None));
+                });
+                assert!(found.iter().all(|(at, n)| b.get(*at, 0) == Some(*n)));
+                let all = [[-90; 3], [90; 3]];
+                for at in cells([-128; 3], 8, 0, all) {
+                    assert!(a.get(at, 0) == b.get(at, 0) || found.contains_key(&at));
+                }
+                assert!(old != grid || found.is_empty());
+            }
         }
     }
 
