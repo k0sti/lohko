@@ -1,0 +1,5 @@
+api = 1
+id = "needs"
+name = "Needs a kit"
+version = "1"
+uses = ["test-kit"]

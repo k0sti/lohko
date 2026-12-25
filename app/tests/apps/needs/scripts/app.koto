@@ -1,0 +1,4 @@
+import counting
+
+export on_start = |me, msg|
+  me.set 'greeting', counting.greeting()

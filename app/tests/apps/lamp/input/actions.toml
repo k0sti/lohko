@@ -1,0 +1,4 @@
+[toggle]
+hint = "Lamp on or off"
+keys = ["Space"]
+pad = "south"

@@ -1,0 +1,5 @@
+[script]
+file = "scripts/app.koto"
+
+[properties]
+left = 0

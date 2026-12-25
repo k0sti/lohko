@@ -1,0 +1,21 @@
+place = [0, 0, 0]
+
+[node]
+place = [0, 0]
+colour = "red"
+
+[body]
+kind = "moving"
+
+[wings]
+span = 3
+
+[script]
+file = "scripts/none.koto"
+step = 100
+
+[properties]
+"node.name" = "x"
+
+[child.low.node]
+shown = "yes"

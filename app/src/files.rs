@@ -1,0 +1,209 @@
+//! The files of an app or a kit, as they were when it was opened.
+
+use std::{
+    collections::BTreeMap,
+    fmt, fs,
+    path::{Path, PathBuf},
+};
+
+use crate::package::{self, Package};
+
+/// What is wrong in a file.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Fault {
+    pub file: String,
+    pub line: Option<u32>,
+    pub text: String,
+}
+
+impl Fault {
+    pub(crate) fn new(file: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            file: file.into(),
+            line: None,
+            text: text.into(),
+        }
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "{}:{line}: {}", self.file, self.text),
+            None => write!(f, "{}: {}", self.file, self.text),
+        }
+    }
+}
+
+/// Folders that belong to the interface. All else in the folder is left alone.
+const FOLDERS: [&str; 9] = [
+    "data", "input", "models", "nodes", "screen", "scripts", "shapes", "sounds", "tests",
+];
+const TEXTS: [&str; 3] = ["json", "koto", "toml"];
+const MOST_FILES: usize = 128;
+const MOST_IN_FILE: u64 = 64 << 10;
+const MOST_IN_ALL: u64 = 4 << 20;
+const DEEPEST: usize = 8;
+
+#[derive(Clone, Debug)]
+pub struct Files {
+    /// What the folder is called, for faults.
+    pub folder: String,
+    pub texts: BTreeMap<String, String>,
+}
+
+impl Files {
+    /// From paths, as `scripts/app.koto`, and their texts. Those outside the interface's folders
+    /// are left out.
+    pub fn from_texts(
+        folder: &str,
+        texts: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<Self, Vec<Fault>> {
+        let texts = texts.into_iter().filter(|(path, _)| belongs(path));
+        let files = Self {
+            folder: folder.to_owned(),
+            texts: texts.collect(),
+        };
+        let mut faults = Vec::new();
+        let sizes = files.texts.iter().map(|(p, t)| (p.clone(), t.len() as u64));
+        limits(folder, sizes, &mut faults);
+        if faults.is_empty() {
+            Ok(files)
+        } else {
+            Err(faults)
+        }
+    }
+
+    /// Links are not followed: they could lead to any file of the person.
+    pub fn from_folder(path: &Path) -> Result<Self, Vec<Fault>> {
+        let folder = path.file_name().unwrap_or(path.as_os_str());
+        let folder = folder.to_string_lossy().into_owned();
+        let mut found = Vec::new();
+        let mut faults = Vec::new();
+        for name in [package::APP, package::KIT] {
+            if fs::symlink_metadata(path.join(name)).is_ok_and(|m| m.is_file()) {
+                found.push(name.to_owned());
+            }
+        }
+        for name in FOLDERS {
+            if let Err(error) = walk(path, name, 1, &mut found) {
+                faults.push(Fault::new(name, error.to_string()));
+            }
+        }
+        let size = |p: &String| fs::metadata(path.join(p)).map_or(0, |m| m.len());
+        limits(
+            &folder,
+            found.iter().map(|p| (p.clone(), size(p))),
+            &mut faults,
+        );
+        if !faults.is_empty() {
+            return Err(faults);
+        }
+        let mut texts = BTreeMap::new();
+        for name in found {
+            match fs::read_to_string(path.join(&name)) {
+                Ok(text) => _ = texts.insert(name, text),
+                Err(error) => faults.push(Fault::new(name, error.to_string())),
+            }
+        }
+        if faults.is_empty() {
+            Ok(Self { folder, texts })
+        } else {
+            Err(faults)
+        }
+    }
+}
+
+fn belongs(path: &str) -> bool {
+    let known = match path.split_once('/') {
+        Some((folder, _)) => FOLDERS.contains(&folder),
+        None => path == package::APP || path == package::KIT,
+    };
+    let text = path
+        .rsplit_once('.')
+        .is_some_and(|(_, end)| TEXTS.contains(&end));
+    known && text && path.split('/').all(|part| !part.starts_with('.'))
+}
+
+fn walk(root: &Path, at: &str, depth: usize, found: &mut Vec<String>) -> std::io::Result<()> {
+    let path = root.join(at);
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) || depth > DEEPEST {
+        return Ok(());
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let name = format!("{at}/{name}");
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            walk(root, &name, depth + 1, found)?;
+        } else if kind.is_file() && belongs(&name) {
+            found.push(name);
+        }
+    }
+    Ok(())
+}
+
+fn limits(folder: &str, files: impl Iterator<Item = (String, u64)>, faults: &mut Vec<Fault>) {
+    let (mut count, mut all) = (0, 0);
+    for (path, size) in files {
+        count += 1;
+        all += size;
+        if size > MOST_IN_FILE {
+            let text = format!("is {size} bytes, and can have {MOST_IN_FILE}");
+            faults.push(Fault::new(path, text));
+        }
+    }
+    if count > MOST_FILES {
+        let text = format!("has {count} text files, and can have {MOST_FILES}");
+        faults.push(Fault::new(folder, text));
+    }
+    if all > MOST_IN_ALL {
+        let text = format!("has {all} bytes of text, and can have {MOST_IN_ALL}");
+        faults.push(Fault::new(folder, text));
+    }
+}
+
+/// The folders beside the app's that are kits with one of these ids.
+pub fn find_kits(app: &Path, ids: &[String]) -> Result<Vec<Files>, Vec<Fault>> {
+    let full = fs::canonicalize(app).unwrap_or(app.to_owned());
+    let Some(Ok(beside)) = full.parent().map(fs::read_dir) else {
+        return Ok(Vec::new());
+    };
+    let mut folders: Vec<PathBuf> = beside.flatten().map(|e| e.path()).collect();
+    folders.sort();
+    let mut kits = Vec::new();
+    let mut faults = Vec::new();
+    for folder in folders {
+        let path = folder.join(package::KIT);
+        let small = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 1 << 16);
+        let text = small.then(|| fs::read_to_string(path).ok()).flatten();
+        let Some(id) = text.and_then(|t| package::id_of(&t)) else {
+            continue;
+        };
+        if ids.contains(&id) {
+            match Files::from_folder(&folder) {
+                Ok(files) => kits.push(files),
+                Err(more) => faults.extend(more.into_iter().map(|f| Fault {
+                    file: format!("{id}/{}", f.file),
+                    ..f
+                })),
+            }
+        }
+    }
+    if faults.is_empty() {
+        Ok(kits)
+    } else {
+        Err(faults)
+    }
+}
+
+/// An app with the kits it uses, which are looked for beside it.
+pub fn open_folder(path: &Path) -> Result<Package, Vec<Fault>> {
+    let app = Files::from_folder(path)?;
+    let uses = app.texts.get(package::APP).map(|t| package::uses_of(t));
+    let kits = find_kits(path, &uses.unwrap_or_default())?;
+    Package::load(app, kits)
+}

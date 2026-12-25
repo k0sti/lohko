@@ -1,0 +1,2 @@
+export on_start = |me, msg|
+  me.set 'x', (1

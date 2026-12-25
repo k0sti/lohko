@@ -1,0 +1,5 @@
+api = 1
+id = "lamp"
+name = "Lamp"
+version = "1"
+people = [1, 2]

@@ -1,0 +1,11 @@
+[script]
+file = "scripts/app.koto"
+
+[child.lamp]
+node.place = [0, 2, 0]
+
+[child.lamp.script]
+file = "scripts/lamp.koto"
+
+[child.lamp.properties]
+on = false

@@ -1,0 +1,59 @@
+//! An app as plain JSON, for people to read and for pages to show.
+
+use serde_json::{Map, Value as Json, json};
+
+use crate::{
+    app::App,
+    package::Package,
+    tree::{Id, Tree},
+    value::Value,
+};
+
+impl App {
+    /// The tree from the root: `{id, kind, name, properties, down}`. A node in a property is shown
+    /// as `{node: id}`.
+    pub fn shown(&self) -> Json {
+        let tree = self.tree();
+        tree.root().map_or(Json::Null, |root| node(&tree, root))
+    }
+}
+
+impl Package {
+    pub fn shown(&self) -> Json {
+        let actions = self.actions.iter().map(|a| {
+            json!({"name": a.name, "hint": a.hint, "axis": a.axis, "keys": a.keys, "pad": a.pad, "touch": a.touch})
+        });
+        let m = &self.manifest;
+        json!({
+            "id": m.id, "name": m.name, "version": m.version, "people": m.people, "uses": m.uses,
+            "reads": m.reads, "writes": m.writes, "notes": self.notes,
+            "actions": actions.collect::<Vec<_>>(),
+        })
+    }
+}
+
+fn node(tree: &Tree, id: Id) -> Json {
+    let mut properties = Map::new();
+    for (name, value) in tree.properties(id).filter(|(name, _)| *name != "node.name") {
+        properties.insert(name.to_owned(), plain(value));
+    }
+    let down: Vec<Json> = tree.down(id).iter().map(|d| node(tree, *d)).collect();
+    let name = tree.get(id, "node.name").map_or(Json::Null, plain);
+    json!({"id": id.0, "kind": tree.kind(id), "name": name, "properties": properties, "down": down})
+}
+
+fn plain(value: &Value) -> Json {
+    match value {
+        Value::Null => Json::Null,
+        Value::Flag(flag) => (*flag).into(),
+        Value::Int(n) => (*n).into(),
+        Value::Float(n) => (*n).into(),
+        Value::Text(text) => text.as_str().into(),
+        Value::Node(id) => json!({"node": id.0}),
+        Value::List(list) => list.iter().map(plain).collect(),
+        Value::Map(map) => {
+            let all = map.iter().map(|(k, v)| (k.clone(), plain(v)));
+            Json::Object(all.collect())
+        }
+    }
+}

@@ -1,0 +1,561 @@
+//! An app that has been read and checked: its own files and those of its kits as one.
+
+use std::{collections::BTreeMap, ops::Range};
+
+use koto::prelude::{CompilerSettings, ModuleLoader};
+use toml::{
+    Spanned,
+    de::{DeTable, DeValue},
+};
+
+use crate::{
+    components::{self, Owner},
+    files::{Fault, Files},
+    value::Value,
+};
+
+pub(crate) const APP: &str = "app.toml";
+pub(crate) const KIT: &str = "share.toml";
+/// The version of the interface.
+const API: i64 = 1;
+
+#[derive(Clone, Debug, Default)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The fewest and the most who use it at once.
+    pub people: [i64; 2],
+    /// The kind of the node that all others are below.
+    pub root: String,
+    pub uses: Vec<String>,
+    /// Folders of the person that it wants to read, and to write. Nothing gives them yet.
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
+}
+
+/// What a node is made from.
+#[derive(Clone, Debug, Default)]
+pub struct Kind {
+    pub name: String,
+    pub properties: BTreeMap<String, Value>,
+    pub below: Vec<Kind>,
+}
+
+/// Something that a person can do, and what does it.
+#[derive(Clone, Debug, Default)]
+pub struct Action {
+    pub name: String,
+    pub hint: String,
+    pub axis: bool,
+    pub keys: Vec<String>,
+    pub pad: Option<String>,
+    pub touch: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Package {
+    pub manifest: Manifest,
+    pub kinds: BTreeMap<String, Kind>,
+    pub actions: Vec<Action>,
+    /// What this version of the engine leaves alone.
+    pub notes: Vec<String>,
+    /// Which folder each file is from, and its text.
+    pub(crate) files: BTreeMap<String, (String, String)>,
+}
+
+impl Package {
+    /// All faults at once. `kits` are those that the app uses.
+    pub fn load(app: Files, kits: Vec<Files>) -> Result<Self, Vec<Fault>> {
+        let mut faults = Vec::new();
+        let Some(text) = app.texts.get(APP) else {
+            return Err(vec![Fault::new(APP, "is not there")]);
+        };
+        let manifest = manifest(text, &mut faults)?;
+        let files = merge(app, kits, &manifest.uses, &mut faults);
+        let mut package = Self {
+            manifest,
+            kinds: BTreeMap::new(),
+            actions: Vec::new(),
+            notes: Vec::new(),
+            files,
+        };
+        package.read(&mut faults);
+        if faults.is_empty() {
+            Ok(package)
+        } else {
+            faults.sort();
+            Err(faults)
+        }
+    }
+
+    /// The name of a file for faults: with its kit's id, if it is from one.
+    pub(crate) fn label(&self, path: &str) -> String {
+        match self.files.get(path) {
+            Some((kit, _)) if !kit.is_empty() => format!("{kit}/{path}"),
+            _ => path.to_owned(),
+        }
+    }
+
+    fn read(&mut self, faults: &mut Vec<Fault>) {
+        let files = std::mem::take(&mut self.files);
+        for (path, (kit, text)) in &files {
+            let label = if kit.is_empty() {
+                path.clone()
+            } else {
+                format!("{kit}/{path}")
+            };
+            let (folder, name) = path.split_once('/').unwrap_or(("", path));
+            let (name, end) = name.rsplit_once('.').unwrap_or((name, ""));
+            let mut reader = Reader {
+                file: label,
+                text,
+                faults,
+            };
+            match (folder, end) {
+                ("nodes", "toml") => {
+                    if let Some(table) = reader.table() {
+                        let kind = reader.kind(name, &table, &files);
+                        self.kinds.insert(name.to_owned(), kind);
+                    }
+                }
+                ("input", "toml") if name == "actions" => {
+                    if let Some(table) = reader.table() {
+                        self.actions = reader.actions(&table);
+                    }
+                }
+                ("scripts", "koto") => reader.script(path),
+                ("data", "toml") => _ = reader.table(),
+                ("data", "json") => {
+                    if let Err(error) = serde_json::from_str::<serde_json::Value>(text) {
+                        let line = error.line() as u32;
+                        reader.fault(Some(line), error.to_string());
+                    }
+                }
+                _ => {
+                    let note = format!("{folder}/ has files that are not used yet");
+                    if !self.notes.contains(&note) {
+                        self.notes.push(note);
+                    }
+                }
+            }
+        }
+        self.files = files;
+        if !self.kinds.contains_key(&self.manifest.root) {
+            let file = format!("nodes/{}.toml", self.manifest.root);
+            // It may be there, with faults of its own.
+            if !self.files.contains_key(&file) {
+                faults.push(Fault::new(file, "is not there, and is the root"));
+            }
+        }
+    }
+}
+
+fn merge(
+    app: Files,
+    kits: Vec<Files>,
+    uses: &[String],
+    faults: &mut Vec<Fault>,
+) -> BTreeMap<String, (String, String)> {
+    let mut all: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut found = Vec::new();
+    for kit in kits {
+        let mut own = Vec::new();
+        let text = kit.texts.get(KIT).map_or("", String::as_str);
+        let Some(id) = share(text, &mut own) else {
+            faults.extend(own.into_iter().map(|f| Fault {
+                file: format!("{}/{}", kit.folder, f.file),
+                ..f
+            }));
+            continue;
+        };
+        if !uses.contains(&id) {
+            continue;
+        }
+        if found.contains(&id) {
+            let text = format!("there are two kits with the id `{id}`");
+            faults.push(Fault::new(APP, text));
+            continue;
+        }
+        found.push(id.clone());
+        for (path, text) in kit.texts {
+            if path == KIT || path == APP {
+                continue;
+            }
+            if let Some((other, _)) = all.get(&path) {
+                // The app can settle it with a file of its own.
+                if !app.texts.contains_key(&path) {
+                    let text = format!("is in `{other}` too, and only one can be used");
+                    faults.push(Fault::new(format!("{id}/{path}"), text));
+                }
+            } else {
+                all.insert(path, (id.clone(), text));
+            }
+        }
+    }
+    for id in uses {
+        if !found.contains(id) {
+            let text = format!("the kit `{id}` was not found beside the app");
+            faults.push(Fault::new(APP, text));
+        }
+    }
+    for (path, text) in app.texts {
+        if path != APP && path != KIT {
+            all.insert(path, (String::new(), text));
+        }
+    }
+    all
+}
+
+/// The kits that an app names, if its file can be read that far.
+pub(crate) fn uses_of(text: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    manifest(text, &mut faults).map_or(Vec::new(), |m| m.uses)
+}
+
+pub(crate) fn id_of(text: &str) -> Option<String> {
+    let table = DeTable::parse(text).ok()?;
+    Some(table.get_ref().get("id")?.get_ref().as_str()?.to_owned())
+}
+
+type Table<'a> = DeTable<'a>;
+
+struct Reader<'a> {
+    file: String,
+    text: &'a str,
+    faults: &'a mut Vec<Fault>,
+}
+
+fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>> {
+    let mut reader = Reader {
+        file: APP.into(),
+        text,
+        faults,
+    };
+    let Some(table) = reader.table() else {
+        return Err(std::mem::take(faults));
+    };
+    if !table.contains_key("api") && table.contains_key("app") {
+        let text = "is written for Kota's planned `kota:app`. An app of ATOM has `api = 1` first.";
+        return Err(vec![Fault::new(APP, text)]);
+    }
+    let known = [
+        "api", "id", "name", "version", "people", "root", "uses", "modules", "asks",
+    ];
+    reader.only(&table, &known, "");
+    reader.api(&table);
+    let mut all = Manifest {
+        id: reader.id(&table),
+        name: reader.text(&table, "name", true).unwrap_or_default(),
+        version: reader.text(&table, "version", true).unwrap_or_default(),
+        people: [1, 1],
+        root: reader
+            .text(&table, "root", false)
+            .unwrap_or_else(|| "app".into()),
+        uses: reader.texts(&table, "uses"),
+        reads: Vec::new(),
+        writes: Vec::new(),
+    };
+    if let Some(value) = table.get("people") {
+        match reader.value(value) {
+            Some(Value::List(list)) => match list.as_slice() {
+                [Value::Int(least), Value::Int(most)] if 1 <= *least && least <= most => {
+                    all.people = [*least, *most];
+                }
+                _ => reader.at(value, "`people` is the fewest and the most, as [1, 4]"),
+            },
+            Some(_) => reader.at(value, "`people` is the fewest and the most, as [1, 4]"),
+            None => {}
+        }
+    }
+    for module in reader.texts(&table, "modules") {
+        let text = format!("there is no module `{module}` in this version of the engine");
+        reader.at(&table["modules"], &text);
+    }
+    if let Some(asks) = table.get("asks") {
+        if let Some(inner) = asks.get_ref().as_table() {
+            reader.only(inner, &["read", "write"], "asks.");
+            all.reads = reader.texts(inner, "read");
+            all.writes = reader.texts(inner, "write");
+            let odd = |path: &String| path.split('/').any(|p| p.is_empty() || p.starts_with('.'));
+            for path in all.reads.iter().chain(&all.writes).filter(|p| odd(p)) {
+                reader.at(asks, &format!("`{path}` is not the path of a folder"));
+            }
+        } else {
+            reader.at(asks, "`asks` is a table with `read` and `write`");
+        }
+    }
+    Ok(all)
+}
+
+/// The id of a kit, from its own file.
+fn share(text: &str, faults: &mut Vec<Fault>) -> Option<String> {
+    let mut reader = Reader {
+        file: KIT.into(),
+        text,
+        faults,
+    };
+    let table = reader.table()?;
+    reader.only(&table, &["api", "id", "name", "version"], "");
+    reader.api(&table);
+    let id = reader.id(&table);
+    reader.text(&table, "name", true);
+    reader.text(&table, "version", true);
+    faults.is_empty().then_some(id)
+}
+
+impl<'a> Reader<'a> {
+    fn fault(&mut self, line: Option<u32>, text: impl Into<String>) {
+        self.faults.push(Fault {
+            file: self.file.clone(),
+            line,
+            text: text.into(),
+        });
+    }
+
+    fn line(&self, span: Range<usize>) -> Option<u32> {
+        let before = self.text.as_bytes().get(..span.start)?;
+        Some(before.iter().filter(|b| **b == b'\n').count() as u32 + 1)
+    }
+
+    fn at<T>(&mut self, value: &Spanned<T>, text: &str) {
+        let line = self.line(value.span());
+        self.fault(line, text);
+    }
+
+    fn table(&mut self) -> Option<Table<'a>> {
+        let (table, errors) = DeTable::parse_recoverable(self.text);
+        for error in &errors {
+            let line = error.span().and_then(|s| self.line(s));
+            self.fault(line, error.message().trim());
+        }
+        errors.is_empty().then(|| table.into_inner())
+    }
+
+    fn only(&mut self, table: &Table, known: &[&str], prefix: &str) {
+        for (key, _) in table.iter() {
+            if !known.contains(&key.get_ref().as_ref()) {
+                self.at(key, &format!("there is no key `{prefix}{}`", key.get_ref()));
+            }
+        }
+    }
+
+    fn api(&mut self, table: &Table) {
+        match table.get("api") {
+            None => self.fault(None, format!("`api = {API}` is missing")),
+            Some(value) => match self.value(value) {
+                Some(Value::Int(API)) | None => {}
+                _ => {
+                    let text = format!("this version of the engine knows only `api = {API}`");
+                    self.at(value, &text);
+                }
+            },
+        }
+    }
+
+    fn id(&mut self, table: &Table) -> String {
+        let id = self.text(table, "id", true).unwrap_or_default();
+        let fits = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if table.contains_key("id") && !(id.chars().all(fits) && (1..=64).contains(&id.len())) {
+            let text = "`id` has small letters, digits and hyphens, and at most 64 of them";
+            self.at(&table["id"], text);
+        }
+        id
+    }
+
+    fn text(&mut self, table: &Table, key: &str, needed: bool) -> Option<String> {
+        match table.get(key) {
+            None => {
+                if needed {
+                    self.fault(None, format!("`{key}` is missing"));
+                }
+                None
+            }
+            Some(value) => {
+                let text = value.get_ref().as_str().map(str::to_owned);
+                if text.is_none() {
+                    self.at(value, &format!("`{key}` is text"));
+                }
+                text
+            }
+        }
+    }
+
+    fn texts(&mut self, table: &Table, key: &str) -> Vec<String> {
+        let Some(value) = table.get(key) else {
+            return Vec::new();
+        };
+        let list = value.get_ref().as_array();
+        let texts = list.and_then(|l| {
+            l.iter()
+                .map(|v| Some(v.get_ref().as_str()?.into()))
+                .collect()
+        });
+        texts.unwrap_or_else(|| {
+            self.at(value, &format!("`{key}` is a list of texts"));
+            Vec::new()
+        })
+    }
+
+    /// None, with a fault, if there is no such value.
+    fn value(&mut self, value: &Spanned<DeValue>) -> Option<Value> {
+        let odd = |reader: &mut Self, text: &str| {
+            reader.at(value, text);
+            None
+        };
+        Some(match value.get_ref() {
+            DeValue::String(text) => Value::Text(text.to_string()),
+            DeValue::Boolean(flag) => Value::Flag(*flag),
+            DeValue::Integer(n) => match i64::from_str_radix(n.as_str(), n.radix()) {
+                Ok(n) => Value::Int(n),
+                Err(_) => return odd(self, "the number is too large"),
+            },
+            DeValue::Float(n) => match n.as_str().parse::<f64>() {
+                Ok(n) if n.is_finite() => Value::Float(n),
+                _ => return odd(self, "the number has no value"),
+            },
+            DeValue::Datetime(time) => Value::Text(time.to_string()),
+            DeValue::Array(list) => {
+                Value::List(list.iter().map(|v| self.value(v)).collect::<Option<_>>()?)
+            }
+            DeValue::Table(table) => {
+                let all = table.iter().map(|(k, v)| {
+                    let value = self.value(v)?;
+                    Some((k.get_ref().to_string(), value))
+                });
+                Value::Map(all.collect::<Option<_>>()?)
+            }
+        })
+    }
+
+    fn kind(
+        &mut self,
+        name: &str,
+        table: &Table,
+        files: &BTreeMap<String, (String, String)>,
+    ) -> Kind {
+        let mut kind = Kind {
+            name: name.to_owned(),
+            ..Default::default()
+        };
+        for (key, value) in table.iter() {
+            let (at, key) = (key, key.get_ref().as_ref());
+            let Some(inner) = value.get_ref().as_table() else {
+                let text = format!("`{key}` belongs under a component or under [properties]");
+                self.at(at, &text);
+                continue;
+            };
+            match key {
+                "properties" => self.own(inner, "", &mut kind),
+                "child" => {
+                    for (child, value) in inner.iter() {
+                        let child = child.get_ref().as_ref();
+                        let Some(table) = value.get_ref().as_table() else {
+                            self.at(value, "a node below this one is a table");
+                            continue;
+                        };
+                        let mut below = self.kind(&format!("{name}/{child}"), table, files);
+                        let named = below.properties.entry("node.name".into());
+                        named.or_insert_with(|| child.into());
+                        kind.below.push(below);
+                    }
+                }
+                _ if components::is_component(key) => {
+                    for (name, value) in inner.iter() {
+                        let full = format!("{key}.{}", name.get_ref());
+                        self.property(&full, value, &mut kind);
+                    }
+                }
+                _ => self.at(at, &components::no_component(key)),
+            }
+        }
+        if let Some(file) = kind.properties.get("script.file").and_then(Value::text)
+            && !(file.starts_with("scripts/") && files.contains_key(file))
+        {
+            let inner = table["script"].get_ref().as_table();
+            let at = inner.map(|t| &t["file"]).expect("it was read from there");
+            self.at(at, &format!("there is no script `{file}`"));
+        }
+        kind
+    }
+
+    /// `hull.metal = 3` is the property `hull.metal`, however it is written.
+    fn own(&mut self, table: &Table, before: &str, kind: &mut Kind) {
+        for (key, value) in table.iter() {
+            let name = format!("{before}{}", key.get_ref());
+            match value.get_ref().as_table() {
+                Some(inner) if !inner.is_empty() => self.own(inner, &format!("{name}."), kind),
+                _ => match components::owner(&name) {
+                    Ok(Owner::App) => {
+                        if let Some(value) = self.value(value) {
+                            kind.properties.insert(name, value);
+                        }
+                    }
+                    Ok(Owner::Engine(p)) => {
+                        let text = format!("`{}` belongs to the engine", p.name);
+                        self.at(key, &text);
+                    }
+                    Err(text) => self.at(key, &text),
+                },
+            }
+        }
+    }
+
+    fn property(&mut self, name: &str, value: &Spanned<DeValue>, kind: &mut Kind) {
+        match components::owner(name) {
+            Ok(Owner::Engine(property)) => {
+                let Some(got) = self.value(value) else {
+                    return;
+                };
+                match property.check(&got) {
+                    Ok(()) => _ = kind.properties.insert(name.to_owned(), got),
+                    Err(text) => self.at(value, &text),
+                }
+            }
+            Ok(Owner::App) => unreachable!("a component is the engine's"),
+            Err(text) => self.at(value, &text),
+        }
+    }
+
+    fn actions(&mut self, table: &Table) -> Vec<Action> {
+        let mut all = Vec::new();
+        for (name, value) in table.iter() {
+            let Some(inner) = value.get_ref().as_table() else {
+                self.at(value, "an action is a table");
+                continue;
+            };
+            self.only(inner, &["kind", "hint", "keys", "pad", "touch"], "");
+            let kind = self.text(inner, "kind", false);
+            if let Some(odd) = kind.as_ref().filter(|k| *k != "button" && *k != "axis") {
+                let text = format!("`kind` is button or axis, not {odd}");
+                self.at(&inner["kind"], &text);
+            }
+            let name = name.get_ref().to_string();
+            all.push(Action {
+                hint: self
+                    .text(inner, "hint", false)
+                    .unwrap_or_else(|| name.clone()),
+                axis: kind.as_deref() == Some("axis"),
+                keys: self.texts(inner, "keys"),
+                pad: self.text(inner, "pad", false),
+                touch: self.text(inner, "touch", false),
+                name,
+            });
+        }
+        all
+    }
+
+    fn script(&mut self, path: &str) {
+        let fits = |c: char| c.is_ascii_alphanumeric() || "/_-.".contains(c);
+        if !path.chars().all(fits) {
+            self.fault(None, "the name of a script has letters, digits, - and _");
+            return;
+        }
+        let settings = CompilerSettings::default();
+        let path = Some(path.into());
+        if let Err(error) = ModuleLoader::default().compile_script(self.text, path, settings) {
+            let line = error.source.as_ref().map(|s| s.span.start.line + 1);
+            self.fault(line, error.error.to_string());
+        }
+    }
+}

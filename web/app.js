@@ -1,0 +1,142 @@
+// Opens apps from a folder of the person and shows their trees. All texts of an app go in as
+// text, never as HTML.
+import init, { WebApp } from "./pkg/atom_app.js";
+
+const $ = (id) => document.getElementById(id);
+const make = (tag, text = "", ...inner) => {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  element.append(...inner);
+  return element;
+};
+const PERSON = 1;
+const STEP = 1000 / 60;
+const LINES = 200;
+let app, actions = [], timer = 0;
+
+/** Folders with app.toml or share.toml, however deep the chosen one holds them. */
+async function folders(files) {
+  const paths = files.map((f) => [f.webkitRelativePath || f.name, f]);
+  const all = [];
+  for (const [path] of paths) {
+    const [, folder, name] = /^(.*?)\/?(app\.toml|share\.toml)$/.exec(path) ?? [];
+    if (name) all.push({ path: folder, folder: folder.split("/").pop(), kit: name === "share.toml", texts: {} });
+  }
+  // nodes/app.toml is a node of the app around it, not another app.
+  const inside = (path, a) => path.startsWith(`${a.path}/`);
+  const outer = all.filter((a) => !all.some((b) => inside(a.path, b)));
+  for (const [path, file] of paths) {
+    const own = outer.find((a) => inside(path, a));
+    if (own && /\.(toml|json|koto)$/.test(path) && file.size <= 1 << 20) own.texts[path.slice(own.path.length + 1)] = await file.text();
+  }
+  return outer.sort((a, b) => a.folder.localeCompare(b.folder));
+}
+
+function faults(text) {
+  $("faults").querySelector("ul").replaceChildren(...text.split("\n").map((line) => make("li", "", make("code", line))));
+  $("faults").hidden = false;
+}
+
+function start(files, kits) {
+  stop();
+  $("faults").hidden = $("running").hidden = true;
+  document.title = "ATOM apps";
+  $("about").textContent = files.folder;
+  try {
+    app = new WebApp(JSON.stringify(files), JSON.stringify(kits), crypto.getRandomValues(new Uint32Array(1))[0]);
+  } catch (error) {
+    return faults(error.message);
+  }
+  const about = JSON.parse(app.about());
+  document.title = `${about.name} · ATOM`;
+  $("about").textContent = `${about.name}, version ${about.version}`;
+  actions = about.actions;
+  $("actions").replaceChildren(...actions.map(button));
+  $("log").replaceChildren(...about.notes.map((note) => make("code", note)));
+  $("running").hidden = false;
+  app.join(PERSON);
+  show();
+  wake();
+}
+
+function stop() {
+  clearTimeout(timer);
+  timer = 0;
+  app?.free();
+  app = undefined;
+}
+
+function button(action) {
+  const element = make("button", action.hint);
+  element.append(action.keys.length ? make("small", `  ${action.keys.join(", ")}`) : "");
+  element.onpointerdown = (e) => { element.setPointerCapture(e.pointerId); press(action, true); };
+  element.onpointerup = element.onpointercancel = () => press(action, false);
+  // Enter and Space on the button itself, and assistive tools, which only click.
+  element.onclick = (e) => { if (!e.detail) { press(action, true); press(action, false); } };
+  action.element = element;
+  return element;
+}
+
+function press(action, down) {
+  if (!app || !!action.down === down) return;
+  action.down = down;
+  action.element.classList.toggle("held", down);
+  app.press(PERSON, action.name, down);
+  wake();
+}
+
+for (const [event, down] of [["keydown", true], ["keyup", false]]) {
+  addEventListener(event, (e) => {
+    if (e.repeat || (down && e.target instanceof HTMLButtonElement)) return;
+    for (const action of actions) if (action.keys.includes(e.code)) { e.preventDefault(); press(action, down); }
+  });
+}
+addEventListener("blur", () => actions.forEach((action) => press(action, false)));
+
+// Steps are taken only while there is something to do. Then the page rests.
+let next = 0;
+function wake() {
+  if (timer || !app) return;
+  next = performance.now();
+  timer = setTimeout(run);
+}
+function run() {
+  timer = 0;
+  let changed = false;
+  const now = performance.now();
+  // A page that was hidden for long doesn't try to catch up.
+  if (now - next > 250) next = now;
+  for (; next <= now && app.awake(); next += STEP) changed = app.step() || changed;
+  show(changed);
+  if (app.awake()) timer = setTimeout(run, Math.max(0, next - performance.now()));
+}
+
+function show(changed = true) {
+  $("state").textContent = app.awake() ? "Awake" : "Asleep until something is pressed";
+  $("log").append(...app.log().map((line) => make("code", line)));
+  while ($("log").childElementCount > LINES) $("log").firstChild.remove();
+  if (changed) $("tree").replaceChildren(node(JSON.parse(app.tree())));
+}
+
+function node({ kind, name, properties, down }) {
+  const values = Object.entries(properties).map(([key, value]) => make("code", `${key}: ${JSON.stringify(value)}`));
+  const item = make("li", "", make("b", name || kind), ...(name ? [make("small", `  ${kind}`)] : []), ...values);
+  if (down.length) item.append(make("ul", "", ...down.map(node)));
+  return item;
+}
+
+await init();
+$("pick").onclick = () => $("folder").click();
+$("folder").onchange = async () => {
+  const all = await folders([...$("folder").files]);
+  $("folder").value = "";
+  const kits = all.filter((a) => a.kit), apps = all.filter((a) => !a.kit);
+  $("apps").replaceChildren(...(apps.length > 1 ? apps : []).map((a) => {
+    const element = make("button", a.folder);
+    element.onclick = () => start(a, kits);
+    return element;
+  }));
+  if (apps.length === 1) start(apps[0], kits);
+  else if (!apps.length) { stop(); $("running").hidden = true; faults("There is no folder with app.toml in it."); }
+};
+document.documentElement.dataset.ready = "";

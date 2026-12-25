@@ -1,0 +1,398 @@
+//! The tree of all that is in an app. Every change is written down, so that it can be taken back
+//! and others can follow.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use serde::{Deserialize, Serialize};
+
+use crate::value::Value;
+
+/// A node. No number is used twice in a tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Id(pub(crate) u32);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Node {
+    kind: String,
+    up: Option<Id>,
+    down: Vec<Id>,
+    properties: BTreeMap<String, Value>,
+}
+
+/// Where a node hangs: its parent, and how many are before it there.
+pub type Spot = (Id, usize);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Made {
+        id: Id,
+        kind: String,
+        up: Option<Id>,
+    },
+    /// After its properties and all below it are gone.
+    Gone {
+        id: Id,
+        kind: String,
+        from: Spot,
+    },
+    Moved {
+        id: Id,
+        from: Spot,
+        to: Spot,
+    },
+    Set {
+        id: Id,
+        name: String,
+        old: Option<Value>,
+        new: Option<Value>,
+    },
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Tree {
+    nodes: BTreeMap<Id, Node>,
+    next: u32,
+    #[serde(skip)]
+    changes: Vec<Change>,
+}
+
+/// Two trees are equal if the same is in them, whatever happened before.
+impl PartialEq for Tree {
+    fn eq(&self, other: &Self) -> bool {
+        self.next == other.next && self.nodes == other.nodes
+    }
+}
+
+impl Tree {
+    /// A new node, the last below `up`. The first has nothing above it, and is the root.
+    ///
+    /// # Panics
+    /// If `up` is not there, or there is a second root.
+    pub fn make(&mut self, up: Option<Id>, kind: &str) -> Id {
+        let id = Id(self.next);
+        match up {
+            Some(up) => self.nodes.get_mut(&up).expect("a parent").down.push(id),
+            None => assert!(self.nodes.is_empty(), "a second root"),
+        }
+        self.next += 1;
+        self.nodes.insert(
+            id,
+            Node {
+                kind: kind.to_owned(),
+                up,
+                down: Vec::new(),
+                properties: BTreeMap::new(),
+            },
+        );
+        self.changes.push(Change::Made {
+            id,
+            kind: kind.to_owned(),
+            up,
+        });
+        id
+    }
+
+    /// Takes a node away with all below it. The root stays.
+    pub fn remove(&mut self, id: Id) {
+        if self.up(id).is_none() {
+            return;
+        }
+        // The deepest first, without one call for each level.
+        let mut order = vec![id];
+        let mut seen = 0;
+        while seen < order.len() {
+            order.extend(self.down(order[seen]));
+            seen += 1;
+        }
+        for id in order.into_iter().rev() {
+            let Some(from) = self.spot(id) else { return };
+            let names: Vec<String> = self.nodes[&id].properties.keys().cloned().collect();
+            for name in names {
+                self.set(id, &name, None);
+            }
+            let node = self.nodes.remove(&id).expect("it has a spot");
+            self.unhang(from);
+            self.changes.push(Change::Gone {
+                id,
+                kind: node.kind,
+                from,
+            });
+        }
+    }
+
+    /// Hangs a node last below another. False if that is not there, or is below the node.
+    pub fn move_to(&mut self, id: Id, up: Id) -> bool {
+        let Some(from) = self.spot(id) else {
+            return false;
+        };
+        if !self.has(up) || self.below(up, id) {
+            return false;
+        }
+        self.unhang(from);
+        let to = (up, self.nodes[&up].down.len());
+        self.hang(id, to);
+        self.changes.push(Change::Moved { id, from, to });
+        true
+    }
+
+    fn spot(&self, id: Id) -> Option<Spot> {
+        let up = self.nodes.get(&id)?.up?;
+        let at = self.nodes[&up].down.iter().position(|d| *d == id)?;
+        Some((up, at))
+    }
+
+    fn unhang(&mut self, (up, at): Spot) {
+        if let Some(up) = self.nodes.get_mut(&up) {
+            up.down.remove(at);
+        }
+    }
+
+    fn hang(&mut self, id: Id, (up, at): Spot) {
+        if let Some(node) = self.nodes.get_mut(&up) {
+            node.down.insert(at, id);
+        }
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.up = Some(up);
+        }
+    }
+
+    pub fn has(&self, id: Id) -> bool {
+        self.nodes.contains_key(&id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    pub fn root(&self) -> Option<Id> {
+        self.nodes.keys().next().copied()
+    }
+
+    /// All nodes, in the order they were made.
+    pub fn ids(&self) -> impl Iterator<Item = Id> {
+        self.nodes.keys().copied()
+    }
+
+    pub fn kind(&self, id: Id) -> &str {
+        self.nodes.get(&id).map_or("", |n| &n.kind)
+    }
+
+    pub fn up(&self, id: Id) -> Option<Id> {
+        self.nodes.get(&id)?.up
+    }
+
+    pub fn down(&self, id: Id) -> &[Id] {
+        self.nodes.get(&id).map_or(&[], |n| &n.down)
+    }
+
+    /// Is a node the other one, or somewhere below it?
+    pub fn below(&self, id: Id, above: Id) -> bool {
+        let mut at = Some(id);
+        while let Some(id) = at {
+            if id == above {
+                return self.has(id);
+            }
+            at = self.up(id);
+        }
+        false
+    }
+
+    /// The nearest below a node with a name. Of those equally near, the first.
+    pub fn find(&self, id: Id, name: &str) -> Option<Id> {
+        let mut next = VecDeque::from([id]);
+        while let Some(at) = next.pop_front() {
+            for &down in self.down(at) {
+                if self.get(down, "node.name").and_then(Value::text) == Some(name) {
+                    return Some(down);
+                }
+                next.push_back(down);
+            }
+        }
+        None
+    }
+
+    pub fn get(&self, id: Id, name: &str) -> Option<&Value> {
+        self.nodes.get(&id)?.properties.get(name)
+    }
+
+    pub fn properties(&self, id: Id) -> impl Iterator<Item = (&str, &Value)> {
+        let properties = self.nodes.get(&id).map(|n| &n.properties);
+        properties
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.as_str(), v))
+    }
+
+    /// None takes the property away. Nothing happens if the node is gone.
+    pub fn set(&mut self, id: Id, name: &str, new: Option<Value>) {
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        if node.properties.get(name) == new.as_ref() {
+            return;
+        }
+        let old = match new.clone() {
+            Some(value) => node.properties.insert(name.to_owned(), value),
+            None => node.properties.remove(name),
+        };
+        self.changes.push(Change::Set {
+            id,
+            name: name.to_owned(),
+            old,
+            new,
+        });
+    }
+
+    /// A moment to go back to with `undo`, until the changes are taken.
+    pub fn mark(&self) -> usize {
+        self.changes.len()
+    }
+
+    pub fn since(&self, mark: usize) -> &[Change] {
+        &self.changes[mark..]
+    }
+
+    /// Takes back all that was changed since a mark.
+    pub fn undo(&mut self, mark: usize) {
+        for change in self.changes.split_off(mark).into_iter().rev() {
+            match change {
+                Change::Made { id, up, .. } => {
+                    self.nodes.remove(&id);
+                    if let Some(up) = up.and_then(|up| self.nodes.get_mut(&up)) {
+                        up.down.pop();
+                    }
+                    self.next = id.0;
+                }
+                Change::Gone { id, kind, from } => {
+                    let node = Node {
+                        kind,
+                        up: None,
+                        down: Vec::new(),
+                        properties: BTreeMap::new(),
+                    };
+                    self.nodes.insert(id, node);
+                    self.hang(id, from);
+                }
+                Change::Moved { id, from, to } => {
+                    self.unhang(to);
+                    self.hang(id, from);
+                }
+                Change::Set { id, name, old, .. } => {
+                    if let Some(node) = self.nodes.get_mut(&id) {
+                        match old {
+                            Some(value) => _ = node.properties.insert(name, value),
+                            None => _ = node.properties.remove(&name),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// What has changed since this was last asked. Someone must ask, or they pile up.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Does it hold together? One read from a file may not.
+    pub(crate) fn sound(&self) -> bool {
+        let Some(root) = self.root() else {
+            return false;
+        };
+        let mut seen = 0;
+        let mut next = vec![(root, None)];
+        while let Some((id, up)) = next.pop() {
+            seen += 1;
+            let Some(node) = self.nodes.get(&id) else {
+                return false;
+            };
+            // One that is reached twice, or by a ring, is counted too often.
+            if node.up != up || id.0 >= self.next || seen > self.nodes.len() {
+                return false;
+            }
+            next.extend(node.down.iter().map(|d| (*d, Some(id))));
+        }
+        seen == self.nodes.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(tree: &mut Tree, up: Id, name: &str) -> Id {
+        let id = tree.make(Some(up), "thing");
+        tree.set(id, "node.name", Some(name.into()));
+        id
+    }
+
+    #[test]
+    fn the_nearest_is_found() {
+        let mut tree = Tree::default();
+        let root = tree.make(None, "app");
+        let ship = named(&mut tree, root, "ship");
+        let deck = named(&mut tree, ship, "deck");
+        let far = named(&mut tree, deck, "lamp");
+        let near = named(&mut tree, root, "lamp");
+        assert_eq!(tree.find(root, "lamp"), Some(near));
+        assert_eq!(tree.find(ship, "lamp"), Some(far));
+        assert_eq!(tree.find(near, "lamp"), None, "only below, not itself");
+        assert!(tree.below(far, ship) && tree.below(ship, ship) && !tree.below(near, ship));
+    }
+
+    #[test]
+    fn what_is_undone_leaves_nothing() {
+        let mut tree = Tree::default();
+        let root = tree.make(None, "app");
+        let ship = named(&mut tree, root, "ship");
+        let deck = named(&mut tree, ship, "deck");
+        named(&mut tree, deck, "lamp");
+        let hold = named(&mut tree, ship, "hold");
+        let shore = named(&mut tree, root, "shore");
+        let (mark, before) = (tree.mark(), tree.clone());
+        let crate_ = named(&mut tree, hold, "crate");
+        assert!(tree.move_to(deck, shore));
+        assert!(tree.move_to(hold, root));
+        tree.set(crate_, "count", Some(3.into()));
+        tree.set(shore, "node.name", Some("beach".into()));
+        tree.remove(shore);
+        tree.remove(ship);
+        assert_eq!(tree.len(), 3);
+        assert!(tree.sound());
+        tree.undo(mark);
+        assert_eq!(tree, before);
+        assert!(tree.sound());
+    }
+
+    #[test]
+    fn a_node_is_never_below_itself() {
+        let mut tree = Tree::default();
+        let root = tree.make(None, "app");
+        let ship = named(&mut tree, root, "ship");
+        let deck = named(&mut tree, ship, "deck");
+        assert!(!tree.move_to(ship, deck) && !tree.move_to(ship, ship));
+        assert!(!tree.move_to(root, deck));
+        tree.remove(root);
+        assert_eq!(tree.len(), 3, "the root stays");
+    }
+
+    #[test]
+    fn a_saved_tree_is_the_same_and_a_broken_one_is_seen() {
+        let mut tree = Tree::default();
+        let root = tree.make(None, "app");
+        let ship = named(&mut tree, root, "ship");
+        tree.set(ship, "at", Some([0.1, 2.0, 1e-300].into()));
+        let text = serde_json::to_string(&tree).unwrap();
+        let other: Tree = serde_json::from_str(&text).unwrap();
+        assert_eq!(tree, other);
+        for (from, to) in [("\"up\":0", "\"up\":1"), ("[1]", "[1,1]"), ("[1]", "[7]")] {
+            assert!(text.contains(from));
+            let broken: Tree = serde_json::from_str(&text.replace(from, to)).unwrap();
+            assert!(!broken.sound(), "{from} as {to}");
+        }
+    }
+}

@@ -1,0 +1,2 @@
+export on_toggle = |me, msg|
+  me.set 'on', not me.get('on')

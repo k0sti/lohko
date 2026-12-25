@@ -1,0 +1,3 @@
+words = files.read 'data/words.toml'
+export greeting = || words.hello
+export on_check = || if words.hello == '' then ['say something'] else []

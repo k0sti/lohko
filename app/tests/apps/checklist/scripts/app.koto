@@ -1,0 +1,8 @@
+export on_new = |me, msg|
+  if msg.title == ''
+    refuse 'Write what is to be done'
+  me.make 'item', {title: msg.title}
+  me.add 'left', 1
+
+export on_turned = |me, msg|
+  me.add 'left', if msg.done then -1 else 1

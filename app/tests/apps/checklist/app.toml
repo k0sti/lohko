@@ -1,0 +1,9 @@
+# An app that is not a game: no world, no physics, no step.
+api = 1
+id = "checklist"
+name = "Checklist"
+version = "0.1"
+
+[asks]                           # what it wants of the person's own files
+read = ["Lists"]
+write = ["Lists"]

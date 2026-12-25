@@ -28,6 +28,26 @@ surfaces around them meet. Slopes come out flat, plain voxels stay cubes, and
 the surface is closed also where LODs meet, without skirts. Nothing in the octree
 is about polygons, so another renderer could trace rays through it.
 
+## Apps
+
+`app/` opens an app, game or not, from a folder with `app.toml`. What is in the repository
+holds nothing of any app. An app is a tree of nodes with properties. Its scripts, in Koto,
+are actors on those nodes and send each other messages. The interface is specified in the
+Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
+
+- `Package` is the app and its kits, read and checked. All faults come at once, with file
+  and line. A component that is not built yet is a fault. Now there are `node`, `script`
+  and `input.person`.
+- `App` runs it. An actor handles one message at a time, whole or not at all, and changes
+  only its own node and those below it. The order is fixed, time is counted in steps of
+  1/60 s, and chance is saved, so every machine gives the same.
+- `App::save` has all that the next steps depend on, and `App::open` goes on from it.
+- `vendor/koto_runtime` is Koto's runtime with a limit on steps. Its `PROVENANCE.md` lists
+  the changes.
+
+`just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
+`just web-app` serves a page that opens folders. Nothing is drawn yet but the tree itself.
+
 ## Space
 
 A node can stand at any place and at any power of two of its size, exactly:

@@ -1,0 +1,4 @@
+export on_turn = |me, msg|
+  done = not me.get 'done'
+  me.set 'done', done
+  me.up().send 'turned', {done: done}

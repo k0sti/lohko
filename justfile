@@ -10,6 +10,24 @@ demo *ARGS:
 game *ARGS:
     cargo run --release -p atom-game -- {{ARGS}}
 
+# Open an app from its folder, without a picture; arguments as in `just open`
+open *ARGS:
+    cargo run --release -q -p atom-app -- {{ARGS}}
+
+# Build what the page web/app.html needs into web/pkg
+build-app:
+    cargo build --release -p atom-app --lib --target wasm32-unknown-unknown
+    wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/release/atom_app.wasm
+
+# Serve the page that opens apps, on http://127.0.0.1:8080/app.html (PORT to change)
+web-app: build-app
+    cd web && bun run serve
+
+# Test that the page does the same as the native command
+test-app: build-app
+    cargo build --release -p atom-app
+    cd web && bun install --frozen-lockfile && bun run test:app
+
 # Build the WebGL2 demo into web/pkg
 build-web:
     cargo build --release -p atom-demo --lib --target wasm32-unknown-unknown
@@ -65,7 +83,7 @@ bench *ARGS:
 bench-all: (test "--bench")
 
 # Format, lint and test
-check: test
+check: test test-app
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo clippy -p atom-demo -p atom-kota --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p atom-app -p atom-demo -p atom-kota --target wasm32-unknown-unknown -- -D warnings

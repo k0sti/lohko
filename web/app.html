@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ATOM apps</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg: #dfe5ea; --panel: #eef2f5; --ink: #18222c; --soft: #4a5a68; --line: #a9b7c3; --hair: #c5d0d9; --accent: #0b7f8c; color-scheme: light; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #151b24; --panel: #1d2530; --ink: #e6edf3; --soft: #9fb0bf; --line: #43525f; --hair: #2d3945; --accent: #62dfd6; color-scheme: dark; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 Saira, system-ui, sans-serif; }
+  main { max-width: 1200px; margin: auto; padding: 32px 24px 60px; }
+  h1, h2 { line-height: 1.1; margin: 0; } h1 { font-size: 40px; } h2 { font-size: 20px; margin: 0 0 10px; }
+  p { margin: 8px 0 18px; color: var(--soft); max-width: 66ch; }
+  button { font: 500 15px/1 inherit; font-family: inherit; color: var(--ink); background: none; border: 1px solid var(--line); padding: 11px 14px; border-radius: 2px; cursor: pointer; }
+  button:hover { border-color: var(--ink); } button.held { background: var(--accent); color: var(--bg); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 18px; }
+  .two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; }
+  @media (max-width: 760px) { .two { grid-template-columns: minmax(0, 1fr); } main { padding: 24px 16px; } }
+  section { background: var(--panel); border: 1px solid var(--hair); padding: 16px 18px; min-width: 0; overflow-wrap: anywhere; }
+  ul { list-style: none; margin: 0; padding: 0; } ul ul { margin-left: 8px; padding-left: 14px; border-left: 1px solid var(--line); }
+  li { margin: 6px 0; } small { color: var(--soft); }
+  code { font: 13px/1.5 ui-monospace, monospace; display: block; }
+  #faults { border-left: 5px solid #d9434e; }
+</style>
+<main>
+  <h1>ATOM apps</h1>
+  <p id="about">Open the folder of an app, or one that holds apps and the kits they use. Nothing leaves this computer.</p>
+  <div class="row"><button id="pick">Open a folder</button><input id="folder" type="file" webkitdirectory hidden></div>
+  <div class="row" id="apps" aria-label="Apps in the folder"></div>
+  <section id="faults" role="alert" hidden><h2>It can't be opened yet</h2><ul></ul></section>
+  <div id="running" hidden>
+    <div class="row" id="actions"></div>
+    <div class="two">
+      <section><h2>Tree</h2><ul id="tree"></ul></section>
+      <section><h2>Log</h2><small id="state"></small><div id="log"></div></section>
+    </div>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</html>

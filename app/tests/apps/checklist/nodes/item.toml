@@ -1,0 +1,6 @@
+[script]
+file = "scripts/item.koto"
+
+[properties]
+title = ""
+done = false
