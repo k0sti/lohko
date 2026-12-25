@@ -105,7 +105,7 @@ impl Iterator for Chunks {
         for output in self.iter.clone().take(self.chunk_size) {
             match KValue::try_from(output) {
                 Ok(value) => chunk
-                    .get_or_insert_with(|| Vec::with_capacity(self.chunk_size))
+                    .get_or_insert_with(|| Vec::with_capacity(crate::limits::room(self.chunk_size)))
                     .push(value),
                 Err(error) => return Some(Output::Error(error)),
             }
@@ -164,7 +164,7 @@ impl Cycle {
 
         Self {
             iter,
-            cache: Vec::with_capacity(size_hint),
+            cache: Vec::with_capacity(crate::limits::room(size_hint)),
             cycle_index: 0,
         }
     }
@@ -839,7 +839,11 @@ impl Iterator for Step {
     fn next(&mut self) -> Option<Self::Item> {
         let result = self.iter.next();
         for _ in 0..self.step - 1 {
-            self.iter.next();
+            match self.iter.next() {
+                None => break,
+                error @ Some(Output::Error(_)) => return error,
+                _ => {}
+            }
         }
         result
     }
@@ -1005,7 +1009,7 @@ impl Windows {
         } else {
             Ok(Self {
                 iter,
-                cache: VecDeque::with_capacity(window_size),
+                cache: VecDeque::with_capacity(crate::limits::room(window_size)),
                 window_size,
             })
         }

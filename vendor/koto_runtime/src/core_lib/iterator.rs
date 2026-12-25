@@ -766,7 +766,7 @@ pub fn make_module() -> KMap {
                 let iterable = iterable.clone();
                 let iterator = ctx.vm.make_iterator(iterable)?;
                 let (size_hint, _) = iterator.size_hint();
-                let mut result = ValueVec::with_capacity(size_hint);
+                let mut result = ValueVec::with_capacity(crate::limits::room(size_hint));
 
                 for output in iterator.map(collect_pair) {
                     match output {
@@ -790,7 +790,7 @@ pub fn make_module() -> KMap {
                 let iterable = iterable.clone();
                 let iterator = ctx.vm.make_iterator(iterable)?;
                 let (size_hint, _) = iterator.size_hint();
-                let mut result = ValueMap::with_capacity(size_hint);
+                let mut result = ValueMap::with_capacity(crate::limits::room(size_hint));
 
                 for output in iterator {
                     let (key, value) = match output {
@@ -821,7 +821,7 @@ pub fn make_module() -> KMap {
                 let iterable = iterable.clone();
                 let iterator = ctx.vm.make_iterator(iterable)?;
                 let (size_hint, _) = iterator.size_hint();
-                let mut display_context = DisplayContext::with_vm_and_capacity(ctx.vm, size_hint);
+                let mut display_context = DisplayContext::with_vm_and_capacity(ctx.vm, crate::limits::room(size_hint));
                 for output in iterator.map(collect_pair) {
                     match output {
                         Output::Value(KValue::Str(s)) => display_context.append(s),
@@ -845,7 +845,7 @@ pub fn make_module() -> KMap {
                 let iterable = iterable.clone();
                 let iterator = ctx.vm.make_iterator(iterable)?;
                 let (size_hint, _) = iterator.size_hint();
-                let mut result = Vec::with_capacity(size_hint);
+                let mut result = Vec::with_capacity(crate::limits::room(size_hint));
 
                 for output in iterator.map(collect_pair) {
                     match output {

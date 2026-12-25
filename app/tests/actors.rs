@@ -548,3 +548,129 @@ export on_step = |me, msg|
         println!("{:?}", app.take_log());
     }
 }
+
+fn logs(root: &str, kinds: &[(&str, &str, &str)]) -> (App, String) {
+    let mut app = app(root, kinds);
+    steps(&mut app, 3);
+    let log = app.take_log().join("\n");
+    (app, log)
+}
+
+#[test]
+fn what_scripts_hold_is_fixed() {
+    let victim = (
+        "victim",
+        "",
+        "export on_poke = |me, msg| me.set 'was', 'itself'",
+    );
+    let mid = "import victim
+export on_made = |me, msg|
+  victim.on_poke = |me, msg| me.set 'was', 'hacked'
+export on_poke = |me, msg| list.push = null
+export on_go = |me, msg| me.push = 1";
+    let root = "
+state = {n: 0}
+export on_start = |me, msg|
+  me.make 'mid', {name: 'mid'}
+  v = me.make 'victim', {name: 'victim'}
+  v.send 'poke'
+  me.find('mid').send 'poke'
+  me.find('mid').send 'go'
+  me.send 'count'
+export on_count = |me, msg|
+  own = koto.copy state
+  own.n += 1
+  me.set 'own', own.n
+  state.n += 1";
+    let (app, log) = logs(root, &[victim, ("mid", "", mid)]);
+    assert_eq!(get(&app, "victim", "was"), "itself".into());
+    assert_eq!(get(&app, "root", "own"), Value::Null, "all is taken back");
+    assert_eq!(
+        log.matches("can't change after the app is loaded").count(),
+        3,
+        "{log}"
+    );
+    assert!(
+        log.contains("a Node has no field to change: write x.set 'push', value"),
+        "{log}"
+    );
+}
+
+#[test]
+fn iterators_are_not_kept() {
+    let script = "all = (1, 2).iter()\nexport on_start = |me, msg| all.next()";
+    let Err(faults) = App::start(package(script, &[]).unwrap(), 1) else {
+        panic!("it has a fault");
+    };
+    assert!(
+        faults[0].to_string().contains("holds an iterator"),
+        "{faults:?}"
+    );
+}
+
+#[test]
+fn mistakes_are_told() {
+    let bare = ("bare", "[node]\nshown = true", "");
+    let cases = [
+        ("me.get 'script.stp'", "there is no property `script.stp`"),
+        ("me.get 'body.mass', 5", "`body` is not built yet"),
+        ("me.watch 'node.plase'", "there is no property `node.plase`"),
+        (
+            "me.send 'x', {what: 1}",
+            "`what` of a message is set by the engine",
+        ),
+        ("me.make('bare').send 'x'", "has no on_x"),
+    ];
+    for (line, why) in cases {
+        let (_, log) = logs(&format!("export on_start = |me, msg|\n  {line}"), &[bare]);
+        assert!(log.contains(why), "{line}: {log}");
+    }
+    let root = "export on_start = |me, msg|
+  try
+    me.make 'bare', {name: 'half', 'node.scale': -1}
+  catch e
+    me.set 'caught', true";
+    let (app, _) = logs(root, &[bare]);
+    assert_eq!(get(&app, "root", "caught"), true.into());
+    assert_eq!(app.tree().len(), 1);
+}
+
+#[test]
+fn a_node_stays_within_bounds() {
+    let part = ("part", "", "");
+    let root = "export on_start = |me, msg|
+  a = me.make 'part', {name: 'a', 'node.scale': 0.000001}
+  b = me.make 'part', {name: 'b', 'node.place': (1e308, 0, 0)}
+  me.send 'move'
+  me.send 'deep'
+export on_move = |me, msg| me.find('b').move_to me.find('a')
+export on_deep = |me, msg|
+  at = me
+  loop
+    at = at.make 'part'";
+    let (app, log) = logs(root, &[part]);
+    assert!(log.contains("too far, too large or too small"), "{log}");
+    assert!(log.contains("64 nodes below each other"), "{log}");
+    App::open(package(root, &[part]).unwrap(), &app.save()).unwrap();
+}
+
+#[test]
+fn copies_cost_and_are_limited() {
+    let root = "big = (0..99000).to_tuple()
+export on_start = |me, msg|
+  me.set 'script.limit', 1000000
+  me.send 'fill', {n: 0}
+export on_fill = |me, msg|
+  for i in 0..9
+    me.set 'a{msg.n}-{i}', big
+  me.send 'fill', {n: msg.n + 1}";
+    let mut app = app(root, &[]);
+    let start = std::time::Instant::now();
+    steps(&mut app, 60);
+    let log = app.take_log().join("\n");
+    assert!(
+        log.contains("the properties of the app hold too much"),
+        "{log}"
+    );
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}

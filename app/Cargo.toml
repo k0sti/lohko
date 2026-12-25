@@ -12,6 +12,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 # The runtime is our own copy, vendor/koto_runtime.
 koto = "=0.16.1"
+koto_lexer = "=0.16.1"
 libm = "0.2.16"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }

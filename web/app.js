@@ -1,6 +1,5 @@
 // Opens apps from a folder of the person and shows their trees. All texts of an app go in as
 // text, never as HTML.
-import init, { WebApp } from "./pkg/atom_app.js";
 
 const $ = (id) => document.getElementById(id);
 const make = (tag, text = "", ...inner) => {
@@ -13,6 +12,14 @@ const PERSON = 1;
 const STEP = 1000 / 60;
 const LINES = 200;
 let app, actions = [], timer = 0;
+
+/** The engine. After a crash it can't be used again, and a new one is made. */
+let WebApp, made = 0;
+async function engine() {
+  const module = await import(`./pkg/atom_app.js?${made++}`);
+  await module.default({ module_or_path: new URL("./pkg/atom_app_bg.wasm", import.meta.url) });
+  WebApp = module.WebApp;
+}
 
 /** Folders with app.toml or share.toml, however deep the chosen one holds them. */
 async function folders(files) {
@@ -27,7 +34,10 @@ async function folders(files) {
   const outer = all.filter((a) => !all.some((b) => inside(a.path, b)));
   for (const [path, file] of paths) {
     const own = outer.find((a) => inside(path, a));
-    if (own && /\.(toml|json|koto)$/.test(path) && file.size <= 1 << 20) own.texts[path.slice(own.path.length + 1)] = await file.text();
+    if (own && /\.(toml|json|koto)$/.test(path)) {
+      // More than the engine takes is enough for it to say so.
+      own.texts[path.slice(own.path.length + 1)] = await file.slice(0, 1 << 17).text();
+    }
   }
   return outer.sort((a, b) => a.folder.localeCompare(b.folder));
 }
@@ -37,7 +47,16 @@ function faults(text) {
   $("faults").hidden = false;
 }
 
-function start(files, kits) {
+/** What the engine throws is a fault of the app, or the engine has crashed. */
+async function crashed(error) {
+  app = undefined;
+  stop();
+  $("running").hidden = true;
+  faults(`The engine stopped: ${error.message}`);
+  await engine();
+}
+
+async function start(files, kits) {
   stop();
   $("faults").hidden = $("running").hidden = true;
   document.title = "ATOM apps";
@@ -45,7 +64,7 @@ function start(files, kits) {
   try {
     app = new WebApp(JSON.stringify(files), JSON.stringify(kits), crypto.getRandomValues(new Uint32Array(1))[0]);
   } catch (error) {
-    return faults(error.message);
+    return error instanceof WebAssembly.RuntimeError ? crashed(error) : faults(error.message);
   }
   const about = JSON.parse(app.about());
   document.title = `${about.name} · ATOM`;
@@ -62,8 +81,9 @@ function start(files, kits) {
 function stop() {
   clearTimeout(timer);
   timer = 0;
-  app?.free();
+  const old = app;
   app = undefined;
+  old?.free();
 }
 
 function button(action) {
@@ -87,8 +107,13 @@ function press(action, down) {
 
 for (const [event, down] of [["keydown", true], ["keyup", false]]) {
   addEventListener(event, (e) => {
-    if (e.repeat || (down && e.target instanceof HTMLButtonElement)) return;
-    for (const action of actions) if (action.keys.includes(e.code)) { e.preventDefault(); press(action, down); }
+    // A button has its own use for keys, and the browser for those with Ctrl.
+    if (down && (e.target instanceof HTMLButtonElement || e.ctrlKey || e.altKey || e.metaKey)) return;
+    for (const action of actions) {
+      if (!action.keys.includes(e.code) || (!down && !action.down)) continue;
+      e.preventDefault();
+      if (!e.repeat) press(action, down);
+    }
   });
 }
 addEventListener("blur", () => actions.forEach((action) => press(action, false)));
@@ -106,7 +131,11 @@ function run() {
   const now = performance.now();
   // A page that was hidden for long doesn't try to catch up.
   if (now - next > 250) next = now;
-  for (; next <= now && app.awake(); next += STEP) changed = app.step() || changed;
+  try {
+    for (; next <= now && app.awake(); next += STEP) changed = app.step() || changed;
+  } catch (error) {
+    return crashed(error);
+  }
   show(changed);
   if (app.awake()) timer = setTimeout(run, Math.max(0, next - performance.now()));
 }
@@ -125,7 +154,7 @@ function node({ kind, name, properties, down }) {
   return item;
 }
 
-await init();
+await engine();
 $("pick").onclick = () => $("folder").click();
 $("folder").onchange = async () => {
   const all = await folders([...$("folder").files]);

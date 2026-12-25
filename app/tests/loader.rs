@@ -152,3 +152,62 @@ fn links_are_not_followed() {
     let names: Vec<_> = found.texts.keys().collect();
     assert_eq!(names, ["app.toml", "nodes/app.toml"]);
 }
+
+#[test]
+fn faults_that_would_pass_in_silence_or_end_the_engine() {
+    let brackets = format!("x = {}1{}", "(".repeat(20_000), ")".repeat(20_000));
+    let nots = format!("x = {}true", "not ".repeat(15_000));
+    let nested = format!("[properties]\nx = {}1{}", "[".repeat(40), "]".repeat(40));
+    let good = "[script]\nfile = \"scripts/app.koto\"";
+    let cases = [
+        ("on_start = |me, msg| 1", good, "write `export on_start"),
+        (
+            brackets.as_str(),
+            good,
+            "scripts/app.koto:1: too much is within",
+        ),
+        (
+            nots.as_str(),
+            good,
+            "scripts/app.koto:1: too much is within",
+        ),
+        (
+            "x = 1",
+            "[script]\nstep = 1",
+            "nodes/app.toml:1: `script` needs a `file`",
+        ),
+        (
+            "x = 1",
+            nested.as_str(),
+            "nodes/app.toml:2: the value has too many",
+        ),
+    ];
+    for (script, node, why) in cases {
+        let texts = [
+            (
+                "app.toml",
+                "api = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"",
+            ),
+            ("nodes/app.toml", node),
+            ("scripts/app.koto", script),
+        ];
+        let got = faults(Package::load(files("a", &texts), vec![]));
+        assert!(got.iter().any(|g| g.contains(why)), "{why}: {got:?}");
+    }
+}
+
+#[test]
+fn a_kit_that_is_not_used_does_not_matter() {
+    let app = files(
+        "a",
+        &[
+            (
+                "app.toml",
+                "api = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"",
+            ),
+            ("nodes/app.toml", ""),
+        ],
+    );
+    let other = files("other", &[("share.toml", "id = \"other\"")]);
+    Package::load(app, vec![other]).unwrap();
+}

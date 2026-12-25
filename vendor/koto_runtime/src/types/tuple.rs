@@ -1,4 +1,8 @@
-use crate::{Ptr, Result, prelude::*};
+use crate::{
+    Ptr, Result,
+    limits::{Deeper, Held},
+    prelude::*,
+};
 use std::ops::{Deref, Range};
 
 /// The Tuple type used by the Koto runtime
@@ -8,7 +12,7 @@ pub struct KTuple(Inner);
 // Either the full tuple, a slice with 16bit bounds, or a slice with larger bounds
 #[derive(Clone)]
 enum Inner {
-    Full(Ptr<Vec<KValue>>),
+    Full(Ptr<Held<Vec<KValue>>>),
     Slice(TupleSlice16),
     SliceLarge(Ptr<TupleSlice>),
 }
@@ -36,7 +40,7 @@ impl KTuple {
 
     /// Returns true if the tuple contains only immutable values
     pub fn is_hashable(&self) -> bool {
-        self.iter().all(KValue::is_hashable)
+        Deeper::enter().is_some_and(|_deeper| self.iter().all(KValue::is_hashable))
     }
 
     /// Removes and returns the first value in the tuple
@@ -130,6 +134,7 @@ impl KTuple {
 
     /// Renders the tuple into the provided display context
     pub fn display(&self, ctx: &mut DisplayContext) -> Result<()> {
+        let _deeper = Deeper::go()?;
         let id = Ptr::address(match &self.0 {
             Inner::Full(data) => data,
             Inner::SliceLarge(slice) => &slice.data,
@@ -165,7 +170,7 @@ impl Deref for KTuple {
 }
 
 thread_local! {
-    static EMPTY_TUPLE: Ptr<Vec<KValue>> = Vec::new().into();
+    static EMPTY_TUPLE: Ptr<Held<Vec<KValue>>> = Held::from(Vec::new()).into();
 }
 
 impl Default for KTuple {
@@ -174,21 +179,21 @@ impl Default for KTuple {
     }
 }
 
-impl From<Ptr<Vec<KValue>>> for KTuple {
-    fn from(data: Ptr<Vec<KValue>>) -> Self {
+impl From<Ptr<Held<Vec<KValue>>>> for KTuple {
+    fn from(data: Ptr<Held<Vec<KValue>>>) -> Self {
         Self(Inner::Full(data))
     }
 }
 
 impl From<Vec<KValue>> for KTuple {
     fn from(data: Vec<KValue>) -> Self {
-        Self(Inner::Full(data.into()))
+        Self(Inner::Full(Held::from(data).into()))
     }
 }
 
 impl From<&[KValue]> for KTuple {
     fn from(data: &[KValue]) -> Self {
-        Self(Inner::Full(data.to_vec().into()))
+        Self::from(data.to_vec())
     }
 }
 
@@ -215,7 +220,7 @@ impl From<TupleSlice16> for KTuple {
 
 #[derive(Clone)]
 struct TupleSlice {
-    data: Ptr<Vec<KValue>>,
+    data: Ptr<Held<Vec<KValue>>>,
     bounds: Range<usize>,
 }
 
@@ -246,8 +251,8 @@ impl Deref for TupleSlice {
     }
 }
 
-impl From<Ptr<Vec<KValue>>> for TupleSlice {
-    fn from(data: Ptr<Vec<KValue>>) -> Self {
+impl From<Ptr<Held<Vec<KValue>>>> for TupleSlice {
+    fn from(data: Ptr<Held<Vec<KValue>>>) -> Self {
         let bounds = 0..data.len();
         Self { data, bounds }
     }
@@ -266,7 +271,7 @@ impl From<TupleSlice16> for TupleSlice {
 // allocation.
 #[derive(Clone)]
 struct TupleSlice16 {
-    data: Ptr<Vec<KValue>>,
+    data: Ptr<Held<Vec<KValue>>>,
     bounds: Range<u16>,
     // A placeholder for the compiler to be able to perform niche optimization on KTuple
     // so that its size can be kept down to 16 bytes.

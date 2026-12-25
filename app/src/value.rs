@@ -48,6 +48,25 @@ impl Value {
         }
     }
 
+    /// How much it holds: one for each value in it, and for each 16 bytes of text.
+    pub fn size(&self) -> usize {
+        1 + match self {
+            Self::Text(text) => text.len() / 16,
+            Self::List(list) => list.iter().map(Self::size).sum(),
+            Self::Map(map) => map.iter().map(|(k, v)| k.len() / 16 + v.size()).sum(),
+            _ => 0,
+        }
+    }
+
+    /// How many values are within each other. What the parsers let through is not very deep.
+    pub fn depth(&self) -> usize {
+        match self {
+            Self::List(list) => 1 + list.iter().map(Self::depth).max().unwrap_or(0),
+            Self::Map(map) => 1 + map.values().map(Self::depth).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     /// What to call it when it is not what was expected.
     pub fn kind(&self) -> &'static str {
         match self {

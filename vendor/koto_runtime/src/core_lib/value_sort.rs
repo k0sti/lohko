@@ -4,31 +4,41 @@
 
 use std::cmp::Ordering;
 
-use crate::{BinaryOp, Error, KValue, KotoVm, runtime_error};
+use crate::{BinaryOp, Error, KValue, KotoVm, limits::charge, runtime_error};
 
-/// Sorts values in a slice using Koto operators for comparison.
-pub fn sort_values(vm: &mut KotoVm, arr: &mut [KValue]) -> Result<(), Error> {
-    let mut error = None;
-
-    arr.sort_by(|a, b| {
-        if error.is_some() {
-            return Ordering::Equal;
-        }
-
-        match compare_values(vm, a, b) {
-            Ok(ordering) => ordering,
-            Err(e) => {
-                error.get_or_insert(e);
-                Ordering::Equal
+/// Sorts by merging, and keeps equal ones in their order. Rust's own sort may panic if a script
+/// compares in ways that contradict each other.
+pub(crate) fn sort<T: Clone>(
+    all: &mut Vec<T>,
+    compare: &mut impl FnMut(&T, &T) -> Result<Ordering, Error>,
+) -> Result<(), Error> {
+    let mut width = 1;
+    while width < all.len() {
+        let mut merged = Vec::with_capacity(all.len());
+        for pair in all.chunks(width * 2) {
+            let (mut a, mut b) = pair.split_at(width.min(pair.len()));
+            while let ([first, rest_a @ ..], [second, rest_b @ ..]) = (a, b) {
+                charge(1)?;
+                if compare(first, second)? == Ordering::Greater {
+                    merged.push(second.clone());
+                    b = rest_b;
+                } else {
+                    merged.push(first.clone());
+                    a = rest_a;
+                }
             }
+            merged.extend_from_slice(a);
+            merged.extend_from_slice(b);
         }
-    });
-
-    if let Some(err) = error {
-        return Err(err);
+        *all = merged;
+        width *= 2;
     }
-
     Ok(())
+}
+
+/// Sorts values using Koto operators for comparison.
+pub fn sort_values(vm: &mut KotoVm, all: &mut Vec<KValue>) -> Result<(), Error> {
+    sort(all, &mut |a, b| compare_values(vm, a, b))
 }
 
 /// Returns a sorted copy of a slice of values, compared using a key function
@@ -50,28 +60,10 @@ pub fn sort_by_key(
         })
         .collect::<Result<_, _>>()?;
 
-    // Sort the data by key
-    let mut error = None;
-    keys_and_values.sort_by(|a, b| {
-        // If an error has occurred then short-circuit the sorting to exit as quickly as possible
-        if error.is_some() {
-            return Ordering::Equal;
-        }
-
-        match compare_values(vm, &a.0, &b.0) {
-            Ok(ordering) => ordering,
-            Err(e) => {
-                error = Some(e);
-                Ordering::Equal
-            }
-        }
-    });
-
-    if let Some(error) = error {
-        Err(error)
-    } else {
-        Ok(keys_and_values)
-    }
+    sort(&mut keys_and_values, &mut |a, b| {
+        compare_values(vm, &a.0, &b.0)
+    })?;
+    Ok(keys_and_values)
 }
 
 /// Compares values using Koto operators.

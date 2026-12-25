@@ -1,26 +1,31 @@
-use crate::{Borrow, BorrowMut, PtrMut, Result, prelude::*};
+use crate::{
+    Borrow, BorrowMut, PtrMut, Result,
+    limits::{Deeper, FIXED, Held},
+    prelude::*,
+    runtime_error,
+};
 
 /// The underlying `Vec` type used by [KList]
 pub type ValueVec = smallvec::SmallVec<[KValue; 4]>;
 
 /// The List type used by the Koto runtime
 #[derive(Clone, Default)]
-pub struct KList(PtrMut<ValueVec>);
+pub struct KList(PtrMut<Held<ValueVec>>);
 
 impl KList {
     /// Creates an empty list with the given capacity
     pub fn with_capacity(capacity: usize) -> Self {
-        Self(ValueVec::with_capacity(capacity).into())
+        Self::with_data(ValueVec::with_capacity(capacity))
     }
 
     /// Creates a list containing the provided data
     pub fn with_data(data: ValueVec) -> Self {
-        Self(data.into())
+        Self(Held::from(data).into())
     }
 
     /// Creates a list containing the provided slice of [Values](crate::KValue)
     pub fn from_slice(data: &[KValue]) -> Self {
-        Self(data.iter().cloned().collect::<ValueVec>().into())
+        Self::with_data(data.iter().cloned().collect())
     }
 
     /// Returns the number of entries of the list
@@ -35,12 +40,37 @@ impl KList {
 
     /// Returns a reference to the list's entries
     pub fn data(&self) -> Borrow<'_, ValueVec> {
-        self.0.borrow()
+        match Borrow::filter_map(self.0.borrow(), |held| Some(&**held)) {
+            Ok(data) => data,
+            Err(_) => unreachable!(),
+        }
     }
 
-    /// Returns a mutable reference to the list's entries
+    /// Returns a mutable reference to the list's entries, unless it is fixed or in use
+    pub(crate) fn change(&self) -> Result<BorrowMut<'_, ValueVec>> {
+        let Some(held) = self.0.try_borrow_mut() else {
+            return runtime_error!("the list is in use, and can't be changed");
+        };
+        if held.fixed.get() {
+            return runtime_error!("{FIXED}");
+        }
+        match BorrowMut::filter_map(held, |held| Some(&mut **held)) {
+            Ok(data) => Ok(data),
+            Err(_) => unreachable!(),
+        }
+    }
+
+    /// For the host. What scripts do goes through `change`.
     pub fn data_mut(&self) -> BorrowMut<'_, ValueVec> {
-        self.0.borrow_mut()
+        match BorrowMut::filter_map(self.0.borrow_mut(), |held| Some(&mut **held)) {
+            Ok(data) => data,
+            Err(_) => unreachable!(),
+        }
+    }
+
+    /// False if it was fixed already
+    pub(crate) fn fix(&self) -> bool {
+        !self.0.borrow().fixed.replace(true)
     }
 
     /// Returns true if the lists refer to the same underlying data
@@ -50,6 +80,7 @@ impl KList {
 
     /// Renders the list to the provided display context
     pub fn display(&self, ctx: &mut DisplayContext) -> Result<()> {
+        let _deeper = Deeper::go()?;
         ctx.append('[');
 
         let id = PtrMut::address(&self.0);

@@ -60,6 +60,8 @@ impl KValue {
     ///
     /// This is used by `koto.deep_copy`.
     pub fn deep_copy(&self) -> Result<KValue> {
+        let _deeper = crate::limits::Deeper::go()?;
+        crate::limits::charge(1)?;
         let result = match &self {
             KValue::List(l) => {
                 let result = l

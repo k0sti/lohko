@@ -7,14 +7,19 @@ use std::{
     rc::Rc,
 };
 
-use koto::{derive::*, prelude::*, runtime, runtime::Result as Koto};
+use koto::{
+    derive::*,
+    prelude::*,
+    runtime,
+    runtime::{Result as Koto, charge},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     components::{self, Owner},
     package::{Kind, Package},
     place::Frame,
-    tree::{Change, Id, Tree},
+    tree::{self, Change, Id, Tree},
     value::Value,
 };
 
@@ -23,7 +28,10 @@ const MOST_NODES: usize = 100_000;
 const MOST_MESSAGES: usize = 100_000;
 const MOST_LINES: usize = 1000;
 const MOST_VALUES: usize = 100_000;
-const DEEPEST: usize = 16;
+const MOST_WATCHES: usize = 100_000;
+/// As `Value::size` counts it: for all properties, and for all messages that wait.
+const MOST_HELD: usize = 4_000_000;
+pub(crate) const DEEPEST: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Message {
@@ -34,6 +42,12 @@ pub(crate) struct Message {
     pub with: BTreeMap<String, Value>,
     /// How many messages of this step led to it.
     pub round: u8,
+}
+
+impl Message {
+    fn size(&self) -> usize {
+        1 + self.with.values().map(Value::size).sum::<usize>()
+    }
 }
 
 /// All that an app is while it runs. What is saved is all that later steps depend on.
@@ -48,6 +62,9 @@ pub(crate) struct World {
     pub chance: u64,
     /// In steps of 1/60 s.
     pub now: u64,
+    /// How much the messages held that waited when this step began.
+    #[serde(skip)]
+    carried: usize,
     #[serde(skip)]
     pub log: Vec<String>,
     #[serde(skip)]
@@ -74,6 +91,12 @@ pub(crate) type Shared = Rc<RefCell<World>>;
 impl World {
     pub fn set_kinds(&mut self, kinds: Rc<BTreeMap<String, Kind>>) {
         self.kinds = kinds;
+    }
+
+    /// Counts what waits. Within a step, the limit on instructions keeps it from growing much.
+    pub fn weigh(&mut self) {
+        let later = self.later.iter().map(|(_, m)| m);
+        self.carried = self.queue.iter().chain(later).map(Message::size).sum();
     }
 
     pub fn log(&mut self, line: String) {
@@ -124,6 +147,12 @@ impl World {
 
     fn set(&mut self, id: Id, name: &str, value: Value) -> Result<(), String> {
         self.may(id)?;
+        let size = value.size();
+        if self.tree.size() + size > MOST_HELD {
+            return Err("the properties of the app hold too much".into());
+        }
+        // Each that watches gets a copy.
+        charge(size * self.watchers(id, name).count()).map_err(|e| e.to_string())?;
         let new = (value != Value::Null).then_some(value);
         match components::owner(name)? {
             Owner::App => self.tree.set(id, name, new),
@@ -145,6 +174,7 @@ impl World {
         if !self.tree.has(id) {
             return Err("the node is gone".into());
         }
+        components::owner(name)?;
         let name = if name == "name" { "node.name" } else { name };
         Ok(self.tree.get(id, name).cloned())
     }
@@ -160,9 +190,15 @@ impl World {
         what: &str,
         with: BTreeMap<String, Value>,
     ) -> Result<Message, String> {
+        for own in ["what", "from"] {
+            if with.contains_key(own) {
+                return Err(format!("`{own}` of a message is set by the engine"));
+            }
+        }
         let waiting = self.queue.len() + self.later.len();
+        let full = self.carried > MOST_HELD;
         let doing = self.doing()?;
-        if waiting + doing.out.len() + doing.later.len() >= MOST_MESSAGES {
+        if full || waiting + doing.out.len() + doing.later.len() >= MOST_MESSAGES {
             return Err("too many messages are waiting".into());
         }
         Ok(Message {
@@ -189,7 +225,9 @@ impl World {
 /// From Koto. What is in lists and maps is copied, so no two actors ever share something that
 /// both can change.
 pub(crate) fn from_koto(value: &KValue) -> Result<Value, String> {
-    copy(value, 0, &mut 0)
+    let copied = copy(value, 0, &mut 0)?;
+    charge(copied.size()).map_err(|e| e.to_string())?;
+    Ok(copied)
 }
 
 fn copy(value: &KValue, depth: usize, count: &mut usize) -> Result<Value, String> {
@@ -321,6 +359,7 @@ impl Node {
         let name = text(args, 0, "the name of a property")?;
         let value = self.world.borrow().get(self.id, name)?;
         if let Some(value) = value {
+            charge(value.size())?;
             return Ok(to_koto(&self.world, &value));
         }
         if let Some(other) = args.get(1) {
@@ -376,10 +415,18 @@ impl Node {
         if world.tree.len() >= MOST_NODES {
             return runtime_error!("there are {MOST_NODES} nodes, and can't be more");
         }
+        if world.tree.depth(self.id) + kind.height() > tree::DEEPEST {
+            let most = tree::DEEPEST;
+            return runtime_error!("there can be {most} nodes below each other, not more");
+        }
         let mut told = Vec::new();
         let id = world.make(Some(self.id), kind, &mut told);
         for (name, value) in values {
-            world.set(id, &name, value)?;
+            if let Err(error) = world.set(id, &name, value) {
+                // A script can catch this, and must not find one that is half made.
+                world.tree.remove(id);
+                return runtime_error!(error);
+            }
         }
         for id in told {
             let mut message = world.message(id, "made", BTreeMap::new())?;
@@ -410,6 +457,14 @@ impl Node {
         world.may(up)?;
         let tree = &mut world.tree;
         let own = Frame::of(tree, self.id).within(&Frame::of(tree, up));
+        let fits = own.at.iter().chain([&own.scale]).all(|n| n.is_finite());
+        if !fits || !(1e-6..=1e6).contains(&own.scale) {
+            return runtime_error!("the node would be too far, too large or too small there");
+        }
+        if tree.depth(up) + tree.height(self.id) > tree::DEEPEST {
+            let most = tree::DEEPEST;
+            return runtime_error!("there can be {most} nodes below each other, not more");
+        }
         if !tree.move_to(self.id, up) {
             return runtime_error!("a node can't be moved below itself, and the root stays");
         }
@@ -459,8 +514,12 @@ impl Node {
     #[koto_method]
     fn watch(&self, args: &[KValue]) -> Koto<KValue> {
         let name = text(args, 0, "the name of a property")?;
+        components::owner(name)?;
         let name = if name == "name" { "node.name" } else { name };
         let mut world = self.world.borrow_mut();
+        if world.watches.len() >= MOST_WATCHES {
+            return runtime_error!("too much is watched");
+        }
         let doing = world.doing()?;
         let watch = (self.id, name.to_owned(), doing.actor);
         doing.watches.push(watch);

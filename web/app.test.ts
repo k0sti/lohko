@@ -39,7 +39,7 @@ try {
     const expected = await Bun.file(file).text();
     await Bun.file(file).delete();
     const got = await page.evaluate(async ([app, kits, actions]) => {
-      const { WebApp } = await import("./pkg/atom_app.js" as string);
+      const { WebApp } = await import("./pkg/atom_app.js?0" as string);
       const a = new WebApp(app, kits, 5);
       a.join(1); a.step();
       for (const action of actions) for (const down of [true, false]) { a.press(1, action, down); a.step(); }
@@ -51,14 +51,14 @@ try {
 
   const broken = Bun.spawnSync([native, join(apps, "broken")]).stderr.toString().trim().split("\n");
   const got = await page.evaluate(async (app) => {
-    const { WebApp } = await import("./pkg/atom_app.js" as string);
+    const { WebApp } = await import("./pkg/atom_app.js?0" as string);
     try { new WebApp(app, "[]", 1); } catch (e) { return (e as Error).message.split("\n"); }
   }, JSON.stringify(folder("broken")));
   same(got, broken, "broken: the same faults in the browser as native");
 
   // As a script without end would stop the page.
   const endless = await page.evaluate(async () => {
-    const { WebApp } = await import("./pkg/atom_app.js" as string);
+    const { WebApp } = await import("./pkg/atom_app.js?0" as string);
     const texts = {
       "app.toml": 'api = 1\nid = "a"\nname = "A"\nversion = "1"',
       "nodes/app.toml": 'script.file = "scripts/app.koto"',
@@ -69,6 +69,36 @@ try {
     return a.log();
   });
   check(endless.length === 3 && /calls.*\n.*calls.*\n.*steps/.test(endless.join("\n")), "endless scripts stop in the browser", endless.join("\n"));
+
+  // The browser has a small stack. Each of these is a fault or nothing, and the engine goes on.
+  const deep = await page.evaluate(async () => {
+    const { WebApp } = await import("./pkg/atom_app.js?0" as string);
+    const run = (lines: string[]) => {
+      const script = `export on_start = |me, msg|\n  me.set 'script.limit', 1000000\n  me.send 'go'\nexport on_go = |me, msg|\n  ${lines.join("\n  ")}\nexport on_join = |me, msg| me.set 'alive', true`;
+      const texts = { "app.toml": 'api = 1\nid = "a"\nname = "A"\nversion = "1"', "nodes/app.toml": 'script.file = "scripts/app.koto"', "nodes/part.toml": "", "scripts/app.koto": script };
+      const a = new WebApp(JSON.stringify({ folder: "a", texts }), "[]", 1);
+      a.step(); a.step(); a.join(1); a.step(); a.step();
+      return JSON.parse(a.tree()).properties.alive === true;
+    };
+    const failed: string[] = [];
+    const makes = [["x = []", "[x]"], ["x = ()", "(x,)"], ["x = {}", "{x}"], ["x = {}", "{@base: x}"], ["x = (1, 2).iter()", "x.skip 0"]];
+    const cases = makes.flatMap(([first, more]) => ["1", "log '{x}'", "koto.deep_copy x", "x == koto.copy x", "{}.insert x", "x.to_list()"]
+      .map((then) => [first, "for i in 0..150000", `  x = ${more}`, then]));
+    cases.push(["at = me", "loop", "  at = at.make 'part'"], ["at = me", "for i in 0..64", "  at = at.make 'part'"], ["x = [1]", "x.extend x"], ["iterator.repeat(1).consume()"]);
+    for (const lines of cases) try { if (!run(lines)) failed.push(lines.join("; ")); } catch (e) { failed.push(`${lines.join("; ")}: ${e}`); }
+    const texts = (script: string) => ({ "app.toml": 'api = 1\nid = "a"\nname = "A"\nversion = "1"', "nodes/app.toml": 'script.file = "scripts/app.koto"', "scripts/app.koto": script });
+    for (const script of ["(".repeat(50) + "1" + ")".repeat(50), "not ".repeat(390) + "true", "(".repeat(20000), Array.from({ length: 100 }, (_, i) => " ".repeat(i * 2) + "if true").join("\n") + "\n" + " ".repeat(200) + "1"]) {
+      try { new WebApp(JSON.stringify({ folder: "a", texts: texts(`x = 1\n${script}`) }), "[]", 1); } catch (e) { if (e instanceof WebAssembly.RuntimeError) failed.push(`${script.slice(0, 20)}…: ${e}`); }
+    }
+    return failed;
+  });
+  same(deep, [], "very deep and endless things end nothing in the browser");
+
+  const bad = JSON.stringify([folder("kit"), { folder: "bad", texts: { "share.toml": 'id = "bad"' } }]);
+  check(await page.evaluate(async ([app, kits]) => {
+    const { WebApp } = await import("./pkg/atom_app.js?0" as string);
+    return !!new WebApp(app, kits, 1);
+  }, [JSON.stringify(folder("needs")), bad] as const), "a broken kit that is not used does not matter");
 
   // As a person does it.
   await page.setInputFiles("#folder", join(apps, "lamp"));
@@ -84,10 +114,21 @@ try {
   await page.getByRole("button", { name: "Lamp on or off" }).focus();
   await page.keyboard.press("Enter");
   await on(true);
-  check(true, "the lamp changes by pointer, by its key and by Enter on the button");
+  await page.keyboard.press("Space");
+  await on(false);
+  check(true, "the lamp changes by pointer, by its key, and by Enter and Space on the button");
   await page.getByText("Asleep").waitFor({ timeout: 3000 });
   check(true, "and then the page rests");
   await page.screenshot({ path: join(import.meta.dir, "../output/app.png") });
+
+  // The engine crashes. The page says so, and the next app opens.
+  await page.evaluate(async () => {
+    const { WebApp } = await import("./pkg/atom_app.js?0" as string);
+    WebApp.prototype.step = () => { throw new WebAssembly.RuntimeError("unreachable"); };
+  });
+  await page.getByRole("button", { name: "Lamp on or off" }).click();
+  await page.getByText("The engine stopped").waitFor({ timeout: 3000 });
+  check(await page.locator("#running").isHidden(), "a crash is told on the page");
 
   await page.setInputFiles("#folder", apps);
   await page.getByRole("button", { name: "broken" }).waitFor();

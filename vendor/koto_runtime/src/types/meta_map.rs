@@ -1,7 +1,8 @@
-use crate::{Error, Result, prelude::*};
+use crate::{Error, Result, limits::let_go, prelude::*};
 use indexmap::{Equivalent, IndexMap};
 use koto_parser::MetaKeyId;
 use std::{
+    cell::Cell,
     fmt,
     hash::{BuildHasherDefault, Hash},
     ops::{Deref, DerefMut},
@@ -13,10 +14,27 @@ type MetaMapType = IndexMap<MetaKey, KValue, BuildHasherDefault<KotoHasher>>;
 ///
 /// Each KMap contains a metamap, which allows for customized value behaviour by implementing
 /// [`MetaKeys`](crate::MetaKey).
-#[derive(Clone, Default)]
-pub struct MetaMap(MetaMapType);
+#[derive(Default)]
+pub struct MetaMap(MetaMapType, Cell<bool>);
+
+impl Clone for MetaMap {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), Cell::default())
+    }
+}
+
+impl Drop for MetaMap {
+    fn drop(&mut self) {
+        let_go(std::mem::take(&mut self.0));
+    }
+}
 
 impl MetaMap {
+    /// False if it was gone through already
+    pub(crate) fn fix(&self) -> bool {
+        !self.1.replace(true)
+    }
+
     /// Extends the MetaMap with clones of another MetaMap's entries
     pub fn extend(&mut self, other: &MetaMap) {
         self.0.extend(other.0.clone());

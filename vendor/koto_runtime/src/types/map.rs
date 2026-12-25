@@ -1,4 +1,9 @@
-use crate::{Borrow, BorrowMut, Error, PtrMut, Result, prelude::*};
+use crate::{
+    Borrow, BorrowMut, Error, PtrMut, Result,
+    limits::{Deeper, FIXED, Held},
+    prelude::*,
+    runtime_error,
+};
 use indexmap::{Equivalent, IndexMap};
 use rustc_hash::FxHasher;
 use std::{
@@ -61,7 +66,7 @@ impl FromIterator<(ValueKey, KValue)> for ValueMap {
 /// The core hash map value type used in Koto, containing a [ValueMap] and a [MetaMap]
 #[derive(Clone, Default)]
 pub struct KMap {
-    data: PtrMut<ValueMap>,
+    data: PtrMut<Held<ValueMap>>,
     meta: Option<PtrMut<MetaMap>>,
 }
 
@@ -91,7 +96,7 @@ impl KMap {
     /// Creates a KMap initialized with the provided data and meta map
     pub fn with_contents(data: ValueMap, meta: Option<MetaMap>) -> Self {
         Self {
-            data: data.into(),
+            data: Held::from(data).into(),
             meta: meta.map(PtrMut::from),
         }
     }
@@ -106,12 +111,37 @@ impl KMap {
 
     /// Provides a reference to the data map
     pub fn data(&self) -> Borrow<'_, ValueMap> {
-        self.data.borrow()
+        match Borrow::filter_map(self.data.borrow(), |held| Some(&**held)) {
+            Ok(data) => data,
+            Err(_) => unreachable!(),
+        }
     }
 
-    /// Provides a mutable reference to the data map
+    /// Provides a mutable reference to the data map, unless it is fixed or in use
+    pub(crate) fn change(&self) -> Result<BorrowMut<'_, ValueMap>> {
+        let Some(held) = self.data.try_borrow_mut() else {
+            return runtime_error!("the map is in use, and can't be changed");
+        };
+        if held.fixed.get() {
+            return runtime_error!("{FIXED}");
+        }
+        match BorrowMut::filter_map(held, |held| Some(&mut **held)) {
+            Ok(data) => Ok(data),
+            Err(_) => unreachable!(),
+        }
+    }
+
+    /// For the host. What scripts do goes through `change`.
     pub fn data_mut(&self) -> BorrowMut<'_, ValueMap> {
-        self.data.borrow_mut()
+        match BorrowMut::filter_map(self.data.borrow_mut(), |held| Some(&mut **held)) {
+            Ok(data) => data,
+            Err(_) => unreachable!(),
+        }
+    }
+
+    /// False if it was fixed already
+    pub(crate) fn fix(&self) -> bool {
+        !self.data.borrow().fixed.replace(true)
     }
 
     /// Provides a reference to the KMap's meta map
@@ -152,7 +182,7 @@ impl KMap {
 
     /// Insert an entry into the KMap's data
     pub fn insert(&self, key: impl Into<ValueKey>, value: impl Into<KValue>) {
-        self.data_mut().insert(key.into(), value.into());
+        self.data.borrow_mut().insert(key.into(), value.into());
     }
 
     /// Remove an entry from KMap's data
@@ -161,7 +191,7 @@ impl KMap {
     ///
     /// The order of entries in the map is preserved.
     pub fn remove(&self, key: impl Into<ValueKey>) -> Option<KValue> {
-        self.data_mut().shift_remove(&key.into())
+        self.data.borrow_mut().shift_remove(&key.into())
     }
 
     /// Removes a nested entry at the given `.` separated path
@@ -211,7 +241,7 @@ impl KMap {
 
     /// Removes all contents from the data map, and removes the meta map
     pub fn clear(&mut self) {
-        self.data_mut().clear();
+        self.data.borrow_mut().clear();
         self.meta = None;
     }
 
@@ -236,6 +266,7 @@ impl KMap {
 
     /// Renders the map to the provided display context
     pub fn display(&self, ctx: &mut DisplayContext) -> Result<()> {
+        let _deeper = Deeper::go()?;
         if self.contains_meta_key(&UnaryOp::Display.into()) {
             let mut vm = ctx
                 .vm()

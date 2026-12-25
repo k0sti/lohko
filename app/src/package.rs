@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, ops::Range};
 
 use koto::prelude::{CompilerSettings, ModuleLoader};
+use koto_lexer::{Lexer, Token};
 use toml::{
     Spanned,
     de::{DeTable, DeValue},
@@ -11,6 +12,8 @@ use toml::{
 use crate::{
     components::{self, Owner},
     files::{Fault, Files},
+    host::DEEPEST,
+    tree,
     value::Value,
 };
 
@@ -40,6 +43,13 @@ pub struct Kind {
     pub name: String,
     pub properties: BTreeMap<String, Value>,
     pub below: Vec<Kind>,
+}
+
+impl Kind {
+    /// How many nodes are below each other in it.
+    pub(crate) fn height(&self) -> usize {
+        1 + self.below.iter().map(Self::height).max().unwrap_or(0)
+    }
 }
 
 /// Something that a person can do, and what does it.
@@ -160,6 +170,11 @@ fn merge(
     let mut all: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut found = Vec::new();
     for kit in kits {
+        // Nothing of a kit that isn't used matters, not even its faults.
+        let id = kit.texts.get(KIT).and_then(|t| id_of(t));
+        if !id.is_some_and(|id| uses.contains(&id)) {
+            continue;
+        }
         let mut own = Vec::new();
         let text = kit.texts.get(KIT).map_or("", String::as_str);
         let Some(id) = share(text, &mut own) else {
@@ -169,9 +184,6 @@ fn merge(
             }));
             continue;
         };
-        if !uses.contains(&id) {
-            continue;
-        }
         if found.contains(&id) {
             let text = format!("there are two kits with the id `{id}`");
             faults.push(Fault::new(APP, text));
@@ -399,6 +411,18 @@ impl<'a> Reader<'a> {
 
     /// None, with a fault, if there is no such value.
     fn value(&mut self, value: &Spanned<DeValue>) -> Option<Value> {
+        let got = self.any(value)?;
+        if got.depth() > DEEPEST {
+            self.at(
+                value,
+                "the value has too many lists or maps within each other",
+            );
+            return None;
+        }
+        Some(got)
+    }
+
+    fn any(&mut self, value: &Spanned<DeValue>) -> Option<Value> {
         let odd = |reader: &mut Self, text: &str| {
             reader.at(value, text);
             None
@@ -416,11 +440,11 @@ impl<'a> Reader<'a> {
             },
             DeValue::Datetime(time) => Value::Text(time.to_string()),
             DeValue::Array(list) => {
-                Value::List(list.iter().map(|v| self.value(v)).collect::<Option<_>>()?)
+                Value::List(list.iter().map(|v| self.any(v)).collect::<Option<_>>()?)
             }
             DeValue::Table(table) => {
                 let all = table.iter().map(|(k, v)| {
-                    let value = self.value(v)?;
+                    let value = self.any(v)?;
                     Some((k.get_ref().to_string(), value))
                 });
                 Value::Map(all.collect::<Option<_>>()?)
@@ -475,6 +499,17 @@ impl<'a> Reader<'a> {
             let inner = table["script"].get_ref().as_table();
             let at = inner.map(|t| &t["file"]).expect("it was read from there");
             self.at(at, &format!("there is no script `{file}`"));
+        }
+        if let Some((key, value)) = table.get_key_value("script")
+            && value
+                .get_ref()
+                .as_table()
+                .is_some_and(|t| !t.contains_key("file"))
+        {
+            self.at(key, "`script` needs a `file`");
+        }
+        if name.matches('/').count() > tree::DEEPEST {
+            self.fault(None, "has too many nodes below each other");
         }
         kind
     }
@@ -545,10 +580,54 @@ impl<'a> Reader<'a> {
         all
     }
 
+    /// Looks at a script word by word, before Koto does. False if Koto would need too much of the
+    /// machine's stack for it.
+    fn words(&mut self) -> bool {
+        let (mut depth, mut row, mut line) = (0usize, 0, Vec::new());
+        for word in Lexer::new(self.text) {
+            let (token, at) = (word.token, Some(word.line() + 1));
+            match token {
+                Token::Whitespace | Token::CommentSingle | Token::CommentMulti => continue,
+                Token::RoundOpen | Token::SquareOpen | Token::CurlyOpen | Token::StringStart(_) => {
+                    depth += 1;
+                }
+                Token::RoundClose | Token::SquareClose | Token::CurlyClose | Token::StringEnd => {
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+            row = if matches!(token, Token::Comma | Token::NewLine) {
+                0
+            } else {
+                row + 1
+            };
+            if depth > 50 || row > 400 || word.indent > 200 {
+                self.fault(at, "too much is within each other here for Koto");
+                return false;
+            }
+            if token == Token::NewLine {
+                line.clear();
+            } else if line.len() < 2 {
+                line.push((token, word.slice(self.text), word.indent));
+            }
+            if let [(Token::Id, name, 0), (Token::Assign, ..)] = line[..]
+                && name.starts_with("on_")
+                && token == Token::Assign
+            {
+                let text = format!("no message would reach this: write `export {name} = …`");
+                self.fault(at, text);
+            }
+        }
+        true
+    }
+
     fn script(&mut self, path: &str) {
         let fits = |c: char| c.is_ascii_alphanumeric() || "/_-.".contains(c);
         if !path.chars().all(fits) {
             self.fault(None, "the name of a script has letters, digits, - and _");
+            return;
+        }
+        if !self.words() {
             return;
         }
         let settings = CompilerSettings::default();

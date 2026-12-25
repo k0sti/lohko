@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
-use crate::{App, Fault, Files, Package};
+use crate::{
+    App, Fault, Files, Package,
+    package::{APP, KIT, id_of, uses_of},
+};
 
 #[derive(Deserialize)]
 struct Folder {
@@ -24,7 +27,12 @@ fn lines(faults: Vec<Fault>) -> JsError {
 
 fn package(app: &str, kits: &str) -> Result<Package, JsError> {
     let app: Folder = serde_json::from_str(app)?;
-    let kits: Vec<Folder> = serde_json::from_str(kits)?;
+    let mut kits: Vec<Folder> = serde_json::from_str(kits)?;
+    let uses = app.texts.get(APP).map_or(Vec::new(), |t| uses_of(t));
+    kits.retain(|k| {
+        let id = k.texts.get(KIT).and_then(|t| id_of(t));
+        id.is_some_and(|id| uses.contains(&id))
+    });
     let app = Files::from_texts(&app.folder, app.texts).map_err(lines)?;
     let kits = kits
         .into_iter()

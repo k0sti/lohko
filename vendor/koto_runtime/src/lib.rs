@@ -19,7 +19,7 @@ pub use crate::{
         Error, ErrorKind, InstructionFrame, Result, unexpected_args,
         unexpected_args_after_instance, unexpected_type,
     },
-    limits::{allow, left},
+    limits::{allow, charge, charge_text, fix, left},
     io::{BufferedFile, DefaultStderr, DefaultStdin, DefaultStdout, KotoFile, KotoRead, KotoWrite},
     send_sync::{KotoSend, KotoSync},
     types::{

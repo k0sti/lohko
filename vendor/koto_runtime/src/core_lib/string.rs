@@ -79,7 +79,7 @@ pub fn make_module() -> KMap {
             let iterable = iterable.clone();
             let iterator = ctx.vm.make_iterator(iterable)?;
             let (size_hint, _) = iterator.size_hint();
-            let mut bytes = Vec::<u8>::with_capacity(size_hint);
+            let mut bytes = Vec::<u8>::with_capacity(crate::limits::room(size_hint));
 
             for output in iterator.map(collect_pair) {
                 use KIteratorOutput as Output;
@@ -129,6 +129,7 @@ pub fn make_module() -> KMap {
         match ctx.instance_and_args(is_string, expected_error)? {
             (KValue::Str(input), [KValue::Number(n)]) => {
                 if *n >= 0.0 {
+                    crate::limits::charge_text(usize::from(n).saturating_mul(input.len().max(1)))?;
                     let result = input.as_str().repeat(usize::from(n));
                     Ok(result.into())
                 } else {
@@ -144,6 +145,8 @@ pub fn make_module() -> KMap {
 
         match ctx.instance_and_args(is_string, expected_error)? {
             (KValue::Str(input), [KValue::Str(pattern), KValue::Str(replace)]) => {
+                let count = input.matches(pattern.as_str()).count();
+                crate::limits::charge_text(input.len() + count.saturating_mul(replace.len()))?;
                 Ok(input.replace(pattern.as_str(), replace).into())
             }
             (instance, args) => unexpected_args_after_instance(expected_error, instance, args),
@@ -156,6 +159,9 @@ pub fn make_module() -> KMap {
 
             match ctx.instance_and_args(is_string, expected_error)? {
                 (KValue::Str(input), [KValue::Str(pattern)]) => {
+                    if pattern.is_empty() {
+                        return runtime_error!("there must be something to split at");
+                    }
                     let result = iterators::Split::new(input.clone(), pattern.clone());
                     KIterator::new(result)
                 }

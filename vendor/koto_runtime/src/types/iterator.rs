@@ -1,7 +1,12 @@
 use koto_memory::Ptr;
 
-use crate::{Error, PtrMut, Result, prelude::*, vm::ReturnOrYield};
-use std::{fmt, ops::DerefMut, result::Result as StdResult};
+use crate::{
+    Error, PtrMut, Result,
+    limits::{self, Deeper, let_go},
+    prelude::*,
+    vm::ReturnOrYield,
+};
+use std::{fmt, mem::ManuallyDrop, ops::DerefMut, result::Result as StdResult};
 
 /// The trait used to implement iterators in Koto
 ///
@@ -64,12 +69,22 @@ impl TryFrom<KIteratorOutput> for KValue {
 
 /// The iterator value type used in Koto
 #[derive(Clone)]
-pub struct KIterator(PtrMut<dyn KotoIterator>);
+pub struct KIterator(ManuallyDrop<PtrMut<dyn KotoIterator>>);
+
+impl Drop for KIterator {
+    fn drop(&mut self) {
+        // It is not used after this.
+        let inner = unsafe { ManuallyDrop::take(&mut self.0) };
+        let_go(inner);
+    }
+}
+
+const IN_USE: &str = "the iterator is in use";
 
 impl KIterator {
     /// Creates a new KIterator from any value that implements [KotoIterator]
     pub fn new(external: impl KotoIterator + 'static) -> Self {
-        Self(make_ptr_mut!(external))
+        Self(ManuallyDrop::new(make_ptr_mut!(external)))
     }
 
     /// Creates a new KIterator from any iterator that implements DoubleEndedIterator
@@ -148,29 +163,51 @@ impl KIterator {
     ///
     /// See [KotoIterator::make_copy]
     pub fn make_copy(&self) -> Result<Self> {
-        self.0.borrow().make_copy()
+        let _deeper = Deeper::go()?;
+        match self.0.try_borrow() {
+            Some(inner) => inner.make_copy(),
+            None => runtime_error!("{IN_USE}"),
+        }
     }
 
     /// Returns true if the iterator supports reversed iteration via `next_back`
     ///
     /// See [KotoIterator::is_bidirectional]
     pub fn is_bidirectional(&self) -> bool {
-        self.0.borrow().is_bidirectional()
+        let deeper = Deeper::enter();
+        deeper.is_some() && self.0.try_borrow().is_some_and(|i| i.is_bidirectional())
     }
 
     /// Returns the next item produced by iterating backwards
     ///
     /// See [KotoIterator::next_back]
     pub fn next_back(&mut self) -> Option<KIteratorOutput> {
-        self.0.borrow_mut().next_back()
+        self.with(|inner| inner.next_back())
     }
 
     /// Mutably borrows the underlying iterator, allowing repeated iterations with a single borrow
     pub fn borrow_internals(
         &mut self,
+        f: impl FnMut(&mut dyn KotoIterator) -> Option<KIteratorOutput>,
+    ) -> Option<KIteratorOutput> {
+        self.with(f)
+    }
+
+    // Each value costs a step, as iterators can go on for ever without an instruction
+    fn with(
+        &mut self,
         mut f: impl FnMut(&mut dyn KotoIterator) -> Option<KIteratorOutput>,
     ) -> Option<KIteratorOutput> {
-        f(self.0.borrow_mut().deref_mut())
+        if !limits::spend() {
+            return Some(KIteratorOutput::Error("too many steps".into()));
+        }
+        let Some(_deeper) = Deeper::enter() else {
+            return Some(KIteratorOutput::Error("the iterator is too deep".into()));
+        };
+        match self.0.try_borrow_mut() {
+            Some(mut inner) => f(inner.deref_mut()),
+            None => Some(KIteratorOutput::Error(IN_USE.into())),
+        }
     }
 }
 
@@ -178,11 +215,15 @@ impl Iterator for KIterator {
     type Item = KIteratorOutput;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.borrow_mut().next()
+        self.with(|inner| inner.next())
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.borrow().size_hint()
+        let deeper = Deeper::enter();
+        match self.0.try_borrow() {
+            Some(inner) if deeper.is_some() => inner.size_hint(),
+            _ => (0, None),
+        }
     }
 }
 

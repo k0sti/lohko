@@ -42,7 +42,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   only its own node and those below it. The order is fixed, time is counted in steps of
   1/60 s, and chance is saved, so every machine gives the same.
 - `App::save` has all that the next steps depend on, and `App::open` goes on from it.
-- `vendor/koto_runtime` is Koto's runtime with a limit on steps. Its `PROVENANCE.md` lists
+- What scripts hold is fixed once the app is loaded. What must change is in properties.
+- `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists
   the changes.
 
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and

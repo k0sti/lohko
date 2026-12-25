@@ -8,7 +8,7 @@ use std::{
 
 use koto::{
     prelude::*,
-    runtime::{self, allow, left},
+    runtime::{self, allow, fix, left},
 };
 use serde::{Deserialize, Serialize};
 
@@ -83,12 +83,12 @@ impl App {
             let text = format!("is of {}, format {}", saved.id, saved.format);
             return Err(fault(text));
         }
-        if !saved.world.tree.sound() {
+        let mut world = saved.world;
+        if !world.tree.sound() {
             return Err(fault("is broken".into()));
         }
         let mut app = Self::load(package)?;
         let kinds = Rc::new(app.package.kinds.clone());
-        let mut world = saved.world;
         world.set_kinds(kinds);
         if saved.version != version {
             let root = world.tree.root().expect("a sound tree has one");
@@ -141,6 +141,16 @@ impl App {
                     app.scripts.insert(path, exports);
                 }
                 Err(error) => faults.push(app.fault(&path, &error)),
+            }
+        }
+        // From here on, what scripts hold is the same for all actors and in every save.
+        for held in [app.vm.prelude(), app.vm.exports()] {
+            fix(&held.clone().into());
+        }
+        for (path, exports) in &app.scripts {
+            if !fix(&exports.clone().into()) {
+                let text = "holds an iterator, which can be used only once: add .to_list()";
+                faults.push(Fault::new(app.package.label(path), text));
             }
         }
         // The same one comes from each script that imports the one with the fault.
@@ -295,6 +305,7 @@ impl App {
         let mut world = self.world.borrow_mut();
         let world = &mut *world;
         world.now += 1;
+        world.weigh();
         let mut behind = BTreeSet::new();
         for message in &mut world.queue {
             message.round = 0;
@@ -325,6 +336,17 @@ impl App {
         let world = self.world.borrow();
         let text = |name| world.tree.get(message.to, name).and_then(Value::text);
         let Some(path) = text("script.file").map(str::to_owned) else {
+            let line = (message.from.is_some() && world.tree.has(message.to)).then(|| {
+                format!(
+                    "{} has no script for {}",
+                    world.called(message.to),
+                    message.what
+                )
+            });
+            drop(world);
+            if let Some(line) = line {
+                self.world.borrow_mut().log(line);
+            }
             return 0;
         };
         let limit = world.tree.get(message.to, "script.limit");

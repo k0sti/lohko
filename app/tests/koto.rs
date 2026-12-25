@@ -86,3 +86,77 @@ fn odd_numbers_end_nothing() {
     run(&format!("{least}.abs()")).unwrap();
     run("9223372036854775807 + 1").unwrap();
 }
+
+#[test]
+fn what_is_in_use_or_huge_ends_nothing() {
+    for script in [
+        "x = [1]\nx.extend x\nx",
+        "x = [1]\nx.swap x\nx",
+        "x = {a: 1}\nx.extend x\nx",
+        "x = [3, 1, 2]\nx.sort |v|\n  x.clear()\n  v\nx",
+        "x = [3, 1, 2]\nx.retain |v|\n  x.clear()\n  true\nx",
+        "x = [3, 1, 2]\nx.transform |v|\n  x.clear()\n  v\nx",
+        "x = {b: 1, a: 2}\nx.sort |k, v|\n  x.clear()\n  k\nx",
+        // Comparing that contradicts itself.
+        "x = (0..100).each(|n| {@<: (|o| true), @>: (|o| true)}).to_list()\nx.sort()\n1",
+        "[3, 1, 2].iter().step(1000000000).to_list()",
+    ] {
+        run(script).unwrap_or_else(|e| panic!("{script}: {e}"));
+    }
+    assert_eq!(run("[3, 1, 2, 1].sort()").unwrap(), "[1, 1, 2, 3]");
+    assert_eq!(run("[3, 1, 2].sort |x| -x").unwrap(), "[3, 2, 1]");
+    assert_eq!(run("{b: 1, a: 2}.sort()").unwrap(), "{a: 2, b: 1}");
+    assert_eq!(run("[1, 2, 1].retain 1").unwrap(), "[1, 1]");
+    for script in [
+        "iterator.repeat(1).consume()",
+        "(0..100000000000000).count()",
+        "(0..100000000000000).to_list()",
+        "[].extend 0..100000000000000",
+        "iterator.repeat(1).step(9000000000).next()\niterator.repeat(1).step(9000000000).next()",
+        "[1].resize 9000000000000000000",
+        "'xx'.repeat 9000000000000000000",
+        "x = 1\n'{x:4000000000}'",
+        "x = 'aaaaaaaa'\nloop\n  x = x + x",
+        "x = 'aaaaaaaa'\nloop\n  x = '{x}{x}'",
+        "x = 'aaaaaaaa'\nloop\n  x = x.replace 'a', x",
+        "x = [1]\nloop\n  x.extend x",
+        "x = [1]\nloop\n  x = x + x",
+    ] {
+        fails(script, "too many steps");
+    }
+    fails("x = 1\n'{x:.100000}'", "a number can be written");
+    fails("'abc'.split('').to_list()", "there must be something");
+    fails("koto.hash 'abc'", "'hash' not found");
+}
+
+#[test]
+fn what_is_very_deep_ends_nothing() {
+    let deep = |make: &str, then: &str| {
+        allow(20_000_000);
+        let script = format!("{make}\n{then}");
+        _ = Koto::default().compile_and_run(&script).map(drop);
+    };
+    for make in [
+        "x = []\nfor i in 0..300000\n  x = [x]",
+        "x = ()\nfor i in 0..300000\n  x = (x,)",
+        "x = {}\nfor i in 0..300000\n  x = {x}",
+        "x = {}\nfor i in 0..300000\n  x = {@base: x}",
+        "x = null\nfor i in 0..300000\n  y = x\n  x = || y",
+        "x = (1, 2).iter()\nfor i in 0..300000\n  x = x.skip 0",
+    ] {
+        for then in [
+            "1",
+            "'{x}'",
+            "koto.deep_copy x",
+            "x == koto.copy x",
+            "{}.insert x",
+            "x.to_list()",
+        ] {
+            deep(make, then);
+        }
+    }
+    deep("x = []\nx.push x", "koto.deep_copy x");
+    deep("x = []\nx.push x\ny = []\ny.push y", "x == y");
+    // And afterwards all is as before.
+    assert_eq!(run("[[1]] == [[1]]").unwrap(), "true");
+}

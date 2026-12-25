@@ -109,6 +109,7 @@ version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "koto",
+ "koto_lexer",
  "libm",
  "serde",
  "serde_json",

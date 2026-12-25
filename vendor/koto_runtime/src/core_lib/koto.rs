@@ -5,10 +5,7 @@ use crate::prelude::*;
 use koto_bytecode::CompilerSettings;
 use koto_derive::{KotoCopy, KotoType};
 use koto_memory::Ptr;
-use std::{
-    hash::{Hash, Hasher},
-    path::Path,
-};
+use std::path::Path;
 
 /// Initializes the `koto` core library module
 pub fn make_module() -> KMap {
@@ -34,17 +31,6 @@ pub fn make_module() -> KMap {
         unexpected => unexpected_args("|Any|", unexpected),
     });
 
-    result.add_fn("hash", |ctx| match ctx.args() {
-        [value] => match ValueKey::try_from(value.clone()) {
-            Ok(key) => {
-                let mut hasher = KotoHasher::default();
-                key.hash(&mut hasher);
-                Ok(hasher.finish().into())
-            }
-            Err(_) => Ok(KValue::Null),
-        },
-        unexpected => unexpected_args("|Any|", unexpected),
-    });
 
     result.add_fn("script_dir", |ctx| {
         let result = match &ctx.vm.chunk().path {

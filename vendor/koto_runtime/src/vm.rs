@@ -332,7 +332,7 @@ impl KotoVm {
             return unexpected_type("Function", &function);
         }
 
-        let result_register = self.next_register();
+        let result_register = self.registers_for_op()?;
         let frame_base = result_register + 1;
 
         self.registers.push(KValue::Null); // Result register
@@ -430,7 +430,7 @@ impl KotoVm {
         use UnaryOp::*;
 
         let old_frame_count = self.call_stack.len();
-        let result_register = self.next_register();
+        let result_register = self.registers_for_op()?;
         let value_register = result_register + 1;
 
         self.registers.push(KValue::Null); // `result_register`
@@ -482,7 +482,7 @@ impl KotoVm {
     /// Provides the result of running a binary operation on a pair of Values
     pub fn run_binary_op(&mut self, op: BinaryOp, lhs: KValue, rhs: KValue) -> Result<KValue> {
         let old_frame_count = self.call_stack.len();
-        let result_register = self.next_register();
+        let result_register = self.registers_for_op()?;
         let lhs_register = result_register + 1;
         let rhs_register = result_register + 2;
 
@@ -1058,7 +1058,7 @@ impl KotoVm {
     fn run_export_value(&mut self, key_register: u8, value_register: u8) -> Result<()> {
         let key = ValueKey::try_from(self.clone_register(key_register))?;
         let value = self.clone_register(value_register);
-        self.exports.data_mut().insert(key, value);
+        self.exports.change()?.insert(key, value);
         Ok(())
     }
 
@@ -1078,11 +1078,10 @@ impl KotoVm {
             _ => None,
         };
         let Some((key, value)) = maybe_key_value_pair else {
-            dbg!(&self.registers);
             return unexpected_type("Key/Value pair to export", &maybe_entry);
         };
         self.exports
-            .data_mut()
+            .change()?
             .insert(ValueKey::try_from(key)?, value);
         Ok(())
     }
@@ -1570,7 +1569,7 @@ impl KotoVm {
         match function {
             KValue::Function(f) => {
                 if let Some(captures) = f.captures() {
-                    captures.data_mut()[capture_index as usize] = self.clone_register(value);
+                    captures.change()?[capture_index as usize] = self.clone_register(value);
                 }
                 Ok(())
             }
@@ -1662,14 +1661,17 @@ impl KotoVm {
         let result_value = match (lhs_value, rhs_value) {
             (Number(a), Number(b)) => Number(a + b),
             (Str(a), Str(b)) => {
+                limits::charge_text(a.len() + b.len())?;
                 let result = a.to_string() + b.as_ref();
                 Str(result.into())
             }
             (List(a), List(b)) => {
+                limits::charge(a.len() + b.len())?;
                 let result: ValueVec = a.data().iter().chain(b.data().iter()).cloned().collect();
                 List(KList::with_data(result))
             }
             (Tuple(a), Tuple(b)) => {
+                limits::charge(a.len() + b.len())?;
                 let result: Vec<_> = a.iter().chain(b.iter()).cloned().collect();
                 Tuple(result.into())
             }
@@ -2113,11 +2115,13 @@ impl KotoVm {
 
     // Called from run_equal / run_not_equal to compare the contents of lists and tuples
     fn compare_value_ranges(&mut self, range_a: &[KValue], range_b: &[KValue]) -> Result<bool> {
+        let _deeper = limits::Deeper::go()?;
         if range_a.len() != range_b.len() {
             return Ok(false);
         }
 
         for (value_a, value_b) in range_a.iter().zip(range_b.iter()) {
+            limits::charge(1)?;
             match self.run_binary_op(BinaryOp::Equal, value_a.clone(), value_b.clone())? {
                 KValue::Bool(true) => {}
                 KValue::Bool(false) => return Ok(false),
@@ -2135,11 +2139,13 @@ impl KotoVm {
 
     // Called from run_equal / run_not_equal to compare the contents of maps
     fn compare_value_maps(&mut self, map_a: KMap, map_b: KMap) -> Result<bool> {
+        let _deeper = limits::Deeper::go()?;
         if map_a.len() != map_b.len() {
             return Ok(false);
         }
 
         for (key_a, value_a) in map_a.data().iter() {
+            limits::charge(1)?;
             let Some(value_b) = map_b.get(key_a) else {
                 return Ok(false);
             };
@@ -2435,7 +2441,7 @@ impl KotoVm {
 
         match indexable {
             List(list) => {
-                let mut list_data = list.data_mut();
+                let mut list_data = list.change()?;
                 let list_len = list_data.len();
                 match index_value {
                     Number(index) => {
@@ -2484,7 +2490,7 @@ impl KotoVm {
             }
             Map(map) => match index_value {
                 Number(index) => {
-                    let mut map_data = map.data_mut();
+                    let mut map_data = map.change()?;
                     let map_len = map_data.len();
                     let u_index = usize::from(index);
                     if *index >= 0.0 && u_index < map_len {
@@ -2626,17 +2632,16 @@ impl KotoVm {
 
         match self.get_register(map_register) {
             KValue::Map(map) => {
-                map.data_mut().insert(key, value);
+                map.change()?.insert(key, value);
                 Ok(())
             }
             KValue::Object(o) => {
-                let o = o.try_borrow()?;
-                if let Some(entries) = o.entries() {
-                    entries.insert(key, value);
-                    Ok(())
-                } else {
-                    runtime_error!("insertion not supported for '{}'", o.type_string())
-                }
+                // Its entries are its methods, shared by all of its type.
+                let (kind, key) = (o.try_borrow()?.type_string(), key.value().clone());
+                let mut name = DisplayContext::default();
+                key.display(&mut name)?;
+                let name = name.result();
+                runtime_error!("a {kind} has no field to change: write x.set '{name}', value")
             }
             unexpected => unexpected_type("a value that supports insertion", unexpected),
         }
@@ -3296,6 +3301,9 @@ impl KotoVm {
         // Render the value as a string, applying the precision option if specified
         let precision = format_options.and_then(|options| options.precision);
         let representation = format_options.and_then(|options| options.representation);
+        if precision.is_some_and(|p| p > 1000) {
+            return runtime_error!("a number can be written with 1000 decimals at most");
+        }
         let rendered = match value {
             KValue::Number(n) => match (precision, representation) {
                 (_, Some(representation)) => {
@@ -3353,11 +3361,14 @@ impl KotoVm {
             },
         };
 
+        limits::charge_text(rendered.len())?;
+
         // Apply other formatting options to the rendered string
         let result = match format_options {
             Some(options) => {
                 let len = rendered.graphemes(true).count();
                 let min_width = options.min_width.unwrap_or(0) as usize;
+                limits::charge_text(min_width)?;
                 if len < min_width {
                     let fill = match options.fill_character {
                         Some(constant) => self.koto_string_from_constant(constant),
@@ -3586,6 +3597,15 @@ impl KotoVm {
     }
 
     // Returns the register id that corresponds to the next push to the value stack
+    // The first of three registers for an operation that a native function asks for
+    fn registers_for_op(&self) -> Result<u8> {
+        let used = self.registers.len() - self.register_base;
+        if used > u8::MAX as usize - 8 {
+            return runtime_error!("the value is too deep");
+        }
+        Ok(used as u8)
+    }
+
     fn next_register(&self) -> u8 {
         (self.registers.len() - self.register_base) as u8
     }

@@ -54,7 +54,13 @@ pub struct Tree {
     next: u32,
     #[serde(skip)]
     changes: Vec<Change>,
+    /// How much all properties hold.
+    #[serde(skip)]
+    size: usize,
 }
+
+/// Most nodes below each other.
+pub(crate) const DEEPEST: usize = 64;
 
 /// Two trees are equal if the same is in them, whatever happened before.
 impl PartialEq for Tree {
@@ -235,10 +241,12 @@ impl Tree {
         if node.properties.get(name) == new.as_ref() {
             return;
         }
+        self.size += new.as_ref().map_or(0, Value::size);
         let old = match new.clone() {
             Some(value) => node.properties.insert(name.to_owned(), value),
             None => node.properties.remove(name),
         };
+        self.size -= old.as_ref().map_or(0, Value::size);
         self.changes.push(Change::Set {
             id,
             name: name.to_owned(),
@@ -281,8 +289,10 @@ impl Tree {
                     self.unhang(to);
                     self.hang(id, from);
                 }
-                Change::Set { id, name, old, .. } => {
+                Change::Set { id, name, old, new } => {
                     if let Some(node) = self.nodes.get_mut(&id) {
+                        self.size += old.as_ref().map_or(0, Value::size);
+                        self.size -= new.as_ref().map_or(0, Value::size);
                         match old {
                             Some(value) => _ = node.properties.insert(name, value),
                             None => _ = node.properties.remove(&name),
@@ -298,23 +308,42 @@ impl Tree {
         std::mem::take(&mut self.changes)
     }
 
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
+    /// How many nodes are above one.
+    pub(crate) fn depth(&self, id: Id) -> usize {
+        std::iter::successors(self.up(id), |id| self.up(*id)).count()
+    }
+
+    /// How many are below each other, from this one down.
+    pub(crate) fn height(&self, id: Id) -> usize {
+        let below = self.down(id).iter().map(|d| self.height(*d));
+        1 + below.max().unwrap_or(0)
+    }
+
     /// Does it hold together? One read from a file may not.
-    pub(crate) fn sound(&self) -> bool {
+    pub(crate) fn sound(&mut self) -> bool {
+        let values = self.nodes.values().flat_map(|n| n.properties.values());
+        self.size = values.map(Value::size).sum();
+
         let Some(root) = self.root() else {
             return false;
         };
         let mut seen = 0;
-        let mut next = vec![(root, None)];
-        while let Some((id, up)) = next.pop() {
+        let mut next = vec![(root, None, 0)];
+        while let Some((id, up, depth)) = next.pop() {
             seen += 1;
             let Some(node) = self.nodes.get(&id) else {
                 return false;
             };
             // One that is reached twice, or by a ring, is counted too often.
-            if node.up != up || id.0 >= self.next || seen > self.nodes.len() {
+            let whole = node.up == up && id.0 < self.next && seen <= self.nodes.len();
+            if !whole || depth > DEEPEST {
                 return false;
             }
-            next.extend(node.down.iter().map(|d| (*d, Some(id))));
+            next.extend(node.down.iter().map(|d| (*d, Some(id), depth + 1)));
         }
         seen == self.nodes.len()
     }
@@ -391,7 +420,7 @@ mod tests {
         assert_eq!(tree, other);
         for (from, to) in [("\"up\":0", "\"up\":1"), ("[1]", "[1,1]"), ("[1]", "[7]")] {
             assert!(text.contains(from));
-            let broken: Tree = serde_json::from_str(&text.replace(from, to)).unwrap();
+            let mut broken: Tree = serde_json::from_str(&text.replace(from, to)).unwrap();
             assert!(!broken.sound(), "{from} as {to}");
         }
     }
