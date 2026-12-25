@@ -129,14 +129,12 @@ wishes on (`app/src/outside.rs`, `app/src/talk.rs`), and works the same without 
 ```toml
 most = 300                       # answers in one run, so that nothing gets expensive unseen
 
-[say]
-with = "soniox"                  # or "command", with run = ["espeak-ng", "--stdout", "-v", "{language}"]
-key = "$SONIOX_KEY"              # from the environment, or the key itself
+[say]                            # Soniox, with the key in SONIOX_API_KEY
+voice = "Adrian"
+language = "en"                  # if the app says none
 
-[hear]
-with = "soniox"                  # or "command", with run = ["whisper-cli", "-nt", "-np", "-m", "model.bin", "-f", "{file}"]
-key = "$SONIOX_KEY"
-languages = ["fi", "en"]
+[hear]                           # Soniox too
+languages = ["fi", "en"]         # those that are likely
 
 [ask]                            # Claude. Without a key: `ant auth login`, or ANTHROPIC_API_KEY
 model = "claude-opus-5-5"
@@ -147,6 +145,10 @@ address = "wss://livekit.example.org"
 key = "$LIVEKIT_KEY"
 secret = "$LIVEKIT_SECRET"
 ```
+
+Speech needs no file: `SONIOX_API_KEY` in the environment is enough. It uses Soniox's servers in the
+EU, so the key must be of a project there. For one in the US, set `address` in both parts:
+`https://tts-rt.soniox.com/tts` and `wss://stt-rt.soniox.com/transcribe-websocket`.
 
 `just play app/tests/apps/guide --allow speech --allow mind` talks to the guide robot, and
 `atom-host FOLDER 0.0.0.0:7777 --allow voice` (in `services/`) is a host without a window. No app

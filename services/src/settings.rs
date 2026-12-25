@@ -23,7 +23,10 @@ fn most() -> u32 {
     300
 }
 
-/// Text to speech.
+/// Where the key of Soniox is, if the file doesn't say it.
+const KEY: &str = "SONIOX_API_KEY";
+
+/// Text to speech: Soniox, unless the file says something else.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "with", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Say {
@@ -32,7 +35,7 @@ pub enum Say {
     Command(command::Say),
 }
 
-/// Speech to text.
+/// Speech to text: Soniox, unless the file says something else.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "with", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Hear {
@@ -92,31 +95,53 @@ impl std::fmt::Debug for Secret {
 }
 
 impl Settings {
+    /// With what a file says.
     pub fn read(text: &str) -> Result<Self, String> {
-        let all: Self = toml::from_str(text).map_err(|e| e.message().to_owned())?;
+        Self::with(text, false)
+    }
+
+    /// `speech` is whether there is speech too if the text says nothing of it.
+    fn with(text: &str, speech: bool) -> Result<Self, String> {
+        let told = |e: toml::de::Error| e.message().to_owned();
+        let mut all: toml::Table = toml::from_str(text).map_err(told)?;
+        for name in ["say", "hear"] {
+            if speech {
+                all.entry(name).or_insert_with(|| toml::Table::new().into());
+            }
+            let Some(own) = all.get_mut(name).and_then(toml::Value::as_table_mut) else {
+                continue;
+            };
+            let with = own.entry("with").or_insert_with(|| "soniox".into());
+            if with.as_str() == Some("soniox") {
+                own.entry("key").or_insert_with(|| format!("${KEY}").into());
+            }
+        }
+        let all: Self = all.try_into().map_err(told)?;
         if let Some(ask) = &all.ask {
             crate::mind::effort(&ask.effort)?;
         }
         Ok(all)
     }
 
-    /// From a file, or from the usual one if there is one.
+    /// From a file, or from the usual one if there is one. With a key of Soniox in the environment,
+    /// there is speech without any file.
     pub fn load(file: Option<&Path>) -> Result<Self, String> {
         let usual = || -> Option<PathBuf> {
             let folder = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
             let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"));
             Some(folder.or_else(home)?.join("atom/host.toml"))
         };
+        let speech = std::env::var(KEY).is_ok_and(|key| !key.is_empty());
         let path = match file {
             Some(file) => file.to_owned(),
             None => match usual().filter(|f| f.exists()) {
                 Some(file) => file,
-                None => return Ok(Self::default()),
+                None => return Self::with("", speech),
             },
         };
         let named = |e: String| format!("{}: {e}", path.display());
         let text = std::fs::read_to_string(&path).map_err(|e| named(e.to_string()))?;
-        Self::read(&text).map_err(named)
+        Self::with(&text, speech).map_err(named)
     }
 }
 
@@ -151,5 +176,30 @@ impl Hear {
             Self::Soniox(own) => own.hear(&wav).await,
             Self::Command(own) => own.hear(wav).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soniox_speaks_and_hears_if_nothing_else_is_said() {
+        let own = "[say]\nkey = \"k\"\n[hear]\nkey = \"k\"\nlanguages = [\"fi\"]";
+        let all = Settings::read(own).unwrap();
+        assert!(matches!(all.say, Some(Say::Soniox(_))));
+        assert!(matches!(all.hear, Some(Hear::Soniox(_))));
+
+        // A file that says nothing of speech, with a key in the environment and without.
+        assert!(Settings::read("most = 5").unwrap().say.is_none());
+        match (std::env::var(KEY), Settings::with("most = 5", true)) {
+            (Ok(_), all) => assert!(matches!(all.unwrap().hear, Some(Hear::Soniox(_)))),
+            (Err(_), all) => assert_eq!(all.unwrap_err(), "SONIOX_API_KEY is not set"),
+        }
+
+        // Something else is left as it is.
+        let other = "[say]\nwith = \"command\"\nrun = [\"cat\"]";
+        let all = Settings::read(other).unwrap();
+        assert!(matches!(all.say, Some(Say::Command(_))));
     }
 }
