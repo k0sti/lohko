@@ -35,5 +35,14 @@ export on_lift = |me, msg|
 export on_hole = |me, msg|
   me.dig {box: (2, 0.5, 2), at: (0, 0, 0)}
 
+export on_night = |me, msg|
+  sun = me.find 'sun'
+  day = not sun.get 'node.shown'
+  sun.set 'node.shown', day
+  me.find('moon').set 'node.shown', not day
+  sky = me.find 'sky'
+  sky.set 'sky.colour', if day then '#b3c9e0' else '#0d1424'
+  sky.set 'sky.strength', if day then 1 else 0.3
+
 export on_bumped = |me, msg| me.add 'hits', 1
 export on_splash = |me, msg| me.add 'wet', msg.by

@@ -4,11 +4,12 @@
 use std::cell::RefCell;
 
 use bytemuck::Zeroable;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use glow::HasContext;
 
 use crate::{
     draw::{ChunkBuffers, Drawn, Program, vertex_array},
+    light::{self, Ball, Lit},
     mesh::{Instance, Plant, Vertex},
 };
 
@@ -80,6 +81,7 @@ impl Plants {
         space: (f64, bool),
         holes: &[f32],
         chunks: &[(&ChunkBuffers, Vec3)],
+        lit: &Lit,
     ) -> Drawn {
         let models = self.ranges.len();
         let known = |plant: &&Plant| (plant.model as usize) < models;
@@ -115,7 +117,7 @@ impl Plants {
         }
         // SAFETY: the instance ranges lie within the uploaded data.
         unsafe {
-            self.program.start(gl, matrix, Some(space));
+            self.program.start(gl, matrix, Some(space), lit);
             gl.uniform_4_f32_slice(self.program.holes.as_ref(), holes);
             // Leaves and blades show both sides.
             gl.disable(glow::CULL_FACE);
@@ -187,12 +189,17 @@ pub struct Loose {
 /// Draws all things of a model at once.
 pub(crate) struct Things {
     program: Program,
+    /// Draws them as what throws shadows.
+    casts: Program,
     array: glow::VertexArray,
     models: [glow::Buffer; 2],
     instances: glow::Buffer,
     ranges: Vec<(u32, u32)>,
     /// How many of each model, one after another in `instances`.
     counts: Vec<usize>,
+    /// Around each model, and around each thing.
+    models_in: Vec<Ball>,
+    things_in: Vec<Ball>,
 }
 
 /// Of a middle, a turn, a size and how dark it is.
@@ -201,7 +208,8 @@ const NUMBERS: usize = 11;
 impl Things {
     pub unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
         unsafe {
-            let program = Program::new(gl, header)?;
+            let program = Program::new(gl, &format!("{header}#define THINGS\n#define SHADOWS\n"))?;
+            let casts = Program::new(gl, &format!("{header}#define THINGS\n#define CASTS\n"))?;
             let (array, vertices) = vertex_array(gl)?;
             let indices = gl.create_buffer()?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
@@ -212,6 +220,9 @@ impl Things {
             gl.bind_vertex_array(None);
             Ok(Self {
                 program,
+                casts,
+                models_in: Vec::new(),
+                things_in: Vec::new(),
                 array,
                 models: [vertices, indices],
                 instances: gl.create_buffer()?,
@@ -223,11 +234,22 @@ impl Things {
 
     pub unsafe fn upload(&mut self, gl: &glow::Context, library: Library) {
         unsafe { upload(gl, self.array, self.models, &library) };
+        let of = |&(first, count): &(u32, u32)| {
+            let own = &library.indices[first as usize..][..count as usize];
+            light::ball(own.iter().map(|i| library.vertices[*i as usize].position))
+        };
+        self.models_in = library.ranges.iter().map(of).collect();
         self.ranges = library.ranges;
+    }
+
+    /// How far around all of them reach, from the place that they are around.
+    pub fn balls(&self) -> impl Iterator<Item = Ball> {
+        self.things_in.iter().copied()
     }
 
     pub unsafe fn place(&mut self, gl: &glow::Context, things: &[Loose]) {
         self.counts = vec![0; self.ranges.len()];
+        self.things_in.clear();
         let mut numbers: Vec<[f32; NUMBERS]> = Vec::with_capacity(things.len());
         for (model, count) in self.counts.iter_mut().enumerate() {
             for thing in things.iter().filter(|t| t.model == model) {
@@ -235,6 +257,11 @@ impl Things {
                 let [u, v, t] = thing.size;
                 numbers.push([a, b, c, x, y, z, w, u, v, t, thing.dark]);
                 *count += 1;
+                let (middle, reach) = self.models_in[model];
+                let size = Vec3::from(thing.size);
+                let at = Quat::from_array(thing.turn) * (middle * size);
+                let reach = reach * size.abs().max_element();
+                self.things_in.push((Vec3::from(thing.middle) + at, reach));
             }
         }
         if numbers.is_empty() {
@@ -252,21 +279,28 @@ impl Things {
         self.counts.iter().all(|c| *c == 0)
     }
 
-    /// Draw them all, around a place, in a root of a size. Gives the number of triangles.
+    /// Draw them all, around a place, in a root of a size, or without one as what throws shadows.
+    /// Gives the number of triangles.
     pub unsafe fn draw(
         &self,
         gl: &glow::Context,
         matrix: Mat4,
-        space: (f64, bool),
+        space: Option<(f64, bool)>,
         around: Vec3,
+        lit: &Lit,
     ) -> usize {
+        let program = if space.is_some() {
+            &self.program
+        } else {
+            &self.casts
+        };
         let stride = (NUMBERS * size_of::<f32>()) as i32;
         let (mut first_thing, mut triangles) = (0, 0);
         // SAFETY: the instance ranges lie within the uploaded data.
         unsafe {
-            self.program.start(gl, matrix, Some(space));
+            program.start(gl, matrix, space, lit);
             let [x, y, z] = around.to_array();
-            gl.uniform_4_f32(self.program.placement.as_ref(), x, y, z, 1.0);
+            gl.uniform_4_f32(program.placement.as_ref(), x, y, z, 1.0);
             gl.enable(glow::CULL_FACE);
             gl.bind_vertex_array(Some(self.array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.instances));

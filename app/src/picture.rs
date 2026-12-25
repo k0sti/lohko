@@ -341,6 +341,7 @@ impl Picture {
             }
         });
         self.renderer.set_loose(&loose.collect::<Vec<_>>(), middle);
+        self.renderer.set_sky(app.sky(between));
         let away = reach * f64::from(look.far);
         let (s, c) = f64::from(look.yaw).sin_cos();
         let (u, d) = f64::from(look.pitch).sin_cos();

@@ -6,6 +6,7 @@ use glam::{DVec3, Mat4, Vec3, Vec4};
 use glow::HasContext;
 
 use crate::{
+    light::{self, Ball, LIGHTS, Lit, RINGS, SHADED, Shadows, Sky},
     mesh::{Mesh, Plant, Vertex, lod_color},
     models::{Library, Loose, Plants, Things},
     patch::{self, CHUNK_CELLS, Patch, STEPS},
@@ -19,7 +20,6 @@ const FAR: f32 = 1e7;
 /// Roots up to this many metres get ordinary depth, which is exact within large
 /// triangles too.
 pub const EXACT: f64 = 1024.0;
-const SKY: [f32; 3] = [0.70, 0.79, 0.88];
 
 const VERTEX: &str = "
 #ifdef PATCHES
@@ -130,6 +130,19 @@ uniform vec4 placement; // origin and scale
 uniform vec4 tint; // colour and strength
 uniform vec4 fog; // colour and density
 uniform float log_depth; // 0 for ordinary depth
+uniform vec3 above; // the light from all around, on what looks up
+uniform vec3 below;
+uniform vec3 light_from[LIGHTS];
+uniform vec3 light_colour[LIGHTS];
+uniform int lights;
+uniform int shaded; // the first ones, with shadows
+#ifdef SHADOWS
+out vec3 v_shine; // all light that no shadow takes away
+out vec2 v_sun; // how much of each light with shadows falls on it
+out vec3 v_place;
+out vec3 v_normal;
+out float v_haze;
+#endif
 out vec4 v_color;
 out vec2 v_edge; // whole on the edges of cells
 // Patches and meshes share edges.
@@ -166,18 +179,72 @@ void main() {
     if (log_depth > 0.0) {
         gl_Position.z = (log2(max(1e-6, 1.0 + gl_Position.w)) * log_depth - 1.0) * gl_Position.w;
     }
-    float sun = max(dot(n, normalize(vec3(0.5, 0.8, 0.3))), 0.0);
-    float light = dot(n, n) < 0.01 ? 1.0 : 0.42 + 0.12 * n.y + 0.55 * sun;
+#ifdef CASTS
+    // What is before the picture of the light still throws its shadow into it.
+    gl_Position.z = max(gl_Position.z, -gl_Position.w);
+    return;
+#endif
+    bool glows = dot(n, n) < 0.01;
+    vec3 shine = glows ? vec3(1.0) : mix(below, above, 0.5 + 0.5 * n.y);
+    vec2 sun = vec2(0.0);
+    for (int i = 0; i < lights; i++) {
+        float falls = glows ? 0.0 : max(dot(n, light_from[i]), 0.0);
+        if (i < shaded) sun[i] = falls;
+        else shine += light_colour[i] * falls;
+    }
     float haze = 1.0 - exp(-gl_Position.w * fog.w);
-    v_color.rgb = mix(mix(base, tint.rgb, tint.w) * light, fog.rgb, haze);
+    base = mix(base, tint.rgb, tint.w);
+#ifdef SHADOWS
+    v_color.rgb = base;
+    v_shine = shine;
+    v_sun = sun;
+    v_place = world;
+    v_normal = n;
+    v_haze = haze;
+#else
+    v_color.rgb = mix(base * shine, fog.rgb, haze);
+#endif
 }";
 
 const FRAGMENT: &str = "
+#ifdef CASTS
+void main() {}
+#else
 in vec4 v_color;
 in vec2 v_edge;
 uniform float edges; // 0 hides them
 uniform vec4 holes[HOLES]; // place and radius in pixels, and how far away they end
 out vec4 fragment;
+#ifdef SHADOWS
+in vec3 v_shine;
+in vec2 v_sun;
+in vec3 v_place;
+in vec3 v_normal;
+in float v_haze;
+uniform vec4 fog;
+uniform vec3 light_colour[LIGHTS];
+uniform int shaded;
+uniform mat4 rings[SHADED * RINGS];
+uniform float pixels[SHADED * RINGS]; // how wide they are, in metres
+uniform sampler2DArrayShadow shadows;
+// How much of a light comes here: 0 is in shadow.
+float comes(int light) {
+    for (int i = light * RINGS; i < light * RINGS + RINGS; i++) {
+        // A little off the surface, or it would shade itself.
+        vec3 at = (rings[i] * vec4(v_place + v_normal * pixels[i] * 1.5, 1.0)).xyz;
+        if (max(max(abs(at.x), abs(at.y)), abs(at.z)) > 0.995) continue;
+        at = at * 0.5 + 0.5;
+        float wide = 0.75 / float(textureSize(shadows, 0).x);
+        float sum = 0.0;
+        for (int k = 0; k < 4; k++) {
+            vec2 by = vec2((k & 1) * 2 - 1, (k & 2) - 1) * wide;
+            sum += texture(shadows, vec4(at.xy + by, float(i), at.z));
+        }
+        return sum / 4.0;
+    }
+    return 1.0;
+}
+#endif
 void main() {
     for (int i = 0; i < HOLES; i++) {
         bool near = 1.0 / gl_FragCoord.w < holes[i].w;
@@ -188,8 +255,17 @@ void main() {
     vec2 away = (0.5 - abs(fract(v_edge) - 0.5)) / pixel;
     float line = 1.0 - smoothstep(0.5, 1.5, min(away.x, away.y));
     float seen = 1.0 - smoothstep(0.15, 0.4, max(pixel.x, pixel.y));
-    fragment = vec4(v_color.rgb * (1.0 - 0.6 * line * seen * edges), v_color.a);
-}";
+    vec3 color = v_color.rgb;
+#ifdef SHADOWS
+    vec3 shine = v_shine;
+    for (int i = 0; i < shaded; i++) {
+        if (v_sun[i] > 0.0) shine += light_colour[i] * v_sun[i] * comes(i);
+    }
+    color = mix(color * shine, fog.rgb, v_haze);
+#endif
+    fragment = vec4(color * (1.0 - 0.6 * line * seen * edges), v_color.a);
+}
+#endif";
 
 pub(crate) struct Program {
     program: glow::Program,
@@ -204,18 +280,25 @@ pub(crate) struct Program {
     smoothness: Option<glow::UniformLocation>,
     shift: Option<glow::UniformLocation>,
     clear: Option<glow::UniformLocation>,
+    /// Of the light, from above and below, of where lights are, their colours and numbers.
+    light: [Option<glow::UniformLocation>; 6],
+    /// Of the shadows: matrices, how wide pixels are, and the pictures.
+    shadows: [Option<glow::UniformLocation>; 3],
 }
 
 impl Program {
     pub(crate) unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
         unsafe {
             let program = gl.create_program()?;
+            let numbers = format!(
+                "#define HOLES {HOLES}\n#define LIGHTS {LIGHTS}\n#define SHADED {SHADED}\n#define RINGS {RINGS}\n"
+            );
             for (kind, source) in [
                 (glow::VERTEX_SHADER, VERTEX),
                 (glow::FRAGMENT_SHADER, FRAGMENT),
             ] {
                 let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, &format!("{header}#define HOLES {HOLES}\n{source}"));
+                gl.shader_source(shader, &format!("{header}{numbers}{source}"));
                 gl.compile_shader(shader);
                 if !gl.get_shader_compile_status(shader) {
                     return Err(gl.get_shader_info_log(shader));
@@ -239,6 +322,16 @@ impl Program {
                 smoothness: uniform("smoothness"),
                 shift: uniform("shift"),
                 clear: uniform("clear"),
+                light: [
+                    "above",
+                    "below",
+                    "light_from",
+                    "light_colour",
+                    "lights",
+                    "shaded",
+                ]
+                .map(uniform),
+                shadows: ["rings", "pixels", "shadows"].map(uniform),
                 program,
             })
         }
@@ -250,8 +343,13 @@ impl Program {
         gl: &glow::Context,
         matrix: Mat4,
         space: Option<(f64, bool)>,
+        lit: &Lit,
     ) {
-        let haze = space.map_or(0.0, |(_, haze)| haze as u8 as f32 / HAZE);
+        let haze = match space {
+            Some((_, true)) => 1.0 / HAZE,
+            _ if lit.fog > 0.0 => 1.0 / lit.fog,
+            _ => 0.0,
+        };
         let log_depth = match space {
             Some((size, _)) if size > EXACT => 2.0 / (1.0 + FAR).log2(),
             _ => 0.0,
@@ -262,7 +360,34 @@ impl Program {
             gl.uniform_4_f32(self.tint.as_ref(), 0.0, 0.0, 0.0, 0.0);
             gl.uniform_1_f32(self.log_depth.as_ref(), log_depth);
             gl.uniform_4_f32_slice(self.holes.as_ref(), &[0.0; 4 * HOLES]);
-            gl.uniform_4_f32(self.fog.as_ref(), SKY[0], SKY[1], SKY[2], haze);
+            let [r, g, b] = lit.colour.to_array();
+            gl.uniform_4_f32(self.fog.as_ref(), r, g, b, haze);
+            let [above, below, from, colours, lights, shaded] =
+                self.light.each_ref().map(Option::as_ref);
+            gl.uniform_3_f32_slice(above, &lit.above.to_array());
+            gl.uniform_3_f32_slice(below, &lit.below.to_array());
+            gl.uniform_3_f32_slice(from, lit.from.as_flattened());
+            gl.uniform_3_f32_slice(colours, lit.colours.as_flattened());
+            gl.uniform_1_i32(lights, lit.lights);
+            let [rings, pixels, shadows] = self.shadows.each_ref().map(Option::as_ref);
+            // Without shadows, all lights are plain ones.
+            let shades = if shadows.is_some() {
+                lit.rings.len() / RINGS
+            } else {
+                0
+            };
+            gl.uniform_1_i32(shaded, shades as i32);
+            gl.uniform_1_i32(shadows, 1);
+            if shades > 0 {
+                let all: Vec<f32> = lit
+                    .rings
+                    .iter()
+                    .flat_map(|r| r.matrix.to_cols_array())
+                    .collect();
+                gl.uniform_matrix_4_f32_slice(rings, false, &all);
+                let all: Vec<f32> = lit.rings.iter().map(|r| r.pixel).collect();
+                gl.uniform_1_f32_slice(pixels, &all);
+            }
         }
     }
 }
@@ -313,6 +438,13 @@ pub struct Renderer {
     triangles_loose: (glow::VertexArray, glow::Buffer),
     loose_count: i32,
     triangles_around: DVec3,
+    /// Draws those as what throws shadows.
+    casts: Program,
+    loose_ball: Ball,
+    sky: Sky,
+    /// How many pictures of shadows are wanted, and those, unless the machine can't have them.
+    layers: i32,
+    shadows: Option<Shadows>,
     offscreen: Option<Offscreen>,
 }
 
@@ -419,14 +551,15 @@ impl Renderer {
     /// The context must be current, now and in every later call.
     pub fn new(gl: glow::Context) -> Result<Self, String> {
         let header = if gl.version().is_embedded {
-            "#version 300 es\nprecision highp float;\n"
+            "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2DArrayShadow;\n"
         } else {
             "#version 330 core\n"
         };
         // SAFETY: plain GL calls on a current context; buffers match the
         // attribute layout of `Vertex`.
         unsafe {
-            let program = Program::new(&gl, header)?;
+            let program = Program::new(&gl, &format!("{header}#define SHADOWS\n"))?;
+            let casts = Program::new(&gl, &format!("{header}#define CASTS\n"))?;
             let patches = Program::new(
                 &gl,
                 &format!(
@@ -438,7 +571,7 @@ impl Renderer {
             let indices = gl.create_buffer()?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
             let lines = vertex_array(&gl)?;
-            let things = Things::new(&gl, &format!("{header}#define THINGS\n"))?;
+            let things = Things::new(&gl, header)?;
             let triangles_loose = vertex_array(&gl)?;
             gl.bind_vertex_array(None);
             Ok(Self {
@@ -457,6 +590,11 @@ impl Renderer {
                 triangles_loose,
                 loose_count: 0,
                 triangles_around: DVec3::ZERO,
+                casts,
+                loose_ball: (Vec3::ZERO, 0.0),
+                sky: Sky::default(),
+                layers: 0,
+                shadows: None,
                 offscreen: None,
             })
         }
@@ -467,6 +605,26 @@ impl Renderer {
         unsafe {
             let get = |name| self.gl.get_parameter_string(name);
             format!("{} | {}", get(glow::RENDERER), get(glow::VERSION))
+        }
+    }
+
+    /// The light from now on. Things and loose triangles throw shadows and are in them. Chunks and
+    /// plants only get the light.
+    pub fn set_sky(&mut self, sky: Sky) {
+        let layers = Shadows::layers(&sky);
+        self.sky = sky;
+        if self.layers == layers {
+            return;
+        }
+        self.layers = layers;
+        // SAFETY: the context is current, and the old ones are no longer used.
+        unsafe {
+            if let Some(old) = self.shadows.take() {
+                old.free(&self.gl);
+            }
+            if layers > 0 {
+                self.shadows = Shadows::new(&self.gl, layers).ok();
+            }
         }
     }
 
@@ -531,6 +689,7 @@ impl Renderer {
             return;
         }
         self.loose_count = triangles.len() as i32;
+        self.loose_ball = light::ball(triangles.iter().map(|v| v.position));
         let gl = &self.gl;
         // SAFETY: the slice outlives the call, which copies it.
         unsafe {
@@ -540,27 +699,28 @@ impl Renderer {
         }
     }
 
-    /// Draw to the bound framebuffer. Uncovered pixels get `alpha`.
+    /// Draw to the bound framebuffer. Uncovered pixels get `alpha`. With shadows it is the window's
+    /// own that is drawn to.
     pub fn draw(&self, pass: &Pass, (width, height): (i32, i32), alpha: f32) -> Drawn {
         self.draw_at(pass, [0, 0, width, height], alpha)
     }
 
     /// In a part of the picture: its left and lower side, width and height.
     pub fn draw_at(&self, pass: &Pass, part: [i32; 4], alpha: f32) -> Drawn {
+        self.draw_to(None, pass, part, alpha)
+    }
+
+    fn draw_to(
+        &self,
+        target: Option<glow::Framebuffer>,
+        pass: &Pass,
+        part: [i32; 4],
+        alpha: f32,
+    ) -> Drawn {
         let gl = &self.gl;
         let [left, low, width, height] = part;
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            gl.viewport(left, low, width, height);
-            gl.enable(glow::SCISSOR_TEST);
-            gl.scissor(left, low, width, height);
-            gl.clear_color(SKY[0], SKY[1], SKY[2], alpha);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
-            // The debug panel leaves it on.
-            gl.disable(glow::BLEND);
-            gl.enable(glow::DEPTH_TEST);
-            gl.depth_func(glow::LEQUAL);
-            gl.enable(glow::CULL_FACE);
             let matrix = match &pass.chunks {
                 Some(chunks) => {
                     let offset = chunk_base(chunks.eye) - chunks.eye;
@@ -568,12 +728,24 @@ impl Renderer {
                 }
                 None => pass.view_projection,
             };
+            let lit = self.shade(matrix, pass.chunks.as_ref(), target);
+            gl.viewport(left, low, width, height);
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(left, low, width, height);
+            let [r, g, b] = lit.colour.to_array();
+            gl.clear_color(r, g, b, alpha);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            // The debug panel leaves it on.
+            gl.disable(glow::BLEND);
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
+            gl.enable(glow::CULL_FACE);
             let space = pass.chunks.as_ref().map(|c| (c.size, c.haze));
-            self.program.start(gl, matrix, space);
+            self.program.start(gl, matrix, space, &lit);
 
             let mut drawn = Drawn::default();
             if let Some(chunks) = &pass.chunks {
-                drawn = self.draw_chunks(matrix, chunks, holes(chunks, matrix, part));
+                drawn = self.draw_chunks(matrix, chunks, holes(chunks, matrix, part), &lit);
             } else {
                 gl.uniform_4_f32(self.program.placement.as_ref(), 0.0, 0.0, 0.0, 1.0);
                 gl.bind_vertex_array(Some(self.triangles.0));
@@ -590,7 +762,46 @@ impl Renderer {
         }
     }
 
-    unsafe fn draw_chunks(&self, matrix: Mat4, chunks: &Chunks, holes: Holes) -> Drawn {
+    /// Draws what throws shadows as the lights see it, and gives the light of a picture.
+    unsafe fn shade(
+        &self,
+        matrix: Mat4,
+        chunks: Option<&Chunks>,
+        target: Option<glow::Framebuffer>,
+    ) -> Lit {
+        let gl = &self.gl;
+        let shadows = self.shadows.as_ref().zip(chunks);
+        let Some((shadows, chunks)) = shadows else {
+            return Lit::new(&self.sky, |_| None);
+        };
+        let base = chunk_base(chunks.eye);
+        let things = (self.things_around - base).as_vec3();
+        let loose = (self.triangles_around - base).as_vec3();
+        let balls = self.things.balls().map(|(at, r)| (at + things, r));
+        let (at, reach) = self.loose_ball;
+        let triangles = (self.loose_count > 0).then_some((at + loose, reach));
+        let depths = light::depths(matrix, balls.chain(triangles));
+        let lit = Lit::new(&self.sky, |to| light::rings(matrix, depths?, to));
+        if lit.rings.is_empty() {
+            return lit;
+        }
+        // SAFETY: counts match the uploaded buffers.
+        unsafe {
+            shadows.draw(gl, &lit.rings, target, |matrix| {
+                self.things.draw(gl, matrix, None, things, &lit);
+                if self.loose_count > 0 {
+                    self.casts.start(gl, matrix, None, &lit);
+                    let [x, y, z] = loose.to_array();
+                    gl.uniform_4_f32(self.casts.placement.as_ref(), x, y, z, 1.0);
+                    gl.bind_vertex_array(Some(self.triangles_loose.0));
+                    gl.draw_arrays(glow::TRIANGLES, 0, self.loose_count);
+                }
+            });
+        }
+        lit
+    }
+
+    unsafe fn draw_chunks(&self, matrix: Mat4, chunks: &Chunks, holes: Holes, lit: &Lit) -> Drawn {
         let gl = &self.gl;
         let planes = side_planes(matrix);
         let base = chunk_base(chunks.eye);
@@ -631,7 +842,7 @@ impl Renderer {
         // SAFETY: counts match the uploaded buffers.
         unsafe {
             self.patches
-                .start(gl, matrix, Some((chunks.size, chunks.haze)));
+                .start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
             gl.uniform_4_f32_slice(self.patches.holes.as_ref(), &holes);
             let shown = |on: bool| if on { 1.0 } else { 0.0 };
             gl.uniform_1_f32(self.patches.edges.as_ref(), shown(chunks.edges));
@@ -683,8 +894,14 @@ impl Renderer {
         }
         if chunks.plants {
             let plants = unsafe {
-                self.plants
-                    .draw(gl, matrix, (chunks.size, chunks.haze), &holes, &visible)
+                self.plants.draw(
+                    gl,
+                    matrix,
+                    (chunks.size, chunks.haze),
+                    &holes,
+                    &visible,
+                    lit,
+                )
             };
             drawn.triangles += plants.triangles;
             drawn.plants = plants.plants;
@@ -693,14 +910,14 @@ impl Renderer {
             let around = (self.things_around - base).as_vec3();
             // SAFETY: the context is current.
             let space = (chunks.size, chunks.haze);
-            drawn.triangles += unsafe { self.things.draw(gl, matrix, space, around) };
+            drawn.triangles += unsafe { self.things.draw(gl, matrix, Some(space), around, lit) };
         }
         if self.loose_count > 0 {
             let [x, y, z] = (self.triangles_around - base).as_vec3().to_array();
             // SAFETY: the count matches the uploaded buffer.
             unsafe {
                 self.program
-                    .start(gl, matrix, Some((chunks.size, chunks.haze)));
+                    .start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
                 gl.uniform_4_f32(self.program.placement.as_ref(), x, y, z, 1.0);
                 gl.enable(glow::CULL_FACE);
                 gl.bind_vertex_array(Some(self.triangles_loose.0));
@@ -722,7 +939,7 @@ impl Renderer {
         // SAFETY: counts match the uploaded buffers.
         unsafe {
             self.patches
-                .start(gl, matrix, Some((chunks.size, chunks.haze)));
+                .start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
             gl.uniform_4_f32_slice(self.patches.holes.as_ref(), &holes);
             gl.uniform_1_i32(self.patches.clear.as_ref(), 1);
             gl.uniform_3_i32(self.patches.shift.as_ref(), 0, 0, 0);
@@ -775,7 +992,8 @@ impl Renderer {
         let drawn = unsafe {
             self.gl
                 .bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
-            let drawn = self.draw(pass, target.size, 0.0);
+            let part = [0, 0, target.size.0, target.size.1];
+            let drawn = self.draw_to(Some(target.framebuffer), pass, part, 0.0);
             self.gl.read_pixels(
                 0,
                 0,

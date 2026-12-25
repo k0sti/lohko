@@ -137,8 +137,8 @@ function run() {
   timer = 0;
   let changed = false;
   const now = performance.now();
-  // A page that was hidden for long doesn't try to catch up.
-  if (now - next > 250) next = now;
+  // A page that was hidden for long, or draws slowly, doesn't try to catch up with all of it.
+  next = Math.max(next, now - 250);
   try {
     for (; next <= now && app.awake(); next += STEP) changed = app.step() || changed;
   } catch (error) {

@@ -1,7 +1,7 @@
 //! The properties that the engine knows. A component is a group of them: `node.place` is one of
 //! `node`. All other properties belong to the app.
 
-use crate::value::Value;
+use crate::{package::colour_of, value::Value};
 
 pub(crate) enum Holds {
     Flag,
@@ -12,6 +12,8 @@ pub(crate) enum Holds {
     Whole,
     /// One of these.
     One(&'static [&'static str]),
+    /// As #rrggbb.
+    Colour,
     /// A node, or the name of one.
     Other,
     /// One, two or three numbers, each more than 0.
@@ -56,7 +58,7 @@ const fn plain(name: &'static str, holds: Holds) -> Property {
 
 const FAR: f64 = 1e9;
 
-static KNOWN: [Property; 46] = [
+static KNOWN: [Property; 54] = [
     property("node.name", Holds::Text, || Some("".into())),
     property("node.place", Holds::Three, || Some([0.0; 3].into())),
     property("node.turn", Holds::Three, || Some([0.0; 3].into())),
@@ -144,12 +146,24 @@ static KNOWN: [Property; 46] = [
     plain("area.wind", Holds::Three),
     // Kilograms in a cubic metre: 1000 is water.
     plain("area.liquid", Holds::Number(0.0, 1e5)),
+    // Shines on everything, the way that its node looks.
+    plain("light.form", Holds::One(&["sun"])),
+    property("light.colour", Holds::Colour, || Some("#ffffff".into())),
+    property("light.strength", Holds::Number(0.0, 10.0), || {
+        Some(1.into())
+    }),
+    property("light.shadows", Holds::Flag, || Some(true.into())),
+    // What is behind all else, the light from all around, and how far one sees in fog.
+    property("sky.colour", Holds::Colour, || Some("#b3c9e0".into())),
+    property("sky.light", Holds::Colour, || Some("#ffffff".into())),
+    property("sky.strength", Holds::Number(0.0, 10.0), || Some(1.into())),
+    property("sky.fog", Holds::Number(0.0, FAR), || Some(0.into())),
 ];
 
 /// Those of the specification that nothing acts on yet. An app that needs one can't work.
-const LATER: [&str; 20] = [
-    "bar", "box", "button", "camera", "ear", "field", "follow", "group", "light", "list", "path",
-    "picture", "reach", "scroll", "sky", "sound", "terrain", "text", "view", "car",
+const LATER: [&str; 18] = [
+    "bar", "box", "button", "camera", "ear", "field", "follow", "group", "list", "path", "picture",
+    "reach", "scroll", "sound", "terrain", "text", "view", "car",
 ];
 
 pub(crate) enum Owner {
@@ -162,7 +176,7 @@ pub(crate) fn is_component(name: &str) -> bool {
 }
 
 pub(crate) fn no_component(name: &str) -> String {
-    if LATER.contains(&name) || name.starts_with("cells.") {
+    if LATER.contains(&name) || name.starts_with("cells.") || name.starts_with("light.") {
         format!("`{name}` is not built yet in this version of the engine")
     } else {
         format!("there is no component `{name}`")
@@ -176,7 +190,7 @@ pub(crate) fn owner(name: &str) -> Result<Owner, String> {
         return Ok(Owner::Engine(property));
     }
     match name.split_once('.') {
-        Some(("cells", "smoothing")) => Err(no_component(name)),
+        Some(("cells", "smoothing") | ("light", "reach" | "cone")) => Err(no_component(name)),
         Some((component, _)) if is_component(component) => {
             Err(format!("there is no property `{name}`"))
         }
@@ -184,6 +198,11 @@ pub(crate) fn owner(name: &str) -> Result<Owner, String> {
         _ if name.is_empty() => Err("a property needs a name".into()),
         _ => Ok(Owner::App),
     }
+}
+
+/// What a property of the engine is when nobody has said.
+pub(crate) fn first(name: &str) -> Option<Value> {
+    KNOWN.iter().find(|p| p.name == name)?.first()
 }
 
 impl Property {
@@ -206,6 +225,10 @@ impl Property {
                 let fits = value.text().is_some_and(|t| all.contains(&t));
                 (fits, all.join(", "))
             }
+            Holds::Colour => {
+                let fits = value.text().is_some_and(|t| colour_of(t).is_some());
+                (fits, "a colour as #rrggbb".into())
+            }
             Holds::Other => {
                 let fits = matches!(value, Value::Node(_) | Value::Text(_));
                 (fits, "a node or the name of one".into())
@@ -225,7 +248,7 @@ impl Property {
         }
         let got = match (value.number(), value.text(), &self.holds) {
             (Some(n), ..) => n.to_string(),
-            (None, Some(text), Holds::One(_)) => format!("`{text}`"),
+            (None, Some(text), Holds::One(_) | Holds::Colour) => format!("`{text}`"),
             _ => value.kind().into(),
         };
         Err(format!("`{}` is {expected}, not {got}", self.name))

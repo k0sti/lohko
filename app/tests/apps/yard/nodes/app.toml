@@ -77,3 +77,21 @@ node.place = [3.6, 2.2, 3.6]
 model.name = "ball"
 model.material = "stone"
 body.kind = "moving"
+
+# Light. A sun shines the way that its node looks, wherever that is.
+[child.sun]
+node.turn = [-42, 35, 0]
+light.form = "sun"
+light.colour = "#fff1d6"
+light.strength = 1.1
+
+[child.moon]
+node.turn = [-60, -130, 0]
+node.shown = false
+light.form = "sun"
+light.colour = "#a9c0ff"
+light.strength = 0.5
+
+[child.sky]
+sky.colour = "#b3c9e0"
+sky.light = "#e4eeff"

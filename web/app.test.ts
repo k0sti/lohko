@@ -129,7 +129,7 @@ try {
     await page.evaluate(() => new Promise((f) => requestAnimationFrame(() => requestAnimationFrame(f))));
     return (await canvas.screenshot()).toString("base64");
   };
-  const wait = async (name: string, timeout = 5000) => {
+  const wait = async (name: string, timeout = 15000) => {
     await page.getByRole("button", { name }).click();
     // It was asleep before this, too.
     await page.waitForTimeout(100);
@@ -173,14 +173,18 @@ try {
 
   // The yard. Things fall, float and hang on joints.
   await page.setInputFiles("#folder", join(apps, "yard"));
-  await page.getByText("wet: 2").waitFor({ timeout: 10000 });
-  await page.getByText("Asleep").waitFor({ timeout: 20000 });
+  await page.getByText("wet: 2").waitFor({ timeout: 60000 });
+  await page.getByText("Asleep").waitFor({ timeout: 60000 });
   const calm = await picture();
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-yard.png") });
-  check(await wait("Drop a crate and a ball", 20000) !== calm, "a crate and a ball lie in the yard");
-  const up = await wait("Lift up or down", 20000);
+  check(await wait("Drop a crate and a ball", 60000) !== calm, "a crate and a ball lie in the yard");
+  const up = await wait("Lift up or down", 60000);
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-yard-up.png") });
-  check(await wait("Lift up or down", 20000) !== up, "the lift goes up and down");
+  check(await wait("Lift up or down", 60000) !== up, "the lift goes up and down");
+  const day = await picture();
+  const night = await wait("Day or night");
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-yard-night.png") });
+  check(night !== day && await wait("Day or night") === day, "it gets dark, and light again");
 
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();

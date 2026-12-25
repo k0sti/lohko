@@ -17,3 +17,7 @@ keys = ["KeyL"]
 [hole]
 hint = "Take the floor under the crates away"
 keys = ["KeyH"]
+
+[night]
+hint = "Day or night"
+keys = ["KeyN"]

@@ -1,0 +1,138 @@
+//! What the specification promises of lights and the sky.
+
+use std::path::PathBuf;
+
+use atom_app::{App, Fault, Files, Package};
+use atom_render::light::{Light, Sky};
+use glam::Vec3;
+
+fn package(nodes: &str, script: &str) -> Result<Package, Vec<Fault>> {
+    let folder = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/yard"));
+    let mut files = Files::from_folder(&folder).unwrap();
+    let root = format!("[script]\nfile = \"scripts/app.koto\"\n{nodes}");
+    files.texts.insert("nodes/app.toml".into(), root);
+    files.texts.insert("scripts/app.koto".into(), script.into());
+    Package::load(files, vec![])
+}
+
+/// A world of these nodes, after its root did `script`.
+fn world(nodes: &str, script: &str) -> App {
+    let script = format!("export on_go = |me, msg|\n  {script}\n");
+    let package = package(nodes, &script).unwrap_or_else(|f| panic!("{f:?}"));
+    let mut app = App::start(package, 1).unwrap_or_else(|f| panic!("{f:?}"));
+    let root = app.tree().root().unwrap();
+    app.post(root, "go", []);
+    app.step();
+    assert_eq!(app.take_log(), Vec::<String>::new());
+    app
+}
+
+fn sky(nodes: &str) -> Sky {
+    world(nodes, "0").sky(0.0)
+}
+
+fn near(got: Vec3, wanted: [f32; 3]) {
+    assert!(got.distance(wanted.into()) < 1e-5, "{got}, not {wanted:?}");
+}
+
+const SUN: &str = "
+[child.sun]
+light.form = 'sun'
+";
+
+#[test]
+fn an_app_that_says_nothing_has_a_clear_day() {
+    let sky = sky("");
+    let plain = Sky::default();
+    assert_eq!((sky.colour, sky.above), (plain.colour, plain.above));
+    assert_eq!(sky.lights.len(), 1);
+    assert!(sky.lights[0].shadows);
+}
+
+#[test]
+fn a_sun_shines_the_way_its_node_looks() {
+    let ahead = sky(SUN);
+    near(ahead.lights[0].to, [0.0, 0.0, -1.0]);
+    near(ahead.lights[0].colour, [0.55; 3]);
+    assert!(ahead.lights[0].shadows);
+    let down = sky(&format!("{SUN}node.turn = [-90, 0, 0]"));
+    near(down.lights[0].to, [0.0, -1.0, 0.0]);
+    // Also when it is what holds it that turns.
+    let held = sky("
+[child.arm]
+node.turn = [0, 90, 0]
+[child.arm.child.sun]
+light.form = 'sun'
+light.colour = '#ff0000'
+light.strength = 2
+light.shadows = false
+");
+    let Light {
+        to,
+        colour,
+        shadows,
+    } = held.lights[0];
+    near(to, [-1.0, 0.0, 0.0]);
+    near(colour, [1.1, 0.0, 0.0]);
+    assert!(!shadows);
+}
+
+#[test]
+fn a_hidden_light_is_off() {
+    for nodes in [
+        format!("{SUN}node.shown = false"),
+        format!("{SUN}light.strength = 0"),
+        "[child.arm]\nnode.shown = false\n[child.arm.child.sun]\nlight.form = 'sun'".into(),
+    ] {
+        // It is dark then, and no other day comes in its place.
+        assert_eq!(sky(&nodes).lights, [], "{nodes}");
+    }
+}
+
+#[test]
+fn the_sky_gives_light_from_all_around() {
+    let sky = sky("
+[sky]
+colour = '#ff0000'
+light = '#0000ff'
+strength = 0.5
+fog = 80
+");
+    near(sky.colour, [1.0, 0.0, 0.0]);
+    near(sky.above, [0.0, 0.0, 0.27]);
+    near(sky.below, [0.0, 0.0, 0.15]);
+    assert_eq!(sky.fog, 80.0);
+    assert_eq!(sky.lights, []);
+}
+
+#[test]
+fn scripts_change_the_time_of_day() {
+    let script = "me.find('sun').set 'node.turn', [-90, 0, 0]\n  me.find('sun').set 'light.colour', '#00ff00'";
+    let app = world(SUN, script);
+    let light = app.sky(0.0).lights[0];
+    near(light.to, [0.0, -1.0, 0.0]);
+    near(light.colour, [0.0, 0.55, 0.0]);
+}
+
+#[test]
+fn faults_have_places() {
+    let faults = |nodes: &str| {
+        let made = package(nodes, "export on_go = |me, msg| 0\n");
+        let faults = made.err().unwrap_or_default();
+        faults.iter().map(|f| format!("{f}\n")).collect::<String>()
+    };
+    let all = faults(
+        "[light]\nform = 'lamp'\ncolour = 'red'\nstrength = 11\nreach = 5\n[sky]\nfog = -1\nsun = 1",
+    );
+    for (line, about) in [
+        (4, "sun"),
+        (5, "#rrggbb"),
+        (6, "10"),
+        (7, "light.reach"),
+        (9, "0"),
+        (10, "sky.sun"),
+    ] {
+        let told = |l: &str| l.contains(&format!("app.toml:{line}")) && l.contains(about);
+        assert!(all.lines().any(told), "{line} {about} in\n{all}");
+    }
+}

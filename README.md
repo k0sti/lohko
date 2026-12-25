@@ -37,7 +37,7 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 
 - `Package` is the app and its kits, read and checked. All faults come at once, with file
   and line. A component that is not built yet is a fault. Now there are `node`, `model`,
-  `script`, `cells`, `body`, `shape`, `joint`, `area` and `input.person`.
+  `script`, `cells`, `body`, `shape`, `joint`, `area`, `light`, `sky` and `input.person`.
 - `App` runs it. An actor handles one message at a time, whole or not at all, and changes
   only its own node and those below it. The order is fixed, time is counted in steps of
   1/60 s, and chance is saved, so every machine gives the same.
@@ -59,6 +59,11 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   `on_entered`, `on_left` and `on_broke` tell what happened. `app/src/physics.rs` makes all of
   it from the tree, with Rapier, and writes places and speeds back. `app/src/seams.rs` lets
   things slide over blocks without stumbling where two meet.
+- A node with `light` is a sun: it shines on everything, the way that the node looks, so turning
+  the node changes the time of day. `sky` has the colour behind all, the light from all around
+  and fog. Up to four lights count, and the first two with `light.shadows` throw shadows. An app
+  with neither has a clear day. `app/src/lights.rs` reads them, and `render/src/light.rs` draws
+  what each light sees in three rings, fine near the viewer and coarse far away.
 - `App::things` lists every stiff piece of the models with its place, and `Picture` draws
   them with `render/`.
 - `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists
@@ -67,7 +72,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
 `just web-app` serves a page that opens folders, and draws their models and their tree.
 There is no window for apps on the desktop yet. `app/tests/apps/turret` has a model with parts,
-`app/tests/apps/garden` has blocks and rules, and `app/tests/apps/yard` has bodies and joints.
+`app/tests/apps/garden` has blocks and rules, and `app/tests/apps/yard` has bodies, joints, a sun
+and a moon.
 
 ## Space
 
@@ -468,6 +474,9 @@ terrain has measured 80% slower then.
 - Changing what plants are grown from makes the whole world anew.
 - Rivers run at sea level only; valleys in higher land are dry. There are no
   lakes above the sea.
+- Only things and loose triangles throw shadows and are in them. Chunks of terrain and plants
+  get the light alone. Everything that throws shadows is drawn three times more for each light:
+  1,000 crates took 14 ms with one and 5.5 ms without, on a laptop without its own graphics card.
 - See-through materials that touch each other show no border between them.
 - In the small scenes, a moved camera rebuilds the whole mesh.
 - In the huge terrain and in worlds from files, faces of different sizes meet in T-junctions, which can

@@ -802,7 +802,7 @@ impl<'a> Reader<'a> {
 }
 
 /// As #rrggbb.
-fn colour_of(text: &str) -> Option<[u8; 3]> {
+pub(crate) fn colour_of(text: &str) -> Option<[u8; 3]> {
     let digits = text.strip_prefix('#')?;
     let fits = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
     let all = u32::from_str_radix(digits, 16).ok().filter(|_| fits)?;

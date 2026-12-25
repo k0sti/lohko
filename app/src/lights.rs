@@ -1,0 +1,91 @@
+//! What lights an app: its nodes with `light`, and its `sky`.
+
+use atom_render::light::{Light, Sky};
+use glam::{DVec3, Vec3};
+
+use crate::{
+    app::App,
+    components,
+    host::World,
+    package,
+    place::Frame,
+    tree::{Id, Tree},
+    value::Value,
+};
+
+/// Of a sun with the strength 1. The rest of the light comes from all around.
+const SUN: f32 = 0.55;
+/// Of that, on what looks up and on what looks down.
+const AROUND: [f32; 2] = [0.54, 0.30];
+
+/// What a property says, or what it is when nobody has said.
+fn value(tree: &Tree, id: Id, name: &str) -> Option<Value> {
+    let own = tree.get(id, name).cloned();
+    own.or_else(|| components::first(name))
+}
+
+fn number(tree: &Tree, id: Id, name: &str) -> f32 {
+    let value = value(tree, id, name).and_then(|v| v.number());
+    value.unwrap_or(0.0) as f32
+}
+
+fn colour(tree: &Tree, id: Id, name: &str) -> Vec3 {
+    let value = value(tree, id, name);
+    let colour = value.as_ref().and_then(Value::text);
+    let colour = colour.and_then(package::colour_of).unwrap_or([255; 3]);
+    Vec3::from(colour.map(|c| f32::from(c) / 255.0))
+}
+
+/// Where a node is, or nothing if it or one above it is not shown.
+fn seen(world: &World, id: Id, now: f64) -> Option<Frame> {
+    let mut frame: Option<Frame> = None;
+    for id in std::iter::successors(Some(id), |id| world.tree.up(*id)) {
+        if world.tree.get(id, "node.shown") == Some(&Value::Flag(false)) {
+            return None;
+        }
+        let own = world.own(id, now);
+        frame = Some(frame.map_or(own, |inner| own.of_inner(&inner)));
+    }
+    frame
+}
+
+impl App {
+    /// The light, `between` this step and the next: 0 to 1. An app with neither a light nor a sky
+    /// gets a clear day.
+    pub fn sky(&self, between: f64) -> Sky {
+        let world = self.world();
+        let (tree, now) = (&world.tree, world.now as f64 + between);
+        let with = |name: &'static str| tree.ids().filter(move |id| tree.get(*id, name).is_some());
+        let mut sky = Sky::default();
+        let lights: Vec<Id> = with("light.form").collect();
+        // The one that was made last counts.
+        let has = |id: &Id| {
+            tree.properties(*id)
+                .any(|(name, _)| name.starts_with("sky."))
+        };
+        let around = tree.ids().filter(has);
+        let around = around.filter(|id| seen(&world, *id, now).is_some()).last();
+        if lights.is_empty() && around.is_none() {
+            sky.lights.iter_mut().for_each(|l| l.shadows = true);
+            return sky;
+        }
+        if let Some(id) = around {
+            let light = colour(tree, id, "sky.light") * number(tree, id, "sky.strength");
+            sky.colour = colour(tree, id, "sky.colour");
+            [sky.above, sky.below] = AROUND.map(|part| light * part);
+            sky.fog = number(tree, id, "sky.fog");
+        }
+        let shine = lights.into_iter().filter_map(|id| {
+            let frame = seen(&world, id, now)?;
+            let strength = number(tree, id, "light.strength") * SUN;
+            let shadows = value(tree, id, "light.shadows") == Some(Value::Flag(true));
+            (strength > 0.0).then(|| Light {
+                to: DVec3::from(frame.ahead()).as_vec3(),
+                colour: colour(tree, id, "light.colour") * strength,
+                shadows,
+            })
+        });
+        sky.lights = shine.collect();
+        sky
+    }
+}

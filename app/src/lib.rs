@@ -9,6 +9,7 @@ mod components;
 mod files;
 mod grid;
 mod host;
+mod lights;
 mod models;
 mod package;
 mod physics;
