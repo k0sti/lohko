@@ -1,0 +1,28 @@
+[package]
+name = "atom-services"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Speech, language models and rooms for voices, for whoever runs an app"
+
+[features]
+# The voices of people. Its build needs clang and the headers of glib: `just voice` has them.
+voice = ["dep:livekit", "tokio/sync"]
+
+[dependencies]
+# Anthropic's own library for Claude.
+anthropic = "0.5.0"
+atom-app = { path = "../app" }
+atom-sound = { path = "../sound" }
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+hmac = "0.12"
+livekit = { version = "=0.11.0", optional = true, default-features = false, features = ["native", "rustls-tls-webpki-roots"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10"
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "time", "process", "io-util", "fs"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+toml = "0.9"

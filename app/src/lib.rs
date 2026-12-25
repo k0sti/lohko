@@ -29,6 +29,8 @@ pub mod place;
 mod play;
 mod screen;
 mod seams;
+#[cfg(not(target_arch = "wasm32"))]
+mod serve;
 mod session;
 mod shown;
 mod solids;
@@ -56,6 +58,8 @@ pub use package::{Action, Kind, Manifest, Package};
 pub use picture::{Along, Look, Picture, Thing};
 pub use play::{Played, play};
 pub use screen::{Clip, Key, Point, Screen};
+#[cfg(not(target_arch = "wasm32"))]
+pub use serve::Serve;
 pub use session::{Errand, Session, Shot};
 pub use sounds::Hearing;
 pub use talk::{Sends, Turn};

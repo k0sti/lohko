@@ -23,11 +23,12 @@ mod native {
     };
 
     use atom_app::{
-        AXES, App, BUTTONS, Clip, Docs, Door, Fault, Guest, Hearing, Key, Line, Look, Package,
-        Picture, Point, Session, Shot, open_files, read_link, secret, write_save,
+        AXES, App, BUTTONS, Clip, Door, Fault, Guest, Hearing, Key, Line, Look, Package, Picture,
+        Point, Session, Shot, open_files, read_link, secret, write_save,
     };
     use atom_demo::gamepads::Gamepads;
     use atom_render::draw::Renderer;
+    use atom_services::{Crew, Services, Settings};
     use atom_sound::Mixer;
     use glow::HasContext;
     use glutin::{
@@ -52,14 +53,16 @@ mod native {
 
     const HELP: &str = "\
 atom-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
-            [--docs FOLDER --allow NAME]
+            [--docs FOLDER]
 atom-player --join INVITATION [--name NAME]
+            [--allow NAME] [--services FILE]
             [--fullscreen] [--mute] [--screenshot FILE [--after SECONDS]]
 
 Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
 and whenever the app asks. --docs is where your own files are, and --allow lets the app use a
-folder there that it asks for. Drag to look around, and turn the wheel to come closer. F11 fills the
+folder there that it asks for, or speech, voice or mind. With what these are done is in --services,
+or else in ~/.config/atom/host.toml. Drag to look around, and turn the wheel to come closer. F11 fills the
 screen, F10 turns the sound off and on, and Escape quits. Tab goes to the first button or field on
 the screen, and Escape back from there.";
 
@@ -83,6 +86,7 @@ the screen, and Escape back from there.";
         screenshot: Option<PathBuf>,
         after: f64,
         docs: Option<PathBuf>,
+        services: Option<PathBuf>,
         allow: Vec<String>,
     }
 
@@ -101,6 +105,7 @@ the screen, and Escape back from there.";
                 "--name" => all.name = value()?,
                 "--screenshot" => all.screenshot = Some(value()?.into()),
                 "--docs" => all.docs = Some(value()?.into()),
+                "--services" => all.services = Some(value()?.into()),
                 "--allow" => all.allow.push(value()?),
                 "--after" => {
                     let text = value()?;
@@ -136,10 +141,12 @@ the screen, and Escape back from there.";
         };
         let mut way = Way::None;
         let mut title = "ATOM".to_owned();
-        let mut docs = None;
+        let services = Services::new(Settings::load(options.services.as_deref())?)?;
+        let crew;
         let mut session = if let Some(link) = &options.join {
             let (address, code) = read_link(link)?;
             way = Way::Line(Line::to(address)?);
+            crew = Crew::for_guest(services, &options.allow);
             Session::guest(Guest::new(code, &options.name, &secret()))
         } else {
             let files = open_files(&options.folder).map_err(lines)?;
@@ -158,8 +165,8 @@ the screen, and Escape back from there.";
                     App::start(package, chance).map_err(lines)?
                 }
             };
-            let names: Vec<&str> = options.allow.iter().map(String::as_str).collect();
-            docs = Docs::for_app(&mut app, options.docs.as_deref(), &names)?;
+            let docs = options.docs.as_deref();
+            crew = Crew::for_app(&mut app, services, docs, &options.allow)?;
             if let Some(at) = &options.host {
                 let code = options.invitation.clone().unwrap_or_else(secret);
                 let door = Door::open(at).map_err(|e| format!("{at}: {e}"))?;
@@ -182,7 +189,7 @@ the screen, and Escape back from there.";
             title,
             session,
             way,
-            docs,
+            crew,
             told: false,
             keys,
             pads: BTreeMap::new(),
@@ -273,7 +280,7 @@ the screen, and Escape back from there.";
         options: Options,
         session: Session,
         way: Way,
-        docs: Option<Docs>,
+        crew: Crew,
         /// Does the title say which app it is, and are the keys written down?
         told: bool,
         keys: Option<i64>,
@@ -398,12 +405,10 @@ the screen, and Escape back from there.";
             if !self.session.awake() {
                 self.behind = 0.0;
             }
+            self.crew.tend(&mut self.session);
             self.tend()?;
             self.tell();
             let wants = self.session.app_mut().is_some_and(|app| {
-                if let Some(docs) = &self.docs {
-                    docs.tend(app);
-                }
                 app.take_log().iter().for_each(|line| eprintln!("{line}"));
                 // Nothing here can shake a gamepad yet.
                 app.take_rumbles();

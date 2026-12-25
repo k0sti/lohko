@@ -1,16 +1,18 @@
 //! The same for a page. Files come as JSON: `{"folder": "lamp", "texts": {"app.toml": "..."}}`.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use atom_render::draw::Renderer;
-use atom_sound::Mixer;
+use atom_sound::{Listener, Live, Mixer, Sound};
 use js_sys::Uint8Array;
 use serde::Deserialize;
+use serde_json::json;
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
-    Answer, App, Fault, Files, Guest, Hearing, Key, Look, Package, Picture, Point, Session, Shot,
+    Answer, App, Errand, Fault, Files, Guest, Hearing, Key, Look, Package, Picture, Point, Session,
+    Shot,
     acts::is_flat,
     package::{APP, KIT, id_of, uses_of},
     place::Frame,
@@ -22,8 +24,9 @@ struct Folder {
     texts: BTreeMap<String, String>,
 }
 
+/// The app, and what was heard and has to be written down, by number.
 #[wasm_bindgen]
-pub struct WebApp(Session);
+pub struct WebApp(Session, BTreeMap<u64, Vec<u8>>);
 
 /// The version of a text, for files that a page reads and writes.
 #[wasm_bindgen]
@@ -34,7 +37,7 @@ pub fn version_of(text: &str) -> String {
 /// Pages let people write in a field of the browser, which has its own way to copy.
 fn page(mut session: Session) -> WebApp {
     session.screen().letters = true;
-    WebApp(session)
+    WebApp(session, BTreeMap::new())
 }
 
 fn point(how: u8) -> Point {
@@ -292,23 +295,131 @@ impl WebApp {
         }
     }
 
-    /// What scripts want of the world outside, as JSON: `[[1, {"do": "read", "path": "…"}]]`.
-    pub fn wishes(&mut self) -> String {
-        let all = self.0.app_mut().map(App::take_wishes);
-        serde_json::to_string(&all.unwrap_or_default()).expect("it can be written")
+    /// What else it asks for, as JSON: `{"speech": "why"}`.
+    pub fn reasons(&self) -> String {
+        let all = self.0.app().map(App::reasons);
+        serde_json::to_string(&all).expect("it can be written")
+    }
+
+    /// What there is to do wishes with, as `App::able`.
+    pub fn able(&mut self, names: Vec<String>) {
+        if let Some(app) = self.0.app_mut() {
+            app.able(names.iter().map(String::as_str));
+        }
+    }
+
+    /// What there is to do for the app, as JSON: `[{"wish": {"do": "read", "path": "…"}, "number":
+    /// 1}]`, or with `listen`, `transcribe` and `room` instead of `wish`.
+    pub fn errands(&mut self) -> String {
+        let all = self.0.errands().into_iter().filter_map(|errand| {
+            Some(match errand {
+                Errand::Wish(number, wish) => json!({ "number": number, "wish": wish }),
+                Errand::Listen(number, person) => json!({ "number": number, "listen": person }),
+                Errand::Transcribe(number, sound) => {
+                    self.1.insert(number, sound);
+                    json!({ "number": number, "transcribe": true })
+                }
+                Errand::Room { address, token } => {
+                    json!({ "room": { "address": address, "token": token } })
+                }
+                // A page is never a host.
+                Errand::Enter(..) => return None,
+            })
+        });
+        let all: Vec<serde_json::Value> = all.collect();
+        serde_json::Value::from(all).to_string()
+    }
+
+    /// The WAV file of `transcribe`.
+    pub fn heard(&mut self, number: f64) -> Vec<u8> {
+        self.1.remove(&(number as u64)).unwrap_or_default()
+    }
+
+    /// A sound file, for a wish to say something.
+    pub fn spoken(&mut self, number: f64, sound: Vec<u8>) {
+        self.0.answer(number as u64, Answer::Said(sound.into()));
+    }
+
+    /// For `listen`: a WAV file, or why there is none.
+    pub fn listened(&mut self, number: f64, sound: Option<Vec<u8>>, why: &str) {
+        self.0.listened(number as u64, sound.ok_or(why.to_owned()));
+    }
+
+    /// How loud the person here speaks, 0 to 1.
+    pub fn loud(&mut self, level: f64) {
+        self.0.loud(level);
+    }
+
+    /// Asks the host for the room where voices are. The answer is `room` in `errands`.
+    pub fn enter(&mut self) -> bool {
+        self.0.as_guest().is_some_and(Guest::enter)
+    }
+
+    /// The voice of someone else, or none any more.
+    pub fn voice(&mut self, person: f64, live: Option<WebLive>) {
+        if let Some(app) = self.0.app_mut() {
+            app.voice(person as i64, live.map(|l| l.0));
+        }
     }
 
     /// As `{"read": {"text": "…"}}`, with its version, or `{"refused": "why"}`.
     pub fn answer(&mut self, number: f64, answer: &str) -> Result<(), JsError> {
         let answer: Answer = serde_json::from_str(answer)?;
-        if let Some(app) = self.0.app_mut() {
-            app.answer(number as u64, answer);
-        }
+        self.0.answer(number as u64, answer);
         Ok(())
     }
 
     pub fn save(&self) -> String {
         self.0.app().map_or(String::new(), App::save)
+    }
+}
+
+/// Sound that comes in while it plays. Clones have the same.
+#[wasm_bindgen]
+pub struct WebLive(Arc<Sound>, Live);
+
+#[wasm_bindgen]
+impl WebLive {
+    #[wasm_bindgen(constructor)]
+    pub fn new(rate: u32) -> Self {
+        let live = Live::new(rate);
+        Self(Arc::new(Sound::live(rate, live.clone())), live)
+    }
+
+    pub fn copy(&self) -> Self {
+        Self(self.0.clone(), self.1.clone())
+    }
+
+    pub fn push(&self, samples: &[f32]) {
+        let whole = samples
+            .iter()
+            .map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16);
+        self.1.push(whole);
+    }
+}
+
+/// As `atom_sound::Listener`.
+#[wasm_bindgen]
+pub struct WebListener(Listener, Option<Vec<u8>>);
+
+#[wasm_bindgen]
+impl WebListener {
+    #[wasm_bindgen(constructor)]
+    pub fn new(rate: u32) -> Self {
+        Self(Listener::new(rate), None)
+    }
+
+    /// True when they have stopped.
+    pub fn hear(&mut self, samples: &[f32]) -> bool {
+        let end = self.0.hear(samples);
+        let over = end.is_some();
+        self.1 = end.flatten();
+        over
+    }
+
+    /// The WAV file of it, if they have said anything.
+    pub fn take(&mut self) -> Option<Vec<u8>> {
+        self.1.take()
     }
 }
 

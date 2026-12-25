@@ -613,3 +613,14 @@ fn only_those_who_allow_voice_come_to_the_room() {
         assert_eq!(came, comes, "{errands:?}");
     }
 }
+
+#[test]
+fn nobody_is_on_a_host_until_someone_sits_down() {
+    let mut world = plaza();
+    world.guest("Aino");
+    // Else it would take the place of the first person where voices are.
+    assert_eq!(world.host.someone(), None);
+    let keys = world.host.sit("keys", "Keyboard");
+    assert!(keys.is_some() && world.host.someone().is_some());
+    assert_ne!(world.host.someone(), world.guests[0].session.someone());
+}

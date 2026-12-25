@@ -22,6 +22,7 @@ open *ARGS:
 build-app:
     cargo build --release -p atom-app --lib --target wasm32-unknown-unknown
     wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/release/atom_app.wasm
+    cd web && bun install --frozen-lockfile && bun build voice.js --outfile pkg/voice.js --minify
 
 # Serve the page that opens apps, on http://127.0.0.1:8080/app.html (PORT to change)
 web-app: build-app
@@ -118,3 +119,24 @@ check: test test-app
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p atom-app -p atom-demo -p atom-kota --target wasm32-unknown-unknown -- -D warnings
+
+# Build the player and the host with the voices of people. WebRTC is large: 721 MB, once
+voice:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    glib="$(nix build nixpkgs#glib.dev --no-link --print-out-paths)"
+    nix shell nixpkgs#clang nixpkgs#pkg-config -c env CXX=clang++ PKG_CONFIG_PATH="$glib/lib/pkgconfig" \
+        cargo build --release -p atom-services -p atom-player --features atom-services/voice,atom-player/voice
+
+# Test talking to the guide robot in a browser, and with ATOM_LIVEKIT also the voices
+test-talk: build-app
+    if [ -n "${ATOM_LIVEKIT:-}" ]; then just voice; else cargo build --release -p atom-services; fi
+    cd web && bun run test:talk
+
+# Test that two hear each other through a server of LiveKit, as ATOM_LIVEKIT=ws://127.0.0.1:7880
+test-voice:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    glib="$(nix build nixpkgs#glib.dev --no-link --print-out-paths)"
+    nix shell nixpkgs#clang nixpkgs#pkg-config -c env CXX=clang++ PKG_CONFIG_PATH="$glib/lib/pkgconfig" \
+        cargo test --release -p atom-services --features voice --lib -- --nocapture

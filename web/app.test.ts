@@ -25,16 +25,22 @@ function folder(name: string) {
   };
 }
 
+// A real gamepad on the desk must not play along.
+const alone = () => { navigator.getGamepads = () => []; };
+
 const server = serve(0);
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM ?? Bun.which("chromium") ?? undefined });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  await page.addInitScript(alone);
   await page.addInitScript(() => {
     const connect = AudioWorkletNode.prototype.connect as any;
     AudioWorkletNode.prototype.connect = function (this: AudioWorkletNode, to: any) {
       const ears = (window as any).ears = this.context.createAnalyser();
+      // It must remember for longer than a slow picture blocks the page.
+      ears.fftSize = 32768;
       connect.call(this, ears);
       return connect.call(this, to);
     } as any;
@@ -201,27 +207,31 @@ try {
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-yard-night.png") });
   check(night !== day && await wait("Day or night") === day, "it gets dark, and light again");
 
-  // What the page plays is heard by a listener beside the speakers.
-  const loudness = (time = 700) => page.evaluate(async (time) => {
+  // What the page plays is heard by a listener beside the speakers. Ends when it is loud enough.
+  const loudness = (enough: number, time: number) => page.evaluate(async ([enough, time]) => {
     const ears = (window as any).ears as AnalyserNode;
     let most = 0;
-    for (const until = performance.now() + time; performance.now() < until;) {
+    for (const until = performance.now() + time; most <= enough && performance.now() < until;) {
       const all = new Float32Array(ears.fftSize);
-      ears.getFloatTimeDomainData(all);
-      most = Math.max(most, ...all.map(Math.abs));
+      // The page stops its sound when all is quiet, and then the listener stays as it was.
+      if (ears.context.state === "running") ears.getFloatTimeDomainData(all);
+      most = all.reduce((most, v) => Math.max(most, Math.abs(v)), most);
       await new Promise((f) => setTimeout(f, 10));
     }
     return most;
-  }, time);
-  check(await loudness() === 0, "the yard is quiet");
+  }, [enough, time] as const);
+  // The crickets fade for three seconds, and longer where pictures are slow.
+  let left = 1;
+  for (let i = 0; left > 0 && i < 20; i++) left = await loudness(0, 1500), await page.waitForTimeout(500);
+  check(left === 0, "the yard gets quiet");
   await page.getByRole("button", { name: "Ring the bell" }).click();
-  check(await loudness() > 0.001, "and one hears its bell");
+  check(await loudness(0.001, 15000) > 0.001, "and one hears its bell");
   await page.getByRole("button", { name: "Day or night" }).click();
   await page.waitForTimeout(3500);
-  check(await loudness(2500) > 0.05, "crickets sing at night, also when nothing else goes on");
+  check(await loudness(0.05, 15000) > 0.05, "crickets sing at night, also when nothing else goes on");
   await page.getByRole("button", { name: "Sound" }).click();
-  await page.waitForTimeout(200);
-  check(await loudness() === 0, "and the sound can be turned off");
+  await page.waitForTimeout(3000);
+  check(await loudness(0, 1500) === 0, "and the sound can be turned off");
 
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
@@ -233,6 +243,7 @@ try {
     const { value } = await host.stdout.getReader().read();
     const link = /ws:\S+/.exec(new TextDecoder().decode(value))![0];
     const other = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await other.addInitScript(alone);
     other.on("pageerror", (e) => errors.push(e.message));
     const ways: { close(): unknown }[] = [];
     await other.routeWebSocket(/^ws:/, (way) => { way.connectToServer(); ways.push(way); });
@@ -465,7 +476,7 @@ try {
 
   await page.setInputFiles("#folder", apps);
   await page.getByRole("button", { name: "broken" }).waitFor();
-  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "lamp", "menu", "needs", "plaza", "range", "road", "turret", "yard"], "a folder of apps lists them");
+  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "guide", "lamp", "menu", "needs", "plaza", "range", "road", "turret", "yard"], "a folder of apps lists them");
   await page.getByRole("button", { name: "needs" }).click();
   await page.getByText('greeting: "from the app"').waitFor({ timeout: 3000 });
   check(true, "an app finds its kit in the same folder");
@@ -478,4 +489,5 @@ try {
   await browser.close();
   server.stop(true);
 }
-if (failed) process.exit(1);
+// The program for speech would keep it open.
+process.exit(failed ? 1 : 0);

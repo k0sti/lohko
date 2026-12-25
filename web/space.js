@@ -6,14 +6,17 @@
 //     engine: "https://…/app.html",
 //     files: { list: () => ["app.toml", …], read: (path) => ArrayBuffer },
 //     kits: (ids) => [{ list, read }, …],                    // spaces with a share.toml of that id
-//     allow: (asks, about) => ["Lists"],                     // asks the person: {Lists: true} writes too
+//     allow: (asks, about, reasons) => ["Lists", "mind"],    // asks the person: {Lists: true} writes too
 //     docs: { read, write, list },                           // their own files, as told at `errand`
+//     services: { able: ["say", "ask"], fulfil },          // gets a wish, and gives its answer
 //     saved: "…",                                            // of an earlier `running.save()`
 //   });
 
 const TEXTS = /^(app\.toml|share\.toml|(data|input|models|nodes|rules|screen|scripts|shapes|sounds|tests)\/.+\.(toml|json|koto))$/;
 const BYTES = /^(sounds\/.+\.(ogg|wav)|screen\/.+\.png)$/;
 // More than an app may have. The engine tells the exact limits.
+// Wishes that need no files, and what the person has allowed for them.
+const MODULES = { say: "speech", ask: "mind" };
 const MOST_FILES = 1000, MOST_BYTES = 80 << 20;
 
 async function folder(name, { list, read }) {
@@ -37,7 +40,7 @@ export function uses(manifest) {
   return [...list.matchAll(/["']([^"']+)["']/g)].map(([, id]) => id);
 }
 
-export async function openSpace(frame, { engine, files, kits, allow, docs, saved }) {
+export async function openSpace(frame, { engine, files, kits, allow, docs, services, saved }) {
   const app = await folder("app", files);
   const ids = uses(app.texts["app.toml"] ?? "");
   const found = await Promise.all((ids.length ? await kits(ids) : []).map((kit, i) => folder(`kit-${i}`, kit)));
@@ -48,10 +51,17 @@ export async function openSpace(frame, { engine, files, kits, allow, docs, saved
   const next = (t) => new Promise((done) => waiting.set(t, done));
   const ready = next("ready"), told = Promise.race([next("opened"), next("failed")]);
   const allowed = new Set();
-  let asks = {};
+  // The microphone can't be reached from a frame like this.
+  const able = (services?.able ?? []).filter((how) => MODULES[how]);
+  let asks = {}, reasons = {};
 
   // Asked once more here, as the frame is not trusted.
-  async function errand({ do: what, path, folder, text, version }) {
+  async function errand(wish) {
+    const { do: what, path, folder, text, version } = wish;
+    if (MODULES[what]) {
+      if (!able.includes(what) || !allowed.has(MODULES[what])) return { refused: "it is not allowed" };
+      return services.fulfil(wish).catch(() => ({ refused: "it did not work" }));
+    }
     const at = path ?? folder;
     const name = [...allowed].find((n) => at === n || at?.startsWith(`${n}/`));
     if (!name || at.split("/").some((p) => !p || p.startsWith(".")) || /[\\:]/.test(at)) return { refused: `\`${at}\` is not allowed` };
@@ -73,16 +83,16 @@ export async function openSpace(frame, { engine, files, kits, allow, docs, saved
   await new Promise((done) => { frame.onload = done; frame.src = `${engine}#inside`; });
   frame.contentWindow.postMessage({ t: "atom" }, "*", [other]);
   await ready;
-  port.postMessage({ t: "open", app, kits: found, saved, allowed: [] });
+  port.postMessage({ t: "open", app, kits: found, saved, able, allowed: [] });
   const result = await told;
   if (result.t === "failed") throw new Error(result.why);
-  asks = result.asks;
+  ({ asks, reasons } = result);
   const change = (name, yes) => {
-    if (!(name in asks)) return;
+    if (!(name in asks) && !(name in reasons)) return;
     allowed[yes ? "add" : "delete"](name);
     port.postMessage({ t: "allow", name, yes });
   };
-  if (Object.keys(asks).length) for (const name of await allow(asks, result.about)) change(name, true);
+  if (Object.keys({ ...asks, ...reasons }).length) for (const name of await allow(asks, result.about, reasons)) change(name, true);
   return {
     about: result.about,
     allow: change,

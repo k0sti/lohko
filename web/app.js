@@ -88,9 +88,19 @@ async function start(files, kits, saved) {
 let own = new Map();
 function asks() {
   own = new Map();
-  const all = Object.entries(JSON.parse(app.asks()));
-  $("asks").hidden = inside || !all.length;
-  $("asks").querySelector(".row").replaceChildren(...all.map(([name, writes]) => {
+  const all = Object.entries(JSON.parse(app.asks())), reasons = Object.entries(JSON.parse(app.reasons()) ?? {});
+  $("asks").hidden = inside || !(all.length + reasons.length);
+  $("why").replaceChildren(...reasons.map(([name, why]) => make("li", why, make("small", ` (${WHAT[name] ?? name})`))));
+  $("asks").querySelector(".row").replaceChildren(...reasons.map(([name]) => {
+    const element = make("button", `Allow ${name}`);
+    element.ariaPressed = false;
+    element.onclick = () => {
+      const yes = element.ariaPressed !== "true";
+      element.ariaPressed = yes;
+      allow(name, yes);
+    };
+    return element;
+  }), ...all.map(([name, writes]) => {
     const words = () => own.has(name) ? `Stop using ${name}` : `Let it ${writes ? "read and write" : "read"} ${name}…`;
     const element = make("button", words());
     element.onclick = async () => {
@@ -108,6 +118,19 @@ function asks() {
     };
     return element;
   }));
+}
+const WHAT = {
+  voice: "the others hear your microphone, and you hear them",
+  speech: "it listens to your microphone when you talk to it, and speaks",
+  mind: "what you say or write to it can go to a language model",
+};
+const allowed = new Set();
+function allow(name, yes) {
+  if (!app) return;
+  allowed[yes ? "add" : "delete"](name);
+  app.allow(name, yes);
+  if (name === "voice") voices(yes);
+  wake();
 }
 const MOST_TEXT = 1 << 20;
 async function fulfil(wish) {
@@ -141,9 +164,130 @@ async function fulfil(wish) {
 }
 function errands() {
   const here = app;
-  for (const [number, wish] of JSON.parse(app.wishes())) {
-    if (around) { around.postMessage({ t: "wish", number, wish }); continue; }
-    fulfil(wish).then((answer) => { if (app === here) { app.answer(number, JSON.stringify(answer)); wake(); } });
+  for (const { number, wish, listen, transcribe, room } of JSON.parse(app.errands())) {
+    const answer = (answer) => {
+      if (app !== here) return;
+      if (answer.said) app.spoken(number, answer.said);
+      else app.answer(number, JSON.stringify(answer));
+      wake();
+    };
+    if (room) enter(room);
+    else if (listen) hear().then((sound) => [sound, ""], (error) => [undefined, error.message]).then((all) => { if (app === here) { app.listened(number, ...all); talk(); wake(); } });
+    else if (transcribe) serviced({ transcribe: letter(app.heard(number)) }).then(answer);
+    else if (around) around.postMessage({ t: "wish", number, wish });
+    else (["say", "ask"].includes(wish.do) ? serviced({ wish }) : fulfil(wish)).then(answer);
+  }
+}
+
+// Speech and language models, if the server of this page has some. It keeps the keys.
+const services = inside ? Promise.resolve([]) : fetch("services").then((r) => r.ok ? r.json() : { able: [] }).then(({ able }) => able).catch(() => []);
+/** In base 64. */
+function letter(bytes) {
+  let text = "";
+  for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192));
+  return btoa(text);
+}
+async function serviced(what) {
+  try {
+    const reply = await fetch("services", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(what) });
+    if (!reply.ok) return { refused: "it did not work" };
+    const { said, answer } = await reply.json();
+    return said ? { said: Uint8Array.from(atob(said), (c) => c.charCodeAt(0)) } : answer;
+  } catch {
+    return { refused: "it did not work" };
+  }
+}
+
+// The microphone is on only while the app listens, or while the person is in the room of voices.
+let ears = 0;
+async function microphone(take) {
+  await sounding();
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const close = ear(stream, take);
+  return { track: stream.getAudioTracks()[0], close: () => { close(); stream.getTracks().forEach((t) => t.stop()); } };
+}
+/** Takes the samples of a stream, until it is closed. */
+function ear(stream, take) {
+  const from = audio.createMediaStreamSource(stream), node = new AudioWorkletNode(audio, "ear", { numberOfOutputs: 0 });
+  ears++;
+  audio.resume();
+  node.port.onmessage = ({ data }) => take(data);
+  from.connect(node);
+  return () => { node.port.onmessage = null; from.disconnect(); ears--; };
+}
+/** What the person says until they stop, as a WAV file. */
+async function hear() {
+  await sounding();
+  const listener = new module.WebListener(audio.sampleRate);
+  let own;
+  try {
+    return await new Promise((done, fail) => {
+      microphone((samples) => {
+        if (!listener.hear(samples)) return;
+        const sound = listener.take();
+        if (sound) done(sound); else fail(new Error("nothing was said"));
+      }).then((m) => { own = m; }, fail);
+    });
+  } finally {
+    own?.close();
+    listener.free();
+  }
+}
+
+// The voices of others, each from where they stand. The host says where the room is.
+let room, asked = 0;
+function voices(yes) {
+  clearInterval(asked);
+  room?.leave();
+  room = undefined;
+  if (!yes || !line) return;
+  const ask = () => { if (!room) { app?.enter(); talk(); } };
+  asked = setInterval(ask, 5000);
+  ask();
+}
+async function enter({ address, token }) {
+  if (room || !allowed.has("voice")) return;
+  const here = app, there = new Map();
+  let over = false;
+  const own = room = { leave() {
+    if (over) return;
+    over = true;
+    own.out?.();
+    own.microphone?.close();
+    for (const person of [...there.keys()]) gone(person);
+    if (app === here) app.loud(0);
+    if (room === own) room = undefined;
+  } };
+  const gone = (person) => {
+    there.get(person)?.close();
+    there.delete(person);
+    if (app === here) { app.voice(person, undefined); listen(); }
+  };
+  try {
+    let level = 0;
+    own.microphone = await microphone((samples) => {
+      const loud = Math.min(1, Math.hypot(...samples) / Math.sqrt(samples.length) / 0.12);
+      level = Math.max(loud, level - samples.length / audio.sampleRate * 2, 0);
+      if (app === here && !over) { app.loud(level); talk(); }
+    }).catch((error) => { $("log").append(make("code", `No microphone: ${error.message}`)); });
+    const { enter } = await import("./pkg/voice.js");
+    const out = await enter({
+      address, token, microphone: own.microphone?.track, gone, over: own.leave,
+      came(person, track) {
+        gone(person);
+        const live = new module.WebLive(audio.sampleRate), stream = new MediaStream([track]);
+        // Chrome gives the samples of someone else only if something plays them, too.
+        const player = Object.assign(new Audio(), { srcObject: stream, muted: true });
+        player.play().catch(() => {});
+        const close = ear(stream, (samples) => live.push(samples));
+        there.set(person, { close: () => { close(); player.srcObject = null; live.free(); } });
+        if (app === here) { app.voice(person, live.copy()); listen(); }
+      },
+    });
+    if (over) out(); else own.out = out;
+  } catch (error) {
+    $("log").append(make("code", `No voices: ${error.message}`));
+    own.leave();
   }
 }
 
@@ -156,8 +300,10 @@ async function opened() {
   $("actions").replaceChildren(...actions.filter((a) => !a.axis).map(button));
   $("ways").textContent = actions.filter((a) => a.axis && a.keys.length).map((a) => `${a.hint}: ${a.keys.join(" and ")}`).join(" · ");
   $("stick").hidden = !actions.some((a) => a.touch?.startsWith("stick"));
-  $("hearing").hidden = !about.sounds;
-  if (about.sounds) await speakers();
+  app.able(around ? around.able : await services);
+  const reasons = JSON.parse(app.reasons()) ?? {}, sounds = about.sounds || "voice" in reasons || "speech" in reasons;
+  $("hearing").hidden = !sounds;
+  if (sounds) await speakers();
   $("log").replaceChildren(...about.notes.map((note) => make("code", note)));
   $("running").hidden = false;
   asks();
@@ -237,6 +383,8 @@ function leave() {
 $("join").onsubmit = (e) => { e.preventDefault(); join($("link").value, $("name").value); };
 
 function stop() {
+  voices(false);
+  allowed.clear();
   clearTimeout(timer);
   timer = 0;
   const old = app;
@@ -249,15 +397,19 @@ function stop() {
 // The mixer of the engine makes the samples here, a little ahead, and speaker.js plays them.
 const AHEAD = 0.07, PART = 512;
 let audio, speaker, mixer, sent = 0;
+let ready;
+function sounding() {
+  return ready ??= (async () => {
+    audio = new AudioContext({ latencyHint: "interactive" });
+    await audio.audioWorklet.addModule("speaker.js");
+    speaker = new AudioWorkletNode(audio, "speaker", { numberOfInputs: 0, outputChannelCount: [2] });
+    speaker.port.onmessage = ({ data }) => pour(data);
+    speaker.connect(audio.destination);
+  })();
+}
 async function speakers() {
   try {
-    if (!audio) {
-      audio = new AudioContext({ latencyHint: "interactive" });
-      await audio.audioWorklet.addModule("speaker.js");
-      speaker = new AudioWorkletNode(audio, "speaker", { numberOfInputs: 0, outputChannelCount: [2] });
-      speaker.port.onmessage = ({ data }) => pour(data);
-      speaker.connect(audio.destination);
-    }
+    await sounding();
     mixer = new module.WebMixer(audio.sampleRate);
     mixer.mute($("loud").ariaPressed !== "true");
   } catch (error) {
@@ -268,7 +420,7 @@ async function speakers() {
 function pour(played) {
   if (mixer?.sounds()) {
     for (; sent - played < audio.sampleRate * AHEAD; sent += PART) speaker.port.postMessage(mixer.fill(PART));
-  } else if (sent === played) audio.suspend();
+  } else if (sent === played && !ears) audio.suspend();
 }
 function listen() {
   if (!app || !mixer) return;
@@ -584,11 +736,12 @@ function framed(booted) {
     port.onmessage = async ({ data }) => {
       if (data.t === "open") {
         const all = [data.app, ...data.kits].map((f) => ({ ...f, sounds: f.bytes.map(([path, bytes]) => [path, new Blob([bytes])]) }));
+        port.able = data.able ?? [];
         await start(all[0], all.slice(1), data.saved);
         if (app) for (const name of data.allowed) app.allow(name, true);
-        port.postMessage(app ? { t: "opened", about: JSON.parse(app.about()), asks: JSON.parse(app.asks()) } : { t: "failed", why: $("faults").querySelector("ul").innerText });
+        port.postMessage(app ? { t: "opened", about: JSON.parse(app.about()), asks: JSON.parse(app.asks()), reasons: JSON.parse(app.reasons()) } : { t: "failed", why: $("faults").querySelector("ul").innerText });
       } else if (!app) return;
-      else if (data.t === "answer") app.answer(data.number, JSON.stringify(data.answer));
+      else if (data.t === "answer") { if (data.answer.said) app.spoken(data.number, new Uint8Array(data.answer.said)); else app.answer(data.number, JSON.stringify(data.answer)); }
       else if (data.t === "allow") app.allow(data.name, data.yes);
       else if (data.t === "save") return port.postMessage({ t: "saved", save: app.save() });
       else if (data.t === "close") { stop(); return port.postMessage({ t: "closed" }); }

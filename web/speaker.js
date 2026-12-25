@@ -21,3 +21,20 @@ class Speaker extends AudioWorkletProcessor {
   }
 }
 registerProcessor("speaker", Speaker);
+
+// Gives the page what a microphone hears, or what comes of someone else, as one channel.
+class Ear extends AudioWorkletProcessor {
+  part = new Float32Array(480);
+  at = 0;
+  process([inputs]) {
+    const [first, ...others] = inputs;
+    for (let i = 0; i < (first?.length ?? 0); i++) {
+      let sum = first[i];
+      for (const other of others) sum += other[i];
+      this.part[this.at++] = sum / inputs.length;
+      if (this.at === this.part.length) { this.port.postMessage(this.part.slice()); this.at = 0; }
+    }
+    return true;
+  }
+}
+registerProcessor("ear", Ear);

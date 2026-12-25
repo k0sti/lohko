@@ -167,11 +167,15 @@ impl Session {
 
     /// The first of the people here, who has the keys and the mouse.
     pub fn first(&self) -> i64 {
-        let first = match &self.side {
+        self.someone().unwrap_or(1)
+    }
+
+    /// The same, or none if nobody plays here, as on a host without a window.
+    pub fn someone(&self) -> Option<i64> {
+        match &self.side {
             Side::Own(_, seats, _) => seats.people().next(),
             Side::Guest(guest) => guest.people().min(),
-        };
-        first.unwrap_or(1)
+        }
     }
 
     /// What was done in the 2D tree goes to the app.

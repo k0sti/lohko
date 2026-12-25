@@ -101,12 +101,47 @@ is a host that plays along.
 `just web-app` serves a page that opens folders, and draws their models and their tree.
 `app/tests/apps/turret` has a model with parts, `app/tests/apps/garden` has blocks and rules, and `app/tests/apps/yard` has bodies,
 joints, a sun and a moon, `app/tests/apps/plaza` is for several people,
-`app/tests/apps/range` has cameras and rays, `app/tests/apps/road` has a car, and `app/tests/apps/menu` is only a 2D tree.
+`app/tests/apps/guide` has a robot to talk to, `app/tests/apps/range` has cameras and rays, `app/tests/apps/road` has a car, and `app/tests/apps/menu` is only a 2D tree.
 
 An app reaches none of the person's own files unless `[asks]` in its app.toml names a folder and
 the person allows it. `just open app/tests/apps/checklist --docs ~/Documents --allow Lists` does so,
 and the page has a button for it. `app/src/outside.rs` has what scripts can ask of the world
 outside, and `app/src/docs.rs` does it on a disk.
+
+Three modules reach further, and each needs a reason in `[asks]` and the person's yes: `speech`
+says things aloud from a node and listens to one person until they stop, `mind` asks a language
+model, and `voice` lets people hear each other from where they stand. The engine only passes the
+wishes on (`app/src/outside.rs`, `app/src/talk.rs`), and works the same without them.
+`services/` does them, with what whoever runs the app has set in `~/.config/atom/host.toml`:
+
+```toml
+most = 300                       # answers in one run, so that nothing gets expensive unseen
+
+[say]
+with = "soniox"                  # or "command", with run = ["espeak-ng", "--stdout", "-v", "{language}"]
+key = "$SONIOX_KEY"              # from the environment, or the key itself
+
+[hear]
+with = "soniox"                  # or "command", with run = ["whisper-cli", "-nt", "-np", "-m", "model.bin", "-f", "{file}"]
+key = "$SONIOX_KEY"
+languages = ["fi", "en"]
+
+[ask]                            # Claude. Without a key: `ant auth login`, or ANTHROPIC_API_KEY
+model = "claude-opus-5-5"
+effort = "low"
+
+[voice]                          # a server of LiveKit, as guests reach it
+address = "wss://livekit.example.org"
+key = "$LIVEKIT_KEY"
+secret = "$LIVEKIT_SECRET"
+```
+
+`just play app/tests/apps/guide --allow speech --allow mind` talks to the guide robot, and
+`atom-host FOLDER 0.0.0.0:7777 --allow voice` (in `services/`) is a host without a window. No app
+and no guest ever gets a key: the host makes each guest a token for the room of voices, and the
+page asks its own server. Voices need `just voice`, which builds with WebRTC. Outside a browser
+nothing takes the sound of the speakers out of the microphone, so use headphones there.
+`just test-talk` tests all of it in a browser, and with ATOM_LIVEKIT also the voices.
 
 Another page can open an app in a frame, as Kota could for a space with app.toml: `web/space.js`
 gives it the files, and `just build-space` collects what is needed.

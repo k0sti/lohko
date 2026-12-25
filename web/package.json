@@ -5,9 +5,13 @@
   "scripts": {
     "serve": "bun serve.ts",
     "test": "bun test.ts",
-    "test:app": "bun app.test.ts"
+    "test:app": "bun app.test.ts",
+    "test:talk": "bun talk.test.ts"
   },
   "devDependencies": {
     "playwright-core": "^1.66.1"
+  },
+  "dependencies": {
+    "livekit-client": "^2.26.3"
   }
 }

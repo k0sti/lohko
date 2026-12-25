@@ -6,6 +6,10 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "Opens an app from its folder in a window, with keys, gamepads and sound"
 
+[features]
+# The voices of people. See `services`.
+voice = ["atom-services/voice"]
+
 [dependencies]
 atom-app = { path = "../app" }
 
@@ -13,6 +17,7 @@ atom-app = { path = "../app" }
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 atom-demo = { path = "../demo" }
 atom-render = { path = "../render" }
+atom-services = { path = "../services" }
 atom-sound = { path = "../sound" }
 glow = "0.16"
 glutin = "0.32"
