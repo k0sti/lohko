@@ -1,7 +1,10 @@
 //! The 2D tree on one machine: who has the focus, what is written, and what was pointed at. The
 //! app only hears what came of it, as `Act`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 use epaint::{
     AlphaFromCoverage, ClippedPrimitive, ClippedShape, Color32, FontFamily, FontId, Fonts,
@@ -130,8 +133,8 @@ struct Drag {
 
 pub struct Screen {
     fonts: Fonts,
-    /// Has it the fonts of the app?
-    dressed: bool,
+    /// The fonts of the app that are among them. A guest can get another version of its app.
+    dressed: BTreeMap<String, Arc<[u8]>>,
     flat: Flat,
     room: Rect,
     people: BTreeMap<i64, Focus>,
@@ -191,7 +194,7 @@ impl Default for Screen {
     fn default() -> Self {
         Self {
             fonts: fonts(&Style::default()),
-            dressed: false,
+            dressed: BTreeMap::new(),
             flat: Flat::default(),
             room: Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0)),
             people: BTreeMap::new(),
@@ -239,11 +242,16 @@ impl Screen {
         self.world = world;
         self.room = Rect::from_min_size(Pos2::ZERO, size.into());
         let package = app.package();
-        if !self.dressed {
-            self.dressed = true;
-            if !package.style.fonts.is_empty() {
-                self.fonts = fonts(&package.style);
-            }
+        let style = &package.style;
+        let has = |(name, file): (&String, &String)| {
+            let font = self.dressed.get(name);
+            font.is_some_and(|f| Arc::ptr_eq(f, &style.letters[file]))
+        };
+        if style.fonts.len() != self.dressed.len() || !style.fonts.iter().all(has) {
+            let own = style.fonts.iter();
+            let own = own.map(|(name, file)| (name.clone(), style.letters[file].clone()));
+            self.dressed = own.collect();
+            self.fonts = fonts(style);
         }
         self.fonts.begin_pass(SIDE, AlphaFromCoverage::default());
         let tree = app.world();
@@ -259,6 +267,7 @@ impl Screen {
             world: &tree,
             style: &package.style,
             fonts: self.fonts.with_pixels_per_point(sharp),
+            sharp,
             seen: Seen {
                 edits: edits.collect(),
                 scrolls: &self.scrolls,
@@ -1124,6 +1133,66 @@ impl Screen {
                     self.keys.push((rect, row, column, person));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::{Package, open_files};
+
+    /// How far each corner has moved since the last picture, in pixels, without those of the bar.
+    fn moves(was: &[Pos2], now: &[Pos2], sharp: f32) -> Vec<f32> {
+        let mut all: Vec<f32> = was
+            .iter()
+            .zip(now)
+            .map(|(a, b)| ((b.y - a.y) * sharp * 100.0).round() / 100.0)
+            .filter(|by| *by != 0.0)
+            .collect();
+        all.sort_by(f32::total_cmp);
+        all.dedup();
+        all
+    }
+
+    #[test]
+    fn what_scrolls_moves_as_one() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/site/app");
+        let (files, kits) = open_files(&folder).unwrap();
+        let mut app = App::start(Package::load(files, kits).unwrap(), 7).unwrap();
+        for _ in 0..5 {
+            app.step();
+        }
+        let size = [1200.0, 800.0];
+        for sharp in [1.0, 1.25, 2.0] {
+            let mut screen = Screen::default();
+            screen.lay(&app, size, sharp, false, &|_| None);
+            let corners = |screen: &mut Screen| -> Vec<Pos2> {
+                let mut all = Vec::new();
+                for part in screen.drawn(sharp).meshes {
+                    if let epaint::Primitive::Mesh(mesh) = part.primitive {
+                        let own = mesh.vertices.iter().map(|v| v.pos);
+                        all.extend(own.filter(|p| p.x < size[0] - 30.0));
+                    }
+                }
+                all
+            };
+            let mut was = corners(&mut screen);
+            let mut compared = 0;
+            for _ in 0..60 {
+                assert!(screen.wheel(1, [700.0, 400.0], 3.3));
+                screen.lay(&app, size, sharp, false, &|_| None);
+                let now = corners(&mut screen);
+                if now.len() == was.len() {
+                    let all = moves(&was, &now, sharp);
+                    assert!(all.len() <= 1, "at {sharp}: {all:?}");
+                    compared += 1;
+                }
+                was = now;
+            }
+            assert!(compared > 20, "{compared}");
         }
     }
 }

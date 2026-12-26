@@ -181,6 +181,11 @@ nothing takes the sound of the speakers out of the microphone, so use headphones
 Another page can open an app in a frame, as Kota could for a space with app.toml: `web/space.js`
 gives it the files, and `just build-space` collects what is needed.
 
+`web/page.js` is the page of one app at a web address of its own, as each app of a published Kota
+space has. The server tells the app's files and those of its kits at `/_lohko/files?at=FOLDER`, and
+what a person did is kept in their browser. `just build-page` collects it in `dist/page`, and `just
+test-page` tests it against a server that does as Kota, `web/page.test.ts`.
+
 The pages of lohko.app are an app too, `web/site/app`, with a text for each page in `data/pages/`.
 `just site` shows them, and `just build-site` collects them for a web server in `dist/site`, with
 each page also as plain text at its own address. `web/site/page.js` gives the app its address, the

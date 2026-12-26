@@ -729,10 +729,17 @@ impl Renderer {
     /// near them. With a view from that place, what is outside of it only throws shadows.
     pub fn set_loose(&mut self, things: &[Loose], around: DVec3, view: Option<Mat4>) {
         self.things_around = around;
+        // SAFETY: the context is current.
+        unsafe { self.things.place(&self.gl, things) }
+        self.see_loose(things, view);
+    }
+
+    /// Another view of the same things, from the same place. Only their models may be others.
+    pub fn see_loose(&mut self, things: &[Loose], view: Option<Mat4>) {
         let planes = view.map(side_planes);
         let planes = planes.as_ref().map_or(&[][..], |p| &p[..]);
         // SAFETY: the context is current.
-        unsafe { self.things.place(&self.gl, things, planes) }
+        unsafe { self.things.see(&self.gl, things, planes) }
     }
 
     /// The same for triangles, for what has no model or changes its form.

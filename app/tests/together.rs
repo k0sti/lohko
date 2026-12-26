@@ -6,8 +6,8 @@ use std::{
 };
 
 use lohko_app::{
-    Act, Answer, App, Door, Errand, Guest, Hearing, Line, Package, Seats, Session, Value, Wish,
-    open_files, read_link,
+    Act, Answer, App, Door, Errand, Files, Guest, Hearing, Line, Package, Seats, Session, Value,
+    Wish, open_files, read_link,
 };
 use lohko_sound::{Live, Sound};
 
@@ -1066,4 +1066,41 @@ fn a_node_can_lose_its_last_block_or_be_one_cube() {
     });
     world.guest("Ann");
     world.same();
+}
+
+#[test]
+fn a_guest_gets_the_fonts_of_a_new_version_of_the_app() {
+    let host = |style: &str, node: &str| {
+        let texts = [
+            (
+                "app.toml",
+                "api = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\npeople = [1, 4]\nshared = true\n",
+            ),
+            ("screen/app.toml", node),
+            ("screen/style.json", style),
+        ];
+        let texts = texts.map(|(path, text)| (path.to_owned(), text.to_owned()));
+        let files = Files::from_texts("a", texts).unwrap();
+        let font = epaint_default_fonts::HACK_REGULAR.to_vec();
+        let files = files.with_bytes([("screen/own.ttf".to_owned(), font)]);
+        let files = files.unwrap();
+        let package = Package::load(files.clone(), vec![]).unwrap_or_else(|f| panic!("{f:?}"));
+        let app = App::start(package, 7).unwrap_or_else(|f| panic!("{f:?}"));
+        Session::host(app, (files, vec![]), CODE).unwrap()
+    };
+    let mut world = World {
+        host: host("{}", "[text]\ntext = 'Words'\n"),
+        guests: Vec::new(),
+        links: 0,
+        bytes: 0,
+    };
+    let ann = world.guest("Ann");
+    world.guests[ann].session.lay([900.0, 600.0]);
+
+    // The host ends, and opens the app again with a font.
+    let style = "{\"fonts\": {\"code\": \"own.ttf\"}}";
+    world.host = host(style, "[text]\ntext = 'Words'\nfont = 'code'\n");
+    world.connect(ann);
+    world.steps(4);
+    world.guests[ann].session.lay([900.0, 600.0]);
 }
