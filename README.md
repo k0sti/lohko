@@ -182,7 +182,7 @@ gives it the files, and `just build-space` collects what is needed.
 
 An app brings its own tests in `tests/*.koto`, and `just open FOLDER --test` plays them. Real apps
 and the kits that they share are in the space ATOM, in `Apps/`: home ship is one of them, and it
-has the rules of `game/` and `rules/` without their Rust. Drift is another, with cars. `just test-apps` plays the tests of all
+has the rules of the game in `atom-apps` without its Rust. Drift is another, with cars. `just test-apps` plays the tests of all
 of them, and checks that the engine has no id of theirs in it.
 
 ## Space
@@ -274,75 +274,7 @@ Plug one in at any time; it works along with the keys while the window has focus
 gives its standard mapping. The native app reads them from `/dev/input` (`pads/src/gamepads.rs`),
 so only on Linux.
 
-## Marble race
-
-    just game               # up to 6 gamepads, native window
-    just game --world       # courses in the hills, woods and deserts of the huge scene
-    just game --roam        # no race: roll through that world wherever you like
-    just game --bots 5      # with players that play by themselves
-    just game --seed 21     # begin with a certain course; `--classic` for the first one made
-
-`game/` is a race for up to six on one screen, after Marble Madness, native only. Press A on a
-gamepad to join and Menu to start. Two more can play on the keyboard, with WASD and with the
-arrows, and Enter starts; `just game --help` lists the rest. The camera follows from
-behind and always has all marbles in sight. Who falls, melts in lava or is more than 100 m behind
-the first comes back in the middle of the others. Black steel marbles push. The farther the
-first and the last are apart, the farther and higher the camera is. The right stick turns, raises
-and lowers it, LT and LB zoom, and pressing the stick puts it back (keys: J L, I K, U O, H).
-M mutes.
-
-With `--roam` the ground around each marble is made solid by `soil.rs`, on a thread of its own.
-Water carries marbles. One sees marbles through the trees and hills that are before them.
-
-Courses are made by chance from a number (`game/src/levels.rs`), and every race has the next one.
-With `--world`, `place.rs` looks for land that goes down as the course does, and `terrain/src/inlay.rs`
-is how the course gets among the cells of the terrain, which makes room for it by cuttings,
-embankments and ravines. The land grows on a thread of its own, that of the next course while
-there is a race on this one. Each course has music too, composed from its number and the land
-by `music.rs`; T turns it off.
-
-`course.rs` makes an octree of the parts of a course: the marbles roll on the same surface that
-is drawn. `play.rs` has the rules, `view.rs` the camera and
-`hands.rs` the gamepads and keys. There are no sound files: `synth.rs` computes all sounds and
-`sound.rs` mixes them. `--wav FILE` writes what a race of bots sounds like.
-
-## The home ship
-
-    cargo run --release -p atom-game -- --ship
-
-Up to six robots live on a ship. They dig what lies in heaps ashore, make materials and parts
-of it, build them on the ship while it floats, and sail on to where other materials are. With
-thrusters it flies. `--help` lists the buttons, `--new` begins another ship, and `--rich` has
-everything from the start and saves nothing.
-
-- `ship.rs` is the ship in the world, `crew.rs` what robots do on it and with which chassis,
-  `menu.rs` the rows of the menus, and `lode.rs` what lies in the land.
-- `split.rs` gives whoever is more than 110 m from the ship a view, and takes it back at 90 m.
-  Nobody gets farther than 260 m, so that one land is enough for all views.
-- `remote.rs` has the robots that are steered by radio, relays, what a computer does while the
-  signal is lost, and robots of others whose links can be taken over. How far radio goes is in
-  `rules/src/radio.rs`.
-- The ship is saved in `~/.local/share/atom-game/ship.txt` every minute, after each voyage and
-  at the end. What was dug is not: the heaps are full again when the game is opened.
-
-## Rules of the home ship
-
-`rules/` has what the game of the home ship knows, without physics or pictures.
-
-- `store.rs`: things with typed properties. All changes are listed, for the screen, for
-  others over a network, and to take back what was refused.
-- `states.rs`: states of a thing, kept in the store. A type says which events lead where.
-- `tree.json` and `tree.rs`: materials, recipes, parts and technologies. A tree in which
-  something can never be reached is refused, with all reasons.
-- `world.json` and `world.rs`: where materials are and how hard, and the first ship.
-- `power.rs`: parts that touch are one network and share its power. Wires are such parts.
-- `tests/whole.rs` plays from the first ship to all technologies. Run it after changing
-  `tree.json` or `world.json`: it fails if a place needs what is only found there.
-- `game.rs`: `Game::ask` is all that a robot can do, `Game::step` lets time pass, and
-  `weight` and `pushes` are for the physics.
-
-    cargo test -p atom-rules
-    cargo run -p atom-rules --example check rules/tree.json rules/world.json
+The marble race and the home ship in Rust are in a repository of their own, `atom-apps`.
 
 ## Debug panel
 

@@ -278,32 +278,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "atom-game"
-version = "0.1.0"
-dependencies = [
- "atom",
- "atom-demo",
- "atom-pads",
- "atom-physics",
- "atom-render",
- "atom-rules",
- "atom-sound",
- "console_error_panic_hook",
- "egui",
- "egui_glow",
- "evdev",
- "glam 0.30.10",
- "glow",
- "glutin",
- "glutin-winit",
- "png",
- "rapier3d",
- "wasm-bindgen",
- "web-sys",
- "winit",
-]
-
-[[package]]
 name = "atom-kota"
 version = "0.1.0"
 dependencies = [
@@ -366,14 +340,6 @@ dependencies = [
  "bytemuck",
  "glam 0.30.10",
  "glow",
-]
-
-[[package]]
-name = "atom-rules"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

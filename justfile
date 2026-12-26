@@ -6,10 +6,6 @@ default:
 demo *ARGS:
     cargo run --release -p atom-demo -- {{ARGS}}
 
-# Play the marble race, with up to 6 gamepads; arguments as in `just game --help`
-game *ARGS:
-    cargo run --release -p atom-game -- {{ARGS}}
-
 # Open an app from its folder in a window; arguments as in `just play`
 play *ARGS:
     cargo run --release -q -p atom-player -- {{ARGS}}
@@ -44,13 +40,6 @@ build-space: build-app
 # Play the tests of the apps in Kota, and check that the engine has nothing of theirs
 test-apps FOLDER="~/kota/personal/atom/Apps":
     ATOM_APPS="$(realpath {{FOLDER}})" cargo test --profile quick -p atom-app --test all apps::
-
-# Build the marble race for a browser into dist/race
-build-race:
-    cargo build --release -p atom-game --bin atom-game --target wasm32-unknown-unknown
-    rm -rf dist/race
-    wasm-bindgen --target web --no-typescript --out-name race --out-dir dist/race/pkg target/wasm32-unknown-unknown/release/atom-game.wasm
-    cp game/web/index.html game/web/page.js web/speaker.js dist/race/
 
 # Build the WebGL2 demo into web/pkg
 build-web:
@@ -132,7 +121,7 @@ bench-all: (test "--bench")
 
 # Everything, before a merge into a shared branch or a push: `quick`, the slow tests and the browser
 check: quick slow test test-app
-    cargo clippy -p atom-app -p atom-demo -p atom-game -p atom-kota --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p atom-app -p atom-demo -p atom-kota --target wasm32-unknown-unknown -- -D warnings
 
 # Build the player and the host with the voices of people. WebRTC is large: 721 MB, once
 voice:
