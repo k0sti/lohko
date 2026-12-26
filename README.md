@@ -538,3 +538,10 @@ terrain has measured 80% slower then.
 - A cell has one surface direction. Where a sharp edge crosses cells at an angle,
   such as on the pyramid in `shapes`, it shows small bumps the size of a cell.
 - The wasm-bindgen version in `demo/Cargo.toml` must equal the installed CLI.
+
+## Licence
+
+Lohko is under the MIT licence or the Apache License 2.0, whichever you choose: see `LICENSE-MIT` and
+`LICENSE-APACHE`. So are the copies from Holodeck in `vendor/`. What others made keeps its own: the
+runtime of Koto in `vendor/koto_runtime` is MIT, and the fonts in `web/site/app/screen/fonts` are under
+the Open Font License, with its texts beside them.
