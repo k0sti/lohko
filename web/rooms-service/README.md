@@ -25,3 +25,16 @@ hosts in this one unit. Stop the unit to end all rooms.
   each way per rolling second, including joins. It excludes static assets,
   HTTP, WebSocket framing and TCP/TLS overhead. The unit does not shape
   network traffic.
+
+## Optional single world
+
+For the single-world pilot, set `"profile": "world64"` in the gateway
+configuration and use a host with `--max-people` support. The gateway passes
+`--max-people 64`. Each connection may seat eight people, including those
+using controllers. The game manifest can lower the room maximum.
+
+Use `world64.conf` only for this profile, as the unit drop-in
+`lohko-rooms.service.d/world64.conf`. It sets the combined CPU quota to
+125% of one core. All other unit limits remain in force, including the
+512 MiB memory maximum. Remove the drop-in when returning to the small
+profile. Verify the effective unit before starting either profile.

@@ -37,6 +37,28 @@ pub const AXES: [&str; 4] = [
 /// On the glass, drawn by the host.
 pub(crate) const TOUCH: [&str; 4] = ["button", "stick", "stick-x", "stick-y"];
 const MOST_DEVICES: usize = 64;
+
+// The gateway counts sockets. Only the host knows how many seats their pads use.
+#[derive(Clone, Copy, Debug)]
+struct RoomLimit(usize);
+
+impl RoomLimit {
+    fn new(max: i64, manifest: [i64; 2], saved: usize) -> Result<Self, String> {
+        if !(1..=64).contains(&max) || max < manifest[0] {
+            return Err("--max-people must be 1..64 and meet the app minimum".into());
+        }
+        let limit = max.min(manifest[1]) as usize;
+        if saved > limit {
+            return Err("the save has more people than the room allows".into());
+        }
+        Ok(Self(limit))
+    }
+
+    fn admits(self, here: usize, total: usize, returning: bool) -> bool {
+        here < 8 && (returning || total < self.0)
+    }
+}
+
 /// Controls of one device that are pressed at once.
 const MOST_HELD: usize = 256;
 /// How far a stick lies when nobody touches it.
@@ -62,6 +84,9 @@ pub(crate) struct Device {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Input {
     pub devices: BTreeMap<i64, Device>,
+    // The operator sets this at host startup. A save cannot set it.
+    #[serde(skip)]
+    room: Option<RoomLimit>,
     next: i64,
     /// What has been done with them since the last step.
     events: VecDeque<(i64, String, f64)>,
@@ -150,9 +175,16 @@ fn gather(to: &mut Actions, from: &Actions) -> bool {
 }
 
 impl Input {
+    fn device_limit(&self) -> usize {
+        // Allow keys, touch, a pad and a screen per person in a full room.
+        self.room
+            .map_or(MOST_DEVICES, |r| MOST_DEVICES.max(4 * r.0))
+    }
+
     pub fn add(&mut self, kind: &str, name: &str, person: Option<i64>) -> Result<i64, String> {
-        if self.devices.len() >= MOST_DEVICES {
-            return Err(format!("there can be {MOST_DEVICES} devices"));
+        let limit = self.device_limit();
+        if self.devices.len() >= limit {
+            return Err(format!("there can be {limit} devices"));
         }
         self.next += 1;
         let device = Device {
@@ -288,6 +320,17 @@ impl Input {
 }
 
 impl App {
+    /// Set at startup before accepting connections. Away seats count until they expire.
+    pub fn limit_room(&mut self, max: i64) -> Result<(), String> {
+        let room = RoomLimit::new(
+            max,
+            self.package().manifest.people,
+            self.world().people.len(),
+        )?;
+        self.world_mut().input.room = Some(room);
+        Ok(())
+    }
+
     /// A device was plugged in: a `gamepad`, `keys` or `touch`. Gives its number.
     pub fn plug(&mut self, kind: &str, name: &str, person: Option<i64>) -> Option<i64> {
         let id = self.world_mut().input.add(kind, name, person).ok()?;
@@ -442,11 +485,17 @@ impl Seats {
         let most = app.package().manifest.people[1];
         let key = self.key;
         let known = {
-            let people = &mut app.world_mut().people;
+            let world = &mut *app.world_mut();
+            let room = world.input.room;
+            let people = &mut world.people;
+            let total = people.len();
             let mut all = people.iter_mut();
             let here: Vec<i64> = self.people().collect();
             let own = |id: &i64| key == 0 && !here.contains(id);
             let back = all.find(|(id, p)| p.key == key && (p.away.is_some() || own(id)));
+            if room.is_some_and(|r| !r.admits(here.len(), total, back.is_some())) {
+                return false;
+            }
             back.map(|(id, p)| {
                 p.away = None;
                 *id
@@ -472,6 +521,13 @@ impl Seats {
     }
 
     pub fn sit(&mut self, app: &mut App, kind: &str, name: &str) -> Option<i64> {
+        // Avoid joining a new player if the device would fail to plug.
+        {
+            let input = &app.world().input;
+            if input.devices.len() >= input.device_limit() {
+                return None;
+            }
+        }
         if self.here.is_empty() && !self.enter(app) {
             return None;
         }
@@ -539,4 +595,37 @@ pub(crate) fn person(tree: &crate::Tree, id: Id) -> Option<i64> {
             _ => None,
         }
     })
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::RoomLimit;
+
+    #[test]
+    fn rejects_invalid_limits_and_overfull_saves() {
+        for max in [-1, 0, 1, 65] {
+            assert!(RoomLimit::new(max, [2, 128], 0).is_err());
+        }
+        assert!(RoomLimit::new(8, [1, 64], 9).is_err());
+        assert!(RoomLimit::new(64, [1, 4], 5).is_err());
+    }
+
+    #[test]
+    fn respects_manifest_and_operator_on_new_joins_and_reconnect() {
+        for (request, manifest, limit) in [(64, 128, 64), (64, 4, 4), (12, 64, 12)] {
+            let room = RoomLimit::new(request, [1, manifest], limit).unwrap();
+            assert!(room.admits(0, limit - 1, false));
+            assert!(!room.admits(0, limit, false));
+            assert!(room.admits(0, limit, true));
+        }
+        let room = RoomLimit::new(64, [1, 64], 0).unwrap();
+        for socket in 0..8 {
+            for pad in 0..8 {
+                assert!(room.admits(pad, socket * 8 + pad, false));
+            }
+            assert!(!room.admits(8, socket * 8 + 8, false));
+            assert!(!room.admits(8, socket * 8 + 8, true));
+        }
+        assert!(!room.admits(0, 64, false));
+    }
 }
