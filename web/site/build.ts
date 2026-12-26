@@ -69,7 +69,7 @@ function html(all: Piece[]) {
 
 const wait = (what: string, more: string, link = "") => `<div class="wait"${more} data-what="${what}"><div><p role="status">${what}</p><small aria-hidden="true"></small><progress aria-label="${what}" value="0"></progress>${link}</div></div>`;
 
-const KEYS: Record<string, string> = { Space: "Space" };
+const KEYS: Record<string, string> = { Space: "Space", ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" };
 const key = (name: string) => KEYS[name] ?? name.replace(/^(Key|Digit)/, "").toUpperCase();
 
 /** Bytes of a picture that comes only when it is to be seen. */

@@ -61,6 +61,10 @@ id = "garden"
 title = "Garden"
 about = "Grass spreads, sand falls and wires light a lamp."
 [[plays]]
+id = "looks"
+title = "Looks"
+about = "One small place, drawn plain, as a cartoon or as a woodcut."
+[[plays]]
 id = "masonry"
 title = "Masonry"
 about = "Break holes in walls that are made of bricks."

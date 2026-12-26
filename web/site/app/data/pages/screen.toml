@@ -37,6 +37,8 @@ bind."text.text" = "robot.note"
 | `camera.on` | Is it used. One that belongs to nobody serves all who have none. |
 | `camera.fov, camera.near, camera.far` | Degrees from top to bottom, and the metres that it sees |
 | `camera.fine, camera.voxels` | Metres up to which blocks have all details, 6 if left out, and up to which they have voxels, 64 if left out. Farther off they are flat, which is faster. For 60 degrees: one that sees less sees farther. |
+| `camera.style` | How the picture is drawn: `plain`, `cartoon` with few steps of light and lines around things, or `woodcut` with few inks and carved lines. `plain` if left out. |
+| `camera.corners` | How much darker corners and narrow places are, 0 to 1. 0 if left out. |
 | `camera.of, camera.part` | Whose it is. If left out, the `input.person` above it. And its part of the screen: left, top, width, height, each 0 to 1. If left out, people at one screen share it evenly. |
 | `light.form` | sun: shines on everything, the way that its node looks. lamp: lights what is near, on all sides. cone: the same, but only the way that its node looks. |
 | `light.colour, light.strength` | #rrggbb, and 1 for a normal day, 0 to 10. Close to a lamp, 1 is as bright as that. |
@@ -93,4 +95,6 @@ bind."text.text" = "robot.note"
 | `text.font` | Which of them this text has |
 
 Each text has one font, size and colour. Text can't be selected outside of fields.
+
+!play looks | See each style of picture
 '''

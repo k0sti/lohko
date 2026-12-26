@@ -49,6 +49,6 @@ article img { max-width: 100%; height: auto; border-radius: 4px; }
 /* An example, over the pages. */
 .playing #world { display: grid; grid-template-rows: auto minmax(0, 1fr); position: fixed; inset: 0; z-index: 2; background: var(--pond); }
 #world header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 10px 14px; background: #0f1814; }
-#world h2 { font-size: 22px; margin: 0; } #world p { margin: 0; font-size: 15px; color: var(--soft); } #world kbd { font: 13px "JetBrains Mono", monospace; color: var(--light); background: var(--panel); border-radius: 4px; padding: 2px 6px; margin-right: 4px; } #world p span { white-space: nowrap; margin-right: 14px; }
+#world h2 { font-size: 22px; margin: 0; } #world p { margin: 0; font-size: 15px; color: var(--soft); } #world kbd { font: 13px "JetBrains Mono", monospace; color: var(--light); background: var(--panel); border-radius: 4px; padding: 2px 6px; margin-right: 4px; } #world p span { display: inline-block; white-space: nowrap; margin-right: 14px; }
 #world button { font: 600 16px Saira, sans-serif; color: var(--light); background: var(--spruce); border: 0; border-radius: 4px; padding: 9px 14px; cursor: pointer; }
 #world iframe { width: 100%; height: 100%; border: 0; grid-area: 2 / 1; } #world .wait { position: relative; grid-area: 2 / 1; }

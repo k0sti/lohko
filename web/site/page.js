@@ -1,27 +1,11 @@
 // The page around the app of lohko.app. The app asks for files in a folder `Page`, and gets from
 // here what only a page has: its address and size, the clipboard, and other pages.
+import { progress } from "/progress.js";
 import { openSpace } from "/space.js";
 
 const root = document.documentElement;
 const { titles, plays, sizes } = JSON.parse(document.getElementById("pages").textContent);
 const engine = new URL("/app.html", location.href).href;
-
-/** Shows in `place` how much of `total` bytes has come. */
-function progress(place, total) {
-  const bar = place.querySelector("progress"), words = place.querySelector("small"), status = place.querySelector("[role=status]");
-  const mb = (n) => (n / 1e6).toFixed(1);
-  let got = 0;
-  const add = (n) => {
-    got = Math.min(got + n, total);
-    bar.value = got / total;
-    const all = got > total - 1;
-    place.classList.toggle("all", all);
-    words.textContent = all ? "Starting …" : `${mb(got)} of ${mb(total)} MB`;
-  };
-  status.textContent = place.dataset.what;
-  add(0);
-  return add;
-}
 
 /** Bytes at an address. `add` hears of each part, in the `size` that they have on the way. */
 async function get(url, size, add) {
