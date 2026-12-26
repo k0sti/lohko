@@ -12,6 +12,7 @@ use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
 use lohko_catalogue::mix;
 use lohko_models::detail::Finest;
 use lohko_render::{
+    clouds::Flash,
     draw::{Chunks, Pass, Renderer},
     filter::Filter,
     flat::{Corner, Flat, Pixels, Sheet},
@@ -601,6 +602,10 @@ pub struct Picture {
     asked: BTreeSet<String>,
     land: Option<Ground>,
     plants: Option<Plants>,
+    /// How far the wind had moved the clouds, and when.
+    wind: Option<(f64, DVec3)>,
+    /// What doesn't work here and was told.
+    told: BTreeSet<String>,
     /// Each picture waits for all of the land. Otherwise it comes in while one looks.
     pub whole: bool,
 }
@@ -704,6 +709,8 @@ impl Picture {
             asked: BTreeSet::new(),
             land: None,
             plants: None,
+            wind: None,
+            told: BTreeSet::new(),
             whole: false,
         }
     }
@@ -715,11 +722,25 @@ impl Picture {
         all.into_iter().collect()
     }
 
+    /// Why something can't be drawn on this machine. Each reason is told once.
+    pub fn trouble(&mut self) -> Option<String> {
+        let whys = [
+            ("filters", self.renderer.no_filters()),
+            ("sky with air", self.renderer.no_air()),
+        ];
+        let whys = whys
+            .into_iter()
+            .filter_map(|(what, why)| Some((what, why?)));
+        let mut all = whys.map(|(what, why)| format!("no {what} here: {why}"));
+        all.find(|text| self.told.insert(text.clone()))
+    }
+
     /// For another app.
     pub fn clear(&mut self) {
         self.places.clear();
         self.library = Library::default();
         self.around = None;
+        self.wind = None;
         self.eyes.clear();
         self.missing.clear();
         self.asked.clear();
@@ -848,8 +869,30 @@ impl Picture {
         };
         let waits = self.grow(app, f64::from(size.1));
         let shift = self.land.as_ref().map_or(DVec3::ZERO, |l| l.shift);
+        let here = self.eyes[0].at();
+        let flash = app.weather(between).and_then(|w| w.flash(here));
+        if let Some(flash) = flash {
+            let light = Vec3::new(0.80, 0.86, 1.0) * flash.power;
+            sky.above += light * 0.30;
+            sky.below += light * 0.15;
+        }
         sky.lamps.iter_mut().for_each(|lamp| lamp.at += shift);
+        let alive = sky.air.as_ref();
+        let alive = alive.is_some_and(|air| air.clouds.is_some() || air.rain.is_some());
+        if let Some(clouds) = sky.air.as_mut().and_then(|a| a.clouds.as_mut()) {
+            // The wind may change, and clouds go on from where they are.
+            if let Some((when, drift)) = self.wind {
+                clouds.drift = drift + clouds.wind * (clouds.seconds - when);
+            }
+            self.wind = Some((clouds.seconds, clouds.drift));
+            clouds.at += shift;
+            clouds.flash = flash.map(|f| Flash {
+                at: f.at + shift,
+                ..f
+            });
+        }
         self.renderer.set_sky(sky);
+        self.renderer.grow_clouds(self.whole);
         if self.eyes.len() > 1 || self.eyes[0].part != [0.0, 0.0, 1.0, 1.0] {
             self.renderer.clear(colour.to_array());
         }
@@ -897,7 +940,7 @@ impl Picture {
             self.renderer.draw_filtered(&pass, part, &eye.filter);
         }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
-        waits || late || things.iter().any(moves)
+        waits || late || alive || things.iter().any(moves)
     }
 
     /// Makes the land that the first eye sees. Whether some of it is still to come.

@@ -6,6 +6,8 @@
 use glam::{DVec3, Mat4, Vec3, Vec4Swizzles};
 use glow::HasContext;
 
+use crate::shader;
+
 /// How a picture of the world looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Style {
@@ -40,6 +42,8 @@ pub(crate) struct Seen {
     pub log_depth: f32,
     /// One over the metres after which haze hides about two thirds.
     pub haze: f32,
+    /// Is there a sky with clouds?
+    pub air: bool,
 }
 
 /// A triangle over all of it.
@@ -51,15 +55,23 @@ void main() {
 /// Shared by both steps.
 const PLACES: &str = "
 uniform sampler2D depths;
+uniform sampler2D colours;
+uniform bool air; // whether clouds may be there
 uniform vec4 lens; // half the width and height at one metre, and the depth: its shift and scale
 uniform float log_depth;
 uniform vec2 size;
 const float NOTHING = 1e9;
 ivec2 inside(ivec2 at) { return clamp(at, ivec2(0), ivec2(size) - 1); }
-// Metres along the view.
+// How much light a cloud has, or less than 0 for what is none.
+float cloud(ivec2 at) {
+    if (!air) return -1.0;
+    float a = texelFetch(colours, inside(at), 0).a;
+    return a > 0.892 && a < 0.996 ? max((a - 0.90) / 0.063, 0.0) : -1.0;
+}
+// Metres along the view. Clouds are as far as the sky.
 float away(ivec2 at) {
     float depth = texelFetch(depths, inside(at), 0).x;
-    if (depth >= 1.0) return NOTHING;
+    if (depth >= 1.0 || cloud(at) >= 0.0) return NOTHING;
     depth = depth * 2.0 - 1.0;
     if (log_depth > 0.0) return exp2((depth + 1.0) / log_depth) - 1.0;
     return lens.w / (depth - lens.z);
@@ -114,7 +126,6 @@ void main() {
 }";
 
 const PICTURE: &str = "
-uniform sampler2D colours;
 uniform sampler2D corners;
 uniform float strength;
 uniform float haze;
@@ -159,13 +170,29 @@ float outline(ivec2 at, vec3 here, vec3 normal, int w) {
     return line;
 }
 #endif
+#ifdef DRAWN
+// Where a cloud ends before the sky.
+float edge(ivec2 at, int w) {
+    if (!air || cloud(at) >= 0.0) return 0.0;
+    float most = max(max(cloud(at + ivec2(w, 0)), cloud(at - ivec2(w, 0))),
+        max(cloud(at + ivec2(0, w)), cloud(at - ivec2(0, w))));
+    return step(0.0, most);
+}
+#endif
 // How much light falls on it: 1 in the sun of a clear day.
 float lit(ivec2 at) { return 2.0 * texelFetch(colours, inside(at), 0).a; }
 #ifdef CARTOON
 vec3 styled(ivec2 at, vec3 here, float open) {
     vec3 c = colour(at);
     int w = max(int(round(size.y / 900.0)), 1);
-    if (here.z >= NOTHING) return mix(c, LINE, 0.85 * outline(at, here, vec3(0.0), w));
+    if (here.z >= NOTHING) {
+        if (cloud(at) >= 0.0) {
+            float tone = max(grey(c), 0.01) * 7.0, part = fract(tone);
+            c *= (floor(tone) + smoothstep(0.4, 0.6, part)) / tone;
+        }
+        c = mix(c, LINE, 0.25 * edge(at, w));
+        return mix(c, LINE, 0.85 * outline(at, here, vec3(0.0), w));
+    }
     float light = lit(at);
     float soft = clamp(fwidth(light), 0.01, 0.05);
     float steps = 0.40 + 0.26 * smoothstep(0.52 - soft, 0.52 + soft, light)
@@ -251,6 +278,18 @@ float carved(ivec2 at, vec3 here, vec3 normal, float dark) {
     float between = half_ * grown;
     return max(line, (1.0 - smoothstep(between - soft, between + soft, second)) * min(between / soft, 1.0));
 }
+// Lines across the sky, thicker where it is darker.
+float ruled(ivec2 at, float dark) {
+    vec3 way = normalize(mat3(axes[0], axes[1], axes[2]) * ray(vec2(at) + 0.5));
+    float along = atan(way.x, way.z) * 9.0;
+    float up = asin(way.y) * size.y / (lens.y * max(size.y / 50.0, 14.0));
+    up += 0.9 * noise(vec2(along, up * 0.35));
+    float soft = fwidth(up);
+    // Where it turns around behind us.
+    soft = soft > 0.5 ? 0.1 : soft;
+    float far = abs(fract(up) - 0.5) * 2.0;
+    return dark <= 0.02 ? 0.0 : 1.0 - smoothstep(dark - soft, dark + soft, far);
+}
 vec3 styled(ivec2 at, vec3 here, float open) {
     // Small specks would be too small to cut.
     vec3 c = colour(at) * 0.4;
@@ -259,7 +298,16 @@ vec3 styled(ivec2 at, vec3 here, float open) {
     c += 0.15 * (colour(at + ivec2(0, w)) + colour(at - ivec2(0, w)));
     // Grey stone stands out from the sky, which may be as grey.
     vec3 ink = inked(c, here.z >= NOTHING ? 0.1 : 0.27);
-    if (here.z >= NOTHING) return mix(ink, INK, outline(at, here, vec3(0.0), w));
+    if (here.z >= NOTHING) {
+        float line = outline(at, here, vec3(0.0), w);
+        if (air) {
+            float light = cloud(at), bright = max(c.r, max(c.g, c.b));
+            float dark = light >= 0.0 ? 1.15 * (0.92 - light) : 1.6 * (0.52 - bright);
+            if (light >= 0.0) ink = PAPER;
+            line = max(max(line, 0.8 * edge(at, w)), ruled(at, clamp(dark, 0.0, 0.8)));
+        }
+        return mix(ink, INK, line);
+    }
     vec3 normal = facing(at, here);
     // What is in the light is left clean, but for what is nearly black by itself.
     float light = lit(at);
@@ -306,29 +354,13 @@ struct Step {
     axes: Option<glow::UniformLocation>,
     eye: Option<glow::UniformLocation>,
     from: Option<glow::UniformLocation>,
+    air: Option<glow::UniformLocation>,
 }
 
 impl Step {
     unsafe fn new(gl: &glow::Context, header: &str, fragment: &str) -> Result<Self, String> {
         unsafe {
-            let program = gl.create_program()?;
-            for (kind, source) in [
-                (glow::VERTEX_SHADER, format!("{header}{VERTEX}")),
-                (glow::FRAGMENT_SHADER, format!("{header}{PLACES}{fragment}")),
-            ] {
-                let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, &source);
-                gl.compile_shader(shader);
-                if !gl.get_shader_compile_status(shader) {
-                    return Err(gl.get_shader_info_log(shader));
-                }
-                gl.attach_shader(program, shader);
-                gl.delete_shader(shader);
-            }
-            gl.link_program(program);
-            if !gl.get_program_link_status(program) {
-                return Err(gl.get_program_info_log(program));
-            }
+            let program = shader(gl, &format!("{header}{PLACES}"), VERTEX, fragment)?;
             let uniform = |name| gl.get_uniform_location(program, name);
             gl.use_program(Some(program));
             // Unit 1 is for the shadows.
@@ -344,6 +376,7 @@ impl Step {
                 axes: uniform("axes"),
                 eye: uniform("eye"),
                 from: uniform("from"),
+                air: uniform("air"),
                 program,
             })
         }
@@ -367,6 +400,7 @@ impl Step {
             gl.uniform_2_f32(self.size.as_ref(), part[2] as f32, part[3] as f32);
             gl.uniform_1_f32(self.strength.as_ref(), strength);
             gl.uniform_1_f32(self.haze.as_ref(), seen.haze);
+            gl.uniform_1_i32(self.air.as_ref(), i32::from(seen.air));
             gl.uniform_3_f32_slice(self.axes.as_ref(), axes.as_flattened());
             let [x, y, z] = Vec3::to_array(&eye);
             gl.uniform_3_f32(self.eye.as_ref(), x, y, z);

@@ -36,9 +36,60 @@ roof = |me, y|
 stand = |me, name, (x, y, z), turn, looks|
   me.make 'thing', {name: name, 'model.name': name, 'model.material': looks[0], 'model.accent': looks[1], 'node.place': (x, y, z), 'node.turn': (0, turn, 0)}
 
+rad = 3.14159265 / 180
+
+# A light that looks from where it is in the sky at an hour. It rises in the east at six.
+aim = |light, hour|
+  turn = (hour - 6) * 15 * rad
+  x, y, z = turn.cos(), turn.sin() * 0.82, turn.sin() * 0.57
+  light.set 'node.turn', (-y.asin() / rad, x.atan2(z) / rad, 0)
+
+heavens = |me|
+  hour = me.get 'hour'
+  aim me.find('sun'), hour
+  aim me.find('moon'), hour + 14.5
+
+hours = 6.9, 12, 17.6, 23
+kinds = 'fair', 'cloudy', 'rain', 'thunder'
+# Of each kind of weather: clouds, rain and thunder.
+weathers = {fair: (0.4, 0, 0), cloudy: (0.75, 0, 0), rain: (0.9, 0.7, 0), thunder: (1, 1, 0.8)}
+
+# The next of these hours, always ahead.
+export on_later = |me, msg|
+  goal = me.get 'goal'
+  day = (goal / 24).floor() * 24
+  for add in (0, 24)
+    for hour in hours
+      if day + add + hour > goal + 0.1
+        me.set 'goal', day + add + hour
+        return
+
+export on_other_weather = |me, msg|
+  for i, kind in kinds.enumerate()
+    if kind == me.get('kind')
+      me.set 'kind', kinds[(i + 1) % 4]
+      return
+
+export on_step = |me, msg|
+  hour, goal = me.get('hour'), me.get('goal')
+  if hour != goal
+    # In about four seconds, and softly at the end.
+    left = goal - hour
+    me.set 'hour', if left < 0.02 then goal else hour + (left * 1.5).min(2.5).max(0.1).min(left / msg.seconds) * msg.seconds
+    heavens me
+  sky = me.find 'sky'
+  wanted = weathers.get me.get('kind')
+  for i, name in ('sky.clouds', 'sky.rain', 'sky.thunder').enumerate()
+    now = sky.get name
+    if now != wanted[i]
+      by = 0.25 * msg.seconds
+      sky.set name, now + (wanted[i] - now).max(-by).min(by)
+
 export on_start = |me, msg|
   y = (height(0, 0, 900, 2000) * 2).round() / 2
   me.find('eye').set 'middle', (0, y + 2, 0)
+  me.find('sky').set 'node.place', (0, y, 0)
+  heavens me
   walls me, y
   roof me, y
   # The rest comes in steps of their own, as each has only so much time.

@@ -23,6 +23,16 @@ hint = "Walk, or go around"
 keys = ["Digit5"]
 pad = "left-bumper"
 
+[time]
+hint = "Morning, noon, evening or night"
+keys = ["Digit6"]
+pad = "right-bumper"
+
+[weather]
+hint = "Fair, cloudy, rain or thunder"
+keys = ["Digit7"]
+pad = "menu"
+
 [around]
 hint = "Go around or sideways, or drag"
 kind = "axis"

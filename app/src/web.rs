@@ -470,6 +470,11 @@ impl WebPicture {
         self.0.clear();
     }
 
+    /// As `Picture::trouble`.
+    pub fn trouble(&mut self) -> Option<String> {
+        self.0.trouble()
+    }
+
     /// As `Picture::wanted`, with the whole path.
     pub fn wanted(&mut self) -> Vec<String> {
         let all = self.0.wanted().into_iter();

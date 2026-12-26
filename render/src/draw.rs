@@ -6,11 +6,13 @@ use glam::{DVec3, Mat4, Vec3, Vec4};
 use glow::HasContext;
 
 use crate::{
+    air::{self, Backdrop, GLSL, Places, Sight},
     filter::{Filter, Filters, Seen},
     light::{self, Ball, LAMPS, LIGHTS, Lamps, Lit, RINGS, SHADED, Shadows, Sky},
     mesh::{Mesh, Plant, Vertex, lod_color},
     models::{Library, Loose, Plants, Things},
     patch::{self, CHUNK_CELLS, Patch, STEPS},
+    shader,
     stream::{Key, Sink, lod_size},
 };
 
@@ -209,7 +211,8 @@ void main() {
     v_haze = haze;
 #else
     v_base = base * (1.0 - haze);
-    v_color.rgb = mix(base * shine, fog.rgb, haze);
+    vec3 behind = airy > 0.5 ? gradient(normalize(world - viewer)) : fog.rgb;
+    v_color.rgb = mix(base * shine, behind, haze);
 #endif
 }";
 
@@ -295,7 +298,8 @@ void main() {
         if (v_sun[i] > 0.0) more += light_colour[i] * v_sun[i] * comes(i);
     }
     if (lamps > 0) more += near_light();
-    color = mix(color * (v_shine + more), fog.rgb, v_haze);
+    vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(normalize(v_place - viewer)) : fog.rgb;
+    color = mix(color * (v_shine + more), behind, v_haze);
 #else
     if (lamps > 0) more = near_light();
     color += v_base * more;
@@ -303,22 +307,30 @@ void main() {
     float light = v_light + dot(more, vec3(0.299, 0.587, 0.114));
     // What is seen through keeps its own alpha. Between corners, 1 may be a little less.
     float alpha = v_color.a < 0.995 ? v_color.a : mix(1.0, 0.5 * light, tells);
+    // Above this are clouds.
+    if (tells * airy > 0.5) alpha = min(alpha, 0.88);
     fragment = vec4(color * (1.0 - 0.6 * line * seen * edges), alpha);
 }
 #endif";
 
 /// One over how far haze lets one see, and what makes depth logarithmic, or 0 for none.
-fn depth(space: Option<(f64, bool)>, fog: f32) -> (f32, f32) {
+fn depth(space: Option<(f64, bool)>, fog: f32, air: bool) -> (f32, f32) {
     let haze = match space {
+        Some(_) if air => 1.0 / if fog > 0.0 { fog } else { air::CLEAR },
         Some((_, true)) => 1.0 / HAZE,
         _ if fog > 0.0 => 1.0 / fog,
         _ => 0.0,
     };
     let log_depth = match space {
-        Some((size, _)) if size > EXACT => 2.0 / (1.0 + FAR).log2(),
+        Some((size, _)) if size > EXACT => logarithmic(),
         _ => 0.0,
     };
     (haze, log_depth)
+}
+
+/// What makes depth logarithmic.
+fn logarithmic() -> f32 {
+    2.0 / (1.0 + FAR).log2()
 }
 
 pub(crate) struct Program {
@@ -341,32 +353,16 @@ pub(crate) struct Program {
     shadows: [Option<glow::UniformLocation>; 3],
     /// Of the lamps: how many, where they are, where they point, and their colours.
     lamps: [Option<glow::UniformLocation>; 4],
+    air: Places,
 }
 
 impl Program {
     pub(crate) unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
         unsafe {
-            let program = gl.create_program()?;
             let numbers = format!(
                 "#define HOLES {HOLES}\n#define LIGHTS {LIGHTS}\n#define SHADED {SHADED}\n#define RINGS {RINGS}\n#define LAMPS {LAMPS}\n"
             );
-            for (kind, source) in [
-                (glow::VERTEX_SHADER, VERTEX),
-                (glow::FRAGMENT_SHADER, FRAGMENT),
-            ] {
-                let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, &format!("{header}{numbers}{source}"));
-                gl.compile_shader(shader);
-                if !gl.get_shader_compile_status(shader) {
-                    return Err(gl.get_shader_info_log(shader));
-                }
-                gl.attach_shader(program, shader);
-                gl.delete_shader(shader);
-            }
-            gl.link_program(program);
-            if !gl.get_program_link_status(program) {
-                return Err(gl.get_program_info_log(program));
-            }
+            let program = shader(gl, &format!("{header}{numbers}{GLSL}"), VERTEX, FRAGMENT)?;
             let uniform = |name| gl.get_uniform_location(program, name);
             Ok(Self {
                 view_projection: uniform("view_projection"),
@@ -391,6 +387,7 @@ impl Program {
                 .map(uniform),
                 shadows: ["rings", "pixels", "shadows"].map(uniform),
                 lamps: ["lamps", "lamp_at", "lamp_to", "lamp_colour"].map(uniform),
+                air: Places::new(gl, program),
                 program,
             })
         }
@@ -404,7 +401,7 @@ impl Program {
         space: Option<(f64, bool)>,
         lit: &Lit,
     ) {
-        let (haze, log_depth) = depth(space, lit.fog);
+        let (haze, log_depth) = depth(space, lit.fog, lit.air.is_some());
         unsafe {
             gl.use_program(Some(self.program));
             gl.uniform_matrix_4_f32_slice(self.view_projection.as_ref(), false, matrix.as_ref());
@@ -412,6 +409,7 @@ impl Program {
             gl.uniform_1_f32(self.log_depth.as_ref(), log_depth);
             gl.uniform_1_f32(self.tells.as_ref(), if lit.tells { 1.0 } else { 0.0 });
             gl.uniform_4_f32_slice(self.holes.as_ref(), &[0.0; 4 * HOLES]);
+            self.air.set(gl, lit.air.as_ref(), lit.viewer);
             let [r, g, b] = lit.colour.to_array();
             gl.uniform_4_f32(self.fog.as_ref(), r, g, b, haze);
             let [above, below, from, colours, lights, shaded] =
@@ -506,6 +504,8 @@ pub struct Renderer {
     /// How many pictures of shadows are wanted, and those, unless the machine can't have them.
     layers: i32,
     shadows: Option<Shadows>,
+    /// Made for the first sky with air. An error says why it can't be.
+    backdrop: Option<Result<Backdrop, String>>,
     offscreen: Option<Offscreen>,
     /// Is the alpha of what is drawn now the light on it?
     tells: bool,
@@ -656,6 +656,7 @@ impl Renderer {
                 sky: Sky::default(),
                 layers: 0,
                 shadows: None,
+                backdrop: None,
                 offscreen: None,
                 tells: false,
                 filters: None,
@@ -680,6 +681,14 @@ impl Renderer {
     pub fn set_sky(&mut self, sky: Sky) {
         let layers = Shadows::layers(&sky);
         self.sky = sky;
+        if self.sky.air.is_some() {
+            let gl = &self.gl;
+            // SAFETY: the context is current.
+            let made = || unsafe { Backdrop::new(gl, header(gl)) };
+            if self.backdrop.get_or_insert_with(made).is_err() {
+                self.sky.air = None;
+            }
+        }
         // Pictures in a picture have another sky in each frame, and those that are too many don't matter.
         if layers <= self.layers {
             return;
@@ -692,6 +701,20 @@ impl Renderer {
             }
             self.shadows = Shadows::new(&self.gl, layers).ok();
         }
+    }
+
+    /// Changes the clouds a little, or makes all of them as they should be now.
+    pub fn grow_clouds(&mut self, all: bool) {
+        let clouds = self.sky.air.as_ref().and_then(|a| a.clouds.as_ref());
+        if let (Some(clouds), Some(Ok(backdrop))) = (clouds, &mut self.backdrop) {
+            // SAFETY: the context is current.
+            unsafe { backdrop.clouds.grow(&self.gl, clouds, all) }
+        }
+    }
+
+    /// Why there is no sky with air here, if there can't be.
+    pub fn no_air(&self) -> Option<&str> {
+        self.backdrop.as_ref()?.as_ref().err().map(String::as_str)
     }
 
     /// Use these models for plants.
@@ -828,12 +851,14 @@ impl Renderer {
                 return self.draw_at(pass, part, 1.0);
             }
         };
-        let (haze, log_depth) = depth(Some((chunks.size, chunks.haze)), self.sky.fog);
+        let air = self.sky.air.is_some();
+        let (haze, log_depth) = depth(Some((chunks.size, chunks.haze)), self.sky.fog, air);
         let seen = Seen {
             matrix: pass.view_projection,
             eye: chunks.eye,
             log_depth,
             haze,
+            air,
         };
         let all = [0, 0, width, height];
         // SAFETY: the target is as large as the part.
@@ -889,6 +914,7 @@ impl Renderer {
                 .as_ref()
                 .map_or(DVec3::ZERO, |_| chunk_base(eye));
             lit.tells = self.tells;
+            lit.viewer = (eye - base).as_vec3();
             lit.lamps = Lamps::new(&self.sky, eye, base, &side_planes(matrix));
             gl.viewport(left, low, width, height);
             gl.enable(glow::SCISSOR_TEST);
@@ -902,6 +928,27 @@ impl Renderer {
             gl.depth_func(glow::LEQUAL);
             gl.enable(glow::CULL_FACE);
             let space = pass.chunks.as_ref().map(|c| (c.size, c.haze));
+            let (haze, log_depth) = depth(space, lit.fog, lit.air.is_some());
+            let mut sight = Sight {
+                matrix,
+                viewer: lit.viewer,
+                base,
+                lit: &lit,
+                log_depth: logarithmic(),
+                alpha,
+                size: (width, height),
+            };
+            let air = lit.air.as_ref().zip(self.backdrop.as_ref());
+            let air = air.and_then(|(air, made)| Some((air, made.as_ref().ok()?)));
+            let mut behind = 0;
+            if let Some((air, backdrop)) = air {
+                backdrop.draw(gl, air, &sight);
+                behind = backdrop.clouds.draw(gl, air, &sight, haze);
+                // Where the world has another kind of depth, clouds are behind all of it.
+                if log_depth <= 0.0 {
+                    gl.clear(glow::DEPTH_BUFFER_BIT);
+                }
+            }
             self.program.start(gl, matrix, space, &lit);
 
             let mut drawn = Drawn::default();
@@ -916,6 +963,14 @@ impl Renderer {
                     gl.bind_vertex_array(Some(self.lines.0));
                     gl.draw_arrays(glow::LINES, 0, self.line_count);
                 }
+            }
+            drawn.triangles += behind;
+            if let Some((air, backdrop)) = air
+                && let Some(rain) = &air.rain
+            {
+                sight.log_depth = log_depth;
+                let roof = lit.roof.as_ref().map(|r| (r, lit.rings.len() as i32));
+                backdrop.rain(gl, (air, rain), &sight, roof);
             }
             gl.bind_vertex_array(None);
             gl.disable(glow::SCISSOR_TEST);
@@ -942,13 +997,16 @@ impl Renderer {
         let (at, reach) = self.loose_ball;
         let triangles = (self.loose_count > 0).then_some((at + loose, reach));
         let depths = light::depths(matrix, balls.chain(triangles));
-        let lit = Lit::new(&self.sky, |to| light::rings(matrix, depths?, to));
-        if lit.rings.is_empty() {
+        let mut lit = Lit::new(&self.sky, |to| light::rings(matrix, depths?, to));
+        let rain = self.sky.air.as_ref().and_then(|a| a.rain);
+        let eye = (chunks.eye - base).as_vec3();
+        lit.roof = rain.map(|r| light::roof(eye, r.speed));
+        if lit.rings.is_empty() && lit.roof.is_none() {
             return lit;
         }
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            shadows.draw(gl, &lit.rings, target, |matrix| {
+            shadows.draw(gl, lit.rings.iter().chain(&lit.roof), target, |matrix| {
                 self.things.draw(gl, matrix, None, things, &lit);
                 if self.loose_count > 0 {
                     self.casts.start(gl, matrix, None, &lit);
@@ -1259,7 +1317,7 @@ fn chunk_base(eye: DVec3) -> DVec3 {
 
 /// Left, right, bottom and top planes of the view, facing inward, and the near
 /// plane, which also drops what is behind.
-fn side_planes(matrix: Mat4) -> [Vec4; 5] {
+pub(crate) fn side_planes(matrix: Mat4) -> [Vec4; 5] {
     let [x, y, z, w] = [0, 1, 2, 3].map(|i| matrix.row(i));
     [w + x, w - x, w + y, w - y, w + z]
 }
