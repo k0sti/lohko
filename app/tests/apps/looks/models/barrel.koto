@@ -1,0 +1,9 @@
+export make = |m|
+  m.cone 'y', (0, 8, 0), 9, 11.5, 16, m.material
+  m.cone 'y', (0, 24, 0), 11.5, 9, 16, m.material
+  m.ring 'y', (0, 6, 0), 11, 2, 2, 'metal'
+  m.ring 'y', (0, 16, 0), 12.4, 2, 2, 'metal'
+  m.ring 'y', (0, 26, 0), 11, 2, 2, 'metal'
+  m.cut ||
+    m.rod 'y', (0, 32, 0), 7.5, 4, m.material
+  m.rod 'y', (0, 30, 0), 7.5, 1, m.accent

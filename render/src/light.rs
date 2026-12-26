@@ -137,6 +137,8 @@ pub(crate) struct Ring {
 
 /// The light of one picture, as shaders want it.
 pub(crate) struct Lit {
+    /// Do pictures tell in their alpha how much light falls on things?
+    pub tells: bool,
     pub colour: Vec3,
     pub above: Vec3,
     pub below: Vec3,
@@ -169,6 +171,7 @@ impl Lit {
             colours: Default::default(),
             lights: lights.len() as i32,
             rings: Vec::new(),
+            tells: false,
             lamps: Lamps::default(),
         };
         for (i, light) in lights.iter().enumerate() {

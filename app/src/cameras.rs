@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use lohko_render::filter::{Filter, Style};
+
 use crate::{
     App,
     acts::has,
@@ -26,6 +28,7 @@ pub(crate) struct View {
     pub far: f64,
     /// Metres up to which blocks have all details, and up to which they have voxels.
     pub sharp: [f64; 2],
+    pub filter: Filter,
     /// Left, top, width and height, as shares of the screen.
     pub part: [f64; 4],
 }
@@ -90,6 +93,11 @@ impl App {
             };
             let part = tree.get(id, "camera.part").and_then(four);
             let near = number("camera.near");
+            let style = match tree.get(id, "camera.style").and_then(Value::text) {
+                Some("cartoon") => Style::Cartoon,
+                Some("woodcut") => Style::Woodcut,
+                _ => Style::Plain,
+            };
             let view = View {
                 node: id,
                 frame,
@@ -97,6 +105,10 @@ impl App {
                 near,
                 far: number("camera.far").max(near * 2.0),
                 sharp: [number("camera.fine"), number("camera.voxels")],
+                filter: Filter {
+                    style,
+                    corners: number("camera.corners") as f32,
+                },
                 part: part.unwrap_or_default(),
             };
             if part.is_none() {
@@ -158,6 +170,28 @@ mod tests {
         assert_eq!(two.len(), 2);
         assert!(two[0].0.contains("person1") && two[1].0.contains("person3"));
         assert_eq!(two[1].1, [0.5, 0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn an_app_says_how_its_picture_is_drawn() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/range");
+        let mut app = App::start(crate::open_folder(folder.as_ref()).unwrap(), 1).unwrap();
+        app.join(1);
+        app.step();
+        assert!(app.views(0.0)[0].filter.is_none());
+        let eye = app.views(0.0)[0].node;
+        let mut world = app.world_mut();
+        let style = Value::Text("woodcut".into());
+        world.tree.set(eye, "camera.style", Some(style));
+        world
+            .tree
+            .set(eye, "camera.corners", Some(Value::Float(0.5)));
+        drop(world);
+        let wanted = Filter {
+            style: Style::Woodcut,
+            corners: 0.5,
+        };
+        assert_eq!(app.views(0.0)[0].filter, wanted);
     }
 
     #[test]

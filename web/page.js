@@ -78,6 +78,7 @@ function keep() {
 }
 /** From now on, what happens is kept. Not before, or an app that didn't open would lose it. */
 async function keeping() {
+  keys();
   base = await place;
   // Only what happens from here on is worth a new save.
   last = running()?.save();
@@ -98,7 +99,8 @@ function sorry(again) {
 
 async function files() {
   const at = decodeURIComponent(here).replace(/^\/|\/$/g, "");
-  const answer = await fetch(`/_lohko/files?at=${encodeURIComponent(at)}`);
+  // An app that `export.ts` has put together has its files beside the page.
+  const answer = await fetch(document.documentElement.dataset.files ?? `/_lohko/files?at=${encodeURIComponent(at)}`);
   if (!answer.ok) throw new Error(answer.status === 404 ? "There is no app here any more." : `The server answered ${answer.status}.`);
   const all = await answer.json();
   await Promise.all([all.app, ...all.kits].flatMap((folder) => folder.sounds.map(async (sound) => {
@@ -107,6 +109,27 @@ async function files() {
     sound[1] = await got.blob();
   })));
   return all;
+}
+
+/** What the keys do, for who has them. An app has no other place that surely tells it. */
+function keys() {
+  const { actions } = JSON.parse(running().about()), all = document.createElement("details"), list = document.createElement("dl");
+  const name = (key) => ({ ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" })[key] ?? key.replace(/^(Key|Digit)/, "");
+  for (const { hint, keys } of actions) if (keys.length) {
+    const what = document.createElement("dt"), by = document.createElement("dd");
+    what.textContent = hint;
+    by.textContent = keys.map(name).join(" ");
+    list.append(by, what);
+  }
+  if (!list.children.length) return;
+  const title = document.createElement("summary");
+  title.textContent = "Keys";
+  all.id = "keys";
+  all.open = true;
+  all.append(title, list);
+  // A click must not take the keys from the app.
+  title.onclick = () => setTimeout(() => $("picture").focus());
+  $("running").append(all);
 }
 
 async function open() {

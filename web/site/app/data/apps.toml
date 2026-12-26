@@ -1,0 +1,71 @@
+# The apps on the page "Apps", in their order. The picture of each is screen/apps/ID.png, 640 × 360.
+# `facts` are pairs of a name and a value.
+[[apps]]
+id = "palikka"
+name = "Palikka"
+about = "An island of blocks. Dig, find ore in the hills, make tools and build what you like, alone or together."
+at = "https://palikka-cvha.vibery.games/"
+facts = [["Kind", "Building"], ["Players", "1 to 8, split screen"], ["Played with", "Keyboard, mouse, gamepads"], ["Made of", "App files only"]]
+
+[[apps]]
+id = "joulumaa"
+name = "Joulumaa together"
+about = "Presents fell from the sleigh onto a snowy island. Find all 24 and carry them to the big tree."
+at = "https://joulumaa-together-wfwd.vibery.games/"
+facts = [["Kind", "Adventure"], ["Players", "1 to 8, split screen"], ["Played with", "Keyboard, mouse, gamepads"], ["Made of", "App files only"]]
+
+[[apps]]
+id = "kompura"
+name = "Kompura"
+about = "Run, tumble and find your way with map and compass. On Vibery its name is Runner."
+at = "https://runner-2egb.vibery.games/"
+facts = [["Kind", "Race"], ["Players", "1 to 6 on one screen"], ["Played with", "Keyboard, gamepads"], ["Made of", "Rust on the engine"]]
+
+[[apps]]
+id = "marbles"
+name = "Lohko marbles"
+about = "Roll your marble down the course before the others. There is a new course after every race."
+at = "https://lohko-marbles-w9pp.vibery.games/"
+facts = [["Kind", "Race"], ["Players", "1 to 6 on one screen"], ["Played with", "Keyboard, gamepads"], ["Made of", "Rust on the engine"]]
+
+[[apps]]
+id = "drift"
+name = "Lohko drift"
+about = "Slide a car around a track for points. They are lost if you spin around or leave the road."
+at = "https://lohko-drift-kw8b.vibery.games/"
+facts = [["Kind", "Driving"], ["Players", "1"], ["Played with", "Keyboard, gamepad"], ["Made of", "App files only"]]
+
+[[apps]]
+id = "marble-run"
+name = "Marble run"
+about = "Race marbles around a track that hangs in the air. Mind the edges."
+at = "https://marble-run-gi8i.vibery.games/"
+facts = [["Kind", "Race"], ["Players", "1"], ["Played with", "Keyboard, gamepad"], ["Made of", "App files only"]]
+
+[[apps]]
+id = "home-ship"
+name = "Home ship"
+about = "You are a small robot, and a ship is your home. Dig ashore, make parts, build the ship and sail on."
+at = "https://home-ship-9bnv.vibery.games/"
+facts = [["Kind", "Adventure"], ["Players", "1"], ["Played with", "Keyboard, mouse, gamepad"], ["Made of", "App files only"]]
+
+[[apps]]
+id = "looks"
+name = "Lohko looks"
+about = "One hut in a meadow, drawn plain, as a cartoon or as a woodcut. Go around it, or walk in."
+at = "https://lohko-looks-46j9.vibery.games/"
+facts = [["Kind", "Example"], ["Players", "1"], ["Played with", "Keyboard, mouse, gamepad"], ["Made of", "App files only"]]
+
+[[apps]]
+id = "welcome"
+name = "Welcome world"
+about = "Walk from place to place. Each one shows something that the engine can do."
+at = "https://welcome-world-m0o7.vibery.games/"
+facts = [["Kind", "Example"], ["Players", "1"], ["Played with", "Keyboard, mouse, gamepad"], ["Made of", "App files only"]]
+
+[[apps]]
+id = "landscape"
+name = "Lohko landscape"
+about = "Fly over a land with mountains, forests and lakes, and change how it is drawn."
+at = "https://lohko-landscape-u4n3.vibery.games/"
+facts = [["Kind", "Demo"], ["Players", "1"], ["Played with", "Keyboard, mouse, gamepad"], ["Made of", "Rust on the engine"]]

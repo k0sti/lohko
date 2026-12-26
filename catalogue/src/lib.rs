@@ -9,15 +9,40 @@ pub type Number = u16;
 pub const EMPTY: Number = 0;
 
 /// Which eighths of a block are there, in octant order: bits 0, 1 and 2 for high x, y and z.
-/// North is -z.
-pub const SHAPES: [(&str, u8); 6] = [
-    ("full", 0b1111_1111),
-    ("slab", 0b0011_0011),
-    ("stairs-north", 0b0011_1111),
-    ("stairs-south", 0b1111_0011),
-    ("stairs-east", 0b1011_1011),
-    ("stairs-west", 0b0111_0111),
+/// North is -z. The second eight are those that have the same shape again, in half the size, which
+/// makes a slope without steps. `under-north` is all that `slope-north` leaves out, so one above
+/// the other they are a slab that is as steep.
+pub const SHAPES: [(&str, u8, u8); 14] = [
+    ("full", 0b1111_1111, 0),
+    ("slab", 0b0011_0011, 0),
+    ("stairs-north", 0b0011_1111, 0),
+    ("stairs-south", 0b1111_0011, 0),
+    ("stairs-east", 0b1011_1011, 0),
+    ("stairs-west", 0b0111_0111, 0),
+    ("slope-north", 0b0000_0011, 0b0011_1100),
+    ("slope-south", 0b0011_0000, 0b1100_0011),
+    ("slope-east", 0b0010_0010, 0b1001_1001),
+    ("slope-west", 0b0001_0001, 0b0110_0110),
+    ("under-north", 0b1100_0000, 0b0011_1100),
+    ("under-south", 0b0000_1100, 0b1100_0011),
+    ("under-east", 0b0100_0100, 0b1001_1001),
+    ("under-west", 0b1000_1000, 0b0110_0110),
 ];
+
+/// Where the slanted side of a shape looks, if it has one. It goes through the middle.
+pub fn slant(shape: u8) -> Option<[i8; 3]> {
+    Some(match SHAPES[usize::from(shape)].0 {
+        "slope-north" => [0, 1, 1],
+        "slope-south" => [0, 1, -1],
+        "slope-east" => [-1, 1, 0],
+        "slope-west" => [1, 1, 0],
+        "under-north" => [0, -1, -1],
+        "under-south" => [0, -1, 1],
+        "under-east" => [1, -1, 0],
+        "under-west" => [-1, -1, 0],
+        _ => return None,
+    })
+}
 
 /// The place of `full` in [`SHAPES`].
 pub const FULL: u8 = 0;
@@ -150,6 +175,11 @@ impl Catalogue {
         self.key(number).map(|k| self.kinds[k.kind].levels[k.size])
     }
 
+    /// Where its slanted side looks.
+    pub fn slant(&self, key: Key) -> Option<[i8; 3]> {
+        slant(self.kinds[key.kind].shapes[key.shape])
+    }
+
     /// Is all of its width there?
     pub fn is_full(&self, key: Key) -> bool {
         self.kinds[key.kind].shapes[key.shape] == FULL
@@ -180,10 +210,11 @@ impl Catalogue {
             Some(_) => None,
             None => Some(self.half(Part::Of(key.kind, key.state), half)?),
         };
-        let mask = SHAPES[usize::from(kind.shapes[key.shape])].1;
+        let (_, mask, again) = SHAPES[usize::from(kind.shapes[key.shape])];
         let mut all = [EMPTY; 8];
         for (i, to) in all.iter_mut().enumerate() {
-            if mask >> i & 1 == 0 {
+            let same = again >> i & 1 == 1;
+            if mask >> i & 1 == 0 && !same {
                 continue;
             }
             let dice = |salt: u32| {
@@ -206,6 +237,13 @@ impl Catalogue {
                 }
                 (None, own) => own?,
             };
+            if same {
+                let whole = self.key(part).filter(|k| k.kind == key.kind)?;
+                part = self.number(Key {
+                    shape: key.shape,
+                    ..whole
+                });
+            }
             let variants = self.kinds[self.key(part)?.kind].variants;
             if variants > 0 {
                 part += 1 + (dice(1) % u32::from(variants)) as Number;
@@ -325,7 +363,7 @@ mod tests {
 
     #[test]
     fn stairs_are_high_where_they_say() {
-        for (name, mask) in &SHAPES[2..] {
+        for (name, mask, _) in &SHAPES[2..6] {
             let bit = |x: u8, z: u8| mask >> (x | 2 | z << 2) & 1 == 1;
             let high = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, z)| bit(x, z));
             let expected = match *name {
@@ -337,6 +375,32 @@ mod tests {
             assert_eq!(high, expected, "{name}");
             assert_eq!(mask & 0b0011_0011, 0b0011_0011, "{name}");
         }
+    }
+
+    #[test]
+    fn slopes_are_made_of_themselves() {
+        for (at, (name, full, again)) in SHAPES.iter().enumerate().skip(6) {
+            let way = slant(at as u8).expect(name);
+            for i in 0..8 {
+                // How far the middle of each eighth is on the side that is left out.
+                let out: i8 = (0..3).map(|a| way[a] * ((i >> a & 1) * 2 - 1)).sum();
+                assert_eq!(full >> i & 1 == 1, out < 0, "{name}, {i}");
+                assert_eq!(again >> i & 1 == 1, out == 0, "{name}, {i}");
+            }
+        }
+        let mut all = Catalogue::default();
+        all.add(Kind::new("roof", vec![4, 3, 2], vec![FULL, 6], 1, 0));
+        let slope = |size| Key {
+            kind: 0,
+            size,
+            shape: 1,
+            state: 0,
+            variant: 0,
+        };
+        let parts = all.parts(all.number(slope(0))).unwrap();
+        assert_eq!(parts[2..6], [all.number(slope(1)); 4]);
+        assert_eq!(parts[6..], [EMPTY; 2]);
+        assert_eq!(all.key(parts[0]).unwrap().shape, 0);
     }
 
     #[test]

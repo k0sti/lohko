@@ -65,6 +65,9 @@ export pieces = |text|
 # All text of a piece, to search in.
 words = |piece|
   match piece.kind
+    'apps' then
+      texts = piece.apps.each |app| '{app.name} {app.about}'
+      texts.intersperse('\n').to_string()
     'table' then
       rows = piece.rows.each |row| row.intersperse(' ').to_string()
       rows.intersperse('\n').to_string()
@@ -79,6 +82,9 @@ export all = ||
     for id in group.pages
       own = files.read 'data/pages/{id}.toml'
       list = pieces own.text
+      for piece in list
+        if piece.kind == 'apps'
+          piece.apps = files.read('data/apps.toml').apps
       # Under which heading each text is, for the search.
       parts = [{title: own.title, words: own.lead.to_lowercase()}]
       for piece in list

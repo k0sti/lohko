@@ -29,6 +29,9 @@ article img { max-width: 100%; height: auto; border-radius: 4px; }
 .go { display: inline-block; background: var(--spruce); color: var(--light); text-decoration: none; font-weight: 600; padding: 9px 14px; border-radius: 4px; margin: 6px 8px 6px 0; }
 .swatches { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 0; list-style: none; } .swatches i { display: inline-block; width: 22px; height: 22px; border-radius: 4px; vertical-align: -5px; margin-right: 8px; }
 @media (max-width: 760px) { #text { grid-template-columns: minmax(0, 1fr); } #text nav { order: 2; } h1 { font-size: 34px; } }
+.apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; padding: 0; list-style: none; } .apps li { background: var(--bank); border-radius: 4px; overflow: hidden; padding: 0 16px 12px; }
+.apps img { display: block; width: calc(100% + 32px); max-width: none; margin: 0 -16px; border-radius: 0; } .apps h3 { font-size: 22px; margin: 14px 0 4px; } .apps p { margin: 0 0 10px; color: var(--soft); font-size: 16px; }
+.apps dl { display: grid; grid-template-columns: 88px 1fr; gap: 4px 10px; margin: 0 0 10px; font-size: 14px; } .apps dt { color: var(--moss); font-weight: 600; } .apps dd { margin: 0; }
 
 /* The app, over all of the window. The engine keeps 16 points free around its screen. */
 #stage, #world { display: none; }
@@ -36,6 +39,7 @@ article img { max-width: 100%; height: auto; border-radius: 4px; }
 .app #stage { display: block; position: fixed; inset: 0; overflow: hidden; background: var(--pond); }
 #stage iframe { position: absolute; left: -16px; top: -16px; width: calc(100% + 32px); height: calc(100% + 32px); border: 0; }
 #wait { background: var(--pond) url(/app/screen/art/hero.png) center 35% / cover no-repeat; place-content: end center; padding-bottom: 9vh; transition: opacity .5s; }
+@media (max-width: 699px) { #wait { background-image: url(/app/screen/art/hero-tall.png); } }
 .ready #wait { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity .5s, visibility 0s .5s; }
 @media (prefers-reduced-motion: reduce) { #wait { transition: none !important; } }
 /* An example, over the pages. */

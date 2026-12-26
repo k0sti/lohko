@@ -1,0 +1,6 @@
+# One small place, drawn in each of the styles that a camera can have.
+api = 1
+id = "looks"
+name = "Looks"
+version = "0.1"
+modules = ["terrain"]

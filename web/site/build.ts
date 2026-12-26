@@ -2,12 +2,14 @@
 // as plain text at its own address. `bun web/site/build.ts --serve` shows it, at PORT or 8080.
 import { cp, mkdir, readdir, rm } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
+import { brotliCompress, constants } from "node:zlib";
 import { asked } from "../space.js";
 
 const own = import.meta.dir, web = dirname(own), repo = dirname(web);
 const ADDRESS = "https://lohko.app";
 
 type Piece = { kind: string; text?: string; value?: string; label?: string; mark?: string; rows?: string[][]; head?: boolean };
+type App = { id: string; name: string; about: string; at: string; facts: [string, string][] };
 type Page = { id: string; title: string; short?: string; lead: string; spirit?: string; icon?: string; text: string };
 
 const safe = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -42,7 +44,9 @@ export function pieces(text: string): Piece[] {
   return all;
 }
 
-function html(all: Piece[]) {
+const card = (app: App) => `<li><img src="/app/screen/apps/${app.id}.png" width="640" height="360" alt="" loading="lazy"><h3>${safe(app.name)}</h3><p>${line(app.about)}</p><dl>${app.facts.map(([name, value]) => `<dt>${safe(name)}</dt><dd>${safe(value)}</dd>`).join("")}</dl><a class="go" href="${safe(app.at)}">Open ${safe(app.name)}</a></li>`;
+
+function html(all: Piece[], apps: App[]) {
   let out = "", list = "";
   const go = (to: string, label: string) => `<a class="go" href="${safe(to)}">${line(label)}</a>\n`;
   for (const { kind, text = "", value = "", label = "", mark = "", rows = [], head } of all) {
@@ -58,8 +62,9 @@ function html(all: Piece[]) {
       out += `<div class="wide"><table>${head ? cells(rows[0], "th") : ""}${rows.slice(head ? 1 : 0).map((r) => cells(r, "td")).join("\n")}</table></div>\n`;
     } else if (kind === "go") out += go(`/${value}/`, label);
     else if (kind === "open") out += go(value.startsWith("https:") ? value : `/${value}`, label);
+    else if (kind === "apps") out += `<ul class="apps">${apps.map(card).join("\n")}</ul>\n`;
     else if (kind === "play") out += "";
-    else if (kind === "art") { const [w, h] = label.split("x"); out += `<img src="/app/screen/${value}" width="${w}" height="${h}" alt="">\n`; }
+    else if (kind === "art") { const [w, h] = label.split("x"); out += `<img loading="lazy" src="/app/screen/${value}" width="${w}" height="${h}" alt="">\n`; }
     else if (kind === "colours") out += `<ul class="swatches">${value.split(", ").map((c) => { const [colour, ...name] = c.split(" "); return `<li><i style="background:${colour}"></i>${name.join(" ")} <code>${colour}</code></li>`; }).join("")}</ul>\n`;
     else if (kind !== "views") throw new Error(`There is no piece \`${kind}\``);
   }
@@ -71,15 +76,30 @@ const wait = (what: string, more: string, link = "") => `<div class="wait"${more
 const KEYS: Record<string, string> = { Space: "Space" };
 const key = (name: string) => KEYS[name] ?? name.replace(/^(Key|Digit)/, "").toUpperCase();
 
+/** Bytes of a picture that comes only when it is to be seen. */
+const LARGE = 20_000;
+
+/** Writes the packed file beside it, and tells how large that is. */
+async function brotli(path: string) {
+  const bytes = await Bun.file(path).bytes();
+  const packed = await new Promise<Buffer>((done, fail) => brotliCompress(bytes, { params: { [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length } }, (error, all) => error ? fail(error) : done(all)));
+  return Bun.write(`${path}.br`, packed);
+}
+
 async function list(folder: string) {
   const all = await readdir(folder, { recursive: true, withFileTypes: true });
   const names = all.filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name).slice(folder.length + 1));
   return names.filter((n) => n !== "files.json").sort();
 }
 
-export async function build(app = join(own, "app"), out = join(repo, "dist/site"), pkg = join(web, "pkg")) {
+export async function build(app = join(own, "app"), out = join(repo, "dist/site"), pkg = join(web, "pkg"), squeeze = false) {
   const toml = async (path: string) => Bun.TOML.parse(await Bun.file(join(app, path)).text()) as any;
   const site = await toml("data/site.toml");
+  const { apps } = await toml("data/apps.toml") as { apps: App[] };
+  for (const { id, at } of apps) {
+    if (!(await Bun.file(join(app, `screen/apps/${id}.png`)).exists())) throw new Error(`The app ${id} has no picture`);
+    if (!at.startsWith("https://")) throw new Error(`The app ${id} has no address`);
+  }
   const pages: Page[] = [];
   for (const id of site.groups.flatMap((g: any) => g.pages)) pages.push({ id, ...(await toml(`data/pages/${id}.toml`)) });
   const names = new Set(["home", ...pages.map((p) => p.id)]), examples = new Set(site.plays.map((p: any) => p.id));
@@ -94,19 +114,26 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
   for (const file of ["lohko_app.js", "lohko_app_bg.wasm"]) await cp(join(pkg, file), join(out, "pkg", file));
   for (const file of ["page.js", "page.css"]) await cp(join(own, file), join(out, file));
   await cp(app, join(out, "app"), { recursive: true });
-  // How many bytes each file is on the way, about, so that the page can tell how much has come.
+  // Packed as well as can be, once, for the server to hand out as it is. The engine takes 20 seconds.
+  const engine = join(out, "pkg/lohko_app_bg.wasm");
+  const small = squeeze ? brotli(engine) : undefined;
+  // How many bytes each file is on the way, about, so that the page can tell how much has come. Of
+  // a large picture, which comes when it is to be seen, its width and height.
   const packed = async (path: string) => {
-    const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
+    const bytes = await Bun.file(path).bytes();
+    if (path.endsWith(".png") && bytes.length > LARGE) {
+      const head = new DataView(bytes.buffer, bytes.byteOffset);
+      return [head.getUint32(16), head.getUint32(20)];
+    }
     return Math.min(bytes.length, Bun.gzipSync(bytes).length);
   };
   const weigh = async (folder: string) => {
     const all = Object.fromEntries(await Promise.all((await list(folder)).map(async (n) => [n, await packed(join(folder, n))] as const)));
     await Bun.write(join(folder, "files.json"), JSON.stringify(all));
     // Those that `space.js` asks for.
-    return Object.entries(all).reduce((sum, [n, size]) => sum + (asked(n) ? size : 0), 0);
+    return Object.entries(all).reduce((sum, [n, size]) => sum + (asked(n) && typeof size === "number" ? size : 0), 0);
   };
-  const wasm = join(out, "pkg/lohko_app_bg.wasm");
-  const sizes = { engine: await packed(wasm), unpacked: Bun.file(wasm).size, app: await weigh(join(out, "app")) };
+  const sizes = { engine: (await small) ?? await packed(engine), unpacked: Bun.file(engine).size, app: await weigh(join(out, "app")) };
 
   const plays: Record<string, object> = {};
   for (const { id, title } of site.plays) {
@@ -148,9 +175,10 @@ ${app ? `<div id="stage">${wait("Opening Lohko", ` id="wait"`, `<a href="?text">
 ` : ""}</html>
 `;
   const top = (p: { title: string; lead: string; spirit?: string }) => `${p.spirit ? `<img src="/app/screen/spirits/${p.spirit}.png" width="130" height="130" alt="">\n` : ""}<h1>${line(p.title)}</h1>\n<p class="lead">${line(p.lead)}</p>\n`;
-  for (const page of pages) await Bun.write(join(out, page.id, "index.html"), shell(page.id, titles[page.id], page.lead, top(page) + html(pieces(page.text))));
+  for (const page of pages) await Bun.write(join(out, page.id, "index.html"), shell(page.id, titles[page.id], page.lead, top(page) + html(pieces(page.text), apps)));
   const home = site.home;
-  const front = `<img src="/app/screen/art/hero.png" width="1600" height="720" alt="A mossy boulder by a forest pond. On one side it opens into a grid of light and bright cubes.">
+  // The same picture as in app.koto, so that it is on its way before the app asks for it.
+  const front = `<picture><source media="(max-width: 699px)" srcset="/app/screen/art/hero-tall.png"><img src="/app/screen/art/hero.png" width="1600" height="720" alt="A mossy boulder by a forest pond. On one side it opens into a grid of light and bright cubes."></picture>
 ${top(home)}<p>${home.ways.map((w: any) => `<a class="go" href="/${w.to}/">${safe(w.title)}</a>`).join("\n")}</p>
 <h2>${safe(home.what)}</h2>${home.facts.map((f: any) => `<h3>${safe(f.title)}</h3><p>${safe(f.about)}</p>`).join("\n")}
 <h2>${safe(home.parts)}</h2><p>${safe(home.parts_about)}</p><ul>${home.nine.map((n: string) => { const p = pages.find((o) => o.id === n)!; return `<li><a href="/${n}/">${safe(p.title)}</a>: ${safe(p.lead)}</li>`; }).join("\n")}</ul>
@@ -187,9 +215,9 @@ export const serve = (folder: string, port: number) => Bun.serve({
 });
 
 if (import.meta.main) {
-  // `--engine FOLDER` takes the engine from there, as `just build-site` does.
+  // `--engine FOLDER` takes the engine from there and packs it, as `just build-site` does.
   const at = process.argv.indexOf("--engine");
-  const { out, pages } = await build(undefined, undefined, at < 0 ? undefined : process.argv[at + 1]);
+  const { out, pages } = await build(undefined, undefined, at < 0 ? undefined : process.argv[at + 1], at >= 0);
   console.log(`${pages.length + 1} pages in ${out}`);
   if (process.argv.includes("--serve")) console.log(`lohko.app: ${serve(out, Number(process.env.PORT ?? 8080)).url}`);
 }

@@ -65,6 +65,23 @@ try {
     const { running } = await import("/_lohko/test/app.js" as string);
     return running()?.tree() as string | undefined;
   });
+  // The engine comes slowly here, so that there is a bar to see.
+  let go = () => {};
+  const slowly = new Promise<void>((done) => { go = done; });
+  await page.route("**/lohko_app_bg.wasm", async (route) => { await slowly; await route.continue(); });
+  await page.goto(`${server.url}lamp/`);
+  await page.locator(".wait progress").waitFor();
+  check(await page.locator(".wait [role=status]").textContent() === "Loading the app", "a bar shows while the engine comes");
+  const words = page.evaluate(() => new Promise<string[]>((done) => {
+    const all: string[] = [], place = document.querySelector(".wait")!;
+    new MutationObserver(() => { all.push(place.querySelector("small")!.textContent!); if (!place.isConnected) done(all); }).observe(document.body, { subtree: true, childList: true, characterData: true });
+  }));
+  go();
+  const heard = await words;
+  check(heard.some((w) => /^\d+\.\d of \d+\.\d MB$/.test(w)) && heard.at(-1) === "Starting …", "it tells how much has come", heard);
+  await page.waitForSelector("html[data-ready]");
+  check(await page.locator(".wait").count() === 0 && !!(await tree(page)), "it goes away when the engine is there");
+  await page.unroute("**/lohko_app_bg.wasm");
   const until = async (page: Page, words: string) => {
     for (const end = Date.now() + 20000; Date.now() < end; await page.waitForTimeout(50)) if ((await tree(page))?.includes(words)) return true;
     return false;

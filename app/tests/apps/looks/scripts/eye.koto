@@ -1,0 +1,102 @@
+rad = 3.14159265 / 180
+speed = 3
+tall = 1.6
+# One goes up a step of so many metres, and stays so far from walls.
+step = 0.55
+wide = 0.3
+
+look = |me|
+  middle, away = me.get('middle'), me.get('away')
+  around, up = me.get('around') * rad, me.get('up') * rad
+  flat = away * up.cos()
+  x, z = middle[0] + flat * around.sin(), middle[2] + flat * around.cos()
+  # Never below the land.
+  land = space.ray (x, 900, z), (0, -1, 0), 2000
+  y = (middle[1] + away * up.sin()).max(if land then land.place[1] + 1 else 0)
+  down = (y - middle[1]).atan2(flat) / rad
+  me.set 'node.place', (x, y, z)
+  me.set 'node.turn', (-down, me.get('around'), 0)
+
+# Where the feet come to when they go to a place, or null if something is in the way.
+stands = |at, x, z|
+  dx, dz = x - at[0], z - at[2]
+  far = (dx * dx + dz * dz).sqrt()
+  if far > 0
+    way = dx / far, 0, dz / far
+    for high in (step + 0.05, tall)
+      if space.ray((at[0], at[1] + high, at[2]), way, far + wide)
+        return null
+  ground = space.ray (x, at[1] + step, z), (0, -1, 0), 100
+  if ground then ground.place[1] else null
+
+walk = |me, x, y, seconds|
+  at, around = me.get('feet'), me.get('around') * rad
+  sin, cos = around.sin(), around.cos()
+  # Not faster when one goes both ahead and sideways.
+  size = speed * seconds / (x * x + y * y).sqrt().max(1)
+  dx, dz = (x * cos - y * sin) * size, (-x * sin - y * cos) * size
+  # One way after the other, so that one slides along walls.
+  for a, b in ((dx, 0), (0, dz))
+    high = stands at, at[0] + a, at[2] + b
+    if high != null
+      # Down as one falls, but up at once.
+      at = at[0] + a, high.max(at[1] - 6 * seconds), at[2] + b
+  me.set 'feet', at
+  # The head comes after the feet, so that steps are soft.
+  head, old = at[1] + tall, me.get('node.place')[1]
+  me.set 'node.place', (at[0], old + (head - old) * (12 * seconds).min(1), at[2])
+  me.set 'node.turn', (me.get('tilt'), me.get('around'), 0)
+
+# Walking begins in front of the door.
+begin = |me|
+  middle = me.get 'middle'
+  x, z = middle[0] + 0.3, middle[2] + 10
+  land = space.ray (x, 900, z), (0, -1, 0), 2000
+  y = if land then land.place[1] else middle[1]
+  me.set 'feet', (x, y, z)
+  me.set 'around', 0
+  me.set 'tilt', 0
+  me.set 'node.place', (x, y + tall, z)
+
+# Goes slowly around the hut, until someone turns it.
+export on_step = |me, msg|
+  x, y, turn = me.action('around'), me.action('closer'), me.action('turn')
+  if me.get('walks')
+    if turn != 0
+      me.add 'around', turn * -90 * msg.seconds
+    walk me, x, y, msg.seconds
+    return
+  x = (x + turn).max(-1).min(1)
+  if x != 0 or y != 0
+    me.set 'rests', true
+  if not me.get('rests')
+    me.add 'around', 4 * msg.seconds
+  if x != 0
+    me.add 'around', x * 60 * msg.seconds
+  if y != 0
+    me.set 'away', (me.get('away') - y * 12 * msg.seconds).max(9).min(60)
+  look me
+
+export on_pressed = |me, msg|
+  match msg.action
+    'corners' then me.set 'camera.corners', if me.get('camera.corners') > 0 then 0 else 0.8
+    'plain' or 'cartoon' or 'woodcut' then me.set 'camera.style', msg.action
+    'walk' then
+      me.set 'walks', not me.get('walks')
+      if me.get('walks')
+        begin me
+
+export on_pointed = |me, msg|
+  if msg.how == 'down'
+    me.set 'rests', true
+  old = me.get 'from'
+  if msg.how == 'move' and old != null
+    x, y = msg.at[0] - old[0], msg.at[1] - old[1]
+    if me.get('walks')
+      # What is under the finger comes along.
+      me.add 'around', x * 90
+      me.set 'tilt', (me.get('tilt') + y * 50).max(-80).min(80)
+    else
+      me.add 'around', x * -200
+      me.set 'up', (me.get('up') + y * 90).max(3).min(70)
+  me.set 'from', if msg.how == 'up' then null else msg.at

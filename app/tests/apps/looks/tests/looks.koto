@@ -1,0 +1,57 @@
+eye = |app| app.root().find 'eye'
+
+export test_each_style_has_its_action = |app|
+  app.join 1
+  for style in ('plain', 'cartoon', 'woodcut')
+    app.press 1, style
+    app.wait 0.1
+    assert_eq eye(app).get('camera.style'), style
+
+export test_corners_go_off_and_on = |app|
+  app.join 1
+  app.press 1, 'corners'
+  app.wait 0.1
+  assert_eq eye(app).get('camera.corners'), 0
+  app.press 1, 'corners'
+  app.wait 0.1
+  assert_eq eye(app).get('camera.corners'), 0.8
+
+export test_the_eye_goes_around_by_itself = |app|
+  app.join 1
+  before = eye(app).get 'around'
+  app.wait 1
+  assert eye(app).get('around') > before
+
+walk = |app|
+  app.join 1
+  app.press 1, 'walk'
+  app.wait 0.2
+
+export test_one_walks_in_through_the_door = |app|
+  walk app
+  floor = eye(app).get('middle')[1] - 2
+  app.press 1, 'closer', 1
+  app.wait 3.1
+  feet = eye(app).get 'feet'
+  assert feet[2] < 2.4
+  assert (feet[1] - floor).abs() < 0.01
+  app.wait 3
+  feet = eye(app).get 'feet'
+  assert feet[2] > -2.5
+
+export test_walls_and_things_stop_one = |app|
+  walk app
+  app.press 1, 'around', 1
+  app.wait 0.7
+  app.press 1, 'around', 0
+  app.press 1, 'closer', 1
+  app.wait 3
+  feet = eye(app).get 'feet'
+  assert feet[2] > 3.2
+
+export test_walking_ends_where_it_began = |app|
+  walk app
+  app.press 1, 'walk'
+  app.wait 0.2
+  assert not eye(app).get('walks')
+  assert eye(app).get('node.place')[1] > eye(app).get('middle')[1]
