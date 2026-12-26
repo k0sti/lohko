@@ -1,7 +1,10 @@
 //! The 2D tree on one machine: who has the focus, what is written, and what was pointed at. The
 //! app only hears what came of it, as `Act`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 use epaint::{
     AlphaFromCoverage, ClippedPrimitive, ClippedShape, Color32, FontFamily, FontId, Fonts,
@@ -130,8 +133,8 @@ struct Drag {
 
 pub struct Screen {
     fonts: Fonts,
-    /// Has it the fonts of the app?
-    dressed: bool,
+    /// The fonts of the app that are among them. A guest can get another version of its app.
+    dressed: BTreeMap<String, Arc<[u8]>>,
     flat: Flat,
     room: Rect,
     people: BTreeMap<i64, Focus>,
@@ -191,7 +194,7 @@ impl Default for Screen {
     fn default() -> Self {
         Self {
             fonts: fonts(&Style::default()),
-            dressed: false,
+            dressed: BTreeMap::new(),
             flat: Flat::default(),
             room: Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0)),
             people: BTreeMap::new(),
@@ -239,11 +242,16 @@ impl Screen {
         self.world = world;
         self.room = Rect::from_min_size(Pos2::ZERO, size.into());
         let package = app.package();
-        if !self.dressed {
-            self.dressed = true;
-            if !package.style.fonts.is_empty() {
-                self.fonts = fonts(&package.style);
-            }
+        let style = &package.style;
+        let has = |(name, file): (&String, &String)| {
+            let font = self.dressed.get(name);
+            font.is_some_and(|f| Arc::ptr_eq(f, &style.letters[file]))
+        };
+        if style.fonts.len() != self.dressed.len() || !style.fonts.iter().all(has) {
+            let own = style.fonts.iter();
+            let own = own.map(|(name, file)| (name.clone(), style.letters[file].clone()));
+            self.dressed = own.collect();
+            self.fonts = fonts(style);
         }
         self.fonts.begin_pass(SIDE, AlphaFromCoverage::default());
         let tree = app.world();
