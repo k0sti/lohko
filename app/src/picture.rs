@@ -12,7 +12,9 @@ use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
 use lohko_catalogue::mix;
 use lohko_models::detail::Finest;
 use lohko_render::{
+    clouds::Flash,
     draw::{Chunks, Pass, Renderer},
+    filter::Filter,
     flat::{Corner, Flat, Pixels, Sheet},
     light::Sky,
     models::{Library, Loose},
@@ -163,6 +165,8 @@ const MOST_SEEN: usize = 200_000;
 const TILE: u8 = 5;
 /// How many looks there are of a block without variants of its own.
 const LOOKS: u32 = 4;
+/// The piece of a block that is its slanted side, after the other six.
+const SLANTED: usize = 6;
 
 /// A side of a block, or a piece of its model, from the node with the blocks.
 struct Wall {
@@ -433,6 +437,7 @@ fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Looks) -> Vec<W
                     rule: shown.detail.as_deref().map(Rc::from),
                     level: tile,
                     seed,
+                    slant: shown.slant,
                 };
                 let made = world.models.cube(&detail, Finest::Voxel)?;
                 Some((made, Rc::new(detail)))
@@ -440,6 +445,45 @@ fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Looks) -> Vec<W
             found.clone()
         };
         let (wide, step) = (1i32 << size, 1i32 << tile);
+        if let Some(way) = shown.slant {
+            for place in grid::cells(at, size, level, bounds) {
+                let variant = blocks.variant(blocks.seen_at(number, place));
+                let seed = variant.map_or_else(
+                    || mix(&place.map(|v| (v >> tile) as u32)) % LOOKS,
+                    u32::from,
+                );
+                let Some((made, detail)) = look(seed) else {
+                    return;
+                };
+                for piece in 0..=SLANTED {
+                    let (axis, up) = (piece / 2, if piece % 2 == 1 { 1 } else { -1 });
+                    if piece < SLANTED {
+                        let mut beside = place;
+                        beside[axis] += i32::from(up) * step;
+                        // Nothing is left of the two that the cut looks at.
+                        if way[axis] == up || state.covers(blocks, (tile, beside)) {
+                            continue;
+                        }
+                        let other = state.at(blocks, beside).and_then(|(n, _)| blocks.shown(n));
+                        let goes_on =
+                            |o: &crate::blocks::Shown| o.level == level && o.slant == Some(way);
+                        if way[axis] == 0 && other.is_some_and(goes_on) {
+                            continue;
+                        }
+                    }
+                    all.push(Wall {
+                        made: made.clone(),
+                        detail: Some(detail.clone()),
+                        piece,
+                        pose: DMat4::from_translation(cells::floor((tile, place)).into())
+                            * DMat4::from_scale(DVec3::splat(1.0 / VOXELS)),
+                        power: 1.0,
+                        side: None,
+                    });
+                }
+            }
+            return;
+        }
         for side in 0..6 {
             let (axis, up) = (side / 2, side % 2 == 1);
             let (mut low, mut high) = (at, at.map(|v| v + wide));
@@ -553,8 +597,15 @@ pub struct Picture {
     flat: Option<Flat>,
     /// What was seen in the last picture.
     eyes: Vec<Eye>,
+    /// Files in screen/ that come later: those missing in the last picture, and those told of.
+    missing: BTreeSet<String>,
+    asked: BTreeSet<String>,
     land: Option<Ground>,
     plants: Option<Plants>,
+    /// How far the wind had moved the clouds, and when.
+    wind: Option<(f64, DVec3)>,
+    /// What doesn't work here and was told.
+    told: BTreeSet<String>,
     /// Each picture waits for all of the land. Otherwise it comes in while one looks.
     pub whole: bool,
 }
@@ -597,6 +648,7 @@ struct Eye {
     zoom: f64,
     /// Metres up to which blocks have all details, and up to which they have voxels.
     sharp: [f64; 2],
+    filter: Filter,
     part: [f64; 4],
 }
 
@@ -653,10 +705,34 @@ impl Picture {
             around: None,
             flat: None,
             eyes: Vec::new(),
+            missing: BTreeSet::new(),
+            asked: BTreeSet::new(),
             land: None,
             plants: None,
+            wind: None,
+            told: BTreeSet::new(),
             whole: false,
         }
+    }
+
+    /// Pictures in screen/ that are missing in what was last drawn. Each is told once.
+    pub fn wanted(&mut self) -> Vec<String> {
+        let mut all = std::mem::take(&mut self.missing);
+        all.retain(|name| self.asked.insert(name.clone()));
+        all.into_iter().collect()
+    }
+
+    /// Why something can't be drawn on this machine. Each reason is told once.
+    pub fn trouble(&mut self) -> Option<String> {
+        let whys = [
+            ("filters", self.renderer.no_filters()),
+            ("sky with air", self.renderer.no_air()),
+        ];
+        let whys = whys
+            .into_iter()
+            .filter_map(|(what, why)| Some((what, why?)));
+        let mut all = whys.map(|(what, why)| format!("no {what} here: {why}"));
+        all.find(|text| self.told.insert(text.clone()))
     }
 
     /// For another app.
@@ -664,7 +740,10 @@ impl Picture {
         self.places.clear();
         self.library = Library::default();
         self.around = None;
+        self.wind = None;
         self.eyes.clear();
+        self.missing.clear();
+        self.asked.clear();
         if let Some(old) = self.land.take() {
             old.stream.clear(&mut self.renderer);
         }
@@ -768,6 +847,7 @@ impl Picture {
                 view: sight(&frame, lens),
                 zoom: zoom(lens[0]),
                 sharp: SHARPNESS,
+                filter: Filter::default(),
                 frame,
                 part,
             }]
@@ -780,6 +860,7 @@ impl Picture {
                     view: sight(&view.frame, lens),
                     zoom: zoom(lens[0]),
                     sharp: view.sharp,
+                    filter: view.filter,
                     frame: view.frame,
                     part: view.part,
                 }
@@ -788,8 +869,30 @@ impl Picture {
         };
         let waits = self.grow(app, f64::from(size.1));
         let shift = self.land.as_ref().map_or(DVec3::ZERO, |l| l.shift);
+        let here = self.eyes[0].at();
+        let flash = app.weather(between).and_then(|w| w.flash(here));
+        if let Some(flash) = flash {
+            let light = Vec3::new(0.80, 0.86, 1.0) * flash.power;
+            sky.above += light * 0.30;
+            sky.below += light * 0.15;
+        }
         sky.lamps.iter_mut().for_each(|lamp| lamp.at += shift);
+        let alive = sky.air.as_ref();
+        let alive = alive.is_some_and(|air| air.clouds.is_some() || air.rain.is_some());
+        if let Some(clouds) = sky.air.as_mut().and_then(|a| a.clouds.as_mut()) {
+            // The wind may change, and clouds go on from where they are.
+            if let Some((when, drift)) = self.wind {
+                clouds.drift = drift + clouds.wind * (clouds.seconds - when);
+            }
+            self.wind = Some((clouds.seconds, clouds.drift));
+            clouds.at += shift;
+            clouds.flash = flash.map(|f| Flash {
+                at: f.at + shift,
+                ..f
+            });
+        }
         self.renderer.set_sky(sky);
+        self.renderer.grow_clouds(self.whole);
         if self.eyes.len() > 1 || self.eyes[0].part != [0.0, 0.0, 1.0, 1.0] {
             self.renderer.clear(colour.to_array());
         }
@@ -834,10 +937,10 @@ impl Picture {
                 chunks.size = WORLD_METRES;
                 (chunks.haze, chunks.plants, chunks.walls) = (true, true, true);
             }
-            self.renderer.draw_at(&pass, part, 1.0);
+            self.renderer.draw_filtered(&pass, part, &eye.filter);
         }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
-        waits || late || things.iter().any(moves)
+        waits || late || alive || things.iter().any(moves)
     }
 
     /// Makes the land that the first eye sees. Whether some of it is still to come.
@@ -948,6 +1051,7 @@ impl Picture {
             flat.set(gl, LETTERS, &pixels);
         }
         let pictures = &app.package().style.pictures;
+        self.missing.clear();
         let mut sheets = Vec::new();
         for part in &drawn.meshes {
             let epaint::Primitive::Mesh(mesh) = &part.primitive else {
@@ -958,10 +1062,14 @@ impl Picture {
                 epaint::TextureId::Managed(_) => LETTERS,
             };
             if !flat.has(picture)
-                && let Some(own) = pictures.values().find(|p| p.number as u64 == picture)
+                && let Some((name, own)) = pictures.iter().find(|(_, p)| p.number as u64 == picture)
             {
+                let Some(rows) = own.rows.get() else {
+                    self.missing.insert(name.clone());
+                    continue;
+                };
                 // Alpha is worked in, as in all that is drawn here.
-                let worked = own.rows.as_chunks::<4>().0.iter().flat_map(|p| {
+                let worked = rows.as_chunks::<4>().0.iter().flat_map(|p| {
                     let by = |c: u8| (u32::from(c) * u32::from(p[3]) / 255) as u8;
                     [by(p[0]), by(p[1]), by(p[2]), p[3]]
                 });
@@ -1043,13 +1151,13 @@ impl Picture {
         let mut found: Quickly<(usize, u8), Option<Rc<Made>>> = Quickly::default();
         let full = self.library.vertices.len() > MOST_VERTICES;
         // All flat sides of a size throw the same shadow, whatever they are made of.
-        let mut flat: BTreeMap<u8, Option<Rc<Made>>> = BTreeMap::new();
+        let mut flat: BTreeMap<_, Option<Rc<Made>>> = BTreeMap::new();
         for i in sides {
             let thing = &mut things[*i];
             let Some(detail) = &thing.detail else {
                 continue;
             };
-            let casts = flat.entry(detail.level);
+            let casts = flat.entry((detail.level, detail.slant));
             let casts = casts.or_insert_with(|| world.models.cube(detail, Finest::Block));
             thing.casts.clone_from(casts);
             let away = thing.pose.w_axis.truncate().distance(eye) / zoom;
@@ -1144,6 +1252,10 @@ fn looks_at(thing: &Thing, detail: &Detail, eye: DVec3) -> bool {
     let eye = thing.pose.inverse().transform_point3(eye).to_array();
     let (axis, up) = (thing.piece / 2, thing.piece % 2 == 1);
     let wide = f64::from(1u32 << detail.level);
+    if let (SLANTED, Some(way)) = (thing.piece, detail.slant) {
+        let far = (0..3).map(|a| f64::from(way[a]) * (eye[a] - [0.0, wide / 2.0, 0.0][a]));
+        return far.sum::<f64>() > 0.0;
+    }
     // Blocks stand on their place, with it in the middle.
     let low = if axis == 1 { 0.0 } else { -wide / 2.0 };
     if up {

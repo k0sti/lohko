@@ -1984,8 +1984,42 @@ fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, u
     (hit, world.asks(id, columns))
 }
 
+/// Where a ray, in voxels, comes into a part of a block between two shares of its way, and where that
+/// side looks. `face` is for one that is inside from the beginning.
+fn part(
+    (level, low): (u8, Corner),
+    slant: Option<[i8; 3]>,
+    (start, way, [mut enters, mut leaves]): (DVec3, DVec3, [f64; 2]),
+    mut face: DVec3,
+) -> Option<(f64, DVec3)> {
+    let wide = f64::from(1u32 << level);
+    let low = DVec3::from(low.map(f64::from));
+    // It is within all of these planes: how far out it begins, and how fast it goes out.
+    let mut within = |out: DVec3, on: DVec3| {
+        let (far, goes) = ((start - on).dot(out), way.dot(out));
+        if goes.abs() < 1e-12 {
+            return far <= 0.0;
+        }
+        let there = -far / goes;
+        if goes > 0.0 {
+            leaves = leaves.min(there);
+        } else if there > enters {
+            (enters, face) = (there, out);
+        }
+        true
+    };
+    let sides = DVec3::AXES
+        .into_iter()
+        .all(|a| within(-a, low) && within(a, low + wide));
+    let cut = slant.is_none_or(|out| {
+        let out = DVec3::from(out.map(f64::from)).normalize();
+        within(out, low + wide / 2.0)
+    });
+    (sides && cut && enters < leaves).then_some((enters, face))
+}
+
 /// Goes from cell to cell through the blocks of a node, to the first that is solid.
-fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
+pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
     let Some(field) = world.fields.get(&id) else {
         return (None, 0);
     };
@@ -2031,29 +2065,6 @@ fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usi
     while now < leaves {
         steps += 1;
         let voxel = cell.map(|v| ((v as f64 + 0.5) * size).floor() as i32);
-        let block = field.state.at(&world.blocks, voxel).map(|(n, _)| n);
-        let solid = block.filter(|n| {
-            world
-                .blocks
-                .shown(*n)
-                .is_some_and(|s| s.solid && s.natural.is_none())
-        });
-        if let Some(number) = solid {
-            let mut face = DVec3::ZERO;
-            match side {
-                Some(a) => face[a] = -way[a].signum(),
-                // It began inside.
-                None => face = -way.normalize(),
-            }
-            let [a, b] = [DVec3::ZERO, face].map(|v| DVec3::from(frame.put(v.to_array())));
-            let hit = Hit {
-                node: id,
-                far: now * far,
-                face: (b - a).normalize_or_zero().to_array(),
-                block: Some(world.blocks.named(number).0.to_owned()),
-            };
-            return (Some(hit), steps);
-        }
         let next = |a: usize| {
             if way[a].abs() < 1e-12 {
                 return f64::INFINITY;
@@ -2065,6 +2076,48 @@ fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usi
         let a = (0..3)
             .min_by(|a, b| ends[*a].total_cmp(&ends[*b]))
             .unwrap_or(0);
+        let block = field.state.at(&world.blocks, voxel);
+        let solid = block.filter(|(n, _)| {
+            world
+                .blocks
+                .shown(*n)
+                .is_some_and(|s| s.solid && s.natural.is_none())
+        });
+        let met = solid.and_then(|(number, place)| {
+            let mut face = DVec3::ZERO;
+            match side {
+                Some(a) => face[a] = -way[a].signum(),
+                // It began inside.
+                None => face = -way.normalize(),
+            }
+            if world.blocks.is_full(number) {
+                return Some((number, now, face));
+            }
+            // Not all of its cell is full: what is met is one of its parts.
+            let low = cell.map(|v| (v as f64 * size).floor() as i32);
+            let bounds = [low, low.map(|v| v + (size as i32).max(1))];
+            let mut first: Option<(f64, DVec3)> = None;
+            world.blocks.leaves(number, place, bounds, &mut |n, leaf| {
+                steps += 1;
+                let shown = world.blocks.shown(n).filter(|s| s.solid);
+                let ray = (start * size, way * size, [now, ends[a].min(leaves)]);
+                let found = shown.and_then(|s| part(leaf, s.slant, ray, face));
+                if let Some(hit) = found.filter(|h| first.is_none_or(|f| h.0 < f.0)) {
+                    first = Some(hit);
+                }
+            });
+            first.map(|(at, face)| (number, at, face))
+        });
+        if let Some((number, now, face)) = met {
+            let [a, b] = [DVec3::ZERO, face].map(|v| DVec3::from(frame.put(v.to_array())));
+            let hit = Hit {
+                node: id,
+                far: now * far,
+                face: (b - a).normalize_or_zero().to_array(),
+                block: Some(world.blocks.named(number).0.to_owned()),
+            };
+            return (Some(hit), steps);
+        }
         now = ends[a];
         cell[a] += if way[a] > 0.0 { 1 } else { -1 };
         side = Some(a);

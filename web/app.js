@@ -1,6 +1,8 @@
 // Opens apps from a folder of the person and shows their trees. All texts of an app go in as
 // text, never as HTML.
 
+import { engine as bringing, waiting } from "./loading.js";
+
 const $ = (id) => document.getElementById(id);
 const make = (tag, text = "", ...inner) => {
   const element = document.createElement(tag);
@@ -28,8 +30,15 @@ export const onsave = (then) => { saving = then; };
 /** The engine. After a crash it can't be used again, and a new one is made. */
 let module, WebApp, made = 0;
 async function engine() {
-  module = await import(`./pkg/lohko_app.js?${made++}`);
-  await module.default({ module_or_path: given ? await brought : new URL("./pkg/lohko_app_bg.wasm", import.meta.url) });
+  // A page of its own around this one shows how far it is. So does the page around a frame.
+  const own = !inside && !globalThis.bringEngine && waiting("Loading the engine", $("running").parentElement);
+  try {
+    module = await import(`./pkg/lohko_app.js?${made++}`);
+    const url = new URL("./pkg/lohko_app_bg.wasm", import.meta.url);
+    await module.default({ module_or_path: given ? await brought : globalThis.bringEngine?.() ?? (own ? await bringing(own, url) : url) });
+  } finally {
+    if (own) own.remove();
+  }
   WebApp = module.WebApp;
   try {
     picture = new module.WebPicture($("picture"));
@@ -86,6 +95,7 @@ export async function start(files, kits, saved) {
   for (const { folder, sounds: own } of [files, ...kits]) for (const [path, file] of own) {
     sounds.add(folder, path, new Uint8Array(await file.arrayBuffer()));
   }
+  for (const { folder, later = [] } of [files, ...kits]) for (const [path, width, height] of later) sounds.later(folder, path, width, height);
   try {
     const texts = [files, kits].map((all) => JSON.stringify(all));
     app = saved ? WebApp.open(...texts, saved, sounds) : new WebApp(...texts, crypto.getRandomValues(new Uint32Array(1))[0], sounds);
@@ -653,7 +663,13 @@ function run() {
 const START = { yaw: 0.6, pitch: 0.4, far: 2.8 };
 const look = { ...START };
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
-let frame = 0;
+let frame = 0, wants = 0;
+/** Asks for the pictures that are missing, and not for those that were in sight for a moment only. */
+function want() {
+  wants = 0;
+  const paths = app && picture ? picture.wanted() : [];
+  if (paths.length) around.postMessage({ t: "want", paths });
+}
 function draw() {
   frame ||= requestAnimationFrame(paint);
 }
@@ -672,6 +688,9 @@ function paint() {
     const now = performance.now(), awake = app.awake();
     const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
+    const why = picture.trouble();
+    if (why) console.warn(why);
+    if (around) wants ||= setTimeout(want, 150);
     if (awake || app.stale() || (moves && !calm.matches)) draw();
   } catch (error) {
     crashed(error);
@@ -828,6 +847,10 @@ function framed(booted) {
         port.postMessage(app ? { t: "opened", about: JSON.parse(app.about()), asks: JSON.parse(app.asks()), reasons: JSON.parse(app.reasons()) } : { t: "failed", why: $("faults").querySelector("ul").innerText });
       } else if (!app) return;
       else if (data.t === "answer") { if (data.answer.said) app.spoken(data.number, new Uint8Array(data.answer.said)); else app.answer(data.number, JSON.stringify(data.answer)); }
+      else if (data.t === "picture") {
+        try { app.came(data.path, new Uint8Array(data.bytes)); } catch (error) { $("log").append(make("code", error.message)); }
+        draw();
+      }
       else if (data.t === "allow") app.allow(data.name, data.yes);
       else if (data.t === "save") return port.postMessage({ t: "saved", save: app.save() });
       else if (data.t === "close") { stop(); return port.postMessage({ t: "closed" }); }

@@ -161,6 +161,23 @@ fn a_hole_has_a_floor_and_a_heap_a_top() {
 }
 
 #[test]
+fn a_room_has_no_ground_in_its_corners() {
+    let mut land = land();
+    let [x, z] = place();
+    let y = top(&mut land, [x, z]);
+    let (low, high) = ([x - 16, y + 64, z - 16], [x + 16, y + 96, z + 16]);
+    let room = (low.map(|v| v + 4), high.map(|v| v - 4), Change::Air);
+    let walls = (low, high, Change::Taken);
+    // The last one that has a cell tells what is there.
+    let rooms = Boxes(vec![walls, room]);
+    for [a, b] in [[-12, -12], [11, -12], [11, 11]] {
+        let corner = [x + a, z + b].map(|v| f64::from(v) + 0.4);
+        let found = heights(&mut land, &rooms, corner, y + 60, y + 100);
+        assert_eq!(found, [], "{corner:?}");
+    }
+}
+
+#[test]
 fn what_is_dug_is_seen_from_far_away_too() {
     let mut land = land();
     let [x, z] = place();

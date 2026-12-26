@@ -43,6 +43,7 @@ mod talk;
 mod together;
 mod tree;
 mod value;
+mod weather;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(not(target_arch = "wasm32"))]

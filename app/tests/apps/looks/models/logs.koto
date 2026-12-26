@@ -1,0 +1,10 @@
+# A heap of firewood between two posts.
+export make = |m|
+  for x in (-23, 23)
+    m.bevel (x, 0, 0), (3, 26, 5), 0.5, 'dark'
+  for row in 0..4
+    count = 6 - row % 2
+    for i in 0..count
+      x = (i - (count - 1) / 2) * 7
+      m.rod 'z', (x, 3.5 + row * 6, 0), 3.5, 18 + (i + row) % 3, m.material
+      m.rod 'z', (x, 3.5 + row * 6, 0), 2.6, 21.5, m.accent

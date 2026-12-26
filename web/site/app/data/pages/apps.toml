@@ -1,0 +1,15 @@
+title = "Apps made with Lohko"
+short = "Apps"
+lead = "Games and worlds that people and AIs have built on the engine. All of them open in your browser, on vibery.games."
+spirit = "jaa"
+text = '''
+!apps all
+
+## Yours next
+
+Made something with Lohko? The guide tells how to put an app on a web page of its own.
+
+!go first-app | Make your first app
+!go on-a-page | Put an app on a page
+!open https://vibery.games/ | Open Vibery
+'''

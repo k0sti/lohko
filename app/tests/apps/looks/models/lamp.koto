@@ -1,0 +1,10 @@
+# Stands on the ground.
+export make = |m|
+  m.bevel (0, 0, 0), (12, 4, 12), 2, 'stone'
+  m.rod 'y', (0, 28, 0), 2, 50, 'dark'
+  m.rod 'x', (0, 50, 0), 1, 12, 'dark'
+  m.taper (0, 53, 0), (10, 14, 10), 14, 'light'
+  for x in (-6, 6)
+    for z in (-6, 6)
+      m.bar (x * 0.8, 53, z * 0.8), (x * 1.2, 67, z * 1.2), 0.8, 'dark'
+  m.taper (0, 67, 0), (20, 7, 20), 3, 'dark'

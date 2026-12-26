@@ -114,6 +114,9 @@ pub(crate) struct Block {
     count: u16,
 }
 
+/// Slopes of this level are drawn as one. Larger ones are drawn by their parts.
+const SLANTED: u8 = 5;
+
 /// What a block looks like in one of its states.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Shown {
@@ -131,6 +134,8 @@ pub(crate) struct Shown {
     pub dense: bool,
     /// The rule for its details, if it is not that of the material.
     pub detail: Option<String>,
+    /// Where its slanted side looks, if it has one and is `whole`.
+    pub slant: Option<[i8; 3]>,
     /// Without a model, all of the block is of its material.
     pub model: Option<Look>,
     pub material: Option<String>,
@@ -322,7 +327,7 @@ impl Blocks {
         for at in order {
             let (own, number) = (&self.shown[at], at as u16 + 1);
             self.shown[at].dense = if own.whole {
-                own.model.is_none()
+                own.model.is_none() && own.slant.is_none()
             } else if own.by_place {
                 let variants = self.catalogue.kinds()[own.block].variants;
                 (1..=u16::from(variants)).all(|v| self.is_dense(number + v))
@@ -331,6 +336,12 @@ impl Blocks {
                 parts.is_some_and(|all| all.into_iter().all(|n| self.is_dense(n)))
             };
         }
+    }
+
+    /// Is it one thing that fills its cell?
+    pub fn is_full(&self, number: u16) -> bool {
+        self.shown(number)
+            .is_some_and(|s| s.whole && s.slant.is_none())
     }
 
     /// Is nothing seen through it?
@@ -371,7 +382,8 @@ impl Blocks {
         (mut level, mut at): (u8, Corner),
         cell: (u8, Corner),
     ) -> u16 {
-        while level > cell.0 && self.shown(number).is_some_and(|s| !s.whole) {
+        let inside = |s: &Shown| !s.whole || s.slant.is_some() && s.breaks;
+        while level > cell.0 && self.shown(number).is_some_and(inside) {
             level -= 1;
             let i = (0..3).fold(0, |i, a| i | ((cell.1[a] >> level & 1) as usize) << a);
             let Some(parts) = self.parts_at(number, at) else {
@@ -560,12 +572,14 @@ impl Blocks {
             keys.odd(None, format!("needs `size`, {size}"));
         }
         let levels = levels.unwrap_or_else(|| vec![0]);
-        let expected = "a list of some of full, slab and stairs, with full as the first";
+        let expected =
+            "a list of some of full, slab, stairs, slope and under, with full as the first";
         let shapes = keys.take("shapes", expected, |v| {
             let mut all = Vec::new();
             for name in texts(v)? {
-                let found = SHAPES.iter().enumerate().filter(|(_, (shape, _))| {
-                    *shape == name || name == "stairs" && shape.starts_with("stairs-")
+                let found = SHAPES.iter().enumerate().filter(|(_, (shape, ..))| {
+                    let group = shape.split_once('-').map(|(group, _)| group);
+                    *shape == name || group == Some(name.as_str())
                 });
                 let before = all.len();
                 all.extend(found.map(|(at, _)| at as u8));
@@ -752,7 +766,7 @@ impl Blocks {
             keys.end();
             read.push((when, look));
         }
-        let (mut bare, mut formless, mut both) = (false, false, false);
+        let (mut bare, mut formless, mut both, mut stepped) = (false, false, false, false);
         for at in 0..block.count {
             let states = block.states_of(block.first + at);
             let key = self.catalogue.key(block.first + at);
@@ -802,10 +816,14 @@ impl Blocks {
             let full = self.catalogue.is_full(key);
             let made = parts.is_some() || kind.levels.contains(&level.wrapping_sub(1));
             bare |= shown.model.is_none() && shown.material.is_none() && parts.is_none();
+            let slant = self.catalogue.slant(key);
+            stepped |= slant.is_some() && parts.is_some();
+            shown.slant = slant.filter(|_| level <= SLANTED && shown.material.is_some());
             // The smallest size of several needs no shapes, as there it can't be chosen.
-            formless |= !full && !made && kind.levels.len() == 1;
+            formless |= !full && !made && shown.slant.is_none() && kind.levels.len() == 1;
             both |= shown.model.is_some() && (parts.is_some() || block.count_of_forms() > 1);
-            shown.whole = shown.model.is_some() || shown.material.is_some() && full;
+            shown.whole = shown.model.is_some()
+                || shown.material.is_some() && (full || shown.slant.is_some());
             if let (Some((parts, line)), 0, 0) = (parts, key.variant, key.shape) {
                 self.named.push(Named {
                     row: Row {
@@ -828,6 +846,10 @@ impl Blocks {
         }
         if formless {
             keys.odd(None, "`shapes` need `parts`, or the next smaller size too");
+        }
+        if stepped {
+            let text = "a block with `parts` can't have the shapes `slope` and `under`";
+            keys.odd(None, text);
         }
         if both {
             let text = "a block with a `model` has one size and no `parts`, `shapes` or `variants`";

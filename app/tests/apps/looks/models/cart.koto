@@ -1,0 +1,16 @@
+# Its front, with the shafts, is towards +z.
+export make = |m|
+  m.box (0, 16, 0), (34, 3, 52), m.material
+  for x in (-17, 17)
+    m.turn 'z', -x, (x, 18, 0), ||
+      m.box (x, 18, 0), (2, 13, 52), m.material
+    m.bar (x * 0.8, 17, 24), (x * 0.7, 6, 62), 1.6, m.material
+    wheel = x * 1.35, 13, 0
+    m.ring 'x', wheel, 13, 2.5, 3, 'dark'
+    m.rod 'x', wheel, 3, 5, 'dark'
+    m.around 'x', 8, wheel, ||
+      m.box (x * 1.35, 14, 0), (2, 10, 2), m.material
+  m.box (0, 18, -25), (32, 11, 2), m.material
+  m.rod 'x', (0, 13, 0), 1.6, 44, 'dark'
+  m.lump (-3, 22, -8), 11, 2, m.accent
+  m.lump (5, 21, 9), 10, 5, m.accent

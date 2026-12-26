@@ -1,0 +1,9 @@
+export make = |m|
+  m.bevel (0, 4, 0), (30, 6, 62), 1, m.material
+  for x in (-13, 13)
+    for z in (-29, 29)
+      m.box (x, 0, z), (4, 14, 4), m.material
+  m.bevel (0, 8, -30), (30, 18, 3), 1, m.material
+  m.rounded (0, 10, 0), (28, 6, 56), 2, 'plaster'
+  m.rounded (0, 12, 9), (30, 5, 40), 2, m.accent
+  m.rounded (0, 15, -21), (20, 5, 11), 2, 'plaster'

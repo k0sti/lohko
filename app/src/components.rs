@@ -299,11 +299,20 @@ static KNOWN: &[Property] = &[
     // one that sees 60 degrees. One that sees less sees farther.
     property("camera.fine", Holds::Number(0.0, 1e4), || Some(6.into())),
     property("camera.voxels", Holds::Number(0.0, 1e4), || Some(64.into())),
+    // How the picture is drawn: with few steps of light and lines around things, or as a print from
+    // wood with few inks.
+    property(
+        "camera.style",
+        Holds::One(&["plain", "cartoon", "woodcut"]),
+        || Some("plain".into()),
+    ),
+    // How much darker it gets where little light from all around comes, as in corners.
+    property("camera.corners", Holds::Number(0.0, 1.0), || Some(0.into())),
     // Left, top, width and height, as shares of the screen. Without it, views share the screen.
     plain("camera.part", Holds::Four),
-    // A sun shines on everything, the way that its node looks. A lamp lights what is near on all
+    // A sun or a moon shines on everything, the way that its node looks. A lamp lights what is near on all
     // sides, and a cone only the way that its node looks.
-    plain("light.form", Holds::One(&["sun", "lamp", "cone"])),
+    plain("light.form", Holds::One(&["sun", "moon", "lamp", "cone"])),
     property("light.colour", Holds::Colour, || Some("#ffffff".into())),
     property("light.strength", Holds::Number(0.0, 10.0), || {
         Some(1.into())
@@ -320,6 +329,21 @@ static KNOWN: &[Property] = &[
     property("sky.light", Holds::Colour, || Some("#ffffff".into())),
     property("sky.strength", Holds::Number(0.0, 10.0), || Some(1.into())),
     property("sky.fog", Holds::Number(0.0, FAR), || Some(0.into())),
+    // With air, its colours and those of the light come from how high the sun is, and it has stars
+    // and what follows.
+    property("sky.form", Holds::One(&["plain", "air"]), || {
+        Some("plain".into())
+    }),
+    // How much of the sky they fill, high above the node.
+    property("sky.clouds", Holds::Number(0.0, 1.0), || {
+        Some(Value::Float(0.4))
+    }),
+    // Metres a second. It takes the clouds along, and rain falls with it.
+    property("sky.wind", Holds::Three, || Some([5.0, 0.0, 2.0].into())),
+    property("sky.rain", Holds::Number(0.0, 1.0), || Some(0.into())),
+    property("sky.thunder", Holds::Number(0.0, 1.0), || Some(0.into())),
+    // Of rain and thunder.
+    property("sky.volume", Holds::Number(0.0, 10.0), || Some(1.into())),
     // The 2D tree. A place and a size are in points, which are pixels on a screen of old.
     property("box.form", Holds::One(&["column", "row", "stack"]), || {
         Some("column".into())

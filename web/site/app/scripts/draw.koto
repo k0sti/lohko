@@ -90,6 +90,25 @@ table = |to, piece, wide|
         look.colour = if j == 0 then 'on' else 'leaf'
       words place, plain(cell), look
 
+# An app that is on a page of its own: how it looks, what it is, and what one needs for it.
+app_card = |to, app, wide|
+  card = to.make 'card', {'box.size': (wide, 0), 'box.at': 'top', 'box.pad': 0, 'box.gap': 0}
+  picture card, 'apps/{app.id}.png', wide, wide * 9 / 16
+  inner = wide - 32
+  own = card.make 'group', {'box.pad': 16, 'box.gap': 8, 'box.size': (wide, 0)}
+  words own, app.name, {size: 22, font: 'strong', colour: 'shell'}
+  words own, app.about, {size: 16, colour: 'metal'}
+  space own, 2
+  for name, value in app.facts
+    row = own.make 'row', {'box.gap': 10}
+    label = words row, name, {size: 14, colour: 'moss', font: 'strong'}
+    label.set 'box.size', (88, 0)
+    label.set 'box.at', 'top'
+    of = words row, value, {size: 14, colour: 'leaf'}
+    of.set 'box.size', (inner - 98, 0)
+  space own, 4
+  alone act(own, 'open', app.at, 'Open {app.name}', 'spruce')
+
 export piece = |to, it, wide|
   match it.kind
     'h2' then
@@ -122,6 +141,8 @@ export piece = |to, it, wide|
     'art' then
       sizes = it.label.split('x').each(|n| n.to_number()).to_list()
       picture to, it.value, wide, wide * sizes[1] / sizes[0]
+    'apps' then
+      grid to, it.apps, wide, 300, 16, |row, app, each| app_card row, app, each
     'views' then
       models = it.value.split(', ').to_list()
       grid to, models, wide, 150, 12, |row, model, each|

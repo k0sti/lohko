@@ -1,0 +1,54 @@
+[plain]
+hint = "Plain"
+keys = ["Digit1"]
+pad = "west"
+
+[cartoon]
+hint = "Cartoon"
+keys = ["Digit2"]
+pad = "north"
+
+[woodcut]
+hint = "Woodcut"
+keys = ["Digit3"]
+pad = "east"
+
+[corners]
+hint = "Dark corners on or off"
+keys = ["Digit4"]
+pad = "south"
+
+[walk]
+hint = "Walk, or go around"
+keys = ["Digit5"]
+pad = "left-bumper"
+
+[time]
+hint = "Morning, noon, evening or night"
+keys = ["Digit6"]
+pad = "right-bumper"
+
+[weather]
+hint = "Fair, cloudy, rain or thunder"
+keys = ["Digit7"]
+pad = "menu"
+
+[around]
+hint = "Go around or sideways, or drag"
+kind = "axis"
+keys = ["KeyA", "KeyD"]
+pad = "left-stick-x"
+touch = "stick"
+
+[closer]
+hint = "Go farther or closer, or back and ahead"
+kind = "axis"
+keys = ["KeyS", "KeyW"]
+pad = "left-stick-y"
+touch = "stick-y"
+
+[turn]
+hint = "Turn left or right"
+kind = "axis"
+keys = ["ArrowLeft", "ArrowRight"]
+pad = "right-stick-x"

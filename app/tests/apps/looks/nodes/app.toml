@@ -1,0 +1,51 @@
+[script]
+file = "scripts/app.koto"
+step = 30
+
+[cells]
+size = 0.5
+
+[terrain]
+seed = 25
+trees = 1.5
+bushes = 0.7
+
+# The hour that it is, and the weather, each with what it goes to. scripts/app.koto turns the lights.
+[properties]
+hour = 9.5
+goal = 9.5
+kind = "fair"
+
+[child.sun]
+node.turn = [-38, 35, 0]
+light.form = "sun"
+
+[child.moon]
+node.turn = [38, 35, 0]
+light.form = "moon"
+
+[child.sky]
+sky.form = "air"
+sky.clouds = 0.4
+sky.wind = [7, 0, 3]
+
+[child.eye]
+script.file = "scripts/eye.koto"
+script.step = 60
+input.person = 1
+camera.fov = 50
+camera.far = 1000000
+camera.style = "woodcut"
+camera.corners = 0.8
+
+# What the eye goes around, and from where it looks: degrees around, degrees up and metres away.
+[child.eye.properties]
+middle = [0, 0, 0]
+around = 195
+up = 16
+away = 27
+rests = false
+# While someone walks: where the feet are, and how far one looks up.
+walks = false
+feet = [0, 0, 0]
+tilt = 0

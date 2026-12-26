@@ -16,11 +16,12 @@ use crate::{
     components,
     files::Fault,
     host::World,
-    input,
+    input, physics,
     place::Frame,
     talk::voice_of,
     tree::{Id, Tree},
     value::Value,
+    weather,
 };
 
 /// Between two times that a host listens. The oldest give way.
@@ -28,6 +29,13 @@ pub(crate) const MOST_SHOTS: usize = 256;
 /// Beside the numbers of nodes with a sound: what is said, and the voices of people.
 const SPEECH: u64 = 1 << 63;
 const VOICES: u64 = 3 << 62;
+/// Rain, and thunder by the number of its lightning.
+const RAIN: u64 = SPEECH | 1 << 61;
+const THUNDER: u64 = RAIN | 1 << 60;
+/// How loud rain is, and what of it comes under a roof that is at most so many metres up.
+const RAINS: f32 = 0.5;
+const INSIDE: f32 = 0.35;
+const ROOF: f64 = 30.0;
 /// Metres a second. What is faster was put elsewhere.
 const FASTEST: f64 = 200.0;
 
@@ -349,6 +357,7 @@ impl Hearing {
     /// All that is heard now. `eye` hears for an app that has no node with `ear`.
     pub fn listen(&mut self, app: &mut App, eye: Option<&Frame>) -> Scene {
         let here = app.here.clone();
+        let weather = app.weather(0.0);
         let world = &mut *app.world_mut();
         let shots = std::mem::take(&mut world.shots);
         let (tree, now) = (&world.tree, world.now);
@@ -461,6 +470,42 @@ impl Hearing {
                     group: group(text(tree, id, "voice.group")),
                 };
                 scene.voices.push((VOICES | u64::from(id.0), voice));
+            }
+        }
+        if let (Some(weather), Some((ear, _))) = (weather, ears.first()) {
+            let voice = |sound, repeat, from, volume: f32| Voice {
+                sound,
+                repeat,
+                from,
+                volume: volume * weather.volume as f32,
+                pitch: 1.0,
+                place: Vec3::ZERO,
+                speed: Vec3::ZERO,
+                near: 700.0,
+                far: 9000.0,
+                cone: None,
+                flat: repeat,
+                group: None,
+            };
+            if weather.rain > 0.0 {
+                let up = (ear.at, [0.0, 1.0, 0.0], ROOF);
+                let mut fields = world.fields.keys();
+                let inside = fields.any(|id| physics::through(world, *id, up).0.is_some());
+                let volume = RAINS * weather.rain as f32 * if inside { INSIDE } else { 1.0 };
+                scene
+                    .voices
+                    .push((RAIN, voice(weather::rain(), true, 0.0, volume)));
+            }
+            for strike in weather.strikes(ear.at.into()) {
+                let Some(since) = strike.heard(weather.seconds, ear.at.into()) else {
+                    continue;
+                };
+                let sound = weather::thunder(strike.seed);
+                if since < sound.seconds() {
+                    let mut voice = voice(sound, false, since, 1.0);
+                    voice.place = near(strike.at.to_array());
+                    scene.voices.push((THUNDER | u64::from(strike.seed), voice));
+                }
             }
         }
         scene.shots = shots

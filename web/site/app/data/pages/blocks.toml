@@ -60,7 +60,7 @@ look = [{ when = { open = true }, clip = "open", solid = false }]
 | `material` | From `data/materials.toml` |
 | `model` | A model instead, with `accent` for its colour |
 | `parts` | Eight blocks of half the size, in the order x, y, z: an id, `empty`, an id with states, or a list to choose from |
-| `shapes` | `full`, `slab` and `stairs`, which gives stairs in four directions |
+| `shapes` | `full`, `slab`, and `stairs`, `slope` and `under` in four directions, as `slope-north`. A slope rises by half a right angle and has no steps, and `under` is all that it leaves out: one above the other they make a slanted slab. |
 | `variants` | 1 to 64 that differ a little. Which one shows follows from the place. |
 | `state.NAME` | The values that a state can have |
 | `look` | What a state looks like: material, model, power, clip, parts or detail |

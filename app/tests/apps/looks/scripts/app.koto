@@ -1,0 +1,122 @@
+# A hut in a meadow. All places are counted from the floor.
+# The height of the land, or of what stands on it, from below a height.
+height = |x, z, top, far|
+  met = space.ray (x, top, z), (0, -1, 0), far
+  if met then met.place[1] else 0
+
+walls = |me, y|
+  # The floor goes deep, as the land falls away, and no land is above it.
+  me.dig {box: (9, 4, 8), at: (0, y, 0)}
+  me.fill {box: (9, 4, 8), at: (0, y - 4, 0)}, 'stone'
+  me.fill {box: (7, 3.5, 6), at: (0, y, 0)}, 'brick'
+  me.dig {box: (6, 3.5, 5), at: (0, y, 0)}
+  # A door and windows.
+  me.dig {box: (1.5, 2.5, 1), at: (0.25, y, 3)}
+  for x in (-2.25, 2.25)
+    me.dig {box: (1.5, 1.5, 1), at: (x, y + 1, 3)}
+    me.dig {box: (1, 1.5, 1.5), at: (x * 1.5, y + 1, 0.25)}
+  for x, z in ((-3.25, -2.75), (3.25, -2.75), (-3.25, 2.75), (3.25, 2.75))
+    me.fill {box: (0.5, 3.5, 0.5), at: (x, y, z)}, 'plaster'
+
+# Two slabs that lean on each other. Each is a slope, over what a slope leaves out.
+roof = |me, y|
+  for i in 1..8
+    up, z = y + 2.5 + i * 0.5, 3.75 - i * 0.5
+    for side, way in ((1, 'north'), (-1, 'south'))
+      me.fill {box: (8, 0.5, 0.5), at: (0, up, side * z)}, 'planks', {shape: 'slope-{way}'}
+      # Where the wall is, the slope lies on it.
+      if i != 2
+        me.fill {box: (8, 0.5, 0.5), at: (0, up - 0.5, side * z)}, 'planks', {shape: 'under-{way}'}
+  # The gables fill what is below.
+  for i in 0..5
+    for x in (-3.25, 3.25)
+      me.fill {box: (0.5, 0.5, 5 - i), at: (x, y + 3.5 + i * 0.5, 0)}, 'planks'
+  me.fill {box: (1, 3.5, 1), at: (2, y + 4.5, -1.5)}, 'stone'
+
+stand = |me, name, (x, y, z), turn, looks|
+  me.make 'thing', {name: name, 'model.name': name, 'model.material': looks[0], 'model.accent': looks[1], 'node.place': (x, y, z), 'node.turn': (0, turn, 0)}
+
+rad = 3.14159265 / 180
+
+# A light that looks from where it is in the sky at an hour. It rises in the east at six.
+aim = |light, hour|
+  turn = (hour - 6) * 15 * rad
+  x, y, z = turn.cos(), turn.sin() * 0.82, turn.sin() * 0.57
+  light.set 'node.turn', (-y.asin() / rad, x.atan2(z) / rad, 0)
+
+heavens = |me|
+  hour = me.get 'hour'
+  aim me.find('sun'), hour
+  aim me.find('moon'), hour + 14.5
+
+hours = 6.9, 12, 17.6, 23
+kinds = 'fair', 'cloudy', 'rain', 'thunder'
+# Of each kind of weather: clouds, rain and thunder.
+weathers = {fair: (0.4, 0, 0), cloudy: (0.75, 0, 0), rain: (0.9, 0.7, 0), thunder: (1, 1, 0.8)}
+
+# The next of these hours, always ahead.
+export on_later = |me, msg|
+  goal = me.get 'goal'
+  day = (goal / 24).floor() * 24
+  for add in (0, 24)
+    for hour in hours
+      if day + add + hour > goal + 0.1
+        me.set 'goal', day + add + hour
+        return
+
+export on_other_weather = |me, msg|
+  for i, kind in kinds.enumerate()
+    if kind == me.get('kind')
+      me.set 'kind', kinds[(i + 1) % 4]
+      return
+
+export on_step = |me, msg|
+  hour, goal = me.get('hour'), me.get('goal')
+  if hour != goal
+    # In about four seconds, and softly at the end.
+    left = goal - hour
+    me.set 'hour', if left < 0.02 then goal else hour + (left * 1.5).min(2.5).max(0.1).min(left / msg.seconds) * msg.seconds
+    heavens me
+  sky = me.find 'sky'
+  wanted = weathers.get me.get('kind')
+  for i, name in ('sky.clouds', 'sky.rain', 'sky.thunder').enumerate()
+    now = sky.get name
+    if now != wanted[i]
+      by = 0.25 * msg.seconds
+      sky.set name, now + (wanted[i] - now).max(-by).min(by)
+
+export on_start = |me, msg|
+  y = (height(0, 0, 900, 2000) * 2).round() / 2
+  me.find('eye').set 'middle', (0, y + 2, 0)
+  me.find('sky').set 'node.place', (0, y, 0)
+  heavens me
+  walls me, y
+  roof me, y
+  # The rest comes in steps of their own, as each has only so much time.
+  me.send 'furnish', {y}
+  me.send 'surround', {y}
+
+export on_furnish = |me, msg|
+  y = msg.y
+  wood = 'planks', 'planks'
+  # Inside.
+  stand me, 'table', (-1.4, y, -0.6), 90, wood
+  stand me, 'bed', (2.3, y, -1.4), 0, ('planks', 'brick')
+  stand me, 'cat', (0.4, y, -1.6), 200, ('stone', 'brick')
+  me.make 'light', {name: 'light', 'node.place': (0, y + 3, 0)}
+  # At the wall in front, and beside it.
+  stand me, 'door', (1.35, y, 3.6), 255, ('planks', 'dark')
+  stand me, 'bench', (-2.3, y, 3.35), 180, wood
+  stand me, 'barrel', (3.2, y, 3.4), 0, wood
+  stand me, 'logs', (3.95, y, -0.8), 270, ('planks', 'plaster')
+
+export on_surround = |me, msg|
+  on_land = |x, z| (x, height(x, z, msg.y + 20, 60), z)
+  wood = 'planks', 'planks'
+  stand me, 'well', on_land(-7.5, 5), 20, ('stone', 'planks')
+  stand me, 'cart', on_land(7.5, 4), 215, ('planks', 'plaster')
+  for i in 0..5
+    stand me, 'fence', on_land(-5 + i * 2, -7), 0, wood
+  for x, z in ((-1.6, 6.5), (2.2, 9.5))
+    lamp = stand me, 'lamp', on_land(x, z), 0, wood
+    lamp.make 'light', {name: 'light', 'node.place': (0, 1.9, 0)}

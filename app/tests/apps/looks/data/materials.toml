@@ -1,0 +1,9 @@
+stone = { colour = "#8d949c", pattern = "rock", spread = 0.14 }
+brick = { colour = "#a9503b", pattern = "brick", spread = 0.14 }
+planks = { colour = "#a9794a", pattern = "grain", spread = 0.14 }
+plaster = { colour = "#d9d3bd", pattern = "plain", spread = 0.05 }
+dark = { colour = "#3a3532", pattern = "plain", spread = 0.08 }
+metal = { colour = "#7d858c", pattern = "plate", spread = 0.08 }
+glass = { colour = "#5b93a8", pattern = "plain", spread = 0.05 }
+light = { colour = "#ffe2a0", pattern = "plain", spread = 0.05, glows = true }
+live = { colour = "#8fd24a", pattern = "plain", spread = 0.05, glows = true }

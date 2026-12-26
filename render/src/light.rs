@@ -7,6 +7,8 @@
 use glam::{DMat4, DVec3, Mat4, Vec3, Vec4, Vec4Swizzles};
 use glow::HasContext;
 
+use crate::air::{Air, ROOFS};
+
 /// Lights that shine on everything, at once.
 pub const LIGHTS: usize = 4;
 /// Those of them that throw shadows.
@@ -55,6 +57,8 @@ pub struct Sky {
     pub lights: Vec<Light>,
     /// In each picture the nearest [`LAMPS`] count, of those whose light can be seen in it.
     pub lamps: Vec<Lamp>,
+    /// With it, what is behind all else is a sky with a sun, and fog looks like that.
+    pub air: Option<Air>,
 }
 
 impl Default for Sky {
@@ -71,6 +75,7 @@ impl Default for Sky {
                 shadows: false,
             }],
             lamps: Vec::new(),
+            air: None,
         }
     }
 }
@@ -137,6 +142,8 @@ pub(crate) struct Ring {
 
 /// The light of one picture, as shaders want it.
 pub(crate) struct Lit {
+    /// Do pictures tell in their alpha how much light falls on things?
+    pub tells: bool,
     pub colour: Vec3,
     pub above: Vec3,
     pub below: Vec3,
@@ -147,7 +154,12 @@ pub(crate) struct Lit {
     pub lights: i32,
     /// [`RINGS`] for each light with shadows.
     pub rings: Vec<Ring>,
+    /// What keeps the rain off, seen from where it comes from.
+    pub roof: Option<Ring>,
     pub lamps: Lamps,
+    pub air: Option<Air>,
+    /// The eye, counted as places in shaders.
+    pub viewer: Vec3,
 }
 
 impl Lit {
@@ -169,7 +181,11 @@ impl Lit {
             colours: Default::default(),
             lights: lights.len() as i32,
             rings: Vec::new(),
+            roof: None,
+            tells: false,
             lamps: Lamps::default(),
+            air: sky.air.clone(),
+            viewer: Vec3::ZERO,
         };
         for (i, light) in lights.iter().enumerate() {
             let to = light.to.try_normalize().unwrap_or(Vec3::NEG_Y);
@@ -278,6 +294,20 @@ pub(crate) fn rings(view: Mat4, [near, far]: [f32; 2], to: Vec3) -> Option<[Ring
     }))
 }
 
+/// How the rain sees what is around the eye.
+pub(crate) fn roof(eye: Vec3, speed: Vec3) -> Ring {
+    let to = speed.try_normalize().unwrap_or(Vec3::NEG_Y);
+    let turn = Mat4::look_to_rh(Vec3::ZERO, to, Vec3::X);
+    let pixel = 2.0 * ROOFS / SIDE as f32;
+    let at = turn.transform_point3(eye);
+    let at = Vec3::new((at.x / pixel).round(), (at.y / pixel).round(), at.z / pixel) * pixel;
+    let seen = Mat4::orthographic_rh_gl(-ROOFS, ROOFS, -ROOFS, ROOFS, -3.0 * ROOFS, 2.0 * ROOFS);
+    Ring {
+        matrix: seen * Mat4::from_translation(-at) * turn,
+        pixel,
+    }
+}
+
 /// The pictures themselves.
 pub(crate) struct Shadows {
     texture: glow::Texture,
@@ -288,7 +318,8 @@ pub(crate) struct Shadows {
 impl Shadows {
     /// How many pictures a sky needs.
     pub fn layers(sky: &Sky) -> i32 {
-        (shaded(sky).count() * RINGS) as i32
+        let rain = sky.air.as_ref().is_some_and(|a| a.rain.is_some());
+        (shaded(sky).count() * RINGS) as i32 + i32::from(rain)
     }
 
     pub unsafe fn new(gl: &glow::Context, layers: i32) -> Result<Self, String> {
@@ -345,10 +376,10 @@ impl Shadows {
     }
 
     /// Draws all pictures, leaves them where shaders look for them and goes `back` to a target.
-    pub unsafe fn draw(
+    pub unsafe fn draw<'a>(
         &self,
         gl: &glow::Context,
-        rings: &[Ring],
+        rings: impl Iterator<Item = &'a Ring>,
         back: Option<glow::Framebuffer>,
         casts: impl Fn(Mat4),
     ) {

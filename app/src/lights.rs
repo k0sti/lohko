@@ -4,13 +4,14 @@ use glam::{DVec3, Vec3};
 use lohko_render::light::{Lamp, Light, Sky};
 
 use crate::{
-    app::App,
+    app::{App, STEPS_A_SECOND},
     components,
     host::World,
     package,
     place::Frame,
     tree::{Id, Tree},
     value::Value,
+    weather::{self, Weather},
 };
 
 /// Of a sun with the strength 1, and of a lamp close to it. The rest of the light comes from all around.
@@ -50,6 +51,43 @@ pub(crate) fn seen(app: &App, world: &World, id: Id, between: f64) -> Option<Fra
 }
 
 impl App {
+    /// Whose sky counts: of those with one, the node that was made last.
+    fn whose_sky(&self, world: &World, between: f64) -> Option<Id> {
+        let tree = &world.tree;
+        let has = |id: &Id| {
+            tree.properties(*id)
+                .any(|(name, _)| name.starts_with("sky."))
+        };
+        let all = tree.ids().filter(has);
+        all.filter(|id| seen(self, world, *id, between).is_some())
+            .last()
+    }
+
+    /// The weather, if the sky has air.
+    pub(crate) fn weather(&self, between: f64) -> Option<Weather> {
+        let world = self.world();
+        let id = self.whose_sky(&world, between)?;
+        self.weather_of(&world, id, between)
+    }
+
+    fn weather_of(&self, world: &World, id: Id, between: f64) -> Option<Weather> {
+        let tree = &world.tree;
+        if value(tree, id, "sky.form")?.text() != Some("air") {
+            return None;
+        }
+        let number = |name: &str| f64::from(number(tree, id, name));
+        let wind = value(tree, id, "sky.wind").and_then(|v| v.three());
+        Some(Weather {
+            at: seen(self, world, id, between)?.at.into(),
+            clouds: number("sky.clouds"),
+            wind: wind.unwrap_or_default().into(),
+            rain: number("sky.rain"),
+            thunder: number("sky.thunder"),
+            volume: number("sky.volume"),
+            seconds: (world.now as f64 + between) / STEPS_A_SECOND,
+        })
+    }
+
     /// Does it say what is behind all else?
     pub(crate) fn has_sky(&self) -> bool {
         let world = self.world();
@@ -66,7 +104,7 @@ impl App {
         let mut sky = Sky::default();
         let form = |id: Id| tree.get(id, "light.form").and_then(Value::text);
         let (suns, lamps): (Vec<Id>, Vec<Id>) =
-            with("light.form").partition(|id| form(*id) == Some("sun"));
+            with("light.form").partition(|id| matches!(form(*id), Some("sun" | "moon")));
         let shines = |id: Id| {
             let frame = seen(self, &world, id, between)?;
             let strength = number(tree, id, "light.strength") * SUN;
@@ -84,15 +122,7 @@ impl App {
             })
         });
         sky.lamps = lamps.collect();
-        // The one that was made last counts.
-        let has = |id: &Id| {
-            tree.properties(*id)
-                .any(|(name, _)| name.starts_with("sky."))
-        };
-        let around = tree.ids().filter(has);
-        let around = around
-            .filter(|id| seen(self, &world, *id, between).is_some())
-            .last();
+        let around = self.whose_sky(&world, between);
         if suns.is_empty() && around.is_none() {
             sky.lights.iter_mut().for_each(|l| l.shadows = true);
             return sky;
@@ -103,8 +133,30 @@ impl App {
             [sky.above, sky.below] = AROUND.map(|part| light * part);
             sky.fog = number(tree, id, "sky.fog");
         }
+        // What the air leaves of the sun and of the moon.
+        let mut left = [Vec3::ONE; 2];
+        if let Some(weather) = around.and_then(|id| self.weather_of(&world, id, between)) {
+            let toward = |what: &str| {
+                let mut all = suns.iter().filter(|id| form(**id) == Some(what));
+                let frame = all.find_map(|id| seen(self, &world, *id, between))?;
+                Some(-DVec3::from(frame.ahead()).as_vec3())
+            };
+            let sun = toward("sun").unwrap_or(-sky.lights[0].to.normalize());
+            let air = weather.air(sun, toward("moon"));
+            let (sun, moon, around) = weather::light(&air);
+            left = [sun, moon];
+            sky.above *= around;
+            sky.below *= around;
+            sky.fog = weather.fog(sky.fog);
+            sky.colour = air.colours().horizon;
+            sky.air = Some(air);
+        }
         let shine = suns.into_iter().filter_map(|id| {
             let (frame, colour) = shines(id)?;
+            let colour = colour * left[usize::from(form(id) == Some("moon"))];
+            if colour.max_element() < 0.004 {
+                return None;
+            }
             let shadows = value(tree, id, "light.shadows") == Some(Value::Flag(true));
             Some(Light {
                 to: DVec3::from(frame.ahead()).as_vec3(),

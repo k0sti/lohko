@@ -185,3 +185,54 @@ fn faults_have_places() {
         assert!(all.lines().any(told), "{line} {about} in\n{all}");
     }
 }
+
+/// A sun and a moon this high, in degrees, below a sky with air.
+fn air(sun: i32, moon: i32, sky: &str) -> String {
+    format!(
+        "
+[child.sun]
+light.form = 'sun'
+node.turn = [{}, 0, 0]
+[child.moon]
+light.form = 'moon'
+node.turn = [{}, 0, 0]
+[child.sky]
+sky.form = 'air'
+{sky}
+",
+        -sun, -moon
+    )
+}
+
+#[test]
+fn the_light_of_a_sky_with_air_follows_the_sun() {
+    let [noon, evening, night] = [(60, -60), (4, -4), (-50, 50)].map(|(sun, moon)| {
+        let sky = sky(&air(sun, moon, ""));
+        assert_eq!(sky.lights.len(), 1, "{sun}");
+        assert!(sky.air.is_some());
+        sky
+    });
+    assert!(evening.lights[0].colour.x > evening.lights[0].colour.z * 2.0);
+    assert!(night.lights[0].to.y < 0.0, "of the moon");
+    assert!(night.lights[0].colour.max_element() < noon.lights[0].colour.max_element());
+    assert!(night.colour.max_element() < noon.colour.max_element() / 3.0);
+}
+
+#[test]
+fn a_sky_is_plain_unless_it_says_otherwise() {
+    assert!(sky("[child.sky]\nsky.colour = '#ff0000'").air.is_none());
+    let moon = sky("[child.moon]\nlight.form = 'moon'");
+    near(moon.lights[0].colour, [0.55; 3]);
+}
+
+#[test]
+fn rain_brings_clouds_and_hides_what_is_far() {
+    let fair = sky(&air(50, -50, "sky.clouds = 0"));
+    let rain = sky(&air(50, -50, "sky.clouds = 0\nsky.rain = 1"));
+    let (clear, wet) = (fair.air.unwrap(), rain.air.unwrap());
+    assert!(clear.clouds.is_none() && clear.rain.is_none());
+    assert!(wet.clouds.unwrap().cover > 0.9);
+    assert!(wet.rain.unwrap().speed.y < 0.0);
+    assert!(rain.fog < fair.fog / 10.0);
+    assert!(rain.lights[0].colour.x < fair.lights[0].colour.x / 2.0);
+}

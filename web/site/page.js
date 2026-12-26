@@ -1,27 +1,11 @@
 // The page around the app of lohko.app. The app asks for files in a folder `Page`, and gets from
 // here what only a page has: its address and size, the clipboard, and other pages.
+import { fetched, progress } from "/loading.js";
 import { openSpace } from "/space.js";
 
 const root = document.documentElement;
 const { titles, plays, sizes } = JSON.parse(document.getElementById("pages").textContent);
 const engine = new URL("/app.html", location.href).href;
-
-/** Shows in `place` how much of `total` bytes has come. */
-function progress(place, total) {
-  const bar = place.querySelector("progress"), words = place.querySelector("small"), status = place.querySelector("[role=status]");
-  const mb = (n) => (n / 1e6).toFixed(1);
-  let got = 0;
-  const add = (n) => {
-    got = Math.min(got + n, total);
-    bar.value = got / total;
-    const all = got > total - 1;
-    place.classList.toggle("all", all);
-    words.textContent = all ? "Starting …" : `${mb(got)} of ${mb(total)} MB`;
-  };
-  status.textContent = place.dataset.what;
-  add(0);
-  return add;
-}
 
 /** Bytes at an address. `add` hears of each part, in the `size` that they have on the way. */
 async function get(url, size, add) {
@@ -36,7 +20,9 @@ const files = (folder, add) => {
   let all;
   return {
     list: async () => Object.keys(all = await (await fetch(`${folder}/files.json`)).json()),
-    read: (path) => get(`${folder}/${path}`, all[path], add),
+    // Large pictures come with their width and height, and are not in the bar.
+    later: () => Object.fromEntries(Object.entries(all).filter(([, size]) => Array.isArray(size))),
+    read: (path) => Array.isArray(all[path]) ? get(`${folder}/${path}`, 0, () => {}) : get(`${folder}/${path}`, all[path], add),
   };
 };
 
@@ -46,23 +32,11 @@ const hears = new Set();
 function wasm(add) {
   hears.add(add);
   return engineHere ??= (async () => {
-    const answer = await fetch("/pkg/lohko_app_bg.wasm");
-    if (!answer.ok) throw new Error(`the engine: ${answer.status}`);
-    const parts = [], from = answer.body.getReader();
-    let length = 0;
-    for (;;) {
-      const { done, value } = await from.read();
-      if (done) break;
-      parts.push(value);
-      length += value.length;
-      // It is unpacked here already, so its own length tells how much has come.
-      for (const hear of hears) hear((value.length / sizes.unpacked) * sizes.engine);
-    }
-    const all = new Uint8Array(length);
-    let at = 0;
-    for (const part of parts) { all.set(part, at); at += part.length; }
+    // It is unpacked here already, so its own length tells how much has come.
+    const part = (length) => { for (const hear of hears) hear((length / sizes.unpacked) * sizes.engine); };
+    const all = await (await fetched("/pkg/lohko_app_bg.wasm", () => part)).arrayBuffer();
     hears.clear();
-    return all.buffer;
+    return all;
   })().catch((error) => { engineHere = undefined; hears.clear(); throw error; });
 }
 

@@ -37,14 +37,20 @@ bind."text.text" = "robot.note"
 | `camera.on` | Is it used. One that belongs to nobody serves all who have none. |
 | `camera.fov, camera.near, camera.far` | Degrees from top to bottom, and the metres that it sees |
 | `camera.fine, camera.voxels` | Metres up to which blocks have all details, 6 if left out, and up to which they have voxels, 64 if left out. Farther off they are flat, which is faster. For 60 degrees: one that sees less sees farther. |
+| `camera.style` | How the picture is drawn: `plain`, `cartoon` with few steps of light and lines around things, or `woodcut` with few inks and carved lines. `plain` if left out. |
+| `camera.corners` | How much darker corners and narrow places are, 0 to 1. 0 if left out. |
 | `camera.of, camera.part` | Whose it is. If left out, the `input.person` above it. And its part of the screen: left, top, width, height, each 0 to 1. If left out, people at one screen share it evenly. |
-| `light.form` | sun: shines on everything, the way that its node looks. lamp: lights what is near, on all sides. cone: the same, but only the way that its node looks. |
+| `light.form` | sun: shines on everything, the way that its node looks. moon: the same, and in a sky with air it shines at night. lamp: lights what is near, on all sides. cone: the same, but only the way that its node looks. |
 | `light.colour, light.strength` | #rrggbb, and 1 for a normal day, 0 to 10. Close to a lamp, 1 is as bright as that. |
 | `light.reach, light.cone` | Of lamps: metres after which nothing is left, 10 if left out. And degrees from side to side, 45 if left out. The 16 nearest count. |
 | `light.shadows` | Does a sun throw shadows? Yes if left out. Lamps throw none, and shine through walls. |
 | `sky.colour` | Behind all else, and the colour of fog |
 | `sky.light, sky.strength` | The light from all around: its colour, and 1 for a normal day |
 | `sky.fog` | Metres after which fog hides about two thirds. 0 is none. |
+| `sky.form` | plain: one colour. air: the colours of the sky, the haze and the light follow the height of the sun, with stars at night, and `sky.colour` doesn't count. plain if left out. |
+| `sky.clouds, sky.wind` | In a sky with air: how much of it clouds fill, 0 to 1, 480 metres above the node, and three numbers for the wind that takes them along, in metres a second |
+| `sky.rain, sky.thunder` | In a sky with air: 0 to 1. Both bring clouds. Rain stops under roofs. |
+| `sky.volume` | How loud rain and thunder are, 1 if left out |
 | `box.form, box.gap, box.pad` | column, row or stack, and the room between and around |
 | `box.at` | Where in the room it has: `top-left`, `middle` and so on |
 | `box.size` | Width and height: 0 as needed, up to 1 a share, more is points |
@@ -93,4 +99,6 @@ bind."text.text" = "robot.note"
 | `text.font` | Which of them this text has |
 
 Each text has one font, size and colour. Text can't be selected outside of fields.
+
+!play looks | See each style of picture
 '''

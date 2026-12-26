@@ -16,6 +16,7 @@ use crate::{
     acts::is_flat,
     package::{APP, KIT, id_of, uses_of},
     place::Frame,
+    style::later,
 };
 
 #[derive(Deserialize)]
@@ -69,6 +70,11 @@ impl WebSounds {
     pub fn add(&mut self, folder: &str, path: String, bytes: Vec<u8>) {
         let own = self.0.entry(folder.to_owned()).or_default();
         own.push((path, bytes));
+    }
+
+    /// A picture that the page brings only when `WebPicture::wanted` names it.
+    pub fn later(&mut self, folder: &str, path: String, width: u32, height: u32) {
+        self.add(folder, path, later([width, height]));
     }
 }
 
@@ -275,6 +281,13 @@ impl WebApp {
         self.0.app_mut().map_or(Vec::new(), App::take_log)
     }
 
+    /// The bytes of a picture that was wanted, as `screen/map.png`.
+    pub fn came(&self, path: &str, bytes: &[u8]) -> Result<(), JsError> {
+        let name = path.strip_prefix("screen/").unwrap_or(path);
+        let result = self.0.app().map_or(Ok(()), |app| app.came(name, bytes));
+        result.map_err(|why| JsError::new(&format!("{path} {why}")))
+    }
+
     /// Whether there is anything to draw.
     pub fn seen(&self) -> bool {
         self.0.app().is_some_and(|app| {
@@ -455,6 +468,17 @@ impl WebPicture {
     /// For another app.
     pub fn clear(&mut self) {
         self.0.clear();
+    }
+
+    /// As `Picture::trouble`.
+    pub fn trouble(&mut self) -> Option<String> {
+        self.0.trouble()
+    }
+
+    /// As `Picture::wanted`, with the whole path.
+    pub fn wanted(&mut self) -> Vec<String> {
+        let all = self.0.wanted().into_iter();
+        all.map(|name| format!("screen/{name}")).collect()
     }
 
     /// Where the camera is: its place, and then to its right, up and back.
