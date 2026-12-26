@@ -56,13 +56,13 @@ lohko-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
             [--docs FOLDER]
 lohko-player --join INVITATION [--name NAME]
             [--allow NAME] [--services FILE]
-            [--fullscreen] [--mute] [--screenshot FILE [--after SECONDS]]
+            [--fullscreen] [--mute] [--people COUNT] [--screenshot FILE [--after SECONDS]]
 
 Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
 and whenever the app asks. --docs is where your own files are, and --allow lets the app use a
 folder there that it asks for, or speech, voice or mind. With what these are done is in --services,
-or else in ~/.config/lohko/host.toml. Drag to look around, and turn the wheel to come closer. F11 fills the
+or else in ~/.config/lohko/host.toml. --people shares the screen as if so many had a gamepad. Drag to look around, and turn the wheel to come closer. F11 fills the
 screen, F10 turns the sound off and on, and Escape quits. With voice, F9 turns the
 microphone on and off. It is off at first, and the title of the window tells which. Tab goes to the first button or field on
 the screen, and Escape back from there.";
@@ -89,6 +89,7 @@ the screen, and Escape back from there.";
         docs: Option<PathBuf>,
         services: Option<PathBuf>,
         allow: Vec<String>,
+        people: usize,
     }
 
     fn options() -> Result<Options, String> {
@@ -108,6 +109,10 @@ the screen, and Escape back from there.";
                 "--docs" => all.docs = Some(value()?.into()),
                 "--services" => all.services = Some(value()?.into()),
                 "--allow" => all.allow.push(value()?),
+                "--people" => {
+                    let text = value()?;
+                    all.people = text.parse().map_err(|_| format!("{text}: how many?"))?;
+                }
                 "--after" => {
                     let text = value()?;
                     all.after = text.parse().map_err(|_| format!("{text}: seconds?"))?;
@@ -179,6 +184,12 @@ the screen, and Escape back from there.";
             }
         };
         let keys = session.sit("keys", "Keyboard");
+        // The first gamepad belongs to the person at the keys, and each further one brings a person.
+        if options.people > 1 {
+            for _ in 0..options.people {
+                session.sit("gamepad", "Nobody's gamepad");
+            }
+        }
         let mut mixer = Mixer::new(RATE);
         mixer.muted = options.mute;
         let mixer = Arc::new(Mutex::new(mixer));
