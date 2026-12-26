@@ -1,5 +1,7 @@
 // The page of one app at a web address of its own, such as that of a Kota space. Whoever serves it
 // tells the files at /_lohko/files. What a person did is kept in their browser.
+import { fetched, progress, waiting } from "./loading.js";
+
 const $ = (id) => document.getElementById(id);
 const here = location.pathname, EVERY = 30000;
 
@@ -14,9 +16,16 @@ function tell(words, button, then) {
   $("running").before(part);
 }
 
+// How large the engine is, on the way and unpacked. `build-page.ts` fills it in.
+const [SIZE, UNPACKED] = globalThis.ENGINE_SIZES;
+$("about").textContent = "";
+const bar = waiting("Loading the app", document.querySelector("main"));
+const add = progress(bar, SIZE);
+globalThis.bringEngine = () => fetched(new URL("./pkg/lohko_app_bg.wasm", import.meta.url), () => (length) => add((length / UNPACKED) * SIZE));
+
 /** Not a plain import: if the engine can't be loaded, somebody has to say so. */
 const { faults, onsave, running, start, stop } = await import("./app.js").catch((error) => {
-  $("about").textContent = "";
+  bar.remove();
   tell(globalThis.WebAssembly ? "The app can't be loaded. Is there a connection?" : "The app can't be loaded: this browser has no WebAssembly.", "Try again", () => location.reload());
   document.documentElement.dataset.ready = "";
   throw error;
@@ -110,7 +119,7 @@ async function open() {
   } catch (error) {
     faults(error.message);
   } finally {
-    if (!running()) $("about").textContent = "";
+    bar.remove();
     document.documentElement.dataset.ready = "";
   }
 }

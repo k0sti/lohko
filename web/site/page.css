@@ -35,13 +35,6 @@ article img { max-width: 100%; height: auto; border-radius: 4px; }
 .app { overflow: hidden; height: 100%; } .app #text { display: none; }
 .app #stage { display: block; position: fixed; inset: 0; overflow: hidden; background: var(--pond); }
 #stage iframe { position: absolute; left: -16px; top: -16px; width: calc(100% + 32px); height: calc(100% + 32px); border: 0; }
-.wait { position: absolute; inset: 0; z-index: 1; background: var(--pond); display: grid; place-content: center; padding: 0 22px; } .wait[hidden] { display: none; }
-.wait div { width: min(400px, calc(100vw - 44px)); padding: 14px 18px 16px; background: #0f1814d9; border-radius: 4px; color: var(--light); display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; align-items: baseline; }
-.wait p { margin: 0; font-weight: 600; } .wait small { color: var(--soft); font-size: 15px; font-variant-numeric: tabular-nums; } .wait a { grid-column: 1 / -1; justify-self: start; font-size: 15px; }
-.wait progress { grid-column: 1 / -1; appearance: none; width: 100%; height: 10px; border: 0; border-radius: 2px; overflow: hidden; background: var(--panel); }
-.wait progress::-webkit-progress-bar { background: var(--panel); } .wait progress::-webkit-progress-value { background: var(--moss); transition: width .15s; } .wait progress::-moz-progress-bar { background: var(--moss); }
-.wait.all progress { animation: start 1.2s ease-in-out infinite alternate; } @keyframes start { to { opacity: .45; } }
-@media (prefers-reduced-motion: reduce) { .wait.all progress { animation: none; } }
 #wait { background: var(--pond) url(/app/screen/art/hero.png) center 35% / cover no-repeat; place-content: end center; padding-bottom: 9vh; transition: opacity .5s; }
 .ready #wait { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity .5s, visibility 0s .5s; }
 @media (prefers-reduced-motion: reduce) { #wait { transition: none !important; } }

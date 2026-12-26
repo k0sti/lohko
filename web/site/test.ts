@@ -156,9 +156,13 @@ const tests: Record<string, () => Promise<void>> = {
     check((await fetch(`${home}not-there`)).status === 404, "a page that isn't there is found");
   },
 };
-await Promise.all(Object.entries(tests).map(async ([name, test]) => {
-  try { await test(); console.log(`ok    ${name}`); } catch (error) { wrong.push(`${name}: ${(error as Error).message}`); }
-}));
+const run = async (name: string) => {
+  try { await tests[name](); console.log(`ok    ${name}`); } catch (error) { wrong.push(`${name}: ${(error as Error).message}`); }
+};
+// The one with a slow network looks at how time passes, so nothing else runs beside it.
+const bar = Object.keys(tests).find((name) => name.startsWith("a bar"))!;
+await Promise.all(Object.keys(tests).filter((name) => name !== bar).map(run));
+await run(bar);
 await browser.close();
 server.stop(true);
 await rm(folder, { recursive: true });

@@ -177,6 +177,24 @@ try {
   check(await until(second, '"on":true'), "and does not write over it");
   await tabs.close();
 
+  // How much has come.
+  {
+    const context = await browser.newContext(), page = await context.newPage(), slow = await context.newCDPSession(page);
+    await slow.send("Network.enable");
+    await slow.send("Network.emulateNetworkConditions", { offline: false, latency: 20, downloadThroughput: 8e6, uploadThroughput: 1e6 });
+    await page.addInitScript(() => {
+      const seen: [number, string][] = (window as any).seen = [];
+      setInterval(() => { const bar = document.querySelector(".wait progress") as HTMLProgressElement; if (bar) seen.push([bar.value, document.querySelector(".wait small")!.textContent!]); }, 30);
+    });
+    await page.goto(`${server.url}lamp/`);
+    await page.waitForSelector("html[data-ready]");
+    const seen: [number, string][] = await page.evaluate(() => (window as any).seen), values = seen.map(([v]) => v);
+    check(new Set(values).size > 5 && values.every((v, i) => !i || v >= values[i - 1]) && values.at(-1)! > 0.999, "a bar shows how much has come", values);
+    check(seen.some(([, words]) => /^\d\.\d of \d\.\d MB$/.test(words)), "and tells it", seen.slice(0, 3));
+    check(!(await page.$(".wait")), "it is gone when the app is there");
+    await context.close();
+  }
+
   // What can be missing.
   const lacking = async (path: string, before: (page: Page) => Promise<unknown>, words: string, what: string) => {
     const context = await browser.newContext(), page = await context.newPage();

@@ -90,7 +90,7 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
 
   await rm(out, { recursive: true, force: true });
   await mkdir(join(out, "pkg"), { recursive: true });
-  for (const file of ["app.html", "app.js", "speaker.js", "space.js"]) await cp(join(web, file), join(out, file));
+  for (const file of ["app.html", "app.js", "speaker.js", "space.js", "loading.js", "loading.css"]) await cp(join(web, file), join(out, file));
   for (const file of ["lohko_app.js", "lohko_app_bg.wasm"]) await cp(join(pkg, file), join(out, "pkg", file));
   for (const file of ["page.js", "page.css"]) await cp(join(own, file), join(out, file));
   await cp(app, join(out, "app"), { recursive: true });
@@ -130,6 +130,7 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
 <meta property="og:image" content="${ADDRESS}/app/screen/art/hero.png">
 ${app ? `<link rel="canonical" href="${ADDRESS}/${id === "home" ? "" : `${id}/`}">` : `<meta name="robots" content="noindex">`}
 <link rel="icon" href="/app/screen/art/mark.png">
+<link rel="stylesheet" href="/loading.css">
 <link rel="stylesheet" href="/page.css">
 ${app ? `<script>if (!new URLSearchParams(location.search).has("text") && document.createElement("canvas").getContext("webgl2")) document.documentElement.classList.add("app")</script>` : ""}
 <div id="text">
@@ -142,6 +143,7 @@ ${app ? `<div id="stage">${wait("Opening Lohko", ` id="wait"`, `<a href="?text">
 <div id="world"><header><button>Back to the pages</button><h2></h2><p></p></header>${wait("Opening the example", " hidden")}</div>
 <script type="application/json" id="pages">${told}</script>
 <link rel="modulepreload" href="/space.js">
+<link rel="modulepreload" href="/loading.js">
 <script type="module" src="/page.js"></script>
 ` : ""}</html>
 `;

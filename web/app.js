@@ -13,6 +13,8 @@ const STEP = 1000 / 60;
 const given = parent !== window && location.hash === "#inside-given";
 const inside = given || (parent !== window && location.hash === "#inside");
 let bring;
+// A page around this one's script may show how the engine comes: it gives the answer that has it.
+const engineFrom = () => globalThis.bringEngine?.() ?? new URL("./pkg/lohko_app_bg.wasm", import.meta.url);
 const brought = given && new Promise((done) => { bring = done; });
 const LINES = 200;
 // A page that is only for one world, whose link holds an invitation. It shows no more than that.
@@ -29,7 +31,7 @@ export const onsave = (then) => { saving = then; };
 let module, WebApp, made = 0;
 async function engine() {
   module = await import(`./pkg/lohko_app.js?${made++}`);
-  await module.default({ module_or_path: given ? await brought : new URL("./pkg/lohko_app_bg.wasm", import.meta.url) });
+  await module.default({ module_or_path: given ? await brought : engineFrom() });
   WebApp = module.WebApp;
   try {
     picture = new module.WebPicture($("picture"));

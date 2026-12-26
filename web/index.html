@@ -4,6 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lohko demo</title>
 <link rel="icon" href="data:,">
+<link rel="stylesheet" href="loading.css">
 <style>
   :root { color-scheme: dark; font: 14px/1.4 system-ui, sans-serif; }
   body { margin: 0; overflow: hidden; background: #b3c9e0; color: #e8ebf0; }
@@ -92,7 +93,7 @@
   <label class="big" title="Fly: WASD, Space and C. Walk: WASD, Space jumps. Cube: a drag turns, the wheel zooms, WASD moves it. M switches, as does Y on a gamepad.">View <select id="mode"><option>fly<option>walk<option>cube</select></label>
   <label class="big cube">Side <input id="cube" type="range" min="5" max="22" value="9"><output></output></label>
   <label>Spin <input id="spin" type="checkbox"></label>
-  <p id="status">Loading…</p>
+  <div id="status"></div>
   <div class="local">
     <div class="row">
       <button data-grow="step" title="Every cell gets a new value once, from the root down.">Step</button>
