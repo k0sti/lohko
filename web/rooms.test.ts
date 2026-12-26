@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { serveRooms } from "./rooms";
+import { PayloadBudget, serveRooms } from "./rooms";
 
 const origin = "https://play.example";
 const invitation = "abcdefghjkmnpqrstuvw";
 const games = [false, true].map(requiresLogin => ({
-  id: requiresLogin ? "members" : "plaza", name: "Plaza", folder: "app/tests/apps/plaza", requiresLogin,
+  id: requiresLogin ? "members" : "plaza", name: "Plaza", folder: import.meta.dir + "/../app/tests/apps/plaza", requiresLogin,
 }));
 const auth = {
   async handle() { return null; },
@@ -19,11 +19,11 @@ const auth = {
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
-function fixture(idleMs?: number) {
+function fixture(idleMs?: number, responseSize?: number) {
   const echo = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch(req, server) { if (!server.upgrade(req)) return new Response("No"); },
-    websocket: { message(socket, message) { socket.send(message); } },
+    websocket: { message(socket, message) { socket.send(responseSize ? new Uint8Array(responseSize) : message); } },
   });
   cleanup.push(() => echo.stop(true));
   const door = { address: "ws://127.0.0.1:" + echo.port, invitation };
@@ -45,6 +45,79 @@ function fixture(idleMs?: number) {
   });
   const start = (game = "plaza") => call("/rooms", "owner", { game });
   return { base, call, start, accounts, host, door, logout };
+}
+
+test("pilot counts launches and live rooms before admitting a fourth", async () => {
+  const { host, start, door } = fixture();
+  const gate = Promise.withResolvers<typeof door>();
+  host.ready = gate.promise;
+  const requests = [start(), start(), start()];
+  while (host.launches < 3) await Bun.sleep(1);
+  try {
+    expect((await start()).status).toBe(503);
+  } finally { gate.resolve(door); }
+  expect((await Promise.all(requests)).every(r => r.ok)).toBe(true);
+  expect((await start()).status).toBe(503);
+  expect(host.launches).toBe(3);
+});
+
+test("reject a game with eight seats before spawning its host", async () => {
+  const rooms = serveRooms({ origin, port: 0, auth, binary: "", games: [
+    { ...games[0], folder: import.meta.dir + "/../app/tests/apps/guide" },
+  ] });
+  cleanup.push(rooms.stop);
+  const response = await fetch(new URL("/rooms", rooms.server.url), {
+    method: "POST", headers: { origin, cookie: "owner", "content-type": "application/json" },
+    body: JSON.stringify({ game: "plaza" }),
+  });
+  expect(response.status).toBe(422);
+});
+
+test("four pending player checks occupy all four admission slots", async () => {
+  const { base, start, accounts } = fixture();
+  const { id } = await (await start("members")).json();
+  const gate = Promise.withResolvers<string>();
+  let waiting = 0;
+  accounts.account = async () => { waiting++; return gate.promise; };
+  const join = () => echo(base.replace("http", "ws") + "/rooms/" + id + "/socket",
+    { origin, cookie: "visitor" });
+  const four = Array.from({ length: 4 }, join);
+  while (waiting < 4) await Bun.sleep(1);
+  try {
+    await expect(join().result).rejects.toThrow("refused");
+  } finally { gate.resolve("visitor"); }
+  await Promise.all(four.map(link => link.result));
+  await expect(join().result).rejects.toThrow("refused");
+  expect(waiting).toBe(4);
+});
+
+test("no double burst on second boundary or unlimited tiny frames", () => {
+  const budget = new PayloadBudget();
+  expect(budget.admit(250001, 999)).toBe(false);
+  expect(budget.admit(250000, 999)).toBe(true);
+  expect(budget.admit(1, 1000)).toBe(false);
+  expect(budget.admit(1, 1998)).toBe(false);
+  expect(Array.from({ length: 1024 }, () => budget.admit(1, 1999)).every(Boolean)).toBe(true);
+  expect(budget.admit(1, 1999)).toBe(false);
+  expect(budget.admit(1, 2999)).toBe(true);
+});
+
+for (const direction of ["upload", "download"]) {
+  test("pilot " + direction + " ceiling includes join across separate rooms", async () => {
+    const { base, start } = fixture(undefined, direction === "download" ? 130000 : 1);
+    async function join() {
+      const { id } = await (await start()).json();
+      const socket = new WebSocket(base.replace("http", "ws") + "/rooms/" + id + "/socket");
+      return new Promise<boolean>((resolve, reject) => {
+        socket.onopen = () => socket.send(new Uint8Array(direction === "upload" ? 130000 : 1));
+        socket.onmessage = () => resolve(true);
+        socket.onclose = () => resolve(false);
+        socket.onerror = reject;
+      });
+    }
+    expect(await join()).toBe(true);
+    expect(await join()).toBe(false);
+  });
 }
 
 test("only catalog games, a current owner for every action, no host paths in public metadata", async () => {
@@ -190,7 +263,7 @@ test("private rooms require current sign-in or a single-use native ticket", asyn
 // Optional loopback WSS proof with a prebuilt host, wasm guest and local test certificate.
 // Set LOHKO_ROOM_TEST_ROOT, LOHKO_ROOM_TEST_KEY and NODE_EXTRA_CA_CERTS (PEM for 127.0.0.1).
 const root = process.env.LOHKO_ROOM_TEST_ROOT;
-test.skipIf(!root)("real Plaza host and WebApp guest exchange the world over WSS", async () => {
+test.skipIf(!root)("real Plaza pilot admits 3 rooms × 4 WebApp guests over WSS", async () => {
   const pkg = root + "/web/pkg/lohko_app";
   const { default: init, WebApp } = await import(pkg + ".js");
   await init({ module_or_path: await Bun.file(pkg + "_bg.wasm").arrayBuffer() });
@@ -202,32 +275,44 @@ test.skipIf(!root)("real Plaza host and WebApp guest exchange the world over WSS
     origin: "https://127.0.0.1", port: 0, tls, auth, games, binary: root + "/target/release/lohko-app",
   });
   cleanup.push(rooms.stop);
-  const response = await fetch(new URL("/rooms", rooms.server.url), {
+  const create = () => fetch(new URL("/rooms", rooms.server.url), {
     method: "POST", headers: { authorization: "Bearer owner", "content-type": "application/json" },
     body: JSON.stringify({ game: "plaza" }),
   });
-  const { invite } = await response.json();
-  const link = new URL(new URLSearchParams(new URL(invite).hash.slice(1)).get("visit")!);
-  expect(link.protocol).toBe("wss:");
-  link.port = String(rooms.server.port);
-  const app = WebApp.guest(link.hash.slice(1), "Guest", crypto.randomUUID().replaceAll("-", ""));
-  app.sit("keys", "Keyboard");
-  link.hash = "";
-  const connected = Promise.withResolvers<void>();
-  const socket = new WebSocket(link.href);
-  socket.binaryType = "arraybuffer";
-  function send() { for (const packet of app.say()) socket.send(packet); }
-  socket.onopen = () => { app.connected(); send(); };
-  socket.onmessage = ({ data }) => {
-    try {
-      app.hear(new Uint8Array(data));
-      send();
-      if (app.ready()) connected.resolve();
-    } catch (e) { connected.reject(e); }
-  };
-  socket.onerror = socket.onclose = () => connected.reject(Error("No world"));
-  await connected.promise;
-  expect(app.ready()).toBe(true);
-  expect(app.tree().length).toBeGreaterThan(2);
-  socket.close();
+  const starts = await Promise.all([create(), create(), create()]);
+  expect((await create()).status).toBe(503);
+
+  async function guest(invite: string) {
+    const link = new URL(new URLSearchParams(new URL(invite).hash.slice(1)).get("visit")!);
+    expect(link.protocol).toBe("wss:");
+    link.port = String(rooms.server.port);
+    const app = WebApp.guest(link.hash.slice(1), "Guest", crypto.randomUUID().replaceAll("-", ""));
+    app.sit("keys", "Keyboard");
+    link.hash = "";
+    const connected = Promise.withResolvers<void>();
+    const socket = new WebSocket(link.href);
+    socket.binaryType = "arraybuffer";
+    function send() { for (const packet of app.say()) socket.send(packet); }
+    socket.onopen = () => { app.connected(); send(); };
+    socket.onmessage = ({ data }) => {
+      try {
+        app.hear(new Uint8Array(data));
+        send();
+        if (app.ready()) connected.resolve();
+      } catch (e) { connected.reject(e); }
+    };
+    socket.onerror = socket.onclose = () => connected.reject(Error("No world"));
+    await connected.promise;
+    expect(app.ready()).toBe(true);
+    expect(app.tree().length).toBeGreaterThan(2);
+    return socket;
+  }
+
+  for (const response of starts) {
+    const { invite } = await response.json();
+    const four = await Promise.all(Array.from({ length: 4 }, () => guest(invite)));
+    const full = new URL(four[0].url);
+    await expect(echo(full.href).result).rejects.toThrow("refused");
+    expect(four.every(socket => socket.readyState === WebSocket.OPEN)).toBe(true);
+  }
 });

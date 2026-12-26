@@ -3,6 +3,22 @@
 The fast tests run with `bun test web/rooms.test.ts` from the repository root.
 They simulate account lookups and host readiness. The binary socket relay runs on loopback.
 
+## Pilot limits
+
+Run one gateway process serving trusted, read-only game folders. It accepts at
+most three rooms including starts and counts a stopped host until it exits.
+Each room accepts four sockets including pending admission checks. Only
+shared games whose manifest allows at most four players can launch. The
+Host enforces seats even for players sharing a connection.
+
+All rooms together can forward 250,000 game bytes (2 Mbit) and 1,024 binary
+messages in each direction per rolling second, including joins. The maximum
+message and each socket's send buffer limit are 250,000 bytes. While connecting
+to a host, at most four messages totaling 250,000 bytes can wait. A limit
+violation closes the affected link. These limits apply to forwarded game
+payloads. HTTP, static files, TLS, transport overhead and rejected traffic
+need separate network controls.
+
 ## Real game over local WSS
 
 Use matching builds of `target/release/lohko-app`, `web/pkg/lohko_app.js` and
@@ -25,8 +41,9 @@ and removes both on exit.
 )
 ```
 
-Look for a pass on the real Plaza test. It starts the existing host through
-the room manager, joins with a WASM guest and checks that a world arrives.
+Look for a pass on the real Plaza test. It starts three hosts, receives a
+world on four WASM guests per room, and checks that a fourth room and
+a fifth guest in each room are refused.
 The owner identity is simulated. This check uses no public listener, real
 accounts or remote networks.
 
