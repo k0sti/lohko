@@ -12,6 +12,7 @@ use lohko_catalogue::mix;
 use lohko_models::detail::Finest;
 use lohko_render::{
     draw::{Chunks, Pass, Renderer},
+    filter::Filter,
     flat::{Corner, Flat, Pixels, Sheet},
     light::Sky,
     models::{Library, Loose},
@@ -464,6 +465,7 @@ struct Eye {
     zoom: f64,
     /// Metres up to which blocks have all details, and up to which they have voxels.
     sharp: [f64; 2],
+    filter: Filter,
     part: [f64; 4],
 }
 
@@ -623,6 +625,7 @@ impl Picture {
                 view: sight(&frame, lens),
                 zoom: zoom(lens[0]),
                 sharp: SHARPNESS,
+                filter: Filter::default(),
                 frame,
                 part,
             }]
@@ -635,6 +638,7 @@ impl Picture {
                     view: sight(&view.frame, lens),
                     zoom: zoom(lens[0]),
                     sharp: view.sharp,
+                    filter: view.filter,
                     frame: view.frame,
                     part: view.part,
                 }
@@ -680,7 +684,7 @@ impl Picture {
                 chunks.size = WORLD_METRES;
                 (chunks.haze, chunks.plants, chunks.walls) = (true, true, true);
             }
-            self.renderer.draw_at(&pass, part, 1.0);
+            self.renderer.draw_filtered(&pass, part, &eye.filter);
         }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
         waits || late || things.iter().any(moves)

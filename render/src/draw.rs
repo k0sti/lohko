@@ -6,6 +6,7 @@ use glam::{DVec3, Mat4, Vec3, Vec4};
 use glow::HasContext;
 
 use crate::{
+    filter::{Filter, Filters, Seen},
     light::{self, Ball, LAMPS, LIGHTS, Lamps, Lit, RINGS, SHADED, Shadows, Sky},
     mesh::{Mesh, Plant, Vertex, lod_color},
     models::{Library, Loose, Plants, Things},
@@ -143,12 +144,14 @@ out float v_haze;
 #else
 out vec3 v_base; // its own colour, as far as haze doesn't hide it
 #endif
+out float v_light; // all that falls on it, but for shadows and lamps
 out vec3 v_place;
 out vec3 v_normal;
 out vec4 v_color;
 out vec2 v_edge; // whole on the edges of cells
 // Patches and meshes share edges.
 invariant gl_Position;
+const vec3 GREY = vec3(0.299, 0.587, 0.114);
 void main() {
 #ifdef PATCHES
     vec3 position, normal;
@@ -194,6 +197,7 @@ void main() {
         if (i < shaded) sun[i] = falls;
         else shine += light_colour[i] * falls;
     }
+    v_light = dot(shine, GREY);
     float haze = 1.0 - exp(-gl_Position.w * fog.w);
     base = mix(base, tint.rgb, tint.w);
     v_place = world;
@@ -217,10 +221,12 @@ in vec4 v_color;
 in vec2 v_edge;
 uniform float edges; // 0 hides them
 uniform vec4 holes[HOLES]; // place and radius in pixels, and how far away they end
+uniform float tells; // 1 if alpha is half of the light that falls on it
 uniform int lamps;
 uniform vec4 lamp_at[LAMPS]; // and 1 over the reach, squared
 uniform vec4 lamp_to[LAMPS]; // and the cosine where a cone ends
 uniform vec4 lamp_colour[LAMPS]; // and the cosine from which on it is as bright as it gets
+in float v_light;
 in vec3 v_place;
 in vec3 v_normal;
 out vec4 fragment;
@@ -283,19 +289,37 @@ void main() {
     float line = 1.0 - smoothstep(0.5, 1.5, min(away.x, away.y));
     float seen = 1.0 - smoothstep(0.15, 0.4, max(pixel.x, pixel.y));
     vec3 color = v_color.rgb;
+    vec3 more = vec3(0.0);
 #ifdef SHADOWS
-    vec3 shine = v_shine;
     for (int i = 0; i < shaded; i++) {
-        if (v_sun[i] > 0.0) shine += light_colour[i] * v_sun[i] * comes(i);
+        if (v_sun[i] > 0.0) more += light_colour[i] * v_sun[i] * comes(i);
     }
-    if (lamps > 0) shine += near_light();
-    color = mix(color * shine, fog.rgb, v_haze);
+    if (lamps > 0) more += near_light();
+    color = mix(color * (v_shine + more), fog.rgb, v_haze);
 #else
-    if (lamps > 0) color += v_base * near_light();
+    if (lamps > 0) more = near_light();
+    color += v_base * more;
 #endif
-    fragment = vec4(color * (1.0 - 0.6 * line * seen * edges), v_color.a);
+    float light = v_light + dot(more, vec3(0.299, 0.587, 0.114));
+    // What is seen through keeps its own alpha. Between corners, 1 may be a little less.
+    float alpha = v_color.a < 0.995 ? v_color.a : mix(1.0, 0.5 * light, tells);
+    fragment = vec4(color * (1.0 - 0.6 * line * seen * edges), alpha);
 }
 #endif";
+
+/// One over how far haze lets one see, and what makes depth logarithmic, or 0 for none.
+fn depth(space: Option<(f64, bool)>, fog: f32) -> (f32, f32) {
+    let haze = match space {
+        Some((_, true)) => 1.0 / HAZE,
+        _ if fog > 0.0 => 1.0 / fog,
+        _ => 0.0,
+    };
+    let log_depth = match space {
+        Some((size, _)) if size > EXACT => 2.0 / (1.0 + FAR).log2(),
+        _ => 0.0,
+    };
+    (haze, log_depth)
+}
 
 pub(crate) struct Program {
     program: glow::Program,
@@ -306,6 +330,7 @@ pub(crate) struct Program {
     log_depth: Option<glow::UniformLocation>,
     pub(crate) holes: Option<glow::UniformLocation>,
     edges: Option<glow::UniformLocation>,
+    tells: Option<glow::UniformLocation>,
     /// Only of patches, as the next two.
     smoothness: Option<glow::UniformLocation>,
     shift: Option<glow::UniformLocation>,
@@ -351,6 +376,7 @@ impl Program {
                 log_depth: uniform("log_depth"),
                 holes: uniform("holes"),
                 edges: uniform("edges"),
+                tells: uniform("tells"),
                 smoothness: uniform("smoothness"),
                 shift: uniform("shift"),
                 clear: uniform("clear"),
@@ -378,20 +404,13 @@ impl Program {
         space: Option<(f64, bool)>,
         lit: &Lit,
     ) {
-        let haze = match space {
-            Some((_, true)) => 1.0 / HAZE,
-            _ if lit.fog > 0.0 => 1.0 / lit.fog,
-            _ => 0.0,
-        };
-        let log_depth = match space {
-            Some((size, _)) if size > EXACT => 2.0 / (1.0 + FAR).log2(),
-            _ => 0.0,
-        };
+        let (haze, log_depth) = depth(space, lit.fog);
         unsafe {
             gl.use_program(Some(self.program));
             gl.uniform_matrix_4_f32_slice(self.view_projection.as_ref(), false, matrix.as_ref());
             gl.uniform_4_f32(self.tint.as_ref(), 0.0, 0.0, 0.0, 0.0);
             gl.uniform_1_f32(self.log_depth.as_ref(), log_depth);
+            gl.uniform_1_f32(self.tells.as_ref(), if lit.tells { 1.0 } else { 0.0 });
             gl.uniform_4_f32_slice(self.holes.as_ref(), &[0.0; 4 * HOLES]);
             let [r, g, b] = lit.colour.to_array();
             gl.uniform_4_f32(self.fog.as_ref(), r, g, b, haze);
@@ -488,6 +507,10 @@ pub struct Renderer {
     layers: i32,
     shadows: Option<Shadows>,
     offscreen: Option<Offscreen>,
+    /// Is the alpha of what is drawn now the light on it?
+    tells: bool,
+    /// Made when a picture first needs them. An error says why they can't be.
+    filters: Option<Result<Filters, String>>,
 }
 
 pub(crate) struct ChunkBuffers {
@@ -592,11 +615,7 @@ struct Offscreen {
 impl Renderer {
     /// The context must be current, now and in every later call.
     pub fn new(gl: glow::Context) -> Result<Self, String> {
-        let header = if gl.version().is_embedded {
-            "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2DArrayShadow;\n"
-        } else {
-            "#version 330 core\n"
-        };
+        let header = header(&gl);
         // SAFETY: plain GL calls on a current context; buffers match the
         // attribute layout of `Vertex`.
         unsafe {
@@ -638,6 +657,8 @@ impl Renderer {
                 layers: 0,
                 shadows: None,
                 offscreen: None,
+                tells: false,
+                filters: None,
             })
         }
     }
@@ -773,6 +794,62 @@ impl Renderer {
         self.draw_to(None, pass, part, part, alpha)
     }
 
+    /// The same, with a filter over it. Where filters don't work, without.
+    pub fn draw_filtered(&mut self, pass: &Pass, part: [i32; 4], filter: &Filter) -> Drawn {
+        let [_, _, width, height] = part;
+        let Some(chunks) = &pass.chunks else {
+            return self.draw_at(pass, part, 1.0);
+        };
+        if filter.is_none() || width <= 0 || height <= 0 {
+            return self.draw_at(pass, part, 1.0);
+        }
+        let gl = &self.gl;
+        // SAFETY: the context is current.
+        let made = || unsafe { Filters::new(gl, header(gl)) };
+        let filters = self.filters.get_or_insert_with(made);
+        let target = match filters {
+            Ok(filters) => unsafe { filters.target(gl, (width, height)) },
+            Err(why) => Err(why.clone()),
+        };
+        let target = match target {
+            Ok(target) => target,
+            Err(why) => {
+                // Said once, and not tried again in each frame.
+                if !matches!(&self.filters, Some(Err(_))) {
+                    self.filters = Some(Err(why));
+                }
+                return self.draw_at(pass, part, 1.0);
+            }
+        };
+        let (haze, log_depth) = depth(Some((chunks.size, chunks.haze)), self.sky.fog);
+        let seen = Seen {
+            matrix: pass.view_projection,
+            eye: chunks.eye,
+            log_depth,
+            haze,
+        };
+        let all = [0, 0, width, height];
+        // SAFETY: the target is as large as the part.
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+            self.tells = true;
+            let drawn = self.draw_to(Some(target), pass, all, all, 1.0);
+            self.tells = false;
+            if let Some(Ok(filters)) = &self.filters {
+                filters.draw(&self.gl, filter, &seen, part);
+            }
+            drawn
+        }
+    }
+
+    /// Why filters don't work here, if they don't.
+    pub fn no_filters(&self) -> Option<&str> {
+        match &self.filters {
+            Some(Err(why)) => Some(why),
+            _ => None,
+        }
+    }
+
     /// Only what of the part is within `clip`, which is given in the same way.
     pub fn draw_within(&self, pass: &Pass, part: [i32; 4], clip: [i32; 4]) -> Drawn {
         self.draw_to(None, pass, part, clip, 1.0)
@@ -804,6 +881,7 @@ impl Renderer {
                 .chunks
                 .as_ref()
                 .map_or(DVec3::ZERO, |_| chunk_base(eye));
+            lit.tells = self.tells;
             lit.lamps = Lamps::new(&self.sky, eye, base, &side_planes(matrix));
             gl.viewport(left, low, width, height);
             gl.enable(glow::SCISSOR_TEST);
@@ -1156,6 +1234,14 @@ impl Sink for Renderer {
                 }
             }
         }
+    }
+}
+
+fn header(gl: &glow::Context) -> &'static str {
+    if gl.version().is_embedded {
+        "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DArrayShadow;\n"
+    } else {
+        "#version 330 core\n"
     }
 }
 
