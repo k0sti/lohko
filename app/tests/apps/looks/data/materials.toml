@@ -1,0 +1,4 @@
+stone = { colour = "#8d949c", pattern = "rock", spread = 0.14 }
+brick = { colour = "#a9503b", pattern = "brick", spread = 0.14 }
+planks = { colour = "#a9794a", pattern = "grain", spread = 0.14 }
+plaster = { colour = "#d9d3bd", pattern = "plain", spread = 0.05 }

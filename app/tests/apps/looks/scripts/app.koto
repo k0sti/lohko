@@ -1,0 +1,24 @@
+# A hut in a meadow. All places are counted from the floor.
+export on_start = |me, msg|
+  met = space.ray (0, 900, 0), (0, -1, 0), 2000
+  y = (met.place[1] * 2).round() / 2
+  me.find('eye').set 'middle', (0, y + 2, 0)
+  # The floor goes deep, as the land falls away.
+  me.fill {box: (9, 4, 8), at: (0, y - 4, 0)}, 'stone'
+  me.fill {box: (7, 3.5, 6), at: (0, y, 0)}, 'brick'
+  me.dig {box: (6, 3.5, 5), at: (0, y, 0)}
+  # A door and windows.
+  me.dig {box: (1.5, 2.5, 1), at: (0.25, y, 3)}
+  for x in (-2.25, 2.25)
+    me.dig {box: (1.5, 1.5, 1), at: (x, y + 1, 3)}
+    me.dig {box: (1, 1.5, 1.5), at: (x * 1.5, y + 1, 0.25)}
+  for x, z in ((-3.25, -2.75), (3.25, -2.75), (-3.25, 2.75), (3.25, 2.75))
+    me.fill {box: (0.5, 3.5, 0.5), at: (x, y, z)}, 'plaster'
+  # The gables, and the roof over them.
+  for i in 0..6
+    me.fill {box: (7, 0.5, 6 - i), at: (0, y + 3.5 + i * 0.5, 0)}, 'brick'
+  for i in 0..8
+    z = 3.75 - i * 0.5
+    for side in (-1, 1)
+      me.fill {box: (8, 0.5, 0.5), at: (0, y + 3 + i * 0.5, side * z)}, 'planks'
+  me.fill {box: (1, 3, 1), at: (2, y + 5, -1.5)}, 'stone'

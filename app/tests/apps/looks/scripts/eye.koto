@@ -1,0 +1,40 @@
+rad = 3.14159265 / 180
+
+look = |me|
+  middle, away = me.get('middle'), me.get('away')
+  around, up = me.get('around') * rad, me.get('up') * rad
+  flat = away * up.cos()
+  x, z = middle[0] + flat * around.sin(), middle[2] + flat * around.cos()
+  # Never below the land.
+  land = space.ray (x, 900, z), (0, -1, 0), 2000
+  y = (middle[1] + away * up.sin()).max(if land then land.place[1] + 1 else 0)
+  down = (y - middle[1]).atan2(flat) / rad
+  me.set 'node.place', (x, y, z)
+  me.set 'node.turn', (-down, me.get('around'), 0)
+
+# Goes slowly around the hut, until someone turns it.
+export on_step = |me, msg|
+  x, y = me.action('around'), me.action('closer')
+  if x != 0 or y != 0
+    me.set 'rests', true
+  if not me.get('rests')
+    me.add 'around', 4 * msg.seconds
+  if x != 0
+    me.add 'around', x * 60 * msg.seconds
+  if y != 0
+    me.set 'away', (me.get('away') - y * 12 * msg.seconds).max(9).min(60)
+  look me
+
+export on_pressed = |me, msg|
+  match msg.action
+    'corners' then me.set 'camera.corners', if me.get('camera.corners') > 0 then 0 else 0.8
+    'plain' or 'cartoon' or 'woodcut' then me.set 'camera.style', msg.action
+
+export on_pointed = |me, msg|
+  if msg.how == 'down'
+    me.set 'rests', true
+  old = me.get 'from'
+  if msg.how == 'move' and old != null
+    me.add 'around', (msg.at[0] - old[0]) * -200
+    me.set 'up', (me.get('up') + (msg.at[1] - old[1]) * 90).max(3).min(70)
+  me.set 'from', if msg.how == 'up' then null else msg.at

@@ -1,0 +1,15 @@
+[brick]
+size = 16
+material = "brick"
+
+[stone]
+size = 16
+material = "stone"
+
+[planks]
+size = 16
+material = "planks"
+
+[plaster]
+size = 16
+material = "plaster"

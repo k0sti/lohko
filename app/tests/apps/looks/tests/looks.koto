@@ -1,0 +1,23 @@
+eye = |app| app.root().find 'eye'
+
+export test_each_style_has_its_action = |app|
+  app.join 1
+  for style in ('plain', 'cartoon', 'woodcut')
+    app.press 1, style
+    app.wait 0.1
+    assert_eq eye(app).get('camera.style'), style
+
+export test_corners_go_off_and_on = |app|
+  app.join 1
+  app.press 1, 'corners'
+  app.wait 0.1
+  assert_eq eye(app).get('camera.corners'), 0
+  app.press 1, 'corners'
+  app.wait 0.1
+  assert_eq eye(app).get('camera.corners'), 0.8
+
+export test_the_eye_goes_around_by_itself = |app|
+  app.join 1
+  before = eye(app).get 'around'
+  app.wait 1
+  assert eye(app).get('around') > before

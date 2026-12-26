@@ -1,0 +1,31 @@
+[plain]
+hint = "Plain"
+keys = ["Digit1"]
+pad = "west"
+
+[cartoon]
+hint = "Cartoon"
+keys = ["Digit2"]
+pad = "north"
+
+[woodcut]
+hint = "Woodcut"
+keys = ["Digit3"]
+pad = "east"
+
+[corners]
+hint = "Dark corners on or off"
+keys = ["Digit4"]
+pad = "south"
+
+[around]
+hint = "Go around, or drag"
+kind = "axis"
+keys = ["KeyA", "KeyD"]
+pad = "left-stick-x"
+
+[closer]
+hint = "Go farther or closer"
+kind = "axis"
+keys = ["KeyS", "KeyW"]
+pad = "left-stick-y"
