@@ -157,6 +157,44 @@ try {
   }));
   check(!(await page.evaluate(() => (window as any).evil)), "a script of the space does not run");
 
+  // The same app in two tabs.
+  const tabs = await browser.newContext({ viewport: { width: 800, height: 600 } });
+  const [first, second] = [await tabs.newPage(), await tabs.newPage()];
+  for (const tab of [first, second]) {
+    await tab.goto(`${server.url}lamp/`);
+    await tab.waitForSelector("html[data-ready]");
+    await until(tab, '"on":false');
+  }
+  await first.bringToFront();
+  await first.keyboard.press(key);
+  await until(first, '"on":true');
+  await first.goto(`${server.url}nothing`);
+  await second.bringToFront();
+  const newer = second.getByText("This app was played in another tab");
+  check(await newer.waitFor({ timeout: 3000 }).then(() => true, () => false), "a tab tells when another has gone further");
+  await second.goto(`${server.url}lamp/`);
+  await second.waitForSelector("html[data-ready]");
+  check(await until(second, '"on":true'), "and does not write over it");
+  await tabs.close();
+
+  // What can be missing.
+  const lacking = async (path: string, before: (page: Page) => Promise<unknown>, words: string, what: string) => {
+    const context = await browser.newContext(), page = await context.newPage();
+    await before(page);
+    await page.goto(`${server.url}${path}/`);
+    const told = await page.getByText(words).first().waitFor({ timeout: 6000 }).then(() => true, () => false);
+    check(told, what, await page.locator("main").innerText());
+    await context.close();
+  };
+  await lacking("lamp", (page) => page.route("**/*.wasm", (route) => route.abort()), "The app can't be loaded", "an engine that doesn't load is told");
+  await lacking("menu", (page) => page.addInitScript(() => {
+    const get = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...more: any[]) { return kind.startsWith("webgl") ? null : (get as any).call(this, kind, ...more); } as any;
+  }), "This browser can't show the picture", "a browser without WebGL 2 is told");
+  await lacking("lamp", (page) => page.addInitScript(() => {
+    IDBObjectStore.prototype.get = function () { const ask = this.openCursor(); ask.addEventListener("success", (e) => { e.stopImmediatePropagation(); ask.onerror?.(new Event("error")); }); return ask as any; };
+  }), "Your save can't be read", "a save that can't be read is not taken for none");
+
   // On a phone.
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   const small = await phone.newPage();

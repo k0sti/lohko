@@ -657,6 +657,7 @@ function paint() {
   frame = 0;
   tell();
   const canvas = $("picture");
+  if (single && app && !picture && app.seen()) $("about").textContent = "This browser can't show the picture: it has no WebGL 2, or it is turned off.";
   if (!app || !picture) return;
   try {
     canvas.hidden = !app.seen();

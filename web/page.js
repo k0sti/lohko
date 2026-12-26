@@ -1,9 +1,26 @@
 // The page of one app at a web address of its own, such as that of a Kota space. Whoever serves it
 // tells the files at /_lohko/files. What a person did is kept in their browser.
-import { faults, onsave, running, start, stop } from "./app.js";
-
 const $ = (id) => document.getElementById(id);
 const here = location.pathname, EVERY = 30000;
+
+/** Words, and a button for what can be done about them. */
+function tell(words, button, then) {
+  const part = document.createElement("section"), text = document.createElement("p"), element = document.createElement("button");
+  part.className = "told";
+  text.textContent = words;
+  element.textContent = button;
+  element.onclick = () => { part.remove(); then(); };
+  part.append(text, element);
+  $("running").before(part);
+}
+
+/** Not a plain import: if the engine can't be loaded, somebody has to say so. */
+const { faults, onsave, running, start, stop } = await import("./app.js").catch((error) => {
+  $("about").textContent = "";
+  tell(globalThis.WebAssembly ? "The app can't be loaded. Is there a connection?" : "The app can't be loaded: this browser has no WebAssembly.", "Try again", () => location.reload());
+  document.documentElement.dataset.ready = "";
+  throw error;
+});
 
 /** One value for each address. Without a place for them, nothing is kept. */
 const place = new Promise((done) => {
@@ -19,15 +36,24 @@ const place = new Promise((done) => {
 async function kept() {
   const base = await place;
   if (!base) return undefined;
-  return new Promise((done) => {
+  return new Promise((done, no) => {
     const get = base.transaction("saves").objectStore("saves").get(here);
     get.onsuccess = () => done(get.result?.text);
-    get.onerror = () => done(undefined);
+    // Not the same as no save, which the next one would take the place of.
+    get.onerror = () => no(new Error("Your save can't be read. Load the page again."));
   });
 }
 
-let base, last;
+// Other tabs with this app. The one that wrote last has the save, and the others leave it alone.
+const others = new BroadcastChannel(`lohko ${here}`);
+let base, last, behind = false;
+others.onmessage = () => {
+  if (!base || behind) return;
+  behind = true;
+  tell("This app was played in another tab since. What you do here is not kept.", "Go on from there", () => location.reload());
+};
 function keep() {
+  if (behind) return;
   const text = base && running()?.save();
   if (!text || text === last) return;
   try {
@@ -36,6 +62,7 @@ function keep() {
     // Without this, it would be lost when the page is closed before the answer.
     put.commit();
     last = text;
+    others.postMessage(0);
   } catch (error) {
     console.warn(`Not saved: ${error.message}`);
   }
@@ -43,23 +70,21 @@ function keep() {
 /** From now on, what happens is kept. Not before, or an app that didn't open would lose it. */
 async function keeping() {
   base = await place;
+  // Only what happens from here on is worth a new save.
+  last = running()?.save();
   onsave(keep);
-  setInterval(keep, EVERY);
+  // In a tab behind others nobody plays, and one in front may have the app too.
+  setInterval(() => { if (!document.hidden) keep(); }, EVERY);
   // The page may never hear more than this, as on a phone.
   document.addEventListener("visibilitychange", () => { if (document.hidden) keep(); });
-  addEventListener("pagehide", keep);
+  addEventListener("pagehide", () => { if (!document.hidden) keep(); });
 }
 
 /** The app opens without its save, so the save is to blame. */
 function sorry(again) {
   stop();
   $("running").hidden = true;
-  const part = document.createElement("section"), text = document.createElement("p"), button = document.createElement("button");
-  text.textContent = "Your save is from another version and can't be opened.";
-  button.textContent = "Start from the beginning";
-  button.onclick = () => { part.remove(); again(); };
-  part.append(text, button);
-  $("running").before(part);
+  tell("Your save is from another version and can't be opened.", "Start from the beginning", again);
 }
 
 async function files() {
