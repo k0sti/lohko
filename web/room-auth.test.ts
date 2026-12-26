@@ -99,10 +99,18 @@ test("logout invalidates pending account reads before revoke", async () => {
   const headers = {origin,cookie:done.headers.getSetCookie()[0].split(";")[0]};
   let release!: () => void;
   api.delay = new Promise<void>(resolve => release = resolve);
-  const pending = auth.account(new Request(origin,{headers}));
+  const loggedOut: string[] = [];
+  auth.onLogout(ref => loggedOut.push(ref));
+  const req = new Request(origin, { headers });
+  const ref = auth.sessionId(req)!;
+  expect(ref).toBeTruthy();
+  expect(headers.cookie.includes(ref)).toBe(false);
+  const pending = auth.account(req);
   expect((await post("logout",{},headers)).status).toBe(200);
   release();
   expect(await pending).toBeNull();
+  expect(auth.sessionId(req)).toBeUndefined();
+  expect(loggedOut).toEqual([ref]);
   expect(calls).toEqual(["token","me","me","revoke"]);
 });
 

@@ -17,7 +17,7 @@ type Login = {
   pin?: string;
   attempts: number;
 };
-type Session = { token: string; key: string; expires: number; native: boolean };
+type Session = { ref: string; timeout: ReturnType<typeof setTimeout>; token: string; key: string; expires: number; native: boolean };
 
 const pending = "__Host-lohko-pending";
 const session = "__Host-lohko-session";
@@ -47,6 +47,7 @@ function failure(status: number) {
 export class RoomAuth {
   private logins = new Map<string, Login>();
   private sessions = new Map<string, Session>();
+  private onEnd?: (session: string) => void;
   private client: string;
   private callback: string;
   private api: string;
@@ -61,6 +62,24 @@ export class RoomAuth {
     this.api = options.kota + "/api/apps/identity/v1";
   }
 
+  // Session references let the socket owner close restricted connections
+  // on expiry/logout without holding a reusable client credential.
+  onLogout(callback: (session: string) => void) {
+    this.onEnd = callback;
+  }
+
+  sessionId(req: Request) {
+    return this.lookup(req)?.info.ref;
+  }
+
+  private end(id: string) {
+    const info = this.sessions.get(id);
+    if (!info) return;
+    this.sessions.delete(id);
+    clearTimeout(info.timeout);
+    this.onEnd?.(info.ref);
+  }
+
   private call(path: string, init: RequestInit) {
     return (this.options.request ?? fetch)(this.api + path, {
       ...init, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(5000),
@@ -69,7 +88,6 @@ export class RoomAuth {
 
   private start(native: boolean) {
     for (const [claim, login] of this.logins) if (login.expires <= Date.now()) this.logins.delete(claim);
-    for (const [id, info] of this.sessions) if (info.expires <= Date.now()) this.sessions.delete(id);
     if (this.logins.size >= 1024 || this.sessions.size >= 8192) return failure(503);
     const claim = random(), state = random(), verifier = random();
     this.logins.set(claim, { native, state, verifier, expires: Date.now() + 300_000, attempts: 0 });
@@ -146,9 +164,11 @@ export class RoomAuth {
     const person = await this.profile(grant.access_token);
     if (!person || expires <= Date.now()) return failure(401);
     const id = random();
-    this.sessions.set(id, { token: grant.access_token, key: person.key, native: login.native, expires });
+    const timeout = setTimeout(() => this.end(id), expires - Date.now());
+    timeout.unref();
+    this.sessions.set(id, { ref: random(), timeout, token: grant.access_token, key: person.key, native: login.native, expires });
     if (login.native) return json({ person, session: id });
-    this.sessions.delete(readCookie(req, session));
+    this.end(readCookie(req, session));
     const result = json({ person }, 200, cookie(session, id, Math.floor((expires - Date.now()) / 1000)));
     result.headers.append("Set-Cookie", cookie(pending, "", 0));
     return result;
@@ -169,7 +189,7 @@ export class RoomAuth {
     const person = await this.profile(info.token);
     // A concurrent local logout also invalidates a successful in-flight read.
     if (!person || person.key !== info.key || info.expires <= Date.now() || this.sessions.get(id) !== info) {
-      this.sessions.delete(id);
+      this.end(id);
       return null;
     }
     return person;
@@ -203,7 +223,7 @@ export class RoomAuth {
       if (pathname === "/auth/logout") {
         const auth = this.lookup(req);
         if (auth) {
-          this.sessions.delete(auth.id);
+          this.end(auth.id);
           await this.call("/revoke", { method: "POST", headers: { Authorization: "Bearer " + auth.info.token } })
             .catch(() => undefined);
         }
