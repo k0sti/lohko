@@ -6,7 +6,7 @@ import { chromium } from "playwright-core";
 import { serve } from "./serve";
 
 const apps = join(import.meta.dir, "../app/tests/apps");
-const native = join(import.meta.dir, "../target/release/atom-app");
+const native = join(import.meta.dir, `../target/${process.env.PROFILE ?? "release"}/atom-app`);
 let failed = 0;
 const check = (ok: boolean, what: string, more = "") => {
   console.log(`${ok ? "ok    " : "FAILED"} ${what}${ok ? "" : ` ${more}`}`);
@@ -29,7 +29,13 @@ function folder(name: string) {
 const alone = () => { navigator.getGamepads = () => []; };
 
 const server = serve(0);
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM ?? Bun.which("chromium") ?? undefined });
+// With the graphics card, as drawing by the processor takes minutes. SOFTWARE_GL=1 where there is none.
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM ?? Bun.which("chromium") ?? undefined,
+  args: process.env.SOFTWARE_GL
+    ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+    : ["--use-angle=gl-egl", "--ignore-gpu-blocklist", "--enable-gpu"],
+});
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   // Long, as nothing but a busy processor may be there to draw.

@@ -158,7 +158,8 @@ fn prepare(game: &mut Game, place: &str) {
 }
 
 #[test]
-fn everything_can_be_learned_from_the_first_ship_on() {
+#[ignore = "slow, for `just check`"]
+fn slow_everything_can_be_learned_from_the_first_ship_on() {
     let mut game = Game::default();
     game.join(0);
     let all: BTreeSet<String> = game.tree.technologies.keys().cloned().collect();

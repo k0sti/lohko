@@ -517,22 +517,33 @@ export on_look = |me, msg|
 }
 
 #[test]
-fn a_message_can_not_ask_about_too_much_land() {
+#[ignore = "slow, for `just check`"]
+fn slow_a_message_can_not_ask_about_too_much_land() {
     let far = |n: i32| {
         format!("n = 0\nfor i in 0..{n}\n  if me.cell((i * 16 - 8000, -50, 0))\n    n += 1")
     };
     assert_eq!(go(&mut doing(&far(20))), "");
     let log = go(&mut doing(&far(400)));
     assert!(log.contains("too many steps"), "{log}");
-    // The same places again cost no more.
+}
+
+#[test]
+fn the_same_places_again_cost_no_more() {
     assert_eq!(
         go(&mut doing("for i in 0..300\n  me.cell (i % 10, -50, 0)")),
         ""
     );
-    // Those of another land do.
+}
+
+#[test]
+#[ignore = "slow, for `just check`"]
+fn slow_places_of_another_land_cost_again() {
     let lines = "for i in 0..300\n  me.set 'terrain.seed', i % 2 + 1\n  me.cell (0, -50, 0)";
     assert!(go(&mut doing(lines)).contains("too many steps"));
-    // A long ray along the ground is still possible.
+}
+
+#[test]
+fn a_long_ray_along_the_ground_is_possible() {
     assert_eq!(
         go(&mut doing("space.ray (3, 300, 5), (1, 0, 0.6), 1000")),
         ""
@@ -540,14 +551,23 @@ fn a_message_can_not_ask_about_too_much_land() {
 }
 
 #[test]
-fn what_was_made_before_costs_as_much() {
-    let mut refused = 0;
-    for n in (10..250).step_by(20) {
+#[ignore = "slow, for `just check`"]
+fn slow_what_was_made_before_costs_as_much() {
+    let refused = |n: usize| {
         let mut app = doing(&format!("for i in 0..{n}\n  me.cell (i * 40, -50, 0)"));
         let first = go(&mut app);
         assert_eq!(first, go(&mut app), "{n}");
-        refused += usize::from(!first.is_empty());
-    }
+        !first.is_empty()
+    };
+    let refused: usize = std::thread::scope(|s| {
+        let all: Vec<_> = (10..250)
+            .step_by(20)
+            .map(|n| s.spawn(move || refused(n)))
+            .collect();
+        all.into_iter()
+            .map(|t| usize::from(t.join().unwrap()))
+            .sum()
+    });
     assert!((1..11).contains(&refused), "{refused}");
 }
 

@@ -537,8 +537,9 @@ new step or setting of the generator needs its place there.
 ## Testbed
 
     just test          # everything, natively and in the browser
-    just test-quick    # the checks alone, without a display
-    just check         # test, formatting, lints
+    just quick         # after each change: lints and the quick tests, without a display
+    just slow          # the slow tests alone
+    just check         # all of these and the apps in a browser, before a merge or a push
     just demo --testbed
 
 One testbed explains ATOM, shows it and checks it. Its fifteen screens are in

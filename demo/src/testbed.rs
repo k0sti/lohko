@@ -528,7 +528,8 @@ pub fn run_checks(more: &[Check], done: impl Fn(usize, Outcome, f64) + Sync) {
 
 #[cfg(test)]
 #[test]
-fn all_checks() {
+#[ignore = "slow, for `just check`"]
+fn slow_all_checks() {
     let failed = std::sync::Mutex::new(Vec::new());
     run_checks(&[], |_, outcome, _| {
         failed.lock().unwrap().extend(outcome.err())

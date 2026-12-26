@@ -4,10 +4,15 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
+autotests = false
 description = "Opens apps from folders: a tree of nodes, and scripts that send each other messages"
 
 [lib]
 crate-type = ["rlib", "cdylib"]
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
 
 [dependencies]
 bytemuck = "1.24"

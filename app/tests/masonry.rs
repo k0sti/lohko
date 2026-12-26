@@ -545,7 +545,7 @@ me.fill {box: (3, 0.5, 0.5), at: (0, 1, 0.25)}, 'window'";
     assert_ne!(before, sides(&app));
 }
 
-/// `cargo test --release -p atom-app --test masonry -- --ignored --nocapture`
+/// `cargo test --release -p atom-app --test all masonry:: -- --ignored --nocapture`
 #[test]
 #[ignore = "it measures"]
 fn how_much_it_takes() {

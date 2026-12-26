@@ -19,19 +19,19 @@ open *ARGS:
     cargo run --release -q -p atom-app -- {{ARGS}}
 
 # Build what the page web/app.html needs into web/pkg
-build-app:
-    cargo build --release -p atom-app --lib --target wasm32-unknown-unknown
-    wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/release/atom_app.wasm
+build-app PROFILE="release":
+    cargo build --profile {{PROFILE}} -p atom-app --lib --target wasm32-unknown-unknown
+    wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/{{PROFILE}}/atom_app.wasm
     cd web && bun install --frozen-lockfile && bun build voice.js --outfile pkg/voice.js --minify
 
 # Serve the page that opens apps, on http://127.0.0.1:8080/app.html (PORT to change)
 web-app: build-app
     cd web && bun run serve
 
-# Test that the page does the same as the native command
-test-app: build-app
-    cargo build --release -p atom-app
-    cd web && bun install --frozen-lockfile && bun run test:app
+# Test that the page does the same as the native command. `just test-app quick` builds much faster
+test-app PROFILE="release": (build-app PROFILE)
+    cargo build --profile {{PROFILE}} -p atom-app
+    cd web && bun install --frozen-lockfile && PROFILE={{PROFILE}} bun run test:app
 
 # Collect what a page around an app needs, in dist/space: `space.js` there tells how
 build-space: build-app
@@ -43,7 +43,7 @@ build-space: build-app
 
 # Play the tests of the apps in Kota, and check that the engine has nothing of theirs
 test-apps FOLDER="~/kota/personal/atom/Apps":
-    ATOM_APPS="$(realpath {{FOLDER}})" cargo test --release -p atom-app --test apps
+    ATOM_APPS="$(realpath {{FOLDER}})" cargo test --profile quick -p atom-app --test all apps::
 
 # Build the marble race for a browser into dist/race
 build-race:
@@ -110,9 +110,18 @@ test *ARGS: build-web
     cargo build --release -p atom-demo
     cd web && bun install --frozen-lockfile && bun run test {{ARGS}}
 
-# Its checks alone: no display or browser
-test-quick:
-    cargo test --workspace
+# What to run after a change: lints, and all tests but the slow ones. No display or browser
+quick: lint
+    cargo test --profile quick --workspace --lib --bins --tests
+
+# The slow tests, whose names begin with `slow_`
+slow:
+    cargo test --profile quick --workspace --lib --bins --tests -- --ignored slow_
+
+# Format and lints
+lint:
+    cargo fmt --all --check
+    cargo clippy --profile quick --workspace --all-targets -- -D warnings
 
 # Native benchmark (add --json FILE to save)
 bench *ARGS:
@@ -121,10 +130,8 @@ bench *ARGS:
 # Native and WebGL2 benchmarks side by side, in output/benchmark.md
 bench-all: (test "--bench")
 
-# Format, lint and test
-check: test test-app
-    cargo fmt --all --check
-    cargo clippy --workspace --all-targets -- -D warnings
+# Everything, before a merge into a shared branch or a push: `quick`, the slow tests and the browser
+check: quick slow test test-app
     cargo clippy -p atom-app -p atom-demo -p atom-game -p atom-kota --target wasm32-unknown-unknown -- -D warnings
 
 # Build the player and the host with the voices of people. WebRTC is large: 721 MB, once

@@ -721,7 +721,7 @@ me.put (0, 0.5, 0), 'wire'",
     assert_eq!(app.things(0.0, 0.0).len(), 7);
 }
 
-/// `cargo test --release -p atom-app --test blocks -- --ignored --nocapture`
+/// `cargo test --release -p atom-app --test all blocks:: -- --ignored --nocapture`
 #[test]
 #[ignore = "it measures"]
 fn how_many_blocks_can_change() {

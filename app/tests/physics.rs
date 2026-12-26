@@ -836,7 +836,7 @@ fn faults_have_places() {
     assert!(app.take_log().join("").contains("a box needs `shape.size`"));
 }
 
-/// `cargo test --release -p atom-app --test physics -- --ignored --nocapture`
+/// `cargo test --release -p atom-app --test all physics:: -- --ignored --nocapture`
 #[test]
 #[ignore = "measures"]
 fn how_long_it_takes() {

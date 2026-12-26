@@ -519,7 +519,7 @@ fn a_save_of_another_version_or_app() {
     }
 }
 
-/// `cargo test --release -p atom-app --test actors -- --ignored --nocapture`
+/// `cargo test --release -p atom-app --test all actors:: -- --ignored --nocapture`
 #[test]
 #[ignore = "a measurement"]
 fn many_actors() {
