@@ -33,9 +33,9 @@ test-app PROFILE="release": (build-app PROFILE)
 build-space: build-app
     rm -rf dist/space
     mkdir -p dist/space/pkg
-    cp web/app.html web/app.js web/speaker.js web/space.js dist/space/
+    cp web/app.html web/app.js web/progress.js web/speaker.js web/space.js dist/space/
     cp web/pkg/lohko_app.js web/pkg/lohko_app_bg.wasm dist/space/pkg/
-    cd dist/space && sha256sum app.html app.js speaker.js space.js pkg/* > SHA256SUMS
+    cd dist/space && sha256sum app.html app.js progress.js speaker.js space.js pkg/* > SHA256SUMS
 
 # Collect the page of one app, as a web address serves it: in dist/page, with BUILD.json. Whoever
 # serves it puts the address of these files where `page.html` has {{{{engine}}

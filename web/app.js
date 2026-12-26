@@ -1,6 +1,8 @@
 // Opens apps from a folder of the person and shows their trees. All texts of an app go in as
 // text, never as HTML.
 
+import { fetched, waiting } from "./progress.js";
+
 const $ = (id) => document.getElementById(id);
 const make = (tag, text = "", ...inner) => {
   const element = document.createElement(tag);
@@ -28,8 +30,16 @@ export const onsave = (then) => { saving = then; };
 /** The engine. After a crash it can't be used again, and a new one is made. */
 let module, WebApp, made = 0;
 async function engine() {
-  module = await import(`./pkg/lohko_app.js?${made++}`);
-  await module.default({ module_or_path: given ? await brought : new URL("./pkg/lohko_app_bg.wasm", import.meta.url) });
+  const wait = waiting("Loading the engine");
+  // The page around a frame shows how far it is.
+  if (!inside) $("running").before(wait);
+  try {
+    module = await import(`./pkg/lohko_app.js?${made++}`);
+    const url = new URL("./pkg/lohko_app_bg.wasm", import.meta.url);
+    await module.default({ module_or_path: given ? await brought : inside ? url : await fetched(url, wait) });
+  } finally {
+    wait.remove();
+  }
   WebApp = module.WebApp;
   try {
     picture = new module.WebPicture($("picture"));

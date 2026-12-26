@@ -19,7 +19,7 @@ for (const [from, to] of [
 }
 
 const files = [];
-for (const path of ["page.html", "page.js", "app.js", "speaker.js", "pkg/lohko_app.js", "pkg/lohko_app_bg.wasm"]) {
+for (const path of ["page.html", "page.js", "app.js", "progress.js", "speaker.js", "pkg/lohko_app.js", "pkg/lohko_app_bg.wasm"]) {
   const bytes = path === "page.html" ? new TextEncoder().encode(page) : await Bun.file(join(web, path)).bytes();
   await Bun.write(join(out, path), bytes);
   files.push({ path, bytes: bytes.length, sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") });
