@@ -1,0 +1,282 @@
+// From the repo root, bun web/rooms.ts /private/rooms.json. Example configuration:
+// {
+//   "origin":"https://play.example.org","port":8044,
+//   "kota":"https://kota.atlantislabs.space","clientId":"lohko",
+//   "binary":"/srv/lohko/target/release/lohko-app",
+//   "games":[{"id":"plaza","name":"Plaza","folder":"/srv/lohko/app/tests/apps/plaza","requiresLogin":false}]
+// }
+// Supply the existing web/pkg artifacts. Register origin + /auth/callback with Kota.
+// Terminate TLS at a proxy on origin, forwarding all paths to 127.0.0.1:8044.
+// Use absolute paths to a trusted lohko-app and operator-installed games. The proxy must
+// preserve Origin, cookies, Authorization and socket upgrades. Disable caching and
+// credential/query logging. Run the server plus its children as a single service group.
+// Two-home check: owner signs in at /app.html, hosts Plaza, copies the admin invite.
+// A signed-out visitor on a second home network opens it. Check WSS and movement in
+// both directions, reconnect, roster, visitor denied admin, owner stop disconnects both.
+// Repeat with requiresLogin=true and check the visitor needs a separate Kota login.
+import { randomBytes } from "node:crypto";
+import type { ServerWebSocket } from "bun";
+
+type Game = { id: string; name: string; folder: string; requiresLogin: boolean };
+type Player = { id: number; name: string };
+type Door = { address: string; invitation: string };
+type Host = {
+  ready: Promise<Door>;
+  players(): Player[] | undefined;
+  exited: Promise<unknown>;
+  stop(): void;
+};
+type Config = {
+  origin: string;
+  port: number;
+  tls?: { cert: string; key: string };
+  games: Game[];
+  binary: string;
+  auth: {
+    account(req: Request): Promise<string | null>;
+    handle(req: Request): Promise<Response | null>;
+  };
+  launch?: (game: Game) => Host;
+};
+
+// --host emits its usual invite. With LOHKO_ROOM=1 the optional engine hook
+// should exit on stdin EOF and print {"players":[{"id":1,"name":"A"}]} on startup
+// and roster changes. Without this hook the roster is explicitly unavailable.
+// Only the Host knows who completed Hello and which players are reconnecting.
+function launch(binary: string, game: Game): Host {
+  const child = Bun.spawn([binary, game.folder, "--host", "127.0.0.1:0"], {
+    env: { LOHKO_ROOM: "1" }, stdin: "pipe", stdout: "pipe", stderr: "ignore",
+  });
+  const door = Promise.withResolvers<Door>();
+  let players: Player[] | undefined, ended = false;
+  function stop() {
+    if (ended) return;
+    ended = true;
+    child.stdin.end();
+    if (child.exitCode === null) child.kill();
+  }
+  async function read() {
+    let tail = "", first = true;
+    try {
+      for await (const part of child.stdout.pipeThrough(new TextDecoderStream())) {
+        const lines = (tail + part).split("\n");
+        tail = lines.pop()!;
+        if (tail.length > 1 << 20) break;
+        for (const line of lines) {
+          if (first) {
+            const match = / is open\. The invitation is (ws:\/\/127\.0\.0\.1:\d+\/)#([a-z0-9-]+)$/.exec(line);
+            if (!match) throw Error("No host invitation");
+            door.resolve({ address: match[1], invitation: match[2] });
+            first = false;
+          } else {
+            players = JSON.parse(line).players.map(({ id, name }: Player) => {
+              if (!Number.isSafeInteger(id) || typeof name !== "string") throw Error();
+              return { id, name };
+            });
+          }
+        }
+      }
+    } finally {
+      door.reject(Error("Host stopped"));
+      stop();
+    }
+  }
+  void read().catch(() => {});
+  return { ready: door.promise, exited: child.exited, players: () => players, stop };
+}
+
+type Ticket = { request: Request; account: string; until: number };
+type Room = {
+  id: string; game: Game; owner: string; host: Host; address: string; invite: string;
+  tickets: Map<string, Ticket>; guests: Set<ServerWebSocket<Link>>;
+};
+type Link = { room: Room; host?: WebSocket; waiting: Uint8Array[] };
+const key = () => randomBytes(24).toString("base64url");
+const files = new Set(["/app.html", "/app.js", "/room-ui.js", "/speaker.js",
+  "/pkg/voice.js", "/pkg/lohko_app.js", "/pkg/lohko_app_bg.wasm"]);
+const reply = (value: object, status = 200) =>
+  Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+const fail = (status: number) => reply({ error: status }, status);
+function describe(r: Room) {
+  const players = r.host.players();
+  return reply({
+    id: r.id, game: r.game.id, requiresLogin: r.game.requiresLogin, invite: r.invite,
+    players: players ?? [], rosterAvailable: players !== undefined,
+  });
+}
+
+export function serveRooms({ origin, port, tls, games, binary, auth, launch: start }: Config) {
+  const base = new URL(origin);
+  if (origin !== base.origin || !(base.protocol === "https:" ||
+      (base.protocol === "http:" && base.hostname === "127.0.0.1"))) throw Error("Use an HTTPS origin");
+  const sockets = origin.replace(/^http/, "ws");
+  const catalog = new Map<string, Game>();
+  for (const game of games) {
+    if (!game.id || !game.folder || !game.name || typeof game.requiresLogin !== "boolean" ||
+        catalog.has(game.id)) throw Error("Invalid game configuration");
+    catalog.set(game.id, game);
+  }
+  const rooms = new Map<string, Room>();
+  const starting = new Set<Host>();
+  let stopped = false;
+  function end(room: Room) {
+    if (!rooms.delete(room.id)) return;
+    room.tickets.clear();
+    for (const guest of room.guests) {
+      guest.data.host?.close();
+      guest.close(1001, "Room closed");
+    }
+    room.host.stop();
+  }
+
+  async function create(req: Request) {
+    const body = await req.json().catch(() => null);
+    const game = catalog.get(body?.game);
+    if (!game) return fail(400);
+    const owner = await auth.account(req);
+    if (!owner) return fail(401);
+    if (stopped || starting.size + rooms.size >= 16) return fail(503);
+    const host = start ? start(game) : launch(binary, game);
+    starting.add(host);
+    const id = key();
+    let alive = true;
+    const exited = () => {
+      alive = false;
+      const room = rooms.get(id);
+      if (room) end(room);
+    };
+    void host.exited.then(exited, exited);
+    let timer: Timer | undefined;
+    try {
+      const door = await Promise.race([
+        host.ready,
+        new Promise<never>((_, reject) => { timer = setTimeout(reject, 10000); }),
+      ]);
+      if (!/^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/?$/.test(door.address) ||
+          !/^[a-z0-9-]{20}$/.test(door.invitation)) return fail(502);
+      const address = new URL(door.address).href;
+      const link = sockets + "/rooms/" + id + "/socket#" + door.invitation;
+      const invite = origin + "/app.html#visit=" + encodeURIComponent(link);
+      if (await auth.account(req) !== owner) return fail(403);
+      if (!alive || stopped || req.signal.aborted) return fail(503);
+      const room: Room = { id, game, owner, host, address, invite, guests: new Set(), tickets: new Map() };
+      rooms.set(id, room);
+      return describe(room);
+    } finally {
+      clearTimeout(timer);
+      starting.delete(host);
+      if (!rooms.has(id)) host.stop();
+    }
+  }
+
+  const server = Bun.serve<Link>({
+    hostname: "127.0.0.1", port, tls, maxRequestBodySize: 16384,
+    async fetch(req, server) {
+      const path = new URL(req.url).pathname;
+      if (path.startsWith("/auth/")) return (await auth.handle(req)) ?? fail(404);
+      if (req.method === "GET" && (path === "/" || files.has(path))) {
+        const file = Bun.file(import.meta.dir + (path === "/" ? "/app.html" : path));
+        if (!await file.exists()) return fail(404);
+        return new Response(file, { headers: {
+          "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+        } });
+      }
+      const from = req.headers.get("origin");
+      const bearer = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1];
+      if (from !== null && from !== origin) return fail(403);
+      if (req.method === "POST") {
+        if (!from && !bearer && (!path.endsWith("/join") || req.headers.has("cookie"))) return fail(403);
+        if (req.headers.get("content-type")?.split(";")[0] !== "application/json") return fail(415);
+        if (path === "/rooms") return create(req);
+      }
+      if (req.method === "GET" && path === "/games")
+        return reply(games.map(({ id, name, requiresLogin }) => ({ id, name, requiresLogin })));
+
+      const match = /^\/rooms\/([\w-]+)(?:\/(stop|socket|join))?$/.exec(path);
+      const room = match && rooms.get(match[1]);
+      if (!room) return fail(404);
+      const action = match![2];
+      if (req.method === "GET" && action === "socket") {
+        if (room.game.requiresLogin) {
+          if (from) {
+            if (!(await auth.account(req))) return fail(401);
+          } else {
+            const ticket = bearer && room.tickets.get(bearer);
+            if (!ticket || ticket.until <= Date.now()) return fail(401);
+            room.tickets.delete(bearer);
+            if (await auth.account(ticket.request) !== ticket.account) return fail(401);
+          }
+        }
+        if (!rooms.has(room.id)) return fail(404);
+        if (room.guests.size >= 128) return fail(503);
+        if (server.upgrade(req, { data: { room, waiting: [] } })) return;
+        return fail(400);
+      }
+      if (req.method === "POST" && action === "join") {
+        if (!room.game.requiresLogin) return reply({ requiresLogin: false });
+        const account = await auth.account(req);
+        if (!account) return fail(401);
+        if (!rooms.has(room.id)) return fail(404);
+        if (from) return reply({ requiresLogin: true });
+        for (const [k, t] of room.tickets) if (t.until <= Date.now()) room.tickets.delete(k);
+        if (room.tickets.size >= 256) return fail(429);
+        const ticket = key();
+        const request = new Request(req.url, { headers: { authorization: "Bearer " + bearer } });
+        room.tickets.set(ticket, { request, account, until: Date.now() + 30000 });
+        return reply({ requiresLogin: true, ticket });
+      }
+      if (!(req.method === "GET" && !action || req.method === "POST" && action === "stop")) return fail(405);
+      const account = await auth.account(req);
+      if (!account) return fail(401);
+      if (account !== room.owner) return fail(403);
+      if (!rooms.has(room.id)) return fail(404);
+      if (!action) return describe(room);
+      end(room);
+      return reply({ stopped: true });
+    },
+    error: () => fail(503),
+    websocket: {
+      maxPayloadLength: 1 << 20, backpressureLimit: 128 << 20, closeOnBackpressureLimit: true,
+      open(guest) {
+        const { room, waiting } = guest.data;
+        if (!rooms.has(room.id)) return guest.close();
+        room.guests.add(guest);
+        const host = guest.data.host = new WebSocket(room.address);
+        host.binaryType = "arraybuffer";
+        host.onopen = () => {
+          for (const bytes of waiting.splice(0)) host.send(bytes);
+        };
+        host.onmessage = ({ data }) => {
+          if (typeof data === "string" || guest.sendBinary(data) === 0) guest.close();
+        };
+        host.onerror = host.onclose = () => guest.close();
+      },
+      message(guest, bytes) {
+        const { room, host, waiting } = guest.data;
+        if (!rooms.has(room.id) || !host || typeof bytes === "string") return guest.close();
+        if (host.readyState === WebSocket.OPEN && host.bufferedAmount < 4 << 20) host.send(bytes);
+        else if (host.readyState === WebSocket.CONNECTING && waiting.length < 4) waiting.push(Uint8Array.from(bytes));
+        else guest.close();
+      },
+      close(guest) {
+        guest.data.room.guests.delete(guest);
+        guest.data.host?.close();
+      },
+    },
+  });
+  return { server, stop() {
+    stopped = true;
+    for (const room of rooms.values()) end(room);
+    for (const host of starting) host.stop();
+    return server.stop(true);
+  } };
+}
+
+if (import.meta.main) {
+  const options = await Bun.file(process.argv[2]).json();
+  const { RoomAuth } = await import("./room-auth");
+  const { server, stop } = serveRooms({ ...options, auth: new RoomAuth(options) });
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+  console.log("Lohko rooms listening on", server.url.href);
+}
