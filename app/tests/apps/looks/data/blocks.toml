@@ -6,10 +6,12 @@ material = "brick"
 size = 16
 material = "stone"
 
-[planks]
-size = 16
-material = "planks"
-
 [plaster]
 size = 16
 material = "plaster"
+
+# Slopes are made of themselves in half the size, so they stay smooth when they are broken.
+[planks]
+size = [16, 8, 4]
+material = "planks"
+shapes = ["full", "slab", "slope", "under"]

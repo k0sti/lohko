@@ -1,0 +1,7 @@
+[model]
+name = "bench"
+material = "planks"
+accent = "planks"
+
+[body]
+kind = "fixed"

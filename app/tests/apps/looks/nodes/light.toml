@@ -1,0 +1,6 @@
+[light]
+form = "lamp"
+colour = "#ffd9a0"
+strength = 1.2
+reach = 7
+shadows = false

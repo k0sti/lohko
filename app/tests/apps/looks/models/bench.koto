@@ -1,0 +1,10 @@
+export make = |m|
+  for x in (-22, 22)
+    m.bevel (x, 0, 0), (4, 13, 14), 1, m.material
+    m.turn 'x', -12, (x, 13, -6), ||
+      m.box (x, 13, -7), (4, 18, 3), m.material
+  for z in (-4, 1, 6)
+    m.bevel (0, 13, z), (56, 2, 4), 0.5, m.accent
+  m.turn 'x', -12, (0, 13, -6), ||
+    for y in (19, 26)
+      m.bevel (0, y, -5), (56, 5, 2), 0.5, m.accent
