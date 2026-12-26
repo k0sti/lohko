@@ -182,7 +182,7 @@ gives it the files, and `just build-space` collects what is needed.
 
 An app brings its own tests in `tests/*.koto`, and `just open FOLDER --test` plays them. Real apps
 and the kits that they share are in the space ATOM, in `Apps/`: home ship is one of them, and it
-has the rules of the game in `atom-apps` without its Rust. Drift is another, with cars. `just test-apps` plays the tests of all
+has the rules of the game in `lohko-apps` without its Rust. Drift is another, with cars. `just test-apps` plays the tests of all
 of them, and checks that the engine has no id of theirs in it.
 
 ## Space
@@ -274,7 +274,7 @@ Plug one in at any time; it works along with the keys while the window has focus
 gives its standard mapping. The native app reads them from `/dev/input` (`pads/src/gamepads.rs`),
 so only on Linux.
 
-The marble race and the home ship in Rust are in a repository of their own, `atom-apps`.
+The marble race and the home ship in Rust are in a repository of their own, `lohko-apps`.
 
 ## Debug panel
 
