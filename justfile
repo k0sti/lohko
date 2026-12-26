@@ -33,9 +33,9 @@ test-app PROFILE="release": (build-app PROFILE)
 build-space: build-app
     rm -rf dist/space
     mkdir -p dist/space/pkg
-    cp web/app.html web/app.js web/progress.js web/speaker.js web/space.js dist/space/
+    cp web/app.html web/app.js web/loading.js web/loading.css web/speaker.js web/space.js dist/space/
     cp web/pkg/lohko_app.js web/pkg/lohko_app_bg.wasm dist/space/pkg/
-    cd dist/space && sha256sum app.html app.js progress.js speaker.js space.js pkg/* > SHA256SUMS
+    cd dist/space && sha256sum app.html app.js loading.js loading.css speaker.js space.js pkg/* > SHA256SUMS
 
 # Collect the page of one app, as a web address serves it: in dist/page, with BUILD.json. Whoever
 # serves it puts the address of these files where `page.html` has {{{{engine}}
@@ -44,6 +44,10 @@ build-page PROFILE="release":
     RUSTFLAGS="--remap-path-prefix=$HOME=" CARGO_TARGET_DIR=target/page cargo build --profile {{PROFILE}} --locked -p lohko-app --lib --target wasm32-unknown-unknown
     wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir web/pkg target/page/wasm32-unknown-unknown/{{PROFILE}}/lohko_app.wasm
     bun web/build-page.ts
+
+# Put an app and its kits in a folder that any web server can serve
+export APP TO: build-page
+    bun web/export.ts "$(realpath {{APP}})" {{TO}}
 
 # Test the page of one app, against a server that does as Kota
 test-page PROFILE="release": (build-page PROFILE)

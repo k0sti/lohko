@@ -1,6 +1,6 @@
 // The page around the app of lohko.app. The app asks for files in a folder `Page`, and gets from
 // here what only a page has: its address and size, the clipboard, and other pages.
-import { progress } from "/progress.js";
+import { fetched, progress } from "/loading.js";
 import { openSpace } from "/space.js";
 
 const root = document.documentElement;
@@ -32,23 +32,11 @@ const hears = new Set();
 function wasm(add) {
   hears.add(add);
   return engineHere ??= (async () => {
-    const answer = await fetch("/pkg/lohko_app_bg.wasm");
-    if (!answer.ok) throw new Error(`the engine: ${answer.status}`);
-    const parts = [], from = answer.body.getReader();
-    let length = 0;
-    for (;;) {
-      const { done, value } = await from.read();
-      if (done) break;
-      parts.push(value);
-      length += value.length;
-      // It is unpacked here already, so its own length tells how much has come.
-      for (const hear of hears) hear((value.length / sizes.unpacked) * sizes.engine);
-    }
-    const all = new Uint8Array(length);
-    let at = 0;
-    for (const part of parts) { all.set(part, at); at += part.length; }
+    // It is unpacked here already, so its own length tells how much has come.
+    const part = (length) => { for (const hear of hears) hear((length / sizes.unpacked) * sizes.engine); };
+    const all = await (await fetched("/pkg/lohko_app_bg.wasm", () => part)).arrayBuffer();
     hears.clear();
-    return all.buffer;
+    return all;
   })().catch((error) => { engineHere = undefined; hears.clear(); throw error; });
 }
 

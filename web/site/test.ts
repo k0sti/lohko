@@ -71,6 +71,22 @@ const tests: Record<string, () => Promise<void>> = {
     const [there] = await Promise.all([page.context().waitForEvent("page", { timeout: 8000 }), click(page, "GitHub")]);
     await there.waitForURL(site.home.source);
   },
+  async "the apps have cards, which open them"() {
+    const page = await open("apps/", { width: 1280, height: 1600 }), { apps } = Bun.TOML.parse(await Bun.file(join(out, "app/data/apps.toml")).text()) as any;
+    await page.context().route("https://*.vibery.games/**", (r) => r.fulfill({ body: "there" }));
+    const [there] = await Promise.all([page.context().waitForEvent("page", { timeout: 8000 }), click(page, `Open ${apps[0].name}`)]);
+    await there.waitForURL(apps[0].at);
+    if (process.env.PICTURES) for (const [name, size] of [["apps", { width: 1280, height: 1600 }], ["apps-small", { width: 390, height: 1400 }], ["apps-bar", { width: 940, height: 700 }]] as const) {
+      await page.setViewportSize(size);
+      await page.waitForTimeout(1500);
+      await page.screenshot({ path: join(process.env.PICTURES, `${name}.png`) });
+    }
+    const text = await (await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1280, height: 1600 } })).newPage();
+    await text.goto(`${home}apps/`);
+    check(await text.locator(".apps li").count() === apps.length, "not all apps are in the plain text");
+    check(await text.locator(".apps .go").first().getAttribute("href") === apps[0].at, "the plain text has another address");
+    if (process.env.PICTURES) await text.screenshot({ path: join(process.env.PICTURES, "apps-text.png") });
+  },
   async "large pictures come when they are to be seen"() {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } }), page = await context.newPage();
     const came: string[] = [];
@@ -193,14 +209,15 @@ const tests: Record<string, () => Promise<void>> = {
     check((await fetch(`${home}not-there`)).status === 404, "a page that isn't there is found");
   },
 };
-// A few at a time, as each draws on the same graphics card. More of them lose presses.
-const left = Object.entries(tests);
-await Promise.all(Array.from({ length: 4 }, async () => {
-  for (let next; (next = left.shift());) {
-    const [name, test] = next;
-    try { await test(); console.log(`ok    ${name}`); } catch (error) { wrong.push(`${name}: ${(error as Error).message}`); }
-  }
-}));
+// A few at a time, as each draws on the same graphics card. More of them lose presses. The one with
+// a slow network looks at how time passes, so nothing else runs beside it.
+const last = (name: string) => name.startsWith("a bar");
+const run = async (name: string) => {
+  try { await tests[name](); console.log(`ok    ${name}`); } catch (error) { wrong.push(`${name}: ${(error as Error).message}`); }
+};
+const left = Object.keys(tests).filter((name) => !last(name));
+await Promise.all(Array.from({ length: 4 }, async () => { for (let next; (next = left.shift());) await run(next); }));
+for (const name of Object.keys(tests).filter(last)) await run(name);
 await browser.close();
 server.stop(true);
 await rm(folder, { recursive: true });

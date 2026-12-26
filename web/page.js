@@ -1,5 +1,7 @@
 // The page of one app at a web address of its own, such as that of a Kota space. Whoever serves it
 // tells the files at /_lohko/files. What a person did is kept in their browser.
+import { fetched, progress, waiting } from "./loading.js";
+
 const $ = (id) => document.getElementById(id);
 const here = location.pathname, EVERY = 30000;
 
@@ -14,9 +16,16 @@ function tell(words, button, then) {
   $("running").before(part);
 }
 
+// How large the engine is, on the way and unpacked. `build-page.ts` fills it in.
+const [SIZE, UNPACKED] = globalThis.ENGINE_SIZES;
+$("about").textContent = "";
+const bar = waiting("Loading the app", document.querySelector("main"));
+const add = progress(bar, SIZE);
+globalThis.bringEngine = () => fetched(new URL("./pkg/lohko_app_bg.wasm", import.meta.url), () => (length) => add((length / UNPACKED) * SIZE));
+
 /** Not a plain import: if the engine can't be loaded, somebody has to say so. */
 const { faults, onsave, running, start, stop } = await import("./app.js").catch((error) => {
-  $("about").textContent = "";
+  bar.remove();
   tell(globalThis.WebAssembly ? "The app can't be loaded. Is there a connection?" : "The app can't be loaded: this browser has no WebAssembly.", "Try again", () => location.reload());
   document.documentElement.dataset.ready = "";
   throw error;
@@ -69,6 +78,7 @@ function keep() {
 }
 /** From now on, what happens is kept. Not before, or an app that didn't open would lose it. */
 async function keeping() {
+  keys();
   base = await place;
   // Only what happens from here on is worth a new save.
   last = running()?.save();
@@ -89,7 +99,8 @@ function sorry(again) {
 
 async function files() {
   const at = decodeURIComponent(here).replace(/^\/|\/$/g, "");
-  const answer = await fetch(`/_lohko/files?at=${encodeURIComponent(at)}`);
+  // An app that `export.ts` has put together has its files beside the page.
+  const answer = await fetch(document.documentElement.dataset.files ?? `/_lohko/files?at=${encodeURIComponent(at)}`);
   if (!answer.ok) throw new Error(answer.status === 404 ? "There is no app here any more." : `The server answered ${answer.status}.`);
   const all = await answer.json();
   await Promise.all([all.app, ...all.kits].flatMap((folder) => folder.sounds.map(async (sound) => {
@@ -98,6 +109,27 @@ async function files() {
     sound[1] = await got.blob();
   })));
   return all;
+}
+
+/** What the keys do, for who has them. An app has no other place that surely tells it. */
+function keys() {
+  const { actions } = JSON.parse(running().about()), all = document.createElement("details"), list = document.createElement("dl");
+  const name = (key) => ({ ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" })[key] ?? key.replace(/^(Key|Digit)/, "");
+  for (const { hint, keys } of actions) if (keys.length) {
+    const what = document.createElement("dt"), by = document.createElement("dd");
+    what.textContent = hint;
+    by.textContent = keys.map(name).join(" ");
+    list.append(by, what);
+  }
+  if (!list.children.length) return;
+  const title = document.createElement("summary");
+  title.textContent = "Keys";
+  all.id = "keys";
+  all.open = true;
+  all.append(title, list);
+  // A click must not take the keys from the app.
+  title.onclick = () => setTimeout(() => $("picture").focus());
+  $("running").append(all);
 }
 
 async function open() {
@@ -110,7 +142,7 @@ async function open() {
   } catch (error) {
     faults(error.message);
   } finally {
-    if (!running()) $("about").textContent = "";
+    bar.remove();
     document.documentElement.dataset.ready = "";
   }
 }

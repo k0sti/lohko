@@ -34,6 +34,16 @@ const running = await openSpace(document.querySelector("iframe"), {
 | `running.save()` | Gives a save to keep |
 | `running.close()` | Ends the app |
 
+## One app as a web page
+
+This puts an app, its kits and the engine in a folder that any web server or game site can show, such as vibery.games. It has a loading bar, tells the keys, and keeps what a person did in their browser.
+
+```sh From the engine's folder
+just export ../my-app ../my-app-page
+```
+
+Upload that folder. Kits must stand beside the app. For now, each visitor plays alone: a shared world needs a host.
+
 ## Headers
 
 The frame has no origin of its own, so it reaches neither your page nor your visitors' cookies. For that reason the engine's files need these headers:

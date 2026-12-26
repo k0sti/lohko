@@ -4,6 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lohko apps</title>
 <link rel="icon" href="data:,">
+<link rel="stylesheet" href="loading.css">
 <style>
   :root { --bg: #dfe5ea; --panel: #eef2f5; --ink: #18222c; --soft: #4a5a68; --line: #a9b7c3; --hair: #c5d0d9; --accent: #0b7f8c; color-scheme: light; }
   @media (prefers-color-scheme: dark) { :root { --bg: #151b24; --panel: #1d2530; --ink: #e6edf3; --soft: #9fb0bf; --line: #43525f; --hair: #2d3945; --accent: #62dfd6; color-scheme: dark; } }
@@ -48,6 +49,9 @@
   .visit #actions { position: fixed; z-index: 1; right: 12px; bottom: 20px; margin: 0; max-width: 45vw; justify-content: flex-end; } .visit #actions small { display: none; }
   .page .told:has(~ #running:not([hidden])) { position: fixed; z-index: 3; left: 12px; top: 12px; max-width: min(26rem, calc(100vw - 24px)); margin: 0; }
   .page:has(.wait) #about, .page #join { display: none; } .page #asks { position: fixed; z-index: 2; left: 12px; top: 12px; max-width: min(26rem, calc(100vw - 24px)); margin: 0; }
+  #keys { position: fixed; z-index: 1; right: 12px; bottom: 12px; max-height: calc(100vh - 90px); overflow: auto; padding: 8px 14px; background: var(--panel); border-radius: 4px; font-size: 14px; }
+  #keys summary { cursor: pointer; font-weight: 600; } #keys dl { display: grid; grid-template-columns: auto auto; gap: 2px 14px; margin: 6px 0 2px; } #keys dd { margin: 0; font-weight: 600; } #keys dt { color: var(--soft); }
+  @media not ((hover: hover) and (pointer: fine)) { #keys { display: none; } }
   @media (hover: hover) and (pointer: fine) { .visit :is(#stick, #actions) { display: none; } }
 </style>
 <main>

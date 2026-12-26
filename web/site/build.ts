@@ -9,6 +9,7 @@ const own = import.meta.dir, web = dirname(own), repo = dirname(web);
 const ADDRESS = "https://lohko.app";
 
 type Piece = { kind: string; text?: string; value?: string; label?: string; mark?: string; rows?: string[][]; head?: boolean };
+type App = { id: string; name: string; about: string; at: string; facts: [string, string][] };
 type Page = { id: string; title: string; short?: string; lead: string; spirit?: string; icon?: string; text: string };
 
 const safe = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -43,7 +44,9 @@ export function pieces(text: string): Piece[] {
   return all;
 }
 
-function html(all: Piece[]) {
+const card = (app: App) => `<li><img src="/app/screen/apps/${app.id}.png" width="640" height="360" alt="" loading="lazy"><h3>${safe(app.name)}</h3><p>${line(app.about)}</p><dl>${app.facts.map(([name, value]) => `<dt>${safe(name)}</dt><dd>${safe(value)}</dd>`).join("")}</dl><a class="go" href="${safe(app.at)}">Open ${safe(app.name)}</a></li>`;
+
+function html(all: Piece[], apps: App[]) {
   let out = "", list = "";
   const go = (to: string, label: string) => `<a class="go" href="${safe(to)}">${line(label)}</a>\n`;
   for (const { kind, text = "", value = "", label = "", mark = "", rows = [], head } of all) {
@@ -59,6 +62,7 @@ function html(all: Piece[]) {
       out += `<div class="wide"><table>${head ? cells(rows[0], "th") : ""}${rows.slice(head ? 1 : 0).map((r) => cells(r, "td")).join("\n")}</table></div>\n`;
     } else if (kind === "go") out += go(`/${value}/`, label);
     else if (kind === "open") out += go(value.startsWith("https:") ? value : `/${value}`, label);
+    else if (kind === "apps") out += `<ul class="apps">${apps.map(card).join("\n")}</ul>\n`;
     else if (kind === "play") out += "";
     else if (kind === "art") { const [w, h] = label.split("x"); out += `<img loading="lazy" src="/app/screen/${value}" width="${w}" height="${h}" alt="">\n`; }
     else if (kind === "colours") out += `<ul class="swatches">${value.split(", ").map((c) => { const [colour, ...name] = c.split(" "); return `<li><i style="background:${colour}"></i>${name.join(" ")} <code>${colour}</code></li>`; }).join("")}</ul>\n`;
@@ -91,6 +95,11 @@ async function list(folder: string) {
 export async function build(app = join(own, "app"), out = join(repo, "dist/site"), pkg = join(web, "pkg"), squeeze = false) {
   const toml = async (path: string) => Bun.TOML.parse(await Bun.file(join(app, path)).text()) as any;
   const site = await toml("data/site.toml");
+  const { apps } = await toml("data/apps.toml") as { apps: App[] };
+  for (const { id, at } of apps) {
+    if (!(await Bun.file(join(app, `screen/apps/${id}.png`)).exists())) throw new Error(`The app ${id} has no picture`);
+    if (!at.startsWith("https://")) throw new Error(`The app ${id} has no address`);
+  }
   const pages: Page[] = [];
   for (const id of site.groups.flatMap((g: any) => g.pages)) pages.push({ id, ...(await toml(`data/pages/${id}.toml`)) });
   const names = new Set(["home", ...pages.map((p) => p.id)]), examples = new Set(site.plays.map((p: any) => p.id));
@@ -101,7 +110,7 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
 
   await rm(out, { recursive: true, force: true });
   await mkdir(join(out, "pkg"), { recursive: true });
-  for (const file of ["app.html", "app.js", "progress.js", "speaker.js", "space.js"]) await cp(join(web, file), join(out, file));
+  for (const file of ["app.html", "app.js", "speaker.js", "space.js", "loading.js", "loading.css"]) await cp(join(web, file), join(out, file));
   for (const file of ["lohko_app.js", "lohko_app_bg.wasm"]) await cp(join(pkg, file), join(out, "pkg", file));
   for (const file of ["page.js", "page.css"]) await cp(join(own, file), join(out, file));
   await cp(app, join(out, "app"), { recursive: true });
@@ -148,6 +157,7 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
 <meta property="og:image" content="${ADDRESS}/app/screen/art/hero.png">
 ${app ? `<link rel="canonical" href="${ADDRESS}/${id === "home" ? "" : `${id}/`}">` : `<meta name="robots" content="noindex">`}
 <link rel="icon" href="/app/screen/art/mark.png">
+<link rel="stylesheet" href="/loading.css">
 <link rel="stylesheet" href="/page.css">
 ${app ? `<script>if (!new URLSearchParams(location.search).has("text") && document.createElement("canvas").getContext("webgl2")) document.documentElement.classList.add("app")</script>` : ""}
 <div id="text">
@@ -160,11 +170,12 @@ ${app ? `<div id="stage">${wait("Opening Lohko", ` id="wait"`, `<a href="?text">
 <div id="world"><header><button>Back to the pages</button><h2></h2><p></p></header>${wait("Opening the example", " hidden")}</div>
 <script type="application/json" id="pages">${told}</script>
 <link rel="modulepreload" href="/space.js">
+<link rel="modulepreload" href="/loading.js">
 <script type="module" src="/page.js"></script>
 ` : ""}</html>
 `;
   const top = (p: { title: string; lead: string; spirit?: string }) => `${p.spirit ? `<img src="/app/screen/spirits/${p.spirit}.png" width="130" height="130" alt="">\n` : ""}<h1>${line(p.title)}</h1>\n<p class="lead">${line(p.lead)}</p>\n`;
-  for (const page of pages) await Bun.write(join(out, page.id, "index.html"), shell(page.id, titles[page.id], page.lead, top(page) + html(pieces(page.text))));
+  for (const page of pages) await Bun.write(join(out, page.id, "index.html"), shell(page.id, titles[page.id], page.lead, top(page) + html(pieces(page.text), apps)));
   const home = site.home;
   // The same picture as in app.koto, so that it is on its way before the app asks for it.
   const front = `<picture><source media="(max-width: 699px)" srcset="/app/screen/art/hero-tall.png"><img src="/app/screen/art/hero.png" width="1600" height="720" alt="A mossy boulder by a forest pond. On one side it opens into a grid of light and bright cubes."></picture>

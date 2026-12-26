@@ -6,7 +6,7 @@ column = 760                     # points, at most: longer lines are hard to rea
 side = 262
 high = 60
 
-narrow = |me| me.get('wide') < 860
+narrow = |me| me.get('wide') < 940
 
 find_page = |id| if site.pages.contains_key(id) then site.pages.get(id) else site.home
 

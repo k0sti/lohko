@@ -1,3 +1,4 @@
+import { engine, waiting } from "./loading.js";
 import init, { Demo, forms as formsJson } from "./pkg/lohko_demo.js";
 
 const $ = (id) => document.getElementById(id);
@@ -5,11 +6,13 @@ const canvas = $("canvas");
 const controls = ["scene", "depth", "lod", "detail", "tint", "outlines", "smooth", "plants", "walls", "mode", "cube"].map($);
 
 function fail(error) {
+  place.remove();
   $("status").textContent = `Error: ${error}`;
   throw error;
 }
 
-await init().catch(fail);
+const place = waiting("Loading the land", $("status"));
+await init({ module_or_path: engine(place, new URL("./pkg/lohko_demo_bg.wasm", import.meta.url)) }).catch(fail);
 let demo;
 try {
   demo = new Demo(canvas);

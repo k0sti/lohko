@@ -1,7 +1,7 @@
 # The pages in their order, and the front page.
 [[groups]]
 name = "Begin"
-pages = ["start", "first-app", "play"]
+pages = ["start", "first-app", "play", "apps"]
 
 [[groups]]
 name = "Guides"
@@ -40,6 +40,7 @@ bar = [
   { to = "package", title = "Reference" },
   { to = "how-it-works", title = "Specification" },
   { to = "play", title = "Play" },
+  { to = "apps", title = "Apps" },
   { to = "jam", title = "Jam" },
 ]
 ways = [
