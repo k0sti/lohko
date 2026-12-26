@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use atom_app::{App, Fault, Files, Hearing, Package, Value};
 use atom_sound::Mixer;
 
+use crate::helpers::get;
+
 const RATE: u32 = 48_000;
 
 fn load(nodes: &str, script: &str, groups: &str) -> Result<Package, Vec<Fault>> {
@@ -50,17 +52,6 @@ fn hear(app: &mut App, steps: usize) -> [f32; 2] {
 fn tell(app: &mut App, what: &str) {
     let root = app.tree().root().unwrap();
     app.post(root, what, []);
-}
-
-fn get(app: &App, name: &str, property: &str) -> Value {
-    let tree = app.tree();
-    let root = tree.root().unwrap();
-    let id = if name.is_empty() {
-        root
-    } else {
-        tree.find(root, name).unwrap()
-    };
-    tree.get(id, property).cloned().unwrap_or(Value::Null)
 }
 
 /// An ear at the origin that looks to `turn`, and a motor.

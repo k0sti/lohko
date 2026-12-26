@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use atom_app::{App, Fault, Files, Package, Seats, Value};
+use atom_app::{App, Fault, Files, Package, Seats};
+
+use crate::helpers::get;
 
 const ACTIONS: &str = "
 [steer]
@@ -50,17 +52,6 @@ fn world(nodes: &str, script: &str) -> App {
     app.step();
     assert_eq!(app.take_log(), Vec::<String>::new());
     app
-}
-
-fn get(app: &App, name: &str, property: &str) -> Value {
-    let tree = app.tree();
-    let root = tree.root().unwrap();
-    let id = if name.is_empty() {
-        root
-    } else {
-        tree.find(root, name).unwrap()
-    };
-    tree.get(id, property).cloned().unwrap_or(Value::Null)
 }
 
 fn tell(app: &mut App, name: &str, what: &str) {

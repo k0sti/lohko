@@ -1,12 +1,8 @@
 //! Tests that an app brings itself, and what it is seen through.
 
-use std::path::PathBuf;
-
 use atom_app::{App, Fault, Package, open_files, play};
 
-fn folder(name: &str) -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps")).join(name)
-}
+use crate::helpers::folder;
 
 fn package(test: Option<&str>) -> Package {
     let (mut app, kits) = open_files(&folder("range")).unwrap();

@@ -1,7 +1,5 @@
 //! What the specification promises of worlds with people on several machines.
 
-use std::path::PathBuf;
-
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -13,11 +11,9 @@ use atom_app::{
 };
 use atom_sound::{Live, Sound};
 
-const CODE: &str = "come-in";
+use crate::helpers::folder;
 
-fn folder(name: &str) -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps")).join(name)
-}
+const CODE: &str = "come-in";
 
 struct Far {
     link: Option<u32>,

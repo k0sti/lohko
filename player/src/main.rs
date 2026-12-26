@@ -26,7 +26,7 @@ mod native {
         AXES, App, BUTTONS, Clip, Door, Fault, Guest, Hearing, Key, Line, Look, Package, Picture,
         Point, Session, Shot, open_files, read_link, secret, write_save,
     };
-    use atom_demo::gamepads::Gamepads;
+    use atom_pads::gamepads::Gamepads;
     use atom_render::draw::Renderer;
     use atom_services::{Crew, Services, Settings};
     use atom_sound::Mixer;

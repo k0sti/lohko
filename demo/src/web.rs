@@ -12,11 +12,11 @@ use crate::{
         recipe::{self, Recipe},
         search::{DEPTH, Measures},
     },
-    pad::Pad,
     params,
     scene::Scene,
     testbed,
 };
+use atom_pads::pad::Pad;
 
 #[wasm_bindgen]
 pub struct Demo(App);

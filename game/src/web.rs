@@ -2,12 +2,13 @@
 
 use std::{cell::RefCell, sync::Arc};
 
-use atom_demo::{now_ms, pad::Pad};
+use atom_demo::now_ms;
 use atom_game::{
     play::{Game, MOST, Phase},
     sound::{self, Mixer},
     split::{self, Views},
 };
+use atom_pads::pad::Pad;
 use atom_render::draw::Renderer;
 use egui_glow::Painter;
 use glam::Vec2;

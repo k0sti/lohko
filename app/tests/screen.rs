@@ -1,14 +1,12 @@
 //! What the specification promises of the 2D tree.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
 use atom_app::{App, Guest, Id, Key, Package, Point, Session, Value, open_files};
 
-const SIZE: [f32; 2] = [900.0, 600.0];
+use crate::helpers::folder;
 
-fn folder(name: &str) -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps")).join(name)
-}
+const SIZE: [f32; 2] = [900.0, 600.0];
 
 fn faults(edit: impl Fn(&mut BTreeMap<String, String>)) -> Vec<String> {
     let (mut app, kits) = open_files(&folder("menu")).unwrap();

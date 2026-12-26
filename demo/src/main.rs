@@ -33,13 +33,13 @@ mod native {
     use atom_demo::{
         app::{App, Mode, Settings},
         bench::{self, Measurement},
-        gamepads::Gamepads,
         grow::recipe::Recipe,
         now_ms,
         params::TABLE,
         scene::Scene,
         testbed::{self, Check, Outcome},
     };
+    use atom_pads::gamepads::Gamepads;
     use glam::Vec3;
     use glutin::{
         config::{ConfigTemplateBuilder, GlConfig},

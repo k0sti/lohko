@@ -1,24 +1,19 @@
 //! What the specification promises of blocks and rules.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
-use atom_app::{App, Fault, Files, Id, Package, Value, open_folder};
+use atom_app::{App, Fault, Package, Value, open_folder};
 
-fn folder() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/garden"))
-}
+use crate::helpers::{changed, folder, root};
 
 fn garden() -> App {
-    let mut app = App::start(open_folder(&folder()).unwrap(), 1).unwrap();
+    let mut app = App::start(open_folder(&folder("garden")).unwrap(), 1).unwrap();
     calm(&mut app);
     app
 }
 
 fn package(changes: &[(&str, &str)]) -> Result<Package, Vec<Fault>> {
-    let mut files = Files::from_folder(&folder()).unwrap();
-    for (path, text) in changes {
-        files.texts.insert(path.to_string(), text.to_string());
-    }
+    let files = changed("garden", changes);
     Package::load(files, vec![])
 }
 
@@ -40,10 +35,6 @@ fn doing(rules: &str, lines: &str) -> App {
     let mut app = with(&changes).unwrap_or_else(|f| panic!("{f:?}"));
     go(&mut app, "go");
     app
-}
-
-fn root(app: &App) -> Id {
-    app.tree().root().unwrap()
 }
 
 fn go(app: &mut App, what: &str) {
@@ -127,7 +118,7 @@ fn sand_falls_and_none_is_lost() {
 
 #[test]
 fn much_sand_falls_as_it_should() {
-    let rules = std::fs::read_to_string(folder().join("rules/garden.toml")).unwrap();
+    let rules = std::fs::read_to_string(folder("garden").join("rules/garden.toml")).unwrap();
     let script = "export on_start = |me, msg|
   me.fill {box: (16, 1, 16), at: (0, -3, 0)}, 'stone'
   me.set 'script.limit', 1000000
@@ -229,15 +220,15 @@ fn a_save_goes_on_in_the_same_way() {
         }
         let saved = app.save();
         assert!(saved.contains("\"sand\"") && saved.contains("\"open\":{\"Flag\":true}"));
-        let mut other = App::open(open_folder(&folder()).unwrap(), &saved).unwrap();
+        let mut other = App::open(open_folder(&folder("garden")).unwrap(), &saved).unwrap();
         assert_eq!(other.save(), saved);
-        let mut same = App::open(open_folder(&folder()).unwrap(), &saved).unwrap();
+        let mut same = App::open(open_folder(&folder("garden")).unwrap(), &saved).unwrap();
         for _ in 0..60 {
             other.step();
             same.step();
         }
         assert_eq!(other.save(), same.save());
-        let mut first = App::open(open_folder(&folder()).unwrap(), &saved).unwrap();
+        let mut first = App::open(open_folder(&folder("garden")).unwrap(), &saved).unwrap();
         for _ in 0..60 {
             first.step();
         }
@@ -251,11 +242,11 @@ fn an_older_save_opens_with_other_blocks() {
     press(&mut app, "gate");
     let saved = app.save();
     // Numbers move, stones are larger, and there are no gates any more.
-    let blocks = std::fs::read_to_string(folder().join("data/blocks.toml")).unwrap();
+    let blocks = std::fs::read_to_string(folder("garden").join("data/blocks.toml")).unwrap();
     let (blocks, _) = blocks.split_once("[gate]").unwrap();
     let blocks = format!("[aaa]\nsize = 1\nmaterial = \"dirt\"\n{blocks}")
         .replace("[wire]\nsize = 16", "[wire]\nsize = 8");
-    let text = std::fs::read_to_string(folder().join("app.toml")).unwrap();
+    let text = std::fs::read_to_string(folder("garden").join("app.toml")).unwrap();
     let new = package(&[
         ("data/blocks.toml", &blocks),
         ("app.toml", &text.replace("0.1", "0.2")),
@@ -270,7 +261,7 @@ fn an_older_save_opens_with_other_blocks() {
     for (from, to) in [("[4,[", "[9,["), ("\"cells\"", "\"other\"")] {
         let broken = saved.replacen(from, to, 1);
         // A panic would be wrong, whatever else it does.
-        let _ = App::open(open_folder(&folder()).unwrap(), &broken);
+        let _ = App::open(open_folder(&folder("garden")).unwrap(), &broken);
     }
 }
 
@@ -446,11 +437,11 @@ north = 'mixed'";
 
 #[test]
 fn smaller_blocks_in_a_cell_are_mixed() {
-    let blocks = std::fs::read_to_string(folder().join("data/blocks.toml")).unwrap();
+    let blocks = std::fs::read_to_string(folder("garden").join("data/blocks.toml")).unwrap();
     let blocks = format!("{blocks}\n[grit]\nsize = 2\nmaterial = \"sand\"");
     let rules = "[mixed]\nblock = \"grass\"\nnorth = \"mixed\"\nbecomes = \"dirt\"
 [gate]\nblock = \"grass\"\nsouth = \"gate\"\nbecomes = \"sand\"";
-    let node = std::fs::read_to_string(folder().join("nodes/app.toml")).unwrap();
+    let node = std::fs::read_to_string(folder("garden").join("nodes/app.toml")).unwrap();
     let script = "export on_start = |me, msg|
   me.put (0, 0, 0), 'grass'
   me.put (0.1, 0.1, -0.1), 'grit'
@@ -475,13 +466,13 @@ fn smaller_blocks_in_a_cell_are_mixed() {
 
 #[test]
 fn small_blocks_see_a_large_one_change() {
-    let blocks = std::fs::read_to_string(folder().join("data/blocks.toml")).unwrap();
+    let blocks = std::fs::read_to_string(folder("garden").join("data/blocks.toml")).unwrap();
     let small = "size = 2\nmaterial = \"sand\"";
     let blocks = format!("{blocks}\n[grit]\n{small}\n[mud]\n{small}");
     let rules =
         "[opens]\nblock = { is = \"gate\", open = false }\nbecomes = { is = \"gate\", open = true }
 [wet]\nblock = \"grit\"\nbeside = { is = \"gate\", open = true }\nbecomes = \"mud\"";
-    let node = std::fs::read_to_string(folder().join("nodes/app.toml")).unwrap();
+    let node = std::fs::read_to_string(folder("garden").join("nodes/app.toml")).unwrap();
     let script = "export on_start = |me, msg|
   for at in ((1, 0, 0), (1, 0.9, 0.9), (-0.05, 0.5, 0), (0.5, 0.5, 1), (0.5, 0.5, -0.05), (1.1, 0, 0))
     me.put at, 'grit'
@@ -503,7 +494,7 @@ fn small_blocks_see_a_large_one_change() {
 
 #[test]
 fn scripts_make_rules_while_they_load() {
-    let node = std::fs::read_to_string(folder().join("nodes/app.toml")).unwrap();
+    let node = std::fs::read_to_string(folder("garden").join("nodes/app.toml")).unwrap();
     let node = node.replace("[\"garden\"]", "[\"rust\"]");
     let script = "for one in ('stone', 'sand')
   blocks.rule 'rust-{one}', {block: one, above: 'empty', becomes: 'dirt', tells: 'rusted'}
@@ -725,7 +716,7 @@ me.put (0, 0.5, 0), 'wire'",
 #[test]
 #[ignore = "it measures"]
 fn how_many_blocks_can_change() {
-    let rules = std::fs::read_to_string(folder().join("rules/garden.toml")).unwrap();
+    let rules = std::fs::read_to_string(folder("garden").join("rules/garden.toml")).unwrap();
     for wide in [8, 16, 32, 64] {
         let script = format!(
             "export on_start = |me, msg|

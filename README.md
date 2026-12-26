@@ -264,8 +264,8 @@ Plug one in at any time; it works along with the keys while the window has focus
 | B | go to the ground |
 | Y | fly, walk or cube |
 
-`demo/src/pad.rs` has this for both shells. The web page reads gamepads that the browser
-gives its standard mapping. The native app reads them from `/dev/input` (`demo/src/gamepads.rs`),
+`pads/src/pad.rs` has this for both shells. The web page reads gamepads that the browser
+gives its standard mapping. The native app reads them from `/dev/input` (`pads/src/gamepads.rs`),
 so only on Linux.
 
 ## Marble race

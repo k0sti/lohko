@@ -1,31 +1,24 @@
 //! What the design promises of blocks that are made of smaller blocks.
 
-use std::path::PathBuf;
+use atom_app::{App, Fault, Package, Value, open_folder};
 
-use atom_app::{App, Fault, Files, Id, Package, Value, open_folder};
-
-fn folder() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/masonry"))
-}
+use crate::helpers::{changed, folder, root};
 
 fn masonry() -> App {
-    let mut app = App::start(open_folder(&folder()).unwrap(), 1).unwrap();
+    let mut app = App::start(open_folder(&folder("masonry")).unwrap(), 1).unwrap();
     app.step();
     clean(&mut app);
     app
 }
 
 fn with(changes: &[(&str, &str)]) -> Result<App, Vec<Fault>> {
-    let mut files = Files::from_folder(&folder()).unwrap();
-    for (path, text) in changes {
-        files.texts.insert(path.to_string(), text.to_string());
-    }
+    let files = changed("masonry", changes);
     App::start(Package::load(files, vec![])?, 1)
 }
 
 /// The masonry without its rules, and with nothing in it.
 fn empty(rules: &str, lines: &str) -> App {
-    let script = std::fs::read_to_string(folder().join("scripts/app.koto")).unwrap();
+    let script = std::fs::read_to_string(folder("masonry").join("scripts/app.koto")).unwrap();
     let (_, rest) = script.split_once("# A hole").unwrap();
     let lines = lines.replace('\n', "\n  ");
     let script = format!("export on_start = |me, msg|\n  {lines}\n\n# A hole{rest}");
@@ -40,10 +33,6 @@ fn faults(changes: &[(&str, &str)]) -> String {
     let faults = with(changes).err().unwrap_or_default();
     let faults: Vec<String> = faults.iter().map(Fault::to_string).collect();
     faults.join("\n")
-}
-
-fn root(app: &App) -> Id {
-    app.tree().root().unwrap()
 }
 
 fn map<const N: usize>(all: [(&str, Value); N]) -> Value {
@@ -136,7 +125,7 @@ fn a_piece_keeps_the_look_that_it_had() {
     let mut app = masonry();
     let at = [-0.9, -0.1, -2.1];
     let before = state(&app, at, "variant");
-    let mut again = App::open(open_folder(&folder()).unwrap(), &app.save()).unwrap();
+    let mut again = App::open(open_folder(&folder("masonry")).unwrap(), &app.save()).unwrap();
     assert_eq!(state(&again, at, "variant"), before);
     for app in [&mut app, &mut again] {
         send(app, "hole", [("at", WALL.into())]);
@@ -144,7 +133,7 @@ fn a_piece_keeps_the_look_that_it_had() {
         assert_eq!(is(app, at), "stone");
     }
     assert_eq!(app.save(), again.save());
-    let mut third = App::open(open_folder(&folder()).unwrap(), &app.save()).unwrap();
+    let mut third = App::open(open_folder(&folder("masonry")).unwrap(), &app.save()).unwrap();
     for _ in 0..200 {
         app.step();
         third.step();
@@ -183,7 +172,7 @@ me.put (2.1, 0.1, 0.1), 'stone'";
 /// Only half of the base is gone, all of it at once, or less than half.
 #[test]
 fn a_wall_falls_when_half_of_what_is_below_is_gone() {
-    let rules = std::fs::read_to_string(folder().join("rules/masonry.toml")).unwrap();
+    let rules = std::fs::read_to_string(folder("masonry").join("rules/masonry.toml")).unwrap();
     let lines = "me.fill {box: (0.5, 0.5, 0.5), at: (0.25, 0, 0.25)}, 'stone'
 me.fill {box: (0.5, 1, 0.5), at: (0.25, 0.5, 0.25)}, 'wall'";
     let dug = |high: f64, wide: f64, size: i64| {
@@ -458,7 +447,7 @@ fn faults_have_file_and_line() {
 
 #[test]
 fn a_size_below_the_cells_is_refused() {
-    let node = std::fs::read_to_string(folder().join("nodes/app.toml")).unwrap();
+    let node = std::fs::read_to_string(folder("masonry").join("nodes/app.toml")).unwrap();
     let node = node.replace("size = 0.03125", "size = 0.25");
     let mut app = with(&[("nodes/app.toml", &node)]).unwrap();
     app.step();

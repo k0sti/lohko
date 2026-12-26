@@ -1,25 +1,18 @@
 //! What the specification promises of models: files that draw, parts as nodes, clips and aiming.
 
-use std::path::PathBuf;
-
 use atom_app::{App, Fault, Files, Id, Package, Value, open_folder};
 
-fn folder() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/turret"))
-}
+use crate::helpers::{changed, folder};
 
 fn turret() -> App {
-    let mut app = App::start(open_folder(&folder()).unwrap(), 1).unwrap();
+    let mut app = App::start(open_folder(&folder("turret")).unwrap(), 1).unwrap();
     app.step();
     app
 }
 
 /// The turret's app with other files.
 fn with(changes: &[(&str, &str)]) -> Result<App, Vec<Fault>> {
-    let mut files = Files::from_folder(&folder()).unwrap();
-    for (path, text) in changes {
-        files.texts.insert(path.to_string(), text.to_string());
-    }
+    let files = changed("turret", changes);
     App::start(Package::load(files, vec![])?, 1)
 }
 
@@ -189,7 +182,7 @@ fn a_save_within_a_clip_goes_on_the_same() {
     order(&mut app, "aim");
     order(&mut app, "fire");
     app.step();
-    let mut other = App::open(open_folder(&folder()).unwrap(), &app.save()).unwrap();
+    let mut other = App::open(open_folder(&folder("turret")).unwrap(), &app.save()).unwrap();
     for _ in 0..40 {
         assert_eq!(app.save(), other.save());
         let muzzle = part(&app, "muzzle");
@@ -317,7 +310,7 @@ fn another_model_or_material_keeps_what_it_can() {
     let turret = id(&app, "turret");
     let change = |app: &mut App, lines: &str| {
         let script = format!("export on_go = |me, msg|\n  {lines}");
-        let mut files = Files::from_folder(&folder()).unwrap();
+        let mut files = Files::from_folder(&folder("turret")).unwrap();
         files.texts.insert("scripts/turret.koto".into(), script);
         let package = Package::load(files, vec![]).unwrap();
         *app = App::open(package, &app.save()).unwrap();
@@ -355,7 +348,7 @@ fn another_model_or_material_keeps_what_it_can() {
     assert_eq!(get(&app, turret, "caught"), true.into());
     change(&mut app, "me.find('barrel').remove()");
     assert_eq!(app.tree().find(turret, "muzzle"), None);
-    let again = App::open(open_folder(&folder()).unwrap(), &app.save()).unwrap();
+    let again = App::open(open_folder(&folder("turret")).unwrap(), &app.save()).unwrap();
     assert_eq!(again.save(), app.save(), "it stays away");
     change(
         &mut app,

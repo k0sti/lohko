@@ -11,6 +11,7 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 atom = { path = ".." }
+atom-pads = { path = "../pads" }
 atom-physics = { path = "../physics" }
 atom-render = { path = "../render" }
 atom-terrain = { path = "../terrain" }
@@ -25,9 +26,6 @@ glutin = "0.32"
 glutin-winit = "0.5"
 png = "0.18"
 winit = "0.30"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-evdev = "0.13"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"

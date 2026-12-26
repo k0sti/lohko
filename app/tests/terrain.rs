@@ -1,15 +1,11 @@
 //! What the specification promises of land.
 
-use std::path::PathBuf;
+use atom_app::{App, Fault, Files, Package, Value};
 
-use atom_app::{App, Fault, Files, Id, Package, Value};
-
-fn folder() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/quarry"))
-}
+use crate::helpers::{folder, root};
 
 fn with(changes: &[(&str, &str, &str)], lines: &str) -> Result<App, Vec<Fault>> {
-    let mut files = Files::from_folder(&folder()).unwrap();
+    let mut files = Files::from_folder(&folder("quarry")).unwrap();
     for (path, old, new) in changes {
         let text = files.texts.get_mut(*path).unwrap();
         assert!(text.contains(old), "{path} has no {old}");
@@ -26,10 +22,6 @@ fn doing(lines: &str) -> App {
     let mut app = with(&[], lines).unwrap_or_else(|f| panic!("{f:?}"));
     app.step();
     app
-}
-
-fn root(app: &App) -> Id {
-    app.tree().root().unwrap()
 }
 
 fn go(app: &mut App) -> String {
@@ -193,7 +185,7 @@ fn a_save_goes_on_with_the_same_land() {
     let saved = app.save();
     assert!(saved.len() < 20_000, "{}", saved.len());
     let files = {
-        let mut files = Files::from_folder(&folder()).unwrap();
+        let mut files = Files::from_folder(&folder("quarry")).unwrap();
         files
             .texts
             .get_mut("scripts/app.koto")
@@ -261,7 +253,7 @@ fn what_is_wrong_is_told() {
 
 #[test]
 fn rules_take_the_ground_as_something_that_is_there() {
-    let mut files = Files::from_folder(&folder()).unwrap();
+    let mut files = Files::from_folder(&folder("quarry")).unwrap();
     let node = files.texts.get_mut("nodes/app.toml").unwrap();
     *node = node.replace("size = 0.5", "size = 0.5\nrules = [\"fall\"]");
     let rules = "[comes]\nblock = 'empty'\nabove = 'crate'\nbecomes = 'crate'\n[goes]\nblock = 'crate'\nbelow = 'empty'\nbecomes = 'empty'\n";
@@ -344,7 +336,7 @@ const WALLS: &str = "[brick]\nsize = [4, 8]\nmaterial = \"brick\"\n
 #[test]
 fn a_wall_falls_when_the_land_below_is_dug() {
     let rule = "[wall-falls]\nblock = \"wall\"\nbelow = { within = \"empty\", least = 4 }\nbecomes = \"empty\"\n";
-    let mut files = Files::from_folder(&folder()).unwrap();
+    let mut files = Files::from_folder(&folder("quarry")).unwrap();
     files.texts.insert("rules/walls.toml".into(), rule.into());
     let mut change = |path: &str, old: &str, new: &str| {
         let text = files.texts.get_mut(path).unwrap();

@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-#[cfg(not(target_arch = "wasm32"))]
-use atom_demo::gamepads::Gamepads;
-use atom_demo::pad::{self, Pad, button};
 use atom_game::{
     play::{Control, Game, MOST},
     view::Look,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use atom_pads::gamepads::Gamepads;
+use atom_pads::pad::{self, Pad, button};
 use glam::Vec2;
 #[cfg(not(target_arch = "wasm32"))]
 use winit::keyboard::KeyCode;

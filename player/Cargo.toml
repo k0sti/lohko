@@ -15,7 +15,7 @@ atom-app = { path = "../app" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
-atom-demo = { path = "../demo" }
+atom-pads = { path = "../pads" }
 atom-render = { path = "../render" }
 atom-services = { path = "../services" }
 atom-sound = { path = "../sound" }

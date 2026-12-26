@@ -4,6 +4,7 @@ mod actors;
 mod apps;
 mod blocks;
 mod cars;
+mod helpers;
 mod input;
 mod koto;
 mod lights;

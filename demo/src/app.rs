@@ -17,7 +17,6 @@ use crate::{
     mesh::View,
     models::Loose,
     now_ms,
-    pad::Pads,
     params::{Biome, Params, length},
     plants::models::{Forms, Models},
     render::{Chunks, Drawn, Pass, Renderer},
@@ -29,6 +28,7 @@ use crate::{
     things::{self, Things},
     world::World,
 };
+use atom_pads::pad::Pads;
 
 /// Deepest tree of the scenes that are built whole.
 pub const MAX_DEPTH: u8 = 9;

@@ -1,22 +1,18 @@
 //! What the specification promises of bodies, joints, areas and floating.
 
-use std::path::PathBuf;
-
 use atom_app::{App, Fault, Files, Id, Package, Value, open_folder};
 
-fn folder() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/yard"))
-}
+use crate::helpers::{folder, root};
 
 fn yard() -> App {
-    let mut app = App::start(open_folder(&folder()).unwrap(), 5).unwrap();
+    let mut app = App::start(open_folder(&folder("yard")).unwrap(), 5).unwrap();
     app.join(1);
     steps(&mut app, 300);
     app
 }
 
 fn package(nodes: &str, script: &str) -> Result<Package, Vec<Fault>> {
-    let mut files = Files::from_folder(&folder()).unwrap();
+    let mut files = Files::from_folder(&folder("yard")).unwrap();
     let root = format!("[script]\nfile = \"scripts/app.koto\"\n{nodes}");
     files.texts.insert("nodes/app.toml".into(), root);
     files.texts.insert("scripts/app.koto".into(), script.into());
@@ -57,10 +53,6 @@ fn steps(app: &mut App, count: usize) {
     for _ in 0..count {
         app.step();
     }
-}
-
-fn root(app: &App) -> Id {
-    app.tree().root().unwrap()
 }
 
 fn find(app: &App, name: &str) -> Id {
@@ -261,7 +253,7 @@ shape.size = 0.25
         let script = "export on_start = |me, msg|
   me.fill {box: (16, 0.5, 16), at: (0, 0, 0)}, 'floor'
   me.fill {box: (4, 0.5, 16), at: (0, 0, 0)}, 'ice'";
-        let mut files = Files::from_folder(&folder()).unwrap();
+        let mut files = Files::from_folder(&folder("yard")).unwrap();
         let root = format!("[script]\nfile = \"scripts/app.koto\"\n{nodes}");
         files.texts.insert("nodes/app.toml".into(), root);
         files.texts.insert("scripts/app.koto".into(), script.into());
@@ -417,7 +409,7 @@ body.kind = 'moving'
 shape.form = 'box'
 shape.size = [1, 1, 1]
 ";
-    let mut files = Files::from_folder(&folder()).unwrap();
+    let mut files = Files::from_folder(&folder("yard")).unwrap();
     let root = format!("[script]\nfile = \"scripts/app.koto\"\n{nodes}");
     files.texts.insert("nodes/app.toml".into(), root);
     let plate = "export on_step = |me, msg|\n  at = me.get('node.place')\n  me.set 'node.place', (at[0] + msg.seconds, at[1], at[2])\n";
@@ -481,7 +473,7 @@ fn the_turret_turns_by_its_motors_and_goes_on_from_a_save() {
         calm(app);
     };
     check(&mut app);
-    let mut again = App::open(open_folder(&folder()).unwrap(), &half).unwrap();
+    let mut again = App::open(open_folder(&folder("yard")).unwrap(), &half).unwrap();
     assert!(again.awake());
     check(&mut again);
 }
@@ -776,7 +768,7 @@ cells.size = 0.5
 body.kind = 'moving'
 script.file = 'scripts/raft.koto'
 ";
-    let mut files = Files::from_folder(&folder()).unwrap();
+    let mut files = Files::from_folder(&folder("yard")).unwrap();
     let root_ = format!("[script]\nfile = \"scripts/app.koto\"\n{nodes}");
     files.texts.insert("nodes/app.toml".into(), root_);
     let blocks =

@@ -259,6 +259,7 @@ name = "atom-demo"
 version = "0.1.0"
 dependencies = [
  "atom",
+ "atom-pads",
  "atom-physics",
  "atom-render",
  "atom-terrain",
@@ -266,7 +267,6 @@ dependencies = [
  "console_error_panic_hook",
  "egui",
  "egui_glow",
- "evdev",
  "glam 0.30.10",
  "glow",
  "glutin",
@@ -283,6 +283,7 @@ version = "0.1.0"
 dependencies = [
  "atom",
  "atom-demo",
+ "atom-pads",
  "atom-physics",
  "atom-render",
  "atom-rules",
@@ -325,6 +326,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atom-pads"
+version = "0.1.0"
+dependencies = [
+ "evdev",
+ "glam 0.30.10",
+]
+
+[[package]]
 name = "atom-physics"
 version = "0.1.0"
 dependencies = [
@@ -338,7 +347,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "atom-app",
- "atom-demo",
+ "atom-pads",
  "atom-render",
  "atom-services",
  "atom-sound",
