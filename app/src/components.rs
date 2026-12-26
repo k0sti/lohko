@@ -334,6 +334,8 @@ static KNOWN: &[Property] = &[
     property("text.text", Holds::Text, || Some("".into())),
     property("text.size", Holds::Number(4.0, 400.0), || Some(16.into())),
     plain("text.colour", Holds::Text),
+    // One of the `fonts` in screen/style.json.
+    plain("text.font", Holds::Text),
     // In screen/, as `icons/drill.png`.
     plain("picture.file", Holds::Text),
     // A category of the style.

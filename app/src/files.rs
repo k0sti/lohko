@@ -44,6 +44,8 @@ const FOLDERS: [&str; 10] = [
 ];
 const TEXTS: [&str; 3] = ["json", "koto", "toml"];
 const SOUNDS: [&str; 2] = ["ogg", "wav"];
+/// In screen/: pictures and fonts.
+const SEEN: [&str; 2] = ["png", "ttf"];
 const MOST_SOUNDS: usize = 512;
 /// Of sounds and pictures.
 const MOST_BYTES: u64 = 64 << 20;
@@ -176,7 +178,7 @@ impl Files {
 fn has_bytes(path: &str) -> bool {
     let end = path.rsplit_once('.').map_or("", |(_, end)| end);
     let sound = path.starts_with("sounds/") && SOUNDS.contains(&end);
-    (sound || path.starts_with("screen/") && end == "png")
+    (sound || path.starts_with("screen/") && SEEN.contains(&end))
         && path.split('/').all(|part| !part.starts_with('.'))
 }
 

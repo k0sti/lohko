@@ -130,6 +130,8 @@ struct Drag {
 
 pub struct Screen {
     fonts: Fonts,
+    /// Has it the fonts of the app?
+    dressed: bool,
     flat: Flat,
     room: Rect,
     people: BTreeMap<i64, Focus>,
@@ -155,22 +157,41 @@ pub struct Screen {
     known: BTreeMap<Id, f64>,
 }
 
+/// Those of the app, and after them the ones that every app has.
+fn fonts(style: &Style) -> Fonts {
+    let mut fonts = FontDefinitions::empty();
+    let own = [
+        ("text", epaint_default_fonts::UBUNTU_LIGHT),
+        ("signs", epaint_default_fonts::NOTO_EMOJI_REGULAR),
+    ];
+    for (name, bytes) in own {
+        let data = FontData::from_static(bytes);
+        fonts.font_data.insert(name.into(), data.into());
+    }
+    let last = || own.iter().map(|(name, _)| (*name).to_owned());
+    let mut all = |family, first: Option<String>| {
+        let names = first.into_iter().chain(last()).collect();
+        fonts.families.insert(family, names);
+    };
+    // A file has a slash or an end, so it is never called as one of ours.
+    let text = style.fonts.get("text");
+    all(FontFamily::Proportional, text.cloned());
+    all(FontFamily::Monospace, text.cloned());
+    for (name, file) in &style.fonts {
+        all(FontFamily::Name(name.as_str().into()), Some(file.clone()));
+    }
+    for file in style.fonts.values() {
+        let data = FontData::from_owned(style.letters[file].to_vec());
+        fonts.font_data.insert(file.clone(), data.into());
+    }
+    Fonts::new(SIDE, AlphaFromCoverage::default(), fonts)
+}
+
 impl Default for Screen {
     fn default() -> Self {
-        let mut fonts = FontDefinitions::empty();
-        let own = [
-            ("text", epaint_default_fonts::UBUNTU_LIGHT),
-            ("signs", epaint_default_fonts::NOTO_EMOJI_REGULAR),
-        ];
-        for (name, bytes) in own {
-            let data = FontData::from_static(bytes);
-            fonts.font_data.insert(name.into(), data.into());
-            for family in [FontFamily::Proportional, FontFamily::Monospace] {
-                fonts.families.entry(family).or_default().push(name.into());
-            }
-        }
         Self {
-            fonts: Fonts::new(SIDE, AlphaFromCoverage::default(), fonts),
+            fonts: fonts(&Style::default()),
+            dressed: false,
             flat: Flat::default(),
             room: Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0)),
             people: BTreeMap::new(),
@@ -217,8 +238,14 @@ impl Screen {
         self.stale = false;
         self.world = world;
         self.room = Rect::from_min_size(Pos2::ZERO, size.into());
-        self.fonts.begin_pass(SIDE, AlphaFromCoverage::default());
         let package = app.package();
+        if !self.dressed {
+            self.dressed = true;
+            if !package.style.fonts.is_empty() {
+                self.fonts = fonts(&package.style);
+            }
+        }
+        self.fonts.begin_pass(SIDE, AlphaFromCoverage::default());
         let tree = app.world();
         for (id, focus) in &mut self.people {
             // Those who have left.

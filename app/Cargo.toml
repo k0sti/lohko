@@ -25,6 +25,8 @@ glam = "0.30"
 # Lays out and draws text. The font is the one that comes with it.
 epaint = { version = "0.33", default-features = false, features = ["bytemuck"] }
 epaint_default_fonts = "0.33"
+# What epaint reads fonts with. Here it only looks at those of an app before epaint gets them.
+ab_glyph = "0.2.33"
 # The runtime is our own copy, vendor/koto_runtime.
 koto = "=0.16.1"
 koto_lexer = "=0.16.1"

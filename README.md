@@ -105,7 +105,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - Nodes in `screen/*.toml` are the 2D tree: boxes, texts, pictures, live models, bars, buttons,
   fields and lists. `app/src/flat.rs` says where everything is, `app/src/screen.rs` has the focus
   and the fields for gamepad, keys, mouse and touch, and `app/src/acts.rs` makes messages of what
-  people do. `screen/style.json` changes the colours. An app without models is only this.
+  people do. `screen/style.json` changes the colours, and names the app's own
+  fonts (`"fonts": {"text": "letters.ttf"}`), which `text.font` picks. An app without models is only this.
 - A node with `camera` is what someone sees the world through, `input.person` or `camera.of` says
   who. People at one screen share it. `camera.fine` and `camera.voxels` say up to how many metres
   blocks have all details and voxels. `app/src/cameras.rs` picks them, and `space.ray` and

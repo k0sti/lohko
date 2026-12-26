@@ -569,3 +569,45 @@ export on_start = |me, msg|
     assert!(left["Own 1"] < 100.0 && left["All"] < 100.0, "{left:?}");
     assert!(left["Own 2"] > SIZE[0] / 2.0, "{left:?}");
 }
+
+#[test]
+fn an_app_brings_its_own_fonts() {
+    let load = |bytes: &[u8], style: &str, node: &str| {
+        let (mut app, _) = open_files(&folder("menu")).unwrap();
+        for (path, text) in [("screen/style.json", style), ("screen/a.toml", node)] {
+            app.texts.insert(path.into(), text.to_owned());
+        }
+        let app = app.with_bytes([("screen/own.ttf".to_owned(), bytes.to_vec())]);
+        Package::load(app.unwrap(), Vec::new())
+    };
+    let own = epaint_default_fonts::HACK_REGULAR;
+    let style = "{\"fonts\": {\"text\": \"own.ttf\", \"code\": \"own.ttf\"}}";
+    let wide = |package| {
+        let mut menu = Menu::of(Session::alone(App::start(package, 7).unwrap()));
+        let places = menu.session.screen().places();
+        places.iter().find(|(w, _)| w == "Add").unwrap().1[2]
+    };
+    let (menu, _) = open_files(&folder("menu")).unwrap();
+    let before = wide(Package::load(menu, Vec::new()).unwrap());
+    let after = wide(load(own, style, "text.font = \"code\"").unwrap());
+    assert!(after > before, "Hack is wider: {after}, {before}");
+    for (bytes, style, node, wanted) in [
+        (
+            &b"no font"[..],
+            "{}",
+            "",
+            "can't be read as a TrueType font",
+        ),
+        (
+            own,
+            "{\"fonts\": {\"code\": \"other.ttf\"}}",
+            "",
+            "`fonts.code` is a file",
+        ),
+        (own, style, "text.font = \"big\"", "there is no font `big`"),
+    ] {
+        let found = load(bytes, style, node).unwrap_err();
+        let found: Vec<String> = found.iter().map(ToString::to_string).collect();
+        assert!(found.iter().any(|f| f.contains(wanted)), "{found:?}");
+    }
+}

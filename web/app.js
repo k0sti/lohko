@@ -44,7 +44,7 @@ async function folders(files) {
     if (own && /\.(toml|json|koto)$/.test(path)) {
       // More than the engine takes is enough for it to say so.
       own.texts[path.slice(own.path.length + 1)] = await file.slice(0, 1 << 17).text();
-    } else if (own && /\.(ogg|wav|png)$/.test(path)) {
+    } else if (own && /\.(ogg|wav|png|ttf)$/.test(path)) {
       own.sounds.push([path.slice(own.path.length + 1), file]);
     }
   }
