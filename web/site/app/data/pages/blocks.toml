@@ -1,0 +1,143 @@
+title = "Blocks and rules"
+lead = "Blocks from 3 cm to 8 m, made of smaller blocks, that change by what is next to them."
+icon = "world"
+spirit = "sammal"
+text = '''
+A block fills a cell of the world and stands at a multiple of its own size. Most blocks need no node, so there can be millions of them.
+
+## Sizes
+
+| Voxels | Width |
+|---|---|
+| 1 | 3.1 cm, the smallest |
+| 4 | 12.5 cm |
+| 16 | 50 cm |
+| 64 | 2 m |
+| 256 | 8 m, the largest |
+
+A size is a power of two. Below one voxel there are no blocks, only details that are drawn, down to 0.8 cm.
+
+## Kinds of blocks
+
+```toml data/blocks.toml
+[stone]
+size = [1, 2, 4, 8, 16]          # each is made of the next smaller
+material = "stone"
+shapes = ["full", "slab", "stairs"]
+state.mossy = [false, true]      # the first is how it begins
+variants = 4
+detail = "cracks"
+
+[brick]
+size = [1, 2, 4, 8]
+material = "brick"
+
+[wall]
+size = 16
+variants = 4
+parts = ["brick", "brick", "brick", "brick", "brick", "brick", ["brick", "stone"], "brick"]
+
+[lamp]
+size = 16
+model = "lamp"
+state.lit = [false, true]
+look = [
+  { when = { lit = false }, power = 0 },
+  { when = { lit = true }, power = 1 },
+]
+
+[gate]
+size = 32
+model = "gate"
+node = "gate"                    # a node of this kind while it stands
+state.open = [false, true]
+look = [{ when = { open = true }, clip = "open", solid = false }]
+```
+
+| Key | What it is |
+|---|---|
+| `size` | Voxels, one or a list of them |
+| `material` | From `data/materials.toml` |
+| `model` | A model instead, with `accent` for its colour |
+| `parts` | Eight blocks of half the size, in the order x, y, z: an id, `empty`, an id with states, or a list to choose from |
+| `shapes` | `full`, `slab` and `stairs`, which gives stairs in four directions |
+| `variants` | 1 to 64 that differ a little. Which one shows follows from the place. |
+| `state.NAME` | The values that a state can have |
+| `look` | What a state looks like: material, model, power, clip, parts or detail |
+| `solid` | Does it stop bodies |
+| `tags` | Names for groups of blocks, used in rules as `#soil` |
+| `node` | The kind of node that it has while it stands, for a script, a sound or things inside |
+| `detail` | A rule in `data/details.toml` for its surface |
+
+## Rules
+
+```toml rules/masonry.toml
+[moss-comes]
+block = { is = "stone", mossy = false }
+above = "water"
+chance = 0.05
+becomes = { is = "stone", mossy = true }
+
+[wall-falls]
+block = "wall"
+below = { within = "empty", least = 4 }   # half of what is under it is gone
+becomes = "empty"
+tells = "fell"                            # the node with the blocks gets on_fell
+```
+
+| Key | What it is |
+|---|---|
+| `block` | Which block the rule is about |
+| `above, below, north, south, east, west` | What must be there. North is ahead. |
+| `beside` | Any of the four at its sides |
+| `around` | How many of all 26: `{ is = "stone", least = 3, most = 8 }` |
+| `not` | Turns it around: `not = { above = "stone" }` |
+| `every` | How often it looks, in seconds. 0.1 if left out. |
+| `chance` | How often it then holds, 0 to 1 |
+| `becomes` | What the block turns into, or `empty` |
+| `tells` | A message to the node with the blocks |
+
+What must be there can be an id, a list, a tag as `#soil`, an id with states, `{ within = "stone", least = 3, most = 8 }` for how many eighths of the cell it fills, or `{ hash = "????????6" }` for the beginning of a hash.
+
+- All blocks look at the world as it was, and then change at once. So it doesn't matter which one is first.
+- If several rules fit a block, the first in the file counts.
+- Only blocks near a change are looked at, and those that wait for a chance. A calm world costs nothing.
+- A rule holds in every size of its block, among neighbours of that size.
+- What a rule can't say, a script does.
+
+## Breaking and building
+
+```koto In a script
+me.dig {ball: 0.6, at: place, size: 4}       # break into pieces of 4 voxels
+me.put place, 'stone', {size: 8, shape: 'slab'}
+me.fill {box: (4, 2, 1), at: place}, 'wall'
+hash = blocks.hash 'stone', {mossy: true}
+```
+
+A small block that is put into a larger one breaks it first. `cells.size` of the node is the finest that anything can break into.
+
+## Details of surfaces
+
+Each pattern of a material has a rule that repeats itself in smaller and smaller cells. You can write your own:
+
+```toml data/details.toml
+[cracks]
+first = "rock"
+
+[cracks.rock]
+shade = 1                                    # which of the four shades
+becomes = { rock = 12, pale = 3, crack = 1 } # by weight, for each smaller cell
+
+[cracks.pale]
+shade = 0
+becomes = { pale = 5, rock = 3 }
+
+[cracks.crack]
+shade = 3
+deep = 2                                     # cut away, in units of 0.78 cm
+```
+
+Details are only drawn. Bodies and saves don't know of them.
+
+!play masonry | See walls break
+'''

@@ -1,0 +1,41 @@
+title = "Start here"
+lead = "What you make with Lohko, what you need for it, and where to go next."
+text = '''
+Lohko opens an **app**: a folder with a file `app.toml` in it. An app can be a game, a world to walk in, a tool or a list of things to do. You write its files in any text editor. There is no editor of its own to learn, and nothing to build when a file changes.
+
+## What is in an app
+
+| Folder | What you put there |
+|---|---|
+| `app.toml` | The name of the app, and what it uses |
+| `nodes/` | Kinds of things, and what each is made of |
+| `scripts/` | What they do, in the language Koto |
+| `models/` | What they look like, drawn with boxes, rods and balls |
+| `data/` | Materials, blocks and tables of your own |
+| `rules/` | When a block becomes another |
+| `input/` | Names for keys, sticks and buttons |
+| `sounds/` | Ogg and WAV files |
+| `screen/` | Texts, buttons and pictures over the world |
+| `tests/` | Scripts that play your app and check it |
+
+Only `app.toml`, one node and its script are needed. Add the others when you want them.
+
+## Three ways to begin
+
+- **In the browser, with nothing to install.** Make a folder, then open it on the page below. The files stay on your computer.
+- **With the engine on your computer.** You get a window, faster worlds, tests and hosting for friends. See Build the engine.
+- **In a jam.** Your team shares one folder, and the jam guide tells the rest.
+
+!open app.html | Open a folder in the browser
+
+> Opening a folder has been tried in Chromium. Firefox and Safari have not been tried.
+
+## A good order to learn it
+
+1. Make your first app: a lamp, in six small files.
+2. Read Koto in ten minutes, so that scripts are easy to read.
+3. Make a world with blocks and people, or an app of screens.
+4. Keep the pages of the nine parts at hand. They have every name that you can use.
+
+!go first-app | Make your first app
+'''

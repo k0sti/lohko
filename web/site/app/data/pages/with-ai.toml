@@ -1,0 +1,44 @@
+title = "Work with an AI"
+short = "Work with an AI"
+lead = "An app is text, faults come with file and line, and tests need no picture. So an AI can build with you, and check its own work."
+spirit = "salama"
+text = '''
+## Give it this first
+
+```text Copy this to your AI
+We make an app for the engine Lohko. An app is a folder with app.toml: settings in TOML,
+scripts in Koto 0.16, models as Koto files, 2D screens in screen/.
+Read these pages first: https://lohko.app/how-it-works/ , https://lohko.app/koto/ and the page
+of each part that we use, such as https://lohko.app/world/ .
+Use only names from those pages. An unknown name is a fault.
+After each change, open the app without a picture and read the faults:
+  cargo run --release --locked -p lohko-app -- FOLDER --join 1
+Write tests in tests/*.koto for what must work, and run them with --test.
+Look at a picture before you say that something looks right:
+  cargo run --release --locked -p lohko-player -- FOLDER --screenshot a.png --after 3
+```
+
+Every page here is also plain text at its own address, so an AI can read it without opening this app.
+
+## What works well
+
+- **One small thing at a time.** Ask for the walker, open it, then ask for the door.
+- **Ask for tests.** A test plays the app as people would, in a moment and without a window.
+- **Look yourself.** Tests don't see that a camera points the wrong way.
+- **Let it write tables.** Recipes, places and levels are files in `data/`, and easy to check by reading.
+- **Keep the decisions.** Tell it what the game is about and what is fun. It can build ten versions, but not feel which is best.
+
+## Several AIs in one team
+
+- Give each its own files, and let each say what it is doing in one shared note.
+- Let them share finished parts as kits: a folder with `share.toml` that several apps use.
+- When two need the same file, one of them does it.
+
+## Traps that AIs fall into
+
+- Keeping a number in the script instead of in a property. After loading it can't change.
+- Changing a neighbour. A script changes only its own node and what is below it, and sends a message to all others.
+- Filling blocks one by one in a loop. `me.fill` takes a whole shape.
+- Waiting for an answer. `send` gives nothing back: the answer is another message, later.
+- Using names from other engines. There is no `update`, only `on_step`, and only if `script.step` is set.
+'''

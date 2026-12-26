@@ -1,0 +1,95 @@
+title = "Koto in ten minutes"
+short = "Koto in ten minutes"
+lead = "Scripts are written in Koto, a small and friendly language. This is what you need of it for Lohko."
+spirit = "salama"
+text = '''
+A script belongs to a kind of node. It is a list of functions, one for each message that the node can get. Indentation shows what belongs together, as in Python.
+
+## Values
+
+```koto
+count = 3
+name = 'Moss'                     # text, in single or double quotes
+place = (0, 1.5, -2)              # a tuple, such as a place
+things = ['wood', 'stone']        # a list
+robot = {name: 'R1', charge: 0.5} # a map
+nothing = null
+
+'{name} has {count + 1} stones'   # a sum inside a text
+place[1]                          # 1.5
+robot.charge                      # 0.5
+size things                       # 2
+```
+
+## Choosing and repeating
+
+```koto
+if count > 2
+  log 'many'
+else if count == 0
+  log 'none'
+else
+  log 'some'
+
+colour = if count > 2 then 'red' else 'green'
+
+match name
+  'Moss' then log 'green'
+  'Sand' then log 'yellow'
+  else log 'grey'
+
+for thing in things
+  log thing
+
+for i in 0..3                     # 0, 1, 2
+  log i
+
+for key, value in robot
+  log '{key} is {value}'
+```
+
+## Functions
+
+```koto
+half = |x| x / 2
+
+greet = |who, how|
+  text = '{how}, {who}!'
+  text                            # the last line is what it gives
+
+half 10                           # 5
+greet 'Moss', 'Hello'             # brackets are not needed
+size(things) + 1                  # but they help inside a longer sum
+```
+
+## A script of a node
+
+```koto scripts/door.koto
+wait = 3                          # seconds
+
+export on_pressed = |me, msg|
+  if msg.action == 'open'
+    if me.get 'locked'
+      refuse 'It is locked'
+    me.play 'open'
+    me.after wait, 'close'
+
+export on_close = |me, msg|
+  me.play 'open', {speed: -1}
+```
+
+- `export` lets the engine find the function. `on_close` is called for the message `close`.
+- `me` is the node, and `me.get` and `me.set` read and change its properties.
+- `msg.from` is who sent it. What else is in the message comes by name, such as `msg.action`.
+
+## Traps
+
+- **Define before you use.** A function sees only names that are defined above it in the file.
+- **Keep nothing in the script.** What a script holds outside its functions can't change once the app is loaded. What must last goes into a property of a node.
+- **Brackets in chains.** `a.b c, 'd'` followed by a line that begins with `.keep` calls `keep` on the text. Write `a.b(c, 'd')` when something follows.
+- **`refuse` takes everything back.** All that this message did is undone, and the sender gets `on_refused` with the reason.
+- **No files, no network, no clock.** `io` and `os` are not there. Read tables with `files.read` while loading, and use `chance.roll()` for chance.
+
+!open https://koto.dev/docs/0.16/ | The whole language, at koto.dev
+!go messages | All that scripts can call
+'''

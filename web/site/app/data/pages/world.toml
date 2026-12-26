@@ -1,0 +1,81 @@
+title = "World"
+lead = "Cells and blocks: land, ships, and all that can be dug or built."
+about = "Land, ships and all that can be dug"
+spirit = "sammal"
+icon = "world"
+text = '''
+A node with `cells` holds blocks. Sammal, the spirit of moss, grows over them.
+
+```koto In the script of a node with cells
+me.fill {box: (16, 1, 16), at: (0, 0, 0)}, 'grass'
+me.dig {ball: 1.5, at: (2, 0.5, 3)}
+me.put (2, 1, 2), 'lamp', {lit: true}
+block = me.block (2, 1, 2)       # block.is is 'lamp', and block.lit is true
+```
+
+Kinds of blocks, their sizes and states, and the rules between them have a page of their own.
+
+!go blocks | Blocks and rules
+
+## Files
+
+| File | What it is |
+|---|---|
+| `data/materials.toml, data/materials/*` | Colour, pattern, spread of its shades, whether it glows, weight and grip, and its rule for details. An unknown key is a fault. Whether a block is solid is said in data/blocks. |
+| `data/blocks.toml, data/blocks/*` | The kinds of blocks: id, size, material or model, states and tags |
+| `rules/*.toml` | When a block becomes another |
+
+## Properties
+
+| Property | What it is |
+|---|---|
+| `cells.size` | Metres of the finest cell |
+| `cells.solid` | Does it stop bodies |
+| `cells.rules` | The rule files that hold in this node, and rules of scripts by their own names |
+| `path.points, path.closed, path.width` | A line in the world, such as a road: places from its node, whether it comes back to the first, and how wide it is |
+| `terrain.seed` | From the module `terrain`: a land under the node, 4,194 km wide, with the sea at height 0. It needs a `cells.size` of 0.125, 0.25, 0.5 or 1. |
+| `terrain.at` | Which place of the land is at the node: two numbers, in metres |
+| `terrain.hills, terrain.mountains, terrain.rivers, terrain.trees, terrain.bushes …` | The sliders of the demo, by the same names. They can't change while the app runs. |
+
+## What scripts can call
+
+| Call | What it is |
+|---|---|
+| `me.fill shape, block, state` | Put blocks, or cells of a material, where their middle is in the shape: `{box: (4, 1, 4), at}` or `{ball: 2, at}` |
+| `me.dig shape` | Take them away, and get how many of each |
+| `me.paint shape, block, state` | Change only what is there |
+| `me.paste model, at, {turn, material, accent}` | A model as cells of its materials, with its 0 at that place, turned by 0, 90, 180 or 270 degrees. Gives how many cells. A cell is filled if at least half of it is. |
+| `me.cell at` | The material there, of a block or of the land, `water`, or null |
+| `me.put at, block, state` | Put a block in the cell that holds a place, `empty` for none |
+| `me.block at` | The block there: its id as `is`, and its states |
+| `blocks.of tag` | The ids of all blocks with a tag |
+| `blocks.rule name, values` | A rule made by a script, with the same keys as in a file. Only while loading. |
+| `space.ray start, along, far, {without}` | The first body in the way, or null: node, place, far, face (the way its surface looks) and block |
+| `space.near at, metres` | Nodes with a model or a body near a place, the nearest first |
+| `path.nearest at` | The place nearest to it on any line: node, place, ahead, along, beside (to the right), far, length and width |
+| `path.at node, metres` | The same, so far along a line |
+
+## Messages from the engine
+
+| Message | What it is |
+|---|---|
+| `on_<what>` | at, block, rule: what a rule `tells` when it has changed a block |
+
+## What you can rely on
+
+- The big world is one node with cells. A ship can be another, with a grid of its own that moves and turns.
+- Bodies stand on cells as they are after a change, from the next step on.
+- A script gives whole shapes, never single cells in a loop.
+- Scripts name materials by id. Their numbers inside the octree belong to the engine.
+- On land, `sand`, `stone`, `dirt` and its other materials can be used without a file. A material of the app with the same name comes first.
+- A save keeps what was changed about the land, and not the land. Each machine makes that from the seed.
+- Rules see untouched ground as something that is there, but they never change it.
+
+## Looking along a ray
+
+```koto In any script
+met = space.ray me.place(), me.ahead(), 20, {without: me}
+if met != null
+  log '{met.far} metres to {met.block}'
+```
+'''

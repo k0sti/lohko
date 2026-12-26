@@ -1,0 +1,61 @@
+title = "The look of Lohko"
+lead = "A mossy stone in a Finnish forest, and the engine that shows through where it breaks."
+spirit = "sammal"
+text = '''
+!art art/dusk.png | 1280x420
+
+Lohko means block in Finnish. The picture of it is a boulder by a forest pond. On one side it is stone and moss. On the other it opens into a grid of light and bright cubes: the engine inside.
+
+> This look is a proposal that is in use here. It can still change.
+
+## Colours of the forest
+
+These fill the picture.
+
+!colours #84888d Granite, #7fa632 Moss, #2f5a3c Spruce, #b8693a Pine bark, #e2dfd4 Birch, #16211e Pond
+
+## Colours of the engine
+
+These are used only where the engine shows through. Aqua is for grid lines and what has power, and amber for heat and lamps.
+
+!colours #62f0e4 Aqua, #ffb347 Amber
+
+## Nine parts
+
+Each part of the engine has a colour, a shape and a spirit. The shape is always there with the colour, so nobody has to tell colours apart.
+
+!colours #4a7bd0 Package, #e07b2e Nodes, #e3b32b Messages, #3db36b World, #25a8c7 Models, #d9434e Physics, #8a63d2 Input, #db5fa8 Sound, #7c8798 Screen
+
+| Part | Shape | Spirit |
+|---|---|---|
+| **Package** | Square | Vesi, water |
+| **Nodes** | Pentagon | Juuri, root |
+| **Messages** | Diamond | Salama, lightning |
+| **World** | Hexagon | Sammal, moss |
+| **Models** | Octagon | Jää, ice |
+| **Physics** | Arrow | Hiillos, embers |
+| **Input** | Shield | Ametisti, amethyst |
+| **Sound** | Triangle | Kaiku, echo |
+| **Screen** | Circle | Usva, mist |
+
+!art art/spirits.png | 1600x620
+
+## Letters
+
+Headings are in Saira Semi Condensed, texts in Saira, and code in JetBrains Mono. All three are free to use under the Open Font License.
+
+## Words
+
+- Write Lohko, with one capital letter.
+- Short words, and what one can do with a thing before how it is made.
+- Say plainly what has not been tried.
+
+## Style of the worlds
+
+- What is on the grid has hard edges. What is cut or bent is smooth.
+- Each material has four shades and a pattern: plate, grain, rock, brick, weave or plain.
+- Models have few and clear parts, so that one knows them from far away.
+- What has power glows in aqua. What is hot glows in amber.
+
+The pictures of the forest and the spirits were drawn for Lohko with a renderer of their own, and are not scenes of the engine. The worlds under Play and the small models on these pages are drawn by the engine.
+'''

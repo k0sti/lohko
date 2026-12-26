@@ -1,0 +1,70 @@
+title = "Package"
+lead = "What an app is, what it uses, what it may reach, and how it is saved."
+about = "What an app is, and what it uses"
+spirit = "vesi"
+icon = "package"
+text = '''
+A package is the folder of an app, read and checked as a whole. Vesi, the spirit of water, holds it together.
+
+```toml app.toml
+api = 1                          # version of the interface
+id = "home-ship"                 # names the saves; never changes
+name = "Home ship"
+version = "0.3"
+people = [1, 6]                  # at least and at most
+shared = true                    # people on other machines can come in
+rests = true                     # time stands still while nobody is there
+root = "app"                     # nodes/app.toml: all else is below it
+uses = ["atom-models"]           # kits, by their id
+modules = ["terrain"]            # heavy parts of the engine
+
+[asks]                           # what it wants of the person
+read = ["Lists"]                 # folders of their own files
+write = ["Lists"]
+voice = "People hear each other in the world"
+```
+
+Only `api`, `id`, `name` and `version` are needed.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `app.toml` | Name, version, how many people, the root node, kits, modules, whether its world is shared, and what it asks for |
+| `share.toml` | In a kit instead: its id and version |
+| `data/*` | The app's own tables, as TOML or JSON |
+| `tests/*.koto` | Played by the engine without a picture: `lohko-app -- FOLDER --test`. |
+
+## What scripts can call
+
+| Call | What it is |
+|---|---|
+| `files.read path` | A table from `data/`, of the app or a kit. Only while loading. |
+| `docs.read path` | The text of a file of the person's own, as the message `read` with path, text and version. Both are null if it isn't there. |
+| `docs.write path, text, version` | Write it, unless someone else has changed it since that version. The answer is `written` with the new version, or `refused` with why. For a new file the version is null. |
+| `docs.list folder` | What is in it, as the message `listed` with names. Those of folders end with /. |
+| `log text` | Write to the app's log |
+| `save.now()` | Save at once. It also saves by itself. |
+| `asks.has name` | Did the person allow a folder, `voice`, `speech` or `mind`? Not known before the first step: `on_allowed` tells. |
+
+## Messages from the engine
+
+| Message | What it is |
+|---|---|
+| `on_check` | Before the app starts: give a list of faults. Any fault stops it. |
+| `on_read, on_written, on_listed` | The answers to `docs` |
+| `on_allowed` | name, yes: a person changed what the app may use |
+| `on_upgrade` | version: a save of another version was opened, and this was its version |
+
+## What you can rely on
+
+- An app is a folder with `app.toml`. Any folder on the disk works.
+- `uses` names kits by their id. They are looked for beside the app's folder. None, or two with the same id, is a fault.
+- An app has no right to a person's own files. `[asks]` names the folders that it wants to read and write, and the person allows each. It never gets more than the person has.
+- Voices, speech and language models are asked for in `[asks]` too, with a reason that the person reads. An app must work without them.
+- Nothing outside its folder and what was allowed can be reached: no other files, no network. An app never sees a key, a token or an address.
+- Kits are read first. A file of the app with the same name replaces theirs.
+- `api` is one whole number. The engine refuses a number it doesn't know.
+- An unknown key is a fault, so a spelling mistake never passes silently.
+- A save knows the version of the app and its models. If only the models have changed, nodes get their parts anew and the log says so. If the version has, the root also gets `on_upgrade`. It stays with the person, never in the app's folder.
+'''

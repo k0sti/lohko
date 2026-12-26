@@ -1,0 +1,64 @@
+title = "How it works"
+lead = "The whole engine on one page: layers, actors, and what happens in each step."
+text = '''
+All in an app is a tree of nodes with properties. Scripts are actors on those nodes, and send each other messages. The engine offers this, and knows nothing about any kind of game.
+
+## Layers
+
+| Layer | What it is |
+|---|---|
+| **Engine** | Rust. Every app has all of it. |
+| **Heavy modules** | Rust too, such as land and cars. An app names those that it needs. |
+| **Kits** | Shared folders of Koto and settings, for what many apps need |
+| **App** | Your folder: TOML, JSON, Koto, sounds and pictures |
+
+Where does something belong? Go down the list, and stop at the first that fits.
+
+| Question | Answer |
+|---|---|
+| Is it a number, a name, a colour or a list? | A settings file |
+| Does it decide what is allowed, what counts, or what follows? | Koto |
+| Does it run for each cell, touch or sample, or many times a step? | Rust |
+
+## Actors
+
+- A node with a script handles one message at a time, whole or not at all.
+- It changes only its own node and those below it. It may read any node.
+- To change something else, it sends a message.
+- What must happen to two nodes at once is done by an actor above both.
+- Messages are sent only if the message that sent them was handled well.
+
+## One step
+
+60 times a second, always in this order:
+
+1. **Devices** are read once, virtual ones too. Links set their properties.
+2. **Messages** are handled: what happened in the last step, timers, `on_step`, and what these send.
+3. **Blocks** near a change look around them. Then all change at once.
+4. **Movement**: clips play, and motors of joints turn.
+5. **Physics** adds forces and moves everything by 1/60 s.
+6. **What happened**, such as hits, becomes messages for the next step.
+7. **Changes** go out as one list: for picture, sound, save and other people.
+
+When no step, clip, timer or body needs it, the engine sleeps until the next input or message.
+
+## The same everywhere
+
+- Steps always have the same length, and chance is saved with the app.
+- Limits count steps of the script and not time, so a script stops at the same point on every machine.
+- A save has the tree, waiting messages, timers and chance. It goes on exactly from there.
+
+## Units and names
+
+| What | How |
+|---|---|
+| **Lengths, time, weight, force** | Metres, seconds, kilograms, newtons |
+| **Angles** | Degrees. Only the simple movements of models are in radians. |
+| **Directions** | Up is +Y, ahead is −Z, right is +X |
+| **Voxels** | 16 are half a metre. Models and block sizes are given in voxels. |
+| **Ids** | Small letters, digits and hyphens, as `copper-ore` |
+| **Properties** | Component, a dot and a name, as `body.friction` |
+| **Files** | TOML for what people write, JSON for large tables. UTF-8. |
+
+!go package | The nine parts, one by one
+'''

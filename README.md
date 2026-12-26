@@ -181,6 +181,12 @@ nothing takes the sound of the speakers out of the microphone, so use headphones
 Another page can open an app in a frame, as Kota could for a space with app.toml: `web/space.js`
 gives it the files, and `just build-space` collects what is needed.
 
+The pages of lohko.app are an app too, `web/site/app`, with a text for each page in `data/pages/`.
+`just site` shows them, and `just build-site` collects them for a web server in `dist/site`, with
+each page also as plain text at its own address. `web/site/page.js` gives the app its address, the
+size of the window and the clipboard. `just test-site` tests them. `just deploy-site` builds them
+and puts them on lohko.app.
+
 An app brings its own tests in `tests/*.koto`, and `just open FOLDER --test` plays them. Real apps
 and the kits that they share are in the space ATOM, in `Apps/`: home ship is one of them, and it
 has the rules of the game in `lohko-apps` without its Rust. Drift is another, with cars. `just test-apps` plays the tests of all

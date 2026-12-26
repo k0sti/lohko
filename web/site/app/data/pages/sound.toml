@@ -1,0 +1,86 @@
+title = "Sound"
+lead = "Sounds and music, in the world and out of it."
+about = "Sounds, music, voices and echo"
+spirit = "kaiku"
+icon = "sound"
+text = '''
+A sound is a node, so it comes from where the node is. Kaiku, the spirit of echo, brings it to your ears.
+
+```toml In a file of nodes/
+[child.stream]
+node.place = [4, 0, -6]
+sound.file = "sounds/water.ogg"
+sound.repeat = true
+sound.near = 2                   # metres: full loudness
+sound.far = 30                   # and silence
+sound.group = "effects"
+```
+
+```toml sounds/groups.toml
+[music]
+volume = 0.4
+
+[effects]
+volume = 1.0
+
+[below-deck]
+in = "effects"                   # a group can be in another
+lowpass = 900                    # hertz
+echo = 0.3
+```
+
+## Files
+
+| File | What it is |
+|---|---|
+| `sounds/*.ogg, *.wav` | Sounds and music |
+| `sounds/groups.toml` | Groups that are mixed together: `volume`, `lowpass` and `highpass` in hertz, `echo`, and `in` another group |
+
+## Properties
+
+| Property | What it is |
+|---|---|
+| `sound.file` | What to play |
+| `sound.playing, sound.repeat` | One that repeats plays from the start, another when `sound.playing` is set |
+| `sound.volume, sound.pitch` | 1 is as recorded |
+| `sound.near, sound.far` | Metres: full loudness, and silence |
+| `sound.cone` | Degrees, if it sounds only ahead |
+| `sound.flat` | No place, as for music |
+| `sound.group` | Which group it is in |
+| `voice.person` | Whose voice comes from here. If left out, the `input.person` above it. |
+| `voice.near, voice.far, voice.cone, voice.group, voice.flat` | As for a sound |
+| `voice.loudness` | 0 to 1: how loud they speak now. It can move a mouth. |
+| `ear.on` | Hears for its part of the screen. Without one, the camera hears. |
+
+## What scripts can call
+
+| Call | What it is |
+|---|---|
+| `me.play_sound file, {volume, pitch}` | Once, from this node, with the settings of its `sound` |
+| `sound.once file, at, {volume, pitch, near, far, group}` | Once, at a place |
+| `sound.fade name, value, seconds` | A setting of a group, such as `music.volume`, slowly |
+| `me.say text, {voice, language}` | Text to speech, from this node |
+| `speech.hear person` | Write down what they say until they stop |
+| `speech.can_say(), speech.can_hear()` | Is it there, and allowed? |
+
+## Messages from the engine
+
+| Message | What it is |
+|---|---|
+| `on_sound_ended` | file |
+| `on_heard, on_unheard` | person, text, language: they stopped speaking. Or nothing could be heard. |
+| `on_said, on_unsaid` | text, or why not |
+
+## What you can rely on
+
+- A sound is where its node is. Hung on a part of a model, it moves with that part.
+- Loudness, direction and change of pitch by speed follow from the places and speeds of node and ear.
+- With several ears, as on a split screen, each sound is heard by the nearest.
+- Files are Ogg Vorbis or WAV. Long ones are read while they play.
+- When a sound ends follows from the length of its file and its pitch, so `on_sound_ended` comes in the same step on every machine, also without speakers.
+- A voice is a sound like others: it comes from its node, and gets quieter with distance and through the filters of its group. A radio is `voice.flat` in a group with a narrow band.
+
+> In a window, sound works on Linux only so far. In browsers it works after the first click, as browsers want it.
+
+Voices and speech need the modules `voice` and `speech`, and the person's yes. See Modules.
+'''

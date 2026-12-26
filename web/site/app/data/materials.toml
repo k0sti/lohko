@@ -1,0 +1,9 @@
+# For the live models in the pages.
+granite = { colour = "#84888d", pattern = "rock", spread = 0.16 }
+moss = { colour = "#7fa632", pattern = "rock", spread = 0.14 }
+birch = { colour = "#e2dfd4", pattern = "grain", spread = 0.08 }
+wood = { colour = "#b8693a", pattern = "grain", spread = 0.12 }
+steel = { colour = "#84888d", pattern = "plate", spread = 0.06 }
+aqua = { colour = "#62f0e4", glows = true }
+amber = { colour = "#ffb347", glows = true }
+on = { colour = "#ffd866", glows = true }

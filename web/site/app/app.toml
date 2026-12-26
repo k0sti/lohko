@@ -1,0 +1,9 @@
+# The pages of lohko.app. They are an app of Lohko like any other: `lohko-player -- web/site/app` opens them too.
+api = 1
+id = "lohko-pages"
+name = "Lohko"
+version = "1"
+
+[asks]                           # the page around it: its address, size and clipboard. See ../page.js
+read = ["Page"]
+write = ["Page"]

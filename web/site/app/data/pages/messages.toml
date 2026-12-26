@@ -1,0 +1,76 @@
+title = "Messages"
+lead = "Scripts as actors that send each other messages."
+about = "Scripts that send each other messages"
+spirit = "salama"
+icon = "messages"
+text = '''
+A node with a script is an **actor**. It gets messages one at a time and answers by changing itself, or by sending more. Salama, the spirit of lightning, carries them.
+
+```koto scripts/robot.koto
+export on_pressed = |me, msg|
+  match msg.action
+    'sail' then me.root().send 'sail', {place: 'saltflat'}
+    'unload' then me.root().send 'unload', {item: 'iron', count: 2}
+
+# A message that this one sent was refused, and nothing of it happened.
+export on_refused = |me, msg|
+  me.set 'note', msg.why
+```
+
+## Files
+
+| File | What it is |
+|---|---|
+| `scripts/*.koto` | One script for each kind of actor. `import` brings in others, also those of kits. |
+
+## Properties
+
+| Property | What it is |
+|---|---|
+| `script.file` | The script that makes the node an actor |
+| `script.step` | How many times a second `on_step` is sent. 0 is never. |
+| `script.limit` | Most steps for one message |
+
+## What scripts can call
+
+| Call | What it is |
+|---|---|
+| `node.send what, values` | Put a message in the queue |
+| `me.after seconds, what, values` | The same, later. Saved with the app. |
+| `me.cancel what` | Takes back what this actor has sent to the node with `after`, unless it is already due |
+| `refuse text` | Stop, take back all that this message did, and tell the sender why |
+| `chance.roll()` | 0 to 1, the same after loading and on every machine |
+| `chance.pick list` | One of them |
+| `people.here()` | Those in the world: `person`, `name`, `host` (at the machine that runs the app) and `away` (the connection is gone, and they may come back) |
+| `mind.ask text, {about, may, keep}` | Ask a language model. `may` names the messages that it can send back, and `keep` a talk that goes on. |
+| `mind.can_ask()` | Is there one, and is it allowed? |
+
+## Messages from the engine
+
+| Message | What it is |
+|---|---|
+| `on_<what>` | me, msg: any message. `msg.from` is who sent it. |
+| `on_start` | To the root: the first time, when there is no save |
+| `on_join, on_leave` | To the root: person, name |
+| `on_answered, on_unanswered` | text and tokens, or why: from a language model |
+| `on_step` | seconds |
+| `on_refused` | of, why: a message that this one sent was refused |
+
+## What you can rely on
+
+- An actor handles one message at a time, whole or not at all. No script runs in the middle of another.
+- The order is fixed: first come, first served. Messages sent by one actor arrive in the order they were sent.
+- Messages are sent only if the one that sent them was handled well.
+- Everyone may read any node. An actor changes only its own node and those below it. To change another, it sends a message.
+- What must happen to two nodes at once, such as handing over an item, is done by an actor above both.
+- Messages sent while one is handled come in the same step, up to 8 after each other. The rest go on in the next step.
+- A fault in a script takes back its message like a refusal, and is written to the log with file and line.
+- An actor that has not handled its last `step` gets no other until it has.
+- What must last is in properties. What a script holds outside its handlers can be read, but not changed, once the app is loaded.
+
+## Why messages, and not calls
+
+With calls and signals, one thing sets off another midway, and mistakes of order are common. Here nothing runs in the middle of anything else. That makes it easy to save, replay and share a world. The price is that an answer comes later, as another message.
+
+> Asking a language model needs the module `mind`, a reason in `[asks]`, and the person's yes. See Modules.
+'''

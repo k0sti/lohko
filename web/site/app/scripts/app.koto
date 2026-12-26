@@ -1,0 +1,282 @@
+import draw
+import read
+
+site = read.all()
+column = 760                     # points, at most: longer lines are hard to read
+side = 262
+high = 60
+
+narrow = |me| me.get('wide') < 860
+
+find_page = |id| if site.pages.contains_key(id) then site.pages.get(id) else site.home
+
+# The icon and name of a part of the engine, and its spirit, are named by the page.
+icon = |page| if page.icon == null then null else 'icons/{page.icon}.png'
+
+bar = |me|
+  to = me.find 'bar'
+  for old in to.down()
+    old.remove()
+  home = to.make 'link', {to: 'home', 'box.colour': 'dark', 'box.pad': 4, 'box.gap': 12}
+  draw.picture home, 'art/mark.png', 32, 32
+  draw.picture home, 'art/wordmark.png', 118, 22
+  if narrow me
+    to.make 'group', {'box.size': (me.get('wide') - 20 - 170 - 100, 1)}
+    draw.act to, 'menu', '', (if me.get('menu') then 'Close' else 'Pages'), 'panel'
+  else
+    to.make 'group', {'box.size': (30, 1)}
+    for item in site.home.bar
+      on = me.get('page') == item.to
+      draw.go to, item.to, item.title, if on then 'spruce' else 'dark'
+
+# How far the list of pages is scrolled: as before, if the page is in sight there.
+list_at = |me, before|
+  y = 60                         # points, as the pieces of the list are high
+  for group in site.groups
+    y += 38
+    for id in group.pages
+      if id == me.get 'page'
+        seen = me.get('tall') - high
+        return if y > before + 40 and y < before + seen - 80 then before else (y - seen / 2).max(0)
+      y += 40
+  before
+
+list = |me, body, wide, before|
+  all = body.make 'scroll', {name: 'side', 'box.size': (wide, me.get('tall') - high), 'box.pad': 14, 'box.gap': 2, 'scroll.at': list_at(me, before)}
+  all.make 'search', {name: 'search', 'box.size': (wide - 40, 0), 'text.size': 15}
+  for group in site.groups
+    draw.space all, 10
+    draw.text all, group.name, 14, 'moss'
+    for id in group.pages
+      page = site.pages.get id
+      on = me.get('page') == id
+      link = all.make 'link', {to: id, 'box.colour': (if on then 'spruce' else 'pond'), 'box.pad': 7}
+      if page.icon != null
+        draw.picture link, (icon page), 20, 20
+      draw.text link, page.short, 15, if on then 'shell' else 'leaf'
+
+# What the page is called, and who of the spirits lives there.
+head = |to, page, wide|
+  draw.space to, 12
+  draw.text to, page.group, 15, 'moss'
+  if page.spirit == null
+    draw.heading to, page.title, if wide < 560 then 34 else 42
+    draw.text to, page.lead, 20, 'metal'
+  else
+    much = if wide < 560 then 96 else 170
+    row = to.make 'row', {'box.gap': 18}
+    words = row.make 'group', {'box.size': (wide - much - 18, 0), 'box.gap': 10}
+    draw.heading words, page.title, if wide < 560 then 34 else 42
+    draw.text words, page.lead, 20, 'metal'
+    draw.picture row, 'spirits/{page.spirit}.png', much, much
+  draw.space to, 6
+
+ends = |to, page, wide|
+  order = []
+  for group in site.groups
+    order.extend group.pages
+  at = order.position |id| id == page.id
+  draw.space to, 24
+  if at + 1 < size order
+    next = site.pages.get order[at + 1]
+    draw.big to, next.id, (icon next), 'Next: {next.short}', next.lead, wide
+  draw.space to, 50
+
+home = |me, to, wide|
+  own = site.home
+  small = wide < 700
+  hero = to.make 'stack', {'box.size': (wide, if small then wide else wide * 0.45)}
+  draw.picture hero, (if small then 'art/hero-tall.png' else 'art/hero.png'), wide, if small then wide else wide * 0.45
+  inner = (wide - 40).min 1080
+  col = to.make 'group', {'box.size': (inner, 0), 'box.at': 'top', 'box.gap': 16}
+  title = draw.heading col, own.title, if small then 32 else 44
+  draw.text col, own.lead, (if small then 18 else 21), 'metal'
+  draw.space col, 4
+  draw.grid col, own.ways, inner, 300, 14, |row, way, each| draw.big row, way.to, way.icon, way.title, way.about, each
+  draw.space col, 26
+  draw.heading col, own.what, 32
+  draw.grid col, own.facts, inner, 300, 14, |row, fact, each|
+    card = row.make 'card', {'box.size': (each, 0), 'box.at': 'top'}
+    draw.text card, fact.title, 19, 'shell'
+    draw.text card, fact.about, 16, 'metal'
+  draw.space col, 26
+  draw.heading col, own.parts, 32
+  draw.text col, own.parts_about, 17, 'metal'
+  draw.grid col, own.nine, inner, (if small then 150 else 300), 14, |row, id, each|
+    page = site.pages.get id
+    card = row.make 'big', {to: id, 'box.form': 'column', 'box.at': 'top', 'box.size': (each, 0), 'box.pad': 14, 'box.gap': 8, 'box.colour': 'bank'}
+    much = (each - 28).min 190
+    draw.picture card, 'spirits/{page.spirit}.png', much, much
+    line = card.make 'row', {'box.gap': 10}
+    draw.picture line, (icon page), 26, 26
+    draw.text line, page.short, 20, 'shell'
+    draw.text card, page.get('about') or page.lead, 15, 'metal'
+  draw.space col, 26
+  draw.heading col, own.try, 32
+  draw.text col, own.try_about, 17, 'metal'
+  draw.grid col, site.plays, inner, 230, 14, |row, play, each|
+    card = row.make 'card', {'box.size': (each, 0), 'box.at': 'top'}
+    draw.text card, play.title, 19, 'shell'
+    draw.text card, play.about, 15, 'metal'
+    draw.act card, 'play', play.id, 'Play', 'spruce'
+  draw.space col, 26
+  draw.picture col, 'art/print.png', inner, inner * 0.35
+  draw.heading col, own.jam, 32
+  draw.text col, own.jam_about, 17, 'metal'
+  draw.alone draw.go(col, 'jam', 'Read the jam guide', 'spruce')
+  draw.space col, 40
+  draw.text col, own.end, 14, 'metal'
+  draw.space col, 40
+
+main = |me, body, wide|
+  id = me.get 'page'
+  at = me.get('places').get(id) or 0
+  to = body.make 'scroll', {name: 'main', 'box.size': (wide, me.get('tall') - high), 'box.gap': 14, 'scroll.at': at}
+  if id == 'home'
+    home me, to, wide - 10
+    return
+  if id == 'search'
+    page = {id: '', title: 'Search', lead: '', group: 'All pages', spirit: null, icon: null, pieces: []}
+  else
+    page = find_page id
+  inner = (wide - 44).min column
+  col = to.make 'group', {name: 'column', 'box.size': (inner, 0), 'box.at': 'top', 'box.gap': 12}
+  head col, page, inner
+  if id == 'search'
+    return
+  for piece in page.pieces
+    draw.piece col, piece, inner
+  ends col, page, inner
+
+# Draws all of it anew. A page is a few hundred nodes, so that is quick.
+all = |me|
+  bar me
+  body = me.find 'body'
+  old = me.find 'side'
+  before = if old then old.get('scroll.at') else 0
+  for old in body.down()
+    old.remove()
+  wide = me.get 'wide'
+  if narrow me
+    if me.get 'menu'
+      list me, body, wide, before
+    else
+      main me, body, wide
+  else if me.get('page') == 'home'
+    main me, body, wide
+  else
+    list me, body, side, before
+    main me, body, wide - side - 8
+
+keep_place = |me|
+  old = me.find 'main'
+  if old
+    places = {}
+    for name, at in me.get 'places'
+      places.insert name, at
+    places.insert me.get('page'), old.get('scroll.at')
+    me.set 'places', places
+
+# Goes to a page. `back` if the page around it already knows.
+go = |me, id, back|
+  if id != 'home' and not site.pages.contains_key(id)
+    id = 'home'
+  keep_place me
+  if not back
+    places = {}
+    for name, at in me.get 'places'
+      if name != id
+        places.insert name, at
+    me.set 'places', places
+  me.set 'page', id
+  me.set 'menu', false
+  all me
+  if not back and asks.has 'Page'
+    docs.write 'Page/at', id, null
+
+export on_start = |me, msg|
+  me.set 'places', {}
+  me.set 'page', 'home'
+  all me
+
+export on_join = |me, msg| me.set 'input.person', msg.person
+
+export on_go = |me, msg| go me, msg.node.get('to'), false
+
+export on_act = |me, msg|
+  what, value = msg.node.get('what'), msg.node.get('value')
+  if what == 'menu'
+    keep_place me
+    me.set 'menu', not me.get('menu')
+    all me
+  else if asks.has 'Page'
+    docs.write 'Page/{what}', value, null
+    if what == 'copy'
+      msg.node.down()[0].set 'text.text', 'Copied'
+
+# The page around tells its size and address, and again whenever they change.
+export on_allowed = |me, msg|
+  if msg.yes
+    docs.read 'Page/now'
+
+export on_read = |me, msg|
+  if msg.text == null
+    return
+  told = msg.text.lines().to_list()
+  wide, tall = told[1].to_number(), told[2].to_number()
+  if wide != me.get('wide') or tall != me.get('tall')
+    keep_place me
+    me.set 'wide', wide
+    me.set 'tall', tall
+    if told[0] == me.get('page')
+      all me
+  if told[0] != me.get('page')
+    go me, told[0], true
+  docs.read 'Page/next'
+
+export on_written = |me, msg| null
+export on_refused = |me, msg| log '{msg.of}: {msg.why}'
+
+# All parts that have every word, and the page of each.
+export on_wrote = |me, msg|
+  old = me.find 'main'
+  text = msg.text.trim().to_lowercase()
+  if (size text) < 2
+    return
+  if me.get('page') != 'search'
+    keep_place me
+    me.set 'page', 'search'
+  if old
+    old.remove()
+  wide = me.get('wide') - (if narrow(me) then 0 else side + 8)
+  if narrow(me) and me.get('menu')
+    # The field stays, and what is found comes in the place of the list.
+    for i, node in me.find('side').down().enumerate()
+      if i > 0
+        node.remove()
+    col = me.find 'side'
+    inner = wide - 48
+  else
+    main me, me.find('body'), wide
+    col = me.find 'column'
+    inner = (wide - 44).min column
+  every = text.split(' ').to_list()
+  count = 0
+  for group in site.groups
+    for id in group.pages
+      page = site.pages.get id
+      for part in page.parts
+        if count < 24 and every.all(|word| part.words.contains(word))
+          count += 1
+          draw.big col, id, (icon page), part.title, page.title, inner
+  if count == 0
+    draw.text col, 'Nothing has “{msg.text}” in it.', 18, 'metal'
+
+export on_pressed = |me, msg|
+  main = me.find 'main'
+  if main
+    far = me.get('tall') - high - 80
+    match msg.action
+      'down' then main.set 'scroll.at', main.get('scroll.at') + far
+      'up' then main.set 'scroll.at', (main.get('scroll.at') - far).max(0)
+      'top' then main.set 'scroll.at', 0

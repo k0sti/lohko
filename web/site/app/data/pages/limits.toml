@@ -1,0 +1,74 @@
+title = "Limits and safety"
+lead = "How much fits in an app, how fast it goes, and what a script can never do."
+text = '''
+## What an app can't do
+
+An app's folder can come from anyone, so its scripts are not trusted.
+
+- There are no other files, no network and no clock. `io` and `os` are taken out of Koto.
+- `import` finds only scripts of the app and its kits.
+- An app reaches a person's own files only in the folders that `[asks]` names, and only when the person says yes. They can take it back.
+- An app never sees a key, a token or an address.
+- A script without end is stopped, and what its message did is taken back.
+- No actor can change the functions of another.
+
+## Scripts
+
+| Limit | Most |
+|---|---|
+| One message | 20,000 steps, or what `script.limit` says |
+| All scripts in 1/60 s | 100,000 steps. What is left waits for the next step. |
+| Loading, without models | 50 million steps |
+| One model, when first built | 200 million steps |
+| Functions waiting for each other | 1,000 |
+| Messages after each other in one step | 8. The rest go on in the next step. |
+
+## The world
+
+| Limit | Most |
+|---|---|
+| Nodes, and messages that wait | 100,000 of each |
+| Nodes below each other | 64 |
+| Kinds of blocks, each state counted | 60,000 |
+| Blocks in one shape | 1 million |
+| Cells that rules look at | 20,000 a step |
+| Blocks from their node | 32 km |
+| Models of an app | 512 different ones, up to 256 voxels wide |
+| Clips on one node | 32 |
+| Speed of a body | 400 m/s |
+| Layers of bodies | 31 |
+| Other machines in one world | 256 |
+
+## Picture and sound
+
+| Limit | Most |
+|---|---|
+| Lights that shine on everything | 4. The first two with shadows throw them. |
+| Lamps in one picture | 16, the nearest |
+| Sounds at once | 64 that go on, and 64 that play once |
+| Sides of a picture in `screen/` | 2,048 pixels |
+
+## Files
+
+| Limit | Most |
+|---|---|
+| Text files | 128, of 64 KiB each |
+| All text | 4 MiB |
+| Sounds and pictures | 512 files, 64 MiB in all |
+
+## Measured
+
+Each of these is one measurement on one computer. Yours will differ.
+
+| What | Result |
+|---|---|
+| 1,000 actors, five calls each | 1.5 ms a step |
+| Koto, a loop of additions | 63 million instructions a second |
+| 1,000 crates that fall and lie | 0.7 ms a step |
+| 16,000 blocks that change at once | About 16 ms |
+| A hole of 1.5 m in the land | 4 ms |
+| 64 sounds at once | 0.5 ms for each 10 ms of sound |
+| 1,000 crates in a browser, on a laptop without its own graphics card | 14 ms a picture with a sun, 5.5 ms without shadows |
+
+All but the last were measured outside the browser.
+'''

@@ -1,0 +1,49 @@
+title = "Play together"
+short = "Play together"
+lead = "Let friends into your world from their own machines. They need the engine or a browser, but no copy of your app."
+spirit = "kaiku"
+text = '''
+## 1. Open your app to others
+
+Two lines in `app.toml` do it: how many people fit, and that the world is shared.
+
+```toml In app.toml
+people = [1, 4]                  # at least and at most
+shared = true
+rests = true                     # time stands still while nobody is there
+```
+
+Write your scripts as before. A person is a person, near or far.
+
+## 2. Host it
+
+You run the world and play along:
+
+```sh In a terminal
+cargo run --release --locked -p lohko-player -- my-garden --host 0.0.0.0:7777
+```
+
+It writes an invitation, an address with 20 letters by chance. Send it to your friends with your own machine's address in it. Your firewall must let port 7777 in.
+
+## 3. Come in
+
+```sh In a terminal
+cargo run --release --locked -p lohko-player -- --join "ws://192.168.1.5:7777/#letters" --name Anna
+```
+
+> The connection is not encrypted, so keep to a network that you trust. Playing across the internet has not been tried yet.
+
+## What to think of in your scripts
+
+- Make a node for each person in `on_join`, with `'input.person': msg.person`. Take it away in `on_leave`.
+- A person who loses the connection has 10 seconds to come back as the same person. Until then they are `away` in `people.here()`.
+- `node.for` sends a node only to one person: their menu, or the cards in their hand.
+- Handing something over is done by a script above both, such as the root. Then it happens to both or to neither.
+- What others move is seen a twentieth of a second late, and smoothly.
+
+## Try it alone first
+
+Open two windows on your own machine: one hosts at `127.0.0.1:7777`, and the other joins. Tests can do the same without a picture, with `app.join`.
+
+!go worlds-together | How it works inside
+'''

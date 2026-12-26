@@ -1,0 +1,96 @@
+title = "Screen"
+lead = "Cameras, light, and the 2D tree over the picture."
+about = "Cameras, light, texts and buttons"
+spirit = "usva"
+icon = "screen"
+text = '''
+What people see: the world through cameras, and texts and buttons over it. Usva, the spirit of mist, lets light through. This site is a 2D tree and nothing else.
+
+```toml screen/hud.toml
+[box]
+form = "column"
+at = "top-left"
+gap = 8
+
+[child.charge]
+box.size = [200, 12]
+bind."bar.part" = "ship.charge / ship.capacity"
+
+[child.note]
+text.size = 18
+bind."text.text" = "robot.note"
+```
+
+!go a-screen | Guide: make an app of screens
+
+## Files
+
+| File | What it is |
+|---|---|
+| `screen/*.toml` | 2D nodes, written like all others |
+| `screen/style.json` | Colours and badges, with names of your own |
+
+## Properties
+
+| Property | What it is |
+|---|---|
+| `camera.on` | Is it used. One that belongs to nobody serves all who have none. |
+| `camera.fov, camera.near, camera.far` | Degrees from top to bottom, and the metres that it sees |
+| `camera.fine, camera.voxels` | Metres up to which blocks have all details, 6 if left out, and up to which they have voxels, 64 if left out. Farther off they are flat, which is faster. For 60 degrees: one that sees less sees farther. |
+| `camera.of, camera.part` | Whose it is. If left out, the `input.person` above it. And its part of the screen: left, top, width, height, each 0 to 1. If left out, people at one screen share it evenly. |
+| `light.form` | sun: shines on everything, the way that its node looks. lamp: lights what is near, on all sides. cone: the same, but only the way that its node looks. |
+| `light.colour, light.strength` | #rrggbb, and 1 for a normal day, 0 to 10. Close to a lamp, 1 is as bright as that. |
+| `light.reach, light.cone` | Of lamps: metres after which nothing is left, 10 if left out. And degrees from side to side, 45 if left out. The 16 nearest count. |
+| `light.shadows` | Does a sun throw shadows? Yes if left out. Lamps throw none, and shine through walls. |
+| `sky.colour` | Behind all else, and the colour of fog |
+| `sky.light, sky.strength` | The light from all around: its colour, and 1 for a normal day |
+| `sky.fog` | Metres after which fog hides about two thirds. 0 is none. |
+| `box.form, box.gap, box.pad` | column, row or stack, and the room between and around |
+| `box.at` | Where in the room it has: `top-left`, `middle` and so on |
+| `box.size` | Width and height: 0 as needed, up to 1 a share, more is points |
+| `box.colour, text.colour, bar.colour` | #rrggbb, a category such as `power`, or a colour of the style such as `dark` |
+| `text.text, text.size` | — |
+| `picture.file, picture.badge` | A PNG in `screen/`, or the badge of a category |
+| `view.model, view.material, view.accent` | A live model |
+| `bar.part` | 0 to 1 |
+| `button.sends, button.ready` | The message that choosing it sends: `add` calls `on_add`. And can it be chosen now? |
+| `field.text, field.hint, field.lines` | Text that a person writes. Selecting, copying, pasting and undoing come from the engine. |
+| `list.of, list.kind` | A property with a list, and the kind of node made for each of its items. What an item has becomes properties, and `list.item` is its number. |
+| `scroll.at` | How far it is scrolled |
+| `follow.node` | Stay over a node of the world |
+
+## What scripts can call
+
+| Call | What it is |
+|---|---|
+| `screen.focus node, person` | Moves the focus, for one person or all |
+
+## Messages from the engine
+
+| Message | What it is |
+|---|---|
+| `on_chosen` | node, person |
+| `on_focused` | node, person |
+| `on_wrote, on_confirmed` | node, person, text: a field changed, and Enter was pressed in it |
+| `on_pointed` | person, node (what is there, or null), start and along (a ray from the camera), at (0 to 1 of the view), how: down, move or up. A mouse or finger on the world, to the node with that `input.person`. |
+
+## What you can rely on
+
+- The 2D tree is made of the same nodes. Scripts and `bind` work the same in it.
+- Every button can be reached with a gamepad, keys, mouse and touch, without extra work.
+- What people do goes to the nearest script at the node or above it that has the function.
+- A gamepad goes from the world to the 2D tree and back with `view`, and keys with Tab and Escape. It writes with letters on the screen.
+- While someone writes, their keys are not for the world.
+- Without a world, the 2D tree is the whole app.
+- A picture is drawn only when something in it has changed.
+- Texts and bars follow properties by `bind`. No script runs to draw them.
+
+## Fonts
+
+| In a file | What it does |
+|---|---|
+| `"fonts": {"text": "letters.ttf"}` | In `screen/style.json`: a TrueType file in `screen/`. `text` is for all texts, and other names are your own. |
+| `text.font` | Which of them this text has |
+
+Each text has one font, size and colour. Text can't be selected outside of fields.
+'''

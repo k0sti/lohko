@@ -1,0 +1,128 @@
+title = "Make an app of screens"
+short = "Make an app of screens"
+lead = "Buttons, texts, lists and fields. They go over a world, or are the whole app, as on this site."
+spirit = "usva"
+text = '''
+The 2D tree is made of the same nodes as the world. You write the kinds in `screen/`, and the engine takes care of mouse, touch, keys and gamepad. This app is a shopping list.
+
+```toml app.toml
+api = 1
+id = "my-list"
+name = "My list"
+version = "1"
+```
+
+## 1. The screen
+
+```toml screen/app.toml
+[script]
+file = "scripts/app.koto"
+
+[properties]
+things = []
+left = 0
+
+[box]
+form = "column"
+at = "middle"
+gap = 12
+pad = 24
+colour = "frame"
+
+[child.title.text]
+text = "Shopping"
+size = 30
+
+[child.new.box]
+form = "row"
+gap = 8
+[child.new.child.field.field]
+hint = "Milk, for example"
+[child.new.child.add]
+button.sends = "add"
+text.text = "Add"
+box.colour = "dark"
+
+[child.scroll.scroll]
+[child.scroll.child.list.list]
+of = "things"                    # a node for each of these
+kind = "thing"
+
+[child.count]
+bind."text.text" = "left"
+```
+
+- `box` tells how a node lays out what is in it: a column, a row, or a stack.
+- A width or height of up to 1 is a share of the room, more is points, and 0 is as much as it needs.
+- `list` makes a node for each thing in a list, and takes it away when the thing goes.
+- `bind` lets a property follow a sum of others. No script runs for it.
+
+```toml screen/thing.toml
+[button]
+sends = "turn"
+
+[properties]
+title = ""
+done = false
+
+[child.mark]
+box.size = [14, 14]
+box.colour = "off"
+[child.mark.child.in]
+box.colour = "on"
+bind."node.shown" = "done"
+
+[child.title]
+bind."text.text" = "title"
+```
+
+## 2. The script
+
+```koto scripts/app.koto
+count = |me|
+  open = me.get('things').keep |thing| not thing.done
+  me.set 'left', open.count()
+
+add = |me, title|
+  if title == ''
+    refuse 'Write something first'
+  things = me.get('things').to_list()
+  things.push {title: title, done: false}
+  me.set 'things', things
+  me.find('field').set 'field.text', ''
+  count me
+
+export on_add = |me, msg| add me, me.find('field').get('field.text')
+
+export on_confirmed = |me, msg| add me, msg.text
+
+export on_turn = |me, msg|
+  things = me.get('things').to_list()
+  i = msg.node.get('list.item')
+  thing = things[i]
+  things[i] = {title: thing.title, done: not thing.done}
+  me.set 'things', things
+  count me
+```
+
+A button sends the message in `button.sends` to the nearest script that has a function for it. `on_confirmed` comes when someone presses Enter in a field.
+
+## 3. Colours and letters
+
+`screen/style.json` gives names to colours, and lets the app bring its own fonts.
+
+```json screen/style.json
+{
+  "neutral": { "shell": "#e9efe6", "frame": "#22332d", "dark": "#16211e" },
+  "live": { "on": "#62f0e4" }
+}
+```
+
+For a font, put a `.ttf` file in `screen/`, and name it in `"fonts": {"text": "my-font.ttf"}`. The font called `text` is for everything, and others are picked with `text.font`.
+
+## Keep it in a file
+
+An app reaches a person's own files only if it asks, and they say yes. `app/tests/apps/checklist` in the engine shows all of it: `[asks]` in `app.toml`, then `docs.read` and `docs.write`.
+
+!go screen | All that a screen can have
+'''

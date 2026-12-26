@@ -1,0 +1,9 @@
+# Opens a page.
+[button]
+sends = "go"
+[properties]
+to = ""
+[box]
+form = "row"
+gap = 10
+colour = "pond"

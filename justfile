@@ -41,6 +41,28 @@ build-space: build-app
 test-apps FOLDER="~/kota/personal/atom/Apps":
     LOHKO_APPS="$(realpath {{FOLDER}})" cargo test --profile quick -p lohko-app --test all apps::
 
+# The pages of lohko.app, an app in web/site/app, on http://127.0.0.1:8080
+site: build-app
+    bun web/site/build.ts --serve
+
+# The same for a web server, in dist/site. Its `_headers` tells what the server must send
+build-site:
+    # Without this machine's paths in it, as everybody can get the file.
+    RUSTFLAGS="--remap-path-prefix=$HOME=" CARGO_TARGET_DIR=target/site cargo build --release --locked -p lohko-app --lib --target wasm32-unknown-unknown
+    wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir target/site/pkg target/site/wasm32-unknown-unknown/release/lohko_app.wasm
+    bun web/site/build.ts --engine target/site/pkg
+
+# Build the pages and put them on https://lohko.app: whatever is in the working tree. HOST is the
+# server, over SSH as root, whose web server shows the folder
+deploy-site HOST="nexus": build-site
+    rsync -rlt --checksum --delay-updates --delete-delay --chmod=D755,F644 --itemize-changes dist/site/ root@{{HOST}}:/var/lib/lohko-www/
+    curl -fsS -o /dev/null -w 'https://lohko.app answers %{http_code}\n' https://lohko.app/
+
+# Test the pages: each one opens, and links, back, copying and examples work in a browser
+test-site: build-app
+    cargo run --release -p lohko-app -- web/site/app --test
+    cd web && bun install --frozen-lockfile && bun site/test.ts
+
 # Build the WebGL2 demo into web/pkg
 build-web:
     cargo build --release -p lohko-demo --lib --target wasm32-unknown-unknown

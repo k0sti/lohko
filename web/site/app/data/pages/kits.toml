@@ -1,0 +1,59 @@
+title = "Kits"
+lead = "Folders of scripts, models and tables that several apps share."
+text = '''
+A kit looks like an app, but has `share.toml` instead of `app.toml`. An app names it in `uses`, and gets everything that is in it.
+
+```toml share.toml
+api = 1
+id = "my-kit"
+name = "My kit"
+version = "1"
+```
+
+```toml In app.toml
+uses = ["my-kit"]
+```
+
+- Kits are looked for beside the app's folder. None or two with the same id is a fault.
+- Kits are read first. A file of the app with the same name replaces theirs.
+- Scripts of a kit come in with `import`, by the name of the file.
+
+## Kits that are there
+
+| Kit | What is in it |
+|---|---|
+| `atom-models` | About 100 models and 69 materials, from a campfire to a radar |
+| `atom-movers` | Things that walk, roll and fly as a person wishes |
+| `atom-cameras` | Cameras that follow, turn and stay out of walls |
+| `atom-cars` | A car to drive, and help for who drives it. Needs the module `cars`. |
+| `atom-tracks` | Roads and race tracks from points, with banks, holes, gates and laps |
+| `atom-crafting` | A tree of materials, recipes and technologies, and its rules |
+| `atom-power` | Parts that touch share power, and how far radio is heard |
+
+Their ids begin with the engine's earlier name. They are shared in jams, and not on this site yet.
+
+## Walk and look with kits
+
+```koto In the script of someone who walks
+import cameras
+import movers
+
+export on_step = |me, msg|
+  how =
+    right: me.action 'right'
+    ahead: me.action 'ahead'
+    jump: me.action('jump') > 0.5
+    yaw: me.get 'look.yaw', 0
+    speed: 4
+    leap: 5
+    grip: 30
+  movers.walk me, msg.seconds, how
+  cameras.follow me, me.find('eye'), {high: 1.6, far: 4}
+
+export on_pointed = |me, msg| cameras.drag me, msg
+```
+
+## When to make one
+
+When two apps need the same thing. Make it general, so that both can use it unchanged, and put the numbers in a file of `data/` that an app can replace.
+'''

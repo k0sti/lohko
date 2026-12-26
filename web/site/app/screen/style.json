@@ -1,0 +1,12 @@
+{
+  "neutral": {
+    "shell": "#e9efe6", "frame": "#22332d", "metal": "#b4c4b9", "dark": "#0f1814",
+    "pond": "#16211e", "bank": "#1b2925", "panel": "#22332d", "line": "#5b7568",
+    "moss": "#7fa632", "spruce": "#2f5a3c", "birch": "#e2dfd4", "granite": "#84888d", "leaf": "#c4d1c0"
+  },
+  "live": { "on": "#62f0e4", "off": "#3a5046", "heat": "#ffb347" },
+  "fonts": {
+    "text": "fonts/saira.ttf", "strong": "fonts/saira-semibold.ttf",
+    "heading": "fonts/saira-semi-condensed-bold.ttf", "code": "fonts/jetbrains-mono.ttf"
+  }
+}

@@ -1,0 +1,10 @@
+# A large button with an icon, a title and a line below it.
+[button]
+sends = "go"
+[properties]
+to = ""
+[box]
+form = "row"
+gap = 16
+pad = 18
+colour = "panel"

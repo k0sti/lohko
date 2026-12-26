@@ -1,0 +1,10 @@
+# A button for one thing: `what` is the message to the root.
+[button]
+sends = "act"
+[properties]
+what = ""
+value = ""
+[box]
+form = "row"
+gap = 10
+colour = "panel"

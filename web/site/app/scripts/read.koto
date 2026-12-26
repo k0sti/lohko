@@ -1,0 +1,101 @@
+# Reads the pages from data/ while the app loads. A page is a table with a title and a text in a
+# small part of Markdown, and becomes a list of pieces: headings, texts, items, code, tables.
+
+# The 2D tree has one font for each text, so marks inside a line go away.
+export plain = |text| text.replace('`', '').replace('**', '').trim().to_string()
+
+cells = |line|
+  line = line.trim()
+  line[1..((size line) - 1)].split(' | ').each(|c| c.trim().to_string()).to_list()
+
+# `!what value | rest`
+mark = |line|
+  at = line.split(' ').next().get()
+  rest = line[(size at)..].trim().to_string()
+  parts = rest.split('|').each(|p| p.trim().to_string()).to_list()
+  {kind: at[1..], value: parts[0], label: if (size parts) > 1 then parts[1] else ''}
+
+export pieces = |text|
+  all = []
+  code = null
+  table = null
+  for line in text.lines()
+    if code != null
+      if line.starts_with '```'
+        code.text = code.lines.intersperse('\n').to_string()
+        all.push code
+        code = null
+      else
+        code.lines.push line.to_string()
+      continue
+    if table != null and not line.starts_with('|')
+      all.push table
+      table = null
+    if line.trim() == ''
+      continue
+    if line.starts_with '```'
+      name = line[3..].split(' ').to_list()
+      code = {kind: 'code', label: name[1..].intersperse(' ').to_string(), lines: []}
+    else if line.starts_with '### '
+      all.push {kind: 'h3', text: plain line[4..]}
+    else if line.starts_with '## '
+      all.push {kind: 'h2', text: plain line[3..]}
+    else if line.starts_with '- '
+      all.push {kind: 'item', mark: '•', text: plain line[2..]}
+    else if line.starts_with '> '
+      all.push {kind: 'note', text: plain line[2..]}
+    else if line.starts_with '|---'
+      table.head = true
+    else if line.starts_with '|'
+      if table == null
+        table = {kind: 'table', head: false, rows: []}
+      table.rows.push cells(line)
+    else if line.starts_with '!'
+      all.push mark(line)
+    else
+      number = line.split('. ').next().get()
+      if (size number) < 3 and number.to_number() != null
+        all.push {kind: 'item', mark: '{number}.', text: plain line[((size number) + 2)..]}
+      else
+        all.push {kind: 'text', text: plain line}
+  if table != null
+    all.push table
+  all
+
+# All text of a piece, to search in.
+words = |piece|
+  match piece.kind
+    'table' then
+      rows = piece.rows.each |row| row.intersperse(' ').to_string()
+      rows.intersperse('\n').to_string()
+    'code' then piece.text
+    _ then piece.get('text') or ''
+
+# {groups: [{name, pages: [id]}], pages: {id: {title, lead, spirit, icon, pieces, words}}}
+export all = ||
+  site = files.read 'data/site.toml'
+  pages = {}
+  for group in site.groups
+    for id in group.pages
+      own = files.read 'data/pages/{id}.toml'
+      list = pieces own.text
+      # Under which heading each text is, for the search.
+      parts = [{title: own.title, words: own.lead.to_lowercase()}]
+      for piece in list
+        if piece.kind == 'h2' or piece.kind == 'h3'
+          parts.push {title: piece.text, words: piece.text.to_lowercase()}
+        else
+          last = parts[(size parts) - 1]
+          last.words = '{last.words}\n{plain(words(piece)).to_lowercase()}'
+      page =
+        id: id
+        title: own.title
+        short: own.get('short') or own.title
+        lead: own.lead
+        group: group.name
+        spirit: own.get 'spirit'
+        icon: own.get 'icon'
+        pieces: list
+        parts: parts
+      pages.insert id, page
+  {groups: site.groups, pages: pages, home: site.home, plays: site.plays}
