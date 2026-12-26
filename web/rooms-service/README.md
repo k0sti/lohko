@@ -20,7 +20,11 @@ hosts in this one unit. Stop the unit to end all rooms.
   charged to the same memory budget. No persistent saves. The service
   discards application stdout and stderr to keep log storage at zero.
   Systemd still records service lifecycle events under host journal policy.
-- Gateway limits are three rooms and four sockets per room including
+- Both profiles require a host supporting `--max-people`. The gateway passes
+  the optional integer `maxPeople` setting or the profile default. Choose a
+  value at least as large as the game minimum. The game maximum still applies.
+- The default `small` profile accepts `maxPeople` from 1 to 4, default 4.
+  It allows three rooms and four sockets per room including
   pending admissions. The aggregate game payload budget is 250,000 bytes
   each way per rolling second, including joins. It excludes static assets,
   HTTP, WebSocket framing and TCP/TLS overhead. The unit does not shape
@@ -29,9 +33,10 @@ hosts in this one unit. Stop the unit to end all rooms.
 ## Optional single world
 
 For the single-world pilot, set `"profile": "world64"` in the gateway
-configuration and use a host with `--max-people` support. The gateway passes
-`--max-people 64`. Each connection may seat eight people, including those
-using controllers. The game manifest can lower the room maximum.
+configuration. This profile accepts `maxPeople` from 1 to 64, default 64.
+One room may have up to eight connections, each with up to eight people
+including those using controllers. Disconnected seats count toward the
+limit while reserved for reconnection.
 
 Use `world64.conf` only for this profile, as the unit drop-in
 `lohko-rooms.service.d/world64.conf`. It sets the combined CPU quota to
