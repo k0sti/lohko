@@ -1,0 +1,128 @@
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { RoomAuth } from "./room-auth";
+
+const origin = "https://play.example";
+const kota = "https://kota.example";
+const key = "a".repeat(64);
+
+function fixture() {
+  const calls: string[] = [];
+  const api = {
+    key, challenge: "", stopped: false, delay: Promise.resolve(),
+    async request(url: string, init: RequestInit) {
+      expect(url.startsWith(kota + "/api/apps/identity/v1/")).toBe(true);
+      expect(init.redirect).toBe("error");
+      const action = url.split("/").pop()!;
+      calls.push(action);
+      if (action === "token") {
+        const {code, code_verifier, redirect_uri} = JSON.parse(String(init.body));
+        expect(code).toBe("approved");
+        expect(redirect_uri).toBe(origin + "/auth/callback");
+        expect(createHash("sha256").update(code_verifier).digest("base64url")).toBe(api.challenge);
+        return Response.json({ token_type: "Bearer", access_token: "private", expires_in: 3600 });
+      }
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer private");
+      if (action === "revoke") return new Response(null, {status: 204});
+      expect(action).toBe("me");
+      await api.delay;
+      if (api.stopped) return new Response(null, {status: 401});
+      return Response.json({ key: api.key, name: "Player", picture: "/pictures/me.png", secret: "private" });
+    },
+  };
+  const auth = new RoomAuth({ origin, kota, request: api.request });
+  async function get(path: string, headers = {}) {
+    return (await auth.handle(new Request(origin + path, { headers })))!;
+  }
+  async function post(path: string, body: unknown, headers: HeadersInit = {origin}) {
+    return (await auth.handle(new Request(origin + "/auth/" + path, {
+      method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),
+    })))!;
+  }
+  async function start(native = false) {
+    const s = await post("start", {native}, native ? {} : {origin});
+    const {url, claim} = await s.json();
+    const params = new URL(url).searchParams;
+    api.challenge = params.get("code_challenge")!;
+    expect(url.includes(claim)).toBe(false);
+    const cookie = s.headers.get("set-cookie")?.split(";")[0];
+    const callback = "/auth/callback?" + new URLSearchParams({state:params.get("state")!,code:"approved",iss:kota});
+    return {callback, claim, cookie};
+  }
+  return { auth, get, post, start, calls, api };
+}
+
+test("web login binds the browser and issuer and never returns a grant to JS", async () => {
+  const {auth, get, post, start, calls, api} = fixture();
+  expect(await auth.account(new Request(origin))).toBeNull();
+  expect((await post("start", {}, {origin:"https://other.example"})).status).toBe(403);
+  const { callback, claim, cookie } = await start();
+  expect((await post("finish", {claim}, {origin,cookie})).status).toBe(202);
+  expect((await get(callback)).status).toBe(403);
+  expect((await get(callback.replace("kota.example","wrong.example"), {cookie})).status).toBe(400);
+  expect((await get(callback, {cookie})).status).toBe(200);
+  expect((await get(callback, {cookie})).status).toBe(403);
+  expect((await post("finish", {claim})).status).toBe(403);
+  expect(calls).toEqual([]);
+  const done = await post("finish", {claim}, {origin,cookie});
+  expect(await done.json()).toEqual({person:{key,name:"Player",picture:kota+"/pictures/me.png"}});
+  expect((await post("finish", {claim}, {origin,cookie})).status).toBe(403);
+  const set = done.headers.getSetCookie()[0];
+  expect(set).toContain("Secure; HttpOnly");
+  const headers = {cookie:set.split(";")[0]};
+  expect(await auth.account(new Request(origin, {headers}))).toBe(key);
+  api.stopped = true;
+  expect(await auth.account(new Request(origin, {headers}))).toBeNull();
+  expect((await get("/auth/me",headers)).status).toBe(401);
+  expect(calls).toEqual(["token","me","me","me"]);
+});
+
+test("native pairing requires browser PIN, pins identity and rejects cookie substitution", async () => {
+  const {auth, get, post, start, api} = fixture();
+  const {callback, claim} = await start(true);
+  const code = /<b>(\d{6})<\/b>/.exec(await (await get(callback)).text())![1];
+  expect((await post("finish", {claim}, {})).status).toBe(403);
+  expect((await post("finish", {claim,code})).status).toBe(403);
+  const {session} = await (await post("finish",{claim,code},{})).json();
+  const request = new Request(origin, {headers:{authorization:"Bearer "+session}});
+  expect(await auth.account(request)).toBe(key);
+  expect((await get("/auth/me",{cookie:"__Host-lohko-session="+session})).status).toBe(401);
+  api.key = "b".repeat(64);
+  expect(await auth.account(request)).toBeNull();
+});
+
+test("logout invalidates pending account reads before revoke", async () => {
+  const {auth, get, post, start, calls, api} = fixture();
+  const {callback, claim, cookie} = await start();
+  await get(callback,{cookie});
+  const done = await post("finish",{claim},{origin,cookie});
+  const headers = {origin,cookie:done.headers.getSetCookie()[0].split(";")[0]};
+  let release!: () => void;
+  api.delay = new Promise<void>(resolve => release = resolve);
+  const pending = auth.account(new Request(origin,{headers}));
+  expect((await post("logout",{},headers)).status).toBe(200);
+  release();
+  expect(await pending).toBeNull();
+  expect(calls).toEqual(["token","me","me","revoke"]);
+});
+
+test("failed pairing attempts consume the claim without ever exchanging a grant", async () => {
+  const { get, post, start, calls } = fixture();
+  const { callback, claim } = await start(true);
+  const code = /<b>(\d{6})<\/b>/.exec(await (await get(callback)).text())![1];
+  for (let i = 0; i < 5; i++) {
+    expect((await post("finish", { claim, code: "invalid" }, {})).status).toBe(403);
+  }
+  expect((await post("finish", { claim, code }, {})).status).toBe(403);
+  expect(calls).toEqual([]);
+});
+
+test("no cached account if Kota cannot be reached", async () => {
+  const { auth, get, post, start, api } = fixture();
+  const { callback, claim, cookie } = await start();
+  await get(callback, { cookie });
+  const result = await post("finish", { claim }, { origin, cookie });
+  const headers = { cookie: result.headers.getSetCookie()[0].split(";")[0] };
+  api.delay = Promise.reject(new Error("offline"));
+  expect(await auth.account(new Request(origin, { headers }))).toBeNull();
+});
