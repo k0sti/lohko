@@ -106,6 +106,8 @@ pub(crate) struct Layout<'a, 'f> {
     pub world: &'a World,
     pub style: &'a Style,
     pub fonts: FontsView<'f>,
+    /// Pixels in a point.
+    pub sharp: f32,
     pub seen: Seen<'a>,
     /// Where a node of the world is on the screen.
     pub at: &'a dyn Fn(Id) -> Option<[f32; 2]>,
@@ -502,7 +504,9 @@ impl<'f> Layout<'_, 'f> {
                 let most = (whole.y - inner.height()).max(0.0);
                 let at = self.seen.scrolls.get(&id).copied();
                 let at = at.unwrap_or_else(|| f64::from(self.number(id, "scroll.at")));
-                let at = (at as f32).clamp(0.0, most);
+                // By whole pixels. Text and boxes are each drawn on the nearest pixel, so by parts of
+                // one they would not move together, and tremble.
+                let at = ((at as f32).clamp(0.0, most) * self.sharp).round() / self.sharp;
                 spot = Some((What::Scroll(most), String::new()));
                 if most > 0.0 {
                     let part = inner.height() / whole.y;
