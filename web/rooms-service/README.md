@@ -1,0 +1,27 @@
+# Studio rooms pilot
+
+This optional system unit is for one manually started instance on Studio
+(NixOS, cgroup v2). It has no boot target. Keep the gateway and all game
+hosts in this one unit. Stop the unit to end all rooms.
+
+- Use a dedicated unprivileged `lohko-rooms` user and group with no login.
+  Stage a trusted, read-only release in `/srv/lohko`, including `web/pkg`,
+  the native host and the game folders. Verify the Bun path in the unit.
+- Use the example at the top of `web/rooms.ts` for `/etc/lohko/rooms.json`.
+  Only the operator should have write access. Give the service read access.
+  Use absolute paths and an approved HTTPS callback. Keep TLS keys at the
+  reverse proxy. Forward WebSocket upgrades to loopback and disable proxy
+  logging of cookies, authorization and query strings.
+- Before a pilot, run `systemd-analyze verify web/rooms-service/lohko-rooms.service`.
+  Check the effective cgroup limits after starting. The CPU allowance is
+  half of one core total. CPU and I/O weights are relative priorities.
+  The memory thresholds are 384 and 512 MiB with no swap and 128 tasks.
+- The only writable scratch directory is a private 64 MiB tmpfs at `/tmp`
+  charged to the same memory budget. No persistent saves. The service
+  discards application stdout and stderr to keep log storage at zero.
+  Systemd still records service lifecycle events under host journal policy.
+- Gateway limits are three rooms and four sockets per room including
+  pending admissions. The aggregate game payload budget is 250,000 bytes
+  each way per rolling second, including joins. It excludes static assets,
+  HTTP, WebSocket framing and TCP/TLS overhead. The unit does not shape
+  network traffic.
