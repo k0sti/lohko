@@ -13,7 +13,6 @@ use koto::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    acts::Listed,
     blocks::{self, Blocks, States},
     cells::Field,
     clips::{self, Playing},
@@ -60,8 +59,6 @@ pub struct App {
     pub(crate) here: Option<BTreeSet<i64>>,
     /// Of a guest: where nodes were drawn when the last packet came.
     pub(crate) slides: BTreeMap<Id, Frame>,
-    /// What lists have made nodes for.
-    pub(crate) listed: Listed,
 }
 
 #[derive(Serialize)]
@@ -165,6 +162,8 @@ impl App {
                 world.fit(id, &mut told).map_err(fault)?;
             }
             world.refit(&mut told).map_err(fault)?;
+            // And its lists other kinds of nodes.
+            world.listed.clear();
             for id in told {
                 world.queue.push_back(from_engine(id, "made", []));
             }
@@ -205,7 +204,6 @@ impl App {
         self.players = new.players;
         self.followers = new.followers;
         self.walls = Walls::default();
-        self.listed = Listed::new();
         self.sums = Sums::default();
     }
 
@@ -243,7 +241,6 @@ impl App {
             physics,
             here: None,
             slides: BTreeMap::new(),
-            listed: Listed::new(),
         };
         allow(LOADING);
         let mut faults = Vec::new();

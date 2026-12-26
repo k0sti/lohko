@@ -375,3 +375,31 @@ export on_all = |me, msg|
         start.elapsed().as_secs_f64() * 10.0
     );
 }
+
+#[test]
+fn lists_leave_their_nodes_alone_after_a_save() {
+    let node = "[properties]\nthings = []\n[child.all.list]\nof = 'things'\nkind = 'thing'\n";
+    let script = "
+export on_start = |me, msg| me.set 'things', [{count: 1}, {count: 1}]
+export on_more = |me, msg| me.find('all').down().first().add 'count', 1
+export on_drop = |me, msg| me.find('all').down().last().remove()
+";
+    let node = format!("{node}[script]\nfile = 'scripts/app.koto'\n");
+    let files = [
+        ("nodes/app.toml", node.as_str()),
+        ("scripts/app.koto", script),
+        ("nodes/thing.toml", "[text]\ntext = 'x'\n"),
+    ];
+    let mut first = App::start(load(&files).unwrap(), 7).unwrap();
+    first.step();
+    send(&mut first, "more");
+    send(&mut first, "drop");
+    let mut second = App::open(load(&files).unwrap(), &first.save()).unwrap();
+    first.step();
+    second.step();
+    let tree = first.tree();
+    let all = tree.down(tree.find(tree.root().unwrap(), "all").unwrap());
+    assert_eq!(all.len(), 1);
+    assert_eq!(tree.get(all[0], "count"), Some(&Value::Int(2)));
+    assert_eq!(first.save(), second.save());
+}

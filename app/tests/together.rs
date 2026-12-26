@@ -6,7 +6,7 @@ use std::{
 };
 
 use lohko_app::{
-    Answer, App, Door, Errand, Guest, Hearing, Line, Package, Seats, Session, Value, Wish,
+    Act, Answer, App, Door, Errand, Guest, Hearing, Line, Package, Seats, Session, Value, Wish,
     open_files, read_link,
 };
 use lohko_sound::{Live, Sound};
@@ -868,4 +868,180 @@ fn broken_blocks_are_the_same_for_guests() {
             }
         }
     }
+}
+
+/// The app of a world, opened again from its save.
+fn again(world: &mut World, name: &str) -> App {
+    let (files, kits) = open_files(&folder(name)).unwrap();
+    let package = Package::load(files, kits).unwrap();
+    App::open(package, &world.app().save()).unwrap_or_else(|f| panic!("{f:?}"))
+}
+
+#[test]
+fn numbers_without_a_value_never_come_into_a_save() {
+    let mut world = plaza();
+    let ann = world.guest("Ann");
+    // Person 1 scrolls the root to a place that is no number.
+    let mut bytes = vec![0u8, 5, 2, 0, 4];
+    bytes.extend(f64::NAN.to_le_bytes());
+    let link = world.guests[ann].link.unwrap();
+    let (host, app) = world.host.as_host().unwrap();
+    host.hear(app, link, &bytes).unwrap();
+    again(&mut world, "plaza");
+
+    let mut world = open("menu", |_| {});
+    let id = {
+        let tree = world.app().tree();
+        tree.find(tree.root().unwrap(), "scroll").unwrap()
+    };
+    for far in [f64::NAN, f64::INFINITY] {
+        world.app().act(1, id, Act::Scrolled(far));
+        world.app().step();
+        again(&mut world, "menu");
+    }
+}
+
+#[test]
+fn nodes_can_change_places_within_a_packet() {
+    let mut world = open("plaza", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        script.push_str(
+            "\n\nexport on_swap = |me, msg|\n  a = me.find 'walker1'\n  b = a.find 'card'\n  b.move_to me\n  a.move_to b\n  b.move_to me\n",
+        );
+    });
+    world.guest("Ann");
+    post(&mut world, "swap");
+    world.same();
+}
+
+#[test]
+fn all_people_of_a_machine_come_back_to_what_is_theirs() {
+    let mut world = plaza();
+    let ann = world.guest("Ann");
+    let pads = ["A", "B"].map(|name| world.guests[ann].session.sit("gamepad", name));
+    world.steps(6);
+    let cards = |world: &World| {
+        let app = world.guests[ann].session.app().unwrap();
+        let tree = app.tree();
+        tree.ids().filter(|id| tree.kind(*id) == "card").count()
+    };
+    assert_eq!(cards(&world), 2);
+    world.cut(ann);
+    world.steps(10);
+    world.connect(ann);
+    world.steps(20);
+    assert_eq!(
+        world.guests[ann].session.person_of(pads[1].unwrap()),
+        Some(2)
+    );
+    assert_eq!(cards(&world), 2);
+}
+
+#[test]
+fn what_is_shown_again_is_where_it_was() {
+    let mut world = open("guide", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        script.push_str("\n\nexport on_hide = |me, msg| me.find('robot').set 'node.for', 1\n");
+        script.push_str("\nexport on_own = |me, msg| me.find('robot').set 'node.for', 2\n");
+        script.push_str("\nexport on_show = |me, msg| me.find('robot').set 'node.for', null\n");
+    });
+    world.host.sit("keys", "Keyboard");
+    world.guest("Aino");
+    world.same();
+    let order = |app: &App| {
+        let tree = app.tree();
+        tree.down(tree.root().unwrap()).to_vec()
+    };
+    for what in ["hide", "show", "own", "show"] {
+        post(&mut world, what);
+        let (mut own, there) = (
+            order(world.app()),
+            order(world.guests[0].session.app().unwrap()),
+        );
+        if what == "hide" {
+            own.retain(|id| there.contains(id));
+        }
+        assert_eq!(there, own, "{what}");
+    }
+}
+
+#[test]
+fn a_sound_of_a_hidden_node_is_heard_by_its_person_only() {
+    // It is gone at once, and still heard.
+    let mut world = open("plaza", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        script.push_str(
+            "\n\nexport on_secret = |me, msg|\n  card = me.find('walker1').find('card')\n  card.play_sound 'sounds/bell.ogg'\n  card.remove()\n",
+        );
+    });
+    let all = [world.guest("Ann"), world.guest("Ben")];
+    let shots = |world: &mut World| {
+        all.map(|at| {
+            let app = world.guests[at].session.app_mut().unwrap();
+            Hearing::default().listen(app, None).shots.len()
+        })
+    };
+    shots(&mut world);
+    post(&mut world, "secret");
+    assert_eq!(shots(&mut world), [1, 0]);
+}
+
+#[test]
+fn a_device_holds_only_so_many_controls() {
+    let mut world = plaza();
+    let ann = world.guest("Ann");
+    let before = world.app().save().len();
+    for step in 0..5 {
+        for key in 0..900 {
+            let key = format!("K{step}x{key}");
+            world.guests[ann].session.feel(1, &key, 1.0);
+        }
+        world.steps(1);
+    }
+    let after = world.app().save().len();
+    assert!(after < before + 10_000, "{before}, then {after}");
+}
+
+#[test]
+fn large_files_come_in_parts() {
+    let (mut app, kits) = open_files(&folder("plaza")).unwrap();
+    // Noise, which can't be packed.
+    let mut chance = 1u64;
+    let noise: Vec<u8> = (0..1_500_000)
+        .map(|_| {
+            chance = chance
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (chance >> 56) as u8
+        })
+        .collect();
+    let mut bell = app.bytes["sounds/bell.ogg"].to_vec();
+    bell.extend(noise);
+    app.bytes.insert("sounds/bell.ogg".into(), bell.into());
+    let package = Package::load(app.clone(), kits.clone()).unwrap_or_else(|f| panic!("{f:?}"));
+    let own = App::start(package, 7).unwrap();
+    let mut world = World {
+        host: Session::host(own, (app, kits), CODE).unwrap(),
+        guests: Vec::new(),
+        links: 0,
+        bytes: 0,
+    };
+    let (host, _) = world.host.as_host().unwrap();
+    assert!(host.came(1));
+    let mut guest = Guest::new(CODE, "Ann", "Ann-0123456789abcdef");
+    guest.connected();
+    let (host, app) = world.host.as_host().unwrap();
+    for bytes in guest.take_out() {
+        host.hear(app, 1, &bytes).unwrap();
+    }
+    let out = host.take_out();
+    assert!(out.len() > 5, "{}", out.len());
+    // A line that breaks within one begins again.
+    guest.hear(&out[0].1).unwrap();
+    guest.connected();
+    for (_, bytes) in out {
+        assert!(bytes.len() <= (256 << 10) + 1);
+        guest.hear(&bytes).unwrap();
+    }
+    assert!(guest.app().is_some());
 }

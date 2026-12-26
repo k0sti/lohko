@@ -17,7 +17,7 @@ use koto::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    acts::Done,
+    acts::{Done, Listed},
     blocks::{Blocks, Plan, Row, Sets, States},
     cells::{Field, MOST_CELLS, Shape, State, TOO_MANY, Work},
     clips::{self, Offset, Playing},
@@ -108,6 +108,9 @@ pub(crate) struct World {
     /// What people have done in the 2D tree since the last step.
     #[serde(default)]
     pub acts: Vec<Done>,
+    /// What lists have made nodes for.
+    #[serde(default)]
+    pub listed: Listed,
     /// Where scripts want the focus in this step, and for whom. For all if nobody is said.
     #[serde(skip)]
     pub focus: Vec<(Id, Option<i64>)>,
