@@ -76,3 +76,17 @@ fn a_broken_file_ends_nothing() {
         }
     }
 }
+
+#[test]
+fn a_long_one_begins_exactly_where_it_is_told() {
+    let all = play(read("long"), 0.0, true, 12.0);
+    for from in [0.1, 3.0, 5.0, 6.0, 8.5, 11.0] {
+        let own = play(read("long"), from, true, 0.3);
+        // The mixer fades it in.
+        let part = &own[8820..17640];
+        let there = &all[(from * 44_100.0) as usize * 2 + 8820..][..part.len()];
+        let far = part.iter().zip(there).map(|(a, b)| (a - b).abs());
+        let far = far.fold(0.0, f32::max);
+        assert!(far < 0.001, "{from}: {far}");
+    }
+}

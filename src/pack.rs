@@ -326,3 +326,26 @@ impl Octree {
         Ok(roots)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Octree, Symmetry};
+
+    #[test]
+    fn placed_nodes_too_deep_in_each_other_are_refused() {
+        let mut pack = b"LOHK\x01\x00\x03".to_vec();
+        // One that is elsewhere, a part of it 31 levels up, and a part of that.
+        pack.push(REMOTE);
+        pack.extend([7; 32]);
+        pack.extend([1, 0, 0, 0, 0, 0, 1, 0, 0]);
+        pack.extend([PLACED, 31, 0]);
+        pack.extend([255; 12]);
+        pack.extend([64, 0]);
+        pack.extend([PLACED, 1, 0]);
+        pack.extend([0; 12]);
+        pack.extend([0x80, 1, 0]);
+        pack.extend([1, 64]);
+        assert_eq!(Octree::new(Symmetry::None).load(&pack).err(), Some(Broken));
+    }
+}

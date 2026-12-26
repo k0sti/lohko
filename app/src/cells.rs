@@ -196,6 +196,8 @@ impl State {
         match self.grid.get(at, level) {
             Some(EMPTY | AIR) => EMPTY,
             Some(number) if blocks.level(number) >= Some(level) => number,
+            // Some of it was dug from the land, and the rest was always empty.
+            None if self.grid.all(at, level, &|n| matches!(n, EMPTY | AIR)) => EMPTY,
             _ => MIXED,
         }
     }
@@ -970,7 +972,7 @@ impl World {
         let number = state.seen(&self.blocks, at, level);
         if number == EMPTY
             && is_land(&self.tree, id)
-            && state.grid.get(at, level) == Some(EMPTY)
+            && state.grid.get(at, level) != Some(AIR)
             && self.is_ground(id, at, level)
         {
             return MIXED;
@@ -1050,12 +1052,16 @@ impl World {
 
     /// Rules must look at what scripts have changed.
     pub fn wake(&mut self) {
+        let mut woken = BTreeSet::new();
         for (id, bounds) in std::mem::take(&mut self.touched) {
             let (plan, blocks) = (self.plan(id), self.blocks.clone());
             if let Some(field) = self.fields.get_mut(&id) {
                 field.wake(&plan, &blocks, bounds);
-                field.sort();
+                woken.insert(id);
             }
+        }
+        for id in woken {
+            self.fields.get_mut(&id).expect("it was there").sort();
         }
     }
 
@@ -1269,7 +1275,14 @@ impl World {
         for id in ids {
             let bounds = self.fields[&id].state.grid.bounds();
             self.follow(id, bounds, None, told)?;
-            self.touched.push((id, bounds));
+            // And what is next to them. All the emptiness between them would be far too much.
+            let touched = &mut self.touched;
+            let grid = &self.fields[&id].state.grid;
+            grid.each(bounds, 0, &mut |at, size, number| {
+                if number != EMPTY {
+                    touched.push((id, [at, at.map(|v| v + (1 << size))]));
+                }
+            });
         }
         self.wake();
         Ok(())

@@ -192,6 +192,9 @@ fn wav(bytes: &[u8]) -> Result<Sound, String> {
     }
 }
 
+/// Most samples that a packet of Vorbis is about.
+const LONGEST: u64 = 8192;
+
 /// Reads a sound from its beginning, at any speed.
 pub(crate) struct Playing {
     pub sound: Arc<Sound>,
@@ -233,14 +236,28 @@ impl Playing {
         self.window.clear();
         self.begins = 0;
         self.ogg = reader(bytes).ok();
-        if frame > 0
-            && let Some(ogg) = &mut self.ogg
-            && ogg.seek_absgp_pg(frame).is_ok()
-        {
-            // The first packet after it tells where one is.
-            _ = ogg.read_dec_packet();
-            self.begins = ogg.get_last_absgp().unwrap_or(frame);
+        let Some(ogg) = self.ogg.as_mut().filter(|_| frame > LONGEST) else {
+            return;
+        };
+        // The first packet after it gives nothing, as it needs the one before.
+        if ogg.seek_absgp_pg(frame - LONGEST).is_ok() {
+            // Only the last packet of a page tells where one is: that counts back from there.
+            while let Ok(Some(packet)) = ogg.read_dec_packet() {
+                take(&packet, self.sound.channels, &mut self.window);
+                if let Some(end) = ogg.get_last_absgp() {
+                    let read = (self.window.len() / self.sound.channels) as u64;
+                    self.begins = end.saturating_sub(read);
+                    if self.begins <= frame {
+                        return;
+                    }
+                    break;
+                }
+            }
         }
+        // It can't be found that way: from the beginning.
+        self.window.clear();
+        self.begins = 0;
+        self.ogg = reader(bytes).ok();
     }
 
     /// The samples at a place, for both sides.

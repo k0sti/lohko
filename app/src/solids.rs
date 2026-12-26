@@ -71,8 +71,14 @@ impl Heft {
         }
     }
 
-    fn at(self, frame: &Frame) -> Self {
+    pub fn at(self, frame: &Frame) -> Self {
         self.moved(matrix(frame), frame.at.into())
+    }
+
+    /// As that frame has it: the opposite of `at`.
+    pub fn from(self, frame: &Frame) -> Self {
+        let back = matrix(frame).transpose();
+        self.moved(back, -(back * DVec3::from(frame.at)))
     }
 
     pub fn and(self, other: Self) -> Self {

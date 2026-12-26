@@ -37,6 +37,8 @@ pub const AXES: [&str; 4] = [
 /// On the glass, drawn by the host.
 pub(crate) const TOUCH: [&str; 4] = ["button", "stick", "stick-x", "stick-y"];
 const MOST_DEVICES: usize = 64;
+/// Controls of one device that are pressed at once.
+const MOST_HELD: usize = 256;
 /// How far a stick lies when nobody touches it.
 const DEAD: f64 = 0.15;
 /// From here on, an action is pressed, and it is let go below the second.
@@ -200,7 +202,7 @@ impl Input {
             let flips = (device.at(&control).abs() >= PRESSED[0]) != (far.abs() >= PRESSED[0]);
             if far == 0.0 {
                 device.held.remove(&control);
-            } else {
+            } else if device.held.len() < MOST_HELD || device.held.contains_key(&control) {
                 device.held.insert(control, far);
             }
             self.changed = true;
