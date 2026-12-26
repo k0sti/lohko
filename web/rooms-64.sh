@@ -1,5 +1,7 @@
 #!/bin/sh
 # From the repository root, sh web/rooms-64.sh [palikka|joulumaa-together]
+# LOHKO_MOVE_SECONDS=12 drives 64 sticks at 10 Hz after admission and reports
+# aggregate received payload bytes and per-client frame counts for each interval.
 # Set LOHKO_ROOM_TEST_ROOT to a prepared checkout with web/pkg. LOHKO_HOST
 # can point to a separate lohko-app built with --max-people support.
 set -eu

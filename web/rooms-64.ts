@@ -30,10 +30,15 @@ const rooms = serveRooms({
 
 const sockets: WebSocket[] = [];
 const seats: number[][] = Array.from({ length: 8 }, () => []);
+const move: ((angle: number) => void)[] = [];
+const packets = seats.map(() => 0);
 const started = performance.now();
+let moving: Timer | undefined;
+const duration = Number(process.env.LOHKO_MOVE_SECONDS ?? 0);
+assert(Number.isInteger(duration) && duration >= 0 && duration <= 30);
 let rx = 0, tx = 0, largest = 0, complete = 0, joinedBytes = 0;
 const result = Promise.withResolvers<void>();
-const deadline = setTimeout(() => result.reject(Error("Admission timeout")), 45000);
+const deadline = setTimeout(() => result.reject(Error("Admission timeout")), 45000 + duration * 1000);
 let settle: Timer | undefined;
 function inspect() {
   const people = seats.flat();
@@ -41,7 +46,27 @@ function inspect() {
   if (!complete) {
     complete = performance.now() - started;
     joinedBytes = rx;
-    settle = setTimeout(() => result.resolve(), 1000);
+    if (!duration) {
+      settle = setTimeout(() => result.resolve(), 1000);
+      return;
+    }
+    const start = performance.now();
+    let last = start, before = rx;
+    packets.fill(0);
+    moving = setInterval(() => {
+      try {
+        const now = performance.now();
+        for (const drive of move) drive((now - start) / 650);
+        if (now - last >= 1000 || now - start >= duration * 1000) {
+          console.log(JSON.stringify({ game, movementMs: Math.round(now - start),
+            intervalMs: Math.round(now - last), received: rx - before, frames: packets }));
+          last = now;
+          before = rx;
+          packets.fill(0);
+        }
+        if (now - start >= duration * 1000) result.resolve();
+      } catch (error) { result.reject(error); }
+    }, 100);
   }
 }
 try {
@@ -70,11 +95,19 @@ try {
         socket.send(packet);
       }
     }
+    move.push(angle => {
+      for (const [j, pad] of pads.entries()) {
+        app.feel(pad, "left-stick-x", Math.sin(angle + i + j));
+        app.feel(pad, "left-stick-y", Math.cos(angle + i + j));
+      }
+      send();
+    });
     socket.onopen = () => {
       try { app.connected(); send(); } catch (error) { result.reject(error); }
     };
     socket.onmessage = ({ data }) => {
       try {
+        packets[i]++;
         rx += data.byteLength;
         largest = Math.max(largest, data.byteLength);
         app.hear(new Uint8Array(data));
@@ -91,6 +124,7 @@ try {
   assert(sockets.every(s => s.readyState === WebSocket.OPEN));
   assert.equal(new Set(seats.flat()).size, 64);
 } finally {
+  clearInterval(moving);
   clearTimeout(deadline);
   clearTimeout(settle);
   console.log(JSON.stringify({ game, unique: new Set(seats.flat()).size,
