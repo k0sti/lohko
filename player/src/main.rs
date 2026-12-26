@@ -63,7 +63,8 @@ Opens an app in a window. --host lets people on other machines come in, as 0.0.0
 and whenever the app asks. --docs is where your own files are, and --allow lets the app use a
 folder there that it asks for, or speech, voice or mind. With what these are done is in --services,
 or else in ~/.config/atom/host.toml. Drag to look around, and turn the wheel to come closer. F11 fills the
-screen, F10 turns the sound off and on, and Escape quits. Tab goes to the first button or field on
+screen, F10 turns the sound off and on, and Escape quits. With voice, F9 turns the
+microphone on and off. It is off at first, and the title of the window tells which. Tab goes to the first button or field on
 the screen, and Escape back from there.";
 
     const RATE: u32 = 48_000;
@@ -459,9 +460,23 @@ the screen, and Escape back from there.";
                 let ways: Vec<String> = action.keys.iter().cloned().chain(pad).collect();
                 println!("  {}: {}", action.hint, ways.join(", "));
             }
-            if let Some(state) = &self.state {
-                state.window.set_title(&package.manifest.name);
+            self.title = package.manifest.name.clone();
+            if self.options.allow.iter().any(|name| name == "voice") {
+                println!("  Let others hear you, or no longer: F9");
             }
+            self.entitle();
+        }
+
+        /// The title always tells whether others hear the person.
+        fn entitle(&self) {
+            let Some(state) = &self.state else { return };
+            let has = self.options.allow.iter().any(|name| name == "voice");
+            let title = match (has, self.crew.speaks()) {
+                (false, _) => self.title.clone(),
+                (true, false) => format!("{} (microphone off, F9)", self.title),
+                (true, true) => format!("{} (MICROPHONE ON, F9)", self.title),
+            };
+            state.window.set_title(&title);
         }
 
         /// The app goes on if that fails.
@@ -516,6 +531,10 @@ the screen, and Escape back from there.";
         fn key(&mut self, key: KeyCode, down: bool, event_loop: &ActiveEventLoop) {
             match key {
                 KeyCode::Escape => event_loop.exit(),
+                KeyCode::F9 if down => {
+                    self.crew.speak(!self.crew.speaks());
+                    self.entitle();
+                }
                 KeyCode::F10 if down => {
                     let mut mixer = lock(&self.mixer);
                     mixer.muted = !mixer.muted;

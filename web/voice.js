@@ -2,8 +2,9 @@
 // person has allowed `voice`.
 import { Room, RoomEvent, Track } from "livekit-client";
 
-/** Goes in, and gives what goes out again. `came` gets the number of a person and their track. */
-export async function enter({ address, token, microphone, came, gone, over }) {
+/** Goes in, and gives what goes out again, and what sends a microphone or no longer does. `came`
+ * gets the number of a person and their track. */
+export async function enter({ address, token, came, gone, over }) {
   const room = new Room();
   room.on(RoomEvent.TrackSubscribed, (track, _, person) => {
     if (track.kind === Track.Kind.Audio) came(Number(person.identity), track.mediaStreamTrack);
@@ -12,10 +13,14 @@ export async function enter({ address, token, microphone, came, gone, over }) {
   room.on(RoomEvent.Disconnected, () => over());
   try {
     await room.connect(address, token);
-    if (microphone) await room.localParticipant.publishTrack(microphone, { name: "voice", source: Track.Source.Microphone });
   } catch (error) {
     await room.disconnect();
     throw error;
   }
-  return () => room.disconnect();
+  const own = room.localParticipant;
+  return {
+    leave: () => room.disconnect(),
+    speak: (track) => own.publishTrack(track, { name: "voice", source: Track.Source.Microphone }),
+    hush: (track) => own.unpublishTrack(track),
+  };
 }
