@@ -81,6 +81,8 @@ export on_pressed = |me, msg|
   match msg.action
     'corners' then me.set 'camera.corners', if me.get('camera.corners') > 0 then 0 else 0.8
     'plain' or 'cartoon' or 'woodcut' then me.set 'camera.style', msg.action
+    'time' then me.root().send 'later'
+    'weather' then me.root().send 'other_weather'
     'walk' then
       me.set 'walks', not me.get('walks')
       if me.get('walks')

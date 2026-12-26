@@ -689,6 +689,8 @@ function paint() {
     const now = performance.now(), awake = app.awake();
     const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
+    const why = picture.trouble();
+    if (why) console.warn(why);
     if (around) wants ||= setTimeout(want, 150);
     if (awake || app.stale() || (moves && !calm.matches)) draw();
   } catch (error) {

@@ -2019,7 +2019,7 @@ fn part(
 }
 
 /// Goes from cell to cell through the blocks of a node, to the first that is solid.
-fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
+pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
     let Some(field) = world.fields.get(&id) else {
         return (None, 0);
     };

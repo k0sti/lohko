@@ -1,5 +1,6 @@
 [script]
 file = "scripts/app.koto"
+step = 30
 
 [cells]
 size = 0.5
@@ -9,12 +10,24 @@ seed = 25
 trees = 1.5
 bushes = 0.7
 
+# The hour that it is, and the weather, each with what it goes to. scripts/app.koto turns the lights.
+[properties]
+hour = 9.5
+goal = 9.5
+kind = "fair"
+
 [child.sun]
 node.turn = [-38, 35, 0]
 light.form = "sun"
 
+[child.moon]
+node.turn = [38, 35, 0]
+light.form = "moon"
+
 [child.sky]
-sky.colour = "#b3c9e0"
+sky.form = "air"
+sky.clouds = 0.4
+sky.wind = [7, 0, 3]
 
 [child.eye]
 script.file = "scripts/eye.koto"

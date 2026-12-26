@@ -441,6 +441,11 @@ the screen, and Escape back from there.";
             let seconds = self.began.elapsed().as_secs_f32() % 3600.0;
             let shot = shot(&state.window, self.look, between, seconds);
             self.moves = self.session.draw(&mut state.picture, &shot);
+            state
+                .picture
+                .trouble()
+                .iter()
+                .for_each(|t| eprintln!("{t}"));
             state.window.pre_present_notify();
             state.surface.swap_buffers(&state.context)?;
             Ok(())
@@ -516,6 +521,11 @@ the screen, and Escape back from there.";
             let shot = shot(&state.window, self.look, 0.0, 0.0);
             state.picture.whole = true;
             self.session.draw(&mut state.picture, &shot);
+            state
+                .picture
+                .trouble()
+                .iter()
+                .for_each(|t| eprintln!("{t}"));
             let (width, height) = (size.width as usize, size.height as usize);
             let mut pixels = vec![0; width * height * 4];
             // SAFETY: the buffer has room for all pixels.
