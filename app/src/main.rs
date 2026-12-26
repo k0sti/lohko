@@ -2,14 +2,14 @@
 
 use std::{path::Path, process::ExitCode};
 
-use atom_app::{App, Fault, Hearing, open_folder, play};
-use atom_sound::Mixer;
+use lohko_app::{App, Fault, Hearing, open_folder, play};
+use lohko_sound::Mixer;
 
 const HELP: &str =
-    "atom-app FOLDER [--join PERSON] [--press ACTION] [--steps COUNT] [--chance NUMBER]
+    "lohko-app FOLDER [--join PERSON] [--press ACTION] [--steps COUNT] [--chance NUMBER]
          [--save FILE] [--from FILE] [--listen FILE] [--docs FOLDER --allow NAME]
-atom-app FOLDER --host ADDRESS [--invitation TEXT] [--save FILE] [--docs FOLDER --allow NAME]
-atom-app FOLDER --test
+lohko-app FOLDER --host ADDRESS [--invitation TEXT] [--save FILE] [--docs FOLDER --allow NAME]
+lohko-app FOLDER --test
 
 Opens an app and does what follows, in that order. Then it writes the tree.
 --press is by the last person who joined, and is let go again a step later.
@@ -69,7 +69,7 @@ fn host(
     chance: u64,
     orders: &[[String; 2]],
 ) -> Result<(), String> {
-    let serve = atom_app::Serve {
+    let serve = lohko_app::Serve {
         folder: Path::new(folder),
         at,
         invitation: code.map(String::as_str),
@@ -100,11 +100,11 @@ fn host(
 
 /// The person's own files, if they let the app have some.
 #[cfg(not(target_arch = "wasm32"))]
-fn docs(app: &mut App, orders: &[[String; 2]]) -> Result<Option<atom_app::Docs>, String> {
+fn docs(app: &mut App, orders: &[[String; 2]]) -> Result<Option<lohko_app::Docs>, String> {
     let all = |key| orders.iter().filter(move |o| o[0] == key).map(|o| &o[1]);
     let names: Vec<&str> = all("--allow").map(String::as_str).collect();
     let folder = all("--docs").next().map(Path::new);
-    atom_app::Docs::for_app(app, folder, &names)
+    lohko_app::Docs::for_app(app, folder, &names)
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -191,7 +191,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     }
     if let Some(file) = find("--listen") {
-        let wav = atom_sound::wav(RATE, &heard);
+        let wav = lohko_sound::wav(RATE, &heard);
         std::fs::write(file, wav).map_err(|e| format!("{file}: {e}"))?;
     }
     for line in app.take_log() {

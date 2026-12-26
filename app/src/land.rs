@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use atom_render::stream::lod_size;
-use atom_terrain::{
+use glam::DVec3;
+use lohko_render::stream::lod_size;
+use lohko_terrain::{
     changes::{Change, Changes},
     landscape::START,
     materials as natural,
@@ -13,7 +14,6 @@ use atom_terrain::{
     terrain::{CHUNK_CELLS, METRE, SEA, SEA_METRES, WORLD_METRES},
     world::Land,
 };
-use glam::DVec3;
 use rapier3d::prelude::{Ray, SharedShape};
 
 use crate::{

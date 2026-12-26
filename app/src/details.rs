@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use atom_models::{
+use lohko_models::{
     Axis,
     detail::{Chances, DEEPEST, Kind, Rule},
 };

@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use atom_render::chunk::MARGIN;
+use lohko_render::chunk::MARGIN;
 
 use super::{
     Random, Species, VARIANTS, hash,

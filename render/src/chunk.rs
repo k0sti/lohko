@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use atom::{Link, Node, Octree};
+use lohko::{Link, Node, Octree};
 
 use crate::{
     contour::{Leaf, Quick, ends, place},

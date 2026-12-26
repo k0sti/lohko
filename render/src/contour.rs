@@ -12,8 +12,8 @@
 
 use std::collections::HashMap;
 
-use atom::{Link, Octree, settle};
 use glam::DVec3;
+use lohko::{Link, Octree, settle};
 
 use crate::mesh::{self, Mesh, Vertex, View, lod_color};
 

@@ -1,6 +1,6 @@
 //! Checks of the models that plants are grown into.
 
-use atom_render::models::Library;
+use lohko_render::models::Library;
 
 use super::Outcome;
 use crate::{

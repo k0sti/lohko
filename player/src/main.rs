@@ -22,14 +22,6 @@ mod native {
         time::{Duration, Instant},
     };
 
-    use atom_app::{
-        AXES, App, BUTTONS, Clip, Door, Fault, Guest, Hearing, Key, Line, Look, Package, Picture,
-        Point, Session, Shot, open_files, read_link, secret, write_save,
-    };
-    use atom_pads::gamepads::Gamepads;
-    use atom_render::draw::Renderer;
-    use atom_services::{Crew, Services, Settings};
-    use atom_sound::Mixer;
     use glow::HasContext;
     use glutin::{
         config::{ConfigTemplateBuilder, GlConfig},
@@ -41,6 +33,14 @@ mod native {
         surface::{GlSurface, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface},
     };
     use glutin_winit::DisplayBuilder;
+    use lohko_app::{
+        AXES, App, BUTTONS, Clip, Door, Fault, Guest, Hearing, Key, Line, Look, Package, Picture,
+        Point, Session, Shot, open_files, read_link, secret, write_save,
+    };
+    use lohko_pads::gamepads::Gamepads;
+    use lohko_render::draw::Renderer;
+    use lohko_services::{Crew, Services, Settings};
+    use lohko_sound::Mixer;
     use winit::{
         application::ApplicationHandler,
         dpi::LogicalSize,
@@ -52,9 +52,9 @@ mod native {
     };
 
     const HELP: &str = "\
-atom-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
+lohko-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
             [--docs FOLDER]
-atom-player --join INVITATION [--name NAME]
+lohko-player --join INVITATION [--name NAME]
             [--allow NAME] [--services FILE]
             [--fullscreen] [--mute] [--screenshot FILE [--after SECONDS]]
 
@@ -62,7 +62,7 @@ Opens an app in a window. --host lets people on other machines come in, as 0.0.0
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
 and whenever the app asks. --docs is where your own files are, and --allow lets the app use a
 folder there that it asks for, or speech, voice or mind. With what these are done is in --services,
-or else in ~/.config/atom/host.toml. Drag to look around, and turn the wheel to come closer. F11 fills the
+or else in ~/.config/lohko/host.toml. Drag to look around, and turn the wheel to come closer. F11 fills the
 screen, F10 turns the sound off and on, and Escape quits. With voice, F9 turns the
 microphone on and off. It is off at first, and the title of the window tells which. Tab goes to the first button or field on
 the screen, and Escape back from there.";
@@ -141,7 +141,7 @@ the screen, and Escape back from there.";
             lines.join("\n")
         };
         let mut way = Way::None;
-        let mut title = "ATOM".to_owned();
+        let mut title = "Lohko".to_owned();
         let services = Services::new(Settings::load(options.services.as_deref())?)?;
         let crew;
         let mut session = if let Some(link) = &options.join {
@@ -184,7 +184,7 @@ the screen, and Escape back from there.";
         let mixer = Arc::new(Mutex::new(mixer));
         if options.screenshot.is_none() {
             let shared = mixer.clone();
-            atom_sound::speak(&title, RATE, move |out| lock(&shared).fill(out));
+            lohko_sound::speak(&title, RATE, move |out| lock(&shared).fill(out));
         }
         let mut shell = Shell {
             title,

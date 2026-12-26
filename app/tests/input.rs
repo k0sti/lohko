@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use atom_app::{App, Fault, Files, Package, Seats};
+use lohko_app::{App, Fault, Files, Package, Seats};
 
 use crate::helpers::get;
 

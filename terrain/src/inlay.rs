@@ -1,7 +1,7 @@
 //! Something that is set into the huge world, such as a road: cells of its own among those
 //! of the terrain, in the same octree, and ground that makes room for it.
 
-use atom::{Link, Octree};
+use lohko::{Link, Octree};
 
 use crate::landscape::Climate;
 

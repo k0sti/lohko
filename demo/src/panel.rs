@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use atom_demo::{
+use egui_glow::EguiGlow;
+use lohko_demo::{
     app::{App, CUBES, MIN_DETAIL, Mode, Settings},
     params::{BANDS, BAR_TOP, Biome, FORMS, Info, Param, Params, TABLE, TRAITS, length},
     scene::Scene,
     testbed::{self, Outcome},
 };
-use egui_glow::EguiGlow;
 use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
 use crate::{

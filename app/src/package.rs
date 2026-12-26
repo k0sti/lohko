@@ -2,14 +2,14 @@
 
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
-use atom_models::{Material, Materials, Pattern, detail::Rule};
-use atom_sound::Sound;
 use holodeck_vehicle::CarParams;
 use koto::{
     prelude::{CompilerSettings, ModuleLoader},
     runtime,
 };
 use koto_lexer::{Lexer, Token};
+use lohko_models::{Material, Materials, Pattern, detail::Rule};
+use lohko_sound::Sound;
 use toml::{
     Spanned,
     de::{DeTable, DeValue},
@@ -501,7 +501,7 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
         return Err(std::mem::take(faults));
     };
     if !table.contains_key("api") && table.contains_key("app") {
-        let text = "is written for Kota's planned `kota:app`. An app of ATOM has `api = 1` first.";
+        let text = "is written for Kota's planned `kota:app`. An app of Lohko has `api = 1` first.";
         return Err(vec![Fault::new(APP, text)]);
     }
     let known = [

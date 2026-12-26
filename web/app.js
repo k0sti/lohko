@@ -18,8 +18,8 @@ let app, picture, actions = [], timer = 0;
 /** The engine. After a crash it can't be used again, and a new one is made. */
 let module, WebApp, made = 0;
 async function engine() {
-  module = await import(`./pkg/atom_app.js?${made++}`);
-  await module.default({ module_or_path: new URL("./pkg/atom_app_bg.wasm", import.meta.url) });
+  module = await import(`./pkg/lohko_app.js?${made++}`);
+  await module.default({ module_or_path: new URL("./pkg/lohko_app_bg.wasm", import.meta.url) });
   WebApp = module.WebApp;
   try {
     picture = new module.WebPicture($("picture"));
@@ -69,7 +69,7 @@ async function start(files, kits, saved) {
   leave();
   stop();
   $("faults").hidden = $("running").hidden = true;
-  document.title = "ATOM apps";
+  document.title = "Lohko apps";
   $("about").textContent = files.folder;
   const sounds = new module.WebSounds();
   for (const { folder, sounds: own } of [files, ...kits]) for (const [path, file] of own) {
@@ -113,7 +113,7 @@ function asks() {
       if (own.has(name)) own.delete(name);
       else if (!window.showDirectoryPicker) return $("log").append(make("code", "This browser can't let a page use a folder. Chrome and Edge can."));
       else try {
-        const folder = await showDirectoryPicker({ id: "atom", mode: writes ? "readwrite" : "read" });
+        const folder = await showDirectoryPicker({ id: "lohko", mode: writes ? "readwrite" : "read" });
         if (app !== here) return;
         own.set(name, folder);
       } catch { return; } // They changed their mind.
@@ -353,7 +353,7 @@ $("speak").onclick = async () => {
 
 async function opened() {
   const about = JSON.parse(app.about());
-  document.title = `${about.name} · ATOM`;
+  document.title = `${about.name} · Lohko`;
   $("about").textContent = `${about.name}, version ${about.version}`;
   actions = about.actions;
   // One with a button on the glass is always there. An axis has keys, a gamepad or the stick.
@@ -801,7 +801,7 @@ let around;
 function framed(booted) {
   document.documentElement.classList.add("inside");
   addEventListener("message", async ({ source, data, ports: [port] }) => {
-    if (source !== parent || data?.t !== "atom" || around) return;
+    if (source !== parent || data?.t !== "lohko" || around) return;
     around = port;
     await booted;
     port.onmessage = async ({ data }) => {

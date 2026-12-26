@@ -1,6 +1,6 @@
-# ATOM — Advanced Terrain Optimized Model
+# Lohko
 
-A recursive octree world model. The `atom` crate at the root has no
+A recursive octree world model. The `lohko` crate at the root has no
 dependencies and holds the octree. `render/` draws octrees, `physics/` lets things fall
 and walk on them; `terrain/` makes huge lands from a seed, with their plants, and scenes live
 in `demo/`. The design is in the
@@ -140,7 +140,7 @@ Three modules reach further, and each needs a reason in `[asks]` and the person'
 says things aloud from a node and listens to one person until they stop, `mind` asks a language
 model, and `voice` lets people hear each other from where they stand. The engine only passes the
 wishes on (`app/src/outside.rs`, `app/src/talk.rs`), and works the same without them.
-`services/` does them, with what whoever runs the app has set in `~/.config/atom/host.toml`:
+`services/` does them, with what whoever runs the app has set in `~/.config/lohko/host.toml`:
 
 ```toml
 most = 300                       # answers in one run, so that nothing gets expensive unseen
@@ -167,7 +167,7 @@ EU, so the key must be of a project there. For one in the US, set `address` in b
 `https://tts-rt.soniox.com/tts` and `wss://stt-rt.soniox.com/transcribe-websocket`.
 
 `just play app/tests/apps/guide --allow speech --allow mind` talks to the guide robot, and
-`atom-host FOLDER 0.0.0.0:7777 --allow voice` (in `services/`) is a host without a window. No app
+`lohko-host FOLDER 0.0.0.0:7777 --allow voice` (in `services/`) is a host without a window. No app
 and no guest ever gets a key: the host makes each guest a token for the room of voices, and the
 page asks its own server. A recording goes to whoever runs the app, and from there to the service
 in `[hear]`. Everyone in the room of voices gets every voice: how far one is heard is worked out by
@@ -175,7 +175,7 @@ each listener, so distance and `node.for` keep nothing secret. Voices need `just
 In a window the microphone is off until F9 turns it on, and the title tells which. The page of one
 world has a button for it. Outside a browser
 nothing takes the sound of the speakers out of the microphone, so use headphones there.
-`just test-talk` tests all of it in a browser, and with ATOM_LIVEKIT also the voices.
+`just test-talk` tests all of it in a browser, and with LOHKO_LIVEKIT also the voices.
 
 Another page can open an app in a frame, as Kota could for a space with app.toml: `web/space.js`
 gives it the files, and `just build-space` collects what is needed.
@@ -333,7 +333,7 @@ sliders: their waves overlap from 8 m to 3 km, so bars cannot tell them apart.
 
 `terrain/src/landscape.rs` gives the height and climate at any point from a seed,
 and `terrain/src/terrain.rs` makes cells of them at any LOD. Waves too short for a
-LOD are left out of it. `terrain/src/world.rs` puts them in one ATOM tree, and
+LOD are left out of it. `terrain/src/world.rs` puts them in one Lohko tree, and
 `render/src/stream.rs` streams it:
 
 - An octree node is a chunk, drawn with the cells five levels below it
@@ -480,7 +480,7 @@ new step or setting of the generator needs its place there.
     just check         # all of these and the apps in a browser, before a merge or a push
     just demo --testbed
 
-One testbed explains ATOM, shows it and checks it. Its fifteen screens are in
+One testbed explains Lohko, shows it and checks it. Its fifteen screens are in
 `demo/src/testbed.rs`: each has a text, pictures and checks, and the native window
 (F2) and the web page (the Testbed button, or `#testbed-3` in the address) have the
 same ones. A new feature gets its text, picture and check there.

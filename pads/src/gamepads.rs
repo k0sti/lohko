@@ -210,7 +210,7 @@ mod linux {
                 .into_iter()
                 .collect();
             let mut builder = VirtualDevice::builder()?
-                .name("ATOM test gamepad")
+                .name("Lohko test gamepad")
                 .input_id(InputId::new(BusType::BUS_USB, vendor, 1, 1))
                 .with_keys(&keys)?;
             for (axis, low, high) in [

@@ -1,4 +1,4 @@
-//! Model files: Koto that draws with the calls of `atom-models`. What was made is kept, so a file
+//! Model files: Koto that draws with the calls of `lohko-models`. What was made is kept, so a file
 //! runs once for each material and accent.
 
 use std::{
@@ -7,14 +7,14 @@ use std::{
     rc::Rc,
 };
 
-use atom_models::{
-    Axis, Hold, Kept, Maker, Mat, Material, Materials, Model, Motion,
-    detail::{Finest, Rule, block},
-};
 use glam::{DVec3, Vec3};
 use koto::{
     prelude::*,
     runtime::{self, Result as Koto, allow, left},
+};
+use lohko_models::{
+    Axis, Hold, Kept, Maker, Mat, Material, Materials, Model, Motion,
+    detail::{Finest, Rule, block},
 };
 
 use crate::{

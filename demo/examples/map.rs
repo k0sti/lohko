@@ -1,6 +1,6 @@
 //! Draws a map of the huge terrain: `map FILE [X Z SPAN]`, in metres.
 
-use atom_demo::{
+use lohko_demo::{
     landscape::Terrain,
     params::Params,
     terrain::{CHUNK_CELLS, Column, WORLD_METRES, metres},

@@ -1,5 +1,5 @@
 [package]
-name = "atom-app"
+name = "lohko-app"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -16,11 +16,11 @@ path = "tests/all.rs"
 
 [dependencies]
 bytemuck = "1.24"
-atom-catalogue = { path = "../catalogue" }
-atom-models = { path = "../models" }
-atom-render = { path = "../render" }
-atom-sound = { path = "../sound" }
-atom-terrain = { path = "../terrain" }
+lohko-catalogue = { path = "../catalogue" }
+lohko-models = { path = "../models" }
+lohko-render = { path = "../render" }
+lohko-sound = { path = "../sound" }
+lohko-terrain = { path = "../terrain" }
 glam = "0.30"
 # Lays out and draws text. The font is the one that comes with it.
 epaint = { version = "0.33", default-features = false, features = ["bytemuck"] }

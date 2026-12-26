@@ -10,7 +10,7 @@ import { serve } from "./serve";
 
 const output = join(import.meta.dir, "../output");
 const folder = join(output, "testbed");
-const native = join(import.meta.dir, "../target/release/atom-demo");
+const native = join(import.meta.dir, "../target/release/lohko-demo");
 // Rasterisers may disagree along edges, so a few pixels can differ.
 const TOLERANCE = 0.01;
 const PAGES = 6;
@@ -46,7 +46,7 @@ async function open(idle: boolean) {
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   await page.goto(server.url.href + (idle ? "#idle" : ""));
-  await page.waitForFunction(() => (window as any).atom);
+  await page.waitForFunction(() => (window as any).lohko);
   return page;
 }
 
@@ -55,7 +55,7 @@ async function controls() {
   const page = await open(false);
   await page.waitForFunction(() => /fps/.test(document.getElementById("status")!.textContent!));
   // Keys must reach the scene: holding W moves the camera of the huge terrain.
-  const place = () => page.evaluate(() => (window as any).atom.demo.status().split(" | ")[1]);
+  const place = () => page.evaluate(() => (window as any).lohko.demo.status().split(" | ")[1]);
   const before = await place();
   await page.keyboard.down("w");
   await page.waitForTimeout(500);
@@ -67,7 +67,7 @@ async function controls() {
     const input = document.getElementById("param-subdivisions") as HTMLInputElement;
     input.value = `${value}`;
     for (const type of ["input", "change"]) input.dispatchEvent(new Event(type));
-    const { demo } = (window as any).atom;
+    const { demo } = (window as any).lohko;
     demo.land();
     demo.pixels(64, 36);
     return demo.status().match(/cells down to ([\d.]+) m/)[1];
@@ -96,7 +96,7 @@ async function controls() {
   const label = () => bar.locator("b").textContent();
   check((await label()) === "256 m", `an octave shift moves the lengths (${await label()})`);
   await page.click("#flat");
-  const strengths = await page.evaluate(() => JSON.parse((window as any).atom.demo.landforms()).map((f: any) => f.strength));
+  const strengths = await page.evaluate(() => JSON.parse((window as any).lohko.demo.landforms()).map((f: any) => f.strength));
   check(strengths.length === 4 && strengths.every((s: number) => s === 0), "Flat takes the landforms away");
   await page.click("#reset");
   check((await label()) === "128 m", "Reset undoes the shift");
@@ -104,7 +104,7 @@ async function controls() {
   // Each biome has a tab with its own bars and settings, and can be found.
   await page.getByRole("tab", { name: "Taiga" }).click();
   await page.click("#find");
-  const biome = () => page.evaluate(() => (window as any).atom.demo.status().split(" | ")[3]);
+  const biome = () => page.evaluate(() => (window as any).lohko.demo.status().split(" | ")[3]);
   check((await biome()) === "Taiga", `Find goes to the biome (${await biome()})`);
   await bar.scrollIntoViewIfNeeded();
   const own = (await bar.boundingBox())!;
@@ -130,25 +130,25 @@ async function controls() {
     dataTransfer.items.add(new File([bytes.slice(cut as number)], "hut.world"));
     dispatchEvent(new DragEvent("drop", { dataTransfer }));
     await new Promise((done) => setTimeout(done, 300));
-    return (window as any).atom.demo.status() as string;
+    return (window as any).lohko.demo.status() as string;
   }, [hut, cut] as const);
   const alerts: string[] = [];
   page.on("dialog", (d) => (alerts.push(d.message()), d.accept()));
   check((await drop(1)).startsWith("huge") && alerts[0] === "hut.world: not an IOWORLD1 file", `a broken world is refused (${alerts})`);
   check((await drop(0)).startsWith("world of 8 m"), "a dropped world opens");
-  const spot = () => page.evaluate(() => (window as any).atom.demo.status().split(" | ")[1]);
+  const spot = () => page.evaluate(() => (window as any).lohko.demo.status().split(" | ")[1]);
   await page.click("#land");
   const stood = await spot();
   await page.click("#reset");
   check(stood === (await spot()), `terrain settings leave the camera in it alone (${stood}, ${await spot()})`);
   await page.selectOption("#scene", "huge");
-  check(await page.evaluate(() => (window as any).atom.demo.status().startsWith("huge")), "a scene can be chosen after it");
+  check(await page.evaluate(() => (window as any).lohko.demo.status().startsWith("huge")), "a scene can be chosen after it");
 
   // The function: curves follow while a number is dragged, the world when it is let go.
   await page.click("#function");
   const hills = page.locator('.number[data-key="hills"]');
   await page.waitForFunction(() => document.querySelector('.number[data-key="hills"]')!.textContent === "1.00");
-  const state = () => page.evaluate(() => [document.querySelectorAll("canvas")[5].toDataURL(), (window as any).atom.demo.param("hills")]);
+  const state = () => page.evaluate(() => [document.querySelectorAll("canvas")[5].toDataURL(), (window as any).lohko.demo.param("hills")]);
   const [curve, usual] = await state();
   const at = (await hills.boundingBox())!;
   await page.mouse.move(at.x + 5, at.y + 5);
@@ -166,8 +166,8 @@ async function controls() {
 
   // A grown form: step by step, by number, by text, and from a search.
   await page.selectOption("#scene", "form");
-  const form = () => page.evaluate(() => (window as any).atom.demo.status().split(" | ").slice(1, 5));
-  const shows = (part: string) => page.waitForFunction((part) => (window as any).atom.demo.status().includes(part), part);
+  const form = () => page.evaluate(() => (window as any).lohko.demo.status().split(" | ").slice(1, 5));
+  const shows = (part: string) => page.waitForFunction((part) => (window as any).lohko.demo.status().includes(part), part);
   await shows("score");
   await page.click('[data-grow="reset"]');
   const [, start] = await form();
@@ -214,7 +214,7 @@ async function controls() {
   const oak = () => page.locator("#plant-oak").inputValue();
   check((await oak()) === "tree:3122", `a form can be planted (${await oak()})`);
   const planted = performance.now();
-  await page.waitForFunction(() => /\d plants \|/.test((window as any).atom.demo.status()), null, { timeout: 120_000 });
+  await page.waitForFunction(() => /\d plants \|/.test((window as any).lohko.demo.status()), null, { timeout: 120_000 });
   check(true, `the page grows the plants a little at a time (${((performance.now() - planted) / 1000).toFixed(1)} s)`);
   await page.fill("#plant-fern", "elm:1");
   await page.press("#plant-fern", "Enter");
@@ -226,7 +226,7 @@ async function controls() {
   check((await oak()) === "tree:4539", "Reset brings the usual plants back");
 
   // The huge scene on foot, and as a cube.
-  const status = () => page.evaluate(() => (window as any).atom.demo.status().split(" | "));
+  const status = () => page.evaluate(() => (window as any).lohko.demo.status().split(" | "));
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.keyboard.press("KeyM");
   check((await status())[2] === "on foot", "M goes from flying to walking");
@@ -270,7 +270,7 @@ async function controls() {
     input.dispatchEvent(new Event("input"));
   });
   check((await status())[2] === "cube of 128 m", `the slider sets the cube's side (${(await status())[2]})`);
-  await page.waitForFunction(() => (window as any).atom.demo.status().includes(" 0 loading"));
+  await page.waitForFunction(() => (window as any).lohko.demo.status().includes(" 0 loading"));
   await page.screenshot({ path: join(folder, "cube.png") });
   await page.selectOption("#mode", "fly");
 
@@ -278,7 +278,7 @@ async function controls() {
   await page.click("#testbed");
   const heading = () => page.locator("#guide h2").textContent();
   // Through all, as each must open.
-  for (const _ of await page.evaluate(() => (window as any).atom.screens)) await page.click("#next");
+  for (const _ of await page.evaluate(() => (window as any).lohko.screens)) await page.click("#next");
   while ((await heading()) !== "The terrain spectrum") await page.click("#next");
   await page.click("#check");
   await page.waitForFunction(() => document.querySelectorAll("#checks .ok").length === 4);
@@ -307,7 +307,7 @@ async function web(screens: Screen[]) {
       run: async (page: Page) => {
         const { value, ms } = await timed(() => page.evaluate((i) => {
           let binary = "";
-          for (const byte of (window as any).atom.demo.picture(i)) binary += String.fromCharCode(byte);
+          for (const byte of (window as any).lohko.demo.picture(i)) binary += String.fromCharCode(byte);
           return btoa(binary);
         }, i));
         seen[i] = { bytes: new Uint8Array(Buffer.from(value, "base64")), ms };
@@ -316,7 +316,7 @@ async function web(screens: Screen[]) {
     ...checks.map(({ at }, i) => ({
       weight: at[0] >= 4 ? 1 : 0,
       run: async (page: Page) => {
-        const { value, ms } = await timed(() => page.evaluate(([s, c]) => (window as any).atom.demo.check(s, c), at));
+        const { value, ms } = await timed(() => page.evaluate(([s, c]) => (window as any).lohko.demo.check(s, c), at));
         said[i] = { text: value, ms };
       },
     })),
@@ -337,7 +337,7 @@ async function test() {
   const process = Bun.spawn([native, "--test", folder], { stdout: "ignore", stderr: "inherit" });
   const list = async () => {
     const page = await open(true);
-    const screens: Screen[] = await page.evaluate(() => (window as any).atom.screens);
+    const screens: Screen[] = await page.evaluate(() => (window as any).lohko.screens);
     await page.context().close();
     return screens;
   };
@@ -377,11 +377,11 @@ async function test() {
   rows.push(...own);
   for (const row of report.checks.slice(checked)) if (!row.ok) console.log(`FAIL ${row.says} ${row.said}`);
   sections.push(`<h2>The app's controls</h2><p>The web page, tried with a mouse and keyboard.</p><div><img src="function.png" alt="The generator as cards"><img src="form.png" alt="One grown form"><img src="page.png" alt="A screen of the testbed"></div><ul>${own.map(item).join("")}</ul>`);
-  await Bun.write(join(folder, "index.html"), `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ATOM testbed</title>
+  await Bun.write(join(folder, "index.html"), `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lohko testbed</title>
 <style>:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}body{max-width:1000px;margin:32px auto;padding:0 16px}
 h2{margin-top:48px}p{max-width:70ch}div{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}figure{margin:0}img{width:100%;border-radius:6px}
 figcaption,small,code{font-size:13px;opacity:.75}code{overflow-wrap:anywhere}ul{padding:0;list-style:none}li::before{content:"OK ";color:#2e9e4f;font-weight:600}li.failed::before{content:"Failed ";color:#d64545}</style>
-<h1>ATOM</h1><p>Advanced Terrain Optimized Model: what it is, shown and checked. Made by <code>just test</code> from <code>demo/src/testbed.rs</code>.</p>${sections.join("\n")}</html>`);
+<h1>Lohko</h1><p>Advanced Terrain Optimized Model: what it is, shown and checked. Made by <code>just test</code> from <code>demo/src/testbed.rs</code>.</p>${sections.join("\n")}</html>`);
   // The slowest first, to keep the testbed fast.
   const slow = [...rows].sort((a, b) => b.ms - a.ms).slice(0, 5);
   console.log(`slowest: ${slow.map((r) => `${r.says} ${(r.ms / 1000).toFixed(1)} s`).join("; ")}`);
@@ -394,7 +394,7 @@ async function benchmark() {
   browser = await launch();
   const page = await open(true);
   const a: Report = await Bun.file(join(output, "native-bench.json")).json();
-  const b: Report = await page.evaluate(() => (window as any).atom.bench());
+  const b: Report = await page.evaluate(() => (window as any).lohko.bench());
   await Bun.write(join(output, "web.json"), JSON.stringify(b, null, 2));
   check(a.cases.length === b.cases.length, `${b.cases.length} benchmark cases in both runtimes`);
   const rows = a.cases.map((n, i) => {

@@ -89,7 +89,7 @@ impl Say {
         }
         let samples = bytes.as_chunks::<2>().0.iter();
         let samples: Vec<i16> = samples.map(|b| i16::from_le_bytes(*b)).collect();
-        Ok(atom_sound::mono(RATE, &samples))
+        Ok(lohko_sound::mono(RATE, &samples))
     }
 }
 
@@ -117,7 +117,7 @@ struct Part {
 impl Hear {
     pub async fn hear(&self, wav: &[u8]) -> Result<(String, Option<String>), String> {
         let named = |e: tokio_tungstenite::tungstenite::Error| format!("soniox: {e}");
-        // Past the head of a WAV file, as `atom_sound::mono` writes it.
+        // Past the head of a WAV file, as `lohko_sound::mono` writes it.
         let samples = wav.get(44..).ok_or("it is no sound")?;
         let mut call = self.address.as_str().into_client_request().map_err(named)?;
         let key = format!("Bearer {}", self.key.get());
@@ -129,7 +129,7 @@ impl Hear {
         let start = json!({
             "model": self.model,
             "audio_format": "pcm_s16le",
-            "sample_rate": atom_sound::SPOKEN,
+            "sample_rate": lohko_sound::SPOKEN,
             "num_channels": 1,
             "language_hints": self.languages,
             "enable_language_identification": true,

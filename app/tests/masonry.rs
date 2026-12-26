@@ -1,6 +1,6 @@
 //! What the design promises of blocks that are made of smaller blocks.
 
-use atom_app::{App, Fault, Package, Value, open_folder};
+use lohko_app::{App, Fault, Package, Value, open_folder};
 
 use crate::helpers::{changed, folder, root};
 
@@ -481,7 +481,7 @@ fn what_is_seen_after_changes_is_what_is_there() {
 me.fill {box: (12, 2, 0.5), at: (0, 0, 0.25)}, 'wall'
 me.fill {box: (3, 0.5, 0.5), at: (0, 1, 0.25)}, 'window'";
     let sides = |app: &App| {
-        let one = |t: &atom_app::Thing| {
+        let one = |t: &lohko_app::Thing| {
             let at = t.pose.to_cols_array().map(|v| (v * 1024.0).round() as i64);
             let first = t.made.model.pieces[t.piece].vertices.len();
             (at, t.piece, first)
@@ -534,7 +534,7 @@ me.fill {box: (3, 0.5, 0.5), at: (0, 1, 0.25)}, 'window'";
     assert_ne!(before, sides(&app));
 }
 
-/// `cargo test --release -p atom-app --test all masonry:: -- --ignored --nocapture`
+/// `cargo test --release -p lohko-app --test all masonry:: -- --ignored --nocapture`
 #[test]
 #[ignore = "it measures"]
 fn how_much_it_takes() {

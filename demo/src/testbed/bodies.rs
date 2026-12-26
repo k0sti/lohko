@@ -1,7 +1,7 @@
 //! Checks of what falls, rolls and walks.
 
-use atom_physics::{EYE, Ground, MOST, Physics, Piece, Solid};
 use glam::{DVec3, Vec3};
+use lohko_physics::{EYE, Ground, MOST, Physics, Piece, Solid};
 
 use super::{Outcome, Random, ground, world::stored};
 use crate::{
@@ -96,7 +96,7 @@ impl Hand {
 }
 
 fn wait(physics: &mut Physics, ground: &mut dyn Ground, seconds: u32) {
-    for _ in 0..seconds * atom_physics::RATE {
+    for _ in 0..seconds * lohko_physics::RATE {
         physics.step(ground, Vec3::ZERO);
     }
 }

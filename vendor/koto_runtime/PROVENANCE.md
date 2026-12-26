@@ -1,7 +1,7 @@
 # koto_runtime
 
 The runtime of Koto (https://koto.dev), version 0.16.1 from crates.io, MIT licensed, by
-Ian Hobson. It is copied because ATOM needs these changes:
+Ian Hobson. It is copied because Lohko needs these changes:
 
 - `limits.rs`: `allow(steps)` and `left()`. A script stops after so many instructions, at the
   same one on every machine, and `catch` can't prevent it. 1000 functions can wait for each

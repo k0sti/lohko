@@ -1,6 +1,6 @@
 use std::{fs, path::PathBuf};
 
-use atom_app::{Fault, Files, Package, Value, open_folder};
+use lohko_app::{Fault, Files, Package, Value, open_folder};
 
 fn apps(name: &str) -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps")).join(name)
@@ -140,7 +140,7 @@ fn files_have_limits() {
 #[cfg(unix)]
 #[test]
 fn links_are_not_followed() {
-    let folder = std::env::temp_dir().join(format!("atom-app-links-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("lohko-app-links-{}", std::process::id()));
     fs::create_dir_all(folder.join("nodes")).unwrap();
     fs::create_dir_all(folder.join("data")).unwrap();
     fs::write(folder.join("app.toml"), APP).unwrap();

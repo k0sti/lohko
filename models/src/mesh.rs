@@ -1,15 +1,15 @@
 //! Shapes become voxels, and voxels a mesh. Every voxel is full, empty or cut by a plane. Faces on
-//! the grid give full ones, whose edges stay hard. Bevels and curves give cut ones, which ATOM's
+//! the grid give full ones, whose edges stay hard. Bevels and curves give cut ones, which Lohko's
 //! mesher turns into slopes.
 
 use std::collections::{HashMap, HashSet};
 
-use atom::{Link, Octree, Symmetry};
-use atom_render::{
+use glam::{DVec3, IVec3, Vec3, vec3};
+use lohko::{Link, Octree, Symmetry};
+use lohko_render::{
     contour,
     mesh::{Mesh, Vertex, View},
 };
-use glam::{DVec3, IVec3, Vec3, vec3};
 
 use crate::{
     maker::{MOST_WIDE, Mode, Shape},

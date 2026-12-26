@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use atom_app::{App, Guest, Id, Key, Package, Point, Session, Value, open_files};
+use lohko_app::{App, Guest, Id, Key, Package, Point, Session, Value, open_files};
 
 use crate::helpers::folder;
 

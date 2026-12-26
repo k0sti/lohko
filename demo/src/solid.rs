@@ -1,13 +1,13 @@
-//! What is solid and liquid in the demo's worlds, for [`atom_physics`].
+//! What is solid and liquid in the demo's worlds, for [`lohko_physics`].
 
-use atom_physics::{Ground, Solid};
-use atom_render::{
+use glam::DVec3;
+use lohko_physics::{Ground, Solid};
+use lohko_render::{
     chunk::Mesher,
     mesh::Mesh,
     stored::Stored,
     stream::{Key, Source, lod_size},
 };
-use glam::DVec3;
 
 use crate::world::Land;
 

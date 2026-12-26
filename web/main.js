@@ -1,4 +1,4 @@
-import init, { Demo, forms as formsJson } from "./pkg/atom_demo.js";
+import init, { Demo, forms as formsJson } from "./pkg/lohko_demo.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas");
@@ -750,7 +750,7 @@ async function bench() {
 $("bench").addEventListener("click", bench);
 
 // For web/test.ts.
-window.atom = { demo, bench, renderer, screens };
+window.lohko = { demo, bench, renderer, screens };
 // The address of a screen: #testbed or #testbed-3.
 const [, number] = location.hash.match(/^#testbed(?:-(\d+))?$/) ?? [null];
 if (location.hash.startsWith("#testbed")) turn((number ?? 1) - 1);

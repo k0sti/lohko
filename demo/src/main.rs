@@ -30,16 +30,6 @@ mod native {
         thread,
     };
 
-    use atom_demo::{
-        app::{App, Mode, Settings},
-        bench::{self, Measurement},
-        grow::recipe::Recipe,
-        now_ms,
-        params::TABLE,
-        scene::Scene,
-        testbed::{self, Check, Outcome},
-    };
-    use atom_pads::gamepads::Gamepads;
     use glam::Vec3;
     use glutin::{
         config::{ConfigTemplateBuilder, GlConfig},
@@ -51,6 +41,16 @@ mod native {
         surface::{GlSurface, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface},
     };
     use glutin_winit::DisplayBuilder;
+    use lohko_demo::{
+        app::{App, Mode, Settings},
+        bench::{self, Measurement},
+        grow::recipe::Recipe,
+        now_ms,
+        params::TABLE,
+        scene::Scene,
+        testbed::{self, Check, Outcome},
+    };
+    use lohko_pads::gamepads::Gamepads;
     use winit::{
         application::ApplicationHandler,
         dpi::LogicalSize,
@@ -62,7 +62,7 @@ mod native {
     };
 
     const HELP: &str = "\
-ATOM demo. Without options, opens a window.
+Lohko demo. Without options, opens a window.
 
   --scene NAME        terrain, sierpinski, world, shapes, form or huge (default)
   --depth N           finest LOD built, 1-9 (default 7)
@@ -84,7 +84,7 @@ ATOM demo. Without options, opens a window.
   --screenshot FILE   write a PNG and exit
   --pixels FILE       write raw RGBA rows and exit
   --size WxH          size of those images (default 1280x720)
-  --testbed           open with the testbed: what ATOM is, shown and checked
+  --testbed           open with the testbed: what Lohko is, shown and checked
   --function          open with the generator as a flow of functions
   --test DIR          run all of the testbed, write its pictures and results, and exit
   --bench             run all benchmarks and exit
@@ -204,7 +204,7 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
                 }
             }
             let settings = &mut options.settings;
-            if !(1..=atom_demo::app::MAX_DEPTH).contains(&settings.depth) {
+            if !(1..=lohko_demo::app::MAX_DEPTH).contains(&settings.depth) {
                 return Err("--depth must be 1 to 9".into());
             }
             settings.max_lod = lod.unwrap_or(settings.depth).min(settings.depth);
@@ -401,7 +401,7 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
     impl Shell {
         fn open(&self, event_loop: &ActiveEventLoop) -> Result<State, Box<dyn Error>> {
             let attributes = Window::default_attributes()
-                .with_title("ATOM")
+                .with_title("Lohko")
                 .with_visible(!self.options.offscreen())
                 .with_inner_size(LogicalSize::new(1280, 720));
             let template = ConfigTemplateBuilder::new().with_depth_size(24);
@@ -588,7 +588,7 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
                 let fps = self.fps;
                 state
                     .window
-                    .set_title(&format!("ATOM | {fps:.0} fps | {}", state.app.status()));
+                    .set_title(&format!("Lohko | {fps:.0} fps | {}", state.app.status()));
                 (self.frames, self.frames_since) = (0, now_ms());
             }
             state.window.request_redraw();

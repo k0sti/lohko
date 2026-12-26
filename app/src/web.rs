@@ -2,9 +2,9 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use atom_render::draw::Renderer;
-use atom_sound::{Listener, Live, Mixer, Sound};
 use js_sys::Uint8Array;
+use lohko_render::draw::Renderer;
+use lohko_sound::{Listener, Live, Mixer, Sound};
 use serde::Deserialize;
 use serde_json::json;
 use wasm_bindgen::prelude::*;
@@ -406,7 +406,7 @@ impl WebLive {
     }
 }
 
-/// As `atom_sound::Listener`.
+/// As `lohko_sound::Listener`.
 #[wasm_bindgen]
 pub struct WebListener(Listener, Option<Vec<u8>>);
 

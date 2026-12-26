@@ -4,20 +4,20 @@ default:
 
 # Open the native demo; arguments as in `just demo --help`
 demo *ARGS:
-    cargo run --release -p atom-demo -- {{ARGS}}
+    cargo run --release -p lohko-demo -- {{ARGS}}
 
 # Open an app from its folder in a window; arguments as in `just play`
 play *ARGS:
-    cargo run --release -q -p atom-player -- {{ARGS}}
+    cargo run --release -q -p lohko-player -- {{ARGS}}
 
 # Open an app from its folder, without a picture; arguments as in `just open`
 open *ARGS:
-    cargo run --release -q -p atom-app -- {{ARGS}}
+    cargo run --release -q -p lohko-app -- {{ARGS}}
 
 # Build what the page web/app.html needs into web/pkg
 build-app PROFILE="release":
-    cargo build --profile {{PROFILE}} -p atom-app --lib --target wasm32-unknown-unknown
-    wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/{{PROFILE}}/atom_app.wasm
+    cargo build --profile {{PROFILE}} -p lohko-app --lib --target wasm32-unknown-unknown
+    wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/{{PROFILE}}/lohko_app.wasm
     cd web && bun install --frozen-lockfile && bun build voice.js --outfile pkg/voice.js --minify
 
 # Serve the page that opens apps, on http://127.0.0.1:8080/app.html (PORT to change)
@@ -26,7 +26,7 @@ web-app: build-app
 
 # Test that the page does the same as the native command. `just test-app quick` builds much faster
 test-app PROFILE="release": (build-app PROFILE)
-    cargo build --profile {{PROFILE}} -p atom-app
+    cargo build --profile {{PROFILE}} -p lohko-app
     cd web && bun install --frozen-lockfile && PROFILE={{PROFILE}} bun run test:app
 
 # Collect what a page around an app needs, in dist/space: `space.js` there tells how
@@ -34,23 +34,23 @@ build-space: build-app
     rm -rf dist/space
     mkdir -p dist/space/pkg
     cp web/app.html web/app.js web/speaker.js web/space.js dist/space/
-    cp web/pkg/atom_app.js web/pkg/atom_app_bg.wasm dist/space/pkg/
+    cp web/pkg/lohko_app.js web/pkg/lohko_app_bg.wasm dist/space/pkg/
     cd dist/space && sha256sum app.html app.js speaker.js space.js pkg/* > SHA256SUMS
 
 # Play the tests of the apps in Kota, and check that the engine has nothing of theirs
 test-apps FOLDER="~/kota/personal/atom/Apps":
-    ATOM_APPS="$(realpath {{FOLDER}})" cargo test --profile quick -p atom-app --test all apps::
+    LOHKO_APPS="$(realpath {{FOLDER}})" cargo test --profile quick -p lohko-app --test all apps::
 
 # Build the WebGL2 demo into web/pkg
 build-web:
-    cargo build --release -p atom-demo --lib --target wasm32-unknown-unknown
-    wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/release/atom_demo.wasm
+    cargo build --release -p lohko-demo --lib --target wasm32-unknown-unknown
+    wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/release/lohko_demo.wasm
 
 # Build the worker for Kota's world-app page into dist/kota
 build-kota:
     # Without this machine's paths in it.
-    RUSTFLAGS="--remap-path-prefix=$HOME=" CARGO_TARGET_DIR=target/kota cargo build --release --locked -p atom-kota --lib --target wasm32-unknown-unknown
-    wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir kota/pkg target/kota/wasm32-unknown-unknown/release/atom_kota.wasm
+    RUSTFLAGS="--remap-path-prefix=$HOME=" CARGO_TARGET_DIR=target/kota cargo build --release --locked -p lohko-kota --lib --target wasm32-unknown-unknown
+    wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir kota/pkg target/kota/wasm32-unknown-unknown/release/lohko_kota.wasm
     bun kota/build.ts
 
 # Serve the WebGL2 demo on http://127.0.0.1:8080 (PORT to change)
@@ -59,11 +59,11 @@ web: build-web
 
 # Draw a map of the huge terrain: FILE [X Z SPAN]
 map *ARGS:
-    cargo run --release -p atom-demo --example map -- {{ARGS}}
+    cargo run --release -p lohko-demo --example map -- {{ARGS}}
 
 # Draw grown forms: FILE presets, FILE tree FROM TO [COUNT] to search seeds, or FILE tree SEED,SEED
 forms *ARGS:
-    cargo run --release -p atom-demo --example forms -- {{ARGS}}
+    cargo run --release -p lohko-demo --example forms -- {{ARGS}}
 
 # Copy Holodeck's simulation at a revision, from HOLODECK (default ~/work/holodeck)
 vendor-sim REV:
@@ -96,7 +96,7 @@ vendor-car REV:
 
 # Run the testbed natively and in the browser; writes output/testbed/index.html
 test *ARGS: build-web
-    cargo build --release -p atom-demo
+    cargo build --release -p lohko-demo
     cd web && bun install --frozen-lockfile && bun run test {{ARGS}}
 
 # What to run after a change: lints, and all tests but the slow ones. No display or browser
@@ -114,14 +114,14 @@ lint:
 
 # Native benchmark (add --json FILE to save)
 bench *ARGS:
-    cargo run --release -p atom-demo -- --bench {{ARGS}}
+    cargo run --release -p lohko-demo -- --bench {{ARGS}}
 
 # Native and WebGL2 benchmarks side by side, in output/benchmark.md
 bench-all: (test "--bench")
 
 # Everything, before a merge into a shared branch or a push: `quick`, the slow tests and the browser
 check: quick slow test test-app
-    cargo clippy -p atom-app -p atom-demo -p atom-kota --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p lohko-app -p lohko-demo -p lohko-kota --target wasm32-unknown-unknown -- -D warnings
 
 # Build the player and the host with the voices of people. WebRTC is large: 721 MB, once
 voice:
@@ -129,17 +129,17 @@ voice:
     set -euo pipefail
     glib="$(nix build nixpkgs#glib.dev --no-link --print-out-paths)"
     nix shell nixpkgs#clang nixpkgs#pkg-config -c env CXX=clang++ PKG_CONFIG_PATH="$glib/lib/pkgconfig" \
-        cargo build --release -p atom-services -p atom-player --features atom-services/voice,atom-player/voice
+        cargo build --release -p lohko-services -p lohko-player --features lohko-services/voice,lohko-player/voice
 
-# Test talking to the guide robot in a browser, and with ATOM_LIVEKIT also the voices
+# Test talking to the guide robot in a browser, and with LOHKO_LIVEKIT also the voices
 test-talk: build-app
-    if [ -n "${ATOM_LIVEKIT:-}" ]; then just voice; else cargo build --release -p atom-services; fi
+    if [ -n "${LOHKO_LIVEKIT:-}" ]; then just voice; else cargo build --release -p lohko-services; fi
     cd web && bun run test:talk
 
-# Test that two hear each other through a server of LiveKit, as ATOM_LIVEKIT=ws://127.0.0.1:7880
+# Test that two hear each other through a server of LiveKit, as LOHKO_LIVEKIT=ws://127.0.0.1:7880
 test-voice:
     #!/usr/bin/env bash
     set -euo pipefail
     glib="$(nix build nixpkgs#glib.dev --no-link --print-out-paths)"
     nix shell nixpkgs#clang nixpkgs#pkg-config -c env CXX=clang++ PKG_CONFIG_PATH="$glib/lib/pkgconfig" \
-        cargo test --release -p atom-services --features voice --lib -- --nocapture
+        cargo test --release -p lohko-services --features voice --lib -- --nocapture

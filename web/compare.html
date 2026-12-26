@@ -90,7 +90,7 @@ async function today(canvas, file, size) {
 }
 
 async function lohko(canvas, file, size, detail) {
-  const { default: init, Demo } = await import("./pkg/atom_demo.js");
+  const { default: init, Demo } = await import("./pkg/lohko_demo.js");
   const start = performance.now();
   await init();
   Object.assign(canvas, size);

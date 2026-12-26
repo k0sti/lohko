@@ -3,14 +3,14 @@
 
 use std::rc::Rc;
 
-use atom::{Link, Octree, Symmetry};
-use atom_physics::{Piece, Shape, Weight};
-use atom_render::{
+use glam::Vec3;
+use lohko::{Link, Octree, Symmetry};
+use lohko_physics::{Piece, Shape, Weight};
+use lohko_render::{
     contour,
     mesh::{Mesh, Vertex, View},
     models::Library,
 };
-use glam::Vec3;
 
 use crate::scene::{IRON, PAINT, PALETTE, PLANKS, RUBBER, State, WOOD, density, state};
 

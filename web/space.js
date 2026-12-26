@@ -81,7 +81,7 @@ export async function openSpace(frame, { engine, files, kits, allow, docs, servi
     else { waiting.get(data.t)?.(data); waiting.delete(data.t); }
   };
   await new Promise((done) => { frame.onload = done; frame.src = `${engine}#inside`; });
-  frame.contentWindow.postMessage({ t: "atom" }, "*", [other]);
+  frame.contentWindow.postMessage({ t: "lohko" }, "*", [other]);
   await ready;
   port.postMessage({ t: "open", app, kits: found, saved, able, allowed: [] });
   const result = await told;

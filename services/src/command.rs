@@ -86,7 +86,7 @@ impl Short {
         use std::io::Write;
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("atom-heard-{}-{number}.wav", std::process::id());
+        let name = format!("lohko-heard-{}-{number}.wav", std::process::id());
         let path = std::env::temp_dir().join(name);
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);

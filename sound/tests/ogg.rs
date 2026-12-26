@@ -1,8 +1,8 @@
 //! Ogg files, as ffmpeg writes them. `long.ogg` gets louder all the time, so that one hears where
 //! in it one is.
 
-use atom_sound::{Mixer, Scene, Sound, Voice};
 use glam::Vec3;
+use lohko_sound::{Mixer, Scene, Sound, Voice};
 
 fn read(name: &str) -> Sound {
     let path = format!("{}/tests/files/{name}.ogg", env!("CARGO_MANIFEST_DIR"));

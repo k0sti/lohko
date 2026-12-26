@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 
-use atom_render::{
+use glam::DVec3;
+use lohko_render::{
     chunk::Mesher,
     mesh::Mesh,
     stream::{Key, Sink, Source, Stream},
 };
-use atom_terrain::{
+use lohko_terrain::{
     changes::{Change, Changes},
     landscape::START,
     materials::{SAND, STONE},
@@ -15,7 +16,6 @@ use atom_terrain::{
     terrain::{CHUNK_CELLS, METRE, SEA, WORLD_METRES, cell_size},
     world::{Changed, Land},
 };
-use glam::DVec3;
 
 /// Boxes in finest cells. The last one that has a cell counts.
 #[derive(Default)]

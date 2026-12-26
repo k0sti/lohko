@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use atom::Address;
 use glam::{DVec3, Vec3};
+use lohko::Address;
 
 use super::{Outcome, Random};
 use crate::{

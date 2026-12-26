@@ -1,4 +1,4 @@
-//! Added for ATOM: how much scripts may do. All counts are of this thread.
+//! Added for Lohko: how much scripts may do. All counts are of this thread.
 
 use std::{
     any::Any,

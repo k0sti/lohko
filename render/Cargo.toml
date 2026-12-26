@@ -1,13 +1,13 @@
 [package]
-name = "atom-render"
+name = "lohko-render"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Draws ATOM octrees with OpenGL 3.3 or WebGL2"
+description = "Draws Lohko octrees with OpenGL 3.3 or WebGL2"
 
 [dependencies]
-atom = { path = ".." }
+lohko = { path = ".." }
 bytemuck = { version = "1.24", features = ["derive"] }
 glam = "0.30"
 glow = "0.16"

@@ -5,8 +5,8 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use atom::Address;
 use glam::DVec3;
+use lohko::Address;
 
 use crate::{chunk::Mesher, contour::Quick, mesh::Mesh, patch::CHUNK_CELLS};
 

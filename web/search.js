@@ -1,5 +1,5 @@
 // A worker of the search in main.js: grows one seed at a time.
-import init, { Tried } from "./pkg/atom_demo.js";
+import init, { Tried } from "./pkg/lohko_demo.js";
 
 const SIDE = 160;
 

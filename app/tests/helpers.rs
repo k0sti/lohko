@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use atom_app::{App, Files, Id, Value};
+use lohko_app::{App, Files, Id, Value};
 
 /// One of the apps in `apps`.
 pub fn folder(name: &str) -> PathBuf {

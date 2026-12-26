@@ -4,13 +4,13 @@ import { join, normalize } from "node:path";
 
 // Speech and language models, for apps in the page: a program does it that has the keys. See
 // `services`. Without the program or its settings there is nothing.
-const program = process.env.ATOM_SERVICES ?? join(import.meta.dir, "../target/release/atom-services");
+const program = process.env.LOHKO_SERVICES ?? join(import.meta.dir, "../target/release/lohko-services");
 const MOST = 4 << 20;
 let started: Promise<{ able: string[]; ask: (what: object) => Promise<object> }> | undefined;
 async function start() {
   const none = { able: [], ask: async () => ({ answer: { refused: "there is nothing for it" } }) };
   if (!(await Bun.file(program).exists())) return none;
-  const settings = process.env.ATOM_HOST ? [process.env.ATOM_HOST] : [];
+  const settings = process.env.LOHKO_HOST ? [process.env.LOHKO_HOST] : [];
   const child = Bun.spawn([program, ...settings], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
   const waiting = new Map<number, (line: object) => void>();
   let number = 0, ended = false, able: (names: string[]) => void;
@@ -77,5 +77,5 @@ export function serve(port: number) {
 }
 
 if (import.meta.main) {
-  console.log(`ATOM demo: ${serve(Number(process.env.PORT ?? 8080)).url}`);
+  console.log(`Lohko demo: ${serve(Number(process.env.PORT ?? 8080)).url}`);
 }

@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use atom_app::{Answer, Wish};
+use lohko_app::{Answer, Wish};
 use tokio::runtime::Runtime;
 
 pub use crew::Crew;

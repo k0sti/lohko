@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use atom_app::{App, Fault, Files, Package, open_files, play};
+use lohko_app::{App, Fault, Files, Package, open_files, play};
 
 fn files() -> Files {
     let folder = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/road"));

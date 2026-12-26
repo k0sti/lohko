@@ -11,7 +11,7 @@ const built = await Bun.build({
   format: "esm",
 });
 if (!built.success) throw new AggregateError(built.logs, "worker.js");
-await Bun.write(join(out, "world.wasm"), Bun.file(join(import.meta.dir, "pkg/atom_kota_bg.wasm")));
+await Bun.write(join(out, "world.wasm"), Bun.file(join(import.meta.dir, "pkg/lohko_kota_bg.wasm")));
 const files = await Promise.all(
   ["worker.js", "world.wasm"].map(async (path) => {
     const bytes = await Bun.file(join(out, path)).bytes();

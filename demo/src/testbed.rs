@@ -1,4 +1,4 @@
-//! The testbed: screens that explain ATOM, show it, and check that it is so. The
+//! The testbed: screens that explain Lohko, show it, and check that it is so. The
 //! native app and the web page have the same ones. `just test` runs them all in both,
 //! compares the pictures and writes them down as a page to read.
 

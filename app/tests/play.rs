@@ -1,6 +1,6 @@
 //! Tests that an app brings itself, and what it is seen through.
 
-use atom_app::{App, Fault, Package, open_files, play};
+use lohko_app::{App, Fault, Package, open_files, play};
 
 use crate::helpers::folder;
 

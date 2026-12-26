@@ -3,8 +3,8 @@
 //! of the rest, in a few levels of detail. They are made in the background: by threads, or on
 //! the web a little in each frame. Until then the old ones are shown.
 
-use atom_render::{mesh::Vertex, models::Library};
 use glam::Vec3;
+use lohko_render::{mesh::Vertex, models::Library};
 
 use super::{DETAILS, Species, Species::*, VARIANTS};
 use crate::grow::{Grid, Grows, LEAF, OTHER, recipe::Recipe};

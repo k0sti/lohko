@@ -7,21 +7,21 @@ use std::{
     rc::Rc,
 };
 
-use atom_catalogue::mix;
-use atom_models::detail::Finest;
-use atom_render::{
+use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
+use lohko_catalogue::mix;
+use lohko_models::detail::Finest;
+use lohko_render::{
     draw::{Chunks, Pass, Renderer},
     flat::{Corner, Flat, Pixels, Sheet},
     light::Sky,
     models::{Library, Loose},
     stream::Stream,
 };
-use atom_terrain::{
+use lohko_terrain::{
     plants::models::{Forms, Models as Plants},
     terrain::WORLD_METRES,
     world::Changed,
 };
-use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
 
 use crate::{
     app::App,
@@ -648,7 +648,7 @@ impl Picture {
         if self.eyes.len() > 1 || self.eyes[0].part != [0.0, 0.0, 1.0, 1.0] {
             self.renderer.clear(colour.to_array());
         }
-        let start = atom_terrain::now_ms();
+        let start = lohko_terrain::now_ms();
         let mut late = false;
         for eye in &self.eyes {
             late |= self.refine(&app.world(), &mut things, eye, start);
@@ -709,14 +709,14 @@ impl Picture {
         let plants = self
             .plants
             .get_or_insert_with(|| Plants::new(&Forms::default()));
-        let start = atom_terrain::now_ms();
+        let start = lohko_terrain::now_ms();
         let budget = if self.whole {
             f64::INFINITY
         } else {
             ((start - ground.last) / 4.0).clamp(BUDGET[0], BUDGET[1])
         };
         ground.last = start;
-        let late = || atom_terrain::now_ms() - start >= budget;
+        let late = || lohko_terrain::now_ms() - start >= budget;
         let late: Option<&dyn Fn() -> bool> = budget.is_finite().then_some(&late);
         let detail = DETAIL * (high / SHARP).clamp(0.25, 1.0);
         let at = DVec3::from(world.frame(node).at);
@@ -905,7 +905,7 @@ impl Picture {
             }
             let wanted = key(finest);
             if finest == Finest::Unit && !world.models.has_cube(detail, finest) {
-                let slow = !self.whole && atom_terrain::now_ms() - start > MAKING;
+                let slow = !self.whole && lohko_terrain::now_ms() - start > MAKING;
                 late |= slow && !full;
                 if slow || full {
                     finest = Finest::Voxel;
@@ -1035,7 +1035,7 @@ fn alone(made: &Rc<Made>, power: f32, seconds: f32) -> Vec<Thing> {
         });
     }
     let pieces = made.model.pieces.iter().enumerate();
-    let thing = |(number, piece): (usize, &atom_models::Piece)| {
+    let thing = |(number, piece): (usize, &lohko_models::Piece)| {
         let own = piece.pose(seconds, power)?.as_dmat4();
         Some(Thing {
             of: Id(0),

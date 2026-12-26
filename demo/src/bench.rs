@@ -3,9 +3,9 @@
 
 use std::hint::black_box;
 
-use atom::Address;
-use atom_physics::{Ground, Physics};
 use glam::{DVec3, Vec3};
+use lohko::Address;
+use lohko_physics::{Ground, Physics};
 
 use crate::{
     app::{App, Settings},

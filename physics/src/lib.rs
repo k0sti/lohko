@@ -1,4 +1,4 @@
-//! Things that fall, roll and walk on ATOM worlds. Holodeck's `sim` crate does the
+//! Things that fall, roll and walk on Lohko worlds. Holodeck's `sim` crate does the
 //! physics, in steps of 1/60 s that come out the same on every machine.
 //!
 //! The world itself stays an octree. Around whatever moves, a [`Ground`] is asked for

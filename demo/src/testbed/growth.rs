@@ -1,7 +1,7 @@
 //! Checks of forms grown by a cellular automaton.
 
-use atom::{Address, Link, Node, Octree};
 use glam::Vec3;
+use lohko::{Address, Link, Node, Octree};
 
 use super::Outcome;
 use crate::grow::{

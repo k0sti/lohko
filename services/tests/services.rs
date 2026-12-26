@@ -6,9 +6,9 @@ use std::{
     sync::mpsc::{Receiver, channel},
 };
 
-use atom_app::{Answer, Turn, Wish};
-use atom_services::{Services, Settings};
-use atom_sound::Sound;
+use lohko_app::{Answer, Turn, Wish};
+use lohko_services::{Services, Settings};
+use lohko_sound::Sound;
 use serde_json::{Value, json};
 
 struct Call {
@@ -223,7 +223,7 @@ fn a_program_hears_a_file_that_is_gone_after_it() {
         "[hear]\nwith = \"command\"\nrun = [\"sh\", \"-c\", \"head -c 4 $1; echo \\\" $1\\\"\", \"sh\", \"{file}\"]",
     );
     assert_eq!(own.able(), ["hear"]);
-    own.transcribe(3, atom_sound::mono(16_000, &[0; 100]));
+    own.transcribe(3, lohko_sound::mono(16_000, &[0; 100]));
     let (3, Answer::Heard { text, .. }) = own.next().unwrap() else {
         panic!();
     };
@@ -233,7 +233,7 @@ fn a_program_hears_a_file_that_is_gone_after_it() {
     assert!(!std::path::Path::new(file).exists(), "{file}");
 
     let mut broken = services("[hear]\nwith = \"command\"\nrun = [\"false\"]");
-    broken.transcribe(1, atom_sound::mono(16_000, &[0; 100]));
+    broken.transcribe(1, lohko_sound::mono(16_000, &[0; 100]));
     assert_eq!(why(&broken), "it did not work");
 }
 
@@ -303,7 +303,7 @@ fn soniox_hears() {
         "[hear]\nwith = \"soniox\"\nkey = \"k\"\nlanguages = [\"fi\"]\naddress = \"{}\"",
         address.recv().unwrap()
     ));
-    own.transcribe(1, atom_sound::mono(16_000, &[1; 40_000]));
+    own.transcribe(1, lohko_sound::mono(16_000, &[1; 40_000]));
     let (_, Answer::Heard { text, language }) = own.next().unwrap() else {
         panic!();
     };
@@ -317,7 +317,7 @@ fn soniox_hears() {
 #[test]
 fn faults_in_the_file_are_told_without_the_keys() {
     let fault = |text: &str| Settings::read(text).unwrap_err();
-    assert!(fault("[ask]\nkey = \"$ATOM_NO_SUCH_KEY\"").contains("ATOM_NO_SUCH_KEY is not set"));
+    assert!(fault("[ask]\nkey = \"$LOHKO_NO_SUCH_KEY\"").contains("LOHKO_NO_SUCH_KEY is not set"));
     assert!(fault("[ask]\neffort = \"most\"").contains("low, medium or high"));
     assert!(fault("[sing]\nwith = \"soniox\"").contains("sing"));
     let all = Settings::read("[ask]\nkey = \"secret-key\"").unwrap();

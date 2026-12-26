@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use atom_render::{
+use glam::{DVec3, Vec3};
+use lohko_render::{
     mesh::Mesh,
     stream::{Within, lod_size},
 };
-use glam::{DVec3, Vec3};
 
 use super::{Outcome, ground};
 use crate::{

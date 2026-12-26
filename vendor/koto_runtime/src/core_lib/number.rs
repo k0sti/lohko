@@ -44,7 +44,7 @@ pub fn make_module() -> KMap {
         };
     }
 
-    // Changed for ATOM: std's differ from machine to machine in the last digit.
+    // Changed for Lohko: std's differ from machine to machine in the last digit.
     macro_rules! number_libm_fn {
         ($fn:ident) => {
             number_libm_fn!(stringify!($fn), $fn)

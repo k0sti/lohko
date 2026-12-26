@@ -1,5 +1,5 @@
 [package]
-name = "atom-models"
+name = "lohko-models"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -7,8 +7,8 @@ publish = false
 description = "Makes models with moving parts from shapes, as meshes of cut voxels"
 
 [dependencies]
-atom = { path = ".." }
-atom-render = { path = "../render" }
-atom-catalogue = { path = "../catalogue" }
+lohko = { path = ".." }
+lohko-render = { path = "../render" }
+lohko-catalogue = { path = "../catalogue" }
 glam = "0.30"
 libm = "0.2.16"

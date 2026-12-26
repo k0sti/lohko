@@ -96,7 +96,7 @@ pub struct KotoVmSettings {
     /// reload the script when one of its dependencies has changed.
     pub module_imported_callback: Option<Box<dyn ModuleImportedCallback>>,
 
-    /// Added for ATOM: finds a module by its name, and gives its path and its text
+    /// Added for Lohko: finds a module by its name, and gives its path and its text
     ///
     /// Default: `None`, and then nothing can be imported
     pub sources: Option<Box<dyn Fn(&str) -> Option<(String, String)>>>,

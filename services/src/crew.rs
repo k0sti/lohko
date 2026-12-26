@@ -8,8 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atom_app::{Answer, App, Docs, Errand, Session, Wish, secret};
-use atom_sound::{Listener, Microphone};
+use lohko_app::{Answer, App, Docs, Errand, Session, Wish, secret};
+use lohko_sound::{Listener, Microphone};
 
 use crate::{Services, voice::Voice};
 
@@ -58,14 +58,14 @@ impl Crew {
     /// For an app that runs elsewhere.
     pub fn for_guest(services: Services, allowed: &[String]) -> Self {
         Self {
-            title: "ATOM".into(),
+            title: "Lohko".into(),
             services,
             docs: None,
             allowed: allowed.to_vec(),
             told: false,
             microphones: BTreeMap::new(),
             heard: channel(),
-            room: format!("atom-{}", secret()),
+            room: format!("lohko-{}", secret()),
             voice: None,
             speaks: false,
             asked: None,

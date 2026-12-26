@@ -13,7 +13,7 @@ pub(crate) use not_there::Voice;
 mod not_there {
     use std::sync::Arc;
 
-    use atom_sound::Sound;
+    use lohko_sound::Sound;
 
     pub(crate) enum Voice {}
 
@@ -56,7 +56,6 @@ mod there {
         time::Duration,
     };
 
-    use atom_sound::{Live, Microphone, Sound, loudness};
     use futures_util::StreamExt;
     use livekit::{
         options::TrackPublishOptions,
@@ -67,6 +66,7 @@ mod there {
             audio_stream::native::NativeAudioStream,
         },
     };
+    use lohko_sound::{Live, Microphone, Sound, loudness};
     use tokio::{
         runtime::Runtime,
         sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -321,11 +321,11 @@ mod tests {
         assert!(!take_in(&mut left, &mut heard).await);
     }
 
-    /// Needs a server of LiveKit: ATOM_LIVEKIT is its address, with the key and secret below.
+    /// Needs a server of LiveKit: LOHKO_LIVEKIT is its address, with the key and secret below.
     #[tokio::test(flavor = "multi_thread")]
     async fn two_hear_each_other() {
-        let Ok(address) = std::env::var("ATOM_LIVEKIT") else {
-            eprintln!("ATOM_LIVEKIT is not set: skipped");
+        let Ok(address) = std::env::var("LOHKO_LIVEKIT") else {
+            eprintln!("LOHKO_LIVEKIT is not set: skipped");
             return;
         };
         let text = format!(
@@ -335,7 +335,7 @@ mod tests {
         let settings = Settings::read(&text).unwrap();
         let room = settings.voice.as_ref().unwrap();
         // One of its own, as those of an earlier run may not have left yet.
-        let name = format!("test-{}", atom_app::secret());
+        let name = format!("test-{}", lohko_app::secret());
         let mut people = Vec::new();
         for person in 1..=2 {
             let (hear, heard) = unbounded_channel();
@@ -360,7 +360,7 @@ mod tests {
             let patience = std::time::Duration::from_secs(20);
             let (person, sound) = news.recv_timeout(patience).expect("nobody came");
             assert_eq!(person, 1);
-            let voice = atom_sound::Voice {
+            let voice = lohko_sound::Voice {
                 sound: sound.unwrap(),
                 repeat: false,
                 from: 0.0,
@@ -374,8 +374,8 @@ mod tests {
                 flat: true,
                 group: None,
             };
-            let mut mixer = atom_sound::Mixer::new(48_000);
-            mixer.set(atom_sound::Scene {
+            let mut mixer = lohko_sound::Mixer::new(48_000);
+            mixer.set(lohko_sound::Scene {
                 voices: vec![(1, voice)],
                 ..Default::default()
             });
@@ -409,14 +409,14 @@ mod tests {
 
     /// Someone made up, for worlds that are tried out: it presses keys, sends a tone instead of what
     /// a microphone hears, and writes where everyone is and how loud each tone is in both ears.
-    /// ATOM_GUEST is an invitation, a name, its tone, the tones to listen for, and keys with seconds,
+    /// LOHKO_GUEST is an invitation, a name, its tone, the tones to listen for, and keys with seconds,
     /// with `|` between: `ws://127.0.0.1:7777/#code|Dan|700|400,900|KeyW 2,- 5`.
     #[test]
     fn a_guest_made_up() {
-        use atom_app::{Errand, Guest, Hearing, Line, Session, read_link, secret};
+        use lohko_app::{Errand, Guest, Hearing, Line, Session, read_link, secret};
 
-        let Ok(text) = std::env::var("ATOM_GUEST") else {
-            eprintln!("ATOM_GUEST is not set: skipped");
+        let Ok(text) = std::env::var("LOHKO_GUEST") else {
+            eprintln!("LOHKO_GUEST is not set: skipped");
             return;
         };
         let parts: Vec<&str> = text.split('|').collect();
@@ -438,7 +438,7 @@ mod tests {
         let (tell, news) = mpsc::channel();
         let mut room = Some((heard, tell));
         let mut hearing = Hearing::default();
-        let mut mixer = atom_sound::Mixer::new(48_000);
+        let mut mixer = lohko_sound::Mixer::new(48_000);
         let (mut second, mut now) = (Vec::new(), None::<(&str, usize)>);
         let began = std::time::Instant::now();
         for step in 0usize.. {

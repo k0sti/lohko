@@ -1,20 +1,20 @@
 [package]
-name = "atom-demo"
+name = "lohko-demo"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "ATOM demo and benchmark: one renderer for native OpenGL and WebGL2"
+description = "Lohko demo and benchmark: one renderer for native OpenGL and WebGL2"
 
 [lib]
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-atom = { path = ".." }
-atom-pads = { path = "../pads" }
-atom-physics = { path = "../physics" }
-atom-render = { path = "../render" }
-atom-terrain = { path = "../terrain" }
+lohko = { path = ".." }
+lohko-pads = { path = "../pads" }
+lohko-physics = { path = "../physics" }
+lohko-render = { path = "../render" }
+lohko-terrain = { path = "../terrain" }
 bytemuck = { version = "1.24", features = ["derive"] }
 glam = "0.30"
 glow = "0.16"

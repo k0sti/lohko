@@ -1,6 +1,6 @@
 //! What the specification promises of bodies, joints, areas and floating.
 
-use atom_app::{App, Fault, Files, Id, Package, Value, open_folder};
+use lohko_app::{App, Fault, Files, Id, Package, Value, open_folder};
 
 use crate::helpers::{folder, root};
 
@@ -828,7 +828,7 @@ fn faults_have_places() {
     assert!(app.take_log().join("").contains("a box needs `shape.size`"));
 }
 
-/// `cargo test --release -p atom-app --test all physics:: -- --ignored --nocapture`
+/// `cargo test --release -p lohko-app --test all physics:: -- --ignored --nocapture`
 #[test]
 #[ignore = "measures"]
 fn how_long_it_takes() {

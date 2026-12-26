@@ -1,7 +1,7 @@
 //! A walker on hills with sharp tops: feet stay on the ground, and only a jump leaves it.
 
-use atom_physics::{Ground, Physics, Solid};
 use glam::{DVec3, Vec3};
+use lohko_physics::{Ground, Physics, Solid};
 
 /// Metres from one top to the next.
 const LONG: f64 = 16.0;

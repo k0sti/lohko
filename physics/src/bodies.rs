@@ -16,7 +16,7 @@ use crate::{EYE, Shape};
 /// Bodies in a liquid, and the height of its surface.
 pub type Wet = Rc<RefCell<BTreeMap<EntityId, f32>>>;
 
-pub const NAME: &str = "atom";
+pub const NAME: &str = "lohko";
 
 /// Of the walker's body, a capsule: its radius, and half of the way between the middles
 /// of its ends. The eyes are a little below its top.

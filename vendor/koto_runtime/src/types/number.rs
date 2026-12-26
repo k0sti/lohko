@@ -350,7 +350,7 @@ number_traits_int!(
     i8, u8, i16, u16, i32, u32, i64, u64, i128, u128, isize, usize
 );
 
-// Changed for ATOM: a remainder by zero isn't a number, and doesn't end the program.
+// Changed for Lohko: a remainder by zero isn't a number, and doesn't end the program.
 fn remainder(a: i64, b: i64) -> KNumber {
     if b == 0 {
         KNumber::F64(f64::NAN)

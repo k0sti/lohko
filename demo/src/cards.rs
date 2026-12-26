@@ -1,12 +1,12 @@
 //! The generator as a flow of cards in the native window. The web page has its own.
 
-use atom_demo::{
+use egui::{
+    Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, UiBuilder, Vec2, pos2, vec2,
+};
+use lohko_demo::{
     app::App,
     flow::{self, BIOME_COLORS, CARDS, COLUMNS, Flow, Line, Piece, Plot, SAMPLES, Shows},
     params::{BAR_TOP, Params, length},
-};
-use egui::{
-    Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, UiBuilder, Vec2, pos2, vec2,
 };
 
 const CARD: Vec2 = vec2(238.0, 146.0);

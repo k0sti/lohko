@@ -6,8 +6,8 @@ use std::{
     sync::Arc,
 };
 
-use atom_sound::{Ear, Group, Scene, Sound, Voice};
 use glam::{DVec3, Vec3};
+use lohko_sound::{Ear, Group, Scene, Sound, Voice};
 use serde::{Deserialize, Serialize};
 
 use crate::{

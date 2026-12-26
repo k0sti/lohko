@@ -8,9 +8,9 @@ use std::{
     time::Duration,
 };
 
-use atom_app::{Answer, Wish};
-use atom_services::{Services, Settings};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use lohko_app::{Answer, Wish};
+use lohko_services::{Services, Settings};
 use serde::Deserialize;
 use serde_json::json;
 

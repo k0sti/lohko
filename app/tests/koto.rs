@@ -1,4 +1,4 @@
-//! What ATOM changes in Koto.
+//! What Lohko changes in Koto.
 
 use koto::{
     prelude::*,

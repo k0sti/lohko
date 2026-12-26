@@ -1,13 +1,13 @@
 //! What the core promises beside its larger parts: each call has its opposite, and properties that
 //! follow others find them.
 
-use atom_app::{App, Files, Id, Package, Value};
+use lohko_app::{App, Files, Id, Package, Value};
 
 const MANIFEST: &str =
     "api = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\npeople = [1, 4]\nshared = true\n";
 const MATERIALS: &str = "[stone]\ncolour = \"#808080\"\n[wood]\ncolour = \"#805020\"\n";
 
-fn load(files: &[(&str, &str)]) -> Result<Package, Vec<atom_app::Fault>> {
+fn load(files: &[(&str, &str)]) -> Result<Package, Vec<lohko_app::Fault>> {
     let first = [("app.toml", MANIFEST), ("data/materials.toml", MATERIALS)];
     let all = first.iter().chain(files);
     let texts = all.map(|(path, text)| (path.to_string(), text.to_string()));

@@ -2,8 +2,8 @@
 
 use std::{collections::BTreeMap, f32::consts::PI, rc::Rc};
 
-use atom_models::{Axis, Hold, Maker, Mat, Material, Materials, Model, Motion};
 use glam::{DVec3, Vec3, vec3};
+use lohko_models::{Axis, Hold, Maker, Mat, Material, Materials, Model, Motion};
 
 fn maker() -> (Maker, Mat) {
     let steel = BTreeMap::from([("steel".to_owned(), Material::default())]);

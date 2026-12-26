@@ -11,7 +11,7 @@ pub mod plants;
 pub mod terrain;
 pub mod world;
 
-use atom_render::mesh;
+use lohko_render::mesh;
 
 /// Milliseconds from an arbitrary start.
 #[cfg(not(target_arch = "wasm32"))]

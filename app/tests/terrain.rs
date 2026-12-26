@@ -1,6 +1,6 @@
 //! What the specification promises of land.
 
-use atom_app::{App, Fault, Files, Package, Value};
+use lohko_app::{App, Fault, Files, Package, Value};
 
 use crate::helpers::{folder, root};
 

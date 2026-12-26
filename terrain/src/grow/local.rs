@@ -1,8 +1,8 @@
 //! One form to look at while it grows. Cells are made as finely as they can be seen, a
 //! few at a time, so that whoever draws it is never held up for long.
 
-use atom::{Link, Octree, Symmetry};
 use glam::Vec3;
+use lohko::{Link, Octree, Symmetry};
 
 use super::{
     Cell, Grows,

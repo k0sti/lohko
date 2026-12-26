@@ -39,8 +39,8 @@ const files: Record<string, [string | Blob, string]> = {
   "worker.js": [worker, "text/javascript"],
   "world.wasm": [Bun.file(join(runtime, "world.wasm")), "application/wasm"],
   "world": [Bun.file(world), "application/octet-stream"],
-  "pkg/atom_demo.js": [Bun.file(join(import.meta.dir, "pkg/atom_demo.js")), "text/javascript"],
-  "pkg/atom_demo_bg.wasm": [Bun.file(join(import.meta.dir, "pkg/atom_demo_bg.wasm")), "application/wasm"],
+  "pkg/lohko_demo.js": [Bun.file(join(import.meta.dir, "pkg/lohko_demo.js")), "text/javascript"],
+  "pkg/lohko_demo_bg.wasm": [Bun.file(join(import.meta.dir, "pkg/lohko_demo_bg.wasm")), "application/wasm"],
 };
 const secret = process.env.SECRET ?? crypto.randomUUID().slice(0, 8);
 const server = Bun.serve({

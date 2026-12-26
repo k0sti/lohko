@@ -17,8 +17,8 @@ pub mod recipe;
 pub mod search;
 pub mod table;
 
-use atom::{Link, Octree, Symmetry};
 use glam::Vec3;
+use lohko::{Link, Octree, Symmetry};
 
 use crate::landscape::hash;
 

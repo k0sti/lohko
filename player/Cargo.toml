@@ -1,5 +1,5 @@
 [package]
-name = "atom-player"
+name = "lohko-player"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -8,17 +8,17 @@ description = "Opens an app from its folder in a window, with keys, gamepads and
 
 [features]
 # The voices of people. See `services`.
-voice = ["atom-services/voice"]
+voice = ["lohko-services/voice"]
 
 [dependencies]
-atom-app = { path = "../app" }
+lohko-app = { path = "../app" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
-atom-pads = { path = "../pads" }
-atom-render = { path = "../render" }
-atom-services = { path = "../services" }
-atom-sound = { path = "../sound" }
+lohko-pads = { path = "../pads" }
+lohko-render = { path = "../render" }
+lohko-services = { path = "../services" }
+lohko-sound = { path = "../sound" }
 glow = "0.16"
 glutin = "0.32"
 glutin-winit = "0.5"

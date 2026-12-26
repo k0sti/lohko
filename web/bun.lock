@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "atom-web",
+      "name": "lohko-web",
       "dependencies": {
         "livekit-client": "^2.26.3",
       },

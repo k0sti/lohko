@@ -2,14 +2,14 @@
 
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
-use atom::Link;
-pub use atom_render::stream::{Key, Region, Sink, distance};
-use atom_render::{
+use glam::DVec3;
+use lohko::Link;
+pub use lohko_render::stream::{Key, Region, Sink, distance};
+use lohko_render::{
     chunk::{Mesher, Outside},
     mesh::{Mesh, Plant},
     stream::{Loaded, Source, Stream, Within, address, within},
 };
-use glam::DVec3;
 
 use crate::{
     changes::Changes,

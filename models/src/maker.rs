@@ -8,7 +8,7 @@ use crate::{
     material::{Mat, Materials, noise},
     mesh::{self, Bulk},
 };
-use atom_render::mesh::Vertex;
+use lohko_render::mesh::Vertex;
 
 const MOST_SHAPES: usize = 20_000;
 /// Parts and small movements.

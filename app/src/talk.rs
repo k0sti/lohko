@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use atom_sound::Sound;
+use lohko_sound::Sound;
 use serde::{Deserialize, Serialize};
 
 use crate::{

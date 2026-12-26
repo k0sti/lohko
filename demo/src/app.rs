@@ -1,8 +1,8 @@
 //! Demo state shared by the native window and the web page.
 
-use atom::{Link, Octree, Ray, Symmetry};
-use atom_physics::{EYE, Ground, Physics};
 use glam::{DVec3, Vec2, Vec3};
+use lohko::{Link, Octree, Ray, Symmetry};
+use lohko_physics::{EYE, Ground, Physics};
 
 use crate::{
     camera::{Camera, Fly},
@@ -28,7 +28,7 @@ use crate::{
     things::{self, Things},
     world::World,
 };
-use atom_pads::pad::Pads;
+use lohko_pads::pad::Pads;
 
 /// Deepest tree of the scenes that are built whole.
 pub const MAX_DEPTH: u8 = 9;
@@ -389,7 +389,7 @@ impl App {
                 origin: (p / size).to_array(),
                 direction: [0.0, -1.0 / size, 0.0],
             };
-            if let Some(hit) = stored.tree.cast(stored.root, down, atom::MOST) {
+            if let Some(hit) = stored.tree.cast(stored.root, down, lohko::MOST) {
                 self.fly.position.y += EYE - hit.distance;
                 self.fly.pitch = -0.05;
             }
@@ -529,7 +529,7 @@ impl App {
             self.fly.position = feet + DVec3::Y * EYE;
             if self.physics.stands() {
                 self.firm = feet;
-            } else if feet.y < atom_physics::GONE {
+            } else if feet.y < lohko_physics::GONE {
                 // Over the edge of the world, and back.
                 self.fly.position = self.firm + DVec3::Y * EYE;
                 self.stand();
@@ -647,7 +647,7 @@ impl App {
             self.physics.throw(kind, shape, place, Vec3::ZERO);
         }
         self.thrown = count;
-        for _ in 0..(seconds * atom_physics::RATE as f64) as u32 {
+        for _ in 0..(seconds * lohko_physics::RATE as f64) as u32 {
             let (physics, mut ground) = self.solid();
             physics.step(ground.as_ground(), Vec3::ZERO);
         }

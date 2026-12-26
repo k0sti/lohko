@@ -16,7 +16,7 @@ use crate::{
     scene::Scene,
     testbed,
 };
-use atom_pads::pad::Pad;
+use lohko_pads::pad::Pad;
 
 #[wasm_bindgen]
 pub struct Demo(App);

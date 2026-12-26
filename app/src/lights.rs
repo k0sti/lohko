@@ -1,7 +1,7 @@
 //! What lights an app: its nodes with `light`, and its `sky`.
 
-use atom_render::light::{Lamp, Light, Sky};
 use glam::{DVec3, Vec3};
+use lohko_render::light::{Lamp, Light, Sky};
 
 use crate::{
     app::App,

@@ -477,7 +477,7 @@ impl Others {
                     self.said.push(text.clone());
                     // As long as it takes to say it.
                     let count = text.chars().count() * 1000 / 16;
-                    Answer::Said(atom_sound::mono(4000, &vec![0; count * 4]).into())
+                    Answer::Said(lohko_sound::mono(4000, &vec![0; count * 4]).into())
                 }
                 Wish::Hear { person } => {
                     let Some(at) = self.spoken.iter().position(|(p, _)| p == person) else {

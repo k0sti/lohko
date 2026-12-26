@@ -3,12 +3,12 @@
 
 use std::collections::HashSet;
 
-use atom::{Address, Link, Octree, Part, Paste, Plane, Symmetry, Transform};
 use glam::Vec3;
+use lohko::{Address, Link, Octree, Part, Paste, Plane, Symmetry, Transform};
 
 use crate::camera::Camera;
 
-pub use atom_terrain::materials::*;
+pub use lohko_terrain::materials::*;
 
 /// A tree cell is this many levels coarser than the finest voxels.
 const TREE_LEVELS: u8 = 4;

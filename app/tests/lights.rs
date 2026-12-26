@@ -2,9 +2,9 @@
 
 use std::path::PathBuf;
 
-use atom_app::{App, Fault, Files, Package};
-use atom_render::light::{Lamp, Light, Sky};
 use glam::{DVec3, Vec3};
+use lohko_app::{App, Fault, Files, Package};
+use lohko_render::light::{Lamp, Light, Sky};
 
 fn package(nodes: &str, script: &str) -> Result<Package, Vec<Fault>> {
     let folder = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/yard"));

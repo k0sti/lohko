@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use atom::{Address, Link, Octree, Symmetry, Transform};
 use glam::{DVec3, Vec3};
+use lohko::{Address, Link, Octree, Symmetry, Transform};
 
 use super::Outcome;
 use crate::{

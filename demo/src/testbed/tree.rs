@@ -1,6 +1,6 @@
 //! Checks of the octree itself.
 
-use atom::{Address, Link, Node, Octree, Part, Symmetry, Transform};
+use lohko::{Address, Link, Node, Octree, Part, Symmetry, Transform};
 
 use super::{Outcome, Random};
 

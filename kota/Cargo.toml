@@ -1,5 +1,5 @@
 [package]
-name = "atom-kota"
+name = "lohko-kota"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -10,7 +10,7 @@ description = "Kota's worlds in a browser worker, for Kota's world-app page"
 crate-type = ["rlib", "cdylib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-atom-render = { path = "../render" }
+lohko-render = { path = "../render" }
 glam = "0.30"
 glow = "0.16"
 # Must equal the installed wasm-bindgen CLI version.

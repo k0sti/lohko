@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::{command, room::Room, soniox};
 
-/// `~/.config/atom/host.toml`. What is not in it, no app can have.
+/// `~/.config/lohko/host.toml`. What is not in it, no app can have.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -129,7 +129,7 @@ impl Settings {
         let usual = || -> Option<PathBuf> {
             let folder = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
             let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"));
-            Some(folder.or_else(home)?.join("atom/host.toml"))
+            Some(folder.or_else(home)?.join("lohko/host.toml"))
         };
         let speech = std::env::var(KEY).is_ok_and(|key| !key.is_empty());
         let path = match file {

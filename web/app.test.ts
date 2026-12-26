@@ -6,7 +6,7 @@ import { chromium } from "playwright-core";
 import { serve } from "./serve";
 
 const apps = join(import.meta.dir, "../app/tests/apps");
-const native = join(import.meta.dir, `../target/${process.env.PROFILE ?? "release"}/atom-app`);
+const native = join(import.meta.dir, `../target/${process.env.PROFILE ?? "release"}/lohko-app`);
 let failed = 0;
 const check = (ok: boolean, what: string, more = "") => {
   console.log(`${ok ? "ok    " : "FAILED"} ${what}${ok ? "" : ` ${more}`}`);
@@ -58,14 +58,14 @@ try {
 
   const kits = JSON.stringify([folder("kit")]);
   for (const [name, actions] of [["lamp", ["toggle"]], ["turret", ["aim", "fire", "power"]], ["checklist", ["new"]], ["garden", ["sand", "stone", "wire", "gate"]], ["yard", ["drop", "aim", "lift", "kick", "hole"]], ["road", ["go"]], ["quarry", ["dig", "pave", "heap", "build", "drop"]], ["masonry", ["hole", "base", "brick", "hole"]], ["needs", []]] as const) {
-    const file = join(tmpdir(), `atom-app-${process.pid}.json`);
+    const file = join(tmpdir(), `lohko-app-${process.pid}.json`);
     const orders = ["--chance", "5", "--join", "1", ...actions.flatMap((a) => ["--press", a]), "--steps", "200", "--save", file];
     const run = Bun.spawnSync([native, join(apps, name), ...orders]);
     if (run.exitCode) throw new Error(run.stderr.toString());
     const expected = await Bun.file(file).text();
     await Bun.file(file).delete();
     const got = await page.evaluate(async ([app, kits, actions]) => {
-      const { WebApp, WebSounds } = await import("./pkg/atom_app.js?0" as string);
+      const { WebApp, WebSounds } = await import("./pkg/lohko_app.js?0" as string);
       const { folder, sounds } = JSON.parse(app);
       const all = new WebSounds();
       for (const [path, bytes] of sounds) all.add(folder, path, Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0)));
@@ -80,14 +80,14 @@ try {
 
   const broken = Bun.spawnSync([native, join(apps, "broken")]).stderr.toString().trim().split("\n");
   const got = await page.evaluate(async (app) => {
-    const { WebApp } = await import("./pkg/atom_app.js?0" as string);
+    const { WebApp } = await import("./pkg/lohko_app.js?0" as string);
     try { new WebApp(app, "[]", 1); } catch (e) { return (e as Error).message.split("\n"); }
   }, JSON.stringify(folder("broken")));
   same(got, broken, "broken: the same faults in the browser as native");
 
   // As a script without end would stop the page.
   const endless = await page.evaluate(async () => {
-    const { WebApp } = await import("./pkg/atom_app.js?0" as string);
+    const { WebApp } = await import("./pkg/lohko_app.js?0" as string);
     const texts = {
       "app.toml": 'api = 1\nid = "a"\nname = "A"\nversion = "1"',
       "nodes/app.toml": 'script.file = "scripts/app.koto"',
@@ -101,7 +101,7 @@ try {
 
   // The browser has a small stack. Each of these is a fault or nothing, and the engine goes on.
   const deep = await page.evaluate(async () => {
-    const { WebApp } = await import("./pkg/atom_app.js?0" as string);
+    const { WebApp } = await import("./pkg/lohko_app.js?0" as string);
     const run = (lines: string[]) => {
       const script = `export on_start = |me, msg|\n  me.set 'script.limit', 1000000\n  me.send 'go'\nexport on_go = |me, msg|\n  ${lines.join("\n  ")}\nexport on_join = |me, msg| me.set 'alive', true`;
       const texts = { "app.toml": 'api = 1\nid = "a"\nname = "A"\nversion = "1"', "nodes/app.toml": 'script.file = "scripts/app.koto"', "nodes/part.toml": "", "scripts/app.koto": script };
@@ -125,7 +125,7 @@ try {
 
   const bad = JSON.stringify([folder("kit"), { folder: "bad", texts: { "share.toml": 'id = "bad"' } }]);
   check(await page.evaluate(async ([app, kits]) => {
-    const { WebApp } = await import("./pkg/atom_app.js?0" as string);
+    const { WebApp } = await import("./pkg/lohko_app.js?0" as string);
     return !!new WebApp(app, kits, 1);
   }, [JSON.stringify(folder("needs")), bad] as const), "a broken kit that is not used does not matter");
 
@@ -505,7 +505,7 @@ try {
   await page.setInputFiles("#folder", join(apps, "lamp"));
   await page.getByRole("button", { name: "Lamp on or off" }).waitFor();
   await page.evaluate(async () => {
-    const { WebApp } = await import("./pkg/atom_app.js?0" as string);
+    const { WebApp } = await import("./pkg/lohko_app.js?0" as string);
     WebApp.prototype.step = () => { throw new WebAssembly.RuntimeError("unreachable"); };
   });
   await page.getByRole("button", { name: "Lamp on or off" }).click();

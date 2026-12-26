@@ -1,6 +1,6 @@
-# Jam with ATOM
+# Jam with Lohko
 
-ATOM is an engine for games made of cells of any size. A game is a folder of text files: settings
+Lohko is an engine for games made of cells of any size. A game is a folder of text files: settings
 in TOML, scripts in Koto, models and sounds. You need no Rust for that, only a built engine. If you are
 an AI, read this page first, then the examples in `app/tests/apps/`, and *Apps* in `README.md`.
 
@@ -17,23 +17,23 @@ from the private repository `k0sti/atom` on GitHub, branch `jam`. Both are the s
 
 **Build outside Kota's folders**, or gigabytes of build files go to everybody. Set this in each terminal:
 
-    export CARGO_TARGET_DIR="$HOME/atom-target"          # Linux, Mac
-    $env:CARGO_TARGET_DIR="$HOME/atom-target"            # Windows, PowerShell
+    export CARGO_TARGET_DIR="$HOME/lohko-target"          # Linux, Mac
+    $env:CARGO_TARGET_DIR="$HOME/lohko-target"            # Windows, PowerShell
 
 Then, in the folder of the engine (the first build takes minutes, and about 2 GB):
 
-    cargo run --release --locked -p atom-player -- app/tests/apps/plaza     # an example game
+    cargo run --release --locked -p lohko-player -- app/tests/apps/plaza     # an example game
 
 ## Open a game
 
-`atom-player` opens any folder that has an `app.toml`, and writes its keys in the terminal. Drag to look
+`lohko-player` opens any folder that has an `app.toml`, and writes its keys in the terminal. Drag to look
 around, the wheel comes closer, F11 fills the screen, F10 turns the sound off, Esc quits. After a change in the
-files, open it again. Faults come with file and line. Without a picture, `atom-app` does the same
+files, open it again. Faults come with file and line. Without a picture, `lohko-app` does the same
 faster, which suits AIs:
 
-    cargo run --release --locked -p atom-app -- FOLDER --join 1 --press toggle   # writes the tree after it
-    cargo run --release --locked -p atom-app -- FOLDER --test                    # plays tests/*.koto
-    cargo run --release --locked -p atom-player -- FOLDER --screenshot a.png --after 3
+    cargo run --release --locked -p lohko-app -- FOLDER --join 1 --press toggle   # writes the tree after it
+    cargo run --release --locked -p lohko-app -- FOLDER --test                    # plays tests/*.koto
+    cargo run --release --locked -p lohko-player -- FOLDER --screenshot a.png --after 3
 
 | Example | Shows | | Example | Shows |
 |---|---|---|---|---|
@@ -71,11 +71,11 @@ Now Space lights it. For a world with ground and people, copy `plaza` instead. T
 
 A game with `shared = true` in `app.toml` can be opened for others. The host plays along:
 
-    cargo run --release --locked -p atom-player -- FOLDER --host 0.0.0.0:7777
+    cargo run --release --locked -p lohko-player -- FOLDER --host 0.0.0.0:7777
 
 It writes an invitation. Send it to the others, with your computer's address in it. They need no copy of the game:
 
-    cargo run --release --locked -p atom-player -- --join "ws://192.168.1.5:7777/#letters" --name Anna
+    cargo run --release --locked -p lohko-player -- --join "ws://192.168.1.5:7777/#letters" --name Anna
 
 Your firewall must let port 7777 in. The connection is not encrypted, so keep to a network that you trust.
 

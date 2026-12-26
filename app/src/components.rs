@@ -1,7 +1,7 @@
 //! The properties that the engine knows. A component is a group of them: `node.place` is one of
 //! `node`. All other properties belong to the app.
 
-use atom_terrain::{landscape::START, terrain::WORLD_METRES};
+use lohko_terrain::{landscape::START, terrain::WORLD_METRES};
 
 use crate::{land, package::colour_of, paths::points, value::Value};
 

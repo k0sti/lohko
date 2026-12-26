@@ -9,7 +9,7 @@ use anthropic::{
         BetaTool, BetaToolInputSchema, MessageCreateParams,
     },
 };
-use atom_app::{Answer, Sends, Turn};
+use lohko_app::{Answer, Sends, Turn};
 use serde::Deserialize;
 use serde_json::json;
 

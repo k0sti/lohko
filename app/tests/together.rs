@@ -5,11 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atom_app::{
+use lohko_app::{
     Answer, App, Door, Errand, Guest, Hearing, Line, Package, Seats, Session, Value, Wish,
     open_files, read_link,
 };
-use atom_sound::{Live, Sound};
+use lohko_sound::{Live, Sound};
 
 use crate::helpers::folder;
 
@@ -438,7 +438,7 @@ fn harbour(guest_allows: &[&str]) -> World {
 
 /// So many seconds of silence.
 fn wav(seconds: f64) -> Vec<u8> {
-    atom_sound::mono(16_000, &vec![0; (seconds * 16_000.0) as usize])
+    lohko_sound::mono(16_000, &vec![0; (seconds * 16_000.0) as usize])
 }
 
 fn words(app: &App) -> String {

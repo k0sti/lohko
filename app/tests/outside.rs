@@ -3,7 +3,7 @@
 
 use std::{fs, path::PathBuf};
 
-use atom_app::{Answer, App, Docs, Files, Package, Wish, open_folder, play};
+use lohko_app::{Answer, App, Docs, Files, Package, Wish, open_folder, play};
 
 fn checklist() -> Package {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/checklist");
@@ -12,7 +12,7 @@ fn checklist() -> Package {
 
 /// A folder of its own for each test.
 fn folder(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("atom-docs-{}-{name}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("lohko-docs-{}-{name}", std::process::id()));
     fs::create_dir_all(path.join("Lists")).unwrap();
     path
 }

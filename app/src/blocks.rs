@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use atom_catalogue::{Catalogue, FULL, Kind, Part, SHAPES};
+use lohko_catalogue::{Catalogue, FULL, Kind, Part, SHAPES};
 
 use crate::{
     files::Fault,
@@ -309,7 +309,7 @@ impl Blocks {
             let number = at as u16 + 1;
             let breaks = self.catalogue.parts(self.seen_as_first(number)).is_some();
             let key = self.catalogue.key(number);
-            let by_place = |k: atom_catalogue::Key| {
+            let by_place = |k: lohko_catalogue::Key| {
                 k.variant == 0 && self.catalogue.kinds()[k.kind].variants > 0
             };
             self.shown[at].by_place = key.is_some_and(by_place);
@@ -392,7 +392,7 @@ impl Blocks {
         }
     }
 
-    fn parts_of(&self, named: &Named) -> Result<atom_catalogue::Parts, String> {
+    fn parts_of(&self, named: &Named) -> Result<lohko_catalogue::Parts, String> {
         let half = self.catalogue.kinds()[named.kind].levels[0]
             .checked_sub(1)
             .ok_or("a block of one voxel has none")?;

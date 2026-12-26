@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use atom_app::{App, Fault, Package, Value, open_folder};
+use lohko_app::{App, Fault, Package, Value, open_folder};
 
 use crate::helpers::{changed, folder, root};
 
@@ -168,7 +168,7 @@ fn a_lamp_follows_its_wire() {
 fn a_gate_opens_by_its_state() {
     let mut app = garden();
     let door = |app: &App| {
-        let gate = |t: &atom_app::Thing| t.made.model.parts.len() == 2;
+        let gate = |t: &lohko_app::Thing| t.made.model.parts.len() == 2;
         let things = app.things(0.0, 0.0);
         let doors: Vec<_> = things.iter().filter(|t| gate(t)).collect();
         assert_eq!(doors.len(), 2, "the posts and the door");
@@ -712,7 +712,7 @@ me.put (0, 0.5, 0), 'wire'",
     assert_eq!(app.things(0.0, 0.0).len(), 7);
 }
 
-/// `cargo test --release -p atom-app --test all blocks:: -- --ignored --nocapture`
+/// `cargo test --release -p lohko-app --test all blocks:: -- --ignored --nocapture`
 #[test]
 #[ignore = "it measures"]
 fn how_many_blocks_can_change() {

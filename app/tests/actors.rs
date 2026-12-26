@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use atom_app::{App, Fault, Files, Id, Package, Value, open_folder};
+use lohko_app::{App, Fault, Files, Id, Package, Value, open_folder};
 
 const MANIFEST: &str = "api = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\n";
 
@@ -519,7 +519,7 @@ fn a_save_of_another_version_or_app() {
     }
 }
 
-/// `cargo test --release -p atom-app --test all actors:: -- --ignored --nocapture`
+/// `cargo test --release -p lohko-app --test all actors:: -- --ignored --nocapture`
 #[test]
 #[ignore = "a measurement"]
 fn many_actors() {

@@ -5,8 +5,8 @@ use std::{
     thread,
 };
 
-use atom_demo::testbed::{self, Outcome, SCREENS};
 use egui::{Color32, RichText};
+use lohko_demo::testbed::{self, Outcome, SCREENS};
 
 type Results = Arc<Mutex<Vec<Option<Outcome>>>>;
 

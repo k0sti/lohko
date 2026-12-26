@@ -2,13 +2,13 @@
 //! it, and draw it as a camera sees it.
 #![cfg(target_arch = "wasm32")]
 
-use atom_render::{
+use glam::{DVec3, Mat4};
+use lohko_render::{
     draw::{Chunks, Pass, Renderer},
     patch::{CHUNK_LEVELS, Patch},
     stored::Stored,
     stream::Stream,
 };
-use glam::{DVec3, Mat4};
 use wasm_bindgen::prelude::*;
 use web_sys::WebGl2RenderingContext;
 

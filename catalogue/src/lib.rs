@@ -62,7 +62,7 @@ pub struct Kind {
 
 impl Kind {
     pub fn new(name: &str, levels: Vec<u8>, shapes: Vec<u8>, states: u16, variants: u8) -> Self {
-        let [a, b, c, d, ..] = atom::sha256(name.as_bytes());
+        let [a, b, c, d, ..] = lohko::sha256(name.as_bytes());
         Self {
             levels,
             shapes,
@@ -384,7 +384,7 @@ mod tests {
         assert_eq!(hash as u32, 4 << 28 | 1 << 24 | 1 << 8 | 3);
         assert_eq!(
             all.kinds()[0].hash,
-            u32::from_be_bytes(atom::sha256(b"stone")[..4].try_into().unwrap())
+            u32::from_be_bytes(lohko::sha256(b"stone")[..4].try_into().unwrap())
         );
         assert_eq!(mix(&[1, 2, 3]), mix(&[1, 2, 3]));
         assert_ne!(mix(&[1, 2, 3]), mix(&[1, 3, 2]));

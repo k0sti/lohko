@@ -10,7 +10,7 @@
 // Worker → host: files.requestAsset, log, status {text},
 // ready, failed {message}, closed.
 
-import init, { World } from './pkg/atom_kota.js';
+import init, { World } from './pkg/lohko_kota.js';
 
 const post = m => self.postMessage(m);
 const log = (level, message) => post({ t: 'log', level, message });

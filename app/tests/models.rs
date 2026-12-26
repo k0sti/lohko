@@ -1,6 +1,6 @@
 //! What the specification promises of models: files that draw, parts as nodes, clips and aiming.
 
-use atom_app::{App, Fault, Files, Id, Package, Value, open_folder};
+use lohko_app::{App, Fault, Files, Id, Package, Value, open_folder};
 
 use crate::helpers::{changed, folder};
 

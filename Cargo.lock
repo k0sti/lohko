@@ -211,178 +211,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "atom"
-version = "0.1.0"
-
-[[package]]
-name = "atom-app"
-version = "0.1.0"
-dependencies = [
- "atom-catalogue",
- "atom-models",
- "atom-render",
- "atom-sound",
- "atom-terrain",
- "bytemuck",
- "console_error_panic_hook",
- "epaint",
- "epaint_default_fonts",
- "getrandom 0.4.4",
- "glam 0.30.10",
- "glow",
- "holodeck-vehicle",
- "js-sys",
- "koto",
- "koto_lexer",
- "libm",
- "miniz_oxide 0.8.9",
- "png",
- "postcard",
- "rapier3d",
- "serde",
- "serde_json",
- "toml",
- "tungstenite 0.30.0",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "atom-catalogue"
-version = "0.1.0"
-dependencies = [
- "atom",
-]
-
-[[package]]
-name = "atom-demo"
-version = "0.1.0"
-dependencies = [
- "atom",
- "atom-pads",
- "atom-physics",
- "atom-render",
- "atom-terrain",
- "bytemuck",
- "console_error_panic_hook",
- "egui",
- "egui_glow",
- "glam 0.30.10",
- "glow",
- "glutin",
- "glutin-winit",
- "png",
- "wasm-bindgen",
- "web-sys",
- "winit",
-]
-
-[[package]]
-name = "atom-kota"
-version = "0.1.0"
-dependencies = [
- "atom-render",
- "glam 0.30.10",
- "glow",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "atom-models"
-version = "0.1.0"
-dependencies = [
- "atom",
- "atom-catalogue",
- "atom-render",
- "glam 0.30.10",
- "libm",
-]
-
-[[package]]
-name = "atom-pads"
-version = "0.1.0"
-dependencies = [
- "evdev",
- "glam 0.30.10",
-]
-
-[[package]]
-name = "atom-physics"
-version = "0.1.0"
-dependencies = [
- "glam 0.30.10",
- "holodeck-sim",
-]
-
-[[package]]
-name = "atom-player"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "atom-app",
- "atom-pads",
- "atom-render",
- "atom-services",
- "atom-sound",
- "glow",
- "glutin",
- "glutin-winit",
- "png",
- "winit",
-]
-
-[[package]]
-name = "atom-render"
-version = "0.1.0"
-dependencies = [
- "atom",
- "bytemuck",
- "glam 0.30.10",
- "glow",
-]
-
-[[package]]
-name = "atom-services"
-version = "0.1.0"
-dependencies = [
- "anthropic",
- "atom-app",
- "atom-sound",
- "base64 0.22.1",
- "futures-util",
- "hmac 0.12.1",
- "livekit",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tokio-tungstenite",
- "toml",
-]
-
-[[package]]
-name = "atom-sound"
-version = "0.1.0"
-dependencies = [
- "futures-executor",
- "glam 0.30.10",
- "lewton",
- "pulseaudio",
-]
-
-[[package]]
-name = "atom-terrain"
-version = "0.1.0"
-dependencies = [
- "atom",
- "atom-render",
- "glam 0.30.10",
- "web-sys",
-]
-
-[[package]]
 name = "atomic-polyfill"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2617,6 +2445,178 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lohko"
+version = "0.1.0"
+
+[[package]]
+name = "lohko-app"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "console_error_panic_hook",
+ "epaint",
+ "epaint_default_fonts",
+ "getrandom 0.4.4",
+ "glam 0.30.10",
+ "glow",
+ "holodeck-vehicle",
+ "js-sys",
+ "koto",
+ "koto_lexer",
+ "libm",
+ "lohko-catalogue",
+ "lohko-models",
+ "lohko-render",
+ "lohko-sound",
+ "lohko-terrain",
+ "miniz_oxide 0.8.9",
+ "png",
+ "postcard",
+ "rapier3d",
+ "serde",
+ "serde_json",
+ "toml",
+ "tungstenite 0.30.0",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "lohko-catalogue"
+version = "0.1.0"
+dependencies = [
+ "lohko",
+]
+
+[[package]]
+name = "lohko-demo"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "console_error_panic_hook",
+ "egui",
+ "egui_glow",
+ "glam 0.30.10",
+ "glow",
+ "glutin",
+ "glutin-winit",
+ "lohko",
+ "lohko-pads",
+ "lohko-physics",
+ "lohko-render",
+ "lohko-terrain",
+ "png",
+ "wasm-bindgen",
+ "web-sys",
+ "winit",
+]
+
+[[package]]
+name = "lohko-kota"
+version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+ "glow",
+ "lohko-render",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "lohko-models"
+version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+ "libm",
+ "lohko",
+ "lohko-catalogue",
+ "lohko-render",
+]
+
+[[package]]
+name = "lohko-pads"
+version = "0.1.0"
+dependencies = [
+ "evdev",
+ "glam 0.30.10",
+]
+
+[[package]]
+name = "lohko-physics"
+version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+ "holodeck-sim",
+]
+
+[[package]]
+name = "lohko-player"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "glow",
+ "glutin",
+ "glutin-winit",
+ "lohko-app",
+ "lohko-pads",
+ "lohko-render",
+ "lohko-services",
+ "lohko-sound",
+ "png",
+ "winit",
+]
+
+[[package]]
+name = "lohko-render"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.30.10",
+ "glow",
+ "lohko",
+]
+
+[[package]]
+name = "lohko-services"
+version = "0.1.0"
+dependencies = [
+ "anthropic",
+ "base64 0.22.1",
+ "futures-util",
+ "hmac 0.12.1",
+ "livekit",
+ "lohko-app",
+ "lohko-sound",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-tungstenite",
+ "toml",
+]
+
+[[package]]
+name = "lohko-sound"
+version = "0.1.0"
+dependencies = [
+ "futures-executor",
+ "glam 0.30.10",
+ "lewton",
+ "pulseaudio",
+]
+
+[[package]]
+name = "lohko-terrain"
+version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+ "lohko",
+ "lohko-render",
+ "web-sys",
+]
 
 [[package]]
 name = "lru-slab"

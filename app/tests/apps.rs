@@ -1,5 +1,5 @@
 //! The apps that live in Kota and not here: they play their own tests, and nothing of theirs is
-//! in the engine. `ATOM_APPS` is their folder. Without it these tests are left out, and say so.
+//! in the engine. `LOHKO_APPS` is their folder. Without it these tests are left out, and say so.
 
 use std::{
     collections::BTreeSet,
@@ -7,12 +7,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use atom_app::{Package, open_files, play};
+use lohko_app::{Package, open_files, play};
 
 fn apps() -> Option<PathBuf> {
-    let folder = std::env::var_os("ATOM_APPS").map(PathBuf::from);
+    let folder = std::env::var_os("LOHKO_APPS").map(PathBuf::from);
     if folder.is_none() {
-        eprintln!("left out: ATOM_APPS is not set");
+        eprintln!("left out: LOHKO_APPS is not set");
     }
     folder
 }

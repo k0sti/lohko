@@ -11,7 +11,8 @@ use std::{
     thread,
 };
 
-use atom_demo::{
+use egui::{ColorImage, TextureHandle, TextureOptions, Ui};
+use lohko_demo::{
     app::{MAX_DEPTH, Settings},
     grow::{
         local::Pace,
@@ -24,7 +25,6 @@ use atom_demo::{
     scene::Scene,
     testbed::Outcome,
 };
-use egui::{ColorImage, TextureHandle, TextureOptions, Ui};
 
 use crate::panel::{done, setting};
 
@@ -142,7 +142,7 @@ impl Shared {
 fn file() -> Option<PathBuf> {
     let home = |key: &str| std::env::var_os(key).map(PathBuf::from);
     let data = home("XDG_DATA_HOME").or_else(|| Some(home("HOME")?.join(".local/share")))?;
-    Some(data.join("atom/favourites.txt"))
+    Some(data.join("lohko/favourites.txt"))
 }
 
 impl Forms {

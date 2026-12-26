@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use atom::{IoWorld, Link, Node, Octree, Symmetry};
+use lohko::{IoWorld, Link, Node, Octree, Symmetry};
 
 use crate::{
     chunk::{MARGIN, Mesher, Outside, Solid},

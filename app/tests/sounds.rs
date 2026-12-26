@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
-use atom_app::{App, Fault, Files, Hearing, Package, Value};
-use atom_sound::Mixer;
+use lohko_app::{App, Fault, Files, Hearing, Package, Value};
+use lohko_sound::Mixer;
 
 use crate::helpers::get;
 
@@ -177,7 +177,7 @@ export on_odd = |me, msg| sound.fade 'inner.colour', 0, 1";
     tell(&mut app, "quiet");
     let mut hearing = Hearing::default();
     (0..31).for_each(|_| _ = app.step());
-    let inner = |scene: atom_sound::Scene| scene.groups[1].volume;
+    let inner = |scene: lohko_sound::Scene| scene.groups[1].volume;
     assert!((inner(hearing.listen(&mut app, None)) - 0.5).abs() < 0.03);
     assert!(app.awake());
     (0..40).for_each(|_| _ = app.step());

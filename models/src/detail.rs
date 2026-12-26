@@ -2,8 +2,8 @@
 //! smaller cells a kind, down to a unit of a quarter voxel. So what is large has the same in small
 //! in it. The surface of each side becomes a map of heights, apart from the other sides.
 
-use atom_catalogue::mix;
-use atom_render::mesh::Vertex;
+use lohko_catalogue::mix;
+use lohko_render::mesh::Vertex;
 
 use crate::{
     maker::{Axis, Maker, Model, Piece},

@@ -1,7 +1,7 @@
 //! Checks of nodes at any place, region edits, rays, saving, and worlds in metres.
 //! Most compare with the same thing done unit by unit.
 
-use atom::{
+use lohko::{
     Address, Frame, Id, Instance, Limb, Link, Model, Names, Node, Octree, Part, Paste, Pose, Ray,
     Surface, Symmetry, Transform, World,
 };

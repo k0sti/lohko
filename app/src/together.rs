@@ -132,7 +132,7 @@ fn pack(message: &impl Serialize) -> Arc<[u8]> {
 }
 
 fn unpack<T: DeserializeOwned>(bytes: &[u8], most: usize) -> Result<T, String> {
-    let odd = || "that is not a message of ATOM".to_owned();
+    let odd = || "that is not a message of Lohko".to_owned();
     let (how, rest) = bytes.split_first().ok_or_else(odd)?;
     let plain = match how {
         0 => rest.to_vec(),
@@ -378,7 +378,7 @@ impl Host {
                 None,
             ) => {
                 let why = if version != VERSION {
-                    "The host has another version of ATOM."
+                    "The host has another version of Lohko."
                 } else if invitation != self.invitation {
                     "The invitation is not right."
                 } else if long(&name) || key.len() < 16 || long(&key) {

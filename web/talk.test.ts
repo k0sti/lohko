@@ -1,5 +1,5 @@
 // Talks to the guide robot in a browser, and lets two people hear each other. The microphone is a
-// file, and what costs money or needs a key is stood in for. With ATOM_LIVEKIT, the voices go
+// file, and what costs money or needs a key is stood in for. With LOHKO_LIVEKIT, the voices go
 // through that server of LiveKit, and `just voice` has built the host.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { chromium, type Page } from "playwright-core";
 
 const release = join(import.meta.dir, "../target/release");
 const guide = join(import.meta.dir, "../app/tests/apps/guide");
-const folder = mkdtempSync(join(tmpdir(), "atom-talk-"));
+const folder = mkdtempSync(join(tmpdir(), "lohko-talk-"));
 let failed = 0;
 const check = (ok: boolean, what: string, more = "") => {
   console.log(`${ok ? "ok    " : "FAILED"} ${what}${ok ? "" : ` ${more}`}`);
@@ -44,7 +44,7 @@ const claude = Bun.serve({
   },
 });
 const settings = join(folder, "host.toml");
-const livekit = process.env.ATOM_LIVEKIT;
+const livekit = process.env.LOHKO_LIVEKIT;
 writeFileSync(settings, `
 [say]
 with = "command"
@@ -57,7 +57,7 @@ key = "only-for-tests"
 address = "${claude.url.origin}"
 ${livekit ? `[voice]\naddress = "${livekit}"\nkey = "testkey"\nsecret = "a-secret-only-for-tests-0123456789abcdef"` : ""}
 `);
-process.env.ATOM_HOST = settings;
+process.env.LOHKO_HOST = settings;
 const { serve } = await import("./serve");
 const server = serve(0);
 const browser = await chromium.launch({
@@ -160,7 +160,7 @@ try {
   await page.close();
 
   if (livekit) {
-    const start = (port: string) => Bun.spawn([join(release, "atom-host"), guide, `127.0.0.1:${port}`, "--invitation", "come-in", "--allow", "voice", "--services", settings], { stdout: "pipe", stderr: "inherit" });
+    const start = (port: string) => Bun.spawn([join(release, "lohko-host"), guide, `127.0.0.1:${port}`, "--invitation", "come-in", "--allow", "voice", "--services", settings], { stdout: "pipe", stderr: "inherit" });
     let host = start("0");
     try {
       const { value } = await host.stdout.getReader().read();
@@ -194,7 +194,7 @@ try {
       host.kill();
       await host.exited;
     }
-  } else console.log("ATOM_LIVEKIT is not set: voices are not tested");
+  } else console.log("LOHKO_LIVEKIT is not set: voices are not tested");
   check(!errors.length, "no errors in the pages", errors.join("\n"));
 } catch (error) {
   console.log(error);
