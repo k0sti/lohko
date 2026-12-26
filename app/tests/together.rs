@@ -1045,3 +1045,25 @@ fn large_files_come_in_parts() {
     }
     assert!(guest.app().is_some());
 }
+
+#[test]
+fn a_node_can_lose_its_last_block_or_be_one_cube() {
+    let mut world = open("plaza", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        script
+            .push_str("\nexport on_clear = |me, msg| me.dig {box: (20, 20, 20), at: (0, -5, 0)}\n");
+    });
+    world.guest("Ann");
+    post(&mut world, "clear");
+    world.same();
+
+    let mut world = open("plaza", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        let old = "me.fill {box: (14, 0.5, 14), at: (0, 0, 0)}, 'floor'";
+        assert!(script.contains(old));
+        let new = "me.fill {box: (16, 16, 16), at: (0, -8, 0)}, 'floor'";
+        *script = script.replace(old, new);
+    });
+    world.guest("Ann");
+    world.same();
+}

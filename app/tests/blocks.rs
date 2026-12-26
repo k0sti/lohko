@@ -751,3 +751,22 @@ fn how_many_blocks_can_change() {
         );
     }
 }
+
+#[test]
+fn a_new_version_leaves_the_emptiness_alone() {
+    let toml = std::fs::read_to_string(folder("garden").join("app.toml")).unwrap();
+    assert!(toml.contains("0.1"));
+    let script = "export on_start = |me, msg|\n  me.put (0.5, 0.5, 0.5), 'stone'\n  me.put (16.5, 0.5, 0.5), 'stone'";
+    let mut app = with(&[("scripts/app.koto", script)]).unwrap();
+    calm(&mut app);
+    let first = app.save().len();
+    for version in 2..5 {
+        let toml = toml.replace("0.1", &format!("0.{version}"));
+        let new = package(&[("scripts/app.koto", script), ("app.toml", &toml)]).unwrap();
+        app = App::open(new, &app.save()).unwrap_or_else(|f| panic!("{f:?}"));
+        let now = app.save().len();
+        assert!(now < first + 20_000, "{first}, then {now}");
+    }
+    calm(&mut app);
+    assert_eq!(app.blocks(root(&app))["stone"], 2);
+}

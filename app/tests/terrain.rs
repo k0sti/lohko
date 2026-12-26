@@ -631,3 +631,47 @@ fn land_has_cells_that_fit_and_stays_level() {
         );
     }
 }
+
+#[test]
+fn what_is_dug_in_the_air_is_empty() {
+    let changes = [
+        (
+            "nodes/app.toml",
+            "size = 0.5",
+            "size = 0.125\nrules = [\"fall\"]",
+        ),
+        (
+            "data/blocks.toml",
+            "[crate]",
+            "[chip]\nsize = 4\nmaterial = \"wood\"\n[crate]",
+        ),
+    ];
+    let mut files = Files::from_folder(&folder("quarry")).unwrap();
+    for (path, old, new) in changes {
+        let text = files.texts.get_mut(path).unwrap();
+        assert!(text.contains(old), "{path} has no {old}");
+        *text = text.replacen(old, new, 1);
+    }
+    let rule = "[goes]\nblock = 'crate'\nbelow = 'empty'\nbecomes = 'empty'\n";
+    files.texts.insert("rules/fall.toml".into(), rule.into());
+    files.texts.get_mut("scripts/app.koto").unwrap().push_str(
+        "
+export on_go = |me, msg|
+  y = height(0.25, 0.25).floor() + 20
+  me.set 'y', y
+  me.put (0.06, y + 0.06, 0.06), 'chip'
+  me.put (0.25, y + 0.75, 0.25), 'crate'
+export on_open = |me, msg|
+  me.dig {box: (0.1, 0.1, 0.1), at: (0.06, (me.get 'y') + 0.01, 0.06)}
+",
+    );
+    let package = Package::load(files, vec![]).unwrap_or_else(|f| panic!("{f:?}"));
+    let mut app = App::start(package, 1).unwrap_or_else(|f| panic!("{f:?}"));
+    app.step();
+    for (what, left) in [("go", 1), ("open", 0)] {
+        app.post(root(&app), what, []);
+        (0..60).for_each(|_| _ = app.step());
+        let crates = app.blocks(root(&app)).get("crate").copied();
+        assert_eq!(crates.unwrap_or(0), left, "{what} {:?}", app.take_log());
+    }
+}
