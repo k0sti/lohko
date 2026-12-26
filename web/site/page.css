@@ -43,6 +43,7 @@ article img { max-width: 100%; height: auto; border-radius: 4px; }
 .wait.all progress { animation: start 1.2s ease-in-out infinite alternate; } @keyframes start { to { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) { .wait.all progress { animation: none; } }
 #wait { background: var(--pond) url(/app/screen/art/hero.png) center 35% / cover no-repeat; place-content: end center; padding-bottom: 9vh; transition: opacity .5s; }
+@media (max-width: 699px) { #wait { background-image: url(/app/screen/art/hero-tall.png); } }
 .ready #wait { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity .5s, visibility 0s .5s; }
 @media (prefers-reduced-motion: reduce) { #wait { transition: none !important; } }
 /* An example, over the pages. */

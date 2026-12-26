@@ -6,7 +6,9 @@
 //     engine: "https://…/app.html",
 //     wasm: async () => ArrayBuffer,                         // pkg/lohko_app_bg.wasm, if the page has it. Without
 //                                                            // this the frame gets it, anew each time
-//     files: { list: () => ["app.toml", …], read: (path) => ArrayBuffer },
+//     files: { list: () => ["app.toml", …], read: (path) => ArrayBuffer,
+//              later: () => ({ "screen/map.png": [640, 480] }) }, // if there are pictures that are read only
+//                                                            // when they are to be seen, with their sizes
 //     kits: (ids) => [{ list, read }, …],                    // spaces with a share.toml of that id
 //     allow: (asks, about, reasons) => ["Lists", "mind"],    // asks the person: {Lists: true} writes too
 //     docs: { read, write, list },                           // their own files, as told at `errand`
@@ -24,10 +26,12 @@ const MOST_FILES = 1000, MOST_BYTES = 80 << 20;
 /** If the engine needs a file of this name in an app. */
 export const asked = (path) => TEXTS.test(path) || BYTES.test(path);
 
-async function folder(name, { list, read }) {
-  const paths = (await list()).filter(asked);
-  if (paths.length > MOST_FILES) throw new Error(`${name} has ${paths.length} files`);
-  const own = { folder: name, texts: {}, bytes: [] };
+async function folder(name, { list, read, later }) {
+  const names = (await list()).filter(asked), sizes = (await later?.()) ?? {};
+  const late = (path) => /^screen\/.+\.png$/.test(path) && path in sizes;
+  const paths = names.filter((path) => !late(path));
+  if (names.length > MOST_FILES) throw new Error(`${name} has ${names.length} files`);
+  const own = { folder: name, texts: {}, bytes: [], later: names.filter(late).map((path) => [path, ...sizes[path]]) };
   let all = 0;
   await Promise.all(paths.map(async (path) => {
     const bytes = await read(path);
@@ -56,7 +60,8 @@ export async function openSpace(frame, { engine, wasm, files, kits, allow, docs,
   bytes?.catch(() => {}); // It is told below, also if the files fail first.
   const app = await folder("app", files);
   const ids = uses(app.texts["app.toml"] ?? "");
-  const found = await Promise.all((ids.length ? await kits(ids) : []).map((kit, i) => folder(`kit-${i}`, kit)));
+  const given = ids.length ? await kits(ids) : [];
+  const found = await Promise.all(given.map((kit, i) => folder(`kit-${i}`, kit)));
   const { port1: port, port2: other } = new MessageChannel();
   const waiting = new Map();
   const next = (t) => new Promise((done) => waiting.set(t, done));
@@ -87,8 +92,25 @@ export async function openSpace(frame, { engine, wasm, files, kits, allow, docs,
       return { refused: error.message };
     }
   }
+  // The app's own picture is the one that counts, as in the engine.
+  const from = new Map();
+  for (const [own, { read }] of [...found.map((kit, i) => [kit, given[i]]), [app, files]]) {
+    for (const [path] of own.bytes) from.delete(path);
+    for (const [path] of own.later) from.set(path, read);
+  }
+  async function picture(path) {
+    for (let wait = 1000; from.has(path); wait *= 2) try {
+      const bytes = await from.get(path)(path);
+      from.delete(path);
+      return port.postMessage({ t: "picture", path, bytes });
+    } catch (error) {
+      if (wait > 30000) throw error;
+      await new Promise((done) => setTimeout(done, wait));
+    }
+  }
   port.onmessage = async ({ data }) => {
-    if (data.t === "wish") port.postMessage({ t: "answer", number: data.number, answer: await errand(data.wish) });
+    if (data.t === "want") for (const path of data.paths) picture(path).catch(console.error);
+    else if (data.t === "wish") port.postMessage({ t: "answer", number: data.number, answer: await errand(data.wish) });
     else { waiting.get(data.t)?.(data); waiting.delete(data.t); }
   };
   await loaded;

@@ -554,6 +554,9 @@ pub struct Picture {
     flat: Option<Flat>,
     /// What was seen in the last picture.
     eyes: Vec<Eye>,
+    /// Files in screen/ that come later: those missing in the last picture, and those told of.
+    missing: BTreeSet<String>,
+    asked: BTreeSet<String>,
     land: Option<Ground>,
     plants: Option<Plants>,
     /// Each picture waits for all of the land. Otherwise it comes in while one looks.
@@ -655,10 +658,19 @@ impl Picture {
             around: None,
             flat: None,
             eyes: Vec::new(),
+            missing: BTreeSet::new(),
+            asked: BTreeSet::new(),
             land: None,
             plants: None,
             whole: false,
         }
+    }
+
+    /// Pictures in screen/ that are missing in what was last drawn. Each is told once.
+    pub fn wanted(&mut self) -> Vec<String> {
+        let mut all = std::mem::take(&mut self.missing);
+        all.retain(|name| self.asked.insert(name.clone()));
+        all.into_iter().collect()
     }
 
     /// For another app.
@@ -667,6 +679,8 @@ impl Picture {
         self.library = Library::default();
         self.around = None;
         self.eyes.clear();
+        self.missing.clear();
+        self.asked.clear();
         if let Some(old) = self.land.take() {
             old.stream.clear(&mut self.renderer);
         }
@@ -952,6 +966,7 @@ impl Picture {
             flat.set(gl, LETTERS, &pixels);
         }
         let pictures = &app.package().style.pictures;
+        self.missing.clear();
         let mut sheets = Vec::new();
         for part in &drawn.meshes {
             let epaint::Primitive::Mesh(mesh) = &part.primitive else {
@@ -962,10 +977,14 @@ impl Picture {
                 epaint::TextureId::Managed(_) => LETTERS,
             };
             if !flat.has(picture)
-                && let Some(own) = pictures.values().find(|p| p.number as u64 == picture)
+                && let Some((name, own)) = pictures.iter().find(|(_, p)| p.number as u64 == picture)
             {
+                let Some(rows) = own.rows.get() else {
+                    self.missing.insert(name.clone());
+                    continue;
+                };
                 // Alpha is worked in, as in all that is drawn here.
-                let worked = own.rows.as_chunks::<4>().0.iter().flat_map(|p| {
+                let worked = rows.as_chunks::<4>().0.iter().flat_map(|p| {
                     let by = |c: u8| (u32::from(c) * u32::from(p[3]) / 255) as u8;
                     [by(p[0]), by(p[1]), by(p[2]), p[3]]
                 });

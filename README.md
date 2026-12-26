@@ -179,7 +179,8 @@ nothing takes the sound of the speakers out of the microphone, so use headphones
 `just test-talk` tests all of it in a browser, and with LOHKO_LIVEKIT also the voices.
 
 Another page can open an app in a frame, as Kota could for a space with app.toml: `web/space.js`
-gives it the files, and `just build-space` collects what is needed.
+gives it the files, and `just build-space` collects what is needed. With `later`, large pictures are
+read only when they are to be seen.
 
 `web/page.js` is the page of one app at a web address of its own, as each app of a published Kota
 space has. The server tells the app's files and those of its kits at `/_lohko/files?at=FOLDER`, and
