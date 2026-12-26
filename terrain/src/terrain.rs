@@ -666,6 +666,13 @@ impl Column {
                 None => natural(),
             }
         });
+        // In the corner of a room there is none of the ground, as only what others draw is beside it.
+        let is_ground = |n: usize| {
+            full[n] > 0.0 && self.change(bottom, beside(cell, n), with) != Some(Change::Taken)
+        };
+        if full[13] <= 0.0 && !(0..27).any(is_ground) {
+            return Link::EMPTY;
+        }
         let depths: [f32; 8] = std::array::from_fn(|corner| {
             let first = [0, 1, 2].map(|a| corner >> a & 1);
             let around = (0..8).map(|i| {
