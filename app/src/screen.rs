@@ -267,6 +267,7 @@ impl Screen {
             world: &tree,
             style: &package.style,
             fonts: self.fonts.with_pixels_per_point(sharp),
+            sharp,
             seen: Seen {
                 edits: edits.collect(),
                 scrolls: &self.scrolls,
@@ -1132,6 +1133,66 @@ impl Screen {
                     self.keys.push((rect, row, column, person));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::{Package, open_files};
+
+    /// How far each corner has moved since the last picture, in pixels, without those of the bar.
+    fn moves(was: &[Pos2], now: &[Pos2], sharp: f32) -> Vec<f32> {
+        let mut all: Vec<f32> = was
+            .iter()
+            .zip(now)
+            .map(|(a, b)| ((b.y - a.y) * sharp * 100.0).round() / 100.0)
+            .filter(|by| *by != 0.0)
+            .collect();
+        all.sort_by(f32::total_cmp);
+        all.dedup();
+        all
+    }
+
+    #[test]
+    fn what_scrolls_moves_as_one() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/site/app");
+        let (files, kits) = open_files(&folder).unwrap();
+        let mut app = App::start(Package::load(files, kits).unwrap(), 7).unwrap();
+        for _ in 0..5 {
+            app.step();
+        }
+        let size = [1200.0, 800.0];
+        for sharp in [1.0, 1.25, 2.0] {
+            let mut screen = Screen::default();
+            screen.lay(&app, size, sharp, false, &|_| None);
+            let corners = |screen: &mut Screen| -> Vec<Pos2> {
+                let mut all = Vec::new();
+                for part in screen.drawn(sharp).meshes {
+                    if let epaint::Primitive::Mesh(mesh) = part.primitive {
+                        let own = mesh.vertices.iter().map(|v| v.pos);
+                        all.extend(own.filter(|p| p.x < size[0] - 30.0));
+                    }
+                }
+                all
+            };
+            let mut was = corners(&mut screen);
+            let mut compared = 0;
+            for _ in 0..60 {
+                assert!(screen.wheel(1, [700.0, 400.0], 3.3));
+                screen.lay(&app, size, sharp, false, &|_| None);
+                let now = corners(&mut screen);
+                if now.len() == was.len() {
+                    let all = moves(&was, &now, sharp);
+                    assert!(all.len() <= 1, "at {sharp}: {all:?}");
+                    compared += 1;
+                }
+                was = now;
+            }
+            assert!(compared > 20, "{compared}");
         }
     }
 }

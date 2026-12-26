@@ -46,6 +46,8 @@
   .visit #hearing { position: fixed; z-index: 1; right: 12px; top: 12px; margin: 0; }
   .visit #stick { position: fixed; z-index: 1; left: 20px; bottom: 20px; margin: 0; background: #0003; }
   .visit #actions { position: fixed; z-index: 1; right: 12px; bottom: 20px; margin: 0; max-width: 45vw; justify-content: flex-end; } .visit #actions small { display: none; }
+  .page .told:has(~ #running:not([hidden])) { position: fixed; z-index: 3; left: 12px; top: 12px; max-width: min(26rem, calc(100vw - 24px)); margin: 0; }
+  .page #join { display: none; } .page #asks { position: fixed; z-index: 2; left: 12px; top: 12px; max-width: min(26rem, calc(100vw - 24px)); margin: 0; }
   @media (hover: hover) and (pointer: fine) { .visit :is(#stick, #actions) { display: none; } }
 </style>
 <main>
