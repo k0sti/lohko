@@ -36,7 +36,9 @@ const files = (folder, add) => {
   let all;
   return {
     list: async () => Object.keys(all = await (await fetch(`${folder}/files.json`)).json()),
-    read: (path) => get(`${folder}/${path}`, all[path], add),
+    // Large pictures come with their width and height, and are not in the bar.
+    later: () => Object.fromEntries(Object.entries(all).filter(([, size]) => Array.isArray(size))),
+    read: (path) => Array.isArray(all[path]) ? get(`${folder}/${path}`, 0, () => {}) : get(`${folder}/${path}`, all[path], add),
   };
 };
 

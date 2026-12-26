@@ -1,6 +1,9 @@
 //! How the 2D tree looks: colours with names, badges, and pictures.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 use serde_json::Value as Json;
 
@@ -10,7 +13,8 @@ use crate::{package::colour_of, value::Value};
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Pixels {
     pub size: [u32; 2],
-    pub rows: Vec<u8>,
+    /// Not there yet if the picture comes later.
+    pub rows: OnceLock<Vec<u8>>,
     /// Its own among those of the app.
     pub number: usize,
 }
@@ -18,18 +22,42 @@ pub(crate) struct Pixels {
 /// Pixels on a side.
 const WIDEST: u32 = 2048;
 
+/// What a page hands over for a picture that it brings only when it is to be seen: this, and then
+/// the width and the height.
+const LATER: &[u8] = b"\0lohko: a picture that comes later\0";
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn later(size: [u32; 2]) -> Vec<u8> {
+    let size = size.map(u32::to_le_bytes);
+    [LATER, size.as_flattened()].concat()
+}
+
+fn fits([width, height]: [u32; 2]) -> Result<(), String> {
+    if width > WIDEST || height > WIDEST {
+        return Err(format!(
+            "is {width} × {height} pixels, and can have {WIDEST} on a side"
+        ));
+    }
+    Ok(())
+}
+
 impl Pixels {
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        if let Some(&[a, b, c, d, e, f, g, h]) = bytes.strip_prefix(LATER) {
+            let size = [[a, b, c, d], [e, f, g, h]].map(u32::from_le_bytes);
+            fits(size)?;
+            return Ok(Self {
+                size,
+                rows: OnceLock::new(),
+                number: 0,
+            });
+        }
         let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         decoder.set_transformations(png::Transformations::normalize_to_color8());
         let odd = |e: png::DecodingError| format!("can't be read as a PNG: {e}");
         let mut reader = decoder.read_info().map_err(odd)?;
         let (width, height) = (reader.info().width, reader.info().height);
-        if width > WIDEST || height > WIDEST {
-            return Err(format!(
-                "is {width} × {height} pixels, and can have {WIDEST} on a side"
-            ));
-        }
+        fits([width, height])?;
         let size = reader.output_buffer_size();
         let mut all = vec![0; size.ok_or("is too large")?];
         let info = reader.next_frame(&mut all).map_err(odd)?;
@@ -48,9 +76,25 @@ impl Pixels {
         };
         Ok(Self {
             size: [width, height],
-            rows,
+            rows: rows.into(),
             number: 0,
         })
+    }
+
+    /// The bytes of one that comes later are here.
+    pub fn came(&self, bytes: &[u8]) -> Result<(), String> {
+        let Self { size, rows, .. } = Self::read(bytes)?;
+        if size != self.size {
+            let ([w, h], [width, height]) = (size, self.size);
+            return Err(format!(
+                "is {w} × {h} pixels, and was to have {width} × {height}"
+            ));
+        }
+        if let Some(rows) = rows.into_inner() {
+            // If it was here already, nothing changes.
+            _ = self.rows.set(rows);
+        }
+        Ok(())
     }
 }
 
@@ -188,6 +232,30 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png(size: [u32; 2]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, size[0], size[1]);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        let rows = vec![7; (size[0] * size[1] * 4) as usize];
+        writer.write_image_data(&rows).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    #[test]
+    fn a_picture_can_come_later() {
+        let picture = Pixels::read(&later([3, 2])).unwrap();
+        assert_eq!((picture.size, picture.rows.get()), ([3, 2], None));
+        let odd = picture.came(&png([2, 3])).unwrap_err();
+        assert_eq!(odd, "is 2 × 3 pixels, and was to have 3 × 2");
+        assert!(picture.came(b"not one").is_err());
+        assert!(picture.rows.get().is_none());
+        picture.came(&png([3, 2])).unwrap();
+        assert_eq!(picture.rows.get(), Some(&vec![7; 24]));
+        assert!(Pixels::read(&later([4000, 2])).is_err());
+    }
 
     #[test]
     fn a_file_changes_colours() {

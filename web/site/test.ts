@@ -40,6 +40,16 @@ async function find(page: Page, words: string, frame = "#stage iframe") {
 const click = async (page: Page, words: string) => page.mouse.click(...(await find(page, words)));
 
 const tests: Record<string, () => Promise<void>> = {
+  async "a phone gets the pictures for a phone, and a page its own"() {
+    for (const [path, size, none, some] of [["", { width: 390, height: 800 }, "hero.png", "hero-tall.png"], ["look/", { width: 1280, height: 800 }, "hero-tall.png", "dusk.png"]] as const) {
+      const page = await (await browser.newContext({ viewport: size })).newPage(), came: string[] = [];
+      page.on("request", (r) => { if (r.resourceType() === "fetch" || path === "") came.push(r.url().split("/").at(-1)!); });
+      await page.goto(home + path);
+      for (let i = 0; !came.includes(some); i++) { check(i < 200, `${some} doesn't come`); await page.waitForTimeout(50); }
+      await page.waitForTimeout(400);
+      check(!came.includes(none) && (path === "" || !came.includes("hero.png")), `${path || "home"} gets pictures that it doesn't show: ${came.filter((n) => n.endsWith(".png"))}`);
+    }
+  },
   async "links change the address, and back goes back"() {
     const page = await open("world/");
     await click(page, "Physics");
@@ -60,6 +70,30 @@ const tests: Record<string, () => Promise<void>> = {
     await page.context().route("https://github.com/**", (r) => r.fulfill({ body: "GitHub" }));
     const [there] = await Promise.all([page.context().waitForEvent("page", { timeout: 8000 }), click(page, "GitHub")]);
     await there.waitForURL(site.home.source);
+  },
+  async "large pictures come when they are to be seen"() {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } }), page = await context.newPage();
+    const came: string[] = [];
+    let lost = 0, broken = true;
+    // At first the way there is broken.
+    await page.route("**/art/hero.png", (r) => r.request().resourceType() === "image" || !broken ? r.continue() : (lost++, r.abort()));
+    page.on("response", (r) => { if (r.request().resourceType() === "fetch") came.push(new URL(r.url()).pathname); });
+    const waits = async (name: string) => { for (let i = 0; !came.includes(`/app/screen/${name}`); i++) { if (i > 100) throw new Error(`${name} doesn't come`); await page.waitForTimeout(50); } };
+    await page.goto(home);
+    await page.waitForSelector("html.ready", { timeout: 15_000, state: "attached" });
+    // The same picture is behind the bar, which fades.
+    await page.waitForFunction(() => getComputedStyle(document.getElementById("wait")!).visibility === "hidden");
+    const before = await page.screenshot();
+    for (let i = 0; !lost; i++) { check(i < 100, "the picture is not asked for"); await page.waitForTimeout(50); }
+    broken = false;
+    await waits("art/hero.png");
+    // The same words, and then a picture behind them.
+    for (let i = 0; (await page.screenshot()).length < before.length * 2; i++) { check(i < 30, "the picture is not drawn"); await page.waitForTimeout(100); }
+    check(!came.includes("/app/screen/art/print.png") && !came.includes("/app/screen/art/dusk.png"), "pictures come that nobody sees");
+    await page.evaluate(() => (document.querySelector("#stage iframe") as HTMLElement).focus());
+    for (let i = 0; i < 12; i++) { await page.keyboard.press("PageDown"); await page.waitForTimeout(80); }
+    await waits("art/print.png");
+    check(new Set(came).size === came.length, `came twice: ${came.filter((p, i) => came.indexOf(p) !== i)}`);
   },
   async "code is copied as it is"() {
     const page = await open("messages/");
@@ -95,7 +129,10 @@ const tests: Record<string, () => Promise<void>> = {
       setInterval(() => { const bar = document.querySelector("#wait progress") as HTMLProgressElement; if (bar) seen.push([bar.value, document.querySelector("#wait small")!.textContent!]); }, 50);
     });
     await page.goto(home, { waitUntil: "domcontentloaded" });
-    await page.waitForFunction(() => (window as any).seen.at(-1)?.[0] > 0.4, undefined, { timeout: 15_000 });
+    const told: string[] = [];
+    page.on("console", (m) => told.push(m.text()));
+    await page.waitForFunction(() => (window as any).seen.at(-1)?.[0] > 0.4, undefined, { timeout: 15_000 })
+      .catch(async () => { throw new Error(`the bar stays at ${await page.evaluate(() => (window as any).seen.at(-1))}: ${told.join(", ")}`); });
     if (process.env.PICTURES) await page.screenshot({ path: join(process.env.PICTURES, "bar.png") });
     await page.waitForSelector("html.ready", { timeout: 15_000, state: "attached" });
     const seen: [number, string][] = await page.evaluate(() => (window as any).seen), values = seen.map(([v]) => v);
@@ -156,8 +193,13 @@ const tests: Record<string, () => Promise<void>> = {
     check((await fetch(`${home}not-there`)).status === 404, "a page that isn't there is found");
   },
 };
-await Promise.all(Object.entries(tests).map(async ([name, test]) => {
-  try { await test(); console.log(`ok    ${name}`); } catch (error) { wrong.push(`${name}: ${(error as Error).message}`); }
+// A few at a time, as each draws on the same graphics card. More of them lose presses.
+const left = Object.entries(tests);
+await Promise.all(Array.from({ length: 4 }, async () => {
+  for (let next; (next = left.shift());) {
+    const [name, test] = next;
+    try { await test(); console.log(`ok    ${name}`); } catch (error) { wrong.push(`${name}: ${(error as Error).message}`); }
+  }
 }));
 await browser.close();
 server.stop(true);

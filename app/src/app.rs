@@ -387,6 +387,13 @@ impl App {
         &self.package
     }
 
+    /// The bytes of a picture in screen/ that was to come later.
+    pub fn came(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let pictures = &self.package.style.pictures;
+        let picture = pictures.get(name).ok_or("is not a picture of the app")?;
+        picture.came(bytes)
+    }
+
     pub(crate) fn world(&self) -> Ref<'_, World> {
         self.world.borrow()
     }
