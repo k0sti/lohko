@@ -416,6 +416,8 @@ impl World {
         let mut told = Vec::new();
         let fitted = if is_look(name) {
             self.fit(id, &mut told)
+        } else if is_view(name) {
+            self.can_view(id)
         } else {
             Ok(())
         };
@@ -425,6 +427,14 @@ impl World {
             self.tree.undo(mark);
         }
         done
+    }
+
+    /// Can the model that a node shows on a screen be made, of its materials?
+    fn can_view(&self, id: Id) -> Result<(), String> {
+        if let Some(look) = Look::viewed(&self.tree, id) {
+            self.models.get(&look).map_err(|fault| fault.to_string())?;
+        }
+        Ok(())
     }
 
     pub fn tell_made(&mut self, told: Vec<Id>) -> Result<(), String> {
@@ -481,14 +491,6 @@ impl World {
                     property.check(value)?;
                     if let Some(package) = &self.package {
                         package.check(name, value)?;
-                    }
-                    if name == "view.model" {
-                        let name = value.text().unwrap_or_default().to_owned();
-                        let look = Look {
-                            name,
-                            ..Look::default()
-                        };
-                        self.models.get(&look).map_err(|f| f.to_string())?;
                     }
                 }
                 self.tree.set(id, property.name, new);
@@ -1776,6 +1778,7 @@ impl World {
         if land::is_land(&self.tree, id) {
             land::fits(|name| self.tree.get(id, name))?;
         }
+        self.can_view(id)?;
         self.finish(id, kind, &mut told)?;
         self.tell_made(told)?;
         Ok(id)
@@ -1785,6 +1788,11 @@ impl World {
 /// Which model it is, and of what.
 fn is_look(name: &str) -> bool {
     ["model.name", "model.material", "model.accent"].contains(&name)
+}
+
+/// The same for the model that is shown on a screen.
+fn is_view(name: &str) -> bool {
+    ["view.model", "view.material", "view.accent"].contains(&name)
 }
 
 pub(crate) const ITERATOR: &str = "holds an iterator, which can be used only once: add .to_list()";
