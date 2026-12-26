@@ -380,6 +380,11 @@ impl WebApp {
     pub fn save(&self) -> String {
         self.0.app().map_or(String::new(), App::save)
     }
+
+    /// Whether a script has asked to save since this was last asked.
+    pub fn wants_save(&mut self) -> bool {
+        self.0.app_mut().is_some_and(App::wants_save)
+    }
 }
 
 /// Sound that comes in while it plays. Clones have the same.

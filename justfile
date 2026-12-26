@@ -37,6 +37,18 @@ build-space: build-app
     cp web/pkg/lohko_app.js web/pkg/lohko_app_bg.wasm dist/space/pkg/
     cd dist/space && sha256sum app.html app.js speaker.js space.js pkg/* > SHA256SUMS
 
+# Collect the page of one app, as a web address serves it: in dist/page, with BUILD.json. Whoever
+# serves it puts the address of these files where `page.html` has {{{{engine}}
+build-page PROFILE="release":
+    # Without this machine's paths in it.
+    RUSTFLAGS="--remap-path-prefix=$HOME=" CARGO_TARGET_DIR=target/page cargo build --profile {{PROFILE}} --locked -p lohko-app --lib --target wasm32-unknown-unknown
+    wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir web/pkg target/page/wasm32-unknown-unknown/{{PROFILE}}/lohko_app.wasm
+    bun web/build-page.ts
+
+# Test the page of one app, against a server that does as Kota
+test-page PROFILE="release": (build-page PROFILE)
+    cd web && bun install --frozen-lockfile && bun page.test.ts
+
 # Play the tests of the apps in Kota, and check that the engine has nothing of theirs
 test-apps FOLDER="~/kota/personal/atom/Apps":
     LOHKO_APPS="$(realpath {{FOLDER}})" cargo test --profile quick -p lohko-app --test all apps::

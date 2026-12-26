@@ -13,7 +13,13 @@ const inside = parent !== window && location.hash === "#inside";
 const LINES = 200;
 // A page that is only for one world, whose link holds an invitation. It shows no more than that.
 const visit = new URLSearchParams(location.hash.slice(1)).get("visit");
+// A page of one app at an address of its own: see page.js.
+const single = document.documentElement.classList.contains("page");
 let app, picture, actions = [], timer = 0;
+export const running = () => app;
+/** What to do when a script asks to save. */
+let saving;
+export const onsave = (then) => { saving = then; };
 
 /** The engine. After a crash it can't be used again, and a new one is made. */
 let module, WebApp, made = 0;
@@ -51,7 +57,7 @@ async function folders(files) {
   return outer.sort((a, b) => a.folder.localeCompare(b.folder));
 }
 
-function faults(text) {
+export function faults(text) {
   $("faults").querySelector("ul").replaceChildren(...text.split("\n").map((line) => make("li", "", make("code", line))));
   $("faults").hidden = false;
 }
@@ -65,7 +71,8 @@ async function crashed(error) {
   await engine();
 }
 
-async function start(files, kits, saved) {
+/** True if it runs. If not, its faults are shown. */
+export async function start(files, kits, saved) {
   leave();
   stop();
   $("faults").hidden = $("running").hidden = true;
@@ -82,6 +89,7 @@ async function start(files, kits, saved) {
     return error instanceof WebAssembly.RuntimeError ? crashed(error) : faults(error.message);
   }
   await opened();
+  return !!app;
 }
 
 /** Shows an app that is there now. */
@@ -90,7 +98,7 @@ async function start(files, kits, saved) {
 let own = new Map();
 function asks() {
   own = new Map();
-  const all = Object.entries(JSON.parse(app.asks())), reasons = Object.entries(JSON.parse(app.reasons()) ?? {});
+  const all = Object.entries(JSON.parse(app.asks())), reasons = single ? [] : Object.entries(JSON.parse(app.reasons()) ?? {});
   // Who comes in has read that they will hear others.
   $("asks").hidden = inside || !!visit || !(all.length + reasons.length);
   $("speak").hidden = !(visit && reasons.some(([name]) => name === "voice"));
@@ -452,7 +460,7 @@ function leave() {
 }
 $("join").onsubmit = (e) => { e.preventDefault(); join($("link").value, $("name").value); };
 
-function stop() {
+export function stop() {
   voices(false);
   deaf();
   allowed.clear();
@@ -472,7 +480,7 @@ let ready;
 function sounding() {
   return ready ??= (async () => {
     audio = new AudioContext({ latencyHint: "interactive" });
-    await audio.audioWorklet.addModule("speaker.js");
+    await audio.audioWorklet.addModule(new URL("speaker.js", import.meta.url));
     speaker = new AudioWorkletNode(audio, "speaker", { numberOfInputs: 0, outputChannelCount: [2] });
     speaker.port.onmessage = ({ data }) => pour(data);
     speaker.connect(audio.destination);
@@ -629,6 +637,7 @@ function run() {
   } catch (error) {
     return crashed(error);
   }
+  if (app.wants_save()) saving?.();
   errands();
   rumble();
   listen();
@@ -784,7 +793,7 @@ function show(changed = true) {
   $("state").textContent = app.awake() ? "Awake" : "Asleep until something is pressed";
   $("log").append(...app.log().map((line) => make("code", line)));
   while ($("log").childElementCount > LINES) $("log").firstChild.remove();
-  if (changed && !visit && $("tree").checkVisibility()) $("tree").replaceChildren(node(JSON.parse(app.tree())));
+  if (changed && !visit && !single && $("tree").checkVisibility()) $("tree").replaceChildren(node(JSON.parse(app.tree())));
 }
 
 function node({ kind, name, properties, blocks, down }) {
@@ -849,4 +858,4 @@ if (visit) {
   $("join").querySelector("button").textContent = "Come in";
   $("name").focus();
 }
-document.documentElement.dataset.ready = "";
+if (!single) document.documentElement.dataset.ready = "";
