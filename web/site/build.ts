@@ -2,6 +2,7 @@
 // as plain text at its own address. `bun web/site/build.ts --serve` shows it, at PORT or 8080.
 import { cp, mkdir, readdir, rm } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
+import { asked } from "../space.js";
 
 const own = import.meta.dir, web = dirname(own), repo = dirname(web);
 const ADDRESS = "https://lohko.app";
@@ -65,6 +66,8 @@ function html(all: Piece[]) {
   return list ? `${out}</${list}>\n` : out;
 }
 
+const wait = (what: string, more: string, link = "") => `<div class="wait"${more} data-what="${what}"><div><p role="status">${what}</p><small aria-hidden="true"></small><progress aria-label="${what}" value="0"></progress>${link}</div></div>`;
+
 const KEYS: Record<string, string> = { Space: "Space" };
 const key = (name: string) => KEYS[name] ?? name.replace(/^(Key|Digit)/, "").toUpperCase();
 
@@ -91,19 +94,30 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
   for (const file of ["lohko_app.js", "lohko_app_bg.wasm"]) await cp(join(pkg, file), join(out, "pkg", file));
   for (const file of ["page.js", "page.css"]) await cp(join(own, file), join(out, file));
   await cp(app, join(out, "app"), { recursive: true });
-  await Bun.write(join(out, "app/files.json"), JSON.stringify(await list(join(out, "app"))));
+  // How many bytes each file is on the way, about, so that the page can tell how much has come.
+  const packed = async (path: string) => {
+    const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
+    return Math.min(bytes.length, Bun.gzipSync(bytes).length);
+  };
+  const weigh = async (folder: string) => {
+    const all = Object.fromEntries(await Promise.all((await list(folder)).map(async (n) => [n, await packed(join(folder, n))] as const)));
+    await Bun.write(join(folder, "files.json"), JSON.stringify(all));
+    // Those that `space.js` asks for.
+    return Object.entries(all).reduce((sum, [n, size]) => sum + (asked(n) ? size : 0), 0);
+  };
+  const wasm = join(out, "pkg/lohko_app_bg.wasm");
+  const sizes = { engine: await packed(wasm), unpacked: Bun.file(wasm).size, app: await weigh(join(out, "app")) };
 
   const plays: Record<string, object> = {};
   for (const { id, title } of site.plays) {
     const from = join(repo, "app/tests/apps", id), to = join(out, "apps", id);
     await cp(from, to, { recursive: true });
-    await Bun.write(join(to, "files.json"), JSON.stringify(await list(to)));
     const actions = Bun.TOML.parse(await Bun.file(join(from, "input/actions.toml")).text()) as Record<string, any>;
-    plays[id] = { title, keys: Object.values(actions).map((a) => [a.keys.map(key).join(" "), a.hint]) };
+    plays[id] = { title, size: await weigh(to), keys: Object.values(actions).map((a) => [a.keys.map(key).join(" "), a.hint]) };
   }
 
   const titles = Object.fromEntries([["home", "Lohko: build worlds out of blocks of any size"], ...pages.map((p) => [p.id, `${p.title} · Lohko`])]);
-  const told = JSON.stringify({ titles, plays }).replaceAll("<", "\\u003c");
+  const told = JSON.stringify({ titles, plays, sizes }).replaceAll("<", "\\u003c");
   const shell = (id: string, title: string, about: string, body: string, app = true) => `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -119,14 +133,15 @@ ${app ? `<link rel="canonical" href="${ADDRESS}/${id === "home" ? "" : `${id}/`}
 <link rel="stylesheet" href="/page.css">
 ${app ? `<script>if (!new URLSearchParams(location.search).has("text") && document.createElement("canvas").getContext("webgl2")) document.documentElement.classList.add("app")</script>` : ""}
 <div id="text">
-<header><a href="/"><img src="/app/screen/art/wordmark.png" width="148" height="27" alt="Lohko"></a>${app ? `<a href="./">Open these pages as a Lohko app</a>` : ""}</header>
+<header><a href="/"><img src="/app/screen/art/wordmark.png" width="148" height="27" alt="Lohko"></a>${app ? `<a href="./">Open these pages as a Lohko app</a>` : ""}<a href="${site.home.source}">GitHub</a></header>
 <nav aria-label="Pages">${site.groups.map((g: any) => `<h2>${safe(g.name)}</h2>${g.pages.map((p: string) => { const page = pages.find((o) => o.id === p)!; return `<a href="/${p}/"${p === id ? ` aria-current="page"` : ""}>${safe(page.short ?? page.title)}</a>`; }).join("")}`).join("")}</nav>
 <article>
 ${body}</article>
 </div>
-${app ? `<div id="stage"><div id="wait"><p role="status">Opening Lohko … <a href="?text">Read as plain text</a></p></div><iframe title="Lohko"></iframe></div>
-<div id="world"><header><button>Back to the pages</button><h2></h2><p></p></header></div>
+${app ? `<div id="stage">${wait("Opening Lohko", ` id="wait"`, `<a href="?text">Read as plain text</a>`)}<iframe title="Lohko"></iframe></div>
+<div id="world"><header><button>Back to the pages</button><h2></h2><p></p></header>${wait("Opening the example", " hidden")}</div>
 <script type="application/json" id="pages">${told}</script>
+<link rel="modulepreload" href="/space.js">
 <script type="module" src="/page.js"></script>
 ` : ""}</html>
 `;
@@ -137,7 +152,8 @@ ${app ? `<div id="stage"><div id="wait"><p role="status">Opening Lohko … <a hr
 ${top(home)}<p>${home.ways.map((w: any) => `<a class="go" href="/${w.to}/">${safe(w.title)}</a>`).join("\n")}</p>
 <h2>${safe(home.what)}</h2>${home.facts.map((f: any) => `<h3>${safe(f.title)}</h3><p>${safe(f.about)}</p>`).join("\n")}
 <h2>${safe(home.parts)}</h2><p>${safe(home.parts_about)}</p><ul>${home.nine.map((n: string) => { const p = pages.find((o) => o.id === n)!; return `<li><a href="/${n}/">${safe(p.title)}</a>: ${safe(p.lead)}</li>`; }).join("\n")}</ul>
-<h2>${safe(home.jam)}</h2><p>${safe(home.jam_about)}</p><p>${safe(home.end)}</p>
+<h2>${safe(home.jam)}</h2><p>${safe(home.jam_about)}</p>
+<h2>${safe(home.code)}</h2><p>${safe(home.code_about)}</p><p><a class="go" href="${home.source}">Lohko on GitHub</a></p><p>${safe(home.end)}</p>
 `;
   await Bun.write(join(out, "index.html"), shell("home", titles.home, home.lead, front));
   await Bun.write(join(out, "404.html"), shell("", "Lost in the mist · Lohko", "There is no page here.", `<img src="/app/screen/spirits/usva.png" width="200" height="200" alt="">\n<h1>Lost in the mist</h1>\n<p class="lead">There is no page at this address. Usva, the spirit of mist, may have it.</p>\n<a class="go" href="/">To the front page</a>\n`, false));

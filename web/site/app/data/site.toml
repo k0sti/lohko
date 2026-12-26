@@ -30,6 +30,9 @@ try = "Play now, in this page"
 try_about = "Small worlds from the engine's own examples. They open right here, with nothing to install."
 jam = "Made for jams"
 jam_about = "Lohko was built for making games together, people and AIs side by side. A game is a folder that everyone can edit, a fault is told with file and line, and friends come in with one invitation."
+code = "Open source"
+code_about = "All of Lohko is on GitHub, under the MIT or the Apache 2.0 licence, whichever you choose. This site is there too."
+source = "https://github.com/k0sti/lohko"
 end = "Lohko means block in Finnish. The engine is young: the page “What works” tells what has been tried and what has not."
 bar = [
   { to = "start", title = "Begin" },

@@ -55,6 +55,12 @@ const tests: Record<string, () => Promise<void>> = {
     await find(page, "Copied");
     check((await page.evaluate(() => navigator.clipboard.readText())).includes("joint.form"), "the page of physics is not drawn after going back");
   },
+  async "the source is one press away"() {
+    const page = await open("world/");
+    await page.context().route("https://github.com/**", (r) => r.fulfill({ body: "GitHub" }));
+    const [there] = await Promise.all([page.context().waitForEvent("page", { timeout: 8000 }), click(page, "GitHub")]);
+    await there.waitForURL(site.home.source);
+  },
   async "code is copied as it is"() {
     const page = await open("messages/");
     await click(page, "Copy");
@@ -75,6 +81,37 @@ const tests: Record<string, () => Promise<void>> = {
     await page.click("#world button");
     check(!(await page.$("#world iframe")), "it is still there");
     await find(page, "See walls break");
+  },
+  async "a bar shows how much has come, and the engine comes once"() {
+    const context = await browser.newContext({ viewport: { width: 390, height: 800 } }), page = await context.newPage();
+    let engines = 0;
+    page.on("request", (r) => { if (r.url().endsWith(".wasm")) engines++; });
+    const slow = await context.newCDPSession(page);
+    await slow.send("Network.enable");
+    // Nothing is packed here, so it is as slow as 1 MB/s with a web server that packs.
+    await slow.send("Network.emulateNetworkConditions", { offline: false, latency: 20, downloadThroughput: 3e6, uploadThroughput: 1e6 });
+    await page.addInitScript(() => {
+      const seen: [number, string][] = (window as any).seen = [];
+      setInterval(() => { const bar = document.querySelector("#wait progress") as HTMLProgressElement; if (bar) seen.push([bar.value, document.querySelector("#wait small")!.textContent!]); }, 50);
+    });
+    await page.goto(home, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => (window as any).seen.at(-1)?.[0] > 0.4, undefined, { timeout: 15_000 });
+    if (process.env.PICTURES) await page.screenshot({ path: join(process.env.PICTURES, "bar.png") });
+    await page.waitForSelector("html.ready", { timeout: 15_000, state: "attached" });
+    const seen: [number, string][] = await page.evaluate(() => (window as any).seen), values = seen.map(([v]) => v);
+    check(new Set(values).size > 8, `the bar has only ${[...new Set(values)]}`);
+    check(values.every((v, i) => !i || v >= values[i - 1]), "the bar goes back");
+    check(seen.some(([, words]) => /^\d\.\d of \d\.\d MB$/.test(words)), `it tells ${seen[5]}`);
+    check(values.at(-1)! > 0.999, `it ends at ${values.at(-1)}`);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${home}play/`);
+    await page.waitForSelector("html.ready", { timeout: 15_000, state: "attached" });
+    engines = 0;
+    await click(page, "Play Garden");
+    await page.waitForSelector("#world .wait:not([hidden]) progress");
+    await page.waitForSelector("#world kbd", { timeout: 15_000 });
+    check(!(await page.isVisible("#world .wait")), "the bar of the example is still there");
+    check(!engines, "an example gets the engine again");
   },
   async "the window can change, and a small one has a list of pages"() {
     const page = await open("world/", { width: 390, height: 800 });

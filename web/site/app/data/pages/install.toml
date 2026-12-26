@@ -2,7 +2,9 @@ title = "Build the engine"
 short = "Build the engine"
 lead = "A window, faster worlds, tests and hosting. The first build takes some minutes and about 2 GB."
 text = '''
-> The source of the engine is not public yet. In a jam you get it with the jam's shared folder. Without it, you can open your own folders in the browser.
+The source is on GitHub. To only try something, you need none of this: open your folder in the browser.
+
+!open https://github.com/k0sti/lohko | Lohko on GitHub
 
 !open app.html | Open a folder in the browser
 
@@ -10,7 +12,7 @@ text = '''
 
 - Rust 1.90 or newer, from rustup.rs
 - A graphics card with OpenGL 3.3
-- The internet, for the first build
+- Git, and the internet for the first build
 
 | System | Also |
 |---|---|
@@ -32,9 +34,9 @@ $env:CARGO_TARGET_DIR="$HOME/lohko-target"
 
 ## 3. Build and open an example
 
-In the folder of the engine:
-
 ```sh In a terminal
+git clone https://github.com/k0sti/lohko
+cd lohko
 cargo run --release --locked -p lohko-player -- app/tests/apps/plaza
 ```
 

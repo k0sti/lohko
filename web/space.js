@@ -4,6 +4,8 @@
 //
 //   const running = await openSpace(frame, {
 //     engine: "https://…/app.html",
+//     wasm: async () => ArrayBuffer,                         // pkg/lohko_app_bg.wasm, if the page has it. Without
+//                                                            // this the frame gets it, anew each time
 //     files: { list: () => ["app.toml", …], read: (path) => ArrayBuffer },
 //     kits: (ids) => [{ list, read }, …],                    // spaces with a share.toml of that id
 //     allow: (asks, about, reasons) => ["Lists", "mind"],    // asks the person: {Lists: true} writes too
@@ -19,8 +21,11 @@ const MODULES = { say: "speech", ask: "mind" };
 // More than an app may have. The engine tells the exact limits.
 const MOST_FILES = 1000, MOST_BYTES = 80 << 20;
 
+/** If the engine needs a file of this name in an app. */
+export const asked = (path) => TEXTS.test(path) || BYTES.test(path);
+
 async function folder(name, { list, read }) {
-  const paths = (await list()).filter((p) => TEXTS.test(p) || BYTES.test(p));
+  const paths = (await list()).filter(asked);
   if (paths.length > MOST_FILES) throw new Error(`${name} has ${paths.length} files`);
   const own = { folder: name, texts: {}, bytes: [] };
   let all = 0;
@@ -40,12 +45,18 @@ export function uses(manifest) {
   return [...list.matchAll(/["']([^"']+)["']/g)].map(([, id]) => id);
 }
 
-export async function openSpace(frame, { engine, files, kits, allow, docs, services, saved }) {
+export async function openSpace(frame, { engine, wasm, files, kits, allow, docs, services, saved }) {
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("allow", "gamepad; autoplay");
+  // All that is needed comes at the same time.
+  // A new frame may first tell of its empty page, which can be reached from here, unlike the engine's.
+  const loaded = new Promise((done) => { frame.onload = () => { if (!frame.contentDocument) done(); }; });
+  frame.src = `${engine}#inside${wasm ? "-given" : ""}`;
+  const bytes = wasm?.();
+  bytes?.catch(() => {}); // It is told below, also if the files fail first.
   const app = await folder("app", files);
   const ids = uses(app.texts["app.toml"] ?? "");
   const found = await Promise.all((ids.length ? await kits(ids) : []).map((kit, i) => folder(`kit-${i}`, kit)));
-  frame.setAttribute("sandbox", "allow-scripts");
-  frame.setAttribute("allow", "gamepad; autoplay");
   const { port1: port, port2: other } = new MessageChannel();
   const waiting = new Map();
   const next = (t) => new Promise((done) => waiting.set(t, done));
@@ -80,8 +91,8 @@ export async function openSpace(frame, { engine, files, kits, allow, docs, servi
     if (data.t === "wish") port.postMessage({ t: "answer", number: data.number, answer: await errand(data.wish) });
     else { waiting.get(data.t)?.(data); waiting.delete(data.t); }
   };
-  await new Promise((done) => { frame.onload = done; frame.src = `${engine}#inside`; });
-  frame.contentWindow.postMessage({ t: "lohko" }, "*", [other]);
+  await loaded;
+  frame.contentWindow.postMessage({ t: "lohko", wasm: await bytes }, "*", [other]);
   await ready;
   port.postMessage({ t: "open", app, kits: found, saved, able, allowed: [] });
   const result = await told;
