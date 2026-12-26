@@ -55,3 +55,27 @@ export test_walking_ends_where_it_began = |app|
   app.wait 0.2
   assert not eye(app).get('walks')
   assert eye(app).get('node.place')[1] > eye(app).get('middle')[1]
+
+export test_the_time_goes_on_to_evening_and_night = |app|
+  app.join 1
+  root = app.root()
+  for hour in (12, 17.6, 23, 30.9)
+    app.press 1, 'time'
+    app.wait 6
+    assert_eq root.get('hour'), hour
+  # The sun is up again, and looks down.
+  assert app.root().find('sun').get('node.turn')[0] < 0
+
+export test_the_weather_changes_slowly = |app|
+  app.join 1
+  sky = app.root().find 'sky'
+  app.press 1, 'weather'
+  app.press 1, 'weather'
+  app.wait 1
+  assert sky.get('sky.rain') < 0.4
+  app.wait 3
+  assert_eq sky.get('sky.rain'), 0.7
+  app.press 1, 'weather'
+  app.press 1, 'weather'
+  app.wait 4.5
+  assert_eq sky.get('sky.rain'), 0

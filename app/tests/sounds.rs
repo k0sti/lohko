@@ -245,3 +245,20 @@ fn faults_have_places() {
         "{got:?}"
     );
 }
+
+#[test]
+fn rain_is_heard_and_less_so_under_a_roof() {
+    let sky = "[cells]\nsize = 0.5\n[child.ear]\near.on = true\nnode.place = [0.5, 0.5, 0.5]
+[child.sky]\nsky.form = 'air'\nsky.rain = ";
+    let loud = |rain: &str, script: &str| {
+        let script = format!("export on_start = |me, msg|\n  {script}\n");
+        hear(&mut world(&format!("{sky}{rain}"), &script), 40)[0]
+    };
+    let open = loud("1", "0");
+    assert!(open > 0.0);
+    assert_eq!(loud("0", "0"), 0.0);
+    let roof = "me.fill {box: (5, 1, 5), at: (0, 4, 0)}, 'floor'";
+    let inside = loud("1", roof);
+    assert!(inside > 0.0 && inside < 0.6 * open, "{inside} {open}");
+    assert_eq!(loud("1\nsky.volume = 0", "0"), 0.0);
+}

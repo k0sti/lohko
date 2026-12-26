@@ -144,7 +144,7 @@ impl Weather {
 pub(crate) fn light(air: &Air) -> (Vec3, Vec3, Vec3) {
     let colours: Colours = air.colours();
     let up = air.moon.map_or(0.0, |m| (m.y * 6.0).clamp(0.0, 1.0));
-    let moon = Vec3::new(0.30, 0.40, 0.64) * Colours::night(air.sun.y) * up;
+    let moon = Vec3::new(0.40, 0.52, 0.78) * Colours::night(air.sun.y) * up;
     (colours.sun, moon * (1.0 - 0.9 * air.gloom), colours.around)
 }
 

@@ -55,13 +55,13 @@ const HOURS: [Hour; 7] = [
         -16.0,
         [[0.018, 0.030, 0.085], [0.055, 0.085, 0.17], [0.1, 0.1, 0.2]],
         0.0,
-        [[0.0; 3], [0.20, 0.26, 0.44]],
+        [[0.0; 3], [0.30, 0.38, 0.58]],
     ),
     (
         -7.0,
         [[0.055, 0.085, 0.24], [0.25, 0.23, 0.39], [0.84, 0.36, 0.33]],
         0.55,
-        [[0.0; 3], [0.32, 0.34, 0.54]],
+        [[0.0; 3], [0.38, 0.41, 0.60]],
     ),
     (
         -1.0,
@@ -304,7 +304,7 @@ void main() {
     vec3 along = speed * box.w * (0.7 + 0.6 * luck.y);
     vec3 side = normalize(cross(at, along) + vec3(1e-5));
     float wide = max(0.006, pixel * far);
-    v_light = 0.006 / wide * smoothstep(0.5, 0.36, length(at.xz) / box.x) * smoothstep(0.4, 1.4, far);
+    v_light = 0.006 / wide * smoothstep(0.5, 0.36, length(at.xz) / box.x) * smoothstep(0.8, 2.5, far);
     v_light = max(v_light * 1.6, 0.0);
     int corner = gl_VertexID;
     vec3 world = at + viewer + along * float(corner >> 1) + side * wide * (float(corner & 1) - 0.5);
@@ -477,7 +477,7 @@ mod tests {
         );
         assert_eq!(night.sun, Vec3::ZERO);
         assert!(night.zenith.max_element() < 0.1);
-        assert!(night.around.max_element() < noon.around.max_element() / 2.0);
+        assert!(night.around.max_element() < noon.around.max_element() * 0.6);
         assert_eq!((Colours::night(0.5), Colours::night(-0.5)), (0.0, 1.0));
         // Never in a leap.
         for i in -600..600 {

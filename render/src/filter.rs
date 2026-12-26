@@ -66,12 +66,17 @@ ivec2 inside(ivec2 at) { return clamp(at, ivec2(0), ivec2(size) - 1); }
 float cloud(ivec2 at) {
     if (!air) return -1.0;
     float a = texelFetch(colours, inside(at), 0).a;
-    return a > 0.892 && a < 0.996 ? max((a - 0.90) / 0.063, 0.0) : -1.0;
+    return a > 0.898 && a < 0.996 ? max((a - 0.90) / 0.063, 0.0) : -1.0;
+}
+bool behind(ivec2 at) {
+    if (!air) return false;
+    float a = texelFetch(colours, inside(at), 0).a;
+    return a > 0.892 && a < 0.996;
 }
 // Metres along the view. Clouds are as far as the sky.
 float away(ivec2 at) {
     float depth = texelFetch(depths, inside(at), 0).x;
-    if (depth >= 1.0 || cloud(at) >= 0.0) return NOTHING;
+    if (depth >= 1.0 || behind(at)) return NOTHING;
     depth = depth * 2.0 - 1.0;
     if (log_depth > 0.0) return exp2((depth + 1.0) / log_depth) - 1.0;
     return lens.w / (depth - lens.z);
@@ -314,6 +319,8 @@ vec3 styled(ivec2 at, vec3 here, float open) {
     float own = max(c.r, max(c.g, c.b)) / max(light, 0.05);
     float dark = clamp((0.86 - light * open) / 0.62, 0.0, 1.0);
     dark = min(dark + clamp((0.26 - own) * 3.0, 0.0, 0.6), 1.0);
+    // At night, things keep some of their colours.
+    if (air) dark = min(dark, 0.78);
     dark *= exp(-here.z * haze);
     float line = carved(at, here, normal, dark);
     return mix(ink, INK, max(line, outline(at, here, normal, w)));

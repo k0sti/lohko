@@ -4,6 +4,8 @@
 //! There are a few forms, and each tile of the sky has one of them or none. The forms change slowly:
 //! one of them is always grown again, an eighth at a time, so no picture takes long.
 
+use std::ops::Range;
+
 use glam::{DVec3, Vec3, Vec4};
 use glow::HasContext;
 use lohko::{Link, Node, Octree, Symmetry};
@@ -260,17 +262,16 @@ struct Corner {
 
 type Shape = (Vec<Corner>, Vec<u32>);
 
-/// The sides of cells that are at least half full, where no other is beside them.
-fn sides(cells: &Cells) -> Shape {
-    let (mut corners, mut indices) = (Vec::new(), Vec::new());
-    let soft = cells.soft().soft();
+/// Adds the sides of cells that are at least half full, where no other is beside them, in some of
+/// the layers. `soft` is how full they are with what is around them.
+fn sides(cells: &Cells, soft: &Cells, layers: Range<usize>, (corners, indices): &mut Shape) {
     let side = cells.side as i32;
     let full = |at: [i32; 3]| cells.at(at) >= 0.5;
     // Of the eight cells around a corner: how full they are, and where it gets emptier.
-    let mut known = vec![None; (cells.side + 1).pow(3)];
+    let mut known = vec![None; (cells.side + 1).pow(2) * (layers.len() + 1)];
     let mut look = |at: [i32; 3]| {
         let [x, y, z] = at;
-        let place = ((z * (side + 1) + y) * (side + 1) + x) as usize;
+        let place = (((z - layers.start as i32) * (side + 1) + y) * (side + 1) + x) as usize;
         *known[place].get_or_insert_with(|| {
             let (mut sum, mut way) = (0.0, Vec3::ZERO);
             for i in 0..8 {
@@ -286,7 +287,7 @@ fn sides(cells: &Cells) -> Shape {
             )
         })
     };
-    for z in 0..side {
+    for z in layers.start as i32..layers.end as i32 {
         for y in 0..side {
             for x in 0..side {
                 let cell = [x, y, z];
@@ -324,7 +325,6 @@ fn sides(cells: &Cells) -> Shape {
             }
         }
     }
-    (corners, indices)
 }
 
 /// How many cells high lightning is.
@@ -378,12 +378,19 @@ fn bolt(seed: u32) -> Shape {
     (corners, indices)
 }
 
+/// Layers of cells that get their sides at once.
+const LAYERS: usize = 16;
+
 /// A form that is being grown.
 struct Growing {
     number: usize,
     form: Form,
     tree: Octree,
     parts: Vec<Link>,
+    /// The cells of the size that gets its sides now, alone and with what is around them, and the
+    /// next layer.
+    cells: Option<(Cells, Cells, usize)>,
+    shapes: Vec<Shape>,
 }
 
 impl Growing {
@@ -393,26 +400,41 @@ impl Growing {
             form: Form::new(number, seconds),
             tree: Octree::new(Symmetry::None),
             parts: Vec::new(),
+            cells: None,
+            shapes: Vec::new(),
         }
     }
 
-    /// Grows one more eighth, or gives the form in all of its sizes when they are there.
+    /// Does a little more, or gives the form in all of its sizes when they are there.
     fn step(&mut self) -> Option<Vec<Shape>> {
-        if let Some(low) = (self.parts.len() < 8).then(|| corner(self.parts.len()) / 2.0) {
+        if self.parts.len() < 8 {
+            let low = corner(self.parts.len()) / 2.0;
             let part = self.form.grow(&mut self.tree, low, 0.5, LEVELS - 1);
             self.parts.push(part);
             return None;
         }
-        let parts = std::array::from_fn(|i| self.parts[i]);
-        let root = self.tree.branch(parts);
-        let mut cells = Cells::of(&self.tree, root);
-        let shapes = (0..LODS).map(|i| {
-            if i > 0 {
-                cells = cells.halved();
-            }
-            sides(&cells)
-        });
-        Some(shapes.collect())
+        let start = |cells: Cells| (cells.soft().soft(), cells);
+        let Some((cells, soft, layer)) = &mut self.cells else {
+            let root = self.tree.branch(std::array::from_fn(|i| self.parts[i]));
+            let (soft, cells) = start(Cells::of(&self.tree, root));
+            self.cells = Some((cells, soft, 0));
+            self.shapes.push(Shape::default());
+            return None;
+        };
+        let end = (*layer + LAYERS).min(cells.side);
+        let shape = self.shapes.last_mut().expect("begun with the cells");
+        sides(cells, soft, *layer..end, shape);
+        *layer = end;
+        if end < cells.side {
+            return None;
+        }
+        if self.shapes.len() == LODS {
+            return Some(std::mem::take(&mut self.shapes));
+        }
+        let (soft, cells) = start(cells.halved());
+        self.cells = Some((cells, soft, 0));
+        self.shapes.push(Shape::default());
+        None
     }
 }
 
@@ -463,7 +485,7 @@ fn placed(clouds: &Clouds, eye: DVec3, base: DVec3, planes: &[Vec4]) -> Vec<Plac
             if away - reach > FAR || planes.iter().any(hidden) {
                 continue;
             }
-            let steps = (away / (size * 2.6)).max(1.0).log2();
+            let steps = (away / (size * 1.3)).max(1.0).log2();
             all.push(Placed {
                 form: (luck(7) * FORMS as f32) as usize % FORMS,
                 lod: (steps as usize).min(LODS - 1),
@@ -542,7 +564,8 @@ void main() {
     if (gone > 0.0) colour = mix(colour, heaven(normalize(v_way)), gone);
     // Filters know clouds by this, and how light they are.
     float light = clamp(dot(shine, vec3(0.299, 0.587, 0.114)) * 0.7, 0.0, 1.0);
-    fragment = vec4(colour, gone < 0.7 ? mix(1.0, 0.90 + 0.09 * light, tells) : 1.0);
+    // What is nearly gone looks like the sky.
+    fragment = vec4(colour, mix(1.0, gone < 0.7 ? 0.90 + 0.09 * light : 0.895, tells));
 }";
 
 struct Buffers {

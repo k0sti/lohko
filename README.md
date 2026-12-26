@@ -83,6 +83,14 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   and fog. Up to four lights count, and the first two with `light.shadows` throw shadows. An app
   with neither has a clear day. `app/src/lights.rs` reads them, and `render/src/light.rs` draws
   what each light sees in three rings, fine near the viewer and coarse far away.
+- With `sky.form` air, the colours of the sky, the haze and the light follow the height of the
+  sun, from blue at noon to red in the evening and stars at night. A node with `light.form` moon
+  shines at night, and shows the side that the sun lights. `sky.clouds`, `sky.wind`, `sky.rain`
+  and `sky.thunder` make the weather, `sky.volume` its loudness. `render/src/air.rs` draws the sky
+  and the rain, which roofs of blocks and things keep off. `render/src/clouds.rs` grows clouds as
+  octrees: six forms that change slowly, a part of one in each picture, and drift with the wind.
+  `app/src/weather.rs` says when lightning strikes, which is the same for everyone, and makes the
+  sounds. Thunder comes as late as its sound needs.
 - With `light.form` lamp a node lights what is near it on all sides, and with cone only the way that
   it looks, `light.cone` degrees wide. Nothing is left of it after `light.reach` metres. Lamps light
   the ground and plants too, throw no shadows and shine through walls. In each picture the 16
