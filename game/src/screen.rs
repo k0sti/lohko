@@ -13,6 +13,12 @@ use glam::{Mat4, Vec3};
 
 use crate::hands::{Hands, Holder};
 
+/// The keys of the second half of the keyboard.
+#[cfg(not(target_arch = "wasm32"))]
+const ARROWS: &str = "keyboard 2: arrows roll, right Ctrl or the key left of right Shift hops, right Shift dashes, Backspace leaves";
+#[cfg(target_arch = "wasm32")]
+const ARROWS: &str = "keyboard 2: arrows roll, the key left of right Shift hops, right Shift dashes, Backspace leaves";
+
 const DARK: Color32 = Color32::from_rgba_premultiplied(14, 17, 28, 200);
 
 fn color(player: usize) -> Color32 {
@@ -445,7 +451,7 @@ pub fn draw(context: &egui::Context, (game, name): (&Game, &str), hands: &Hands,
                 "gamepad: left stick rolls, A hops, X dashes, View leaves",
                 "camera: right stick turns it, LT and LB zoom  ·  keys: J L I K, U O, H puts it back",
                 "keyboard 1: WASD rolls, Space hops, left Shift dashes, Q leaves",
-                "keyboard 2: arrows roll, right Ctrl or the key left of right Shift hops, right Shift dashes, Backspace leaves",
+                ARROWS,
                 "B adds a bot  ·  C another course  ·  M mutes  ·  T music",
             ];
             for (i, text) in help.into_iter().enumerate() {

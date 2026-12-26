@@ -45,6 +45,13 @@ build-space: build-app
 test-apps FOLDER="~/kota/personal/atom/Apps":
     ATOM_APPS="$(realpath {{FOLDER}})" cargo test --release -p atom-app --test apps
 
+# Build the marble race for a browser into dist/race
+build-race:
+    cargo build --release -p atom-game --bin atom-game --target wasm32-unknown-unknown
+    rm -rf dist/race
+    wasm-bindgen --target web --no-typescript --out-name race --out-dir dist/race/pkg target/wasm32-unknown-unknown/release/atom-game.wasm
+    cp game/web/index.html game/web/page.js web/speaker.js dist/race/
+
 # Build the WebGL2 demo into web/pkg
 build-web:
     cargo build --release -p atom-demo --lib --target wasm32-unknown-unknown
@@ -118,7 +125,7 @@ bench-all: (test "--bench")
 check: test test-app
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo clippy -p atom-app -p atom-demo -p atom-kota --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p atom-app -p atom-demo -p atom-game -p atom-kota --target wasm32-unknown-unknown -- -D warnings
 
 # Build the player and the host with the voices of people. WebRTC is large: 721 MB, once
 voice:
