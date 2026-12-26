@@ -55,7 +55,11 @@ pub(crate) fn has(tree: &Tree, id: Id, component: &str) -> bool {
 
 /// Is a node one of the 2D tree?
 pub(crate) fn is_flat(tree: &Tree, id: Id) -> bool {
-    let own = |name: &str| FLAT.contains(&name.split('.').next().unwrap_or(name));
+    // An app may have a property of its own that is called `bar`.
+    let own = |name: &str| {
+        name.split_once('.')
+            .is_some_and(|(first, _)| FLAT.contains(&first))
+    };
     tree.properties(id).any(|(name, _)| own(name))
 }
 
@@ -288,4 +292,19 @@ fn fill(world: &mut World, id: Id, kind: &str, items: &[Value]) -> bool {
         }
     }
     !world.tree.since(mark).is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_property_of_the_app_makes_nothing_flat() {
+        let mut tree = Tree::default();
+        let id = tree.make(None, "player");
+        tree.set(id, "bar", Some(1.into()));
+        assert!(!is_flat(&tree, id));
+        tree.set(id, "bar.part", Some(1.into()));
+        assert!(is_flat(&tree, id));
+    }
 }
