@@ -79,6 +79,16 @@ impl Frame {
         std::array::from_fn(|i| dot(self.turn[i], at) * self.scale + self.at[i])
     }
 
+    /// A direction of this frame, in the one that this is in.
+    pub fn way(&self, way: Three) -> Three {
+        self.turn.map(|row| dot(row, way))
+    }
+
+    /// A direction of the one that this is in, as seen from here.
+    pub fn way_seen(&self, way: Three) -> Three {
+        transposed(&self.turn).map(|row| dot(row, way))
+    }
+
     /// The same, as seen from another frame. Both are in the world.
     pub fn within(&self, parent: &Self) -> Self {
         let back = transposed(&parent.turn);

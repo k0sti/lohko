@@ -14,7 +14,7 @@ use crate::{
     grid::{self, AIR, Corner, EMPTY, FAR, Grid, Within},
     host::{Message, World, chance},
     land::is_land,
-    models::VOXELS,
+    models::{VOXELS, Voxels},
     tree::Id,
     value::Value,
 };
@@ -606,6 +606,92 @@ impl World {
         };
         self.shape(id, Shape::cell(place), work, was)?;
         Ok(())
+    }
+
+    /// Writes the voxels of a model as cells of their materials, turned by quarters, with the
+    /// model's 0 at a place. Or nothing, if that can't be. Gives how many cells there are.
+    pub fn paste(
+        &mut self,
+        id: Id,
+        voxels: &Voxels,
+        at: [f64; 3],
+        quarters: u8,
+    ) -> Result<usize, String> {
+        self.block(id, "empty", &States::new(), 0)?;
+        let size = self.tree.get(id, "cells.size").and_then(Value::number);
+        let level = size.and_then(level_of).unwrap_or(0);
+        let side = 1i32 << level;
+        // To a corner of a cell.
+        let to = at.map(|v| (v * VOXELS / f64::from(side)).round() * f64::from(side));
+        let far = f64::from(FAR / 2);
+        if !to.iter().all(|v| v.abs() <= far) {
+            return Err("blocks are at most 32 km from their node".into());
+        }
+        let to = to.map(|v| v as i32);
+        // What the voxels of each cell are made of.
+        let mut cells: BTreeMap<Corner, BTreeMap<&str, i32>> = BTreeMap::new();
+        for ([x, y, z], name) in voxels {
+            // The front of a model is +z in its file, and ahead is -z.
+            let (x, z) = (-x - 1, -z - 1);
+            let (x, z) = match quarters {
+                0 => (x, z),
+                1 => (z, -x - 1),
+                2 => (-x - 1, -z - 1),
+                _ => (-z - 1, x),
+            };
+            let cell = grid::corner([to[0] + x, to[1] + y, to[2] + z], level);
+            *cells.entry(cell).or_default().entry(name).or_default() += 1;
+        }
+        let mut rows: Vec<(u16, Corner, i32)> = Vec::new();
+        let mut numbers: BTreeMap<&str, u16> = BTreeMap::new();
+        // Along x, so that cells beside each other are one shape.
+        let mut order: Vec<_> = cells.into_iter().collect();
+        order.sort_by_key(|([x, y, z], _)| [*y, *z, *x]);
+        let mut count = 0;
+        for (cell, of) in order {
+            // One that is less than half full stays as it was.
+            if i64::from(of.values().sum::<i32>()) * 2 < 1i64 << (3 * level) {
+                continue;
+            }
+            let most = of
+                .iter()
+                .max_by_key(|(name, n)| (**n, std::cmp::Reverse(**name)));
+            let Some((name, _)) = most else { continue };
+            let number = match numbers.get(name) {
+                Some(number) => *number,
+                None => {
+                    let number = self.blocks.cell(name, level, is_land(&self.tree, id));
+                    let number = number.ok_or_else(|| format!("there is no material `{name}`"))?;
+                    numbers.insert(name, number);
+                    number
+                }
+            };
+            count += 1;
+            match rows.last_mut() {
+                Some((n, [x, y, z], long)) if *n == number && [*x + *long, *y, *z] == cell => {
+                    *long += side;
+                }
+                _ => rows.push((number, cell, side)),
+            }
+        }
+        let (mark, before) = (
+            self.tree.mark(),
+            self.fields.get(&id).map(|f| f.state.clone()),
+        );
+        let touched = self.touched.len();
+        for (number, low, long) in rows {
+            let high = [low[0] + long, low[1] + side, low[2] + side];
+            let shape = Shape::Box(low.map(f64::from), high.map(f64::from));
+            if let Err(why) = self.shape(id, shape, Work::Fill(number), None) {
+                // A script can catch this, and must not find what is half made.
+                self.tree.undo(mark);
+                self.touched.truncate(touched);
+                self.fields.entry(id).or_default().state = before.unwrap_or_default();
+                self.cells_restored(id);
+                return Err(why);
+            }
+        }
+        Ok(count)
     }
 
     /// Changes all blocks in a shape, or nothing if that can't be. Gives how many of each number

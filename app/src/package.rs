@@ -27,6 +27,7 @@ use crate::{
     outside::is_path,
     sounds::{self, Sounds},
     style::{Pixels, Style},
+    together::digest,
     tree,
     value::Value,
 };
@@ -116,6 +117,8 @@ pub struct Package {
     pub notes: Vec<String>,
     /// Which folder each file is from, and its text.
     pub(crate) files: BTreeMap<String, (String, String)>,
+    /// The same for the same files in models/, for saves: the parts of nodes come from them.
+    pub(crate) digest: u64,
 }
 
 impl Package {
@@ -128,6 +131,8 @@ impl Package {
         let manifest = manifest(text, &mut faults)?;
         let (heard, pictures) = heard(&mut app, &mut kits, &manifest.uses, &mut faults);
         let files = merge(app, kits, &manifest.uses, &mut faults);
+        let models = files.iter().filter(|(path, _)| path.starts_with("models/"));
+        let digest = digest(models.flat_map(|(path, (_, text))| [path, text]));
         let mut package = Self {
             manifest,
             kinds: BTreeMap::new(),
@@ -147,6 +152,7 @@ impl Package {
                 ..Style::default()
             },
             notes: Vec::new(),
+            digest,
             files,
         };
         package.read(&mut faults);
@@ -1019,8 +1025,8 @@ impl<'a> Reader<'a> {
                         Some(n) if (0.0..=10.0).contains(&n) => material.grip = n as f32,
                         _ => self.at(value, "`grip` is a number from 0 to 10"),
                     },
-                    // What else a material is, such as its hardness, is for others.
-                    _ => {}
+                    ("colour" | "pattern" | "detail", _) => {}
+                    (odd, _) => self.at(key, &format!("a material has no `{odd}`")),
                 }
             }
             if all.insert(name.clone(), material).is_some() {

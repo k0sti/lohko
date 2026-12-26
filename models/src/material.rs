@@ -122,6 +122,19 @@ impl Materials {
         &self.all[usize::from(shade) / SHADES]
     }
 
+    /// Which material a shade belongs to, as a place in `names`.
+    pub(crate) fn place_of_shade(&self, shade: u16) -> usize {
+        usize::from(shade) / SHADES
+    }
+
+    pub(crate) fn names(&self) -> Vec<&str> {
+        let mut all = vec![""; self.all.len()];
+        for (name, place) in &self.places {
+            all[usize::from(*place)] = name;
+        }
+        all
+    }
+
     /// The shade at a place, as a number in `shades`.
     pub(crate) fn shade(&self, m: Mat, p: Vec3) -> u16 {
         let at = |size: f32| (p / size).floor().as_ivec3().to_array();

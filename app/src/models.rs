@@ -31,6 +31,10 @@ use crate::{
 const MODEL: u64 = 200_000_000;
 /// Most different ones in an app.
 const MOST: usize = 512;
+/// Of so many the voxels are kept.
+const MOST_PASTED: usize = 16;
+/// The material of each voxel.
+pub(crate) type Voxels = BTreeMap<[i32; 3], String>;
 /// How many voxels are a metre.
 pub(crate) const VOXELS: f64 = 32.0;
 
@@ -94,6 +98,8 @@ pub(crate) struct Models {
     /// What each file exports, by the name of the model.
     files: BTreeMap<String, KMap>,
     made: RefCell<BTreeMap<Look, Rc<Made>>>,
+    /// Of those that were written into the world last.
+    voxels: RefCell<Vec<(Look, Rc<Voxels>)>>,
     /// Sides of blocks.
     cubes: RefCell<BTreeMap<(Detail, Finest), Rc<Made>>>,
     log: Rc<RefCell<Vec<String>>>,
@@ -119,6 +125,7 @@ impl Models {
             materials: Rc::new(Materials::new(package.materials.clone())),
             files: BTreeMap::new(),
             made: RefCell::default(),
+            voxels: RefCell::default(),
             cubes: RefCell::default(),
             log,
             package: Some(package.clone()),
@@ -208,36 +215,12 @@ impl Models {
         if let Some(made) = self.known(look) {
             return Ok(made);
         }
-        let path = path(&look.name);
-        let label = |text: String| {
-            let label = self.package.as_ref().map(|p| p.label(&path));
-            Fault::new(label.unwrap_or(path.clone()), text)
-        };
-        let Some(exports) = self.files.get(&look.name) else {
-            return Err(label("is not there".into()));
-        };
-        let Some(make) = exports.get("make") else {
-            return Err(label("has no `export make = |m|`".into()));
-        };
         let number = self.made.borrow().len();
         if number >= MOST {
-            return Err(label(format!("there are {MOST} different models already")));
+            let text = format!("there are {MOST} different models already");
+            return Err(self.fault(look, Error::Text(text)));
         }
-        for name in [&look.material, &look.accent].into_iter().flatten() {
-            if self.materials.find(name).is_none() {
-                return Err(label(format!("there is no material `{name}`")));
-            }
-        }
-        // It may be called while a script runs, which has its own limit.
-        let before = left();
-        allow(MODEL);
-        let made = self.make(look, make, exports);
-        allow(before);
-        let (model, clips) = made.map_err(|error| match (&self.package, error) {
-            (Some(package), Error::Koto(error)) => package.fault(&path, &error),
-            (_, Error::Koto(error)) => label(error.to_string()),
-            (_, Error::Text(text)) => label(text),
-        })?;
+        let (model, clips) = self.with(look, Self::make)?;
         let made = Rc::new(Made {
             number,
             model,
@@ -247,12 +230,62 @@ impl Models {
         Ok(made)
     }
 
-    fn make(
+    /// The voxels of a model, by their lowest corners in its file.
+    pub fn voxels(&self, look: &Look) -> Result<Rc<Voxels>, Fault> {
+        if let Some((_, known)) = self.voxels.borrow().iter().find(|(l, _)| l == look) {
+            return Ok(known.clone());
+        }
+        let all = self.with(look, |maker, _| maker.voxels().map_err(Error::Text))?;
+        let all = Rc::new(all);
+        let mut known = self.voxels.borrow_mut();
+        if known.len() == MOST_PASTED {
+            known.remove(0);
+        }
+        known.push((look.clone(), all.clone()));
+        Ok(all)
+    }
+
+    fn fault(&self, look: &Look, error: Error) -> Fault {
+        let path = path(&look.name);
+        let label = |text: String| {
+            let label = self.package.as_ref().map(|p| p.label(&path));
+            Fault::new(label.unwrap_or(path.clone()), text)
+        };
+        match (&self.package, error) {
+            (Some(package), Error::Koto(error)) => package.fault(&path, &error),
+            (_, Error::Koto(error)) => label(error.to_string()),
+            (_, Error::Text(text)) => label(text),
+        }
+    }
+
+    /// Lets the file of a model draw, and makes something of that.
+    fn with<T>(
         &self,
         look: &Look,
-        make: KValue,
-        exports: &KMap,
-    ) -> Result<(Model, BTreeMap<String, Clip>), Error> {
+        make: impl FnOnce(Maker, &KMap) -> Result<T, Error>,
+    ) -> Result<T, Fault> {
+        let odd = |text: &str| self.fault(look, Error::Text(text.into()));
+        let Some(exports) = self.files.get(&look.name) else {
+            return Err(odd("is not there"));
+        };
+        let Some(function) = exports.get("make") else {
+            return Err(odd("has no `export make = |m|`"));
+        };
+        for name in [&look.material, &look.accent].into_iter().flatten() {
+            if self.materials.find(name).is_none() {
+                return Err(odd(&format!("there is no material `{name}`")));
+            }
+        }
+        // It may be called while a script runs, which has its own limit.
+        let before = left();
+        allow(MODEL);
+        let drawn = self.draw(look, function);
+        let done = drawn.and_then(|maker| make(maker, exports));
+        allow(before);
+        done.map_err(|error| self.fault(look, error))
+    }
+
+    fn draw(&self, look: &Look, function: KValue) -> Result<Maker, Error> {
         let maker = Rc::new(RefCell::new(Maker::new(self.materials.clone())));
         let m = calls(&maker);
         let text = |name: &Option<String>| match name {
@@ -261,10 +294,13 @@ impl Models {
         };
         m.insert("material", text(&look.material));
         m.insert("accent", text(&look.accent));
-        let result = self.vm.borrow_mut().call_function(make, &[m.into()]);
+        let result = self.vm.borrow_mut().call_function(function, &[m.into()]);
         result.map_err(Error::Koto)?;
         // A function of `m` that a script has kept draws into this empty one.
-        let maker = maker.replace(Maker::new(self.materials.clone()));
+        Ok(maker.replace(Maker::new(self.materials.clone())))
+    }
+
+    fn make(maker: Maker, exports: &KMap) -> Result<(Model, BTreeMap<String, Clip>), Error> {
         let model = maker.build().map_err(Error::Text)?;
         let mut clips = BTreeMap::new();
         if let Some(value) = exports.get("clips") {

@@ -691,7 +691,7 @@ fn faults_in_blocks_and_rules_have_file_and_line() {
         "[cells]\nrules = [\"garden\"]\nsmoothing = true\n[script]\nfile = \"scripts/app.koto\"";
     let all = faults(&[("nodes/app.toml", node)]).join("\n");
     assert!(
-        all.contains("`cells` needs a `size`") && all.contains("not built yet"),
+        all.contains("`cells` needs a `size`") && all.contains("no property `cells.smoothing`"),
         "{all}"
     );
 }

@@ -442,10 +442,8 @@ struct Ground {
 /// of height on. In a lower picture, far cells would else be too small to be seen.
 const DETAIL: f64 = 96.0;
 const SHARP: f64 = 720.0;
-/// Metres from an eye that sees 60 degrees up to which blocks have all details, and up to which they
-/// have voxels. One that sees less sees farther.
-const NEAR: f64 = 6.0;
-const MIDDLE: f64 = 64.0;
+/// `camera.fine` and `camera.voxels` of an eye that is no camera.
+const SHARPNESS: [f64; 2] = [6.0, 64.0];
 /// Milliseconds for each picture, to make details in.
 const MAKING: f64 = 4.0;
 /// No more details are made when the graphics card has so many.
@@ -464,6 +462,8 @@ struct Eye {
     /// Left, top, width and height, as shares of the screen.
     /// How large things look, beside an eye that sees 60 degrees.
     zoom: f64,
+    /// Metres up to which blocks have all details, and up to which they have voxels.
+    sharp: [f64; 2],
     part: [f64; 4],
 }
 
@@ -622,6 +622,7 @@ impl Picture {
                 node: None,
                 view: sight(&frame, lens),
                 zoom: zoom(lens[0]),
+                sharp: SHARPNESS,
                 frame,
                 part,
             }]
@@ -633,6 +634,7 @@ impl Picture {
                     node: Some(view.node),
                     view: sight(&view.frame, lens),
                     zoom: zoom(lens[0]),
+                    sharp: view.sharp,
                     frame: view.frame,
                     part: view.part,
                 }
@@ -875,7 +877,7 @@ impl Picture {
     /// Sides of blocks get their details where the eye is near, and are flat far away. What takes
     /// too long comes with a later picture, and then this gives true.
     fn refine(&self, world: &World, things: &mut [Thing], eye: &Eye, start: f64) -> bool {
-        let (eye, zoom) = (eye.at(), eye.zoom);
+        let ([fine, voxels], zoom, eye) = (eye.sharp, eye.zoom, eye.at());
         let mut late = false;
         let mut found: HashMap<(*const Detail, Finest), Option<Rc<Made>>> = HashMap::new();
         let full = self.library.vertices.len() > MOST_VERTICES;
@@ -892,8 +894,8 @@ impl Picture {
             let mut finest = match away {
                 // One sees nothing of it, but it still throws a shadow.
                 _ if !looks_at(thing, detail, eye) => Finest::Block,
-                ..NEAR => Finest::Unit,
-                ..MIDDLE => Finest::Voxel,
+                _ if away < fine => Finest::Unit,
+                _ if away < voxels => Finest::Voxel,
                 _ => Finest::Block,
             };
             let key = |finest| (Rc::as_ptr(detail), finest);

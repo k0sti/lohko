@@ -6,6 +6,7 @@ mod blocks;
 mod cars;
 mod helpers;
 mod input;
+mod interface;
 mod koto;
 mod lights;
 mod loader;

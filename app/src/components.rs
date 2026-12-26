@@ -43,7 +43,7 @@ pub(crate) enum Who {
 
 pub(crate) struct Property {
     pub name: &'static str,
-    holds: Holds,
+    pub holds: Holds,
     pub who: Who,
     /// What it is when nobody has said.
     first: fn() -> Option<Value>,
@@ -295,6 +295,10 @@ static KNOWN: &[Property] = &[
         Some(Value::Float(0.1))
     }),
     property("camera.far", Holds::Number(0.01, 1e6), || Some(2000.into())),
+    // Metres up to which blocks have all of their details, and up to which they have voxels, for
+    // one that sees 60 degrees. One that sees less sees farther.
+    property("camera.fine", Holds::Number(0.0, 1e4), || Some(6.into())),
+    property("camera.voxels", Holds::Number(0.0, 1e4), || Some(64.into())),
     // Left, top, width and height, as shares of the screen. Without it, views share the screen.
     plain("camera.part", Holds::Four),
     // A sun shines on everything, the way that its node looks. A lamp lights what is near on all
@@ -368,9 +372,6 @@ pub(crate) const PLACES: [&str; 9] = [
     "bottom-right",
 ];
 
-/// Those of the specification that nothing acts on yet. An app that needs one can't work.
-const LATER: [&str; 1] = ["reach"];
-
 pub(crate) enum Owner {
     Engine(&'static Property),
     App,
@@ -381,11 +382,7 @@ pub(crate) fn is_component(name: &str) -> bool {
 }
 
 pub(crate) fn no_component(name: &str) -> String {
-    if LATER.contains(&name) || name.starts_with("cells.") {
-        format!("`{name}` is not built yet in this version of the engine")
-    } else {
-        format!("there is no component `{name}`")
-    }
+    format!("there is no component `{name}`")
 }
 
 /// What a component is that has nothing said about it, as `[button]` alone.
@@ -416,11 +413,9 @@ pub(crate) fn owner(name: &str) -> Result<Owner, String> {
         return Ok(Owner::Engine(property));
     }
     match name.split_once('.') {
-        Some(("cells", "smoothing")) => Err(no_component(name)),
         Some((component, _)) if is_component(component) => {
             Err(format!("there is no property `{name}`"))
         }
-        Some((component, _)) if LATER.contains(&component) => Err(no_component(component)),
         _ if name.is_empty() => Err("a property needs a name".into()),
         _ => Ok(Owner::App),
     }

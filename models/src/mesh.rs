@@ -44,15 +44,11 @@ pub struct Bulk {
 /// How many voxels are a cubic metre.
 const CUBIC_METRE: f64 = 32.0 * 32.0 * 32.0;
 
-/// Adds the number of voxels that are not empty to `voxels`.
-pub(crate) fn build(
-    shapes: &[Shape],
-    materials: &Materials,
-    voxels: &mut usize,
-) -> Result<(Vec<Vertex>, Bulk), String> {
+/// The voxels that shapes fill, and where the first one is. None if nothing adds any.
+fn fill(shapes: &[Shape], materials: &Materials) -> Result<Option<(Grid, Vec3)>, String> {
     let adds = || shapes.iter().filter(|s| s.mode == Mode::Add);
     if adds().next().is_none() {
-        return Ok((Vec::new(), Bulk::default()));
+        return Ok(None);
     }
     let lo = adds().fold(Vec3::splat(1e9), |a, s| a.min(s.lo)).floor();
     let hi = adds().fold(Vec3::splat(-1e9), |a, s| a.max(s.hi)).ceil();
@@ -64,7 +60,6 @@ pub(crate) fn build(
             "a part of {size} voxels is too large: {MOST_WIDE} a side, and {MOST_VOXELS} in all"
         ));
     }
-    let n = (wide.max(1.0) as u32).next_power_of_two() as i32;
     let ranges = shapes.iter().map(|s| {
         let from = (s.lo - lo).floor().max(Vec3::ZERO).as_ivec3();
         (from, (s.hi - lo).ceil().as_ivec3().min(size))
@@ -90,6 +85,43 @@ pub(crate) fn build(
             }
         }
     }
+    Ok(Some((grid, lo)))
+}
+
+/// All voxels that are at least half full, by their lowest corners.
+pub(crate) fn voxels(
+    shapes: &[Shape],
+    materials: &Materials,
+) -> Result<Vec<(IVec3, String)>, String> {
+    let Some((grid, lo)) = fill(shapes, materials)? else {
+        return Ok(Vec::new());
+    };
+    let names = materials.names();
+    let (wide, high) = (grid.size.x, grid.size.y);
+    let lo = lo.as_ivec3();
+    let one = |(i, cell): (usize, &Cell)| {
+        let m = match cell {
+            Cell::Full(m) => *m,
+            Cell::Cut { away, m, .. } if *away <= 0.0 => *m,
+            _ => return None,
+        };
+        let i = i as i32;
+        let at = IVec3::new(i % wide, i / wide % high, i / wide / high);
+        Some((at + lo, names[materials.place_of_shade(m)].to_owned()))
+    };
+    Ok(grid.cells.iter().enumerate().filter_map(one).collect())
+}
+
+/// Adds the number of voxels that are not empty to `voxels`.
+pub(crate) fn build(
+    shapes: &[Shape],
+    materials: &Materials,
+    voxels: &mut usize,
+) -> Result<(Vec<Vertex>, Bulk), String> {
+    let Some((grid, lo)) = fill(shapes, materials)? else {
+        return Ok((Vec::new(), Bulk::default()));
+    };
+    let n = (grid.size.max_element() as u32).next_power_of_two() as i32;
     let some = grid.cells.iter().filter(|c| !matches!(c, Cell::Empty));
     *voxels += some.count();
     let bulk = grid.bulk(lo.as_dvec3(), materials);

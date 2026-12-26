@@ -165,6 +165,9 @@ pub(crate) struct Doing {
     pub out: Vec<Message>,
     pub later: Vec<(u64, Message)>,
     pub watches: Vec<(Id, String, Id)>,
+    /// What it no longer watches, and messages to itself that it no longer wants.
+    pub unwatches: Vec<(Id, String, Id)>,
+    pub cancels: Vec<(Id, String)>,
     pub save: bool,
     /// What the blocks of nodes were before.
     pub cells: BTreeMap<Id, State>,
@@ -879,6 +882,35 @@ impl Node {
         Ok(three(self.frame()?.ahead()))
     }
 
+    /// How it is turned in the world, as `node.turn` is on the node above it.
+    #[koto_method]
+    fn turn(&self) -> Koto<KValue> {
+        Ok(three(self.frame()?.angles()))
+    }
+
+    /// A place in the node, as a place in the world. With `{way: true}` a direction, which only
+    /// turns.
+    #[koto_method]
+    fn to_world(&self, args: &[KValue]) -> Koto<KValue> {
+        let (at, way) = place_or_way(args)?;
+        let frame = self.frame()?;
+        Ok(three(if way { frame.way(at) } else { frame.put(at) }))
+    }
+
+    /// A place in the world, as a place in the node. The other way round.
+    #[koto_method]
+    #[allow(clippy::wrong_self_convention)]
+    fn from_world(&self, args: &[KValue]) -> Koto<KValue> {
+        let (at, way) = place_or_way(args)?;
+        let frame = self.frame()?;
+        let found = if way {
+            frame.way_seen(at)
+        } else {
+            frame.seen(at)
+        };
+        Ok(three(found))
+    }
+
     /// Turns it towards a node or a place, at most so many degrees. Gives how many are left.
     #[koto_method]
     fn aim(&self, args: &[KValue]) -> Koto<KValue> {
@@ -1037,6 +1069,34 @@ impl Node {
         self.fill_with(args, false)
     }
 
+    /// Writes a model as cells of its materials: `me.paste 'house', (0, 0, 4), {turn: 90}`. The place
+    /// is that of the model's 0. Gives how many cells it has.
+    #[koto_method]
+    fn paste(&self, args: &[KValue]) -> Koto<KValue> {
+        let name = text(args, 0, "the name of a model")?.to_owned();
+        let at = place_of(args.get(1))?;
+        let mut options = Options::read(args, 2)?;
+        let turn = options.number("turn", 0.0)?;
+        let (material, accent) = (options.text("material")?, options.text("accent")?);
+        options.end()?;
+        if turn % 90.0 != 0.0 {
+            return runtime_error!("`turn` is 0, 90, 180 or 270 degrees, not {turn}");
+        }
+        let quarters = (turn / 90.0).rem_euclid(4.0) as u8;
+        let look = Look {
+            name,
+            material,
+            accent,
+        };
+        let mut world = self.world.borrow_mut();
+        world.may(self.id)?;
+        let models = world.models.clone();
+        let voxels = models.voxels(&look).map_err(|fault| fault.to_string())?;
+        charge(voxels.len() / CELLS_A_STEP)?;
+        let count = world.paste(self.id, &voxels, at, quarters)?;
+        Ok((count as i64).into())
+    }
+
     /// Changes the blocks in a shape to another one of the same size. Emptiness stays.
     #[koto_method]
     fn paint(&self, args: &[KValue]) -> Koto<KValue> {
@@ -1086,6 +1146,20 @@ impl Node {
         let doing = world.doing()?;
         let watch = (self.id, name.to_owned(), doing.actor);
         doing.watches.push(watch);
+        Ok(KValue::Null)
+    }
+
+    /// The actor no longer gets `changed`.
+    #[koto_method]
+    fn unwatch(&self, args: &[KValue]) -> Koto<KValue> {
+        let name = text(args, 0, "the name of a property")?;
+        components::owner(name)?;
+        let name = if name == "name" { "node.name" } else { name };
+        let mut world = self.world.borrow_mut();
+        let doing = world.doing()?;
+        let watch = (self.id, name.to_owned(), doing.actor);
+        doing.watches.retain(|w| *w != watch);
+        doing.unwatches.push(watch);
         Ok(KValue::Null)
     }
 
@@ -1163,6 +1237,18 @@ impl Node {
         let steps = ((seconds * 60.0 - 1e-6).ceil() as u64).max(1);
         let due = world.now.saturating_add(steps);
         world.doing()?.later.push((due, message));
+        Ok(KValue::Null)
+    }
+
+    /// Takes back what the actor has sent to this node with `after`, and what has not come yet.
+    #[koto_method]
+    fn cancel(&self, args: &[KValue]) -> Koto<KValue> {
+        let what = text(args, 0, "the name of a message")?;
+        let mut world = self.world.borrow_mut();
+        let doing = world.doing()?;
+        let to = self.id;
+        doing.later.retain(|(_, m)| m.to != to || m.what != what);
+        doing.cancels.push((to, what.to_owned()));
         Ok(KValue::Null)
     }
 }
@@ -1570,6 +1656,14 @@ fn around(shape: &Shape) -> [[f64; 3]; 2] {
 /// How many cells of a shape count as much as one instruction.
 const CELLS_A_STEP: usize = 16;
 
+fn place_or_way(args: &[KValue]) -> Koto<([f64; 3], bool)> {
+    let at = place_of(args.first())?;
+    let mut options = Options::read(args, 1)?;
+    let way = options.flag("way")?;
+    options.end()?;
+    Ok((at, way))
+}
+
 fn place_of(value: Option<&KValue>) -> Koto<[f64; 3]> {
     let three = match value {
         Some(value) => from_koto(value)?.three(),
@@ -1784,6 +1878,24 @@ pub(crate) fn prelude(
         Ok(all.get(at as usize).cloned().unwrap_or(KValue::Null))
     });
     prelude.insert("chance", chance);
+
+    let people = KMap::with_type("people");
+    let shared = world.clone();
+    people.add_fn("here", move |_| {
+        let world = shared.borrow();
+        charge(world.people.len())?;
+        let one = |(person, about): (&i64, &Person)| {
+            let map = KMap::new();
+            map.insert("person", *person);
+            map.insert("name", about.name.as_str());
+            map.insert("host", about.at_host());
+            map.insert("away", about.away.is_some());
+            KValue::from(map)
+        };
+        let all: Vec<KValue> = world.people.iter().map(one).collect();
+        Ok(KValue::Tuple(all.into()))
+    });
+    prelude.insert("people", people);
 
     let save = KMap::with_type("save");
     let shared = world.clone();

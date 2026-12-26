@@ -24,6 +24,8 @@ pub(crate) struct View {
     /// Metres from the camera, from where to where it sees.
     pub near: f64,
     pub far: f64,
+    /// Metres up to which blocks have all details, and up to which they have voxels.
+    pub sharp: [f64; 2],
     /// Left, top, width and height, as shares of the screen.
     pub part: [f64; 4],
 }
@@ -94,6 +96,7 @@ impl App {
                 fov: number("camera.fov").to_radians(),
                 near,
                 far: number("camera.far").max(near * 2.0),
+                sharp: [number("camera.fine"), number("camera.voxels")],
                 part: part.unwrap_or_default(),
             };
             if part.is_none() {
@@ -166,5 +169,20 @@ mod tests {
             assert!((sum - 1.0).abs() < 1e-9, "{count}: {all:?}");
         }
         assert_eq!(share(2), [[0.0, 0.0, 0.5, 1.0], [0.5, 0.0, 0.5, 1.0]]);
+    }
+
+    #[test]
+    fn an_app_says_how_far_blocks_have_voxels() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/range");
+        let mut app = App::start(crate::open_folder(folder.as_ref()).unwrap(), 1).unwrap();
+        app.join(1);
+        app.step();
+        let sharp = |app: &App| app.views(0.0)[0].sharp;
+        assert_eq!(sharp(&app), [6.0, 64.0]);
+        let eye = app.views(0.0)[0].node;
+        app.world_mut()
+            .tree
+            .set(eye, "camera.voxels", Some(Value::Int(20)));
+        assert_eq!(sharp(&app), [6.0, 20.0]);
     }
 }

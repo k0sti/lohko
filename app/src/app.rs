@@ -69,6 +69,8 @@ struct Saving<'a> {
     format: u32,
     id: &'a str,
     version: &'a str,
+    /// Of its models.
+    digest: u64,
     /// What the numbers of blocks mean in it: size, id and states.
     blocks: BTreeMap<u16, (u8, &'a str, States)>,
     world: &'a World,
@@ -79,6 +81,8 @@ struct Saved {
     format: u32,
     id: String,
     version: String,
+    #[serde(default)]
+    digest: u64,
     #[serde(default)]
     blocks: BTreeMap<u16, (u8, String, States)>,
     world: World,
@@ -153,7 +157,8 @@ impl App {
             faults.dedup();
             return Err(faults);
         }
-        if saved.version != version {
+        let other = saved.version != version;
+        if other || saved.digest != app.package.digest {
             // Its models may have other parts now.
             let mut told = Vec::new();
             for id in ids {
@@ -163,10 +168,14 @@ impl App {
             for id in told {
                 world.queue.push_back(from_engine(id, "made", []));
             }
-            let root = world.tree.root().expect("a sound tree has one");
-            let old = saved.version.as_str().into();
-            let message = from_engine(root, "upgrade", [("version", old)]);
-            world.queue.push_front(message);
+            if other {
+                let root = world.tree.root().expect("a sound tree has one");
+                let old = saved.version.as_str().into();
+                let message = from_engine(root, "upgrade", [("version", old)]);
+                world.queue.push_front(message);
+            } else {
+                world.log("the models have changed since the save".into());
+            }
         }
         for id in world.tree.ids() {
             app.steppers.extend(rate(&world.tree, id).map(|r| (id, r)));
@@ -197,6 +206,7 @@ impl App {
         self.followers = new.followers;
         self.walls = Walls::default();
         self.listed = Listed::new();
+        self.sums = Sums::default();
     }
 
     /// Runs all scripts once and lets them check the app's files.
@@ -439,6 +449,7 @@ impl App {
             format: FORMAT,
             id: &self.package.manifest.id,
             version: &self.package.manifest.version,
+            digest: self.package.digest,
             blocks: world.numbers().into_iter().map(named).collect(),
             world,
         };
@@ -534,6 +545,7 @@ impl App {
         } else {
             self.settle(mark, 0);
         }
+        self.sums.next_step();
         self.world.borrow_mut().tree.take_changes()
     }
 
@@ -652,6 +664,8 @@ impl App {
             out: Vec::new(),
             later: Vec::new(),
             watches: Vec::new(),
+            unwatches: Vec::new(),
+            cancels: Vec::new(),
             save: false,
             cells: BTreeMap::new(),
             pushes: world.pushes.len(),
@@ -679,6 +693,12 @@ impl App {
         };
         let Some((refusal, error)) = failed else {
             world.queue.extend(doing.out);
+            // What it has sent after that is still to come.
+            for (to, what) in doing.cancels {
+                let by = Some(message.to);
+                let own = |m: &Message| m.to == to && m.from == by && m.what == what;
+                world.later.retain(|(_, m)| !own(m));
+            }
             world.later.extend(doing.later);
             world.save |= doing.save;
             world.focus.extend(doing.focus);
@@ -688,6 +708,10 @@ impl App {
             // They count from now on, not for what this message has changed.
             let world = &mut *self.world.borrow_mut();
             let here = |(of, _, by): &(Id, String, Id)| world.tree.has(*of) && world.tree.has(*by);
+            doing
+                .unwatches
+                .iter()
+                .for_each(|w| _ = world.watches.remove(w));
             let watches = doing.watches.into_iter().filter(here);
             world.watches.extend(watches);
             return spent;

@@ -36,7 +36,7 @@ are actors on those nodes and send each other messages. The interface is specifi
 Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 
 - `Package` is the app and its kits, read and checked. All faults come at once, with file
-  and line. A component that is not built yet, such as `reach`, is a fault.
+  and line. So is a component that the engine does not have.
 - `App` runs it. An actor handles one message at a time, whole or not at all, and changes
   only its own node and those below it. The order is fixed, time is counted in steps of
   1/60 s, and chance is saved, so every machine gives the same.
@@ -90,7 +90,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - `app/src/input.rs` has the devices: keys, gamepads and touch as the host gives them, and
   virtual gamepads that scripts press, which nothing can tell from real ones. `input/actions.toml`
   makes named actions of them, for the nodes with that `input.person`. `[links]` in a node puts
-  an action straight into a property, and `[bind]` a sum of other properties.
+  an action straight into a property, and `[bind]` a sum of other properties. With `ship.charge`
+  a sum reads `charge` of the node that the property `ship` holds. A sum is worked out only when
+  something that it reads has changed.
 - `sound/` reads Ogg Vorbis and WAV files and mixes them for two ears: from the side, from
   behind, with distance, by speed and through groups with filters. It is the same code natively
   and in a page. `app/src/sounds.rs` knows which nodes sound, and tells in the same step
@@ -105,7 +107,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   and the fields for gamepad, keys, mouse and touch, and `app/src/acts.rs` makes messages of what
   people do. `screen/style.json` changes the colours. An app without models is only this.
 - A node with `camera` is what someone sees the world through, `input.person` or `camera.of` says
-  who. People at one screen share it. `app/src/cameras.rs` picks them, and `space.ray` and
+  who. People at one screen share it. `camera.fine` and `camera.voxels` say up to how many metres
+  blocks have all details and voxels. `app/src/cameras.rs` picks them, and `space.ray` and
   `space.near` in `app/src/space.rs` tell scripts what is in the way and what is around.
 - `app/src/cars.rs` drives cars on four tyres, for apps that ask for the module `cars`. The engine,
   gears and tyres are Holodeck's, in `vendor/holodeck-vehicle`, and a file in `data/cars/` of the

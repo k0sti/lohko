@@ -1,6 +1,6 @@
 //! Takes shapes one after another. Each says how far a place is from its surface.
 
-use std::rc::Rc;
+use std::{collections::BTreeMap, rc::Rc};
 
 use glam::{DAffine3, DMat3, DVec3, Mat4, Vec3, vec3};
 
@@ -61,6 +61,27 @@ pub(crate) struct Shape {
     pub hi: Vec3,
     pub m: Mat,
     pub mode: Mode,
+}
+
+impl Shape {
+    /// The same shape somewhere else, turned but not stretched.
+    fn moved(self, frame: DAffine3) -> Self {
+        let there = Mat4::from(frame.as_affine3a());
+        let back = Mat4::from(frame.inverse().as_affine3a());
+        let (mut lo, mut hi) = (Vec3::splat(1e9), Vec3::splat(-1e9));
+        for i in 0..8 {
+            let part = vec3((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32);
+            let p = there.transform_point3(self.lo + (self.hi - self.lo) * part);
+            (lo, hi) = (lo.min(p), hi.max(p));
+        }
+        let field = self.field;
+        Self {
+            field: Box::new(move |p| field(back.transform_point3(p))),
+            lo,
+            hi,
+            ..self
+        }
+    }
 }
 
 /// What moves together.
@@ -529,6 +550,26 @@ impl Maker {
 
     pub fn socket(&mut self, name: &str, at: DVec3) -> Done {
         self.hang(name, at, true).map(|_| ())
+    }
+
+    /// All voxels that are at least half full, by their lowest corners and materials, with every
+    /// part where it is at rest. Where parts share one, the last counts.
+    pub fn voxels(mut self) -> Result<BTreeMap<[i32; 3], String>, String> {
+        let mut all = BTreeMap::new();
+        for at in 0..self.groups.len() {
+            let (mut frame, mut up) = (DAffine3::IDENTITY, at);
+            while up != 0 {
+                frame = self.groups[up].frame * frame;
+                up = self.groups[up].up;
+            }
+            let mut shapes = std::mem::take(&mut self.groups[at].shapes);
+            if frame != DAffine3::IDENTITY {
+                shapes = shapes.into_iter().map(|s| s.moved(frame)).collect();
+            }
+            let found = mesh::voxels(&shapes, &self.materials)?;
+            all.extend(found.into_iter().map(|(at, name)| (at.to_array(), name)));
+        }
+        Ok(all)
     }
 
     pub fn build(self) -> Result<Model, String> {

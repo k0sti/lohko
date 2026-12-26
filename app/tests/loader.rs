@@ -48,7 +48,7 @@ fn all_faults_come_at_once_with_their_lines() {
         "nodes/app.toml:1: `place` belongs under a component or under [properties]",
         "nodes/app.toml:4: `node.place` is a list of three numbers, not a list",
         "nodes/app.toml:5: there is no property `node.colour`",
-        "nodes/app.toml:7: `reach` is not built yet in this version of the engine",
+        "nodes/app.toml:7: there is no component `reach`",
         "nodes/app.toml:10: there is no component `wings`",
         "nodes/app.toml:14: there is no script `scripts/none.koto`",
         "nodes/app.toml:15: `script.step` is a number from 0 to 60, not 100",

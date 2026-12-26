@@ -347,6 +347,13 @@ pub(crate) struct Person {
     pub away: Option<u64>,
 }
 
+impl Person {
+    /// Is it someone at the machine that runs the app?
+    pub fn at_host(&self) -> bool {
+        self.key == 0
+    }
+}
+
 impl World {
     /// Those who were away for too long.
     pub fn lost(&mut self) -> Vec<(i64, String)> {
