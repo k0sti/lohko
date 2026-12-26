@@ -700,6 +700,7 @@ impl App {
             world.save |= doing.save;
             world.focus.extend(doing.focus);
             world.asked(message.to, doing.asks);
+            self.physics.borrow_mut().heard(&mut world, true);
             drop(world);
             self.settle(mark, message.round);
             // They count from now on, not for what this message has changed.
@@ -714,6 +715,7 @@ impl App {
             return spent;
         };
         world.tree.undo(mark);
+        self.physics.borrow_mut().heard(&mut world, false);
         world.touched.clear();
         world.pushes.truncate(doing.pushes);
         for (id, state) in doing.cells {
