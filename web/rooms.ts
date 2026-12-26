@@ -19,7 +19,10 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { ServerWebSocket } from "bun";
 
-const MAX_ROOMS = 3, MAX_PLAYERS = 4;
+// Optional "profile":"world64" starts one host with --max-people 64. The
+// matching Host enforces eight seats per link and the game's own lower limit.
+const WORLD_FRAME = 300_000, WORLD_RATE = 1_500_000;
+const QUEUE_LIMIT = 4 * 1024 * 1024;
 const BYTES = 250_000, FRAMES = 1024;
 
 // One rolling second across all rooms, separately for uploads and downloads.
@@ -27,12 +30,13 @@ const BYTES = 250_000, FRAMES = 1024;
 export class PayloadBudget {
   private sent: { at: number; size: number }[] = [];
   private total = 0;
+  constructor(private limit = BYTES) {}
 
   admit(size: number, now = performance.now()) {
-    if (!Number.isSafeInteger(size) || size <= 0 || size > BYTES) return false;
+    if (!Number.isSafeInteger(size) || size <= 0 || size > this.limit) return false;
     while (this.sent.length && this.sent[0].at <= now - 1000)
       this.total -= this.sent.shift()!.size;
-    if (this.total + size > BYTES || this.sent.length >= FRAMES) return false;
+    if (this.total + size > this.limit || this.sent.length >= FRAMES) return false;
     this.sent.push({ at: now, size });
     this.total += size;
     return true;
@@ -49,6 +53,7 @@ type Host = {
   stop(): void;
 };
 type Config = {
+  profile?: "small" | "world64";
   origin: string;
   port: number;
   idleMs?: number;
@@ -64,13 +69,14 @@ type Config = {
   launch?: (game: Game) => Host;
 };
 
-function withinPilot(game: Game) {
+function withinPilot(game: Game, world: boolean) {
   // One machine can seat several players. The existing Host enforces this
   // manifest ceiling at every admission, including extra gamepads.
   const manifest = Bun.TOML.parse(readFileSync(join(game.folder, "app.toml"), "utf8"));
   const seats = manifest.people ?? [1, 1];
   if (manifest.shared !== true || !Array.isArray(seats) || seats.length !== 2 ||
-      !Number.isSafeInteger(seats[1]) || seats[1] < 1 || seats[1] > MAX_PLAYERS)
+      !seats.every(Number.isSafeInteger) || seats[0] < 1 || seats[0] > seats[1] ||
+      (world ? seats[0] > 64 : seats[1] > 4))
     return false;
   return true;
 }
@@ -79,8 +85,10 @@ function withinPilot(game: Game) {
 // should exit on stdin EOF and print {"players":[{"id":1,"name":"A"}]} on startup
 // and roster changes. Without this hook the roster is explicitly unavailable.
 // Only the Host knows who completed Hello and which players are reconnecting.
-function launch(binary: string, game: Game): Host {
-  const child = Bun.spawn([binary, game.folder, "--host", "127.0.0.1:0"], {
+function launch(binary: string, game: Game, world: boolean): Host {
+  const args = [binary, game.folder, "--host", "127.0.0.1:0"];
+  if (world) args.push("--max-people", "64");
+  const child = Bun.spawn(args, {
     env: { LOHKO_ROOM: "1" }, stdin: "pipe", stdout: "pipe", stderr: "ignore",
   });
   const door = Promise.withResolvers<Door>();
@@ -129,7 +137,7 @@ type Room = {
 };
 type Link = {
   room: Room; session?: string; socket?: ServerWebSocket<Link>;
-  host?: WebSocket; waiting: Uint8Array[];
+  host?: WebSocket; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
 };
 const key = () => randomBytes(24).toString("base64url");
 const files = new Set(["/app.html", "/app.js", "/room-ui.js", "/speaker.js",
@@ -145,7 +153,11 @@ function describe(r: Room) {
   });
 }
 
-export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, auth, launch: start }: Config) {
+export function serveRooms({ profile = "small", origin, port, tls, idleMs = 300000, games, binary, auth, launch: start }: Config) {
+  if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
+  const world = profile === "world64";
+  const maxRooms = world ? 1 : 3, maxLinks = world ? 8 : 4;
+  const maxFrame = world ? WORLD_FRAME : BYTES;
   const base = new URL(origin);
   if (origin !== base.origin || !(base.protocol === "https:" ||
       (base.protocol === "http:" && base.hostname === "127.0.0.1"))) throw Error("Use an HTTPS origin");
@@ -158,7 +170,48 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
   }
   const rooms = new Map<string, Room>();
   const starting = new Set<Host>();
-  const uploads = new PayloadBudget(), downloads = new PayloadBudget();
+  const uploads = new PayloadBudget(world ? 500_000 : BYTES), downloads = new PayloadBudget();
+  const scheduled = new Set<Link>();
+  let credit = WORLD_FRAME, updated = performance.now(), timer: Timer | undefined;
+
+  // One shared bucket permits one full message of burst. Round-robin across
+  // guests, FIFO within each guest. A slow reader cannot stall other guests.
+  function flush() {
+    timer = undefined;
+    while (scheduled.size) {
+      const link = scheduled.values().next().value!;
+      const packet = link.queue[0];
+      const now = performance.now();
+      credit = Math.min(WORLD_FRAME, credit + (now - updated) * WORLD_RATE / 1000);
+      updated = now;
+      // Charge tiny messages at least one frame's share to bound send calls.
+      const cost = Math.max(packet.byteLength, Math.ceil(WORLD_RATE / FRAMES));
+      if (credit < cost) {
+        timer = setTimeout(flush, Math.ceil((cost - credit) * 1000 / WORLD_RATE));
+        return;
+      }
+      scheduled.delete(link);
+      const socket = link.socket!;
+      if (socket.getBufferedAmount() + packet.byteLength > 2 * WORLD_FRAME) {
+        disconnect(link, "Slow reader");
+        continue;
+      }
+      credit -= cost;
+      link.queue.shift();
+      link.queued -= packet.byteLength;
+      if (link.queue.length) scheduled.add(link);
+      if (socket.sendBinary(packet) === 0) disconnect(link, "Download failed");
+    }
+  }
+
+  function enqueue(link: Link, packet: ArrayBuffer) {
+    if (!packet.byteLength || packet.byteLength > WORLD_FRAME || link.queue.length >= FRAMES ||
+        link.queued + packet.byteLength > QUEUE_LIMIT) return disconnect(link, "Download queue full");
+    link.queued += packet.byteLength;
+    link.queue.push(packet);
+    scheduled.add(link);
+    if (!timer) flush();
+  }
   let stopped = false, launching = 0, processes = 0;
   function end(room: Room) {
     if (!rooms.delete(room.id)) return;
@@ -179,6 +232,13 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
 
   function disconnect(link: Link, why?: string) {
     if (!link.room.guests.delete(link)) return;
+    scheduled.delete(link);
+    if (!scheduled.size) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    link.queue.length = 0;
+    link.queued = 0;
     link.waiting.length = 0;
     link.host?.close();
     if (why) link.socket?.close(1001, why);
@@ -198,7 +258,7 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
     if (!game) return fail(400);
     // Reserve before identity verification and retain the slot until the OS
     // reports child exit, even if stop or a failed startup removed its room.
-    if (stopped || launching + processes >= MAX_ROOMS) return fail(503);
+    if (stopped || launching + processes >= maxRooms) return fail(503);
     launching++;
     let owner;
     try {
@@ -208,8 +268,8 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
     }
     if (!owner) return fail(401);
     if (stopped || req.signal.aborted) return fail(503);
-    if (!withinPilot(game)) return fail(422);
-    const host = start ? start(game) : launch(binary, game);
+    if (!withinPilot(game, world)) return fail(422);
+    const host = start ? start(game) : launch(binary, game, world);
     processes++;
     starting.add(host);
     const id = key();
@@ -248,7 +308,7 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
   function forward(link: Link, bytes: Uint8Array) {
     const host = link.host;
     if (!host || host.readyState !== WebSocket.OPEN ||
-        host.bufferedAmount + bytes.byteLength > BYTES || !uploads.admit(bytes.byteLength)) {
+        host.bufferedAmount + bytes.byteLength > maxFrame || !uploads.admit(bytes.byteLength)) {
       disconnect(link, "Upload limit");
       return false;
     }
@@ -284,7 +344,7 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
       if (!room) return fail(404);
       const action = match![2];
       if (req.method === "GET" && action === "socket") {
-        if (room.admitting + room.guests.size >= MAX_PLAYERS) return fail(503);
+        if (room.admitting + room.guests.size >= maxLinks) return fail(503);
         room.admitting++;
         try {
           let session: string | undefined;
@@ -304,7 +364,7 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
           }
           if (!rooms.has(room.id)) return fail(404);
           // Register before upgrade so logout/stop can also revoke a pending open.
-          const link: Link = { room, session, waiting: [] };
+          const link: Link = { room, session, waiting: [], queue: [], queued: 0 };
           room.guests.add(link);
           let upgraded = false;
           try {
@@ -343,7 +403,7 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
     },
     error: () => fail(503),
     websocket: {
-      maxPayloadLength: BYTES, backpressureLimit: BYTES, closeOnBackpressureLimit: true,
+      maxPayloadLength: maxFrame, backpressureLimit: world ? 2 * WORLD_FRAME : BYTES, closeOnBackpressureLimit: true,
       open(guest) {
         const { room, waiting } = guest.data;
         if (!room.guests.has(guest.data)) return guest.close();
@@ -356,7 +416,9 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
         };
         host.onmessage = ({ data }) => {
           if (!room.guests.has(guest.data)) return;
-          if (!(data instanceof ArrayBuffer) || guest.getBufferedAmount() + data.byteLength > BYTES ||
+          if (!(data instanceof ArrayBuffer)) return disconnect(guest.data, "Invalid frame");
+          if (world) return enqueue(guest.data, data);
+          if (guest.getBufferedAmount() + data.byteLength > BYTES ||
               !downloads.admit(data.byteLength) || guest.sendBinary(data) === 0)
             disconnect(guest.data, "Download limit");
         };
@@ -366,7 +428,7 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
         const { room, host, waiting } = guest.data;
         if (!room.guests.has(guest.data) || !host || typeof bytes === "string") return guest.close();
         if (host.readyState !== WebSocket.CONNECTING) forward(guest.data, bytes);
-        else if (waiting.length < 4 && waiting.reduce((n, b) => n + b.byteLength, bytes.byteLength) <= BYTES)
+        else if (waiting.length < 4 && waiting.reduce((n, b) => n + b.byteLength, bytes.byteLength) <= maxFrame)
           waiting.push(Uint8Array.from(bytes));
         else disconnect(guest.data, "Handshake buffer full");
       },

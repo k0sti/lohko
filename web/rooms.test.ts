@@ -19,11 +19,14 @@ const auth = {
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
-function fixture(idleMs?: number, responseSize?: number) {
+function fixture(idleMs?: number, responseSize?: number, burst?: number) {
   const echo = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch(req, server) { if (!server.upgrade(req)) return new Response("No"); },
-    websocket: { message(socket, message) { socket.send(responseSize ? new Uint8Array(responseSize) : message); } },
+    websocket: { message(socket, message) {
+      for (let i = 0; i < (burst ?? 1); i++)
+        socket.send(responseSize ? new Uint8Array(responseSize).fill(i) : message);
+    } },
   });
   cleanup.push(() => echo.stop(true));
   const door = { address: "ws://127.0.0.1:" + echo.port, invitation };
@@ -34,7 +37,7 @@ function fixture(idleMs?: number, responseSize?: number) {
   };
   let logout!: (session: string) => void;
   const accounts = { ...auth, onLogout(callback: (session: string) => void) { logout = callback; } };
-  const rooms = serveRooms({ origin, port: 0, idleMs, games, binary: "", auth: accounts,
+  const rooms = serveRooms({ origin, port: 0, idleMs, games, profile: burst ? "world64" : "small", binary: "", auth: accounts,
     launch() { host.launches++; return host; },
   });
   cleanup.push(rooms.stop);
@@ -46,6 +49,84 @@ function fixture(idleMs?: number, responseSize?: number) {
   const start = (game = "plaza") => call("/rooms", "owner", { game });
   return { base, call, start, accounts, host, door, logout };
 }
+
+test("world64 admits one host and eight links, then frees a disconnected slot", async () => {
+  const { base, start } = fixture(undefined, undefined, 1);
+  const { id } = await (await start()).json();
+  expect((await start()).status).toBe(503);
+  const join = () => echo(base.replace("http", "ws") + "/rooms/" + id + "/socket");
+  const guests = Array.from({ length: 8 }, join);
+  await Promise.all(guests.map(g => g.result));
+  await expect(join().result).rejects.toThrow("refused");
+  guests[0].close();
+  await guests[0].closed;
+  expect(await join().result).toEqual([0, 255, 7]);
+});
+
+test("world64 shares the upload budget across sockets", async () => {
+  const { base, start } = fixture(undefined, 1, 1);
+  const { id } = await (await start()).json();
+  function upload() {
+    const socket = new WebSocket(base.replace("http", "ws") + "/rooms/" + id + "/socket");
+    return new Promise<string>((resolve, reject) => {
+      socket.onopen = () => socket.send(new Uint8Array(260000));
+      socket.onmessage = () => resolve("delivered");
+      socket.onclose = e => resolve(e.reason);
+      socket.onerror = reject;
+    });
+  }
+  expect(await upload()).toBe("delivered");
+  expect(await upload()).toBe("Upload limit");
+});
+
+test("world64 clears a queued download on logout", async () => {
+  const { base, start, logout } = fixture(undefined, 300000, 6);
+  const { id } = await (await start("members")).json();
+  const socket = new WebSocket(base.replace("http", "ws") + "/rooms/" + id + "/socket",
+    { headers: { origin, cookie: "visitor" } });
+  let received = 0;
+  socket.onopen = () => socket.send(Uint8Array.of(1));
+  socket.onmessage = () => { received++; logout("visitor"); };
+  const closed = await new Promise<string>(resolve => { socket.onclose = e => resolve(e.reason); });
+  expect(closed).toBe("Signed out");
+  expect(received).toBe(1);
+});
+
+async function pacedJoin(count: number, size: number, packets: number) {
+  const { base, start } = fixture(undefined, size, packets);
+  const { id } = await (await start()).json();
+  const begin = performance.now();
+  const first: number[] = [];
+  const guests = Array.from({ length: count }, () => new Promise<number[]>((resolve, reject) => {
+    const socket = new WebSocket(base.replace("http", "ws") + "/rooms/" + id + "/socket");
+    const received: number[] = [];
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () => socket.send(Uint8Array.of(1));
+    socket.onmessage = ({ data }) => {
+      if (!received.length) first.push(performance.now() - begin);
+      if (data.byteLength !== size) return reject(Error("Frame changed"));
+      received.push(new Uint8Array(data)[0]);
+      if (received.length === packets) resolve(received);
+    };
+    socket.onclose = e => reject(Error(e.reason || "Disconnected"));
+    socket.onerror = () => reject(Error("Socket failed"));
+  }));
+  const results = await Promise.all(guests);
+  const duration = performance.now() - begin;
+  for (const result of results) expect(result).toEqual(Array.from({ length: packets }, (_, i) => i));
+  expect(duration).toBeGreaterThanOrEqual((count * size * packets - 300000) / 1500 - 1);
+  expect(Math.max(...first)).toBeLessThan(duration * 0.8);
+}
+
+test("world64 paces join parts in order across guests", () => pacedJoin(2, 300000, 3));
+test.skipIf(!process.env.LOHKO_ROOM_TEST_BURST)("eight concurrent 2.6 MB cold joins",
+  () => pacedJoin(8, 260000, 10), 25000);
+
+test("world64 rejects an oversized host frame and bounds queued joins", async () => {
+  for (const [size, packets] of [[300001, 1], [300000, 17]]) {
+    await expect(pacedJoin(1, size, packets)).rejects.toThrow("Download queue full");
+  }
+});
 
 test("pilot counts launches and live rooms before admitting a fourth", async () => {
   const { host, start, door } = fixture();
