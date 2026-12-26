@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 
-use glam::{DVec3, Vec3};
+use glam::{DVec3, Mat3, Vec3};
 use koto::{
     prelude::*,
     runtime::{self, Result as Koto, allow, left},
@@ -76,6 +76,8 @@ pub(crate) struct Detail {
     pub level: u8,
     /// Others look a little different.
     pub seed: u32,
+    /// If it is cut through its middle: where that side looks. It is one more piece.
+    pub slant: Option<[i8; 3]>,
 }
 
 /// A model that was made for an app.
@@ -98,6 +100,53 @@ impl Made {
         let turn = part.turn.transpose().to_cols_array_2d();
         Frame::of_model((part.place / VOXELS).to_array(), turn, 1.0)
     }
+}
+
+/// Cuts a block through its middle. What the upper side was, turned and stretched, is its new side.
+fn cut(model: &mut Model, wide: f32, way: [i8; 3]) {
+    let out = Vec3::from(way.map(f32::from)).normalize();
+    let middle = Vec3::Y * wide / 2.0;
+    // The upper side, as wide as before along the axis that stays level.
+    let long = std::f32::consts::SQRT_2;
+    let (x, z, size) = if way[0] == 0 {
+        (Vec3::X, Vec3::X.cross(out), Vec3::new(1.0, 1.0, long))
+    } else {
+        (out.cross(Vec3::Z), Vec3::Z, Vec3::new(long, 1.0, 1.0))
+    };
+    let turn = Mat3::from_cols(x, out, z);
+    let mut slanted = model.pieces[3].clone();
+    for v in &mut slanted.vertices {
+        let at = (Vec3::from(v.position) - Vec3::Y * wide) * size;
+        v.position = (middle + turn * at).to_array();
+        let [x, y, z, w] = v.normal;
+        let normal = turn * (Vec3::new(x.into(), y.into(), z.into()) / size).normalize_or_zero();
+        let [x, y, z] = (normal * 127.0).to_array().map(|v| v.round() as i8);
+        v.normal = [x, y, z, w];
+    }
+    for piece in &mut model.pieces {
+        let mut left = Vec::new();
+        for corners in piece.vertices.as_chunks::<3>().0 {
+            let far = |i: usize| (Vec3::from(corners[i % 3].position) - middle).dot(out);
+            let mut kept = Vec::with_capacity(4);
+            for i in 0..3 {
+                let (a, b) = (far(i), far(i + 1));
+                if a <= 0.0 {
+                    kept.push(corners[i]);
+                }
+                if a.min(b) < 0.0 && a.max(b) > 0.0 {
+                    let [from, to] = [i, (i + 1) % 3].map(|i| Vec3::from(corners[i].position));
+                    let mut new = corners[i];
+                    new.position = from.lerp(to, a / (a - b)).to_array();
+                    kept.push(new);
+                }
+            }
+            for i in 2..kept.len() {
+                left.extend([kept[0], kept[i - 1], kept[i]]);
+            }
+        }
+        piece.vertices = left;
+    }
+    model.pieces.push(slanted);
 }
 
 /// All models of an app.
@@ -205,10 +254,14 @@ impl Models {
             detail.seed,
             finest,
         );
+        let mut model = model.ok()?;
+        if let Some(way) = detail.slant {
+            cut(&mut model, f32::from(1u16 << detail.level), way);
+        }
         let made = Rc::new(Made {
             // Those of files count from the other end.
             number: usize::MAX - self.cubes.borrow().len(),
-            model: model.ok()?,
+            model,
             clips: BTreeMap::new(),
         });
         self.cubes.borrow_mut().insert(key, made.clone());

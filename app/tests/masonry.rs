@@ -141,6 +141,112 @@ fn a_piece_keeps_the_look_that_it_had() {
     assert_eq!(app.save(), third.save());
 }
 
+/// The masonry with only this in it, and with beams that can be slopes.
+fn slopes(lines: &str) -> App {
+    let blocks = std::fs::read_to_string(folder("masonry").join("data/blocks.toml")).unwrap();
+    let (first, beam) = blocks.split_once("[beam]").unwrap();
+    let more = "\"stairs\", \"slope\", \"under\"]";
+    let blocks = format!("{first}[beam]{}", beam.replacen("\"stairs\"]", more, 1));
+    let script = format!(
+        "export on_start = |me, msg|\n  {}\n
+export on_hole = |me, msg| me.dig {{ball: 0.1, at: msg.at, size: 2}}
+export on_ball = |me, msg| me.make 'ball', {{name: 'ball', 'node.place': msg.at}}
+export on_ray = |me, msg|
+  met = space.ray msg.at, (0, -1, 0), 9
+  me.set 'high', if met then met.place[1] else null
+  me.set 'face', if met then met.face else null",
+        lines.replace('\n', "\n  ")
+    );
+    let changes = [
+        ("data/blocks.toml", blocks.as_str()),
+        ("scripts/app.koto", &script),
+        ("rules/masonry.toml", ""),
+    ];
+    let mut app = with(&changes).unwrap_or_else(|f| panic!("{f:?}"));
+    steps(&mut app, 2);
+    clean(&mut app);
+    app
+}
+
+#[test]
+fn a_slope_has_no_steps() {
+    let mut app = slopes("me.put (0.1, 0.1, 0.1), 'beam', {shape: 'slope-north'}");
+    // It is high in the north, which is -z.
+    for i in 1..20 {
+        let z = f64::from(i) * 0.025;
+        send(&mut app, "ray", [("at", [0.2, 2.0, z].into())]);
+        let high = app.tree().get(root(&app), "high").and_then(Value::number);
+        assert!((high.unwrap() - (0.5 - z)).abs() < 1e-4, "{z}: {high:?}");
+        let face = app.tree().get(root(&app), "face").cloned();
+        let [_, up, south] = face.and_then(|f| f.three()).unwrap();
+        assert!((up - south).abs() < 1e-6 && up > 0.7);
+    }
+    assert!(material(&app, [0.2, 0.2, 0.1]).is_some());
+    assert!(material(&app, [0.2, 0.45, 0.4]).is_none());
+}
+
+#[test]
+fn a_ray_goes_over_the_empty_half_of_a_slab() {
+    let mut app = slopes("me.put (0.1, 0.1, 0.1), 'beam', {shape: 'slab'}");
+    send(&mut app, "ray", [("at", [0.2, 2.0, 0.2].into())]);
+    let high = app.tree().get(root(&app), "high").and_then(Value::number);
+    assert!((high.unwrap() - 0.25).abs() < 1e-6, "{high:?}");
+}
+
+#[test]
+fn things_go_down_a_slope() {
+    let lines = "me.fill {box: (4, 0.5, 4), at: (0, -0.5, 0)}, 'plate'
+for i in 0..6
+  me.fill {box: (4, 0.5, 0.5), at: (0, i * 0.5, 0.75 - i * 0.5)}, 'beam', {shape: 'slope-north'}";
+    let mut app = slopes(lines);
+    send(&mut app, "ball", [("at", [0.0, 3.0, -1.25].into())]);
+    let ball = app.tree().find(root(&app), "ball").unwrap();
+    let mut count = 0;
+    loop {
+        steps(&mut app, 1);
+        let [x, y, z] = app.place(ball).at;
+        if z > 0.9 {
+            break;
+        }
+        let over = y - (1.0 - z);
+        assert!((-0.05..0.8).contains(&over) && x.abs() < 0.2, "{x} {y} {z}");
+        count += 1;
+        assert!(count < 300, "it stays at {x} {y} {z}");
+    }
+    clean(&mut app);
+}
+
+#[test]
+fn what_is_left_of_a_slope_is_as_steep() {
+    let mut app = slopes("me.put (0.1, 0.1, 0.1), 'beam', {shape: 'slope-north'}");
+    let before = [0.05, 0.25, 0.45].map(|z| material(&app, [0.45, 0.49 - z, z]));
+    assert!(before.iter().all(Option::is_some));
+    send(&mut app, "hole", [("at", [0.06, 0.06, 0.06].into())]);
+    clean(&mut app);
+    assert!(material(&app, [0.06, 0.06, 0.06]).is_none());
+    // The slanted side goes on over smaller slopes.
+    for z in [0.05, 0.12, 0.3, 0.41] {
+        send(&mut app, "ray", [("at", [0.45, 2.0, z].into())]);
+        let high = app.tree().get(root(&app), "high").and_then(Value::number);
+        assert!((high.unwrap() - (0.5 - z)).abs() < 1e-4, "{z}: {high:?}");
+    }
+    let shape = state(&app, [0.45, 0.26, 0.2], "shape");
+    assert_eq!(shape, Value::Text("slope-north".into()));
+}
+
+#[test]
+fn a_block_of_named_parts_has_no_slopes() {
+    let faults = faults(&[(
+        "data/blocks.toml",
+        "[a]\nsize = 8\nmaterial = \"stone\"\n[b]\nsize = 16\nshapes = [\"full\", \"slope\"]\n\
+         parts = [\"a\", \"a\", \"a\", \"a\", \"a\", \"a\", \"a\", \"a\"]",
+    )]);
+    assert!(
+        faults.contains("can't have the shapes `slope` and `under`"),
+        "{faults}"
+    );
+}
+
 const MOSS: &str = "[moss]\nblock = { is = \"stone\", mossy = false }\nbeside = \"water\"\n\
                     becomes = { is = \"stone\", mossy = true }";
 

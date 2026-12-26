@@ -410,6 +410,7 @@ pub(crate) fn blocks(
     let mut all: BTreeMap<(u8, u32, u32), Vec<Corner>> = BTreeMap::new();
     let mut around: BTreeMap<u8, BTreeSet<Corner>> = BTreeMap::new();
     let mut kinds = BTreeMap::new();
+    let mut slanted = BTreeMap::new();
     for (&number, &count) in &found {
         let Some(shown) = blocks
             .shown(number)
@@ -420,6 +421,10 @@ pub(crate) fn blocks(
         let look = shown.model.as_ref().and_then(|l| l.material.as_deref());
         let material = models.material(shown.material.as_deref().or(look));
         let level = blocks.level(number).unwrap_or(0);
+        if let Some(way) = shown.slant {
+            slanted.insert(number, (level, way, material.grip, material.weight));
+            continue;
+        }
         let kind = (material.grip.to_bits(), material.weight.to_bits());
         kinds.insert(number, (level, kind, count > MOST_CUBES));
     }
@@ -457,6 +462,41 @@ pub(crate) fn blocks(
         cubes.extend(cells.into_iter().map(|at| at.map(|v| v >> level)));
     });
     let place = Frame { scale: 1.0, ..at };
+    let mut wedges: BTreeMap<u16, BTreeSet<Corner>> = BTreeMap::new();
+    if !slanted.is_empty() {
+        state.leaves(blocks, bounds, &mut |low, size, number| {
+            let Some(&(level, ..)) = slanted.get(&number) else {
+                return;
+            };
+            let own = wedges.entry(number).or_default();
+            if size >= level {
+                own.extend(crate::grid::cells(low, size, level, bounds));
+            } else if crate::grid::corner(low, level) == low {
+                own.insert(low);
+            }
+        });
+    }
+    let mut more = Vec::new();
+    for (number, mut left) in wedges {
+        let (level, way, grip, weight) = slanted[&number];
+        // Those beside each other are one, along the axis that stays level.
+        let along = if way[0] == 0 { 0 } else { 2 };
+        while let Some(first) = left.pop_first() {
+            let (mut next, mut long) = (first, 1);
+            loop {
+                next[along] += 1 << level;
+                if !left.remove(&next) {
+                    break;
+                }
+                long += 1;
+            }
+            let size = f64::from(1u32 << level) / VOXELS * at.scale;
+            let low = DVec3::from(first.map(f64::from)) / VOXELS * at.scale;
+            let mut block = DVec3::splat(size);
+            block[along] *= f64::from(long);
+            more.push(wedge(way, (low, block), grip, f64::from(weight), place));
+        }
+    }
     let solids = all.into_iter().filter(|(_, cubes)| !cubes.is_empty());
     solids
         .map(|((level, grip, weight), cubes)| {
@@ -484,7 +524,38 @@ pub(crate) fn blocks(
                 lumps,
             }
         })
+        .chain(more)
         .collect()
+}
+
+/// Half of a box, cut from edge to edge. `way` is where the cut looks.
+fn wedge(way: [i8; 3], (low, size): (DVec3, DVec3), grip: f32, weight: f64, at: Frame) -> Solid {
+    let way = DVec3::from(way.map(f64::from));
+    let corners = (0..8).map(|i| DVec3::from([0, 1, 2].map(|a| f64::from(i >> a & 1))));
+    let left = corners.filter(|c| (*c - 0.5).dot(way) <= 0.0);
+    let points: Vec<Vector> = left.map(|c| vector(low + c * size)).collect();
+    let volume = size.element_product() / 2.0;
+    // Of a triangle, the middle of weight is a sixth from that of the box.
+    let centre = low + size * (0.5 - way / 6.0);
+    let mut spread = DMat3::ZERO;
+    for a in 0..3 {
+        spread.col_mut(a)[a] = size[a] * size[a] / if way[a] == 0.0 { 12.0 } else { 18.0 };
+        for b in (0..3).filter(|b| *b != a) {
+            spread.col_mut(a)[b] = -way[a] * way[b] * size[a] * size[b] / 36.0;
+        }
+    }
+    let heft = Heft {
+        weight: weight * volume,
+        centre,
+        spread: spread * weight * volume,
+    };
+    Solid {
+        shape: SharedShape::convex_hull(&points).unwrap_or_else(|| SharedShape::ball(0.001)),
+        heft: heft.at(&at),
+        at,
+        grip,
+        lumps: lumps(low.as_vec3(), (low + size).as_vec3(), volume as f32),
+    }
 }
 
 /// Cubes as at most 64 lumps, and what they weigh together.
@@ -541,7 +612,23 @@ mod tests {
     }
 
     #[test]
-    fn a_turned_box_has_the_same_axes() {
+    fn two_wedges_weigh_as_much_as_their_box() {
+        let (low, size) = (DVec3::new(1.0, 2.0, 3.0), DVec3::new(4.0, 0.5, 0.5));
+        let at = Frame {
+            at: [0.0; 3],
+            turn: DMat3::IDENTITY.to_cols_array_2d(),
+            scale: 1.0,
+        };
+        let [a, b] = [[0, 1, 1], [0, -1, -1]].map(|way| wedge(way, (low, size), 1.0, 10.0, at));
+        let both = a.heft.and(b.heft);
+        let whole = Heft::cuboid(10.0, size);
+        assert!((both.weight - 10.0).abs() < 1e-12);
+        assert!(both.centre.abs_diff_eq(low + size / 2.0, 1e-12));
+        assert!((both.spread - whole.spread).abs_diff_eq(DMat3::ZERO, 1e-9));
+    }
+
+    #[test]
+    fn a_turned_blockhas_the_same_axes() {
         let turn = DMat3::from_quat(DQuat::from_xyzw(0.1, 0.5, -0.3, 0.8).normalize());
         let turned = Heft::cuboid(5.0, DVec3::new(1.0, 2.0, 3.0)).moved(turn, DVec3::ONE);
         let (axes, values) = principal(turned.spread);
@@ -556,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn cubes_weigh_as_the_box_that_they_fill() {
+    fn cubes_weigh_as_the_blockthat_they_fill() {
         let mut cubes = Vec::new();
         for i in 0..4 * 2 * 6 {
             cubes.push([i % 4, i / 4 % 2, i / 8]);

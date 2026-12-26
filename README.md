@@ -55,7 +55,7 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   the material at a place.
 - A block can be made of smaller blocks. With `size = [1, 2, 4, 8, 16]` a kind comes in all of
   these sizes, and `parts` names eight blocks of half the size. `shapes` leaves eighths out, as a slab
-  or stairs, and `variants` gives blocks that differ a little; which one a place has follows from the
+  or stairs, or cuts it slanted, as a `slope`, whose parts are slopes again, and `under` it. And `variants` gives blocks that differ a little; which one a place has follows from the
   place, so a large area stays one cell. `me.dig {ball: 0.3, at, size: 4}` breaks blocks down to 4
   voxels. Rules hold in every size, and `{ within = "empty", least = 4 }` asks if half of a cell or
   more is empty. Size, shape and variant are states, for scripts, rules and saves. Each block has a
