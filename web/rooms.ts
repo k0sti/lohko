@@ -35,6 +35,8 @@ type Config = {
   binary: string;
   auth: {
     account(req: Request): Promise<string | null>;
+    sessionId(req: Request): string | undefined;
+    onLogout(callback: (session: string) => void): void;
     handle(req: Request): Promise<Response | null>;
   };
   launch?: (game: Game) => Host;
@@ -86,13 +88,16 @@ function launch(binary: string, game: Game): Host {
   return { ready: door.promise, exited: child.exited, players: () => players, stop };
 }
 
-type Ticket = { request: Request; account: string; until: number };
+type Ticket = { session: string; request: Request; account: string; until: number };
 type Room = {
   id: string; game: Game; owner: string; host: Host; address: string; invite: string;
   idle?: Timer;
-  tickets: Map<string, Ticket>; guests: Set<ServerWebSocket<Link>>;
+  tickets: Map<string, Ticket>; guests: Set<Link>;
 };
-type Link = { room: Room; host?: WebSocket; waiting: Uint8Array[] };
+type Link = {
+  room: Room; session?: string; socket?: ServerWebSocket<Link>;
+  host?: WebSocket; waiting: Uint8Array[];
+};
 const key = () => randomBytes(24).toString("base64url");
 const files = new Set(["/app.html", "/app.js", "/room-ui.js", "/speaker.js",
   "/pkg/voice.js", "/pkg/lohko_app.js", "/pkg/lohko_app_bg.wasm"]);
@@ -125,10 +130,7 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
     if (!rooms.delete(room.id)) return;
     clearTimeout(room.idle);
     room.tickets.clear();
-    for (const guest of room.guests) {
-      guest.data.host?.close();
-      guest.close(1001, "Room closed");
-    }
+    for (const link of room.guests) disconnect(link, "Room closed");
     room.host.stop();
   }
 
@@ -140,6 +142,21 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
       room.idle = setTimeout(() => end(room), idleMs);
     }
   }
+
+  function disconnect(link: Link, why?: string) {
+    if (!link.room.guests.delete(link)) return;
+    link.waiting.length = 0;
+    link.host?.close();
+    if (why) link.socket?.close(1001, why);
+    empty(link.room);
+  }
+
+  auth.onLogout(session => {
+    for (const room of rooms.values()) {
+      for (const [k, t] of room.tickets) if (t.session === session) room.tickets.delete(k);
+      for (const link of room.guests) if (link.session === session) disconnect(link, "Signed out");
+    }
+  });
 
   async function create(req: Request) {
     const body = await req.json().catch(() => null);
@@ -210,32 +227,47 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
       if (!room) return fail(404);
       const action = match![2];
       if (req.method === "GET" && action === "socket") {
+        let session: string | undefined;
         if (room.game.requiresLogin) {
           if (from) {
-            if (!(await auth.account(req))) return fail(401);
+            if (bearer || !(await auth.account(req))) return fail(401);
+            session = auth.sessionId(req);
           } else {
             const ticket = bearer && room.tickets.get(bearer);
             if (!ticket || ticket.until <= Date.now()) return fail(401);
             room.tickets.delete(bearer);
             if (await auth.account(ticket.request) !== ticket.account) return fail(401);
+            session = auth.sessionId(ticket.request);
+            if (session !== ticket.session || Date.now() >= ticket.until) return fail(401);
           }
+          if (!session) return fail(401);
         }
         if (!rooms.has(room.id)) return fail(404);
         if (room.guests.size >= 128) return fail(503);
-        if (server.upgrade(req, { data: { room, waiting: [] } })) return;
-        return fail(400);
+        // Register before upgrade so logout/stop can also revoke a pending open.
+        const link: Link = { room, session, waiting: [] };
+        room.guests.add(link);
+        let upgraded = false;
+        try {
+          upgraded = server.upgrade(req, { data: link });
+          if (!upgraded) return fail(400);
+          return;
+        } finally {
+          if (!upgraded) room.guests.delete(link);
+        }
       }
       if (req.method === "POST" && action === "join") {
         if (!room.game.requiresLogin) return reply({ requiresLogin: false });
         const account = await auth.account(req);
-        if (!account) return fail(401);
+        const session = auth.sessionId(req);
+        if (!account || !session) return fail(401);
         if (!rooms.has(room.id)) return fail(404);
         if (from) return reply({ requiresLogin: true });
         for (const [k, t] of room.tickets) if (t.until <= Date.now()) room.tickets.delete(k);
         if (room.tickets.size >= 256) return fail(429);
         const ticket = key();
         const request = new Request(req.url, { headers: { authorization: "Bearer " + bearer } });
-        room.tickets.set(ticket, { request, account, until: Date.now() + 30000 });
+        room.tickets.set(ticket, { session, request, account, until: Date.now() + 30000 });
         return reply({ requiresLogin: true, ticket });
       }
       if (!(req.method === "GET" && !action || req.method === "POST" && action === "stop")) return fail(405);
@@ -252,30 +284,28 @@ export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, 
       maxPayloadLength: 1 << 20, backpressureLimit: 128 << 20, closeOnBackpressureLimit: true,
       open(guest) {
         const { room, waiting } = guest.data;
-        if (!rooms.has(room.id)) return guest.close();
+        if (!room.guests.has(guest.data)) return guest.close();
         clearTimeout(room.idle);
-        room.guests.add(guest);
+        guest.data.socket = guest;
         const host = guest.data.host = new WebSocket(room.address);
         host.binaryType = "arraybuffer";
         host.onopen = () => {
           for (const bytes of waiting.splice(0)) host.send(bytes);
         };
         host.onmessage = ({ data }) => {
-          if (typeof data === "string" || guest.sendBinary(data) === 0) guest.close();
+          if (!room.guests.has(guest.data) || typeof data === "string" || guest.sendBinary(data) === 0) guest.close();
         };
         host.onerror = host.onclose = () => guest.close();
       },
       message(guest, bytes) {
         const { room, host, waiting } = guest.data;
-        if (!rooms.has(room.id) || !host || typeof bytes === "string") return guest.close();
+        if (!room.guests.has(guest.data) || !host || typeof bytes === "string") return guest.close();
         if (host.readyState === WebSocket.OPEN && host.bufferedAmount < 4 << 20) host.send(bytes);
         else if (host.readyState === WebSocket.CONNECTING && waiting.length < 4) waiting.push(Uint8Array.from(bytes));
         else guest.close();
       },
       close(guest) {
-        guest.data.room.guests.delete(guest);
-        empty(guest.data.room);
-        guest.data.host?.close();
+        disconnect(guest.data);
       },
     },
   });

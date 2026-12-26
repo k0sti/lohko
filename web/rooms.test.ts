@@ -8,6 +8,10 @@ const games = [false, true].map(requiresLogin => ({
 }));
 const auth = {
   async handle() { return null; },
+  sessionId(req: Request) {
+    return req.headers.get("authorization")?.slice(7) || req.headers.get("cookie") || undefined;
+  },
+  onLogout(_callback: (session: string) => void) {},
   async account(req: Request) {
     return req.headers.get("authorization")?.slice(7) || req.headers.get("cookie");
   },
@@ -28,7 +32,8 @@ function fixture(idleMs?: number) {
     gone: Promise.withResolvers<void>(), get exited() { return this.gone.promise; },
     launches: 0, stopped: false, stop() { this.stopped = true; this.gone.resolve(); },
   };
-  const accounts = { ...auth };
+  let logout!: (session: string) => void;
+  const accounts = { ...auth, onLogout(callback: (session: string) => void) { logout = callback; } };
   const rooms = serveRooms({ origin, port: 0, idleMs, games, binary: "", auth: accounts,
     launch() { host.launches++; return host; },
   });
@@ -39,7 +44,7 @@ function fixture(idleMs?: number) {
     method: body ? "POST" : "GET", body: JSON.stringify(body),
   });
   const start = (game = "plaza") => call("/rooms", "owner", { game });
-  return { base, call, start, accounts, host, door };
+  return { base, call, start, accounts, host, door, logout };
 }
 
 test("only catalog games, a current owner for every action, no host paths in public metadata", async () => {
@@ -92,7 +97,7 @@ function echo(address: string, headers = {}) {
   socket.onmessage = event => result.resolve([...new Uint8Array(event.data)]);
   socket.onerror = () => result.reject(Error("refused"));
   const closed = new Promise<void>(resolve => { socket.onclose = () => resolve(); });
-  return { result: result.promise, closed, close: () => socket.close() };
+  return { result: result.promise, closed, open: () => socket.readyState === WebSocket.OPEN, close: () => socket.close() };
 }
 
 test("unclaimed rooms expire even when the owner never receives the invite", async () => {
@@ -128,6 +133,24 @@ test("link-only binary socket relays Hello even during connect, stop closes both
   expect(await guest.result).toEqual([0, 255, 7]);
   expect((await call(path + "/stop", "owner", {})).ok).toBe(true);
   await guest.closed;
+  await expect(echo(address).result).rejects.toThrow("refused");
+});
+
+test("logout closes only the affected restricted socket", async () => {
+  const { base, start, logout } = fixture();
+  const address = async (game: string) => {
+    const { id } = await (await start(game)).json();
+    return base.replace("http", "ws") + "/rooms/" + id + "/socket";
+  };
+  const privateRoom = await address("members");
+  const guest = echo(privateRoom, { origin, cookie: "visitor" });
+  const other = echo(privateRoom, { origin, cookie: "someone-else" });
+  const unrestricted = echo(await address("plaza"), { origin, cookie: "visitor" });
+  await Promise.all([guest.result, other.result, unrestricted.result]);
+  logout("visitor");
+  await guest.closed;
+  expect(other.open()).toBe(true);
+  expect(unrestricted.open()).toBe(true);
 });
 
 test("native preflight is anonymous for open rooms and tickets recheck the account", async () => {
