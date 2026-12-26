@@ -16,7 +16,9 @@ use crate::{EYE, Shape};
 /// Bodies in a liquid, and the height of its surface.
 pub type Wet = Rc<RefCell<BTreeMap<EntityId, f32>>>;
 
-pub const NAME: &str = "lohko";
+/// The engine's name until 2026-12-26. It is part of the hash of a state, so another one would
+/// make that differ from all that was written down.
+pub const NAME: &str = "atom";
 
 /// Of the walker's body, a capsule: its radius, and half of the way between the middles
 /// of its ends. The eyes are a little below its top.
