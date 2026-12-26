@@ -30,5 +30,5 @@ camera.corners = 0.8
 middle = [0, 0, 0]
 around = 195
 up = 16
-away = 22
+away = 27
 rests = false
