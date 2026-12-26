@@ -5,24 +5,42 @@ They simulate account lookups and host readiness. The binary socket relay runs o
 
 ## Pilot limits
 
-Run one gateway process serving trusted, read-only game folders. It accepts at
-most three rooms including starts and counts a stopped host until it exits.
-Each room accepts four sockets including pending admission checks. Only
-shared games whose manifest allows at most four players can launch. The
-Host enforces seats even for players sharing a connection.
+Run one gateway process serving trusted, read-only shared game folders. The
+top-level JSON option `maxPeople` sets the limit for each room. For example,
+`"profile": "small", "maxPeople": 3` caps a game declaring `people = [1, 64]`
+at three players. The gateway rejects a game whose minimum exceeds the cap.
+It always passes `--max-people N` to the host. A host without flag support
+fails startup. Use a matching binary from this branch.
 
-All rooms together can forward 250,000 game bytes (2 Mbit) and 1,024 binary
-messages in each direction per rolling second, including joins. The maximum
-message and each socket's send buffer limit are 250,000 bytes. While connecting
-to a host, at most four messages totaling 250,000 bytes can wait. A limit
-violation closes the affected link. These limits apply to forwarded game
-payloads. HTTP, static files, TLS, transport overhead and rejected traffic
-need separate network controls.
+| Profile | maxPeople | Rooms | Sockets per room |
+| --- | --- | --- | --- |
+| small (default) | 1–4, default 4 | 3 | up to 4 |
+| world64 | 1–64, default 64 | 1 | up to 8 |
+
+Room and socket limits include pending admissions. Stopped hosts count until
+exit. Socket count is also capped at maxPeople. The host enforces the lower
+of maxPeople and the game maximum, with up to eight people per connection.
+Disconnected seats count until they expire or their owners return.
+
+The small profile forwards up to 250,000 game bytes and 1,024 binary messages
+per rolling second in each direction across all rooms, including joins.
+The maximum message and each socket's send buffer limit are 250,000 bytes.
+
+The world64 profile accepts frames up to 300,000 bytes. Uploads share
+500,000 bytes and 1,024 messages per rolling second. Downloads share
+1,500,000 bytes per second (12 Mbit/s) with one frame of burst credit.
+Each link can queue up to 4 MiB and 1,024 messages and buffer 600,000
+outgoing socket bytes. Set `LOHKO_ROOM_TEST_BURST=1` for the synthetic
+eight-client join test.
+
+Overflow closes the affected link. These limits cover forwarded game payloads.
+HTTP, static files, TLS, transport overhead and rejected traffic need separate
+network controls.
 
 ## Real game over local WSS
 
 Use matching builds of `target/release/lohko-app`, `web/pkg/lohko_app.js` and
-`web/pkg/lohko_app_bg.wasm`. Set `LOHKO_ROOM_TEST_ROOT` to that checkout. The command
+`web/pkg/lohko_app_bg.wasm`. Set `LOHKO_ROOM_TEST_ROOT` to that checkout. Set `LOHKO_HOST` to override the host executable. The command
 below requires Bun, OpenSSL and the Plaza fixture in the current checkout.
 It creates a temporary test key, trusts its certificate for one Bun process,
 and removes both on exit.

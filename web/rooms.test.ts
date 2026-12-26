@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { PayloadBudget, serveRooms } from "./rooms";
 
 const origin = "https://play.example";
@@ -142,17 +144,46 @@ test("pilot counts launches and live rooms before admitting a fourth", async () 
   expect(host.launches).toBe(3);
 });
 
-test("reject a game with eight seats before spawning its host", async () => {
-  const rooms = serveRooms({ origin, port: 0, auth, binary: "", games: [
-    { ...games[0], folder: import.meta.dir + "/../app/tests/apps/guide" },
-  ] });
-  cleanup.push(rooms.stop);
-  const response = await fetch(new URL("/rooms", rooms.server.url), {
-    method: "POST", headers: { origin, cookie: "owner", "content-type": "application/json" },
-    body: JSON.stringify({ game: "plaza" }),
+for (const profile of ["small", "world64"] as const) {
+  const ceiling = profile === "world64" ? 64 : 4;
+  test(profile + " rejects operator limits outside the profile", () => {
+    for (const maxPeople of [0, -1, 1.5, ceiling + 1, NaN, null, "4"]) {
+      expect(() => serveRooms({ origin, port: 0, auth, binary: "", games, profile,
+        maxPeople: maxPeople as number })).toThrow("maxPeople");
+    }
   });
-  expect(response.status).toBe(422);
-});
+
+  test(profile + " passes the operator cap to the host even for a 64-person game", async () => {
+    const folder = mkdtempSync(tmpdir() + "/lohko-limit-");
+    cleanup.push(() => rmSync(folder, { recursive: true }));
+    await Bun.write(folder + "/app.toml", "shared = true\npeople = [2, 64]\n");
+    const binary = folder + "/host";
+    await Bun.write(binary, `#!${process.execPath}
+      const args = process.argv.slice(3);
+      await Bun.write(import.meta.dir + "/args", JSON.stringify(args));
+      if (args.at(-1) === "3") process.exit(1); // Simulate a host rejecting the flag.
+      console.log("Game is open. The invitation is ws://127.0.0.1:3000/#${invitation}");
+      setInterval(() => {}, 1000);
+    `);
+    chmodSync(binary, 0o700);
+    for (const maxPeople of [1, 2, 3, undefined]) {
+      const rooms = serveRooms({ origin, port: 0, auth, binary, games: [{ ...games[0], folder }], profile, maxPeople });
+      cleanup.push(rooms.stop);
+      const response = await fetch(new URL("/rooms", rooms.server.url), {
+        method: "POST", headers: { origin, cookie: "owner", "content-type": "application/json" },
+        body: JSON.stringify({ game: "plaza" }),
+      });
+      const args = Bun.file(folder + "/args");
+      if (maxPeople === 1) {
+        expect(response.status).toBe(422);
+        expect(await args.exists()).toBe(false);
+      } else {
+        expect(response.status).toBe(maxPeople === 3 ? 503 : 200);
+        expect(await args.json()).toEqual(["--host", "127.0.0.1:0", "--max-people", String(maxPeople ?? ceiling)]);
+      }
+    }
+  });
+}
 
 test("four pending player checks occupy all four admission slots", async () => {
   const { base, start, accounts } = fixture();
@@ -353,7 +384,7 @@ test.skipIf(!root)("real Plaza pilot admits 3 rooms × 4 WebApp guests over WSS"
     cert: await Bun.file(process.env.NODE_EXTRA_CA_CERTS!).text(),
   };
   const rooms = serveRooms({
-    origin: "https://127.0.0.1", port: 0, tls, auth, games, binary: root + "/target/release/lohko-app",
+    origin: "https://127.0.0.1", port: 0, tls, auth, games, binary: process.env.LOHKO_HOST ?? root + "/target/release/lohko-app",
   });
   cleanup.push(rooms.stop);
   const create = () => fetch(new URL("/rooms", rooms.server.url), {

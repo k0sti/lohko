@@ -2,6 +2,7 @@
 // {
 //   "origin":"https://play.example.org","port":8044,
 //   "kota":"https://kota.atlantislabs.space","clientId":"lohko",
+//   "profile":"small","maxPeople":4,
 //   "binary":"/srv/lohko/target/release/lohko-app",
 //   "games":[{"id":"plaza","name":"Plaza","folder":"/srv/lohko/app/tests/apps/plaza","requiresLogin":false}]
 // }
@@ -19,8 +20,8 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { ServerWebSocket } from "bun";
 
-// Optional "profile":"world64" starts one host with --max-people 64. The
-// matching Host enforces eight seats per link and the game's own lower limit.
+// Both profiles require a host supporting --max-people. The matching Host
+// enforces eight seats per link and the game's own lower limit.
 const WORLD_FRAME = 300_000, WORLD_RATE = 1_500_000;
 const QUEUE_LIMIT = 4 * 1024 * 1024;
 const BYTES = 250_000, FRAMES = 1024;
@@ -54,6 +55,7 @@ type Host = {
 };
 type Config = {
   profile?: "small" | "world64";
+  maxPeople?: number;
   origin: string;
   port: number;
   idleMs?: number;
@@ -66,17 +68,17 @@ type Config = {
     onLogout(callback: (session: string) => void): void;
     handle(req: Request): Promise<Response | null>;
   };
-  launch?: (game: Game) => Host;
+  launch?: (game: Game, maxPeople: number) => Host;
 };
 
-function withinPilot(game: Game, world: boolean) {
+function withinPilot(game: Game, maxPeople: number) {
   // One machine can seat several players. The existing Host enforces this
   // manifest ceiling at every admission, including extra gamepads.
   const manifest = Bun.TOML.parse(readFileSync(join(game.folder, "app.toml"), "utf8"));
   const seats = manifest.people ?? [1, 1];
   if (manifest.shared !== true || !Array.isArray(seats) || seats.length !== 2 ||
       !seats.every(Number.isSafeInteger) || seats[0] < 1 || seats[0] > seats[1] ||
-      (world ? seats[0] > 64 : seats[1] > 4))
+      seats[0] > maxPeople)
     return false;
   return true;
 }
@@ -85,9 +87,8 @@ function withinPilot(game: Game, world: boolean) {
 // should exit on stdin EOF and print {"players":[{"id":1,"name":"A"}]} on startup
 // and roster changes. Without this hook the roster is explicitly unavailable.
 // Only the Host knows who completed Hello and which players are reconnecting.
-function launch(binary: string, game: Game, world: boolean): Host {
-  const args = [binary, game.folder, "--host", "127.0.0.1:0"];
-  if (world) args.push("--max-people", "64");
+function launch(binary: string, game: Game, maxPeople: number): Host {
+  const args = [binary, game.folder, "--host", "127.0.0.1:0", "--max-people", String(maxPeople)];
   const child = Bun.spawn(args, {
     env: { LOHKO_ROOM: "1" }, stdin: "pipe", stdout: "pipe", stderr: "ignore",
   });
@@ -153,10 +154,13 @@ function describe(r: Room) {
   });
 }
 
-export function serveRooms({ profile = "small", origin, port, tls, idleMs = 300000, games, binary, auth, launch: start }: Config) {
+export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, idleMs = 300000, games, binary, auth, launch: start }: Config) {
   if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
   const world = profile === "world64";
-  const maxRooms = world ? 1 : 3, maxLinks = world ? 8 : 4;
+  const ceiling = world ? 64 : 4;
+  if (!Number.isSafeInteger(maxPeople) || maxPeople < 1 || maxPeople > ceiling)
+    throw Error(`maxPeople must be an integer from 1 to ${ceiling}`);
+  const maxRooms = world ? 1 : 3, maxLinks = Math.min(maxPeople, world ? 8 : 4);
   const maxFrame = world ? WORLD_FRAME : BYTES;
   const base = new URL(origin);
   if (origin !== base.origin || !(base.protocol === "https:" ||
@@ -268,8 +272,8 @@ export function serveRooms({ profile = "small", origin, port, tls, idleMs = 3000
     }
     if (!owner) return fail(401);
     if (stopped || req.signal.aborted) return fail(503);
-    if (!withinPilot(game, world)) return fail(422);
-    const host = start ? start(game) : launch(binary, game, world);
+    if (!withinPilot(game, maxPeople)) return fail(422);
+    const host = start ? start(game, maxPeople) : launch(binary, game, maxPeople);
     processes++;
     starting.add(host);
     const id = key();
