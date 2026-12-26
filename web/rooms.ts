@@ -29,6 +29,7 @@ type Host = {
 type Config = {
   origin: string;
   port: number;
+  idleMs?: number;
   tls?: { cert: string; key: string };
   games: Game[];
   binary: string;
@@ -88,6 +89,7 @@ function launch(binary: string, game: Game): Host {
 type Ticket = { request: Request; account: string; until: number };
 type Room = {
   id: string; game: Game; owner: string; host: Host; address: string; invite: string;
+  idle?: Timer;
   tickets: Map<string, Ticket>; guests: Set<ServerWebSocket<Link>>;
 };
 type Link = { room: Room; host?: WebSocket; waiting: Uint8Array[] };
@@ -105,7 +107,7 @@ function describe(r: Room) {
   });
 }
 
-export function serveRooms({ origin, port, tls, games, binary, auth, launch: start }: Config) {
+export function serveRooms({ origin, port, tls, idleMs = 300000, games, binary, auth, launch: start }: Config) {
   const base = new URL(origin);
   if (origin !== base.origin || !(base.protocol === "https:" ||
       (base.protocol === "http:" && base.hostname === "127.0.0.1"))) throw Error("Use an HTTPS origin");
@@ -121,12 +123,22 @@ export function serveRooms({ origin, port, tls, games, binary, auth, launch: sta
   let stopped = false;
   function end(room: Room) {
     if (!rooms.delete(room.id)) return;
+    clearTimeout(room.idle);
     room.tickets.clear();
     for (const guest of room.guests) {
       guest.data.host?.close();
       guest.close(1001, "Room closed");
     }
     room.host.stop();
+  }
+
+  // An owner can leave while the create response is in flight. Bound the life of
+  // an unclaimed room too. Five minutes leaves time for the Host reconnect grace.
+  function empty(room: Room) {
+    if (!room.guests.size && rooms.has(room.id)) {
+      clearTimeout(room.idle);
+      room.idle = setTimeout(() => end(room), idleMs);
+    }
   }
 
   async function create(req: Request) {
@@ -161,6 +173,7 @@ export function serveRooms({ origin, port, tls, games, binary, auth, launch: sta
       if (!alive || stopped || req.signal.aborted) return fail(503);
       const room: Room = { id, game, owner, host, address, invite, guests: new Set(), tickets: new Map() };
       rooms.set(id, room);
+      empty(room);
       return describe(room);
     } finally {
       clearTimeout(timer);
@@ -240,6 +253,7 @@ export function serveRooms({ origin, port, tls, games, binary, auth, launch: sta
       open(guest) {
         const { room, waiting } = guest.data;
         if (!rooms.has(room.id)) return guest.close();
+        clearTimeout(room.idle);
         room.guests.add(guest);
         const host = guest.data.host = new WebSocket(room.address);
         host.binaryType = "arraybuffer";
@@ -260,6 +274,7 @@ export function serveRooms({ origin, port, tls, games, binary, auth, launch: sta
       },
       close(guest) {
         guest.data.room.guests.delete(guest);
+        empty(guest.data.room);
         guest.data.host?.close();
       },
     },

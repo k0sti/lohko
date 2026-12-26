@@ -15,7 +15,7 @@ const auth = {
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
-function fixture() {
+function fixture(idleMs?: number) {
   const echo = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch(req, server) { if (!server.upgrade(req)) return new Response("No"); },
@@ -29,7 +29,7 @@ function fixture() {
     launches: 0, stopped: false, stop() { this.stopped = true; this.gone.resolve(); },
   };
   const accounts = { ...auth };
-  const rooms = serveRooms({ origin, port: 0, games, binary: "", auth: accounts,
+  const rooms = serveRooms({ origin, port: 0, idleMs, games, binary: "", auth: accounts,
     launch() { host.launches++; return host; },
   });
   cleanup.push(rooms.stop);
@@ -92,8 +92,32 @@ function echo(address: string, headers = {}) {
   socket.onmessage = event => result.resolve([...new Uint8Array(event.data)]);
   socket.onerror = () => result.reject(Error("refused"));
   const closed = new Promise<void>(resolve => { socket.onclose = () => resolve(); });
-  return { result: result.promise, closed };
+  return { result: result.promise, closed, close: () => socket.close() };
 }
+
+test("unclaimed rooms expire even when the owner never receives the invite", async () => {
+  const { host, start, call } = fixture(10);
+  const { id } = await (await start()).json();
+  await host.exited;
+  expect((await call("/rooms/" + id, "owner")).status).toBe(404);
+});
+
+test("reconnecting cancels empty-room expiry until the last guest leaves", async () => {
+  const { host, start, base } = fixture(100);
+  const { id } = await (await start()).json();
+  const address = base.replace("http", "ws") + "/rooms/" + id + "/socket";
+  const first = echo(address);
+  await first.result;
+  first.close();
+  await first.closed;
+  const second = echo(address);
+  await second.result;
+  await Bun.sleep(125);
+  expect(host.stopped).toBe(false);
+  second.close();
+  await host.exited;
+  expect(host.stopped).toBe(true);
+});
 
 test("link-only binary socket relays Hello even during connect, stop closes both sides", async () => {
   const { base, call, start } = fixture();
