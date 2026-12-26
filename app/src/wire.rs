@@ -49,11 +49,12 @@ fn settings(largest: usize) -> WebSocketConfig {
         .max_frame_size(Some(largest))
 }
 
-/// Carries bytes both ways until one side has enough.
+/// Carries bytes both ways until one side has enough, or `most` goes by three times without a word.
 fn carry(
     socket: &mut WebSocket<TcpStream>,
     out: &Receiver<Arc<[u8]>>,
     say: &dyn Fn(Vec<u8>) -> bool,
+    most: Duration,
 ) -> Result<(), Error> {
     let stream = socket.get_ref();
     stream.set_nodelay(true)?;
@@ -61,6 +62,7 @@ fn carry(
     stream.set_write_timeout(Some(PATIENCE))?;
     let (mut heard, mut asked) = (Instant::now(), false);
     loop {
+        let begun = Instant::now();
         loop {
             match out.try_recv() {
                 Ok(bytes) => socket.write(Message::binary(bytes.to_vec()))?,
@@ -72,6 +74,8 @@ fn carry(
             }
         }
         socket.flush()?;
+        // Nobody was listening while something large was sent.
+        heard += begun.elapsed();
         match socket.read() {
             Ok(message) => {
                 (heard, asked) = (Instant::now(), false);
@@ -89,10 +93,10 @@ fn carry(
             Err(error) => return Err(error),
         }
         let quiet = heard.elapsed();
-        if quiet > QUIET * 3 {
+        if quiet > most * 3 {
             return Ok(());
         }
-        if quiet > QUIET && !asked {
+        if quiet > most && !asked {
             asked = true;
             socket.write(Message::Ping(Default::default()))?;
         }
@@ -191,7 +195,7 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events) -> Result<(), Error> {
         return Ok(());
     }
     let say = |bytes| tell.send((number, Event::Said(bytes))).is_ok();
-    let done = carry(&mut socket, &waiting, &say);
+    let done = carry(&mut socket, &waiting, &say, QUIET);
     let _ = tell.send((number, Event::Left));
     done
 }
@@ -286,9 +290,8 @@ fn call(address: &str, place: &str, tell: &Events) -> Result<(), Error> {
     if tell.send((0, Event::Came(out))).is_err() {
         return Ok(());
     }
-    carry(&mut socket, &waiting, &|bytes| {
-        tell.send((0, Event::Said(bytes))).is_ok()
-    })
+    let say = |bytes| tell.send((0, Event::Said(bytes))).is_ok();
+    carry(&mut socket, &waiting, &say, QUIET)
 }
 
 /// Letters by chance that nobody can guess.
@@ -305,4 +308,42 @@ pub fn secret() -> String {
 pub fn read_link(link: &str) -> Result<(&str, &str), String> {
     let parts = link.split_once('#').filter(|(a, _)| a.starts_with("ws"));
     parts.ok_or_else(|| "an invitation looks like ws://192.168.1.5:7777/#letters".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn a_host_waits_for_one_that_takes_long_to_read() {
+        const SIZE: usize = 40 << 20;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        let far = thread::spawn(move || {
+            let stream = TcpStream::connect(at).unwrap();
+            let (mut socket, _) = tungstenite::client(format!("ws://{at}"), stream).unwrap();
+            // Longer than the host waits for a word.
+            let mut part = vec![0; 1 << 20];
+            let mut left = SIZE;
+            while left > 0 {
+                left = left.saturating_sub(socket.get_mut().read(&mut part).unwrap());
+                thread::sleep(Duration::from_millis(20));
+            }
+            socket.send(Message::binary(vec![7])).unwrap();
+            thread::sleep(Duration::from_millis(300));
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        let (out, waiting) = sync_channel(1);
+        out.send(vec![0; SIZE].into()).unwrap();
+        let said = std::cell::RefCell::new(Vec::new());
+        let say = |bytes| {
+            said.borrow_mut().push(bytes);
+            false
+        };
+        carry(&mut socket, &waiting, &say, Duration::from_millis(100)).unwrap();
+        assert_eq!(*said.borrow(), [vec![7]]);
+        far.join().unwrap();
+    }
 }

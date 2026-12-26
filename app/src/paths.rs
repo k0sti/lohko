@@ -60,11 +60,25 @@ fn draw(world: &World, id: Id, lines: &Lines) -> Result<(), String> {
         y: Some(&high),
         ..Channels::default()
     };
+    // A short one needs more points, or none are left of it.
+    let next = flat.iter().skip(1).chain(closed.then_some(&flat[0]));
+    let pairs = flat.iter().zip(next);
+    let round: f32 = pairs
+        .map(|(a, b)| libm::hypotf(a[0] - b[0], a[1] - b[1]))
+        .sum();
+    if closed && round < 0.1 {
+        return Err("a path that is closed is at least 0.1 metres long".into());
+    }
+    let apart = if closed {
+        APART.min(round / 4.0)
+    } else {
+        APART
+    };
     charge(all.len() * 80).map_err(|e| e.to_string())?;
     let line = Line {
         points: value.clone(),
         closed,
-        path: Path::from_line(&flat, with, closed, APART),
+        path: Path::from_line(&flat, with, closed, apart),
     };
     lines.insert(id, line);
     Ok(())
@@ -161,7 +175,11 @@ pub(crate) fn path(world: &Shared) -> KMap {
         };
         let lines = lines.borrow();
         let path = &lines[&id].path;
-        let point = path.at((along / scale) as f32);
+        let along = (along / scale) as f32;
+        if !along.is_finite() {
+            return runtime_error!("that is too far along a path");
+        }
+        let point = path.at(along);
         Ok(told(&shared, id, point, path, [0.0; 2]).into())
     });
     all

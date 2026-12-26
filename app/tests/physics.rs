@@ -850,3 +850,146 @@ fn how_long_it_takes() {
         println!("{count} crates: {mean:.2} ms a step, {most:.1} at most");
     }
 }
+
+const ROAD: &str = "[child.road]\npath.closed = true\npath.points = ";
+
+#[test]
+fn no_road_is_too_short_and_no_place_too_far() {
+    let short = format!("{ROAD}[[0, 0, 0], [0.1, 0, 0]]\n");
+    let mut app = world(&short, "me.set 'far', path.nearest((0, 0, 1)).far");
+    go(&mut app);
+    let far = app.tree().get(root(&app), "far").and_then(Value::number);
+    assert!((0.9..1.1).contains(&far.unwrap()), "{far:?}");
+
+    let road = format!("{ROAD}[[0, 0, 0], [10, 0, 0], [10, 0, 10]]\n");
+    let mut app = world(&road, "path.at me.find('road'), 1e39");
+    app.post(root(&app), "go", []);
+    app.step();
+    let log = app.take_log().join("\n");
+    assert!(log.contains("too far"), "{log}");
+}
+
+#[test]
+fn what_is_refused_leaves_nothing_in_the_way() {
+    let nodes = "
+[child.wall]
+node.place = [0, 0, -5]
+shape.form = 'box'
+shape.size = [2, 2, 1]
+";
+    let script = "
+export on_try = |me, msg|
+  me.find('wall').set 'node.place', (100, 0, -5)
+  space.ray (0, 0.5, 0), (0, 0, -1), 50
+  refuse 'no'
+export on_look = |me, msg|
+  met = space.ray (0, 0.5, 0), (0, 0, -1), 50
+  me.set 'far', if met then met.far else -1
+";
+    let mut app = App::start(package(nodes, script).unwrap(), 1).unwrap();
+    steps(&mut app, 3);
+    for what in ["try", "look"] {
+        app.post(root(&app), what, []);
+        app.step();
+    }
+    let far = app.tree().get(root(&app), "far").and_then(Value::number);
+    assert_eq!(far, Some(4.5));
+}
+
+#[test]
+fn a_joint_with_another_counts_from_there() {
+    let nodes = "
+[child.a.shape]
+form = 'box'
+size = [1, 1, 1]
+[child.b]
+node.place = [0, 0, -5]
+[child.b.shape]
+form = 'box'
+size = [1, 1, 1]
+[child.load]
+node.place = [2, 0, 0]
+body.kind = 'moving'
+body.gravity = 0
+shape.form = 'ball'
+shape.size = 0.3
+joint.form = 'fixed'
+joint.with = 'a'
+";
+    let mut app = world(nodes, "me.find('load').set 'joint.with', 'b'");
+    steps(&mut app, 5);
+    go(&mut app);
+    steps(&mut app, 120);
+    let [x, _, z] = at(&app, "load");
+    assert!((x - 2.0).abs() < 0.01 && z.abs() < 0.01, "{x} {z}");
+}
+
+/// The world went on, and a save of it was opened: both must do the same.
+fn both(nodes: &str, script: &str, before: usize, after: usize) -> [App; 2] {
+    let mut app = world(&format!("{FLOOR}{nodes}"), script);
+    steps(&mut app, before);
+    go(&mut app);
+    let package = app_files(&format!("{FLOOR}{nodes}"), script);
+    let mut again = App::open(package, &app.save()).unwrap_or_else(|f| panic!("{f:?}"));
+    steps(&mut app, after);
+    steps(&mut again, after);
+    [app, again]
+}
+
+fn app_files(nodes: &str, script: &str) -> Package {
+    package(nodes, &format!("export on_go = |me, msg|\n  {script}\n")).unwrap()
+}
+
+#[test]
+fn a_load_that_is_moved_takes_its_weight_with_it() {
+    let nodes = "
+[child.table]
+body.kind = 'moving'
+shape.form = 'box'
+shape.size = [1, 1, 1]
+[child.table.child.load]
+node.place = [0, 2, 0]
+shape.form = 'ball'
+shape.size = 0.8
+";
+    let script = "me.find('load').set 'node.place', (3, 2, 0)";
+    let up = |app: &App| app.place(find(app, "table")).turn[1][1];
+    let [on, again] = both(nodes, script, 60, 120).map(|app| up(&app));
+    assert!(on < 0.95 && (on - again).abs() < 0.01, "{on} {again}");
+}
+
+#[test]
+fn friction_can_be_taken_back() {
+    let nodes = "
+[child.crate]
+body.kind = 'moving'
+body.speed = [5, 0, 0]
+body.friction = 0
+shape.form = 'box'
+shape.size = [1, 1, 1]
+";
+    let script = "me.find('crate').set 'body.friction', null";
+    let [on, again] = both(nodes, script, 10, 200).map(|app| at(&app, "crate")[0]);
+    assert!(on < 5.0 && (on - again).abs() < 0.1, "{on} {again}");
+}
+
+#[test]
+fn blocks_too_are_only_there_for_those_that_meet_them() {
+    let nodes = "
+[child.ground]
+cells.size = 0.5
+cells.rules = []
+[child.ghost]
+node.place = [0.2, 3, 0.2]
+body.kind = 'moving'
+body.meets = ['wall']
+body.layer = 'ghost'
+shape.form = 'ball'
+shape.size = 0.5
+";
+    let fill = "me.find('ground').fill {box: (8, 0.5, 8), at: (0, 0, 0)}, 'floor'";
+    let mut app = world(nodes, fill);
+    go(&mut app);
+    steps(&mut app, 120);
+    assert!(at(&app, "ghost")[1] < -1.0);
+}

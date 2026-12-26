@@ -524,3 +524,49 @@ fn a_kept_m_draws_into_nothing() {
         1
     );
 }
+
+#[test]
+fn a_view_is_made_of_its_own_material() {
+    let look =
+        "name: 'panel', 'view.material': 'steel', 'view.accent': 'power', 'view.model': 'swatch'";
+    let script = |lines: &str| {
+        let script = format!("export on_made = |me, msg|\n{lines}");
+        let mut app = with(&[
+            (
+                "models/swatch.koto",
+                "export make = |m|\n  m.box (0, 0, 0), (4, 4, 4), m.material\n  m.box (0, 4, 0), (4, 4, 4), m.accent",
+            ),
+            ("nodes/panel.toml", "[view]\n"),
+            ("scripts/app.koto", &script),
+        ])
+        .unwrap_or_else(|f| panic!("{f:?}"));
+        app.step();
+        app
+    };
+    let mut app = script(&format!("  me.make 'panel', {{{look}}}"));
+    assert_eq!(app.take_log(), Vec::<String>::new());
+    let panel = id(&app, "panel");
+    assert_eq!(get(&app, panel, "view.model"), "swatch".into());
+
+    // One after another, and what can't be made changes nothing.
+    let mut app = script(
+        "  panel = me.make 'panel', {name: 'panel'}
+  panel.set 'view.material', 'steel'
+  panel.set 'view.accent', 'power'
+  panel.set 'view.model', 'swatch'
+  try
+    panel.set 'view.material', 'cheese'
+  catch error
+    me.set 'why', '{error}'",
+    );
+    assert_eq!(app.take_log(), Vec::<String>::new());
+    let panel = id(&app, "panel");
+    assert_eq!(get(&app, panel, "view.model"), "swatch".into());
+    assert_eq!(get(&app, panel, "view.material"), "steel".into());
+    let root = app.tree().root().unwrap();
+    let why = get(&app, root, "why");
+    assert!(
+        why.text().unwrap().contains("no material `cheese`"),
+        "{why:?}"
+    );
+}

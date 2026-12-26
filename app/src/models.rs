@@ -55,6 +55,16 @@ impl Look {
             accent: text("model.accent"),
         })
     }
+
+    /// What a node shows on a screen.
+    pub fn viewed(tree: &Tree, id: Id) -> Option<Self> {
+        let text = |name| tree.get(id, name).and_then(Value::text).map(str::to_owned);
+        Some(Self {
+            name: text("view.model")?,
+            material: text("view.material"),
+            accent: text("view.accent"),
+        })
+    }
 }
 
 /// How a full block of a material looks.

@@ -64,7 +64,7 @@ struct Body {
     kind: Kind,
     handle: RigidBodyHandle,
     /// What is solid of it, and which node that is of.
-    solids: Vec<(Id, ColliderHandle, Vec<Lump>)>,
+    solids: Vec<Piece>,
     /// In cubic metres.
     volume: f32,
     /// How many nodes are above it.
@@ -75,6 +75,15 @@ struct Body {
     moved: bool,
     /// It is too far away, and stays there.
     lost: bool,
+}
+
+struct Piece {
+    node: Id,
+    collider: ColliderHandle,
+    lumps: Vec<Lump>,
+    /// Where it is from the body, and what it weighs from there.
+    at: Frame,
+    heft: Heft,
 }
 
 /// Blocks of a node that become solid only where something is near.
@@ -164,6 +173,9 @@ pub(crate) struct Physics {
     opened: bool,
     /// A script looks for what is in the way, so all that is solid is needed, though nothing moves.
     asked: bool,
+    /// All that is solid was made for a message that may still fail: what `opened` and the weights
+    /// were before.
+    before: Option<(bool, BTreeMap<Id, f64>)>,
 }
 
 /// What a ray meets first.
@@ -198,6 +210,8 @@ struct Sim {
     inside: BTreeSet<(Id, Id)>,
     /// Those whose clips moved something in the last step.
     played: BTreeSet<Id>,
+    /// Something of these has moved, and its weight with it.
+    shifted: BTreeSet<Id>,
     quiet: bool,
     /// It has made no step yet.
     new: bool,
@@ -348,11 +362,25 @@ impl Physics {
         without: Option<Id>,
     ) -> (Option<Hit>, usize) {
         self.asked = true;
+        if self.sim.is_none() {
+            self.before = Some((self.opened, world.masses.clone()));
+        }
         self.ready(world).ray(world, ray, without)
+    }
+
+    /// A message was handled, and what it has changed stays or not.
+    pub fn heard(&mut self, world: &mut World, stays: bool) {
+        let Some((opened, masses)) = self.before.take().filter(|_| !stays) else {
+            return;
+        };
+        self.sim = None;
+        self.opened = opened;
+        world.masses = masses;
     }
 
     /// One step, after all that scripts and rules have changed in it. Gives what is told.
     pub fn step(&mut self, world: &mut World, players: &BTreeSet<Id>) -> Vec<Message> {
+        self.before = None;
         let pushes = std::mem::take(&mut world.pushes);
         if self.known {
             for change in world.tree.since(0) {
@@ -431,6 +459,7 @@ impl Sim {
             touching: BTreeMap::new(),
             inside: BTreeSet::new(),
             played: BTreeSet::new(),
+            shifted: BTreeSet::new(),
             quiet,
             new: true,
         }
@@ -453,7 +482,7 @@ impl Sim {
         let own = Ray::new(vector(from), vector(along));
         for body in self.bodies.values().filter(|b| !b.lost) {
             let place = self.world.bodies[body.handle].position();
-            for (node, collider, _) in &body.solids {
+            for Piece { node, collider, .. } in &body.solids {
                 if left_out(*node) {
                     continue;
                 }
@@ -507,7 +536,15 @@ impl Sim {
         let tree = &world.tree;
         for change in tree.since(0) {
             let (id, name) = match change {
-                Change::Set { id, name, .. } => (*id, name.as_str()),
+                Change::Set { id, name, new, .. } => {
+                    if name == "body.friction" && new.is_none() {
+                        // Its materials have their own again.
+                        stale
+                            .bodies
+                            .extend(self.bodies.get_key_value(id).map(|b| *b.0));
+                    }
+                    (*id, name.as_str())
+                }
                 Change::Moved { id, .. } => (*id, "node.scale"),
                 Change::Blocks { id, low, high } => {
                     stale.blocks.push((*id, [*low, *high]));
@@ -581,6 +618,15 @@ impl Sim {
         self.played = players.clone();
         for (id, by_script) in put {
             self.put(world, id, by_script);
+        }
+        for id in std::mem::take(&mut self.shifted) {
+            self.weigh(world, id);
+            // Rapier keeps contacts of what rests, from the old centre of its weight. A shape that
+            // is set makes them anew.
+            for piece in self.bodies.get(&id).iter().flat_map(|b| &b.solids) {
+                let collider = &mut self.world.colliders[piece.collider];
+                collider.set_shape(collider.shared_shape().clone());
+            }
         }
         for id in &stale.tuned {
             self.tune(world, *id);
@@ -686,20 +732,9 @@ impl Sim {
             .iter()
             .fold(Heft::default(), |a, (_, s)| a.and(s.heft));
         let wanted = number(tree, id, "body.mass");
-        let heft = if heft.weight > 0.0 {
-            heft
-        } else {
-            // Without a shape it is like a small ball.
-            Heft::new(wanted.unwrap_or(1.0), DVec3::splat(0.01))
-        };
-        let mut properties = heft.properties(wanted);
         let car = cars::sheet(world, id).filter(|_| kind == Kind::Moving);
-        if let Some(sheet) = car {
-            let more = wanted.map_or(1.0, |w| w as f32 / sheet.chassis.mass_kg);
-            properties = cars::heft(sheet, more);
-        }
         if kind == Kind::Moving {
-            let own = car.map_or(heft.weight, |c| c.chassis.mass_kg.into());
+            let own = car.map_or(or_ball(heft, wanted).weight, |c| c.chassis.mass_kg.into());
             let mass = wanted.unwrap_or(own);
             world.masses.insert(id, mass);
         }
@@ -707,13 +742,17 @@ impl Sim {
         let mut volume = 0.0;
         for (node, solid) in found {
             volume += solid.lumps.iter().map(|l| l.volume).sum::<f32>();
-            let lumps = solid.lumps.clone();
-            solids.push((node, self.insert(id, handle, solid), lumps));
+            let (lumps, at) = (solid.lumps.clone(), solid.at);
+            let heft = solid.heft.from(&at);
+            let collider = self.insert(id, handle, solid);
+            solids.push(Piece {
+                node,
+                collider,
+                lumps,
+                at,
+                heft,
+            });
         }
-        let own = &mut self.world.bodies[handle];
-        own.set_additional_mass_properties(properties, true);
-        // A push in this step needs it already.
-        own.recompute_mass_properties_from_colliders(&self.world.colliders);
         let body = Body {
             kind,
             handle,
@@ -725,6 +764,7 @@ impl Sim {
             lost,
         };
         self.bodies.insert(id, body);
+        self.weigh(world, id);
         self.tune(world, id);
         self.hurry(world, id);
         self.cars.remove(&id);
@@ -732,6 +772,29 @@ impl Sim {
             let car = Car::new(world, id, &mut self.world, handle);
             self.cars.extend(car.map(|car| (id, car)));
         }
+    }
+
+    /// How heavy a body is, and where.
+    fn weigh(&mut self, world: &World, id: Id) {
+        let Some(body) = self.bodies.get(&id) else {
+            return;
+        };
+        let wanted = number(&world.tree, id, "body.mass");
+        let car = cars::sheet(world, id).filter(|_| body.kind == Kind::Moving);
+        let properties = match car {
+            Some(sheet) => {
+                let more = wanted.map_or(1.0, |w| w as f32 / sheet.chassis.mass_kg);
+                cars::heft(sheet, more)
+            }
+            None => {
+                let all = body.solids.iter().map(|p| p.heft.at(&p.at));
+                or_ball(all.fold(Heft::default(), Heft::and), wanted).properties(wanted)
+            }
+        };
+        let own = &mut self.world.bodies[body.handle];
+        own.set_additional_mass_properties(properties, true);
+        // A push in this step needs it already.
+        own.recompute_mass_properties_from_colliders(&self.world.colliders);
     }
 
     /// What the tyres of cars do in this step.
@@ -961,15 +1024,13 @@ impl Sim {
                     self.wake_near(body_box(&self.world, self.bodies[&id].handle));
                 }
             } else if let Some(of) = self.held.get(&id) {
-                let body = &self.bodies[of];
+                let body = self.bodies.get_mut(of).expect("it holds this");
                 let place = Frame {
                     scale: 1.0,
                     ..world.frame(*of)
                 };
                 let at = world.frame(id).within(&place);
-                let mine = body.solids.iter().filter(|s| s.0 == id).map(|s| s.1);
-                let mine: Vec<_> = mine.collect();
-                if !mine.is_empty() {
+                if body.solids.iter().any(|p| p.node == id) {
                     // A ball, a box or a capsule is not at the place of its node.
                     let sized = match form(&world.tree, id) {
                         Some(form @ ("ball" | "box" | "capsule")) => {
@@ -977,9 +1038,13 @@ impl Sim {
                         }
                         _ => None,
                     };
-                    let at = pose(&sized.map_or(at, |s| s.at));
-                    for handle in mine {
-                        self.world.colliders[handle].set_position_wrt_parent(at);
+                    let at = sized.map_or(at, |s| s.at);
+                    for piece in body.solids.iter_mut().filter(|p| p.node == id) {
+                        self.world.colliders[piece.collider].set_position_wrt_parent(pose(&at));
+                        piece.at = at;
+                    }
+                    if body.kind == Kind::Moving {
+                        self.shifted.insert(*of);
                     }
                     let around = body_box(&self.world, body.handle);
                     self.wake_near(around);
@@ -1270,10 +1335,6 @@ impl Sim {
     /// New colliders of a body get what `tune` has given to the others.
     fn dress(&mut self, world: &World, id: Id, all: &[ColliderHandle]) {
         let tree = &world.tree;
-        let plain = ["body.layer", "body.meets", "body.friction", "body.bounce"];
-        if all.is_empty() || plain.iter().all(|name| tree.get(id, name).is_none()) {
-            return;
-        }
         let bit = |name: &str| {
             let at = self.layers.iter().position(|l| l == name);
             at.map_or(Group::NONE, |at| Group::from_bits_truncate(1 << at))
@@ -1299,8 +1360,10 @@ impl Sim {
 
     /// Hangs a body on another, or lets it go.
     fn join(&mut self, world: &mut World, id: Id) {
-        if let Some(old) = self.joints.remove(&id).and_then(|j| j.handle) {
-            self.world.remove_impulse_joint(old);
+        let old = self.joints.remove(&id);
+        let old = old.and_then(|j| Some((j.handle?, j.with)));
+        if let Some((handle, _)) = old {
+            self.world.remove_impulse_joint(handle);
         }
         let tree = &world.tree;
         let form = match text(tree, id, "joint.form") {
@@ -1340,6 +1403,10 @@ impl Sim {
         if waits {
             let line = format!("{} has a joint with nothing", world.called(id));
             world.log(line);
+        }
+        if old.is_some_and(|(_, old)| waits || old != with) {
+            // It hung on something else, and where it was from that says nothing here.
+            world.tree.set(id, "joint.rest", None);
         }
         let tree = &world.tree;
         let mut joint = Joint {
@@ -1814,6 +1881,14 @@ impl Sim {
     }
 }
 
+/// Without a shape it is like a small ball.
+fn or_ball(heft: Heft, wanted: Option<f64>) -> Heft {
+    if heft.weight > 0.0 {
+        return heft;
+    }
+    Heft::new(wanted.unwrap_or(1.0), DVec3::splat(0.01))
+}
+
 /// What a liquid does to a body: it lifts what is in it by its size, and holds it back. Gives the
 /// force, the torque and how much of the body is wet.
 fn floats<'a, I: DoubleEndedIterator<Item = &'a Area>>(
@@ -1825,7 +1900,10 @@ fn floats<'a, I: DoubleEndedIterator<Item = &'a Area>>(
     let own = &world.bodies[body.handle];
     let (middle, mass) = (own.center_of_mass(), own.mass());
     let (mut force, mut torque, mut wet) = (Vector::ZERO, Vector::ZERO, 0.0);
-    for (_, collider, lumps) in &body.solids {
+    for Piece {
+        collider, lumps, ..
+    } in &body.solids
+    {
         let at = *world.colliders[*collider].position();
         for lump in lumps {
             let place = at.transform_point(Vector::from_array(lump.at.to_array()));
