@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use epaint::{
-    ClippedShape, Color32, CornerRadius, FontId, FontsView, Galley, Pos2, Rect, Shape, Stroke,
-    StrokeKind, TextureId, Vec2,
+    ClippedShape, Color32, CornerRadius, FontFamily, FontId, FontsView, Galley, Pos2, Rect, Shape,
+    Stroke, StrokeKind, TextureId, Vec2,
     text::{LayoutJob, TextFormat, TextWrapping, cursor::CCursor},
 };
 
@@ -272,9 +272,19 @@ impl<'f> Layout<'_, 'f> {
         }
     }
 
+    /// The font and size of a node's text. Without a name of its own it is that of all text.
+    fn font(&self, id: Id) -> FontId {
+        let size = self.number(id, "text.size");
+        let name = self.text(id, "text.font");
+        match name.filter(|n| self.style.fonts.contains_key(*n)) {
+            Some(name) => FontId::new(size, FontFamily::Name(name.into())),
+            None => FontId::proportional(size),
+        }
+    }
+
     /// `wide` is where the text goes on in the next line.
-    fn write(&mut self, text: &str, size: f32, colour: Color32, wide: f32) -> Arc<Galley> {
-        let format = TextFormat::simple(FontId::proportional(size), colour);
+    fn write(&mut self, text: &str, font: FontId, colour: Color32, wide: f32) -> Arc<Galley> {
+        let format = TextFormat::simple(font, colour);
         let mut job = LayoutJob::single_section(text.to_owned(), format);
         job.wrap = TextWrapping::wrap_at_width(wide.max(1.0));
         self.fonts.layout_job(job)
@@ -302,10 +312,10 @@ impl<'f> Layout<'_, 'f> {
         }
         if let Some(text) = self.text(id, "text.text").filter(|t| !t.is_empty()) {
             let text = text.to_owned();
-            let size = self.number(id, "text.size");
+            let font = self.font(id);
             let ready = tree.get(id, "button.ready") != Some(&Value::Flag(false));
             let colour = self.colour(id, "text.colour", if ready { "shell" } else { "metal" });
-            all.push(Leaf::Text(self.write(&text, size, colour, wide)));
+            all.push(Leaf::Text(self.write(&text, font, colour, wide)));
         }
         if has(tree, id, "bar") {
             let part = self.number(id, "bar.part").clamp(0.0, 1.0);
@@ -364,8 +374,8 @@ impl<'f> Layout<'_, 'f> {
     }
 
     fn row(&mut self, id: Id) -> f32 {
-        let size = self.number(id, "text.size");
-        self.fonts.row_height(&FontId::proportional(size))
+        let font = self.font(id);
+        self.fonts.row_height(&font)
     }
 
     /// The sizes of all that is in it.
@@ -388,8 +398,8 @@ impl<'f> Layout<'_, 'f> {
             {
                 let job = LayoutJob::clone(&text.job);
                 let colour = job.sections[0].format.color;
-                let size = job.sections[0].format.font_id.size;
-                leaf = Leaf::Text(self.write(&job.text, size, colour, left));
+                let font = job.sections[0].format.font_id.clone();
+                leaf = Leaf::Text(self.write(&job.text, font, colour, left));
             }
             let size = Self::leaf_size(&leaf, inner);
             left -= if row { size.x + own.gap } else { 0.0 };
@@ -706,7 +716,7 @@ impl<'f> Layout<'_, 'f> {
             Some(edit) => edit.text().to_owned(),
             None => self.text(id, "field.text").unwrap_or_default().to_owned(),
         };
-        let size = self.number(id, "text.size");
+        let font = self.font(id);
         let shell = self.colour(id, "text.colour", "shell");
         let grey = self.colour(id, "", "metal");
         self.draw(
@@ -721,10 +731,10 @@ impl<'f> Layout<'_, 'f> {
         if text.is_empty()
             && let Some(hint) = self.text(id, "field.hint").map(str::to_owned)
         {
-            let hint = self.write(&hint, size, grey, inner.width());
+            let hint = self.write(&hint, font.clone(), grey, inner.width());
             self.draw(inside, Shape::galley(inner.min, hint, grey));
         }
-        let galley = self.write(&text, size, shell, wide);
+        let galley = self.write(&text, font, shell, wide);
         let mut at = inner.min;
         if let Some(edit) = edit {
             // The caret is always seen.

@@ -1,0 +1,50 @@
+title = "The octree"
+lead = "What the world is made of, below the blocks. For those who want to know how it works inside."
+icon = "world"
+text = '''
+An octree is a cube that is cut into eight smaller cubes, again and again where there is something to see. Lohko's octree is a small library of its own, without dependencies.
+
+## Nodes
+
+- A node is empty, solid with a material, or eight links to other nodes.
+- All nodes are in one table, and equal ones are there only once. A thousand like houses take the room of one.
+- A link can also turn or flip its node, in one of the 48 ways of a cube.
+- **A node may contain itself.** A slope of 45° is one node: two solid parts, two empty ones, and four copies of itself. It has no finest level. Fractals are made the same way.
+
+## Changing it
+
+Setting a cell gives a new root and leaves the old one as it was. What is the same in both is shared. That makes it easy to take something back.
+
+## Near and far
+
+Each node with both solid and empty parts also has a surface in 10 bytes: a point, a direction, a material, an area, and how much of it is solid. Far away, the engine draws that and does not look deeper.
+
+## From cells to polygons
+
+The renderer uses dual contouring. It draws the sides between solid and empty cells, and moves their corners to where the surfaces around them meet.
+
+- Slopes come out flat, and plain voxels stay cubes.
+- The surface is closed also where a fine part meets a coarse one.
+- Nothing in the octree is about polygons, so another renderer could follow rays through it.
+
+> A cell has one direction of surface. So a sharp edge that crosses cells at an angle shows bumps the size of a cell.
+
+## Large worlds
+
+- The generated land is 4,194 km on a side, with cells down to a quarter of a metre, or an eighth in apps. It is made around the camera as you go.
+- A node can stand at any place and at any power of two of its size, exactly. A house beside the grid is still kept once.
+- A world grows and gets finer as things are put into it.
+
+## Where the parts are
+
+| Folder of the engine | What it does |
+|---|---|
+| `src/` | The octree |
+| `render/` | Draws octrees and models |
+| `terrain/` | Makes land and plants from a seed |
+| `models/` | Turns model scripts into voxels and meshes |
+| `catalogue/` | Blocks that are made of blocks |
+| `sound/` | Reads and mixes sounds |
+| `app/` | Opens and runs apps |
+| `web/` | The page for browsers |
+'''

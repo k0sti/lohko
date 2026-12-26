@@ -1,0 +1,8 @@
+export make = |m|
+  m.taper (0, 0, 0), (14, 26, 14), 8, m.material
+  m.box (0, 0, 7), (4, 7, 1), 'steel'
+  m.part 'sails', (0, 24, 7), ||
+    m.spin 'z', (0, 24, 7), 1.5, ||
+      m.ball (0, 24, 7), 2, 'steel'
+      m.around 'z', 4, (0, 24, 7), ||
+        m.box (0, 26, 8), (4, 11, 1), m.accent

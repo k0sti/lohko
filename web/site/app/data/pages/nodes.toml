@@ -1,0 +1,85 @@
+title = "Nodes"
+lead = "The tree of all that is in an app, and its properties."
+about = "The tree of all that is in an app"
+spirit = "juuri"
+icon = "nodes"
+text = '''
+Everything is a node with properties: a ship, a wheel, a sound, a camera, a button. Juuri, the spirit of roots, knows how they hang together.
+
+```toml nodes/robot.toml
+[model]
+name = "ball"
+
+[body]
+kind = "moving"
+friction = 0.9
+
+[script]
+file = "scripts/robot.koto"
+
+[properties]                     # your own, with what they begin as
+note = ""
+
+[child.eye]                      # a node below this one
+node.place = [0, 3, 6]
+camera.fov = 60
+
+[child.roll]
+sound.file = "sounds/roll.ogg"
+sound.repeat = true
+```
+
+`[body]` with `kind` below it and `body.kind` on one line are the same.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `nodes/<kind>.toml` | A kind of node: its components, own properties and the nodes below it |
+
+## Properties
+
+| Property | What it is |
+|---|---|
+| `node.place` | Metres, from the parent |
+| `node.turn` | Degrees, from the parent: x looks up or down, y is the heading, z leans. Turned in the order z, x, y. |
+| `node.scale` | 1 is as made |
+| `node.shown` | Is it drawn |
+| `node.name` | For `find` |
+| `node.for` | Only this person gets it: a menu, or the cards in a hand |
+| `<own>` | What the kind lists under `[properties]` |
+
+## What scripts can call
+
+| Call | What it is |
+|---|---|
+| `me.get name` | A property. A second value is given if there is none. |
+| `me.set name, value` | Change it |
+| `me.add name, number` | Add to a number |
+| `me.make kind, values` | A new node below this one |
+| `me.remove()` | With all below it |
+| `me.move_to node` | To another parent, staying where it is |
+| `me.all name` | A map of the app's own properties that begin so: `me.all 'item'` has `item.wood` as `wood` |
+| `me.find name` | The nearest below with that name |
+| `me.up(), me.down(), me.root()` | The parent, a list of those directly below, and the root of the app |
+| `me.place(), me.turn(), me.ahead()` | In the world, not from the parent: where it is, its degrees, and the way that it looks |
+| `me.to_world at, {way}, me.from_world at, {way}` | A place in this node as one in the world, and back. With `{way: true}` a direction, which is only turned. |
+| `me.watch name, me.unwatch name` | This actor gets `on_changed` when it changes from now on, or no longer. Any node can be watched. |
+
+## Messages from the engine
+
+| Message | What it is |
+|---|---|
+| `on_made` | The node and all below it are there |
+| `on_changed` | node, name, old, new: a watched property. Once for all that one message did. |
+
+## What you can rely on
+
+- All there is in an app is a node: a ship, a wheel, a sound, a camera, a button on the screen.
+- A node is what its components make it. A component is a group of properties, such as `body` or `sound`.
+- Every setting of the engine is a property. So the same few calls change friction, pitch, colour or text, and all of it is saved, watched and sent to others alike.
+- A property can follow others without a script, by a sum in `[bind]`. It is worked out only when something that it reads has changed.
+- Values are a flag, number, text, a node, or a list or map of these. They are copied, so two actors never share one. Null takes a property away, and a node that is gone reads as null.
+- `name` is short for `node.name`. Names with a dot whose first part is a component belong to the engine, and all others to the app.
+- In `[properties]`, `hull.metal = 3` is the property `hull.metal`.
+'''

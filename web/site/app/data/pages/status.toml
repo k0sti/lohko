@@ -1,0 +1,50 @@
+title = "What works"
+lead = "Lohko is young. This is what has been tried, what is only partly there, and what is missing."
+text = '''
+As of 26 December 2026. Of the names in the interface, 435 are used by a test or an app and work, 37 are built but nobody has checked what they do, 5 are partly there, and 9 are missing.
+
+## Where it runs
+
+| Where | State |
+|---|---|
+| **Linux** | Works, with window, sound and gamepads |
+| **Mac and Windows** | Nobody has tried. In a window there is no sound and there are no gamepads yet. |
+| **Browser** | Works in Chromium on Linux. Others have not been tried. |
+| **Phone** | Not tried on a real one |
+
+## Playing together
+
+| What | State |
+|---|---|
+| Several windows and browsers on one computer | Works |
+| Two computers, or the internet | Not tried |
+| Your own person moves at once | Missing. It moves when the host has answered. |
+| Only what is near is sent | Missing. Everyone gets the whole world. |
+| Encrypted connections in the window | Missing. Browsers have them. |
+
+## Partly there
+
+- Kits are found only beside the app's folder.
+- A misspelt name in a `[bind]` sum is not told.
+- Shaking a gamepad works in browsers only.
+
+## Built, but not checked
+
+- Most settings of the land, except hills, trees and bushes
+- `sound.cone`, and `highpass` of groups
+- `voice.person`, `voice.cone` and `voice.flat`
+- `camera.on`, `camera.near` and `camera.of`
+- `field.lines`
+- `edge`, `frame`, `until` and `then` in `data/details.toml`
+
+## Planned
+
+- `crowds`: many people, animals or cars at once
+- `atom-computers`: programs that people write inside a world
+- `atom-pilots`: bots that play along
+- Split screens that merge when people meet
+
+## Not planned
+
+Rust or shaders in an app's folder, and a visual editor.
+'''

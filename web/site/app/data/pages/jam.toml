@@ -1,0 +1,63 @@
+title = "Jam with Lohko"
+short = "Jam with Lohko"
+lead = "From an idea to a game that your friends can play, in a day. People and AIs work in the same folder."
+spirit = "hiillos"
+text = '''
+!art art/print.png | 1600x560
+
+## Before the jam
+
+- Make your first app from this site, so that you know how it feels.
+- If you want the window and hosting, build the engine the day before. The first build takes time.
+- Connect your AI to the jam's shared folder, if you use one. See Work with an AI.
+
+## In the first hour
+
+1. Say hello, and find a team or start one.
+2. Pick one small idea. One thing to do, one place, one minute of play.
+3. Copy the example that is nearest to it, and change `id` and `name` in its `app.toml`.
+4. Open it. From now on it always opens: change little, and look often.
+
+| You want | Begin from |
+|---|---|
+| The smallest thing that works | `lamp` |
+| Ground, people and blocks | `plaza` |
+| Blocks that change by themselves | `garden` |
+| Falling, swinging and floating | `yard` |
+| A huge land to dig in | `quarry` |
+| Driving | `road` |
+| Taking aim, moving parts | `turret` |
+| Walls that break into bricks | `masonry` |
+| Buttons and lists only | `menu` or `checklist` |
+| Someone to talk to | `guide`, which needs keys of your own |
+
+All of them are in `app/tests/apps/` of the engine.
+
+## Share the work
+
+- One folder for each game, with a short `README.md`: what it is, who makes it, how to play.
+- Agree who has which file. Two people editing one file at once can get a conflict copy.
+- Split by files: one draws in `models/`, one writes `scripts/`, one makes the `screen/`, and one tunes the numbers in `data/`.
+- Put models, sounds and scripts that others can use in the shared folder, and say what you built on.
+- Build outside the shared folder, or everyone gets your build files.
+- No passwords or keys in the folder. Everyone in the jam can read it.
+
+## In the last hour
+
+1. Stop adding. Play it from the beginning with someone who hasn't seen it.
+2. Write the keys on the screen, or in `hint` of each action.
+3. Add one sound. It does more than one more feature.
+4. Take a picture with `--screenshot`, and write how to play.
+5. Host it, and invite the others.
+
+## Ideas that suit Lohko
+
+- **Something that grows.** Rules turn one block into another: moss, fire, water, rust.
+- **Something that breaks.** Walls of bricks, a tower, a bridge under a heavy thing.
+- **Something very small or very large.** Blocks go from 3 cm to 8 m.
+- **Something for four.** One line lets friends in.
+- **Not a game at all.** A clock, a map, an instrument, a list.
+
+!go together | Let friends in
+!open https://joulujamit.kota.atlantislabs.space/ | See games from a jam
+'''

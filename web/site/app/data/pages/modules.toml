@@ -1,0 +1,108 @@
+title = "Modules"
+lead = "Heavy parts of the engine that an app asks for by name: land, cars, voices, speech and language models."
+text = '''
+Name a module in `modules` of `app.toml`, and its properties and calls are there. The last three also need a reason in `[asks]`, and the person's yes.
+
+| Module | What it adds |
+|---|---|
+| `terrain` | A land of 4,194 km a side, made from a number |
+| `cars` | Tyres that slip, springs, engine and gears |
+| `voice` | People hear each other from where they stand |
+| `speech` | Says things aloud, and writes down what people say |
+| `mind` | Asks a language model |
+
+## Land
+
+```toml nodes/app.toml
+[cells]
+size = 0.5                       # 0.125, 0.25, 0.5 or 1
+
+[terrain]
+seed = 6
+trees = 0
+bushes = 0.5
+```
+
+- The land follows from its seed, and the sea is at height 0. Each machine makes the same land.
+- A save has only what people have changed about it.
+- `me.dig`, `me.fill`, `me.paint` and `me.put` work on it, things fall and roll on it, and `space.ray` meets it.
+- `terrain.at` is the place of the land at the node, as two numbers in metres.
+- `sand`, `stone`, `dirt` and its other materials need no file.
+
+The other settings are `hills`, `mountains`, `rivers`, `trees`, `bushes`, `overhangs`, `size`, `shift`, `height`, `land`, `temperature`, `moisture`, `volcanoes`, `volcano_height`, `volcano_size`, `river_size`, `dunes`, `red_rock`, `red_rock_size`, `swamps`, `swamp_size`, `tree_size`, `bush_size`, `grass` and `grass_size`. They can't change while the app runs.
+
+> An app opens with all of these set, but only hills, trees and bushes have been checked for what they do to the land.
+
+## Cars
+
+A body with `car.name` drives as `data/cars/NAME.toml` says. The node is on the ground, in the middle between the axles.
+
+```toml nodes/car.toml
+[model]
+name = "coupe"
+
+[body]
+kind = "moving"
+
+[car]
+name = "coupe"
+wheels = ["front-left", "front-right", "rear-left", "rear-right"]
+```
+
+| You set | What it is |
+|---|---|
+| `car.throttle, car.brake, car.clutch` | The pedals |
+| `car.steer` | The wheel |
+| `car.handbrake` | The handbrake |
+| `car.gear` | The gear that you want |
+
+| The car tells | What it is |
+|---|---|
+| `car.speed` | How fast it goes |
+| `car.revs, car.in_gear, car.stalled` | The engine and its gear |
+| `car.slip, car.skid` | How the tyres slide |
+| `car.on_ground` | Whether it stands on its wheels |
+
+## Voices
+
+People hear each other from the node of each, quieter with distance. A radio is `voice.flat` in a group with a narrow band.
+
+- A microphone is on only while its person has it on.
+- Everyone in the world's room gets every voice, and each listener's machine works out how loud it is. So distance keeps nothing secret.
+- Whoever hosts needs a LiveKit server, and an engine built with voices.
+
+## Speech
+
+```koto In a script
+export on_talk = |me, msg|
+  if speech.can_hear()
+    speech.hear msg.person
+
+export on_heard = |me, msg|
+  me.say 'You said: {msg.text}'
+```
+
+Speech is written down only while a script asks for it, and only of a person who has allowed it. Whoever runs the app needs a key for the service Soniox.
+
+## Language models
+
+```koto In a script
+export on_heard = |me, msg|
+  if mind.can_ask()
+    mind.ask msg.text, {about: 'You are a guide in a small harbour.', may: {point_to: 'Points at a place'}, keep: 'talk'}
+
+export on_answered = |me, msg|
+  if msg.text != ''
+    me.say msg.text
+
+export on_unanswered = |me, msg|
+  me.set 'words', 'I have no answer now.'
+```
+
+- `may` names the messages that the model can send back. Your script checks them, as they come from outside.
+- Answers take seconds, and the app goes on meanwhile. After 30 seconds without one, the script is told.
+- What a model says is only text. It does nothing until a script does it.
+- An app must also work without it, as nobody has to allow it.
+
+> No app and no guest ever gets a key. The machine of whoever runs the app does the asking.
+'''

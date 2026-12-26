@@ -1,0 +1,5 @@
+# A live model. A script can't name one that needs its material, so each is a file.
+[view]
+model = "crate"
+material = "wood"
+accent = "amber"

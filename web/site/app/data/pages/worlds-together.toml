@@ -1,0 +1,47 @@
+title = "Worlds together"
+lead = "One machine runs the world, and the others follow it."
+icon = "messages"
+text = '''
+## Host and guests
+
+- One machine runs the actors: the **host**. It is a server without a picture, or the machine of someone who plays.
+- The others are **guests**. They get the files of the app and its whole tree when they come in, and then what has changed, 20 times a second.
+- A guest sends only what its people do: actions, sticks and text. It runs no scripts.
+- Windows and browsers can be in one world.
+
+## What an app must do
+
+Nothing, except `shared = true` in `app.toml`. A person is a person, near or far.
+
+| Setting | What it does |
+|---|---|
+| `shared = true` | People on other machines can come in |
+| `people = [1, 8]` | At least and at most so many |
+| `rests = true` | Time stands still while nobody is there. Otherwise the host keeps it going. |
+
+## Who may come in
+
+The host gives an invitation: an address with 20 letters by chance. Who has it can come in, so send it only to those you want there.
+
+## When the connection breaks
+
+- Who loses it has 10 seconds to come back as the same person. After that they have left, and the root gets `on_leave`.
+- If the host goes away, the world stops. It goes on from its last save when a host is there again.
+
+## Only for one person
+
+A node with `node.for` is sent only to that person: their menu, or their cards. Others can't find it in what they get.
+
+## How much it sends
+
+In a small world, one more person takes about 9 KB to come in, then about 3.5 KB a second. This was measured with one ball that bounces and one person who walks.
+
+## Not there yet
+
+- A guest's own person moves when the host has answered, so a slow connection can be felt.
+- Everyone gets the whole world, also what is far from them.
+- The window can only use `ws://`, which is not encrypted. Browsers can also use `wss://`.
+- Two people have played from two windows on one computer. Two computers and the internet have not been tried.
+
+!play plaza | Walk about in Plaza
+'''

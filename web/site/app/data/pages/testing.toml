@@ -1,0 +1,81 @@
+title = "Test and find faults"
+short = "Test and find faults"
+lead = "The engine checks your files before it starts. Then small scripts can play your app and check what happens."
+spirit = "hiillos"
+text = '''
+## Faults when opening
+
+All files are read and checked first. Every fault is told at once, with its file and line:
+
+- an unknown key, such as `body.fricton`
+- a model, sound, kind or action that isn't there
+- a number outside of what makes sense
+- a mistake in a script
+
+> One thing is not told yet: a misspelt name in a `[bind]` sum. It counts as 0, or as empty text.
+
+You can add checks of your own. If `on_check` gives a list with something in it, the app doesn't open:
+
+```koto In any script
+export on_check = |me, msg|
+  faults = []
+  for name, place in files.read 'data/places.toml'
+    if place.get('title') == null
+      faults.push '{name} has no title'
+  faults
+```
+
+## Faults while it runs
+
+A fault in a script takes back what its message did, and is written to the log with file and line. The app goes on. Write to the log yourself with `log 'something'`.
+
+## Open it without a picture
+
+`lohko-app` opens an app without a window. It is quick, and shows the tree as text. That is also the best way for an AI to look at your app.
+
+```sh In a terminal
+cargo run --release --locked -p lohko-app -- my-lamp --join 1 --press toggle
+cargo run --release --locked -p lohko-player -- my-lamp --screenshot lamp.png --after 3
+```
+
+## Tests
+
+Each exported function `test_…` in `tests/*.koto` gets a new app, and does what people would do.
+
+```koto tests/lamp.koto
+export test_the_key_lights_it = |app|
+  app.join 1
+  app.press 1, 'toggle'
+  lamp = app.root().find 'lamp'
+  assert_eq lamp.get('on'), true
+  assert_eq lamp.get('model.material'), 'on'
+
+export test_it_is_kept_in_a_save = |app|
+  app.join 1
+  app.press 1, 'toggle'
+  app.reopen()
+  assert_eq app.root().find('lamp').get('on'), true
+```
+
+```sh In a terminal
+cargo run --release --locked -p lohko-app -- my-lamp --test
+```
+
+| In a test | What it does |
+|---|---|
+| `app.join person` | Someone comes |
+| `app.leave person` | Someone goes |
+| `app.press person, action, far` | Presses and lets go. With `true`, `false` or a number, only that. |
+| `app.choose person, node` | Chooses a button of the 2D tree |
+| `app.write person, node, text` | Writes into a field |
+| `app.send node, what, values` | Sends a message. Gives null, or why it was refused. |
+| `app.step count` | Goes on so many steps of 1/60 s |
+| `app.wait seconds` | Goes on. Where nothing happens, it takes no time. |
+| `app.root()` | The tree, to look at |
+| `app.allow name, yes` | The person allows what `app.toml` asks for, or no longer |
+| `app.doc path, text` | A file of the person's own, only in memory. Without a text it reads it. |
+| `app.reopen()` | Saves, and opens the save |
+| `app.log()` | What was written to the log |
+
+Chance is the same in every run, so a test that passes keeps passing.
+'''

@@ -115,23 +115,28 @@ impl Octree {
     }
 
     /// Goes down into the node as long as one of its children holds the cell.
-    fn narrow(&mut self, w: &mut Window) {
+    /// None as for [`Self::window`].
+    fn narrow(&mut self, w: &mut Window) -> Option<()> {
         while let Some(octant) = w.octant()
             && !matches!(
                 self.node(w.link),
                 Node::Empty | Node::Solid(_) | Node::Remote { .. }
             )
         {
-            let child = self.split(w.link)[octant];
-            w.enter(octant, child);
+            let children = match self.node(w.link) {
+                Node::Placed(_) => self.placed_parts(w.link)?,
+                _ => self.split(w.link),
+            };
+            w.enter(octant, children[octant]);
         }
+        Some(())
     }
 
     fn show(&mut self, mut w: Window) -> Option<Link> {
         if w.apart() {
             return Some(Link::EMPTY);
         }
-        self.narrow(&mut w);
+        self.narrow(&mut w)?;
         match self.node(w.link) {
             Node::Empty => return Some(Link::EMPTY),
             Node::Solid(_) if w.covers() => return Some(w.link),
@@ -160,6 +165,11 @@ impl Octree {
 
     /// The parts of a placed or remote node.
     pub(crate) fn split_placed(&mut self, link: Link) -> [Link; 8] {
+        self.placed_parts(link)
+            .expect("load what is stored elsewhere before going 31 levels into it")
+    }
+
+    fn placed_parts(&mut self, link: Link) -> Option<[Link; 8]> {
         let id = link.index();
         let stored = match self.opened.get(&id) {
             Some(children) => *children,
@@ -174,10 +184,10 @@ impl Octree {
                         cell: 0,
                     },
                 };
-                let children = std::array::from_fn(|i| {
-                    self.show(window.part(i))
-                        .expect("load what is stored elsewhere before going 31 levels into it")
-                });
+                let mut children = [Link::EMPTY; 8];
+                for (i, child) in children.iter_mut().enumerate() {
+                    *child = self.show(window.part(i))?;
+                }
                 self.opened.insert(id, children);
                 children
             }
@@ -187,7 +197,7 @@ impl Octree {
         for (from, child) in stored.into_iter().enumerate() {
             children[turn.octant(from as u8) as usize] = self.turned(child, turn);
         }
-        children
+        Some(children)
     }
 
     /// The node with placed nodes worked out, down to `levels` below it.
@@ -302,7 +312,7 @@ impl Octree {
             return self.show(w);
         }
         if let Paste::Add { detail } = how {
-            self.narrow(&mut w);
+            self.narrow(&mut w)?;
             match self.node(w.link) {
                 Node::Empty => return Some(old),
                 Node::Solid(_) if w.covers() => return Some(w.link),

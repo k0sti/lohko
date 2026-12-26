@@ -1,0 +1,11 @@
+[down]
+hint = "Down a page"
+keys = ["PageDown"]
+
+[up]
+hint = "Up a page"
+keys = ["PageUp"]
+
+[top]
+hint = "To the top"
+keys = ["Home"]

@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// Of what the two say to each other.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -39,6 +39,10 @@ const QUIET: f64 = 300.0;
 const JUMP: f64 = 10.0;
 /// Bytes. Smaller ones are not packed.
 const SMALL: usize = 256;
+/// Larger messages to a guest go in parts, so that it hears something also on a slow line.
+const PART: usize = 256 << 10;
+/// What a part begins with: more follow, or it is the last one.
+const PARTS: [u8; 2] = [2, 3];
 const MOST_BYTES: usize = 256 << 20;
 const MOST_DEVICES: usize = 16;
 const MOST_LINKS: usize = 256;
@@ -139,6 +143,17 @@ fn unpack<T: DeserializeOwned>(bytes: &[u8], most: usize) -> Result<T, String> {
         _ => miniz_oxide::inflate::decompress_to_vec_with_limit(rest, most).map_err(|_| odd())?,
     };
     postcard::from_bytes(&plain).map_err(|_| odd())
+}
+
+/// What was packed, in parts if it is large.
+fn parts(bytes: Arc<[u8]>) -> Vec<Arc<[u8]>> {
+    if bytes.len() <= PART {
+        return vec![bytes];
+    }
+    let all = bytes.chunks(PART);
+    let last = all.len() - 1;
+    let part = |(n, part): (usize, &[u8])| [&[PARTS[usize::from(n == last)]], part].concat().into();
+    all.enumerate().map(part).collect()
 }
 
 /// FNV-1a.
@@ -251,6 +266,8 @@ struct Link {
     devices: BTreeMap<u32, i64>,
     /// The nodes that it knows, if some are not for all.
     seen: BTreeSet<Id>,
+    /// The people that `seen` was worked out for.
+    known: BTreeSet<i64>,
     told: Option<Vec<(u32, i64)>>,
     rumbles: Vec<(i64, [f64; 2], f64)>,
     /// Whom it was asked to listen to, and for what.
@@ -329,6 +346,7 @@ impl Host {
             seats: None,
             devices: BTreeMap::new(),
             seen: BTreeSet::new(),
+            known: BTreeSet::new(),
             told: None,
             rumbles: Vec::new(),
             listens: BTreeMap::new(),
@@ -631,7 +649,7 @@ impl Host {
             }
         }
         if !self.private {
-            fill(&mut common, world, &news, &|_| Know::Same);
+            fill(&mut common, world, &news, &news.seen, &|_| Know::Same);
             let bytes = pack(&ToGuest::Packet(common));
             let mut again: Option<Packet> = None;
             for (number, link) in &mut self.links {
@@ -663,6 +681,16 @@ impl Host {
         for (number, link) in &mut self.links {
             let Some(seats) = &link.seats else { continue };
             let is_mine = |p| seats.people().any(|q| q == p);
+            let now: BTreeSet<i64> = seats.people().collect();
+            let mut shown = news.seen.clone();
+            if link.known != now {
+                // Others are at that machine now, and other nodes are for them.
+                let ids = world.tree.ids();
+                let own = ids.filter(|id| world.tree.get(*id, "node.for").is_some());
+                shown.extend(own.flat_map(|id| below(world, id)));
+                link.known = now;
+            }
+            let heard = |shot: &&Shot| shot.whose.iter().all(|p| is_mine(*p));
             let seen = &link.seen;
             let know = |id| match (
                 seen.contains(&id),
@@ -677,12 +705,12 @@ impl Host {
                 now: common.now,
                 next: common.next,
                 levels: common.levels.clone(),
-                shots: common.shots.clone(),
+                shots: common.shots.iter().filter(heard).cloned().collect(),
                 focus: common.focus.clone(),
                 rumbles: std::mem::take(&mut link.rumbles),
                 ..Packet::default()
             };
-            fill(&mut packet, world, &news, &know);
+            fill(&mut packet, world, &news, &shown, &know);
             let told = people(link);
             if link.told.as_ref() != Some(&told) {
                 packet.people = Some(told.clone());
@@ -713,7 +741,9 @@ impl Host {
 
     /// Bytes for connections, in the order that they must be sent in.
     pub fn take_out(&mut self) -> Vec<(u32, Arc<[u8]>)> {
-        std::mem::take(&mut self.out)
+        let all = std::mem::take(&mut self.out).into_iter();
+        let each = |(link, bytes)| parts(bytes).into_iter().map(move |part| (link, part));
+        all.flat_map(each).collect()
     }
 
     /// Connections to close.
@@ -748,14 +778,22 @@ fn blocks_of(world: &World, id: Id) -> Option<Cells> {
     Some(all)
 }
 
-fn fill(packet: &mut Packet, world: &World, news: &News, know: &dyn Fn(Id) -> Know) {
+/// `shown` are those that a guest may see now and did not, or the other way round.
+fn fill(
+    packet: &mut Packet,
+    world: &World,
+    news: &News,
+    shown: &BTreeSet<Id>,
+    know: &dyn Fn(Id) -> Know,
+) {
     let tree = &world.tree;
     let made = |id: &Id| {
         let new = know(*id) == Know::New;
         new || (news.made.contains(id) && tree.has(*id) && know(*id) == Know::Same)
     };
-    let others = news.seen.iter().filter(|id| !news.when.contains_key(id));
-    for id in news.hung.values().chain(others) {
+    let others = shown.iter().filter(|id| !news.when.contains_key(id));
+    let others: Vec<&Id> = others.filter(|id| know(**id) == Know::New).collect();
+    for id in news.hung.values().chain(others.iter().copied()) {
         if !tree.has(*id) || matches!(know(*id), Know::Gone | Know::Nothing) {
             continue;
         }
@@ -768,7 +806,15 @@ fn fill(packet: &mut Packet, world: &World, news: &News, know: &dyn Fn(Id) -> Kn
         }
         packet.hung.push((*id, tree.up(*id)));
     }
-    let gone = news.gone.iter().chain(&news.seen);
+    // Those have not moved, and are not the last there: what comes after them is hung again.
+    let above: BTreeSet<Id> = others.iter().filter_map(|id| tree.up(**id)).collect();
+    for up in above {
+        let new = |id: &&Id| others.binary_search(id).is_err();
+        let after = tree.down(up).iter().skip_while(new);
+        let after = after.filter(|id| matches!(know(**id), Know::Same | Know::New));
+        packet.hung.extend(after.map(|id| (*id, Some(up))));
+    }
+    let gone = news.gone.iter().chain(shown);
     let gone = gone.filter(|id| !tree.has(**id) || know(**id) == Know::Gone);
     packet.gone = gone.copied().collect();
     let knows = |id: &Id| tree.has(*id) && !made(id) && know(*id) == Know::Same;
@@ -821,9 +867,11 @@ fn whole(world: &World, link: &mut Link, private: bool) -> Packet {
         .into_iter()
         .filter(|id| !private || is_for(world, *id, &is_mine))
         .collect();
+    let people = seats.people().collect();
     if private {
         link.seen = all.iter().copied().collect();
     }
+    link.known = people;
     let there: BTreeSet<Id> = all.iter().copied().collect();
     let has = |id: &Id| there.contains(id);
     let blocks = all
@@ -875,6 +923,8 @@ pub struct Guest {
     people: BTreeMap<u32, i64>,
     feels: Vec<(u32, String, f64)>,
     out: Vec<Arc<[u8]>>,
+    /// Of a large message that is still coming.
+    parts: Vec<u8>,
     /// Steps since the last packet.
     since: f64,
     news: bool,
@@ -898,6 +948,7 @@ impl Guest {
             people: BTreeMap::new(),
             feels: Vec::new(),
             out: Vec::new(),
+            parts: Vec::new(),
             since: 0.0,
             news: false,
             errands: Vec::new(),
@@ -918,6 +969,7 @@ impl Guest {
         self.lost();
         self.ready = false;
         self.out.clear();
+        self.parts.clear();
         self.feels.clear();
         self.say(&ToHost::Hello {
             version: VERSION,
@@ -934,6 +986,21 @@ impl Guest {
 
     /// What the host says. After an error, there is no point in trying again.
     pub fn hear(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let whole;
+        let bytes = match bytes.split_first() {
+            Some((how, part)) if PARTS.contains(how) => {
+                if self.parts.len() + part.len() > MOST_BYTES {
+                    return Err("the host has sent too much at once".into());
+                }
+                self.parts.extend_from_slice(part);
+                if *how == PARTS[0] {
+                    return Ok(());
+                }
+                whole = std::mem::take(&mut self.parts);
+                &whole
+            }
+            _ => bytes,
+        };
         match unpack(bytes, MOST_BYTES)? {
             ToGuest::No(why) => return Err(why),
             ToGuest::Files(own, kits) => {
@@ -1159,6 +1226,10 @@ impl App {
             }
             for (id, kind) in packet.made {
                 world.tree.put(id, &kind);
+            }
+            // Some may change places, and must not be below each other on the way.
+            for (id, _) in &packet.hung {
+                world.tree.unhook(*id);
             }
             for (id, up) in packet.hung {
                 if !world.tree.hang_last(id, up) {

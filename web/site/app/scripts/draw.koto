@@ -1,0 +1,138 @@
+# Draws a page into a node, from the pieces that `read` has made. `wide` is how wide its column is.
+
+from read import plain
+
+words = |to, text, values|
+  own = {'text.text': text}
+  for name, value in values
+    own.insert 'text.{name}', value
+  to.make 'words', own
+
+export text = |to, what, size_of, colour| words to, what, {size: size_of, colour: colour}
+export heading = |to, what, size_of| words to, what, {size: size_of, font: 'heading', colour: 'shell'}
+export space = |to, high| to.make 'group', {'box.size': (1, high)}
+export picture = |to, file, wide, high| to.make 'group', {'picture.file': file, 'box.size': (wide, high)}
+
+# A button to a page.
+export go = |to, page, label, colour|
+  link = to.make 'link', {to: page, 'box.colour': colour}
+  words link, label, {size: 16, font: 'strong', colour: if colour == 'shell' then 'pond' else 'shell'}
+  link
+
+export act = |to, what, value, label, colour|
+  button = to.make 'act', {what: what, value: value, 'box.colour': colour}
+  words button, label, {size: 16, font: 'strong', colour: if colour == 'shell' then 'pond' else 'shell'}
+  button
+
+# A button in a column that is only as wide as its words.
+export alone = |button| button.set 'box.at', 'top-left'
+
+# A large one: an icon, a title and what one finds there.
+export big = |to, page, icon, title, about, wide|
+  card = to.make 'big', {to: page, 'box.size': (wide, 0)}
+  if icon != null
+    picture card, icon, 52, 52
+  side = card.make 'group', {'box.size': (wide - 36 - (if icon != null then 68 else 0), 0), 'box.gap': 3}
+  words side, title, {size: 21, font: 'strong'}
+  words side, about, {size: 15, colour: 'metal'}
+  card
+
+# As many in a row as fit, each at least so wide.
+export grid = |to, list, wide, least, gap, one|
+  count = (((wide + gap) / (least + gap)).floor()).max(1).min(size list)
+  each = (wide - gap * (count - 1)) / count
+  row = null
+  for i, item in list.enumerate()
+    if i % count == 0
+      row = to.make 'row', {'box.gap': gap}
+    one row, item, each
+
+is_code = |text| text.starts_with('`') and text.ends_with('`')
+
+table = |to, piece, wide|
+  columns = size piece.rows[0]
+  narrow = wide < 560
+  # The first column of names is narrow, unless it has long calls. The rest share what is left.
+  longest = 0
+  for row in piece.rows
+    longest = longest.max(size row[0])
+  first = if columns == 1 then wide - 28 else (longest * (if is_code(piece.rows[(size piece.rows) - 1][0]) then 8.4 else 8.2) + 6).clamp(70, wide * 0.4)
+  rest = if columns == 1 then 0 else (wide - 28 - first) / (columns - 1) - 16
+  box = to.make 'group', {'box.gap': 2}
+  for i, row in piece.rows.enumerate()
+    head = piece.head and i == 0
+    if head and row.all(|c| c == '')
+      continue
+    look =
+      'box.form': if narrow and not head then 'column' else 'row'
+      'box.gap': if narrow then 4 else 16
+      'box.pad': if head then 8 else 12
+      'box.colour': if head then 'dark' else 'bank'
+    line = box.make 'group', look
+    if narrow and head
+      line.remove()
+      continue
+    for j, cell in row.enumerate()
+      if narrow and cell == ''
+        continue
+      wide_of = if narrow then wide - 24 else (if j == 0 then first else rest)
+      place = line.make 'group', {'box.size': (wide_of, 0), 'box.at': 'top'}
+      look = {size: 15, colour: 'leaf'}
+      if head
+        look.colour = 'metal'
+      else if j == 0
+        look.colour = 'shell'
+      if head or j == 0
+        look.font = 'strong'
+      if is_code cell
+        look.font = 'code'
+        look.size = 14
+        look.colour = if j == 0 then 'on' else 'leaf'
+      words place, plain(cell), look
+
+export piece = |to, it, wide|
+  match it.kind
+    'h2' then
+      space to, 14
+      heading to, it.text, 29
+    'h3' then
+      space to, 4
+      words to, it.text, {size: 20, font: 'strong'}
+    'text' then words to, it.text, {size: 17, colour: 'leaf'}
+    'item' then
+      row = to.make 'row', {'box.gap': 10}
+      mark = words row, it.mark, {size: 17, colour: 'moss', font: 'strong'}
+      mark.set 'box.at', 'top'
+      words row, it.text, {size: 17, colour: 'leaf'}
+    'note' then
+      row = to.make 'group', {'box.form': 'row', 'box.colour': 'panel', 'box.pad': 14, 'box.gap': 14}
+      row.make 'group', {'box.size': (4, 28), 'box.colour': 'heat'}
+      words row, it.text, {size: 16}
+    'code' then
+      box = to.make 'code', {own: it.text}
+      head = box.find 'head'
+      name = words head, (if it.label == '' then 'In a terminal or a file' else it.label), {size: 14, colour: 'metal', font: 'strong'}
+      name.set 'box.size', (wide - 28 - 90, 0)
+      act head, 'copy', it.text, 'Copy', 'panel'
+      box.find('text').set 'text.text', it.text
+    'table' then table to, it, wide
+    'go' then alone go(to, it.value, it.label, 'spruce')
+    'open' then alone act(to, 'open', it.value, it.label, 'spruce')
+    'play' then alone act(to, 'play', it.value, it.label, 'spruce')
+    'art' then
+      sizes = it.label.split('x').each(|n| n.to_number()).to_list()
+      picture to, it.value, wide, wide * sizes[1] / sizes[0]
+    'views' then
+      models = it.value.split(', ').to_list()
+      grid to, models, wide, 150, 12, |row, model, each|
+        parts = model.split(' ').to_list()
+        card = row.make 'card', {'box.size': (each, 0), 'box.gap': 6}
+        card.make 'live-{parts[0]}', {'box.size': (each - 36, each - 36)}
+        words card, parts[1], {size: 15, colour: 'metal'}
+    'colours' then
+      grid to, it.value.split(', ').to_list(), wide, 150, 12, |row, colour, each|
+        parts = colour.split(' ').to_list()
+        card = row.make 'card', {'box.size': (each, 0), 'box.gap': 6, 'box.pad': 10}
+        card.make 'group', {'box.size': (each - 20, 56), 'box.colour': parts[0]}
+        words card, parts[1..].intersperse(' ').to_string(), {size: 15, font: 'strong'}
+        words card, parts[0], {size: 13, font: 'code', colour: 'metal'}

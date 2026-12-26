@@ -60,6 +60,16 @@ pub(crate) struct Style {
     /// The form and colour of each.
     pub(crate) badges: BTreeMap<String, (String, [u8; 3])>,
     pub pictures: BTreeMap<String, Arc<Pixels>>,
+    /// The files with fonts, and which of them has each name.
+    pub letters: BTreeMap<String, Arc<[u8]>>,
+    pub fonts: BTreeMap<String, String>,
+}
+
+/// Is it a font that can be drawn with?
+pub(crate) fn font(bytes: &[u8]) -> Result<(), String> {
+    let read = ab_glyph::FontRef::try_from_slice(bytes);
+    read.map(|_| ())
+        .map_err(|_| "can't be read as a TrueType font".to_owned())
 }
 
 /// Those of the approved style.
@@ -96,6 +106,8 @@ impl Default for Style {
             colours: colours.into(),
             badges: badges.into(),
             pictures: BTreeMap::new(),
+            letters: BTreeMap::new(),
+            fonts: BTreeMap::new(),
         }
     }
 }
@@ -123,6 +135,13 @@ impl Style {
                 ));
             };
             self.badges.insert(name.clone(), (form.to_owned(), colour));
+        }
+        // `text` is for all that names no other.
+        for (name, file) in json["fonts"].as_object().into_iter().flatten() {
+            let file = file.as_str().filter(|f| self.letters.contains_key(*f));
+            let odd = || format!("`fonts.{name}` is a file in screen/, as `letters.ttf`");
+            self.fonts
+                .insert(name.clone(), file.ok_or_else(odd)?.to_owned());
         }
         Ok(())
     }
@@ -152,6 +171,9 @@ impl Style {
                     names.join(", ")
                 ))
             }
+            "text.font" if text != "text" && !self.fonts.contains_key(text) => Err(format!(
+                "`{name}`: there is no font `{text}` in screen/style.json"
+            )),
             "picture.badge" if self.badge(text).is_none() => {
                 Err(format!("`{name}`: there is no category `{text}`"))
             }

@@ -5,7 +5,7 @@ in TOML, scripts in Koto, models and sounds. You need no Rust for that, only a b
 an AI, read this page first, then the examples in `app/tests/apps/`, and *Apps* in `README.md`.
 
 You have the source from the space *ATOM engine* in Kota (read-only; no account elsewhere needed), or
-from the private repository `k0sti/atom` on GitHub, branch `jam`. Both are the same.
+from the repository `k0sti/lohko` on GitHub.
 
 ## Build
 

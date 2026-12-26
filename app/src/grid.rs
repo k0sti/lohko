@@ -278,7 +278,37 @@ impl Grid {
             }
         }
         let half = 1i32 << (self.level - 1);
+        if let Cell::One(_) = self.root {
+            // The root itself is no cell: its corner is in the middle of one of its size.
+            for i in 0..8 {
+                let at = (octant([-half; 3], self.level - 1, i), self.level - 1);
+                go(&self.root, at, (low, high), level, f);
+            }
+            return;
+        }
         go(&self.root, ([-half; 3], self.level), (low, high), level, f);
+    }
+
+    /// Does this hold for all numbers in a cell?
+    pub fn all(&self, at: Corner, level: u8, is: &dyn Fn(u16) -> bool) -> bool {
+        type Bounds = (Corner, Corner);
+        fn go(cell: &Cell, (at, here): (Corner, u8), to: Bounds, is: &dyn Fn(u16) -> bool) -> bool {
+            let size = 1i32 << here;
+            let ((low, high), octants) = (to, 0..8);
+            if (0..3).any(|a| at[a] >= high[a] || at[a] + size <= low[a]) {
+                return true;
+            }
+            match cell {
+                Cell::One(n) => is(*n),
+                Cell::Many(cells) => octants
+                    .into_iter()
+                    .all(|i| go(&cells[i], (octant(at, here - 1, i), here - 1), to, is)),
+            }
+        }
+        let half = 1i32 << (self.level - 1);
+        let to = (at, at.map(|v| v + (1 << level)));
+        let outside = (0..3).any(|a| at[a] < -half || to.1[a] > half);
+        (!outside || is(EMPTY)) && go(&self.root, ([-half; 3], self.level), to, is)
     }
 
     /// Gives each cell that has another number than in an older grid, with the new one, as large as

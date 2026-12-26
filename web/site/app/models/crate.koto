@@ -1,0 +1,4 @@
+export make = |m|
+  m.bevel (0, 0, 0), (16, 16, 16), 1, m.material
+  m.box (0, 6, 0), (17, 4, 17), 'steel'
+  m.box (0, 6, 8), (4, 4, 2), m.accent

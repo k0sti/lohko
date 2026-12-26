@@ -298,6 +298,16 @@ impl Tree {
         }
     }
 
+    /// Takes a node off the one above it, until it is hung again.
+    pub(crate) fn unhook(&mut self, id: Id) {
+        if let Some(spot) = self.spot(id) {
+            self.unhang(spot);
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.up = None;
+            }
+        }
+    }
+
     /// False if that can't be.
     pub(crate) fn hang_last(&mut self, id: Id, up: Option<Id>) -> bool {
         let Some(up) = up else {

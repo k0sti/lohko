@@ -1,0 +1,47 @@
+# Opens every page as people do, by the list at the side, and in a small window too.
+check = |yes, why| if not yes then throw why
+
+go = |app, id|
+  link = app.root().find('side').down().find |n| n.get('to') == id
+  why = app.send app.root(), 'go', {node: link}
+  check why == null, '{id}: {why}'
+  assert_eq app.root().get('page'), id
+
+pages = |app|
+  links = app.root().find('side').down().keep |n| n.get('to') != null
+  links.each(|n| n.get 'to').to_list()
+
+# The page around the app tells its size.
+size_is = |app, page, wide, tall|
+  why = app.send app.root(), 'read', {path: 'Page/now', text: '{page}\n{wide}\n{tall}', version: '1'}
+  check why == null, '{page} at {wide}: {why}'
+
+export test_every_page_opens = |app|
+  app.join 1
+  size_is app, 'world', 1280, 800
+  all = pages app
+  check (size all) > 15, 'only {size all} pages'
+  for id in all
+    go app, id
+    check (size app.root().find('column').down()) > 5, '{id} is empty'
+
+export test_every_page_opens_in_a_small_window = |app|
+  app.join 1
+  size_is app, 'world', 1280, 800
+  for id in pages app
+    size_is app, id, 390, 800
+  size_is app, 'home', 390, 800
+
+export test_an_unknown_page_is_the_front_page = |app|
+  app.join 1
+  size_is app, 'not-there', 1280, 800
+  assert_eq app.root().get('page'), 'home'
+
+export test_the_search_finds_what_is_in_a_page = |app|
+  app.join 1
+  size_is app, 'world', 1280, 800
+  app.write 1, app.root().find('search'), 'octree eight'
+  app.wait 0.1
+  assert_eq app.root().get('page'), 'search'
+  found = app.root().find('column').down().find |n| n.get('to') == 'octree'
+  check found != null, 'the page about it'

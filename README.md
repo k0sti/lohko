@@ -105,7 +105,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - Nodes in `screen/*.toml` are the 2D tree: boxes, texts, pictures, live models, bars, buttons,
   fields and lists. `app/src/flat.rs` says where everything is, `app/src/screen.rs` has the focus
   and the fields for gamepad, keys, mouse and touch, and `app/src/acts.rs` makes messages of what
-  people do. `screen/style.json` changes the colours. An app without models is only this.
+  people do. `screen/style.json` changes the colours, and names the app's own
+  fonts (`"fonts": {"text": "letters.ttf"}`), which `text.font` picks. An app without models is only this.
 - A node with `camera` is what someone sees the world through, `input.person` or `camera.of` says
   who. People at one screen share it. `camera.fine` and `camera.voxels` say up to how many metres
   blocks have all details and voxels. `app/src/cameras.rs` picks them, and `space.ray` and
@@ -184,6 +185,12 @@ gives it the files, and `just build-space` collects what is needed.
 space has. The server tells the app's files and those of its kits at `/_lohko/files?at=FOLDER`, and
 what a person did is kept in their browser. `just build-page` collects it in `dist/page`, and `just
 test-page` tests it against a server that does as Kota, `web/page.test.ts`.
+
+The pages of lohko.app are an app too, `web/site/app`, with a text for each page in `data/pages/`.
+`just site` shows them, and `just build-site` collects them for a web server in `dist/site`, with
+each page also as plain text at its own address. `web/site/page.js` gives the app its address, the
+size of the window and the clipboard. `just test-site` tests them. `just deploy-site` builds them
+and puts them on lohko.app.
 
 An app brings its own tests in `tests/*.koto`, and `just open FOLDER --test` plays them. Real apps
 and the kits that they share are in the space ATOM, in `Apps/`: home ship is one of them, and it
@@ -536,3 +543,10 @@ terrain has measured 80% slower then.
 - A cell has one surface direction. Where a sharp edge crosses cells at an angle,
   such as on the pyramid in `shapes`, it shows small bumps the size of a cell.
 - The wasm-bindgen version in `demo/Cargo.toml` must equal the installed CLI.
+
+## Licence
+
+Lohko is under the MIT licence or the Apache License 2.0, whichever you choose: see `LICENSE-MIT` and
+`LICENSE-APACHE`. So are the copies from Holodeck in `vendor/`. What others made keeps its own: the
+runtime of Koto in `vendor/koto_runtime` is MIT, and the fonts in `web/site/app/screen/fonts` are under
+the Open Font License, with its texts beside them.

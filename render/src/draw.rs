@@ -659,7 +659,8 @@ impl Renderer {
     pub fn set_sky(&mut self, sky: Sky) {
         let layers = Shadows::layers(&sky);
         self.sky = sky;
-        if self.layers == layers {
+        // Pictures in a picture have another sky in each frame, and those that are too many don't matter.
+        if layers <= self.layers {
             return;
         }
         self.layers = layers;
@@ -668,9 +669,7 @@ impl Renderer {
             if let Some(old) = self.shadows.take() {
                 old.free(&self.gl);
             }
-            if layers > 0 {
-                self.shadows = Shadows::new(&self.gl, layers).ok();
-            }
+            self.shadows = Shadows::new(&self.gl, layers).ok();
         }
     }
 

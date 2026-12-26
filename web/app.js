@@ -9,7 +9,11 @@ const make = (tag, text = "", ...inner) => {
   return element;
 };
 const STEP = 1000 / 60;
-const inside = parent !== window && location.hash === "#inside";
+// The page around may bring the engine too: a frame without an origin has no cache to find it in.
+const given = parent !== window && location.hash === "#inside-given";
+const inside = given || (parent !== window && location.hash === "#inside");
+let bring;
+const brought = given && new Promise((done) => { bring = done; });
 const LINES = 200;
 // A page that is only for one world, whose link holds an invitation. It shows no more than that.
 const visit = new URLSearchParams(location.hash.slice(1)).get("visit");
@@ -25,7 +29,7 @@ export const onsave = (then) => { saving = then; };
 let module, WebApp, made = 0;
 async function engine() {
   module = await import(`./pkg/lohko_app.js?${made++}`);
-  await module.default({ module_or_path: new URL("./pkg/lohko_app_bg.wasm", import.meta.url) });
+  await module.default({ module_or_path: given ? await brought : new URL("./pkg/lohko_app_bg.wasm", import.meta.url) });
   WebApp = module.WebApp;
   try {
     picture = new module.WebPicture($("picture"));
@@ -50,7 +54,7 @@ async function folders(files) {
     if (own && /\.(toml|json|koto)$/.test(path)) {
       // More than the engine takes is enough for it to say so.
       own.texts[path.slice(own.path.length + 1)] = await file.slice(0, 1 << 17).text();
-    } else if (own && /\.(ogg|wav|png)$/.test(path)) {
+    } else if (own && /\.(ogg|wav|png|ttf)$/.test(path)) {
       own.sounds.push([path.slice(own.path.length + 1), file]);
     }
   }
@@ -813,6 +817,7 @@ function framed(booted) {
   addEventListener("message", async ({ source, data, ports: [port] }) => {
     if (source !== parent || data?.t !== "lohko" || around) return;
     around = port;
+    if (given) bring(WebAssembly.compile(data.wasm));
     await booted;
     port.onmessage = async ({ data }) => {
       if (data.t === "open") {

@@ -1,0 +1,74 @@
+title = "Build the engine"
+short = "Build the engine"
+lead = "A window, faster worlds, tests and hosting. The first build takes some minutes and about 2 GB."
+text = '''
+The source is on GitHub. To only try something, you need none of this: open your folder in the browser.
+
+!open https://github.com/k0sti/lohko | Lohko on GitHub
+
+!open app.html | Open a folder in the browser
+
+## 1. What you need
+
+- Rust 1.90 or newer, from rustup.rs
+- A graphics card with OpenGL 3.3
+- Git, and the internet for the first build
+
+| System | Also |
+|---|---|
+| **Linux** | A C linker: `sudo apt install build-essential`, or your system's `gcc` |
+| **Mac** | `xcode-select --install`. Nobody has tried a Mac yet. |
+| **Windows** | The C++ Build Tools of Visual Studio, which the Rust installer offers. Nobody has tried Windows yet. |
+
+## 2. Keep build files out of shared folders
+
+If the source is in a folder that is synced to others, gigabytes of build files would go to everybody. Set this in each terminal:
+
+```sh Linux and Mac
+export CARGO_TARGET_DIR="$HOME/lohko-target"
+```
+
+```powershell Windows, PowerShell
+$env:CARGO_TARGET_DIR="$HOME/lohko-target"
+```
+
+## 3. Build and open an example
+
+```sh In a terminal
+git clone https://github.com/k0sti/lohko
+cd lohko
+cargo run --release --locked -p lohko-player -- app/tests/apps/plaza
+```
+
+Always build with `--release`, and never run `cargo update`.
+
+## In the window
+
+| Key | What it does |
+|---|---|
+| Drag | Look around |
+| Wheel | Come closer |
+| `F11` | Fill the screen |
+| `F10` | Sound off or on |
+| `F9` | Microphone on or off, in apps with voices |
+| `Esc` | Quit |
+
+The keys of the app itself are written in the terminal. When you have changed a file, open the app again.
+
+## The commands
+
+| Command | What it does |
+|---|---|
+| `lohko-player -- FOLDER` | Opens an app in a window |
+| `lohko-player -- FOLDER --host 0.0.0.0:7777` | The same, and lets others in |
+| `lohko-player -- --join INVITATION --name Anna` | Goes to someone's world |
+| `lohko-player -- FOLDER --screenshot a.png --after 3` | Saves a picture after 3 seconds |
+| `lohko-app -- FOLDER --join 1 --press toggle` | Opens it without a picture, and writes the tree |
+| `lohko-app -- FOLDER --test` | Plays the tests of the app |
+
+Write `cargo run --release --locked -p` before each.
+
+## The page for apps
+
+With `just`, Bun, the target `wasm32-unknown-unknown` and `wasm-bindgen-cli` 0.2.130 you can also serve the browser version yourself: `just web-app`. For this, unset `CARGO_TARGET_DIR`.
+'''

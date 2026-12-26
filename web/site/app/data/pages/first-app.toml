@@ -1,0 +1,103 @@
+title = "Your first app"
+short = "Your first app"
+lead = "A lamp that goes on and off with a key. Six small files show how all of Lohko fits together."
+spirit = "vesi"
+text = '''
+Make a folder `my-lamp`, and in it the files below. Each name with a slash is a file in a folder, so `nodes/app.toml` is the file `app.toml` in the folder `nodes`.
+
+## 1. Say what it is
+
+```toml app.toml
+api = 1
+id = "my-lamp"
+name = "My lamp"
+version = "1"
+```
+
+- `api` is the version of the interface. It is 1.
+- `id` names your app for the engine and for saves, so never change it later. Use small letters, digits and hyphens.
+- `name` is what people see.
+
+## 2. Make the nodes
+
+Everything in an app is a node in a tree. The file `nodes/app.toml` is the top of the tree. Below it are two children: a lamp, and an eye that looks at it.
+
+```toml nodes/app.toml
+[child.lamp]
+model.name = "lamp"
+model.material = "off"
+script.file = "scripts/lamp.koto"
+input.person = 1                 # it hears the keys of the first person
+
+[child.lamp.properties]
+on = false                       # a property of your own
+
+[child.eye]
+node.place = [0, 0.5, 1.6]       # metres: right, up, and back
+camera.fov = 50
+```
+
+A node is what its properties make it. With `model.name` it has a form, with `script.file` it can act, and with `camera.fov` someone sees through it.
+
+## 3. Draw the lamp
+
+Models are drawn in voxels, and 16 voxels are half a metre. For a box you give the middle of its floor and its size.
+
+```koto models/lamp.koto
+export make = |m|
+  m.box (0, 0, 0), (8, 2, 8), 'steel'
+  m.box (0, 2, 0), (2, 6, 2), 'steel'
+  m.box (0, 8, 0), (6, 6, 6), m.material
+```
+
+`m.material` is whatever the node has in `model.material`. The materials are in a table:
+
+```toml data/materials.toml
+steel = { colour = "#8b949f" }
+off = { colour = "#30343c" }
+on = { colour = "#ffd866", glows = true }
+```
+
+## 4. Let it act
+
+Give the key a name. Then the script tells what happens when that action is pressed.
+
+```toml input/actions.toml
+[toggle]
+hint = "Lamp on or off"
+keys = ["Space"]
+pad = "south"
+```
+
+```koto scripts/lamp.koto
+export on_pressed = |me, msg|
+  if msg.action == 'toggle'
+    on = not me.get 'on'
+    me.set 'on', on
+    me.set 'model.material', if on then 'on' else 'off'
+```
+
+`me` is the node that has the script, and `msg` is the message that it got.
+
+## 5. Open it
+
+Open the folder in the browser with the button, or in a window if you have built the engine. Press Space, and the lamp lights.
+
+!open app.html | Open a folder in the browser
+
+```sh In a terminal
+cargo run --release --locked -p lohko-player -- my-lamp
+```
+
+## If something is wrong
+
+The engine checks all files before it starts, and tells every fault at once with its file and line. An unknown name is a fault too, so a spelling mistake never passes silently. Mend the file, and open the folder again.
+
+## Try these next
+
+- Change the colour of `on` in `data/materials.toml`.
+- Add `m.ball (0, 16, 0), 3, m.material` to the model.
+- Add a second lamp: copy the part from `[child.lamp]` to `on = false`, and call it `child.lamp2`. Give it a `node.place`.
+
+!go a-world | Go on: make a world
+'''

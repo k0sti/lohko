@@ -1,0 +1,208 @@
+title = "Make a world"
+short = "Make a world"
+lead = "Ground to stand on, grass that spreads, sand that falls, and someone who walks there and builds."
+spirit = "sammal"
+text = '''
+Make a new folder `my-garden` with the files below. You can copy them as they are.
+
+```toml app.toml
+api = 1
+id = "my-garden"
+name = "My garden"
+version = "1"
+people = [1, 4]
+```
+
+## 1. Materials and blocks
+
+A **material** has a colour and a pattern. A **block** is a thing of a certain size that is made of a material. 16 voxels are half a metre.
+
+```toml data/materials.toml
+stone = { colour = "#8d949c", pattern = "rock", spread = 0.14 }
+soil = { colour = "#6f4e37", pattern = "rock", spread = 0.12 }
+grass = { colour = "#5c9a45", pattern = "rock", spread = 0.1 }
+sand = { colour = "#d9c184", pattern = "plain", spread = 0.05 }
+wood = { colour = "#9c6b3f", pattern = "grain", spread = 0.12 }
+```
+
+```toml data/blocks.toml
+[stone]
+size = 16
+material = "stone"
+
+[soil]
+size = 16
+material = "soil"
+
+[grass]
+size = 16
+material = "grass"
+
+[sand]
+size = 16
+material = "sand"
+```
+
+## 2. Rules
+
+A rule names a block and what must be around it. When all of that is true, the block becomes another.
+
+```toml rules/garden.toml
+[grass-spreads]
+block = "soil"
+above = "empty"
+beside = "grass"                 # any of the four at its sides
+chance = 0.2
+every = 1                        # seconds
+becomes = "grass"
+
+[grass-dies]
+block = "grass"
+above = "stone"
+becomes = "soil"
+
+# Sand falls by two rules. Both see the world as it was, so no sand is lost.
+[sand-comes]
+block = "empty"
+above = "sand"
+becomes = "sand"
+
+[sand-goes]
+block = "sand"
+below = "empty"
+becomes = "empty"
+```
+
+## 3. The top of the tree
+
+A node with `cells` holds blocks. This one is the world itself, and also has a sun and an eye that all share.
+
+```toml nodes/app.toml
+[script]
+file = "scripts/app.koto"
+
+[cells]
+size = 0.5                       # metres of the finest cell
+
+[child.sun]
+node.turn = [-50, 30, 0]
+light.form = "sun"
+
+[child.eye]
+node.place = [0, 6, 9]
+node.turn = [-32, 0, 0]
+camera.fov = 55
+```
+
+```koto scripts/app.koto
+export on_start = |me, msg|
+  me.fill {box: (12, 0.5, 12), at: (0, 0, 0)}, 'soil'
+  me.fill {box: (2, 0.5, 2), at: (0, 0, 0)}, 'grass'
+  me.fill {box: (1, 2, 1), at: (3, 0.5, -2)}, 'sand'
+
+export on_join = |me, msg|
+  me.make 'walker', {name: 'walker-{msg.person}', 'input.person': msg.person, 'node.place': (msg.person - 2, 1, 3)}
+
+export on_leave = |me, msg|
+  me.find('walker-{msg.person}').remove()
+
+# A walker can't change the ground, as that is above it. So it asks.
+export on_put = |me, msg|
+  if me.block msg.at
+    refuse 'Something is there'
+  me.put msg.at, msg.block
+
+export on_dig = |me, msg| me.dig {ball: 0.6, at: msg.at}
+```
+
+`on_start` comes once, when there is no save. `on_join` comes for each person.
+
+## 4. Someone who walks
+
+The walker has a body, so it falls, stands on blocks and pushes against them.
+
+```toml nodes/walker.toml
+[model]
+name = "walker"
+material = "wood"
+
+[body]
+kind = "moving"
+friction = 0
+
+[shape]
+form = "capsule"
+size = [0.5, 1.2, 0.5]
+
+[script]
+file = "scripts/walker.koto"
+step = 60                        # times a second that on_step comes
+```
+
+```koto models/walker.koto
+export make = |m|
+  m.box (0, 0, 0), (12, 26, 8), m.material
+  m.ball (0, 32, 0), 6, m.material
+```
+
+```koto scripts/walker.koto
+speed = 3                        # metres a second
+
+export on_step = |me, msg|
+  fall = me.get('body.speed')[1]
+  me.set 'body.speed', (speed * me.action('right'), fall, -speed * me.action('ahead'))
+  me.set 'body.spin', (0, 0, 0)
+  me.set 'node.turn', (0, 0, 0)
+
+export on_pressed = |me, msg|
+  at = me.place()
+  match msg.action
+    'sand' then me.up().send 'put', {at: (at[0], at[1] + 0.3, at[2] - 1), block: 'sand'}
+    'stone' then me.up().send 'put', {at: (at[0], at[1] + 0.3, at[2] - 1), block: 'stone'}
+    'dig' then me.up().send 'dig', {at: (at[0], at[1] - 0.2, at[2] - 1)}
+
+export on_refused = |me, msg| log msg.why
+```
+
+```toml input/actions.toml
+[right]
+hint = "Walk left or right"
+kind = "axis"
+keys = ["a", "d"]
+pad = "left-stick-x"
+touch = "stick"
+
+[ahead]
+hint = "Walk back or ahead"
+kind = "axis"
+keys = ["s", "w"]
+pad = "left-stick-y"
+touch = "stick-y"
+
+[sand]
+hint = "Pour sand"
+keys = ["Space"]
+pad = "south"
+
+[stone]
+hint = "Put a stone"
+keys = ["e"]
+pad = "east"
+
+[dig]
+hint = "Dig"
+keys = ["q"]
+pad = "west"
+```
+
+Open the folder. Walk with W, A, S and D, pour sand with Space, and watch the grass spread.
+
+## Make it larger
+
+- **Land without end.** With `modules = ["terrain"]` in `app.toml`, a node can have a land 4,194 km wide that is made from a number. See Modules.
+- **Blocks made of blocks.** Give a block several sizes, and walls break into bricks. See Blocks and rules.
+- **A camera that follows.** The kit `atom-cameras` has one that stays out of walls. See Kits.
+
+!go together | Let friends in
+!go blocks | All about blocks and rules
+'''

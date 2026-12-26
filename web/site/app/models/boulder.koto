@@ -1,0 +1,6 @@
+export make = |m|
+  m.lump (0, 9, 0), 10, 4, m.material
+  m.paint ||
+    m.ball (-2, 20, 0), 9, m.accent
+  m.cut ||
+    m.rod 'z', (3, 8, 8), 3, 10, m.material

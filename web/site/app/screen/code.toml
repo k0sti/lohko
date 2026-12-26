@@ -1,0 +1,13 @@
+[properties]
+own = ""
+[box]
+colour = "dark"
+pad = 14
+gap = 8
+[child.head.box]
+form = "row"
+gap = 10
+[child.text.text]
+font = "code"
+size = 14
+colour = "leaf"

@@ -1,0 +1,78 @@
+title = "Physics"
+lead = "Bodies, forces, joints and areas, in steps of 1/60 s."
+about = "Bodies, forces, joints and areas"
+spirit = "hiillos"
+icon = "physics"
+text = '''
+Give a node a `body` and it falls, rolls and pushes. Hiillos, the spirit of embers, gives it force. The engine uses Rapier for all of it.
+
+```toml In a file of nodes/
+[child.door]
+node.place = [2, 0, 0]
+model.name = "door"
+body.kind = "moving"
+joint.form = "hinge"             # with the parent, as no other is named
+joint.axis = [0, 1, 0]
+joint.least = 0
+joint.most = 110
+
+[child.pond]
+shape.form = "box"
+shape.size = [6, 2, 6]
+area.liquid = 1000               # weight of a cubic metre, in kilograms
+```
+
+| Kind of body | What it does |
+|---|---|
+| `fixed` | Stands, whatever hits it |
+| `moving` | Falls, rolls and is pushed |
+| `driven` | Goes where its place is set, and pushes others |
+
+## Properties
+
+| Property | What it is |
+|---|---|
+| `body.kind` | fixed, moving, or driven by its place |
+| `body.mass` | Kilograms. If left out, from the model's materials. |
+| `body.friction, body.bounce` | Friction is 0 to 10, bounce 0 to 1. Of two that touch, one with friction 0 is enough to make both slide. |
+| `body.drag, body.turn_drag` | How fast it slows down |
+| `body.gravity` | 1 is normal, 0 none |
+| `body.speed, body.spin` | Metres and degrees a second |
+| `body.layer, body.meets` | What it touches |
+| `shape.form` | model, cells, ball, box or capsule |
+| `shape.size` | Metres, if it is not a model or cells. The radius of a ball. |
+| `joint.form` | hinge, slider, ball, spring or fixed |
+| `joint.with` | The other node. If left out, the parent. |
+| `joint.axis, joint.least, joint.most` | What it lets move |
+| `joint.speed, joint.goal, joint.force` | Its motor: how fast at most, where to, and the most force it has |
+| `joint.at` | Where it is now |
+| `joint.rest` | Where the two were when it was made. The engine keeps it. |
+| `joint.breaks` | Newtons |
+| `area.gravity, area.wind, area.liquid` | What holds inside a shape, or everywhere without one. A liquid is given by its weight. |
+| `area.on` | Turns it off |
+
+## What scripts can call
+
+| Call | What it is |
+|---|---|
+| `me.push force, at` | Newtons, during this step |
+| `me.kick push, at` | All at once |
+| `me.twist torque` | — |
+
+## Messages from the engine
+
+| Message | What it is |
+|---|---|
+| `on_hit` | with, at, how_hard |
+| `on_entered, on_left` | node: an area |
+| `on_broke` | A joint gave way |
+
+## What you can rely on
+
+- Steps are always 1/60 s, and give the same result on every machine.
+- An app with no bodies has no physics. When no step, clip, timer or body needs it, the engine sleeps until the next input or message.
+- Everything can be changed while the app runs, and holds from the next step.
+- What is in a liquid floats by its size and weight.
+- `weight`, in kilograms for a cubic metre, and `grip` of each material are in data/materials.toml.
+- A module adds more. With `cars`, a body with `car.name` drives as `data/cars/NAME.toml` says: engine, gears, springs and tyres. It listens to `car.throttle`, `car.brake`, `car.steer`, `car.handbrake`, `car.clutch` and `car.gear`, and tells `car.speed`, `car.slip`, `car.revs`, `car.in_gear`, `car.skid`, `car.stalled` and `car.on_ground`. The four nodes in `car.wheels` turn with it.
+'''

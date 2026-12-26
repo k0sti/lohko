@@ -1,0 +1,82 @@
+# The pages in their order, and the front page.
+[[groups]]
+name = "Begin"
+pages = ["start", "first-app", "play"]
+
+[[groups]]
+name = "Guides"
+pages = ["koto", "a-world", "a-model", "a-screen", "together", "testing", "install", "jam", "with-ai"]
+
+[[groups]]
+name = "The nine parts"
+pages = ["package", "nodes", "messages", "world", "models", "physics", "input", "sound", "screen"]
+
+[[groups]]
+name = "Specification"
+pages = ["how-it-works", "blocks", "modules", "kits", "worlds-together", "limits", "on-a-page", "octree"]
+
+[[groups]]
+name = "Lohko"
+pages = ["look", "status"]
+
+[home]
+title = "Build worlds out of blocks of any size"
+lead = "Lohko is an engine for games and other apps, where a world can be 4,194 km wide and a pebble has details of 0.8 cm. An app is a folder of text files, so you can write it, read it and share it. This site is one."
+what = "What Lohko is"
+parts = "Nine parts, nine spirits"
+parts_about = "All that the engine offers is in nine parts. Each has a colour, a shape and a spirit of the forest, and a page with everything in it."
+nine = ["package", "nodes", "messages", "world", "models", "physics", "input", "sound", "screen"]
+try = "Play now, in this page"
+try_about = "Small worlds from the engine's own examples. They open right here, with nothing to install."
+jam = "Made for jams"
+jam_about = "Lohko was built for making games together, people and AIs side by side. A game is a folder that everyone can edit, a fault is told with file and line, and friends come in with one invitation."
+code = "Open source"
+code_about = "All of Lohko is on GitHub, under the MIT or the Apache 2.0 licence, whichever you choose. This site is there too."
+source = "https://github.com/k0sti/lohko"
+end = "Lohko means block in Finnish. The engine is young: the page “What works” tells what has been tried and what has not."
+bar = [
+  { to = "start", title = "Begin" },
+  { to = "koto", title = "Guides" },
+  { to = "package", title = "Reference" },
+  { to = "how-it-works", title = "Specification" },
+  { to = "play", title = "Play" },
+  { to = "jam", title = "Jam" },
+]
+ways = [
+  { to = "first-app", icon = "icons/world.png", title = "Make your first app", about = "A lamp that lights, in six small files" },
+  { to = "play", icon = "icons/input.png", title = "Play the examples", about = "Six small worlds, in your browser" },
+  { to = "how-it-works", icon = "icons/nodes.png", title = "Read the specification", about = "How it all works, and every name in it" },
+]
+facts = [
+  { title = "Blocks of any size", about = "Blocks go from 3 cm to 8 m, and large ones are made of small ones. Break a wall and you get its bricks." },
+  { title = "Text files, no build", about = "Settings are in TOML, scripts in Koto. Change a file, open the app again, and see it." },
+  { title = "The same everywhere", about = "One engine for the window, the browser and the host. The same steps give the same result on every machine." },
+  { title = "One tree of nodes", about = "A ship, a wheel, a sound, a camera and a button are all nodes with properties. Learn it once, use it for all." },
+  { title = "Together from the start", about = "One line in app.toml lets people on other machines in. Scripts stay the same." },
+  { title = "Nothing half done", about = "A message is handled whole or not at all. When a script refuses or fails, everything that it did is taken back." },
+]
+
+[[plays]]
+id = "garden"
+title = "Garden"
+about = "Grass spreads, sand falls and wires light a lamp."
+[[plays]]
+id = "masonry"
+title = "Masonry"
+about = "Break holes in walls that are made of bricks."
+[[plays]]
+id = "yard"
+title = "Yard"
+about = "Crates, a swinging door, a lift, wind and water."
+[[plays]]
+id = "turret"
+title = "Turret"
+about = "A model with moving parts that takes aim."
+[[plays]]
+id = "road"
+title = "Road"
+about = "A car with an engine, gears and tyres that slip."
+[[plays]]
+id = "plaza"
+title = "Plaza"
+about = "Walk about, put crates and ring the bell."

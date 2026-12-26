@@ -182,6 +182,9 @@ pub(crate) struct Shot {
     pub far: f64,
     pub flat: bool,
     pub group: Option<String>,
+    /// Those that its node is for, if not for all. The node may be gone before anyone is told.
+    #[serde(skip)]
+    pub whose: Vec<i64>,
 }
 
 fn value(tree: &Tree, id: Id, name: &str) -> Option<Value> {
@@ -315,7 +318,18 @@ impl World {
             far: number("sound.far"),
             flat: id.is_some_and(|id| flag(&self.tree, id, "sound.flat")),
             group: id.and_then(|id| text(&self.tree, id, "sound.group")),
+            whose: id.map_or(Vec::new(), |id| self.whose(id)),
         })
+    }
+
+    /// The people that a node, or one above it, is only for.
+    fn whose(&self, id: Id) -> Vec<i64> {
+        let all = std::iter::successors(Some(id), |id| self.tree.up(*id));
+        let own = all.filter_map(|id| match self.tree.get(id, "node.for") {
+            Some(Value::Int(person)) => Some(*person),
+            _ => None,
+        });
+        own.collect()
     }
 
     pub fn shoot(&mut self, shot: Shot) {

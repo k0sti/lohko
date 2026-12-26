@@ -1,0 +1,72 @@
+title = "Make a model"
+short = "Make a model"
+lead = "Models are small scripts that put shapes together. The engine makes voxels of them, with smooth curves where you cut."
+spirit = "jaa"
+text = '''
+A model is a file in `models/` with one function, `make`. It gets `m`, which has all the shapes. These are live models from this site, drawn by the engine as you read:
+
+!views lamp Lamp, windmill Windmill, crate Crate, boulder Boulder
+
+## Places and sizes
+
+- 16 voxels are one block, which is half a metre.
+- `x` and `z` are around 0, and `y` goes up from 0.
+- For boxes, the place is the middle of the floor. For all other shapes it is the middle.
+- The front of a model is towards +z in its file.
+
+```koto models/windmill.koto
+export make = |m|
+  m.taper (0, 0, 0), (14, 26, 14), 8, m.material
+  m.box (0, 0, 7), (4, 7, 1), 'steel'
+  m.part 'sails', (0, 24, 7), ||
+    m.spin 'z', (0, 24, 7), 1.5, ||
+      m.ball (0, 24, 7), 2, 'steel'
+      m.around 'z', 4, (0, 24, 7), ||
+        m.box (0, 26, 8), (4, 11, 1), m.accent
+```
+
+- `m.material` and `m.accent` are what the node asks for. So one file gives a wooden mill and a stone one.
+- `m.part` makes a part that is a node of its own. Scripts can turn it, and lights and sounds can hang on it.
+- `m.spin` lets it go round by itself.
+
+## Use it
+
+```toml In nodes/app.toml
+[child.mill]
+node.place = [2, 0, -3]
+model.name = "windmill"
+model.material = "birch"
+model.accent = "aqua"
+```
+
+## Cut and colour
+
+Shapes inside `m.cut` take away, and shapes inside `m.paint` only colour what is there.
+
+```koto models/boulder.koto
+export make = |m|
+  m.lump (0, 9, 0), 10, 4, m.material
+  m.paint ||
+    m.ball (-2, 20, 0), 9, m.accent
+  m.cut ||
+    m.rod 'z', (3, 8, 8), 3, 10, m.material
+```
+
+## Let it move
+
+A clip is a list of moments: seconds, and the value then. It moves one part.
+
+```koto At the end of the file
+export clips =
+  open:
+    seconds: 0.8
+    lid:
+      turn: [[0, (0, 0, 0)], [0.8, (-100, 0, 0)]]
+```
+
+A script plays it with `me.play 'open'`, and backwards with `me.play 'open', {speed: -1}`. When a clip has ended, the last pose stays until `me.stop`. So a lid stays open.
+
+> A model can be up to 256 voxels wide. Finished meshes are kept, so the script runs again only when the file has changed.
+
+!go models | Every shape and movement
+'''

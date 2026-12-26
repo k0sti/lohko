@@ -1,0 +1,27 @@
+[script]
+file = "scripts/app.koto"
+limit = 1_000_000
+
+[properties]
+page = ""
+wide = 1280                      # points of the window, told by the page around
+tall = 800
+menu = false                     # the list of pages, over all of a small window
+
+[box]
+form = "column"
+size = [1, 1]
+pad = 0
+gap = 0
+colour = "pond"
+
+[child.bar.box]
+form = "row"
+size = [1, 60]
+pad = 10
+gap = 6
+colour = "dark"
+
+[child.body.box]
+form = "row"
+gap = 0

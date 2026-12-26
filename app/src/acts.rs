@@ -1,7 +1,7 @@
 //! What people do in the 2D tree, and lists that make nodes. Where things are on a screen is not
 //! known here: `screen.rs` works that out on each machine, and says only what was done.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,19 @@ pub enum Act {
     /// At the world, through a camera: from where, which way, where that is in the view, as shares
     /// from its left and top, and whether it is pressed, moved or let go.
     Pointed([f64; 3], [f64; 3], [f64; 2], How),
+}
+
+impl Act {
+    fn is_finite(&self) -> bool {
+        match self {
+            Self::Scrolled(at) => at.is_finite(),
+            Self::Pointed(from, along, at, _) => {
+                let mut all = from.iter().chain(along).chain(at);
+                all.all(|v| v.is_finite())
+            }
+            _ => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +92,10 @@ fn is_there(tree: &Tree, id: Id, person: i64) -> bool {
 impl App {
     /// A person did something in the 2D tree. It counts in the next step, if it is still possible.
     pub fn act(&mut self, person: i64, node: Id, act: Act) {
+        if !act.is_finite() {
+            // It may come from another machine, and a save can't hold it.
+            return;
+        }
         let acts = &mut self.world_mut().acts;
         let full = acts.len() >= MOST_ACTS;
         match (acts.last_mut(), &act) {
@@ -195,7 +212,7 @@ impl App {
         let world = &mut *self.world.borrow_mut();
         let ids: Vec<Id> = self.followers.iter().copied().collect();
         let mut changed = false;
-        self.listed.retain(|id, _| world.tree.has(*id));
+        world.listed.retain(|id, _| world.tree.has(*id));
         for id in ids {
             let text = |name| world.tree.get(id, name).and_then(Value::text);
             let (Some(of), Some(kind)) = (text("list.of"), text("list.kind")) else {
@@ -207,9 +224,9 @@ impl App {
                 _ => Vec::new(),
             };
             let now = (kind, items);
-            if self.listed.get(&id) != Some(&now) {
+            if world.listed.get(&id) != Some(&now) {
                 changed |= fill(world, id, &now.0, &now.1);
-                self.listed.insert(id, now);
+                world.listed.insert(id, now);
             }
         }
         changed
@@ -217,7 +234,7 @@ impl App {
 }
 
 /// By list: the kind and the items that its nodes were made for.
-pub(crate) type Listed = HashMap<Id, (String, Vec<Value>)>;
+pub(crate) type Listed = BTreeMap<Id, (String, Vec<Value>)>;
 
 fn fill(world: &mut World, id: Id, kind: &str, items: &[Value]) -> bool {
     let mark = world.tree.mark();

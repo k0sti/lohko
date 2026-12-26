@@ -1,0 +1,120 @@
+title = "Models"
+lead = "What things look like, with parts that move."
+about = "What things look like, and how parts move"
+spirit = "jaa"
+icon = "models"
+text = '''
+Every 3D object is a model, made by a small script. Jää, the spirit of ice, cuts them clean.
+
+!views lamp Lamp, windmill Windmill, crate Crate, boulder Boulder
+
+!go a-model | Guide: make a model
+
+## Files
+
+| File | What it is |
+|---|---|
+| `models/*.koto` | A model, its parts, sockets and clips. |
+| `models/of-*.koto` | In the kit: what a piece of any material looks like, such as a log, a rock or an ingot |
+
+## Properties
+
+| Property | What it is |
+|---|---|
+| `model.name` | A file, such as `battery` |
+| `model.material, model.accent` | What it is made of, and the colour of its category |
+| `model.power` | 0 to 1: whether it glows and moves by itself |
+| `model.part` | For a part: which one it is. Set by the engine. |
+
+## What scripts can call
+
+| Call | What it is |
+|---|---|
+| `me.play clip, {speed, repeat, blend}` | Play a clip, blended over so many seconds. A speed below 0 plays it backwards. |
+| `me.stop clip, {blend}` | Take it away |
+| `me.aim target, {axis, most}` | Turn the front to a node or place, only around `x` or `y` and at most so many degrees if given. Gives the degrees that are left. |
+
+## Messages from the engine
+
+| Message | What it is |
+|---|---|
+| `on_clip_ended` | clip, node: to the one that played it |
+
+## Shapes
+
+| Call | What it makes |
+|---|---|
+| `m.box at, size, material` | Box with hard edges |
+| `m.bevel at, size, cut, material` | Box with its edges cut off |
+| `m.rounded at, size, radius, material` | Box with round edges |
+| `m.taper at, size, top, material` | Box that is narrower above |
+| `m.rod axis, at, radius, length, material` | Rod with flat ends |
+| `m.cone axis, at, radius, end, length, material` | Cone, or a rod that narrows |
+| `m.ring axis, at, radius, thick, wide, material` | Ring with square edges |
+| `m.tube axis, at, radius, thick, material` | Round ring |
+| `m.ball at, radius, material` | Ball |
+| `m.egg at, radii, material` | Ball stretched three ways |
+| `m.bar from, to, radius, material` | Round bar between two places |
+| `m.prism sides, at, radius, end, length, material` | Upright, with flat sides |
+| `m.lump at, radius, seed, material` | Rough rock |
+| `m.land half, top, material, height` | Ground under a function of x and z |
+
+## Around other shapes
+
+| Call | What it makes |
+|---|---|
+| `m.part name, pivot` | A part that moves, and becomes a node. Parts can be inside parts. |
+| `m.socket name, at` | A named place without a shape, to hang things on |
+| `m.cut` | Takes away instead |
+| `m.paint` | Only colours what is there |
+| `m.turn axis, degrees, at` | Turned around a place |
+| `m.around axis, count, at` | Several times around a place |
+
+## Simple movements
+
+| Call | What it makes |
+|---|---|
+| `m.spin axis, at, speed` | Goes round, radians a second |
+| `m.swing axis, at, far, speed` | To and fro |
+| `m.bob far, speed` | Up and down |
+| `m.flame at, phase` | Grows and shrinks |
+| `m.blink speed, phase` | Seen now and then |
+
+Places are given as `(x, y, z)` in voxels, and axes as `'x'`, `'y'` or `'z'`.
+
+## What you can rely on
+
+- Every 3D object is an Lohko model.
+- Each part and socket becomes a node below the model's node. So sounds, lights and other models are hung on them like on any node.
+- Parts are stiff. No skin bends between them.
+- The place and turn of a part count from where the model has it, so 0 is as made. A clip goes on top of them.
+- A clip that has ended keeps its last pose until it is stopped. So a door stays open.
+- A part can be taken away, but not moved to another parent. When the model changes, parts with the same name stay, with all that hangs on them.
+- A file has one function, `make`, and may have `clips`. 16 voxels are one block, half a metre. x and z are around 0, and y goes up from 0.
+- The front of a model is +z in its file, and ahead (−Z) in the world.
+- For boxes, `at` is the middle of the floor. For all others it is the middle. A pivot is given in the same places as the shapes.
+- `m.accent` is the colour of the category and `m.material` what it is made of, so one file gives all versions, such as `battery@lithium`.
+- A material brings its four shades and its pattern: plate, grain, rock, brick, weave or plain.
+- The simple movements play by themselves and need no node. They slow down and stop with `model.power`, and `live` goes dark.
+- Faces on the grid stay hard. Bevels and curves become cut cells, which the mesher smooths.
+- Finished meshes are kept, so a script runs only when its file has changed.
+
+## What can move a part
+
+| By | How | For example |
+|---|---|---|
+| **Clip** | Moments in the model file, played and blended by the engine | A door, a recoil, a wave |
+| **Joint** | Physics moves it. Its motor has a speed, a goal and a greatest force. | A wheel, a crane |
+| **Script** | Sets `node.turn` or `node.place` itself, or uses `me.aim` | The hand of a clock, a turret |
+
+## Parts in a node's file
+
+```toml nodes/turret.toml
+[model]
+name = "turret"                  # its parts become nodes: turret, barrel, muzzle
+
+[part.muzzle]                    # what a part of the model gets besides its shape
+sound.file = "sounds/shot.wav"
+sound.far = 200
+```
+'''

@@ -26,7 +26,7 @@ use crate::{
     input, land,
     outside::is_path,
     sounds::{self, Sounds},
-    style::{Pixels, Style},
+    style::{self, Pixels, Style},
     together::digest,
     tree,
     value::Value,
@@ -129,7 +129,7 @@ impl Package {
             return Err(vec![Fault::new(APP, "is not there")]);
         };
         let manifest = manifest(text, &mut faults)?;
-        let (heard, pictures) = heard(&mut app, &mut kits, &manifest.uses, &mut faults);
+        let (heard, pictures, letters) = heard(&mut app, &mut kits, &manifest.uses, &mut faults);
         let files = merge(app, kits, &manifest.uses, &mut faults);
         let models = files.iter().filter(|(path, _)| path.starts_with("models/"));
         let digest = digest(models.flat_map(|(path, (_, text))| [path, text]));
@@ -149,6 +149,7 @@ impl Package {
             },
             style: Style {
                 pictures,
+                letters,
                 ..Style::default()
             },
             notes: Vec::new(),
@@ -356,18 +357,25 @@ impl Package {
 
 type Heard = BTreeMap<String, Arc<Sound>>;
 type Seen = BTreeMap<String, Arc<Pixels>>;
+type Letters = BTreeMap<String, Arc<[u8]>>;
 
-/// Reads the sounds and pictures of the app and of the kits that it uses.
+/// Reads the sounds, pictures and fonts of the app and of the kits that it uses.
 fn heard(
     app: &mut Files,
     kits: &mut [Files],
     uses: &[String],
     faults: &mut Vec<Fault>,
-) -> (Heard, Seen) {
+) -> (Heard, Seen, Letters) {
     let (mut all, mut pictures) = (Heard::new(), Seen::new());
+    let mut letters = Letters::new();
     let mut read = |id: &str, path: String, bytes: Arc<[u8]>, faults: &mut Vec<Fault>| {
         let label = format!("{id}{}{path}", if id.is_empty() { "" } else { "/" });
-        let result = if let Some(name) = path.strip_prefix("screen/") {
+        let font = path
+            .strip_prefix("screen/")
+            .filter(|name| name.ends_with(".ttf"));
+        let result = if let Some(name) = font {
+            style::font(&bytes).map(|()| _ = letters.insert(name.to_owned(), bytes))
+        } else if let Some(name) = path.strip_prefix("screen/") {
             Pixels::read(&bytes).map(|pixels| {
                 let number = pictures.len();
                 let pixels = Pixels { number, ..pixels };
@@ -404,7 +412,7 @@ fn heard(
     for (path, bytes) in own {
         read("", path, bytes, faults);
     }
-    (all, pictures)
+    (all, pictures, letters)
 }
 
 fn merge(

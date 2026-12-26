@@ -1,0 +1,53 @@
+title = "Put an app on a page"
+lead = "Open an app in a frame of your own web page. This site does the same."
+icon = "package"
+text = '''
+`space.js` opens an app in a closed frame. Your page gives it the files and decides what it may reach.
+
+```js In your page
+import { openSpace } from "/space.js";
+
+const running = await openSpace(document.querySelector("iframe"), {
+  engine: new URL("/app.html", location.href).href,
+  files: {
+    list: async () => ["app.toml", "nodes/app.toml", "scripts/app.koto"],
+    read: async (path) => (await fetch(`/my-app/${path}`)).arrayBuffer(),
+  },
+  kits: async (ids) => [],                 // {list, read} for each kit in `uses`
+  allow: async (asks, about, reasons) => [], // names that the person allows
+});
+```
+
+| What you give | What it is |
+|---|---|
+| `engine` | The address of `app.html`, with `app.js`, `speaker.js` and `pkg/` beside it |
+| `files` | The app: a list of paths, and a way to read each as bytes |
+| `kits` | The same for each kit that the app uses |
+| `allow` | Asks the person, and gives the names that they allow |
+| `docs` | The person's own files, if the app asks for them: `read`, `write` and `list` |
+| `services` | Speech and language models, if you have them |
+| `saved` | A save from before |
+
+| What you get | What it does |
+|---|---|
+| `running.allow(name, yes)` | The person allows something, or no longer |
+| `running.save()` | Gives a save to keep |
+| `running.close()` | Ends the app |
+
+## Headers
+
+The frame has no origin of its own, so it reaches neither your page nor your visitors' cookies. For that reason the engine's files need these headers:
+
+```text For app.html, app.js, speaker.js and pkg/
+Access-Control-Allow-Origin: *
+Cross-Origin-Resource-Policy: cross-origin
+```
+
+The engine is about 10 MB, and less when the server packs it. It needs WebGL2.
+
+## Talk with your page
+
+An app can ask to read and write files of the person. Your page answers, so a "file" can be anything. On this site, the app writes the page that you go to in one, and reads the size of your window from another.
+
+!open app.html | Or open a folder here
+'''
