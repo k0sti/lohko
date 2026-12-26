@@ -203,7 +203,8 @@ pub(crate) struct Things {
     room: [usize; 2],
     /// Around each model, and around each thing.
     models_in: Vec<Ball>,
-    things_in: Vec<Ball>,
+    /// None around one of a model that isn't there.
+    things_in: Vec<Option<Ball>>,
 }
 
 /// Things for the graphics card, those of a model one after another.
@@ -215,6 +216,42 @@ struct Placed {
 
 /// Of a middle, a turn, a size and how dark it is.
 const NUMBERS: usize = 11;
+
+impl Placed {
+    /// Those of a model come one after the other.
+    unsafe fn fill<'a>(
+        &mut self,
+        gl: &glow::Context,
+        ranges: usize,
+        things: impl Iterator<Item = (usize, &'a Loose)> + Clone,
+    ) {
+        self.counts.clear();
+        self.counts.resize(ranges, 0);
+        things.clone().for_each(|(m, _)| self.counts[m] += 1);
+        let mut sum = 0;
+        let starts = self.counts.iter().map(|count| {
+            sum += count;
+            sum - count
+        });
+        let mut next: Vec<usize> = starts.collect();
+        if sum == 0 {
+            return;
+        }
+        let mut numbers = vec![[0.0; NUMBERS]; sum];
+        for (model, thing) in things {
+            let ([a, b, c], [x, y, z, w]) = (thing.middle, thing.turn);
+            let [u, v, t] = thing.size;
+            numbers[next[model]] = [a, b, c, x, y, z, w, u, v, t, thing.dark];
+            next[model] += 1;
+        }
+        // SAFETY: the slice outlives the call, which copies it.
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.instances));
+            let bytes = bytemuck::cast_slice(&numbers);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
+        }
+    }
+}
 
 impl Things {
     pub unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
@@ -291,50 +328,43 @@ impl Things {
 
     /// How far around all of them reach, from the place that they are around.
     pub fn balls(&self) -> impl Iterator<Item = Ball> {
-        self.things_in.iter().copied()
+        self.things_in.iter().flatten().copied()
     }
 
-    /// Those outside of `planes`, given from the same place as the things, only throw shadows.
-    pub unsafe fn place(&mut self, gl: &glow::Context, things: &[Loose], planes: &[Vec4]) {
-        self.things_in.clear();
+    /// What all of them throw shadows with. Those that are seen are given with [`Self::see`].
+    pub unsafe fn place(&mut self, gl: &glow::Context, things: &[Loose]) {
         let ranges = self.ranges.len();
-        let (mut seen, mut all) = (Vec::new(), Vec::new());
-        for thing in things.iter().filter(|t| t.model.max(t.casts) < ranges) {
-            let (middle, reach) = self.models_in[thing.model];
+        self.things_in.clear();
+        self.things_in.extend(things.iter().map(|thing| {
+            let &(middle, reach) = self.models_in.get(thing.model)?;
             let size = Vec3::from(thing.size);
             let at = Vec3::from(thing.middle) + Quat::from_array(thing.turn) * (middle * size);
-            let reach = reach * size.abs().max_element();
-            self.things_in.push((at, reach));
-            let outside = |plane: &Vec4| {
-                let normal = plane.truncate();
-                normal.dot(at) + plane.w < -reach * normal.length()
-            };
-            if !planes.iter().any(outside) {
-                seen.push((thing.model, thing));
-            }
-            all.push((thing.casts, thing));
-        }
-        for (mut things, placed) in [seen, all].into_iter().zip(&mut self.placed) {
-            // Those of a model come one after the other.
-            things.sort_by_key(|(model, _)| *model);
-            placed.counts = vec![0; ranges];
-            let mut numbers: Vec<[f32; NUMBERS]> = Vec::with_capacity(things.len());
-            for (model, thing) in things {
-                let ([a, b, c], [x, y, z, w]) = (thing.middle, thing.turn);
-                let [u, v, t] = thing.size;
-                numbers.push([a, b, c, x, y, z, w, u, v, t, thing.dark]);
-                placed.counts[model] += 1;
-            }
-            if numbers.is_empty() {
-                continue;
-            }
-            // SAFETY: the slice outlives the call, which copies it.
-            unsafe {
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(placed.instances));
-                let bytes = bytemuck::cast_slice(&numbers);
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
-            }
-        }
+            // What is finer may stand out a little.
+            (thing.casts < ranges).then_some((at, reach * size.abs().max_element() * 1.05))
+        }));
+        let known = things.iter().zip(&self.things_in);
+        let all = known.filter(|(_, ball)| ball.is_some());
+        let all = all.map(|(t, _)| (t.casts, t));
+        unsafe { self.placed[1].fill(gl, ranges, all) }
+    }
+
+    /// Which of those placed are seen: not those outside of `planes`, given from the same place as
+    /// the things. Their models may be others now, as finer ones.
+    pub unsafe fn see(&mut self, gl: &glow::Context, things: &[Loose], planes: &[Vec4]) {
+        let ranges = self.ranges.len();
+        let planes: Vec<_> = planes
+            .iter()
+            .map(|p| (p.truncate(), p.w, p.truncate().length()))
+            .collect();
+        let seen = things.iter().zip(&self.things_in).filter(|(thing, ball)| {
+            ball.is_some_and(|(at, reach)| {
+                let inside =
+                    |(normal, w, long): &(Vec3, f32, f32)| normal.dot(at) + w >= -reach * long;
+                thing.model < ranges && planes.iter().all(inside)
+            })
+        });
+        let seen: Vec<_> = seen.map(|(t, _)| (t.model, t)).collect();
+        unsafe { self.placed[0].fill(gl, ranges, seen.into_iter()) }
     }
 
     pub fn is_empty(&self) -> bool {

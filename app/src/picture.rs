@@ -4,6 +4,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
+    hash::{BuildHasherDefault, Hasher},
     rc::Rc,
 };
 
@@ -72,10 +73,16 @@ impl App {
     /// All that is seen, `between` this step and the next: 0 to 1, or as `Guest::between` says. The small movements of models
     /// follow `seconds`, which nothing in the app knows.
     pub fn things(&self, between: f64, seconds: f32) -> Vec<Thing> {
+        self.things_for(between, seconds, None).0
+    }
+
+    /// The same for these eyes, or all in full without them. Sides of blocks that are flat for all
+    /// eyes are put together, as there are very many. The second is whether more sides are to come.
+    fn things_for(&self, between: f64, seconds: f32, eyes: Option<&Near>) -> (Vec<Thing>, bool) {
         let world = self.world();
-        let mut all = Vec::new();
+        let (mut all, mut late) = (Vec::new(), false);
         let Some(root) = world.tree.root() else {
-            return all;
+            return (all, late);
         };
         let now = world.now as f64 + between;
         let mut next = vec![(root, DMat4::IDENTITY, None)];
@@ -108,15 +115,49 @@ impl App {
                     });
                 }
             }
-            self.walls.add(&world, id, at, (now, seconds), &mut all);
+            late |= self
+                .walls
+                .add(&world, id, at, (now, seconds), eyes, &mut all);
             let down = world.tree.down(id).iter();
             next.extend(down.map(|d| (*d, at, model.clone())));
         }
-        all
+        (all, late)
     }
 }
 
-/// Most sides and pieces of the blocks of a node that are drawn.
+/// Who is so near that sides of blocks are not flat.
+struct Near {
+    /// Where eyes are, and up to how many metres from them.
+    eyes: Vec<(DVec3, f64)>,
+    /// When sides that are not there yet wait for the next picture, on the clock of `now_ms`.
+    until: f64,
+}
+
+/// For small keys of the engine's own, of which there are very many in each picture.
+#[derive(Default)]
+struct Quick(u64);
+
+impl Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|b| self.write_u64(u64::from(*b)));
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
+type Quickly<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
+
+/// Most sides and pieces of the blocks of a node that are drawn, those put together counted once.
 const MOST_SEEN: usize = 200_000;
 /// Sides of larger blocks are put together from those of 32 voxels.
 const TILE: u8 = 5;
@@ -130,6 +171,8 @@ struct Wall {
     pose: DMat4,
     power: f32,
     detail: Option<Rc<Detail>>,
+    /// Of a side: where, and which block it is. Those with variants look different.
+    side: Option<(Place, u16, Option<u8>)>,
 }
 
 /// What is seen of the blocks of each node.
@@ -147,9 +190,11 @@ struct Seen {
     stamp: u64,
     grid: Grid,
     moving: Rc<BTreeMap<Place, Moving>>,
-    /// Those with something to see, by their lowest corner.
+    /// Those with something to see, by their lowest corner. Sides that look alike are together.
     chunks: BTreeMap<Voxel, Vec<Wall>>,
     count: usize,
+    /// Chunks near an eye, with each side by itself.
+    near: BTreeMap<Voxel, Vec<Wall>>,
     /// Chunks to look at again. Some stay here when there are too many sides.
     stale: BTreeSet<Voxel>,
     looks: Looks,
@@ -205,14 +250,17 @@ impl Seen {
         (self.grid, self.moving) = (state.grid.clone(), state.moving.clone());
         for chunk in &self.stale {
             self.count -= self.chunks.remove(chunk).map_or(0, |c| c.len());
+            self.near.remove(chunk);
         }
         while self.count < MOST_SEEN
             && let Some(chunk) = self.stale.pop_first()
         {
             let room = MOST_SEEN - self.count;
-            let walls = still(world, state, chunk, room, &mut self.looks);
+            let mut walls = together(still(world, state, chunk, &mut self.looks));
+            let full = walls.len() >= room;
+            walls.truncate(room);
             self.count += walls.len();
-            if walls.len() == room {
+            if full {
                 self.stale.insert(chunk);
             }
             if !walls.is_empty() {
@@ -233,10 +281,11 @@ impl Walls {
         id: Id,
         at: DMat4,
         (now, seconds): (f64, f32),
+        eyes: Option<&Near>,
         all: &mut Vec<Thing>,
-    ) {
+    ) -> bool {
         let Some(field) = world.fields.get(&id) else {
-            return;
+            return false;
         };
         let state = &field.state;
         let mut kept = self.0.borrow_mut();
@@ -258,7 +307,37 @@ impl Walls {
                 );
             }
         }
-        let walls = seen.chunks.values().flatten();
+        let mut late = false;
+        // Half a chunk from corner to corner, and a little more.
+        let half = f64::from(1 << (CHUNK - 1)) / VOXELS;
+        let reach = at.x_axis.truncate().length() * half * 1.75;
+        let Seen {
+            chunks,
+            near,
+            looks,
+            ..
+        } = seen;
+        let is_near = |chunk: &Voxel| {
+            let Some(eyes) = eyes else { return true };
+            let middle = DVec3::from(chunk.map(|v| f64::from(v) / VOXELS + half));
+            let middle = at.transform_point3(middle);
+            let mut eyes = eyes.eyes.iter();
+            eyes.any(|(eye, far)| eye.distance(middle) < far + reach)
+        };
+        near.retain(|chunk, _| is_near(chunk));
+        for chunk in chunks.keys().filter(|c| is_near(c)) {
+            if near.contains_key(chunk) {
+                continue;
+            }
+            if eyes.is_some_and(|e| lohko_terrain::now_ms() > e.until) {
+                late = true;
+                break;
+            }
+            near.insert(*chunk, still(world, state, *chunk, looks));
+        }
+        let walls = chunks
+            .iter()
+            .flat_map(|(c, own)| near.get(c).unwrap_or(own));
         all.extend(walls.chain(&moving).filter_map(|wall| {
             let piece = &wall.made.model.pieces[wall.piece];
             let mut pose = at * wall.pose;
@@ -275,11 +354,60 @@ impl Walls {
                 casts: None,
             })
         }));
+        late
     }
 }
 
-/// All blocks in a chunk whose clips don't move now, but no more than there is room for.
-fn still(world: &World, state: &State, chunk: Voxel, room: usize, looks: &mut Looks) -> Vec<Wall> {
+/// Sides of the same blocks beside each other become one. Far away, where they are flat, that looks
+/// the same.
+fn together(walls: Vec<Wall>) -> Vec<Wall> {
+    // By direction, size, height, block and variant: those beside each other.
+    type Key = (usize, u8, i32, u16, Option<u8>);
+    let mut all = Vec::new();
+    let mut flat: BTreeMap<Key, BTreeMap<[i32; 2], Wall>> = BTreeMap::new();
+    for wall in walls {
+        let Some(((tile, place), number, variant)) = wall.side else {
+            all.push(wall);
+            continue;
+        };
+        let axis = wall.piece / 2;
+        let key = (wall.piece, tile, place[axis], number, variant);
+        let at = [place[(axis + 1) % 3], place[(axis + 2) % 3]];
+        flat.entry(key).or_default().insert(at, wall);
+    }
+    for ((piece, tile, high, ..), mut left) in flat {
+        let (axis, step) = (piece / 2, 1i32 << tile);
+        while let Some(([u, v], wall)) = left.pop_first() {
+            let mut size = [1, 1];
+            while left.remove(&[u, v + size[1] * step]).is_some() {
+                size[1] += 1;
+            }
+            loop {
+                let row = |k: i32| [u + size[0] * step, v + k * step];
+                if !(0..size[1]).all(|k| left.contains_key(&row(k))) {
+                    break;
+                }
+                (0..size[1]).for_each(|k| _ = left.remove(&row(k)));
+                size[0] += 1;
+            }
+            let (mut low, mut many) = ([high; 3], [1; 3]);
+            (low[(axis + 1) % 3], low[(axis + 2) % 3]) = (u, v);
+            (many[(axis + 1) % 3], many[(axis + 2) % 3]) = (size[0], size[1]);
+            // A block stands on the middle of its floor.
+            let middle = |a: usize| f64::from(low[a]) + f64::from(many[a] * step) / 2.0;
+            let floor = DVec3::new(middle(0), f64::from(low[1]), middle(2));
+            all.push(Wall {
+                pose: DMat4::from_translation(floor / VOXELS)
+                    * DMat4::from_scale(DVec3::from(many.map(f64::from)) / VOXELS),
+                ..wall
+            });
+        }
+    }
+    all
+}
+
+/// All blocks in a chunk whose clips don't move now.
+fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Looks) -> Vec<Wall> {
     let blocks = &world.blocks;
     let bounds = [chunk, chunk.map(|v| v + (1 << CHUNK))];
     let mut all = Vec::new();
@@ -291,7 +419,7 @@ fn still(world: &World, state: &State, chunk: Voxel, room: usize, looks: &mut Lo
             for place in grid::cells(at, size, level, bounds) {
                 // One that is larger than a chunk is in the first of its own.
                 let is_here = grid::corner(place, CHUNK) == chunk;
-                if is_here && all.len() < room && !state.moving.contains_key(&(level, place)) {
+                if is_here && !state.moving.contains_key(&(level, place)) {
                     model(world, number, (level, place), None, &mut all);
                 }
             }
@@ -330,13 +458,15 @@ fn still(world: &World, state: &State, chunk: Voxel, room: usize, looks: &mut Lo
             for place in grid::cells(at, size, tile, [low, high]) {
                 let mut beside = place;
                 beside[axis] += if up { step } else { -step };
-                if all.len() >= room || state.covers(blocks, (tile, beside)) {
+                if state.covers(blocks, (tile, beside)) {
                     continue;
                 }
                 // A cell may be many blocks by place, which look different.
-                let seed = match blocks.variant(blocks.seen_at(number, place)) {
-                    Some(variant) if level == tile => variant.into(),
-                    _ => mix(&place.map(|v| (v >> tile) as u32)) % LOOKS,
+                let variant = blocks.variant(blocks.seen_at(number, place));
+                let variant = variant.filter(|_| level == tile);
+                let seed = match variant {
+                    Some(variant) => variant.into(),
+                    None => mix(&place.map(|v| (v >> tile) as u32)) % LOOKS,
                 };
                 let Some((made, detail)) = look(seed) else {
                     return;
@@ -348,11 +478,11 @@ fn still(world: &World, state: &State, chunk: Voxel, room: usize, looks: &mut Lo
                     pose: DMat4::from_translation(cells::floor((tile, place)).into())
                         * DMat4::from_scale(DVec3::splat(1.0 / VOXELS)),
                     power: 1.0,
+                    side: Some(((tile, place), number, variant)),
                 });
             }
         }
     });
-    all.truncate(room);
     all
 }
 
@@ -394,6 +524,7 @@ fn model(
             piece,
             power: shown.power,
             detail: None,
+            side: None,
         });
     }
 }
@@ -415,7 +546,7 @@ fn seen(world: &World, id: Id, above: Model) -> (Model, Option<usize>) {
 pub struct Picture {
     renderer: Renderer,
     /// Where the pieces are in `library`, by the numbers of the model and the piece.
-    places: HashMap<(usize, usize), usize>,
+    places: Quickly<(usize, usize), usize>,
     library: Library,
     /// The middle of what was there first, and how far it reaches.
     around: Option<(DVec3, f64)>,
@@ -444,6 +575,8 @@ const DETAIL: f64 = 96.0;
 const SHARP: f64 = 720.0;
 /// `camera.fine` and `camera.voxels` of an eye that is no camera.
 const SHARPNESS: [f64; 2] = [6.0, 64.0];
+/// Eyes that are so many metres from each other can count places from the same one.
+const TOGETHER: f64 = 500.0;
 /// Milliseconds for each picture, to make details in.
 const MAKING: f64 = 4.0;
 /// No more details are made when the graphics card has so many.
@@ -515,7 +648,7 @@ impl Picture {
     pub fn new(renderer: Renderer) -> Self {
         Self {
             renderer,
-            places: HashMap::new(),
+            places: Quickly::default(),
             library: Library::default(),
             around: None,
             flat: None,
@@ -592,7 +725,20 @@ impl Picture {
         between: f64,
         seconds: f32,
     ) -> bool {
-        let mut things = app.things(between, seconds);
+        let views = app.views(between);
+        let start = lohko_terrain::now_ms();
+        let near = (!views.is_empty()).then(|| {
+            let eye = |v: &View| {
+                let far = v.sharp[0].max(v.sharp[1]) * zoom(v.fov as f32);
+                (v.frame.at.into(), far)
+            };
+            let time = if self.whole { f64::INFINITY } else { MAKING };
+            Near {
+                eyes: views.iter().map(eye).collect(),
+                until: start + time,
+            }
+        });
+        let (mut things, more) = app.things_for(between, seconds, near.as_ref());
         let (middle, reach) = *self.around.get_or_insert_with(|| around(&things));
         if things.is_empty() {
             self.around = None;
@@ -608,7 +754,6 @@ impl Picture {
         let aspect = |[_, _, wide, high]: [f64; 4]| {
             (f64::from(size.0) * wide / (f64::from(size.1.max(1)) * high)) as f32
         };
-        let views = app.views(between);
         self.eyes = if views.is_empty() {
             let frame = Frame {
                 at: (middle + look.from() * reach * f64::from(look.far)).to_array(),
@@ -648,26 +793,35 @@ impl Picture {
         if self.eyes.len() > 1 || self.eyes[0].part != [0.0, 0.0, 1.0, 1.0] {
             self.renderer.clear(colour.to_array());
         }
-        let start = lohko_terrain::now_ms();
-        let mut late = false;
-        for eye in &self.eyes {
-            late |= self.refine(&app.world(), &mut things, eye, start);
-        }
-        self.learn(&things);
+        let mut late = more;
+        // Only what may be finer differs from eye to eye.
+        let sides = 0..things.len();
+        let sides: Vec<usize> = sides.filter(|i| things[*i].detail.is_some()).collect();
+        let mut loose: Vec<Loose> = Vec::new();
+        let mut around: Option<DVec3> = None;
         for at in 0..self.eyes.len() {
-            if self.eyes.len() > 1 {
-                self.refine(&app.world(), &mut things, &self.eyes[at], f64::NEG_INFINITY);
-                self.learn(&things);
-            }
+            late |= self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start);
+            self.learn(&things);
             let eye = &self.eyes[at];
             // Places are given from near the eye, as they are too coarse from far away.
-            let around = match eye.node {
+            let from = match eye.node {
                 Some(_) => eye.at().round(),
                 None => middle,
             };
-            let view = eye.view * Mat4::from_translation((around - eye.at()).as_vec3());
-            self.renderer
-                .set_loose(&self.loose(&things, around), around + shift, Some(view));
+            let same = around.filter(|a| a.distance(from) < TOGETHER);
+            let from = same.unwrap_or(from);
+            let view = eye.view * Mat4::from_translation((from - eye.at()).as_vec3());
+            if same.is_some() {
+                for i in &sides {
+                    let thing = &things[*i];
+                    loose[*i].model = self.places[&(thing.made.number, thing.piece)];
+                }
+                self.renderer.see_loose(&loose, Some(view));
+            } else {
+                loose = self.loose(&things, from);
+                self.renderer.set_loose(&loose, from + shift, Some(view));
+                around = Some(from);
+            }
             let [left, top, wide, high] = eye.part;
             let (w, h) = (f64::from(size.0), f64::from(size.1));
             let x = [left, left + wide].map(|v| (v * w).round() as i32);
@@ -876,14 +1030,22 @@ impl Picture {
 
     /// Sides of blocks get their details where the eye is near, and are flat far away. What takes
     /// too long comes with a later picture, and then this gives true.
-    fn refine(&self, world: &World, things: &mut [Thing], eye: &Eye, start: f64) -> bool {
+    fn refine(
+        &self,
+        world: &World,
+        things: &mut [Thing],
+        sides: &[usize],
+        eye: &Eye,
+        start: f64,
+    ) -> bool {
         let ([fine, voxels], zoom, eye) = (eye.sharp, eye.zoom, eye.at());
         let mut late = false;
-        let mut found: HashMap<(*const Detail, Finest), Option<Rc<Made>>> = HashMap::new();
+        let mut found: Quickly<(usize, u8), Option<Rc<Made>>> = Quickly::default();
         let full = self.library.vertices.len() > MOST_VERTICES;
         // All flat sides of a size throw the same shadow, whatever they are made of.
         let mut flat: BTreeMap<u8, Option<Rc<Made>>> = BTreeMap::new();
-        for thing in things {
+        for i in sides {
+            let thing = &mut things[*i];
             let Some(detail) = &thing.detail else {
                 continue;
             };
@@ -892,13 +1054,13 @@ impl Picture {
             thing.casts.clone_from(casts);
             let away = thing.pose.w_axis.truncate().distance(eye) / zoom;
             let mut finest = match away {
+                _ if away >= fine.max(voxels) => Finest::Block,
                 // One sees nothing of it, but it still throws a shadow.
                 _ if !looks_at(thing, detail, eye) => Finest::Block,
                 _ if away < fine => Finest::Unit,
-                _ if away < voxels => Finest::Voxel,
-                _ => Finest::Block,
+                _ => Finest::Voxel,
             };
-            let key = |finest| (Rc::as_ptr(detail), finest);
+            let key = |finest| (Rc::as_ptr(detail) as usize, finest as u8);
             if let Some(made) = found.get(&key(finest)) {
                 thing.made = made.clone().unwrap_or_else(|| thing.made.clone());
                 continue;
@@ -926,8 +1088,13 @@ impl Picture {
         let casts = things
             .iter()
             .filter_map(|t| Some((t.casts.as_ref()?, t.piece)));
+        // Many of the same come one after another.
+        let mut last = None;
         for (made, piece) in things.iter().map(|t| (&t.made, t.piece)).chain(casts) {
             let key = (made.number, piece);
+            if last.replace(key) == Some(key) {
+                continue;
+            }
             let piece = &made.model.pieces[piece];
             self.places.entry(key).or_insert_with(|| {
                 let library = &mut self.library;
@@ -1077,4 +1244,101 @@ fn around(things: &[Thing]) -> (DVec3, f64) {
         return (DVec3::ZERO, 1.0);
     }
     ((lo + hi) / 2.0, ((hi - lo).length() / 2.0).max(0.05))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{files::Files, package::Package};
+
+    /// Where a side is: its direction, and its corners in voxels.
+    fn sides(app: &App, eyes: Option<&Near>) -> Vec<(usize, [i32; 3], [i32; 3])> {
+        let (things, late) = app.things_for(0.0, 0.0, eyes);
+        assert!(!late);
+        let side = |t: &Thing| {
+            let ends = [[-16.0, 0.0, -16.0], [16.0, 32.0, 16.0]];
+            let ends = ends.map(|e| t.pose.transform_point3(DVec3::from(e)) * VOXELS);
+            let [low, high] = ends.map(|e| e.to_array().map(|v| v.round() as i32));
+            (t.piece, low, high)
+        };
+        things.iter().map(side).collect()
+    }
+
+    fn world(script: &str) -> App {
+        let texts = [
+            (
+                "app.toml",
+                "api = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"",
+            ),
+            (
+                "nodes/app.toml",
+                "script.file = \"scripts/app.koto\"\ncells.size = 1",
+            ),
+            (
+                "data/materials.toml",
+                "a = { colour = \"#808080\" }\nb = { colour = \"#404040\" }",
+            ),
+            (
+                "data/blocks.toml",
+                "[a]\nsize = 32\nmaterial = \"a\"\n[b]\nsize = 32\nmaterial = \"b\"",
+            ),
+            ("scripts/app.koto", script),
+        ];
+        let app = Files {
+            texts: texts.map(|(p, t)| (p.to_owned(), t.to_owned())).into(),
+            folder: "a".into(),
+            bytes: BTreeMap::new(),
+        };
+        let package = Package::load(app, Vec::new()).unwrap();
+        let mut app = App::start(package, 1).unwrap();
+        app.step();
+        app
+    }
+
+    /// Cuts sides in those of single blocks again.
+    fn single(all: Vec<(usize, [i32; 3], [i32; 3])>) -> BTreeSet<(usize, [i32; 3])> {
+        let mut cells = BTreeSet::new();
+        for (piece, low, high) in all {
+            for x in (low[0]..high[0]).step_by(32) {
+                for y in (low[1]..high[1]).step_by(32) {
+                    for z in (low[2]..high[2]).step_by(32) {
+                        assert!(cells.insert((piece, [x, y, z])), "a side is there twice");
+                    }
+                }
+            }
+        }
+        cells
+    }
+
+    #[test]
+    fn far_sides_are_together_and_cover_the_same() {
+        let app = world(
+            "export on_start = |me, msg|
+  me.fill {box: (12, 3, 12), at: (0, -3, 0)}, 'a'
+  me.fill {ball: 3, at: (2, 1, 2)}, 'b'
+  me.dig {ball: 2, at: (-3, 0, -3)}",
+        );
+        let far = Near {
+            eyes: vec![(DVec3::new(0.0, 500.0, 0.0), 64.0)],
+            until: f64::INFINITY,
+        };
+        let (all, few) = (sides(&app, None), sides(&app, Some(&far)));
+        assert!(few.len() * 2 < all.len(), "{} of {}", few.len(), all.len());
+        assert_eq!(single(few), single(all));
+    }
+
+    #[test]
+    fn near_sides_come_a_few_at_a_time() {
+        let app =
+            world("export on_start = |me, msg| me.fill {box: (40, 1, 40), at: (0, 0, 0)}, 'a'");
+        let eyes = |until| Near {
+            eyes: vec![(DVec3::ZERO, 200.0)],
+            until,
+        };
+        let (few, late) = app.things_for(0.0, 0.0, Some(&eyes(f64::NEG_INFINITY)));
+        assert!(late);
+        let (all, late) = app.things_for(0.0, 0.0, Some(&eyes(f64::INFINITY)));
+        assert!(!late && few.len() * 4 < all.len());
+        assert_eq!(all.len(), 2 * 1600 + 4 * 40);
+    }
 }
