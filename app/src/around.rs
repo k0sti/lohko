@@ -118,7 +118,7 @@ impl Around {
         let mut larger = vec![0.0f32; less.pow(3)];
         for (i, row) in cells.chunks_exact(side).enumerate() {
             let to = (i / side / 2 * less + i % side / 2) * less;
-            for (to, pair) in larger[to..to + less].iter_mut().zip(row.chunks_exact(2)) {
+            for (to, pair) in larger[to..to + less].iter_mut().zip(row.as_chunks::<2>().0) {
                 *to += (pair[0] + pair[1]) / 8.0;
             }
         }

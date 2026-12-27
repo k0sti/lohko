@@ -78,6 +78,13 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   sand goes over into grass. Only what is seen changes by that. A state with another `round` keeps what people build
   square: `look = [{ when = { laid = true }, round = 0 }]`. Of a kind with several sizes the largest
   is round, and the pieces that break off it are square.
+  With `fine = true` as well, a kind of blocks with several sizes is smooth in all of them, and
+  beside other such kinds. What they fill is drawn and solid in cells as large as the ground around
+  allows, from 32 voxels down to 8, and light comes from two metres around, so that slopes don't
+  show their steps. Far away it is drawn in whole blocks on the same surface. Water in the same
+  block as such ground is one sheet that the ground comes out of. For land with such slopes,
+  `me.fill {box: (1, 2, 1), at, top: (0.5, 1, 0.75, 1.5)}, 'grass', {size: 8}` fills a box up to a
+  sloping top: its heights at the corners, along x first and then along z.
 - A block with `pillar = true` is a round trunk that stands in its cell, for eyes, bodies and rays,
   and `ends` is the material of its two ends, with rings as those of a tree. A material with
   `clear`, 0 to 1, lets one see through its blocks and voxels, tinted by its colour: glass, ice and
