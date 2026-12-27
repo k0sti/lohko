@@ -31,18 +31,22 @@ uniform float smoothness; // of corners, 0 to 1
 uniform ivec3 shift; // of the cells, for aprons
 uniform bool clear; // see-through patches
 uint bits(uint word, int at, int count) { return (word >> at) & ((1u << count) - 1u); }
+// 1 along this axis. Parts of vectors and arrays are never picked by a number that is only known
+// while drawing, as some phones seem to get that wrong.
+ivec3 along(int axis) { return ivec3(axis == 0, axis == 1, axis == 2); }
 // As `corner` in patch.rs.
 ivec3 corner(ivec3 cell, int side, int k, ivec2 wide) {
-    int axis = side >> 1;
+    ivec3 axis = along(side >> 1);
     bool positive = (side & 1) == 1;
     k = positive ? k : 3 - k;
-    cell[axis] += positive ? 1 : 0;
-    cell[(axis + 1) % 3] += (k == 1 || k == 2) ? wide.x : 0;
-    cell[(axis + 2) % 3] += k >= 2 ? wide.y : 0;
+    cell += axis * (positive ? 1 : 0);
+    cell += axis.zxy * ((k == 1 || k == 2) ? wide.x : 0); // the next axis
+    cell += axis.yzx * (k >= 2 ? wide.y : 0); // and the one after that
     return cell;
 }
 vec3 steps(uint by) { return vec3(ivec3(bits(by, 0, 7), bits(by, 7, 7), bits(by, 14, 7)) - STEPS); }
 vec3 moved(ivec3 corner, uint by) { return vec3(corner * STEPS) + steps(by) * smoothness; }
+vec3 pick(int k, vec3 a, vec3 b, vec3 c, vec3 d) { return k < 2 ? (k == 0 ? a : b) : (k == 2 ? c : d); }
 // As in `Patch::triangles`; positions span 0 to 1 in the chunk.
 void unpack(out vec3 position, out vec3 normal, out vec4 color, out vec2 edge_uv) {
     ivec3 cell = ivec3(bits(words.x, 0, 5), bits(words.x, 5, 5), bits(words.x, 10, 5)) + shift;
@@ -57,8 +61,8 @@ void unpack(out vec3 position, out vec3 normal, out vec4 color, out vec2 edge_uv
     uint a = bits(words.y, 0, 21);
     uint b = bits(words.z, 0, 21);
     uint c = bits(words.w, 0, 21);
-    const int ORDER[6] = int[6](0, 1, 2, 0, 2, 3);
-    int k = ORDER[gl_VertexID];
+    // 0, 1, 2 and 0, 2, 3.
+    int k = gl_VertexID < 3 ? gl_VertexID : (gl_VertexID == 3 ? 0 : gl_VertexID - 2);
     edge_uv = vec2(0.5);
     uint d = (words.x >> 19) | ((words.y >> 29) << 13) | ((words.z >> 29) << 16)
         | (bits(words.w, 29, 2) << 19);
@@ -70,16 +74,14 @@ void unpack(out vec3 position, out vec3 normal, out vec4 color, out vec2 edge_uv
             ivec2 wide = ivec2(bits(b, 10, 10), bits(c, 5, 10)) + 1;
             position = vec3(corner(at, side, k, wide)) / float(1 << int(bits(words.x, 0, 4)));
             edge_uv = vec2(k == 1 || k == 2, k >= 2) * vec2(wide);
-            normal = vec3(0.0);
-            normal[side >> 1] = (side & 1) == 1 ? 1.0 : -1.0;
+            normal = vec3(along(side >> 1)) * ((side & 1) == 1 ? 1.0 : -1.0);
             return;
         }
         ivec2 wide = ivec2(bits(c, 11, 5), bits(c, 16, 5)) + 1;
         if (down == 7) {
             position = moved(corner(cell, side, k, wide), a);
             edge_uv = vec2(k == 1 || k == 2, k >= 2) * vec2(wide);
-            normal = vec3(0.0);
-            normal[side >> 1] = (side & 1) == 1 ? 1.0 : -1.0;
+            normal = vec3(along(side >> 1)) * ((side & 1) == 1 ? 1.0 : -1.0);
             position /= CELLS * float(STEPS);
             return;
         }
@@ -87,22 +89,22 @@ void unpack(out vec3 position, out vec3 normal, out vec4 color, out vec2 edge_uv
         position = moved(corner(cell, side, (edge + (second ? 1 : 0)) & 3, wide), second ? b : a);
         if (k >= 2) {
             float height = float(int(bits(c, 5, 6)) * STEPS);
-            position[down >> 1] += (down & 1) == 1 ? height : -height;
+            position += vec3(along(down >> 1)) * ((down & 1) == 1 ? height : -height);
         }
         // Lit like the side it hangs from, so that no seam stands out.
         normal = normalize(steps(d) + vec3(0.0, 1e-3, 0.0));
     } else {
         const ivec2 ONE = ivec2(1);
-        vec3 p[4] = vec3[4](
-            moved(corner(cell, side, 0, ONE), a), moved(corner(cell, side, 1, ONE), b),
-            moved(corner(cell, side, 2, ONE), c), moved(corner(cell, side, 3, ONE), d));
+        vec3 p0 = moved(corner(cell, side, 0, ONE), a), p1 = moved(corner(cell, side, 1, ONE), b);
+        vec3 p2 = moved(corner(cell, side, 2, ONE), c), p3 = moved(corner(cell, side, 3, ONE), d);
         int first = flag ? 1 : 0;
         int at = (first + k) & 3;
-        position = p[at];
+        position = pick(at, p0, p1, p2, p3);
         edge_uv = vec2(at == 1 || at == 2, at >= 2);
         int turn = gl_VertexID < 3 ? 1 : 2;
-        vec3 start = p[first];
-        vec3 n = cross(p[(first + turn) & 3] - start, p[(first + turn + 1) & 3] - start);
+        vec3 start = flag ? p1 : p0;
+        vec3 n = cross(pick((first + turn) & 3, p0, p1, p2, p3) - start,
+            pick((first + turn + 1) & 3, p0, p1, p2, p3) - start);
         normal = n / max(length(n), 1e-3);
     }
     position /= CELLS * float(STEPS);
