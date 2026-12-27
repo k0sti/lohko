@@ -6,6 +6,7 @@ use super::{
     branching::Branching,
     living::{Living, Surroundings},
     search::{Measures, PRESETS, Wanted},
+    species,
     table::Table,
     tiered::Tiered,
 };
@@ -108,16 +109,28 @@ pub enum Habit {
     Roots,
     Cling,
     Clumps,
+    LimbLeading,
+    LeadUntil,
+    TwigAngle,
+    LimbRise,
+    TwigRise,
+    LimbLength,
+    TwigLength,
+    Straight,
+    Sag,
+    Stems,
+    Splay,
 }
 
 const GENE_COUNT: usize = Gene::Green as usize + 1;
 const KNOB_COUNT: usize = Knob::Patches as usize + 1;
-const HABIT_COUNT: usize = Habit::Clumps as usize + 1;
+const HABIT_COUNT: usize = Habit::Splay as usize + 1;
 const BRANCHES: &str = "Branches";
 const LEAVES: &str = "Leaves";
 const RULE: &str = "Rule";
 const GROWTH: &str = "Growth";
 const AROUND: &str = "Surroundings";
+const PARTS: &str = "Trunk, limbs and twigs";
 
 #[rustfmt::skip]
 pub const GENES: [Info<usize>; GENE_COUNT] = [
@@ -161,9 +174,9 @@ pub const HABITS: [Info<usize>; HABIT_COUNT] = [
     info((Habit::Years as usize, "years"), GROWTH, ("Years", "Times that buds grow, once they all know their light."), [4.0, 20.0, 1.0, 13.0]),
     info((Habit::Stride as usize, "stride"), GROWTH, ("Stride", "What a bud grows in a year, against the cube."), [0.03, 0.12, 0.005, 0.045]),
     info((Habit::Vigour as usize, "vigour"), GROWTH, ("Vigour", "That the plant gets for the light on a bud. A bud grows with 1."), [0.6, 4.0, 0.1, 2.0]),
-    info((Habit::Leading as usize, "leading"), BRANCHES, ("Leading", "Share of vigour that goes straight on. Much makes one tall trunk, little a broad crown."), [0.3, 0.8, 0.01, 0.54]),
-    info((Habit::Angle as usize, "angle"), BRANCHES, ("Angle", "0 has side branches go on straight, 1 turns them off sideways."), [0.2, 1.0, 0.05, 0.65]),
-    info((Habit::Rise as usize, "rise"), BRANCHES, ("Rise", "Bends shoots up, or down below 0."), [-0.4, 0.6, 0.02, 0.12]),
+    info((Habit::Leading as usize, "leading"), BRANCHES, ("Leading", "Share of vigour that goes straight on in the trunk. Much makes it tall, little makes a broad crown."), [0.3, 0.8, 0.01, 0.54]),
+    info((Habit::Angle as usize, "angle"), BRANCHES, ("Angle", "0 has limbs go on as the trunk does, 1 turns them off sideways."), [0.2, 1.0, 0.05, 0.65]),
+    info((Habit::Rise as usize, "rise"), BRANCHES, ("Rise", "Bends the trunk up, or down below 0."), [-0.4, 0.6, 0.02, 0.12]),
     info((Habit::Seek as usize, "seek"), BRANCHES, ("Seek light", "How much buds turn to where there is less shade."), [0.0, 1.0, 0.05, 0.4]),
     info((Habit::Wander as usize, "wander"), BRANCHES, ("Wander", "Turns by chance."), [0.0, 0.6, 0.02, 0.24]),
     info((Habit::Clear as usize, "clear"), BRANCHES, ("Clear trunk", "No side branches below this height above the ground."), [0.0, 0.5, 0.02, 0.16]),
@@ -178,6 +191,17 @@ pub const HABITS: [Info<usize>; HABIT_COUNT] = [
     info((Habit::Roots as usize, "roots"), AROUND, ("Roots", "Vigour of roots, against that of the crown."), [0.0, 1.0, 0.05, 0.2]),
     info((Habit::Cling as usize, "cling"), AROUND, ("Cling", "How much shoots follow rock and other solid things, as ivy does."), [0.0, 2.0, 0.1, 0.0]),
     info((Habit::Clumps as usize, "clumps"), LEAVES, ("Clumps", "Years that each leafy end grows on, in finer cells, when seen from close; 0 is none."), [0.0, 9.0, 1.0, 0.0]),
+    info((Habit::LimbLeading as usize, "limb-leading"), PARTS, ("Limbs leading", "As with the trunk. Much makes long limbs, little makes bushy ones."), [0.3, 0.8, 0.01, 0.54]),
+    info((Habit::LeadUntil as usize, "lead-until"), PARTS, ("Trunk leads until", "Share of its years. After it, the trunk gives way to a spreading crown."), [0.0, 1.0, 0.05, 1.0]),
+    info((Habit::TwigAngle as usize, "twig-angle"), PARTS, ("Twig angle", "At which twigs leave limbs."), [0.2, 1.0, 0.05, 0.65]),
+    info((Habit::LimbRise as usize, "limb-rise"), PARTS, ("Limbs rise", "Bends limbs up, or down below 0."), [-1.0, 1.0, 0.05, 0.1]),
+    info((Habit::TwigRise as usize, "twig-rise"), PARTS, ("Twigs rise", "Bends twigs up, or down below 0, as a willow's."), [-1.0, 1.0, 0.05, 0.1]),
+    info((Habit::LimbLength as usize, "limb-length"), PARTS, ("Limb length", "What limbs grow in a year, against the trunk."), [0.3, 1.5, 0.05, 1.0]),
+    info((Habit::TwigLength as usize, "twig-length"), PARTS, ("Twig length", "What twigs grow in a year, against the trunk."), [0.3, 1.5, 0.05, 1.0]),
+    info((Habit::Straight as usize, "straight"), PARTS, ("Straight trunk", "1 has it neither wander nor turn to the light."), [0.0, 1.0, 0.05, 0.0]),
+    info((Habit::Sag as usize, "sag"), PARTS, ("Sag", "How far limbs go down under what they bear."), [0.0, 1.0, 0.05, 0.0]),
+    info((Habit::Stems as usize, "stems"), PARTS, ("Stems", "From the same foot."), [1.0, 6.0, 1.0, 1.0]),
+    info((Habit::Splay as usize, "splay"), PARTS, ("Splay", "How far stems lean out."), [0.0, 1.0, 0.05, 0.0]),
 ];
 
 /// Numbers that all kinds have, and no seed draws.
@@ -190,7 +214,19 @@ pub const COMMON: [Info<usize>; 3] = [
 
 /// What seeds can be drawn as: something that is looked for, or anything that a kind of
 /// rule can make.
-pub const LIKES: [&str; 8] = [
+pub const LIKES: [&str; 20] = [
+    "oak",
+    "birch",
+    "willow",
+    "poplar",
+    "pine",
+    "spruce",
+    "acacia",
+    "maple",
+    "bonsai",
+    "dead",
+    "shrub",
+    "cedar",
     "tree",
     "conifer",
     "bush",
@@ -201,7 +237,7 @@ pub const LIKES: [&str; 8] = [
     "living",
 ];
 
-const MOST: usize = GENE_COUNT;
+const MOST: usize = HABIT_COUNT;
 
 /// A number's key, and the least and most that it is drawn as.
 pub type Limit = (&'static str, f64, f64);
@@ -270,10 +306,22 @@ impl Recipe {
         recipe
     }
 
+    /// Take some numbers from another one, whose numbers are drawn from all that there are, to
+    /// between their limits.
+    pub(super) fn draw(&mut self, from: &Self, limits: &[Limit]) {
+        for (key, min, max) in limits {
+            let info = self.kind.table().iter().find(|i| i.key == *key);
+            let info = info.expect("a number of the rule");
+            let share = (from.values[info.param] - info.min) / (info.max - info.min);
+            self.values[info.param] = info.nearest(min + share * (max - min));
+        }
+    }
+
     /// By one of [`LIKES`].
     pub fn drawn(like: &str, seed: u32) -> Option<Self> {
         match Wanted::from_name(like) {
             Some(wanted) => Some(wanted.recipe(seed)),
+            None if species::limits(like).is_some() => species::recipe(like, seed),
             None => Some(Self::from_seed(Kind::from_name(like)?, seed, &[])),
         }
     }
@@ -363,6 +411,14 @@ impl Recipe {
             _ => self.values[info.param] = value,
         }
         Ok(())
+    }
+
+    /// Height of the ground that it grows in.
+    pub fn ground(&self) -> f32 {
+        match self.kind {
+            Kind::Living => self.habit(Habit::Soil),
+            _ => 0.0,
+        }
     }
 
     /// Ready to grow, step by step.

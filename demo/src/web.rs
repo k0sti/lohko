@@ -11,6 +11,8 @@ use crate::{
         picture::picture,
         recipe::{self, Recipe},
         search::{DEPTH, Measures},
+        species::SPECIES,
+        wall,
     },
     params,
     scene::Scene,
@@ -341,25 +343,45 @@ pub fn forms() -> String {
     recipe::json()
 }
 
+/// Texts of forms to choose from, as JSON: others like a form, by its text, or new ones of a
+/// like, or of all species. Each turn has others.
+#[wasm_bindgen]
+pub fn wall(of: &str, turn: u32, count: u32) -> Result<String, JsValue> {
+    let recipes = match of.contains(':') {
+        true => wall::around(&Recipe::parse(of)?, turn, count),
+        false => wall::fresh(of, turn, count),
+    };
+    let texts: Vec<_> = recipes.iter().map(|r| format!("{:?}", r.text())).collect();
+    Ok(format!("[{}]", texts.join(",")))
+}
+
+/// Names of all species, as JSON.
+#[wasm_bindgen]
+pub fn species() -> String {
+    format!("{:?}", SPECIES.map(|s| s.0))
+}
+
 /// A form that was tried by a worker.
 #[wasm_bindgen]
 pub struct Tried {
     pub score: f32,
     text: String,
+    ground: f32,
     grid: crate::grow::Grid,
 }
 
 #[wasm_bindgen]
 impl Tried {
-    /// By its text.
+    /// By its text. A `large` picture shows more.
     #[wasm_bindgen(constructor)]
-    pub fn new(text: &str) -> Result<Tried, JsValue> {
+    pub fn new(text: &str, large: bool) -> Result<Tried, JsValue> {
         let recipe = Recipe::parse(text)?;
         let form = recipe.grow();
         Ok(Self {
             score: recipe.score(&Measures::of(&form.grid(DEPTH))),
             text: recipe.text(),
-            grid: form.grid(DEPTH + 1),
+            ground: recipe.ground(),
+            grid: form.grid(DEPTH + 1 + large as u8),
         })
     }
 
@@ -369,6 +391,6 @@ impl Tried {
 
     /// RGBA rows.
     pub fn picture(&self, side: usize) -> Vec<u8> {
-        picture(&self.grid, side)
+        picture(&self.grid, side, self.ground)
     }
 }

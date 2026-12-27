@@ -472,17 +472,20 @@ its parent's new value, its children's last ones, and its depth and place, and m
 one level deeper. Children are heard down to the *form depth* (5). Below it values only
 flow down, so finer cells can be made for what is close, and the shape stays the same.
 
-A rule is a `Rule`; there are two kinds, each with numbers that a seed draws:
+A rule is a `Rule`; there are three kinds, each with numbers that a seed draws:
 
 - `branching`: cells pass on branches, which fork and bear leaves. Children tell how
   leafy they are, and leaves under others wither.
 - `table`: cells have one of a few states, and a random table gives the next. For
   crystals, buildings and other artificial forms.
+- `living`: plants find their own shape, see below.
 
 `terrain/src/grow/search.rs` scores seeds by how much they are like a tree, conifer, bush,
 tuft of grass or artificial form, and has presets that were found so.
 
-In the form scene, the panel steps, runs and resets the growth, changes every number,
+The form scene has a wall of pictures: one tree of each species, or many of one. A click shows a tree and
+fills the wall with others like it, *Back* goes to the pictures before, and *Others* gives new ones.
+`terrain/src/grow/wall.rs` picks them. The panel steps, runs and resets the growth, changes every number,
 draws a seed or a random one, searches for good seeds and keeps favourites. WASD, Space
 and C move the point that the camera turns around. A form is also a text, such as
 `tree:4539,shade=0.8`, to copy or to open with `just demo --form tree:4539,shade=0.8`.
@@ -492,12 +495,15 @@ waits. On the web it is done a little in each frame.
 
 `terrain/src/grow/living.rs` is a rule whose plants find their own shape. Cells that hold a bud
 feel the light and what is around: shoots go where it is light, roots go through soil, and both go
-around rock. Branches with too little light die. With `clumps`, `tiered.rs` has each leafy end grow
+around rock. Branches with too little light die. Trunk, limbs and twigs have habits of their own, limbs sag,
+and the trunk may lose its lead with age. A plant that gets too large for its cube is made smaller as a whole, so
+nothing is cut off. `species.rs` has between what the numbers of oaks, birches, willows and others are drawn. With `clumps`, `tiered.rs` has each leafy end grow
 on in finer cells when somebody comes close, while the limbs stay as they are. `--example living`
 draws some among rocks and walls. No plant of the land uses it yet.
 
     just forms output/forms.png presets
     just forms output/forms.png tree 0 5000 18      # the best 18 of 5000 seeds
+    just forms output/forms.png oak,willow,spruce 1,2,3
     just forms output/forms.png tree 4539 --set shade=0.8 --depth 6
 
 ## Ways to see the huge world

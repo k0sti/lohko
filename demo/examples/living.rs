@@ -89,7 +89,10 @@ fn clumps(file: &str, recipe: Recipe) -> Result<(), Box<dyn Error>> {
         println!(
             "{count} clumps: {ms:.0} ms, longest step {longest:.1} ms, {cells} cells, {filled} voxels"
         );
-        for (row, line) in picture(&form.grid(8), LARGE).chunks(LARGE * 4).enumerate() {
+        for (row, line) in picture(&form.grid(8), LARGE, 0.0)
+            .chunks(LARGE * 4)
+            .enumerate()
+        {
             let at = (row * 3 + n) * LARGE * 4;
             pixels[at..at + LARGE * 4].copy_from_slice(line);
         }
@@ -177,7 +180,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             GRASS => Some(5),
             _ => Some(3),
         });
-        for (row, line) in picture(&grid, TILE).chunks(TILE * 4).enumerate() {
+        for (row, line) in picture(&grid, TILE, 0.0).chunks(TILE * 4).enumerate() {
             let at = (row * 4 + n) * TILE * 4;
             pixels[at..at + TILE * 4].copy_from_slice(line);
         }

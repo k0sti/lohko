@@ -1,5 +1,5 @@
 import { engine, waiting } from "./loading.js";
-import init, { Demo, forms as formsJson } from "./pkg/lohko_demo.js";
+import init, { Demo, forms as formsJson, species, wall as wallJson } from "./pkg/lohko_demo.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas");
@@ -253,12 +253,15 @@ function showForm() {
   $("form-seed").value = seed;
   if (!stopSearch) $("search-go").textContent = `Find a ${like}`;
   const kind = kindOf[like];
+  // Seeds of species are all good.
+  $("search").hidden = kind === "living";
+  for (const tile of $("wall-tiles").children) tile.ariaPressed = tile.title === text;
   if (kind !== numbersOf) {
     numbersOf = kind;
     const all = new Map();
     for (const { key, group, label, hint, min, max, step } of forms.numbers[kind]) {
       if (!all.has(group)) {
-        const details = Object.assign(document.createElement("details"), { open: true });
+        const details = document.createElement("details");
         details.append(Object.assign(document.createElement("summary"), { textContent: group }));
         all.set(group, details);
       }
@@ -423,6 +426,69 @@ $("search-go").addEventListener("click", () => {
     });
   }
 });
+
+// The wall: pictures of trees. A click on one shows it, and others like it.
+const TILES = 12;
+let wall = { of: "all", turn: 0 };
+let [past, wallers, waits] = [[], null, []];
+$("wall-like").append(...JSON.parse(species()).map((name) => new Option(name)));
+function showWall(next) {
+  wall = next;
+  const texts = JSON.parse(wallJson(wall.of, wall.turn, TILES));
+  const one = wall.of.includes(":");
+  const [like] = wall.of.split(":");
+  // So that its species can be chosen too.
+  $("wall-like").value = one ? "like" : like;
+  $("wall-back").disabled = !past.length;
+  $("wall-said").textContent = one ? `Others like the first: ${like}` : "Click one for others like it.";
+  $("wall-tiles").replaceChildren(...texts.map((text) => {
+    const tile = Object.assign(document.createElement("button"), { title: text, ariaLabel: text, ariaPressed: text === formText() });
+    tile.addEventListener("click", () => {
+      openForm(text);
+      goTo({ of: text, turn: 0 });
+    });
+    return tile;
+  }));
+  waits = texts.map((text, i) => ({ text, i }));
+  const count = Math.max(1, Math.min(8, (navigator.hardwareConcurrency ?? 2) - 1));
+  wallers ??= Array.from({ length: count }, () => {
+    const worker = Object.assign(new Worker("search.js", { type: "module" }), { free: false });
+    worker.addEventListener("error", (e) => ($("wall-said").textContent = `Error: ${e.message}`));
+    worker.addEventListener("message", ({ data: { text, i, of, turn, pixels, side } }) => {
+      const tile = $("wall-tiles").children[i];
+      // The wall may show others by now.
+      if (pixels && of === wall.of && turn === wall.turn && tile?.title === text) {
+        const picture = Object.assign(document.createElement("canvas"), { width: side, height: side });
+        picture.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pixels), side), 0, 0);
+        tile.replaceChildren(picture);
+      }
+      worker.free = true;
+      giveWork();
+    });
+    return worker;
+  });
+  giveWork();
+}
+function giveWork() {
+  for (const worker of wallers) {
+    if (!worker.free || !waits.length) continue;
+    const { text, i } = waits.shift();
+    worker.free = false;
+    worker.postMessage({ wanted: { text, i, ...wall } });
+  }
+}
+function goTo(next) {
+  past.push(wall);
+  showWall(next);
+}
+$("wall-like").addEventListener("change", () => goTo({ of: $("wall-like").value, turn: 0 }));
+$("wall-back").addEventListener("click", () => showWall(past.pop()));
+$("wall-others").addEventListener("click", () => goTo({ ...wall, turn: wall.turn + 1 }));
+$("wall-this").addEventListener("click", () => goTo({ of: formText(), turn: 0 }));
+// Only for who looks at it.
+const wallSeen = () => $("scene").value === "form" && !wallers && showWall(wall);
+$("scene").addEventListener("input", wallSeen);
+wallSeen();
 showForm();
 showPlants();
 

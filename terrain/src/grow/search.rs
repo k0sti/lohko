@@ -248,7 +248,11 @@ fn joined(grid: &Grid, filled: &[([usize; 3], u16)]) -> usize {
     let side = grid.side();
     let index = |[x, y, z]: [usize; 3]| (z * side + y) * side + x;
     let mut seen = vec![false; side * side * side];
-    let mut open: Vec<[usize; 3]> = filled.iter().map(|f| f.0).filter(|p| p[1] == 0).collect();
+    // Roots may end above the bottom.
+    let low = filled.iter().map(|f| f.0[1]).min().unwrap_or(0);
+    let low = if low * 5 < side { low } else { 0 };
+    let places = filled.iter().map(|f| f.0);
+    let mut open: Vec<[usize; 3]> = places.filter(|p| p[1] == low).collect();
     open.iter().for_each(|&p| seen[index(p)] = true);
     let mut count = 0;
     while let Some(at) = open.pop() {

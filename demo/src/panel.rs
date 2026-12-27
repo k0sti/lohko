@@ -15,12 +15,14 @@ use crate::{
     cards::Cards,
     forms::{Forms, Plants},
     guide::Guide,
+    wall::{self, Wall},
 };
 
 pub struct Panel {
     pub guide: Guide,
     pub cards: Cards,
     forms: Forms,
+    wall: Wall,
     plants: Plants,
     egui: EguiGlow,
     pub open: bool,
@@ -40,6 +42,7 @@ impl Panel {
             guide: Guide::default(),
             cards: Cards::default(),
             forms: Forms::new(settings.recipe),
+            wall: Wall::default(),
             plants: Plants::new(&settings.forms),
             egui: EguiGlow::new(event_loop, Arc::new(gl), None, None, true),
             open: true,
@@ -71,6 +74,7 @@ impl Panel {
         let (draft, detail, tab) = (&mut self.draft, &mut self.detail, &mut self.tab);
         let missing = self.missing;
         let (cards, forms, mut grow) = (&mut self.cards, &mut self.forms, None);
+        let trees = &mut self.wall;
         let plants = &mut self.plants;
         let (guide, mut view, open) = (&mut self.guide, None, self.open);
         self.egui.run(window, |context| {
@@ -82,6 +86,18 @@ impl Panel {
             }
             if !open {
                 return;
+            }
+            if settings.scene == Scene::Form {
+                egui::Window::new("Trees")
+                    .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
+                    .default_size([wall::WIDTH, 620.0])
+                    .vscroll(true)
+                    .show(context, |ui| {
+                        ui.set_max_width(wall::WIDTH);
+                        if let Some(recipe) = trees.draw(ui, &settings.recipe) {
+                            settings.recipe = recipe;
+                        }
+                    });
             }
             egui::Window::new("Debug (F1)")
                 .default_pos([12.0, 12.0])

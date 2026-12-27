@@ -16,6 +16,8 @@ mod forms;
 mod guide;
 #[cfg(not(target_arch = "wasm32"))]
 mod panel;
+#[cfg(not(target_arch = "wasm32"))]
+mod wall;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -109,6 +111,7 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
     use crate::{
         forms,
         panel::{self, Panel},
+        wall,
     };
 
     #[derive(Default)]
@@ -323,6 +326,10 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
         Check {
             says: "The native panel grows, changes and searches for forms.",
             run: forms::panel_grows_forms,
+        },
+        Check {
+            says: "The native wall offers trees, and others like the one that is chosen.",
+            run: wall::wall_offers_others,
         },
     ];
 

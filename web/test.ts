@@ -188,7 +188,7 @@ async function controls() {
   });
   const text = () => page.locator("#form-text").inputValue();
   check((await text()) === "tree:4539,shade=0.8", `a number changes the form (${await text()})`);
-  await page.fill("#form-text", "oak:1");
+  await page.fill("#form-text", "elm:1");
   await page.press("#form-text", "Enter");
   check(await page.locator("#form-problem").isVisible(), "a wrong text says what is wrong");
   await page.fill("#form-text", "grass:22");
@@ -204,6 +204,21 @@ async function controls() {
   const title = (await found.getAttribute("title"))!;
   await found.click();
   check(title.startsWith(`${(await form())[0]}, score`), `a search finds others (${title})`);
+  // The wall: one of each species, then others like the one that was clicked, and back.
+  const tiles = () => page.locator("#wall-tiles button canvas").count();
+  const filled = () => page.waitForFunction(() => document.querySelectorAll("#wall-tiles button canvas").length === 12, undefined, { timeout: 60000 });
+  await filled();
+  const texts = () => page.locator("#wall-tiles button").evaluateAll((all) => all.map((b) => (b as HTMLElement).title));
+  const each = await texts();
+  await page.screenshot({ path: join(folder, "wall.png") });
+  await page.locator("#wall-tiles button").nth(1).click();
+  await filled();
+  const like = await texts();
+  check((await form())[0] === each[1] && like[0] === each[1] && new Set(like).size === 12 && like.every((t) => t.startsWith("birch:")), `a click shows a tree and others like it (${like[1]})`);
+  await page.click("#wall-back");
+  check((await texts()).join() === each.join(), "and one can go back");
+  await page.selectOption("#wall-like", "willow");
+  check((await texts()).every((t) => t.startsWith("willow:")) && (await tiles()) < 12, "one can look at a single species");
   await page.fill("#form-text", "tree:3122");
   await page.press("#form-text", "Enter");
   await shows("score");

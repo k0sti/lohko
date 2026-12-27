@@ -53,6 +53,13 @@
   #found { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
   #found button { border: 0; padding: 0; background: none; cursor: pointer; }
   #found canvas { position: static; display: block; width: 100%; height: auto; border-radius: 4px; }
+  #wall { left: auto; right: 12px; width: min(400px, calc(100vw - 48px)); }
+  #wall-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  #wall-tiles button { border: 2px solid transparent; border-radius: 6px; padding: 0; background: #ffffff14; aspect-ratio: 1; cursor: pointer; overflow: hidden; }
+  #wall-tiles button:hover { border-color: #aab3c0; }
+  #wall-tiles [aria-pressed=true] { border-color: #6096dc; }
+  #wall-tiles canvas { position: static; display: block; width: 100%; height: 100%; }
+  @media (max-width: 760px) { #wall { top: auto; bottom: 12px; max-height: 42vh; } }
   #form-numbers label { display: grid; grid-template-columns: 1fr 110px 3em; }
   #params label { display: grid; grid-template-columns: 1fr 110px 3.6em; }
   #spectrum { display: flex; margin-top: 6px; touch-action: none; user-select: none; cursor: pointer; }
@@ -157,6 +164,17 @@ Gamepad: sticks move and look, triggers go down and up, A rises or jumps, LB is 
     <small>of ground, ahead of you to the right. Drag a number, or use arrow keys; a double click resets it.</small>
     <button id="stop">Close</button></header>
   <div id="cards"></div>
+</aside>
+<aside id="wall" class="local">
+  <h1>Trees</h1>
+  <div class="row">
+    <select id="wall-like" aria-label="Species"><option value="all">one of each<option value="like" hidden>like the first</select>
+    <button id="wall-back" title="To the pictures before these.">Back</button>
+    <button id="wall-others" title="New ones of the same.">Others</button>
+    <button id="wall-this" title="Others like the form in the scene, with the numbers that it has now.">Like this one</button>
+  </div>
+  <p class="hint" id="wall-said"></p>
+  <div id="wall-tiles"></div>
 </aside>
 <aside id="guide" hidden>
   <button id="previous" title="Page Up">&lt;</button> <button id="next" title="Page Down">&gt;</button> <small id="number"></small>
