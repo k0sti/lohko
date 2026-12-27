@@ -57,6 +57,24 @@ fn endless_calls_are_errors() {
 }
 
 #[test]
+fn a_function_that_ends_with_a_loop_has_an_end() {
+    let script = "
+f = |all|
+  for x in all
+    if x > 1
+      return x
+g = |all|
+  while (size all) > 9
+    return 1
+h = |x|
+  if x > 1
+    return 5
+[f((1, 2, 3)), f((0, 1)), f(()), g((1,)), h(2), h(1)]
+";
+    assert_eq!(run(script).unwrap(), "[2, null, null, null, 5, null]");
+}
+
+#[test]
 fn modules_come_from_the_host() {
     assert_eq!(run("import count\nx = import count\nx.at.n").unwrap(), "1");
     fails("import round", "recursive import");
