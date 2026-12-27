@@ -48,8 +48,6 @@ pub struct App {
     steppers: BTreeMap<Id, f64>,
     /// Those whose clips still change something. It follows from the tree too.
     players: BTreeSet<Id>,
-    /// Those with properties that follow others.
-    pub(crate) followers: BTreeSet<Id>,
     sums: Sums,
     /// What is seen of the blocks of nodes. It follows from them.
     pub(crate) walls: Walls,
@@ -181,9 +179,6 @@ impl App {
             if plays(&world, id) {
                 app.players.insert(id);
             }
-            if follow::follows(&world.tree, id) {
-                app.followers.insert(id);
-            }
         }
         world.input.opened();
         world.log.append(&mut app.world.borrow_mut().log);
@@ -202,7 +197,6 @@ impl App {
         *self.physics.borrow_mut() = physics;
         self.steppers = new.steppers;
         self.players = new.players;
-        self.followers = new.followers;
         self.walls = Walls::default();
         self.sums = Sums::default();
     }
@@ -235,7 +229,6 @@ impl App {
             scripts: HashMap::new(),
             steppers: BTreeMap::new(),
             players: BTreeSet::new(),
-            followers: BTreeSet::new(),
             sums: Sums::default(),
             walls: Walls::default(),
             physics,
@@ -537,14 +530,13 @@ impl App {
         }
         {
             let world = &mut *self.world.borrow_mut();
-            self.sums.bind(world, self.followers.iter());
+            self.sums.bind(world);
         }
         if self.lists() {
             self.settle(mark, 0);
             // What lists have made follows from the start.
             let mark = self.tree().mark();
-            self.sums
-                .bind(&mut self.world.borrow_mut(), self.followers.iter());
+            self.sums.bind(&mut self.world.borrow_mut());
             self.settle(mark, 0);
         } else {
             self.settle(mark, 0);
@@ -567,8 +559,13 @@ impl App {
         for (person, action, down) in world.input.step(&self.package.actions) {
             let what = if down { "pressed" } else { "released" };
             let tree = &world.tree;
-            let own = |id: &Id| tree.get(*id, "input.person") == Some(&Value::Int(person));
-            let to: Vec<Id> = tree.ids().filter(own).collect();
+            let own = |id: &&Id| tree.get(**id, "input.person") == Some(&Value::Int(person));
+            let to: Vec<Id> = tree
+                .with("input.person")
+                .iter()
+                .filter(own)
+                .copied()
+                .collect();
             for id in to {
                 let with = [("action", action.as_str().into())];
                 world.queue.push_back(from_engine(id, what, with));
@@ -581,7 +578,7 @@ impl App {
         }
         world.give_up();
         world.talks();
-        follow::link(world, self.followers.iter());
+        follow::link(world);
         let mut behind = BTreeSet::new();
         for message in &mut world.queue {
             message.round = 0;
@@ -803,13 +800,7 @@ impl App {
                         self.players.insert(*id);
                     }
                 }
-                Change::Set { id, name, .. }
-                    if name == "node.links" || name == "node.bind" || name == "list.of" =>
-                {
-                    self.followers.insert(*id);
-                }
                 Change::Gone { id, .. } => {
-                    self.followers.remove(id);
                     world.tracks.remove(id);
                     world.talk.forget(*id);
                     heard.remove(id);
