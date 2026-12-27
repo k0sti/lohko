@@ -484,6 +484,9 @@ impl Session {
         self.tell();
         let changed = match &mut self.side {
             Side::Own(app, _, role) => {
+                if let Role::Host(host) = role {
+                    host.before(app);
+                }
                 // While guests are in a world that rests, only the host has something to do.
                 let rests = matches!(role, Role::Host(_)) && !app.awake();
                 let changes = if rests { Vec::new() } else { app.step() };

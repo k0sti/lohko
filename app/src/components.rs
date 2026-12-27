@@ -117,6 +117,8 @@ static KNOWN: &[Property] = &[
     }),
     property("input.person", Holds::Whole, || None),
     // While it is held, the mouse of that person has no pointer, and only its movement counts.
+    // On their own machine its script also runs ahead of the host, so that they move at once.
+    property("input.ahead", Holds::Flag, || Some(false.into())),
     property("input.mouse", Holds::One(&["free", "held"]), || {
         Some("free".into())
     }),

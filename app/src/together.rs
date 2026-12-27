@@ -3,7 +3,7 @@
 //! people do. How the bytes travel is up to others.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
 };
 
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     acts::{Act, has},
+    ahead::Ahead,
     app::{App, STEPS_A_SECOND},
     cameras,
     cells::{Moving, Place},
@@ -31,7 +32,7 @@ use crate::{
 };
 
 /// Of what the two say to each other.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -51,6 +52,9 @@ const MOST_LINKS: usize = 256;
 const MOST_NAME: usize = 64;
 /// Seconds that a connection has to say who it is.
 const NAMELESS: f64 = 10.0;
+/// Steps of a guest that wait for theirs here, and what may come in one.
+const MOST_STEPS: usize = 120;
+const MOST_IN_STEP: usize = 1000;
 const MOST_WHY: usize = 200;
 /// What is this many times farther than `node.near` goes, so that nothing flickers at the edge.
 const LEAVES: f64 = 1.25;
@@ -89,6 +93,8 @@ enum ToHost {
     Loud(i64, f64),
     /// What the machine of someone tells their nodes, as JSON: that can't be too deep to read.
     Machine(i64, String, String),
+    /// So far went the step of the guest with this number. It runs its people ahead.
+    Step(u32),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,6 +104,8 @@ enum ToGuest {
     /// All there is.
     Whole(Packet),
     Packet(Packet),
+    /// The next packet has all until this step of the guest.
+    Answer(u32),
     /// Listen to this person until they stop.
     Listen(u64, i64),
     /// Where voices are, and what lets one in.
@@ -363,6 +371,40 @@ struct Link {
     /// What it knows of sounds and speech, if some are not for all.
     tracks: BTreeMap<Id, Track>,
     speaking: BTreeMap<Id, Speaking>,
+    paced: Option<Paced>,
+}
+
+/// Steps of a guest that runs ahead. Each counts in one step here, so that both do the same.
+#[derive(Default)]
+struct Paced {
+    /// What has come of the step that is not over.
+    open: Vec<ToHost>,
+    waits: VecDeque<(u32, Vec<ToHost>)>,
+    /// The last one that was taken.
+    taken: u32,
+    /// How many have waited at least, in so many steps.
+    least: usize,
+    steps: u32,
+}
+
+impl Paced {
+    /// What counts now. If more always wait than are needed, some are taken together.
+    fn next(&mut self) -> Vec<ToHost> {
+        self.least = self.least.min(self.waits.len());
+        self.steps += 1;
+        let mut count = 1;
+        if self.steps >= 60 {
+            count += self.least.saturating_sub(2);
+            (self.steps, self.least) = (0, usize::MAX);
+        }
+        count += self.waits.len().saturating_sub(MOST_STEPS);
+        let mut all = Vec::new();
+        for (number, step) in self.waits.drain(..count.min(self.waits.len())) {
+            self.taken = number;
+            all.extend(step);
+        }
+        all
+    }
 }
 
 /// The side that runs the app.
@@ -443,6 +485,7 @@ impl Host {
             listens: BTreeMap::new(),
             tracks: BTreeMap::new(),
             speaking: BTreeMap::new(),
+            paced: None,
         };
         self.links.insert(link, new);
         true
@@ -471,6 +514,52 @@ impl Host {
     /// What a guest says. After an error, its connection should be closed.
     pub fn hear(&mut self, app: &mut App, link: u32, bytes: &[u8]) -> Result<(), String> {
         let message: ToHost = unpack(bytes, 1 << 20)?;
+        let Some(own) = self.links.get_mut(&link) else {
+            return Err("it has no connection".into());
+        };
+        if own.seats.is_some() {
+            use ToHost::{Act, Feel, Press, Rise, Sit, Step};
+            match (message, &mut own.paced) {
+                (Step(number), paced) => {
+                    let paced = paced.get_or_insert_default();
+                    let step = std::mem::take(&mut paced.open);
+                    paced.waits.push_back((number, step));
+                    if paced.waits.len() > MOST_STEPS * 2 {
+                        return Err("it goes too far ahead".into());
+                    }
+                    return Ok(());
+                }
+                (
+                    message @ (Sit { .. } | Rise(_) | Feel(_) | Press { .. } | Act(..)),
+                    Some(paced),
+                ) => {
+                    if paced.open.len() >= MOST_IN_STEP {
+                        return Err("it does too much at once".into());
+                    }
+                    paced.open.push(message);
+                    return Ok(());
+                }
+                (message, _) => return self.take(app, link, message),
+            }
+        }
+        self.take(app, link, message)
+    }
+
+    /// Must be called before every step.
+    pub fn before(&mut self, app: &mut App) {
+        let paced = |(link, own): (&u32, &mut Link)| Some((*link, own.paced.as_mut()?.next()));
+        let all: Vec<_> = self.links.iter_mut().filter_map(paced).collect();
+        for (link, step) in all {
+            let taken = step
+                .into_iter()
+                .try_for_each(|message| self.take(app, link, message));
+            if taken.is_err() {
+                self.drop_link(app, link);
+            }
+        }
+    }
+
+    fn take(&mut self, app: &mut App, link: u32, message: ToHost) -> Result<(), String> {
         let Some(own) = self.links.get_mut(&link) else {
             return Err("it has no connection".into());
         };
@@ -586,7 +675,7 @@ impl Host {
                 }
                 app.loud(person, level);
             }
-            (ToHost::Hello { .. }, _) => unreachable!("it was seen above"),
+            (ToHost::Hello { .. } | ToHost::Step(_), _) => unreachable!("it was seen above"),
         }
         Ok(())
     }
@@ -776,6 +865,7 @@ impl Host {
                 if link.seats.is_none() {
                     continue;
                 }
+                self.out.extend(answer(*number, link));
                 let told = people(link);
                 if link.told.as_ref() == Some(&told)
                     && link.rumbles.is_empty()
@@ -867,6 +957,7 @@ impl Host {
             }
             let moving = common.moving.iter().filter(|(id, _)| seen.contains(id));
             packet.moving = moving.cloned().collect();
+            self.out.extend(answer(*number, link));
             self.out.push((*number, pack(&ToGuest::Packet(packet))));
         }
     }
@@ -882,6 +973,12 @@ impl Host {
     pub fn take_dropped(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.dropped)
     }
+}
+
+/// Goes before a packet to a guest that runs ahead.
+fn answer(number: u32, link: &Link) -> Option<(u32, Arc<[u8]>)> {
+    let taken = link.paced.as_ref()?.taken;
+    Some((number, pack(&ToGuest::Answer(taken))))
 }
 
 /// What a guest knows of a node, and should.
@@ -1063,6 +1160,9 @@ pub struct Guest {
     since: f64,
     news: bool,
     pub(crate) errands: Vec<Errand>,
+    ahead: Ahead,
+    /// The last step here that the host has heard.
+    heard: u32,
 }
 
 impl Guest {
@@ -1086,6 +1186,8 @@ impl Guest {
             since: 0.0,
             news: false,
             errands: Vec::new(),
+            ahead: Ahead::default(),
+            heard: 0,
         }
     }
 
@@ -1105,6 +1207,7 @@ impl Guest {
         self.out.clear();
         self.parts.clear();
         self.feels.clear();
+        self.ahead.reset();
         self.say(&ToHost::Hello {
             version: VERSION,
             invitation: self.invitation.clone(),
@@ -1150,6 +1253,7 @@ impl Guest {
                 let app = self.app.as_mut().ok_or("there are no files")?;
                 app.clear();
                 app.apply(packet, 0.0)?;
+                app.world_mut().tree.take_changes();
                 (self.ready, self.news, self.since) = (true, true, PACE);
                 self.linked = true;
                 self.people.clear();
@@ -1169,10 +1273,15 @@ impl Guest {
                     self.people = people.iter().copied().collect();
                     let here = self.people.values().copied().collect();
                     app.here = Some(here);
+                    self.ahead.people(&self.people);
                 }
-                app.apply(packet, self.since)?;
+                let mine = self.people.values().copied().collect();
+                let since = self.since;
+                self.ahead
+                    .answered(app, self.heard, &mine, |app| app.apply(packet, since))?;
                 (self.news, self.since) = (true, 0.0);
             }
+            ToGuest::Answer(number) => self.heard = number,
             ToGuest::Listen(number, person) => {
                 // Only who is here decides about the microphone here.
                 let allowed = self.app.as_ref().is_some_and(|a| a.allows("speech"));
@@ -1204,12 +1313,19 @@ impl Guest {
     /// Lets time go by. Has anything changed since this was last asked?
     pub fn pass(&mut self, seconds: f64) -> bool {
         self.since = (self.since + seconds * STEPS_A_SECOND).min(PACE * 2.0);
+        self.flush();
+        if let Some(app) = self.app.as_mut().filter(|_| self.ready && self.linked)
+            && let Some(number) = self.ahead.pass(app)
+        {
+            self.news = true;
+            self.say(&ToHost::Step(number));
+        }
         std::mem::take(&mut self.news)
     }
 
     /// Does anything still move towards where the last packet has it?
     pub fn awake(&self) -> bool {
-        self.news || self.since < PACE
+        self.news || self.since < PACE || self.ahead.is_on()
     }
 
     /// For `App::things` and `App::sky`: steps since the last packet.
@@ -1221,6 +1337,7 @@ impl Guest {
         self.next += 1;
         let device = (kind.to_owned(), name.to_owned(), BTreeMap::new());
         self.devices.insert(self.next, device);
+        self.ahead.sit(self.next, kind, name);
         if self.ready {
             let device = self.next;
             let (kind, name) = (kind.to_owned(), name.to_owned());
@@ -1231,6 +1348,7 @@ impl Guest {
 
     pub fn rise(&mut self, device: u32) {
         self.flush();
+        self.ahead.rise(device);
         if self.devices.remove(&device).is_some() && self.ready {
             self.say(&ToHost::Rise(device));
         }
@@ -1240,6 +1358,7 @@ impl Guest {
         let Some((.., held)) = self.devices.get_mut(&device) else {
             return;
         };
+        self.ahead.feel(device, control, far);
         // How far a mouse goes is added up by the host. On the way there, once a packet is enough.
         let motion = input::MOTION.contains(&control);
         if motion {
@@ -1261,6 +1380,7 @@ impl Guest {
     pub fn press(&mut self, action: &str, down: bool) {
         self.flush();
         if let (true, Some(person)) = (self.ready, self.people.values().next().copied()) {
+            self.ahead.press(person, action, down);
             let action = action.to_owned();
             self.say(&ToHost::Press {
                 person,
@@ -1273,6 +1393,7 @@ impl Guest {
     pub(crate) fn act(&mut self, person: i64, node: Id, act: Act) {
         self.flush();
         if self.ready {
+            self.ahead.act(person, node, &act);
             self.say(&ToHost::Act(person, node, act));
         }
     }
@@ -1345,7 +1466,10 @@ impl App {
 
     /// Where a node is from the one above it, as it is drawn: a guest lets it move on smoothly.
     pub(crate) fn drawn(&self, world: &World, id: Id, between: f64) -> Frame {
-        let to = world.own(id, world.now as f64 + between);
+        let mut to = world.own(id, world.now as f64 + between);
+        if let Some(off) = self.nudges.get(&id) {
+            to.at = (DVec3::from(to.at) + *off).to_array();
+        }
         match self.slides.get(&id) {
             Some(from) if between < PACE => mix(from, &to, between / PACE),
             _ => to,
@@ -1410,8 +1534,18 @@ impl App {
                 world.stamp += 1;
                 field.state.stamp = world.stamp;
             }
-            for (id, bounds) in changed {
-                world.cells_changed(id, bounds);
+            // Those near each other are told as one, or a new land would be a long list.
+            let mut told: BTreeMap<(Id, Corner), [Corner; 2]> = BTreeMap::new();
+            for (id, [low, high]) in changed {
+                world.cells_changed(id, [low, high]);
+                let bounds = told.entry((id, low.map(|v| v >> 6))).or_insert([low, high]);
+                for a in 0..3 {
+                    bounds[0][a] = bounds[0][a].min(low[a]);
+                    bounds[1][a] = bounds[1][a].max(high[a]);
+                }
+            }
+            for ((id, _), bounds) in told {
+                world.tree.blocks(id, bounds);
             }
             for (id, all) in packet.moving {
                 if let Some(field) = world.fields.get_mut(&id) {
@@ -1443,7 +1577,6 @@ impl App {
             world.input.rumbles.extend(packet.rumbles);
             world.input.orders.extend(packet.orders);
             world.focus.extend(packet.focus);
-            world.tree.take_changes();
             slides.retain(|id, from| {
                 let to = world.own(*id, world.now as f64);
                 DVec3::from(from.at).distance(to.at.into()) < JUMP

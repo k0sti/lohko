@@ -403,7 +403,7 @@ impl Input {
         self.events.retain(|(id, ..)| there(id));
     }
 
-    fn screen(&mut self, person: i64) -> Option<i64> {
+    pub(crate) fn screen(&mut self, person: i64) -> Option<i64> {
         let own = |d: &Device| d.kind == SCREEN && d.person == Some(person);
         let found = self.devices.iter().find(|(_, d)| own(d)).map(|(id, _)| *id);
         found.or_else(|| self.add(SCREEN, SCREEN, Some(person)).ok())

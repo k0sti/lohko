@@ -1424,3 +1424,312 @@ fn what_is_far_away_is_not_sent() {
         assert_eq!(order(far.session.app().unwrap()), own);
     }
 }
+
+/// A guest whose messages take a while, there and back. Each takes `slow` steps, and some more by
+/// chance, but they keep their order.
+struct Slow {
+    host: Session,
+    guest: Session,
+    slow: usize,
+    shakes: usize,
+    now: usize,
+    there: std::collections::VecDeque<(usize, Vec<u8>)>,
+    back: std::collections::VecDeque<(usize, Vec<u8>)>,
+    chance: usize,
+}
+
+impl Slow {
+    fn new(name: &str, ahead: bool, slow: (usize, usize)) -> Self {
+        Self::with(name, ahead, slow, &|_| {})
+    }
+
+    fn with(
+        name: &str,
+        ahead: bool,
+        (slow, shakes): (usize, usize),
+        edit: &dyn Fn(&mut std::collections::BTreeMap<String, String>),
+    ) -> Self {
+        let world = open(name, |texts| {
+            edit(texts);
+            let app = texts.get_mut("scripts/app.koto").unwrap();
+            app.push_str("\n\nexport on_push = |me, msg| me.find('walker1').set 'node.place', (5, 0.25, 5)\n");
+            for script in texts.values_mut() {
+                *script = script.replace(
+                    "'input.person': msg.person",
+                    &format!("'input.person': msg.person, 'input.ahead': {ahead}"),
+                );
+            }
+        });
+        let mut guest = Session::guest(Guest::new(CODE, "Far", "far-0123456789abcdef"));
+        let mut host = world.host;
+        assert!(host.as_host().unwrap().0.came(1));
+        guest.as_guest().unwrap().connected();
+        guest.sit("keys", "Keyboard");
+        let mut all = Self {
+            host,
+            guest,
+            slow,
+            shakes,
+            now: 0,
+            there: Default::default(),
+            back: Default::default(),
+            chance: 7,
+        };
+        all.steps(slow * 6 + 60);
+        all
+    }
+
+    fn due(&mut self, last: Option<usize>) -> usize {
+        self.chance = (self.chance * 1_103_515_245 + 12_345) % (1 << 31);
+        let more = (self.chance >> 16) % (self.shakes + 1);
+        (self.now + self.slow + more).max(last.unwrap_or(0))
+    }
+
+    fn steps(&mut self, count: usize) {
+        for _ in 0..count {
+            self.now += 1;
+            for bytes in self.guest.as_guest().unwrap().take_out() {
+                let due = self.due(self.there.back().map(|b| b.0));
+                self.there.push_back((due, bytes.to_vec()));
+            }
+            while self.there.front().is_some_and(|b| b.0 <= self.now) {
+                let (host, app) = self.host.as_host().unwrap();
+                let bytes = self.there.pop_front().unwrap().1;
+                host.hear(app, 1, &bytes).unwrap();
+            }
+            self.host.step();
+            for (_, bytes) in self.host.as_host().unwrap().0.take_out() {
+                let due = self.due(self.back.back().map(|b| b.0));
+                self.back.push_back((due, bytes.to_vec()));
+            }
+            while self.back.front().is_some_and(|b| b.0 <= self.now) {
+                let bytes = self.back.pop_front().unwrap().1;
+                self.guest.as_guest().unwrap().hear(&bytes).unwrap();
+            }
+            self.guest.step();
+            assert_eq!(
+                self.host.app_mut().unwrap().take_log(),
+                Vec::<String>::new()
+            );
+        }
+    }
+
+    fn places(&self, name: &str) -> [[f64; 3]; 2] {
+        [&self.host, &self.guest].map(|s| place(s.app().unwrap(), name))
+    }
+
+    fn far(&self, name: &str) -> f64 {
+        let [a, b] = self.places(name);
+        (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+    }
+}
+
+#[test]
+fn one_moves_at_once_though_the_host_is_far() {
+    let name = "walker1";
+    for (slow, shakes) in [(1, 0), (6, 0), (9, 4)] {
+        // Without it one waits until the answer has come.
+        let mut world = Slow::new("plaza", false, (slow, shakes));
+        let before = world.places(name)[1];
+        world.guest.feel(1, "KeyD", 1.0);
+        world.steps(slow * 2);
+        assert_eq!(world.places(name)[1], before);
+
+        let mut world = Slow::new("plaza", true, (slow, shakes));
+        let before = world.places(name)[1];
+        world.guest.feel(1, "KeyD", 1.0);
+        world.steps(1);
+        let [host, guest] = world.places(name);
+        assert_eq!(host, before);
+        assert!((guest[0] - before[0] - 0.05).abs() < 1e-9, "{guest:?}");
+        // It goes on evenly while the answers come.
+        let mut last = guest[0];
+        for _ in 0..60 {
+            world.steps(1);
+            let now = world.places(name)[1][0];
+            let went = now - last;
+            let most = 0.05 * (shakes + 1) as f64 + 1e-9;
+            assert!((-most..=most + 0.05).contains(&went), "{went}");
+            if shakes == 0 {
+                assert!((went - 0.05).abs() < 1e-9, "{went}");
+            }
+            last = now;
+        }
+        // It is there where it will be at the host.
+        world.guest.feel(1, "KeyD", 0.0);
+        world.steps(1);
+        let stopped = world.places(name)[1];
+        world.steps(slow * 4 + 60);
+        assert!(world.far(name) < 1e-9);
+        if shakes == 0 {
+            assert_eq!(world.places(name)[0], stopped);
+        }
+    }
+}
+
+/// A body that walks as in the games, on a floor with a crate.
+const BODY: &str = "
+nears = |from_what, to, by| from_what + (to - from_what).clamp(-by, by)
+
+export on_step = |me, msg|
+  at = me.place()
+  met = space.ray (at[0], at[1] + 0.3, at[2]), (0, -1, 0), 1.5, {without: me}
+  stands = met != null and met.far < 1.2
+  v = me.get 'body.speed'
+  by = msg.seconds * if stands then 40 else 10
+  up = if stands and me.action('put') > 0 and v[1] < 1 then 5 else v[1]
+  me.set 'body.speed', (nears(v[0], me.action('right') * 5, by), up, nears(v[2], -me.action('ahead') * 5, by))
+  me.set 'body.spin', (0, 0, 0)
+  me.set 'node.turn', (0, 0, 0)
+";
+
+#[test]
+fn a_body_runs_ahead_and_meets_what_is_there() {
+    for (slow, shakes, most) in [(3, 0, 0.02), (6, 0, 0.02), (6, 3, 0.35)] {
+        let mut world = Slow::with("plaza", true, (slow, shakes), &|texts| {
+            *texts.get_mut("scripts/walker.koto").unwrap() = BODY.into();
+            texts.get_mut("nodes/walker.toml").unwrap().push_str(
+                "\n[body]\nkind = \"moving\"\nmass = 70\n\n[shape]\nform = \"capsule\"\nsize = [0.6, 1.8]\n",
+            );
+            // The wall is built when the guest is there already.
+            texts.get_mut("scripts/app.koto").unwrap().push_str(
+                "\n\nexport on_wall = |me, msg| me.fill {box: (1, 2, 14), at: (-1, 1, 0)}, 'floor'\n",
+            );
+        });
+        let name = "walker1";
+        let app = world.host.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, "wall", []);
+        world.steps(60);
+        let begins = world.places(name)[1];
+        // It walks against the wall, jumps there, and comes back.
+        let (mut worst, mut highest): (f64, f64) = (0.0, 0.0);
+        let mut trail = Vec::new();
+        let presses = [("KeyD", 100), ("Space", 50), ("KeyA", 50), ("KeyW", 40)];
+        for (key, count) in presses {
+            world.guest.feel(1, key, 1.0);
+            for _ in 0..count {
+                world.steps(1);
+                let [host, guest] = world.places(name);
+                trail.push((host, guest));
+                highest = highest.max(guest[1]);
+            }
+            world.guest.feel(1, key, 0.0);
+        }
+        // The host is there so many steps later.
+        let whole = trail.len() - slow - shakes - 4;
+        for (n, (_, guest)) in trail.iter().enumerate().take(whole) {
+            let late = trail[n..].iter().skip(slow).take(shakes + 4);
+            let far = |(host, _): &([f64; 3], _)| {
+                (0..3)
+                    .map(|i| (host[i] - guest[i]).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            };
+            if let Some(least) = late.map(far).min_by(f64::total_cmp) {
+                worst = worst.max(least);
+            }
+        }
+        println!("{slow} {shakes}: {worst:.4} m, up to {highest:.2} m");
+        assert!(worst < most, "{slow} {shakes}: {worst}");
+        assert!(highest > begins[1] + 0.5, "it jumps: {highest}");
+        let right = trail.iter().take(100).map(|(_, guest)| guest[0]);
+        let right = right.fold(-9.0, f64::max);
+        assert!(right < -1.4, "it stops at the wall: {right}");
+        world.steps(120);
+        assert!(world.far(name) < 1e-6, "{:?}", world.places(name));
+    }
+}
+
+#[test]
+fn what_runs_ahead_does_nothing_else() {
+    let mut world = Slow::new("plaza", true, (6, 2));
+    // It sends, and plays a sound. Both come once, from the host.
+    world.guest.feel(1, "Space", 1.0);
+    world.guest.feel(1, "KeyB", 1.0);
+    world.steps(3);
+    let blocks = |s: &Session| {
+        let app = s.app().unwrap();
+        app.blocks(app.tree().root().unwrap())
+    };
+    let before = blocks(&world.guest);
+    assert_eq!(before, blocks(&world.host));
+    world.guest.feel(1, "Space", 0.0);
+    world.steps(80);
+    assert_ne!(blocks(&world.guest), before);
+    assert_eq!(blocks(&world.guest), blocks(&world.host));
+    // The host puts them somewhere else, against what they do themselves.
+    let app = world.host.app_mut().unwrap();
+    let root = app.tree().root().unwrap();
+    app.post(root, "push", []);
+    world.steps(60);
+    assert_eq!(world.places("walker1"), [[5.0, 0.25, 5.0]; 2]);
+    // The ball goes on bouncing, and is where the host has had it a little earlier.
+    let ball = |s: &Session| place(s.app().unwrap(), "ball");
+    let mut trail = Vec::new();
+    for _ in 0..60 {
+        world.steps(1);
+        trail.push(ball(&world.host));
+    }
+    assert!(trail.contains(&ball(&world.guest)));
+}
+
+/// How well a game from elsewhere runs ahead, and what that costs: `LOHKO_GAME` is its folder.
+/// Its people must have `input.ahead`.
+#[test]
+#[ignore = "needs a game"]
+fn a_game_runs_ahead() {
+    let game = std::env::var("LOHKO_GAME").unwrap();
+    let mut world = Slow::new(&game, false, (6, 2));
+    let find = |world: &Slow| {
+        let app = world.guest.app().unwrap();
+        let tree = app.tree();
+        let id = tree
+            .ids()
+            .find(|id| tree.get(*id, "input.person").is_some());
+        id.expect("someone is there")
+    };
+    let id = find(&world);
+    let at = |s: &Session| s.app().unwrap().place(id).at;
+    let (mut trail, mut times) = (Vec::new(), Vec::new());
+    for (n, key) in ["KeyW", "KeyD", "KeyS", "KeyA"]
+        .iter()
+        .cycle()
+        .take(12)
+        .enumerate()
+    {
+        world.guest.feel(1, key, 1.0);
+        for step in 0..45 {
+            world
+                .guest
+                .feel(1, "Space", (step == 20 && n % 2 == 0) as u8 as f64);
+            let begun = std::time::Instant::now();
+            world.host.app().unwrap().place(id);
+            world.steps(1);
+            times.push(begun.elapsed().as_secs_f64() * 1000.0);
+            trail.push((at(&world.host), at(&world.guest)));
+        }
+        world.guest.feel(1, key, 0.0);
+    }
+    let far = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+    let mut wrong: Vec<f64> = (0..trail.len() - 13)
+        .map(|n| {
+            let late = trail[n + 6..n + 13].iter();
+            late.map(|(host, _)| far(*host, trail[n].1))
+                .fold(9.0, f64::min)
+        })
+        .collect();
+    let went: f64 = trail.windows(2).map(|w| far(w[0].1, w[1].1)).sum();
+    wrong.sort_by(f64::total_cmp);
+    times.sort_by(f64::total_cmp);
+    let part = |all: &[f64], p: f64| all[((all.len() - 1) as f64 * p) as usize];
+    println!(
+        "went {went:.1} m; wrong by {:.4} m half the time, {:.4} m at 95 %, {:.4} m at most; both sides take {:.2} ms a step, {:.2} ms at 95 %, {:.2} ms at most",
+        part(&wrong, 0.5),
+        part(&wrong, 0.95),
+        part(&wrong, 1.0),
+        part(&times, 0.5),
+        part(&times, 0.95),
+        part(&times, 1.0),
+    );
+}

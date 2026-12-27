@@ -2,6 +2,7 @@
 //! those nodes and send each other messages. Nothing here knows of any app.
 
 mod acts;
+mod ahead;
 mod app;
 mod blocks;
 mod cameras;

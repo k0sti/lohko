@@ -115,7 +115,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - With `shared = true` in `app.toml`, people on other machines can come in. `app/src/together.rs`
   has both sides: the host runs the app, and a guest gets the files, the whole tree, and then what
   has changed, 20 times a second. A guest sends only what its people press. `node.for` keeps a node
-  from all but one person, and `node.near` from those farther away than that. Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
+  from all but one person, and `node.near` from those farther away than that. With `input.ahead` on the node of
+  a person, their own machine runs its script ahead of the host, so that they move at once
+  (`app/src/ahead.rs`). Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
   carries the bytes over WebSockets, and `Session` is an app alone, as host or as guest.
 - Nodes in `screen/*.toml` are the 2D tree: boxes, texts, pictures, live models, bars, buttons,
   fields and lists. `app/src/flat.rs` says where everything is, `app/src/screen.rs` has the focus

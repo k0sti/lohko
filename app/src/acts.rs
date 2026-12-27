@@ -32,7 +32,7 @@ pub enum Act {
 }
 
 impl Act {
-    fn is_finite(&self) -> bool {
+    pub(crate) fn is_finite(&self) -> bool {
         match self {
             Self::Scrolled(at) => at.is_finite(),
             Self::Pointed(from, along, at, _) => {
