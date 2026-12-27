@@ -42,6 +42,9 @@ pub(crate) const TILE: u8 = 5;
 /// How many looks there are of a block without variants of its own.
 pub(super) const LOOKS: u32 = 4;
 
+/// Milliseconds after which chunks to look at again are sorted anew.
+const SORTS: f64 = 700.0;
+
 /// The piece of a block that is its slanted side, after the other six.
 pub(super) const SLANTED: usize = 6;
 
@@ -159,6 +162,9 @@ pub(super) struct Seen {
     near: BTreeMap<Voxel, Vec<Wall>>,
     /// Chunks to look at again. Some stay here when there are too many sides.
     stale: BTreeSet<Voxel>,
+    /// The same in the order that they have their turns in, the next one last, and when that was made.
+    turns: Vec<Voxel>,
+    sorted: f64,
     looks: Looks,
 }
 
@@ -211,15 +217,45 @@ impl Seen {
             self.stale.extend(one(&state.moving, &self.moving));
         }
         (self.grid, self.moving) = (state.grid.clone(), state.moving.clone());
-        self.ready = None;
-        for chunk in &self.stale {
-            self.count -= self.chunks.remove(chunk).map_or(0, |c| c.len());
-            self.near.remove(chunk);
-            self.plain.remove(chunk);
+    }
+
+    /// Looks again at what has changed, up to a time on the clock of `now_ms`. What has not had its
+    /// turn is still seen as it was. Whether something is left for the next picture.
+    fn renew(&mut self, world: &World, state: &State, until: Option<f64>, first: &[DVec3]) -> bool {
+        if self.stale.is_empty() {
+            return false;
         }
-        while self.count < MOST_SEEN
-            && let Some(chunk) = self.stale.pop_first()
-        {
+        let now = lohko_terrain::now_ms();
+        // What is near someone goes first. That is sorted now and then, as there can be very many.
+        if self.turns.is_empty() || until.is_none() || now - self.sorted > SORTS {
+            let far = |chunk: &Voxel| {
+                let at = DVec3::from(chunk.map(|v| f64::from(v) / VOXELS));
+                let far = first.iter().map(|eye| eye.distance_squared(at));
+                far.fold(f64::MAX, f64::min) as u64
+            };
+            let mut all: Vec<(u64, Voxel)> = self.stale.iter().map(|c| (far(c), *c)).collect();
+            all.sort_unstable_by(|a, b| b.cmp(a));
+            self.turns = all.into_iter().map(|(_, chunk)| chunk).collect();
+            self.sorted = now;
+        }
+        let mut changed = false;
+        let mut n = 0;
+        while let Some(chunk) = self.turns.pop() {
+            if self.count >= MOST_SEEN && !self.chunks.contains_key(&chunk) {
+                continue;
+            }
+            if !self.stale.remove(&chunk) {
+                continue;
+            }
+            n += 1;
+            changed = true;
+            self.count -= self.chunks.remove(&chunk).map_or(0, |c| c.len());
+            self.near.remove(&chunk);
+            self.plain.remove(&chunk);
+            if self.count >= MOST_SEEN {
+                self.stale.insert(chunk);
+                continue;
+            }
             let room = MOST_SEEN - self.count;
             let mut walls = together(still(world, state, chunk, &mut self.looks));
             let full = walls.len() >= room;
@@ -231,7 +267,16 @@ impl Seen {
             if !walls.is_empty() {
                 self.chunks.insert(chunk, walls);
             }
+            // One at least, or it would never end.
+            if n % 4 == 1 && until.is_some_and(|until| lohko_terrain::now_ms() > until) {
+                break;
+            }
         }
+        if changed {
+            self.ready = None;
+        }
+        // What has no room waits until something else goes.
+        !self.stale.is_empty() && self.count < MOST_SEEN
     }
 }
 
@@ -259,6 +304,14 @@ impl Walls {
         if seen.stamp != state.stamp {
             seen.update(world, state);
         }
+        let mut late = {
+            let back = at.inverse();
+            let own = eyes.map_or(Vec::new(), |near| {
+                let own = near.eyes.iter();
+                own.map(|(eye, _)| back.transform_point3(*eye)).collect()
+            });
+            seen.renew(world, state, eyes.map(|near| near.until), &own)
+        };
         let mut moving = Vec::new();
         for (&(level, place), one) in state.moving.iter() {
             if let Some((number, _)) = state.at(&world.blocks, place) {
@@ -272,7 +325,6 @@ impl Walls {
                 );
             }
         }
-        let mut late = false;
         // Half a chunk from corner to corner, and a little more.
         let half = f64::from(1 << (CHUNK - 1)) / VOXELS;
         let reach = at.x_axis.truncate().length() * half * 1.75;
