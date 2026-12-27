@@ -13,7 +13,10 @@ use lohko_terrain::{
         living::{Medium, Surroundings},
         local::{Local, Pace},
         recipe::{Kind, Recipe},
+        search::Measures,
+        species::SPECIES,
         viewer::{Aim, Ask, Picture, Viewer},
+        wall,
     },
     materials::{DIRT, STONE},
 };
@@ -310,4 +313,79 @@ fn growth_can_be_stepped_and_started_again() {
     viewer.ask(Ask::Run);
     assert_eq!(viewer.pace(), Pace::Steady);
     assert_eq!(viewer.work(f64::INFINITY).unwrap().mesh.cells, grown);
+}
+
+/// Leaves and wood above the ground at the sides of the cube.
+fn cut_off(recipe: &Recipe, grid: &Grid) -> usize {
+    let last = grid.side() - 1;
+    let ground = (recipe.ground() * grid.side() as f32) as usize + 1;
+    let sides =
+        |at: [usize; 3]| at[1] == last || [at[0], at[2]].iter().any(|v| [0, last].contains(v));
+    count(grid.filled().map(|f| f.0), |at| at[1] > ground && sides(at))
+}
+
+#[test]
+fn species_are_whole_trees_that_are_not_cut_off() {
+    let all: Vec<_> = SPECIES
+        .iter()
+        .flat_map(|s| (0..6).map(|seed| (s.0, seed)))
+        .collect();
+    std::thread::scope(|scope| {
+        for part in all.chunks(9) {
+            scope.spawn(move || {
+                for (like, seed) in part {
+                    let recipe = Recipe::drawn(like, *seed).unwrap();
+                    let mut form = recipe.plant();
+                    assert!(form.run(recipe.steps), "{like}:{seed} is not done");
+                    let grid = form.grid(DEPTH);
+                    let Measures {
+                        joined,
+                        height,
+                        leaves,
+                        ..
+                    } = Measures::of(&grid);
+                    assert!(joined > 0.95, "{joined} of {like}:{seed} hangs together");
+                    assert!(height > 0.35, "{like}:{seed} is only {height} high");
+                    assert_eq!(
+                        leaves > 0.2,
+                        *like != "dead",
+                        "{leaves} of {like}:{seed} is leaves"
+                    );
+                    assert_eq!(cut_off(&recipe, &grid), 0, "{like}:{seed} is cut off");
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn plants_of_any_numbers_are_not_cut_off() {
+    for seed in 0..16 {
+        let recipe = Recipe::from_seed(Kind::Living, seed, &[]);
+        let grid = recipe.grow().grid(DEPTH);
+        assert_eq!(cut_off(&recipe, &grid), 0, "seed {seed}");
+    }
+}
+
+#[test]
+fn others_on_the_wall_are_like_the_one_chosen_but_not_the_same() {
+    let mut oak = Recipe::drawn("oak", 5).unwrap();
+    // Further than an oak goes by itself.
+    oak.set("clear", 0.4).unwrap();
+    let others = wall::around(&oak, 0, 12);
+    assert_eq!(others[0], oak);
+    for (i, other) in others.iter().enumerate().skip(1) {
+        assert_eq!(other.like, "oak");
+        assert_eq!(Recipe::parse(&other.text()).unwrap(), *other);
+        assert!(!others[..i].contains(other));
+    }
+    assert!(
+        wall::around(&oak, 1, 12)[1..]
+            .iter()
+            .all(|o| !others.contains(o))
+    );
+    let each = wall::fresh("all", 0, 12);
+    let names: Vec<_> = each.iter().map(|r| r.like).collect();
+    assert_eq!(names, SPECIES.map(|s| s.0));
+    assert!(wall::fresh("pine", 3, 12).iter().all(|r| r.like == "pine"));
 }

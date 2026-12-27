@@ -263,7 +263,7 @@ pub fn texts() -> Outcome {
     for wrong in [
         "",
         "tree",
-        "oak:1",
+        "elm:1",
         "tree:-1",
         "tree:1,shade",
         "tree:1,shade=2",

@@ -2,10 +2,10 @@
 //!
 //!     forms FILE WANTED FROM TO [COUNT] [--depth N]
 //!     forms FILE presets [--depth N]
-//!     forms FILE KIND SEED,SEED,... [--depth N] [--set KEY=VALUE]
+//!     forms FILE KIND,KIND,... SEED,SEED,... [--depth N] [--set KEY=VALUE]
 //!
-//! WANTED is tree, conifer, bush, grass or artificial, and KIND any of these, or
-//! branching, table or living to draw from everything that the rule can make.
+//! WANTED is tree, conifer, bush, grass or artificial, and KIND any of these, a species such as
+//! oak, or branching, table or living to draw from everything that the rule can make.
 
 use std::{error::Error, time::Instant};
 
@@ -52,11 +52,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let seeds = rest.first().ok_or(usage)?;
         let mut recipes = Vec::new();
         for seed in seeds.split(',') {
-            let mut recipe = Recipe::drawn(what, seed.parse()?).ok_or(usage)?;
-            for (key, value) in &changes {
-                recipe.set(key, *value)?;
+            for what in what.split(',') {
+                let mut recipe = Recipe::drawn(what, seed.parse()?).ok_or(usage)?;
+                for (key, value) in &changes {
+                    recipe.set(key, *value)?;
+                }
+                recipes.push((recipe, None));
             }
-            recipes.push((recipe, None));
         }
         recipes
     };
@@ -85,7 +87,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Measures::of(&grid)
             ),
         }
-        let picture = picture(&grid, TILE);
+        let picture = picture(&grid, TILE, recipe.ground());
         for (row, line) in picture.chunks(TILE * 4).enumerate() {
             let at = ((n / columns * TILE + row) * columns + n % columns) * TILE * 4;
             pixels[at..at + TILE * 4].copy_from_slice(line);

@@ -16,6 +16,10 @@ mod forms;
 mod guide;
 #[cfg(not(target_arch = "wasm32"))]
 mod panel;
+#[cfg(not(target_arch = "wasm32"))]
+mod rules;
+#[cfg(not(target_arch = "wasm32"))]
+mod wall;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -86,7 +90,7 @@ Lohko demo. Without options, opens a window.
   --pixels FILE       write raw RGBA rows and exit
   --size WxH          size of those images (default 1280x720)
   --testbed           open with the testbed: what Lohko is, shown and checked
-  --function          open with the generator as a flow of functions
+  --function          open with the functions that make the land or the form
   --test DIR          run all of the testbed, write its pictures and results, and exit
   --bench             run all benchmarks and exit
   --bench-cpu         run those that need no display and exit
@@ -97,7 +101,7 @@ V voxels or smooth, P plants, L walls between LODs, R spin, Esc quit. Drag turns
 Space and C go up and down, Shift is faster; speed grows with altitude. In the others they move
 the point that the camera turns around.
 F1 hides or shows the debug panel, F2 the testbed (Page Up and Down turn its screens),
-F3 the generator as a flow of functions, G goes to the ground.
+F3 the functions that make the land or the form, G goes to the ground.
 B throws something, X takes away all that was thrown.
 M goes from flying to walking and to a cube of the huge scene. Walking, Space jumps; WASD
 moves the cube, a drag turns it.
@@ -109,6 +113,7 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
     use crate::{
         forms,
         panel::{self, Panel},
+        wall,
     };
 
     #[derive(Default)]
@@ -323,6 +328,10 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
         Check {
             says: "The native panel grows, changes and searches for forms.",
             run: forms::panel_grows_forms,
+        },
+        Check {
+            says: "The native wall offers trees, and others like the one that is chosen.",
+            run: wall::wall_offers_others,
         },
     ];
 
