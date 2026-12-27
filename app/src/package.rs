@@ -1023,6 +1023,12 @@ impl<'a> Reader<'a> {
                     },
                     ("glows", Some(Value::Flag(glows))) => material.glows = glows,
                     ("glows", Some(_)) => self.at(value, "`glows` is true or false"),
+                    ("clear", Some(got)) => match got.number() {
+                        Some(n) if (0.0..=1.0).contains(&n) => material.clear = n as f32,
+                        _ => self.at(value, "`clear` is a number from 0 to 1"),
+                    },
+                    ("waves", Some(Value::Flag(waves))) => material.waves = waves,
+                    ("waves", Some(_)) => self.at(value, "`waves` is true or false"),
                     ("weight", Some(got)) => match got.number() {
                         Some(n) if (0.01..=1e5).contains(&n) => material.weight = n as f32,
                         _ => self.at(

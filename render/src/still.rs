@@ -216,6 +216,7 @@ mod tests {
             turn: [0.0, 0.0, 0.0, 1.0],
             size: [1.0; 3],
             dark: 0.0,
+            bend: Default::default(),
         };
         (0..20_000).map(one).collect()
     }

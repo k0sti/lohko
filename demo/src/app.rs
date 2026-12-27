@@ -689,6 +689,7 @@ impl App {
             turn: t.turn,
             size: [1.0; 3],
             dark: 0.0,
+            bend: Default::default(),
         });
         self.renderer
             .set_loose(&things.collect::<Vec<_>>(), around, None);

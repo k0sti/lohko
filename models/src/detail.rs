@@ -244,10 +244,33 @@ fn side(
     all
 }
 
+/// How wide a pillar is, by the block that it stands in.
+pub const PILLAR: f32 = 0.9;
+/// The sides of a pillar around a quarter of it.
+const TURNS: i32 = 8;
+
+/// Where a place on one of the sides around a cube is on a pillar: `along` the side, -1 to 1. Gives
+/// how far that is out and to the side. Between the edges of the pillar it is straight.
+fn around(along: f32) -> [f32; 2] {
+    let edge = |k: f32| {
+        let turn = (k / TURNS as f32 * 2.0 - 1.0) * std::f32::consts::FRAC_PI_4;
+        [turn.cos(), turn.sin()]
+    };
+    let at = (along + 1.0) / 2.0 * TURNS as f32;
+    let first = at.floor().clamp(0.0, TURNS as f32 - 1.0);
+    let ([a, b], [c, d]) = (edge(first), edge(first + 1.0));
+    let part = at - first;
+    [a + (c - a) * part, b + (d - b) * part]
+}
+
 struct Mesh<'a> {
     /// The four shades with steps between them, and the alpha.
     colours: [[u8; 4]; COLOURS],
     wide: f32,
+    /// What the normals say of the material.
+    mark: i8,
+    /// The sides around it are those of a pillar.
+    pillar: bool,
     out: &'a mut Vec<Vertex>,
 }
 
@@ -264,7 +287,7 @@ impl Mesh<'_> {
             }
             [p[0] - half, p[1], p[2] - half]
         };
-        let mut normal = [0; 4];
+        let mut normal = [0, 0, 0, self.mark];
         normal[axis] = if up { 127 } else { -127 };
         let (a, b, c, d) = ((false, false), (true, false), (true, true), (false, true));
         let order = if up {
@@ -285,6 +308,12 @@ impl Mesh<'_> {
         let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
         let get = |i: i32, j: i32| map[(j * across + i) as usize];
         let level = |deep: i32| if up { wide - deep } else { deep };
+        // Nothing goes over an edge of a pillar.
+        let pillar = self.pillar;
+        let strip = |a: usize, i: i32| match pillar && a != 1 {
+            true => i * TURNS / across,
+            false => 0,
+        };
         // Units with the same height and shade as large rectangles.
         let mut done = vec![false; map.len()];
         for j in 0..across {
@@ -293,8 +322,11 @@ impl Mesh<'_> {
                     continue;
                 }
                 let own = get(i, j);
+                let place = [strip(u, i), strip(w, j)];
                 let free = |i: i32, j: i32, done: &[bool]| {
-                    get(i, j) == own && !done[(j * across + i) as usize]
+                    get(i, j) == own
+                        && !done[(j * across + i) as usize]
+                        && [strip(u, i), strip(w, j)] == place
                 };
                 let right = (i..across).take_while(|i| free(*i, j, &done)).count() as i32 + i;
                 let end = (j..across)
@@ -333,7 +365,8 @@ impl Mesh<'_> {
                         let (c, d) = at(line, k);
                         (c.0, d.0) == (a.0, b.0) && if c.0 < d.0 { c.1 } else { d.1 } == shade
                     };
-                    while k < across && same(k) {
+                    while k < across && same(k) && strip(along_axis, k) == strip(along_axis, start)
+                    {
                         k += 1;
                     }
                     let (mut low, mut high) = ([(line + 1) * cell; 3], [(line + 1) * cell; 3]);
@@ -362,16 +395,8 @@ pub fn block(
     let level = level.min(LARGEST);
     let wide = UNITS << level;
     let mut model = Maker::new(materials.clone()).build()?;
-    let shades = materials.colours(material);
-    let mut colours: [[u8; 4]; COLOURS] = std::array::from_fn(|i| {
-        let (at, part) = (i / usize::from(STEPS), i as u32 % u32::from(STEPS));
-        let next = shades[(at + 1).min(3)];
-        let between = |k: usize| {
-            let (a, b) = (u32::from(shades[at][k]), u32::from(next[k]));
-            ((a * (u32::from(STEPS) - part) + b * part) / u32::from(STEPS)) as u8
-        };
-        std::array::from_fn(between)
-    });
+    let mut colours = steps(materials, material);
+    let mark = materials.get(material).mark();
     let sides = (0..6).map(|i| side(rule, wide, finest, seed, i / 2, i % 2 == 1));
     let mut sides: Vec<_> = sides.collect();
     if finest == Finest::Block {
@@ -390,12 +415,169 @@ pub fn block(
         let mut mesh = Mesh {
             colours,
             wide: f32::from(1u16 << level),
+            mark,
+            pillar: false,
             out: &mut vertices,
         };
         mesh.side(map, wide, i / 2, i % 2 == 1);
         model.pieces.push(Piece::still(vertices, Bulk::default()));
     }
     Ok(model)
+}
+
+/// The four shades of a material with steps between them.
+fn steps(materials: &Materials, material: Mat) -> [[u8; 4]; COLOURS] {
+    let shades = materials.colours(material);
+    std::array::from_fn(|i| {
+        let (at, part) = (i / usize::from(STEPS), i as u32 % u32::from(STEPS));
+        let next = shades[(at + 1).min(3)];
+        let between = |k: usize| {
+            let (a, b) = (u32::from(shades[at][k]), u32::from(next[k]));
+            ((a * (u32::from(STEPS) - part) + b * part) / u32::from(STEPS)) as u8
+        };
+        std::array::from_fn(between)
+    })
+}
+
+/// A round pillar in place of a block, with the same pieces: a quarter of what is around it for
+/// each of the four sides, and its ends. Its pattern runs up and down, and its ends have rings, as
+/// the trunk of a tree has.
+pub fn pillar(
+    materials: &Rc<Materials>,
+    (material, ends): (Mat, Mat),
+    rule: &Rule,
+    level: u8,
+    seed: u32,
+    finest: Finest,
+) -> Result<Model, String> {
+    let level = level.min(LARGEST);
+    let wide = UNITS << level;
+    let mut model = Maker::new(materials.clone()).build()?;
+    let rule = Rule {
+        along: Some(Axis::Y),
+        ..rule.clone()
+    };
+    let mut colours = steps(materials, material);
+    let mut maps = [0, 1, 4, 5].map(|i| side(&rule, wide, finest, seed, i / 2, i % 2 == 1));
+    if finest == Finest::Block {
+        let all = maps.iter().flatten();
+        let mean = |k: usize| {
+            let own = all
+                .clone()
+                .map(|(_, s)| u32::from(colours[usize::from(*s)][k]));
+            (own.sum::<u32>() / all.clone().count() as u32) as u8
+        };
+        let mean = [0, 1, 2, 3].map(mean);
+        colours[0] = mean;
+        maps = std::array::from_fn(|_| vec![(0, 0); (TURNS * TURNS) as usize]);
+    }
+    let half = f32::from(1u16 << level) / 2.0;
+    let mut maps = maps.iter();
+    for i in 0..6 {
+        let (axis, up) = (i / 2, i % 2 == 1);
+        let mut vertices = Vec::new();
+        if axis == 1 {
+            let colours = (colours, steps(materials, ends));
+            let mark = materials.get(ends).mark();
+            rings(&mut vertices, (half, seed, finest), colours, mark, up);
+        } else {
+            let mut mesh = Mesh {
+                colours,
+                wide: half * 2.0,
+                mark: materials.get(material).mark(),
+                pillar: true,
+                out: &mut vertices,
+            };
+            mesh.side(maps.next().expect("one for each"), wide, axis, up);
+            let (other, sign) = (2 - axis, if up { 1.0 } else { -1.0 });
+            for v in &mut vertices {
+                let [out, aside] = around((v.position[other] / half).clamp(-1.0, 1.0));
+                let far = v.position[axis] * sign * PILLAR;
+                (v.position[axis], v.position[other]) = (far * out * sign, far * aside);
+                let long = out.hypot(aside);
+                let [out, aside] = [out / long, aside / long];
+                let [n, m] = [f32::from(v.normal[axis]) * sign, f32::from(v.normal[other])];
+                v.normal[axis] = ((n * out - m * aside) * sign) as i8;
+                v.normal[other] = (n * aside + m * out) as i8;
+            }
+        }
+        model.pieces.push(Piece::still(vertices, Bulk::default()));
+    }
+    Ok(model)
+}
+
+/// An end of a pillar, with a ring for each year and bark around them.
+fn rings(
+    out: &mut Vec<Vertex>,
+    (half, seed, finest): (f32, u32, Finest),
+    (bark, wood): ([[u8; 4]; COLOURS], [[u8; 4]; COLOURS]),
+    mark: i8,
+    up: bool,
+) {
+    let whole = half * PILLAR;
+    // From the middle outward: where each ring ends, and its colour.
+    let mut all: Vec<(f32, [u8; 4])> = Vec::new();
+    if finest == Finest::Block {
+        all.push((whole, wood[usize::from(STEPS) * 3 / 2]));
+    } else {
+        let edge = whole - half * 0.09;
+        let dice = |i: usize| (mix(&[seed, i as u32, 17]) % 100) as f32 / 100.0;
+        let mut at = half * 0.05;
+        all.push((at, wood[COLOURS - 1]));
+        while at < edge {
+            let i = all.len();
+            // Light wood of a summer, and a thin dark line of its winter.
+            at += half * (0.055 + 0.07 * dice(i));
+            all.push((at.min(edge), wood[(dice(i + 50) * 6.0) as usize]));
+            at += half * 0.022;
+            all.push((at.min(edge), wood[COLOURS - 2]));
+        }
+        all.push((whole, bark[COLOURS - 3]));
+    }
+    let turn = |k: i32| {
+        let quarter = k.div_euclid(TURNS);
+        let [a, b] = around(k.rem_euclid(TURNS) as f32 / TURNS as f32 * 2.0 - 1.0);
+        match quarter % 4 {
+            0 => [a, b],
+            1 => [-b, a],
+            2 => [-a, -b],
+            _ => [b, -a],
+        }
+    };
+    let high = if up { half * 2.0 } else { 0.0 };
+    let normal = [0, if up { 127 } else { -127 }, 0, mark];
+    // Trees are never quite round inside.
+    let bent = |far: f32, k: i32| {
+        let k = k.rem_euclid(TURNS * 4) as u32;
+        let own = |k: u32| (mix(&[seed, k / 4 % 8, 5]) % 100) as f32 / 100.0 - 0.5;
+        let part = (k % 4) as f32 / 4.0;
+        let by = own(k) * (1.0 - part) + own(k + 4) * part;
+        1.0 + 0.2 * by * (1.0 - far / whole)
+    };
+    let mut before = 0.0;
+    for (far, color) in &all {
+        for k in 0..TURNS * 4 {
+            let corner = |far: f32, k: i32| {
+                let [x, z] = turn(k).map(|v| v * far * bent(far, k));
+                Vertex {
+                    position: [x, high, z],
+                    normal,
+                    color: *color,
+                }
+            };
+            let [a, b] = [corner(before, k), corner(before, k + 1)];
+            let [c, d] = [corner(*far, k + 1), corner(*far, k)];
+            let order = if up {
+                [a, b, c, a, c, d]
+            } else {
+                [a, c, b, a, d, c]
+            };
+            // In the middle they are triangles.
+            let from = if before == 0.0 { 3 } else { 0 };
+            out.extend(&order[from..]);
+        }
+        before = *far;
+    }
 }
 
 #[cfg(test)]
@@ -546,6 +728,43 @@ mod tests {
             };
             let (units, voxels) = (mean(Finest::Unit), mean(Finest::Voxel));
             assert!((units - voxels).abs() < 0.25, "{name}: {units} {voxels}");
+        }
+    }
+
+    #[test]
+    fn a_pillar_is_round_and_closed() {
+        let (all, mat) = stone();
+        let rule = Rule::built_in(Pattern::Grain);
+        for finest in [Finest::Unit, Finest::Voxel, Finest::Block] {
+            let made = pillar(&all, (mat, mat), &rule, 5, 3, finest).unwrap();
+            let mut shades = std::collections::BTreeSet::new();
+            for (i, piece) in made.pieces.iter().enumerate() {
+                let mut area = 0.0;
+                for face in piece.vertices.chunks(3) {
+                    let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(face[k].position));
+                    let across = (b - a).cross(c - a);
+                    for v in face {
+                        let [x, y, z, _] = v.normal.map(f32::from);
+                        // Tiny ones may be off by what little sides reach over each other.
+                        let looks = across.dot(Vec3::new(x, y, z)) > 0.0;
+                        assert!(looks || across.length() < 0.2, "{finest:?} {i}");
+                        let far = v.position[0].hypot(v.position[2]);
+                        assert!(far < 16.0 * PILLAR + 0.01, "{far}");
+                    }
+                    area += across.length() / 2.0;
+                    if i == 3 {
+                        shades.insert(face[0].color);
+                    }
+                }
+                let ends = std::f32::consts::PI * (16.0 * PILLAR).powi(2);
+                let whole = if i / 2 == 1 {
+                    ends
+                } else {
+                    ends / 4.0 * 2.0 * 32.0 / 14.4
+                };
+                assert!(area > whole * 0.98, "{finest:?} {i}: {area} of {whole}");
+            }
+            assert!(finest == Finest::Block || shades.len() >= 4, "{shades:?}");
         }
     }
 

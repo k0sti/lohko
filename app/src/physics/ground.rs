@@ -59,6 +59,7 @@ pub(super) fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Opt
             far: there * far / long.max(1e-9),
             face: (b - a).normalize_or_zero().to_array(),
             block: world.material_at(id, inside.to_array()).ok().flatten(),
+            middle: None,
         }
     });
     (hit, world.asks(id, columns))
@@ -234,6 +235,10 @@ impl Sim {
                         high[a] = high[a].max(at[a].saturating_add(1));
                     });
                 }
+                // Those with `round` come out of their chunk a little.
+                let bulge = world.blocks.bulge;
+                low = low.map(|v| v.saturating_sub(bulge));
+                high = high.map(|v| v.saturating_add(bulge));
                 (0..3).for_each(|a| {
                     low[a] = low[a].max(all[0][a]);
                     high[a] = high[a].min(all[1][a]);
@@ -255,7 +260,7 @@ impl Sim {
             let at = world.frame(id).within(&place);
             let bounds = of_chunk(chunk);
             let with = (&*world.blocks, &*world.models);
-            let solids = solids::blocks(&world.fields[&id].state, with, bounds, at);
+            let solids = solids::blocks(&world.fields[&id].state, with, bounds, at, true);
             let to = self.bodies[&body].handle;
             let made = solids.into_iter().map(|s| self.insert(body, to, s));
             let made: Vec<_> = made.collect();

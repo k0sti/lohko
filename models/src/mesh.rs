@@ -28,6 +28,15 @@ enum Cell {
     Cut { away: f32, normal: Vec3, m: u16 },
 }
 
+impl Cell {
+    fn shade(&self) -> Option<u16> {
+        match self {
+            Cell::Empty => None,
+            Cell::Full(m) | Cell::Cut { m, .. } => Some(*m),
+        }
+    }
+}
+
 /// How much there is of a piece, and where. Lengths are voxels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bulk {
@@ -125,8 +134,29 @@ pub(crate) fn build(
     let some = grid.cells.iter().filter(|c| !matches!(c, Cell::Empty));
     *voxels += some.count();
     let bulk = grid.bulk(lo.as_dvec3(), materials);
+    let is_clear = |m: u16| materials.of_shade(m).clear > 0.0;
+    let any = grid.cells.iter().any(|c| c.shade().is_some_and(is_clear));
+    // What is clear hides nothing, so it gets sides of its own.
+    let mut vertices = Vec::new();
+    for clear in [false, true] {
+        if !clear || any {
+            let own = |m: u16| is_clear(m) == clear;
+            vertices.extend(sides(&grid, &own, lo, n, materials));
+        }
+    }
+    Ok((vertices, bulk))
+}
+
+/// The sides of those voxels whose shades are asked for, in a cube of `n`.
+fn sides(
+    grid: &Grid,
+    own: &dyn Fn(u16) -> bool,
+    lo: Vec3,
+    n: i32,
+    materials: &Materials,
+) -> Vec<Vertex> {
     let mut tree = Octree::new(Symmetry::None);
-    let root = grid.grow(&mut tree, [0; 3], n);
+    let root = grid.grow(&mut tree, [0; 3], n, own);
     let view = View {
         palette: &materials.shades,
         eye: Vec3::ZERO,
@@ -141,8 +171,9 @@ pub(crate) fn build(
     for v in &mut vertices {
         let [r, g, b, _] = v.color;
         v.color[3] = if materials.glows([r, g, b]) { 0 } else { 255 };
+        v.normal[3] = materials.mark([r, g, b]);
     }
-    Ok((vertices, bulk))
+    vertices
 }
 
 struct Grid {
@@ -202,7 +233,7 @@ impl Grid {
         bulk
     }
 
-    fn grow(&self, tree: &mut Octree, min: [i32; 3], size: i32) -> Link {
+    fn grow(&self, tree: &mut Octree, min: [i32; 3], size: i32, own: &dyn Fn(u16) -> bool) -> Link {
         if min.iter().zip(self.size.to_array()).any(|(a, b)| *a >= b) {
             return Link::EMPTY;
         }
@@ -210,11 +241,13 @@ impl Grid {
             let half = size / 2;
             let children = std::array::from_fn(|i| {
                 let at = [0, 1, 2].map(|a| min[a] + (i as i32 >> a & 1) * half);
-                self.grow(tree, at, half)
+                self.grow(tree, at, half, own)
             });
             return tree.branch(children);
         }
-        match self.cells[self.place(min)] {
+        let cell = self.cells[self.place(min)];
+        match cell {
+            _ if !cell.shade().is_some_and(own) => Link::EMPTY,
             Cell::Empty => Link::EMPTY,
             Cell::Full(m) => tree.solid(m),
             Cell::Cut { away, normal, m } => {

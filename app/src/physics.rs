@@ -13,10 +13,12 @@ use rapier3d::{
 
 use crate::{
     app::from_engine,
+    bends::{Bends, corners, meet, meet_pillar},
     cars::{self, Car},
+    cells::Place,
     clips::Offset,
     components,
-    grid::Corner,
+    grid::{self, Corner},
     host::{Message, World},
     models::VOXELS,
     place::Frame,
@@ -120,6 +122,8 @@ pub(crate) struct Hit {
     /// Which way the surface looks.
     pub face: [f64; 3],
     pub block: Option<String>,
+    /// The middle of that block.
+    pub middle: Option<[f64; 3]>,
 }
 
 /// Where it begins, which way it goes, and how far.
@@ -440,6 +444,7 @@ impl Sim {
                         far: f64::from(hit.time_of_impact),
                         face: face.map(f64::from),
                         block: None,
+                        middle: None,
                     });
                 }
             }
@@ -820,7 +825,7 @@ impl Sim {
                     for chunk in used {
                         let with = (&*world.blocks, &*world.models);
                         let bounds = of_chunk(chunk);
-                        let solids = solids::blocks(&field.state, with, bounds, at);
+                        let solids = solids::blocks(&field.state, with, bounds, at, false);
                         found.extend(solids.into_iter().map(|s| (id, s)));
                     }
                 }
@@ -1193,6 +1198,18 @@ fn body_box(world: &PhysicsWorld, handle: RigidBodyHandle) -> Aabb {
     all
 }
 
+/// Does a ray come into a box in voxels?
+fn crosses([low, high]: [Corner; 2], (start, way): (DVec3, DVec3)) -> bool {
+    let [low, high] = [low, high].map(|c| DVec3::from(c.map(f64::from)) - start);
+    // Along an axis on which it doesn't go, one is inside always or never.
+    let way = DVec3::from(
+        way.to_array()
+            .map(|v| if v.abs() < 1e-12 { 1e-12 } else { v }),
+    );
+    let [a, b] = [low / way, high / way];
+    a.min(b).max_element().max(0.0) <= a.max(b).min_element().min(1.0)
+}
+
 /// Goes from cell to cell through the blocks of a node, to the first that is solid.
 pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
     let Some(field) = world.fields.get(&id) else {
@@ -1200,7 +1217,12 @@ pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Optio
     };
     let frame = world.frame(id);
     let size = number(&world.tree, id, "cells.size").unwrap_or(1.0) * VOXELS;
-    let bounds = field.state.grid.bounds();
+    // Those with `round` come out of their cells a little.
+    let bulge = world.blocks.bulge;
+    let mut bends = Bends::new(&field.state, &world.blocks);
+    let (mut tried, mut bent) = (BTreeSet::new(), None::<(f64, u16, Place, DVec3)>);
+    let [low, high] = field.state.grid.bounds();
+    let bounds = [low.map(|v| v - bulge), high.map(|v| v + bulge)];
     let start = DVec3::from(frame.seen(from)) * VOXELS / size;
     let end: [f64; 3] = std::array::from_fn(|i| from[i] + along[i] * far);
     let way = DVec3::from(frame.seen(end)) * VOXELS / size - start;
@@ -1251,7 +1273,46 @@ pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Optio
         let a = (0..3)
             .min_by(|a, b| ends[*a].total_cmp(&ends[*b]))
             .unwrap_or(0);
+        if bulge > 0 {
+            let low = cell.map(|v| (v as f64 * size).floor() as i32 - bulge);
+            let high = cell.map(|v| ((v + 1) as f64 * size).ceil() as i32 + bulge);
+            let ray = (start * size, way * size);
+            let around = [low, high];
+            let state = &field.state;
+            state.leaves(&world.blocks, around, &mut |at, wide, number| {
+                let shown = world.blocks.shown(number);
+                let Some(shown) = shown.filter(|s| s.solid && s.round > 0.0) else {
+                    return;
+                };
+                let level = shown.level;
+                for low in grid::cells(at, wide.max(level), level, around) {
+                    let ends = [
+                        low.map(|v| v - bulge),
+                        low.map(|v| v + (1 << level) + bulge),
+                    ];
+                    if !tried.insert((level, low)) || !crosses(ends, ray) {
+                        continue;
+                    }
+                    steps += 1;
+                    let Some(moved) = bends.of(number, (level, low)) else {
+                        continue;
+                    };
+                    let Some((there, side)) = meet(&corners((level, low), &moved), ray) else {
+                        continue;
+                    };
+                    if bent.is_none_or(|b| there < b.0) {
+                        let mut face = -way.normalize();
+                        if let Some(side) = side {
+                            face = DVec3::ZERO;
+                            face[side / 2] = if side % 2 == 1 { 1.0 } else { -1.0 };
+                        }
+                        bent = Some((there, number, (level, low), face));
+                    }
+                }
+            });
+        }
         let block = field.state.at(&world.blocks, voxel);
+        let block = block.filter(|(n, place)| bulge == 0 || bends.of(*n, *place).is_none());
         let solid = block.filter(|(n, _)| {
             world
                 .blocks
@@ -1266,30 +1327,46 @@ pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Optio
                 None => face = -way.normalize(),
             }
             if world.blocks.is_full(number) {
-                return Some((number, now, face));
+                return Some((now, number, place, face));
+            }
+            if world.blocks.shown(number).is_some_and(|s| s.pillar) {
+                let (there, side) = meet_pillar(place, (start * size, way * size))?;
+                return (there <= ends[a].min(leaves)).then(|| {
+                    if let Some(side) = side {
+                        face = DVec3::ZERO;
+                        face[side / 2] = if side % 2 == 1 { 1.0 } else { -1.0 };
+                    }
+                    (there.max(now), number, place, face)
+                });
             }
             // Not all of its cell is full: what is met is one of its parts.
             let low = cell.map(|v| (v as f64 * size).floor() as i32);
             let bounds = [low, low.map(|v| v + (size as i32).max(1))];
-            let mut first: Option<(f64, DVec3)> = None;
+            let mut first: Option<(f64, Place, DVec3)> = None;
             world.blocks.leaves(number, place, bounds, &mut |n, leaf| {
                 steps += 1;
                 let shown = world.blocks.shown(n).filter(|s| s.solid);
                 let ray = (start * size, way * size, [now, ends[a].min(leaves)]);
                 let found = shown.and_then(|s| part(leaf, s.slant, ray, face));
-                if let Some(hit) = found.filter(|h| first.is_none_or(|f| h.0 < f.0)) {
-                    first = Some(hit);
+                if let Some((at, face)) = found.filter(|h| first.is_none_or(|f| h.0 < f.0)) {
+                    first = Some((at, leaf, face));
                 }
             });
-            first.map(|(at, face)| (number, at, face))
+            first.map(|(at, leaf, face)| (at, number, leaf, face))
         });
-        if let Some((number, now, face)) = met {
+        let bent = bent.filter(|b| b.0 <= ends[a].min(leaves));
+        let met = met.into_iter().chain(bent);
+        let met = met.min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((now, number, (level, low), face)) = met {
+            let half = f64::from(1u32 << level) / 2.0;
+            let middle = low.map(|v| (f64::from(v) + half) / VOXELS);
             let [a, b] = [DVec3::ZERO, face].map(|v| DVec3::from(frame.put(v.to_array())));
             let hit = Hit {
                 node: id,
                 far: now * far,
                 face: (b - a).normalize_or_zero().to_array(),
                 block: Some(world.blocks.named(number).0.to_owned()),
+                middle: Some(frame.put(middle)),
             };
             return (Some(hit), steps);
         }
