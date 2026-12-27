@@ -505,7 +505,18 @@ pub(crate) fn blocks(
             }
             return;
         }
+        let is_pillar = ground && blocks.shown(number).is_some_and(|s| s.pillar);
         for low in crate::grid::cells(low, size, level, bounds) {
+            if is_pillar && level == blocks.level(number).unwrap_or(level) {
+                let ends = [-1, 1].map(|by| {
+                    let beside = [low[0], low[1] + (by << level), low[2]];
+                    state.seen(blocks, beside, level) != number
+                });
+                let points = bends::pillar((level, low), ends).into_iter().flatten();
+                let points = points.map(|p| p / VOXELS * at.scale);
+                bent.entry(grip).or_default().extend(points);
+                continue;
+            }
             let moved = ground.then(|| bends.of(number, (level, low))).flatten();
             let Some(moved) = moved else {
                 cubes.push(low.map(|v| v >> level));

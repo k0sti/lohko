@@ -1,5 +1,5 @@
 //! What `round` does to the ground: smooth hills to see, to stand on and for rays, and straight
-//! walls beside them.
+//! walls beside them. Also pillars, and blocks that one sees through.
 
 use lohko_app::{App, Fault, Package, Value};
 
@@ -15,6 +15,17 @@ look = [{ when = { laid = true }, round = 0 }]
 [wall]
 size = 32
 material = 'earth'
+[log]
+size = 32
+material = 'wood'
+pillar = true
+ends = 'earth'
+[glass]
+size = 32
+material = 'glass'
+[red]
+size = 32
+material = 'red'
 ";
 
 const MATERIALS: &str = "
@@ -22,6 +33,8 @@ earth = { colour = '#806040' }
 rubber = { colour = '#c04040' }
 wood = { colour = '#a08050' }
 steel = { colour = '#a0a0a8' }
+glass = { colour = '#e0f0f0', clear = 0.9 }
+red = { colour = '#e02020', clear = 0.8 }
 ";
 
 fn start(blocks: &str, script: &str) -> Result<App, Vec<Fault>> {
@@ -157,4 +170,58 @@ fn only_whole_blocks_of_one_size_can_be_round() {
         assert!(told, "{wrong}: {faults:?}");
     }
     assert!(start("[a]\nround = 2\nsize = 32\nmaterial = 'earth'", "").is_err());
+}
+
+#[test]
+fn a_pillar_is_round_for_rays() {
+    let mut app = step("'log'");
+    // Between two in a row there is a gap, down to the ground.
+    let mut high = |x: f64, z: f64| look(&mut app, [x, 3.0, z], [0.0, -1.0, 0.0])[0][1];
+    assert!(near(high(1.5, 0.5), 1.0));
+    assert!(near(high(1.02, 1.02), 0.0));
+    let from_side = look(&mut app, [-3.0, 0.5, 0.5], [1.0, 0.0, 0.0]);
+    assert!(
+        (0.01..0.1).contains(&from_side[0][0]) && from_side[2] == [0.5; 3],
+        "{from_side:?}"
+    );
+}
+
+/// How many sides are drawn of some blocks alone.
+fn sides(fill: &str) -> usize {
+    let mut app = start(BLOCKS, &format!("export on_start = |me, msg|\n  {fill}\n")).unwrap();
+    app.step();
+    assert_eq!(app.take_log(), Vec::<String>::new());
+    app.things(0.0, 0.0).len()
+}
+
+#[test]
+fn one_sees_through_glass_to_what_touches_it() {
+    let put = |at: i32, is: &str| format!("me.put ({at}.5, 0.5, 0.5), '{is}'\n  ");
+    let pair = |a: &str, b: &str| sides(&(put(0, a) + &put(1, b)));
+    // Four sides are put together, and there is none between what is the same.
+    let same = pair("glass", "glass");
+    assert_eq!(pair("wall", "wall"), same);
+    assert_eq!(pair("glass", "red"), 12);
+    // Of the wall one sees all, but the glass has no side to it.
+    assert_eq!(pair("wall", "glass"), 11);
+}
+
+#[test]
+fn how_clear_a_material_is_has_limits() {
+    for wrong in ["clear = 2", "clear = true", "waves = 1"] {
+        let materials = format!("earth = {{ colour = '#806040', {wrong} }}");
+        let files = changed("yard", &[("data/materials.toml", &materials)]);
+        let faults = Package::load(files, vec![]).err().unwrap_or_default();
+        let key = wrong.split(' ').next().unwrap();
+        let told = faults.iter().any(|f| f.to_string().contains(key));
+        assert!(told, "{wrong}: {faults:?}");
+    }
+    for wrong in [
+        "pillar = true\nsize = 64",
+        "pillar = 3\nsize = 32",
+        "ends = 'none'\nsize = 32",
+    ] {
+        let blocks = format!("[a]\nmaterial = 'earth'\n{wrong}");
+        assert!(start(&blocks, "").is_err(), "{wrong}");
+    }
 }

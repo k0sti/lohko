@@ -473,6 +473,7 @@ impl Picture {
                 ..f
             });
         }
+        self.renderer.set_seconds(seconds);
         self.renderer.set_sky(sky);
         self.renderer.grow_clouds(self.whole);
         if self.eyes.len() > 1 || self.eyes[0].part != [0.0, 0.0, 1.0, 1.0] {
@@ -564,7 +565,7 @@ impl Picture {
             self.renderer.draw_filtered(&pass, part, &eye.filter);
         }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
-        waits || late || alive || things.iter().any(moves)
+        waits || late || alive || self.renderer.has_waves() || things.iter().any(moves)
     }
 
     /// Makes the land that the first eye sees. Whether some of it is still to come.
@@ -783,7 +784,7 @@ impl Picture {
             let Some(detail) = &thing.detail else {
                 continue;
             };
-            let casts = flat.entry((detail.level, detail.slant));
+            let casts = flat.entry(detail.casts());
             let casts = casts.or_insert_with(|| world.models.cube(detail, Finest::Block));
             thing.casts.clone_from(casts);
             let away = thing.pose.w_axis.truncate().distance(eye) / zoom;
@@ -854,7 +855,12 @@ impl Picture {
             self.places.entry(key).or_insert_with(|| {
                 let library = &mut self.library;
                 let (first, count) = (library.vertices.len(), piece.vertices.len());
-                library.vertices.extend_from_slice(&piece.vertices);
+                // What is clear comes last, as the renderer wants it.
+                let sides = piece.vertices.as_chunks::<3>().0;
+                for clear in [false, true] {
+                    let own = sides.iter().filter(|s| (s[0].normal[3] != 0) == clear);
+                    library.vertices.extend(own.flatten());
+                }
                 let first_index = library.indices.len() as u32;
                 library.indices.extend(first as u32..(first + count) as u32);
                 library.ranges.push((first_index, count as u32));
@@ -944,6 +950,10 @@ fn looks_at(thing: &Thing, detail: &Detail, eye: DVec3) -> bool {
     if let (SLANTED, Some(way)) = (thing.piece, detail.slant) {
         let far = (0..3).map(|a| f64::from(way[a]) * (eye[a] - [0.0, wide / 2.0, 0.0][a]));
         return far.sum::<f64>() > 0.0;
+    }
+    if detail.pillar.is_some() && axis != 1 {
+        // Each is a quarter of what is round.
+        return true;
     }
     if !thing.bend.is_none() {
         // Each half of it looks another way, and which halves it has depends on its details.

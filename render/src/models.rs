@@ -1,7 +1,7 @@
 //! Models that are drawn many times: on chunks, such as plants, or anywhere, such as
 //! things that move.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashSet};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3, Vec4};
@@ -251,6 +251,16 @@ pub(crate) struct Things {
     program: Program,
     /// Draws them as what throws shadows.
     casts: Program,
+    /// Draws what is clear of them.
+    clear: Program,
+    /// What is clear of each model, if anything is.
+    clears: Vec<Option<Clear>>,
+    /// Things with something clear: those that are seen, and those that stay, with their groups. And
+    /// the groups that are hidden.
+    clear_seen: Vec<Loose>,
+    clear_still: Vec<(usize, Loose)>,
+    hidden: HashSet<usize>,
+    clear_placed: glow::Buffer,
     array: glow::VertexArray,
     models: [glow::Buffer; 2],
     /// Those that are seen, and all as what throws shadows.
@@ -266,6 +276,15 @@ pub(crate) struct Things {
     /// Those that stay, and all of them in the order of what is seen and of what throws shadows.
     still: Still,
     still_placed: [glow::Buffer; 2],
+}
+
+/// The triangles of a model that one sees through.
+#[derive(Clone, Copy)]
+struct Clear {
+    first: u32,
+    count: u32,
+    /// Its surface is water, which one also sees from below.
+    waves: bool,
 }
 
 /// Things for the graphics card, those of a model one after another.
@@ -323,6 +342,8 @@ impl Things {
         unsafe {
             let program = Program::new(gl, &format!("{header}#define THINGS\n#define SHADOWS\n"))?;
             let casts = Program::new(gl, &format!("{header}#define THINGS\n#define CASTS\n"))?;
+            let clear = "#define THINGS\n#define SHADOWS\n#define CLEAR\n";
+            let clear = Program::new(gl, &format!("{header}{clear}"))?;
             let (array, vertices) = vertex_array(gl)?;
             let indices = gl.create_buffer()?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
@@ -341,6 +362,12 @@ impl Things {
                 placed: [placed()?, placed()?],
                 program,
                 casts,
+                clear,
+                clears: Vec::new(),
+                clear_seen: Vec::new(),
+                clear_still: Vec::new(),
+                hidden: HashSet::new(),
+                clear_placed: gl.create_buffer()?,
                 models_in: Vec::new(),
                 things_in: Vec::new(),
                 still: Still::default(),
@@ -357,12 +384,15 @@ impl Things {
     pub unsafe fn upload(&mut self, gl: &glow::Context, library: Library) {
         (self.filled, self.room) = ([0; 2], [0; 2]);
         self.ranges.clear();
+        self.clears.clear();
         self.models_in.clear();
         self.still = Still::default();
+        self.clear_still.clear();
         unsafe { self.grow(gl, &library) };
     }
 
-    /// Takes over what a library has more than the last one, which must have begun the same.
+    /// Takes over what a library has more than the last one, which must have begun the same. In
+    /// each model, what is clear comes last.
     pub unsafe fn grow(&mut self, gl: &glow::Context, library: &Library) {
         let all: [&[u8]; 2] = [
             bytemuck::cast_slice(&library.vertices),
@@ -391,7 +421,17 @@ impl Things {
         };
         let more = &library.ranges[self.ranges.len()..];
         self.models_in.extend(more.iter().map(of));
-        self.ranges.extend_from_slice(more);
+        for &(first, count) in more {
+            let own = &library.indices[first as usize..][..count as usize];
+            let mark = |i: &u32| library.vertices[*i as usize].normal[3];
+            let solid = own.partition_point(|i| mark(i) == 0) as u32;
+            self.ranges.push((first, solid));
+            self.clears.push((solid < count).then(|| Clear {
+                first: first + solid,
+                count: count - solid,
+                waves: mark(&own[solid as usize]) < 0,
+            }));
+        }
     }
 
     /// How far around all of them reach, from the place that they are around.
@@ -428,6 +468,9 @@ impl Things {
             })
         });
         let seen: Vec<_> = seen.map(|(t, _)| (t.model, t)).collect();
+        let clears = &self.clears;
+        let own = seen.iter().filter(|(model, _)| clears[*model].is_some());
+        self.clear_seen = own.map(|(_, t)| **t).collect();
         unsafe { self.placed[0].fill(gl, ranges, seen.into_iter()) }
     }
 
@@ -436,6 +479,17 @@ impl Things {
     pub unsafe fn stay(&mut self, gl: &glow::Context, things: &[Loose], ends: &[usize]) {
         let models = &self.models_in;
         let (still, orders) = Still::new(things, ends, |t| ball_of(models, t));
+        self.hidden.clear();
+        self.clear_still.clear();
+        let mut group = 0;
+        for (i, thing) in things.iter().enumerate() {
+            while ends.get(group).is_some_and(|end| i >= *end) {
+                group += 1;
+            }
+            if self.clears.get(thing.model).is_some_and(Option::is_some) {
+                self.clear_still.push((group, *thing));
+            }
+        }
         self.still = still;
         for (buffer, order) in self.still_placed.iter().zip(orders) {
             let numbers = order.iter().map(|i| things[*i as usize].numbers());
@@ -450,7 +504,12 @@ impl Things {
     }
 
     /// Hides a group of those that stay, or shows it again.
-    pub unsafe fn show(&self, gl: &glow::Context, group: usize, shows: bool) {
+    pub unsafe fn show(&mut self, gl: &glow::Context, group: usize, shows: bool) {
+        if shows {
+            self.hidden.remove(&group);
+        } else {
+            self.hidden.insert(group);
+        }
         for (order, buffer) in self.still_placed.iter().enumerate() {
             let one = |(thing, at): (&Loose, [u32; 2])| {
                 // What has no size has no triangles to draw.
@@ -527,6 +586,95 @@ impl Things {
         unsafe { self.draw_runs(gl, matrix, space, around, lit, from, runs.into_iter()) }
     }
 
+    /// Is there any water?
+    pub fn has_waves(&self) -> bool {
+        let still = self.clear_still.iter().map(|(_, t)| t);
+        let waves = |t: &Loose| self.clears[t.model].is_some_and(|c| c.waves);
+        self.clear_seen.iter().chain(still).any(waves)
+    }
+
+    /// Draws what is clear over all else, the farthest first. `around` has the places of the things,
+    /// and of those that stay if these are shown.
+    pub unsafe fn draw_clear(
+        &self,
+        gl: &glow::Context,
+        matrix: Mat4,
+        space: (f64, bool),
+        (things, still): (Vec3, Option<Vec3>),
+        lit: &Lit,
+    ) -> usize {
+        let planes = crate::draw::side_planes(matrix);
+        let stay = still.map(|at| {
+            let shown = self.clear_still.iter();
+            let shown = shown.filter(|(group, _)| !self.hidden.contains(group));
+            shown.map(move |(_, t)| (at, t))
+        });
+        let all = self.clear_seen.iter().map(|t| (things, t));
+        let all = all.chain(stay.into_iter().flatten());
+        let mut all: Vec<(f32, Loose)> = all
+            .filter_map(|(from, thing)| {
+                let (at, reach) = ball_of(&self.models_in, thing)?;
+                let at = at + from;
+                let inside =
+                    |p: &Vec4| p.truncate().dot(at) + p.w >= -reach * p.truncate().length();
+                let middle = (Vec3::from(thing.middle) + from).to_array();
+                let own = Loose { middle, ..*thing };
+                let seen = planes.iter().all(inside);
+                seen.then(|| (at.distance_squared(lit.viewer), own))
+            })
+            .collect();
+        if all.is_empty() {
+            return 0;
+        }
+        all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let numbers: Vec<Numbers> = all.iter().map(|(_, t)| t.numbers()).collect();
+        let program = &self.clear;
+        let mut triangles = 0;
+        // SAFETY: the instance ranges lie within the uploaded data.
+        unsafe {
+            program.start(gl, matrix, Some(space), lit);
+            gl.uniform_4_f32(program.placement.as_ref(), 0.0, 0.0, 0.0, 1.0);
+            gl.bind_vertex_array(Some(self.array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.clear_placed));
+            let bytes = bytemuck::cast_slice(&numbers);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
+            gl.enable(glow::BLEND);
+            gl.depth_mask(false);
+            let mut first = 0;
+            for same in all.chunk_by(|a, b| a.1.model == b.1.model) {
+                let Some(own) = self.clears[same[0].1.model] else {
+                    continue;
+                };
+                if own.waves {
+                    gl.disable(glow::CULL_FACE);
+                } else {
+                    gl.enable(glow::CULL_FACE);
+                }
+                instances(gl, first);
+                // What is behind takes on its colour, and then comes what it shines back.
+                for (adds, from, to) in
+                    [(0, glow::ZERO, glow::SRC_COLOR), (1, glow::ONE, glow::ONE)]
+                {
+                    gl.uniform_1_i32(program.adds.as_ref(), adds);
+                    gl.blend_func_separate(from, to, glow::ZERO, glow::ONE);
+                    gl.draw_elements_instanced(
+                        glow::TRIANGLES,
+                        own.count as i32,
+                        glow::UNSIGNED_INT,
+                        own.first as i32 * 4,
+                        same.len() as i32,
+                    );
+                }
+                first += same.len();
+                triangles += 2 * same.len() * own.count as usize / 3;
+            }
+            gl.depth_mask(true);
+            gl.disable(glow::BLEND);
+            gl.enable(glow::CULL_FACE);
+        }
+        triangles
+    }
+
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_runs(
         &self,
@@ -542,7 +690,6 @@ impl Things {
             Some(_) => &self.program,
             None => &self.casts,
         };
-        let stride = size_of::<Numbers>() as i32;
         let mut triangles = 0;
         // SAFETY: the instance ranges lie within the uploaded data.
         unsafe {
@@ -554,15 +701,11 @@ impl Things {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(from));
             for run in runs.filter(|r| r.count > 0) {
                 let (first, count) = self.ranges[run.model];
-                let at = run.first as i32 * stride;
-                gl.vertex_attrib_pointer_f32(3, 3, glow::FLOAT, false, stride, at);
-                gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, at + 12);
-                gl.vertex_attrib_pointer_f32(5, 4, glow::FLOAT, false, stride, at + 28);
-                gl.vertex_attrib_pointer_f32(14, 1, glow::FLOAT, false, stride, at + 44);
-                for i in 0..8 {
-                    let own = at + 48 + i * 4;
-                    gl.vertex_attrib_pointer_f32(6 + i as u32, 4, glow::BYTE, true, stride, own);
+                // All of it is clear.
+                if count == 0 {
+                    continue;
                 }
+                instances(gl, run.first);
                 gl.draw_elements_instanced(
                     glow::TRIANGLES,
                     count as i32,
@@ -574,6 +717,23 @@ impl Things {
             }
         }
         triangles
+    }
+}
+
+/// Things are read from the buffer that is bound, from the `first` on.
+unsafe fn instances(gl: &glow::Context, first: usize) {
+    let stride = size_of::<Numbers>() as i32;
+    let at = first as i32 * stride;
+    // SAFETY: the numbers are laid out so.
+    unsafe {
+        gl.vertex_attrib_pointer_f32(3, 3, glow::FLOAT, false, stride, at);
+        gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, at + 12);
+        gl.vertex_attrib_pointer_f32(5, 4, glow::FLOAT, false, stride, at + 28);
+        gl.vertex_attrib_pointer_f32(14, 1, glow::FLOAT, false, stride, at + 44);
+        for i in 0..8 {
+            let own = at + 48 + i * 4;
+            gl.vertex_attrib_pointer_f32(6 + i as u32, 4, glow::BYTE, true, stride, own);
+        }
     }
 }
 

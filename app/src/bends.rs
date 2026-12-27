@@ -5,10 +5,11 @@
 
 use std::collections::HashMap;
 
-use glam::{DVec3, Vec3};
+use glam::{DVec2, DVec3, Vec3};
+use lohko_models::detail::PILLAR;
 
 use crate::{
-    blocks::Blocks,
+    blocks::{Blocks, Shown},
     cells::{Place, State},
     grid::{Corner, EMPTY},
 };
@@ -66,10 +67,17 @@ fn corner(state: &State, blocks: &Blocks, (level, at): Place) -> (Vec3, Vec3) {
         }
         // What is of another size could not follow.
         let own = blocks.shown(number);
-        let Some(own) = own.filter(|s| s.round > 0.0 && s.level == level) else {
+        // Ground goes on under water, and up to the trunk of a tree.
+        if own.is_some_and(|s| s.waves) {
+            continue;
+        }
+        let gives = |s: &&Shown| (s.round > 0.0 || s.pillar) && s.level == level;
+        let Some(own) = own.filter(gives) else {
             return (Vec3::ZERO, Vec3::ZERO);
         };
-        round = round.min(own.round);
+        if !own.pillar {
+            round = round.min(own.round);
+        }
         to += Vec3::from(side.map(|v: i32| (v * 2 - 1) as f32));
         count += 1;
     }
@@ -105,6 +113,86 @@ pub(crate) fn triangles(corners: &[DVec3; 8], side: usize) -> [[DVec3; 3]; 2] {
     [[a, b, c], [a, c, d]]
 }
 
+/// The same of a pillar that stands in a cell. Its sides are those of the cell that they look at.
+pub(crate) fn meet_pillar(
+    (level, at): Place,
+    (start, way): (DVec3, DVec3),
+) -> Option<(f64, Option<usize>)> {
+    let wide = f64::from(1u32 << level);
+    let middle = DVec3::from(at.map(f64::from)) + DVec3::new(0.5, 0.0, 0.5) * wide;
+    let reach = f64::from(PILLAR) * wide / 2.0;
+    let from = start - middle;
+    let (mut enters, mut leaves) = (f64::NEG_INFINITY, f64::INFINITY);
+    let mut side = None;
+    // Between its ends.
+    if way.y.abs() > 1e-12 {
+        let [a, b] = [-from.y / way.y, (wide - from.y) / way.y];
+        (enters, leaves) = (a.min(b), a.max(b));
+        side = Some(if way.y > 0.0 { 2 } else { 3 });
+    } else if !(0.0..=wide).contains(&from.y) {
+        return None;
+    }
+    // And within the circle.
+    let (flat, off) = (DVec2::new(way.x, way.z), DVec2::new(from.x, from.z));
+    let (a, b) = (flat.length_squared(), off.dot(flat));
+    let c = off.length_squared() - reach * reach;
+    if a < 1e-12 {
+        if c > 0.0 {
+            return None;
+        }
+    } else {
+        let root = b * b - a * c;
+        if root <= 0.0 {
+            return None;
+        }
+        let [first, last] = [-1.0, 1.0].map(|sign| (-b + sign * root.sqrt()) / a);
+        if first > enters {
+            enters = first;
+            let out = off + flat * first;
+            side = Some(match out.x.abs() > out.y.abs() {
+                true => usize::from(out.x > 0.0),
+                false => 4 + usize::from(out.y > 0.0),
+            });
+        }
+        leaves = leaves.min(last);
+    }
+    if enters >= leaves || leaves < 0.0 {
+        return None;
+    }
+    // One that begins inside comes in through no side.
+    Some(if enters < 0.0 {
+        (0.0, None)
+    } else {
+        (enters, side)
+    })
+}
+
+/// The sides of a pillar that stands in a cell, as a body meets them. Those at its ends are only
+/// there if they are asked for: the lower and the upper one.
+pub(crate) fn pillar((level, at): Place, ends: [bool; 2]) -> Vec<[DVec3; 3]> {
+    const SIDES: usize = 12;
+    let wide = f64::from(1u32 << level);
+    let middle = DVec3::from(at.map(f64::from)) + DVec3::new(0.5, 0.0, 0.5) * wide;
+    let reach = f64::from(PILLAR) * wide / 2.0;
+    let edge = |i: usize| {
+        let turn = (i % SIDES) as f64 / SIDES as f64 * std::f64::consts::TAU;
+        middle + DVec3::new(turn.cos(), 0.0, turn.sin()) * reach
+    };
+    let up = DVec3::Y * wide;
+    let mut all = Vec::new();
+    for i in 0..SIDES {
+        let (a, b) = (edge(i), edge(i + 1));
+        all.extend([[a, a + up, b + up], [a, b + up, b]]);
+        if ends[0] {
+            all.push([middle, a, b]);
+        }
+        if ends[1] {
+            all.push([middle + up, b + up, a + up]);
+        }
+    }
+    all
+}
+
 /// Which share of its way a ray has gone when it comes into a block, and through which side. That
 /// is none if it begins inside.
 pub(crate) fn meet(
@@ -135,6 +223,27 @@ pub(crate) fn meet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pillar_is_met_where_it_is() {
+        let at = (5, [32, 0, -32]);
+        let middle = DVec3::new(48.0, 16.0, -16.0);
+        let reach = 16.0 * f64::from(PILLAR);
+        let ray = |from: DVec3, way: DVec3| meet_pillar(at, (middle + from, way));
+        let (there, side) = ray(DVec3::X * 32.0, DVec3::X * -64.0).unwrap();
+        assert!((there - (32.0 - reach) / 64.0).abs() < 1e-9 && side == Some(1));
+        assert_eq!(ray(DVec3::Y * 48.0, DVec3::Y * -64.0), Some((0.5, Some(3))));
+        assert_eq!(ray(DVec3::ZERO, DVec3::X), Some((0.0, None)));
+        // Past its edge, in the corner of its cell, and away from it.
+        assert_eq!(ray(DVec3::new(15.0, 0.0, 40.0), DVec3::Z * -80.0), None);
+        assert_eq!(ray(DVec3::new(14.0, 40.0, 14.0), DVec3::Y * -80.0), None);
+        assert_eq!(ray(DVec3::X * 32.0, DVec3::X * 64.0), None);
+        // What bodies meet looks outward everywhere.
+        for [a, b, c] in pillar(at, [true; 2]) {
+            let out = (a + b + c) / 3.0 - middle;
+            assert!((b - a).cross(c - a).dot(out) > 0.0, "{out}");
+        }
+    }
 
     #[test]
     fn sides_look_out_and_rays_find_them() {

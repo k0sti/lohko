@@ -66,6 +66,11 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   towards what is there, for eyes, bodies and rays alike. Beside any other block they stay straight.
   `app/src/bends.rs` works out the corners. A state with another `round` keeps what people build
   square: `look = [{ when = { laid = true }, round = 0 }]`.
+- A block with `pillar = true` is a round trunk that stands in its cell, for eyes, bodies and rays,
+  and `ends` is the material of its two ends, with rings as those of a tree. A material with
+  `clear`, 0 to 1, lets one see through its blocks and voxels, tinted by its colour: glass, ice and
+  water. `waves = true` makes its surface move and shine as water does. What is clear comes last in
+  a picture, the farthest first, and throws no shadow.
 - Near the eye, blocks have details of 0.8 cm. Each `pattern` of a material has a rule that
   repeats itself in smaller and smaller cells, and `data/details.toml` can have others, which
   `detail` names in a material or a block. `models/src/detail.rs` makes them. Models are as before.
@@ -94,6 +99,7 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   from dusk on. `render/src/air.rs` draws the sky
   and the rain, which roofs of blocks and things keep off. `render/src/clouds.rs` grows clouds as
   octrees: six forms that change slowly, a part of one in each picture, and drift with the wind.
+  They are smooth, one sees through them a little, and below them the light of the sun is weaker.
   `app/src/weather.rs` says when lightning strikes, which is the same for everyone, and makes the
   sounds. Thunder comes as late as its sound needs.
 - With `light.form` lamp a node lights what is near it on all sides, and with cone only the way that

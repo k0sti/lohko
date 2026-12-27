@@ -1,17 +1,21 @@
 //! Clouds as octrees: a cell that is all inside or all outside stays whole, and the others are made
 //! of eight smaller ones, down to the fluff at the edge. Far away, fewer sizes are enough.
 //!
+//! The surface goes where cells begin to be full, with what is around them, so clouds are smooth. One
+//! sees through them a little, and more where they are thin.
+//!
 //! There are a few forms, and each tile of the sky has one of them or none. The forms change slowly:
 //! one of them is always grown again, an eighth at a time, so no picture takes long.
 
 use std::ops::Range;
 
-use glam::{DVec3, Vec3, Vec4};
+use glam::{DVec3, Mat4, Vec3, Vec4};
 use glow::HasContext;
 use lohko::{Link, Node, Octree, Symmetry};
 
 use crate::{
     air::{Air, GLSL, HEAVEN, Heaven, Places, Sight},
+    light::Lit,
     shader,
 };
 
@@ -251,40 +255,58 @@ impl Cells {
     }
 }
 
-/// A corner of a cloud: its place in cells, how open it is there, the way that the cloud looks, and
-/// the side of the cell.
+/// A corner of a cloud: its place in parts of a cell, how open it is there, and the way that the
+/// cloud looks.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct Corner {
-    at: [u8; 4],
+    at: [u16; 4],
     normal: [i8; 4],
 }
 
+/// Parts of a cell.
+const PARTS: f32 = 256.0;
+/// How full it is where a cloud begins.
+const BEGINS: f32 = 0.42;
+
 type Shape = (Vec<Corner>, Vec<u32>);
 
-/// Adds the sides of cells that are at least half full, where no other is beside them, in some of
-/// the layers. `soft` is how full they are with what is around them.
-fn sides(cells: &Cells, soft: &Cells, layers: Range<usize>, (corners, indices): &mut Shape) {
+/// Adds the sides of cells that are full, where none is beside them, in some of the layers. Their
+/// corners go to where the cloud begins between the eight cells around them.
+fn sides(cells: &Cells, layers: Range<usize>, (corners, indices): &mut Shape) {
     let side = cells.side as i32;
-    let full = |at: [i32; 3]| cells.at(at) >= 0.5;
-    // Of the eight cells around a corner: how full they are, and where it gets emptier.
+    let full = |at: [i32; 3]| cells.at(at) >= BEGINS;
     let mut known = vec![None; (cells.side + 1).pow(2) * (layers.len() + 1)];
-    let mut look = |at: [i32; 3]| {
+    let mut place = |at: [i32; 3]| {
         let [x, y, z] = at;
         let place = (((z - layers.start as i32) * (side + 1) + y) * (side + 1) + x) as usize;
         *known[place].get_or_insert_with(|| {
-            let (mut sum, mut way) = (0.0, Vec3::ZERO);
+            let around: [f32; 8] = std::array::from_fn(|i| {
+                cells.at([0, 1, 2].map(|a| at[a] - 1 + (i as i32 >> a & 1)))
+            });
+            let (mut way, mut sum, mut count) = (Vec3::ZERO, Vec3::ZERO, 0.0);
             for i in 0..8 {
-                let v = soft.at(std::array::from_fn(|a| at[a] - 1 + (i >> a & 1)));
-                sum += v;
-                way -= (corner(i as usize) * 2.0 - 1.0) * v;
+                way -= (corner(i) * 2.0 - 1.0) * around[i];
+                for a in 0..3 {
+                    let k = i | 1 << a;
+                    let (v, w) = (around[i], around[k]);
+                    if k == i || (v >= BEGINS) == (w >= BEGINS) {
+                        continue;
+                    }
+                    sum += corner(i).lerp(corner(k), (BEGINS - v) / (w - v)) - 0.5;
+                    count += 1.0;
+                }
             }
             let way = way.normalize_or(Vec3::Y);
-            let open = (1.7 - sum / 8.0 * 1.8).clamp(0.0, 1.0);
-            (
-                way.to_array().map(|v| (v * 127.0) as i8),
-                (open * 255.0) as u8,
-            )
+            let open = 1.2 - around.iter().sum::<f32>() / 8.0 * 0.9;
+            let at = Vec3::from(at.map(|v| v as f32)) + sum / f32::max(count, 1.0);
+            let [x, y, z] = (at * PARTS).to_array().map(|v| v.max(0.0) as u16);
+            let [a, b, c] = way.to_array().map(|v| (v * 127.0) as i8);
+            corners.push(Corner {
+                at: [x, y, z, (open.clamp(0.0, 1.0) * 65_535.0) as u16],
+                normal: [a, b, c, 0],
+            });
+            corners.len() as u32 - 1
         })
     };
     for z in layers.start as i32..layers.end as i32 {
@@ -301,30 +323,59 @@ fn sides(cells: &Cells, soft: &Cells, layers: Range<usize>, (corners, indices): 
                     if full(beside) {
                         continue;
                     }
-                    let first = corners.len() as u32;
-                    for (u, v) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                    let ring = [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(u, v)| {
                         let mut at = cell;
                         at[axis] += up as i32;
                         at[(axis + 1) % 3] += u;
                         at[(axis + 2) % 3] += v;
-                        let ([a, b, c], open) = look(at);
-                        let [x, y, z] = at.map(|v| v as u8);
-                        corners.push(Corner {
-                            at: [x, y, z, open],
-                            normal: [a, b, c, face as i8],
-                        });
-                    }
-                    // Both end at the same corner, which gives them one colour.
+                        place(at)
+                    });
                     let order = if up == 1 {
-                        [0, 1, 2, 3, 0, 2]
+                        [0, 1, 2, 0, 2, 3]
                     } else {
-                        [1, 0, 2, 0, 3, 2]
+                        [0, 2, 1, 0, 3, 2]
                     };
-                    indices.extend(order.map(|i| first + i));
+                    indices.extend(order.map(|i| ring[i]));
                 }
             }
         }
     }
+}
+
+/// Orders of the sides of a cloud: along each axis, down and up. What is seen along it comes the
+/// farthest first, so that all of it can be seen through.
+const ORDERS: usize = 6;
+
+/// The sides of a shape in all orders, one after another.
+fn ordered((corners, indices): &Shape) -> Vec<u32> {
+    let quads = indices.as_chunks::<6>().0;
+    let mut all = Vec::with_capacity(indices.len() * ORDERS);
+    for order in 0..ORDERS {
+        let (axis, up) = (order / 2, order % 2 == 1);
+        // By quarters of a cell, as that is quick.
+        let slot = |quad: &[u32; 6]| {
+            let at = |i: usize| usize::from(corners[quad[i] as usize].at[axis]);
+            let deep = (at(0) + at(1) + at(2) + at(5)) / 256;
+            if up {
+                CELLS * 4 - deep.min(CELLS * 4)
+            } else {
+                deep
+            }
+        };
+        let mut starts = vec![0; CELLS * 4 + 2];
+        quads.iter().for_each(|q| starts[slot(q) + 1] += 1);
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut own = vec![[0; 6]; quads.len()];
+        for quad in quads {
+            let next = &mut starts[slot(quad)];
+            own[*next] = *quad;
+            *next += 1;
+        }
+        all.extend_from_slice(own.as_flattened());
+    }
+    all
 }
 
 /// How many cells high lightning is.
@@ -365,9 +416,9 @@ fn bolt(seed: u32) -> Shape {
                     to[axis] += up;
                     to[1] += u;
                     to[2 - axis] += v;
-                    let [x, y, z] = to.map(|v| v as u8);
+                    let [x, y, z] = to.map(|v| v as u16 * PARTS as u16);
                     corners.push(Corner {
-                        at: [x, y, z, 255],
+                        at: [x, y, z, u16::MAX],
                         normal: [0; 4],
                     });
                 }
@@ -423,11 +474,12 @@ impl Growing {
         };
         let end = (*layer + LAYERS).min(cells.side);
         let shape = self.shapes.last_mut().expect("begun with the cells");
-        sides(cells, soft, *layer..end, shape);
+        sides(soft, *layer..end, shape);
         *layer = end;
         if end < cells.side {
             return None;
         }
+        shape.1 = ordered(shape);
         if self.shapes.len() == LODS {
             return Some(std::mem::take(&mut self.shapes));
         }
@@ -499,8 +551,8 @@ fn placed(clouds: &Clouds, eye: DVec3, base: DVec3, planes: &[Vec4]) -> Vec<Plac
 }
 
 const VERTEX: &str = "
-layout(location = 0) in vec4 at; // in cells, and how open it is
-layout(location = 1) in vec4 normal; // and the side of the cell
+layout(location = 0) in vec4 at; // in parts of a cell, and how open it is
+layout(location = 1) in vec4 normal;
 layout(location = 2) in vec4 place; // the middle of the lowest side, and its size
 layout(location = 3) in float turn; // in quarters
 uniform mat4 view_projection;
@@ -516,25 +568,23 @@ uniform float far;
 uniform float haze;
 uniform vec4 flash; // where it is, and how bright
 uniform float bolt; // 1 for the lightning itself
-flat out vec3 v_flat;
+uniform vec4 along; // where all looks, if it looks one way as a light does
 out vec4 v_colour; // and how far it is gone into the sky
 out vec3 v_way;
+out vec3 v_normal;
 void main() {
     float angle = turn * 1.5707963, c = cos(angle), s = sin(angle);
-    vec3 p = vec3(at.x / cells - 0.5, at.y / cells, at.z / cells - 0.5);
+    vec3 cell = at.xyz / PARTS, p = cell / cells - vec3(0.5, 0.0, 0.5);
     vec3 world = place.xyz + vec3(c * p.x + s * p.z, p.y, c * p.z - s * p.x) * place.w;
-    int side = int(normal.w + 0.5);
-    vec3 face = vec3(0.0);
-    face[side >> 1] = (side & 1) == 1 ? 1.0 : -1.0;
-    // Soft like the whole cloud, and a little like the cells that it is made of.
-    vec3 n = normalize(normal.xyz / 127.0 + 0.30 * face);
+    vec3 n = normalize(normal.xyz);
     n = vec3(c * n.x + s * n.z, n.y, c * n.z - s * n.x);
-    if (bolt > 0.5) world = place.xyz + (at.xyz - vec3(128.0, BOLT, 128.0)) * place.w;
+    if (bolt > 0.5) world = place.xyz + (cell - vec3(128.0, BOLT, 128.0)) * place.w;
     gl_Position = view_projection * vec4(world, 1.0);
     gl_Position.z = (log2(max(1e-6, 1.0 + gl_Position.w)) * log_depth - 1.0) * gl_Position.w;
     vec3 off = world - viewer, way = normalize(off);
-    v_way = off;
-    float open = at.w / 255.0, high = clamp((p.y - 0.3) / 0.35, 0.0, 1.0);
+    v_way = along.w > 0.0 ? along.xyz : off;
+    v_normal = n;
+    float open = at.w / 65535.0, high = clamp((p.y - 0.3) / 0.35, 0.0, 1.0);
     // Light goes through what is thin, and little of it comes to the floor of the cloud.
     vec3 shine = mix(below * 1.6, above * 1.45, smoothstep(-1.0, 0.5, n.y)) * mix(0.74, 1.0, open);
     for (int i = 0; i < lights; i++) {
@@ -547,26 +597,58 @@ void main() {
     float near = distance(world, flash.xyz) / 700.0;
     shine += vec3(0.80, 0.86, 1.0) * flash.w * (0.12 + 1.1 * exp(-near * near));
     float dist = length(off);
-    float gone = max(1.0 - exp(-dist * haze), smoothstep(0.45, 0.97, dist / far));
+    // Haze lies low, so little of it is before what is high.
+    float up = max(abs(off.y) / 80.0, 1e-3), low = (1.0 - exp(-up)) / up;
+    float gone = max(1.0 - exp(-dist * haze * low), smoothstep(0.45, 0.97, dist / far));
     v_colour = bolt > 0.5 ? vec4(0.95, 0.96, 1.0, 1.0 - flash.w) : vec4(min(shine, vec3(1.2)), gone);
-    v_flat = v_colour.rgb;
 }";
 const FRAGMENT: &str = "
 in vec4 v_colour;
-flat in vec3 v_flat;
 in vec3 v_way;
-uniform float tells;
+in vec3 v_normal;
+uniform int how; // 0 for what one sees through, 1 for a filter, 2 for how much light it takes
+uniform float bolt;
 out vec4 fragment;
 void main() {
-    vec3 shine = mix(v_colour.rgb, v_flat, 0.35);
+    vec3 way = normalize(v_way);
     float gone = v_colour.a;
-    vec3 colour = min(shine, vec3(1.0));
-    if (gone > 0.0) colour = mix(colour, heaven(normalize(v_way)), gone);
-    // Filters know clouds by this, and how light they are.
-    float light = clamp(dot(shine, vec3(0.299, 0.587, 0.114)) * 0.7, 0.0, 1.0);
-    // What is nearly gone looks like the sky.
-    fragment = vec4(colour, mix(1.0, gone < 0.7 ? 0.90 + 0.09 * light : 0.895, tells));
+    if (how == 1) {
+        vec3 colour = min(v_colour.rgb, vec3(1.0));
+        if (gone > 0.0) colour = mix(colour, heaven(way), gone);
+        // Filters know clouds by this, and how light they are.
+        float light = clamp(dot(v_colour.rgb, vec3(0.299, 0.587, 0.114)) * 0.7, 0.0, 1.0);
+        // What is nearly gone looks like the sky.
+        fragment = vec4(colour, gone < 0.7 ? 0.90 + 0.09 * light : 0.895);
+        return;
+    }
+    // One looks through less of it at its edge.
+    float thick = clamp(-dot(normalize(v_normal), way), 0.0, 1.0);
+    float hides = 0.86 * smoothstep(0.02, 0.62, thick);
+    if (bolt > 0.5) hides = 1.0;
+    if (how == 2) {
+        fragment = vec4(hides);
+        return;
+    }
+    // It turns into the sky first, and only then lets through what is behind, as other clouds.
+    vec3 colour = min(v_colour.rgb, vec3(1.0));
+    if (gone > 0.0 && bolt < 0.5) colour = mix(colour, heaven(way), gone);
+    float left = bolt > 0.5 ? 1.0 - gone : 1.0 - smoothstep(0.5, 1.0, gone);
+    fragment = vec4(colour, hides * left);
 }";
+
+/// Pixels along the picture of what clouds take of a light, and how many metres it reaches to each
+/// side.
+const VEIL: i32 = 512;
+const VEIL_REACH: f32 = 1200.0;
+
+/// Which way something looks, in one of the [`ORDERS`] of a cloud that is turned.
+fn order(way: Vec3, turn: f32) -> usize {
+    let (s, c) = (turn * std::f32::consts::FRAC_PI_2).sin_cos();
+    let own = [c * way.x - s * way.z, way.y, s * way.x + c * way.z];
+    let axis = (0..3).max_by(|a, b| own[*a].abs().total_cmp(&own[*b].abs()));
+    let axis = axis.unwrap_or(1);
+    axis * 2 + usize::from(own[axis] > 0.0)
+}
 
 struct Buffers {
     array: glow::VertexArray,
@@ -585,12 +667,16 @@ pub(crate) struct Drawer {
     last: usize,
     /// The last lightning, and its number.
     bolt: (Buffers, Option<u32>),
+    /// What clouds take of the first light, as it sees them.
+    veil: (glow::Texture, glow::Framebuffer),
 }
 
 impl Drawer {
     pub unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
         let lights = crate::light::LIGHTS;
-        let header = format!("{header}#define LIGHTS {lights}\n#define BOLT {BOLT}.0\n{GLSL}");
+        let header = format!(
+            "{header}#define LIGHTS {lights}\n#define BOLT {BOLT}.0\n#define PARTS {PARTS:?}\n{GLSL}"
+        );
         unsafe {
             let program = shader(gl, &header, VERTEX, &format!("{HEAVEN}{FRAGMENT}"))?;
             let places = gl.create_buffer()?;
@@ -600,6 +686,7 @@ impl Drawer {
                 forms: forms.collect::<Result<_, String>>()?,
                 bolt: (Buffers::new(gl)?, None),
                 places,
+                veil: veil(gl)?,
                 growing: None,
                 last: 0,
             })
@@ -611,7 +698,7 @@ impl Drawer {
     pub unsafe fn grow(&mut self, gl: &glow::Context, clouds: &Clouds, whole: bool) {
         if let Some(flash) = clouds.flash.filter(|f| self.bolt.1 != Some(f.seed)) {
             self.bolt.1 = Some(flash.seed);
-            unsafe { self.bolt.0.fill(gl, &bolt(flash.seed)) };
+            unsafe { self.bolt.0.fill(gl, &bolt(flash.seed), 1) };
         }
         if whole || self.forms[FORMS - 1][0].count == 0 {
             for number in 0..FORMS {
@@ -636,58 +723,61 @@ impl Drawer {
 
     unsafe fn take(&mut self, gl: &glow::Context, number: usize, shapes: &[Shape]) {
         for (buffers, shape) in self.forms[number].iter_mut().zip(shapes) {
-            unsafe { buffers.fill(gl, shape) };
+            unsafe { buffers.fill(gl, shape, ORDERS) };
         }
     }
 
-    pub unsafe fn draw(&self, gl: &glow::Context, air: &Air, sight: &Sight, haze: f32) -> usize {
+    /// Draws them behind all else. If the world is `deep`, some of it may be behind them.
+    pub unsafe fn draw(
+        &self,
+        gl: &glow::Context,
+        air: &Air,
+        sight: &Sight,
+        haze: f32,
+        deep: bool,
+    ) -> usize {
         let Some(clouds) = &air.clouds else { return 0 };
         let planes = crate::draw::side_planes(sight.matrix);
         let eye = sight.base + sight.viewer.as_dvec3();
         let mut all = placed(clouds, eye, sight.base, &planes[..4]);
-        all.sort_by_key(|p| (p.form, p.lod));
+        let away = |p: &Placed| (p.at + Vec3::Y * p.size * 0.4).distance(sight.viewer);
+        // The farthest first, as one sees through the others.
+        all.sort_by(|a, b| away(b).total_cmp(&away(a)));
+        let filtered = sight.lit.tells;
         let mut triangles = 0;
-        let (program, places, heaven) = &self.program;
         unsafe {
-            gl.use_program(Some(*program));
-            places.set(gl, Some(air), sight.viewer);
-            heaven.set(gl, air, sight);
-            let uniform = |name| gl.get_uniform_location(*program, name);
-            let matrix = sight.matrix.to_cols_array();
-            gl.uniform_matrix_4_f32_slice(uniform("view_projection").as_ref(), false, &matrix);
-            gl.uniform_1_f32(uniform("log_depth").as_ref(), sight.log_depth);
-            let lit = sight.lit;
-            gl.uniform_3_f32_slice(uniform("above").as_ref(), &lit.above.to_array());
-            gl.uniform_3_f32_slice(uniform("below").as_ref(), &lit.below.to_array());
-            gl.uniform_3_f32_slice(uniform("light_from").as_ref(), lit.from.as_flattened());
-            gl.uniform_3_f32_slice(uniform("light_colour").as_ref(), lit.colours.as_flattened());
-            gl.uniform_1_i32(uniform("lights").as_ref(), lit.lights);
-            gl.uniform_1_f32(uniform("gloom").as_ref(), air.gloom);
-            gl.uniform_1_f32(uniform("far").as_ref(), FAR);
+            let program = self.start(gl, air, (sight.matrix, sight.log_depth), sight.lit, &all);
+            self.program.2.set(gl, air, sight);
+            let uniform = |name| gl.get_uniform_location(program, name);
             gl.uniform_1_f32(uniform("haze").as_ref(), haze);
-            gl.uniform_1_f32(uniform("tells").as_ref(), if lit.tells { 1.0 } else { 0.0 });
+            gl.uniform_1_i32(uniform("how").as_ref(), i32::from(filtered));
             let flash = clouds.flash.map_or(Vec4::ZERO, |f| {
                 (f.at - sight.base).as_vec3().extend(f.power)
             });
             let [x, y, z, w] = flash.to_array();
             gl.uniform_4_f32(uniform("flash").as_ref(), x, y, z, w);
-            gl.uniform_1_f32(uniform("bolt").as_ref(), 0.0);
-            let rows: Vec<[f32; 5]> = all
-                .iter()
-                .map(|p| [p.at.x, p.at.y, p.at.z, p.size, p.turn])
-                .collect();
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.places));
-            let bytes = bytemuck::cast_slice(rows.as_flattened());
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
-            let mut first = 0;
-            for same in all.chunk_by(|a, b| (a.form, a.lod) == (b.form, b.lod)) {
-                let buffers = &self.forms[same[0].form][same[0].lod];
-                let cells = (CELLS >> same[0].lod) as f32;
-                gl.uniform_1_f32(uniform("cells").as_ref(), cells);
-                buffers.draw(gl, self.places, (first, same.len()));
-                first += same.len();
-                triangles += buffers.count as usize / 3 * same.len();
+            let cells = uniform("cells");
+            let mut draw = |all: &[Placed]| {
+                for (i, one) in all.iter().enumerate() {
+                    let middle = one.at + Vec3::Y * one.size * 0.4;
+                    let order = order(middle - sight.viewer, one.turn);
+                    gl.uniform_1_f32(cells.as_ref(), (CELLS >> one.lod) as f32);
+                    let buffers = &self.forms[one.form][one.lod];
+                    buffers.draw(gl, self.places, i, order);
+                    triangles += buffers.count as usize / 3;
+                }
+            };
+            if !filtered {
+                gl.enable(glow::BLEND);
+                gl.blend_func_separate(
+                    glow::SRC_ALPHA,
+                    glow::ONE_MINUS_SRC_ALPHA,
+                    glow::ZERO,
+                    glow::ONE,
+                );
+                gl.depth_mask(false);
             }
+            draw(&all);
             if let Some(flash) = clouds.flash {
                 let from = (flash.at - sight.base).as_vec3();
                 let rows = [from.x, from.y, from.z, flash.high / BOLT as f32, 0.0];
@@ -696,12 +786,153 @@ impl Drawer {
                 gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
                 gl.uniform_1_f32(uniform("bolt").as_ref(), 1.0);
                 gl.disable(glow::CULL_FACE);
-                self.bolt.0.draw(gl, self.places, (0, 1));
+                self.bolt.0.draw(gl, self.places, 0, 0);
                 gl.enable(glow::CULL_FACE);
+                gl.uniform_1_f32(uniform("bolt").as_ref(), 0.0);
+            }
+            gl.disable(glow::BLEND);
+            gl.depth_mask(true);
+            if deep && !filtered {
+                // Land that is behind them stays there.
+                self.fill(gl, &all);
+                gl.color_mask(false, false, false, false);
+                draw(&all);
+                gl.color_mask(true, true, true, true);
             }
             gl.bind_vertex_array(None);
         }
         triangles
+    }
+
+    /// Makes the picture of what they take of the first light, and gives how that sees them.
+    pub unsafe fn veil(
+        &self,
+        gl: &glow::Context,
+        air: &Air,
+        lit: &Lit,
+        base: DVec3,
+        back: Option<glow::Framebuffer>,
+    ) -> Option<Mat4> {
+        let clouds = air.clouds.as_ref()?;
+        let way = -Vec3::from(lit.from[0]);
+        // A light that is as low as this comes from below most of them.
+        if way.y > -0.05 {
+            return None;
+        }
+        let turn = Mat4::look_to_rh(Vec3::ZERO, way, Vec3::X);
+        let pixel = 2.0 * VEIL_REACH / VEIL as f32;
+        let at = turn.transform_point3(lit.viewer);
+        // By whole pixels, or it would shiver as one moves.
+        let whole = |v: f32| (v / pixel).round() * pixel;
+        let at = Vec3::new(whole(at.x), whole(at.y), at.z);
+        let r = VEIL_REACH;
+        let seen = Mat4::orthographic_rh_gl(-r, r, -r, r, -40_000.0, 40_000.0);
+        let matrix = seen * Mat4::from_translation(-at) * turn;
+        let planes = crate::draw::side_planes(matrix);
+        // Any order does, as only how much they take in all counts.
+        let mut all = placed(clouds, base + lit.viewer.as_dvec3(), base, &planes[..4]);
+        all.iter_mut().for_each(|p| p.lod = p.lod.max(1));
+        unsafe {
+            gl.active_texture(glow::TEXTURE2);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.veil.1));
+            gl.viewport(0, 0, VEIL, VEIL);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.disable(glow::DEPTH_TEST);
+            gl.enable(glow::CULL_FACE);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_COLOR);
+            let program = self.start(gl, air, (matrix, 0.0), lit, &all);
+            let uniform = |name| gl.get_uniform_location(program, name);
+            gl.uniform_1_i32(uniform("how").as_ref(), 2);
+            gl.uniform_4_f32(uniform("along").as_ref(), way.x, way.y, way.z, 1.0);
+            let cells = uniform("cells");
+            for (i, one) in all.iter().enumerate() {
+                gl.uniform_1_f32(cells.as_ref(), (CELLS >> one.lod) as f32);
+                self.forms[one.form][one.lod].draw(gl, self.places, i, 0);
+            }
+            gl.bind_vertex_array(None);
+            gl.disable(glow::BLEND);
+            gl.enable(glow::DEPTH_TEST);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, back);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.veil.0));
+            gl.active_texture(glow::TEXTURE0);
+        }
+        Some(matrix)
+    }
+
+    /// Where each of them is, for the graphics card.
+    unsafe fn fill(&self, gl: &glow::Context, all: &[Placed]) {
+        let rows = all.iter().map(|p| [p.at.x, p.at.y, p.at.z, p.size, p.turn]);
+        let rows: Vec<[f32; 5]> = rows.collect();
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.places));
+            let bytes = bytemuck::cast_slice(rows.as_flattened());
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
+        }
+    }
+
+    /// Begins with a picture of these, in a light and with a kind of depth.
+    unsafe fn start(
+        &self,
+        gl: &glow::Context,
+        air: &Air,
+        (matrix, log_depth): (Mat4, f32),
+        lit: &Lit,
+        all: &[Placed],
+    ) -> glow::Program {
+        let (program, places, _) = &self.program;
+        unsafe {
+            gl.use_program(Some(*program));
+            places.set(gl, Some(air), lit.viewer);
+            let uniform = |name| gl.get_uniform_location(*program, name);
+            let matrix = matrix.to_cols_array();
+            gl.uniform_matrix_4_f32_slice(uniform("view_projection").as_ref(), false, &matrix);
+            gl.uniform_1_f32(uniform("log_depth").as_ref(), log_depth);
+            gl.uniform_3_f32_slice(uniform("above").as_ref(), &lit.above.to_array());
+            gl.uniform_3_f32_slice(uniform("below").as_ref(), &lit.below.to_array());
+            gl.uniform_3_f32_slice(uniform("light_from").as_ref(), lit.from.as_flattened());
+            gl.uniform_3_f32_slice(uniform("light_colour").as_ref(), lit.colours.as_flattened());
+            gl.uniform_1_i32(uniform("lights").as_ref(), lit.lights);
+            gl.uniform_1_f32(uniform("gloom").as_ref(), air.gloom);
+            gl.uniform_1_f32(uniform("far").as_ref(), FAR);
+            gl.uniform_1_f32(uniform("bolt").as_ref(), 0.0);
+            gl.uniform_4_f32(uniform("along").as_ref(), 0.0, 0.0, 0.0, 0.0);
+            self.fill(gl, all);
+        }
+        *program
+    }
+}
+
+/// A picture with one number for each pixel, and what draws to it.
+unsafe fn veil(gl: &glow::Context) -> Result<(glow::Texture, glow::Framebuffer), String> {
+    unsafe {
+        let (texture, framebuffer) = (gl.create_texture()?, gl.create_framebuffer()?);
+        gl.active_texture(glow::TEXTURE2);
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::R8, VEIL, VEIL);
+        for (name, value) in [
+            (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+            (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
+        }
+        let old = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+        gl.framebuffer_texture_2d(
+            glow::FRAMEBUFFER,
+            glow::COLOR_ATTACHMENT0,
+            glow::TEXTURE_2D,
+            Some(texture),
+            0,
+        );
+        gl.bind_framebuffer(glow::FRAMEBUFFER, old);
+        gl.active_texture(glow::TEXTURE0);
+        Ok((texture, framebuffer))
     }
 }
 
@@ -717,15 +948,16 @@ impl Buffers {
         }
     }
 
-    unsafe fn fill(&mut self, gl: &glow::Context, (corners, indices): &Shape) {
+    /// The indices are there in some orders, one after another.
+    unsafe fn fill(&mut self, gl: &glow::Context, (corners, indices): &Shape, orders: usize) {
         let stride = size_of::<Corner>() as i32;
         unsafe {
             gl.bind_vertex_array(Some(self.array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.corners));
             let bytes = bytemuck::cast_slice(corners);
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
-            gl.vertex_attrib_pointer_f32(0, 4, glow::UNSIGNED_BYTE, false, stride, 0);
-            gl.vertex_attrib_pointer_f32(1, 4, glow::BYTE, false, stride, 4);
+            gl.vertex_attrib_pointer_f32(0, 4, glow::UNSIGNED_SHORT, false, stride, 0);
+            gl.vertex_attrib_pointer_f32(1, 4, glow::BYTE, true, stride, 8);
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
             let bytes = bytemuck::cast_slice(indices);
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
@@ -733,21 +965,22 @@ impl Buffers {
             (2..4).for_each(|i| gl.vertex_attrib_divisor(i, 1));
             gl.bind_vertex_array(None);
         }
-        self.count = indices.len() as i32;
+        self.count = (indices.len() / orders) as i32;
     }
 
-    unsafe fn draw(&self, gl: &glow::Context, places: glow::Buffer, (first, many): (usize, usize)) {
+    /// The one at a place in `places`, with its sides in one of their orders.
+    unsafe fn draw(&self, gl: &glow::Context, places: glow::Buffer, at: usize, order: usize) {
         if self.count == 0 {
             return;
         }
         unsafe {
             gl.bind_vertex_array(Some(self.array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(places));
-            let from = first as i32 * 20;
+            let from = at as i32 * 20;
             gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, 20, from);
             gl.vertex_attrib_pointer_f32(3, 1, glow::FLOAT, false, 20, from + 16);
-            let (kind, count) = (glow::TRIANGLES, self.count);
-            gl.draw_elements_instanced(kind, count, glow::UNSIGNED_INT, 0, many as i32);
+            let first = order as i32 * self.count * 4;
+            gl.draw_elements_instanced(glow::TRIANGLES, self.count, glow::UNSIGNED_INT, first, 1);
         }
     }
 }
@@ -771,19 +1004,35 @@ mod tests {
             assert_eq!(shapes.len(), LODS);
             for (lod, (corners, indices)) in shapes.iter().enumerate() {
                 assert!(indices.len() > 60, "{number} {lod}");
-                // Each side has another that looks the other way.
-                let mut sum = [0i64; 3];
-                for quad in corners.as_chunks::<4>().0 {
-                    let side = quad[0].normal[3] as usize;
-                    sum[side / 2] += side as i64 % 2 * 2 - 1;
+                // All together its sides look nowhere, as those of what is closed.
+                let mut sum = glam::I64Vec3::ZERO;
+                let all = indices.len() / ORDERS;
+                for side in indices[..all].as_chunks::<3>().0 {
+                    let [a, b, c] = side.map(|i| {
+                        let [x, y, z, _] = corners[i as usize].at.map(i64::from);
+                        glam::I64Vec3::new(x, y, z)
+                    });
+                    sum += (b - a).cross(c - a);
                 }
-                assert_eq!(sum, [0; 3], "{number} {lod}");
+                assert_eq!(sum, glam::I64Vec3::ZERO, "{number} {lod}");
+                // Each order has all of them, the farthest first.
+                let sorted = |own: &[u32]| {
+                    let mut own = own.as_chunks::<6>().0.to_vec();
+                    own.sort_unstable();
+                    own
+                };
+                for (order, own) in indices.chunks(all).enumerate() {
+                    assert_eq!(sorted(own), sorted(&indices[..all]));
+                    let high = |i: usize| corners[own[i] as usize].at[order / 2];
+                    let down = high(0) > high(all - 1);
+                    assert_eq!(down, order % 2 == 1, "{number} {lod} {order}");
+                }
                 // The cube is large enough.
-                let edge = (CELLS >> lod) as u8;
+                let edge = (CELLS >> lod) as u16 * PARTS as u16;
                 let inside = |c: &Corner| c.at[..3].iter().all(|v| *v > 0 && *v < edge);
                 assert!(lod > 1 || corners.iter().all(inside), "{number} {lod}");
             }
-            let quads = |i: usize| shapes[i].1.len() / 6;
+            let quads = |i: usize| shapes[i].1.len() / 6 / ORDERS;
             assert!(quads(0) < 14_000 && quads(1) < quads(0) / 2);
         }
     }

@@ -13,7 +13,7 @@ use rapier3d::{
 
 use crate::{
     app::from_engine,
-    bends::{Bends, corners, meet},
+    bends::{Bends, corners, meet, meet_pillar},
     cars::{self, Car},
     cells::Place,
     clips::Offset,
@@ -1328,6 +1328,16 @@ pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Optio
             }
             if world.blocks.is_full(number) {
                 return Some((now, number, place, face));
+            }
+            if world.blocks.shown(number).is_some_and(|s| s.pillar) {
+                let (there, side) = meet_pillar(place, (start * size, way * size))?;
+                return (there <= ends[a].min(leaves)).then(|| {
+                    if let Some(side) = side {
+                        face = DVec3::ZERO;
+                        face[side / 2] = if side % 2 == 1 { 1.0 } else { -1.0 };
+                    }
+                    (there.max(now), number, place, face)
+                });
             }
             // Not all of its cell is full: what is met is one of its parts.
             let low = cell.map(|v| (v as f64 * size).floor() as i32);

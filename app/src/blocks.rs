@@ -148,6 +148,13 @@ pub(crate) struct Shown {
     pub solid: bool,
     /// How much its corners give way where nothing is around them, 0 to 1.
     pub round: f32,
+    /// It is a round pillar that stands in its cell, with a material for its ends if they have one
+    /// of their own.
+    pub pillar: bool,
+    pub ends: Option<String>,
+    /// One sees through it, and whether its surface moves as water does.
+    pub clear: bool,
+    pub waves: bool,
     /// It is a part of the land, of this material. The land draws it, and makes it solid.
     pub natural: Option<u16>,
 }
@@ -200,7 +207,7 @@ impl Blocks {
             }
         }
         // Numbers of the ones before stay the same when there are too many of these.
-        for name in package.materials.keys() {
+        for (name, material) in &package.materials {
             if own.shown.len() + 1 + usize::from(LARGEST) > MOST_NUMBERS {
                 faults.push(Fault::new(
                     "data/materials",
@@ -211,7 +218,12 @@ impl Blocks {
                 ));
                 break;
             }
+            let first = own.shown.len();
             own.material(name.clone(), None);
+            for shown in &mut own.shown[first..] {
+                shown.clear = material.clear > 0.0;
+                shown.waves = shown.clear && material.waves;
+            }
         }
         own
     }
@@ -334,7 +346,7 @@ impl Blocks {
         for at in order {
             let (own, number) = (&self.shown[at], at as u16 + 1);
             self.shown[at].dense = if own.whole {
-                own.model.is_none() && own.slant.is_none()
+                own.model.is_none() && own.slant.is_none() && !own.pillar && !own.clear
             } else if own.by_place {
                 let variants = self.catalogue.kinds()[own.block].variants;
                 (1..=u16::from(variants)).all(|v| self.is_dense(number + v))
@@ -348,7 +360,7 @@ impl Blocks {
     /// Is it one thing that fills its cell?
     pub fn is_full(&self, number: u16) -> bool {
         self.shown(number)
-            .is_some_and(|s| s.whole && s.slant.is_none())
+            .is_some_and(|s| s.whole && s.slant.is_none() && !s.pillar)
     }
 
     /// Is nothing seen through it?
@@ -693,7 +705,8 @@ impl Blocks {
         let line = row.keys.get("look").and_then(|(line, _)| *line);
         let base = Row {
             keys: [
-                "model", "material", "accent", "solid", "round", "parts", "detail",
+                "model", "material", "accent", "solid", "round", "parts", "detail", "pillar",
+                "ends",
             ]
             .iter()
             .filter_map(|k| Some((k.to_string(), keys.left.remove(k)?.clone())))
@@ -752,6 +765,8 @@ impl Blocks {
                 keys.take("round", "a number from 0 to 1", |v| {
                     v.number().filter(|n| (0.0..=1.0).contains(n))
                 }),
+                keys.take("pillar", "true or false", flag),
+                keys.text("ends"),
             );
             if let Some(name) = &look.6
                 && !package.details.contains_key(name)
@@ -765,15 +780,11 @@ impl Blocks {
                 let text = "`parts` are for a block with one size: others are made of themselves";
                 keys.odd(part.keys["parts"].0, text);
             }
-            if let Some(name) = look
-                .1
-                .as_ref()
-                .filter(|m| !package.materials.contains_key(*m))
-            {
-                keys.odd(
-                    part.keys["material"].0,
-                    format!("there is no material `{name}`"),
-                );
+            for (key, name) in [("material", &look.1), ("ends", &look.10)] {
+                let name = name.as_ref();
+                if let Some(name) = name.filter(|m| !package.materials.contains_key(*m)) {
+                    keys.odd(part.keys[key].0, format!("there is no material `{name}`"));
+                }
             }
             keys.end();
             read.push((when, look));
@@ -799,7 +810,8 @@ impl Blocks {
                 if when.iter().any(|(k, v)| states.get(k) != Some(v)) {
                     continue;
                 }
-                let (name, material, other, power, clip, solid, detail, own, round) = look;
+                let (name, material, other, power, clip, solid, detail, own, round, pillar, ends) =
+                    look;
                 for (to, from) in [
                     (&mut model, name),
                     (&mut shown.material, material),
@@ -812,6 +824,10 @@ impl Blocks {
                 shown.power = power.map_or(shown.power, |p| p as f32);
                 shown.solid = solid.unwrap_or(shown.solid);
                 shown.round = round.map_or(shown.round, |r| r as f32);
+                shown.pillar = pillar.unwrap_or(shown.pillar);
+                if ends.is_some() {
+                    shown.ends = ends.clone();
+                }
                 if detail.is_some() {
                     shown.detail = detail.clone();
                 }
@@ -838,7 +854,7 @@ impl Blocks {
             both |= shown.model.is_some() && (parts.is_some() || block.count_of_forms() > 1);
             let is_cube = shown.model.is_none() && parts.is_none() && kind.shapes.len() == 1;
             let fits = ROUNDED.contains(&level) && kind.levels.len() == 1 && is_cube;
-            uneven |= shown.round > 0.0 && !fits;
+            uneven |= (shown.round > 0.0 || shown.pillar) && !fits;
             // No corner goes farther along an axis than where one block is alone.
             let most = (shown.round * 0.45 * (1u32 << level) as f32).ceil() as i32;
             self.bulge = self.bulge.max(most);
@@ -856,6 +872,10 @@ impl Blocks {
                     parts: parts.clone(),
                 });
             }
+            let material = shown.material.as_ref().filter(|_| shown.model.is_none());
+            let material = material.and_then(|m| package.materials.get(m));
+            shown.clear = material.is_some_and(|m| m.clear > 0.0);
+            shown.waves = shown.clear && material.is_some_and(|m| m.waves);
             if shown.model.is_none() && shown.clip.is_some() {
                 keys.odd(line, "a `clip` needs a `model`");
             }
@@ -868,8 +888,8 @@ impl Blocks {
             keys.odd(None, "`shapes` need `parts`, or the next smaller size too");
         }
         if uneven {
-            let text = "only blocks of one size, 8 to 32 voxels, can be `round`, and without a \
-                        `model`, `parts` or `shapes`";
+            let text = "only blocks of one size, 8 to 32 voxels, can be `round` or a `pillar`, \
+                        and without a `model`, `parts` or `shapes`";
             keys.odd(None, text);
         }
         if stepped {

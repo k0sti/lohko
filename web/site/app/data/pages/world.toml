@@ -21,7 +21,7 @@ Kinds of blocks, their sizes and states, and the rules between them have a page 
 
 | File | What it is |
 |---|---|
-| `data/materials.toml, data/materials/*` | Colour, pattern, spread of its shades, whether it glows, weight and grip, and its rule for details. An unknown key is a fault. Whether a block is solid is said in data/blocks. |
+| `data/materials.toml, data/materials/*` | Colour, pattern, spread of its shades, whether it glows, weight and grip, and its rule for details. `clear`, 0 to 1, is how much one sees through it, as glass, and `waves = true` makes it move as water. An unknown key is a fault. Whether a block is solid is said in data/blocks. |
 | `data/blocks.toml, data/blocks/*` | The kinds of blocks: id, size, material or model, states and tags |
 | `rules/*.toml` | When a block becomes another |
 

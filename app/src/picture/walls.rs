@@ -18,7 +18,7 @@ use crate::{
     clips::{self, Playing},
     grid::{self, Corner as Voxel, Grid},
     host::World,
-    models::{Detail, Made, VOXELS},
+    models::{Casts, Detail, Made, VOXELS},
     place::Frame,
     tree::Id,
 };
@@ -78,6 +78,8 @@ pub(super) struct Wall {
     detail: Option<Rc<Detail>>,
     /// Of a side: where, and which block it is. Those with variants look different.
     side: Option<(Place, u16, Option<u8>)>,
+    /// Of the surface of water, which is a little lower than its block.
+    sunk: bool,
     /// Of a side of a block with `round`.
     bend: Bend,
 }
@@ -129,7 +131,7 @@ impl Plain {
                 continue;
             };
             // All sides of a size throw the same shadow, whatever they are made of.
-            let casts = shades.entry((detail.level, detail.slant));
+            let casts = shades.entry(detail.casts());
             let casts = casts.or_insert_with(|| made.clone()).clone();
             let own = all
                 .entry((made.number, wall.piece))
@@ -151,8 +153,8 @@ impl Plain {
     }
 }
 
-/// What throws the shadows of flat sides, by their size and slant.
-type Shades = BTreeMap<(u8, Option<[i8; 3]>), Rc<Made>>;
+/// What throws the shadows of flat sides.
+type Shades = BTreeMap<Casts, Rc<Made>>;
 
 /// What is seen of the blocks of each node.
 #[derive(Default)]
@@ -384,8 +386,9 @@ impl Walls {
 /// Sides of the same blocks beside each other become one, but for bent ones. Far away, where they
 /// are flat, that looks the same.
 pub(super) fn together(walls: Vec<Wall>) -> Vec<Wall> {
-    // By direction, size, height, block and variant: those beside each other.
-    type Key = (usize, u8, i32, u16, Option<u8>);
+    // By direction, size, height, block, variant and whether they are sunk: those beside each
+    // other.
+    type Key = (usize, u8, i32, u16, Option<u8>, bool);
     let mut all = Vec::new();
     let mut flat: BTreeMap<Key, BTreeMap<[i32; 2], Wall>> = BTreeMap::new();
     for wall in walls {
@@ -394,7 +397,7 @@ pub(super) fn together(walls: Vec<Wall>) -> Vec<Wall> {
             continue;
         };
         let axis = wall.piece / 2;
-        let key = (wall.piece, tile, place[axis], number, variant);
+        let key = (wall.piece, tile, place[axis], number, variant, wall.sunk);
         let at = [place[(axis + 1) % 3], place[(axis + 2) % 3]];
         flat.entry(key).or_default().insert(at, wall);
     }
@@ -419,9 +422,12 @@ pub(super) fn together(walls: Vec<Wall>) -> Vec<Wall> {
             // A block stands on the middle of its floor.
             let middle = |a: usize| f64::from(low[a]) + f64::from(many[a] * step) / 2.0;
             let floor = DVec3::new(middle(0), f64::from(low[1]), middle(2));
+            let mut size = DVec3::from(many.map(f64::from));
+            if wall.sunk {
+                size.y *= SURFACE;
+            }
             all.push(Wall {
-                pose: DMat4::from_translation(floor / VOXELS)
-                    * DMat4::from_scale(DVec3::from(many.map(f64::from)) / VOXELS),
+                pose: DMat4::from_translation(floor / VOXELS) * DMat4::from_scale(size / VOXELS),
                 // Only what lies under it is.
                 bend: Bend::default(),
                 ..wall
@@ -437,6 +443,7 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
     let bounds = [chunk, chunk.map(|v| v + (1 << CHUNK))];
     let mut all = Vec::new();
     let mut bends = Bends::new(state, blocks);
+    let mut shores = Vec::new();
     state.leaves(blocks, bounds, &mut |at, size, number| {
         let (Some(shown), Some(level)) = (blocks.shown(number), blocks.level(number)) else {
             return;
@@ -458,8 +465,13 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                     material: shown.material.as_deref()?.into(),
                     rule: shown.detail.as_deref().map(Rc::from),
                     level: tile,
-                    seed,
+                    seed: if shown.clear { 0 } else { seed },
                     slant: shown.slant,
+                    pillar: shown.pillar.then(|| {
+                        let ends = shown.ends.as_deref().or(shown.material.as_deref());
+                        ends.unwrap_or_default().into()
+                    }),
+                    clear: shown.clear,
                 };
                 let made = world.models.cube(&detail, Finest::Voxel)?;
                 Some((made, Rc::new(detail)))
@@ -501,6 +513,56 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                             * DMat4::from_scale(DVec3::splat(1.0 / VOXELS)),
                         power: 1.0,
                         side: None,
+                        sunk: false,
+                        bend: Bend::default(),
+                    });
+                }
+            }
+            return;
+        }
+        if shown.pillar {
+            for place in grid::cells(at, size, level, bounds) {
+                let seed = mix(&place.map(|v| (v >> tile) as u32)) % LOOKS;
+                let Some((made, detail)) = look(seed) else {
+                    return;
+                };
+                let beside = |piece: usize| {
+                    let mut beside = place;
+                    beside[piece / 2] += if piece % 2 == 1 { step } else { -step };
+                    beside
+                };
+                let covers = |piece: usize| state.covers(blocks, (tile, beside(piece)));
+                let is_in = [0, 1, 4, 5].into_iter().all(covers);
+                // Its foot goes into ground that may not be level.
+                let under = blocks.shown(state.seen(blocks, beside(2), level));
+                let foot = if under.is_some_and(|s| s.round > 0.0) {
+                    0.3
+                } else {
+                    0.0
+                };
+                for piece in 0..SLANTED {
+                    let hidden = match piece {
+                        2 | 3 => {
+                            covers(piece) || state.seen(blocks, beside(piece), level) == number
+                        }
+                        _ => is_in,
+                    };
+                    if hidden {
+                        continue;
+                    }
+                    let wide = f64::from(step);
+                    let size = DVec3::new(1.0, 1.0 + foot, 1.0);
+                    all.push(Wall {
+                        made: made.clone(),
+                        detail: Some(detail.clone()),
+                        piece,
+                        pose: DMat4::from_translation(
+                            DVec3::from(cells::floor((tile, place)))
+                                - DVec3::Y * foot * wide / VOXELS,
+                        ) * DMat4::from_scale(size / VOXELS),
+                        power: 1.0,
+                        side: None,
+                        sunk: false,
                         bend: Bend::default(),
                     });
                 }
@@ -528,6 +590,19 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                 if state.covers(blocks, (tile, beside)) {
                     continue;
                 }
+                // Nothing is seen between two that are clear in the same way.
+                let same = |at: Voxel| {
+                    let there = state.at(blocks, at).and_then(|(n, _)| blocks.shown(n));
+                    there.is_some_and(|o| o.clear && o.material == shown.material)
+                };
+                if shown.clear && same(beside) {
+                    continue;
+                }
+                let above = [place[0], place[1] + step, place[2]];
+                let sunk = shown.waves
+                    && side != 2
+                    && !same(above)
+                    && !state.covers(blocks, (tile, above));
                 // A cell may be many blocks by place, which look different.
                 let variant = blocks.variant(blocks.seen_at(number, place));
                 let variant = variant.filter(|_| level == tile);
@@ -540,19 +615,32 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                 };
                 let moved = bends.of(number, (tile, place)).unwrap_or_default();
                 let is_flat = bends::ring(side).iter().all(|i| moved[*i].0 == Vec3::ZERO);
+                if side == 3 && !is_flat {
+                    shores.push((tile, place));
+                }
+                let mut size = DVec3::ONE;
+                if sunk {
+                    size.y = SURFACE;
+                }
+                // Of those that are sunk, only the surface is put together.
+                let is_flat = is_flat && (!sunk || side == 3);
                 all.push(Wall {
                     made,
                     detail: Some(detail),
                     piece: side,
                     pose: DMat4::from_translation(cells::floor((tile, place)).into())
-                        * DMat4::from_scale(DVec3::splat(1.0 / VOXELS)),
+                        * DMat4::from_scale(size / VOXELS),
                     power: 1.0,
+                    sunk,
                     side: is_flat.then_some(((tile, place), number, variant)),
                     bend: Bend::new(tile, moved),
                 });
             }
         }
     });
+    for place in shores {
+        shore(world, state, place, &mut all, looks);
+    }
     all
 }
 
@@ -595,7 +683,59 @@ pub(super) fn model(
             power: shown.power,
             detail: None,
             side: None,
+            sunk: false,
             bend: Bend::default(),
         });
     }
+}
+
+/// How high water stands in its block, where nothing is over it.
+const SURFACE: f64 = 0.9;
+
+/// The surface of the water beside a block of ground that slopes down into it: over the slope too,
+/// so that the two meet where the ground comes out of the water.
+fn shore(world: &World, state: &State, (level, at): Place, all: &mut Vec<Wall>, looks: &mut Looks) {
+    let (blocks, step) = (&world.blocks, 1i32 << level);
+    let around = (0..9).filter(|i| *i != 4).map(|i| {
+        let [x, z] = [i % 3 - 1, i / 3 - 1].map(|v| v * step);
+        [at[0] + x, at[1], at[2] + z]
+    });
+    let mut water = around.filter_map(|beside| {
+        let (number, _) = state.at(blocks, beside)?;
+        let shown = blocks.shown(number).filter(|s| s.waves)?;
+        let above = [beside[0], beside[1] + step, beside[2]];
+        let there = state.at(blocks, above).and_then(|(n, _)| blocks.shown(n));
+        let open = there.is_none_or(|o| !o.waves);
+        (open && blocks.level(number) == Some(level)).then_some((number, shown))
+    });
+    let Some((number, shown)) = water.next() else {
+        return;
+    };
+    let found = looks.entry((number, 0)).or_insert_with(|| {
+        let detail = Detail {
+            material: shown.material.as_deref()?.into(),
+            rule: None,
+            level,
+            seed: 0,
+            slant: None,
+            pillar: None,
+            clear: true,
+        };
+        let made = world.models.cube(&detail, Finest::Block)?;
+        Some((made, Rc::new(detail)))
+    });
+    let Some((made, detail)) = found.clone() else {
+        return;
+    };
+    all.push(Wall {
+        made,
+        detail: Some(detail),
+        piece: 3,
+        pose: DMat4::from_translation(cells::floor((level, at)).into())
+            * DMat4::from_scale(DVec3::new(1.0, SURFACE, 1.0) / VOXELS),
+        power: 1.0,
+        side: Some(((level, at), number, None)),
+        sunk: true,
+        bend: Bend::default(),
+    });
 }
