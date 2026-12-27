@@ -17,7 +17,7 @@
 //   });
 
 const TEXTS = /^(app\.toml|share\.toml|(data|input|models|nodes|rules|screen|scripts|shapes|sounds|tests)\/.+\.(toml|json|koto))$/;
-const BYTES = /^(sounds\/.+\.(ogg|wav)|screen\/.+\.(png|ttf))$/;
+const BYTES = /^(sounds\/.+\.(ogg|wav)|screen\/.+\.(png|ttf)|models\/.+\.figure)$/;
 // Wishes that need no files, and what the person has allowed for them.
 const MODULES = { say: "speech", ask: "mind" };
 // More than an app may have. The engine tells the exact limits.

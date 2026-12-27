@@ -8,10 +8,11 @@ use std::{
 };
 
 use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
-use lohko_models::detail::Finest;
+use lohko_models::{detail::Finest, figure::Skin};
 use lohko_render::{
     clouds::Flash,
     draw::{Chunks, Pass, Renderer},
+    figures::{Bending, Posed},
     filter::Filter,
     flat::{Corner, Flat, Layer, Pixels, Sheet},
     light::Sky,
@@ -64,6 +65,8 @@ pub struct Thing {
     /// What throws its shadow, if not that.
     pub(crate) casts: Option<Rc<Made>>,
     pub(crate) bend: Bend,
+    /// If it bends: from the voxels of the model to metres in the world, for each bone.
+    pub bones: Vec<DMat4>,
 }
 
 fn matrix(frame: &Frame) -> DMat4 {
@@ -104,6 +107,8 @@ impl App {
             return (all, late);
         };
         let now = world.now as f64 + between;
+        // Where the parts are of models that bend, by the nodes that show these.
+        let mut limbs: BTreeMap<(Id, usize), DMat4> = BTreeMap::new();
         let mut next = vec![(root, DMat4::IDENTITY, None)];
         while let Some((id, up, model)) = next.pop() {
             if world.tree.get(id, "node.shown") == Some(&Value::Flag(false)) {
@@ -117,7 +122,10 @@ impl App {
             }
             let at = up * matrix(&self.drawn(&world, id, between));
             let (model, part) = seen(&world, id, model);
-            if let Some((made, power)) = &model {
+            if let Some((made, power, whose)) = &model {
+                if let Some(part) = part.filter(|_| made.bends()) {
+                    limbs.insert((*whose, part), at * out_of_voxels());
+                }
                 let pieces = made.model.pieces.iter().enumerate();
                 for (number, piece) in pieces.filter(|(_, p)| Some(p.part) == part) {
                     let Some(own) = piece.pose(seconds, *power) else {
@@ -132,6 +140,7 @@ impl App {
                         detail: None,
                         casts: None,
                         bend: Bend::default(),
+                        bones: Vec::new(),
                     });
                 }
             }
@@ -140,21 +149,39 @@ impl App {
             let down = world.tree.down(id).iter();
             next.extend(down.map(|d| (*d, at, model.clone())));
         }
+        for thing in &mut all {
+            let made = thing.made.clone();
+            if let Some(skin) = &made.model.pieces[thing.piece].skin {
+                let of = |part: usize| limbs.get(&(thing.of, part)).copied();
+                thing.bones = bones(skin, thing.pose, of);
+            }
+        }
         (all, late)
     }
 }
 
-type Model = Option<(Rc<Made>, f32)>;
+/// Where the bones have the voxels of a model. `of` gives the places of parts, and a part that has
+/// none stays as it is at rest.
+fn bones(skin: &Skin, rest: DMat4, of: impl Fn(usize) -> Option<DMat4>) -> Vec<DMat4> {
+    let one = |(part, pivot): &(usize, Vec3)| match of(*part) {
+        Some(at) => at * DMat4::from_translation(-pivot.as_dvec3()),
+        None => rest,
+    };
+    skin.bones.iter().map(one).collect()
+}
+
+/// With the node that shows it.
+type Model = Option<(Rc<Made>, f32, Id)>;
 
 /// The model that a node shows, and which part of it.
 fn seen(world: &World, id: Id, above: Model) -> (Model, Option<usize>) {
     if let Some(name) = world.tree.get(id, "model.part").and_then(Value::text) {
-        let part = above.as_ref().and_then(|(made, _)| made.part(name));
+        let part = above.as_ref().and_then(|(made, ..)| made.part(name));
         return (above, part);
     }
     let power = world.tree.get(id, "model.power").and_then(Value::number);
     let made = world.made(id);
-    (made.map(|m| (m, power.unwrap_or(1.0) as f32)), Some(0))
+    (made.map(|m| (m, power.unwrap_or(1.0) as f32, id)), Some(0))
 }
 
 /// Draws an app, seen by a camera that goes around all that is in it.
@@ -162,6 +189,8 @@ pub struct Picture {
     renderer: Renderer,
     /// Where the pieces are in `library`, by the numbers of the model and the piece.
     places: Quickly<(usize, usize), usize>,
+    /// The same of those that bend, in the renderer.
+    bodies: Quickly<(usize, usize), usize>,
     library: Library,
     /// The middle of what was there first, and how far it reaches.
     around: Option<(DVec3, f64)>,
@@ -279,6 +308,7 @@ impl Picture {
         Self {
             renderer,
             places: Quickly::default(),
+            bodies: Quickly::default(),
             library: Library::default(),
             around: None,
             flat: None,
@@ -319,6 +349,8 @@ impl Picture {
     /// For another app.
     pub fn clear(&mut self) {
         self.places.clear();
+        self.bodies.clear();
+        self.renderer.clear_figures();
         self.number = next_number();
         self.kept = Kept::default();
         self.library = Library::default();
@@ -408,6 +440,7 @@ impl Picture {
         let (mut things, more) = app.things_for(between, seconds, near.as_ref(), to);
         let is_empty = things.is_empty() && far.is_empty();
         let (middle, reach) = *self.around.get_or_insert_with(|| around(&things));
+        let bent: Vec<Thing> = things.extract_if(.., |t| !t.bones.is_empty()).collect();
         if is_empty {
             self.around = None;
         }
@@ -546,6 +579,8 @@ impl Picture {
                 .iter()
                 .filter(|(_, p)| eye.person.is_some_and(|e| e != *p));
             let hidden = below(app, others.map(|(id, _)| *id).chain(eye.without));
+            let bodies = Self::posed(&mut self.bodies, &mut self.renderer, &bent, from, &hidden);
+            self.renderer.set_figures(bodies, from + shift);
             if hidden.is_empty() {
                 if same.is_some() {
                     self.renderer.see_loose(&loose, Some(view));
@@ -763,11 +798,15 @@ impl Picture {
             let Ok(made) = world.models.get(&view.look) else {
                 continue;
             };
-            let things = alone(&made, view.power, seconds);
+            let mut things = alone(&made, view.power, seconds);
             moves |= view.power > 0.0 && made.model.pieces.iter().any(|p| p.moves());
             drop(world);
-            self.learn(&things);
             let (middle, reach) = self::around(&things);
+            let bent: Vec<Thing> = things.extract_if(.., |t| !t.bones.is_empty()).collect();
+            let none = BTreeSet::new();
+            let bodies = Self::posed(&mut self.bodies, &mut self.renderer, &bent, middle, &none);
+            self.renderer.set_figures(bodies, middle);
+            self.learn(&things);
             let mut loose = Vec::new();
             self.loose(&things, middle, &mut loose);
             self.renderer.set_loose(&loose, middle, None);
@@ -857,6 +896,42 @@ impl Picture {
             }
         }
         late
+    }
+
+    /// Things that bend, as the renderer wants them, from a place. Of the hidden ones only the
+    /// shadows are there.
+    fn posed(
+        known: &mut Quickly<(usize, usize), usize>,
+        renderer: &mut Renderer,
+        things: &[Thing],
+        from: DVec3,
+        hidden: &BTreeSet<Id>,
+    ) -> Vec<Posed> {
+        let shift = DMat4::from_translation(-from);
+        let one = |thing: &Thing| {
+            let key = (thing.made.number, thing.piece);
+            let mesh = match known.get(&key) {
+                Some(mesh) => *mesh,
+                None => {
+                    let skin = thing.made.model.pieces[thing.piece].skin.as_ref()?;
+                    let mesh = renderer.add_figure(&Bending {
+                        vertices: &skin.vertices,
+                        indices: &skin.indices,
+                        holds: &skin.holds,
+                    });
+                    let mesh = mesh.ok()?;
+                    known.insert(key, mesh);
+                    mesh
+                }
+            };
+            Some(Posed {
+                mesh,
+                bones: thing.bones.iter().map(|b| (shift * *b).as_mat4()).collect(),
+                dark: 1.0 - thing.power,
+                seen: !hidden.contains(&thing.of),
+            })
+        };
+        things.iter().filter_map(one).collect()
     }
 
     /// Pieces that were not seen before go to the graphics card.
@@ -1068,18 +1143,19 @@ fn alone(made: &Rc<Made>, power: f32, seconds: f32) -> Vec<Thing> {
     let pieces = made.model.pieces.iter().enumerate();
     let thing = |(number, piece): (usize, &lohko_models::Piece)| {
         let own = piece.pose(seconds, power)?.as_dmat4();
+        let front = DMat4::from_rotation_y(std::f64::consts::PI);
+        let of = |part: usize| Some(front * matrix(&frames[part]) * out_of_voxels());
+        let skin = piece.skin.as_ref();
         Some(Thing {
             of: Id(0),
             made: made.clone(),
             piece: number,
-            pose: DMat4::from_rotation_y(std::f64::consts::PI)
-                * matrix(&frames[piece.part])
-                * out_of_voxels()
-                * own,
+            pose: of(piece.part)? * own,
             power,
             detail: None,
             casts: None,
             bend: Bend::default(),
+            bones: skin.map_or_else(Vec::new, |s| bones(s, DMat4::IDENTITY, of)),
         })
     };
     pieces.filter_map(thing).collect()
@@ -1093,7 +1169,7 @@ fn around(things: &[Thing]) -> (DVec3, f64) {
     for thing in things {
         let key = (thing.made.number, thing.piece);
         let (low, high) = *boxes.entry(key).or_insert_with(|| {
-            let corners = thing.made.model.pieces[thing.piece].vertices.iter();
+            let corners = thing.made.model.pieces[thing.piece].corners();
             let corners = corners.map(|v| Vec3::from(v.position));
             let none = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             corners.fold(none, |(lo, hi), at| (lo.min(at), hi.max(at)))

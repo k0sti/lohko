@@ -354,6 +354,7 @@ impl Walls {
                 detail: wall.detail.clone(),
                 casts: None,
                 bend: wall.bend,
+                bones: Vec::new(),
             })
         }));
         late

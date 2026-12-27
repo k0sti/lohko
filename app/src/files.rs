@@ -46,6 +46,8 @@ const TEXTS: [&str; 3] = ["json", "koto", "toml"];
 const SOUNDS: [&str; 2] = ["ogg", "wav"];
 /// In screen/: pictures and fonts.
 const SEEN: [&str; 2] = ["png", "ttf"];
+/// In models/: bodies that bend.
+pub(crate) const FIGURE: &str = "figure";
 const MOST_SOUNDS: usize = 512;
 /// Of sounds and pictures.
 const MOST_BYTES: u64 = 64 << 20;
@@ -59,7 +61,7 @@ pub struct Files {
     /// What the folder is called, for faults.
     pub folder: String,
     pub texts: BTreeMap<String, String>,
-    /// The bytes of those that are no text: in sounds/, and pictures in screen/.
+    /// The bytes of those that are no text: in sounds/, pictures in screen/, and figures in models/.
     pub bytes: BTreeMap<String, Arc<[u8]>>,
 }
 
@@ -178,7 +180,8 @@ impl Files {
 fn has_bytes(path: &str) -> bool {
     let end = path.rsplit_once('.').map_or("", |(_, end)| end);
     let sound = path.starts_with("sounds/") && SOUNDS.contains(&end);
-    (sound || path.starts_with("screen/") && SEEN.contains(&end))
+    let figure = path.starts_with("models/") && end == FIGURE;
+    (sound || figure || path.starts_with("screen/") && SEEN.contains(&end))
         && path.split('/').all(|part| !part.starts_with('.'))
 }
 
@@ -186,12 +189,13 @@ fn byte_limits(folder: &str, sizes: impl Iterator<Item = u64>, faults: &mut Vec<
     let sizes: Vec<u64> = sizes.collect();
     if sizes.len() > MOST_SOUNDS {
         let count = sizes.len();
-        let text = format!("has {count} sounds and pictures, and can have {MOST_SOUNDS}");
+        let text = format!("has {count} sounds, pictures and figures, and can have {MOST_SOUNDS}");
         faults.push(Fault::new(folder, text));
     }
     let all: u64 = sizes.iter().sum();
     if all > MOST_BYTES {
-        let text = format!("has {all} bytes of sounds and pictures, and can have {MOST_BYTES}");
+        let text =
+            format!("has {all} bytes of sounds, pictures and figures, and can have {MOST_BYTES}");
         faults.push(Fault::new(folder, text));
     }
 }

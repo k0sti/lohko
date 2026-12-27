@@ -3,6 +3,7 @@
 //! its own. Nothing here knows of any model.
 
 pub mod detail;
+pub mod figure;
 mod maker;
 mod material;
 mod mesh;

@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, rc::Rc};
 use glam::{DAffine3, DMat3, DVec3, Mat4, Vec3, vec3};
 
 use crate::{
+    figure::{Figure, Skin, Wish},
     material::{Mat, Materials, noise},
     mesh::{self, Bulk},
 };
@@ -120,6 +121,8 @@ pub struct Piece {
     /// Alpha is 0 where it glows.
     pub vertices: Vec<Vertex>,
     pub bulk: Bulk,
+    /// If it bends: then this is all there is of it, and `vertices` is empty.
+    pub skin: Option<Box<Skin>>,
 }
 
 pub struct Model {
@@ -153,6 +156,8 @@ pub struct Maker {
     groups: Vec<Group>,
     now: Kept,
     shapes: usize,
+    /// The mesh that bends, if there is one.
+    skin: Option<(Skin, Bulk)>,
 }
 
 type Done = Result<(), String>;
@@ -223,6 +228,7 @@ impl Maker {
                 mode: Mode::Add,
             },
             shapes: 0,
+            skin: None,
         }
     }
 
@@ -552,9 +558,38 @@ impl Maker {
         self.hang(name, at, true).map(|_| ())
     }
 
+    /// A body that bends. Its bones become parts, which come before all other parts.
+    pub fn figure(&mut self, figure: &Figure, wish: &Wish) -> Done {
+        if self.parts.len() > 1 || self.now.group != 0 || self.now.turn != DAffine3::IDENTITY {
+            return Err("a figure comes before all parts, and is in none and not turned".into());
+        }
+        let (joints, mut skin, bulk) = figure.make(wish, &self.materials)?;
+        for (name, up, pivot) in joints.into_iter().skip(1) {
+            Self::place(pivot)?;
+            if self.parts.iter().any(|p| p.name == name) || name == "seconds" {
+                return Err(format!("the figure can't have a bone called `{name}`"));
+            }
+            self.parts.push(Part {
+                name,
+                up,
+                place: pivot - self.parts[up].pivot,
+                turn: DMat3::IDENTITY,
+                socket: false,
+                pivot,
+            });
+        }
+        let bones = self.parts.iter().map(|p| p.pivot.as_vec3());
+        skin.bones = bones.enumerate().collect();
+        self.skin = Some((skin, bulk));
+        Ok(())
+    }
+
     /// All voxels that are at least half full, by their lowest corners and materials, with every
     /// part where it is at rest. Where parts share one, the last counts.
     pub fn voxels(mut self) -> Result<BTreeMap<[i32; 3], String>, String> {
+        if self.skin.is_some() {
+            return Err("a figure can't become voxels yet".into());
+        }
         let mut all = BTreeMap::new();
         for at in 0..self.groups.len() {
             let (mut frame, mut up) = (DAffine3::IDENTITY, at);
@@ -575,6 +610,12 @@ impl Maker {
     pub fn build(self) -> Result<Model, String> {
         let mut pieces = Vec::new();
         let mut voxels = 0;
+        if let Some((skin, bulk)) = self.skin {
+            pieces.push(Piece {
+                skin: Some(Box::new(skin)),
+                ..Piece::still(Vec::new(), bulk)
+            });
+        }
         for group in self.groups.iter().filter(|g| !g.shapes.is_empty()) {
             let (mut vertices, mut bulk) =
                 mesh::build(&group.shapes, &self.materials, &mut voxels)?;
@@ -599,6 +640,7 @@ impl Maker {
                 motions,
                 vertices,
                 bulk,
+                skin: None,
             });
         }
         Ok(Model {
@@ -631,6 +673,7 @@ impl Model {
                 vertices,
                 // It is of all sides together.
                 bulk: piece.bulk,
+                skin: None,
             })
         };
         self.pieces = self.pieces.into_iter().flat_map(split).collect();
@@ -688,7 +731,15 @@ impl Piece {
             motions: Vec::new(),
             vertices,
             bulk,
+            skin: None,
         }
+    }
+
+    /// The corners of its triangles, three for each. Of one that bends, as it is at rest.
+    pub fn corners(&self) -> impl Iterator<Item = &Vertex> {
+        let skin = self.skin.iter();
+        let bent = skin.flat_map(|s| s.indices.iter().map(|i| &s.vertices[*i as usize]));
+        self.vertices.iter().chain(bent)
     }
 
     pub fn moves(&self) -> bool {

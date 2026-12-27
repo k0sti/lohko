@@ -843,6 +843,7 @@ impl Blocks {
                 name,
                 material: shown.material.clone(),
                 accent,
+                seed: None,
             });
             let full = self.catalogue.is_full(key);
             let made = parts.is_some() || kind.levels.contains(&level.wrapping_sub(1));

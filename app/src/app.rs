@@ -21,7 +21,7 @@ use crate::{
     files::Fault,
     follow::{self, Sums},
     host::{self, Doing, Message, Shared, World},
-    models::{Look, Models},
+    models::{Look, Models, whole},
     package::Package,
     physics::Physics,
     picture::Walls,
@@ -305,6 +305,7 @@ impl App {
                         name,
                         material: text("view.material"),
                         accent: text("view.accent"),
+                        seed: whole(kind.properties.get("view.seed")),
                     };
                     if let Err(fault) = models.get(&look) {
                         let text = format!("its model has a fault: {fault}");
@@ -318,6 +319,7 @@ impl App {
                     name,
                     material: text("model.material"),
                     accent: text("model.accent"),
+                    seed: whole(kind.properties.get("model.seed")),
                 };
                 match models.get(&look) {
                     Ok(made) => {

@@ -15,7 +15,7 @@ use crate::{
     components,
     edit::Edit,
     host::World,
-    models::Look,
+    models::{Look, whole},
     style::Style,
     tree::Id,
     value::Value,
@@ -317,6 +317,7 @@ impl<'f> Layout<'_, 'f> {
                 name: name.to_owned(),
                 material: own("view.material"),
                 accent: own("view.accent"),
+                seed: whole(self.world.tree.get(id, "view.seed")),
             }));
         }
         let picture = self.text(id, "picture.file");
