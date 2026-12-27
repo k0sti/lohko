@@ -4,8 +4,9 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Things that fall, roll and walk on Lohko worlds, by Holodeck's simulation"
+description = "Things that fall, roll and walk on Lohko worlds, the same on every machine"
 
 [dependencies]
 glam = "0.30"
-holodeck-sim = { path = "../vendor/holodeck-sim" }
+# The same version and features as in app/ and vendor/holodeck-vehicle.
+rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }

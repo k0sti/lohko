@@ -1,6 +1,6 @@
 //! What a loose body is to the simulation.
 
-use holodeck_sim::rapier3d::{
+use rapier3d::{
     math::{Matrix, Pose, Vector},
     prelude::*,
 };

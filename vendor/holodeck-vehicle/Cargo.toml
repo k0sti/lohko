@@ -1,4 +1,4 @@
-# Packaging for files of Holodeck's `vehicle` crate, which are kept byte for byte: see PROVENANCE.md.
+# Packaging for files of Holodeck's `vehicle` crate, which are only changed as PROVENANCE.md says.
 [package]
 name = "holodeck-vehicle"
 version = "0.1.0"

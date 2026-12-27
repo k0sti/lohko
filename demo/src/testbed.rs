@@ -253,7 +253,7 @@ pub const SCREENS: &[Screen] = &[
     Screen {
         title: "Things that fall",
         text: "B throws a crate, a ball or a barrel, and X takes them all away. In the cube view they drop from above. On foot you push them, and can stand on them.\n\
-            Holodeck's simulation moves them, 60 steps a second, the same on every machine. The world stays an octree: only the surface of the finest chunks near what moves is made solid, trees and rocks included, and let go again. \
+            Rapier moves them, 60 steps a second, the same on every machine. The world stays an octree: only the surface of the finest chunks near what moves is made solid, trees and rocks included, and let go again. \
             Leaves are not solid.\n\
             Each thing is an octree of its own, with cells of 1/16 m. They have materials like those of the ground, and tell how heavy it is and what shape others bump into.\n\
             Water slows what falls in, and things sink to the sea floor. One swims at the surface, at half the speed.\n\

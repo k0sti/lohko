@@ -13,10 +13,10 @@ use crate::drivetrain::{DriveMode, Drivetrain, DrivetrainTelemetry};
 use crate::input::RawInput;
 use crate::m;
 use crate::params::CarParams;
+use crate::rapier3d::parry::shape::{Cylinder, RoundShape};
+use crate::rapier3d::prelude::*;
 use crate::tire::{TireModel, TireState};
-use holodeck_sim::rapier3d::parry::shape::{Cylinder, RoundShape};
-use holodeck_sim::rapier3d::prelude::*;
-use holodeck_sim::{BodyState, EntityId, StateHasher, WorldApi};
+use crate::{BodyState, EntityId, StateHasher, WorldApi};
 use serde::Serialize;
 
 pub const FL: usize = 0;
@@ -337,7 +337,7 @@ impl Vehicle {
                     * Rotation::from_rotation_y(self.wheels[i].steer)
                     * Rotation::from_rotation_z(core::f32::consts::FRAC_PI_2);
                 let start = Pose::from_parts(self.corner_mount_world(&pose, i), wrot);
-                let opts = holodeck_sim::rapier3d::parry::query::ShapeCastOptions {
+                let opts = crate::rapier3d::parry::query::ShapeCastOptions {
                     max_time_of_impact: travel,
                     target_distance: 0.0,
                     stop_at_penetration: true,

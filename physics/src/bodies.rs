@@ -2,16 +2,16 @@
 
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
-use holodeck_sim::{
-    BodyState, EntityId, StateHasher, System, WorldApi,
-    rapier3d::{
-        math::{Pose, Rotation, Vector},
-        parry::query::ShapeCastOptions,
-        prelude::*,
-    },
+use rapier3d::{
+    math::{Pose, Rotation, Vector},
+    parry::query::ShapeCastOptions,
+    prelude::*,
 };
 
-use crate::{EYE, Shape};
+use crate::{
+    EYE, Shape,
+    sim::{BodyState, EntityId, StateHasher, System, WorldApi},
+};
 
 /// Bodies in a liquid, and the height of its surface.
 pub type Wet = Rc<RefCell<BTreeMap<EntityId, f32>>>;

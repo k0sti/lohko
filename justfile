@@ -109,21 +109,7 @@ map *ARGS:
 forms *ARGS:
     cargo run --release -p lohko-demo --example forms -- {{ARGS}}
 
-# Copy Holodeck's simulation at a revision, from HOLODECK (default ~/work/holodeck)
-vendor-sim REV:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    from="${HOLODECK:-$HOME/work/holodeck}"
-    rev=$(git -C "$from" rev-parse --verify "{{REV}}^{commit}")
-    new=$(mktemp -d)
-    trap 'rm -r "$new"' EXIT
-    # Both must be there before anything is replaced.
-    for file in lib scene; do git -C "$from" show "$rev:sim/src/$file.rs" > "$new/$file.rs"; done
-    cp "$new"/*.rs vendor/holodeck-sim/src/
-    sed -i -E "s/at \`[0-9a-f]{40}\`/at \`$rev\`/" vendor/holodeck-sim/PROVENANCE.md
-    echo "Now at $rev. Compare its Cargo.toml by hand, and run just test."
-
-# Copy Holodeck's cars at a revision, as `vendor-sim` does
+# Copy Holodeck's cars at a revision, from HOLODECK (default ~/work/holodeck)
 vendor-car REV:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -134,6 +120,8 @@ vendor-car REV:
     for file in drivetrain input m params path tire vehicle; do
         git -C "$from" show "$rev:vehicle/src/$file.rs" > "$new/$file.rs"
     done
+    # The world they drive in is in the crate itself: see PROVENANCE.md.
+    sed -i -E 's/\b[a-z]+_sim::/crate::/g' "$new"/*.rs
     cp "$new"/*.rs vendor/holodeck-vehicle/src/
     sed -i -E "s/at \`[0-9a-f]{40}\`/at \`$rev\`/" vendor/holodeck-vehicle/PROVENANCE.md
     echo "Now at $rev. Run just test."

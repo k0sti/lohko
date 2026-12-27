@@ -490,10 +490,8 @@ split, and those at its edge see nothing beyond, so the ground gets sides there.
 ## Physics
 
 B throws a crate, a ball or a barrel into the huge world or a world from a file, and X
-takes them all away. `physics/` does this, and walking, with the `sim` crate of Holodeck
-(Rapier, in steps of 1/60 s that come out the same on every machine). That crate is copied
-to `vendor/holodeck-sim`, as its repository is private: see `PROVENANCE.md` there and
-`just vendor-sim`.
+takes them all away. `physics/` does this, and walking, with Rapier, in steps of 1/60 s that
+come out the same on every machine: see `physics/src/sim.rs`.
 
 - `Ground` gives what is solid in a chunk: `demo/src/solid.rs` takes the surface of the
   finest chunks, made without leaves, and with the sea floor instead of water. Trees and

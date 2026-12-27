@@ -55,7 +55,7 @@ pub struct Drivetrain {
 }
 
 impl Drivetrain {
-    pub fn hash_state(&self, h: &mut holodeck_sim::StateHasher) {
+    pub fn hash_state(&self, h: &mut crate::StateHasher) {
         h.f32(self.engine_omega);
         h.u64(self.gear as u64);
         h.u64(self.target_gear as u64);

@@ -34,7 +34,7 @@ libm = "0.2.16"
 miniz_oxide = { version = "0.8", features = ["with-alloc"] }
 png = "0.18"
 postcard = { version = "1.2", features = ["use-std"] }
-# The same version and features as in vendor/holodeck-sim.
+# The same version and features as in physics/.
 rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }

@@ -1,4 +1,4 @@
-//! Things that fall, roll and walk on Lohko worlds. Holodeck's `sim` crate does the
+//! Things that fall, roll and walk on Lohko worlds. Rapier does the
 //! physics, in steps of 1/60 s that come out the same on every machine.
 //!
 //! The world itself stays an octree. Around whatever moves, a [`Ground`] is asked for
@@ -8,6 +8,7 @@
 
 mod bodies;
 mod shape;
+mod sim;
 
 use std::{
     cell::RefCell,
@@ -15,11 +16,10 @@ use std::{
     rc::Rc,
 };
 
-use glam::{DVec3, Vec3};
-use holodeck_sim::{EntityId, Inputs, Registry, World};
-
 use bodies::{Bodies, NAME, Order, Wet};
+use glam::{DVec3, Vec3};
 pub use shape::{Piece, Shape, Weight};
+use sim::{EntityId, Inputs, World};
 
 /// Height of a walker's eyes over the feet, in metres.
 pub const EYE: f64 = 1.7;
@@ -93,7 +93,7 @@ pub struct Physics {
 }
 
 fn new_world(order: &Rc<RefCell<Option<Order>>>, wet: &Wet) -> World {
-    let mut world = World::new(RATE, &[], &Registry::default()).expect("a rate over 0");
+    let mut world = World::new(RATE).expect("a rate over 0");
     let bodies = Bodies::new(order.clone(), wet.clone());
     world
         .add_system(Box::new(bodies))

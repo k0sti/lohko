@@ -1641,14 +1641,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "holodeck-sim"
-version = "0.1.0"
-dependencies = [
- "libm",
- "rapier3d",
-]
-
-[[package]]
 name = "holodeck-vehicle"
 version = "0.1.0"
 dependencies = [
@@ -2549,7 +2541,7 @@ name = "lohko-physics"
 version = "0.1.0"
 dependencies = [
  "glam 0.30.10",
- "holodeck-sim",
+ "rapier3d",
 ]
 
 [[package]]
