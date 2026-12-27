@@ -225,7 +225,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   /** A file that a browser may keep, if it asks each time whether it is still the same. */
   function kept(req: Request, path: string, headers: Record<string, string>) {
     const { size, mtimeMs } = statSync(path), tag = `"${size.toString(36)}-${Math.round(mtimeMs).toString(36)}"`;
-    const all = { ...headers, "Cache-Control": "no-cache", ETag: tag };
+    // Private, as a proxy may else let browsers keep scripts for hours, which then don't fit a new engine.
+    const all = { ...headers, "Cache-Control": "private, no-cache", ETag: tag };
     // A proxy that packs a file makes its tag a weak one.
     const same = req.headers.get("if-none-match")?.split(",").some(t => t.trim().replace(/^W\//, "") === tag);
     return same ? new Response(null, { status: 304, headers: all }) : new Response(Bun.file(path), { headers: all });
