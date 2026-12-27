@@ -183,7 +183,7 @@ impl WebApp {
         self.0.press(action, down);
     }
 
-    /// A device was plugged in: `keys`, `touch` or `gamepad`. Gives its number, or 0.
+    /// A device was plugged in: `keys`, `mouse`, `touch` or `gamepad`. Gives its number, or 0.
     pub fn sit(&mut self, kind: &str, name: &str) -> f64 {
         self.0.sit(kind, name).unwrap_or(0) as f64
     }
@@ -194,6 +194,21 @@ impl WebApp {
 
     pub fn feel(&mut self, device: f64, control: &str, far: f64) {
         self.0.feel(device as i64, control, far);
+    }
+
+    /// Should the page lock the pointer, and give what the mouse does to `feel` alone?
+    pub fn grabs(&self) -> bool {
+        self.0.grabs()
+    }
+
+    /// Does the first person use the 2D tree now?
+    pub fn busy(&self) -> bool {
+        self.0.busy()
+    }
+
+    /// Is this key a button of a gamepad, as the keyboard is two of them?
+    pub fn is_button(&self, key: &str) -> bool {
+        self.0.is_button(key)
     }
 
     /// A key goes down. True if it was for the 2D tree, and `feel` must not get it.

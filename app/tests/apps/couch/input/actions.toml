@@ -1,0 +1,12 @@
+[turn]
+kind = "axis"
+pad = "left-stick-x"
+[dig]
+pad = "south"
+mouse = "left"
+[next]
+mouse = "wheel-down"
+[menu]
+keys = ["Escape"]
+[split]
+keys = ["Tab"]

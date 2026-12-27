@@ -1,0 +1,19 @@
+export on_step = |me, msg|
+  yaw = me.get('yaw') - 2 * me.action 'turn'
+  gone = input.mouse me.get 'input.person'
+  if gone
+    yaw -= 0.1 * (gone[0] - me.get('gone', 0))
+    me.set 'gone', gone[0]
+  if yaw != me.get 'yaw'
+    me.set 'yaw', yaw
+    me.set 'node.turn', (0, yaw, 0)
+
+export on_pressed = |me, msg|
+  match msg.action
+    'dig' then me.set 'digs', me.get('digs') + 1
+    'next' then me.set 'nexts', me.get('nexts') + 1
+    'split' then me.root().send 'split'
+    'menu' then
+      held = not me.get 'held'
+      me.set 'held', held
+      me.set 'input.mouse', if held then 'held' else 'free'

@@ -1,0 +1,16 @@
+export on_start = |me, msg| me.fill {box: (24, 0.5, 12), at: (0, 0, 0)}, 'floor'
+
+# Small views along the top, from the left, six in a row.
+export on_join = |me, msg|
+  n = msg.person - 1
+  at = n % 6
+  row = (n / 6).floor()
+  person = me.make 'person', {name: 'person{msg.person}', 'node.place': (at * 2 - 5, 0.75, row * 2), 'input.person': msg.person}
+  person.find('eye').set 'camera.part', (0.01 + at * 0.165, 0.02 + row * 0.27, 0.155, 0.25)
+  words = person.find 'words'
+  words.set 'node.for', msg.person
+  words.set 'text.text', 'Person {msg.person}'
+
+export on_leave = |me, msg| me.find('person{msg.person}').remove()
+
+export on_split = |me, msg| me.set 'input.split', not me.get 'input.split', false

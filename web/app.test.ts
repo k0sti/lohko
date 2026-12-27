@@ -427,6 +427,40 @@ try {
   check(true, "and with a gamepad alone, which writes with letters on the screen");
   await page.evaluate(() => { navigator.getGamepads = () => []; });
 
+  // The mouse that an app holds, and one keyboard as two gamepads.
+  await page.setInputFiles("#folder", join(apps, "couch"));
+  await canvas.waitFor({ timeout: 60000 });
+  const tree = (text: string, count = 1) => page.waitForFunction(([text, count]) => document.querySelector("#tree")!.textContent!.split(text as string).length - 1 === count, [text, count] as const, { timeout: 60000 })
+    .catch(async () => { throw new Error(`not ${count} times ${text}: ${await page.locator("#tree").textContent()}`); });
+  const holds = (yes: boolean) => page.waitForFunction((yes) => (document.pointerLockElement?.id === "picture") === yes, yes, { timeout: 60000 });
+  await tree("person: 1", 1);
+  const middle = (await canvas.boundingBox())!;
+  const [x, y] = [middle.x + middle.width / 2, middle.y + middle.height / 2];
+  await page.mouse.click(x, y);
+  await holds(true);
+  await tree("digs: 0");
+  await page.mouse.click(x, y);
+  await tree("digs: 1");
+  await page.mouse.wheel(0, 100);
+  await tree("nexts: 1");
+  await page.mouse.move(x + 50, y);
+  await tree("yaw: -5");
+  check(true, "an app holds the mouse, and hears its buttons, its wheel and how far it goes");
+  await page.keyboard.press("Escape");
+  await holds(false);
+  await page.keyboard.press("Escape");
+  await holds(true);
+  check(true, "and gives it back for a menu");
+  await page.keyboard.press("Tab");
+  await tree("Person 2");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Space");
+  await tree("digs: 2");
+  await tree("digs: 1");
+  await page.waitForTimeout(200);
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-couch.png") });
+  check(true, "one keyboard is two gamepads, and two people");
+
   // The person's own files. The browser's private folder stands for one that they choose.
   await page.evaluate(async () => {
     const root = await navigator.storage.getDirectory();
@@ -514,7 +548,7 @@ try {
 
   await page.setInputFiles("#folder", apps);
   await page.getByRole("button", { name: "broken" }).waitFor();
-  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "garden", "guide", "lamp", "looks", "masonry", "menu", "needs", "plaza", "quarry", "range", "road", "turret", "yard"], "a folder of apps lists them");
+  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "couch", "garden", "guide", "lamp", "looks", "masonry", "menu", "needs", "plaza", "quarry", "range", "road", "turret", "yard"], "a folder of apps lists them");
   await page.getByRole("button", { name: "needs" }).click();
   await page.getByText('greeting: "from the app"').waitFor({ timeout: 60000 });
   check(true, "an app finds its kit in the same folder");

@@ -1104,3 +1104,42 @@ fn a_guest_gets_the_fonts_of_a_new_version_of_the_app() {
     world.steps(4);
     world.guests[ann].session.lay([900.0, 600.0]);
 }
+
+#[test]
+fn a_keyboard_far_away_is_two_gamepads_too() {
+    let mut world = open("plaza", |texts| {
+        let root = texts.get_mut("nodes/app.toml").unwrap();
+        *root = format!("input.split = true\n{root}");
+    });
+    let at = world.guest("Aino");
+    world.steps(12);
+    // Its keys came first, and then the two halves.
+    let guest = &world.guests[at].session;
+    let [keys, left, right] = [1, 2, 3].map(|device| guest.person_of(device));
+    assert!(keys.is_some() && keys == left, "{keys:?} {left:?}");
+    assert!(right.is_some() && right != left, "{right:?}");
+}
+
+#[test]
+fn a_mouse_far_away_goes_as_far_here() {
+    let mut world = open("plaza", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        *script += "\nexport on_gone = |me, msg| me.set 'gone', input.mouse(msg.person)[0]\n";
+    });
+    let at = world.guest("Aino");
+    let mouse = world.guests[at].session.sit("mouse", "Mouse").unwrap();
+    world.steps(6);
+    for _ in 0..50 {
+        world.guests[at].session.feel(mouse, "mouse-x", 3.0);
+        world.steps(1);
+    }
+    world.steps(6);
+    let person = world.guests[at].session.first();
+    let app = world.host.app_mut().unwrap();
+    let root = app.tree().root().unwrap();
+    app.post(root, "gone", [("person".into(), person.into())]);
+    world.steps(1);
+    let app = world.host.app().unwrap();
+    let gone = app.tree().get(root, "gone").and_then(Value::number);
+    assert_eq!(gone, Some(150.0));
+}

@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// Of what the two say to each other.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -44,7 +44,8 @@ const PART: usize = 256 << 10;
 /// What a part begins with: more follow, or it is the last one.
 const PARTS: [u8; 2] = [2, 3];
 const MOST_BYTES: usize = 256 << 20;
-const MOST_DEVICES: usize = 16;
+/// Of one machine.
+const MOST_DEVICES: usize = 64;
 const MOST_LINKS: usize = 256;
 const MOST_NAME: usize = 64;
 const MOST_WHY: usize = 200;
@@ -413,7 +414,7 @@ impl Host {
         };
         match seats {
             (ToHost::Sit { device, kind, name }, seats) => {
-                let known = ["gamepad", "keys", "touch"].contains(&kind.as_str());
+                let known = ["gamepad", "keys", "mouse", "touch"].contains(&kind.as_str());
                 if !known || own.devices.len() >= MOST_DEVICES || own.devices.contains_key(&device)
                 {
                     return Err("such a device can't be".into());
@@ -1106,7 +1107,15 @@ impl Guest {
         let Some((.., held)) = self.devices.get_mut(&device) else {
             return;
         };
-        if far == 0.0 {
+        // How far a mouse goes is added up by the host. On the way there, once a packet is enough.
+        let motion = input::MOTION.contains(&control);
+        if motion {
+            let own = |f: &&mut (u32, String, f64)| f.0 == device && f.1 == control;
+            if let Some((.., sum)) = self.feels.iter_mut().find(own) {
+                *sum += far;
+                return;
+            }
+        } else if far == 0.0 {
             held.remove(control);
         } else {
             held.insert(control.to_owned(), far);

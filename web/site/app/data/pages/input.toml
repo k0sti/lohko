@@ -1,5 +1,5 @@
 title = "Input"
-lead = "Keys, gamepads, touch, and controllers that scripts press."
+lead = "Keys, gamepads, a mouse, touch, and controllers that scripts press."
 about = "Keys, gamepads and touch"
 spirit = "ametisti"
 icon = "input"
@@ -18,21 +18,27 @@ kind = "button"
 pad = "south"
 keys = ["Space"]
 hint = "Jump"
+
+[dig]
+pad = "right-trigger"
+mouse = "left"
 ```
 
-A node hears a person when its `input.person` is that person. Keys have the names that browsers give them, such as `Space`, `ArrowUp` and `KeyA`. `a` is short for `KeyA`, and `5` for `Digit5`.
+A node hears a person when its `input.person` is that person. Keys have the names that browsers give them, such as `Space`, `ArrowUp` and `KeyA`. `a` is short for `KeyA`, and `5` for `Digit5`. `mouse` is `left`, `right`, `middle`, `back`, `forward`, `wheel-up` or `wheel-down`. Each notch of the wheel is a press.
 
 ## Files
 
 | File | What it is |
 |---|---|
-| `input/actions.toml` | Names for buttons and sticks, on pad, keys and touch |
+| `input/actions.toml` | Names for buttons and sticks, on pad, keys, mouse and touch |
 
 ## Properties
 
 | Property | What it is |
 |---|---|
 | `input.person` | Whose actions this node gets |
+| `input.mouse` | `held`: the mouse of that person has no pointer, and its movement is for scripts. `free` gives it back, as for a menu. While a person uses the 2D tree, it is free too. |
+| `input.split` | `true`: the keyboard of that person is two gamepads. At the root, each keyboard is. |
 | `[links]` | An action straight to a property, each step: `'car.throttle' = 'gas'` |
 | `[bind]` | A sum of other properties: + − * /, brackets, `min`, `max`, `abs`, `sqrt` and `mix`. `charge` is that of the node, or of the nearest above it that has one. `ship.charge` is that of the node that the property `ship` holds. A name that nothing has is 0, or empty text. |
 
@@ -43,6 +49,7 @@ A node hears a person when its `input.person` is that person. Keys have the name
 | `me.action name` | How far it is pressed, −1 to 1 |
 | `input.devices()` | All: kind, name, person |
 | `input.read device` | Every button and stick as it is |
+| `input.mouse person` | How far their held mouse has gone since it came, in points: right and up. Null without a mouse. Take the difference from the last time. |
 | `input.virtual name` | A new device that a script presses |
 | `device.press button, how_far` | On a virtual one |
 | `device.stick name, x, y` | On a virtual one |
@@ -63,6 +70,8 @@ A node hears a person when its `input.person` is that person. Keys have the name
 - An action is pressed from half way on. A stick rests up to 0.15.
 - A press shorter than a step still counts.
 - The first gamepad belongs to the person at the keys. Each further one brings a person, as many as the app takes.
+- One machine has one mouse. It belongs to the person at the keys, until `input.give` gives it to another.
+- In a page, a click takes the mouse, and Escape gives it back. The app hears that as the key Escape.
 - What scripts press is saved. What people hold is let go when a save opens.
 - A device is read once each step, before all else.
 - Hints show the button or key that the person really has.
@@ -76,6 +85,23 @@ A node hears a person when its `input.person` is that person. Keys have the name
 [bind]
 "bar.part" = "ship.charge / ship.capacity"
 ```
+
+## Two people at one keyboard
+
+With `input.split`, these keys are the buttons of two gamepads. All other keys stay keys, of the first person.
+
+| Gamepad | Left hand | Right hand |
+|---|---|---|
+| Left stick | W A S D | Arrows |
+| Right stick | T F G H | I J K L |
+| South | Space | Enter |
+| East | E | Backspace |
+| West | Q | M |
+| North | R | N |
+| Bumpers | 1 and 2 | U and O |
+| Triggers | Z and X | Comma and full stop |
+| Left stick, pressed | Left Shift | Right Shift |
+| View and menu | C and V | 0 and P |
 
 > Shaking a gamepad works in browsers only. The window can't do it yet.
 '''

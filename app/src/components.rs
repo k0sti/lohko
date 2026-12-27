@@ -114,6 +114,12 @@ static KNOWN: &[Property] = &[
         Some(MESSAGE.into())
     }),
     property("input.person", Holds::Whole, || None),
+    // While it is held, the mouse of that person has no pointer, and only its movement counts.
+    property("input.mouse", Holds::One(&["free", "held"]), || {
+        Some("free".into())
+    }),
+    // The keyboard of that person is two gamepads. Without a person at or above it, each one is.
+    property("input.split", Holds::Flag, || Some(false.into())),
     property("model.name", Holds::Text, || None),
     property("model.material", Holds::Text, || None),
     property("model.accent", Holds::Text, || None),

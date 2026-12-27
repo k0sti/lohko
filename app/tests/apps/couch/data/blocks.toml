@@ -1,0 +1,8 @@
+[floor]
+size = 16
+material = "stone"
+
+[water]
+size = 16
+material = "steel"
+solid = false

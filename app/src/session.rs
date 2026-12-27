@@ -4,8 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Act, Answer, App, Clip, Files, Guest, Host, How, Id, Key, Look, Picture, Point, Seats, Wish,
-    screen::Screen, talk::step_of,
+    Act, Answer, App, Clip, Files, Guest, Host, How, Id, Key, Look, Picture, Point, Seats, Value,
+    Wish,
+    input::{self, half},
+    screen::Screen,
+    talk::step_of,
 };
 
 const STEP: f64 = 1.0 / 60.0;
@@ -23,6 +26,10 @@ pub struct Session {
     /// The camera through which the world is pressed now.
     held: Option<Id>,
     errands: Vec<Errand>,
+    /// The two gamepads that the keyboard is, if it is. One for whom there is no room has none.
+    halves: Option<[Option<i64>; 2]>,
+    /// Does the app want the mouse for itself?
+    grabs: bool,
     /// Who here speaks how loud, as the app knows it.
     loud: Option<(i64, f64)>,
 }
@@ -70,6 +77,8 @@ impl Session {
             felt: BTreeMap::new(),
             held: None,
             errands: Vec::new(),
+            halves: None,
+            grabs: false,
             loud: None,
         }
     }
@@ -219,10 +228,25 @@ impl Session {
     /// `feel`. `round` is whether Tab goes on with the first after the last.
     pub fn key(&mut self, device: i64, key: &Key, clip: &mut dyn Clip, round: bool) -> bool {
         let person = self.person_of(device).unwrap_or_else(|| self.first());
+        // On a keyboard that is two gamepads it goes on as a button of one, unless it writes.
+        if self.is_button(key.code) && self.screen.writing(person).is_none() {
+            return false;
+        }
         let had = self.screen.has(person);
         let own = self.screen.key(person, key, clip, round);
         self.after(person, had);
         own
+    }
+
+    /// Is this key a button of a gamepad now?
+    pub fn is_button(&self, key: &str) -> bool {
+        self.halves.is_some() && half(key).is_some()
+    }
+
+    /// Should the mouse have no pointer, and tell only `feel` what it does? Not while the 2D tree is
+    /// used.
+    pub fn grabs(&self) -> bool {
+        self.grabs && !self.busy()
     }
 
     fn after(&mut self, person: i64, had: bool) {
@@ -374,6 +398,9 @@ impl Session {
                 .into_iter()
                 .collect(),
         };
+        let mice = self.felt.iter().filter(|(_, (kind, _))| kind == "mouse");
+        // The people who have them.
+        let mice: Vec<i64> = mice.filter_map(|(id, _)| self.person_of(*id)).collect();
         let (app, sure) = match &mut self.side {
             Side::Own(app, ..) => (&mut **app, true),
             Side::Guest(guest) => match guest.app_mut() {
@@ -384,6 +411,53 @@ impl Session {
         self.screen.agree(app, sure);
         let wanted = std::mem::take(&mut app.world_mut().focus);
         self.screen.wants(&wanted, &here);
+        let (split, grabs) = {
+            let world = app.world();
+            let tree = &world.tree;
+            let says = |name: &str, what: &Value, mine: &dyn Fn(Option<i64>) -> bool| {
+                let mut all = tree.ids().filter(|id| tree.get(*id, name) == Some(what));
+                all.any(|id| mine(input::person(tree, id)))
+            };
+            let split = says("input.split", &true.into(), &|p| {
+                p.is_none_or(|p| here.contains(&p))
+            });
+            let held = "held".into();
+            (
+                split,
+                says("input.mouse", &held, &|p| {
+                    p.is_some_and(|p| mice.contains(&p))
+                }),
+            )
+        };
+        self.grabs = grabs;
+        self.halve(split);
+    }
+
+    /// Makes two gamepads of the keyboard, or one keyboard of them.
+    fn halve(&mut self, split: bool) {
+        let keys = self.felt.iter().find(|(_, (kind, _))| kind == "keys");
+        let keys = keys.map(|(id, _)| *id);
+        if split == self.halves.is_some() || (split && keys.is_none()) {
+            return;
+        }
+        if let Some(keys) = keys {
+            self.release(keys);
+        }
+        if let Some(old) = self.halves.take() {
+            old.into_iter().flatten().for_each(|pad| self.rise(pad));
+        }
+        if split {
+            let names = ["Keyboard, left", "Keyboard, right"];
+            self.halves = Some(names.map(|name| self.sit("gamepad", name)));
+        }
+    }
+
+    /// All that is held on a device is let go.
+    fn release(&mut self, device: i64) {
+        let held = self.felt.get(&device).map(|(_, held)| held.clone());
+        for control in held.unwrap_or_default().into_keys() {
+            self.feel(device, &control, 0.0);
+        }
     }
 
     /// Must steps be taken, also if nobody presses anything?
@@ -404,7 +478,7 @@ impl Session {
         }
     }
 
-    /// A device was plugged in: `keys`, `touch` or `gamepad`. Gives its number.
+    /// A device was plugged in: `keys`, `mouse`, `touch` or `gamepad`. Gives its number.
     pub fn sit(&mut self, kind: &str, name: &str) -> Option<i64> {
         let device = match &mut self.side {
             Side::Own(app, seats, _) => seats.sit(app, kind, name),
@@ -415,6 +489,14 @@ impl Session {
     }
 
     pub fn rise(&mut self, device: i64) {
+        // What keys do on the two gamepads that they are has to end too.
+        if self
+            .felt
+            .get(&device)
+            .is_some_and(|(kind, _)| kind == "keys")
+        {
+            self.release(device);
+        }
         self.felt.remove(&device);
         match &mut self.side {
             Side::Own(app, seats, _) => seats.rise(app, device),
@@ -437,12 +519,26 @@ impl Session {
                 return;
             }
         }
+        // How far a mouse goes is nothing that it could let go of.
+        if input::MOTION.contains(&control) {
+            return self.pass_on(device, control, far);
+        }
         if let Some((_, held)) = self.felt.get_mut(&device) {
             if far == 0.0 {
                 held.remove(control);
             } else {
                 held.insert(control.to_owned(), far);
             }
+        }
+        if let (Some(halves), Some((side, button, keys))) = (self.halves, half(control)) {
+            let Some(pad) = halves[side] else { return };
+            let held = self.felt.get(&device).map(|(_, held)| held);
+            let at = |key: &str| held.and_then(|h| h.get(key)).copied().unwrap_or(0.0);
+            let far = match keys {
+                [back, on] => at(on) - at(back),
+                _ => far,
+            };
+            return self.feel(pad, button, far);
         }
         self.pass_on(device, control, far);
     }

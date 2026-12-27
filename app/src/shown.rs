@@ -18,7 +18,7 @@ impl App {
 impl Package {
     pub fn shown(&self) -> Json {
         let actions = self.actions.iter().map(|a| {
-            json!({"name": a.name, "hint": a.hint, "axis": a.axis, "keys": a.keys, "pad": a.pad, "touch": a.touch})
+            json!({"name": a.name, "hint": a.hint, "axis": a.axis, "keys": a.keys, "pad": a.pad, "touch": a.touch, "mouse": a.mouse})
         });
         let m = &self.manifest;
         json!({

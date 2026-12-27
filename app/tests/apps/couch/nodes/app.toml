@@ -1,0 +1,14 @@
+[script]
+file = "scripts/app.koto"
+
+[cells]
+size = 0.5
+
+[child.sun]
+node.turn = [-50, 30, 0]
+light.form = "sun"
+
+[child.all]
+node.place = [0, 7, 9]
+node.turn = [-38, 0, 0]
+camera.fov = 60

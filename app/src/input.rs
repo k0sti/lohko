@@ -1,4 +1,4 @@
-//! What people hold: gamepads, keys, touch, and controllers that scripts press. Each step reads
+//! What people hold: gamepads, keys, a mouse, touch, and controllers that scripts press. Each step reads
 //! them once, before all else, and makes named actions of them.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -36,7 +36,22 @@ pub const AXES: [&str; 4] = [
 ];
 /// On the glass, drawn by the host.
 pub(crate) const TOUCH: [&str; 4] = ["button", "stick", "stick-x", "stick-y"];
-const MOST_DEVICES: usize = 64;
+/// On a mouse, as actions name them: `left` is the control `mouse-left`.
+pub(crate) const MOUSE: [&str; 7] = [
+    "left",
+    "right",
+    "middle",
+    "back",
+    "forward",
+    "wheel-up",
+    "wheel-down",
+];
+/// How far a mouse has gone, in points: right and up. Each time it is felt, that is more.
+pub(crate) const MOTION: [&str; 2] = ["mouse-x", "mouse-y"];
+/// Points that a mouse goes at once.
+const LEAP: f64 = 10_000.0;
+/// Of all people on all machines.
+const MOST_DEVICES: usize = 1024;
 /// Controls of one device that are pressed at once.
 const MOST_HELD: usize = 256;
 /// How far a stick lies when nobody touches it.
@@ -95,7 +110,60 @@ pub(crate) fn on_pad(name: &str) -> bool {
 
 /// Something on a device of any kind.
 pub(crate) fn is_control(name: &str) -> bool {
-    on_pad(name) || is_key(name) || name == "touch-x" || name == "touch-y"
+    let mouse = |name: &str| {
+        let own = name.strip_prefix("mouse-");
+        own.is_some_and(|own| MOUSE.contains(&own)) || MOTION.contains(&name)
+    };
+    on_pad(name) || is_key(name) || name == "touch-x" || name == "touch-y" || mouse(name)
+}
+
+/// The two gamepads that one keyboard can be, as the left and the right hand reach the keys. An
+/// axis has two keys, back and on.
+const HALVES: [&[(&str, &[&str])]; 2] = [
+    &[
+        ("left-stick-x", &["KeyA", "KeyD"]),
+        ("left-stick-y", &["KeyS", "KeyW"]),
+        ("right-stick-x", &["KeyF", "KeyH"]),
+        ("right-stick-y", &["KeyG", "KeyT"]),
+        ("south", &["Space"]),
+        ("east", &["KeyE"]),
+        ("west", &["KeyQ"]),
+        ("north", &["KeyR"]),
+        ("left-bumper", &["Digit1"]),
+        ("right-bumper", &["Digit2"]),
+        ("left-trigger", &["KeyZ"]),
+        ("right-trigger", &["KeyX"]),
+        ("left-stick", &["ShiftLeft"]),
+        ("view", &["KeyC"]),
+        ("menu", &["KeyV"]),
+    ],
+    &[
+        ("left-stick-x", &["ArrowLeft", "ArrowRight"]),
+        ("left-stick-y", &["ArrowDown", "ArrowUp"]),
+        ("right-stick-x", &["KeyJ", "KeyL"]),
+        ("right-stick-y", &["KeyK", "KeyI"]),
+        ("south", &["Enter"]),
+        ("east", &["Backspace"]),
+        ("west", &["KeyM"]),
+        ("north", &["KeyN"]),
+        ("left-bumper", &["KeyU"]),
+        ("right-bumper", &["KeyO"]),
+        ("left-trigger", &["Comma"]),
+        ("right-trigger", &["Period"]),
+        ("left-stick", &["ShiftRight"]),
+        ("view", &["Digit0"]),
+        ("menu", &["KeyP"]),
+    ],
+];
+
+/// What a key does on a keyboard that is two gamepads: on which of them, on which control, and its
+/// keys. Nothing if it stays a key.
+pub(crate) fn half(key: &str) -> Option<(usize, &'static str, &'static [&'static str])> {
+    let own = |(i, all): (usize, &&'static [(&'static str, &'static [&'static str])])| {
+        let (control, keys) = all.iter().find(|(_, keys)| keys.contains(&key))?;
+        Some((i, *control, *keys))
+    };
+    HALVES.iter().enumerate().find_map(own)
 }
 
 impl Device {
@@ -125,7 +193,9 @@ impl Device {
             Some("stick-y") => self.at("touch-y"),
             _ => 0.0,
         };
-        [pad, keys, touch].into_iter().fold(0.0, further)
+        let mouse = action.mouse.as_ref();
+        let mouse = mouse.map_or(0.0, |name| self.at(&format!("mouse-{name}")));
+        [pad, keys, touch, mouse].into_iter().fold(0.0, further)
     }
 }
 
@@ -181,7 +251,11 @@ impl Input {
     /// Something is pressed so far from now on.
     pub fn feel(&mut self, id: i64, control: &str, far: f64) {
         if self.devices.contains_key(&id) && far.is_finite() && self.events.len() < 10_000 {
-            let far = far.clamp(-1.0, 1.0);
+            let far = if MOTION.contains(&control) {
+                far.clamp(-LEAP, LEAP)
+            } else {
+                far.clamp(-1.0, 1.0)
+            };
             self.events.push_back((id, control.to_owned(), far));
         }
     }
@@ -199,6 +273,10 @@ impl Input {
             let Some(device) = self.devices.get_mut(&id) else {
                 continue;
             };
+            if MOTION.contains(&control.as_str()) {
+                *device.held.entry(control).or_default() += far;
+                continue;
+            }
             let flips = (device.at(&control).abs() >= PRESSED[0]) != (far.abs() >= PRESSED[0]);
             if far == 0.0 {
                 device.held.remove(&control);
@@ -266,6 +344,13 @@ impl Input {
         own.map_or(0.0, |(far, _)| *far)
     }
 
+    /// How far the mouse of a person has gone since it came, right and up. None without a mouse.
+    pub fn mouse(&self, person: i64) -> Option<[f64; 2]> {
+        let own = |d: &&Device| d.kind == "mouse" && d.person == Some(person);
+        let mouse = self.devices.values().find(own)?;
+        Some(MOTION.map(|name| mouse.at(name)))
+    }
+
     /// In a save, only what scripts press is there still. All else was let go.
     pub fn opened(&mut self) {
         let real = self.devices.extract_if(.., |_, d| d.kind != VIRTUAL);
@@ -288,7 +373,7 @@ impl Input {
 }
 
 impl App {
-    /// A device was plugged in: a `gamepad`, `keys` or `touch`. Gives its number.
+    /// A device was plugged in: a `gamepad`, `keys`, `mouse` or `touch`. Gives its number.
     pub fn plug(&mut self, kind: &str, name: &str, person: Option<i64>) -> Option<i64> {
         let id = self.world_mut().input.add(kind, name, person).ok()?;
         self.tell_device(id, true);
@@ -308,7 +393,8 @@ impl App {
     }
 
     /// How far something on a device is pressed from now on, −1 to 1. Keys are named as browsers
-    /// do, by their place: `KeyW`. A stick on the glass is `touch-x` and `touch-y`.
+    /// do, by their place: `KeyW`. A stick on the glass is `touch-x` and `touch-y`. A mouse has
+    /// `mouse-left` and so on, and `mouse-x` and `mouse-y` are how many points it goes on.
     pub fn feel(&mut self, device: i64, control: &str, far: f64) {
         self.world_mut().input.feel(device, control, far);
     }
@@ -404,7 +490,7 @@ impl App {
     }
 }
 
-/// Who plays with what on one machine. The first person has the keys and the first gamepad, and
+/// Who plays with what on one machine. The first person has the keys, the mouse and the first gamepad, and
 /// each further gamepad brings one more, as many as the app takes.
 #[derive(Default)]
 pub struct Seats {
