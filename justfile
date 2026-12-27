@@ -15,10 +15,10 @@ open *ARGS:
     cargo run --release -q -p lohko-app -- {{ARGS}}
 
 # Build what the page web/app.html needs into web/pkg
-build-app PROFILE="release":
+build-app PROFILE="release": packages
     cargo build --profile {{PROFILE}} -p lohko-app --lib --target wasm32-unknown-unknown
     wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/{{PROFILE}}/lohko_app.wasm
-    cd web && bun install --frozen-lockfile && bun build voice.js --outfile pkg/voice.js --minify
+    cd web && bun build voice.js --outfile pkg/voice.js --minify
 
 # Serve the page that opens apps, on http://127.0.0.1:8080/app.html (PORT to change)
 web-app: build-app
@@ -27,7 +27,7 @@ web-app: build-app
 # Test that the page does the same as the native command. `just test-app quick` builds much faster
 test-app PROFILE="release": (build-app PROFILE)
     cargo build --profile {{PROFILE}} -p lohko-app
-    cd web && bun install --frozen-lockfile && PROFILE={{PROFILE}} bun run test:app
+    cd web && PROFILE={{PROFILE}} bun run test:app
 
 # Collect what a page around an app needs, in dist/space: `space.js` there tells how
 build-space: build-app
@@ -50,8 +50,8 @@ export APP TO: build-page
     bun web/export.ts "$(realpath {{APP}})" {{TO}}
 
 # Test the page of one app, against a server that does as Kota
-test-page PROFILE="release": (build-page PROFILE)
-    cd web && bun install --frozen-lockfile && bun page.test.ts
+test-page PROFILE="release": packages (build-page PROFILE)
+    cd web && bun page.test.ts
 
 # Play the tests of the apps in Kota, and check that the engine has nothing of theirs
 test-apps FOLDER="~/kota/personal/atom/Apps":
@@ -77,7 +77,7 @@ deploy-site HOST="nexus": build-site
 # Test the pages: each one opens, and links, back, copying and examples work in a browser
 test-site: build-app
     cargo run --release -p lohko-app -- web/site/app --test
-    cd web && bun install --frozen-lockfile && bun site/test.ts
+    cd web && bun site/test.ts
 
 # Build the WebGL2 demo into web/pkg
 build-web:
@@ -133,12 +133,22 @@ vendor-car REV:
     echo "Now at $rev. Run just test."
 
 # Run the testbed natively and in the browser; writes output/testbed/index.html
-test *ARGS: build-web
+test *ARGS: packages build-web
     cargo build --release -p lohko-demo
-    cd web && bun install --frozen-lockfile && bun run test {{ARGS}}
+    cd web && bun run test {{ARGS}}
+
+# What the pages and their tests need. A recipe of its own, so that two at once don't both install it
+[private]
+packages:
+    cd web && bun install --frozen-lockfile
 
 # What to run after a change: lints, and all tests but the slow ones. No display or browser
-quick: lint
+[parallel]
+quick: lint tests
+
+# All tests but the slow ones
+[private]
+tests:
     cargo test --profile quick --workspace --lib --bins --tests
 
 # The slow tests, whose names begin with `slow_`
@@ -157,8 +167,13 @@ bench *ARGS:
 # Native and WebGL2 benchmarks side by side, in output/benchmark.md
 bench-all: (test "--bench")
 
-# Everything, before a merge into a shared branch or a push: `quick`, the slow tests and the browser
-check: quick slow test test-app
+# Everything, before a merge into a shared branch or a push: `quick`, the slow tests and the browser.
+# All at once: cargo builds one after the other, and the tests of one run while it builds the next
+[parallel]
+check: lint lint-web tests slow test test-app
+
+[private]
+lint-web:
     cargo clippy -p lohko-app -p lohko-demo -p lohko-kota --target wasm32-unknown-unknown -- -D warnings
 
 # Build the player and the host with the voices of people. WebRTC is large: 721 MB, once
