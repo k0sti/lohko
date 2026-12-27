@@ -16,6 +16,7 @@ use crate::{
     inlay::Inlay,
     landscape::Terrain,
     materials::{BOULDER, LEAVES, WOOD},
+    nature::{Sheets, Square},
     now_ms,
     params::{Param, Params},
     plants::{
@@ -48,6 +49,8 @@ pub struct Land {
     finest: u8,
     /// All that is shown, if not the whole world.
     region: Option<Region>,
+    /// The ground of columns and beds.
+    sheets: Sheets,
     columns: HashMap<(u8, u32, u32), Rc<Column>>,
     /// Those with water, without it.
     beds: HashMap<(u8, u32, u32), Rc<Column>>,
@@ -141,6 +144,7 @@ impl Land {
             forest: forms.map(Forest::new),
             finest: METRE_LOD + params.whole(Param::Subdivisions) as u8 - CHUNK_LEVELS,
             region: None,
+            sheets: Sheets::new(CACHED_COLUMNS),
             columns: HashMap::new(),
             beds: HashMap::new(),
             woods: HashMap::new(),
@@ -248,8 +252,17 @@ impl Land {
             self.columns.clear();
         }
         let column = self.columns.entry((lod, x, z));
-        let (terrain, forest) = (&self.terrain, &mut self.forest);
-        let make = || grown(Column::new(terrain, lod, x, z), forest, terrain, lod);
+        let square = Square { lod, at: [x, z] };
+        let (terrain, forest, sheets) = (&self.terrain, &mut self.forest, &mut self.sheets);
+        let make = || {
+            let sheet = sheets.get(terrain, square);
+            grown(
+                Column::of(terrain, square, sheet, true),
+                forest,
+                terrain,
+                lod,
+            )
+        };
         column.or_insert_with(make).clone()
     }
 
@@ -259,8 +272,17 @@ impl Land {
             self.beds.clear();
         }
         let column = self.beds.entry((lod, x, z));
-        let (terrain, forest) = (&self.terrain, &mut self.forest);
-        let make = || grown(Column::bed(terrain, lod, x, z), forest, terrain, lod);
+        let square = Square { lod, at: [x, z] };
+        let (terrain, forest, sheets) = (&self.terrain, &mut self.forest, &mut self.sheets);
+        let make = || {
+            let sheet = sheets.get(terrain, square);
+            grown(
+                Column::of(terrain, square, sheet, false),
+                forest,
+                terrain,
+                lod,
+            )
+        };
         column.or_insert_with(make).clone()
     }
 
@@ -488,5 +510,22 @@ impl Outside for Seams<'_> {
         }
         let bottom = bottom + y * self.column.step;
         self.column.wall([x, z], bottom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_column_and_its_bed_share_their_ground() {
+        for vertical in [0.0, 1.0] {
+            let mut params = Params::default();
+            params.set(Param::Vertical, vertical);
+            let mut land = Land::new(&params, None);
+            let (lod, x, z) = (17, 65_700, 65_700);
+            let [column, bed] = [land.column(lod, x, z), land.bed(lod, x, z)];
+            assert!(Rc::ptr_eq(column.sheet(), bed.sheet()));
+        }
     }
 }

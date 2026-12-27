@@ -4,7 +4,7 @@
 //! [`Terrain`] is the one there is. It works out each place from the seed, and has no use
 //! for the larger square. Something that learned to grow land would begin from it.
 
-use std::sync::Arc;
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use lohko_render::chunk::MARGIN;
 
@@ -153,6 +153,36 @@ impl Nature for Terrain {
     }
 }
 
+/// Sheets that were made, for all columns under and over the same ground, and for the squares
+/// inside them.
+pub struct Sheets {
+    kept: HashMap<Square, Rc<Sheet>>,
+    most: usize,
+}
+
+impl Sheets {
+    /// Keeps at most so many.
+    pub fn new(most: usize) -> Self {
+        let kept = HashMap::new();
+        Self { kept, most }
+    }
+
+    pub fn get(&mut self, nature: &dyn Nature, square: Square) -> Rc<Sheet> {
+        if let Some(sheet) = self.kept.get(&square) {
+            return sheet.clone();
+        }
+        let parent = square.parent().filter(|_| nature.hears_parent());
+        // Held here, as those that are kept may go away meanwhile.
+        let parent = parent.map(|p| self.get(nature, p));
+        let sheet = Rc::new(nature.sheet(parent.as_deref(), square));
+        if self.kept.len() >= self.most {
+            self.kept.clear();
+        }
+        self.kept.insert(square, sheet.clone());
+        sheet
+    }
+}
+
 /// A sheet without keeping any, its parents first if they are heard.
 pub fn alone(nature: &dyn Nature, square: Square) -> Sheet {
     let parent = square.parent().filter(|_| nature.hears_parent());
@@ -188,6 +218,8 @@ fn in_parallel<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
@@ -223,5 +255,93 @@ mod tests {
             let of = heights[sample(corner[0], corner[1])];
             assert_eq!(of.to_bits(), height.to_bits());
         }
+    }
+
+    /// Counts what is asked of it, and writes on each sheet whose it is.
+    struct Counting {
+        terrain: Terrain,
+        hears: bool,
+        count: AtomicUsize,
+    }
+
+    impl Counting {
+        fn new(hears: bool) -> Self {
+            Self {
+                terrain: Terrain::new(&Params::default()),
+                hears,
+                count: AtomicUsize::new(0),
+            }
+        }
+
+        fn count(&self) -> usize {
+            self.count.load(Ordering::Relaxed)
+        }
+    }
+
+    fn name(square: Square) -> Vec<f64> {
+        let [x, z] = square.at.map(f64::from);
+        vec![square.lod.into(), x, z]
+    }
+
+    impl Nature for Counting {
+        fn params(&self) -> &Params {
+            self.terrain.params()
+        }
+
+        fn sheet(&self, parent: Option<&Sheet>, square: Square) -> Sheet {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            let heard = parent.map(|p| match &p.relief {
+                Relief::Heights(name) => name.clone(),
+                Relief::Profiles(_) => panic!("it makes none"),
+            });
+            let right = square.parent().filter(|_| self.hears).map(name);
+            assert_eq!(heard, right);
+            Sheet {
+                relief: Relief::Heights(name(square)),
+                climates: Vec::new(),
+            }
+        }
+
+        fn hears_parent(&self) -> bool {
+            self.hears
+        }
+
+        fn ground(&self, x: f64, z: f64, step: f64) -> (f64, Climate) {
+            self.terrain.ground(x, z, step)
+        }
+
+        fn profile(&self, x: f64, z: f64, step: f64) -> (Profile, Climate) {
+            self.terrain.profile(x, z, step)
+        }
+    }
+
+    #[test]
+    fn a_sheet_is_made_once() {
+        let (nature, mut sheets) = (Counting::new(false), Sheets::new(1024));
+        let at = [65_700, 65_700];
+        let square = Square { lod: 17, at };
+        let [a, b] = [(); 2].map(|()| sheets.get(&nature, square));
+        assert!(Rc::ptr_eq(&a, &b));
+        // And no parent was made.
+        assert_eq!(nature.count(), 1);
+    }
+
+    #[test]
+    fn parents_come_first_even_if_few_are_kept() {
+        let (nature, mut sheets) = (Counting::new(true), Sheets::new(3));
+        let at = [200, 300];
+        sheets.get(&nature, Square { lod: 9, at });
+        assert_eq!(nature.count(), 10);
+        assert!(sheets.kept.len() <= 3);
+    }
+
+    #[test]
+    fn neighbours_share_their_parent() {
+        let (nature, mut sheets) = (Counting::new(true), Sheets::new(1024));
+        for x in [200, 201] {
+            let at = [x, 300];
+            sheets.get(&nature, Square { lod: 9, at });
+        }
+        assert_eq!(nature.count(), 11);
     }
 }

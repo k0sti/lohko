@@ -22,7 +22,7 @@ use crate::{
     materials::{
         BASALT, DIRT, GRASS, ICE, LAVA, LEAVES, PALETTE, REDROCK, SAND, SNOW, STONE, WATER,
     },
-    nature::{self, ROW, Relief, Sheet, Square, sample},
+    nature::{self, Nature, ROW, Relief, Sheet, Square, sample},
     plants::{
         self, Spot,
         cells::{Forest, Tree, Wood},
@@ -155,13 +155,11 @@ pub struct Column {
     /// Surface, water included, in finest cells over `FINE`. The highest, if there
     /// are several.
     heights: Vec<i32>,
-    /// If ground may be over air.
-    profiles: Option<Vec<Profile>>,
     /// `ranges[k]`: (min, max) surface per square of 2^k samples, without the
     /// margin.
     ranges: Vec<Vec<(i32, i32)>>,
-    /// At the same corners.
-    climates: Vec<Climate>,
+    /// The ground as it was given, at the same corners.
+    sheet: Rc<Sheet>,
     /// Of the surface square from each corner.
     materials: Vec<u16>,
     /// Neighbouring LODs differ by at most this many samples in height.
@@ -192,53 +190,53 @@ fn known(square: [i32; 2]) -> [i32; 2] {
 }
 
 impl Column {
-    pub fn new(terrain: &Terrain, lod: u8, x: u32, z: u32) -> Self {
-        Self::with(terrain, lod, [x, z], true)
+    pub fn new(nature: &dyn Nature, lod: u8, x: u32, z: u32) -> Self {
+        let square = Square { lod, at: [x, z] };
+        Self::of(nature, square, nature::alone(nature, square).into(), true)
     }
 
     /// The same without water: only what stops things. Ice does.
-    pub fn bed(terrain: &Terrain, lod: u8, x: u32, z: u32) -> Self {
-        Self::with(terrain, lod, [x, z], false)
+    pub fn bed(nature: &dyn Nature, lod: u8, x: u32, z: u32) -> Self {
+        let square = Square { lod, at: [x, z] };
+        Self::of(nature, square, nature::alone(nature, square).into(), false)
     }
 
-    fn with(terrain: &Terrain, lod: u8, [x, z]: [u32; 2], wet: bool) -> Self {
-        let square = Square { lod, at: [x, z] };
+    /// From the sheet of its square, with water or only what is under it.
+    pub fn of(nature: &dyn Nature, square: Square, sheet: Rc<Sheet>, wet: bool) -> Self {
         let (step, origin) = (square.step(), square.origin());
         // In steps over FINE, then back to finest cells over FINE.
         let least = if wet { SEA * FINE } else { 0 };
         let round = |steps: f64| ((steps * FINE as f64 + 0.5) as i32 * step).max(least);
         let mut lowest = Vec::new();
-        let Sheet { relief, climates } = nature::alone(terrain, square);
-        let (heights, profiles): (Vec<i32>, _) = match relief {
+        let heights: Vec<i32> = match &sheet.relief {
             Relief::Heights(heights) => {
                 let steps = heights.iter().map(|h| h * METRE as f64 / step as f64);
-                (steps.map(round).collect(), None)
+                steps.map(round).collect()
             }
             Relief::Profiles(profiles) => {
                 let of = |h: Option<f64>| round(h.unwrap_or(0.0));
                 let heights = profiles.iter().map(|p| of(p.surfaces().next()));
                 lowest = profiles.iter().map(|p| of(p.surfaces().last())).collect();
-                (heights.collect(), Some(profiles))
+                heights.collect()
             }
         };
-        let steepness = terrain.params().steepness(step as f64 / METRE as f64);
+        let steepness = nature.params().steepness(step as f64 / METRE as f64);
         let mut column = Self {
             step,
             origin,
             heights,
-            profiles,
             ranges: Vec::new(),
-            climates,
+            sheet,
             materials: Vec::new(),
             slack: (4.0 * steepness).ceil() as i32,
             walls: (5.0 * steepness).ceil() as i32,
             plants: Vec::new(),
             trees: Vec::new(),
-            canopy: (terrain.inlay.iter())
-                .find_map(|i| i.top(origin, cell_size(lod)))
+            canopy: (nature.inlay().iter())
+                .find_map(|i| i.top(origin, cell_size(square.lod)))
                 .unwrap_or(0),
             wet,
-            inlay: terrain.inlay.clone(),
+            inlay: nature.inlay().cloned(),
         };
         column.materials = (0..ROW * ROW)
             .map(|n| column.find_material(n % ROW - MARGIN, n / ROW - MARGIN))
@@ -253,7 +251,7 @@ impl Column {
             }
         }
         // Cells go by exact depths there, which may be a little beyond.
-        let (lowest, rounded) = if column.profiles.is_some() {
+        let (lowest, rounded) = if column.profiles().is_some() {
             (&lowest, step)
         } else {
             (&column.heights, 0)
@@ -289,8 +287,8 @@ impl Column {
             width = half;
         }
         column.ranges = ranges;
-        let size = cell_size(lod);
-        column.plants = plants::place(terrain.params(), origin, size, step, 0..3, |x, z| {
+        let size = cell_size(square.lod);
+        column.plants = plants::place(nature.params(), origin, size, step, 0..3, |x, z| {
             column.spot(x, z)
         });
         column
@@ -309,7 +307,7 @@ impl Column {
         self.canopy = self.canopy.max(plants::cells::top(&self.trees));
         // Finer chunks may have trees that are not shown here.
         let some = |c: &Climate| c.plants[0] + c.plants[1] > 0.0;
-        if self.step > METRE && self.climates.iter().any(some) {
+        if self.step > METRE && self.sheet.climates.iter().any(some) {
             let over = Forest::tallest(terrain) * METRE as f64;
             self.canopy = self.canopy.max(self.range().1 + over as i32);
         }
@@ -319,6 +317,18 @@ impl Column {
     pub fn wood(&self, bottom: i32, leaves: bool) -> Option<Wood> {
         let [x, z] = self.origin;
         Wood::new(&self.trees, [x, bottom, z], self.step, leaves)
+    }
+
+    pub fn sheet(&self) -> &Rc<Sheet> {
+        &self.sheet
+    }
+
+    /// If ground may be over air.
+    fn profiles(&self) -> Option<&[Profile]> {
+        match &self.sheet.relief {
+            Relief::Heights(_) => None,
+            Relief::Profiles(profiles) => Some(profiles),
+        }
     }
 
     /// Where it begins, in finest cells.
@@ -368,7 +378,7 @@ impl Column {
         let within = |h: f64| h >= bottom as f64 && h < top as f64;
         [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)]
             .iter()
-            .any(|&(i, j)| match &self.profiles {
+            .any(|&(i, j)| match self.profiles() {
                 Some(profiles) => profiles[sample(i, j)]
                     .surfaces()
                     .any(|h| within((h * self.step as f64).max(SEA as f64))),
@@ -384,7 +394,7 @@ impl Column {
     /// Cells that a wall may hang down from the surface in a cell with this `bottom`:
     /// not out of a ceiling.
     pub fn wall(&self, [i, j]: [i32; 2], bottom: i32) -> i32 {
-        let Some(profiles) = &self.profiles else {
+        let Some(profiles) = self.profiles() else {
             return self.walls;
         };
         let level = (bottom / self.step) as f64;
@@ -402,7 +412,7 @@ impl Column {
     /// cells apart.
     pub fn color(&self, i: i32, j: i32, material: u16) -> [u8; 3] {
         let at = sample(i, j);
-        let climate = &self.climates[at];
+        let climate = &self.sheet.climates[at];
         let color = PALETTE[material as usize].map(f32::from);
         let color = match material {
             GRASS => {
@@ -482,7 +492,7 @@ impl Column {
         Spot {
             height,
             slope: self.slope(self.corners(i, j)),
-            climate: self.climates[sample(i, j)],
+            climate: self.sheet.climates[sample(i, j)],
         }
     }
 
@@ -539,7 +549,7 @@ impl Column {
         // Not if the surface is the top, which shows the material of each square.
         if high < lo && !inlaid && !touched {
             let middle = sample(x + size / 2, z + size / 2);
-            let material = if self.profiles.is_some() {
+            let material = if self.profiles().is_some() {
                 self.rock(x + size / 2, z + size / 2)
             } else {
                 self.materials[middle]
@@ -607,7 +617,7 @@ impl Column {
         // Beyond the margin it goes on as at its edge.
         let [x, z] = known([x, z]);
         let low = bottom + y * self.step;
-        match &self.profiles {
+        match self.profiles() {
             Some(profiles) => self.depths(profiles, low, [x, z]).iter().sum::<f32>() / 8.0,
             None => {
                 let height = self
@@ -703,7 +713,7 @@ impl Column {
     /// A finest cell, also of the margin.
     fn cell(&self, ground: &mut Ground, bottom: i32, [x, y, z]: [i32; 3]) -> Link {
         let material = self.materials[sample(x, z)];
-        if let Some(profiles) = &self.profiles {
+        if let Some(profiles) = self.profiles() {
             return self.deep_cell(profiles, ground, bottom, [x, y, z]);
         }
         let low = (bottom + y * self.step) * FINE;
@@ -780,7 +790,7 @@ impl Column {
 
     /// What the ground is made of below its surface.
     fn rock(&self, i: i32, j: i32) -> u16 {
-        match &self.climates[sample(i, j)] {
+        match &self.sheet.climates[sample(i, j)] {
             c if c.volcano > 0.5 => BASALT,
             c if c.mesa > 0.5 => REDROCK,
             c if c.dunes > 0.5 => SAND,
@@ -803,7 +813,7 @@ impl Column {
                     }
                     let link = self.filled_cell(ground, bottom, with, [x, y, z]);
                     if link == Link::EMPTY {
-                        let one = self.profiles.is_none() && self.inlay.is_none() && !touched;
+                        let one = self.profiles().is_none() && self.inlay.is_none() && !touched;
                         if one && with.wood.is_none_or(|w| y >= w.top()) {
                             break;
                         }
@@ -823,7 +833,7 @@ impl Column {
         let material = self.materials[at];
         let depth = self.corners(x, z).iter().min().unwrap() / FINE - middle;
         if matches!(material, WATER | ICE) {
-            let bed = SEA + (self.climates[at].above.min(0.0) * METRE as f32) as i32;
+            let bed = SEA + (self.sheet.climates[at].above.min(0.0) * METRE as f32) as i32;
             return if middle > bed { material } else { STONE };
         }
         if depth < self.step {
@@ -838,7 +848,7 @@ impl Column {
     /// Material of a surface square.
     fn find_material(&self, i: i32, j: i32) -> u16 {
         let corners = self.corners(i, j);
-        let climate = &self.climates[sample(i, j)];
+        let climate = &self.sheet.climates[sample(i, j)];
         // Borders between materials fray.
         // Halving keeps the world as it was when cells ended at 1/4 metre.
         let column = (self.origin[0] ^ self.origin[1]) / 2;
@@ -849,7 +859,7 @@ impl Column {
         let around = [(i, j), (right, j), (i, below), (right, below)];
         if around
             .iter()
-            .all(|&(i, j)| self.climates[sample(i, j)].above <= 0.0)
+            .all(|&(i, j)| self.sheet.climates[sample(i, j)].above <= 0.0)
         {
             return if warmth < 0.14 { ICE } else { WATER };
         }
