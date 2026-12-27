@@ -6,12 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use lohko_catalogue::{Catalogue, FULL, Kind, Part, SHAPES};
 
 use crate::{
+    bends::FINEST,
     editing::Swatch,
     files::Fault,
     grid::{self, Corner, EMPTY},
     land::{self, NATURAL},
     models::{Look, Models},
     package::Package,
+    picture::TILE,
     value::Value,
 };
 
@@ -149,6 +151,8 @@ pub(crate) struct Shown {
     pub solid: bool,
     /// How much its corners give way where nothing is around them, 0 to 1.
     pub round: f32,
+    /// It is smooth in all sizes, also beside others that are.
+    pub fine: bool,
     /// It is a round pillar that stands in its cell, with a material for its ends if they have one
     /// of their own.
     pub pillar: bool,
@@ -179,6 +183,8 @@ pub(crate) struct Blocks {
     pub breaking: bool,
     /// Up to how many voxels those with `round` come out of their cells.
     pub bulge: i32,
+    /// Is any `fine`?
+    pub fine: bool,
 }
 
 /// The parts of a block in one of its states.
@@ -706,8 +712,8 @@ impl Blocks {
         let line = row.keys.get("look").and_then(|(line, _)| *line);
         let base = Row {
             keys: [
-                "model", "material", "accent", "solid", "round", "parts", "detail", "pillar",
-                "ends",
+                "model", "material", "accent", "solid", "round", "fine", "parts", "detail",
+                "pillar", "ends",
             ]
             .iter()
             .filter_map(|k| Some((k.to_string(), keys.left.remove(k)?.clone())))
@@ -768,6 +774,7 @@ impl Blocks {
                 }),
                 keys.take("pillar", "true or false", flag),
                 keys.text("ends"),
+                keys.take("fine", "true or false", flag),
             );
             if let Some(name) = &look.6
                 && !package.details.contains_key(name)
@@ -811,8 +818,20 @@ impl Blocks {
                 if when.iter().any(|(k, v)| states.get(k) != Some(v)) {
                     continue;
                 }
-                let (name, material, other, power, clip, solid, detail, own, round, pillar, ends) =
-                    look;
+                let (
+                    name,
+                    material,
+                    other,
+                    power,
+                    clip,
+                    solid,
+                    detail,
+                    own,
+                    round,
+                    pillar,
+                    ends,
+                    fine,
+                ) = look;
                 for (to, from) in [
                     (&mut model, name),
                     (&mut shown.material, material),
@@ -826,6 +845,7 @@ impl Blocks {
                 shown.solid = solid.unwrap_or(shown.solid);
                 shown.round = round.map_or(shown.round, |r| r as f32);
                 shown.pillar = pillar.unwrap_or(shown.pillar);
+                shown.fine = fine.unwrap_or(shown.fine);
                 if ends.is_some() {
                     shown.ends = ends.clone();
                 }
@@ -854,15 +874,19 @@ impl Blocks {
             formless |= !full && !made && shown.slant.is_none() && kind.levels.len() == 1;
             both |= shown.model.is_some() && (parts.is_some() || block.count_of_forms() > 1);
             let is_cube = shown.model.is_none() && parts.is_none() && kind.shapes.len() == 1;
-            // What breaks off is square, so only whole ones can be round.
-            if level != kind.levels[0] {
+            shown.fine &= shown.round > 0.0 && level >= FINEST;
+            self.fine |= shown.fine;
+            // What breaks off is square if it isn't `fine`, so only whole ones can be round.
+            if level != kind.levels[0] && !shown.fine {
                 shown.round = 0.0;
             }
             let fits =
                 ROUNDED.contains(&level) && is_cube && (kind.levels.len() == 1 || !shown.pillar);
             uneven |= (shown.round > 0.0 || shown.pillar) && !fits;
             // No corner goes farther along an axis than where one block is alone.
-            let most = (shown.round * 0.45 * (1u32 << level) as f32).ceil() as i32;
+            // Many small ones that are `fine` are as smooth as a large one.
+            let wide = if shown.fine { TILE } else { level };
+            let most = (shown.round * 0.45 * (1u32 << wide) as f32).ceil() as i32;
             self.bulge = self.bulge.max(most);
             shown.whole = shown.model.is_some()
                 || shown.material.is_some() && (full || shown.slant.is_some());

@@ -1149,7 +1149,7 @@ mod tests {
             ),
             (
                 "nodes/app.toml",
-                "script.file = \"scripts/app.koto\"\ncells.size = 1",
+                "script.file = \"scripts/app.koto\"\ncells.size = 0.25",
             ),
             (
                 "data/materials.toml",
@@ -1166,6 +1166,7 @@ mod tests {
         let package = Package::load(app, Vec::new()).unwrap();
         let mut app = App::start(package, 1).unwrap();
         app.step();
+        assert_eq!(app.take_log(), Vec::<String>::new());
         app
     }
 
@@ -1234,22 +1235,109 @@ mod tests {
         let (things, _) = app.things_for(0.0, 0.0, None, None);
         let bent = things.iter().filter(|t| !t.bend.is_none()).count();
         assert!(bent > 100 && bent < things.len(), "{bent}");
-        // Each edge of a closed surface is there once in each direction.
+        assert!(is_closed(&things));
+    }
+
+    /// The corners of a side in voxels, around it as seen from outside.
+    fn ring(thing: &Thing) -> [DVec3; 4] {
+        let level = thing.detail.as_ref().unwrap().level;
+        let half = 1 << (level - 1);
+        let moved = std::array::from_fn(|i| thing.bend.corner(i));
+        let corners = bends::corners((level, [-half, 0, -half]), &moved);
+        bends::ring(thing.piece).map(|i| thing.pose.transform_point3(corners[i]) * VOXELS)
+    }
+
+    /// Each edge of a closed surface is there once in each direction. Those of larger sides are as
+    /// many as there would be of the smallest.
+    fn is_closed(things: &[Thing]) -> bool {
         let mut edges: BTreeMap<[[i32; 3]; 2], i32> = BTreeMap::new();
-        for thing in &things {
-            let moved = std::array::from_fn(|i| thing.bend.corner(i));
-            let corners = bends::corners((TILE, [-16, 0, -16]), &moved);
-            let ring = bends::ring(thing.piece).map(|i| {
-                let at = thing.pose.transform_point3(corners[i]) * VOXELS * 100.0;
-                at.to_array().map(|v| v.round() as i32)
-            });
+        for thing in things {
+            let (ring, parts) = (ring(thing), 1 << (thing.detail.as_ref().unwrap().level - 3));
             for i in 0..4 {
-                let (a, b) = (ring[i], ring[(i + 1) % 4]);
-                *edges.entry([a, b]).or_default() += 1;
-                *edges.entry([b, a]).or_default() -= 1;
+                let at = |k: i32| {
+                    let share = f64::from(k) / f64::from(parts);
+                    let at = ring[i].lerp(ring[(i + 1) % 4], share) * 100.0;
+                    at.to_array().map(|v| v.round() as i32)
+                };
+                for k in 0..parts {
+                    let (a, b) = (at(k), at(k + 1));
+                    *edges.entry([a, b]).or_default() += 1;
+                    *edges.entry([b, a]).or_default() -= 1;
+                }
             }
         }
-        assert!(edges.values().all(|n| *n == 0));
+        edges.values().all(|n| *n == 0)
+    }
+
+    /// Ground of three sizes, with a step, holes, a mound and a wall, some of them small.
+    const FINE: &str = "me.fill {box: (16, 4, 16), at: (0, -4, 0)}, 'a'
+  me.fill {box: (6, 1, 16), at: (5, 0, 0)}, 'c'
+  me.fill {ball: 3, at: (-3, 0, -3)}, 'a', {size: 8}";
+    const DUG: &str = "me.dig {ball: 1.5, at: (3, 1, 3), size: 8}
+  me.dig {box: (1, 2, 1), at: (-3.5, -2, 4.5)}
+  me.dig {box: (0.5, 0.5, 0.5), at: (5.25, 0.5, -4.25), size: 16}
+  me.put (-6.5, 0.5, 1.5), 'b'";
+
+    fn fine_world(script: &str) -> App {
+        let more = "round = 0.75\nfine = true\n";
+        let own = |n: &str| format!("[{n}]\nsize = [8, 16, 32]\nmaterial = \"a\"\n{more}");
+        world_of(&format!("{}{}{B}", own("a"), own("c")), script)
+    }
+
+    #[test]
+    fn sides_of_fine_ground_meet_whatever_their_sizes() {
+        let app = fine_world(&format!("export on_start = |me, msg|\n  {FINE}\n  {DUG}"));
+        let (things, _) = app.things_for(0.0, 0.0, None, None);
+        let of = |level: u8| {
+            let own = things
+                .iter()
+                .filter(|t| t.detail.as_ref().unwrap().level == level);
+            own.count()
+        };
+        assert!(
+            [3, 4, 5].map(of).iter().all(|n| *n > 100),
+            "{:?}",
+            [3, 4, 5].map(of)
+        );
+        assert!(is_closed(&things));
+        // A ray meets each side where one sees it.
+        let world = app.world();
+        let id = *world.fields.keys().next().unwrap();
+        for thing in &things {
+            let [a, b, c, d] = ring(thing).map(|v| v / VOXELS);
+            for [a, b, c] in [[a, b, c], [a, c, d]] {
+                let (middle, out) = ((a + b + c) / 3.0, (b - a).cross(c - a));
+                if out.length() < 1e-4 {
+                    continue;
+                }
+                let out = out.normalize();
+                let from = (middle + out * 0.01).to_array();
+                let (hit, _) = crate::physics::through(&world, id, (from, (-out).to_array(), 0.1));
+                let far = hit.expect("a side that is seen").far;
+                assert!((far - 0.01).abs() < 1e-4, "{middle}: {far}");
+            }
+        }
+    }
+
+    #[test]
+    fn fine_ground_that_changes_looks_as_if_it_had_been_so() {
+        let at_once = fine_world(&format!("export on_start = |me, msg|\n  {FINE}\n  {DUG}"));
+        let mut later = fine_world(&format!(
+            "export on_start = |me, msg|\n  {FINE}\n  me.after 0.1, 'go'\nexport on_go = |me, msg|\n  {DUG}"
+        ));
+        assert!(looks_of(&at_once) != looks_of(&later));
+        (0..30).for_each(|_| _ = later.step());
+        assert_eq!(looks_of(&at_once), looks_of(&later));
+    }
+
+    /// What tells sides from each other.
+    fn looks_of(app: &App) -> BTreeSet<String> {
+        let (things, _) = app.things_for(0.0, 0.0, None, None);
+        let one = |t: &Thing| {
+            let level = t.detail.as_ref().unwrap().level;
+            format!("{} {level} {:.3} {:?}", t.piece, t.pose.w_axis, t.bend)
+        };
+        things.iter().map(one).collect()
     }
 
     #[test]
@@ -1279,7 +1367,10 @@ mod tests {
         let world = app.world();
         let field = world.fields.values().next().unwrap();
         let mut bends = Bends::new(&field.state, &world.blocks);
-        let mut looks = |x: i32, y: i32, z: i32| bends.looks((TILE, [x, y, z].map(|v| v * 32)));
+        let mut looks = |x: i32, y: i32, z: i32| {
+            let number = 1;
+            bends.looks(number, (TILE, [x, y, z].map(|v| v * 32)))
+        };
         // Each third metre goes up by one, and all of it is lit as a slope.
         for x in -2..6 {
             let at = looks(x, (x + 9).div_euclid(3) + 1, 3);
@@ -1319,18 +1410,13 @@ mod tests {
         let ground = "me.fill {box: (16, 4, 16), at: (0, -4, 0)}, 'a'";
         let dig = "for x, z in ((-4, 0), (3, 3), (-1, -5), (4, 4))
     me.dig {box: (1, 2, 1), at: (x + 0.5, -2, z + 0.5)}";
-        let all = |app: &App| {
-            let (things, _) = app.things_for(0.0, 0.0, None, None);
-            let one = |t: &Thing| format!("{} {:.3} {:?}", t.piece, t.pose.w_axis, t.bend);
-            things.iter().map(one).collect::<BTreeSet<_>>()
-        };
         let at_once = round_world(&format!("export on_start = |me, msg|\n  {ground}\n  {dig}"));
         let mut later = round_world(&format!(
             "export on_start = |me, msg|\n  {ground}\n  me.after 0.1, 'go'\nexport on_go = |me, msg|\n  {dig}"
         ));
-        let before = all(&later);
+        let before = looks_of(&later);
         (0..20).for_each(|_| _ = later.step());
-        let after = all(&later);
-        assert!(before != after && after == all(&at_once));
+        let after = looks_of(&later);
+        assert!(before != after && after == looks_of(&at_once));
     }
 }

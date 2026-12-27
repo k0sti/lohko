@@ -179,7 +179,7 @@ unsafe fn upload(
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Bend {
-    /// Three bytes for each corner. The last two are in the fourth bytes of the others.
+    /// Three bytes for each corner, in quarters of a voxel. The last two are in the fourth bytes of the others.
     corners: [[i8; 4]; 6],
     /// Where the surface looks at the corners of the side, 0 where it looks its own way.
     looks: [u16; 4],
@@ -220,8 +220,8 @@ fn bytes(v: Vec3) -> [i8; 3] {
 
 impl Bend {
     /// Of a side of a cube `2^level` wide that stands with the middle of its floor at the place of
-    /// the model. The corners of the cube move by these shares of its width: along x first, then
-    /// y, then z. For the corners of the side, as [`corners_of`] gives them, there is where the
+    /// the model. The corners of the cube move by so many voxels, up to 31: along x first, then y,
+    /// then z. For the corners of the side, as [`corners_of`] gives them, there is where the
     /// surface looks, or zero where it looks its own way, and what is added to the colour.
     pub fn new(
         (level, side): (u8, usize),
@@ -233,7 +233,11 @@ impl Bend {
             looks: looks.map(packed),
             ..Self::default()
         };
-        for (i, by) in corners.map(bytes).into_iter().enumerate() {
+        for (i, by) in corners
+            .map(|by| bytes(by * 4.0 / 127.0))
+            .into_iter()
+            .enumerate()
+        {
             for (k, v) in by.into_iter().enumerate() {
                 match i {
                     0..6 => own.corners[i][k] = v,
@@ -259,14 +263,14 @@ impl Bend {
         self.kind == 0
     }
 
-    /// How far a corner goes, by the width.
+    /// How far a corner goes, in voxels.
     pub fn corner(&self, i: usize) -> Vec3 {
         let all = &self.corners;
         let by = match i {
             0..6 => [all[i][0], all[i][1], all[i][2]],
             _ => [0, 1, 2].map(|k| all[(i - 6) * 3 + k][3]),
         };
-        Vec3::from(by.map(f32::from)) / 127.0
+        Vec3::from(by.map(f32::from)) / 4.0
     }
 
     /// What is added to the colour at the corners of the side.
@@ -280,7 +284,7 @@ impl Bend {
     /// How far the farthest corner goes.
     fn reach(&self) -> f32 {
         let far = (0..8).map(|i| self.corner(i).length());
-        far.fold(0.0, f32::max) * (1u32 << (self.kind >> 4)) as f32
+        far.fold(0.0, f32::max)
     }
 }
 
@@ -840,12 +844,12 @@ mod tests {
 
     #[test]
     fn all_corners_of_a_bend_are_kept() {
-        let at = |i: usize| Vec3::new(i as f32, -(i as f32), 1.0) / 16.0;
-        let from = std::array::from_fn(at);
+        let at = |i: usize| Vec3::new(i as f32, -(i as f32), 1.0);
+        let from = std::array::from_fn(|i| at(i) / 16.0);
         let bend = Bend::new((5, 3), std::array::from_fn(at), [Vec3::Y; 4], from);
         assert!((0..8).all(|i| bend.corner(i).distance(at(i)) < 0.01));
-        assert!((0..4).all(|i| bend.tones()[i].distance(at(i)) < 0.01));
-        assert!(!bend.is_none() && bend.reach() > 0.6 * 32.0);
+        assert!((0..4).all(|i| bend.tones()[i].distance(from[i]) < 0.01));
+        assert!(!bend.is_none() && bend.reach() > 9.9);
         let none = [Vec3::ZERO; 4];
         assert!(Bend::new((5, 3), [Vec3::ZERO; 8], none, none).is_none());
     }

@@ -147,9 +147,12 @@ void bend(inout vec3 p, inout vec3 n, inout vec3 colour, inout vec3 over) {
     if (kind == 0u) return;
     float wide = float(1u << (kind >> 4));
     vec3 at = p / wide + vec3(0.5, 0.0, 0.5);
+    // From quarters of a voxel to shares of the width.
+    float unit = 127.0 / 4.0 / wide;
     vec3 c0 = three(bend_a.x), c1 = three(bend_a.y), c2 = three(bend_a.z), c3 = three(bend_a.w);
     vec3 c4 = three(bend_b.x), c5 = three(bend_b.y);
     vec3 c6 = last(bend_a.x, bend_a.y, bend_a.z), c7 = last(bend_a.w, bend_b.x, bend_b.y);
+    c0 *= unit; c1 *= unit; c2 *= unit; c3 *= unit; c4 *= unit; c5 *= unit; c6 *= unit; c7 *= unit;
     vec3 r0 = mix(c0, c4, at.z), r1 = mix(c1, c5, at.z), r2 = mix(c2, c6, at.z), r3 = mix(c3, c7, at.z);
     vec3 low = mix(r0, r1, at.x), high = mix(r2, r3, at.x);
     p += wide * mix(low, high, at.y);

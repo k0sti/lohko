@@ -139,7 +139,8 @@ pub(crate) struct Walls(RefCell<BTreeMap<Id, Seen>>);
 /// Chunks of this level have a list of their own, so that a change takes little time.
 pub(super) const CHUNK: u8 = 7;
 
-pub(super) type Looks = HashMap<(u16, u32), Option<(Rc<Made>, Rc<Detail>)>>;
+/// By the number of a block, the level of a cell of it, and the seed.
+pub(super) type Looks = HashMap<(u16, u8, u32), Option<(Rc<Made>, Rc<Detail>)>>;
 
 #[derive(Default)]
 pub(super) struct Seen {
@@ -169,8 +170,8 @@ impl Seen {
         let (stale, chunks) = (&mut self.stale, &self.chunks);
         state.grid.changes(&self.grid, &mut |at, size, number| {
             // Sides of what is beside it may come or go, and the light on smooth ones comes from
-            // one block farther.
-            let edge = (1 + i32::from(blocks.bulge > 0)) << TILE;
+            // one block farther. How the ground is cut comes from still one more.
+            let edge = (1 + i32::from(blocks.bulge > 0) + i32::from(blocks.fine)) << TILE;
             let end = at.map(|v| v + (1 << size));
             let low = at.map(|v| (v - edge) >> CHUNK);
             let high = end.map(|v| (v + edge - 1) >> CHUNK);
@@ -420,7 +421,7 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
     let bounds = [chunk, chunk.map(|v| v + (1 << CHUNK))];
     let mut all = Vec::new();
     let mut bends = Bends::of_chunk(state, blocks, chunk, 1 << CHUNK);
-    let mut shores = Vec::new();
+    let mut shores = BTreeSet::new();
     // Of each kind of block, all of it together.
     let mut means: Quickly<u16, Vec3> = Quickly::default();
     let mut mean = |number: u16| {
@@ -442,9 +443,12 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
             }
             return;
         }
-        let tile = level.min(TILE);
-        let mut look = |seed: u32| {
-            let found = looks.entry((number, seed)).or_insert_with(|| {
+        let tile = match shown.fine {
+            true => size.min(TILE),
+            false => level.min(TILE),
+        };
+        let mut look = |tile: u8, seed: u32| {
+            let found = looks.entry((number, tile, seed)).or_insert_with(|| {
                 let detail = Detail {
                     material: shown.material.as_deref()?.into(),
                     rule: shown.detail.as_deref().map(Rc::from),
@@ -470,7 +474,7 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                     || mix(&place.map(|v| (v >> tile) as u32)) % LOOKS,
                     u32::from,
                 );
-                let Some((made, detail)) = look(seed) else {
+                let Some((made, detail)) = look(tile, seed) else {
                     return;
                 };
                 for piece in 0..=SLANTED {
@@ -507,7 +511,7 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
         if shown.pillar {
             for place in grid::cells(at, size, level, bounds) {
                 let seed = mix(&place.map(|v| (v >> tile) as u32)) % LOOKS;
-                let Some((made, detail)) = look(seed) else {
+                let Some((made, detail)) = look(tile, seed) else {
                     return;
                 };
                 let beside = |piece: usize| {
@@ -574,6 +578,36 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                 if state.covers(blocks, (tile, beside)) {
                     continue;
                 }
+                if shown.fine {
+                    bends.cut((tile, place), Some(side), &mut |bends, (tile, place)| {
+                        let mut beside = place;
+                        beside[axis] += if up { 1 } else { -1 } << tile;
+                        if state.covers(blocks, (tile, beside)) {
+                            return;
+                        }
+                        let seed = mix(&place.map(|v| (v >> tile) as u32)) % LOOKS;
+                        let Some((made, detail)) = look(tile, seed) else {
+                            return;
+                        };
+                        let own = (tile, place);
+                        let (bend, is_flat) = bent(bends, number, (own, side), &mut mean);
+                        if side == 3 {
+                            shores.insert((TILE, grid::corner(place, TILE)));
+                        }
+                        all.push(Wall {
+                            made,
+                            detail: Some(detail),
+                            piece: side,
+                            pose: DMat4::from_translation(cells::floor(own).into())
+                                * DMat4::from_scale(DVec3::splat(1.0 / VOXELS)),
+                            power: 1.0,
+                            sunk: false,
+                            side: is_flat.then_some((own, number, None)),
+                            bend,
+                        });
+                    });
+                    continue;
+                }
                 // Nothing is seen between two that are clear in the same way.
                 let same = |at: Voxel| {
                     let there = state.at(blocks, at).and_then(|(n, _)| blocks.shown(n));
@@ -594,7 +628,7 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                     Some(variant) => variant.into(),
                     None => mix(&place.map(|v| (v >> tile) as u32)) % LOOKS,
                 };
-                let Some((made, detail)) = look(seed) else {
+                let Some((made, detail)) = look(tile, seed) else {
                     return;
                 };
                 let (bend, is_flat) = match shown.round > 0.0 {
@@ -603,7 +637,7 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                 };
                 let moves = |i: usize| bend.corner(i) != Vec3::ZERO;
                 if side == 3 && corners_of(side).into_iter().any(moves) {
-                    shores.push((tile, place));
+                    shores.insert((tile, place));
                 }
                 let mut size = DVec3::ONE;
                 if sunk {
@@ -641,9 +675,10 @@ fn bent(
     let moved = bends.of(number, place).unwrap_or_default();
     let ring = corners_of(side);
     let at = ring.map(|i| (place.0, bends::corner_at(place, i)));
-    let looks = at.map(|at| bends.looks(at));
+    let looks = at.map(|at| bends.looks(number, at));
     let own = mean(number);
-    let tones = at.map(|at| bends.colour(at, mean).map_or(Vec3::ZERO, |all| all - own));
+    let mut tone = |at| bends.colour(number, at, mean).map(|all| all - own);
+    let tones = at.map(|at| tone(at).unwrap_or_default());
     let mut out = Vec3::ZERO;
     out[side / 2] = if side % 2 == 1 { 1.0 } else { -1.0 };
     let is_flat = (0..4).all(|i| {
@@ -740,7 +775,7 @@ fn shore(world: &World, state: &State, (level, at): Place, all: &mut Vec<Wall>, 
     let Some((number, shown)) = water.next() else {
         return;
     };
-    let found = looks.entry((number, 0)).or_insert_with(|| {
+    let found = looks.entry((number, level, 0)).or_insert_with(|| {
         let detail = Detail {
             material: shown.material.as_deref()?.into(),
             rule: None,

@@ -204,6 +204,7 @@ fn only_whole_blocks_can_be_round() {
         "size = 4\nmaterial = 'earth'",
         "size = [16, 32]\npillar = true\nmaterial = 'earth'",
         "size = 32\nshapes = ['full', 'slope']\nmaterial = 'earth'",
+        "size = 4\nfine = true\nmaterial = 'earth'",
     ] {
         let blocks = format!("[a]\nround = 0.5\n{wrong}");
         let faults = start(&blocks, "").err().unwrap_or_default();
@@ -225,6 +226,52 @@ fn a_pillar_is_round_for_rays() {
         (0.01..0.1).contains(&from_side[0][0]) && from_side[2] == [0.5; 3],
         "{from_side:?}"
     );
+}
+
+/// The same with `fine`: what is left is smooth too, for rays and for things that roll there.
+#[test]
+fn pieces_of_fine_ground_are_smooth() {
+    let blocks = BLOCKS.replacen("size = 32", "size = [8, 16, 32]\nfine = true", 1);
+    let script = "
+export on_start = |me, msg|
+  me.fill {box: (16, 4, 16), at: (0, -4, 0)}, 'ground'
+  me.fill {box: (8, 0.5, 16), at: (4, 0, 0)}, 'ground', {size: 16}
+  me.dig {box: (0.5, 0.5, 0.5), at: (5.25, 0, 5.25), size: 16}
+
+export on_look = |me, msg|
+  met = space.ray msg.start, msg.along, 9, {without: me.find('ball')}
+  me.set 'met', [met.place, met.face, met.middle, met.block]
+
+export on_throw = |me, msg| me.find('ball').set 'body.speed', (7, 0, 0)
+";
+    let mut app = start(&blocks, script).unwrap_or_else(|f| panic!("{f:?}"));
+    (0..60).for_each(|_| _ = app.step());
+    assert_eq!(app.take_log(), Vec::<String>::new());
+    let mut high = |x: f64, z: f64| look(&mut app, [x, 3.0, z], [0.0, -1.0, 0.0]);
+    assert!(near(high(-3.5, 0.4)[0][1], 0.0) && near(high(3.5, 0.4)[0][1], 0.5));
+    // Half way up at the step, and a slope on both sides of it.
+    let [low, middle, top] = [-0.1, 0.0001, 0.1].map(|x| high(x, 0.4)[0][1]);
+    assert!(
+        low > 0.05 && near(middle, 0.25) && top < 0.45,
+        "{low} {middle} {top}"
+    );
+    // The hole is no longer square.
+    let hole = high(5.05, 5.25)[0][1];
+    assert!((0.05..0.45).contains(&hole), "{hole}");
+    // What a ray meets is a block that is there.
+    assert_eq!(high(3.6, 0.3)[2], [3.75, 0.25, 0.25]);
+    let root = app.tree().root().unwrap();
+    app.post(root, "throw", []);
+    let ball = |app: &App| get(app, "ball", "node.place").three().unwrap();
+    let mut far = f64::MIN;
+    for _ in 0..90 {
+        app.step();
+        let at = ball(&app);
+        assert!(at[1] > 0.25, "it is in the ground: {at:?}");
+        far = far.max(at[0]);
+    }
+    assert!(far > 0.5, "{far}");
+    assert_eq!(app.take_log(), Vec::<String>::new());
 }
 
 /// How many sides are drawn of some blocks alone.

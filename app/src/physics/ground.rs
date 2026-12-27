@@ -9,6 +9,7 @@ use crate::{
     grid::{Corner, EMPTY},
     host::World,
     models::VOXELS,
+    picture::TILE,
     place::Frame,
     solids::{self, CHUNK, Heft, Solid, vector},
     tree::Id,
@@ -114,9 +115,12 @@ impl Sim {
             }
             return;
         };
+        // How ground that is `fine` is cut comes from up to two blocks away.
+        let edge = if world.blocks.fine { 2 << TILE } else { 0 };
         let touched = |c: &Corner| {
             // Those beside it too, as blocks at an edge know what is beside them.
-            (0..3).all(|a| c[a] << CHUNK <= high[a] && (c[a] + 1) << CHUNK >= low[a])
+            let [from, to] = [0, 1].map(|by| c.map(|v| (v + by) << CHUNK));
+            (0..3).all(|a| from[a] <= high[a] + edge && to[a] >= low[a] - edge)
         };
         let gone: Vec<Corner> = ground.chunks.keys().copied().filter(touched).collect();
         let gone: Vec<_> = gone

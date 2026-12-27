@@ -21,6 +21,7 @@ use crate::{
     grid::{self, Corner},
     host::{Message, World},
     models::VOXELS,
+    picture::TILE,
     place::Frame,
     seams::{Seams, Sweeps},
     solids::{self, CHUNK, Heft, Lump, Solid, frame, pose, vector},
@@ -1263,6 +1264,14 @@ pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Optio
             at[a].floor() as i64
         }
     });
+    let looks_at = |side: Option<usize>| {
+        side.map_or(-way.normalize(), |side| {
+            let mut face = DVec3::ZERO;
+            face[side / 2] = if side % 2 == 1 { 1.0 } else { -1.0 };
+            face
+        })
+    };
+    let is_fine = |n: u16| world.blocks.shown(n).is_some_and(|s| s.fine);
     let mut steps = 0;
     let mut now = enters;
     while now < leaves {
@@ -1291,6 +1300,39 @@ pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Optio
                     return;
                 };
                 let level = shown.level;
+                if shown.fine {
+                    let size = wide.min(TILE);
+                    for low in grid::cells(at, wide, size, around) {
+                        let reach = |level: u8, low: Corner| {
+                            let high = low.map(|v| v + (1 << level) + bulge);
+                            [low.map(|v| v - bulge), high]
+                        };
+                        if !tried.insert((size, low)) || !crosses(reach(size, low), ray) {
+                            continue;
+                        }
+                        bends.cut((size, low), None, &mut |bends, place| {
+                            if !crosses(reach(place.0, place.1), ray) {
+                                return;
+                            }
+                            steps += 1;
+                            let moved = bends.of(number, place).unwrap_or_default();
+                            let Some((there, side)) = meet(&corners(place, &moved), ray) else {
+                                return;
+                            };
+                            if bent.is_some_and(|b| there >= b.0) {
+                                return;
+                            }
+                            // Of several blocks in it, the one where it is met.
+                            let met = (ray.0 + ray.1 * there).floor();
+                            let high = place.1.map(|v| v + (1 << place.0) - 1);
+                            let own =
+                                std::array::from_fn(|a| (met[a] as i32).clamp(place.1[a], high[a]));
+                            let own = (level, grid::corner(own, level));
+                            bent = Some((there, number, own, looks_at(side)));
+                        });
+                    }
+                    return;
+                }
                 for low in grid::cells(at, wide.max(level), level, around) {
                     let ends = [
                         low.map(|v| v - bulge),
@@ -1307,18 +1349,14 @@ pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Optio
                         continue;
                     };
                     if bent.is_none_or(|b| there < b.0) {
-                        let mut face = -way.normalize();
-                        if let Some(side) = side {
-                            face = DVec3::ZERO;
-                            face[side / 2] = if side % 2 == 1 { 1.0 } else { -1.0 };
-                        }
-                        bent = Some((there, number, (level, low), face));
+                        bent = Some((there, number, (level, low), looks_at(side)));
                     }
                 }
             });
         }
         let block = field.state.at(&world.blocks, voxel);
-        let block = block.filter(|(n, place)| bulge == 0 || bends.of(*n, *place).is_none());
+        let block = block
+            .filter(|(n, place)| bulge == 0 || (!is_fine(*n) && bends.of(*n, *place).is_none()));
         let solid = block.filter(|(n, _)| {
             world
                 .blocks

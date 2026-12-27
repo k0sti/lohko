@@ -2,6 +2,10 @@
 //! go towards what is there, so that hills and holes are smooth. A corner is in one place for all
 //! blocks that share it, so nothing opens between them. Beside any other block it stays, so that
 //! walls and floors are straight.
+//!
+//! Those that are `fine` too are smooth in all sizes, and beside each other. What they fill is cut
+//! into cells as large as they can be: one where what is around it is as coarse as itself. A corner
+//! of smaller ones on the edge of such a cell stays on that edge, wherever it goes.
 
 use glam::{DVec2, DVec3, Vec3};
 use lohko_models::detail::PILLAR;
@@ -9,13 +13,16 @@ use lohko_models::detail::PILLAR;
 use crate::{
     blocks::Blocks,
     cells::{Place, State},
-    grid::{Corner, EMPTY},
+    grid::{self, AIR, Corner, EMPTY},
     picture::TILE,
     quick::Quickly,
 };
 
-/// How far the corners of a block are moved, by its width: along x first, then y, then z.
+/// How far the corners of a cell are moved, in voxels: along x first, then y, then z.
 pub(crate) type Moved = [Vec3; 8];
+
+/// The smallest cells of what is `fine`.
+pub(crate) const FINEST: u8 = 3;
 
 /// What is around a corner.
 #[derive(Clone, Copy, Default)]
@@ -30,13 +37,24 @@ struct Known {
 }
 
 /// What a cell is for its corners.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Cell {
     Empty,
     /// Of a pillar, it has no number.
     Smooth(u16, f32),
     /// No corner of it moves.
     Straight,
+    /// There are several things in it.
+    Mixed,
+}
+
+/// Cells of which sizes there are.
+#[derive(Clone, Copy, PartialEq)]
+enum Sizes {
+    /// Blocks of one size are smooth among themselves.
+    One,
+    /// What is `fine` is.
+    All,
 }
 
 /// What is known of a cell, and of the corner of it that is lowest.
@@ -45,30 +63,66 @@ struct Slot {
     cell: Option<Cell>,
     corner: Option<Known>,
     look: Option<Vec3>,
+    whole: Option<bool>,
 }
 
-/// Cells of [`TILE`] around a chunk.
+/// Cells of a level around a chunk.
 struct Cells {
+    level: u8,
     low: Corner,
     side: i32,
     all: Vec<Slot>,
 }
 
 impl Cells {
-    fn slot(&mut self, (level, at): Place) -> Option<&mut Slot> {
-        let [x, y, z]: Corner = std::array::from_fn(|a| (at[a] >> TILE) - self.low[a]);
-        let is_in = |v: i32| (0..self.side).contains(&v);
-        let found = level == TILE && is_in(x) && is_in(y) && is_in(z);
-        found.then(|| &mut self.all[((z * self.side + y) * self.side + x) as usize])
+    fn new((low, high): (Corner, Corner), level: u8) -> Self {
+        let side = ((high[0] - low[0]) >> level) + 6;
+        Self {
+            level,
+            low: low.map(|v| (v >> level) - 3),
+            side,
+            all: Vec::new(),
+        }
     }
+
+    fn slot(&mut self, at: Corner) -> Option<&mut Slot> {
+        let [x, y, z]: Corner = std::array::from_fn(|a| (at[a] >> self.level) - self.low[a]);
+        let is_in = |v: i32| (0..self.side).contains(&v);
+        if !(is_in(x) && is_in(y) && is_in(z)) {
+            return None;
+        }
+        if self.all.is_empty() {
+            self.all = vec![Slot::default(); (self.side * self.side * self.side) as usize];
+        }
+        Some(&mut self.all[((z * self.side + y) * self.side + x) as usize])
+    }
+}
+
+/// Where a corner of what is `fine` belongs.
+#[derive(Clone, Copy)]
+enum Hangs {
+    /// It is one of cells of this level.
+    At(u8),
+    /// It is on the edge of a larger cell, and this far along its axes.
+    On(Place, Vec3),
+}
+
+/// A corner of what is `fine`.
+#[derive(Clone, Copy, Default)]
+struct Point {
+    hangs: Option<Hangs>,
+    by: Option<Vec3>,
+    look: Option<Vec3>,
+    colour: Option<Option<Vec3>>,
 }
 
 /// A place, for maps.
 type Key = [u64; 2];
 
-fn key((level, [x, y, z]): Place) -> Key {
+fn key((level, [x, y, z]): Place, sizes: Sizes) -> Key {
     let [x, y, z] = [x, y, z].map(|v| u64::from(v as u32));
-    [x | y << 32, z | u64::from(level) << 32]
+    let level = u64::from(level) | u64::from(sizes == Sizes::All) << 8;
+    [x | y << 32, z | level << 32]
 }
 
 /// Works out the corners of the blocks of a node, each one once.
@@ -76,7 +130,8 @@ pub(crate) struct Bends<'a> {
     state: &'a State,
     blocks: &'a Blocks,
     known: Quickly<Key, Slot>,
-    near: Option<Cells>,
+    points: Quickly<Key, Point>,
+    near: Vec<(Sizes, Cells)>,
 }
 
 impl<'a> Bends<'a> {
@@ -85,65 +140,214 @@ impl<'a> Bends<'a> {
             state,
             blocks,
             known: Quickly::default(),
-            near: None,
+            points: Quickly::default(),
+            near: Vec::new(),
         }
-    }
-
-    /// Of the block of a number at a place. None if it is as straight as any other.
-    pub fn of(&mut self, number: u16, (level, at): Place) -> Option<Moved> {
-        if self.blocks.shown(number)?.round <= 0.0 {
-            return None;
-        }
-        let all: Moved =
-            std::array::from_fn(|i| self.corner((level, corner_at((level, at), i))).by);
-        all.iter().any(|by| *by != Vec3::ZERO).then_some(all)
     }
 
     /// The same, for all that is in a chunk: what is around it is looked up only once.
     pub fn of_chunk(state: &'a State, blocks: &'a Blocks, chunk: Corner, wide: i32) -> Self {
-        let side = (wide >> TILE) + 4;
-        let near = Cells {
-            low: chunk.map(|v| (v >> TILE) - 2),
-            side,
-            all: vec![Slot::default(); (side * side * side) as usize],
-        };
+        let ends = (chunk, chunk.map(|v| v + wide));
+        let mut near = vec![(Sizes::One, Cells::new(ends, TILE))];
+        if blocks.fine {
+            near.extend((FINEST..=TILE).map(|level| (Sizes::All, Cells::new(ends, level))));
+        }
         Self {
-            near: Some(near),
+            near,
             ..Self::new(state, blocks)
         }
     }
 
-    /// Where the surface looks at a corner, as light sees it. That is worked out from farther
-    /// around than its place is, or each step of a hill would be seen in its light. Zero where
-    /// each side looks its own way.
-    pub fn looks(&mut self, (level, at): Place) -> Vec3 {
-        if let Some(known) = self.slot((level, at)).look {
+    fn sizes(&self, number: u16) -> Sizes {
+        match self.blocks.shown(number).is_some_and(|s| s.fine) {
+            true => Sizes::All,
+            false => Sizes::One,
+        }
+    }
+
+    /// Cuts a cell of something `fine` into those that its sides are drawn in, and are solid in.
+    /// If a side is given, only those that touch it.
+    pub fn cut(&mut self, place: Place, side: Option<usize>, f: &mut dyn FnMut(&mut Self, Place)) {
+        if place.0 <= FINEST || self.whole(place) {
+            return f(self, place);
+        }
+        let level = place.0 - 1;
+        for i in 0..8 {
+            if side.is_none_or(|side| i >> (side / 2) & 1 == side % 2) {
+                self.cut((level, grid::octant(place.1, level, i)), side, f);
+            }
+        }
+    }
+
+    /// How the corners of a cell of a block move, as [`Self::cut`] gives them. None if it is as
+    /// straight as any other.
+    pub fn of(&mut self, number: u16, place: Place) -> Option<Moved> {
+        if self.blocks.shown(number)?.round <= 0.0 {
+            return None;
+        }
+        let all: Moved = std::array::from_fn(|i| self.by(number, (place.0, corner_at(place, i))));
+        all.iter().any(|by| *by != Vec3::ZERO).then_some(all)
+    }
+
+    /// How far a corner of a block moves.
+    fn by(&mut self, number: u16, place: Place) -> Vec3 {
+        match self.sizes(number) {
+            Sizes::One => self.corner(place, Sizes::One).by,
+            Sizes::All => self.point_by(place.1),
+        }
+    }
+
+    fn point_by(&mut self, at: Corner) -> Vec3 {
+        if let Some(by) = self.point(at).by {
+            return by;
+        }
+        let by = match self.hangs(at) {
+            Hangs::At(level) => self.corner((level, at), Sizes::All).by,
+            Hangs::On(cell, along) => between(along, |i| self.point_by(corner_at(cell, i))),
+        };
+        self.point(at).by = Some(by);
+        by
+    }
+
+    /// Where the surface looks at a corner of a block, as light sees it. That is worked out from
+    /// farther around than its place is, or each step of a hill would be seen in its light. Zero
+    /// where each side looks its own way.
+    pub fn looks(&mut self, number: u16, place: Place) -> Vec3 {
+        match self.sizes(number) {
+            Sizes::One => self.look(place, Sizes::One),
+            Sizes::All => self.point_look(place.1),
+        }
+    }
+
+    fn point_look(&mut self, at: Corner) -> Vec3 {
+        if let Some(look) = self.point(at).look {
+            return look;
+        }
+        let look = match self.hangs(at) {
+            Hangs::At(level) => self.look((level, at), Sizes::All),
+            Hangs::On(cell, along) => {
+                between(along, |i| self.point_look(corner_at(cell, i))).normalize_or_zero()
+            }
+        };
+        self.point(at).look = Some(look);
+        look
+    }
+
+    /// The colour of a surface at a corner of a block: that of all smooth blocks whose sides meet
+    /// there. None if something else is there too.
+    pub fn colour(
+        &mut self,
+        number: u16,
+        place: Place,
+        of: &mut dyn FnMut(u16) -> Vec3,
+    ) -> Option<Vec3> {
+        match self.sizes(number) {
+            Sizes::One => mean(&self.corner(place, Sizes::One), of),
+            Sizes::All => self.point_colour(place.1, of),
+        }
+    }
+
+    fn point_colour(&mut self, at: Corner, of: &mut dyn FnMut(u16) -> Vec3) -> Option<Vec3> {
+        if let Some(colour) = self.point(at).colour {
+            return colour;
+        }
+        let colour = match self.hangs(at) {
+            Hangs::At(level) => mean(&self.corner((level, at), Sizes::All), of),
+            Hangs::On(cell, along) => {
+                let mut all = Some(Vec3::ZERO);
+                let sum = between(along, |i| {
+                    let own = self.point_colour(corner_at(cell, i), of);
+                    if own.is_none() {
+                        all = None;
+                    }
+                    own.unwrap_or_default()
+                });
+                all.map(|_| sum)
+            }
+        };
+        self.point(at).colour = Some(colour);
+        colour
+    }
+
+    fn point(&mut self, at: Corner) -> &mut Point {
+        self.points.entry(key((0, at), Sizes::All)).or_default()
+    }
+
+    /// The largest cells at a corner say where it goes.
+    fn hangs(&mut self, at: Corner) -> Hangs {
+        if let Some(hangs) = self.point(at).hangs {
+            return hangs;
+        }
+        let mut found = Hangs::At(FINEST);
+        'all: for level in (FINEST + 1..=TILE).rev() {
+            for i in 0..8 {
+                let beside: Corner = std::array::from_fn(|a| at[a] - (i >> a & 1));
+                let cell = (level, grid::corner(beside, level));
+                let is_solid = matches!(self.cell(cell, Sizes::All), Cell::Smooth(1.., _));
+                if !is_solid || !self.whole(cell) {
+                    continue;
+                }
+                let along: Corner = std::array::from_fn(|a| at[a] - cell.1[a]);
+                let wide = 1 << level;
+                found = match along.iter().all(|v| v % wide == 0) {
+                    true => Hangs::At(level),
+                    false => {
+                        let along = Vec3::from(along.map(|v| v as f32)) / wide as f32;
+                        Hangs::On(cell, along)
+                    }
+                };
+                break 'all;
+            }
+        }
+        self.point(at).hangs = Some(found);
+        found
+    }
+
+    /// Is all around a cell of one kind in cells as large as it is?
+    fn whole(&mut self, place: Place) -> bool {
+        if let Some(whole) = self.slot(place, Sizes::All).whole {
+            return whole;
+        }
+        let (level, at) = place;
+        let whole = (0..27).all(|i| {
+            let by = [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1];
+            let beside = std::array::from_fn(|a| at[a] + (by[a] << level));
+            self.cell((level, beside), Sizes::All) != Cell::Mixed
+        });
+        self.slot(place, Sizes::All).whole = Some(whole);
+        whole
+    }
+
+    fn look(&mut self, place: Place, sizes: Sizes) -> Vec3 {
+        if let Some(known) = self.slot(place, sizes).look {
             return known;
         }
-        let own = self.corner((level, at)).out.unwrap_or_default();
+        let own = self.corner(place, sizes).out.unwrap_or_default();
         let all = match own == Vec3::ZERO {
             true => own,
-            false => self.wide_look((level, at), own),
+            false => self.wide_look(place, sizes, own),
         };
-        self.slot((level, at)).look = Some(all);
+        self.slot(place, sizes).look = Some(all);
         all
     }
 
     /// From the four cells along each axis that are nearest to a corner.
-    fn wide_look(&mut self, (level, at): Place, own: Vec3) -> Vec3 {
+    fn wide_look(&mut self, (level, at): Place, sizes: Sizes, own: Vec3) -> Vec3 {
         const ALONG: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
         const ACROSS: [f32; 4] = [1.0, 3.0, 3.0, 1.0];
         let mut to = Vec3::ZERO;
         for i in 0..64 {
             let by = [i & 3, i >> 2 & 3, i >> 4];
-            let place =
-                |by: [usize; 3]| std::array::from_fn(|a| at[a] + ((by[a] as i32 - 2) << level));
-            let mut cell = self.cell((level, place(by)));
+            let place = |by: [usize; 3]| {
+                let at = std::array::from_fn(|a| at[a] + ((by[a] as i32 - 2) << level));
+                (level, at)
+            };
+            let mut cell = self.cell(place(by), sizes);
             // Ground goes on under what stands on it or beside it as it is before that.
-            if matches!(cell, Cell::Straight) {
-                cell = self.cell((level, place(by.map(|v| v.clamp(1, 2)))));
+            if matches!(cell, Cell::Straight | Cell::Mixed) {
+                cell = self.cell(place(by.map(|v| v.clamp(1, 2))), sizes);
             }
-            if !matches!(cell, Cell::Empty) {
+            if cell != Cell::Empty {
                 let [x, y, z] = by;
                 to.x += ALONG[x] * ACROSS[y] * ACROSS[z];
                 to.y += ACROSS[x] * ALONG[y] * ACROSS[z];
@@ -156,51 +360,47 @@ impl<'a> Bends<'a> {
         if all.dot(own) > 0.1 { all } else { own }
     }
 
-    /// The colour of a surface at a corner: that of all smooth blocks whose sides meet there. None
-    /// if they are of one colour, or if something else is there too.
-    pub fn colour(&mut self, place: Place, of: &mut dyn FnMut(u16) -> Vec3) -> Option<Vec3> {
-        let known = self.corner(place);
-        known.out?;
-        let mut all = known.seen.into_iter().filter(|n| *n != EMPTY).map(of);
-        let first = all.next()?;
-        let (mut sum, mut count, mut same) = (first, 1.0, true);
-        for one in all {
-            (sum, count, same) = (sum + one, count + 1.0, same && one == first);
+    fn slot(&mut self, place: Place, sizes: Sizes) -> &mut Slot {
+        let near = self
+            .near
+            .iter_mut()
+            .find(|(own, cells)| (*own, cells.level) == (sizes, place.0));
+        match near.and_then(|(_, cells)| cells.slot(place.1)) {
+            Some(slot) => slot,
+            None => self.known.entry(key(place, sizes)).or_default(),
         }
-        (!same).then(|| sum / count)
     }
 
-    fn cell(&mut self, place: Place) -> Cell {
-        let near = self.near.as_mut().and_then(|near| near.slot(place));
-        let new = || cell(self.state, self.blocks, place);
-        near.map_or_else(new, |slot| *slot.cell.get_or_insert_with(new))
+    fn cell(&mut self, place: Place, sizes: Sizes) -> Cell {
+        if let Some(cell) = self.slot(place, sizes).cell {
+            return cell;
+        }
+        let cell = match sizes {
+            Sizes::One => cell(self.state, self.blocks, place),
+            Sizes::All => fine_cell(self.state, self.blocks, place),
+        };
+        self.slot(place, sizes).cell = Some(cell);
+        cell
     }
 
-    fn corner(&mut self, place: Place) -> Known {
-        if let Some(known) = self.slot(place).corner {
+    fn corner(&mut self, place: Place, sizes: Sizes) -> Known {
+        if let Some(known) = self.slot(place, sizes).corner {
             return known;
         }
-        let known = self.new_corner(place);
-        self.slot(place).corner = Some(known);
+        let known = self.new_corner(place, sizes);
+        self.slot(place, sizes).corner = Some(known);
         known
     }
 
-    fn slot(&mut self, place: Place) -> &mut Slot {
-        match self.near.as_mut().and_then(|near| near.slot(place)) {
-            Some(slot) => slot,
-            None => self.known.entry(key(place)).or_default(),
-        }
-    }
-
-    fn new_corner(&mut self, (level, at): Place) -> Known {
+    fn new_corner(&mut self, (level, at): Place, sizes: Sizes) -> Known {
         let (mut to, mut count, mut round) = (Vec3::ZERO, 0, 1.0f32);
         let (mut full, mut smooth) = ([false; 8], [EMPTY; 8]);
         for i in 0..8 {
             let side = [0, 1, 2].map(|a| i >> a & 1);
             let beside: Corner = std::array::from_fn(|a| at[a] + ((side[a] - 1) << level));
-            match self.cell((level, beside)) {
+            match self.cell((level, beside), sizes) {
                 Cell::Empty => continue,
-                Cell::Straight => return Known::default(),
+                Cell::Straight | Cell::Mixed => return Known::default(),
                 Cell::Smooth(number, own) => {
                     full[i as usize] = true;
                     smooth[i as usize] = number;
@@ -211,13 +411,52 @@ impl<'a> Bends<'a> {
             count += 1;
         }
         let open = |i: usize| [1, 2, 4].iter().any(|by| !full[i ^ by]);
+        // Half of what is around it is ground where that is flat, and there it stays.
+        let by = to.normalize_or_zero() * (4 - count) as f32 / 4.0 * round;
+        // What is half or a quarter of the way between two of these is still in the steps that the
+        // renderer knows.
+        let steps = match sizes {
+            Sizes::One => 4.0,
+            Sizes::All => 4.0 / (1u32 << (level - FINEST)) as f32,
+        };
         Known {
-            // Half of what is around it is ground where that is flat, and there it stays.
-            by: to.normalize_or_zero() * (4 - count) as f32 / 4.0 * round,
+            by: (by * (1u32 << level) as f32 * steps).round() / steps,
             out: Some(-to),
             seen: std::array::from_fn(|i| if open(i) { smooth[i] } else { EMPTY }),
         }
     }
+}
+
+/// The colour that all together have.
+fn mean(known: &Known, of: &mut dyn FnMut(u16) -> Vec3) -> Option<Vec3> {
+    known.out?;
+    let mut all = known.seen.into_iter().filter(|n| *n != EMPTY).map(of);
+    let first = all.next()?;
+    let (mut sum, mut count, mut same) = (first, 1.0, true);
+    for one in all {
+        (sum, count, same) = (sum + one, count + 1.0, same && one == first);
+    }
+    Some(if same { first } else { sum / count })
+}
+
+/// What is at a place in a cell, from what is at its corners.
+fn between(along: Vec3, mut of: impl FnMut(usize) -> Vec3) -> Vec3 {
+    let mut sum = Vec3::ZERO;
+    for i in 0..8 {
+        let share: f32 = (0..3)
+            .map(|a| {
+                if i >> a & 1 == 1 {
+                    along[a]
+                } else {
+                    1.0 - along[a]
+                }
+            })
+            .product();
+        if share > 0.0 {
+            sum += of(i) * share;
+        }
+    }
+    sum
 }
 
 fn cell(state: &State, blocks: &Blocks, (level, at): Place) -> Cell {
@@ -229,9 +468,32 @@ fn cell(state: &State, blocks: &Blocks, (level, at): Place) -> Cell {
         // Ground goes on under water, and up to the trunk of a tree.
         Some(own) if own.waves => Cell::Empty,
         // What is of another size could not follow.
-        Some(own) if own.level != level => Cell::Straight,
+        Some(own) if own.level != level || own.fine => Cell::Straight,
         Some(own) if own.pillar => Cell::Smooth(EMPTY, 1.0),
         Some(own) if own.round > 0.0 => Cell::Smooth(number, own.round),
+        _ => Cell::Straight,
+    }
+}
+
+/// The same for what is `fine`. It counts how much is of one kind, not in which blocks.
+fn fine_cell(state: &State, blocks: &Blocks, (level, at): Place) -> Cell {
+    if at.iter().any(|v| !(-grid::FAR..grid::FAR).contains(v)) {
+        return Cell::Straight;
+    }
+    let is_open = |n: u16| matches!(n, EMPTY | AIR) || blocks.shown(n).is_some_and(|own| own.waves);
+    let Some(number) = state.grid.get(at, level) else {
+        return match state.grid.all(at, level, &is_open) {
+            true => Cell::Empty,
+            false if level <= FINEST => Cell::Straight,
+            false => Cell::Mixed,
+        };
+    };
+    if is_open(number) {
+        return Cell::Empty;
+    }
+    match blocks.shown(number) {
+        Some(own) if own.pillar => Cell::Smooth(EMPTY, 1.0),
+        Some(own) if own.round > 0.0 && own.fine => Cell::Smooth(number, own.round),
         _ => Cell::Straight,
     }
 }
@@ -246,7 +508,7 @@ pub(crate) fn corners((level, at): Place, moved: &Moved) -> [DVec3; 8] {
     let wide = f64::from(1u32 << level);
     std::array::from_fn(|i| {
         let corner = DVec3::from([0, 1, 2].map(|a| f64::from(i as u32 >> a & 1)));
-        DVec3::from(at.map(f64::from)) + (corner + moved[i].as_dvec3()) * wide
+        DVec3::from(at.map(f64::from)) + corner * wide + moved[i].as_dvec3()
     })
 }
 
@@ -364,8 +626,13 @@ pub(crate) fn meet(
             }
             let there = (a - start).dot(out) / goes;
             let at = start + way * there;
-            let within = |p: DVec3, q: DVec3| (q - p).cross(at - p).dot(out) >= -1e-9;
-            let is_first = first.is_none_or(|(t, _)| there < t);
+            // One along an edge meets both sides there, and comes in before it goes out.
+            let off = -1e-9 * out.length_squared();
+            let within = |p: DVec3, q: DVec3| (q - p).cross(at - p).dot(out) >= off;
+            let is_first = first.is_none_or(|(t, side)| match side.is_none() && goes < 0.0 {
+                true => there < t + 1e-9,
+                false => there < t - 1e-9,
+            });
             if there >= 0.0 && is_first && within(a, b) && within(b, c) && within(c, a) {
                 first = Some((there, (goes < 0.0).then_some(side)));
             }
@@ -419,5 +686,13 @@ mod tests {
             Some((0.0, None))
         );
         assert_eq!(meet(&straight, (middle + 40.0, DVec3::X * 100.0)), None);
+        // Through its edges it comes in from outside, wherever it goes.
+        for i in 0..100 {
+            let along = f64::from(i) / 100.0;
+            let edge = DVec3::new(32.0, 32.0, along * 32.0 - 32.0);
+            let way = DVec3::new(0.9, -0.3 - along, 0.3);
+            let (there, side) = meet(&straight, (edge - way * 7.0, way * 10.0)).unwrap();
+            assert!((there - 0.7).abs() < 1e-6 && side.is_some(), "{i}: {there}");
+        }
     }
 }

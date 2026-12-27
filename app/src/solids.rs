@@ -22,6 +22,7 @@ use crate::{
     grid::Corner,
     host::World,
     models::{Made, Models, VOXELS},
+    picture::TILE,
     place::Frame,
     tree::Id,
     value::Value,
@@ -472,6 +473,7 @@ pub(crate) fn blocks(
         let kind = (material.grip.to_bits(), material.weight.to_bits());
         kinds.insert(number, (level, kind, count > MOST_CUBES));
     }
+    let is_fine = |n: u16| ground && blocks.shown(n).is_some_and(|s| s.fine);
     let one_size = |(level, _, many): (u8, _, bool), size: u8| {
         if many {
             size.clamp(level, CHUNK)
@@ -483,7 +485,12 @@ pub(crate) fn blocks(
         let Some(&kind) = kinds.get(&number) else {
             return;
         };
-        let level = one_size(kind, size);
+        let level = match is_fine(number) {
+            // Smaller ones are no cubes.
+            true if size < TILE => return,
+            true => TILE,
+            false => one_size(kind, size),
+        };
         let cells = crate::grid::cells(low, size.max(level), level, wide);
         let cells = cells.map(|at| at.map(|v| v >> level));
         around.entry(level).or_default().extend(cells);
@@ -495,8 +502,33 @@ pub(crate) fn blocks(
         let Some(&kind) = kinds.get(&number) else {
             return;
         };
-        let level = one_size(kind, size);
         let (_, (grip, weight), _) = kind;
+        if is_fine(number) {
+            let level = size.min(TILE);
+            for low in crate::grid::cells(low, size, level, bounds) {
+                bends.cut((level, low), None, &mut |bends, (level, low)| {
+                    let moved = bends.of(number, (level, low));
+                    if moved.is_none() && level == TILE {
+                        let cubes = all.entry((level, grip, weight)).or_default();
+                        return cubes.push(low.map(|v| v >> level));
+                    }
+                    let corners = bends::corners((level, low), &moved.unwrap_or_default());
+                    for side in 0..6 {
+                        let mut beside = low;
+                        beside[side / 2] += if side % 2 == 1 { 1 } else { -1 } << level;
+                        let other = state.grid.get(beside, level).filter(|n| blocks.is_full(*n));
+                        if other.and_then(|n| blocks.shown(n)).is_some_and(|s| s.solid) {
+                            continue;
+                        }
+                        let points = bends::triangles(&corners, side).into_iter().flatten();
+                        let points = points.map(|p| p / VOXELS * at.scale);
+                        bent.entry(grip).or_default().extend(points);
+                    }
+                });
+            }
+            return;
+        }
+        let level = one_size(kind, size);
         let cubes = all.entry((level, grip, weight)).or_default();
         if size < level {
             // Its first corner stands for all of it.
