@@ -90,16 +90,19 @@ pub(super) struct Plain {
     pub all: Vec<[Vec3; 2]>,
 }
 
-/// The flat sides of a chunk, somewhere.
+/// The flat sides of the blocks of a node, by chunks in their order.
+pub(super) type Chunked = Vec<(Voxel, Rc<Vec<Plain>>)>;
+
+/// Those of a node, somewhere.
 pub(super) struct Far {
     pub of: Id,
-    /// From metres around the corner of the chunk to metres in the world.
+    /// From the metres of the node to those of the world.
     pub pose: DMat4,
-    pub plain: Rc<Vec<Plain>>,
+    /// The same one for as long as no block of the node changes.
+    pub chunks: Rc<Chunked>,
+    /// Chunks that are drawn in another way, as an eye is near.
+    pub near: Vec<Voxel>,
 }
-
-/// Those of all chunks of a node. It is the same one for as long as nothing of it changes.
-pub(super) type AllFar = Rc<Vec<Far>>;
 
 impl Plain {
     /// Of all sides of blocks in a chunk. What else is there is not flat.
@@ -133,7 +136,7 @@ impl Plain {
 }
 
 /// What throws the shadows of flat sides, by their size and slant.
-pub(super) type Shades = BTreeMap<(u8, Option<[i8; 3]>), Rc<Made>>;
+type Shades = BTreeMap<(u8, Option<[i8; 3]>), Rc<Made>>;
 
 /// What is seen of the blocks of each node.
 #[derive(Default)]
@@ -156,8 +159,8 @@ pub(super) struct Seen {
     /// The same, ready to be drawn, and which of a chunk are not in that.
     plain: BTreeMap<Voxel, (Rc<Vec<Plain>>, Vec<usize>)>,
     shades: Shades,
-    /// All of it from where the node was, and the chunks that have more. None if some has changed.
-    ready: Option<(DMat4, AllFar, Vec<Voxel>)>,
+    /// All of it, and the chunks that have more. None if some has changed.
+    ready: Option<(Rc<Chunked>, Vec<Voxel>)>,
     /// Chunks near an eye, with each side by itself.
     near: BTreeMap<Voxel, Vec<Wall>>,
     /// Chunks to look at again. Some stay here when there are too many sides.
@@ -249,7 +252,7 @@ impl Walls {
         at: DMat4,
         (now, seconds): (f64, f32),
         eyes: Option<&Near>,
-        (all, far): (&mut Vec<Thing>, Option<&mut Vec<AllFar>>),
+        (all, far): (&mut Vec<Thing>, Option<&mut Vec<Far>>),
     ) -> bool {
         let Some(field) = world.fields.get(&id) else {
             return false;
@@ -294,11 +297,7 @@ impl Walls {
             let mut eyes = eyes.eyes.iter();
             eyes.any(|(eye, far)| eye.distance(middle) < far + reach)
         };
-        let before = near.len();
         near.retain(|chunk, _| is_near(chunk));
-        if near.len() != before {
-            *ready = None;
-        }
         for chunk in chunks.keys().filter(|c| is_near(c)) {
             if near.contains_key(chunk) {
                 continue;
@@ -308,13 +307,12 @@ impl Walls {
                 break;
             }
             near.insert(*chunk, still(world, state, *chunk, looks));
-            *ready = None;
         }
         let mut walls: Vec<&Wall> = Vec::new();
         if let Some(far) = far {
-            if ready.as_ref().is_none_or(|(old, ..)| *old != at) {
+            let (flat, more) = ready.get_or_insert_with(|| {
                 let (mut flat, mut more) = (Vec::new(), Vec::new());
-                for (chunk, own) in chunks.iter().filter(|(c, _)| !near.contains_key(*c)) {
+                for (chunk, own) in chunks.iter() {
                     let new = || {
                         let rest = own.iter().enumerate().filter(|(_, w)| w.detail.is_none());
                         let rest = rest.map(|(i, _)| i).collect();
@@ -325,21 +323,20 @@ impl Walls {
                         more.push(*chunk);
                     }
                     if !plain.is_empty() {
-                        let corner = DVec3::from(chunk.map(f64::from)) / VOXELS;
-                        flat.push(Far {
-                            of: id,
-                            pose: at * DMat4::from_translation(corner),
-                            plain: plain.clone(),
-                        });
+                        flat.push((*chunk, plain.clone()));
                     }
                 }
-                *ready = Some((at, Rc::new(flat), more));
-            }
-            let (_, flat, more) = ready.as_ref().expect("it was just made");
+                (Rc::new(flat), more)
+            });
             if !flat.is_empty() {
-                far.push(flat.clone());
+                far.push(Far {
+                    of: id,
+                    pose: at,
+                    chunks: flat.clone(),
+                    near: near.keys().copied().collect(),
+                });
             }
-            for chunk in more {
+            for chunk in more.iter().filter(|c| !near.contains_key(*c)) {
                 walls.extend(plain[chunk].1.iter().map(|i| &chunks[chunk][*i]));
             }
             walls.extend(near.values().flatten());

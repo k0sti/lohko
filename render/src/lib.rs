@@ -16,6 +16,7 @@ pub mod light;
 pub mod mesh;
 pub mod models;
 pub mod patch;
+mod still;
 pub mod stored;
 pub mod stream;
 pub mod whole;

@@ -493,6 +493,9 @@ pub struct Renderer {
     /// What moves, drawn among the chunks, around a place.
     things: Things,
     things_around: DVec3,
+    still_around: DVec3,
+    /// Are those that stay drawn now?
+    shows_still: bool,
     /// Triangles that move, as the things.
     triangles_loose: (glow::VertexArray, glow::Buffer),
     loose_count: i32,
@@ -648,6 +651,8 @@ impl Renderer {
                 line_count: 0,
                 things,
                 things_around: DVec3::ZERO,
+                still_around: DVec3::ZERO,
+                shows_still: false,
                 triangles_loose,
                 loose_count: 0,
                 triangles_around: DVec3::ZERO,
@@ -784,6 +789,26 @@ impl Renderer {
         let planes = planes.as_ref().map_or(&[][..], |p| &p[..]);
         // SAFETY: the context is current.
         unsafe { self.things.see(&self.gl, things, planes) }
+    }
+
+    /// Draw these too from now on, which cost little while they stay as they are, however many they
+    /// are. They are gone after [`Self::set_things`]. `ends` says where each group of them ends, all
+    /// of which are shown.
+    pub fn set_still(&mut self, things: &[Loose], ends: &[usize], around: DVec3) {
+        (self.still_around, self.shows_still) = (around, true);
+        // SAFETY: the context is current.
+        unsafe { self.things.stay(&self.gl, things, ends) }
+    }
+
+    /// Hides a group of them, or shows it again.
+    pub fn show_group(&mut self, group: usize, shows: bool) {
+        // SAFETY: the context is current.
+        unsafe { self.things.show(&self.gl, group, shows) }
+    }
+
+    /// Leaves them out for a while, for a picture of something else.
+    pub fn show_still(&mut self, shows: bool) {
+        self.shows_still = shows;
     }
 
     /// The same for triangles, for what has no model or changes its form.
@@ -994,6 +1019,12 @@ impl Renderer {
         let things = (self.things_around - base).as_vec3();
         let loose = (self.triangles_around - base).as_vec3();
         let balls = self.things.balls().map(|(at, r)| (at + things, r));
+        let still = self.shows_still.then(|| self.things.still());
+        let still = still.filter(|s| !s.is_empty());
+        let still_around = (self.still_around - base).as_vec3();
+        let ends = still.map(|s| s.ends(matrix.row(3).truncate()));
+        let ends = ends.into_iter().flatten();
+        let balls = balls.chain(ends.map(|(at, r)| (at + still_around, r)));
         let (at, reach) = self.loose_ball;
         let triangles = (self.loose_count > 0).then_some((at + loose, reach));
         let depths = light::depths(matrix, balls.chain(triangles));
@@ -1008,6 +1039,9 @@ impl Renderer {
         unsafe {
             shadows.draw(gl, lit.rings.iter().chain(&lit.roof), target, |matrix| {
                 self.things.draw(gl, matrix, None, things, &lit);
+                if still.is_some() {
+                    self.things.draw_still(gl, matrix, None, still_around, &lit);
+                }
                 if self.loose_count > 0 {
                     self.casts.start(gl, matrix, None, &lit);
                     let [x, y, z] = loose.to_array();
@@ -1135,6 +1169,12 @@ impl Renderer {
             // SAFETY: the context is current.
             let space = (chunks.size, chunks.haze);
             drawn.triangles += unsafe { self.things.draw(gl, matrix, Some(space), around, lit) };
+        }
+        if self.shows_still && !self.things.still().is_empty() {
+            let around = (self.still_around - base).as_vec3();
+            let space = Some((chunks.size, chunks.haze));
+            // SAFETY: the context is current.
+            drawn.triangles += unsafe { self.things.draw_still(gl, matrix, space, around, lit) };
         }
         if self.loose_count > 0 {
             let [x, y, z] = (self.triangles_around - base).as_vec3().to_array();
