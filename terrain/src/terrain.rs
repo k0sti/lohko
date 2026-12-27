@@ -22,6 +22,7 @@ use crate::{
     materials::{
         BASALT, DIRT, GRASS, ICE, LAVA, LEAVES, PALETTE, REDROCK, SAND, SNOW, STONE, WATER,
     },
+    nature::{self, ROW, Relief, Sheet, Square, sample},
     plants::{
         self, Spot,
         cells::{Forest, Tree, Wood},
@@ -185,13 +186,6 @@ pub struct With<'a> {
     pub changes: Option<&'a dyn Changes>,
 }
 
-/// Samples from -2 to 34.
-const ROW: i32 = CHUNK_CELLS as i32 + 2 * MARGIN + 1;
-
-fn sample(i: i32, j: i32) -> usize {
-    ((j + MARGIN) * ROW + i + MARGIN) as usize
-}
-
 /// The square that stands for one beyond the margin: the last one before it.
 fn known(square: [i32; 2]) -> [i32; 2] {
     square.map(|v| v.clamp(-MARGIN, CHUNK_CELLS as i32 + MARGIN - 1))
@@ -208,39 +202,25 @@ impl Column {
     }
 
     fn with(terrain: &Terrain, lod: u8, [x, z]: [u32; 2], wet: bool) -> Self {
-        let step = cell_size(lod + CHUNK_LEVELS);
-        let origin = [x, z].map(|c| c as i32 * cell_size(lod));
-        let position = |i: i32, axis: usize| origin[axis] + (i - MARGIN) * step;
-        let spacing = step as f64 / METRE as f64;
-        let place = |n: i32| {
-            [(n % ROW, 0), (n / ROW, 1)].map(|(i, a)| position(i, a) as f64 / METRE as f64)
-        };
+        let square = Square { lod, at: [x, z] };
+        let (step, origin) = (square.step(), square.origin());
         // In steps over FINE, then back to finest cells over FINE.
         let least = if wet { SEA * FINE } else { 0 };
         let round = |steps: f64| ((steps * FINE as f64 + 0.5) as i32 * step).max(least);
-        let count = (ROW * ROW) as usize;
         let mut lowest = Vec::new();
-        let (heights, climates, profiles): (Vec<i32>, Vec<Climate>, _) =
-            if terrain.params().is_deep() {
-                let lines = in_parallel(count, |n| {
-                    let [x, z] = place(n as i32);
-                    terrain.profile(x, z, spacing)
-                });
+        let Sheet { relief, climates } = nature::alone(terrain, square);
+        let (heights, profiles): (Vec<i32>, _) = match relief {
+            Relief::Heights(heights) => {
+                let steps = heights.iter().map(|h| h * METRE as f64 / step as f64);
+                (steps.map(round).collect(), None)
+            }
+            Relief::Profiles(profiles) => {
                 let of = |h: Option<f64>| round(h.unwrap_or(0.0));
-                let heights = lines.iter().map(|l| of(l.0.surfaces().next())).collect();
-                lowest = lines.iter().map(|l| of(l.0.surfaces().last())).collect();
-                let (profiles, climates) = lines.into_iter().unzip();
-                (heights, climates, Some(profiles))
-            } else {
-                let (heights, climates) = (0..ROW * ROW)
-                    .map(|n| {
-                        let [x, z] = place(n);
-                        let (height, climate) = terrain.ground(x, z, spacing);
-                        (round(height * METRE as f64 / step as f64), climate)
-                    })
-                    .unzip();
-                (heights, climates, None)
-            };
+                let heights = profiles.iter().map(|p| of(p.surfaces().next()));
+                lowest = profiles.iter().map(|p| of(p.surfaces().last())).collect();
+                (heights.collect(), Some(profiles))
+            }
+        };
         let steepness = terrain.params().steepness(step as f64 / METRE as f64);
         let mut column = Self {
             step,
@@ -893,32 +873,6 @@ impl Column {
             _ => GRASS,
         }
     }
-}
-
-/// The results for 0 to `count`, on several threads where there are any.
-fn in_parallel<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = if cfg!(target_arch = "wasm32") {
-        1
-    } else {
-        // More would mostly wait for each other: a column takes a few milliseconds.
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
-    };
-    if threads == 1 {
-        return (0..count).map(make).collect();
-    }
-    let make = &make;
-    std::thread::scope(|scope| {
-        let parts: Vec<_> = (0..threads)
-            .map(|t| {
-                let range = count * t / threads..count * (t + 1) / threads;
-                scope.spawn(move || range.map(make).collect::<Vec<_>>())
-            })
-            .collect();
-        let parts = parts.into_iter().map(|p| p.join());
-        parts
-            .flat_map(|p| p.expect("making ground does not panic"))
-            .collect()
-    })
 }
 
 /// One of the 27 cells around a cell, which is number 13: x goes first, then z and y.

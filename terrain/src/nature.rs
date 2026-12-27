@@ -1,0 +1,227 @@
+//! Where land comes from: anything that can tell the ground under a square of the world,
+//! given the ground under the larger square that holds it.
+//!
+//! [`Terrain`] is the one there is. It works out each place from the seed, and has no use
+//! for the larger square. Something that learned to grow land would begin from it.
+
+use std::sync::Arc;
+
+use lohko_render::chunk::MARGIN;
+
+use crate::{
+    inlay::Inlay,
+    landscape::{Climate, Profile, Terrain},
+    params::Params,
+    terrain::{CHUNK_CELLS, CHUNK_LEVELS, METRE, cell_size},
+};
+
+/// Samples along a sheet: at the corners from -[`MARGIN`] to [`CHUNK_CELLS`] + [`MARGIN`].
+pub const ROW: i32 = CHUNK_CELLS as i32 + 2 * MARGIN + 1;
+
+/// Which sample is at a corner.
+pub fn sample(i: i32, j: i32) -> usize {
+    ((j + MARGIN) * ROW + i + MARGIN) as usize
+}
+
+/// A column of chunks, seen from above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Square {
+    pub lod: u8,
+    pub at: [u32; 2],
+}
+
+impl Square {
+    /// The one that holds it. None for the whole world.
+    pub fn parent(self) -> Option<Self> {
+        let lod = self.lod.checked_sub(1)?;
+        let at = self.at.map(|v| v / 2);
+        Some(Self { lod, at })
+    }
+
+    /// Where one of its corners is among those of its parent: at one, or halfway between two.
+    pub fn on_parent(self, corner: [i32; 2]) -> [f64; 2] {
+        let half = f64::from(CHUNK_CELLS) / 2.0;
+        [0, 1].map(|a| f64::from(self.at[a] % 2) * half + f64::from(corner[a]) / 2.0)
+    }
+
+    /// Between two corners, in finest cells.
+    pub fn step(self) -> i32 {
+        cell_size(self.lod + CHUNK_LEVELS)
+    }
+
+    /// Between two corners, in metres.
+    pub fn spacing(self) -> f64 {
+        f64::from(self.step()) / f64::from(METRE)
+    }
+
+    /// Where it begins, in finest cells.
+    pub fn origin(self) -> [i32; 2] {
+        self.at.map(|v| v as i32 * cell_size(self.lod))
+    }
+
+    /// Where a corner is, in metres. In the margin that may be outside the world.
+    pub fn place(self, corner: [i32; 2]) -> [f64; 2] {
+        let origin = self.origin();
+        [0, 1].map(|a| f64::from(origin[a] + corner[a] * self.step()) / f64::from(METRE))
+    }
+
+    /// Where the samples of its sheet are, in their order.
+    fn places(self) -> impl Fn(usize) -> [f64; 2] + Sync {
+        move |n| {
+            let n = n as i32;
+            self.place([n % ROW, n / ROW].map(|v| v - MARGIN))
+        }
+    }
+}
+
+pub enum Relief {
+    /// In metres from the bottom of the world.
+    Heights(Vec<f64>),
+    /// If ground may be over air. In steps as wide as the samples are apart.
+    Profiles(Vec<Profile>),
+}
+
+/// The land under a square, at [`ROW`] times [`ROW`] corners: see [`sample`].
+pub struct Sheet {
+    pub relief: Relief,
+    pub climates: Vec<Climate>,
+}
+
+pub trait Nature: Send + Sync {
+    fn params(&self) -> &Params;
+
+    /// The land under a square. Squares beside each other must agree where they overlap.
+    /// `parent` is None for the whole world, and always if [`Self::hears_parent`] is false.
+    fn sheet(&self, parent: Option<&Sheet>, square: Square) -> Sheet;
+
+    /// Does a square need its parent? If not, parents are not worked out for it.
+    fn hears_parent(&self) -> bool {
+        false
+    }
+
+    /// As [`Terrain::ground`].
+    fn ground(&self, x: f64, z: f64, step: f64) -> (f64, Climate);
+
+    /// As [`Terrain::profile`].
+    fn profile(&self, x: f64, z: f64, step: f64) -> (Profile, Climate);
+
+    fn inlay(&self) -> Option<&Arc<dyn Inlay>> {
+        None
+    }
+}
+
+impl Nature for Terrain {
+    fn params(&self) -> &Params {
+        self.params()
+    }
+
+    fn sheet(&self, _: Option<&Sheet>, square: Square) -> Sheet {
+        let (place, step) = (square.places(), square.spacing());
+        let count = (ROW * ROW) as usize;
+        if self.params().is_deep() {
+            let lines = in_parallel(count, |n| {
+                let [x, z] = place(n);
+                self.profile(x, z, step)
+            });
+            let (profiles, climates) = lines.into_iter().unzip();
+            return Sheet {
+                relief: Relief::Profiles(profiles),
+                climates,
+            };
+        }
+        let grounds = (0..count).map(|n| {
+            let [x, z] = place(n);
+            self.ground(x, z, step)
+        });
+        let (heights, climates) = grounds.unzip();
+        Sheet {
+            relief: Relief::Heights(heights),
+            climates,
+        }
+    }
+
+    fn ground(&self, x: f64, z: f64, step: f64) -> (f64, Climate) {
+        self.ground(x, z, step)
+    }
+
+    fn profile(&self, x: f64, z: f64, step: f64) -> (Profile, Climate) {
+        self.profile(x, z, step)
+    }
+
+    fn inlay(&self) -> Option<&Arc<dyn Inlay>> {
+        self.inlay.as_ref()
+    }
+}
+
+/// A sheet without keeping any, its parents first if they are heard.
+pub fn alone(nature: &dyn Nature, square: Square) -> Sheet {
+    let parent = square.parent().filter(|_| nature.hears_parent());
+    let parent = parent.map(|p| alone(nature, p));
+    nature.sheet(parent.as_ref(), square)
+}
+
+/// The results for 0 to `count`, on several threads where there are any.
+fn in_parallel<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        // More would mostly wait for each other: a column takes a few milliseconds.
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    };
+    if threads == 1 {
+        return (0..count).map(make).collect();
+    }
+    let make = &make;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..threads)
+            .map(|t| {
+                let range = count * t / threads..count * (t + 1) / threads;
+                scope.spawn(move || range.map(make).collect::<Vec<_>>())
+            })
+            .collect();
+        let parts = parts.into_iter().map(|p| p.join());
+        parts
+            .flat_map(|p| p.expect("making ground does not panic"))
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_are_where_the_parent_has_them() {
+        for at in [[6, 9], [7, 8]] {
+            let square = Square { lod: 12, at };
+            let parent = square.parent().unwrap();
+            let at = [3, 4];
+            assert_eq!(parent, Square { lod: 11, at });
+            for corner in [[0, 0], [-2, 34], [32, 16]] {
+                let on = square.on_parent(corner).map(|v| v as i32);
+                assert_eq!(square.place(corner), parent.place(on));
+            }
+            let inside = |v: &f64| (-2.0..=34.0).contains(v);
+            assert!(square.on_parent([-2, 34]).iter().all(inside));
+        }
+        let whole = Square { lod: 0, at: [0, 0] };
+        assert_eq!(whole.parent(), None);
+    }
+
+    #[test]
+    fn a_sheet_of_today_is_the_ground_at_its_corners() {
+        let terrain = Terrain::new(&Params::default());
+        let at = [65_700, 65_700];
+        let square = Square { lod: 17, at };
+        let sheet = alone(&terrain, square);
+        let Relief::Heights(heights) = &sheet.relief else {
+            panic!("there are no overhangs");
+        };
+        for corner in [[-2, -2], [0, 31], [34, 34]] {
+            let [x, z] = square.place(corner);
+            let (height, _) = terrain.ground(x, z, square.spacing());
+            let of = heights[sample(corner[0], corner[1])];
+            assert_eq!(of.to_bits(), height.to_bits());
+        }
+    }
+}

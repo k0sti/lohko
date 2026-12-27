@@ -6,6 +6,7 @@ pub mod grow;
 pub mod inlay;
 pub mod landscape;
 pub mod materials;
+pub mod nature;
 pub mod params;
 pub mod plants;
 pub mod terrain;
