@@ -208,7 +208,9 @@ impl Style {
             return Ok(());
         };
         match name {
-            "box.colour" | "text.colour" | "bar.colour" if self.colour(text).is_none() => {
+            "box.colour" | "text.colour" | "bar.colour" | "outline.colour"
+                if self.colour(text).is_none() =>
+            {
                 let names: Vec<&str> = self.colours.keys().map(String::as_str).collect();
                 Err(format!(
                     "`{name}` is #rrggbb, a category or one of {}, not `{text}`",

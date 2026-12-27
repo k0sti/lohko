@@ -65,8 +65,8 @@ look = [{ when = { open = true }, clip = "open", solid = false }]
 | `state.NAME` | The values that a state can have |
 | `look` | What a state looks like: material, model, power, clip, parts, round, pillar, ends or detail |
 | `solid` | Does it stop bodies |
-| `round` | 0 to 1: how smooth it is as ground. Where nothing is around it, its corners give way, for eyes, bodies and rays alike. Beside other blocks it stays straight. For blocks of one size, 8 to 32 voxels, with a material. |
-| `pillar` | `true` for a round trunk that stands in its cell, for eyes, bodies and rays. For the same blocks as `round`. |
+| `round` | 0 to 1: how smooth it is as ground. Where nothing is around it, its corners give way, for eyes, bodies and rays alike. Beside other blocks it stays straight. For blocks of 8 to 32 voxels with a material. If they come in several sizes, the largest is round, and what breaks off is square. |
+| `pillar` | `true` for a round trunk that stands in its cell, for eyes, bodies and rays. For blocks of one size, 8 to 32 voxels, with a material. |
 | `ends` | The material of the two ends of a pillar, which has rings as in a tree |
 | `tags` | Names for groups of blocks, used in rules as `#soil` |
 | `node` | The kind of node that it has while it stands, for a script, a sound or things inside |

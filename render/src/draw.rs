@@ -991,7 +991,7 @@ impl Renderer {
 
     /// In a part of the picture: its left and lower side, width and height.
     pub fn draw_at(&self, pass: &Pass, part: [i32; 4], alpha: f32) -> Drawn {
-        self.draw_to(None, pass, part, part, alpha)
+        self.draw_to(None, pass, part, part, Some(alpha))
     }
 
     /// The same, with a filter over it. Where filters don't work, without.
@@ -1036,7 +1036,7 @@ impl Renderer {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
             self.tells = true;
             self.styled = filter.style != Style::Plain;
-            let drawn = self.draw_to(Some(target), pass, all, all, 1.0);
+            let drawn = self.draw_to(Some(target), pass, all, all, Some(1.0));
             self.tells = false;
             if let Some(Ok(filters)) = &self.filters {
                 filters.draw(&self.gl, filter, &seen, part);
@@ -1055,7 +1055,7 @@ impl Renderer {
 
     /// Only what of the part is within `clip`, which is given in the same way.
     pub fn draw_within(&self, pass: &Pass, part: [i32; 4], clip: [i32; 4]) -> Drawn {
-        self.draw_to(None, pass, part, clip, 1.0)
+        self.draw_to(None, pass, part, clip, None)
     }
 
     fn draw_to(
@@ -1064,8 +1064,9 @@ impl Renderer {
         pass: &Pass,
         part: [i32; 4],
         clip: [i32; 4],
-        alpha: f32,
+        behind: Option<f32>,
     ) -> Drawn {
+        let alpha = behind.unwrap_or(1.0);
         let gl = &self.gl;
         let [left, low, width, height] = part;
         // SAFETY: counts match the uploaded buffers.
@@ -1101,7 +1102,9 @@ impl Renderer {
             gl.scissor(clip[0], clip[1], clip[2].max(0), clip[3].max(0));
             let [r, g, b] = lit.colour.to_array();
             gl.clear_color(r, g, b, alpha);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            // Without an alpha for it, what is there stays behind the picture.
+            let colour = behind.map_or(0, |_| glow::COLOR_BUFFER_BIT);
+            gl.clear(colour | glow::DEPTH_BUFFER_BIT);
             // The debug panel leaves it on.
             gl.disable(glow::BLEND);
             gl.enable(glow::DEPTH_TEST);
@@ -1447,7 +1450,7 @@ impl Renderer {
             self.gl
                 .bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
             let part = [0, 0, target.size.0, target.size.1];
-            let drawn = self.draw_to(Some(target.framebuffer), pass, part, part, 0.0);
+            let drawn = self.draw_to(Some(target.framebuffer), pass, part, part, Some(0.0));
             self.gl.read_pixels(
                 0,
                 0,

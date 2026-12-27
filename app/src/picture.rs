@@ -13,9 +13,10 @@ use lohko_render::{
     clouds::Flash,
     draw::{Chunks, Pass, Renderer},
     filter::Filter,
-    flat::{Corner, Flat, Pixels, Sheet},
+    flat::{Corner, Flat, Layer, Pixels, Sheet},
     light::Sky,
     models::{Bend, Library, Loose},
+    panel::Panel,
     stream::Stream,
 };
 use lohko_terrain::{
@@ -31,6 +32,7 @@ use crate::{
     editing::Gaze,
     host::World,
     models::{Detail, Made, VOXELS},
+    outlines,
     place::Frame,
     screen::Screen,
     tree::Id,
@@ -665,6 +667,24 @@ impl Picture {
             around.is_some() || self.land.is_some(),
             &at,
         );
+        let outlines = app.outlines();
+        if !outlines.is_empty() && self.gaze.is_none() {
+            let mut lines = Vec::new();
+            for eye in self.eyes.iter().filter(|e| e.node.is_some()) {
+                let [left, top, wide, high] = eye.part.map(|v| v as f32);
+                let sight = outlines::Sight {
+                    person: eye.person,
+                    at: eye.at(),
+                    view: eye.view,
+                    part: epaint::Rect::from_min_size(
+                        epaint::pos2(left * points[0], top * points[1]),
+                        epaint::vec2(wide * points[0], high * points[1]),
+                    ),
+                };
+                outlines.iter().for_each(|o| o.draw(&sight, &mut lines));
+            }
+            screen.under(lines);
+        }
         let drawn = screen.drawn(sharp);
         if self.flat.is_none() {
             self.flat = Flat::new(self.renderer.gl()).ok();
@@ -689,10 +709,17 @@ impl Picture {
         }
         let pictures = &app.package().style.pictures;
         self.missing.clear();
-        let mut sheets = Vec::new();
+        let mut layers = Vec::new();
         for part in &drawn.meshes {
-            let epaint::Primitive::Mesh(mesh) = &part.primitive else {
-                continue;
+            let mesh = match &part.primitive {
+                epaint::Primitive::Mesh(mesh) => mesh,
+                epaint::Primitive::Callback(own) => {
+                    if let Some(panel) = own.callback.downcast_ref::<Panel>() {
+                        let clip = pixels_of(part.clip_rect, size, sharp);
+                        layers.push(Layer::Panel(*panel, clip));
+                    }
+                    continue;
+                }
             };
             let picture = match mesh.texture_id {
                 epaint::TextureId::User(number) => number,
@@ -718,14 +745,14 @@ impl Picture {
                 };
                 flat.set(gl, picture, &pixels);
             }
-            sheets.push(Sheet {
+            layers.push(Layer::Sheet(Sheet {
                 picture,
                 clip: pixels_of(part.clip_rect, size, sharp),
                 corners: bytemuck::cast_slice::<epaint::Vertex, Corner>(&mesh.vertices),
                 indices: &mesh.indices,
-            });
+            }));
         }
-        flat.draw(gl, &sheets, size, sharp);
+        flat.draw(gl, &layers, size, sharp);
         self.renderer.show_still(false);
         let mut moves = false;
         for view in drawn.views {

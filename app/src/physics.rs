@@ -125,6 +125,8 @@ pub(crate) struct Hit {
     pub block: Option<String>,
     /// The middle of that block.
     pub middle: Option<[f64; 3]>,
+    /// How wide it is.
+    pub wide: Option<f64>,
 }
 
 /// Where it begins, which way it goes, and how far.
@@ -446,6 +448,7 @@ impl Sim {
                         face: face.map(f64::from),
                         block: None,
                         middle: None,
+                        wide: None,
                     });
                 }
             }
@@ -1368,6 +1371,7 @@ pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Optio
                 face: (b - a).normalize_or_zero().to_array(),
                 block: Some(world.blocks.named(number).0.to_owned()),
                 middle: Some(frame.put(middle)),
+                wide: Some(half * 2.0 / VOXELS * frame.scale),
             };
             return (Some(hit), steps);
         }

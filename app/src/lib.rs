@@ -25,6 +25,7 @@ mod input;
 mod land;
 mod lights;
 mod models;
+mod outlines;
 mod outside;
 mod package;
 mod paths;

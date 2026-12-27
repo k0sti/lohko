@@ -643,3 +643,67 @@ fn a_grid_has_cells_of_one_size() {
         );
     }
 }
+
+/// A sign says its words, a face follows a property, and what asks for all of the height gets what
+/// the others leave.
+#[test]
+fn a_window_has_a_head_with_signs_and_the_rest_below() {
+    let window = "
+[box]
+size = [400, 300]
+pad = 20
+gap = 10
+face = 'glass'
+[child.head]
+box.form = 'stack'
+box.size = [1, 30]
+[child.head.child.shut]
+box.at = 'right'
+box.size = [30, 30]
+box.face = 'raised'
+button.sends = 'choose'
+button.says = 'Close'
+picture.icon = 'close'
+[child.rest]
+box.size = [1, 1]
+bind.'box.face' = 'how'
+bind.'picture.icon' = 'sign'
+button.sends = 'choose'
+button.says = 'Rest'
+";
+    let script = "
+export on_start = |me, msg|
+  me.make 'window', {name: 'window'}
+export on_choose = |me, msg|
+  me.set 'sign', 'nothing of the kind'
+  me.set 'how', 'sunk'
+";
+    let nodes = "script.file = 'scripts/app.koto'\n[properties]\nhow = 'raised'\nsign = 'bag'\n";
+    let files = crate::helpers::changed(
+        "yard",
+        &[
+            ("nodes/app.toml", nodes),
+            ("screen/window.toml", window),
+            ("scripts/app.koto", script),
+        ],
+    );
+    let package = Package::load(files, vec![]).unwrap_or_else(|f| panic!("{f:?}"));
+    let app = App::start(package, 1).unwrap_or_else(|f| panic!("{f:?}"));
+    let mut menu = Menu::of(Session::alone(app));
+    let places = menu.session.screen().places();
+    let high = |words: &str| {
+        let found = places.iter().find(|(w, _)| w == words);
+        found.unwrap_or_else(|| panic!("{places:?}")).1
+    };
+    let (head, rest) = (high("Close"), high("Rest"));
+    // 300 without two edges, the head and the gap.
+    assert_eq!((head[3], rest[3]), (30.0, 220.0), "{places:?}");
+    let of_rest = |menu: &Menu, name: &str| menu.of_node(menu.find("rest"), name);
+    assert_eq!(of_rest(&menu, "box.face"), Some("raised".into()));
+    assert_eq!(of_rest(&menu, "picture.icon"), Some("bag".into()));
+    menu.click("Close", false);
+    menu.steps(2);
+    assert_eq!(of_rest(&menu, "box.face"), Some("sunk".into()));
+    assert_eq!(of_rest(&menu, "picture.icon"), None);
+    assert_eq!(menu.log(), Vec::<String>::new());
+}

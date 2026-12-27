@@ -358,6 +358,17 @@ static KNOWN: &[Property] = &[
     property("sky.aurora", Holds::Number(0.0, 1.0), || Some(0.into())),
     // Of rain and thunder.
     property("sky.volume", Holds::Number(0.0, 10.0), || Some(1.into())),
+    // The edges of a box around the node, in metres, drawn as thin lines over all else in the world.
+    plain("outline.size", Holds::Three),
+    plain("outline.colour", Holds::Text),
+    // In points.
+    property("outline.width", Holds::Number(0.25, 20.0), || {
+        Some(Value::Float(1.5))
+    }),
+    // Radius of its corners, as a share of its smallest side.
+    property("outline.round", Holds::Number(0.0, 0.5), || {
+        Some(Value::Float(0.1))
+    }),
     // The 2D tree. A place and a size are in points, which are pixels on a screen of old.
     property(
         "box.form",
@@ -373,6 +384,17 @@ static KNOWN: &[Property] = &[
     plain("box.size", Holds::Two),
     // As #rrggbb, or the name of one in the style.
     plain("box.colour", Holds::Text),
+    // Flat, or with depth: a pane of glass in a raised frame, a raised key, or a well.
+    property(
+        "box.face",
+        Holds::One(&["flat", "glass", "raised", "sunk"]),
+        || Some("flat".into()),
+    ),
+    // Radius of its corners.
+    property("box.round", Holds::Number(0.0, 200.0), || Some(4.into())),
+    // Of one with depth: how much of what is behind is seen, and how wide its frame or slope is.
+    plain("box.clear", Holds::Number(0.0, 1.0)),
+    plain("box.edge", Holds::Number(0.5, 60.0)),
     property("text.text", Holds::Text, || Some("".into())),
     property("text.size", Holds::Number(4.0, 400.0), || Some(16.into())),
     plain("text.colour", Holds::Text),
@@ -382,6 +404,8 @@ static KNOWN: &[Property] = &[
     plain("picture.file", Holds::Text),
     // A category of the style.
     plain("picture.badge", Holds::Text),
+    // A sign made of lines, in the colour of the text.
+    plain("picture.icon", Holds::One(&ICONS)),
     plain("view.model", Holds::Text),
     plain("view.material", Holds::Text),
     plain("view.accent", Holds::Text),
@@ -389,6 +413,8 @@ static KNOWN: &[Property] = &[
     plain("bar.colour", Holds::Text),
     property("button.ready", Holds::Flag, || Some(true.into())),
     plain("button.sends", Holds::Text),
+    // The words for one that shows only a sign, for those who hear the screen.
+    plain("button.says", Holds::Text),
     property("field.text", Holds::Text, || Some("".into())),
     plain("field.hint", Holds::Text),
     property("field.lines", Holds::Number(1.0, 100.0), || Some(1.into())),
@@ -402,6 +428,11 @@ static KNOWN: &[Property] = &[
     // In points, from the top.
     property("scroll.at", Holds::Number(0.0, FAR), || Some(0.into())),
     plain("follow.node", Holds::Other),
+];
+
+pub(crate) const ICONS: [&str; 16] = [
+    "back", "bag", "close", "copy", "cube", "door", "home", "info", "keys", "less", "more", "on",
+    "people", "person", "play", "settings",
 ];
 
 pub(crate) const PLACES: [&str; 9] = [
@@ -443,6 +474,18 @@ pub(crate) fn bare(name: &str) -> Option<(&'static str, Value)> {
         .iter()
         .filter(own)
         .find_map(|p| Some((p.name, p.first()?)))
+}
+
+/// The words that a property of the 2D tree is one of.
+pub(crate) fn words_of(name: &str) -> Option<&'static [&'static str]> {
+    match owner(name) {
+        Ok(Owner::Engine(Property {
+            holds: Holds::One(all),
+            name,
+            ..
+        })) if name.starts_with("box.") || name.starts_with("picture.") => Some(all),
+        _ => None,
+    }
 }
 
 /// Can text be put there by the engine?

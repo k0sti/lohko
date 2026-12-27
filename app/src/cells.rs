@@ -577,6 +577,47 @@ impl World {
         Ok(field.and_then(|f| f.state.at(&self.blocks, at)))
     }
 
+    /// How many cubic metres of each block are in a shape, and in how many blocks.
+    pub fn volumes(&self, id: Id, shape: Shape) -> Result<BTreeMap<u16, (f64, usize)>, String> {
+        if !self.tree.has(id) {
+            return Err("the node is gone".into());
+        }
+        let bounds = shape.bounds(0)?;
+        let mut all = BTreeMap::<u16, (f64, usize)>::new();
+        let Some(field) = self.fields.get(&id) else {
+            return Ok(all);
+        };
+        let mut count = 0.0;
+        field
+            .state
+            .blocks(&self.blocks, bounds, &mut |number, (level, at)| {
+                count += 1.0;
+                if count > MOST_CELLS || number == AIR {
+                    return;
+                }
+                let wide = f64::from(1 << level);
+                let much = match shape {
+                    Shape::Box(low, high) => (0..3)
+                        .map(|a| {
+                            let from = f64::from(at[a]);
+                            ((from + wide).min(high[a]) - from.max(low[a])).max(0.0)
+                        })
+                        .product(),
+                    // Those whose middle is in it.
+                    Shape::Ball(..) if shape.within(at, level, level) == Some(true) => wide.powi(3),
+                    Shape::Ball(..) => 0.0,
+                };
+                if much > 0.0 {
+                    let one = all.entry(number).or_default();
+                    *one = (one.0 + much / VOXELS.powi(3), one.1 + 1);
+                }
+            });
+        if count > MOST_CELLS {
+            return Err(TOO_MANY.into());
+        }
+        Ok(all)
+    }
+
     /// Puts one block, for a script. The states that it doesn't name stay as they are.
     pub fn put(
         &mut self,

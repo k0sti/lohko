@@ -38,7 +38,7 @@ red = { colour = '#e02020', clear = 0.8 }
 ";
 
 fn start(blocks: &str, script: &str) -> Result<App, Vec<Fault>> {
-    let nodes = "script.file = 'scripts/app.koto'\ncells.size = 1
+    let nodes = "script.file = 'scripts/app.koto'\ncells.size = 0.25
 [properties]
 met = []
 [child.ball]
@@ -156,12 +156,53 @@ fn things_go_over_smooth_ground_and_stop_at_walls() {
     assert!(smooth > 1.0 && wall < 0.0, "{smooth} {wall}");
 }
 
+/// A hill of whole blocks is smooth, and where a piece was broken off it is straight.
 #[test]
-fn only_whole_blocks_of_one_size_can_be_round() {
+fn pieces_of_round_ground_are_square() {
+    let blocks = BLOCKS.replacen("size = 32", "size = [8, 16, 32]", 1);
+    let script = "
+export on_start = |me, msg|
+  me.fill {box: (16, 4, 16), at: (0, -4, 0)}, 'ground'
+  me.fill {box: (8, 1, 16), at: (4, 0, 0)}, 'ground'
+
+export on_dig = |me, msg|
+  me.set 'had', me.blocks {box: (1, 1, 1), at: (0.5, 0, 0.5)}
+  me.dig {box: (0.5, 0.5, 0.5), at: (0.25, 0.5, 0.25), size: 16}
+  me.set 'has', me.blocks {box: (1, 1, 1), at: (0.5, 0, 0.5)}
+  me.set 'part', me.blocks {box: (0.5, 2, 1), at: (0.75, 0, 0.5)}
+  me.set 'air', me.blocks({ball: 1, at: (0, 9, 0)}).is_empty()
+
+export on_look = |me, msg|
+  met = space.ray msg.start, msg.along, 9
+  me.set 'met', [met.place, met.face, met.middle, met.wide]
+";
+    let mut app = start(&blocks, script).unwrap_or_else(|f| panic!("{f:?}"));
+    app.step();
+    let down = [0.0, -1.0, 0.0];
+    assert!(look(&mut app, [0.2, 3.0, 0.3], down)[0][1] < 0.8);
+    let root = app.tree().root().unwrap();
+    app.post(root, "dig", []);
+    app.step();
+    assert_eq!(app.take_log(), Vec::<String>::new());
+    let ground = |name: &str| match get(&app, "", name) {
+        Value::Map(map) => map["ground"].number().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(["had", "has", "part"].map(ground), [1.0, 0.875, 0.5]);
+    assert_eq!(get(&app, "", "air"), true.into());
+    // Down on what is left under the piece, and on the one beside it.
+    assert!(near(look(&mut app, [0.2, 3.0, 0.3], down)[0][1], 0.5));
+    let [at, _, middle] = look(&mut app, [0.7, 3.0, 0.3], down);
+    assert!(near(at[1], 1.0), "{at:?}");
+    assert_eq!(middle, [0.75, 0.75, 0.25]);
+}
+
+#[test]
+fn only_whole_blocks_can_be_round() {
     for wrong in [
         "size = 64\nmaterial = 'earth'",
         "size = 4\nmaterial = 'earth'",
-        "size = [16, 32]\nmaterial = 'earth'",
+        "size = [16, 32]\npillar = true\nmaterial = 'earth'",
         "size = 32\nshapes = ['full', 'slope']\nmaterial = 'earth'",
     ] {
         let blocks = format!("[a]\nround = 0.5\n{wrong}");

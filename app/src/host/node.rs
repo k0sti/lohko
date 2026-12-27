@@ -489,6 +489,27 @@ impl Node {
         Ok(all.into())
     }
 
+    /// How many cubic metres of each block are in a shape: `{stone: 0.5, soil: 0.5}`. Land that nobody
+    /// has touched isn't counted.
+    #[koto_method]
+    fn blocks(&self, args: &[KValue]) -> Koto<KValue> {
+        let shape = shape(args)?;
+        let world = self.world.borrow();
+        let found = world.volumes(self.id, shape)?;
+        let mut all = BTreeMap::<&str, f64>::new();
+        let mut count = 0;
+        for (number, (much, blocks)) in &found {
+            *all.entry(world.blocks.named(*number).0).or_default() += much;
+            count += blocks;
+        }
+        charge(count / CELLS_A_STEP)?;
+        let map = KMap::with_capacity(all.len());
+        for (id, much) in all {
+            map.insert(id, much);
+        }
+        Ok(map.into())
+    }
+
     /// The actor gets `changed` when it changes.
     #[koto_method]
     fn watch(&self, args: &[KValue]) -> Koto<KValue> {

@@ -38,6 +38,8 @@ bind."text.text" = "robot.note"
 | `camera.fov, camera.near, camera.far` | Degrees from top to bottom, and the metres that it sees |
 | `camera.fine, camera.voxels` | Metres up to which blocks have all details, 6 if left out, and up to which they have voxels, 64 if left out. Farther off they are flat, which is faster. For 60 degrees: one that sees less sees farther. |
 | `camera.style` | How the picture is drawn: `plain`, `cartoon` with few steps of light and lines around things, or `woodcut` with few inks and carved lines. `plain` if left out. |
+| `outline.size` | The edges of a box around the node, in metres along each axis, as thin lines over all else in the world, such as around what someone aims at. Those behind are faint. With `node.for` only one person sees it. |
+| `outline.colour, outline.width, outline.round` | Its colour, how wide the lines are in points, 1.5 if left out, and the radius of its corners as a share of the smallest side, 0.1 if left out |
 | `camera.corners` | How much darker corners and narrow places are, 0 to 1. 0 if left out. |
 | `camera.of, camera.part` | Whose it is. If left out, the `input.person` above it. And its part of the screen: left, top, width, height, each 0 to 1. If left out, people at one screen share it evenly. |
 | `camera.without` | The name of a node that this camera doesn't show, such as the body that it looks out of. It is looked for from the camera up. Others see it, and its shadow stays. |
@@ -56,9 +58,13 @@ bind."text.text" = "robot.note"
 | `box.columns` | Of a grid: how many are beside each other, all of the same width. 3 if left out. A share as `box.size` counts from a cell. |
 | `box.at` | Where in the room it has: `top-left`, `middle` and so on |
 | `box.size` | Width and height: 0 as needed, up to 1 a share, more is points |
+| `box.face` | `glass` is a clear pane in a raised frame, `raised` a key that goes down when pressed, and `sunk` a well. They show what is behind them. `flat` if left out. |
+| `box.round, box.edge, box.clear` | How round the corners are, how wide the frame or slope is, both in points, and 0 to 1: how much is seen through it |
 | `box.colour, text.colour, bar.colour` | #rrggbb, a category such as `power`, or a colour of the style such as `dark` |
 | `text.text, text.size` | — |
 | `picture.file, picture.badge` | A PNG in `screen/`, or the badge of a category |
+| `picture.icon` | A sign made of lines, in the colour of the text: `back`, `bag`, `close`, `copy`, `cube`, `door`, `home`, `info`, `keys`, `less`, `more`, `on`, `people`, `person`, `play`, `settings` |
+| `button.says` | Words for a button that shows only a sign, for those who hear the screen |
 | `view.model, view.material, view.accent` | A live model |
 | `bar.part` | 0 to 1 |
 | `button.sends, button.ready` | The message that choosing it sends: `add` calls `on_add`. And can it be chosen now? |

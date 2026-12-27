@@ -854,7 +854,12 @@ impl Blocks {
             formless |= !full && !made && shown.slant.is_none() && kind.levels.len() == 1;
             both |= shown.model.is_some() && (parts.is_some() || block.count_of_forms() > 1);
             let is_cube = shown.model.is_none() && parts.is_none() && kind.shapes.len() == 1;
-            let fits = ROUNDED.contains(&level) && kind.levels.len() == 1 && is_cube;
+            // What breaks off is square, so only whole ones can be round.
+            if level != kind.levels[0] {
+                shown.round = 0.0;
+            }
+            let fits =
+                ROUNDED.contains(&level) && is_cube && (kind.levels.len() == 1 || !shown.pillar);
             uneven |= (shown.round > 0.0 || shown.pillar) && !fits;
             // No corner goes farther along an axis than where one block is alone.
             let most = (shown.round * 0.45 * (1u32 << level) as f32).ceil() as i32;
@@ -889,8 +894,8 @@ impl Blocks {
             keys.odd(None, "`shapes` need `parts`, or the next smaller size too");
         }
         if uneven {
-            let text = "only blocks of one size, 8 to 32 voxels, can be `round` or a `pillar`, \
-                        and without a `model`, `parts` or `shapes`";
+            let text = "only blocks of 8 to 32 voxels can be `round`, or a `pillar` if they have \
+                        one size, and without a `model`, `parts` or `shapes`";
             keys.odd(None, text);
         }
         if stepped {

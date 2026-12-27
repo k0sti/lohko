@@ -300,6 +300,12 @@ impl Screen {
         self.letters(&package.style, sharp);
     }
 
+    /// Draws these under all else in the last layout.
+    pub(crate) fn under(&mut self, mut shapes: Vec<ClippedShape>) {
+        shapes.append(&mut self.flat.shapes);
+        self.flat.shapes = shapes;
+    }
+
     /// Triangles for the last layout.
     pub(crate) fn drawn(&mut self, sharp: f32) -> Drawn {
         let shapes = std::mem::take(&mut self.flat.shapes);

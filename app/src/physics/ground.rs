@@ -60,6 +60,7 @@ pub(crate) fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Opt
             face: (b - a).normalize_or_zero().to_array(),
             block: world.material_at(id, inside.to_array()).ok().flatten(),
             middle: None,
+            wide: None,
         }
     });
     (hit, world.asks(id, columns))

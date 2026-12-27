@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use glow::HasContext;
 
+use crate::panel::{Panel, Panels};
+
 const VERTEX: &str = "
 layout(location = 0) in vec2 at;
 layout(location = 1) in vec2 uv;
@@ -43,6 +45,13 @@ pub struct Sheet<'a> {
     pub indices: &'a [u32],
 }
 
+/// What is drawn, one after another.
+pub enum Layer<'a> {
+    Sheet(Sheet<'a>),
+    /// And what can be seen of it, as of a sheet.
+    Panel(Panel, [i32; 4]),
+}
+
 /// Pixels as red, green, blue and alpha, rows from the top.
 pub struct Pixels<'a> {
     pub size: [usize; 2],
@@ -57,16 +66,22 @@ pub struct Flat {
     array: glow::VertexArray,
     corners: glow::Buffer,
     pictures: HashMap<u64, glow::Texture>,
+    /// Made when the first is to be drawn. Without them, boxes are flat.
+    panels: Option<Result<Panels, String>>,
+}
+
+fn header(gl: &glow::Context) -> &'static str {
+    if gl.version().is_embedded {
+        "#version 300 es\nprecision highp float;\n"
+    } else {
+        "#version 330 core\n"
+    }
 }
 
 impl Flat {
     /// The context must be current, now and in every later call.
     pub fn new(gl: &glow::Context) -> Result<Self, String> {
-        let header = if gl.version().is_embedded {
-            "#version 300 es\nprecision highp float;\n"
-        } else {
-            "#version 330 core\n"
-        };
+        let header = header(gl);
         // SAFETY: plain GL calls on a current context. The attributes are those of `Corner`.
         unsafe {
             let program = gl.create_program()?;
@@ -104,6 +119,7 @@ impl Flat {
                 array,
                 corners,
                 pictures: HashMap::new(),
+                panels: None,
             })
         }
     }
@@ -172,7 +188,16 @@ impl Flat {
     }
 
     /// Over what is there, on a screen of `size` pixels with `sharp` of them in a point.
-    pub fn draw(&self, gl: &glow::Context, sheets: &[Sheet], size: (i32, i32), sharp: f32) {
+    pub fn draw(&mut self, gl: &glow::Context, all: &[Layer], size: (i32, i32), sharp: f32) {
+        let glass = all.iter().any(|l| matches!(l, Layer::Panel(..)));
+        let glass = glass.then(|| {
+            let made = || Panels::new(gl, header(gl));
+            self.panels.get_or_insert_with(made).as_ref().ok()
+        });
+        let glass = glass.flatten();
+        if let Some(panels) = glass {
+            panels.look(gl, size);
+        }
         // SAFETY: the slices outlive the calls, which copy them, and indices stay within them.
         unsafe {
             gl.viewport(0, 0, size.0, size.1);
@@ -181,13 +206,31 @@ impl Flat {
             gl.enable(glow::SCISSOR_TEST);
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-            gl.use_program(Some(self.program));
             let room = (size.0 as f32 / sharp, size.1 as f32 / sharp);
-            gl.uniform_2_f32(self.room.as_ref(), room.0, room.1);
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_vertex_array(Some(self.array));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.corners));
-            for sheet in sheets {
+            let mut ready = false;
+            for layer in all {
+                let sheet = match layer {
+                    Layer::Sheet(sheet) => sheet,
+                    Layer::Panel(panel, [left, top, width, height]) => {
+                        if let Some(panels) = glass
+                            && *width > 0
+                            && *height > 0
+                        {
+                            gl.scissor(*left, size.1 - top - height, *width, *height);
+                            panels.draw(gl, panel, room, sharp);
+                            ready = false;
+                        }
+                        continue;
+                    }
+                };
+                if !ready {
+                    gl.use_program(Some(self.program));
+                    gl.uniform_2_f32(self.room.as_ref(), room.0, room.1);
+                    gl.bind_vertex_array(Some(self.array));
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.corners));
+                    ready = true;
+                }
                 let Some(texture) = self.pictures.get(&sheet.picture) else {
                     continue;
                 };

@@ -3,10 +3,12 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use epaint::{
-    ClippedShape, Color32, CornerRadius, FontFamily, FontId, FontsView, Galley, Pos2, Rect, Shape,
-    Stroke, StrokeKind, TextureId, Vec2,
+    ClippedShape, Color32, CornerRadius, FontFamily, FontId, FontsView, Galley, PaintCallback,
+    Pos2, Rect, Shape, Stroke, StrokeKind, TextureId, Vec2,
     text::{LayoutJob, TextFormat, TextWrapping, cursor::CCursor},
 };
+
+use lohko_render::panel::{Face, Panel};
 
 use crate::{
     acts::{has, is_flat, value},
@@ -21,7 +23,6 @@ use crate::{
 
 /// Between the edge of the screen and what is on it.
 pub(crate) const MARGIN: f32 = 16.0;
-const ROUND: u8 = 4;
 /// Where text is in a field, from its edge.
 pub(crate) const INSIDE: Vec2 = Vec2::new(10.0, 8.0);
 /// How wide something is that takes all room, if there is no end to the room.
@@ -150,6 +151,7 @@ enum Leaf {
     Bar(f32, Color32),
     Picture(TextureId, [f32; 2]),
     Badge(String, Color32),
+    Icon(String, Color32),
     View(Look),
 }
 
@@ -326,11 +328,14 @@ impl<'f> Layout<'_, 'f> {
         if let Some((form, colour)) = badge.and_then(|name| self.style.badge(name)) {
             all.push(Leaf::Badge(form.to_owned(), ink(colour)));
         }
+        let ready = tree.get(id, "button.ready") != Some(&Value::Flag(false));
+        let colour = self.colour(id, "text.colour", if ready { "shell" } else { "metal" });
+        if let Some(icon) = some("picture.icon") {
+            all.push(Leaf::Icon(icon.to_owned(), colour));
+        }
         if let Some(text) = self.text(id, "text.text").filter(|t| !t.is_empty()) {
             let text = text.to_owned();
             let font = self.font(id);
-            let ready = tree.get(id, "button.ready") != Some(&Value::Flag(false));
-            let colour = self.colour(id, "text.colour", if ready { "shell" } else { "metal" });
             all.push(Leaf::Text(self.write(&text, font, colour, wide)));
         }
         if has(tree, id, "bar") {
@@ -348,7 +353,7 @@ impl<'f> Layout<'_, 'f> {
                 let part = (room.x / w).min(1.0);
                 Vec2::new(w * part, h * part)
             }
-            Leaf::Badge(..) => Vec2::splat(18.0),
+            Leaf::Badge(..) | Leaf::Icon(..) => Vec2::splat(18.0),
             Leaf::View(_) => Vec2::splat(room.x.min(96.0)),
         }
     }
@@ -505,15 +510,19 @@ impl<'f> Layout<'_, 'f> {
         let colour = self
             .text(id, "box.colour")
             .and_then(|t| self.style.colour(t));
-        let colour = colour.or_else(|| button.then(|| self.style.colour("frame")).flatten());
+        let face = self.face(id);
+        let own_colour = match face {
+            _ if button => Some("frame"),
+            Some(_) => Some("dark"),
+            None => None,
+        };
+        let colour = colour.or_else(|| own_colour.and_then(|name| self.style.colour(name)));
         if let Some(mut colour) = colour {
-            if button && ready && (self.seen.under == Some(id) || self.seen.pressed == Some(id)) {
+            let pressed = button && ready && self.seen.pressed == Some(id);
+            let under = button && ready && self.seen.under == Some(id);
+            if face.is_none() && (under || pressed) {
                 // A little lighter, or darker while it is held.
-                let light = if self.seen.pressed == Some(id) {
-                    0
-                } else {
-                    255
-                };
+                let light = if pressed { 0 } else { 255 };
                 colour = colour.map(|c| ((u32::from(c) * 6 + light) / 7) as u8);
             }
             back = colour;
@@ -522,7 +531,18 @@ impl<'f> Layout<'_, 'f> {
             let views = &mut self.out.views;
             views.retain(|v| !cover.contains_rect(v.rect.intersect(v.clip)));
             self.out.covers.push(cover);
-            self.draw(clip, Shape::rect_filled(rect, ROUND, ink(colour)));
+            match face {
+                _ if has(tree, id, "field") => {}
+                Some(face) => {
+                    let face = if pressed { Face::Sunk } else { face };
+                    let light = if under && !pressed { 0.08 } else { 0.0 };
+                    self.panel(id, rect, clip, (face, colour, light));
+                }
+                None => {
+                    let round = self.round(id);
+                    self.draw(clip, Shape::rect_filled(rect, round, ink(colour)));
+                }
+            }
         }
         if has(tree, id, "field") {
             self.field(id, rect, clip, only);
@@ -581,18 +601,53 @@ impl<'f> Layout<'_, 'f> {
         }
         if self.seen.rings.contains(&id) {
             let on = self.colour(id, "", "on");
-            let ring = Shape::rect_stroke(
-                rect,
-                CornerRadius::same(ROUND),
-                Stroke::new(2.0f32, on),
-                StrokeKind::Outside,
-            );
+            let round = self.round(id);
+            let ring =
+                Shape::rect_stroke(rect, round, Stroke::new(2.0f32, on), StrokeKind::Outside);
             self.draw(clip.expand(2.0), ring);
         }
     }
 
+    fn round(&self, id: Id) -> CornerRadius {
+        let round = value(&self.world.tree, id, "box.round").and_then(|v| v.number());
+        CornerRadius::same(round.unwrap_or(4.0).clamp(0.0, 200.0) as u8)
+    }
+
+    /// What depth a box has, if any.
+    fn face(&self, id: Id) -> Option<Face> {
+        match self.text(id, "box.face")? {
+            "glass" => Some(Face::Glass),
+            "raised" => Some(Face::Raised),
+            "sunk" => Some(Face::Sunk),
+            _ => None,
+        }
+    }
+
+    fn panel(&mut self, id: Id, rect: Rect, clip: Rect, (face, tint, light): (Face, [u8; 3], f32)) {
+        let own = |name| self.world.tree.get(id, name).and_then(Value::number);
+        let (edge, clear) = match face {
+            Face::Glass => (9.0, 0.5),
+            Face::Raised => (4.0, 0.5),
+            Face::Sunk => (3.0, 0.5),
+        };
+        let panel = Panel {
+            rect: [rect.min.x, rect.min.y, rect.width(), rect.height()],
+            face,
+            tint,
+            round: f32::from(self.round(id).nw),
+            edge: own("box.edge").map_or(edge, |v| v as f32),
+            clear: own("box.clear").map_or(clear, |v| v as f32),
+            light,
+        };
+        let callback = Arc::new(panel);
+        self.draw(clip, Shape::Callback(PaintCallback { rect, callback }));
+    }
+
     /// All text in it, for those who can't see it.
     fn words(&self, id: Id, deep: usize) -> String {
+        if let Some(says) = self.text(id, "button.says") {
+            return says.to_owned();
+        }
         let mut all = self.text(id, "text.text").unwrap_or_default().to_owned();
         for down in self.world.tree.down(id) {
             if deep < DEEPEST && self.shown(*down) {
@@ -632,10 +687,17 @@ impl<'f> Layout<'_, 'f> {
         match own.form {
             Form::Column => {
                 let more = inner.height() - sum.y - gaps;
-                let scrolls = which(self, "scroll");
+                let mut gives = which(self, "scroll");
+                if gives.is_empty() {
+                    // Or what asked for a share of the height, which the others have some of.
+                    let tree = &self.world.tree;
+                    let high = |d| tree.get(d, "box.size").and_then(components::two);
+                    let shares = |d: Id| high(d).is_some_and(|[_, h]| h > 0.0 && h <= 1.0);
+                    gives = (0..sizes.len()).filter(|i| shares(own.down[*i])).collect();
+                }
                 if more < 0.0 {
-                    for i in &scrolls {
-                        sizes[*i].y = (sizes[*i].y + more / scrolls.len() as f32).max(40.0);
+                    for i in &gives {
+                        sizes[*i].y = (sizes[*i].y + more / gives.len() as f32).max(40.0);
                     }
                 }
             }
@@ -750,6 +812,11 @@ impl<'f> Layout<'_, 'f> {
                 self.draw(clip, Shape::image(texture, rect, whole, Color32::WHITE));
             }
             Leaf::Badge(form, colour) => self.draw(clip, badge(&form, rect, colour)),
+            Leaf::Icon(name, colour) => {
+                for shape in icon(&name, rect, colour) {
+                    self.draw(clip, shape);
+                }
+            }
             Leaf::View(look) => {
                 let power = self.world.tree.get(id, "model.power");
                 let power = power.and_then(Value::number).unwrap_or(1.0) as f32;
@@ -775,12 +842,17 @@ impl<'f> Layout<'_, 'f> {
         let font = self.font(id);
         let shell = self.colour(id, "text.colour", "shell");
         let grey = self.colour(id, "", "metal");
-        self.draw(
-            clip,
-            Shape::rect_filled(rect, ROUND, self.colour(id, "", "dark")),
-        );
-        let edge = Shape::rect_stroke(rect, ROUND, Stroke::new(1.0f32, grey), StrokeKind::Inside);
-        self.draw(clip, edge);
+        if let Some(face) = self.face(id) {
+            let own = self.text(id, "box.colour").unwrap_or("dark");
+            let tint = self.style.colour(own).unwrap_or_default();
+            self.panel(id, rect, clip, (face, tint, 0.0));
+        } else {
+            let (round, dark) = (self.round(id), self.colour(id, "", "dark"));
+            self.draw(clip, Shape::rect_filled(rect, round, dark));
+            let line = Stroke::new(1.0f32, grey);
+            let edge = Shape::rect_stroke(rect, round, line, StrokeKind::Inside);
+            self.draw(clip, edge);
+        }
         let inner = rect.shrink2(INSIDE);
         let inside = clip.intersect(rect.shrink2(INSIDE / 2.0));
         let wide = if many { inner.width() } else { f32::INFINITY };
@@ -909,4 +981,102 @@ fn badge(form: &str, rect: Rect, colour: Color32) -> Shape {
         ]),
     };
     Shape::convex_polygon(points, colour, Stroke::NONE)
+}
+
+/// Signs made of lines. Their names are in `components::ICONS`.
+fn icon(name: &str, rect: Rect, colour: Color32) -> Vec<Shape> {
+    let reach = rect.size().min_elem() / 2.0;
+    let at = |[x, y]: [f32; 2]| rect.center() + Vec2::new(x, y) * reach;
+    let pen = Stroke::new((reach * 0.2).max(1.2), colour);
+    let line = |all: &[[f32; 2]]| {
+        let all: Vec<Pos2> = all.iter().map(|p| at(*p)).collect();
+        // Round where lines end.
+        let ends = [all[0], all[all.len() - 1]];
+        let dots = ends.map(|p| Shape::circle_filled(p, pen.width / 2.0, colour));
+        Shape::Vec([vec![Shape::line(all, pen)], dots.into()].concat())
+    };
+    let closed = |all: &[[f32; 2]]| Shape::closed_line(all.iter().map(|p| at(*p)).collect(), pen);
+    let ring = |middle, r: f32| Shape::circle_stroke(at(middle), r * reach, pen);
+    let dot = |middle, r: f32| Shape::circle_filled(at(middle), r * reach, colour);
+    // Shoulders under a head.
+    let bust = |x: f32, y: f32, wide: f32| {
+        let point = |i: i32| {
+            let a = std::f32::consts::PI * i as f32 / 10.0;
+            [x - a.cos() * wide, y - a.sin() * wide]
+        };
+        line(&(0..=10).map(point).collect::<Vec<_>>())
+    };
+    match name {
+        "back" => vec![line(&[[0.3, -0.65], [-0.35, 0.0], [0.3, 0.65]])],
+        "on" => vec![line(&[[-0.3, -0.65], [0.35, 0.0], [-0.3, 0.65]])],
+        "close" => vec![
+            line(&[[-0.55, -0.55], [0.55, 0.55]]),
+            line(&[[0.55, -0.55], [-0.55, 0.55]]),
+        ],
+        "less" => vec![line(&[[-0.6, 0.0], [0.6, 0.0]])],
+        "more" => vec![
+            line(&[[-0.6, 0.0], [0.6, 0.0]]),
+            line(&[[0.0, -0.6], [0.0, 0.6]]),
+        ],
+        "play" => vec![closed(&[[-0.4, -0.65], [0.65, 0.0], [-0.4, 0.65]])],
+        "home" => vec![
+            line(&[[-0.8, 0.0], [0.0, -0.7], [0.8, 0.0]]),
+            line(&[[-0.55, -0.1], [-0.55, 0.7], [0.55, 0.7], [0.55, -0.1]]),
+        ],
+        "door" => vec![
+            line(&[[0.1, -0.7], [-0.7, -0.7], [-0.7, 0.7], [0.1, 0.7]]),
+            line(&[[-0.2, 0.0], [0.8, 0.0]]),
+            line(&[[0.45, -0.35], [0.8, 0.0], [0.45, 0.35]]),
+        ],
+        "copy" => vec![
+            closed(&[[-0.25, -0.25], [0.7, -0.25], [0.7, 0.7], [-0.25, 0.7]]),
+            line(&[
+                [-0.6, 0.3],
+                [-0.7, 0.3],
+                [-0.7, -0.7],
+                [0.3, -0.7],
+                [0.3, -0.6],
+            ]),
+        ],
+        "info" => vec![
+            ring([0.0, 0.0], 0.8),
+            line(&[[0.0, -0.05], [0.0, 0.42]]),
+            dot([0.0, -0.4], 0.13),
+        ],
+        "keys" => vec![
+            closed(&[[-0.85, -0.5], [0.85, -0.5], [0.85, 0.5], [-0.85, 0.5]]),
+            dot([-0.45, -0.12], 0.1),
+            dot([0.0, -0.12], 0.1),
+            dot([0.45, -0.12], 0.1),
+            line(&[[-0.35, 0.22], [0.35, 0.22]]),
+        ],
+        "cube" => vec![
+            closed(&[
+                [0.0, -0.8],
+                [0.7, -0.4],
+                [0.7, 0.4],
+                [0.0, 0.8],
+                [-0.7, 0.4],
+                [-0.7, -0.4],
+            ]),
+            line(&[[-0.7, -0.4], [0.0, 0.0], [0.7, -0.4]]),
+            line(&[[0.0, 0.0], [0.0, 0.8]]),
+        ],
+        "bag" => vec![
+            closed(&[[-0.65, -0.25], [0.65, -0.25], [0.75, 0.75], [-0.75, 0.75]]),
+            line(&[[-0.32, -0.25], [-0.25, -0.7], [0.25, -0.7], [0.32, -0.25]]),
+        ],
+        "person" => vec![ring([0.0, -0.4], 0.35), bust(0.0, 0.8, 0.65)],
+        "people" => vec![
+            ring([-0.3, -0.35], 0.3),
+            bust(-0.3, 0.7, 0.55),
+            line(&[[0.25, -0.62], [0.5, -0.5], [0.52, -0.2], [0.3, -0.05]]),
+            line(&[[0.5, 0.2], [0.78, 0.42], [0.85, 0.7]]),
+        ],
+        // Three sliders.
+        _ => [(-0.5, 0.3), (0.0, -0.3), (0.5, 0.15)]
+            .into_iter()
+            .flat_map(|(y, x)| [line(&[[-0.75, y], [0.75, y]]), dot([x, y], 0.2)])
+            .collect(),
+    }
 }

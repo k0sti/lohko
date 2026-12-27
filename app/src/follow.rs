@@ -255,7 +255,12 @@ pub(crate) fn can_follow(name: &str, bind: bool) -> Result<(), String> {
         Owner::Engine(p) if p.who != Who::Anyone => {
             Err(format!("`{name}` can't change while the app runs"))
         }
-        Owner::Engine(p) if p.fit(0.0).is_none() && !(bind && components::holds_text(p.name)) => {
+        Owner::Engine(p)
+            if p.fit(0.0).is_none()
+                && !(bind
+                    && (components::holds_text(p.name)
+                        || components::words_of(p.name).is_some())) =>
+        {
             Err(format!("`{name}` is not a number, and can't follow one"))
         }
         Owner::Engine(_) => Ok(()),
@@ -413,6 +418,11 @@ impl Sums {
                     if components::holds_text(name) {
                         let text = sum.text(&world.tree, id);
                         keep(world, id, name, Some(Value::Text(text)));
+                    } else if let Some(words) = components::words_of(name) {
+                        // Any other word is as none.
+                        let text = sum.text(&world.tree, id);
+                        let known = words.contains(&text.as_str());
+                        world.tree.set(id, name, known.then_some(Value::Text(text)));
                     } else {
                         let number = sum.of(&world.tree, id);
                         put(world, id, name, number);

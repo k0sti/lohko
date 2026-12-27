@@ -15,6 +15,7 @@ pub mod flat;
 pub mod light;
 pub mod mesh;
 pub mod models;
+pub mod panel;
 pub mod patch;
 mod still;
 pub mod stored;

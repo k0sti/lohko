@@ -65,7 +65,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - Blocks with `round`, 0 to 1, are smooth ground: where nothing is around them, their corners go
   towards what is there, for eyes, bodies and rays alike. Beside any other block they stay straight.
   `app/src/bends.rs` works out the corners. A state with another `round` keeps what people build
-  square: `look = [{ when = { laid = true }, round = 0 }]`.
+  square: `look = [{ when = { laid = true }, round = 0 }]`. Of a kind with several sizes the largest
+  is round, and the pieces that break off it are square.
 - A block with `pillar = true` is a round trunk that stands in its cell, for eyes, bodies and rays,
   and `ends` is the material of its two ends, with rings as those of a tree. A material with
   `clear`, 0 to 1, lets one see through its blocks and voxels, tinted by its colour: glass, ice and
@@ -136,6 +137,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   and the fields for gamepad, keys, mouse and touch, and `app/src/acts.rs` makes messages of what
   people do. `screen/style.json` changes the colours, and names the app's own
   fonts (`"fonts": {"text": "letters.ttf"}`), which `text.font` picks. An app without models is only this.
+  A box with `box.face` has depth: `glass`, `raised` or `sunk`. `render/src/panel.rs` draws those from
+  a copy of what is behind them. `picture.icon` is a sign made of lines, and `outline.size` a thin box
+  around a node of the world, over all else (`app/src/outlines.rs`).
 - A node with `camera` is what someone sees the world through, `input.person` or `camera.of` says
   who. People at one screen share it, or `camera.part` puts a view anywhere on it, also over one for all. `camera.fine` and `camera.voxels` say up to how many metres
   blocks have all details and voxels. `app/src/cameras.rs` picks them, and `space.ray` and
