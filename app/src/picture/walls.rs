@@ -1,13 +1,13 @@
 //! What is seen of blocks: their sides, put together where nobody is near, and their models.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     hash::{BuildHasherDefault, Hasher},
     rc::Rc,
 };
 
-use glam::{DMat4, DVec3};
+use glam::{DMat4, DVec3, Vec3};
 use lohko_catalogue::mix;
 use lohko_models::detail::Finest;
 
@@ -78,6 +78,66 @@ pub(super) struct Wall {
     side: Option<(Place, u16, Option<u8>)>,
 }
 
+/// Flat sides of a chunk that are the same but for their places. Most of what is seen of a large
+/// world is this, and it stays the same from picture to picture.
+pub(super) struct Plain {
+    pub made: Rc<Made>,
+    pub piece: usize,
+    pub casts: Rc<Made>,
+    /// Where they are among the models of a picture, and the number of that picture.
+    pub known: Cell<(u64, [usize; 2])>,
+    /// Metres from the corner of the chunk, and sizes.
+    pub all: Vec<[Vec3; 2]>,
+}
+
+/// The flat sides of the blocks of a node, by chunks in their order.
+pub(super) type Chunked = Vec<(Voxel, Rc<Vec<Plain>>)>;
+
+/// Those of a node, somewhere.
+pub(super) struct Far {
+    pub of: Id,
+    /// From the metres of the node to those of the world.
+    pub pose: DMat4,
+    /// The same one for as long as no block of the node changes.
+    pub chunks: Rc<Chunked>,
+    /// Chunks that are drawn in another way, as an eye is near.
+    pub near: Vec<Voxel>,
+}
+
+impl Plain {
+    /// Of all sides of blocks in a chunk. What else is there is not flat.
+    fn all(world: &World, shades: &mut Shades, chunk: &Voxel, walls: &[Wall]) -> Rc<Vec<Self>> {
+        let corner = DVec3::from(chunk.map(f64::from)) / VOXELS;
+        let mut all: BTreeMap<(usize, usize), Self> = BTreeMap::new();
+        for wall in walls {
+            let Some(detail) = &wall.detail else {
+                continue;
+            };
+            let Some(made) = world.models.cube(detail, Finest::Block) else {
+                continue;
+            };
+            // All sides of a size throw the same shadow, whatever they are made of.
+            let casts = shades.entry((detail.level, detail.slant));
+            let casts = casts.or_insert_with(|| made.clone()).clone();
+            let own = all
+                .entry((made.number, wall.piece))
+                .or_insert_with(|| Self {
+                    made,
+                    piece: wall.piece,
+                    casts,
+                    known: Cell::new((0, [0; 2])),
+                    all: Vec::new(),
+                });
+            let (size, _, at) = wall.pose.to_scale_rotation_translation();
+            own.all.push([(at - corner).as_vec3(), size.as_vec3()]);
+        }
+        Rc::new(all.into_values().collect())
+    }
+}
+
+/// What throws the shadows of flat sides, by their size and slant.
+type Shades = BTreeMap<(u8, Option<[i8; 3]>), Rc<Made>>;
+
 /// What is seen of the blocks of each node.
 #[derive(Default)]
 pub(crate) struct Walls(RefCell<BTreeMap<Id, Seen>>);
@@ -96,6 +156,11 @@ pub(super) struct Seen {
     /// Those with something to see, by their lowest corner. Sides that look alike are together.
     chunks: BTreeMap<Voxel, Vec<Wall>>,
     count: usize,
+    /// The same, ready to be drawn, and which of a chunk are not in that.
+    plain: BTreeMap<Voxel, (Rc<Vec<Plain>>, Vec<usize>)>,
+    shades: Shades,
+    /// All of it, and the chunks that have more. None if some has changed.
+    ready: Option<(Rc<Chunked>, Vec<Voxel>)>,
     /// Chunks near an eye, with each side by itself.
     near: BTreeMap<Voxel, Vec<Wall>>,
     /// Chunks to look at again. Some stay here when there are too many sides.
@@ -151,9 +216,11 @@ impl Seen {
             self.stale.extend(one(&state.moving, &self.moving));
         }
         (self.grid, self.moving) = (state.grid.clone(), state.moving.clone());
+        self.ready = None;
         for chunk in &self.stale {
             self.count -= self.chunks.remove(chunk).map_or(0, |c| c.len());
             self.near.remove(chunk);
+            self.plain.remove(chunk);
         }
         while self.count < MOST_SEEN
             && let Some(chunk) = self.stale.pop_first()
@@ -185,7 +252,7 @@ impl Walls {
         at: DMat4,
         (now, seconds): (f64, f32),
         eyes: Option<&Near>,
-        all: &mut Vec<Thing>,
+        (all, far): (&mut Vec<Thing>, Option<&mut Vec<Far>>),
     ) -> bool {
         let Some(field) = world.fields.get(&id) else {
             return false;
@@ -218,6 +285,9 @@ impl Walls {
             chunks,
             near,
             looks,
+            plain,
+            shades,
+            ready,
             ..
         } = seen;
         let is_near = |chunk: &Voxel| {
@@ -238,10 +308,43 @@ impl Walls {
             }
             near.insert(*chunk, still(world, state, *chunk, looks));
         }
-        let walls = chunks
-            .iter()
-            .flat_map(|(c, own)| near.get(c).unwrap_or(own));
-        all.extend(walls.chain(&moving).filter_map(|wall| {
+        let mut walls: Vec<&Wall> = Vec::new();
+        if let Some(far) = far {
+            let (flat, more) = ready.get_or_insert_with(|| {
+                let (mut flat, mut more) = (Vec::new(), Vec::new());
+                for (chunk, own) in chunks.iter() {
+                    let new = || {
+                        let rest = own.iter().enumerate().filter(|(_, w)| w.detail.is_none());
+                        let rest = rest.map(|(i, _)| i).collect();
+                        (Plain::all(world, shades, chunk, own), rest)
+                    };
+                    let (plain, rest) = plain.entry(*chunk).or_insert_with(new);
+                    if !rest.is_empty() {
+                        more.push(*chunk);
+                    }
+                    if !plain.is_empty() {
+                        flat.push((*chunk, plain.clone()));
+                    }
+                }
+                (Rc::new(flat), more)
+            });
+            if !flat.is_empty() {
+                far.push(Far {
+                    of: id,
+                    pose: at,
+                    chunks: flat.clone(),
+                    near: near.keys().copied().collect(),
+                });
+            }
+            for chunk in more.iter().filter(|c| !near.contains_key(*c)) {
+                walls.extend(plain[chunk].1.iter().map(|i| &chunks[chunk][*i]));
+            }
+            walls.extend(near.values().flatten());
+        } else {
+            let own = chunks.iter();
+            walls.extend(own.flat_map(|(c, own)| near.get(c).unwrap_or(own)));
+        }
+        all.extend(walls.into_iter().chain(&moving).filter_map(|wall| {
             let piece = &wall.made.model.pieces[wall.piece];
             let mut pose = at * wall.pose;
             if piece.moves() {

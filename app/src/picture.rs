@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
@@ -34,10 +35,12 @@ use crate::{
     value::Value,
 };
 
+mod kept;
 mod walls;
 
+use kept::{Kept, Rest, loose_far};
 pub(crate) use walls::Walls;
-use walls::{Near, Quickly, SLANTED};
+use walls::{Far, Near, Plain, Quickly, SLANTED};
 
 /// A piece of a model, somewhere.
 pub struct Thing {
@@ -74,12 +77,19 @@ impl App {
     /// All that is seen, `between` this step and the next: 0 to 1, or as `Guest::between` says. The small movements of models
     /// follow `seconds`, which nothing in the app knows.
     pub fn things(&self, between: f64, seconds: f32) -> Vec<Thing> {
-        self.things_for(between, seconds, None).0
+        self.things_for(between, seconds, None, None).0
     }
 
     /// The same for these eyes, or all in full without them. Sides of blocks that are flat for all
-    /// eyes are put together, as there are very many. The second is whether more sides are to come.
-    fn things_for(&self, between: f64, seconds: f32, eyes: Option<&Near>) -> (Vec<Thing>, bool) {
+    /// eyes are put together, as there are very many, and go to `far` if it is given. The second is
+    /// whether more sides are to come.
+    fn things_for(
+        &self,
+        between: f64,
+        seconds: f32,
+        eyes: Option<&Near>,
+        mut far: Option<&mut Vec<Far>>,
+    ) -> (Vec<Thing>, bool) {
         let world = self.world();
         let (mut all, mut late) = (Vec::new(), false);
         let Some(root) = world.tree.root() else {
@@ -116,9 +126,8 @@ impl App {
                     });
                 }
             }
-            late |= self
-                .walls
-                .add(&world, id, at, (now, seconds), eyes, &mut all);
+            let to = (&mut all, far.as_deref_mut());
+            late |= self.walls.add(&world, id, at, (now, seconds), eyes, to);
             let down = world.tree.down(id).iter();
             next.extend(down.map(|d| (*d, at, model.clone())));
         }
@@ -161,6 +170,9 @@ pub struct Picture {
     told: BTreeSet<String>,
     /// Each picture waits for all of the land. Otherwise it comes in while one looks.
     pub whole: bool,
+    /// Another one when `places` begins anew.
+    number: u64,
+    kept: Kept,
 }
 
 /// The land that is drawn.
@@ -267,6 +279,8 @@ impl Picture {
             wind: None,
             told: BTreeSet::new(),
             whole: false,
+            number: next_number(),
+            kept: Kept::default(),
         }
     }
 
@@ -293,6 +307,8 @@ impl Picture {
     /// For another app.
     pub fn clear(&mut self) {
         self.places.clear();
+        self.number = next_number();
+        self.kept = Kept::default();
         self.library = Library::default();
         self.around = None;
         self.wind = None;
@@ -372,14 +388,17 @@ impl Picture {
                 until: start + time,
             }
         });
-        let (mut things, more) = app.things_for(between, seconds, near.as_ref());
+        let mut far = Vec::new();
+        let to = near.is_some().then_some(&mut far);
+        let (mut things, more) = app.things_for(between, seconds, near.as_ref(), to);
+        let is_empty = things.is_empty() && far.is_empty();
         let (middle, reach) = *self.around.get_or_insert_with(|| around(&things));
-        if things.is_empty() {
+        if is_empty {
             self.around = None;
         }
         let mut sky = app.sky(between);
         let has_land = app.world().first_land().is_some();
-        if things.is_empty() && !app.has_sky() && !has_land {
+        if is_empty && !app.has_sky() && !has_land {
             // Nothing but the 2D tree is there, and it has the colours of the style.
             let dark = app.package().style.colour("dark").unwrap_or_default();
             sky.colour = Vec3::from(dark.map(|c| f32::from(c) / 255.0));
@@ -459,8 +478,8 @@ impl Picture {
         // Only what may be finer differs from eye to eye.
         let sides = 0..things.len();
         let sides: Vec<usize> = sides.filter(|i| things[*i].detail.is_some()).collect();
-        let mut loose: Vec<Loose> = Vec::new();
         let mut around: Option<DVec3> = None;
+        let mut loose: Vec<Loose> = Vec::new();
         let own: Vec<(Id, i64)> = {
             let world = app.world();
             let whose = |id: Id| match world.tree.get(id, "node.for") {
@@ -469,6 +488,11 @@ impl Picture {
             };
             world.tree.ids().filter_map(whose).collect()
         };
+        // What not all eyes see can't stay with the rest.
+        let without = self.eyes.iter().filter_map(|e| e.without);
+        let apart = below(app, own.iter().map(|(id, _)| *id).chain(without));
+        let rest = self.keep(&far, &apart, shift);
+        let first: usize = rest.iter().map(Rest::count).sum();
         for at in 0..self.eyes.len() {
             late |= self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start);
             self.learn(&things);
@@ -484,10 +508,14 @@ impl Picture {
             if same.is_some() {
                 for i in &sides {
                     let thing = &things[*i];
-                    loose[*i].model = self.places[&(thing.made.number, thing.piece)];
+                    loose[first + *i].model = self.places[&(thing.made.number, thing.piece)];
                 }
             } else {
-                loose = self.loose(&things, from);
+                loose.clear();
+                for one in &rest {
+                    loose_far(one.pose, one.plain, from, &mut loose);
+                }
+                self.loose(&things, from, &mut loose);
                 self.renderer.set_loose(&loose, from + shift, Some(view));
                 around = Some(from);
             }
@@ -501,14 +529,21 @@ impl Picture {
                     self.renderer.see_loose(&loose, Some(view));
                 }
             } else {
-                let mut seen = loose.clone();
-                for (own, thing) in seen.iter_mut().zip(&things) {
-                    if hidden.contains(&thing.of) {
-                        // There is no such model, so nothing is drawn.
-                        own.model = usize::MAX;
+                let own = rest.iter().map(|one| (one.of, one.count()));
+                let own = own.chain(things.iter().map(|t| (t.of, 1)));
+                let (mut first, mut old) = (0, Vec::new());
+                for (of, count) in own {
+                    if hidden.contains(&of) {
+                        for (i, one) in loose.iter_mut().enumerate().skip(first).take(count) {
+                            // There is no such model, so nothing is drawn.
+                            old.push((i, std::mem::replace(&mut one.model, usize::MAX)));
+                        }
                     }
+                    first += count;
                 }
-                self.renderer.see_loose(&seen, Some(view));
+                self.renderer.see_loose(&loose, Some(view));
+                old.into_iter()
+                    .for_each(|(i, model)| loose[i].model = model);
             }
             let [left, top, wide, high] = eye.part;
             let (w, h) = (f64::from(size.0), f64::from(size.1));
@@ -674,6 +709,7 @@ impl Picture {
             });
         }
         flat.draw(gl, &sheets, size, sharp);
+        self.renderer.show_still(false);
         let mut moves = false;
         for view in drawn.views {
             let world = app.world();
@@ -685,8 +721,9 @@ impl Picture {
             drop(world);
             self.learn(&things);
             let (middle, reach) = self::around(&things);
-            self.renderer
-                .set_loose(&self.loose(&things, middle), middle, None);
+            let mut loose = Vec::new();
+            self.loose(&things, middle, &mut loose);
+            self.renderer.set_loose(&loose, middle, None);
             let [r, g, b] = view.back.map(|c| f32::from(c) / 255.0);
             let mut sky = Sky {
                 colour: Vec3::new(r, g, b),
@@ -781,9 +818,30 @@ impl Picture {
         let casts = things
             .iter()
             .filter_map(|t| Some((t.casts.as_ref()?, t.piece)));
+        let all = things.iter().map(|t| (&t.made, t.piece)).chain(casts);
+        self.learn_all(all, known);
+    }
+
+    /// The same of flat sides, which then know where they are.
+    fn learn_far<'a>(&mut self, all: impl Iterator<Item = &'a Plain>) {
+        let known = self.places.len();
+        let new = all.filter(|p| p.known.get().0 != self.number);
+        let new: Vec<&Plain> = new.collect();
+        let all = new
+            .iter()
+            .flat_map(|p| [&p.made, &p.casts].map(|made| (made, p.piece)));
+        self.learn_all(all, known);
+        for plain in new {
+            let place = |made: &Made| self.places[&(made.number, plain.piece)];
+            let places = [place(&plain.made), place(&plain.casts)];
+            plain.known.set((self.number, places));
+        }
+    }
+
+    fn learn_all<'a>(&mut self, all: impl Iterator<Item = (&'a Rc<Made>, usize)>, known: usize) {
         // Many of the same come one after another.
         let mut last = None;
-        for (made, piece) in things.iter().map(|t| (&t.made, t.piece)).chain(casts) {
+        for (made, piece) in all {
             let key = (made.number, piece);
             if last.replace(key) == Some(key) {
                 continue;
@@ -810,7 +868,7 @@ impl Picture {
         }
     }
 
-    fn loose(&self, things: &[Thing], middle: DVec3) -> Vec<Loose> {
+    fn loose(&self, things: &[Thing], middle: DVec3, all: &mut Vec<Loose>) {
         let loose = things.iter().map(|thing| {
             let from = DMat4::from_translation(-middle) * thing.pose;
             let (size, turn, at) = from.as_mat4().to_scale_rotation_translation();
@@ -824,7 +882,31 @@ impl Picture {
                 dark: 1.0 - thing.power,
             }
         });
-        loose.collect()
+        all.extend(loose);
+    }
+
+    /// Sees to it that the renderer has most flat sides, and shows those that are to be drawn. Gives
+    /// the rest, to be drawn piece by piece.
+    fn keep<'a>(&mut self, far: &'a [Far], apart: &BTreeSet<Id>, shift: DVec3) -> Vec<Rest<'a>> {
+        let eye = self.eyes[0].at() + shift;
+        if self.kept.look(far, apart, eye) {
+            let own = self.kept.take(far, apart, eye);
+            self.learn_far(own.iter().flat_map(|(_, plain)| plain.iter()));
+            let around = self.kept.around;
+            let (mut loose, mut ends) = (Vec::new(), Vec::new());
+            for (pose, plain) in own {
+                loose_far(pose, plain, around - shift, &mut loose);
+                ends.push(loose.len());
+            }
+            self.renderer.set_still(&loose, &ends, around);
+        }
+        let (turned, rest) = self.kept.show(far);
+        for (group, shows) in turned {
+            self.renderer.show_group(group, shows);
+        }
+        self.renderer.show_still(self.kept.any());
+        self.learn_far(rest.iter().flat_map(|r| r.plain.iter()));
+        rest
     }
 }
 
@@ -837,6 +919,12 @@ fn below(app: &App, ids: impl Iterator<Item = Id>) -> BTreeSet<Id> {
         all.insert(id);
     }
     all
+}
+
+/// Another one each time, and never 0.
+fn next_number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 fn zoom(fov: f32) -> f64 {
@@ -956,12 +1044,12 @@ fn around(things: &[Thing]) -> (DVec3, f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{kept::at_chunk, *};
     use crate::{files::Files, package::Package};
 
     /// Where a side is: its direction, and its corners in voxels.
     fn sides(app: &App, eyes: Option<&Near>) -> Vec<(usize, [i32; 3], [i32; 3])> {
-        let (things, late) = app.things_for(0.0, 0.0, eyes);
+        let (things, late) = app.things_for(0.0, 0.0, eyes, None);
         assert!(!late);
         let side = |t: &Thing| {
             let ends = [[-16.0, 0.0, -16.0], [16.0, 32.0, 16.0]];
@@ -1032,6 +1120,27 @@ mod tests {
         };
         let (all, few) = (sides(&app, None), sides(&app, Some(&far)));
         assert!(few.len() * 2 < all.len(), "{} of {}", few.len(), all.len());
+        // And so are those that are ready to be drawn.
+        let mut ready = Vec::new();
+        let (things, _) = app.things_for(0.0, 0.0, Some(&far), Some(&mut ready));
+        assert!(things.is_empty());
+        let ready = ready.iter().flat_map(|far| {
+            assert!(far.near.is_empty());
+            let chunks = far.chunks.iter();
+            let all = chunks.flat_map(|(chunk, own)| own.iter().map(move |p| (chunk, p)));
+            all.flat_map(|(chunk, plain)| {
+                plain.all.iter().map(|[at, size]| {
+                    let pose = at_chunk(far.pose, chunk)
+                        * DMat4::from_translation(at.as_dvec3())
+                        * DMat4::from_scale(size.as_dvec3());
+                    let ends = [[-16.0, 0.0, -16.0], [16.0, 32.0, 16.0]];
+                    let ends = ends.map(|e| pose.transform_point3(DVec3::from(e)) * VOXELS);
+                    let [low, high] = ends.map(|e| e.to_array().map(|v| v.round() as i32));
+                    (plain.piece, low, high)
+                })
+            })
+        });
+        assert_eq!(single(ready.collect()), single(few.clone()));
         assert_eq!(single(few), single(all));
     }
 
@@ -1043,9 +1152,9 @@ mod tests {
             eyes: vec![(DVec3::ZERO, 200.0)],
             until,
         };
-        let (few, late) = app.things_for(0.0, 0.0, Some(&eyes(f64::NEG_INFINITY)));
+        let (few, late) = app.things_for(0.0, 0.0, Some(&eyes(f64::NEG_INFINITY)), None);
         assert!(late);
-        let (all, late) = app.things_for(0.0, 0.0, Some(&eyes(f64::INFINITY)));
+        let (all, late) = app.things_for(0.0, 0.0, Some(&eyes(f64::INFINITY)), None);
         assert!(!late && few.len() * 4 < all.len());
         assert_eq!(all.len(), 2 * 1600 + 4 * 40);
     }
