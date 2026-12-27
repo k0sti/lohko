@@ -524,8 +524,8 @@ impl Session {
             let world = app.world();
             let tree = &world.tree;
             let says = |name: &str, what: &Value, mine: &dyn Fn(Option<i64>) -> bool| {
-                let mut all = tree.ids().filter(|id| tree.get(*id, name) == Some(what));
-                all.any(|id| mine(input::person(tree, id)))
+                let mut all = tree.with(name).iter();
+                all.any(|id| tree.get(*id, name) == Some(what) && mine(input::person(tree, *id)))
             };
             let split = says("input.split", &true.into(), &|p| {
                 p.is_none_or(|p| here.contains(&p))

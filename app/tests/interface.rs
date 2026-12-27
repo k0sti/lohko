@@ -104,6 +104,45 @@ fn what_follows_finds_a_node_that_a_property_holds() {
 }
 
 #[test]
+fn what_follows_reads_from_the_nodes_above() {
+    let node = "
+[child.one.properties]
+charge = 5
+[child.one.child.deck.child.crew.bind]
+x = 'charge'
+[child.two.properties]
+charge = 8
+[child.far.bind]
+y = 'who.charge'
+";
+    let script = "
+export on_start = |me, msg| me.find('far').set 'who', me.find 'crew'
+export on_spend = |me, msg| me.find('one').set 'charge', 3
+export on_fill = |me, msg| me.find('two').set 'charge', 9
+export on_nearer = |me, msg| me.find('deck').set 'charge', 1
+export on_lose = |me, msg| me.find('deck').set 'charge', null
+export on_move = |me, msg| me.find('deck').move_to me.find('two')
+";
+    let mut app = app(node, script, &[]);
+    app.step();
+    // The deck may lose its charge to that above it, and take all along when it moves.
+    let steps = [
+        ("", 5.0),
+        ("spend", 3.0),
+        ("nearer", 1.0),
+        ("lose", 3.0),
+        ("fill", 3.0),
+        ("move", 9.0),
+        ("spend", 9.0),
+    ];
+    for (what, charge) in steps {
+        send(&mut app, what);
+        assert_eq!(get(&app, "crew", "x"), Value::Float(charge), "{what}");
+        assert_eq!(get(&app, "far", "y"), Value::Float(charge), "{what}");
+    }
+}
+
+#[test]
 fn what_follows_goes_on_after_a_save() {
     let mut first = app(SHIPS, SHIPS_SCRIPT, &[]);
     send(&mut first, "other");

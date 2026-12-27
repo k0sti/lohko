@@ -214,7 +214,7 @@ impl App {
     /// Makes the nodes of lists fit their items. Whether any has changed.
     pub(crate) fn lists(&mut self) -> bool {
         let world = &mut *self.world.borrow_mut();
-        let ids: Vec<Id> = self.followers.iter().copied().collect();
+        let ids: Vec<Id> = world.tree.with("list.of").iter().copied().collect();
         let mut changed = false;
         world.listed.retain(|id, _| world.tree.has(*id));
         for id in ids {

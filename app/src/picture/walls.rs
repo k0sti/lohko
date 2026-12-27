@@ -56,7 +56,7 @@ impl Hasher for Quick {
 pub(super) type Quickly<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
 
 /// Most sides and pieces of the blocks of a node that are drawn, those put together counted once.
-pub(super) const MOST_SEEN: usize = 200_000;
+pub(super) const MOST_SEEN: usize = 500_000;
 
 /// Sides of larger blocks are put together from those of 32 voxels.
 pub(super) const TILE: u8 = 5;

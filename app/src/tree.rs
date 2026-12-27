@@ -1,7 +1,7 @@
 //! The tree of all that is in an app. Every change is written down, so that it can be taken back
 //! and others can follow.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +54,32 @@ pub enum Change {
     },
 }
 
+/// Properties that few nodes have, and that are looked for in each step.
+const LISTED: [&str; 6] = [
+    "input.mouse",
+    "input.person",
+    "input.split",
+    "list.of",
+    "node.bind",
+    "node.links",
+];
+
+/// Which nodes have those.
+#[derive(Clone, Debug, Default)]
+struct Listed([BTreeSet<Id>; LISTED.len()]);
+
+impl Listed {
+    fn note(&mut self, id: Id, name: &str, there: bool) {
+        if let Some(i) = LISTED.iter().position(|n| *n == name) {
+            if there {
+                self.0[i].insert(id);
+            } else {
+                self.0[i].remove(&id);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Tree {
     nodes: BTreeMap<Id, Node>,
@@ -63,6 +89,8 @@ pub struct Tree {
     /// How much all properties hold.
     #[serde(skip)]
     size: usize,
+    #[serde(skip)]
+    listed: Listed,
 }
 
 /// Most nodes below each other.
@@ -231,6 +259,15 @@ impl Tree {
         self.nodes.get(&id)?.properties.get(name)
     }
 
+    /// All nodes that have one of the properties in `LISTED`, in the order they were made.
+    ///
+    /// # Panics
+    /// If it is another one.
+    pub(crate) fn with(&self, name: &str) -> &BTreeSet<Id> {
+        let at = LISTED.iter().position(|n| *n == name);
+        &self.listed.0[at.expect("it is in the list")]
+    }
+
     pub fn properties(&self, id: Id) -> impl Iterator<Item = (&str, &Value)> {
         let properties = self.nodes.get(&id).map(|n| &n.properties);
         properties
@@ -247,6 +284,7 @@ impl Tree {
         if node.properties.get(name) == new.as_ref() {
             return;
         }
+        self.listed.note(id, name, new.is_some());
         self.size += new.as_ref().map_or(0, Value::size);
         let old = match new.clone() {
             Some(value) => node.properties.insert(name.to_owned(), value),
@@ -291,6 +329,7 @@ impl Tree {
         if let Some(spot) = self.spot(id) {
             self.unhang(spot);
         }
+        self.listed.0.iter_mut().for_each(|l| _ = l.remove(&id));
         for down in self.nodes.remove(&id).map_or(Vec::new(), |n| n.down) {
             if let Some(node) = self.nodes.get_mut(&down) {
                 node.up = None;
@@ -363,6 +402,7 @@ impl Tree {
                 }
                 Change::Set { id, name, old, new } => {
                     if let Some(node) = self.nodes.get_mut(&id) {
+                        self.listed.note(id, &name, old.is_some());
                         self.size += old.as_ref().map_or(0, Value::size);
                         self.size -= new.as_ref().map_or(0, Value::size);
                         match old {
@@ -399,6 +439,12 @@ impl Tree {
     pub(crate) fn sound(&mut self) -> bool {
         let values = self.nodes.values().flat_map(|n| n.properties.values());
         self.size = values.map(Value::size).sum();
+        self.listed = Listed::default();
+        for (id, node) in &self.nodes {
+            for name in node.properties.keys() {
+                self.listed.note(*id, name, true);
+            }
+        }
 
         let Some(root) = self.root() else {
             return false;
@@ -454,7 +500,11 @@ mod tests {
         named(&mut tree, deck, "lamp");
         let hold = named(&mut tree, ship, "hold");
         let shore = named(&mut tree, root, "shore");
+        tree.set(hold, "input.person", Some(Value::Int(1)));
         let (mark, before) = (tree.mark(), tree.clone());
+        tree.set(hold, "input.person", None);
+        tree.set(ship, "input.person", Some(Value::Int(1)));
+        assert!(tree.with("input.person").iter().eq([&ship]));
         let crate_ = named(&mut tree, hold, "crate");
         assert!(tree.move_to(deck, shore));
         assert!(tree.move_to(hold, root));
