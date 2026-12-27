@@ -281,12 +281,98 @@ function showForm() {
     }
     $("form-numbers").replaceChildren(...all.values());
   }
+  showRules(kind);
   showPlanted();
   for (const input of $("form-numbers").querySelectorAll("input")) {
     input.value = demo.form_number(input.id.slice("form-".length));
     input.show();
   }
 }
+// The rule that grows the form, step by step, from terrain/src/grow/rules.rs.
+let rulesOf = "";
+function showRules(kind) {
+  const rule = forms.rules[kind];
+  $("form-rule").textContent = `Grown by the ${kind} rule. Function shows its steps.`;
+  $("form-rule").title = rule.says;
+  if ($("rules").hidden) return;
+  const { says, numbers } = JSON.parse(demo.form_origins());
+  $("rules-says").textContent = `${rule.says} ${says}`;
+  if (kind !== rulesOf) {
+    rulesOf = kind;
+    $("rules-name").textContent = `The ${kind} rule`;
+    $("rules-name").title = rule.file;
+    const infos = new Map(forms.numbers[kind].map((info) => [info.key, info]));
+    let by, steps;
+    $("rules-steps").replaceChildren();
+    for (const step of rule.steps) {
+      if (step.by !== by) {
+        by = step.by;
+        steps = Object.assign(document.createElement("div"), { className: "steps" });
+        $("rules-steps").append(Object.assign(document.createElement("h3"), { textContent: by }), steps);
+      }
+      const section = document.createElement("section");
+      const formula = document.createElement("p");
+      for (const part of step.formula.split(/(\{[^}]+\})/)) {
+        formula.append(part[0] === "{" ? ruleNumber(infos.get(part.slice(1, -1))) : part);
+      }
+      section.append(Object.assign(document.createElement("h4"), { textContent: step.title }), formula, Object.assign(document.createElement("small"), { textContent: step.says }));
+      steps.append(section);
+    }
+  }
+  for (const number of $("rules-steps").querySelectorAll(".number")) number.show(numbers[number.dataset.key]);
+}
+/** A number in a formula. The form follows when it is let go. */
+function ruleNumber({ key, label, hint, min, max, step }) {
+  const number = Object.assign(document.createElement("span"), { className: "number", role: "slider", tabIndex: 0, ariaLabel: label, ariaValueMin: min, ariaValueMax: max });
+  number.dataset.key = key;
+  let value, drawn, from;
+  const say = (v) => {
+    value = +Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step)).toFixed(3);
+    number.textContent = value;
+    number.ariaValueNow = value;
+    number.classList.toggle("changed", value !== drawn);
+  };
+  const keep = () => {
+    if (value === demo.form_number(key)) return;
+    demo.set_form_number(key, value);
+    showForm();
+  };
+  number.show = ([now, was, limits]) => {
+    drawn = was;
+    const like = $("form-like").value;
+    const range = limits && limits[0] < limits[1] ? `${limits[0]} to ${limits[1]} for ${like}` : `always ${was} for ${like}`;
+    number.title = `${label} (${key}): ${hint}\nDrawn as ${was}, ${range}. It can be ${min} to ${max}.`;
+    say(now);
+  };
+  number.addEventListener("pointerdown", (e) => {
+    number.setPointerCapture(e.pointerId);
+    from = { x: e.clientX, value };
+  });
+  number.addEventListener("pointermove", (e) => from && say(from.value + ((e.clientX - from.x) * (max - min)) / 200));
+  for (const type of ["pointerup", "pointercancel"]) {
+    number.addEventListener(type, () => {
+      from = null;
+      keep();
+    });
+  }
+  number.addEventListener("dblclick", () => {
+    say(drawn);
+    keep();
+  });
+  number.addEventListener("keydown", (e) => {
+    const by = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.code];
+    if (!by) return;
+    e.preventDefault();
+    say(value + by * step);
+    keep();
+  });
+  return number;
+}
+const toggleRules = (open) => {
+  $("rules").hidden = !open;
+  showRules(kindOf[formText().split(":")[0]]);
+};
+$("rules-stop").addEventListener("click", () => toggleRules(false));
 // What the plants of the huge scene are grown from.
 const plants = () => JSON.parse(demo.plants());
 $("plant").append(...plants().map(([name]) => new Option(name)));
@@ -647,7 +733,8 @@ const toggleCards = (open) => {
   flowKey = "";
   updateCards();
 };
-$("function").addEventListener("click", () => toggleCards(true));
+const toggleFunction = () => ($("scene").value === "form" ? toggleRules($("rules").hidden) : toggleCards($("flow").hidden));
+$("function").addEventListener("click", toggleFunction);
 $("stop").addEventListener("click", () => toggleCards(false));
 $("metres").addEventListener("input", updateCards);
 addEventListener("resize", () => flow && drawCards());
@@ -733,7 +820,7 @@ addEventListener("keydown", (e) => {
   held.add(e.code);
   if (e.code === "F3") {
     e.preventDefault();
-    toggleCards($("flow").hidden);
+    toggleFunction();
   }
   if (e.code === "PageDown") turn(screen + !$("guide").hidden);
   if (e.code === "PageUp") turn(screen - !$("guide").hidden);

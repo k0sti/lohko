@@ -284,6 +284,11 @@ impl Demo {
         Ok(())
     }
 
+    /// Where the form's numbers are from, as JSON.
+    pub fn form_origins(&self) -> String {
+        self.0.settings().recipe.origins()
+    }
+
     pub fn form_number(&self, key: &str) -> Option<f64> {
         self.0.settings().recipe.get(key)
     }

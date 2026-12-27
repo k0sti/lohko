@@ -487,7 +487,15 @@ The form scene has a wall of pictures: one tree of each species, or many of one.
 fills the wall with others like it, *Back* goes to the pictures before, and *Others* gives new ones.
 `terrain/src/grow/wall.rs` picks them. The panel steps, runs and resets the growth, changes every number,
 draws a seed or a random one, searches for good seeds and keeps favourites. WASD, Space
-and C move the point that the camera turns around. A form is also a text, such as
+and C move the point that the camera turns around.
+
+*Function* (F3) shows, in place of the pictures, the rule that grows the form: each step as a formula with the numbers of this form,
+who works it out (a bud in its cell, the whole plant, all cells) and why. Numbers can be dragged, those that
+differ from what the seed drew have another colour, and each tells between what its species draws it.
+`terrain/src/grow/rules.rs` has the steps for both the page and the window. A change to a rule needs its place
+there, and a test makes sure that every number is in some step.
+
+A form is also a text, such as
 `tree:4539,shade=0.8`, to copy or to open with `just demo --form tree:4539,shade=0.8`.
 `terrain/src/grow/local.rs` makes its cells finer where the camera is near, a few at a time.
 `terrain/src/grow/viewer.rs` does all of that on a thread, up to the mesh, so that drawing never

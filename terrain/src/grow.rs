@@ -16,6 +16,7 @@ pub mod living;
 pub mod local;
 pub mod picture;
 pub mod recipe;
+pub mod rules;
 pub mod search;
 mod shape;
 pub mod species;

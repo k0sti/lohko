@@ -219,6 +219,24 @@ async function controls() {
   check((await texts()).join() === each.join(), "and one can go back");
   await page.selectOption("#wall-like", "willow");
   check((await texts()).every((t) => t.startsWith("willow:")) && (await tiles()) < 12, "one can look at a single species");
+  // The rule that grows it: numbers in its formulas can be changed and given back.
+  await page.fill("#form-text", "birch:3");
+  await page.press("#form-text", "Enter");
+  await page.click("#function");
+  const steps = await page.locator("#rules-steps section").count();
+  const clear = page.locator('#rules [data-key="clear"]');
+  const drawnAs = await clear.textContent();
+  await clear.scrollIntoViewIfNeeded();
+  await clear.press("ArrowUp");
+  const more = (await form())[0];
+  const marked = await page.locator("#rules-steps .number.changed").count();
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: join(folder, "rules.png") });
+  await clear.dblclick();
+  const covered = await page.locator("#wall").isVisible();
+  check(steps === 16 && !covered && more === `birch:3,clear=${+(+drawnAs! + 0.02).toFixed(3)}` && marked === 1 && (await form())[0] === "birch:3", `the function of a form shows its ${steps} steps, and its numbers can be changed (${more})`);
+  await page.click("#rules-stop");
+  check(await page.locator("#wall").isVisible(), "closed, it gives way to the pictures again");
   await page.fill("#form-text", "tree:3122");
   await page.press("#form-text", "Enter");
   await shows("score");
@@ -393,7 +411,7 @@ async function test() {
   own.push(...report.checks.slice(checked));
   rows.push(...own);
   for (const row of report.checks.slice(checked)) if (!row.ok) console.log(`FAIL ${row.says} ${row.said}`);
-  sections.push(`<h2>The app's controls</h2><p>The web page, tried with a mouse and keyboard.</p><div><img src="function.png" alt="The generator as cards"><img src="form.png" alt="One grown form"><img src="page.png" alt="A screen of the testbed"></div><ul>${own.map(item).join("")}</ul>`);
+  sections.push(`<h2>The app's controls</h2><p>The web page, tried with a mouse and keyboard.</p><div><img src="function.png" alt="The generator as cards"><img src="form.png" alt="One grown form"><img src="rules.png" alt="The rule that grows it"><img src="page.png" alt="A screen of the testbed"></div><ul>${own.map(item).join("")}</ul>`);
   await Bun.write(join(folder, "index.html"), `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lohko testbed</title>
 <style>:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}body{max-width:1000px;margin:32px auto;padding:0 16px}
 h2{margin-top:48px}p{max-width:70ch}div{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}figure{margin:0}img{width:100%;border-radius:6px}

@@ -107,6 +107,12 @@ const ALL: [Limit; 4] = [
     ("leaf-rough", 0.35, 0.55),
 ];
 
+/// Between what a number of a species is drawn. None if it is as usual.
+pub(super) fn drawn_between(name: &str, key: &str) -> Option<[f64; 2]> {
+    let own = limits(name)?.iter().chain(&ALL);
+    own.into_iter().find(|l| l.0 == key).map(|l| [l.1, l.2])
+}
+
 pub fn limits(name: &str) -> Option<&'static [Limit]> {
     SPECIES.iter().find(|s| s.0 == name).map(|s| s.1)
 }

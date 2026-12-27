@@ -5,6 +5,7 @@ use super::{
     Form, Grows,
     branching::Branching,
     living::{Living, Surroundings},
+    rules::Rule,
     search::{Measures, PRESETS, Wanted},
     species,
     table::Table,
@@ -242,6 +243,15 @@ const MOST: usize = HABIT_COUNT;
 /// A number's key, and the least and most that it is drawn as.
 pub type Limit = (&'static str, f64, f64);
 
+/// Where a number of a recipe is from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Origin {
+    /// What it was before anyone changed it.
+    pub drawn: f64,
+    /// Between what the seed draws it. None if it is the same with all seeds.
+    pub limits: Option<[f64; 2]>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Recipe {
     pub kind: Kind,
@@ -360,6 +370,61 @@ impl Recipe {
         COMMON.iter().chain(self.kind.table())
     }
 
+    pub fn origin(&self, key: &str) -> Option<Origin> {
+        let info = self.numbers().find(|i| i.key == key)?;
+        let drawn = Self::drawn(self.like, self.seed)?.get(key)?;
+        let all = Some([info.min, info.max]);
+        let limits = if COMMON.iter().any(|i| i.key == key) {
+            None
+        } else if let Some(wanted) = Wanted::from_name(self.like) {
+            let own = wanted.limits().iter().find(|l| l.0 == key);
+            own.map(|l| [l.1, l.2]).or(all)
+        } else if species::limits(self.like).is_some() {
+            species::drawn_between(self.like, key)
+        } else {
+            all
+        };
+        Some(Origin { drawn, limits })
+    }
+
+    /// Where its numbers are from, in a sentence.
+    pub fn says(&self) -> String {
+        let (mut drawn, mut changed) = (0, 0);
+        for key in self.numbers().map(|i| i.key) {
+            let origin = self.origin(key).expect("its own number");
+            drawn += origin.limits.is_some() as u32;
+            changed += (self.get(key) != Some(origin.drawn)) as u32;
+        }
+        let changed = match changed {
+            0 => "none is changed".into(),
+            1 => "1 is changed".into(),
+            n => format!("{n} are changed"),
+        };
+        format!(
+            "Seed {} draws {drawn} numbers from those of \"{}\", and {changed}.",
+            self.seed, self.like
+        )
+    }
+
+    /// For the web page, as JSON: the sentence, and for each number its value, what it was
+    /// drawn as and between what.
+    pub fn origins(&self) -> String {
+        let numbers: Vec<_> = self
+            .numbers()
+            .map(|i| {
+                let Origin { drawn, limits } = self.origin(i.key).expect("its own number");
+                let limits = limits.map_or("null".into(), |l| format!("{l:?}"));
+                let value = self.get(i.key).expect("its own number");
+                format!("{:?}:[{value},{drawn},{limits}]", i.key)
+            })
+            .collect();
+        format!(
+            "{{\"says\":{:?},\"numbers\":{{{}}}}}",
+            self.says(),
+            numbers.join(",")
+        )
+    }
+
     /// How much a form is like what it was drawn as. Without limits, the best of what
     /// the kind is searched for.
     pub fn score(&self, measures: &Measures) -> f32 {
@@ -455,8 +520,8 @@ impl Recipe {
     }
 }
 
-/// What a user interface needs, as JSON: likes with their kind, numbers of each kind,
-/// and presets with their text.
+/// What a user interface needs, as JSON: likes with their kind, numbers and steps of each
+/// kind, and presets with their text.
 pub fn json() -> String {
     let likes = LIKES.map(|like| {
         let kind = Recipe::drawn(like, 0).expect("one of the likes").kind;
@@ -467,12 +532,30 @@ pub fn json() -> String {
         let numbers: Vec<_> = all.map(|i| i.json(i.group)).collect();
         format!("{:?}:[{}]", kind.name(), numbers.join(","))
     });
+    let rules = Kind::ALL.map(|kind| {
+        let Rule { says, file, steps } = kind.rule();
+        let steps: Vec<_> = steps
+            .iter()
+            .map(|s| {
+                format!(
+                    "{{\"by\":{:?},\"title\":{:?},\"formula\":{:?},\"says\":{:?}}}",
+                    s.by, s.title, s.formula, s.says
+                )
+            })
+            .collect();
+        format!(
+            "{:?}:{{\"says\":{says:?},\"file\":{file:?},\"steps\":[{}]}}",
+            kind.name(),
+            steps.join(",")
+        )
+    });
     let presets =
         PRESETS.map(|(name, wanted, seed)| format!("[{name:?},{:?}]", wanted.recipe(seed).text()));
     format!(
-        "{{\"likes\":[{}],\"numbers\":{{{}}},\"presets\":[{}]}}",
+        "{{\"likes\":[{}],\"numbers\":{{{}}},\"rules\":{{{}}},\"presets\":[{}]}}",
         likes.join(","),
         numbers.join(","),
+        rules.join(","),
         presets.join(",")
     )
 }

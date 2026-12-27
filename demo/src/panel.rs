@@ -15,6 +15,7 @@ use crate::{
     cards::Cards,
     forms::{Forms, Plants},
     guide::Guide,
+    rules::Rules,
     wall::{self, Wall},
 };
 
@@ -23,6 +24,7 @@ pub struct Panel {
     pub cards: Cards,
     forms: Forms,
     wall: Wall,
+    rules: Rules,
     plants: Plants,
     egui: EguiGlow,
     pub open: bool,
@@ -43,6 +45,7 @@ impl Panel {
             cards: Cards::default(),
             forms: Forms::new(settings.recipe),
             wall: Wall::default(),
+            rules: Rules::new(settings.recipe),
             plants: Plants::new(&settings.forms),
             egui: EguiGlow::new(event_loop, Arc::new(gl), None, None, true),
             open: true,
@@ -74,7 +77,7 @@ impl Panel {
         let (draft, detail, tab) = (&mut self.draft, &mut self.detail, &mut self.tab);
         let missing = self.missing;
         let (cards, forms, mut grow) = (&mut self.cards, &mut self.forms, None);
-        let trees = &mut self.wall;
+        let (trees, rules) = (&mut self.wall, &mut self.rules);
         let plants = &mut self.plants;
         let (guide, mut view, open) = (&mut self.guide, None, self.open);
         self.egui.run(window, |context| {
@@ -84,10 +87,17 @@ impl Panel {
             if cards.open && settings.scene == Scene::Huge && cards.draw(context, app, draft) {
                 settings.params = *draft;
             }
+            if cards.open
+                && settings.scene == Scene::Form
+                && let Some(recipe) = rules.draw(context, &mut cards.open, &settings.recipe)
+            {
+                settings.recipe = recipe;
+            }
             if !open {
                 return;
             }
-            if settings.scene == Scene::Form {
+            // The function is shown in its place.
+            if settings.scene == Scene::Form && !cards.open {
                 egui::Window::new("Trees")
                     .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
                     .default_size([wall::WIDTH, 620.0])
@@ -133,6 +143,13 @@ impl Panel {
                             }
                         });
                     if settings.scene == Scene::Form {
+                        ui.horizontal_wrapped(|ui| {
+                            let kind = settings.recipe.kind;
+                            ui.toggle_value(&mut cards.open, "Function (F3)")
+                                .on_hover_text("The rule that grows it, step by step.");
+                            ui.label(format!("Grown by the {} rule.", kind.name()))
+                                .on_hover_text(kind.rule().says);
+                        });
                         grow = forms.draw(ui, &mut settings, app.form.pace());
                         return;
                     }
