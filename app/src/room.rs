@@ -4,7 +4,11 @@
 
 use std::{
     io::ErrorKind,
-    sync::mpsc::{Receiver, Sender, channel},
+    ops::Deref,
+    sync::{
+        Arc, Weak,
+        mpsc::{Receiver, Sender, channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -20,15 +24,29 @@ const LARGEST: usize = 4096;
 /// What comes of it, one after the other.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
-    /// The page to show to the person.
-    Open(String),
+    /// The page to show to the person, and the code that it has if it is for this game.
+    Open(String, String),
     /// The link of the room.
     Invite(String),
     Failed(String),
 }
 
+/// Stops waiting for a room when it is dropped.
+pub struct Asking {
+    news: Receiver<Asked>,
+    _here: Arc<()>,
+}
+
+impl Deref for Asking {
+    type Target = Receiver<Asked>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.news
+    }
+}
+
 /// Asks a server such as `https://play.example.org` for a room for the app with this `id`.
-pub fn ask_room(server: &str, id: &str) -> Result<Receiver<Asked>, String> {
+pub fn ask_room(server: &str, id: &str) -> Result<Asking, String> {
     let place = server.strip_prefix("https://").filter(|place| {
         let plain = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
         !place.is_empty() && place.chars().all(plain)
@@ -45,16 +63,18 @@ pub fn ask_room(server: &str, id: &str) -> Result<Receiver<Asked>, String> {
     } else {
         format!("{place}:443")
     };
-    let (tell, asked) = channel();
+    let (tell, news) = channel();
+    let here = Arc::new(());
+    let waits = Arc::downgrade(&here);
     thread::spawn(move || {
-        let why = match wait(&server, &address, &place, &tell) {
+        let why = match wait(&server, &address, &place, (&tell, &waits)) {
             Ok(true) => return,
             Ok(false) => "Nobody made a room.",
             Err(_) => "The server with rooms doesn't answer.",
         };
         let _ = tell.send(Asked::Failed(why.into()));
     });
-    Ok(asked)
+    Ok(Asking { news, _here: here })
 }
 
 /// What a line of the server says. Only what leads to that server is taken.
@@ -66,16 +86,26 @@ fn read(server: &str, text: &str) -> Option<Asked> {
         let plain = |c: char| c.is_ascii_alphanumeric() || "-_.=&".contains(c);
         rest.chars().all(plain).then(|| text.to_owned())
     };
-    let open = own("open", "/?").map(Asked::Open);
+    let open = own("open", "/?").and_then(|page| {
+        let (_, pair) = page.split_once("for=")?;
+        let code = pair.split_once('-')?.0.to_owned();
+        let right = code.len() == 4 && code.bytes().all(|b| b.is_ascii_digit());
+        right.then_some(Asked::Open(page, code))
+    });
     open.or_else(|| own("invite", "/play#").map(Asked::Invite))
 }
 
 /// True if there is a room.
-fn wait(server: &str, address: &str, place: &str, tell: &Sender<Asked>) -> Result<bool, Error> {
+fn wait(
+    server: &str,
+    address: &str,
+    place: &str,
+    (tell, here): (&Sender<Asked>, &Weak<()>),
+) -> Result<bool, Error> {
     let (mut socket, under) = connect(address, place, LARGEST)?;
-    under.set_read_timeout(Some(Duration::from_secs(5)))?;
+    under.set_read_timeout(Some(Duration::from_secs(1)))?;
     let begun = Instant::now();
-    while begun.elapsed() < PATIENCE {
+    while begun.elapsed() < PATIENCE && here.strong_count() > 0 {
         match socket.read() {
             Ok(Message::Text(text)) => {
                 let Some(asked) = read(server, &text) else {
@@ -103,10 +133,10 @@ mod tests {
     #[test]
     fn a_server_only_leads_to_itself() {
         let server = "https://play.test";
-        let open = "https://play.test/?game=plaza&for=Ab-_9";
+        let open = "https://play.test/?game=plaza&for=0123-Ab-_9";
         assert_eq!(
             read(server, &format!("{{\"open\":\"{open}\"}}")),
-            Some(Asked::Open(open.into()))
+            Some(Asked::Open(open.into(), "0123".into()))
         );
         let invite = "https://play.test/play#Ro-_m.abc";
         assert_eq!(
@@ -118,6 +148,7 @@ mod tests {
             r#"{"open":"https://away.test/?game=plaza"}"#,
             r#"{"open":"https://play.test/other"}"#,
             r#"{"open":"https://play.test/?a b"}"#,
+            r#"{"open":"https://play.test/?game=plaza&for=Ab-_9"}"#,
             r#"{"open":"file:///etc/passwd"}"#,
             r#"{"invite":"https://away.test/play#Room.abc"}"#,
             "{}",

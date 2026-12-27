@@ -1292,7 +1292,7 @@ fn a_game_goes_to_a_room_on_a_server() {
     let server = std::env::var("LOHKO_TEST_ROOMS").unwrap();
     let asked = lohko_app::ask_room(&server, "plaza").unwrap();
     let wait = || asked.recv_timeout(Duration::from_secs(30)).unwrap();
-    let lohko_app::Asked::Open(page) = wait() else {
+    let lohko_app::Asked::Open(page, _) = wait() else {
         panic!("there is no page");
     };
     println!("open {page}");

@@ -90,12 +90,12 @@ test("nobody uses up what others have to send", async () => {
       socket.onerror = () => resolve("failed");
     });
   }
-  expect(await upload(62500)).toBe("delivered");
-  expect(await upload(62501)).not.toBe("delivered");
-  expect(await upload(62500)).toBe("delivered");
-  const socket = echo(base.replace("http", "ws") + "/rooms/" + id + "/socket", {}, new Uint8Array(62500));
+  expect(await upload(300000)).toBe("delivered");
+  expect(await upload(300001)).not.toBe("delivered");
+  expect(await upload(300000)).toBe("delivered");
+  const socket = echo(base.replace("http", "ws") + "/rooms/" + id + "/socket", {}, new Uint8Array(300000));
   await socket.result;
-  socket.send(Uint8Array.of(1));
+  socket.send(new Uint8Array(100000));
   await socket.closed;
   expect(await upload(100)).toBe("delivered");
 });
@@ -224,13 +224,14 @@ test("four pending player checks occupy all four admission slots", async () => {
 
 test("no double burst on second boundary or unlimited tiny frames", () => {
   const budget = new PayloadBudget();
-  expect(budget.admit(62501, 999)).toBe(false);
-  expect(budget.admit(62500, 999)).toBe(true);
-  expect(budget.admit(1, 1000)).toBe(false);
-  expect(budget.admit(1, 1998)).toBe(false);
-  expect(Array.from({ length: 1024 }, () => budget.admit(1, 1999)).every(Boolean)).toBe(true);
-  expect(budget.admit(1, 1999)).toBe(false);
-  expect(budget.admit(1, 2999)).toBe(true);
+  expect(budget.admit(300001, 0)).toBe(false);
+  expect(budget.admit(300000, 0)).toBe(true);
+  expect(budget.admit(1, 0)).toBe(false);
+  expect(budget.admit(62501, 1000)).toBe(false);
+  expect(budget.admit(62500, 1000)).toBe(true);
+  expect(Array.from({ length: 1024 }, () => budget.admit(1, 9000)).every(Boolean)).toBe(true);
+  expect(budget.admit(1, 9000)).toBe(false);
+  expect(budget.admit(1, 9002)).toBe(true);
 });
 
 test("all share the way down, and one waits for another", async () => {
@@ -243,6 +244,77 @@ test("all share the way down, and one waits for another", async () => {
   // The second has to wait for what the first took.
   expect(performance.now() - begin).toBeGreaterThan(150);
   expect(both.every(g => g.open())).toBe(true);
+});
+
+test("large messages of some don't hold up the small ones of another", async () => {
+  // Each asks for many large ones, or gets back what it says.
+  const large = new Uint8Array(260000);
+  const host = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req, server) { if (!server.upgrade(req)) return new Response("No"); },
+    websocket: { message(socket, message) {
+      if (message.length !== 1) return void socket.send(message);
+      for (let i = 0; i < 12; i++) socket.send(large);
+    } },
+  });
+  cleanup.push(() => host.stop(true));
+  const { base, start } = fixture(undefined, undefined, undefined, { launch: () => ({
+    ready: Promise.resolve({ address: "ws://127.0.0.1:" + host.port, invitation }),
+    players: () => [], exited: new Promise(() => {}), stop() {},
+  }) });
+  const { id } = await (await start()).json();
+  const open = async (hear: (bytes: number) => void) => {
+    const socket = new WebSocket(base.replace("http", "ws") + "/rooms/" + id + "/socket");
+    socket.binaryType = "arraybuffer";
+    socket.onmessage = ({ data }) => hear(data.byteLength);
+    await new Promise(done => { socket.onopen = done; });
+    return socket;
+  };
+  let bytes = 0, back = 0, longest = 0;
+  for (let i = 0; i < 3; i++) (await open(n => { bytes += n; })).send(new Uint8Array(1));
+  const sent: number[] = [];
+  const small = await open(() => { back++; longest = Math.max(longest, performance.now() - sent.shift()!); });
+  await Bun.sleep(100);
+  const begun = performance.now();
+  bytes = 0;
+  for (let i = 0; i < 60; i++) { sent.push(performance.now()); small.send(new Uint8Array(500)); await Bun.sleep(33); }
+  const all = bytes / (performance.now() - begun) * 1000;
+  await Bun.sleep(100);
+  expect(back).toBe(60);
+  expect(longest).toBeLessThan(150);
+  // The others get the rest, and not more than there is.
+  expect(all).toBeGreaterThan(300_000);
+  expect(all).toBeLessThan(1_000_000);
+});
+
+test("a room that is closed while its owner asks for a new link stays closed", async () => {
+  const { base, call, start } = fixture(undefined, undefined, undefined, { roomsEach: 1 });
+  const { id } = await (await start()).json();
+  let body!: ReadableStreamDefaultController;
+  const asked = fetch(base + "/rooms/" + id + "/link", {
+    method: "POST", headers: { origin, cookie: "owner", "content-type": "application/json" },
+    body: new ReadableStream({ start(c) { body = c; c.enqueue(new TextEncoder().encode("{")); } }),
+  });
+  await Bun.sleep(20);
+  expect((await call("/rooms/" + id + "/stop", "owner", {})).ok).toBe(true);
+  body.enqueue(new TextEncoder().encode("}"));
+  body.close();
+  expect((await asked).status).toBe(404);
+  expect(await (await call("/rooms", "owner")).json()).toEqual([]);
+});
+
+test("one client can't take all places for games that wait", async () => {
+  const { base, accounts } = fixture();
+  (accounts as any).client = (req: Request) => req.headers.get("x-real-ip") ?? "";
+  const ask = (ip: string) => new Promise<boolean>(done => {
+    const socket = new WebSocket(base.replace("http", "ws") + "/pair", { headers: { "x-real-ip": ip } } as any);
+    cleanup.push(() => socket.close());
+    socket.onmessage = () => done(true);
+    socket.onerror = () => done(false);
+  });
+  for (let i = 0; i < 4; i++) expect(await ask("one")).toBe(true);
+  expect(await ask("one")).toBe(false);
+  expect(await ask("another")).toBe(true);
 });
 
 test("only catalog games, a current owner for every action, no host paths in public metadata", async () => {

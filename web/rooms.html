@@ -23,6 +23,7 @@
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
   .row label { display: grid; gap: 4px; color: var(--soft); font-size: 14px; } .row label > * { font-size: 16px; }
   .link input { flex: 1 1 16rem; } input[type="number"] { width: 6rem; }
+  #waits label { display: block; margin: 8px 0; color: var(--ink); } #waits b { color: var(--ink); } #waits a { color: var(--accent); }
   .face { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--accent); color: var(--bg); overflow: hidden; }
   .face img { width: 100%; height: 100%; object-fit: cover; }
   #who { display: flex; gap: 10px; align-items: center; }
@@ -40,6 +41,10 @@
         <label>Game<select id="game"></select></label>
         <label>Players, you too<input id="places" type="number" inputmode="numeric" required></label>
       </div>
+      <p id="waits" hidden>A game outside of the browser waits for this room, and gets its link.
+        Go on only if it is your own game, and it shows the code <b id="code"></b>.
+        <label><input id="mine" type="checkbox"> It is mine, and shows that code</label>
+        <a id="not">It isn't mine</a></p>
       <button class="main">Reserve and get a link</button>
     </form>
   </section>

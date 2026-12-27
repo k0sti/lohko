@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { RoomAuth } from "./room-auth";
+import { RoomAuth, network } from "./room-auth";
 
 const origin = "https://play.example";
 const kota = "https://kota.example";
@@ -160,6 +160,12 @@ test("one client can't take all sign-ins, and one account not all sessions", asy
   for (let i = 0; i < 8; i++) expect((await ask("2001:db8:1:2::" + i)).status).toBe(200);
   expect((await ask("2001:db8:1:2:ffff::1")).status).toBe(429);
   expect((await ask("192.0.2.1")).status).toBe(200);
+  // Nor with the many networks that some have.
+  let more = 0;
+  for (let i = 3; i < 60; i++) if ((await ask(`2001:db8:1:${i}::1`)).ok) more++;
+  expect(more).toBe(24);
+  expect(["2001:db8::13", "2001:DB8:0:0::1", "::1", "::ffff:192.0.2.1", "192.0.2.1", "fe80::1%eth0", "odd:", ""].map(network))
+    .toEqual(["2001:db8:0:0", "2001:db8:0:0", "0:0:0:0", "192.0.2.1", "192.0.2.1", "fe80:0:0:0", "odd:", ""]);
   const sessions: Request[] = [];
   for (let i = 0; i < 9; i++) {
     const { callback, claim, cookie } = await start();

@@ -166,6 +166,13 @@ try {
   })();
   arrived.promise.catch(() => {});
   await start.goto(await page.promise);
+  const code = new URL(await page.promise).searchParams.get("for")!.slice(0, 4);
+  await start.getByText(`it shows the code ${code}`).waitFor();
+  if (shots) await start.screenshot({ path: join(shots, "waits.png") });
+  // Not without a look at the code.
+  await start.getByRole("button", { name: "Reserve and get a link" }).click();
+  if (await start.locator("#own section").count() || told.includes("inside")) throw new Error("it went on without the code");
+  await start.getByLabel("It is mine, and shows that code").check();
   await start.getByRole("button", { name: "Reserve and get a link" }).click();
   await start.getByText("Your game goes there now.").waitFor();
   await arrived.promise;

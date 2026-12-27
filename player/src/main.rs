@@ -19,7 +19,7 @@ mod native {
         num::NonZeroU32,
         path::{Path, PathBuf},
         process::{Command, ExitCode},
-        sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc::Receiver},
+        sync::{Arc, Mutex, MutexGuard, PoisonError},
         time::{Duration, Instant},
     };
 
@@ -35,9 +35,9 @@ mod native {
     };
     use glutin_winit::DisplayBuilder;
     use lohko_app::{
-        AXES, App, Asked, BUTTONS, Clip, Door, Fault, Guest, Hearing, Here, Key, Line, Look,
-        Package, Picture, Point, Session, Shot, Value, ask_room, open_files, read_link, secret,
-        write_save,
+        AXES, App, Asked, Asking, BUTTONS, Clip, Door, Fault, Guest, Hearing, Here, Key, Line,
+        Look, Package, Picture, Point, Session, Shot, Value, ask_room, open_files, read_link,
+        secret, write_save,
     };
     use lohko_pads::gamepads::Gamepads;
     use lohko_render::draw::Renderer;
@@ -364,7 +364,7 @@ the screen, and Escape back from there.";
         /// For others, if they can come in.
         invitation: Option<String>,
         /// Someone here waits for a room on a server.
-        asked: Option<(i64, Receiver<Asked>)>,
+        asked: Option<(i64, Asking)>,
         /// Notches of the wheel that the app doesn't know yet.
         turned: f64,
         focused: bool,
@@ -614,11 +614,11 @@ the screen, and Escape back from there.";
                 return;
             };
             let words = match news {
-                Asked::Open(page) => match show(&page) {
-                    Ok(()) => {
-                        "Reserve the places in your browser. The game goes there by itself.".into()
-                    }
-                    Err(_) => format!("Open this in a browser: {page}"),
+                Asked::Open(page, code) => match show(&page) {
+                    Ok(()) => format!(
+                        "Reserve the places in your browser. The code there is {code}. The game goes there by itself."
+                    ),
+                    Err(_) => format!("Open this in a browser: {page} The code there is {code}."),
                 },
                 Asked::Invite(link) => {
                     self.asked = None;

@@ -5,6 +5,11 @@ const $ = (id) => document.getElementById(id);
 const tell = (text) => { $("said").textContent = text; };
 // A game that asked for a room says which game it is, and which program waits for the link.
 const asked = new URLSearchParams(location.search);
+const waits = /^\d{4}-[\w-]+$/.exec(asked.get("for") ?? "")?.[0];
+$("waits").hidden = !waits;
+$("mine").required = !!waits;
+$("code").textContent = waits?.slice(0, 4) ?? "";
+$("not").href = "/?" + new URLSearchParams({ game: asked.get("game") ?? "" });
 let person, own = [], games = [], free = 0;
 
 const game = () => games.find((g) => g.id === $("game").value);
@@ -70,7 +75,7 @@ $("reserve").querySelector("form").onsubmit = async (e) => {
   try {
     if (!person && !(person = await signIn(tell))) return;
     tell("Opening the room …");
-    const room = await request("/rooms", { game: game().id, places: Number($("places").value), waits: asked.get("for") ?? undefined });
+    const room = await request("/rooms", { game: game().id, places: Number($("places").value), waits });
     own = [room];
     tell(room.told ? "Your game goes there now. Send the link to your friends." : "The room is yours. Send the link to your friends.");
   } catch (error) {

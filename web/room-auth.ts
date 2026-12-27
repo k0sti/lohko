@@ -24,7 +24,7 @@ type Login = {
 type Person = { key: string; name: string; picture: string };
 type Session = { asking?: Promise<Person | null>; ref: string; timeout: ReturnType<typeof setTimeout>; token: string; key: string; name: string; expires: number; native: boolean };
 
-const LOGINS = 1024, LOGINS_EACH = 8, SESSIONS = 8192, SESSIONS_EACH = 8;
+const LOGINS = 1024, LOGINS_EACH = 8, LOGINS_NEAR = 32, SESSIONS = 8192, SESSIONS_EACH = 8;
 const pending = "__Host-lohko-pending";
 const session = "__Host-lohko-session";
 const random = () => randomBytes(32).toString("hex");
@@ -46,6 +46,18 @@ function readCookie(req: Request, name: string) {
   return values?.length === 1 ? values[0].slice(name.length + 1) : "";
 }
 
+/** An address of version 4, or the first half of one of version 6: a home has all that begin so. */
+export function network(address: string) {
+  const old = /^(?:::ffff:)?(\d+(?:\.\d+){3})$/i.exec(address)?.[1];
+  if (old || !address.includes(":")) return old ?? address;
+  // This writes the same address always in the same way.
+  const same = URL.parse(`http://[${address.replace(/%.*/, "")}]`)?.hostname.slice(1, -1);
+  if (!same) return address;
+  const [first, last] = same.split("::").map(half => half.split(":").filter(Boolean));
+  const zeros = last ? Array(8 - first.length - last.length).fill("0") : [];
+  return [...first, ...zeros, ...last ?? []].slice(0, 4).join(":");
+}
+
 function failure(status: number) {
   return json({ error: "Sign-in unavailable" }, status);
 }
@@ -54,7 +66,7 @@ export class RoomAuth {
   private logins = new Map<string, Login>();
   private sessions = new Map<string, Session>();
   private onEnd?: (session: string) => void;
-  private client: string;
+  private id: string;
   private callback: string;
   private api: string;
 
@@ -63,7 +75,7 @@ export class RoomAuth {
       const url = new URL(origin);
       if (url.origin !== origin || url.protocol !== "https:") throw Error("Expected an HTTPS origin");
     }
-    this.client = options.clientId ?? "lohko";
+    this.id = options.clientId ?? "lohko";
     this.callback = options.origin + "/auth/callback";
     this.api = options.kota + "/api/apps/identity/v1";
   }
@@ -102,20 +114,23 @@ export class RoomAuth {
     });
   }
 
-  /** Who asks, or nothing if nobody tells. A network has very many addresses of version 6. */
-  private from(req: Request) {
-    const address = this.options.clientHeader && req.headers.get(this.options.clientHeader)?.trim() || "";
-    return address.includes(":") && !address.includes(".") ? address.split(":").slice(0, 4).join(":") : address;
+  /** Who asks, or nothing if nobody tells. */
+  client(req: Request) {
+    return this.options.clientHeader ? network(req.headers.get(this.options.clientHeader)?.trim() ?? "") : "";
   }
 
   private start(native: boolean, client: string) {
     for (const [claim, login] of this.logins) if (login.expires <= Date.now()) this.logins.delete(claim);
     if (client && [...this.logins.values()].filter(l => l.client === client).length >= LOGINS_EACH) return failure(429);
+    // Someone may have many networks of version 6, all beginning alike.
+    const wide = (c: string) => c.split(":").slice(0, 3).join(":");
+    if (client.includes(":") && [...this.logins.values()].filter(l => wide(l.client) === wide(client)).length >= LOGINS_NEAR)
+      return failure(429);
     if (this.logins.size >= LOGINS || this.sessions.size >= SESSIONS) return failure(503);
     const claim = random(), state = random(), verifier = random();
     this.logins.set(claim, { client, native, state, verifier, expires: Date.now() + 300_000, attempts: 0 });
     const params = new URLSearchParams({
-      response_type: "code", client_id: this.client, redirect_uri: this.callback, state,
+      response_type: "code", client_id: this.id, redirect_uri: this.callback, state,
       code_challenge_method: "S256",
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
     });
@@ -178,7 +193,7 @@ export class RoomAuth {
     const before = Date.now();
     const response = await this.call("/token", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_id: this.client, redirect_uri: this.callback, code: login.code,
+      body: JSON.stringify({ client_id: this.id, redirect_uri: this.callback, code: login.code,
         code_verifier: login.verifier, grant_type: "authorization_code" }),
     });
     if (!response.ok) return failure(401);
@@ -245,7 +260,7 @@ export class RoomAuth {
       if (!body || typeof body !== "object") return failure(400);
       if (pathname === "/auth/start") {
         if ((body.native === true) !== (origin === null)) return failure(403);
-        return this.start(body.native === true, this.from(req));
+        return this.start(body.native === true, this.client(req));
       }
       if (pathname === "/auth/finish") return await this.finish(req, body.claim, body.code);
       if (pathname === "/auth/logout") {

@@ -23,6 +23,7 @@ const rooms = serveRooms({
   auth: {
     async account(req) { return req.headers.get("authorization") === "Bearer " + owner ? "owner" : null; },
     async handle() { return null; },
+    holder(req) { return req.headers.get("authorization") === "Bearer " + owner ? "owner" : undefined; },
     sessionId() { return undefined; },
     onLogout() {},
   },
