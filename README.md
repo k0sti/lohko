@@ -232,30 +232,10 @@ of them, and checks that the engine has no id of theirs in it.
 
 ## Editor
 
-`just play FOLDER --edit` opens the world of an app in an editor, and F4 goes between the two. The
-world stands still meanwhile, unless one lets it go on (F5) or others are in it. F1 shows all keys.
-
-- One flies, walks, or goes around a point (V). The right button looks around, and a click of it
-  opens a circle with what one does most, and the last blocks around it.
-- The cursor is a cube of 2^n voxels, from the smallest of the layer up: `[` and `]`, or Ctrl and
-  the wheel.
-- Tools: select, wand, move and scale, draw, erase, paint, shapes, fill, sculpt, pick, and things of
-  the app. Draw, shapes and others mirror, and can keep to a selection.
-- What is copied, or built from words, hangs in the world until it is placed, and can be moved,
-  turned, mirrored and scaled until then. Ctrl+C also gives it to the clipboard as text, so that
-  another window can paste it.
-- The panes have the blocks and materials of the app, structures that were kept, kinds of things,
-  numbers for the selection, layers and nodes, and all that was done, to go back to.
-- L turns on a plain light to work by, for worlds where it is night.
-
-Worlds and structures are kept in `~/.local/share/lohko`. A world is a save, as of `--save`. T asks
-a language model to build from words, by `[ask]` above. Without it, the command `claude` of Claude
-Code does it if it is there, with no tools and with its own sign-in. Only the names of the blocks
-and what was typed go out, and nothing before one asks.
-
-`editor/` has the editor, which knows of no window, and `editor/src/tests.rs` plays it without one.
-`app/src/editing.rs` is what the engine lets it do, `player/src/desk.rs` puts it in the window, and
-`services/src/builder.rs` asks the model. It is not in the page for browsers yet.
+The editor for the worlds of apps is a repository of its own, `lohko-editor`, which stands beside
+this one. `app/src/editing.rs` is what the engine lets it do, `player/src/tool.rs` is how it gets
+into the window of the player, and `services/src/builder.rs` asks a language model for it. Another
+tool can use the same.
 
 ## Space
 

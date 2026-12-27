@@ -15,12 +15,10 @@ lohko-app = { path = "../app" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
-lohko-editor = { path = "../editor" }
 lohko-pads = { path = "../pads" }
 lohko-render = { path = "../render" }
 lohko-services = { path = "../services" }
 lohko-sound = { path = "../sound" }
-egui_glow = { version = "0.33", features = ["clipboard", "winit"] }
 glow = "0.16"
 glutin = "0.32"
 glutin-winit = "0.5"
