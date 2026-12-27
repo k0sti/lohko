@@ -40,6 +40,7 @@ bind."text.text" = "robot.note"
 | `camera.style` | How the picture is drawn: `plain`, `cartoon` with few steps of light and lines around things, or `woodcut` with few inks and carved lines. `plain` if left out. |
 | `camera.corners` | How much darker corners and narrow places are, 0 to 1. 0 if left out. |
 | `camera.of, camera.part` | Whose it is. If left out, the `input.person` above it. And its part of the screen: left, top, width, height, each 0 to 1. If left out, people at one screen share it evenly. |
+| `camera.without` | The name of a node that this camera doesn't show, such as the body that it looks out of. It is looked for from the camera up. Others see it, and its shadow stays. |
 | `light.form` | sun: shines on everything, the way that its node looks. moon: the same, and in a sky with air it shines at night. lamp: lights what is near, on all sides. cone: the same, but only the way that its node looks. |
 | `light.colour, light.strength` | #rrggbb, and 1 for a normal day, 0 to 10. Close to a lamp, 1 is as bright as that. |
 | `light.reach, light.cone` | Of lamps: metres after which nothing is left, 10 if left out. And degrees from side to side, 45 if left out. The 16 nearest count. |

@@ -649,6 +649,7 @@ struct Eye {
     /// Metres up to which blocks have all details, and up to which they have voxels.
     sharp: [f64; 2],
     filter: Filter,
+    without: Option<Id>,
     part: [f64; 4],
 }
 
@@ -848,6 +849,7 @@ impl Picture {
                 zoom: zoom(lens[0]),
                 sharp: SHARPNESS,
                 filter: Filter::default(),
+                without: None,
                 frame,
                 part,
             }]
@@ -861,6 +863,7 @@ impl Picture {
                     zoom: zoom(lens[0]),
                     sharp: view.sharp,
                     filter: view.filter,
+                    without: view.without,
                     frame: view.frame,
                     part: view.part,
                 }
@@ -919,11 +922,25 @@ impl Picture {
                     let thing = &things[*i];
                     loose[*i].model = self.places[&(thing.made.number, thing.piece)];
                 }
-                self.renderer.see_loose(&loose, Some(view));
             } else {
                 loose = self.loose(&things, from);
                 self.renderer.set_loose(&loose, from + shift, Some(view));
                 around = Some(from);
+            }
+            let hidden = eye.without.map(|id| below(app, id)).unwrap_or_default();
+            if hidden.is_empty() {
+                if same.is_some() {
+                    self.renderer.see_loose(&loose, Some(view));
+                }
+            } else {
+                let mut seen = loose.clone();
+                for (own, thing) in seen.iter_mut().zip(&things) {
+                    if hidden.contains(&thing.of) {
+                        // There is no such model, so nothing is drawn.
+                        own.model = usize::MAX;
+                    }
+                }
+                self.renderer.see_loose(&seen, Some(view));
             }
             let [left, top, wide, high] = eye.part;
             let (w, h) = (f64::from(size.0), f64::from(size.1));
@@ -1241,6 +1258,17 @@ impl Picture {
         });
         loose.collect()
     }
+}
+
+/// A node and all below it.
+fn below(app: &App, id: Id) -> BTreeSet<Id> {
+    let world = app.world();
+    let (mut all, mut next) = (BTreeSet::new(), vec![id]);
+    while let Some(id) = next.pop() {
+        next.extend(world.tree.down(id));
+        all.insert(id);
+    }
+    all
 }
 
 fn zoom(fov: f32) -> f64 {
