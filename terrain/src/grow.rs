@@ -16,11 +16,14 @@ pub mod living;
 pub mod local;
 pub mod picture;
 pub mod recipe;
+pub mod rules;
 pub mod search;
 mod shape;
+pub mod species;
 pub mod table;
 pub mod tiered;
 pub mod viewer;
+pub mod wall;
 
 use glam::Vec3;
 use lohko::{Address, Link, Octree, Symmetry};

@@ -1,5 +1,5 @@
 import { engine, waiting } from "./loading.js";
-import init, { Demo, forms as formsJson } from "./pkg/lohko_demo.js";
+import init, { Demo, forms as formsJson, species, wall as wallJson } from "./pkg/lohko_demo.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas");
@@ -253,12 +253,15 @@ function showForm() {
   $("form-seed").value = seed;
   if (!stopSearch) $("search-go").textContent = `Find a ${like}`;
   const kind = kindOf[like];
+  // Seeds of species are all good.
+  $("search").hidden = kind === "living";
+  for (const tile of $("wall-tiles").children) tile.ariaPressed = tile.title === text;
   if (kind !== numbersOf) {
     numbersOf = kind;
     const all = new Map();
     for (const { key, group, label, hint, min, max, step } of forms.numbers[kind]) {
       if (!all.has(group)) {
-        const details = Object.assign(document.createElement("details"), { open: true });
+        const details = document.createElement("details");
         details.append(Object.assign(document.createElement("summary"), { textContent: group }));
         all.set(group, details);
       }
@@ -278,12 +281,98 @@ function showForm() {
     }
     $("form-numbers").replaceChildren(...all.values());
   }
+  showRules(kind);
   showPlanted();
   for (const input of $("form-numbers").querySelectorAll("input")) {
     input.value = demo.form_number(input.id.slice("form-".length));
     input.show();
   }
 }
+// The rule that grows the form, step by step, from terrain/src/grow/rules.rs.
+let rulesOf = "";
+function showRules(kind) {
+  const rule = forms.rules[kind];
+  $("form-rule").textContent = `Grown by the ${kind} rule. Function shows its steps.`;
+  $("form-rule").title = rule.says;
+  if ($("rules").hidden) return;
+  const { says, numbers } = JSON.parse(demo.form_origins());
+  $("rules-says").textContent = `${rule.says} ${says}`;
+  if (kind !== rulesOf) {
+    rulesOf = kind;
+    $("rules-name").textContent = `The ${kind} rule`;
+    $("rules-name").title = rule.file;
+    const infos = new Map(forms.numbers[kind].map((info) => [info.key, info]));
+    let by, steps;
+    $("rules-steps").replaceChildren();
+    for (const step of rule.steps) {
+      if (step.by !== by) {
+        by = step.by;
+        steps = Object.assign(document.createElement("div"), { className: "steps" });
+        $("rules-steps").append(Object.assign(document.createElement("h3"), { textContent: by }), steps);
+      }
+      const section = document.createElement("section");
+      const formula = document.createElement("p");
+      for (const part of step.formula.split(/(\{[^}]+\})/)) {
+        formula.append(part[0] === "{" ? ruleNumber(infos.get(part.slice(1, -1))) : part);
+      }
+      section.append(Object.assign(document.createElement("h4"), { textContent: step.title }), formula, Object.assign(document.createElement("small"), { textContent: step.says }));
+      steps.append(section);
+    }
+  }
+  for (const number of $("rules-steps").querySelectorAll(".number")) number.show(numbers[number.dataset.key]);
+}
+/** A number in a formula. The form follows when it is let go. */
+function ruleNumber({ key, label, hint, min, max, step }) {
+  const number = Object.assign(document.createElement("span"), { className: "number", role: "slider", tabIndex: 0, ariaLabel: label, ariaValueMin: min, ariaValueMax: max });
+  number.dataset.key = key;
+  let value, drawn, from;
+  const say = (v) => {
+    value = +Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step)).toFixed(3);
+    number.textContent = value;
+    number.ariaValueNow = value;
+    number.classList.toggle("changed", value !== drawn);
+  };
+  const keep = () => {
+    if (value === demo.form_number(key)) return;
+    demo.set_form_number(key, value);
+    showForm();
+  };
+  number.show = ([now, was, limits]) => {
+    drawn = was;
+    const like = $("form-like").value;
+    const range = limits && limits[0] < limits[1] ? `${limits[0]} to ${limits[1]} for ${like}` : `always ${was} for ${like}`;
+    number.title = `${label} (${key}): ${hint}\nDrawn as ${was}, ${range}. It can be ${min} to ${max}.`;
+    say(now);
+  };
+  number.addEventListener("pointerdown", (e) => {
+    number.setPointerCapture(e.pointerId);
+    from = { x: e.clientX, value };
+  });
+  number.addEventListener("pointermove", (e) => from && say(from.value + ((e.clientX - from.x) * (max - min)) / 200));
+  for (const type of ["pointerup", "pointercancel"]) {
+    number.addEventListener(type, () => {
+      from = null;
+      keep();
+    });
+  }
+  number.addEventListener("dblclick", () => {
+    say(drawn);
+    keep();
+  });
+  number.addEventListener("keydown", (e) => {
+    const by = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.code];
+    if (!by) return;
+    e.preventDefault();
+    say(value + by * step);
+    keep();
+  });
+  return number;
+}
+const toggleRules = (open) => {
+  $("rules").hidden = !open;
+  showRules(kindOf[formText().split(":")[0]]);
+};
+$("rules-stop").addEventListener("click", () => toggleRules(false));
 // What the plants of the huge scene are grown from.
 const plants = () => JSON.parse(demo.plants());
 $("plant").append(...plants().map(([name]) => new Option(name)));
@@ -423,6 +512,69 @@ $("search-go").addEventListener("click", () => {
     });
   }
 });
+
+// The wall: pictures of trees. A click on one shows it, and others like it.
+const TILES = 12;
+let wall = { of: "all", turn: 0 };
+let [past, wallers, waits] = [[], null, []];
+$("wall-like").append(...JSON.parse(species()).map((name) => new Option(name)));
+function showWall(next) {
+  wall = next;
+  const texts = JSON.parse(wallJson(wall.of, wall.turn, TILES));
+  const one = wall.of.includes(":");
+  const [like] = wall.of.split(":");
+  // So that its species can be chosen too.
+  $("wall-like").value = one ? "like" : like;
+  $("wall-back").disabled = !past.length;
+  $("wall-said").textContent = one ? `Others like the first: ${like}` : "Click one for others like it.";
+  $("wall-tiles").replaceChildren(...texts.map((text) => {
+    const tile = Object.assign(document.createElement("button"), { title: text, ariaLabel: text, ariaPressed: text === formText() });
+    tile.addEventListener("click", () => {
+      openForm(text);
+      goTo({ of: text, turn: 0 });
+    });
+    return tile;
+  }));
+  waits = texts.map((text, i) => ({ text, i }));
+  const count = Math.max(1, Math.min(8, (navigator.hardwareConcurrency ?? 2) - 1));
+  wallers ??= Array.from({ length: count }, () => {
+    const worker = Object.assign(new Worker("search.js", { type: "module" }), { free: false });
+    worker.addEventListener("error", (e) => ($("wall-said").textContent = `Error: ${e.message}`));
+    worker.addEventListener("message", ({ data: { text, i, of, turn, pixels, side } }) => {
+      const tile = $("wall-tiles").children[i];
+      // The wall may show others by now.
+      if (pixels && of === wall.of && turn === wall.turn && tile?.title === text) {
+        const picture = Object.assign(document.createElement("canvas"), { width: side, height: side });
+        picture.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pixels), side), 0, 0);
+        tile.replaceChildren(picture);
+      }
+      worker.free = true;
+      giveWork();
+    });
+    return worker;
+  });
+  giveWork();
+}
+function giveWork() {
+  for (const worker of wallers) {
+    if (!worker.free || !waits.length) continue;
+    const { text, i } = waits.shift();
+    worker.free = false;
+    worker.postMessage({ wanted: { text, i, ...wall } });
+  }
+}
+function goTo(next) {
+  past.push(wall);
+  showWall(next);
+}
+$("wall-like").addEventListener("change", () => goTo({ of: $("wall-like").value, turn: 0 }));
+$("wall-back").addEventListener("click", () => showWall(past.pop()));
+$("wall-others").addEventListener("click", () => goTo({ ...wall, turn: wall.turn + 1 }));
+$("wall-this").addEventListener("click", () => goTo({ of: formText(), turn: 0 }));
+// Only for who looks at it.
+const wallSeen = () => $("scene").value === "form" && !wallers && showWall(wall);
+$("scene").addEventListener("input", wallSeen);
+wallSeen();
 showForm();
 showPlants();
 
@@ -581,7 +733,8 @@ const toggleCards = (open) => {
   flowKey = "";
   updateCards();
 };
-$("function").addEventListener("click", () => toggleCards(true));
+const toggleFunction = () => ($("scene").value === "form" ? toggleRules($("rules").hidden) : toggleCards($("flow").hidden));
+$("function").addEventListener("click", toggleFunction);
 $("stop").addEventListener("click", () => toggleCards(false));
 $("metres").addEventListener("input", updateCards);
 addEventListener("resize", () => flow && drawCards());
@@ -667,7 +820,7 @@ addEventListener("keydown", (e) => {
   held.add(e.code);
   if (e.code === "F3") {
     e.preventDefault();
-    toggleCards($("flow").hidden);
+    toggleFunction();
   }
   if (e.code === "PageDown") turn(screen + !$("guide").hidden);
   if (e.code === "PageUp") turn(screen - !$("guide").hidden);

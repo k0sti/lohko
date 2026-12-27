@@ -210,3 +210,36 @@ fn join(
     }
     all
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grow::recipe::LIKES;
+
+    #[test]
+    fn clumps_are_not_cut_off_by_their_cubes() {
+        for like in ["oak", "willow", "acacia"] {
+            assert!(LIKES.contains(&like));
+            let recipe = Recipe::drawn(like, 1).unwrap();
+            let mut limbs = Form::new(Living::new(&recipe, None), recipe.form_depth);
+            limbs.run(recipe.steps);
+            let places: Vec<_> = Living::nests(&limbs).into_iter().map(Place::new).collect();
+            assert!(places.len() > 20, "{} in {like}", places.len());
+            let (mut cut, mut all) = (0, 0);
+            for mut place in places.into_iter().step_by(7) {
+                while !place.go_on() {}
+                let grid = place.form.grid(6);
+                let last = grid.side() - 1;
+                for (at, _) in grid.filled() {
+                    all += 1;
+                    cut += at.iter().any(|v| *v == 0 || *v == last) as usize;
+                }
+            }
+            println!("{like}: {cut} of {all} cells at the sides");
+            assert!(
+                cut * 500 < all,
+                "{cut} of {all} cells of {like} are cut off"
+            );
+        }
+    }
+}

@@ -7,6 +7,10 @@
 //!
 //! Roots do the same below, and look for soil instead of light.
 //!
+//! Trunk, limbs and twigs each have habits of their own, and the trunk may lose its lead with
+//! age. Limbs sag under what they bear. A plant that gets too large for the cube is made
+//! smaller as a whole and grows on, so it is never cut off.
+//!
 //! After Palubicki et al., Self-organizing tree models for image synthesis (2009), but
 //! with light and buds heard through the octree.
 
@@ -29,6 +33,8 @@ const MOST: usize = 2500;
 const FEEL: u8 = 7;
 /// Turn from one side bud to the next, as in most plants.
 const TWIST: f32 = 0.382;
+/// Of the largest that has room: how large a plant is after it was made smaller.
+const SPARE: f32 = 0.86;
 
 /// What a plant can do with a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,12 +83,16 @@ struct Part {
     root: bool,
     /// Has buds at its end that may grow.
     buds: bool,
+    /// How often wood forked off to the side before it: 0 is a trunk, 1 a limb.
+    order: u8,
 }
 
 /// What a cell tells of the buds in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Report {
     id: u32,
+    /// Where the bud was then. The plant may have moved since.
+    at: Vec3,
     light: f32,
     /// Where to go straight on, and to the side; zero if there is no room.
     ways: [Vec3; 2],
@@ -117,6 +127,8 @@ pub struct Value {
     /// Only in the root of the octree.
     plan: Vec<Piece>,
     year: u32,
+    /// How large the plant is, against what its numbers say.
+    scale: f32,
 }
 
 /// Where a clump grows: the end of a limb of a larger plant, in a small cube of its own.
@@ -155,9 +167,18 @@ pub struct Living {
     years: u32,
     stride: f32,
     vigour: f32,
-    leading: f32,
-    angle: f32,
-    rise: f32,
+    /// Of the trunk, of limbs and of twigs.
+    leading: [f32; 3],
+    angle: [f32; 3],
+    rise: [f32; 3],
+    length: [f32; 3],
+    /// Share of its years after which the trunk leads no more than limbs do.
+    lead_until: f32,
+    /// How little the trunk wanders and turns to the light.
+    straight: f32,
+    sag: f32,
+    stems: u32,
+    splay: f32,
     seek: f32,
     wander: f32,
     clear: f32,
@@ -194,9 +215,15 @@ impl Living {
             years: habit(Habit::Years) as u32,
             stride: habit(Habit::Stride),
             vigour: habit(Habit::Vigour),
-            leading: habit(Habit::Leading),
-            angle: habit(Habit::Angle),
-            rise: habit(Habit::Rise),
+            leading: [Habit::Leading, Habit::LimbLeading, Habit::LimbLeading].map(habit),
+            angle: [Habit::Angle, Habit::TwigAngle, Habit::TwigAngle].map(habit),
+            rise: [Habit::Rise, Habit::LimbRise, Habit::TwigRise].map(habit),
+            length: [1.0, habit(Habit::LimbLength), habit(Habit::TwigLength)],
+            lead_until: habit(Habit::LeadUntil),
+            straight: habit(Habit::Straight),
+            sag: habit(Habit::Sag),
+            stems: habit(Habit::Stems) as u32,
+            splay: habit(Habit::Splay),
             seek: habit(Habit::Seek),
             wander: habit(Habit::Wander),
             clear: habit(Habit::Clear),
@@ -226,6 +253,7 @@ impl Living {
     /// plant, so clumps are the same in whichever order they grow.
     pub(super) fn nests(form: &Form<Self>) -> Vec<Clump> {
         let rule = &form.rule;
+        let scale = form.root().scale;
         let plan = form.root().plan.iter().filter(|p| !p.dead);
         let ends = plan.filter_map(|p| Some((p.part, rule.leaves(&p.part, 0.0)?)));
         let clumps = ends.map(|(part, lump)| {
@@ -255,10 +283,17 @@ impl Living {
                     years: rule.clumps,
                     stride,
                     vigour: 2.6,
-                    leading: 0.5,
+                    leading: [0.5; 3],
+                    // They are all twigs.
+                    angle: [rule.angle[2]; 3],
+                    rise: [rule.rise[2]; 3],
+                    length: [1.0; 3],
+                    lead_until: 1.0,
+                    straight: 0.0,
+                    sag: 0.0,
                     clear: 0.0,
                     shed: 0.0,
-                    twig: 0.45 * rule.twig / size,
+                    twig: 0.45 * rule.twig * scale / size,
                     leaf: 0.95 * stride,
                     flat: rule.flat,
                     leaf_years: 2,
@@ -272,7 +307,9 @@ impl Living {
                         along: (part.to - part.from).normalize_or(Vec3::Y),
                         // The leaves that it replaces are rough, and do not fill theirs.
                         room: lump.size * 0.86 / size,
-                        above: form.shade_over(low, size),
+                        above: form
+                            .shade_over(low, size)
+                            .map(|row| row.map(|v| (v as f32 / scale).min(255.0) as u8)),
                     }),
                     hidden: Vec::new(),
                     ..*rule
@@ -301,16 +338,31 @@ impl Living {
         material.map_or(Medium::Air, around.medium)
     }
 
+    /// Is the cube all that there is? Then it does not matter how large the plant is in it.
+    fn free(&self) -> bool {
+        self.nest.is_none() && self.around.is_none()
+    }
+
     /// The way nearest to the one wanted that has room. Zero if none has.
-    fn way(&self, at: Vec3, wanted: Vec3, root: bool) -> Vec3 {
+    fn way(&self, at: Vec3, wanted: Vec3, root: bool, scale: f32) -> Vec3 {
         let wanted = wanted.normalize_or(if root { -Vec3::Y } else { Vec3::Y });
-        let margin = self.leaf.max(0.01);
+        let margin = (self.leaf * scale).max(0.01);
+        let stride = self.stride * scale;
         let mut best = (0.0, Vec3::ZERO);
         for i in 0..27 {
             let by = Vec3::new((i % 3) as f32, (i / 3 % 3) as f32, (i / 9) as f32) - 1.0;
             let way = (wanted + by * 0.9).normalize_or_zero();
-            let to = at + way * self.stride;
-            let inside = to.min_element() > margin && to.max_element() < 1.0 - margin;
+            let to = at + way * stride;
+            let inside = if !self.free() {
+                to.min_element() > margin && to.max_element() < 1.0 - margin
+            } else if root {
+                // Roots have a bowl, as the plant does not get smaller for them.
+                let bowl = Vec3::new(0.47, (self.foot.y - 0.01).max(0.01), 0.47);
+                let away = (to - self.foot) / bowl;
+                to.y < self.foot.y - 0.3 * stride && away.length_squared() < 1.0
+            } else {
+                true
+            };
             let roomy = self.nest.is_none_or(|n| {
                 let away = (to - self.foot) / (n.room - self.leaf * 0.8).max(Vec3::splat(1e-3));
                 away.length_squared() < 1.0
@@ -320,7 +372,7 @@ impl Living {
             }
             // From 0 to 2, so that anything with room is better than none.
             let mut score = 1.01 + way.dot(wanted);
-            let on_the_way = [0.5, 1.0].map(|t| self.medium(at + way * self.stride * t));
+            let on_the_way = [0.5, 1.0].map(|t| self.medium(at + way * stride * t));
             let here = on_the_way[1];
             if root {
                 if on_the_way.contains(&Medium::Rock) {
@@ -337,7 +389,7 @@ impl Living {
                 if self.cling > 0.0 {
                     let beside = [Vec3::X, Vec3::Y, Vec3::Z];
                     let near = beside.iter().flat_map(|b| [*b, -*b]);
-                    let holds = |b: Vec3| self.medium(to + b * self.stride) == Medium::Rock;
+                    let holds = |b: Vec3| self.medium(to + b * stride) == Medium::Rock;
                     score += self.cling * near.clone().any(holds) as u32 as f32;
                 }
             }
@@ -349,7 +401,9 @@ impl Living {
     }
 
     /// A bud as its cell feels it.
-    fn feel(&self, part: &Part, above: &Map) -> Report {
+    fn feel(&self, part: &Part, value: &Value) -> Report {
+        let (above, scale) = (&value.above, value.scale);
+        let order = part.order.min(2) as usize;
         let id = hash(part.id as i32, part.root as i32, self.individual);
         let along = (part.to - part.from).normalize_or(Vec3::Y);
         let across = if along.x.abs() < 0.7 {
@@ -361,26 +415,41 @@ impl Living {
         let v = u.cross(along);
         let turn = part.nth as f32 * TWIST + 0.2 * chance(id, 1);
         let p = circle(turn);
-        let side = along * (1.0 - self.angle) + (u * p.x + v * p.y) * self.angle;
-        let bend = if part.root {
+        let angle = self.angle[order];
+        let side = along * (1.0 - angle) + (u * p.x + v * p.y) * angle;
+        let free = if part.order == 0 && !part.root {
+            1.0 - self.straight
+        } else {
+            1.0
+        };
+        // What forks off is of the next order.
+        let orders = [order, (order + 1).min(2)];
+        let bends = if part.root {
             // Main roots spread, and all go down a little.
-            Vec3::new(0.0, -0.12, 0.0)
+            [Vec3::new(0.0, -0.12, 0.0); 2]
         } else {
             let [x, z] = light::lighter(above);
-            Vec3::new(x, 0.0, z) * self.seek + Vec3::Y * self.rise
+            let light = Vec3::new(x, 0.0, z) * self.seek;
+            [free, 1.0].map(|f| light * f)
         };
-        let ways = [(along, 10), (side.normalize_or(along), 20)].map(|(way, salt)| {
+        let ways = [(along, 10, free), (side.normalize_or(along), 20, 1.0)];
+        let ways = [0, 1].map(|end| {
+            let (way, salt, free) = ways[end];
             let by = [0, 1, 2].map(|a| 2.0 * chance(id, salt + a) - 1.0);
-            let way = way + bend + Vec3::from_array(by) * self.wander;
-            self.way(part.to, way, part.root)
+            let mut way = way + bends[end] + Vec3::from_array(by) * self.wander * free;
+            if !part.root {
+                way.y += self.rise[orders[end]];
+            }
+            self.way(part.to, way, part.root, scale)
         });
         let light = match part.root {
             true if self.medium(part.to) == Medium::Soil => 1.0,
             true => 0.3,
-            false => (1.0 - self.shade * light::shade(above)).max(0.0),
+            false => (1.0 - self.shade * shaded(value)).max(0.0),
         };
         Report {
             id: part.id,
+            at: part.to,
             light,
             ways,
         }
@@ -396,16 +465,24 @@ impl Living {
                 Vec3::new(p.x, 0.25, p.y) + nest.along * 0.3
             });
             for way in std::iter::once(nest.along).chain(around) {
-                let way = self.way(self.foot, way, false);
+                let way = self.way(self.foot, way, false, 1.0);
                 if way != Vec3::ZERO {
                     let to = self.foot + way * self.stride;
-                    plan.push(self.piece(plan.len(), 0, self.foot, to, false, 0));
+                    plan.push(self.piece(plan.len(), [0, 2], [self.foot, to], false, (0, 1.0)));
                 }
             }
             return plan;
         }
         let up = Vec3::Y * self.stride;
-        plan.push(self.piece(0, 0, self.foot, self.foot + up, false, 0));
+        for i in 0..self.stems {
+            let turn = chance(self.individual, 8) + i as f32 / self.stems as f32;
+            let p = circle(turn + 0.1 * chance(self.individual, 9 + i));
+            // One alone leans as well, but less.
+            let lean = self.splay * if self.stems > 1 { 1.0 } else { 0.3 };
+            let way = (Vec3::Y + Vec3::new(p.x, 0.0, p.y) * lean).normalize();
+            let to = self.foot + way * self.stride;
+            plan.push(self.piece(plan.len(), [0, 0], [self.foot, to], false, (0, 1.0)));
+        }
         if self.roots > 0.0 {
             let start = chance(self.individual, 1);
             for i in 0..4 {
@@ -413,15 +490,22 @@ impl Living {
                 let p = circle(turn);
                 // From a little above the ground, so that they show at the foot.
                 let from = self.foot + up * 0.25;
-                let way = self.way(self.foot, Vec3::new(p.x, -0.45, p.y), true);
+                let way = self.way(self.foot, Vec3::new(p.x, -0.45, p.y), true, 1.0);
                 let to = self.foot + way * self.stride;
-                plan.push(self.piece(plan.len(), 0, from, to, true, 0));
+                plan.push(self.piece(plan.len(), [0, 0], [from, to], true, (0, 1.0)));
             }
         }
         plan
     }
 
-    fn piece(&self, id: usize, nth: u16, from: Vec3, to: Vec3, root: bool, born: u32) -> Piece {
+    fn piece(
+        &self,
+        id: usize,
+        [nth, order]: [u16; 2],
+        [from, to]: [Vec3; 2],
+        root: bool,
+        (born, scale): (u32, f32),
+    ) -> Piece {
         let part = Part {
             from,
             to,
@@ -431,18 +515,26 @@ impl Living {
             leaf: 0.0,
             root,
             buds: true,
+            order: order as u8,
         };
-        let low = !root && to.y < self.foot.y + self.clear;
+        // Limbs may hang lower than where they left the trunk, but not creep on the ground.
+        let height = to.y - self.foot.y;
+        let low = !root && height < self.clear * scale * if order == 0 { 1.0 } else { 0.5 };
+        let creeps = !root && order > 0 && self.free() && height < 0.035;
         Piece {
             part,
-            ends: [Bud::Waits, if low { Bud::Dead } else { Bud::Waits }],
+            ends: match (creeps, low) {
+                (true, _) => [Bud::Dead; 2],
+                (_, true) => [Bud::Waits, Bud::Dead],
+                _ => [Bud::Waits; 2],
+            },
             born,
             dead: false,
         }
     }
 
     /// One year, by what the cells tell. False if nothing grew or died.
-    fn grow(&self, plan: &mut Vec<Piece>, reports: &[Report], year: u32) -> bool {
+    fn grow(&self, plan: &mut Vec<Piece>, reports: &[Report], year: u32, scale: &mut f32) -> bool {
         let mut told = vec![Report::default(); plan.len()];
         for report in reports {
             told[report.id as usize] = *report;
@@ -497,7 +589,11 @@ impl Living {
                 };
                 vigour[i] = self.vigour * share * sums[i][0];
             }
-            let leading = if part.root { 0.6 } else { self.leading };
+            let leading = if part.root {
+                0.6
+            } else {
+                self.leading(part.order, year)
+            };
             let [on, side] = [0, 1].map(|end| has(plan, &sums, i, end)[0]);
             let (on, side) = (on * leading, side * (1.0 - leading));
             let all = on + side;
@@ -509,11 +605,17 @@ impl Living {
                 match ends[end] {
                     Bud::Grew(to) => vigour[to as usize] = gets,
                     Bud::Waits if gets >= 1.0 && share > 0.0 && plan.len() < MOST => {
-                        let length = self.stride * (0.5 + 0.25 * gets.min(3.0));
+                        let order = part.order as u16 + end as u16;
+                        let own = if part.root {
+                            1.0
+                        } else {
+                            self.length[order.min(2) as usize]
+                        };
+                        let length = self.stride * *scale * own * (0.5 + 0.25 * gets.min(3.0));
                         let to = part.to + told[i].ways[end] * length;
                         let id = plan.len();
-                        let nth = part.nth + 1;
-                        plan.push(self.piece(id, nth, part.to, to, part.root, year));
+                        let nth = [part.nth + 1, order];
+                        plan.push(self.piece(id, nth, [part.to, to], part.root, (year, *scale)));
                         plan[i].ends[end] = Bud::Grew(id as u32);
                         changed = true;
                     }
@@ -522,13 +624,88 @@ impl Living {
             }
         }
         if changed {
-            self.thicken(plan, year);
+            self.thicken(plan, &told, year, *scale);
+            if self.free() {
+                if self.sag > 0.0 {
+                    self.bend(plan, year);
+                }
+                *scale *= self.fit(plan);
+            }
         }
         changed
     }
 
+    /// Share of vigour that goes straight on.
+    fn leading(&self, order: u8, year: u32) -> f32 {
+        let [trunk, limb, _] = self.leading;
+        if order > 0 {
+            return limb;
+        }
+        // It gives up its lead in the course of a few years.
+        let until = self.lead_until * self.years as f32;
+        let late = ((year as f32 - until) / 3.0).clamp(0.0, 1.0);
+        trunk + (limb.min(trunk) - trunk) * late
+    }
+
+    /// Limbs go down under what they bear, as long as they are young.
+    fn bend(&self, plan: &mut [Piece], year: u32) {
+        for i in 0..plan.len() {
+            let Piece {
+                part, ends, born, ..
+            } = plan[i];
+            if part.root || plan[i].dead {
+                continue;
+            }
+            let whole = part.to - part.from;
+            let length = whole.length();
+            let mut to = part.to;
+            if part.order > 0 && length > 0.0 {
+                let along = whole / length;
+                let flat = (1.0 - along.y * along.y).max(0.0).sqrt();
+                let age = (year - born) as f32;
+                // Thick wood is what bears much.
+                let load = (part.radius[1] / self.twig).min(6.0) / 6.0;
+                let by = self.sag * (0.08 + 0.25 * load) * flat / (1.0 + 0.5 * age);
+                to = part.from + (along - Vec3::Y * by).normalize_or(along) * length;
+            }
+            // It lies on the ground rather than going into it.
+            to.y = to.y.max(self.foot.y + 0.01);
+            plan[i].part.to = to;
+            for end in ends {
+                if let Bud::Grew(next) = end {
+                    let next = &mut plan[next as usize].part;
+                    next.to += to - next.from;
+                    next.from = to;
+                }
+            }
+        }
+    }
+
+    /// Make all of it smaller if it gets out of the cube. Gives by how much.
+    fn fit(&self, plan: &mut [Piece]) -> f32 {
+        let mut most = 0.0f32;
+        for Piece { part, .. } in plan.iter().filter(|p| !p.dead && !p.part.root) {
+            let size =
+                (part.leaf * Vec3::new(1.0, self.flat, 1.0)).max(Vec3::splat(part.radius[1]));
+            let away = part.to - self.foot;
+            let side = (away.x.abs() + size.x).max(away.z.abs() + size.z) / 0.49;
+            most = most.max(side).max((away.y + size.y) / (0.99 - self.foot.y));
+        }
+        if most <= 1.0 {
+            return 1.0;
+        }
+        let by = SPARE / most;
+        for Piece { part, .. } in plan {
+            part.from = self.foot + (part.from - self.foot) * by;
+            part.to = self.foot + (part.to - self.foot) * by;
+            part.radius = part.radius.map(|r| r * by);
+            part.leaf *= by;
+        }
+        by
+    }
+
     /// Wood is thicker the more twigs it bears, and the young bear leaves.
-    fn thicken(&self, plan: &mut [Piece], year: u32) {
+    fn thicken(&self, plan: &mut [Piece], told: &[Report], year: u32, scale: f32) {
         let mut twigs = vec![0.0f32; plan.len()];
         for i in (0..plan.len()).rev() {
             let borne = plan[i].ends.iter().map(|end| match end {
@@ -541,7 +718,7 @@ impl Living {
             let fourth = twigs[i].sqrt().sqrt();
             let part = &mut plan[i].part;
             // It never gets thinner, even if it lost a branch.
-            part.radius[1] = (self.twig * fourth * fourth.sqrt()).max(part.radius[1]);
+            part.radius[1] = (self.twig * scale * fourth * fourth.sqrt()).max(part.radius[1]);
             part.radius[0] = part.radius[1];
         }
         for i in 0..plan.len() {
@@ -556,9 +733,12 @@ impl Living {
             }
             let part = &mut plan[i].part;
             part.buds = ends.contains(&Bud::Waits);
-            let leafy = !part.root && year < born + self.leaf_years;
+            // Those that rest in the light keep theirs.
+            let rests =
+                !matches!(ends[0], Bud::Grew(_)) && told.get(i).is_some_and(|t| t.light > 0.3);
+            let leafy = !part.root && (rests || year < born + self.leaf_years);
             part.leaf = if leafy {
-                self.leaf * (0.75 + 0.5 * chance(part.id, self.individual))
+                self.leaf * scale * (0.75 + 0.5 * chance(part.id, self.individual))
             } else {
                 0.0
             };
@@ -578,7 +758,7 @@ impl Living {
     /// The strongest of wood and leaves in a cell.
     fn hits(&self, value: &Value, cell: Cell, drawn: bool) -> (Hit, Hit) {
         let (middle, half) = (cell.middle(), cell.size() / 2.0);
-        let shade = light::shade(&value.above);
+        let shade = shaded(value);
         let (mut wood, mut leaves) = (Hit::Outside, Hit::Outside);
         for part in &value.parts {
             let hit = self.wood(part, middle, half);
@@ -595,7 +775,7 @@ impl Living {
     }
 
     fn wood(&self, part: &Part, middle: Vec3, half: f32) -> Hit {
-        let flare = part.id == 0 && self.nest.is_none();
+        let flare = part.nth == 0 && !part.root && self.nest.is_none();
         limb([part.from, part.to], part.radius, flare, true, middle, half)
     }
 }
@@ -613,6 +793,11 @@ impl Form<Living> {
             })
         })
     }
+}
+
+/// As if the plant were as large as its numbers say: leaves of a smaller one are thinner.
+fn shaded(value: &Value) -> f32 {
+    light::shade(&value.above) / value.scale.max(1e-3)
 }
 
 fn kill(plan: &mut [Piece], first: usize) {
@@ -667,15 +852,16 @@ impl Rule for Living {
                 return value;
             }
             value.above = light::above(&parent.above, &parent.leafy, octant, size);
-            let shade = light::shade(&value.above);
+            value.scale = parent.scale;
+            let shade = shaded(&value);
             value.parts.retain(|p| reaches(p, shade));
         } else {
-            (value.plan, value.year) = match own {
-                Some(own) => (own.plan.clone(), own.year),
+            (value.plan, value.year, value.scale) = match own {
+                Some(own) => (own.plan.clone(), own.year, own.scale),
                 None => {
                     let mut plan = self.sprout();
-                    self.thicken(&mut plan, 0);
-                    (plan, 0)
+                    self.thicken(&mut plan, &[], 0, 1.0);
+                    (plan, 0, 1.0)
                 }
             };
             if let Some(nest) = &self.nest {
@@ -685,13 +871,17 @@ impl Rule for Living {
             let buds = value.plan.iter().filter(|p| !p.dead && p.part.buds);
             let mut waits = vec![false; value.plan.len()];
             buds.for_each(|p| waits[p.part.id as usize] = true);
-            value
-                .reports
-                .retain(|r| waits.get(r.id as usize) == Some(&true));
+            let plan = &value.plan;
+            // Those from before the plant moved are late.
+            let holds = |r: &Report| {
+                let id = r.id as usize;
+                waits.get(id) == Some(&true) && plan[id].part.to == r.at
+            };
+            value.reports.retain(holds);
             let all = waits.iter().filter(|w| **w).count();
             if value.year < self.years && all > 0 && value.reports.len() == all {
                 let year = value.year + 1;
-                if self.grow(&mut value.plan, &value.reports, year) {
+                if self.grow(&mut value.plan, &value.reports, year, &mut value.scale) {
                     value.year = year;
                 }
             }
@@ -704,20 +894,20 @@ impl Rule for Living {
             }
             if cell.depth == self.form_depth {
                 let buds = value.parts.iter().filter(|p| p.buds && ends_in(p, cell));
-                value.reports = buds.map(|p| self.feel(p, &value.above)).collect();
+                value.reports = buds.map(|p| self.feel(p, &value)).collect();
             }
         }
         value
     }
 
     fn concerns(&self, old: &Value, new: &Value, octant: usize) -> bool {
-        let shaded = octant & 2 == 0 && old.leafy[0] != new.leafy[0];
-        shaded || old.above != new.above || old.parts != new.parts
+        let under = octant & 2 == 0 && old.leafy[0] != new.leafy[0];
+        under || old.above != new.above || old.parts != new.parts
     }
 
     fn look(&self, value: &Value, cell: Cell) -> Look {
         let (wood, leaves) = self.hits(value, cell, true);
-        let look = shape::look(wood, leaves, light::shade(&value.above), cell, false);
+        let look = shape::look(wood, leaves, shaded(value), cell, false);
         // Buds are felt at the form depth, also those inside of something. And where clumps may
         // take the place of leaves, there may be wood in them.
         let buds = || {

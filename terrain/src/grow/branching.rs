@@ -232,6 +232,11 @@ impl Branching {
         self.leaf.x > 0.0 && branch.level + self.leaf_levels > self.levels
     }
 
+    /// Size of its leaf cluster, against others.
+    fn lump(&self, branch: &Branch) -> f32 {
+        0.8 + 0.4 * chance(branch.id, 12)
+    }
+
     /// How far from its start a branch gets with all that grows from it, at most.
     fn reach(&self, branch: &Branch) -> f32 {
         let length = (branch.to - branch.from).length();
@@ -262,7 +267,7 @@ impl Branching {
     fn cluster(&self, branch: &Branch, middle: Vec3, half: f32, shade: f32, finely: bool) -> Hit {
         let lump = Lump {
             at: branch.to,
-            size: self.leaf * (0.8 + 0.4 * chance(branch.id, 12)),
+            size: self.leaf * self.lump(branch),
             id: branch.id,
             rough: self.rough,
             withered: self.shade * shade,

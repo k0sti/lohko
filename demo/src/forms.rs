@@ -17,7 +17,7 @@ use lohko_demo::{
     grow::{
         local::Pace,
         picture::picture,
-        recipe::{LIKES, Recipe},
+        recipe::{Kind, LIKES, Recipe},
         search::{self, DEPTH, Measures, PRESETS, Wanted},
     },
     now_ms,
@@ -125,7 +125,7 @@ impl Shared {
                 let tile = Tile {
                     score,
                     recipe,
-                    pixels: picture(&form.grid(DEPTH + 1), PICTURE),
+                    pixels: picture(&form.grid(DEPTH + 1), PICTURE, recipe.ground()),
                     texture: None,
                 };
                 let mut tiles = self.tiles.lock().unwrap();
@@ -313,9 +313,17 @@ impl Forms {
             });
 
         let numbers: Vec<_> = self.draft.numbers().collect();
-        for group in numbers.chunk_by(|a, b| a.group == b.group) {
-            egui::CollapsingHeader::new(group[0].group)
-                .default_open(true)
+        let mut groups: Vec<&str> = Vec::new();
+        for info in &numbers {
+            if !groups.contains(&info.group) {
+                groups.push(info.group);
+            }
+        }
+        for name in groups {
+            let group = numbers.iter().filter(|i| i.group == name);
+            // The pictures are the easier way to begin.
+            egui::CollapsingHeader::new(name)
+                .default_open(false)
                 .show(ui, |ui| {
                     for info in group {
                         let mut value = self.draft.get(info.key).expect("its own number");
@@ -367,6 +375,10 @@ impl Forms {
                 self.open(&text);
             }
         });
+        // Seeds of species are all good.
+        if self.draft.kind == Kind::Living {
+            return;
+        }
         ui.collapsing("Search", |ui| {
             let running = self.search.as_ref().is_some_and(Search::running);
             ui.horizontal(|ui| {

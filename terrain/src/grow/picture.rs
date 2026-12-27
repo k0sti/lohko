@@ -5,13 +5,16 @@ use glam::Vec3;
 use super::{Grid, PALETTE};
 
 /// RGBA rows, top first, `side` pixels wide and high. Follows a ray per pixel through
-/// the voxels, with shadows from the sun.
-pub fn picture(grid: &Grid, side: usize) -> Vec<u8> {
+/// the voxels, with shadows from the sun. What is lower than `ground` is under it; the
+/// cube's side is 1.
+pub fn picture(grid: &Grid, side: usize, ground: f32) -> Vec<u8> {
     let cells = grid.side() as f32;
     let eye = Vec3::new(1.35, 0.95, 2.1) * cells;
     let ahead = (Vec3::new(0.5, 0.45, 0.5) * cells - eye).normalize();
     let right = ahead.cross(Vec3::Y).normalize();
     let up = right.cross(ahead);
+    // What stands on the ground has nothing to show below it.
+    let view = if ground > 0.0 { 0.62 } else { 0.72 };
     let sun = Vec3::new(0.35, 0.8, 0.5).normalize();
     let light = |at: Vec3, normal: Vec3| {
         let lit = normal.dot(sun).max(0.0);
@@ -20,15 +23,17 @@ pub fn picture(grid: &Grid, side: usize) -> Vec<u8> {
     };
     let mut pixels = Vec::with_capacity(side * side * 4);
     for (y, x) in (0..side).flat_map(|y| (0..side).map(move |x| (y, x))) {
-        let [u, v] = [x as f32, (side - y) as f32].map(|p| (p / side as f32 - 0.5) * 0.72);
+        let [u, v] = [x as f32, (side - y) as f32].map(|p| (p / side as f32 - 0.5) * view);
         let ray = (ahead + right * u + up * v).normalize();
-        let color = if let Some((at, normal, material)) = march(grid, eye, ray) {
+        let level = ground * cells;
+        let first = march(grid, eye, ray).filter(|(at, ..)| at.y >= level - 0.01);
+        let color = if let Some((at, normal, material)) = first {
             let light = light(at, normal);
             PALETTE[material as usize].map(|c| c as f32 * light)
         } else {
-            let at = eye + ray * (-eye.y / ray.y);
-            let ground = ray.y < 0.0 && (at / cells - 0.5).abs().max_element() < 0.75;
-            if ground {
+            let at = eye + ray * ((level - eye.y) / ray.y);
+            let meadow = ray.y < 0.0 && (at / cells - 0.5).abs().max_element() < 0.75;
+            if meadow {
                 let light = light(at, Vec3::Y);
                 [128.0, 160.0, 92.0].map(|c| c * light)
             } else {
