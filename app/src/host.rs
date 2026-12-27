@@ -326,7 +326,11 @@ impl World {
     /// Where a node is from the one above it. A part is where its model and clips have it, and its
     /// own place and turn count from there. `now` can be between two steps.
     pub fn own(&self, id: Id, now: f64) -> Frame {
-        let own = Frame::own(&self.tree, id);
+        self.posed_at(id, Frame::own(&self.tree, id), now)
+    }
+
+    /// The same for a node whose own place is taken to be this.
+    pub(crate) fn posed_at(&self, id: Id, own: Frame, now: f64) -> Frame {
         let Some((rest, offset)) = self.posed(id, now) else {
             return own;
         };
@@ -360,6 +364,18 @@ impl World {
             up = self.tree.up(id);
         }
         frame
+    }
+
+    /// The nearest node, from this one up, that is a world of its own. None is the whole world.
+    pub fn world_of(&self, id: Id) -> Option<Id> {
+        let mut all = std::iter::successors(Some(id), |id| self.tree.up(*id));
+        all.find(|id| self.tree.get(*id, "node.world") == Some(&Value::Flag(true)))
+    }
+
+    /// From where whoever acts now counts places, if that is not the whole world.
+    pub fn ground(&self) -> Option<Frame> {
+        let actor = self.doing.as_ref()?.actor;
+        self.world_of(actor).map(|id| self.frame(id))
     }
 
     /// Turns a node so that its front is towards a place. Gives the degrees that are left.

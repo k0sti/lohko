@@ -215,9 +215,15 @@ impl Lay {
         self.land.holds(cell)
     }
 
-    /// Is there water over what is solid?
-    pub fn water(&mut self, at: DVec3) -> Option<f64> {
+    /// Is there water over what is solid? What someone has built at the surface of the sea keeps it
+    /// away from what is below.
+    pub fn water(&mut self, at: DVec3, dug: &Dug) -> Option<f64> {
         let origin = self.origin();
+        let [x, z] =
+            [at.x + origin.x, at.z + origin.z].map(|v| (v * f64::from(METRE)).floor() as i32);
+        if dug.at([x, SEA - 1, z], 1) == Some(Change::Taken) {
+            return None;
+        }
         self.land.water(at + origin).map(|y| y - SEA_METRES)
     }
 

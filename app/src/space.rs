@@ -58,17 +58,28 @@ pub(crate) fn space(world: &Shared, physics: &Rc<RefCell<Physics>>) -> KMap {
             },
             Some(_) => return runtime_error!(usage),
         };
+        let ground = shared.borrow().ground();
         let (hit, cost) = {
+            let ray = match ground {
+                Some(g) => (g.put(from), g.way(along), far * g.scale),
+                None => (from, along, far),
+            };
             let world = &mut *shared.borrow_mut();
             if world.doing.is_none() {
                 return runtime_error!("`space` can be asked only while a message is handled");
             }
-            physics.borrow_mut().ray(world, (from, along, far), without)
+            physics.borrow_mut().ray(world, ray, without)
         };
         charge(cost)?;
-        let Some(hit) = hit else {
+        let Some(mut hit) = hit else {
             return Ok(KValue::Null);
         };
+        if let Some(g) = ground {
+            hit.far /= g.scale;
+            hit.face = g.way_seen(hit.face);
+            hit.middle = hit.middle.map(|at| g.seen(at));
+            hit.wide = hit.wide.map(|wide| wide / g.scale);
+        }
         let map = KMap::new();
         map.insert("node", host::to_koto(&shared, &Value::Node(hit.node)));
         map.insert("far", hit.far);
@@ -95,6 +106,10 @@ pub(crate) fn space(world: &Shared, physics: &Rc<RefCell<Physics>>) -> KMap {
         };
         let found = {
             let world = shared.borrow();
+            let (at, metres) = match world.ground() {
+                Some(g) => (g.put(at), metres * g.scale),
+                None => (at, metres),
+            };
             let tree = &world.tree;
             charge(tree.len())?;
             // Things of the world, and not what only holds others together.

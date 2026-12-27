@@ -42,6 +42,7 @@ mod seams;
 mod serve;
 mod session;
 mod shown;
+mod smooth;
 mod solids;
 mod sounds;
 mod space;
@@ -74,6 +75,7 @@ pub use screen::{Clip, Key, Point, Screen};
 #[cfg(not(target_arch = "wasm32"))]
 pub use serve::Serve;
 pub use session::{Errand, Here, Session, Shot};
+pub use smooth::{Measures, Tuning};
 pub use sounds::Hearing;
 pub use talk::{Sends, Turn};
 pub use together::{Guest, Host};

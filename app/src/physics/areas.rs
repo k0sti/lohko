@@ -208,7 +208,7 @@ impl Sim {
         self.grounds.keys().find_map(|id| {
             let frame = world.frame(*id);
             let [x, y, z] = frame.seen(middle);
-            let top = world.land(*id, |lay, _| lay.water([x, y.min(-0.05), z].into()))??;
+            let top = world.land(*id, |lay, dug| lay.water([x, y.min(-0.05), z].into(), dug))??;
             let low = [x, top - SEA_DEPTH, z];
             Some(Area {
                 id: *id,

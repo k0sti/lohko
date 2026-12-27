@@ -94,6 +94,8 @@ static KNOWN: &[Property] = &[
     property("node.turn", Holds::Three, || Some([0.0; 3].into())),
     property("node.scale", Holds::Number(1e-6, 1e6), || Some(1.into())),
     property("node.shown", Holds::Flag, || Some(true.into())),
+    // Scripts at and below it take it for the root, and count places from it.
+    property("node.world", Holds::Flag, || Some(false.into())),
     // Only this person gets it.
     plain("node.for", Holds::Whole),
     // Only those get it who are, or look from, within so many metres. They keep it for a quarter more.

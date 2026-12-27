@@ -53,7 +53,11 @@ impl Node {
         if !world.tree.has(self.id) {
             return runtime_error!("the node is gone");
         }
-        Ok(world.frame(self.id))
+        let own = world.frame(self.id);
+        Ok(match world.ground() {
+            Some(ground) => own.within(&ground),
+            None => own,
+        })
     }
 }
 
@@ -224,7 +228,9 @@ impl Node {
 
     #[koto_method]
     fn root(&self) -> KValue {
-        let root = self.world.borrow().tree.root();
+        let world = self.world.borrow();
+        let root = world.world_of(self.id).or_else(|| world.tree.root());
+        drop(world);
         self.maybe(root)
     }
 
@@ -280,7 +286,7 @@ impl Node {
                 world.frame(to).at
             }
             Some(other) => match from_koto(other)?.three() {
-                Some(at) => at,
+                Some(at) => self.world.borrow().ground().map_or(at, |g| g.put(at)),
                 None => return runtime_error!("a node or a place was expected"),
             },
             None => return runtime_error!("a node or a place was expected"),
@@ -649,6 +655,9 @@ impl Node {
         };
         let mut world = self.world.borrow_mut();
         world.may(self.id)?;
+        let ground = world.ground();
+        let much = ground.map_or(much, |g| g.way(much));
+        at = at.map(|at| ground.map_or(at, |g| g.put(at)));
         let body = world.pushed(self.id)?;
         world.may(body)?;
         if body != self.id && at.is_none() {

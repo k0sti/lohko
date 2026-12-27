@@ -6,7 +6,6 @@ use std::{
     rc::Rc,
 };
 
-use glam::DVec3;
 use koto::{
     prelude::*,
     runtime::{allow, fix, left},
@@ -26,6 +25,7 @@ use crate::{
     physics::Physics,
     picture::Walls,
     place::Frame,
+    smooth::Smooth,
     tree::{Change, Id, Tree},
     value::Value,
 };
@@ -56,10 +56,8 @@ pub struct App {
     pub(crate) physics: Rc<RefCell<Physics>>,
     /// Whose machine this is, if there are others.
     pub(crate) here: Option<BTreeSet<i64>>,
-    /// Of a guest: where nodes were drawn when the last packet came.
-    pub(crate) slides: BTreeMap<Id, Frame>,
-    /// Of a guest: how far nodes that it runs ahead are still drawn from where they are.
-    pub(crate) nudges: BTreeMap<Id, DVec3>,
+    /// Where things are drawn, which is not only where they are.
+    pub(crate) smooth: Smooth,
     /// Messages are handled ahead of the host, and count only for the tree. See ahead.rs.
     pub(crate) ahead: bool,
 }
@@ -238,8 +236,7 @@ impl App {
             walls: Walls::default(),
             physics,
             here: None,
-            slides: BTreeMap::new(),
-            nudges: BTreeMap::new(),
+            smooth: Smooth::default(),
             ahead: false,
         };
         allow(LOADING);

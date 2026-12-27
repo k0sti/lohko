@@ -214,7 +214,7 @@ function rosterOf(text: string): Player[] | undefined {
 }
 const pages = new Map([["/", "/rooms.html"], ["/play", "/app.html"]]);
 const files = new Set(["/app.js", "/server.js", "/room-ui.js", "/room-page.js", "/rooms.js",
-  "/loading.js", "/loading.css", "/speaker.js",
+  "/loading.js", "/meter.js", "/loading.css", "/speaker.js",
   "/pkg/voice.js", "/pkg/lohko_app.js", "/pkg/lohko_app_bg.wasm"]);
 const reply = (value: object, status = 200) =>
   Response.json(value, { status, headers: { "Cache-Control": "no-store" } });

@@ -2,6 +2,7 @@
 // text, never as HTML.
 
 import { engine as bringing, waiting } from "./loading.js";
+import { meter, tuning } from "./meter.js";
 
 const $ = (id) => document.getElementById(id);
 const make = (tag, text = "", ...inner) => {
@@ -439,6 +440,7 @@ function call() {
   socket.onmessage = async ({ data }) => {
     if (line !== own || app !== session) return socket.close();
     heard();
+    gauge.packet(performance.now());
     const was = app.ready();
     try {
       app.hear(new Uint8Array(data));
@@ -667,7 +669,9 @@ function run() {
   // A page that was hidden for long, or draws slowly, doesn't try to catch up with all of it.
   next = Math.max(next, now - 250);
   try {
+    app.tune(tuning.between, tuning.ahead, tuning.loose, tuning.buffer);
     for (; next <= now && app.awake(); next += STEP) changed = app.step() || changed;
+    if (gauge.open) gauge.step(performance.now() - now);
     tell();
   } catch (error) {
     return crashed(error);
@@ -750,6 +754,15 @@ const START = { yaw: 0.6, pitch: 0.4, far: 2.8 };
 const look = { ...START };
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 let frame = 0, wants = 0;
+const gauge = meter(() => wake());
+gauge.from(() => JSON.parse(app?.measures() ?? "null"));
+addEventListener("keydown", (e) => {
+  if (e.key !== "F3" || !app) return;
+  e.preventDefault();
+  e.stopPropagation();
+  gauge.toggle();
+  draw();
+}, true);
 /** Asks for the pictures that are missing, and not for those that were in sight for a moment only. */
 function want() {
   wants = 0;
@@ -769,10 +782,11 @@ function paint() {
   try {
     canvas.hidden = !app.seen();
     if (canvas.hidden) return;
-    const sharp = Math.min(devicePixelRatio, 2);
+    const sharp = Math.min(devicePixelRatio, tuning.sharp);
     const [width, height] = [canvas.clientWidth, canvas.clientHeight].map((n) => Math.max(1, Math.round(n * sharp)));
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
     const now = performance.now(), awake = app.awake();
+    gauge.frame(now);
     const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
     const why = picture.trouble();
