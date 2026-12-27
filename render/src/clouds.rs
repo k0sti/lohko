@@ -921,7 +921,6 @@ unsafe fn veil(gl: &glow::Context) -> Result<(glow::Texture, glow::Framebuffer),
         ] {
             gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
         }
-        let old = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
         gl.framebuffer_texture_2d(
             glow::FRAMEBUFFER,
@@ -930,7 +929,8 @@ unsafe fn veil(gl: &glow::Context) -> Result<(glow::Texture, glow::Framebuffer),
             Some(texture),
             0,
         );
-        gl.bind_framebuffer(glow::FRAMEBUFFER, old);
+        // To ask what was bound before stops the engine in a browser, when nothing was.
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         gl.active_texture(glow::TEXTURE0);
         Ok((texture, framebuffer))
     }
