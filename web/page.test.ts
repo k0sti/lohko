@@ -20,7 +20,7 @@ function bundle(name: string) {
   return {
     folder: name,
     texts: Object.fromEntries(all.filter((p) => /\.(toml|json|koto)$/.test(p)).map((p) => [p, text(p)])),
-    sounds: all.filter((p) => /\.(ogg|wav|png|ttf)$/.test(p)).map((p) => [p, `/${name}/${p}`]),
+    sounds: all.filter((p) => /\.(ogg|wav|png|ttf|figure)$/.test(p)).map((p) => [p, `/${name}/${p}`]),
   };
 }
 const server = Bun.serve({

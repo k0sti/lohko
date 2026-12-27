@@ -449,6 +449,7 @@ impl Node {
             name,
             material,
             accent,
+            seed: None,
         };
         let mut world = self.world.borrow_mut();
         world.may(self.id)?;

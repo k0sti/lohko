@@ -15,6 +15,7 @@ use koto::{
 use lohko_models::{
     Axis, Hold, Kept, Maker, Mat, Material, Materials, Model, Motion,
     detail::{Finest, Rule, block, pillar},
+    figure::{self, Wish},
 };
 
 use crate::{
@@ -46,6 +47,8 @@ pub(crate) struct Look {
     pub name: String,
     pub material: Option<String>,
     pub accent: Option<String>,
+    /// Chance follows from it, for models that ask for some.
+    pub seed: Option<i64>,
 }
 
 impl Look {
@@ -55,6 +58,7 @@ impl Look {
             name: text("model.name")?,
             material: text("model.material"),
             accent: text("model.accent"),
+            seed: whole(tree.get(id, "model.seed")),
         })
     }
 
@@ -65,7 +69,15 @@ impl Look {
             name: text("view.model")?,
             material: text("view.material"),
             accent: text("view.accent"),
+            seed: whole(tree.get(id, "view.seed")),
         })
+    }
+}
+
+pub(crate) fn whole(value: Option<&Value>) -> Option<i64> {
+    match value {
+        Some(Value::Int(n)) => Some(*n),
+        _ => None,
     }
 }
 
@@ -107,6 +119,11 @@ pub struct Made {
 }
 
 impl Made {
+    /// Does any of it bend?
+    pub(crate) fn bends(&self) -> bool {
+        self.model.pieces.iter().any(|p| p.skin.is_some())
+    }
+
     pub(crate) fn part(&self, name: &str) -> Option<usize> {
         self.model.parts.iter().position(|p| p.name == name)
     }
@@ -241,7 +258,8 @@ impl Models {
         let made = self.get(look).ok()?;
         let (mut sum, mut all) = (Vec3::ZERO, 0.0);
         for piece in &made.model.pieces {
-            for [a, b, c] in piece.vertices.as_chunks::<3>().0 {
+            let corners: Vec<_> = piece.corners().collect();
+            for [a, b, c] in corners.as_chunks::<3>().0 {
                 let [from, to, other] = [a, b, c].map(|v| Vec3::from(v.position));
                 let area = (to - from).cross(other - from).length();
                 let [r, g, b, _] = a.color;
@@ -392,10 +410,38 @@ impl Models {
         };
         m.insert("material", text(&look.material));
         m.insert("accent", text(&look.accent));
+        let seed = look.seed;
+        m.insert("seed", seed.map_or(KValue::Null, |n| n.into()));
+        m.add_fn("chance", move |ctx| match ctx.args() {
+            [KValue::Str(word)] => Ok(figure::chance(seed.unwrap_or(0) as u64, word).into()),
+            _ => runtime_error!("m.chance: a word was expected"),
+        });
+        self.figures(&m, &maker);
         let result = self.vm.borrow_mut().call_function(function, &[m.into()]);
         result.map_err(Error::Koto)?;
         // A function of `m` that a script has kept draws into this empty one.
         Ok(maker.replace(Maker::new(self.materials.clone())))
+    }
+
+    /// `m.figure 'people', {shapes: {'body-1': 0.5}, wears: {shirt: 'red', skin: {main: 'pale'}}}`.
+    fn figures(&self, m: &KMap, maker: &Shared) {
+        let (package, maker) = (self.package.clone(), maker.clone());
+        m.add_fn("figure", move |ctx| {
+            let (KValue::Str(name), how) = (match ctx.args() {
+                [name, how] => (name.clone(), how.clone()),
+                _ => return runtime_error!("m.figure: a name and a map were expected"),
+            }) else {
+                return runtime_error!("m.figure: the name of a file was expected");
+            };
+            let found = package.as_ref().and_then(|p| p.figures.get(name.as_str()));
+            let Some(figure) = found else {
+                return runtime_error!("m.figure: there is no models/{name}.figure");
+            };
+            let wish = wish(&how, maker.borrow().materials());
+            let wish = wish.map_err(|text| format!("m.figure: {text}"))?;
+            maker.borrow_mut().figure(figure, &wish)?;
+            Ok(KValue::Null)
+        });
     }
 
     fn make(maker: Maker, exports: &KMap) -> Result<(Model, BTreeMap<String, Clip>), Error> {
@@ -415,6 +461,48 @@ impl Models {
         }
         Ok((model, clips))
     }
+}
+
+fn wish(how: &KValue, materials: &Materials) -> Result<Wish, String> {
+    let Value::Map(how) = host::from_koto(how)? else {
+        return Err("a map with `shapes` and `wears` was expected".into());
+    };
+    let mut wish = Wish::default();
+    let mat = |value: &Value| {
+        let name = value
+            .text()
+            .ok_or("a layer has materials, by their names")?;
+        let found = materials.find(name);
+        found.ok_or_else(|| format!("there is no material `{name}`"))
+    };
+    for (what, value) in how {
+        let Value::Map(all) = value else {
+            return Err(format!("`{what}` is a map"));
+        };
+        match what.as_str() {
+            "shapes" => {
+                for (name, much) in all {
+                    let much = much.number().ok_or("a shape has a number")?;
+                    wish.shapes.push((name, much as f32));
+                }
+            }
+            "wears" => {
+                for (name, of) in all {
+                    let groups = match &of {
+                        Value::Map(groups) => {
+                            let groups = groups.iter();
+                            let one = |(g, m): (&String, &Value)| Ok((g.clone(), mat(m)?));
+                            groups.map(one).collect::<Result<_, String>>()?
+                        }
+                        one => BTreeMap::from([("main".to_owned(), mat(one)?)]),
+                    };
+                    wish.wears.push((name, groups));
+                }
+            }
+            _ => return Err(format!("it has `shapes` and `wears`, and no `{what}`")),
+        }
+    }
+    Ok(wish)
 }
 
 enum Error {

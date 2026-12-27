@@ -129,6 +129,7 @@ static KNOWN: &[Property] = &[
     property("model.name", Holds::Text, || None),
     property("model.material", Holds::Text, || None),
     property("model.accent", Holds::Text, || None),
+    property("model.seed", Holds::Whole, || None),
     property("model.power", Holds::Number(0.0, 1.0), || Some(1.into())),
     // Which part of the model above it a node is.
     Property {
@@ -411,6 +412,7 @@ static KNOWN: &[Property] = &[
     plain("view.model", Holds::Text),
     plain("view.material", Holds::Text),
     plain("view.accent", Holds::Text),
+    plain("view.seed", Holds::Whole),
     property("bar.part", Holds::Number(0.0, 1.0), || Some(0.into())),
     plain("bar.colour", Holds::Text),
     property("button.ready", Holds::Flag, || Some(true.into())),

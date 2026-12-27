@@ -7,6 +7,7 @@ use glow::HasContext;
 
 use crate::{
     air::{self, Backdrop, GLSL, Places, Sight},
+    figures::{Bending, Figures, Posed},
     filter::{Filter, Filters, Seen, Style},
     light::{self, Ball, LAMPS, LIGHTS, Lamps, Lit, RINGS, SHADED, Shadows, Sky},
     mesh::{Mesh, Plant, Vertex, lod_color},
@@ -188,6 +189,13 @@ vec3 turned(vec3 v) {
     return v + turn.w * t + cross(turn.xyz, t);
 }
 #endif
+#ifdef BONES
+layout(location = 3) in uvec4 bone;
+layout(location = 4) in vec4 hold; // how much each of them does
+uniform vec4 bones[BONES * 3]; // the rows of their matrices
+uniform float dark; // how dark what glows is
+const vec3 DARK = vec3(0.227, 0.251, 0.314);
+#endif
 uniform mat4 view_projection;
 uniform vec4 placement; // origin and scale
 uniform vec4 tint; // colour and strength
@@ -240,6 +248,17 @@ void main() {
     vec3 world = placement.xyz + middle + turned(bent * size.xyz);
     vec3 n = turned(own * (min(size.x, min(size.y, size.z)) / size.xyz));
     vec3 base = mix(tone, DARK, (1.0 - color.a) * size.w);
+#elif defined(BONES)
+    vec4 rows[3];
+    for (int k = 0; k < 3; k++) {
+        rows[k] = bones[int(bone.x) * 3 + k] * hold.x + bones[int(bone.y) * 3 + k] * hold.y
+            + bones[int(bone.z) * 3 + k] * hold.z + bones[int(bone.w) * 3 + k] * hold.w;
+    }
+    vec4 at = vec4(position, 1.0);
+    vec3 world = placement.xyz + vec3(dot(rows[0], at), dot(rows[1], at), dot(rows[2], at));
+    vec3 n = vec3(dot(rows[0].xyz, normal.xyz), dot(rows[1].xyz, normal.xyz), dot(rows[2].xyz, normal.xyz));
+    n /= max(length(n), 1e-6);
+    vec3 base = mix(color.rgb, DARK, (1.0 - color.a) * dark);
 #else
     vec3 world = placement.xyz + position * placement.w;
     vec3 n = normal.xyz;
@@ -506,6 +525,8 @@ pub(crate) struct Program {
     /// Of the clouds before the first light: how it sees them, the picture, and how much they take.
     veil: [Option<glow::UniformLocation>; 3],
     waves: Option<glow::UniformLocation>,
+    /// Of what bends: the bones, and how dark it is.
+    pub(crate) bones: [Option<glow::UniformLocation>; 2],
     pub(crate) adds: Option<glow::UniformLocation>,
     air: Places,
 }
@@ -543,6 +564,7 @@ impl Program {
                 lamps: ["lamps", "lamp_at", "lamp_to", "lamp_colour"].map(uniform),
                 veil: ["veil", "veils", "veiled"].map(uniform),
                 waves: uniform("waves"),
+                bones: ["bones", "dark"].map(uniform),
                 adds: uniform("adds"),
                 air: Places::new(gl, program),
                 program,
@@ -659,6 +681,8 @@ pub struct Renderer {
     /// What moves, drawn among the chunks, around a place.
     things: Things,
     things_around: DVec3,
+    figures: Figures,
+    figures_around: DVec3,
     still_around: DVec3,
     /// Are those that stay drawn now?
     shows_still: bool,
@@ -804,6 +828,7 @@ impl Renderer {
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
             let lines = vertex_array(&gl)?;
             let things = Things::new(&gl, header)?;
+            let figures = Figures::new(&gl, header)?;
             let triangles_loose = vertex_array(&gl)?;
             gl.bind_vertex_array(None);
             Ok(Self {
@@ -820,6 +845,8 @@ impl Renderer {
                 line_count: 0,
                 things,
                 things_around: DVec3::ZERO,
+                figures,
+                figures_around: DVec3::ZERO,
                 still_around: DVec3::ZERO,
                 shows_still: false,
                 triangles_loose,
@@ -962,6 +989,24 @@ impl Renderer {
         // SAFETY: the context is current.
         unsafe { self.things.place(&self.gl, things) }
         self.see_loose(things, view);
+    }
+
+    /// A mesh that bends, for [`Self::set_figures`]. Gives its number.
+    pub fn add_figure(&mut self, mesh: &Bending) -> Result<usize, String> {
+        // SAFETY: the context is current.
+        unsafe { self.figures.add(&self.gl, mesh) }
+    }
+
+    /// Forgets all meshes that bend.
+    pub fn clear_figures(&mut self) {
+        // SAFETY: the context is current.
+        unsafe { self.figures.clear(&self.gl) }
+    }
+
+    /// Draw these with chunks from now on, in metres from a place near them.
+    pub fn set_figures(&mut self, all: Vec<Posed>, around: DVec3) {
+        self.figures_around = around;
+        self.figures.place(all);
     }
 
     /// Another view of the same things, from the same place. Only their models may be others.
@@ -1215,6 +1260,8 @@ impl Renderer {
         let things = (self.things_around - base).as_vec3();
         let loose = (self.triangles_around - base).as_vec3();
         let balls = self.things.balls().map(|(at, r)| (at + things, r));
+        let bent = (self.figures_around - base).as_vec3();
+        let balls = balls.chain(self.figures.balls().map(|(at, r)| (at + bent, r)));
         let still = self.shows_still.then(|| self.things.still());
         let still = still.filter(|s| !s.is_empty());
         let still_around = (self.still_around - base).as_vec3();
@@ -1235,6 +1282,7 @@ impl Renderer {
         unsafe {
             shadows.draw(gl, lit.rings.iter().chain(&lit.roof), target, |matrix| {
                 self.things.draw(gl, matrix, None, things, &lit);
+                self.figures.draw(gl, matrix, None, bent, &lit);
                 if still.is_some() {
                     self.things.draw_still(gl, matrix, None, still_around, &lit);
                 }
@@ -1365,6 +1413,12 @@ impl Renderer {
             // SAFETY: the context is current.
             let space = (chunks.size, chunks.haze);
             drawn.triangles += unsafe { self.things.draw(gl, matrix, Some(space), around, lit) };
+        }
+        if !self.figures.is_empty() {
+            let around = (self.figures_around - base).as_vec3();
+            let space = Some((chunks.size, chunks.haze));
+            // SAFETY: the context is current.
+            drawn.triangles += unsafe { self.figures.draw(gl, matrix, space, around, lit) };
         }
         if self.shows_still && !self.things.still().is_empty() {
             let around = (self.still_around - base).as_vec3();

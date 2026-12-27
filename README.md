@@ -46,6 +46,15 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   parts and sockets, which become nodes below the node that shows it. Their places count
   from where the model has them, so 0 is as made. `me.play` plays a clip of the file and
   `me.aim` turns a part to a place. Materials are in `data/materials.toml`.
+- A model can be a body that bends instead of voxels. `m.figure 'people', {shapes: {tall: 0.4},
+  wears: {skin: 'pale', shirt: {main: 'red', trim: 'white'}}}` takes `models/people.figure`: a
+  mesh on up to 32 bones, with shapes that are mixed and layers that are put on, and what a layer
+  hides is left out. Bones become parts, so clips and scripts turn them as those of any model, and
+  it comes before other parts. `models/src/figure.rs` says how the file is made. Such a model can't
+  become voxels yet.
+- `model.seed` is a whole number that a model file has as `m.seed`, and `m.chance 'hair'` is a
+  number from 0 to 1 that follows from it and the word, the same on every machine. So one file can
+  be as many people, trees or houses as there are numbers.
 - `data/blocks.toml` names kinds of blocks, 1 to 256 voxels wide, with states, and
   `rules/*.toml` says when a block becomes another by what is next to it. A node with
   `cells` holds them: `me.put`, `me.block`, `me.fill`, `me.paint` and `me.dig`. All blocks

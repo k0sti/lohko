@@ -350,7 +350,7 @@ fn stiff(made: &Made, part: usize, scale: f64, exact: bool) -> Vec<Stiff> {
             let p = own.transform_point3(Vec3::from(*v).as_dvec3());
             out((p * 16.0).round() / 16.0, scale)
         };
-        let points: Vec<DVec3> = piece.vertices.iter().map(|v| point(&v.position)).collect();
+        let points: Vec<DVec3> = piece.corners().map(|v| point(&v.position)).collect();
         let Some(first) = points.first() else {
             continue;
         };

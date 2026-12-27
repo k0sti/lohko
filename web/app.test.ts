@@ -18,7 +18,7 @@ const same = (got: unknown, expected: unknown, what: string) =>
 function folder(name: string) {
   const root = join(apps, name);
   const files = (readdirSync(root, { recursive: true }) as string[]).filter((p) => statSync(join(root, p)).isFile());
-  const [sounds, texts] = [true, false].map((s) => files.filter((p) => /\.(ogg|wav|png)$/.test(p) === s));
+  const [sounds, texts] = [true, false].map((s) => files.filter((p) => /\.(ogg|wav|png|figure)$/.test(p) === s));
   return {
     folder: name, texts: Object.fromEntries(texts.map((p) => [p, readFileSync(join(root, p), "utf8")])),
     sounds: sounds.map((p) => [p, readFileSync(join(root, p)).toString("base64")]),

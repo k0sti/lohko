@@ -5,6 +5,7 @@ mod apps;
 mod blocks;
 mod cars;
 mod editing;
+mod figures;
 mod helpers;
 mod input;
 mod interface;

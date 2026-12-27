@@ -8,7 +8,7 @@ use koto::{
     runtime,
 };
 use koto_lexer::{Lexer, Token};
-use lohko_models::{Material, Materials, Pattern, detail::Rule};
+use lohko_models::{Material, Materials, Pattern, detail::Rule, figure::Figure};
 use lohko_sound::Sound;
 use toml::{
     Spanned,
@@ -113,6 +113,8 @@ pub struct Package {
     /// The files with rules, by their names.
     pub(crate) rules: BTreeMap<String, Vec<Row>>,
     pub(crate) sounds: Sounds,
+    /// Bodies that bend, by the names of their files.
+    pub(crate) figures: Figures,
     /// The kinds of cars, from data/cars/.
     pub(crate) cars: Sheets,
     pub(crate) style: Style,
@@ -132,10 +134,19 @@ impl Package {
             return Err(vec![Fault::new(APP, "is not there")]);
         };
         let manifest = manifest(text, &mut faults)?;
-        let (heard, pictures, letters) = heard(&mut app, &mut kits, &manifest.uses, &mut faults);
+        let (heard, pictures, letters, figures) =
+            heard(&mut app, &mut kits, &manifest.uses, &mut faults);
         let files = merge(app, kits, &manifest.uses, &mut faults);
         let models = files.iter().filter(|(path, _)| path.starts_with("models/"));
-        let digest = digest(models.flat_map(|(path, (_, text))| [path, text]));
+        let texts = models.flat_map(|(path, (_, text))| [path.as_bytes(), text.as_bytes()]);
+        let shapes = figures
+            .iter()
+            .map(|(name, (_, bytes))| [name.as_bytes(), bytes]);
+        let digest = digest(texts.chain(shapes.flatten()));
+        let figures = figures
+            .into_iter()
+            .map(|(name, (own, _))| (name, own))
+            .collect();
         let mut package = Self {
             manifest,
             kinds: BTreeMap::new(),
@@ -150,6 +161,7 @@ impl Package {
                 files: heard,
                 ..Sounds::default()
             },
+            figures,
             style: Style {
                 pictures,
                 letters,
@@ -361,22 +373,30 @@ impl Package {
 type Heard = BTreeMap<String, Arc<Sound>>;
 type Seen = BTreeMap<String, Arc<Pixels>>;
 type Letters = BTreeMap<String, Arc<[u8]>>;
+type Figures = BTreeMap<String, Arc<Figure>>;
+/// With the bytes that they are from.
+type Bodies = BTreeMap<String, (Arc<Figure>, Arc<[u8]>)>;
 
-/// Reads the sounds, pictures and fonts of the app and of the kits that it uses.
+/// Reads the sounds, pictures, fonts and figures of the app and of the kits that it uses.
 fn heard(
     app: &mut Files,
     kits: &mut [Files],
     uses: &[String],
     faults: &mut Vec<Fault>,
-) -> (Heard, Seen, Letters) {
+) -> (Heard, Seen, Letters, Bodies) {
     let (mut all, mut pictures) = (Heard::new(), Seen::new());
-    let mut letters = Letters::new();
+    let (mut letters, mut figures) = (Letters::new(), Bodies::new());
     let mut read = |id: &str, path: String, bytes: Arc<[u8]>, faults: &mut Vec<Fault>| {
         let label = format!("{id}{}{path}", if id.is_empty() { "" } else { "/" });
         let font = path
             .strip_prefix("screen/")
             .filter(|name| name.ends_with(".ttf"));
-        let result = if let Some(name) = font {
+        let body = path.strip_prefix("models/");
+        let body = body.and_then(|name| name.strip_suffix(".figure"));
+        let result = if let Some(name) = body {
+            Figure::read(&bytes)
+                .map(|own| _ = figures.insert(name.to_owned(), (Arc::new(own), bytes.clone())))
+        } else if let Some(name) = font {
             style::font(&bytes).map(|()| _ = letters.insert(name.to_owned(), bytes))
         } else if let Some(name) = path.strip_prefix("screen/") {
             Pixels::read(&bytes).map(|pixels| {
@@ -415,7 +435,7 @@ fn heard(
     for (path, bytes) in own {
         read("", path, bytes, faults);
     }
-    (all, pictures, letters)
+    (all, pictures, letters, figures)
 }
 
 fn merge(
