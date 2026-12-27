@@ -12,7 +12,8 @@ use lohko_models::detail::Finest;
 use lohko_render::models::{Bend, corners_of};
 
 use crate::{
-    bends::{self, Bends},
+    bends::{self, Bends, FINEST},
+    blocks::{Blocks, Shown},
     cells::{self, Moving, Place, State},
     clips::{self, Playing},
     grid::{self, Corner as Voxel, Grid},
@@ -266,7 +267,9 @@ impl Seen {
                 self.stale.insert(chunk);
             }
             // There may be something small to see from near.
-            let is_mixed = blocks.fine && state.grid.get(chunk, CHUNK).is_none();
+            let is_mixed = world.blocks.fine
+                && state.grid.get(chunk, CHUNK).is_none()
+                && !is_inside(&world.blocks, state, chunk);
             if !walls.is_empty() || is_mixed {
                 self.chunks.insert(chunk, walls);
             }
@@ -482,6 +485,9 @@ pub(super) fn still(
     let blocks = &world.blocks;
     let bounds = [chunk, chunk.map(|v| v + (1 << CHUNK))];
     let mut all = Vec::new();
+    if blocks.fine && is_inside(blocks, state, chunk) {
+        return all;
+    }
     let mut bends = Bends::of_chunk(state, blocks, chunk, 1 << CHUNK);
     let mut shores = BTreeSet::new();
     // Of each kind of block, all of it together.
@@ -506,6 +512,21 @@ pub(super) fn still(
             return;
         }
         if shown.fine && !is_near {
+            return;
+        }
+        // Water in a block with ground that is `fine` is one surface, which that comes out of.
+        let is_shore = |at: Voxel| {
+            blocks.fine && {
+                let at = grid::corner(at, TILE);
+                let has = |is: &dyn Fn(&Shown) -> bool| {
+                    let none = |n: u16| !blocks.shown(n).is_some_and(is);
+                    !state.grid.all(at, TILE, &none)
+                };
+                state.grid.get(at, TILE).is_none() && has(&|s| s.fine) && has(&|s| s.waves)
+            }
+        };
+        if shown.waves && size < TILE && is_shore(at) {
+            shores.insert((TILE, grid::corner(at, TILE)));
             return;
         }
         let tile = match shown.fine {
@@ -534,8 +555,7 @@ pub(super) fn still(
                             continue;
                         }
                         let other = state.at(blocks, beside).and_then(|(n, _)| blocks.shown(n));
-                        let goes_on =
-                            |o: &crate::blocks::Shown| o.level == level && o.slant == Some(way);
+                        let goes_on = |o: &Shown| o.level == level && o.slant == Some(way);
                         if way[axis] == 0 && other.is_some_and(goes_on) {
                             continue;
                         }
@@ -663,6 +683,9 @@ pub(super) fn still(
                 if shown.clear && same(beside) {
                     continue;
                 }
+                if shown.waves && side != 3 && is_shore(beside) {
+                    continue;
+                }
                 let above = [place[0], place[1] + step, place[2]];
                 let sunk = shown.waves
                     && side != 2
@@ -748,6 +771,18 @@ fn look_of(
     found.clone()
 }
 
+/// Is a chunk full of ground that is `fine`, and all chunks at its sides too? Nothing is seen there.
+fn is_inside(blocks: &Blocks, state: &State, chunk: Voxel) -> bool {
+    let is_ground = |n: u16| blocks.shown(n).is_some_and(|own| own.fine);
+    let full = |at: Voxel| state.grid.all(at, CHUNK, &is_ground);
+    full(chunk)
+        && (0..6).all(|side| {
+            let mut beside = chunk;
+            beside[side / 2] += if side % 2 == 1 { 1 } else { -1 } << CHUNK;
+            full(beside)
+        })
+}
+
 /// The sides of ground that is `fine` in a chunk where nobody is near.
 fn coarse(
     world: &World,
@@ -757,12 +792,12 @@ fn coarse(
     (looks, shores, all): (&mut Looks, &mut BTreeSet<Place>, &mut Vec<Wall>),
 ) {
     let blocks = &world.blocks;
-    let Some(mut ground) = Coarse::new(state, blocks, chunk, 1 << CHUNK) else {
+    let Some(mut ground) = Coarse::new(state, blocks, chunk) else {
         return;
     };
     let bounds = [chunk, chunk.map(|v| v + (1 << CHUNK))];
     for at in grid::cells(chunk, CHUNK, TILE, bounds) {
-        if ground.is_ground(at) {
+        if ground.is_mixed(at) {
             shores.insert((TILE, at));
         }
         if !ground.is_there(at) {
@@ -773,6 +808,9 @@ fn coarse(
             beside[side / 2] += if side % 2 == 1 { 1 } else { -1 } << TILE;
             if ground.is_there(beside) || state.covers(blocks, (TILE, beside)) {
                 continue;
+            }
+            if side == 3 {
+                shores.insert((TILE, at));
             }
             let ring = corners_of(side);
             let Some((number, moved, ways, tones)) = ground.side(at, ring, mean) else {
@@ -909,15 +947,27 @@ fn shore(world: &World, state: &State, (level, at): Place, all: &mut Vec<Wall>, 
         let [x, z] = [i % 3 - 1, i / 3 - 1].map(|v| v * step);
         [at[0] + x, at[1], at[2] + z]
     });
-    let mut water = around.filter_map(|beside| {
-        let (number, _) = state.at(blocks, beside)?;
-        let shown = blocks.shown(number).filter(|s| s.waves)?;
+    let waves = |at: Voxel| {
+        let (number, _) = state.at(blocks, at)?;
+        blocks.shown(number)?.waves.then_some(number)
+    };
+    let around = around.filter_map(|beside| {
+        let number = waves(beside).filter(|n| blocks.level(*n) == Some(level))?;
         let above = [beside[0], beside[1] + step, beside[2]];
-        let there = state.at(blocks, above).and_then(|(n, _)| blocks.shown(n));
-        let open = there.is_none_or(|o| !o.waves);
-        (open && blocks.level(number) == Some(level)).then_some((number, shown))
+        waves(above).is_none().then_some(number)
     });
-    let Some((number, shown)) = water.next() else {
+    // Or some of it is in the same block, up to its upper side.
+    let part = 1i32 << FINEST;
+    let tops = (0..step / part).flat_map(|x| (0..step / part).map(move |z| [x, z]));
+    let is_mixed = blocks.fine && state.grid.get(at, level).is_none();
+    let own = tops.filter(|_| is_mixed).filter_map(|[x, z]| {
+        let top = [at[0] + x * part, at[1] + step - part, at[2] + z * part];
+        let above = [top[0], top[1] + part, top[2]];
+        waves(top).filter(|_| waves(above).is_none())
+    });
+    let water = own.chain(around).next();
+    let water = water.and_then(|number| Some((number, blocks.shown(number)?)));
+    let Some((number, shown)) = water else {
         return;
     };
     let found = looks.entry((number, level, 0)).or_insert_with(|| {

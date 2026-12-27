@@ -11,6 +11,7 @@ use glam::{DVec2, DVec3, Vec3};
 use lohko_models::detail::PILLAR;
 
 use crate::{
+    around::Around,
     blocks::Blocks,
     cells::{Place, State},
     grid::{self, AIR, Corner, EMPTY},
@@ -116,118 +117,8 @@ struct Point {
     colour: Option<Option<Vec3>>,
 }
 
-/// How far around light comes from on ground of small cells, in the smallest cells. Slopes go up by
-/// one of them at a time, and each step would be seen if it were less.
-const REACHES: [usize; 2] = [4, 8];
-/// So far out of its chunk is a corner that is asked for.
+/// So far out of its chunk is a corner whose light is asked for, in the smallest cells.
 const OUTSIDE: i32 = 2;
-
-/// Where the surface looks around each place in a chunk, from [`REACHES`] around it.
-struct Wide {
-    low: Corner,
-    side: usize,
-    looks: [Vec<Vec3>; 2],
-    /// How much around it is not known, as something straight is there.
-    odd: [Vec<f32>; 2],
-}
-
-impl Wide {
-    fn new(state: &State, blocks: &Blocks, (low, high): (Corner, Corner)) -> Self {
-        let far = REACHES[1] as i32;
-        let low = low.map(|v| (v >> FINEST) - OUTSIDE);
-        let side = ((high[0] >> FINEST) + OUTSIDE - low[0]) as usize + 1;
-        let (from, all) = (low.map(|v| v - far), side - 1 + 2 * REACHES[1]);
-        let (mut full, mut odd) = (vec![0.0f32; all.pow(3)], Vec::new());
-        let ends = [from, from.map(|v| v + all as i32)];
-        let bounds = ends.map(|c| c.map(|v| v << FINEST));
-        state.grid.each(bounds, FINEST, &mut |at, size, number| {
-            let is_ground = match blocks.shown(number) {
-                // What stands on the ground and is no wall changes nothing in how it looks.
-                None => return,
-                Some(own) if own.waves || own.pillar => return,
-                Some(own) => own.fine,
-            };
-            if !is_ground && odd.is_empty() {
-                odd = vec![0.0; full.len()];
-            }
-            let to = if is_ground { &mut full } else { &mut odd };
-            let [a, b]: [[usize; 3]; 2] = [0, 1 << size].map(|by| {
-                std::array::from_fn(|a| {
-                    (((at[a] + by) >> FINEST) - from[a]).clamp(0, all as i32) as usize
-                })
-            });
-            for z in a[2]..b[2] {
-                for y in a[1]..b[1] {
-                    let row = (z * all + y) * all;
-                    to[row + a[0]..row + b[0]].fill(1.0);
-                }
-            }
-        });
-        // It is smoothed along one axis after the other. Each time, the next one comes first.
-        let along = |cells: &[f32], wide: usize, kernel: &[f32]| {
-            let rows = cells.len() / wide;
-            let mut out = vec![0.0f32; rows * side];
-            let skip = REACHES[1] - kernel.len() / 2;
-            for (i, row) in cells.chunks_exact(wide).enumerate() {
-                for k in 0..side {
-                    let part = &row[k + skip..][..kernel.len()];
-                    out[k * rows + i] = part.iter().zip(kernel).map(|(a, b)| a * b).sum();
-                }
-            }
-            out
-        };
-        let kernels = REACHES.map(|reach| {
-            let turn =
-                |i: usize| (i as f32 + 0.5 - reach as f32) / reach as f32 * std::f32::consts::PI;
-            let across: Vec<f32> = (0..2 * reach).map(|i| 1.0 + turn(i).cos()).collect();
-            let slope: Vec<f32> = (0..2 * reach).map(|i| -turn(i).sin()).collect();
-            (across, slope)
-        });
-        let looks = kernels.each_ref().map(|(across, slope)| {
-            let [flat, x] = [across, slope].map(|k| along(&full, all, k));
-            let [even, y] = [across, slope].map(|k| along(&flat, all, k));
-            let x = along(&along(&x, all, across), all, across);
-            let y = along(&y, all, across);
-            let z = along(&even, all, slope);
-            let all = x.iter().zip(&y).zip(&z);
-            all.map(|((x, y), z)| Vec3::new(*x, *y, *z).normalize_or_zero())
-                .collect()
-        });
-        let odd = kernels.map(|(across, _)| {
-            if odd.is_empty() {
-                return Vec::new();
-            }
-            let most = (across.len() as f32).powi(3);
-            let some = along(&odd, all, &across);
-            let some = along(&along(&some, all, &across), all, &across);
-            some.iter().map(|v| v / most).collect()
-        });
-        Self {
-            low,
-            side,
-            looks,
-            odd,
-        }
-    }
-
-    /// Goes from a look to those from farther around, for as long as they are nearly the same.
-    /// Where they are not there is an edge, and that stays.
-    fn even(&self, at: Corner, near: Vec3) -> Vec3 {
-        let [x, y, z]: [usize; 3] =
-            std::array::from_fn(|a| ((at[a] >> FINEST) - self.low[a]) as usize);
-        if [x, y, z].iter().any(|v| *v >= self.side) {
-            return near;
-        }
-        let i = (z * self.side + y) * self.side + x;
-        let mut look = near;
-        for (looks, odd) in self.looks.iter().zip(&self.odd) {
-            let mut share = smooth(0.8, 0.94, looks[i].dot(look));
-            share *= 1.0 - odd.get(i).map_or(0.0, |v| smooth(0.0, 0.2, *v));
-            look = look.lerp(looks[i], share).normalize_or_zero();
-        }
-        look
-    }
-}
 
 /// A place, for maps.
 type Key = [u64; 2];
@@ -246,8 +137,9 @@ pub(crate) struct Bends<'a> {
     points: Quickly<Key, Point>,
     near: Vec<(Sizes, Cells)>,
     /// Of what is `fine`, once it is asked for.
-    wide: Option<Wide>,
-    ends: Option<(Corner, Corner)>,
+    around: Option<Option<Around>>,
+    /// The chunk, and how wide it is.
+    of: Option<(Corner, i32)>,
 }
 
 impl<'a> Bends<'a> {
@@ -258,8 +150,8 @@ impl<'a> Bends<'a> {
             known: Quickly::default(),
             points: Quickly::default(),
             near: Vec::new(),
-            wide: None,
-            ends: None,
+            around: None,
+            of: None,
         }
     }
 
@@ -272,7 +164,7 @@ impl<'a> Bends<'a> {
         }
         Self {
             near,
-            ends: Some(ends),
+            of: Some((chunk, wide)),
             ..Self::new(state, blocks)
         }
     }
@@ -345,11 +237,16 @@ impl<'a> Bends<'a> {
         let look = match self.hangs(at) {
             Hangs::At(level) => {
                 let near = self.look((level, at), Sizes::All);
-                match self.ends {
+                match self.of {
                     // Of large cells it is from as far around already.
-                    Some(ends) if level < TILE && near != Vec3::ZERO => {
-                        let new = || Wide::new(self.state, self.blocks, ends);
-                        self.wide.get_or_insert_with(new).even(at, near)
+                    Some(of) if level < TILE && near != Vec3::ZERO => {
+                        let new = || Around::new(self.state, self.blocks, of, OUTSIDE);
+                        let around = self.around.get_or_insert_with(new).as_ref();
+                        around.map_or(near, |all| {
+                            let own = all.near(at).1;
+                            let share = smooth(0.8, 0.94, own.dot(near));
+                            all.wide(at, near.lerp(own, share).normalize_or_zero())
+                        })
                     }
                     _ => near,
                 }
