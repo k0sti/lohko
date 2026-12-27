@@ -132,7 +132,7 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - `App::things` lists every stiff piece of the models with its place, and `Picture` draws
   them with `render/`.
 - `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists
-  the changes.
+  the changes. `vendor/koto_bytecode` is its compiler, with one fault mended.
 
 `just open app/tests/apps/plaza --host 0.0.0.0:7777` opens a shared app and writes an invitation.
 `just play --join INVITATION` goes there, and so does the page. `just play FOLDER --host ADDRESS`
@@ -564,5 +564,5 @@ terrain has measured 80% slower then.
 
 Lohko is under the MIT licence or the Apache License 2.0, whichever you choose: see `LICENSE-MIT` and
 `LICENSE-APACHE`. So are the copies from Holodeck in `vendor/`. What others made keeps its own: the
-runtime of Koto in `vendor/koto_runtime` is MIT, and the fonts in `web/site/app/screen/fonts` are under
+runtime and compiler of Koto in `vendor/` are MIT, and the fonts in `web/site/app/screen/fonts` are under
 the Open Font License, with its texts beside them.

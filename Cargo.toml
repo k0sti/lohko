@@ -8,9 +8,10 @@ description = "Advanced Terrain Optimized Model — recursive octree cells"
 
 [workspace]
 members = ["app", "catalogue", "demo", "kota", "models", "pads", "physics", "player", "render", "services", "sound", "terrain", "vendor/holodeck-sim", "vendor/holodeck-vehicle"]
-exclude = ["vendor/koto_runtime"]
+exclude = ["vendor/koto_bytecode", "vendor/koto_runtime"]
 
 [patch.crates-io]
+koto_bytecode = { path = "vendor/koto_bytecode" }
 koto_runtime = { path = "vendor/koto_runtime" }
 
 [profile.release]

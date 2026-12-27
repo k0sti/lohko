@@ -31,6 +31,8 @@ pub(crate) struct View {
     pub filter: Filter,
     /// It doesn't show this node and what is below it. Their shadows stay.
     pub without: Option<Id>,
+    /// Whose it is.
+    pub person: Option<i64>,
     /// Left, top, width and height, as shares of the screen.
     pub part: [f64; 4],
 }
@@ -120,6 +122,7 @@ impl App {
                     corners: number("camera.corners") as f32,
                 },
                 without: without(tree, id),
+                person,
                 part: part.unwrap_or_default(),
             };
             if part.is_none() {

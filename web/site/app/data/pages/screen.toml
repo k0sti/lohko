@@ -52,7 +52,8 @@ bind."text.text" = "robot.note"
 | `sky.clouds, sky.wind` | In a sky with air: how much of it clouds fill, 0 to 1, 480 metres above the node, and three numbers for the wind that takes them along, in metres a second |
 | `sky.rain, sky.thunder` | In a sky with air: 0 to 1. Both bring clouds. Rain stops under roofs. |
 | `sky.volume` | How loud rain and thunder are, 1 if left out |
-| `box.form, box.gap, box.pad` | column, row or stack, and the room between and around |
+| `box.form, box.gap, box.pad` | column, row, stack or grid, and the room between and around |
+| `box.columns` | Of a grid: how many are beside each other, all of the same width. 3 if left out. A share as `box.size` counts from a cell. |
 | `box.at` | Where in the room it has: `top-left`, `middle` and so on |
 | `box.size` | Width and height: 0 as needed, up to 1 a share, more is points |
 | `box.colour, text.colour, bar.colour` | #rrggbb, a category such as `power`, or a colour of the style such as `dark` |
