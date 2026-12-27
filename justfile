@@ -57,6 +57,12 @@ test-page PROFILE="release": packages (build-page PROFILE)
 test-apps FOLDER="~/kota/personal/atom/Apps":
     LOHKO_APPS="$(realpath {{FOLDER}})" cargo test --profile quick -p lohko-app --test all apps::
 
+# Test rooms with places and links, as web/rooms.ts serves them: see web/rooms-check.md
+test-rooms: build-app
+    cargo build --release -p lohko-app
+    bun test web/rooms.test.ts web/room-auth.test.ts web/room-ui.test.js
+    bun web/rooms.page.ts
+
 # The pages of lohko.app, an app in web/site/app, on http://127.0.0.1:8080
 site: build-app
     bun web/site/build.ts --serve

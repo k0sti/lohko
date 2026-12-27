@@ -18,7 +18,7 @@ let bring;
 const brought = given && new Promise((done) => { bring = done; });
 const LINES = 200;
 // A page that is only for one world, whose link holds an invitation. It shows no more than that.
-const visit = new URLSearchParams(location.hash.slice(1)).get("visit");
+const visit = globalThis.lohkoRoom?.visit ?? new URLSearchParams(location.hash.slice(1)).get("visit");
 // A page of one app at an address of its own: see page.js.
 const single = document.documentElement.classList.contains("page");
 let app, picture, actions = [], timer = 0;
@@ -403,7 +403,7 @@ async function opened() {
 // The way to the host of a shared app. It is made anew whenever it breaks.
 const SILENCE = 15000;
 let line, watch = 0;
-function join(link, name) {
+export function join(link, name) {
   const [address, code] = link.trim().split(/#(.*)/s);
   leave();
   stop();
@@ -436,7 +436,8 @@ function call() {
       leave();
       stop();
       $("running").hidden = true;
-      return faults(error.message);
+      if (!globalThis.lohkoRoom?.refused(error.message)) faults(error.message);
+      return;
     }
     if (!was && app.ready()) {
       $("line").textContent = visit ? "" : "You are in the world of someone else.";
@@ -459,13 +460,14 @@ function call() {
     deaf();
     $("line").textContent = "The connection is gone. Trying again…";
     own.again = setTimeout(call, 1000);
+    globalThis.lohkoRoom?.lost();
   };
 }
 /** Sends what people here have done. */
 function talk() {
   if (line?.socket.readyState === WebSocket.OPEN) for (const bytes of app.say()) line.socket.send(bytes);
 }
-function leave() {
+export function leave() {
   const old = line;
   line = undefined;
   clearTimeout(watch);

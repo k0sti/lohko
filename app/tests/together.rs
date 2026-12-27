@@ -1271,3 +1271,29 @@ fn a_world_opens_to_others_while_one_plays() {
             .is_some()
     );
 }
+
+#[test]
+fn room_limits_count_pads_and_keep_returning_seats() {
+    let mut world = open("plaza", |texts| {
+        let config = texts.get_mut("app.toml").unwrap();
+        *config = config.replace("people = [1, 4]", "people = [1, 64]");
+    });
+    world.app().limit_room(9).unwrap();
+    let ann = world.guest("Ann");
+    let pads = (0..9)
+        .map(|_| world.guests[ann].session.sit("gamepad", "pad").unwrap())
+        .collect::<Vec<_>>();
+    world.steps(6);
+    let at = |w: &World, i| w.guests[ann].session.person_of(pads[i]);
+    assert_eq!(at(&world, 7), Some(8));
+    assert_eq!(at(&world, 8), Some(1)); // A spare pad shares the first seat.
+    let ben = world.guest("Ben");
+    world.cut(ann);
+    world.guests[ben].session.sit("gamepad", "pad");
+    let spare = world.guests[ben].session.sit("gamepad", "pad").unwrap();
+    world.steps(6);
+    assert_eq!(world.guests[ben].session.person_of(spare), Some(9));
+    world.connect(ann);
+    world.steps(10);
+    assert_eq!(at(&world, 7), Some(8));
+}

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play together · Lohko</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg: #dfe5ea; --panel: #eef2f5; --ink: #18222c; --soft: #4a5a68; --line: #a9b7c3; --accent: #0b7f8c; color-scheme: light; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #151b24; --panel: #1d2530; --ink: #e6edf3; --soft: #9fb0bf; --line: #43525f; --accent: #62dfd6; color-scheme: dark; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 Saira, system-ui, sans-serif; }
+  main { max-width: 42rem; margin: auto; padding: 32px 16px 60px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+  h1, h2 { line-height: 1.1; margin: 0; } h1 { font-size: 34px; } h2 { font-size: 20px; margin-bottom: 10px; }
+  p { margin: 8px 0 14px; color: var(--soft); }
+  section { background: var(--panel); border-left: 5px solid var(--accent); padding: 18px; margin-bottom: 20px; }
+  button, input, select { font: inherit; color: var(--ink); background: none; border: 1px solid var(--line); border-radius: 2px; padding: 8px 12px; min-width: 0; }
+  select { background: var(--panel); }
+  button { cursor: pointer; } button:hover { border-color: var(--ink); } button:disabled { opacity: .5; cursor: default; }
+  button.main { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  .row label { display: grid; gap: 4px; color: var(--soft); font-size: 14px; } .row label > * { font-size: 16px; }
+  .link input { flex: 1 1 16rem; } input[type="number"] { width: 6rem; }
+  .face { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--accent); color: var(--bg); overflow: hidden; }
+  .face img { width: 100%; height: 100%; object-fit: cover; }
+  #who { display: flex; gap: 10px; align-items: center; }
+  #said:empty { display: none; } #said { color: var(--ink); font-weight: 600; }
+</style>
+<main>
+  <header><h1>Play together</h1><div id="who"></div></header>
+  <p id="said" role="status"></p>
+  <div id="own"></div>
+  <section id="reserve" hidden>
+    <h2>Reserve places</h2>
+    <p id="free"></p>
+    <form>
+      <div class="row">
+        <label>Game<select id="game"></select></label>
+        <label>Players, you too<input id="places" type="number" inputmode="numeric" required></label>
+      </div>
+      <button class="main">Reserve and get a link</button>
+    </form>
+  </section>
+  <p>One player takes one place, so two at the same computer take two. Friends need only the link, and no account.</p>
+</main>
+<script type="module" src="rooms.js"></script>
+</html>
