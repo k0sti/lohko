@@ -89,8 +89,8 @@ pub type Order = (i64, String, Value);
 /// How large what it gets with that can be.
 pub(crate) const KEPT: usize = 4000;
 /// All that it can want.
-pub(crate) const ORDERS: [&str; 8] = [
-    "copy", "full", "host", "join", "keep", "louder", "quit", "recall",
+pub(crate) const ORDERS: [&str; 9] = [
+    "copy", "full", "host", "join", "keep", "louder", "quit", "recall", "server",
 ];
 
 /// By person and name.

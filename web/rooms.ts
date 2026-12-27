@@ -16,11 +16,13 @@
 // Use absolute paths to a trusted lohko-app and operator-installed games. The proxy must
 // preserve Origin, cookies, Authorization and socket upgrades. Disable caching and
 // credential/query logging. Run the server plus its children as a single service group.
+// A game with a page of its own in web/games/ID (or `page`) is at /ID/: there one signs in, makes a
+// room and looks after it in the menu of the game. For others the start page does it.
 // Two-home check: owner signs in at /, reserves places for Plaza and copies the link.
 // A signed-out visitor on a second home network opens it. Check WSS and movement in
 // both directions, reconnect, roster, visitor denied admin, owner stop disconnects both.
 // Repeat with requiresLogin=true and check the visitor needs a separate Kota login.
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, randomInt } from "node:crypto";
 import type { ServerWebSocket } from "bun";
@@ -54,7 +56,10 @@ export class PayloadBudget {
   }
 }
 
-type Game = { id: string; name: string; folder: string; requiresLogin: boolean };
+/** `page` is a folder with a page of the game itself, with the engine and the game in it, which is
+    then at /ID/. Without it, that is games/ID beside this file, if there is one. Rooms are made in
+    the menu of the game there. */
+type Game = { id: string; name: string; folder: string; requiresLogin: boolean; page?: string };
 type Player = { id: number; name: string; away?: boolean };
 type Door = { address: string; invitation: string };
 type Host = {
@@ -175,7 +180,7 @@ type Link = {
 type Pair = { pair: string; client: string; game: string; over?: () => void };
 const key = () => randomBytes(18).toString("base64url");
 const pages = new Map([["/", "/rooms.html"], ["/play", "/app.html"]]);
-const files = new Set(["/app.js", "/room-ui.js", "/room-page.js", "/rooms.js",
+const files = new Set(["/app.js", "/server.js", "/room-ui.js", "/room-page.js", "/rooms.js",
   "/loading.js", "/loading.css", "/speaker.js",
   "/pkg/voice.js", "/pkg/lohko_app.js", "/pkg/lohko_app_bg.wasm"]);
 const reply = (value: object, status = 200) =>
@@ -209,6 +214,24 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     catalog.set(game.id, game);
     ranges.set(game.id, seats(game, maxPeople));
   }
+  // All files of the pages of games, by path. Nothing else is ever read for a request.
+  const own = new Map<string, string>();
+  for (const game of games) {
+    const folder = game.page ?? join(import.meta.dir, "games", game.id);
+    if (!/^[a-z0-9-]+$/.test(game.id) || pages.has("/" + game.id) || !existsSync(join(folder, "index.html"))) continue;
+    for (const path of readdirSync(folder, { recursive: true }) as string[])
+      if (statSync(join(folder, path)).isFile()) own.set(`/${game.id}/${path}`, join(folder, path));
+  }
+  /** A file that a browser may keep, if it asks each time whether it is still the same. */
+  function kept(req: Request, path: string, headers: Record<string, string>) {
+    const { size, mtimeMs } = statSync(path), tag = `"${size.toString(36)}-${Math.round(mtimeMs).toString(36)}"`;
+    const all = { ...headers, "Cache-Control": "no-cache", ETag: tag };
+    // A proxy that packs a file makes its tag a weak one.
+    const same = req.headers.get("if-none-match")?.split(",").some(t => t.trim().replace(/^W\//, "") === tag);
+    return same ? new Response(null, { status: 304, headers: all }) : new Response(Bun.file(path), { headers: all });
+  }
+  // By this a page knows that it is from the server with rooms: see app.js.
+  const known = `<meta name="lohko-rooms" content="${origin}">`;
   const pageHeaders = {
     "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
@@ -451,9 +474,17 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       if (req.method === "GET" && (page || files.has(path))) {
         const file = Bun.file(import.meta.dir + (page ?? path));
         if (!await file.exists()) return fail(404);
+        if (!page) return kept(req, import.meta.dir + path, pageHeaders);
         if (path !== "/play") return new Response(file, { headers: pageHeaders });
         // The page of a link is the same one, with a script around it that knows about rooms.
-        const text = (await file.text()).replace('src="app.js"', 'src="room-page.js"');
+        const text = (await file.text()).replace('src="app.js"', 'src="room-page.js"').replace('<meta charset="utf-8">', '<meta charset="utf-8">' + known);
+        return new Response(text, { headers: { ...pageHeaders, "Content-Type": "text/html; charset=utf-8" } });
+      }
+      if (req.method === "GET" && own.has(`${path}/index.html`)) return Response.redirect(`${origin}${path}/`, 302);
+      const asset = req.method === "GET" && own.get(path.endsWith("/") ? path + "index.html" : path);
+      if (asset) {
+        if (!asset.endsWith("index.html")) return kept(req, asset, pageHeaders);
+        const text = readFileSync(asset, "utf8").replace('<meta charset="utf-8">', '<meta charset="utf-8">' + known);
         return new Response(text, { headers: { ...pageHeaders, "Content-Type": "text/html; charset=utf-8" } });
       }
       const from = req.headers.get("origin");
@@ -482,7 +513,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       if (req.method === "GET" && path === "/games")
         return reply(games.flatMap(game => {
           const people = ranges.get(game.id);
-          return people ? [{ id: game.id, name: game.name, requiresLogin: game.requiresLogin, people }] : [];
+          return people ? [{ id: game.id, name: game.name, requiresLogin: game.requiresLogin, people, page: own.has(`/${game.id}/index.html`) ? `/${game.id}/` : undefined }] : [];
         }));
       if (req.method === "GET" && path === "/places") {
         const ends = [...rooms.values()].flatMap(r => r.ends ?? []);

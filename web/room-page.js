@@ -12,6 +12,16 @@ globalThis.lohkoRoom = {
   // Without a room there is still the page, to say so.
   visit: link?.socket ?? "none",
   invitation: link && location.href,
+  /** The game has all of this in its own menu, so the page has no icon for it. */
+  inside() { corner.hidden = true; document.querySelector("main").style.paddingTop = ""; },
+  /** The room has a new link. This page goes on with it, also after it was loaded again. */
+  moved(invite) {
+    history.replaceState(null, "", invite);
+    Object.assign(link, readLink(invite, location.origin));
+    globalThis.lohkoRoom.invitation = invite;
+  },
+  /** Another room is another page. */
+  go(invite) { location.href = invite; location.reload(); },
   /** The host said no. True if that is told here. */
   refused(why) {
     if (!/full/.test(why)) return false;
@@ -149,10 +159,7 @@ async function open(note = "") {
     const own = link && (await request("/rooms")).find((r) => r.id === link.room);
     if (own) parts.push(ownRoom(own, (now) => {
       if (!now) { leave(); stop(); shut(); return over(); }
-      // This page goes on with the new link, also after it was loaded again.
-      history.replaceState(null, "", now.invite);
-      Object.assign(link, readLink(now.invite, location.origin));
-      globalThis.lohkoRoom.invitation = now.invite;
+      globalThis.lohkoRoom.moved(now.invite);
       if (playing) { leave(); join(link.socket, name.value); }
       open("This is the new link.");
     }, say, button("Refresh", () => open(), say)));

@@ -234,6 +234,7 @@ fn machine(world: &Shared) -> KMap {
         ("louder", 2),
         ("quit", 0),
         ("recall", 0),
+        ("server", 1),
     ] {
         add(name, least);
     }

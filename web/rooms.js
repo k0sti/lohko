@@ -9,6 +9,9 @@ const waits = /^\d{4}-[\w-]+$/.exec(asked.get("for") ?? "")?.[0];
 $("waits").hidden = !waits;
 $("mine").required = !!waits;
 $("code").textContent = waits?.slice(0, 4) ?? "";
+/** Games with a page of their own have rooms in their menu. This page is for the others, and for
+    games outside of a browser. */
+const here = () => waits ? games : games.filter((g) => !g.page);
 $("not").href = "/?" + new URLSearchParams({ game: asked.get("game") ?? "" });
 let person, own = [], games = [], free = 0;
 
@@ -23,10 +26,12 @@ function limits() {
 $("game").onchange = limits;
 
 function show() {
+  const needed = here().length > 0;
+  $("who").hidden = $("one").hidden = !needed;
   $("who").replaceChildren(...person
     ? [face(person), make("span", person.name), button("Log out", async () => { await request("/auth/logout", {}); person = undefined; own = []; show(); }, tell)]
     : [button("Sign in with Kota", login, tell)]);
-  $("own").replaceChildren(...own.map((room) => {
+  $("own").replaceChildren(...own.filter((room) => here().some((g) => g.id === room.game)).map((room) => {
     const play = make("button", "Play");
     play.className = "main";
     play.onclick = () => { location.href = room.invite; };
@@ -37,7 +42,7 @@ function show() {
     };
     return make("section", "", make("h2", `Your room: ${room.name}`), ownRoom(room, changed, tell, play));
   }));
-  $("reserve").hidden = !games.length || own.length > 0;
+  $("reserve").hidden = !needed || own.length > 0;
 }
 
 async function login() {
@@ -89,7 +94,13 @@ $("reserve").querySelector("form").onsubmit = async (e) => {
 
 try {
   [games, person] = await Promise.all([request("/games"), whoami()]);
-  $("game").replaceChildren(...games.map((g) => {
+  $("list").replaceChildren(...(waits ? [] : games.filter((g) => g.page)).map((g) => {
+    const link = make("a", g.name);
+    link.href = g.page;
+    return link;
+  }));
+  $("games").hidden = !$("list").children.length;
+  $("game").replaceChildren(...here().map((g) => {
     const element = make("option", g.name);
     element.value = g.id;
     return element;

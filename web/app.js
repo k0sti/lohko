@@ -460,7 +460,8 @@ function call() {
     deaf();
     $("line").textContent = "The connection is gone. Trying again…";
     own.again = setTimeout(call, 1000);
-    globalThis.lohkoRoom?.lost();
+    if (globalThis.lohkoRoom) globalThis.lohkoRoom.lost();
+    else if (server) server.then((all) => all.lost());
   };
 }
 /** Sends what people here have done. */
@@ -475,7 +476,11 @@ export function leave() {
   old?.socket?.close();
   $("line").textContent = "";
 }
-$("join").onsubmit = (e) => { e.preventDefault(); join($("link").value, $("name").value); };
+$("join").onsubmit = async (e) => {
+  e.preventDefault();
+  const link = $("link").value.trim();
+  join(server && (await server).socket(link) || link, $("name").value);
+};
 
 export function stop() {
   voices(false);
@@ -668,6 +673,21 @@ function run() {
 // A server with rooms, if the page has one: <meta name="lohko-rooms" content="https://play.example.org">.
 // An app here can ask for a room there, and goes to rooms of no other server.
 const ROOMS = document.querySelector('meta[name="lohko-rooms"]')?.content;
+// If this page is from that server itself, the menu of the app can do all of that: see server.js.
+const server = ROOMS === location.origin && import("./server.js").then(({ tools }) => tools({
+  session: () => app,
+  game: () => JSON.parse(app.about()).id,
+  at: () => line?.address,
+  join,
+  /** The room has another link. Who loses the connection comes back by that one. */
+  moved(socket, invite) {
+    if (line) line.address = socket.split("#")[0];
+    globalThis.lohkoRoom?.moved(invite);
+  },
+  /** There is no such room any more. */
+  over() { leave(); stop(); $("running").hidden = true; dispatchEvent(new Event("lohko-closed")); },
+  wake: () => { talk(); wake(); },
+}));
 /** Shows a page of that server beside this one, as only that one knows who the person is. */
 function toRooms(person, address) {
   const page = window.open(address, "_blank");
@@ -680,7 +700,7 @@ function here(person) {
   let kept = "";
   // Some frames have no store of their own.
   try { kept = localStorage.getItem(place()) ?? ""; } catch {}
-  app.tell_here(person, kept, !!document.fullscreenElement, document.fullscreenEnabled, !!ROOMS && !line, globalThis.lohkoRoom?.invitation ?? "");
+  app.tell_here(person, kept, !!document.fullscreenElement, document.fullscreenEnabled, !!ROOMS && !server && !line, !!server, globalThis.lohkoRoom?.invitation ?? "");
 }
 /** False if this app is no longer here. */
 function obey() {
@@ -695,6 +715,10 @@ function obey() {
     } else if (what === "quit") {
       if (dispatchEvent(new Event("lohko-quit", { cancelable: true }))) location.reload();
       return false;
+    } else if (what === "server") {
+      if (server) server.then((all) => all.obey(person, first?.Text, second?.Int));
+    } else if (what === "join" && server && /^https:/.test(first?.Text?.trim() ?? "")) {
+      server.then((all) => all.visit(person, first.Text.trim(), second?.Text?.trim()));
     } else if (what === "host") {
       if (ROOMS && !line) toRooms(person, `${ROOMS}/?${new URLSearchParams({ game: JSON.parse(app.about()).id })}`);
     } else if (what === "join" && ROOMS && first?.Text?.trim().startsWith(`${ROOMS}/play#`)) {

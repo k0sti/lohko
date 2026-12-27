@@ -22,6 +22,27 @@ for 10 seconds. Who waits comes in when a place is free: the first to ask gets i
 A new link stops the old one. Those who play stay, but need the new link if they lose the connection.
 *Send everyone out* also closes all connections, against somebody who shouldn't have the link.
 
+## In the menu of a game
+
+A game with a page of its own is at `/ID/`. The page is a folder `web/games/ID` with an `index.html`
+and the engine, or `page` of the game in the configuration. The start page then only links to it. A
+script asks with `machine.server person, what, number`, and the answer comes to `on_machine` with
+`about` *server*:
+
+| what | What it does |
+| --- | --- |
+| `look` | Only tells how things are |
+| `login`, `logout` | Signs in with Kota in a small window, and out |
+| `create` | Makes a room with `number` places and goes there. It begins a new world |
+| `go` | Goes to the room one has |
+| `link` | Makes a new link |
+| `out` | Makes a new link and sends everyone else out |
+| `close` | Closes the room |
+
+All but `look` need a press just before. The answer has what the person is called, the free places and
+one's own room with its link and players, and never the account. `machine.can` has *server* where this
+works: for an app with `shared`, on a page from the server with rooms.
+
 ## Games outside of a browser
 
 `lohko-player FOLDER --rooms https://play.example.org` lets others in through a room on that server:

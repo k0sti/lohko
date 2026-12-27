@@ -66,7 +66,8 @@ pub struct Here {
     /// What was last kept for this app.
     pub kept: Option<Value>,
     /// What it can do of `copy`, `full`, `host`, `join` and `quit`. With `rooms`, `host` asks a
-    /// server for a room, so that others can come in over the internet.
+    /// server for a room, so that others can come in over the internet. With `server`, scripts
+    /// can use `machine.server`: signing in, and rooms of one's own.
     pub can: Vec<&'static str>,
     pub full: bool,
     /// For others to come in, if it is open to them.
@@ -158,7 +159,10 @@ impl Session {
                 }
                 return false;
             }
-            recent || what == "keep" || what == "recall"
+            // To ask how things are changes nothing.
+            let looks = what == "server"
+                && matches!(value, Value::List(all) if all.first() == Some(&"look".into()));
+            recent || looks || what == "keep" || what == "recall"
         });
         all
     }

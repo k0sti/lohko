@@ -279,7 +279,9 @@ impl WebApp {
     }
 
     /// What a script asked for with `machine.recall`: what was last kept, as JSON, or nothing.
-    /// `rooms`: is there a server that has rooms? `invitation` is empty if there is none.
+    /// `rooms`: is there a server that has rooms? `server`: is this page from that server, so that
+    /// `machine.server` works? `invitation` is empty if there is none.
+    #[allow(clippy::too_many_arguments)]
     pub fn tell_here(
         &mut self,
         person: f64,
@@ -287,6 +289,7 @@ impl WebApp {
         full: bool,
         copy: bool,
         rooms: bool,
+        server: bool,
         invitation: &str,
     ) {
         let mut can = vec!["join", "quit"];
@@ -297,6 +300,9 @@ impl WebApp {
         if rooms && self.0.app().is_some_and(shared) {
             can.extend(["host", "rooms"]);
         }
+        if server && self.0.app().is_some_and(shared) {
+            can.push("server");
+        }
         let here = Here {
             kept: serde_json::from_str(kept).ok(),
             can,
@@ -304,6 +310,13 @@ impl WebApp {
             invitation: Some(invitation.to_owned()).filter(|i| !i.is_empty()),
         };
         self.0.tell_here(person as i64, here);
+    }
+
+    /// How things are on the server with rooms: a value as JSON, as `orders` writes them.
+    pub fn tell_server(&mut self, person: f64, value: &str) {
+        if let Ok(value) = serde_json::from_str(value) {
+            self.0.tell_machine(person as i64, "server", value);
+        }
     }
 
     pub fn tell_failed(&mut self, person: f64, why: &str) {
