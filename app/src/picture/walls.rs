@@ -10,8 +10,10 @@ use std::{
 use glam::{DMat4, DVec3, Vec3};
 use lohko_catalogue::mix;
 use lohko_models::detail::Finest;
+use lohko_render::models::Bend;
 
 use crate::{
+    bends::{self, Bends},
     cells::{self, Moving, Place, State},
     clips::{self, Playing},
     grid::{self, Corner as Voxel, Grid},
@@ -76,6 +78,17 @@ pub(super) struct Wall {
     detail: Option<Rc<Detail>>,
     /// Of a side: where, and which block it is. Those with variants look different.
     side: Option<(Place, u16, Option<u8>)>,
+    /// Of a side of a block with `round`.
+    bend: Bend,
+}
+
+/// A flat side in a chunk.
+#[derive(Clone, Copy)]
+pub(super) struct Side {
+    /// Metres from the corner of the chunk.
+    pub at: Vec3,
+    pub size: Vec3,
+    pub bend: Bend,
 }
 
 /// Flat sides of a chunk that are the same but for their places. Most of what is seen of a large
@@ -86,8 +99,7 @@ pub(super) struct Plain {
     pub casts: Rc<Made>,
     /// Where they are among the models of a picture, and the number of that picture.
     pub known: Cell<(u64, [usize; 2])>,
-    /// Metres from the corner of the chunk, and sizes.
-    pub all: Vec<[Vec3; 2]>,
+    pub all: Vec<Side>,
 }
 
 /// The flat sides of the blocks of a node, by chunks in their order.
@@ -129,7 +141,11 @@ impl Plain {
                     all: Vec::new(),
                 });
             let (size, _, at) = wall.pose.to_scale_rotation_translation();
-            own.all.push([(at - corner).as_vec3(), size.as_vec3()]);
+            own.all.push(Side {
+                at: (at - corner).as_vec3(),
+                size: size.as_vec3(),
+                bend: wall.bend,
+            });
         }
         Rc::new(all.into_values().collect())
     }
@@ -358,14 +374,15 @@ impl Walls {
                 power: wall.power,
                 detail: wall.detail.clone(),
                 casts: None,
+                bend: wall.bend,
             })
         }));
         late
     }
 }
 
-/// Sides of the same blocks beside each other become one. Far away, where they are flat, that looks
-/// the same.
+/// Sides of the same blocks beside each other become one, but for bent ones. Far away, where they
+/// are flat, that looks the same.
 pub(super) fn together(walls: Vec<Wall>) -> Vec<Wall> {
     // By direction, size, height, block and variant: those beside each other.
     type Key = (usize, u8, i32, u16, Option<u8>);
@@ -405,6 +422,8 @@ pub(super) fn together(walls: Vec<Wall>) -> Vec<Wall> {
             all.push(Wall {
                 pose: DMat4::from_translation(floor / VOXELS)
                     * DMat4::from_scale(DVec3::from(many.map(f64::from)) / VOXELS),
+                // Only what lies under it is.
+                bend: Bend::default(),
                 ..wall
             });
         }
@@ -417,6 +436,7 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
     let blocks = &world.blocks;
     let bounds = [chunk, chunk.map(|v| v + (1 << CHUNK))];
     let mut all = Vec::new();
+    let mut bends = Bends::new(state, blocks);
     state.leaves(blocks, bounds, &mut |at, size, number| {
         let (Some(shown), Some(level)) = (blocks.shown(number), blocks.level(number)) else {
             return;
@@ -481,6 +501,7 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                             * DMat4::from_scale(DVec3::splat(1.0 / VOXELS)),
                         power: 1.0,
                         side: None,
+                        bend: Bend::default(),
                     });
                 }
             }
@@ -517,6 +538,8 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                 let Some((made, detail)) = look(seed) else {
                     return;
                 };
+                let moved = bends.of(number, (tile, place)).unwrap_or_default();
+                let is_flat = bends::ring(side).iter().all(|i| moved[*i].0 == Vec3::ZERO);
                 all.push(Wall {
                     made,
                     detail: Some(detail),
@@ -524,7 +547,8 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                     pose: DMat4::from_translation(cells::floor((tile, place)).into())
                         * DMat4::from_scale(DVec3::splat(1.0 / VOXELS)),
                     power: 1.0,
-                    side: Some(((tile, place), number, variant)),
+                    side: is_flat.then_some(((tile, place), number, variant)),
+                    bend: Bend::new(tile, moved),
                 });
             }
         }
@@ -571,6 +595,7 @@ pub(super) fn model(
             power: shown.power,
             detail: None,
             side: None,
+            bend: Bend::default(),
         });
     }
 }

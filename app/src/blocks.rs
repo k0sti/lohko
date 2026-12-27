@@ -117,6 +117,9 @@ pub(crate) struct Block {
 /// Slopes of this level are drawn as one. Larger ones are drawn by their parts.
 const SLANTED: u8 = 5;
 
+/// The levels of blocks whose corners can give way.
+const ROUNDED: std::ops::RangeInclusive<u8> = 3..=5;
+
 /// What a block looks like in one of its states.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Shown {
@@ -143,6 +146,8 @@ pub(crate) struct Shown {
     /// The clip that begins with the state, and its seconds.
     pub clip: Option<(String, f64)>,
     pub solid: bool,
+    /// How much its corners give way where nothing is around them, 0 to 1.
+    pub round: f32,
     /// It is a part of the land, of this material. The land draws it, and makes it solid.
     pub natural: Option<u16>,
 }
@@ -164,6 +169,8 @@ pub(crate) struct Blocks {
     named: Vec<Named>,
     /// Can any be broken?
     pub breaking: bool,
+    /// Up to how many voxels those with `round` come out of their cells.
+    pub bulge: i32,
 }
 
 /// The parts of a block in one of its states.
@@ -685,10 +692,12 @@ impl Blocks {
         let row = keys.row;
         let line = row.keys.get("look").and_then(|(line, _)| *line);
         let base = Row {
-            keys: ["model", "material", "accent", "solid", "parts", "detail"]
-                .iter()
-                .filter_map(|k| Some((k.to_string(), keys.left.remove(k)?.clone())))
-                .collect(),
+            keys: [
+                "model", "material", "accent", "solid", "round", "parts", "detail",
+            ]
+            .iter()
+            .filter_map(|k| Some((k.to_string(), keys.left.remove(k)?.clone())))
+            .collect(),
             ..row.clone()
         };
         let looks = keys.take("look", "a list of tables", |v| match v {
@@ -740,6 +749,9 @@ impl Blocks {
                     Value::List(list) if list.len() == 8 => Some(list.clone()),
                     _ => None,
                 }),
+                keys.take("round", "a number from 0 to 1", |v| {
+                    v.number().filter(|n| (0.0..=1.0).contains(n))
+                }),
             );
             if let Some(name) = &look.6
                 && !package.details.contains_key(name)
@@ -767,6 +779,7 @@ impl Blocks {
             read.push((when, look));
         }
         let (mut bare, mut formless, mut both, mut stepped) = (false, false, false, false);
+        let mut uneven = false;
         for at in 0..block.count {
             let states = block.states_of(block.first + at);
             let key = self.catalogue.key(block.first + at);
@@ -786,7 +799,7 @@ impl Blocks {
                 if when.iter().any(|(k, v)| states.get(k) != Some(v)) {
                     continue;
                 }
-                let (name, material, other, power, clip, solid, detail, own) = look;
+                let (name, material, other, power, clip, solid, detail, own, round) = look;
                 for (to, from) in [
                     (&mut model, name),
                     (&mut shown.material, material),
@@ -798,6 +811,7 @@ impl Blocks {
                 }
                 shown.power = power.map_or(shown.power, |p| p as f32);
                 shown.solid = solid.unwrap_or(shown.solid);
+                shown.round = round.map_or(shown.round, |r| r as f32);
                 if detail.is_some() {
                     shown.detail = detail.clone();
                 }
@@ -822,6 +836,12 @@ impl Blocks {
             // The smallest size of several needs no shapes, as there it can't be chosen.
             formless |= !full && !made && shown.slant.is_none() && kind.levels.len() == 1;
             both |= shown.model.is_some() && (parts.is_some() || block.count_of_forms() > 1);
+            let is_cube = shown.model.is_none() && parts.is_none() && kind.shapes.len() == 1;
+            let fits = ROUNDED.contains(&level) && kind.levels.len() == 1 && is_cube;
+            uneven |= shown.round > 0.0 && !fits;
+            // No corner goes farther along an axis than where one block is alone.
+            let most = (shown.round * 0.45 * (1u32 << level) as f32).ceil() as i32;
+            self.bulge = self.bulge.max(most);
             shown.whole = shown.model.is_some()
                 || shown.material.is_some() && (full || shown.slant.is_some());
             if let (Some((parts, line)), 0, 0) = (parts, key.variant, key.shape) {
@@ -846,6 +866,11 @@ impl Blocks {
         }
         if formless {
             keys.odd(None, "`shapes` need `parts`, or the next smaller size too");
+        }
+        if uneven {
+            let text = "only blocks of one size, 8 to 32 voxels, can be `round`, and without a \
+                        `model`, `parts` or `shapes`";
+            keys.odd(None, text);
         }
         if stepped {
             let text = "a block with `parts` can't have the shapes `slope` and `under`";

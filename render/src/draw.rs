@@ -122,6 +122,38 @@ vec3 turned(vec3 v) { return vec3(shape.z * v.x - shape.w * v.z, v.y, shape.w * 
 layout(location = 3) in vec3 middle;
 layout(location = 4) in vec4 turn; // a quaternion
 layout(location = 5) in vec4 size; // and how dark what glows is
+// How the corners of a cube move, by its width: those with the lowest z, and the others. The last
+// number of each says where the surface looks there.
+layout(location = 6) in mat4 fore;
+layout(location = 10) in mat4 back;
+layout(location = 14) in float wide; // 0 if they stay
+vec3 looks(float code) {
+    float n = floor(code * 127.0 + 0.5) + 62.0, z = floor(n / 25.0), y = floor((n - z * 25.0) / 5.0);
+    vec3 way = vec3(n - z * 25.0 - y * 5.0, y, z) - 2.0;
+    return way / max(length(way), 1e-3);
+}
+void bend(inout vec3 p, inout vec3 n) {
+    if (wide == 0.0) return;
+    vec3 at = p / wide + vec3(0.5, 0.0, 0.5);
+    mat4 rows = fore * (1.0 - at.z) + back * at.z;
+    vec3 low = mix(rows[0].xyz, rows[1].xyz, at.x), high = mix(rows[2].xyz, rows[3].xyz, at.x);
+    p += wide * mix(low, high, at.y);
+    if (dot(n, n) < 0.01) return;
+    // What the axes become around here, and from them the way that a surface looks.
+    vec3 x = mix(rows[1].xyz - rows[0].xyz, rows[3].xyz - rows[2].xyz, at.y) + vec3(1.0, 0.0, 0.0);
+    vec3 y = high - low + vec3(0.0, 1.0, 0.0);
+    mat4 deep = back - fore;
+    vec3 z = mix(mix(deep[0].xyz, deep[1].xyz, at.x), mix(deep[2].xyz, deep[3].xyz, at.x), at.y);
+    z.z += 1.0;
+    n = n.x * cross(y, z) + n.y * cross(z, x) + n.z * cross(x, y);
+    n /= max(length(n), 1e-3);
+    // Sides beside each other are lit as one surface, but for what stands out of it.
+    vec3 left = mix(mix(looks(fore[0].w), looks(back[0].w), at.z), mix(looks(fore[2].w), looks(back[2].w), at.z), at.y);
+    vec3 right = mix(mix(looks(fore[1].w), looks(back[1].w), at.z), mix(looks(fore[3].w), looks(back[3].w), at.z), at.y);
+    vec3 all = mix(left, right, at.x);
+    n = mix(n, all, smoothstep(0.1, 0.5, dot(n, all)));
+    n /= max(length(n), 1e-3);
+}
 const vec3 DARK = vec3(0.227, 0.251, 0.314);
 vec3 turned(vec3 v) {
     vec3 t = 2.0 * cross(turn.xyz, v);
@@ -167,8 +199,10 @@ void main() {
     vec3 n = turned(normal.xyz);
     vec3 base = color.rgb * mix(vec3(1.0), leaves.rgb, color.a);
 #elif defined(THINGS)
-    vec3 world = placement.xyz + middle + turned(position * size.xyz);
-    vec3 n = turned(normal.xyz * (min(size.x, min(size.y, size.z)) / size.xyz));
+    vec3 bent = position, own = normal.xyz;
+    bend(bent, own);
+    vec3 world = placement.xyz + middle + turned(bent * size.xyz);
+    vec3 n = turned(own * (min(size.x, min(size.y, size.z)) / size.xyz));
     vec3 base = mix(color.rgb, DARK, (1.0 - color.a) * size.w);
 #else
     vec3 world = placement.xyz + position * placement.w;

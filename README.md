@@ -62,6 +62,10 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   hash of 16 digits, `blocks.hash id, states`, and a rule can ask for its beginning:
   `{ hash = "????????6" }` is all that is 16 voxels wide. `catalogue/` keeps the list, and
   `app/tests/apps/masonry` shows it.
+- Blocks with `round`, 0 to 1, are smooth ground: where nothing is around them, their corners go
+  towards what is there, for eyes, bodies and rays alike. Beside any other block they stay straight.
+  `app/src/bends.rs` works out the corners. A state with another `round` keeps what people build
+  square: `look = [{ when = { laid = true }, round = 0 }]`.
 - Near the eye, blocks have details of 0.8 cm. Each `pattern` of a material has a rule that
   repeats itself in smaller and smaller cells, and `data/details.toml` can have others, which
   `detail` names in a material or a block. `models/src/detail.rs` makes them. Models are as before.
@@ -86,7 +90,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - With `sky.form` air, the colours of the sky, the haze and the light follow the height of the
   sun, from blue at noon to red in the evening and stars at night. A node with `light.form` moon
   shines at night, and shows the side that the sun lights. `sky.clouds`, `sky.wind`, `sky.rain`
-  and `sky.thunder` make the weather, `sky.volume` its loudness. `render/src/air.rs` draws the sky
+  and `sky.thunder` make the weather, `sky.volume` its loudness. `sky.aurora` gives northern lights
+  from dusk on. `render/src/air.rs` draws the sky
   and the rain, which roofs of blocks and things keep off. `render/src/clouds.rs` grows clouds as
   octrees: six forms that change slowly, a part of one in each picture, and drift with the wind.
   `app/src/weather.rs` says when lightning strikes, which is the same for everyone, and makes the

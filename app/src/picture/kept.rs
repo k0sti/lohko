@@ -195,13 +195,14 @@ pub(super) fn loose_far(pose: DMat4, plain: &[Plain], middle: DVec3, all: &mut V
     let (scale, turn, at) = from.as_mat4().to_scale_rotation_translation();
     for plain in plain {
         let (_, [model, casts]) = plain.known.get();
-        all.extend(plain.all.iter().map(|[own, size]| Loose {
+        all.extend(plain.all.iter().map(|side| Loose {
             model,
             casts,
-            middle: (at + turn * (*own * scale)).to_array(),
+            middle: (at + turn * (side.at * scale)).to_array(),
             turn: turn.to_array(),
-            size: (*size * scale).to_array(),
+            size: (side.size * scale).to_array(),
             dark: 0.0,
+            bend: side.bend,
         }));
     }
 }

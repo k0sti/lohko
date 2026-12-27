@@ -8,7 +8,7 @@ use std::{
 
 use glam::{DVec3, Vec3};
 use lohko_render::{
-    air::{Air, CLEAR, Colours, Rain},
+    air::{Air, Aurora, CLEAR, Colours, Rain},
     clouds::{Clouds, Flash, dice},
 };
 use lohko_sound::Sound;
@@ -34,6 +34,7 @@ pub(crate) struct Weather {
     pub rain: f64,
     pub thunder: f64,
     pub volume: f64,
+    pub aurora: f64,
     /// How long the app has run.
     pub seconds: f64,
 }
@@ -94,6 +95,10 @@ impl Weather {
             rain: (self.rain > 0.0).then(|| Rain {
                 amount: self.rain as f32,
                 speed: speed.as_vec3(),
+                seconds: self.seconds,
+            }),
+            aurora: (self.aurora > 0.0).then_some(Aurora {
+                power: self.aurora as f32,
                 seconds: self.seconds,
             }),
         }
@@ -254,6 +259,7 @@ mod tests {
             rain: 1.0,
             thunder: 1.0,
             volume: 1.0,
+            aurora: 0.0,
             seconds,
         }
     }

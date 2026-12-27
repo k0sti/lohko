@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 
-use bytemuck::Zeroable;
+use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3, Vec4};
 use glow::HasContext;
 
@@ -173,6 +173,51 @@ unsafe fn upload(
     }
 }
 
+/// Where the corners of a cube go, and with them all that is in it. By default they stay.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Bend {
+    /// 0 if nothing moves.
+    wide: f32,
+    corners: [[i8; 4]; 8],
+}
+
+impl Bend {
+    /// A cube `2^level` wide stands with the middle of its floor at the place of the model. Its
+    /// corners move by these shares of its width: along x first, then y, then z. With each is where
+    /// the surface looks there, for its light, or zero if every side looks its own way.
+    pub fn new(level: u8, corners: [(Vec3, Vec3); 8]) -> Self {
+        let all = corners.map(|(by, out)| {
+            let [x, y, z] = by.to_array().map(|v| (v * 127.0).round() as i8);
+            // Five steps along each axis are enough.
+            let steps = (out / out.abs().max_element().max(1e-6) * 2.0).round();
+            let code = steps.dot(Vec3::new(1.0, 5.0, 25.0)) as i8;
+            [x, y, z, code]
+        });
+        let wide = match all.iter().all(|c| c[..3] == [0; 3]) {
+            true => 0.0,
+            false => f32::from(level).exp2(),
+        };
+        Self { wide, corners: all }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.wide == 0.0
+    }
+
+    /// How far a corner goes, by the width.
+    pub fn corner(&self, i: usize) -> Vec3 {
+        let [x, y, z, _] = self.corners[i];
+        Vec3::from([x, y, z].map(f32::from)) / 127.0
+    }
+
+    /// How far the farthest corner goes.
+    fn reach(&self) -> f32 {
+        let far = (0..8).map(|i| self.corner(i).length());
+        far.fold(0.0, f32::max) * self.wide
+    }
+}
+
 /// A model anywhere, at any turn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Loose {
@@ -187,13 +232,17 @@ pub struct Loose {
     pub size: [f32; 3],
     /// 1 where what glows is dark: vertices with an alpha of 0.
     pub dark: f32,
+    pub bend: Bend,
 }
 
 impl Loose {
-    fn numbers(&self) -> [f32; NUMBERS] {
+    fn numbers(&self) -> Numbers {
         let ([a, b, c], [x, y, z, w]) = (self.middle, self.turn);
         let [u, v, t] = self.size;
-        [a, b, c, x, y, z, w, u, v, t, self.dark]
+        Numbers {
+            all: [a, b, c, x, y, z, w, u, v, t, self.dark],
+            bend: self.bend,
+        }
     }
 }
 
@@ -226,8 +275,14 @@ struct Placed {
     counts: Vec<usize>,
 }
 
-/// Of a middle, a turn, a size and how dark it is.
-const NUMBERS: usize = 11;
+/// What the graphics card gets of a thing.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Numbers {
+    /// Of a middle, a turn, a size and how dark it is.
+    all: [f32; 11],
+    bend: Bend,
+}
 
 impl Placed {
     /// Those of a model come one after the other.
@@ -249,7 +304,7 @@ impl Placed {
         if sum == 0 {
             return;
         }
-        let mut numbers = vec![[0.0; NUMBERS]; sum];
+        let mut numbers = vec![Numbers::zeroed(); sum];
         for (model, thing) in things {
             numbers[next[model]] = thing.numbers();
             next[model] += 1;
@@ -271,7 +326,7 @@ impl Things {
             let (array, vertices) = vertex_array(gl)?;
             let indices = gl.create_buffer()?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
-            for i in 3..6 {
+            for i in 3..15 {
                 gl.enable_vertex_attrib_array(i);
                 gl.vertex_attrib_divisor(i, 1);
             }
@@ -409,7 +464,7 @@ impl Things {
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(*buffer));
                 for own in all.chunk_by(|a, b| a.0 + 1 == b.0) {
                     let numbers: Vec<_> = own.iter().map(|(_, n)| *n).collect();
-                    let at = own[0].0 as usize * size_of::<[f32; NUMBERS]>();
+                    let at = own[0].0 as usize * size_of::<Numbers>();
                     let bytes = bytemuck::cast_slice(&numbers);
                     gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, at as i32, bytes);
                 }
@@ -487,7 +542,7 @@ impl Things {
             Some(_) => &self.program,
             None => &self.casts,
         };
-        let stride = (NUMBERS * size_of::<f32>()) as i32;
+        let stride = size_of::<Numbers>() as i32;
         let mut triangles = 0;
         // SAFETY: the instance ranges lie within the uploaded data.
         unsafe {
@@ -503,6 +558,11 @@ impl Things {
                 gl.vertex_attrib_pointer_f32(3, 3, glow::FLOAT, false, stride, at);
                 gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, at + 12);
                 gl.vertex_attrib_pointer_f32(5, 4, glow::FLOAT, false, stride, at + 28);
+                gl.vertex_attrib_pointer_f32(14, 1, glow::FLOAT, false, stride, at + 44);
+                for i in 0..8 {
+                    let own = at + 48 + i * 4;
+                    gl.vertex_attrib_pointer_f32(6 + i as u32, 4, glow::BYTE, true, stride, own);
+                }
                 gl.draw_elements_instanced(
                     glow::TRIANGLES,
                     count as i32,
@@ -523,5 +583,6 @@ fn ball_of(models: &[Ball], thing: &Loose) -> Option<Ball> {
     let size = Vec3::from(thing.size);
     let at = Vec3::from(thing.middle) + Quat::from_array(thing.turn) * (middle * size);
     // What is finer may stand out a little.
-    (thing.casts < models.len()).then_some((at, reach * size.abs().max_element() * 1.05))
+    let reach = reach * 1.05 + thing.bend.reach();
+    (thing.casts < models.len()).then_some((at, reach * size.abs().max_element()))
 }

@@ -350,6 +350,8 @@ static KNOWN: &[Property] = &[
     property("sky.wind", Holds::Three, || Some([5.0, 0.0, 2.0].into())),
     property("sky.rain", Holds::Number(0.0, 1.0), || Some(0.into())),
     property("sky.thunder", Holds::Number(0.0, 1.0), || Some(0.into())),
+    // Northern lights, which one sees from dusk on.
+    property("sky.aurora", Holds::Number(0.0, 1.0), || Some(0.into())),
     // Of rain and thunder.
     property("sky.volume", Holds::Number(0.0, 10.0), || Some(1.into())),
     // The 2D tree. A place and a size are in points, which are pixels on a screen of old.

@@ -15,7 +15,7 @@ use lohko_render::{
     filter::Filter,
     flat::{Corner, Flat, Pixels, Sheet},
     light::Sky,
-    models::{Library, Loose},
+    models::{Bend, Library, Loose},
     stream::Stream,
 };
 use lohko_terrain::{
@@ -26,6 +26,7 @@ use lohko_terrain::{
 
 use crate::{
     app::App,
+    bends,
     cameras::View,
     host::World,
     models::{Detail, Made, VOXELS},
@@ -56,6 +57,7 @@ pub struct Thing {
     pub(crate) detail: Option<Rc<Detail>>,
     /// What throws its shadow, if not that.
     pub(crate) casts: Option<Rc<Made>>,
+    pub(crate) bend: Bend,
 }
 
 fn matrix(frame: &Frame) -> DMat4 {
@@ -123,6 +125,7 @@ impl App {
                         power: *power,
                         detail: None,
                         casts: None,
+                        bend: Bend::default(),
                     });
                 }
             }
@@ -456,7 +459,8 @@ impl Picture {
         }
         sky.lamps.iter_mut().for_each(|lamp| lamp.at += shift);
         let alive = sky.air.as_ref();
-        let alive = alive.is_some_and(|air| air.clouds.is_some() || air.rain.is_some());
+        let alive = alive
+            .is_some_and(|air| air.clouds.is_some() || air.rain.is_some() || air.aurora() > 0.0);
         if let Some(clouds) = sky.air.as_mut().and_then(|a| a.clouds.as_mut()) {
             // The wind may change, and clouds go on from where they are.
             if let Some((when, drift)) = self.wind {
@@ -880,6 +884,7 @@ impl Picture {
                 turn: turn.to_array(),
                 size: size.to_array(),
                 dark: 1.0 - thing.power,
+                bend: thing.bend,
             }
         });
         all.extend(loose);
@@ -939,6 +944,17 @@ fn looks_at(thing: &Thing, detail: &Detail, eye: DVec3) -> bool {
     if let (SLANTED, Some(way)) = (thing.piece, detail.slant) {
         let far = (0..3).map(|a| f64::from(way[a]) * (eye[a] - [0.0, wide / 2.0, 0.0][a]));
         return far.sum::<f64>() > 0.0;
+    }
+    if !thing.bend.is_none() {
+        // Each half of it looks another way, and which halves it has depends on its details.
+        let corners = std::array::from_fn(|i| (thing.bend.corner(i), Vec3::ZERO));
+        let from = [-(1i32 << detail.level) / 2, 0, -(1i32 << detail.level) / 2];
+        let corners = bends::corners((detail.level, from), &corners);
+        let ring = bends::ring(thing.piece).map(|i| corners[i]);
+        return (0..4).any(|i| {
+            let [a, b, c] = [0, 1, 2].map(|k| ring[(i + k) % 4]);
+            (b - a).cross(c - a).dot(DVec3::from(eye) - a) > 0.0
+        });
     }
     // Blocks stand on their place, with it in the middle.
     let low = if axis == 1 { 0.0 } else { -wide / 2.0 };
@@ -1011,6 +1027,7 @@ fn alone(made: &Rc<Made>, power: f32, seconds: f32) -> Vec<Thing> {
             power,
             detail: None,
             casts: None,
+            bend: Bend::default(),
         })
     };
     pieces.filter_map(thing).collect()
@@ -1044,7 +1061,7 @@ fn around(things: &[Thing]) -> (DVec3, f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{kept::at_chunk, *};
+    use super::{kept::at_chunk, walls::TILE, *};
     use crate::{files::Files, package::Package};
 
     /// Where a side is: its direction, and its corners in voxels.
@@ -1060,7 +1077,19 @@ mod tests {
         things.iter().map(side).collect()
     }
 
+    const A: &str = "[a]\nsize = 32\nmaterial = \"a\"\n";
+    const B: &str = "[b]\nsize = 32\nmaterial = \"b\"\n";
+
     fn world(script: &str) -> App {
+        world_of(&format!("{A}{B}"), script)
+    }
+
+    /// The same, but `a` is round.
+    fn round_world(script: &str) -> App {
+        world_of(&format!("{A}round = 0.75\n{B}"), script)
+    }
+
+    fn world_of(blocks: &str, script: &str) -> App {
         let texts = [
             (
                 "app.toml",
@@ -1074,10 +1103,7 @@ mod tests {
                 "data/materials.toml",
                 "a = { colour = \"#808080\" }\nb = { colour = \"#404040\" }",
             ),
-            (
-                "data/blocks.toml",
-                "[a]\nsize = 32\nmaterial = \"a\"\n[b]\nsize = 32\nmaterial = \"b\"",
-            ),
+            ("data/blocks.toml", blocks),
             ("scripts/app.koto", script),
         ];
         let app = Files {
@@ -1129,10 +1155,10 @@ mod tests {
             let chunks = far.chunks.iter();
             let all = chunks.flat_map(|(chunk, own)| own.iter().map(move |p| (chunk, p)));
             all.flat_map(|(chunk, plain)| {
-                plain.all.iter().map(|[at, size]| {
+                plain.all.iter().map(|side| {
                     let pose = at_chunk(far.pose, chunk)
-                        * DMat4::from_translation(at.as_dvec3())
-                        * DMat4::from_scale(size.as_dvec3());
+                        * DMat4::from_translation(side.at.as_dvec3())
+                        * DMat4::from_scale(side.size.as_dvec3());
                     let ends = [[-16.0, 0.0, -16.0], [16.0, 32.0, 16.0]];
                     let ends = ends.map(|e| pose.transform_point3(DVec3::from(e)) * VOXELS);
                     let [low, high] = ends.map(|e| e.to_array().map(|v| v.round() as i32));
@@ -1142,6 +1168,36 @@ mod tests {
         });
         assert_eq!(single(ready.collect()), single(few.clone()));
         assert_eq!(single(few), single(all));
+    }
+
+    #[test]
+    fn sides_of_round_ground_meet_at_their_corners() {
+        let app = round_world(
+            "export on_start = |me, msg|
+  me.fill {box: (16, 4, 16), at: (0, -4, 0)}, 'a'
+  me.fill {ball: 4, at: (0, 0, 0)}, 'a'
+  me.dig {box: (2, 3, 2), at: (6, -3, 6)}
+  me.put (-6.5, 0.5, -6.5), 'b'",
+        );
+        let (things, _) = app.things_for(0.0, 0.0, None, None);
+        let bent = things.iter().filter(|t| !t.bend.is_none()).count();
+        assert!(bent > 100 && bent < things.len(), "{bent}");
+        // Each edge of a closed surface is there once in each direction.
+        let mut edges: BTreeMap<[[i32; 3]; 2], i32> = BTreeMap::new();
+        for thing in &things {
+            let moved = std::array::from_fn(|i| (thing.bend.corner(i), Vec3::ZERO));
+            let corners = bends::corners((TILE, [-16, 0, -16]), &moved);
+            let ring = bends::ring(thing.piece).map(|i| {
+                let at = thing.pose.transform_point3(corners[i]) * VOXELS * 100.0;
+                at.to_array().map(|v| v.round() as i32)
+            });
+            for i in 0..4 {
+                let (a, b) = (ring[i], ring[(i + 1) % 4]);
+                *edges.entry([a, b]).or_default() += 1;
+                *edges.entry([b, a]).or_default() -= 1;
+            }
+        }
+        assert!(edges.values().all(|n| *n == 0));
     }
 
     #[test]

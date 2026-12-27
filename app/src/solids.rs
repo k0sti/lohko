@@ -15,6 +15,7 @@ use rapier3d::{
 };
 
 use crate::{
+    bends::{self, Bends},
     blocks::Blocks,
     cells::State,
     components,
@@ -426,12 +427,14 @@ fn hull(points: &[DVec3], low: DVec3, high: DVec3) -> SharedShape {
     SharedShape::compound(vec![(middle, cuboid)])
 }
 
-/// What is solid of the blocks in a box, `at` their node.
+/// What is solid of the blocks in a box, `at` their node. Of those with `round` the surface is
+/// solid if they are `ground`, and else they are cubes, as what moves needs an inside.
 pub(crate) fn blocks(
     state: &State,
     (blocks, models): (&Blocks, &Models),
     bounds: [Corner; 2],
     at: Frame,
+    ground: bool,
 ) -> Vec<Solid> {
     let mut found: BTreeMap<u16, usize> = BTreeMap::new();
     // What is around the box too, so that nothing stumbles where two boxes meet.
@@ -485,6 +488,9 @@ pub(crate) fn blocks(
         let cells = cells.map(|at| at.map(|v| v >> level));
         around.entry(level).or_default().extend(cells);
     });
+    let mut bends = Bends::new(state, blocks);
+    // Triangles, by their grip.
+    let mut bent: BTreeMap<u32, Vec<DVec3>> = BTreeMap::new();
     state.leaves(blocks, bounds, &mut |low, size, number| {
         let Some(&kind) = kinds.get(&number) else {
             return;
@@ -499,8 +505,25 @@ pub(crate) fn blocks(
             }
             return;
         }
-        let cells = crate::grid::cells(low, size, level, bounds);
-        cubes.extend(cells.into_iter().map(|at| at.map(|v| v >> level)));
+        for low in crate::grid::cells(low, size, level, bounds) {
+            let moved = ground.then(|| bends.of(number, (level, low))).flatten();
+            let Some(moved) = moved else {
+                cubes.push(low.map(|v| v >> level));
+                continue;
+            };
+            let corners = bends::corners((level, low), &moved);
+            for side in 0..6 {
+                let mut beside = low;
+                beside[side / 2] += if side % 2 == 1 { 1 } else { -1 } << level;
+                let other = state.seen(blocks, beside, level);
+                if blocks.is_full(other) && blocks.shown(other).is_some_and(|s| s.solid) {
+                    continue;
+                }
+                let points = bends::triangles(&corners, side).into_iter().flatten();
+                let points = points.map(|p| p / VOXELS * at.scale);
+                bent.entry(grip).or_default().extend(points);
+            }
+        }
     });
     let place = Frame { scale: 1.0, ..at };
     let mut wedges: BTreeMap<u16, BTreeSet<Corner>> = BTreeMap::new();
@@ -517,7 +540,14 @@ pub(crate) fn blocks(
             }
         });
     }
-    let mut more = Vec::new();
+    let bent = bent.into_iter().map(|(grip, points)| Solid {
+        shape: surface(&points),
+        at: place,
+        heft: Heft::default(),
+        grip: f32::from_bits(grip),
+        lumps: Vec::new(),
+    });
+    let mut more: Vec<Solid> = bent.collect();
     for (number, mut left) in wedges {
         let (level, way, grip, weight) = slanted[&number];
         // Those beside each other are one, along the axis that stays level.
