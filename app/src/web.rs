@@ -279,16 +279,29 @@ impl WebApp {
     }
 
     /// What a script asked for with `machine.recall`: what was last kept, as JSON, or nothing.
-    pub fn tell_here(&mut self, person: f64, kept: &str, full: bool, copy: bool) {
+    /// `rooms`: is there a server that has rooms? `invitation` is empty if there is none.
+    pub fn tell_here(
+        &mut self,
+        person: f64,
+        kept: &str,
+        full: bool,
+        copy: bool,
+        rooms: bool,
+        invitation: &str,
+    ) {
         let mut can = vec!["join", "quit"];
         if copy {
             can.extend(["copy", "full"]);
+        }
+        let shared = |app: &App| app.package().manifest.shared;
+        if rooms && self.0.app().is_some_and(shared) {
+            can.extend(["host", "rooms"]);
         }
         let here = Here {
             kept: serde_json::from_str(kept).ok(),
             can,
             full,
-            invitation: None,
+            invitation: Some(invitation.to_owned()).filter(|i| !i.is_empty()),
         };
         self.0.tell_here(person as i64, here);
     }

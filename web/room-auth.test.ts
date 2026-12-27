@@ -6,10 +6,10 @@ const origin = "https://play.example";
 const kota = "https://kota.example";
 const key = "a".repeat(64);
 
-function fixture() {
+function fixture(more: object = {}) {
   const calls: string[] = [];
   const api = {
-    key, challenge: "", stopped: false, delay: Promise.resolve(),
+    key, challenge: "", stopped: false, broken: false, delay: Promise.resolve(),
     async request(url: string, init: RequestInit) {
       expect(url.startsWith(kota + "/api/apps/identity/v1/")).toBe(true);
       expect(init.redirect).toBe("error");
@@ -26,11 +26,12 @@ function fixture() {
       if (action === "revoke") return new Response(null, {status: 204});
       expect(action).toBe("me");
       await api.delay;
+      if (api.broken) return new Response(null, {status: 503});
       if (api.stopped) return new Response(null, {status: 401});
       return Response.json({ key: api.key, name: "Player", picture: "/pictures/me.png", secret: "private" });
     },
   };
-  const auth = new RoomAuth({ origin, kota, request: api.request });
+  const auth = new RoomAuth({ origin, kota, request: api.request, ...more });
   async function get(path: string, headers = {}) {
     return (await auth.handle(new Request(origin + path, { headers })))!;
   }
@@ -131,6 +132,40 @@ test("no cached account if Kota cannot be reached", async () => {
   await get(callback, { cookie });
   const result = await post("finish", { claim }, { origin, cookie });
   const headers = { cookie: result.headers.getSetCookie()[0].split(";")[0] };
+  const request = new Request(origin, { headers });
+  api.broken = true;
+  await expect(auth.account(request)).rejects.toThrow();
+  api.broken = false;
+  // Kota was away, and they are still signed in.
+  expect(await auth.account(request)).toBe(key);
   api.delay = Promise.reject(new Error("offline"));
-  expect(await auth.account(new Request(origin, { headers }))).toBeNull();
+  await expect(auth.account(request)).rejects.toThrow("offline");
+});
+
+test("many questions at once are one question to Kota", async () => {
+  const { auth, get, post, start, calls } = fixture();
+  const { callback, claim, cookie } = await start();
+  await get(callback, { cookie });
+  const result = await post("finish", { claim }, { origin, cookie });
+  const request = new Request(origin, { headers: { cookie: result.headers.getSetCookie()[0].split(";")[0] } });
+  const before = calls.length;
+  const all = await Promise.all(Array.from({ length: 50 }, () => auth.account(request)));
+  expect(all.every(k => k === key)).toBe(true);
+  expect(calls.length).toBe(before + 1);
+});
+
+test("one client can't take all sign-ins, and one account not all sessions", async () => {
+  const { auth, get, post, start } = fixture({ clientHeader: "x-real-ip" });
+  const ask = (ip: string) => post("start", {}, { origin, "x-real-ip": ip });
+  for (let i = 0; i < 8; i++) expect((await ask("2001:db8:1:2::" + i)).status).toBe(200);
+  expect((await ask("2001:db8:1:2:ffff::1")).status).toBe(429);
+  expect((await ask("192.0.2.1")).status).toBe(200);
+  const sessions: Request[] = [];
+  for (let i = 0; i < 9; i++) {
+    const { callback, claim, cookie } = await start();
+    await get(callback, { cookie });
+    const result = await post("finish", { claim }, { origin, cookie });
+    sessions.push(new Request(origin, { headers: { cookie: result.headers.getSetCookie()[0].split(";")[0] } }));
+  }
+  expect(sessions.map(s => auth.sessionId(s) !== undefined)).toEqual([false, ...Array(8).fill(true)]);
 });

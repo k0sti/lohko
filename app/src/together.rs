@@ -48,6 +48,8 @@ const MOST_BYTES: usize = 256 << 20;
 const MOST_DEVICES: usize = 64;
 const MOST_LINKS: usize = 256;
 const MOST_NAME: usize = 64;
+/// Seconds that a connection has to say who it is.
+const NAMELESS: f64 = 10.0;
 const MOST_WHY: usize = 200;
 /// Bytes of what a machine tells its people's nodes.
 const MOST_TOLD: usize = 256 << 10;
@@ -268,6 +270,8 @@ pub(crate) fn is_for(world: &World, id: Id, people: &dyn Fn(i64) -> bool) -> boo
 struct Link {
     /// None until it has said who it is.
     seats: Option<Seats>,
+    /// Seconds without that.
+    nameless: f64,
     /// Its number of a device, and ours.
     devices: BTreeMap<u32, i64>,
     /// The nodes that it knows, if some are not for all.
@@ -351,6 +355,7 @@ impl Host {
         }
         let new = Link {
             seats: None,
+            nameless: 0.0,
             devices: BTreeMap::new(),
             seen: BTreeSet::new(),
             known: BTreeSet::new(),
@@ -621,6 +626,15 @@ impl Host {
 
     /// Lets time go by. Then `take_out` has what is to be sent.
     pub fn pass(&mut self, app: &App, seconds: f64) {
+        let dropped = &mut self.dropped;
+        self.links.retain(|number, link| {
+            link.nameless += seconds;
+            let stays = link.seats.is_some() || link.nameless < NAMELESS;
+            if !stays {
+                dropped.push(*number);
+            }
+            stays
+        });
         self.since += seconds * STEPS_A_SECOND;
         let world = &*app.world();
         // Not later than needed: the next steps come a little early or late.

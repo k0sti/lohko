@@ -429,6 +429,7 @@ impl App {
     }
 
     /// Who has a place now, as JSON. Whoever is away for a moment still has theirs.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn roster(&self) -> serde_json::Value {
         let world = self.world();
         let one = |(id, p): (&i64, &Person)| serde_json::json!({"id": id, "name": p.name, "away": p.away.is_some()});

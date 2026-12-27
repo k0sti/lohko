@@ -43,7 +43,10 @@ toml = { version = "0.9", features = ["preserve_order"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.4"
-tungstenite = "0.30"
+tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+# Names which of its two sets of ciphers is used, as others in the same program bring both.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"

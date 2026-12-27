@@ -131,6 +131,10 @@ export function ownRoom(room, changed, tell, ...first) {
       if (!confirm("The old link stops working. Those who play now can go on. Make a new link?")) return;
       changed(await request(`/rooms/${room.id}/link`, {}));
     }, tell),
+    button("Send everyone out", async () => {
+      if (!confirm("Everyone is sent out, and the old link stops working. Send the new one to those who may come back. Go on?")) return;
+      changed(await request(`/rooms/${room.id}/link`, { out: true }));
+    }, tell),
     button("Close the room", async () => {
       if (!confirm("The game ends for everyone. Close the room?")) return;
       await request(`/rooms/${room.id}/stop`, {});

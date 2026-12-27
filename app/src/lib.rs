@@ -29,6 +29,8 @@ mod physics;
 mod picture;
 pub mod place;
 mod play;
+#[cfg(not(target_arch = "wasm32"))]
+mod room;
 mod screen;
 mod seams;
 #[cfg(not(target_arch = "wasm32"))]
@@ -60,6 +62,8 @@ pub use outside::{Answer, MOST_TEXT, Wish, version_of};
 pub use package::{Action, Kind, Manifest, Package};
 pub use picture::{Along, Look, Picture, Thing};
 pub use play::{Played, play};
+#[cfg(not(target_arch = "wasm32"))]
+pub use room::{Asked, ask_room};
 pub use screen::{Clip, Key, Point, Screen};
 #[cfg(not(target_arch = "wasm32"))]
 pub use serve::Serve;

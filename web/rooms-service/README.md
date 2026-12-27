@@ -11,7 +11,9 @@ hosts in this one unit. Stop the unit to end all rooms.
   Only the operator should have write access. Give the service read access.
   Use absolute paths and an approved HTTPS callback. Keep TLS keys at the
   reverse proxy. Forward WebSocket upgrades to loopback and disable proxy
-  logging of cookies, authorization and query strings.
+  logging of cookies, authorization, query strings and all paths below `/rooms/`: they hold the
+  secret part of a link. Limit requests per address to `/auth/`, `/pair` and `/rooms`, and let
+  the proxy set the header that `clientHeader` names, over whatever came in it.
 - `owners` in the configuration tells who may reserve places. Leave it out until then: without it
   nobody can. Start with the keys of a few accounts before `"any"`.
 - Before a pilot, run `systemd-analyze verify web/rooms-service/lohko-rooms.service`.
@@ -27,9 +29,8 @@ hosts in this one unit. Stop the unit to end all rooms.
   value at least as large as the game minimum. The game maximum still applies.
 - The default `small` profile accepts `maxPeople` from 1 to 4, default 4.
   It allows three rooms and four sockets per room including
-  pending admissions. The aggregate game payload budget is 250,000 bytes
-  each way per rolling second, including joins. It excludes static assets,
-  HTTP, WebSocket framing and TCP/TLS overhead. The unit does not shape
+  pending admissions. Games send at most 750,000 bytes a second in all, and each guest
+  62,500. That excludes static files, HTTP, framing and TLS. The unit does not shape
   network traffic.
 
 ## Optional single world

@@ -3,7 +3,7 @@
 //   "origin":"https://play.example.org","port":8044,
 //   "kota":"https://kota.atlantislabs.space","clientId":"lohko",
 //   "profile":"small","maxPeople":4,"places":12,
-//   "owners":["<Kota key in hex>"],
+//   "owners":["<Kota key in hex>"],"clientHeader":"x-real-ip",
 //   "binary":"/srv/lohko/target/release/lohko-app",
 //   "games":[{"id":"plaza","name":"Plaza","folder":"/srv/lohko/app/tests/apps/plaza","requiresLogin":false}]
 // }
@@ -11,6 +11,7 @@
 // with an account. Without it nobody can. `places` is for all rooms together. The `id` of a game
 // should be the one in its app.toml, so that the game itself can ask for a room.
 // Supply the existing web/pkg artifacts. Register origin + /auth/callback with Kota.
+// `clientHeader` is where the proxy says whose request it is. The proxy must always set it itself.
 // Terminate TLS at a proxy on origin, forwarding all paths to 127.0.0.1:8044.
 // Use absolute paths to a trusted lohko-app and operator-installed games. The proxy must
 // preserve Origin, cookies, Authorization and socket upgrades. Disable caching and
@@ -26,11 +27,14 @@ import type { ServerWebSocket } from "bun";
 
 // Both profiles require a host supporting --max-people. The matching Host
 // enforces eight seats per link and the game's own lower limit.
-const WORLD_FRAME = 300_000, WORLD_RATE = 1_500_000;
+const FRAME = 300_000;
 const QUEUE_LIMIT = 4 * 1024 * 1024;
-const BYTES = 250_000, FRAMES = 1024;
+// Of one guest in a second. A mouse and gamepads give a message for each picture.
+const BYTES = 62_500, FRAMES = 1024;
+// A game that asked for a room waits so long for it, in milliseconds, and so many can.
+const WAITS = 600_000, MOST_WAITING = 64;
 
-// One rolling second across all rooms, separately for uploads and downloads.
+// One rolling second for the uploads of one guest, so that nobody uses up what others have.
 // Stop a link on overflow: dropping an arbitrary game message corrupts the stream.
 export class PayloadBudget {
   private sent: { at: number; size: number }[] = [];
@@ -79,6 +83,8 @@ type Config = {
   auth: {
     account(req: Request): Promise<string | null>;
     sessionId(req: Request): string | undefined;
+    /** Whose session it was at sign-in, without asking whether it still is. */
+    holder(req: Request): string | undefined;
     /** What the person of a session is called. */
     name?(req: Request): string | undefined;
     onLogout(callback: (session: string) => void): void;
@@ -157,8 +163,10 @@ type Room = {
 };
 type Link = {
   room: Room; session?: string; socket?: ServerWebSocket<Link>;
-  host?: WebSocket; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
+  host?: WebSocket; uploads: PayloadBudget; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
 };
+/** A game outside of a browser that waits for a room. */
+type Pair = { pair: string; game: string; over?: () => void };
 const key = () => randomBytes(18).toString("base64url");
 const pages = new Map([["/", "/rooms.html"], ["/play", "/app.html"]]);
 const files = new Set(["/app.js", "/room-ui.js", "/room-page.js", "/rooms.js",
@@ -181,7 +189,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     throw Error("places and roomsEach must be whole numbers from 1");
   if (owners !== "any" && !(Array.isArray(owners) && owners.every(k => /^[0-9a-f]{64}$/.test(k))))
     throw Error("owners must be \"any\" or keys of Kota accounts");
-  const maxFrame = world ? WORLD_FRAME : BYTES;
+  // Bytes a second to all guests together.
+  const rate = world ? 1_500_000 : 750_000;
   const base = new URL(origin);
   if (origin !== base.origin || !(base.protocol === "https:" ||
       (base.protocol === "http:" && base.hostname === "127.0.0.1"))) throw Error("Use an HTTPS origin");
@@ -226,9 +235,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     };
   }
   const starting = new Set<Host>();
-  const uploads = new PayloadBudget(world ? 500_000 : BYTES), downloads = new PayloadBudget();
   const scheduled = new Set<Link>();
-  let credit = WORLD_FRAME, updated = performance.now(), timer: Timer | undefined;
+  let credit = FRAME, updated = performance.now(), timer: Timer | undefined;
 
   // One shared bucket permits one full message of burst. Round-robin across
   // guests, FIFO within each guest. A slow reader cannot stall other guests.
@@ -238,17 +246,17 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       const link = scheduled.values().next().value!;
       const packet = link.queue[0];
       const now = performance.now();
-      credit = Math.min(WORLD_FRAME, credit + (now - updated) * WORLD_RATE / 1000);
+      credit = Math.min(FRAME, credit + (now - updated) * rate / 1000);
       updated = now;
       // Charge tiny messages at least one frame's share to bound send calls.
-      const cost = Math.max(packet.byteLength, Math.ceil(WORLD_RATE / FRAMES));
+      const cost = Math.max(packet.byteLength, Math.ceil(rate / FRAMES));
       if (credit < cost) {
-        timer = setTimeout(flush, Math.ceil((cost - credit) * 1000 / WORLD_RATE));
+        timer = setTimeout(flush, Math.ceil((cost - credit) * 1000 / rate));
         return;
       }
       scheduled.delete(link);
       const socket = link.socket!;
-      if (socket.getBufferedAmount() + packet.byteLength > 2 * WORLD_FRAME) {
+      if (socket.getBufferedAmount() + packet.byteLength > 2 * FRAME) {
         disconnect(link, "Slow reader");
         continue;
       }
@@ -261,7 +269,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   }
 
   function enqueue(link: Link, packet: ArrayBuffer) {
-    if (!packet.byteLength || packet.byteLength > WORLD_FRAME || link.queue.length >= FRAMES ||
+    if (!packet.byteLength || packet.byteLength > FRAME || link.queue.length >= FRAMES ||
         link.queued + packet.byteLength > QUEUE_LIMIT) return disconnect(link, "Download queue full");
     link.queued += packet.byteLength;
     link.queue.push(packet);
@@ -319,22 +327,35 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     if (!game) return fail(400);
     const range = ranges.get(game.id);
     if (!range) return fail(422);
+    // What the session says is enough to say no. Nobody holds a slot who can't have a room anyway.
+    const claimed = auth.holder(req);
+    if (!claimed) return fail(401);
+    if (owners !== "any" && !owners.includes(claimed)) return fail(403, "owners");
+    if (mine(claimed).length + (making.get(claimed) ?? 0) >= roomsEach) return fail(409, "yours");
     // Reserve before identity verification and retain the slot until the OS
     // reports child exit, even if stop or a failed startup removed its room.
     if (stopped || launching + processes >= maxRooms) return fail(503, "rooms");
     launching++;
-    let owner;
+    making.set(claimed, (making.get(claimed) ?? 0) + 1);
+    try {
+      return await open(req, body, game, range, claimed);
+    } finally {
+      const others = making.get(claimed)! - 1;
+      if (others) making.set(claimed, others);
+      else making.delete(claimed);
+    }
+  }
+
+  async function open(req: Request, body: any, game: Game, range: [number, number], claimed: string) {
+    let owner: string | null;
     try {
       owner = await auth.account(req);
     } finally {
       launching--;
     }
-    if (!owner) return fail(401);
-    if (owners !== "any" && !owners.includes(owner)) return fail(403, "owners");
+    if (owner !== claimed) return fail(401);
     if (stopped || req.signal.aborted) return fail(503);
-    // From here to `processes++` nothing waits, so two at once can't both have the last ones.
-    if (mine(owner).length + (making.get(owner) ?? 0) >= roomsEach) return fail(409, "yours");
-    if (launching + processes >= maxRooms) return fail(503, "rooms");
+    // From here to `taken` nothing waits, so two at once can't both have the last places.
     const free = total - taken;
     const wanted = body.places ?? Math.max(range[0], Math.min(range[1], free));
     if (!Number.isSafeInteger(wanted) || wanted < range[0] || wanted > range[1])
@@ -343,7 +364,6 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     const host = start ? start(game, wanted) : launch(binary, game, wanted);
     processes++;
     taken += wanted;
-    making.set(owner, (making.get(owner) ?? 0) + 1);
     starting.add(host);
     const by = (auth.name?.(req) ?? "").slice(0, 60);
     let room: Room | undefined, alive = true;
@@ -365,24 +385,28 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       if (await auth.account(req) !== owner) return fail(403);
       if (!alive || stopped || req.signal.aborted) return fail(503);
       room = {
-        id: key(), invitation: door.invitation, game, owner, by, places: wanted, host,
+        id: key(), invitation: door.invitation, game, owner: claimed, by, places: wanted, host,
         address: new URL(door.address).href, came: false, admitting: 0, guests: new Set(), tickets: new Map(),
       };
       rooms.set(room.id, room);
       empty(room);
-      return reply(described(room));
+      const told = typeof body.waits === "string" && calling.get(body.waits)?.(described(room).invite);
+      return reply({ ...described(room), told: told || undefined });
     } finally {
       clearTimeout(timer);
       starting.delete(host);
-      const others = making.get(owner)! - 1;
-      if (others) making.set(owner, others);
-      else making.delete(owner);
       if (!room) host.stop();
     }
   }
 
-  /** The old link stops. Those who are playing stay, and need the new one only if they lose their connection. */
-  function relink(room: Room) {
+  // Games outside of a browser that asked for a room: what gives them its link. See
+  // app/src/room.rs. They only ever get an invitation, never an account.
+  const calling = new Map<string, (invite: string) => boolean>();
+
+  /** The old link stops. Those who are playing stay, unless `out`, and need the new one only if
+      they lose their connection. */
+  function relink(room: Room, out: boolean) {
+    if (out) for (const link of room.guests) disconnect(link, "Everyone was sent out");
     rooms.delete(room.id);
     room.id = key();
     room.tickets.clear();
@@ -392,7 +416,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   function forward(link: Link, bytes: Uint8Array) {
     const host = link.host;
     if (!host || host.readyState !== WebSocket.OPEN ||
-        host.bufferedAmount + bytes.byteLength > maxFrame || !uploads.admit(bytes.byteLength)) {
+        host.bufferedAmount + bytes.byteLength > FRAME || !link.uploads.admit(bytes.byteLength)) {
       disconnect(link, "Upload limit");
       return false;
     }
@@ -400,7 +424,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     return true;
   }
 
-  const server = Bun.serve<Link>({
+  const server = Bun.serve<Link | Pair>({
     hostname: "127.0.0.1", port, tls, maxRequestBodySize: 16384,
     async fetch(req, server) {
       const path = new URL(req.url).pathname;
@@ -421,6 +445,12 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         if (!from && !bearer && (!path.endsWith("/join") || req.headers.has("cookie"))) return fail(403);
         if (req.headers.get("content-type")?.split(";")[0] !== "application/json") return fail(415);
         if (path === "/rooms") return create(req);
+      }
+      if (req.method === "GET" && path === "/pair") {
+        // Only a game outside of a browser.
+        if (from !== null || calling.size >= MOST_WAITING) return fail(from === null ? 503 : 403);
+        const game = new URL(req.url).searchParams.get("game") ?? "";
+        return server.upgrade(req, { data: { pair: key(), game: game.slice(0, 64) } }) ? undefined : fail(400);
       }
       if (req.method === "GET" && path === "/games")
         return reply(games.flatMap(game => {
@@ -464,7 +494,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           }
           if (rooms.get(match![1]) !== room) return fail(404);
           // Register before upgrade so logout/stop can also revoke a pending open.
-          const link: Link = { room, session, waiting: [], queue: [], queued: 0 };
+          const link: Link = { room, session, uploads: new PayloadBudget(), waiting: [], queue: [], queued: 0 };
           room.guests.add(link);
           let upgraded = false;
           try {
@@ -486,6 +516,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         if (rooms.get(match![1]) !== room) return fail(404);
         if (from) return reply({ requiresLogin: true });
         for (const [k, t] of room.tickets) if (t.until <= Date.now()) room.tickets.delete(k);
+        for (const [k, t] of room.tickets) if (t.session === session) room.tickets.delete(k);
         if (room.tickets.size >= 256) return fail(429);
         const ticket = key();
         const request = new Request(req.url, { headers: { authorization: "Bearer " + bearer } });
@@ -497,15 +528,29 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       if (!account) return fail(401);
       if (account !== room.owner) return fail(403);
       if (!rooms.has(room.id)) return fail(404);
-      if (action === "link") relink(room);
+      if (action === "link") relink(room, (await req.json().catch(() => null))?.out === true);
       if (action !== "stop") return reply(described(room));
       end(room);
       return reply({ stopped: true });
     },
     error: () => fail(503),
     websocket: {
-      maxPayloadLength: maxFrame, backpressureLimit: world ? 2 * WORLD_FRAME : BYTES, closeOnBackpressureLimit: true,
-      open(guest) {
+      maxPayloadLength: BYTES, backpressureLimit: 2 * FRAME, closeOnBackpressureLimit: true,
+      open(socket) {
+        if ("pair" in socket.data) {
+          const { pair, game } = socket.data;
+          const over = setTimeout(() => socket.close(1000, "It took too long"), WAITS);
+          socket.data.over = () => { clearTimeout(over); calling.delete(pair); };
+          calling.set(pair, invite => {
+            calling.delete(pair);
+            const sent = socket.sendText(JSON.stringify({ invite })) !== 0;
+            socket.close();
+            return sent;
+          });
+          socket.sendText(JSON.stringify({ open: `${origin}/?${new URLSearchParams({ game, for: pair })}` }));
+          return;
+        }
+        const guest = socket as ServerWebSocket<Link>;
         const { room, waiting } = guest.data;
         if (!room.guests.has(guest.data)) return guest.close();
         clearTimeout(room.idle);
@@ -520,23 +565,23 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         host.onmessage = ({ data }) => {
           if (!room.guests.has(guest.data)) return;
           if (!(data instanceof ArrayBuffer)) return disconnect(guest.data, "Invalid frame");
-          if (world) return enqueue(guest.data, data);
-          if (guest.getBufferedAmount() + data.byteLength > BYTES ||
-              !downloads.admit(data.byteLength) || guest.sendBinary(data) === 0)
-            disconnect(guest.data, "Download limit");
+          enqueue(guest.data, data);
         };
         host.onerror = host.onclose = () => guest.close();
       },
-      message(guest, bytes) {
+      message(socket, bytes) {
+        if ("pair" in socket.data) return socket.close();
+        const guest = socket as ServerWebSocket<Link>;
         const { room, host, waiting } = guest.data;
         if (!room.guests.has(guest.data) || !host || typeof bytes === "string") return guest.close();
         if (host.readyState !== WebSocket.CONNECTING) forward(guest.data, bytes);
-        else if (waiting.length < 4 && waiting.reduce((n, b) => n + b.byteLength, bytes.byteLength) <= maxFrame)
+        else if (waiting.length < 4 && waiting.reduce((n, b) => n + b.byteLength, bytes.byteLength) <= BYTES)
           waiting.push(Uint8Array.from(bytes));
         else disconnect(guest.data, "Handshake buffer full");
       },
-      close(guest) {
-        disconnect(guest.data);
+      close(socket) {
+        if ("pair" in socket.data) return socket.data.over?.();
+        disconnect(socket.data);
       },
     },
   });

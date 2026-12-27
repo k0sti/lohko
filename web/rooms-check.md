@@ -20,6 +20,15 @@ Who may reserve places is `owners` in the configuration: keys of Kota accounts, 
 A room holds its places until its host has ended. Someone who loses the connection keeps their place
 for 10 seconds. Who waits comes in when a place is free: the first to ask gets it, there is no line.
 A new link stops the old one. Those who play stay, but need the new link if they lose the connection.
+*Send everyone out* also closes all connections, against somebody who shouldn't have the link.
+
+## Games outside of a browser
+
+`lohko-player FOLDER --rooms https://play.example.org` lets others in through a room on that server:
+*machine.host* in a script opens the start page in the browser, and the game goes to the room when
+its places are reserved. It never gets the account. `--join` takes the link of a room, too. A page
+with an app does the same with `<meta name="lohko-rooms" content="https://play.example.org">`.
+A game that requires signing in works only in a browser.
 
 ## Pilot limits
 
@@ -40,18 +49,15 @@ exit. Socket count is also capped at maxPeople. The host enforces the lower
 of maxPeople and the game maximum, with up to eight people per connection.
 Disconnected seats count until they expire or their owners return.
 
-The small profile forwards up to 250,000 game bytes and 1,024 binary messages
-per rolling second in each direction across all rooms, including joins.
-The maximum message and each socket's send buffer limit are 250,000 bytes.
+Each guest can send 62,500 bytes and 1,024 messages a second. More closes the connection of that
+guest, and of nobody else. What the games send is paced: 750,000 bytes a second for all rooms
+together with small, and 1,500,000 (12 Mbit/s) with world64, in turns between the guests. A message
+has at most 300,000 bytes. For each guest up to 4 MiB and 1,024 messages wait, and after that the
+connection is closed. Set `LOHKO_ROOM_TEST_BURST=1` for the test in which eight come at once.
 
-The world64 profile accepts frames up to 300,000 bytes. Uploads share
-500,000 bytes and 1,024 messages per rolling second. Downloads share
-1,500,000 bytes per second (12 Mbit/s) with one frame of burst credit.
-Each link can queue up to 4 MiB and 1,024 messages and buffer 600,000
-outgoing socket bytes. Set `LOHKO_ROOM_TEST_BURST=1` for the synthetic
-eight-client join test.
+A connection that doesn't say who it is within 10 seconds is closed by the host.
 
-Overflow closes the affected link. These limits cover forwarded game payloads.
+These limits cover forwarded game payloads.
 HTTP, static files, TLS, transport overhead and rejected traffic need separate
 network controls.
 

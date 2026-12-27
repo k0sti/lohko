@@ -18,8 +18,8 @@ mod native {
         net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
         num::NonZeroU32,
         path::{Path, PathBuf},
-        process::ExitCode,
-        sync::{Arc, Mutex, MutexGuard, PoisonError},
+        process::{Command, ExitCode},
+        sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc::Receiver},
         time::{Duration, Instant},
     };
 
@@ -35,8 +35,9 @@ mod native {
     };
     use glutin_winit::DisplayBuilder;
     use lohko_app::{
-        AXES, App, BUTTONS, Clip, Door, Fault, Guest, Hearing, Here, Key, Line, Look, Package,
-        Picture, Point, Session, Shot, Value, open_files, read_link, secret, write_save,
+        AXES, App, Asked, BUTTONS, Clip, Door, Fault, Guest, Hearing, Here, Key, Line, Look,
+        Package, Picture, Point, Session, Shot, Value, ask_room, open_files, read_link, secret,
+        write_save,
     };
     use lohko_pads::gamepads::Gamepads;
     use lohko_render::draw::Renderer;
@@ -57,14 +58,16 @@ mod native {
 
     const HELP: &str = "\
 lohko-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
-            [--docs FOLDER]
+            [--docs FOLDER] [--rooms SERVER]
 lohko-player --join INVITATION [--name NAME]
             [--allow NAME] [--services FILE]
             [--fullscreen] [--mute] [--people COUNT] [--screenshot FILE [--after SECONDS]]
 
 Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
-and whenever the app asks. --docs is where your own files are, and --allow lets the app use a
+and whenever the app asks. An invitation is what a host says, or the link of a room on a server.
+With --rooms, as https://play.example.org, an app lets others in through a room there, and without
+it from your own network. --docs is where your own files are, and --allow lets the app use a
 folder there that it asks for, or speech, voice or mind. With what these are done is in --services,
 or else in ~/.config/lohko/host.toml. --people shares the screen as if so many had a gamepad. Drag to look around, and turn the wheel to come closer. F11 fills the
 screen, F10 turns the sound off and on, and Escape quits, unless the app uses that key. With voice, F9 turns the
@@ -87,6 +90,7 @@ the screen, and Escape back from there.";
         host: Option<String>,
         invitation: Option<String>,
         join: Option<String>,
+        rooms: Option<String>,
         name: String,
         screenshot: Option<PathBuf>,
         after: f64,
@@ -108,6 +112,7 @@ the screen, and Escape back from there.";
                 "--host" => all.host = Some(value()?),
                 "--invitation" => all.invitation = Some(value()?),
                 "--join" => all.join = Some(value()?),
+                "--rooms" => all.rooms = Some(value()?),
                 "--name" => all.name = value()?,
                 "--screenshot" => all.screenshot = Some(value()?.into()),
                 "--docs" => all.docs = Some(value()?.into()),
@@ -156,9 +161,10 @@ the screen, and Escape back from there.";
         let crew;
         let mut session = if let Some(link) = &options.join {
             let (address, code) = read_link(link)?;
-            way = Way::Line(Line::to(address)?);
+            way = Way::Line(Line::to(&address)?);
+            invitation = Some(link.clone());
             crew = Crew::for_guest(services, &options.allow);
-            Session::guest(Guest::new(code, &options.name, &secret()))
+            Session::guest(Guest::new(&code, &options.name, &secret()))
         } else {
             let files = open_files(&options.folder).map_err(lines)?;
             let package = Package::load(files.0.clone(), files.1.clone()).map_err(lines)?;
@@ -220,6 +226,7 @@ the screen, and Escape back from there.";
             grabbed: false,
             quits: false,
             invitation,
+            asked: None,
             turned: 0.0,
             focused: true,
             pads: BTreeMap::new(),
@@ -256,6 +263,23 @@ the screen, and Escape back from there.";
             socket.local_addr()
         });
         found.map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |at| at.ip())
+    }
+
+    /// Shows a page in the browser of the person.
+    fn show(page: &str) -> std::io::Result<()> {
+        let mut open = if cfg!(windows) {
+            let mut open = Command::new("rundll32");
+            open.arg("url.dll,FileProtocolHandler");
+            open
+        } else if cfg!(target_os = "macos") {
+            Command::new("open")
+        } else {
+            Command::new("xdg-open")
+        };
+        let mut child = open.arg(page).spawn()?;
+        // Some of them stay until the browser ends.
+        std::thread::spawn(move || child.wait());
+        Ok(())
     }
 
     fn keep(file: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
@@ -339,6 +363,8 @@ the screen, and Escape back from there.";
         quits: bool,
         /// For others, if they can come in.
         invitation: Option<String>,
+        /// Someone here waits for a room on a server.
+        asked: Option<(i64, Receiver<Asked>)>,
         /// Notches of the wheel that the app doesn't know yet.
         turned: f64,
         focused: bool,
@@ -465,6 +491,7 @@ the screen, and Escape back from there.";
             }
             self.crew.tend(&mut self.session);
             self.obey()?;
+            self.enter();
             self.tend()?;
             self.tell();
             let wants = self.session.app_mut().is_some_and(|app| {
@@ -534,6 +561,7 @@ the screen, and Escape back from there.";
                         }
                     }
                     "recall" => self.tell_here(person),
+                    "host" if self.options.rooms.is_some() => self.ask_room(person),
                     "host" => {
                         if let Err(why) = self.share() {
                             self.session
@@ -557,6 +585,58 @@ the screen, and Escape back from there.";
             Ok(())
         }
 
+        /// Asks the server for a room. The person does the rest in their browser.
+        fn ask_room(&mut self, person: i64) {
+            let server = self.options.rooms.as_deref().unwrap_or_default();
+            let app = self.session.app().map(|app| &app.package().manifest);
+            let why = match app {
+                Some(app) if app.shared && matches!(self.way, Way::None) => {
+                    match ask_room(server, &app.id) {
+                        Ok(asked) => {
+                            self.asked = Some((person, asked));
+                            return;
+                        }
+                        Err(why) => why,
+                    }
+                }
+                _ => "this world can't go to a room".into(),
+            };
+            self.session
+                .tell_machine(person, "failed", why.as_str().into());
+        }
+
+        /// Goes to the room as soon as there is one.
+        fn enter(&mut self) {
+            let Some((person, asked)) = &self.asked else {
+                return;
+            };
+            let (person, Ok(news)) = (*person, asked.try_recv()) else {
+                return;
+            };
+            let words = match news {
+                Asked::Open(page) => match show(&page) {
+                    Ok(()) => {
+                        "Reserve the places in your browser. The game goes there by itself.".into()
+                    }
+                    Err(_) => format!("Open this in a browser: {page}"),
+                },
+                Asked::Invite(link) => {
+                    self.asked = None;
+                    let name = self.options.name.clone();
+                    match self.go(&link, &name) {
+                        Ok(()) => return,
+                        Err(why) => why,
+                    }
+                }
+                Asked::Failed(why) => {
+                    self.asked = None;
+                    why
+                }
+            };
+            self.session
+                .tell_machine(person, "failed", words.as_str().into());
+        }
+
         fn tell_here(&mut self, person: i64) {
             let read = |file: PathBuf| serde_json::from_slice(&fs::read(file).ok()?).ok();
             let full = self.state.as_ref().map(|s| s.window.fullscreen().is_some());
@@ -567,6 +647,9 @@ the screen, and Escape back from there.";
                 .is_some_and(|a| a.package().manifest.shared);
             if shared && matches!(self.way, Way::None) {
                 can.push("host");
+                if self.options.rooms.is_some() {
+                    can.push("rooms");
+                }
             }
             let here = Here {
                 kept: self.kept().and_then(read),
@@ -613,12 +696,13 @@ the screen, and Escape back from there.";
         /// To the world of someone else, instead of this one.
         fn go(&mut self, link: &str, name: &str) -> Result<(), String> {
             let (address, code) = read_link(link.trim())?;
-            let line = Line::to(address).map_err(|why| why.to_string())?;
+            let line = Line::to(&address).map_err(|why| why.to_string())?;
             self.save();
             let name: String = name.chars().take(30).collect();
-            self.session = Session::guest(Guest::new(code, &name, &secret()));
+            self.session = Session::guest(Guest::new(&code, &name, &secret()));
             self.way = Way::Line(line);
-            self.invitation = None;
+            self.invitation = Some(link.trim().to_owned());
+            self.asked = None;
             // What was saved of the other app isn't of this one.
             self.options.save = None;
             self.hearing = Hearing::default();
@@ -873,6 +957,7 @@ the screen, and Escape back from there.";
                 self.error = Some(why.into());
                 event_loop.exit();
             }
+            self.enter();
             if self.session.awake() || self.moves || self.session.screen().stale() {
                 self.redraw();
                 event_loop.set_control_flow(ControlFlow::Wait);

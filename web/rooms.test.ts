@@ -14,6 +14,9 @@ const auth = {
   sessionId(req: Request) {
     return req.headers.get("authorization")?.slice(7) || req.headers.get("cookie") || undefined;
   },
+  holder(req: Request): string | undefined {
+    return req.headers.get("authorization")?.slice(7) || req.headers.get("cookie") || undefined;
+  },
   onLogout(_callback: (session: string) => void) {},
   async account(req: Request) {
     return req.headers.get("authorization")?.slice(7) || req.headers.get("cookie");
@@ -40,7 +43,7 @@ function fixture(idleMs?: number, responseSize?: number, burst?: number, more: o
   };
   let logout!: (session: string) => void;
   const accounts = { ...auth, onLogout(callback: (session: string) => void) { logout = callback; } };
-  const rooms = serveRooms({ origin, port: 0, idleMs, unclaimedMs: idleMs, owners: "any", roomsEach: 3, games, profile: burst ? "world64" : "small", binary: "", auth: accounts,
+  const rooms = serveRooms({ origin, port: 0, idleMs, unclaimedMs: idleMs, owners: "any", roomsEach: 4, games, profile: burst ? "world64" : "small", binary: "", auth: accounts,
     launch(_game, places) { host.launches++; host.places.push(places); return host; }, ...more,
   });
   cleanup.push(rooms.stop);
@@ -75,20 +78,26 @@ test("world64 admits one host and eight links, then frees a disconnected slot", 
   expect(await join().result).toEqual([0, 255, 7]);
 });
 
-test("world64 shares the upload budget across sockets", async () => {
+test("nobody uses up what others have to send", async () => {
   const { base, start } = fixture(undefined, 1, 1);
   const { id } = await (await start()).json();
-  function upload() {
+  function upload(size: number) {
     const socket = new WebSocket(base.replace("http", "ws") + "/rooms/" + id + "/socket");
-    return new Promise<string>((resolve, reject) => {
-      socket.onopen = () => socket.send(new Uint8Array(260000));
+    return new Promise<string>(resolve => {
+      socket.onopen = () => socket.send(new Uint8Array(size));
       socket.onmessage = () => resolve("delivered");
       socket.onclose = e => resolve(e.reason);
-      socket.onerror = reject;
+      socket.onerror = () => resolve("failed");
     });
   }
-  expect(await upload()).toBe("delivered");
-  expect(await upload()).toBe("Upload limit");
+  expect(await upload(62500)).toBe("delivered");
+  expect(await upload(62501)).not.toBe("delivered");
+  expect(await upload(62500)).toBe("delivered");
+  const socket = echo(base.replace("http", "ws") + "/rooms/" + id + "/socket", {}, new Uint8Array(62500));
+  await socket.result;
+  socket.send(Uint8Array.of(1));
+  await socket.closed;
+  expect(await upload(100)).toBe("delivered");
 });
 
 test("world64 clears a queued download on logout", async () => {
@@ -215,8 +224,8 @@ test("four pending player checks occupy all four admission slots", async () => {
 
 test("no double burst on second boundary or unlimited tiny frames", () => {
   const budget = new PayloadBudget();
-  expect(budget.admit(250001, 999)).toBe(false);
-  expect(budget.admit(250000, 999)).toBe(true);
+  expect(budget.admit(62501, 999)).toBe(false);
+  expect(budget.admit(62500, 999)).toBe(true);
   expect(budget.admit(1, 1000)).toBe(false);
   expect(budget.admit(1, 1998)).toBe(false);
   expect(Array.from({ length: 1024 }, () => budget.admit(1, 1999)).every(Boolean)).toBe(true);
@@ -224,23 +233,17 @@ test("no double burst on second boundary or unlimited tiny frames", () => {
   expect(budget.admit(1, 2999)).toBe(true);
 });
 
-for (const direction of ["upload", "download"]) {
-  test("pilot " + direction + " ceiling includes join across separate rooms", async () => {
-    const { base, start } = fixture(undefined, direction === "download" ? 130000 : 1);
-    async function join() {
-      const { id } = await (await start()).json();
-      const socket = new WebSocket(base.replace("http", "ws") + "/rooms/" + id + "/socket");
-      return new Promise<boolean>((resolve, reject) => {
-        socket.onopen = () => socket.send(new Uint8Array(direction === "upload" ? 130000 : 1));
-        socket.onmessage = () => resolve(true);
-        socket.onclose = () => resolve(false);
-        socket.onerror = reject;
-      });
-    }
-    expect(await join()).toBe(true);
-    expect(await join()).toBe(false);
-  });
-}
+test("all share the way down, and one waits for another", async () => {
+  const { base, start } = fixture(undefined, 300000, 2);
+  const { id } = await (await start()).json();
+  const begin = performance.now();
+  const address = base.replace("http", "ws") + "/rooms/" + id + "/socket";
+  const both = [echo(address), echo(address)];
+  await Promise.all(both.map(g => g.result));
+  // The second has to wait for what the first took.
+  expect(performance.now() - begin).toBeGreaterThan(150);
+  expect(both.every(g => g.open())).toBe(true);
+});
 
 test("only catalog games, a current owner for every action, no host paths in public metadata", async () => {
   const { call, host, start } = fixture();
@@ -339,6 +342,49 @@ test("a new link stops the old one, and those who play stay", async () => {
   await guest.closed;
 });
 
+test("the owner can send everyone out with a new link", async () => {
+  const { base, call, start } = fixture();
+  const { id } = await (await start()).json();
+  const guest = echo(base.replace("http", "ws") + "/rooms/" + id + "/socket");
+  await guest.result;
+  expect((await call("/rooms/" + id + "/link", "owner", { out: true })).ok).toBe(true);
+  await guest.closed;
+});
+
+test("who can't have a room holds nothing while Kota is asked", async () => {
+  const owner = "a".repeat(64);
+  const { accounts, call } = fixture(undefined, undefined, undefined, { owners: [owner], roomsEach: 1 });
+  const gate = Promise.withResolvers<void>();
+  let asked = 0;
+  accounts.account = async (req: Request) => { asked++; await gate.promise; return req.headers.get("cookie"); };
+  for (let i = 0; i < 3; i++) expect((await call("/rooms", "stranger", { game: "plaza" })).status).toBe(403);
+  expect(asked).toBe(0);
+  const first = call("/rooms", owner, { game: "plaza" });
+  while (!asked) await Bun.sleep(1);
+  expect((await call("/rooms", owner, { game: "plaza" })).status).toBe(409);
+  expect((await (await call("/places")).json()).free).toBeGreaterThan(0);
+  gate.resolve();
+  expect((await first).ok).toBe(true);
+});
+
+test("a game outside of a browser gets the link of the room that was made for it", async () => {
+  const { base, call } = fixture();
+  await expect(echo(base.replace("http", "ws") + "/pair?game=plaza", { origin }).result).rejects.toThrow("refused");
+  const said: any[] = [];
+  const socket = new WebSocket(base.replace("http", "ws") + "/pair?game=plaza");
+  const closed = new Promise(done => { socket.onclose = done; });
+  await new Promise<void>(done => { socket.onmessage = ({ data }) => { said.push(JSON.parse(data)); done(); }; });
+  const page = new URL(said[0].open);
+  expect(page.origin + page.pathname).toBe(origin + "/");
+  expect(page.searchParams.get("game")).toBe("plaza");
+  const make = async () => (await call("/rooms", "owner", { game: "plaza", waits: page.searchParams.get("for") })).json();
+  const room = await make();
+  expect(room.told).toBe(true);
+  await closed;
+  expect(said[1]).toEqual({ invite: room.invite });
+  expect((await make()).told).toBeUndefined();
+});
+
 test("a room that was used waits less for others than a new one", async () => {
   const { base, call, start } = fixture(undefined, undefined, undefined, { idleMs: 30000, unclaimedMs: 90000 });
   const { id, ends } = await (await start()).json();
@@ -375,15 +421,15 @@ test("remove the room on host failure", async () => {
   expect((await call("/rooms/" + id, "owner")).status).toBe(404);
 });
 
-function echo(address: string, headers = {}) {
+function echo(address: string, headers = {}, first = Uint8Array.of(0, 255, 7)) {
   const socket = new WebSocket(address, { headers });
   socket.binaryType = "arraybuffer";
   const result = Promise.withResolvers<number[]>();
-  socket.onopen = () => socket.send(Uint8Array.of(0, 255, 7));
+  socket.onopen = () => socket.send(first);
   socket.onmessage = event => result.resolve([...new Uint8Array(event.data)]);
   socket.onerror = () => result.reject(Error("refused"));
   const closed = new Promise<void>(resolve => { socket.onclose = () => resolve(); });
-  return { result: result.promise, closed, open: () => socket.readyState === WebSocket.OPEN, close: () => socket.close() };
+  return { result: result.promise, closed, open: () => socket.readyState === WebSocket.OPEN, close: () => socket.close(), send: (bytes: Uint8Array) => socket.send(bytes) };
 }
 
 test("unclaimed rooms expire even when the owner never receives the invite", async () => {
@@ -485,7 +531,7 @@ test.skipIf(!root)("real Plaza pilot admits 3 rooms × 4 WebApp guests over WSS"
     cert: await Bun.file(process.env.NODE_EXTRA_CA_CERTS!).text(),
   };
   const rooms = serveRooms({
-    origin: "https://127.0.0.1", owners: "any", roomsEach: 3, port: 0, tls, auth, games, binary: process.env.LOHKO_HOST ?? root + "/target/release/lohko-app",
+    origin: "https://127.0.0.1", owners: "any", roomsEach: 4, port: 0, tls, auth, games, binary: process.env.LOHKO_HOST ?? root + "/target/release/lohko-app",
   });
   cleanup.push(rooms.stop);
   const create = () => fetch(new URL("/rooms", rooms.server.url), {

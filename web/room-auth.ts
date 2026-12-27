@@ -6,9 +6,13 @@ type Options = {
   origin: string;
   kota: string;
   clientId?: string;
+  /** The header in which the proxy says whose request it is, such as `x-real-ip`. Only the proxy
+      may set it. With it, nobody can take all sign-ins from the others. */
+  clientHeader?: string;
   request?: (url: string, init: RequestInit) => Promise<Response>;
 };
 type Login = {
+  client: string;
   native: boolean;
   state: string;
   verifier: string;
@@ -17,8 +21,10 @@ type Login = {
   pin?: string;
   attempts: number;
 };
-type Session = { ref: string; timeout: ReturnType<typeof setTimeout>; token: string; key: string; name: string; expires: number; native: boolean };
+type Person = { key: string; name: string; picture: string };
+type Session = { asking?: Promise<Person | null>; ref: string; timeout: ReturnType<typeof setTimeout>; token: string; key: string; name: string; expires: number; native: boolean };
 
+const LOGINS = 1024, LOGINS_EACH = 8, SESSIONS = 8192, SESSIONS_EACH = 8;
 const pending = "__Host-lohko-pending";
 const session = "__Host-lohko-session";
 const random = () => randomBytes(32).toString("hex");
@@ -77,6 +83,11 @@ export class RoomAuth {
     return this.lookup(req)?.info.name;
   }
 
+  /** Whose session it was when they signed in, without asking Kota whether it still is. */
+  holder(req: Request) {
+    return this.lookup(req)?.info.key;
+  }
+
   private end(id: string) {
     const info = this.sessions.get(id);
     if (!info) return;
@@ -91,11 +102,18 @@ export class RoomAuth {
     });
   }
 
-  private start(native: boolean) {
+  /** Who asks, or nothing if nobody tells. A network has very many addresses of version 6. */
+  private from(req: Request) {
+    const address = this.options.clientHeader && req.headers.get(this.options.clientHeader)?.trim() || "";
+    return address.includes(":") && !address.includes(".") ? address.split(":").slice(0, 4).join(":") : address;
+  }
+
+  private start(native: boolean, client: string) {
     for (const [claim, login] of this.logins) if (login.expires <= Date.now()) this.logins.delete(claim);
-    if (this.logins.size >= 1024 || this.sessions.size >= 8192) return failure(503);
+    if (client && [...this.logins.values()].filter(l => l.client === client).length >= LOGINS_EACH) return failure(429);
+    if (this.logins.size >= LOGINS || this.sessions.size >= SESSIONS) return failure(503);
     const claim = random(), state = random(), verifier = random();
-    this.logins.set(claim, { native, state, verifier, expires: Date.now() + 300_000, attempts: 0 });
+    this.logins.set(claim, { client, native, state, verifier, expires: Date.now() + 300_000, attempts: 0 });
     const params = new URLSearchParams({
       response_type: "code", client_id: this.client, redirect_uri: this.callback, state,
       code_challenge_method: "S256",
@@ -131,9 +149,11 @@ export class RoomAuth {
     });
   }
 
-  private async profile(token: string) {
+  private async profile(token: string): Promise<Person | null> {
     const response = await this.call("/me", { headers: { Authorization: "Bearer " + token } });
-    if (!response.ok) return null;
+    // Only these say that the grant is over. Otherwise Kota doesn't answer now, and may again.
+    if ([401, 403].includes(response.status)) return null;
+    if (!response.ok) throw Error("Kota doesn't answer");
     const p = await response.json();
     if (typeof p?.key !== "string" || !/^[0-9a-f]{64}$/.test(p.key) || typeof p.name !== "string") return null;
     let picture = "";
@@ -169,6 +189,9 @@ export class RoomAuth {
     const person = await this.profile(grant.access_token);
     if (!person || expires <= Date.now()) return failure(401);
     const id = random();
+    // The oldest are first.
+    const own = [...this.sessions].filter(([, s]) => s.key === person.key);
+    for (const [old] of own.slice(0, Math.max(0, own.length - SESSIONS_EACH + 1))) this.end(old);
     const timeout = setTimeout(() => this.end(id), expires - Date.now());
     timeout.unref();
     this.sessions.set(id, { ref: random(), timeout, token: grant.access_token, key: person.key, name: person.name, native: login.native, expires });
@@ -191,7 +214,9 @@ export class RoomAuth {
     const auth = this.lookup(req);
     if (!auth) return null;
     const { id, info } = auth;
-    const person = await this.profile(info.token);
+    // All who ask at once wait for the same answer.
+    const asking = info.asking ??= this.profile(info.token).finally(() => { info.asking = undefined; });
+    const person = await asking;
     // A concurrent local logout also invalidates a successful in-flight read.
     if (!person || person.key !== info.key || info.expires <= Date.now() || this.sessions.get(id) !== info) {
       this.end(id);
@@ -200,10 +225,8 @@ export class RoomAuth {
     return person;
   }
 
-  account = async (req: Request): Promise<string | null> => {
-    try { return (await this.current(req))?.key ?? null; }
-    catch { return null; }
-  };
+  /** Nobody if they are not signed in. Fails if Kota doesn't answer, as then nobody knows. */
+  account = async (req: Request): Promise<string | null> => (await this.current(req))?.key ?? null;
 
   handle = async (req: Request): Promise<Response | null> => {
     const { pathname, searchParams } = new URL(req.url);
@@ -222,7 +245,7 @@ export class RoomAuth {
       if (!body || typeof body !== "object") return failure(400);
       if (pathname === "/auth/start") {
         if ((body.native === true) !== (origin === null)) return failure(403);
-        return this.start(body.native === true);
+        return this.start(body.native === true, this.from(req));
       }
       if (pathname === "/auth/finish") return await this.finish(req, body.claim, body.code);
       if (pathname === "/auth/logout") {

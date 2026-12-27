@@ -139,6 +139,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 is a host that plays along. `app.html#visit=INVITATION`, with the invitation written as
 `encodeURIComponent` gives it, is a page for that one world: it asks for a name and fills the window.
 
+`web/rooms.ts` is a server for the internet: whoever has an account reserves places in a room there and
+shares its link. [How to check and run it](web/rooms-check.md).
+
 `just play app/tests/apps/yard` opens an app in a window, with keys, gamepads and sound.
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
 `just web-app` serves a page that opens folders, and draws their models and their tree.

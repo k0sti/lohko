@@ -2474,6 +2474,8 @@ dependencies = [
  "png",
  "postcard",
  "rapier3d",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "toml",
@@ -4950,6 +4952,9 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.10.5",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "sha1 0.11.0",
  "thiserror 2.0.21",
 ]

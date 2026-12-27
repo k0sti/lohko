@@ -17,7 +17,7 @@ const check = (ok: boolean, what: string, more = "") => {
 const folder = mkdtempSync(join(tmpdir(), "lohko-rooms-"));
 const shots = process.env.SHOTS;
 const [key, cert] = ["key.pem", "cert.pem"].map((name) => join(folder, name));
-await Bun.$`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout ${key} -out ${cert}`.quiet();
+await Bun.$`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -addext basicConstraints=critical,CA:FALSE -keyout ${key} -out ${cert}`.quiet();
 const spare = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
 const port = spare.port!;
 await spare.stop(true);
@@ -149,6 +149,31 @@ try {
   await start.reload();
   await start.locator("#reserve:not([hidden])").waitFor();
   check(await start.locator("#free").innerText() === "12 of 12 places are free now.", "the places are free again");
+  // A game outside of a browser asks for a room, and its person does the rest in one.
+  const game = Bun.spawn(["cargo", "test", "-q", "--profile", "quick", "-p", "lohko-app", "--test", "all", "--", "--ignored", "--nocapture", "a_game_goes_to_a_room_on_a_server"], {
+    cwd: join(import.meta.dir, ".."), env: { ...process.env, LOHKO_TEST_ROOMS: origin, SSL_CERT_FILE: cert }, stdout: "pipe", stderr: "inherit",
+  });
+  let told = "", arrived = Promise.withResolvers<void>(), page = Promise.withResolvers<string>();
+  const read = (async () => {
+    for await (const part of game.stdout.pipeThrough(new TextDecoderStream())) {
+      told += part;
+      const at = /open (https:\S+)\n/.exec(told)?.[1];
+      if (at) page.resolve(at);
+      if (/^inside$/m.test(told)) arrived.resolve();
+    }
+    page.reject(new Error("the game ended"));
+    arrived.reject(new Error("the game ended"));
+  })();
+  arrived.promise.catch(() => {});
+  await start.goto(await page.promise);
+  await start.getByRole("button", { name: "Reserve and get a link" }).click();
+  await start.getByText("Your game goes there now.").waitFor();
+  await arrived.promise;
+  check(true, "a native game goes to the room that was reserved for it, with TLS");
+  start.on("dialog", (d) => d.accept());
+  await start.getByRole("button", { name: "Close the room" }).click();
+  await read;
+  check(await game.exited === 0, "and is told when the room is closed", told.slice(-600));
   check(!errors.length, "no page had an error", errors.join("\n"));
 } catch (error) {
   check(false, "the test came to its end", String(error));

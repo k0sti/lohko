@@ -373,10 +373,10 @@ fn two_come_in_through_the_network() {
     let mut guests: Vec<(Session, Line)> = ["Ann", "Ben"]
         .map(|name| {
             let (address, code) = read_link(&link).unwrap();
-            let guest = Guest::new(code, name, &format!("{name}-0123456789abcdef"));
+            let guest = Guest::new(&code, name, &format!("{name}-0123456789abcdef"));
             let mut session = Session::guest(guest);
             session.sit("keys", "Keyboard");
-            (session, Line::to(address).unwrap())
+            (session, Line::to(&address).unwrap())
         })
         .into();
     let walkers = |app: &App| {
@@ -394,7 +394,7 @@ fn two_come_in_through_the_network() {
 
     // Who has the wrong letters hears why.
     let mut wrong = Session::guest(Guest::new("no", "Eve", "Eve-0123456789abcdef"));
-    let mut line = Line::to(read_link(&link).unwrap().0).unwrap();
+    let mut line = Line::to(&read_link(&link).unwrap().0).unwrap();
     let begun = Instant::now();
     let why = loop {
         host.1.tend(&mut host.0);
@@ -1269,6 +1269,53 @@ fn a_world_opens_to_others_while_one_plays() {
             .tree()
             .find(world.host.app().unwrap().tree().root().unwrap(), "walker1")
             .is_some()
+    );
+}
+
+#[test]
+fn whoever_never_says_who_they_are_is_sent_away() {
+    let mut world = open("plaza", |_| {});
+    let near = world.guest("Aino");
+    let (host, _) = world.host.as_host().unwrap();
+    assert!(host.came(999));
+    world.steps(590);
+    assert!(world.host.as_host().unwrap().0.take_dropped().is_empty());
+    world.steps(20);
+    assert_eq!(world.host.as_host().unwrap().0.take_dropped(), [999]);
+    assert!(world.guests[near].session.app().is_some());
+}
+
+/// `web/rooms.page.ts` runs this against a server of its own, and does what the page asks for.
+#[test]
+#[ignore = "it needs a server with rooms"]
+fn a_game_goes_to_a_room_on_a_server() {
+    let server = std::env::var("LOHKO_TEST_ROOMS").unwrap();
+    let asked = lohko_app::ask_room(&server, "plaza").unwrap();
+    let wait = || asked.recv_timeout(Duration::from_secs(30)).unwrap();
+    let lohko_app::Asked::Open(page) = wait() else {
+        panic!("there is no page");
+    };
+    println!("open {page}");
+    let lohko_app::Asked::Invite(link) = wait() else {
+        panic!("there is no room");
+    };
+    let (address, code) = read_link(&link).unwrap();
+    let mut session = Session::guest(Guest::new(&code, "Native", "abcdefghijklmnopqrst"));
+    let mut line = Line::to(&address).unwrap();
+    session.sit("keys", "Keyboard");
+    let begun = std::time::Instant::now();
+    let mut closed = None;
+    while closed.is_none() && begun.elapsed() < Duration::from_secs(30) {
+        closed = line.tend(&mut session).err();
+        if session.app().is_some() && session.first() > 0 {
+            println!("inside");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The owner closes it, and the game is told.
+    assert_eq!(
+        closed.as_deref(),
+        Some("This room is closed, or its link was changed.")
     );
 }
 

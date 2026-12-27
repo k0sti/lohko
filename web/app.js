@@ -665,13 +665,22 @@ function run() {
   if (app.awake()) timer = setTimeout(run, Math.max(0, next - performance.now()));
 }
 
+// A server with rooms, if the page has one: <meta name="lohko-rooms" content="https://play.example.org">.
+// An app here can ask for a room there, and goes to rooms of no other server.
+const ROOMS = document.querySelector('meta[name="lohko-rooms"]')?.content;
+/** Shows a page of that server beside this one, as only that one knows who the person is. */
+function toRooms(person, address) {
+  const page = window.open(address, "_blank");
+  if (page) page.opener = null;
+  else app.tell_failed(person, `Open this in your browser: ${address}`);
+}
 // What scripts want of this computer. Another page around this one can end the app by `lohko-quit`.
 const place = () => `lohko:kept:${JSON.parse(app.about()).id}`;
 function here(person) {
   let kept = "";
   // Some frames have no store of their own.
   try { kept = localStorage.getItem(place()) ?? ""; } catch {}
-  app.tell_here(person, kept, !!document.fullscreenElement, document.fullscreenEnabled);
+  app.tell_here(person, kept, !!document.fullscreenElement, document.fullscreenEnabled, !!ROOMS && !line, globalThis.lohkoRoom?.invitation ?? "");
 }
 /** False if this app is no longer here. */
 function obey() {
@@ -686,6 +695,10 @@ function obey() {
     } else if (what === "quit") {
       if (dispatchEvent(new Event("lohko-quit", { cancelable: true }))) location.reload();
       return false;
+    } else if (what === "host") {
+      if (ROOMS && !line) toRooms(person, `${ROOMS}/?${new URLSearchParams({ game: JSON.parse(app.about()).id })}`);
+    } else if (what === "join" && ROOMS && first?.Text?.trim().startsWith(`${ROOMS}/play#`)) {
+      toRooms(person, first.Text.trim());
     } else if (what === "join") {
       if (/^wss?:\/\/[^/]+.*#./.test(first?.Text?.trim() ?? "")) { join(first.Text, second?.Text ?? ""); return false; }
       app.tell_failed(person, "An invitation looks like ws://192.168.1.5:7777/#letters.");

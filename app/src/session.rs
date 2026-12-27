@@ -65,7 +65,8 @@ enum Side {
 pub struct Here {
     /// What was last kept for this app.
     pub kept: Option<Value>,
-    /// What it can do of `copy`, `full`, `host`, `join` and `quit`.
+    /// What it can do of `copy`, `full`, `host`, `join` and `quit`. With `rooms`, `host` asks a
+    /// server for a room, so that others can come in over the internet.
     pub can: Vec<&'static str>,
     pub full: bool,
     /// For others to come in, if it is open to them.
