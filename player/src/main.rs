@@ -11,7 +11,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::{
-        collections::BTreeMap,
+        collections::{BTreeMap, BTreeSet},
         error::Error,
         ffi::CString,
         fs,
@@ -44,11 +44,14 @@ mod native {
     use winit::{
         application::ApplicationHandler,
         dpi::LogicalSize,
-        event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
+        event::{
+            DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase,
+            WindowEvent,
+        },
         event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
         keyboard::{KeyCode, ModifiersState, PhysicalKey},
         raw_window_handle::HasWindowHandle,
-        window::{Fullscreen, Window, WindowId},
+        window::{CursorGrabMode, Fullscreen, Window, WindowId},
     };
 
     const HELP: &str = "\
@@ -63,7 +66,7 @@ Opens an app in a window. --host lets people on other machines come in, as 0.0.0
 and whenever the app asks. --docs is where your own files are, and --allow lets the app use a
 folder there that it asks for, or speech, voice or mind. With what these are done is in --services,
 or else in ~/.config/lohko/host.toml. --people shares the screen as if so many had a gamepad. Drag to look around, and turn the wheel to come closer. F11 fills the
-screen, F10 turns the sound off and on, and Escape quits. With voice, F9 turns the
+screen, F10 turns the sound off and on, and Escape quits, unless the app uses that key. With voice, F9 turns the
 microphone on and off. It is off at first, and the title of the window tells which. Tab goes to the first button or field on
 the screen, and Escape back from there.";
 
@@ -184,6 +187,7 @@ the screen, and Escape back from there.";
             }
         };
         let keys = session.sit("keys", "Keyboard");
+        let mouse = session.sit("mouse", "Mouse");
         // The first gamepad belongs to the person at the keys, and each further one brings a person.
         if options.people > 1 {
             for _ in 0..options.people {
@@ -204,6 +208,11 @@ the screen, and Escape back from there.";
             crew,
             told: false,
             keys,
+            mouse,
+            pressed: BTreeSet::new(),
+            grabbed: false,
+            turned: 0.0,
+            focused: true,
             pads: BTreeMap::new(),
             gamepads: Gamepads::new(),
             hearing: Hearing::default(),
@@ -296,6 +305,14 @@ the screen, and Escape back from there.";
         /// Does the title say which app it is, and are the keys written down?
         told: bool,
         keys: Option<i64>,
+        mouse: Option<i64>,
+        /// The buttons of the mouse that the app knows to be down.
+        pressed: BTreeSet<&'static str>,
+        /// Does the window hold the mouse, without a pointer?
+        grabbed: bool,
+        /// Notches of the wheel that the app doesn't know yet.
+        turned: f64,
+        focused: bool,
         pads: BTreeMap<u32, Pad>,
         gamepads: Gamepads,
         hearing: Hearing,
@@ -473,7 +490,9 @@ the screen, and Escape back from there.";
             println!("{} {}", package.manifest.name, package.manifest.version);
             for action in &package.actions {
                 let pad = action.pad.iter().map(|p| format!("gamepad {p}"));
-                let ways: Vec<String> = action.keys.iter().cloned().chain(pad).collect();
+                let mouse = action.mouse.iter().map(|m| format!("mouse {m}"));
+                let keys = action.keys.iter().cloned();
+                let ways: Vec<String> = keys.chain(mouse).chain(pad).collect();
                 println!("  {}: {}", action.hint, ways.join(", "));
             }
             self.title = package.manifest.name.clone();
@@ -549,9 +568,65 @@ the screen, and Escape back from there.";
             Ok(())
         }
 
+        /// Holds the mouse or lets it go, as the app wants now.
+        fn grab(&mut self) {
+            let wanted = self.focused && self.session.grabs();
+            let Some(State { window, .. }) = &self.state else {
+                return;
+            };
+            if wanted == self.grabbed {
+                return;
+            }
+            self.grabbed = wanted;
+            let done = if wanted {
+                // Not all systems can lock it. In the window it moves as well.
+                let locked = window.set_cursor_grab(CursorGrabMode::Locked);
+                locked.or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+            } else {
+                window.set_cursor_grab(CursorGrabMode::None)
+            };
+            if let Err(why) = done {
+                eprintln!("the mouse can't be held: {why}");
+            }
+            window.set_cursor_visible(!wanted);
+            self.dragging = false;
+            self.let_go();
+            if wanted {
+                self.session.screen().away();
+            }
+        }
+
+        fn click(&mut self, button: &'static str, down: bool) {
+            let changed = if down {
+                self.pressed.insert(button)
+            } else {
+                self.pressed.remove(button)
+            };
+            if let Some(mouse) = self.mouse.filter(|_| changed) {
+                self.session.feel(mouse, button, f64::from(u8::from(down)));
+            }
+        }
+
+        fn let_go(&mut self) {
+            for button in std::mem::take(&mut self.pressed) {
+                if let Some(mouse) = self.mouse {
+                    self.session.feel(mouse, button, 0.0);
+                }
+            }
+        }
+
+        /// Does the app do something with Escape?
+        fn escapes(&self) -> bool {
+            let app = self.session.app();
+            app.is_some_and(|app| {
+                let mut all = app.package().actions.iter();
+                all.any(|a| a.keys.iter().any(|k| k == "Escape"))
+            })
+        }
+
         fn key(&mut self, key: KeyCode, down: bool, event_loop: &ActiveEventLoop) {
             match key {
-                KeyCode::Escape => event_loop.exit(),
+                KeyCode::Escape if !self.escapes() => event_loop.exit(),
                 KeyCode::F9 if down => {
                     self.crew.speak(!self.crew.speaks());
                     self.entitle();
@@ -579,11 +654,15 @@ the screen, and Escape back from there.";
             }
         }
 
-        /// Where the mouse or a finger is, in points. True if the 2D tree has something there.
+        /// Where the mouse or a finger is, in points. True if the 2D tree or a camera of the app has
+        /// something there. A mouse that goes down elsewhere than in the 2D tree is a button too.
         fn point(&mut self, at: (f64, f64), how: Point, touch: bool) -> bool {
             let sharp = self.state.as_ref().map_or(1.0, |s| s.window.scale_factor());
             let at = [(at.0 / sharp) as f32, (at.1 / sharp) as f32];
             let mut own = self.session.point(at, how, touch);
+            if !own && !touch && how == Point::Down {
+                self.click("mouse-left", true);
+            }
             if let Some(state) = self.state.as_ref().filter(|_| !own) {
                 let size = state.window.inner_size();
                 let part = |v: f32, whole: u32| f64::from(v) * sharp / f64::from(whole.max(1));
@@ -643,6 +722,7 @@ the screen, and Escape back from there.";
         /// While the app sleeps, only gamepads are asked, and nothing is drawn.
         fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
             self.ask();
+            self.grab();
             if let Err(why) = self.tend() {
                 self.error = Some(why.into());
                 event_loop.exit();
@@ -652,6 +732,18 @@ the screen, and Escape back from there.";
                 event_loop.set_control_flow(ControlFlow::Wait);
             } else {
                 event_loop.set_control_flow(ControlFlow::wait_duration(ASKED));
+            }
+        }
+
+        fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+            if let (DeviceEvent::MouseMotion { delta: (x, y) }, true, Some(mouse)) =
+                (event, self.grabbed, self.mouse)
+            {
+                for (control, far) in [("mouse-x", x), ("mouse-y", -y)] {
+                    if far != 0.0 {
+                        self.session.feel(mouse, control, far);
+                    }
+                }
             }
         }
 
@@ -690,7 +782,10 @@ the screen, and Escape back from there.";
                     }
                     self.redraw();
                 }
+                WindowEvent::Focused(true) => self.focused = true,
                 WindowEvent::Focused(false) => {
+                    self.focused = false;
+                    self.let_go();
                     // Keys that go up now are not told, so all are let go.
                     if let Some(keys) = self.keys.take() {
                         self.session.rise(keys);
@@ -736,16 +831,38 @@ the screen, and Escape back from there.";
                     self.pointer = Some(at);
                     self.redraw();
                 }
+                WindowEvent::MouseInput { state, button, .. }
+                    if self.grabbed || button != MouseButton::Left =>
+                {
+                    let down = state == ElementState::Pressed;
+                    let name = match button {
+                        MouseButton::Left => "mouse-left",
+                        MouseButton::Right => "mouse-right",
+                        MouseButton::Middle => "mouse-middle",
+                        MouseButton::Back => "mouse-back",
+                        MouseButton::Forward => "mouse-forward",
+                        MouseButton::Other(_) => return,
+                    };
+                    // Who uses the 2D tree doesn't do anything in the world.
+                    if !down || !self.session.busy() {
+                        self.click(name, down);
+                    }
+                    self.redraw();
+                }
                 WindowEvent::MouseInput {
                     state,
                     button: MouseButton::Left,
                     ..
                 } => {
                     let down = state == ElementState::Pressed;
+                    if !down {
+                        self.click("mouse-left", false);
+                    }
                     let how = if down { Point::Down } else { Point::Up };
                     let own = self.pointer.is_some_and(|at| self.point(at, how, false));
                     self.dragging = down && !own;
                 }
+                WindowEvent::CursorMoved { .. } if self.grabbed => {}
                 WindowEvent::CursorMoved { position, .. } => {
                     let now = (position.x, position.y);
                     if let (true, Some(old)) = (self.dragging, self.pointer) {
@@ -764,7 +881,22 @@ the screen, and Escape back from there.";
                     let sharp = self.state.as_ref().map_or(1.0, |s| s.window.scale_factor());
                     let at = self.pointer.unwrap_or_default();
                     let at = [(at.0 / sharp) as f32, (at.1 / sharp) as f32];
-                    if !self.session.wheel(at, up as f32 * -48.0) {
+                    if self.grabbed || !self.session.wheel(at, up as f32 * -48.0) {
+                        // Fingers on a pad turn it a little many times.
+                        if self.turned * up < 0.0 {
+                            self.turned = 0.0;
+                        }
+                        self.turned += up;
+                        let name = if self.turned > 0.0 {
+                            "mouse-wheel-up"
+                        } else {
+                            "mouse-wheel-down"
+                        };
+                        if let Some(mouse) = self.mouse.filter(|_| self.turned.abs() >= 0.6) {
+                            self.turned = 0.0;
+                            self.session.feel(mouse, name, 1.0);
+                            self.session.feel(mouse, name, 0.0);
+                        }
                         self.turn(0.0, 0.0, (-0.12 * up).exp());
                     }
                     self.redraw();

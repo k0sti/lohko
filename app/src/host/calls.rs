@@ -153,6 +153,17 @@ pub(super) fn devices(world: &Shared) -> KMap {
         Ok(KObject::from(Pad { id, world }).into())
     });
     let shared = world.clone();
+    all.add_fn("mouse", move |ctx| {
+        let person = match ctx.args().first() {
+            Some(KValue::Number(n)) => n.into(),
+            _ => return runtime_error!("a person was expected"),
+        };
+        let gone = shared.borrow().input.mouse(person);
+        Ok(gone.map_or(KValue::Null, |[x, y]| {
+            KValue::Tuple(vec![x.into(), y.into()].into())
+        }))
+    });
+    let shared = world.clone();
     all.add_fn("give", move |ctx| {
         let id = device(ctx.args(), 0)?;
         let person = match ctx.args().get(1) {

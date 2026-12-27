@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use lohko_app::{App, Fault, Files, Package, Seats};
+use lohko_app::{App, Fault, Files, Package, Seats, Session};
 
 use crate::helpers::get;
 
@@ -251,4 +251,128 @@ fn faults_have_places() {
         .err()
         .unwrap();
     assert!(faults[0].text.contains("fly"), "{faults:?}");
+}
+
+const HELD: &str = "
+[child.robot]
+script.file = 'scripts/robot.koto'
+input.person = 1
+input.mouse = 'held'
+";
+const MOUSE: &str = "
+[jump]
+keys = ['Space']
+mouse = 'left'
+[next]
+mouse = 'wheel-down'
+[steer]
+kind = 'axis'
+pad = 'left-stick-x'
+";
+
+#[test]
+fn a_mouse_has_buttons_and_goes_somewhere() {
+    let script = "export on_look = |me, msg| me.set 'gone', '{input.mouse 1} {input.mouse 2}'";
+    let mut app = App::start(load(PERSON, script, MOUSE).unwrap(), 1).unwrap();
+    app.step();
+    let mouse = app.plug("mouse", "Mouse", Some(1)).unwrap();
+    app.feel(mouse, "mouse-left", 1.0);
+    app.feel(mouse, "mouse-left", 0.0);
+    // Each notch of the wheel counts.
+    for _ in 0..2 {
+        app.feel(mouse, "mouse-wheel-down", 1.0);
+        app.feel(mouse, "mouse-wheel-down", 0.0);
+    }
+    app.feel(mouse, "mouse-x", 30.0);
+    app.feel(mouse, "mouse-x", 12.5);
+    app.feel(mouse, "mouse-y", -4.0);
+    app.step();
+    let told = get(&app, "robot", "told");
+    assert_eq!(told.text(), Some("+jump-jump+next-next+next-next"));
+    app.feel(mouse, "mouse-x", -2.5);
+    tell(&mut app, "", "look");
+    assert_eq!(get(&app, "", "gone").text(), Some("(40.0, -4.0) null"));
+    let odd = load(PERSON, "0", "[a]\nmouse = 'tail'").unwrap_err();
+    assert!(
+        odd[0].to_string().contains("`mouse` is one of left"),
+        "{odd:?}"
+    );
+}
+
+#[test]
+fn an_app_takes_the_mouse_and_gives_it_back() {
+    let script = "export on_free = |me, msg| me.find('robot').set 'input.mouse', 'free'";
+    let app = App::start(load(HELD, script, MOUSE).unwrap(), 1).unwrap();
+    let mut session = Session::alone(app);
+    session.sit("keys", "Keyboard");
+    session.step();
+    // There is no mouse yet.
+    assert!(!session.grabs());
+    session.sit("mouse", "Mouse");
+    session.step();
+    assert!(session.grabs());
+    let app = session.app_mut().unwrap();
+    let root = app.tree().root().unwrap();
+    app.post(root, "free", []);
+    session.step();
+    assert_eq!(session.app_mut().unwrap().take_log(), Vec::<String>::new());
+    assert!(!session.grabs());
+}
+
+#[test]
+fn one_keyboard_is_two_gamepads() {
+    let script = "
+export on_split = |me, msg| me.set 'input.split', msg.yes
+export on_who = |me, msg|
+  me.set 'who', input.devices().each(|d| '{d.kind}{d.person}').to_tuple().fold '', |a, b| '{a}{b} '
+";
+    let nodes =
+        format!("{PERSON}[child.other]\nscript.file = 'scripts/robot.koto'\ninput.person = 2\n");
+    let app = App::start(load(&nodes, script, ACTIONS).unwrap(), 1).unwrap();
+    let mut session = Session::alone(app);
+    let keys = session.sit("keys", "Keyboard").unwrap();
+    session.step();
+    let split = |session: &mut Session, yes: bool| {
+        let app = session.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, "split", [("yes".into(), yes.into())]);
+        session.step();
+        let app = session.app_mut().unwrap();
+        app.post(root, "who", []);
+        session.step();
+        let app = session.app_mut().unwrap();
+        assert_eq!(app.take_log(), Vec::<String>::new());
+        get(app, "", "who").text().unwrap().to_owned()
+    };
+    let steers = |session: &mut Session| {
+        session.step();
+        let app = session.app_mut().unwrap();
+        for name in ["robot", "other"] {
+            let to = app.tree().find(app.tree().root().unwrap(), name).unwrap();
+            app.post(to, "read", []);
+        }
+        session.step();
+        let app = session.app().unwrap();
+        ["robot", "other"].map(|name| get(app, name, "steer").number().unwrap())
+    };
+    assert_eq!(split(&mut session, true), "keys1 gamepad1 gamepad2 ");
+    session.feel(keys, "KeyA", 1.0);
+    session.feel(keys, "ArrowRight", 1.0);
+    assert_eq!(steers(&mut session), [-1.0, 1.0]);
+    // Both keys of an axis hold it in the middle.
+    session.feel(keys, "KeyD", 1.0);
+    assert_eq!(steers(&mut session), [0.0, 1.0]);
+    session.feel(keys, "KeyA", 0.0);
+    assert_eq!(steers(&mut session), [1.0, 1.0]);
+    // A window that is left lets go of all.
+    session.rise(keys);
+    let keys = session.sit("keys", "Keyboard").unwrap();
+    assert_eq!(steers(&mut session), [0.0, 0.0]);
+    session.feel(keys, "ArrowLeft", 1.0);
+    assert_eq!(steers(&mut session), [0.0, -1.0]);
+    // As one keyboard, it is of the first person again, and the other one leaves.
+    assert_eq!(split(&mut session, false), "keys1 ");
+    assert_eq!(steers(&mut session), [0.0, 0.0]);
+    session.feel(keys, "KeyA", 1.0);
+    assert_eq!(steers(&mut session), [-1.0, 0.0]);
 }

@@ -392,7 +392,7 @@ async function opened() {
   asks();
   picture?.clear();
   Object.assign(look, START);
-  if (!line) keys = app.sit("keys", "Keyboard");
+  if (!line) { keys = app.sit("keys", "Keyboard"); mouse = app.sit("mouse", "Mouse"); }
   glass = $("stick").hidden ? 0 : app.sit("touch", "Touch screen");
   pads.clear();
   asking ||= requestAnimationFrame(ask);
@@ -414,6 +414,7 @@ function join(link, name) {
   if (!key) sessionStorage.setItem("key", key = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join(""));
   app = WebApp.guest(code, name.trim().slice(0, 30), key);
   keys = app.sit("keys", "Keyboard");
+  mouse = app.sit("mouse", "Mouse");
   line = { address };
   call();
 }
@@ -548,7 +549,7 @@ function press(action, down) {
 }
 
 // What people hold goes to the engine as it is, and the engine makes actions of it.
-let keys = 0, glass = 0;
+let keys = 0, glass = 0, mouse = 0;
 const held = new Set(), pads = new Map();
 function feel(device, control, far) {
   if (!app || !device) return;
@@ -569,6 +570,7 @@ for (const [event, down] of [["keydown", true], ["keyup", false]]) {
       e.preventDefault();
       action.element?.classList.toggle("held", down);
     }
+    if (down && app?.is_button(e.code)) e.preventDefault();
     feel(keys, e.code, +down);
   });
 }
@@ -576,6 +578,7 @@ addEventListener("blur", () => {
   actions.forEach((action) => press(action, false));
   for (const code of held) feel(keys, code, 0);
   held.clear();
+  letGo();
   document.querySelectorAll(".held").forEach((e) => e.classList.remove("held"));
 });
 
@@ -679,6 +682,7 @@ function paint() {
   const canvas = $("picture");
   if (single && app && !picture && app.seen()) $("about").textContent = "This browser can't show the picture: it has no WebGL 2, or it is turned off.";
   if (!app || !picture) return;
+  grab();
   try {
     canvas.hidden = !app.seen();
     if (canvas.hidden) return;
@@ -708,28 +712,94 @@ let turning = false;
 function point(e, how) {
   if (!app || !e.isPrimary) return false;
   let own = app.point(e.offsetX, e.offsetY, how, e.pointerType !== "mouse");
+  // Only what the 2D tree doesn't want is a button of the mouse for the app.
+  if (how === 0 && !own && e.pointerType === "mouse") pressMouse(e.button);
   const { clientWidth: w, clientHeight: h } = $("picture");
   // A camera of the app is told where in the world that is.
   if (!own && picture) own = app.aim(picture, e.offsetX / w, e.offsetY / h, how);
   flat();
   return own;
 }
+
+// The mouse, for apps that name its buttons or hold it. While they do, it has no pointer. The
+// browser allows that only after a click, and Escape ends it, which the app hears as that key.
+const MOUSE = ["mouse-left", "mouse-middle", "mouse-right", "mouse-back", "mouse-forward"];
+const pressed = new Set();
+const locked = () => document.pointerLockElement === $("picture");
+function pressMouse(button) {
+  if (!MOUSE[button]) return;
+  pressed.add(button);
+  feel(mouse, MOUSE[button], 1);
+}
+function letGo() {
+  for (const button of pressed) feel(mouse, MOUSE[button], 0);
+  pressed.clear();
+}
+let freed = false, wanted = false, turned = 0;
+/** Holds the mouse or lets it go, as the app wants now. */
+function grab() {
+  const now = !!app?.grabs();
+  if (locked() && !now) { freed = true; document.exitPointerLock(); }
+  // It was held before, so the browser allows it without another click.
+  if (now && !wanted && freed) lock();
+  wanted = now;
+}
+function lock() {
+  $("picture").requestPointerLock()?.catch?.(() => {});
+}
+document.addEventListener("pointerlockchange", () => {
+  if (locked()) return;
+  letGo();
+  if (freed) return;
+  // The person did that.
+  if (app?.grabs() && document.hasFocus()) { feel(keys, "Escape", 1); feel(keys, "Escape", 0); }
+});
+document.addEventListener("mousemove", (e) => {
+  if (!locked()) return;
+  if (e.movementX) feel(mouse, "mouse-x", e.movementX);
+  if (e.movementY) feel(mouse, "mouse-y", -e.movementY);
+});
+document.addEventListener("mousedown", (e) => {
+  if (locked()) { e.preventDefault(); pressMouse(e.button); }
+});
+document.addEventListener("mouseup", (e) => {
+  if (!pressed.delete(e.button)) return;
+  feel(mouse, MOUSE[e.button], 0);
+});
+$("picture").addEventListener("contextmenu", (e) => { if (actions.some((a) => a.mouse) || app?.grabs()) e.preventDefault(); });
+
 $("picture").onpointerdown = (e) => {
+  if (locked()) return;
+  // This click only takes the mouse.
+  if (e.pointerType === "mouse" && app?.grabs()) { freed = false; $("picture").focus(); return lock(); }
   $("picture").setPointerCapture(e.pointerId);
+  if (e.button && e.pointerType === "mouse" && !app?.busy()) pressMouse(e.button);
   if (e.button === 0) turning = !point(e, 0);
 };
 $("picture").onpointermove = (e) => {
+  if (locked()) return;
   if (turning && e.buttons) turn(e.movementX * -0.008, e.movementY * 0.008);
   else point(e, 1);
 };
-$("picture").onpointerup = (e) => { if (e.button === 0) { point(e, 2); turning = false; } };
+$("picture").onpointerup = (e) => { if (locked()) return; if (e.button === 0) { point(e, 2); turning = false; } };
 $("picture").onpointercancel = (e) => { point(e, 2); app?.away(); draw(); };
 $("picture").onpointerleave = () => { app?.away(); draw(); };
 $("picture").addEventListener("wheel", (e) => {
   e.preventDefault();
   if (!app) return;
-  if (app.wheel(e.offsetX, e.offsetY, e.deltaMode ? e.deltaY * 40 : e.deltaY)) flat();
-  else turn(0, 0, Math.exp(Math.sign(e.deltaY) * 0.12));
+  const by = e.deltaMode ? e.deltaY * 40 : e.deltaY;
+  // A wheel turns far at once, and fingers on a pad a little many times.
+  const notch = () => {
+    turned = Math.sign(turned) === -Math.sign(by) ? by : turned + by;
+    if (Math.abs(turned) < 40) return;
+    const name = turned < 0 ? "mouse-wheel-up" : "mouse-wheel-down";
+    turned = 0;
+    feel(mouse, name, 1);
+    feel(mouse, name, 0);
+  };
+  if (locked()) return notch();
+  if (app.wheel(e.offsetX, e.offsetY, by)) flat();
+  else { notch(); turn(0, 0, Math.exp(Math.sign(e.deltaY) * 0.12)); }
 }, { passive: false });
 
 // The 2D tree. Text is written in a field of the browser that nobody sees, and the engine draws it.
@@ -800,7 +870,7 @@ writing.onkeydown = (e) => { flatKey(e); };
 $("picture").onkeydown = (e) => {
   if (flatKey(e)) return e.stopPropagation();
   const by = { ArrowLeft: [-0.1, 0], ArrowRight: [0.1, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1], "+": [0, 0, 0.9], "-": [0, 0, 1.1] }[e.key];
-  if (!by || actions.some((action) => action.keys.includes(e.code))) return;
+  if (!by || app?.is_button(e.code) || actions.some((action) => action.keys.includes(e.code))) return;
   e.preventDefault();
   e.stopPropagation();
   turn(...by);

@@ -1,0 +1,8 @@
+# `weight` is kilograms in a cubic metre, and `grip` how much it holds what slides on it.
+stone = { colour = "#8d949c", pattern = "rock", spread = 0.14, weight = 2600, grip = 0.8 }
+wood = { colour = "#a9794a", pattern = "grain", spread = 0.1, weight = 550, grip = 0.6 }
+rubber = { colour = "#c0433f", pattern = "plain", spread = 0.05, weight = 300, grip = 1 }
+frame = { colour = "#2f343d", pattern = "plate", spread = 0.1, weight = 7800 }
+steel = { colour = "#a3adb8", pattern = "plate", spread = 0.05, weight = 7800, grip = 0.4 }
+sensing = { colour = "#25a8c7", pattern = "plate", spread = 0.05, weight = 2700 }
+live = { colour = "#62f0e4", glows = true, weight = 2500 }

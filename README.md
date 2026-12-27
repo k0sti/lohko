@@ -95,12 +95,16 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   it looks, `light.cone` degrees wide. Nothing is left of it after `light.reach` metres. Lamps light
   the ground and plants too, throw no shadows and shine through walls. In each picture the 16
   nearest count. An app with lamps but neither a sun nor a sky keeps its clear day.
-- `app/src/input.rs` has the devices: keys, gamepads and touch as the host gives them, and
+- `app/src/input.rs` has the devices: keys, gamepads, a mouse and touch as the host gives them, and
   virtual gamepads that scripts press, which nothing can tell from real ones. `input/actions.toml`
   makes named actions of them, for the nodes with that `input.person`. `[links]` in a node puts
   an action straight into a property, and `[bind]` a sum of other properties. With `ship.charge`
   a sum reads `charge` of the node that the property `ship` holds. A sum is worked out only when
   something that it reads has changed.
+- One machine has one mouse, of the person at the keys unless `input.give` gives it to another. With
+  `input.mouse = "held"` at that person it has no pointer, and `input.mouse person` tells scripts how
+  far it has gone. With `input.split = true` the keyboard is two gamepads, and the right half
+  brings one more person, as a real one would. `HALVES` in `app/src/input.rs` has their keys.
 - `sound/` reads Ogg Vorbis and WAV files and mixes them for two ears: from the side, from
   behind, with distance, by speed and through groups with filters. It is the same code natively
   and in a page. `app/src/sounds.rs` knows which nodes sound, and tells in the same step
@@ -116,7 +120,7 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   people do. `screen/style.json` changes the colours, and names the app's own
   fonts (`"fonts": {"text": "letters.ttf"}`), which `text.font` picks. An app without models is only this.
 - A node with `camera` is what someone sees the world through, `input.person` or `camera.of` says
-  who. People at one screen share it. `camera.fine` and `camera.voxels` say up to how many metres
+  who. People at one screen share it, or `camera.part` puts a view anywhere on it, also over one for all. `camera.fine` and `camera.voxels` say up to how many metres
   blocks have all details and voxels. `app/src/cameras.rs` picks them, and `space.ray` and
   `space.near` in `app/src/space.rs` tell scripts what is in the way and what is around.
 - `app/src/cars.rs` drives cars on four tyres, for apps that ask for the module `cars`. The engine,
