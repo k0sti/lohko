@@ -117,7 +117,7 @@ impl Panel {
                             }
                         });
                     if settings.scene == Scene::Form {
-                        grow = forms.draw(ui, &mut settings, app.local.pace);
+                        grow = forms.draw(ui, &mut settings, app.form.pace());
                         return;
                     }
                     if settings.scene != Scene::Huge {

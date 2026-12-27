@@ -5,7 +5,7 @@
 //!     forms FILE KIND SEED,SEED,... [--depth N] [--set KEY=VALUE]
 //!
 //! WANTED is tree, conifer, bush, grass or artificial, and KIND any of these, or
-//! branching or table to draw from everything that the rule can make.
+//! branching, table or living to draw from everything that the rule can make.
 
 use std::{error::Error, time::Instant};
 

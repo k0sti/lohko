@@ -4,8 +4,10 @@
 use super::{
     Form, Grows,
     branching::Branching,
+    living::{Living, Surroundings},
     search::{Measures, PRESETS, Wanted},
     table::Table,
+    tiered::Tiered,
 };
 use crate::{
     landscape::hash,
@@ -19,24 +21,27 @@ pub enum Kind {
     Branching,
     /// Cells have one of a few states, and a random table gives the next.
     Table,
+    /// Buds grow towards light and through what they find around them.
+    Living,
 }
 
 impl Kind {
-    pub const ALL: [Self; 2] = [Self::Branching, Self::Table];
+    pub const ALL: [Self; 3] = [Self::Branching, Self::Table, Self::Living];
 
     pub fn name(self) -> &'static str {
-        ["branching", "table"][self as usize]
+        ["branching", "table", "living"][self as usize]
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.name() == name)
     }
 
-    /// Its numbers, in the order of [`Gene`] or [`Knob`].
+    /// Its numbers, in the order of [`Gene`], [`Knob`] or [`Habit`].
     pub fn table(self) -> &'static [Info<usize>] {
         match self {
             Self::Branching => &GENES,
             Self::Table => &KNOBS,
+            Self::Living => &HABITS,
         }
     }
 }
@@ -80,12 +85,39 @@ pub enum Knob {
     Patches,
 }
 
+/// Numbers of the living rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Habit {
+    Years,
+    Stride,
+    Vigour,
+    Leading,
+    Angle,
+    Rise,
+    Seek,
+    Wander,
+    Clear,
+    Shed,
+    Twig,
+    LeafSize,
+    LeafFlat,
+    LeafYears,
+    LeafRough,
+    Shade,
+    Soil,
+    Roots,
+    Cling,
+    Clumps,
+}
+
 const GENE_COUNT: usize = Gene::Green as usize + 1;
 const KNOB_COUNT: usize = Knob::Patches as usize + 1;
+const HABIT_COUNT: usize = Habit::Clumps as usize + 1;
 const BRANCHES: &str = "Branches";
 const LEAVES: &str = "Leaves";
 const RULE: &str = "Rule";
 const GROWTH: &str = "Growth";
+const AROUND: &str = "Surroundings";
 
 #[rustfmt::skip]
 pub const GENES: [Info<usize>; GENE_COUNT] = [
@@ -124,17 +156,41 @@ pub const KNOBS: [Info<usize>; KNOB_COUNT] = [
     info((Knob::Patches as usize, "patches"), RULE, ("Colour level", "Cells below it have their parent's colour."), [1.0, 6.0, 1.0, 3.0]),
 ];
 
-/// Numbers that both kinds have, and no seed draws.
+#[rustfmt::skip]
+pub const HABITS: [Info<usize>; HABIT_COUNT] = [
+    info((Habit::Years as usize, "years"), GROWTH, ("Years", "Times that buds grow, once they all know their light."), [4.0, 20.0, 1.0, 13.0]),
+    info((Habit::Stride as usize, "stride"), GROWTH, ("Stride", "What a bud grows in a year, against the cube."), [0.03, 0.12, 0.005, 0.045]),
+    info((Habit::Vigour as usize, "vigour"), GROWTH, ("Vigour", "That the plant gets for the light on a bud. A bud grows with 1."), [0.6, 4.0, 0.1, 2.0]),
+    info((Habit::Leading as usize, "leading"), BRANCHES, ("Leading", "Share of vigour that goes straight on. Much makes one tall trunk, little a broad crown."), [0.3, 0.8, 0.01, 0.54]),
+    info((Habit::Angle as usize, "angle"), BRANCHES, ("Angle", "0 has side branches go on straight, 1 turns them off sideways."), [0.2, 1.0, 0.05, 0.65]),
+    info((Habit::Rise as usize, "rise"), BRANCHES, ("Rise", "Bends shoots up, or down below 0."), [-0.4, 0.6, 0.02, 0.12]),
+    info((Habit::Seek as usize, "seek"), BRANCHES, ("Seek light", "How much buds turn to where there is less shade."), [0.0, 1.0, 0.05, 0.4]),
+    info((Habit::Wander as usize, "wander"), BRANCHES, ("Wander", "Turns by chance."), [0.0, 0.6, 0.02, 0.24]),
+    info((Habit::Clear as usize, "clear"), BRANCHES, ("Clear trunk", "No side branches below this height above the ground."), [0.0, 0.5, 0.02, 0.16]),
+    info((Habit::Shed as usize, "shed"), BRANCHES, ("Shed", "Branches with less light than this for their size die."), [0.0, 0.6, 0.02, 0.2]),
+    info((Habit::Twig as usize, "twig"), BRANCHES, ("Twigs", "Radius of the thinnest. The rest is as thick as all that it bears."), [0.002, 0.015, 0.001, 0.005]),
+    info((Habit::LeafSize as usize, "leaf-size"), LEAVES, ("Leaf clusters", "Their radius; 0 is none."), [0.0, 0.2, 0.005, 0.075]),
+    info((Habit::LeafFlat as usize, "leaf-flat"), LEAVES, ("Cluster height", "Against the width."), [0.2, 1.6, 0.1, 0.8]),
+    info((Habit::LeafYears as usize, "leaf-years"), LEAVES, ("Leafy years", "How many years of growth bear leaves."), [1.0, 6.0, 1.0, 2.0]),
+    info((Habit::LeafRough as usize, "leaf-rough"), LEAVES, ("Roughness", "Of the clusters' surface."), [0.0, 0.8, 0.05, 0.45]),
+    info((Habit::Shade as usize, "shade"), LEAVES, ("Shade", "How much leaves above take from a bud, and wither leaves."), [0.0, 2.0, 0.05, 0.8]),
+    info((Habit::Soil as usize, "soil"), AROUND, ("Soil", "Height of the ground in the cube, if nothing else is around; 0 leaves out roots."), [0.0, 0.4, 0.02, 0.22]),
+    info((Habit::Roots as usize, "roots"), AROUND, ("Roots", "Vigour of roots, against that of the crown."), [0.0, 1.0, 0.05, 0.2]),
+    info((Habit::Cling as usize, "cling"), AROUND, ("Cling", "How much shoots follow rock and other solid things, as ivy does."), [0.0, 2.0, 0.1, 0.0]),
+    info((Habit::Clumps as usize, "clumps"), LEAVES, ("Clumps", "Years that each leafy end grows on, in finer cells, when seen from close; 0 is none."), [0.0, 9.0, 1.0, 0.0]),
+];
+
+/// Numbers that all kinds have, and no seed draws.
 #[rustfmt::skip]
 pub const COMMON: [Info<usize>; 3] = [
     info((0, "individual"), GROWTH, ("Individual", "Another plant of the same kind: the same numbers, other chances."), [0.0, 999.0, 1.0, 0.0]),
-    info((1, "steps"), GROWTH, ("Steps", "It grows for this many, or until nothing changes."), [0.0, 100.0, 1.0, Recipe::STEPS as f64]),
+    info((1, "steps"), GROWTH, ("Steps", "It grows for this many, or until nothing changes."), [0.0, 200.0, 1.0, Recipe::STEPS as f64]),
     info((2, "form-depth"), GROWTH, ("Form depth", "Children are heard down to this level. Cells below it only listen, and do not change the shape."), [3.0, 6.0, 1.0, Recipe::FORM_DEPTH as f64]),
 ];
 
 /// What seeds can be drawn as: something that is looked for, or anything that a kind of
 /// rule can make.
-pub const LIKES: [&str; 7] = [
+pub const LIKES: [&str; 8] = [
     "tree",
     "conifer",
     "bush",
@@ -142,6 +198,7 @@ pub const LIKES: [&str; 7] = [
     "artificial",
     "branching",
     "table",
+    "living",
 ];
 
 const MOST: usize = GENE_COUNT;
@@ -173,6 +230,8 @@ impl Default for Recipe {
 
 impl Recipe {
     pub const STEPS: u32 = 40;
+    /// Of the living rule, where a year takes several: news go up a level per step.
+    pub const LIVING_STEPS: u32 = 160;
     pub const FORM_DEPTH: u8 = 5;
 
     /// With the numbers in the middle of what is likely, instead of drawn.
@@ -187,7 +246,10 @@ impl Recipe {
             seed: 0,
             individual: 0,
             form_depth: Self::FORM_DEPTH,
-            steps: Self::STEPS,
+            steps: match kind {
+                Kind::Living => Self::LIVING_STEPS,
+                _ => Self::STEPS,
+            },
             values,
         }
     }
@@ -271,6 +333,11 @@ impl Recipe {
         self.values[knob as usize] as f32
     }
 
+    pub fn habit(&self, habit: Habit) -> f32 {
+        debug_assert_eq!(self.kind, Kind::Living);
+        self.values[habit as usize] as f32
+    }
+
     pub fn get(&self, key: &str) -> Option<f64> {
         let info = self.numbers().find(|i| i.key == key)?;
         Some(match key {
@@ -303,6 +370,24 @@ impl Recipe {
         match self.kind {
             Kind::Branching => Box::new(Form::new(Branching::new(self), self.form_depth)),
             Kind::Table => Box::new(Form::new(Table::new(self), self.form_depth)),
+            Kind::Living => self.living(None),
+        }
+    }
+
+    fn living(&self, around: Option<Surroundings>) -> Box<dyn Grows> {
+        let form = Form::new(Living::new(self, around), self.form_depth);
+        if self.habit(Habit::Clumps) > 0.0 {
+            Box::new(Tiered::new(form))
+        } else {
+            Box::new(form)
+        }
+    }
+
+    /// Ready to grow among other things, which only the living rule heeds.
+    pub fn plant_in(&self, around: Surroundings) -> Box<dyn Grows> {
+        match self.kind {
+            Kind::Living => self.living(Some(around)),
+            _ => self.plant(),
         }
     }
 
