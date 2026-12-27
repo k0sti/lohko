@@ -11,8 +11,8 @@ use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
-    Answer, App, Errand, Fault, Files, Guest, Hearing, Key, Look, Package, Picture, Point, Session,
-    Shot,
+    Answer, App, Errand, Fault, Files, Guest, Hearing, Here, Key, Look, Package, Picture, Point,
+    Session, Shot,
     acts::is_flat,
     package::{APP, KIT, id_of, uses_of},
     place::Frame,
@@ -271,6 +271,34 @@ impl WebApp {
 
     pub fn person_of(&self, device: f64) -> Option<f64> {
         self.0.person_of(device as i64).map(|p| p as f64)
+    }
+
+    /// What the page should do for people here, as JSON: `[[1, "full", {"List": [{"Flag": true}]}]]`.
+    pub fn orders(&mut self) -> String {
+        serde_json::to_string(&self.0.orders()).expect("it can be written")
+    }
+
+    /// What a script asked for with `machine.recall`: what was last kept, as JSON, or nothing.
+    pub fn tell_here(&mut self, person: f64, kept: &str, full: bool, copy: bool) {
+        let mut can = vec!["join", "quit"];
+        if copy {
+            can.extend(["copy", "full"]);
+        }
+        let here = Here {
+            kept: serde_json::from_str(kept).ok(),
+            can,
+            full,
+            invitation: None,
+        };
+        self.0.tell_here(person as i64, here);
+    }
+
+    pub fn tell_failed(&mut self, person: f64, why: &str) {
+        self.0.tell_machine(person as i64, "failed", why.into());
+    }
+
+    pub fn escapes(&self) -> bool {
+        self.0.escapes()
     }
 
     /// Four numbers for each: person, low, high and seconds.

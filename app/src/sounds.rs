@@ -543,6 +543,7 @@ impl Hearing {
                     *level(&mut group, key) = fade.now(now) as f32;
                 }
             }
+            group.volume *= world.louder.get(name).map_or(1.0, |v| *v as f32);
             scene.groups.push(group);
         }
         scene

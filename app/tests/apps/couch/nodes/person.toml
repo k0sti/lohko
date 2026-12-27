@@ -14,6 +14,7 @@ digs = 0
 nexts = 0
 yaw = 0.0
 held = true
+got = ""
 
 [child.eye]
 node.place = [0, 1.5, 0]

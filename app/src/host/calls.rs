@@ -10,7 +10,7 @@ use koto::{
 
 use super::{
     MOST_LINES, Shared, World,
-    convert::{Options, node, place_of, table, text, values},
+    convert::{Options, from_koto, node, place_of, table, text, values},
 };
 use crate::{
     blocks::Row,
@@ -195,6 +195,48 @@ pub(super) fn devices(world: &Shared) -> KMap {
         }
         Ok(KValue::Null)
     });
+    all
+}
+
+/// `machine` of scripts: what the computer of a person does, not the world.
+fn machine(world: &Shared) -> KMap {
+    let all = KMap::with_type("machine");
+    let add = |name: &'static str, least: usize| {
+        let shared = world.clone();
+        all.add_fn(name, move |ctx| {
+            let args = ctx.args();
+            let Some(KValue::Number(person)) = args.first() else {
+                return runtime_error!("a person was expected");
+            };
+            if args.len() <= least {
+                return runtime_error!("`machine.{name}` needs more than that");
+            }
+            let rest = args[1..].iter().map(from_koto);
+            let rest: Vec<Value> = rest.collect::<Result<_, _>>()?;
+            let value = Value::List(rest);
+            if value.size() > input::KEPT {
+                return runtime_error!("that is too much for the computer of a person");
+            }
+            let mut world = shared.borrow_mut();
+            let orders = &mut world.hands()?.orders;
+            if orders.len() < 1000 {
+                orders.push((person.into(), name.into(), value));
+            }
+            Ok(KValue::Null)
+        });
+    };
+    for (name, least) in [
+        ("copy", 1),
+        ("full", 1),
+        ("host", 0),
+        ("join", 1),
+        ("keep", 1),
+        ("louder", 2),
+        ("quit", 0),
+        ("recall", 0),
+    ] {
+        add(name, least);
+    }
     all
 }
 
@@ -557,6 +599,7 @@ pub(crate) fn prelude(
     prelude.insert("blocks", blocks);
 
     prelude.insert("input", devices(world));
+    prelude.insert("machine", machine(world));
     prelude.insert("screen", screen(world));
     prelude.insert("sound", sound(world));
     prelude.insert("space", space(world, physics));

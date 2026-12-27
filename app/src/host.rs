@@ -93,6 +93,9 @@ pub(crate) struct World {
     /// What scripts have changed of groups, as `music.volume`.
     #[serde(default)]
     pub levels: BTreeMap<String, Fade>,
+    /// How loud groups are on this machine alone, beside that.
+    #[serde(skip)]
+    pub louder: BTreeMap<String, f64>,
     /// What sounds once, until the host listens.
     #[serde(skip)]
     pub shots: Vec<Shot>,

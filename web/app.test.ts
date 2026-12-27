@@ -460,6 +460,10 @@ try {
   await page.waitForTimeout(200);
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-couch.png") });
   check(true, "one keyboard is two gamepads, and two people");
+  await tree('got: "here alone null"');
+  await page.keyboard.press("F2");
+  await tree('got: "here alone 5"');
+  check(true, "an app keeps choices on the computer of a person");
 
   // The person's own files. The browser's private folder stands for one that they choose.
   await page.evaluate(async () => {

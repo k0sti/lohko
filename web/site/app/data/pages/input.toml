@@ -56,11 +56,29 @@ A node hears a person when its `input.person` is that person. Keys have the name
 | `input.give device, person` | Who plays with it |
 | `input.rumble person, low, high, seconds` | — |
 
+## The computer of a person
+
+Some things aren't of the world, but of the computer that someone sits at.
+
+| Call | What it is |
+|---|---|
+| `machine.recall person` | Asks what was kept and what the computer can do. The answer is `on_machine` with `here`. |
+| `machine.keep person, values` | Keeps choices for this app on their computer, until the next time, in any world |
+| `machine.louder person, group, volume` | How loud a group of `sounds/groups.toml` is there alone, beside what the world has. 0 to 4. |
+| `machine.full person, yes` | Fill the screen, or no longer |
+| `machine.copy person, text` | Copy a text, such as an invitation |
+| `machine.host person` | Let others come in from now on. In the window only. |
+| `machine.join person, invitation, name` | Leave, and go to the world of someone else |
+| `machine.quit person` | End the app there |
+
+All but the first three do something only within 5 seconds after someone there has pressed something.
+
 ## Messages from the engine
 
 | Message | What it is |
 |---|---|
 | `on_pressed, on_released` | action |
+| `on_machine` | about and value, to the nodes with that `input.person`. `here`: `kept`, `can` (a list of `copy`, `full`, `host`, `join`, `quit`), `full`, `role` (alone, host or guest) and `invitation`. `failed`: why it could not be done. |
 | `on_device` | device, came or went: to the root |
 
 ## What you can rely on

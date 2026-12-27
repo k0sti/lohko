@@ -656,10 +656,40 @@ function run() {
   }
   if (app.wants_save()) saving?.();
   errands();
+  if (!obey()) return;
   rumble();
   listen();
   show(changed);
   if (app.awake()) timer = setTimeout(run, Math.max(0, next - performance.now()));
+}
+
+// What scripts want of this computer. Another page around this one can end the app by `lohko-quit`.
+const place = () => `lohko:kept:${JSON.parse(app.about()).id}`;
+function here(person) {
+  let kept = "";
+  // Some frames have no store of their own.
+  try { kept = localStorage.getItem(place()) ?? ""; } catch {}
+  app.tell_here(person, kept, !!document.fullscreenElement, document.fullscreenEnabled);
+}
+/** False if this app is no longer here. */
+function obey() {
+  for (const [person, what, { List: [first, second] = [] }] of JSON.parse(app.orders())) {
+    if (what === "recall") here(person);
+    else if (what === "keep") try { localStorage.setItem(place(), JSON.stringify(first)); } catch {}
+    else if (what === "copy") navigator.clipboard?.writeText(first?.Text ?? "").catch(() => {});
+    else if (what === "full") {
+      const done = first?.Flag ? document.documentElement.requestFullscreen() : document.fullscreenElement && document.exitFullscreen();
+      const session = app;
+      Promise.resolve(done).catch(() => {}).then(() => { if (app === session) { here(person); wake(); } });
+    } else if (what === "quit") {
+      if (dispatchEvent(new Event("lohko-quit", { cancelable: true }))) location.reload();
+      return false;
+    } else if (what === "join") {
+      if (/^wss?:\/\/[^/]+.*#./.test(first?.Text?.trim() ?? "")) { join(first.Text, second?.Text ?? ""); return false; }
+      app.tell_failed(person, "An invitation looks like ws://192.168.1.5:7777/#letters.");
+    }
+  }
+  return true;
 }
 
 // The picture. It is drawn again only when something in it has changed or moves.

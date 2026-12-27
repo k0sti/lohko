@@ -6,8 +6,8 @@ use std::{
 };
 
 use lohko_app::{
-    Act, Answer, App, Door, Errand, Files, Guest, Hearing, Line, Package, Seats, Session, Value,
-    Wish, open_files, read_link,
+    Act, Answer, App, Door, Errand, Files, Guest, Hearing, Here, Line, Package, Seats, Session,
+    Value, Wish, open_files, read_link,
 };
 use lohko_sound::{Live, Sound};
 
@@ -1142,4 +1142,132 @@ fn a_mouse_far_away_goes_as_far_here() {
     let app = world.host.app().unwrap();
     let gone = app.tree().get(root, "gone").and_then(Value::number);
     assert_eq!(gone, Some(150.0));
+}
+
+const MACHINE: &str = "
+export on_ask = |me, msg|
+  machine.recall msg.person
+  machine.quit msg.person
+  machine.keep msg.person, {speed: 3}
+export on_never = |me, msg|
+  machine.quit msg.person
+  refuse 'no'
+";
+
+/// What the machine of one person was asked for, and what their node got back.
+#[test]
+fn an_app_asks_the_machine_of_a_person() {
+    let mut world = open("plaza", |texts| {
+        *texts.get_mut("scripts/app.koto").unwrap() += MACHINE;
+        *texts.get_mut("scripts/walker.koto").unwrap() += "\nexport on_machine = |me, msg| me.set 'got', '{msg.about} {msg.value.role} {msg.value.kept.speed}'\n";
+    });
+    let far = world.guest("Aino");
+    let near = world.guest("Eero");
+    let person = world.guests[far].session.first();
+    let ask = |world: &mut World, what: &str| {
+        let app = world.host.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, what, [("person".into(), person.into())]);
+        if what == "never" {
+            // It is refused, which is told in the log.
+            world.host.step();
+            assert_eq!(world.host.app_mut().unwrap().take_log().len(), 1);
+        }
+        world.steps(8);
+        let all = world.guests[far].session.orders();
+        all.into_iter().map(|(_, what, _)| what).collect::<Vec<_>>()
+    };
+    world.steps(400);
+    // Nobody has pressed anything, so the app can't end by itself.
+    assert_eq!(ask(&mut world, "ask"), ["recall", "keep"]);
+    world.guests[far].session.feel(1, "KeyW", 1.0);
+    assert_eq!(ask(&mut world, "ask"), ["recall", "quit", "keep"]);
+    assert_eq!(ask(&mut world, "never"), Vec::<String>::new());
+    assert!(world.guests[near].session.orders().is_empty());
+    assert!(world.host.orders().is_empty());
+    let kept = Value::Map([("speed".to_owned(), 3.into())].into());
+    let here = Here {
+        kept: Some(kept),
+        ..Here::default()
+    };
+    world.guests[far].session.tell_here(person, here);
+    world.steps(8);
+    let app = world.host.app().unwrap();
+    let tree = app.tree();
+    let own = tree
+        .ids()
+        .find(|id| tree.get(*id, "input.person") == Some(&person.into()))
+        .unwrap();
+    assert_eq!(
+        tree.get(own, "got").and_then(Value::text),
+        Some("here guest 3")
+    );
+}
+
+#[test]
+fn what_is_for_someone_who_left_takes_no_room() {
+    let mut world = open("plaza", |texts| {
+        *texts.get_mut("scripts/app.koto").unwrap() += "
+export on_many = |me, msg|
+  for _ in 0..100
+    machine.recall 99
+    input.rumble 99, 1, 1, 1
+export on_one = |me, msg|
+  machine.recall msg.person
+  input.rumble msg.person, 1, 1, 1
+";
+    });
+    let at = world.guest("Aino");
+    world.steps(12);
+    let person = world.guests[at].session.first();
+    let ask = |world: &mut World, what: &str| {
+        let app = world.host.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, what, [("person".into(), person.into())]);
+        world.steps(1);
+        let app = world.host.app_mut().unwrap();
+        assert_eq!(app.take_log(), Vec::<String>::new());
+    };
+    // More than there is room for. A host without a window never takes any of it.
+    for _ in 0..11 {
+        ask(&mut world, "many");
+    }
+    ask(&mut world, "one");
+    world.steps(8);
+    let guest = &mut world.guests[at].session;
+    assert_eq!(guest.orders().len(), 1);
+    assert_eq!(guest.app_mut().unwrap().take_rumbles().len(), 1);
+}
+
+#[test]
+fn a_world_opens_to_others_while_one_plays() {
+    let files = open_files(&folder("plaza")).unwrap();
+    let package = Package::load(files.0.clone(), files.1.clone()).unwrap();
+    let mut host = Session::alone(App::start(package, 7).unwrap());
+    host.sit("keys", "Keyboard").unwrap();
+    for _ in 0..30 {
+        host.step();
+    }
+    host.share(files.clone(), CODE).unwrap();
+    assert!(host.share(files, CODE).is_err());
+    let mut world = World {
+        host,
+        guests: Vec::new(),
+        links: 0,
+        bytes: 0,
+    };
+    let at = world.guest("Aino");
+    world.steps(700);
+    // Whoever was there stays, and is not someone who has to come back.
+    assert_eq!(world.host.first(), 1);
+    assert_eq!(world.guests[at].session.first(), 2);
+    assert!(
+        world
+            .host
+            .app()
+            .unwrap()
+            .tree()
+            .find(world.host.app().unwrap().tree().root().unwrap(), "walker1")
+            .is_some()
+    );
 }
