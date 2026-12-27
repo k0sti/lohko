@@ -26,6 +26,7 @@ mod native {
         fs,
         num::NonZeroU32,
         path::{Path, PathBuf},
+        process::Command,
         sync::Mutex,
         thread,
     };
@@ -119,6 +120,8 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
         testbed: bool,
         function: bool,
         test: Option<PathBuf>,
+        /// Which of the pictures of the test to draw: this one of so many parts.
+        part: Option<[usize; 2]>,
         bench: bool,
         bench_cpu: bool,
         json: Option<PathBuf>,
@@ -196,6 +199,16 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
                     "--testbed" => options.testbed = true,
                     "--function" => options.function = true,
                     "--test" => options.test = Some(value()?.into()),
+                    // For `--test` itself, which shares its pictures among processes.
+                    "--part" => {
+                        let value = value()?;
+                        let (part, of) = value.split_once('/').ok_or("--part needs N/OF")?;
+                        let part: [usize; 2] = [part.parse()?, of.parse()?];
+                        if part[0] >= part[1] {
+                            return Err("--part needs N less than OF".into());
+                        }
+                        options.part = Some(part);
+                    }
                     "--bench" => options.bench = true,
                     "--bench-cpu" => options.bench_cpu = true,
                     "--json" => options.json = Some(value()?.into()),
@@ -313,45 +326,98 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
         },
     ];
 
-    /// Run the testbed: checks on threads, and meanwhile pictures on this one. Leaves
-    /// `N.png`, `N.rgba` and `native.json` in the folder.
+    /// A result, told and as JSON.
+    fn row(outcome: &Outcome, ms: f64, says: &str) -> (bool, String) {
+        let (ok, said) = match outcome {
+            Ok(said) => (true, said),
+            Err(said) => (false, said),
+        };
+        println!(
+            "{} {ms:>6.0} ms  {says}  ({said})",
+            if ok { "ok  " } else { "FAIL" }
+        );
+        let json = format!("{{\"says\":{says:?},\"ok\":{ok},\"said\":{said:?},\"ms\":{ms:.0}}}");
+        (ok, json)
+    }
+
+    /// The number of a picture, whether it is good, and more of it as JSON.
+    type Drawn = (usize, bool, String);
+
+    /// Every picture whose number has this remainder.
+    fn pictures(
+        app: &mut App,
+        folder: &Path,
+        [part, of]: [usize; 2],
+    ) -> Result<Vec<Drawn>, Box<dyn Error>> {
+        let mut rows = Vec::new();
+        for (i, (_, says, view)) in testbed::views().enumerate().skip(part).step_by(of) {
+            let start = now_ms();
+            let (pixels, outcome) = testbed::picture(app, view)?;
+            let (ok, json) = row(&outcome, now_ms() - start, says);
+            rows.push((i, ok, json));
+            fs::write(folder.join(format!("{i}.rgba")), &pixels)?;
+            write_png(&folder.join(format!("{i}.png")), pixels, testbed::SIZE)?;
+        }
+        Ok(rows)
+    }
+
+    /// Where a process leaves its results for the first one: a line for each picture.
+    fn part_file(folder: &Path, part: usize) -> PathBuf {
+        folder.join(format!("part-{part}"))
+    }
+
+    fn test_part(app: &mut App, folder: &Path, part: [usize; 2]) -> Result<(), Box<dyn Error>> {
+        let lines = pictures(app, folder, part)?;
+        let lines = lines
+            .iter()
+            .map(|(i, ok, json)| format!("{i} {ok} {json}\n"));
+        fs::write(part_file(folder, part[0]), lines.collect::<String>())?;
+        Ok(())
+    }
+
+    /// Run the testbed: checks on threads, and meanwhile pictures here and in processes of their
+    /// own, as each needs a thread that draws. Leaves `N.png`, `N.rgba` and `native.json` in the
+    /// folder.
     fn test(app: &mut App, folder: &Path) -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(folder)?;
-        let row = |outcome: &Outcome, ms: f64, says: &str| {
-            let (ok, said) = match outcome {
-                Ok(said) => (true, said),
-                Err(said) => (false, said),
-            };
-            println!(
-                "{} {ms:>6.0} ms  {says}  ({said})",
-                if ok { "ok  " } else { "FAIL" }
-            );
-            let json =
-                format!("{{\"says\":{says:?},\"ok\":{ok},\"said\":{said:?},\"ms\":{ms:.0}}}");
-            (ok, json)
-        };
         let all: Vec<_> = testbed::SCREENS
             .iter()
             .flat_map(|s| s.checks)
             .chain(OWN)
             .collect();
+        let of = thread::available_parallelism().map_or(1, |n| (n.get() / 3).clamp(1, 10));
+        let mut others = Vec::new();
+        for part in 1..of {
+            let mut other = Command::new(std::env::current_exe()?);
+            other.arg("--test").arg(folder);
+            others.push(other.args(["--part", &format!("{part}/{of}")]).spawn()?);
+        }
         let checks = Mutex::new(vec![(false, String::new()); all.len()]);
-        let pictures = thread::scope(|scope| {
+        let mut pictures = thread::scope(|scope| {
             scope.spawn(|| {
                 testbed::run_checks(OWN, |i, outcome, ms| {
                     checks.lock().unwrap()[i] = row(&outcome, ms, all[i].says);
                 });
             });
-            let mut pictures = Vec::new();
-            for (i, (_, says, view)) in testbed::views().enumerate() {
-                let start = now_ms();
-                let (pixels, outcome) = testbed::picture(app, view)?;
-                pictures.push(row(&outcome, now_ms() - start, says));
-                fs::write(folder.join(format!("{i}.rgba")), &pixels)?;
-                write_png(&folder.join(format!("{i}.png")), pixels, testbed::SIZE)?;
-            }
-            Ok::<_, Box<dyn Error>>(pictures)
+            pictures(app, folder, [0, of])
         })?;
+        for (i, mut other) in others.into_iter().enumerate() {
+            if !other.wait()?.success() {
+                return Err("a process that drew pictures failed, see above".into());
+            }
+            let file = part_file(folder, i + 1);
+            for line in fs::read_to_string(&file)?.lines() {
+                let mut words = line.splitn(3, ' ');
+                let mut next = || words.next().ok_or("half a line");
+                pictures.push((next()?.parse()?, next()?.parse()?, next()?.to_owned()));
+            }
+            fs::remove_file(file)?;
+        }
+        pictures.sort();
+        let pictures: Vec<_> = pictures.into_iter().map(|(_, ok, row)| (ok, row)).collect();
+        if pictures.len() != testbed::views().count() {
+            return Err("some pictures are missing".into());
+        }
         let checks = checks.into_inner().unwrap();
         let list = |rows: &[(bool, String)]| {
             let rows: Vec<_> = rows.iter().map(|r| r.1.as_str()).collect();
@@ -483,7 +549,10 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
                 println!("{}", app.status());
             }
             if let Some(folder) = &self.options.test {
-                test(app, folder)?;
+                match self.options.part {
+                    Some(part) => test_part(app, folder, part)?,
+                    None => test(app, folder)?,
+                }
             }
             if self.options.bench {
                 let mut results = run_cpu();
