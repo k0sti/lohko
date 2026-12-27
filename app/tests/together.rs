@@ -1344,3 +1344,83 @@ fn room_limits_count_pads_and_keep_returning_seats() {
     world.steps(10);
     assert_eq!(at(&world, 7), Some(8));
 }
+
+/// Walkers, and a stone, that only those near them get.
+fn meadow() -> World {
+    open("plaza", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        *script = script.replace("called: msg.name}", "called: msg.name, 'node.near': 20}");
+        script.push_str(
+            "\n\nexport on_far = |me, msg| me.find('walker3').set 'node.place', (24, 0.25, 1)\n",
+        );
+        script.push_str(
+            "\nexport on_farther = |me, msg| me.find('walker3').set 'node.place', (40, 0.25, 1)\n",
+        );
+        script.push_str(
+            "\nexport on_back = |me, msg| me.find('walker3').set 'node.place', (15, 0.25, 1)\n",
+        );
+        script.push_str("\nexport on_drop = |me, msg| me.make 'card', {name: 'stone', 'node.place': (40, 1, 1)}\n");
+        script.push_str("\nexport on_mark = |me, msg| me.find('stone').set 'node.near', 5\n");
+        script.push_str("\nexport on_all = |me, msg| me.find('stone').set 'node.near', null\n");
+    })
+}
+
+#[test]
+fn what_is_far_away_is_not_sent() {
+    let mut world = meadow();
+    world.host.sit("keys", "Keyboard");
+    let (ann, ben) = (world.guest("Ann"), world.guest("Ben"));
+    let sees = |world: &World, at: usize| {
+        let tree = world.guests[at].session.app().unwrap().tree();
+        let all = ["walker2", "walker3", "stone"].into_iter();
+        let all = all.filter(|name| tree.find(tree.root().unwrap(), name).is_some());
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(sees(&world, ann), ["walker2", "walker3"]);
+    // A little farther than it says, so that nothing flickers at the edge.
+    post(&mut world, "far");
+    assert_eq!(sees(&world, ann), ["walker2", "walker3"]);
+    post(&mut world, "farther");
+    assert_eq!(sees(&world, ann), ["walker2"]);
+    assert_eq!(sees(&world, ben), ["walker3"]);
+    post(&mut world, "far");
+    assert_eq!(sees(&world, ann), ["walker2"]);
+    // What happens there is not sent, and is known when they are near again.
+    let before = world.bytes;
+    world.guests[ben].session.feel(1, "KeyD", 1.0);
+    world.steps(60);
+    world.guests[ben].session.feel(1, "KeyD", 0.0);
+    let both = world.bytes - before;
+    post(&mut world, "back");
+    assert_eq!(sees(&world, ann), ["walker2", "walker3"]);
+    let app = world.guests[ann].session.app().unwrap();
+    assert_eq!(place(app, "walker3"), [15.0, 0.25, 1.0]);
+    let before = world.bytes;
+    world.guests[ben].session.feel(1, "KeyA", 1.0);
+    world.steps(60);
+    world.guests[ben].session.feel(1, "KeyA", 0.0);
+    assert!(both * 5 < (world.bytes - before) * 4, "{both}");
+
+    // It may begin and end at any time, and who comes later gets only what is near, too.
+    post(&mut world, "farther");
+    post(&mut world, "drop");
+    assert_eq!(sees(&world, ann), ["walker2", "stone"]);
+    post(&mut world, "mark");
+    assert_eq!(sees(&world, ann), ["walker2"]);
+    assert_eq!(sees(&world, ben), ["walker3", "stone"]);
+    let cat = world.guest("Cat");
+    assert_eq!(sees(&world, cat), ["walker2"]);
+    post(&mut world, "all");
+    assert_eq!(sees(&world, ann), ["walker2", "stone"]);
+    world.cut(ben);
+    world.connect(ben);
+    world.steps(4);
+    assert_eq!(sees(&world, ben), ["walker3", "stone"]);
+    post(&mut world, "back");
+    world.steps(4);
+    let order = |app: &App| app.tree().down(app.tree().root().unwrap()).to_vec();
+    let own = order(world.app());
+    for far in &world.guests {
+        assert_eq!(order(far.session.app().unwrap()), own);
+    }
+}

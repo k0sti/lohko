@@ -11,8 +11,9 @@ use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    acts::Act,
+    acts::{Act, has},
     app::{App, STEPS_A_SECOND},
+    cameras,
     cells::{Moving, Place},
     files::{Fault, Files},
     grid::Corner,
@@ -51,6 +52,8 @@ const MOST_NAME: usize = 64;
 /// Seconds that a connection has to say who it is.
 const NAMELESS: f64 = 10.0;
 const MOST_WHY: usize = 200;
+/// What is this many times farther than `node.near` goes, so that nothing flickers at the edge.
+const LEAVES: f64 = 1.25;
 /// Bytes of what a machine tells its people's nodes.
 const MOST_TOLD: usize = 256 << 10;
 
@@ -267,6 +270,78 @@ pub(crate) fn is_for(world: &World, id: Id, people: &dyn Fn(i64) -> bool) -> boo
     })
 }
 
+/// Which nodes are only for those near them, and where people are.
+#[derive(Default)]
+struct Near {
+    /// Each with where it is and how far it is known.
+    nodes: Vec<(Id, DVec3, f64)>,
+    /// Bodies and cameras.
+    people: Vec<(Option<i64>, DVec3)>,
+}
+
+impl Near {
+    fn of(world: &World) -> Self {
+        let tree = &world.tree;
+        let at = |id| DVec3::from(world.frame(id).at);
+        let far = |id| tree.get(id, "node.near").and_then(|v| v.number());
+        let nodes: Vec<_> = tree
+            .ids()
+            .filter_map(|id| Some((id, at(id), far(id)?)))
+            .collect();
+        if nodes.is_empty() {
+            return Self::default();
+        }
+        let mut people = Vec::new();
+        for id in tree.ids() {
+            if let Some(Value::Int(person)) = tree.get(id, "input.person") {
+                people.push((Some(*person), at(id)));
+            }
+            if has(tree, id, "camera") && tree.get(id, "camera.on") != Some(&Value::Flag(false)) {
+                people.push((cameras::person(tree, id), at(id)));
+            }
+        }
+        Self { nodes, people }
+    }
+
+    /// The nodes that are too far from all of these people. `before` were so until now.
+    fn far(&self, whose: &BTreeSet<i64>, before: &BTreeSet<Id>) -> BTreeSet<Id> {
+        // A camera for all doesn't tell where somebody is if they have a place of their own.
+        let own = |(p, _): &&(Option<i64>, DVec3)| p.is_some_and(|p| whose.contains(&p));
+        let mut from: Vec<DVec3> = self.people.iter().filter(own).map(|(_, at)| *at).collect();
+        if from.is_empty() {
+            let all = self.people.iter().filter(|(p, _)| p.is_none());
+            from.extend(all.map(|(_, at)| *at));
+        }
+        if from.is_empty() {
+            return BTreeSet::new();
+        }
+        let is_far = |(id, at, near): &&(Id, DVec3, f64)| {
+            let most = if before.contains(id) {
+                *near
+            } else {
+                near * LEAVES
+            };
+            from.iter().all(|f| f.distance(*at) > most)
+        };
+        self.nodes
+            .iter()
+            .filter(is_far)
+            .map(|(id, ..)| *id)
+            .collect()
+    }
+}
+
+/// Is a node, or one above it, among these?
+fn is_in(world: &World, id: Id, all: &BTreeSet<Id>) -> bool {
+    !all.is_empty()
+        && std::iter::successors(Some(id), |id| world.tree.up(*id)).any(|id| all.contains(&id))
+}
+
+/// Not everyone gets nodes that have one of these.
+fn is_private(name: &str) -> bool {
+    name == "node.for" || name == "node.near"
+}
+
 struct Link {
     /// None until it has said who it is.
     seats: Option<Seats>,
@@ -278,6 +353,8 @@ struct Link {
     seen: BTreeSet<Id>,
     /// The people that `seen` was worked out for.
     known: BTreeSet<i64>,
+    /// The nodes that are too far from them.
+    far: BTreeSet<Id>,
     told: Option<Vec<(u32, i64)>>,
     rumbles: Vec<(i64, [f64; 2], f64)>,
     orders: Vec<Order>,
@@ -295,7 +372,7 @@ pub struct Host {
     invitation: String,
     links: BTreeMap<u32, Link>,
     news: News,
-    /// Is anything only for one person?
+    /// Is anything only for one person, or for those near it?
     private: bool,
     now: u64,
     since: f64,
@@ -334,7 +411,7 @@ impl Host {
             private: world
                 .tree
                 .ids()
-                .any(|id| world.tree.get(id, "node.for").is_some()),
+                .any(|id| world.tree.properties(id).any(|(name, _)| is_private(name))),
             now: world.now,
             since: 0.0,
             fired: world.fired,
@@ -359,6 +436,7 @@ impl Host {
             devices: BTreeMap::new(),
             seen: BTreeSet::new(),
             known: BTreeSet::new(),
+            far: BTreeSet::new(),
             told: None,
             rumbles: Vec::new(),
             orders: Vec::new(),
@@ -582,7 +660,7 @@ impl Host {
     /// Must be called after every step, with what that gave.
     pub fn note(&mut self, app: &mut App, changes: &[Change]) {
         let world = &mut *app.world_mut();
-        let secret = |c: &Change| matches!(c, Change::Set { name, .. } if name == "node.for");
+        let secret = |c: &Change| matches!(c, Change::Set { name, .. } if is_private(name));
         if !self.private && changes.iter().any(secret) {
             self.private = true;
             let known = world.tree.ids().filter(|id| !self.news.made.contains(id));
@@ -724,6 +802,7 @@ impl Host {
             }
             return;
         }
+        let near = Near::of(world);
         for (number, link) in &mut self.links {
             let Some(seats) = &link.seats else { continue };
             let is_mine = |p| seats.people().any(|q| q == p);
@@ -736,11 +815,17 @@ impl Host {
                 shown.extend(own.flat_map(|id| below(world, id)));
                 link.known = now;
             }
+            let far = near.far(&link.known, &link.far);
+            let other = far.symmetric_difference(&link.far);
+            let other = other.filter(|id| world.tree.has(**id));
+            shown.extend(other.flat_map(|id| below(world, *id)));
+            link.far = far;
+            let far = &link.far;
             let heard = |shot: &&Shot| shot.whose.iter().all(|p| is_mine(*p));
             let seen = &link.seen;
             let know = |id| match (
                 seen.contains(&id),
-                world.tree.has(id) && is_for(world, id, &is_mine),
+                world.tree.has(id) && is_for(world, id, &is_mine) && !is_in(world, id, far),
             ) {
                 (true, true) => Know::Same,
                 (true, false) => Know::Gone,
@@ -910,11 +995,13 @@ fn whole(world: &World, link: &mut Link, private: bool) -> Packet {
     let seats = link.seats.as_ref().expect("it has said who it is");
     let is_mine = |p| seats.people().any(|q| q == p);
     let all: Vec<Id> = tree.root().map_or(Vec::new(), |root| below(world, root));
-    let all: Vec<Id> = all
-        .into_iter()
-        .filter(|id| !private || is_for(world, *id, &is_mine))
-        .collect();
     let people = seats.people().collect();
+    link.far = match private {
+        true => Near::of(world).far(&people, &BTreeSet::new()),
+        false => BTreeSet::new(),
+    };
+    let gets = |id: &Id| is_for(world, *id, &is_mine) && !is_in(world, *id, &link.far);
+    let all: Vec<Id> = all.into_iter().filter(|id| !private || gets(id)).collect();
     if private {
         link.seen = all.iter().copied().collect();
     }

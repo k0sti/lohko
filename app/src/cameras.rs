@@ -38,7 +38,7 @@ pub(crate) struct View {
 }
 
 /// Whose camera it is: the person it says, or that of the nearest node at or above it.
-fn person(tree: &Tree, id: Id) -> Option<i64> {
+pub(crate) fn person(tree: &Tree, id: Id) -> Option<i64> {
     let whole = |id, name| match tree.get(id, name) {
         Some(Value::Int(person)) => Some(*person),
         _ => None,

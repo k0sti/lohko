@@ -96,6 +96,8 @@ static KNOWN: &[Property] = &[
     property("node.shown", Holds::Flag, || Some(true.into())),
     // Only this person gets it.
     plain("node.for", Holds::Whole),
+    // Only those get it who are, or look from, within so many metres. They keep it for a quarter more.
+    plain("node.near", Holds::Number(0.01, FAR)),
     // From [links] and [bind]: which properties follow an action or a sum.
     Property {
         who: Who::Engine,
