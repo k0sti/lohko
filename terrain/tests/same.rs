@@ -22,6 +22,13 @@ const PLACES: [[f64; 2]; 4] = [
     [0.5, 0.5],
 ];
 
+/// Where much ground is over air if there are overhangs, and the edge of the world.
+const OVERHANGS: [[f64; 2]; 3] = [
+    [2_089_000.0, 2_215_000.0],
+    [2_080_000.0, 2_233_000.0],
+    [0.5, 0.5],
+];
+
 /// FNV-1a, as of a mesh.
 struct Sum(u64);
 
@@ -119,12 +126,14 @@ fn worlds_are_what_they_were() {
         sum(&mut Land::new(&Params::wide(), Some(&forms)), &PLACES),
         sum(&mut Land::new(&deep, None), &PLACES[..2]),
         sum(&mut { inlaid }.land, &PLACES[..1]),
+        sum(&mut Land::new(&deep, None), &OVERHANGS),
     ];
     let were = [
         0xc568_cdee_d2c5_28cd,
         0xb806_6a86_2e57_a491,
         0x1a67_5846_f05f_de6d,
         0x7495_9aed_fca8_b6a7,
+        0x8518_55bc_732a_b733,
     ];
     assert_eq!(sums, were, "{sums:#x?}");
 }
