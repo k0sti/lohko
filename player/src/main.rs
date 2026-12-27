@@ -664,6 +664,7 @@ screen, and Escape back from there.";
             let services = Services::new(Settings::load(self.options.services.as_deref())?)?;
             let docs = self.options.docs.as_deref();
             self.crew = Crew::for_app(&mut app, services, docs, &self.options.allow)?;
+            self.young = if file.is_none() { YOUNG } else { 0 };
             let editor = Editor::new(&app, data(), file);
             if let Some(desk) = &mut self.desk {
                 desk.editor = editor;
