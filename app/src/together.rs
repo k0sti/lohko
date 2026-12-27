@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use glam::{DMat3, DQuat, DVec3};
+use glam::DVec3;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -25,6 +25,7 @@ use crate::{
     package::Package,
     place::Frame,
     session::Errand,
+    smooth::{Measures, Tuning, is_place},
     sounds::{Fade, Shot, Track},
     talk::{Speaking, Speech},
     tree::{Change, Id},
@@ -37,8 +38,6 @@ const VERSION: u32 = 6;
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
 const QUIET: f64 = 300.0;
-/// What moves farther than this between two packets has jumped.
-const JUMP: f64 = 10.0;
 /// Bytes. Smaller ones are not packed.
 const SMALL: usize = 256;
 /// Larger messages to a guest go in parts, so that it hears something also on a slow line.
@@ -1181,6 +1180,8 @@ pub struct Guest {
     ahead: Ahead,
     /// The last step here that the host has heard.
     heard: u32,
+    packets: u32,
+    bytes: u64,
 }
 
 impl Guest {
@@ -1206,6 +1207,8 @@ impl Guest {
             errands: Vec::new(),
             ahead: Ahead::default(),
             heard: 0,
+            packets: 0,
+            bytes: 0,
         }
     }
 
@@ -1241,6 +1244,7 @@ impl Guest {
 
     /// What the host says. After an error, there is no point in trying again.
     pub fn hear(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.bytes += bytes.len() as u64;
         let whole;
         let bytes = match bytes.split_first() {
             Some((how, part)) if PARTS.contains(how) => {
@@ -1270,7 +1274,7 @@ impl Guest {
             ToGuest::Whole(packet) => {
                 let app = self.app.as_mut().ok_or("there are no files")?;
                 app.clear();
-                app.apply(packet, 0.0)?;
+                app.apply(packet)?;
                 app.world_mut().tree.take_changes();
                 (self.ready, self.news, self.since) = (true, true, PACE);
                 self.linked = true;
@@ -1294,9 +1298,9 @@ impl Guest {
                     self.ahead.people(&self.people);
                 }
                 let mine = self.people.values().copied().collect();
-                let since = self.since;
                 self.ahead
-                    .answered(app, self.heard, &mine, |app| app.apply(packet, since))?;
+                    .answered(app, self.heard, &mine, |app| app.apply(packet))?;
+                self.packets += 1;
                 (self.news, self.since) = (true, 0.0);
             }
             ToGuest::Answer(number) => self.heard = number,
@@ -1332,6 +1336,9 @@ impl Guest {
     pub fn pass(&mut self, seconds: f64) -> bool {
         self.since = (self.since + seconds * STEPS_A_SECOND).min(PACE * 2.0);
         self.flush();
+        if let Some(app) = &mut self.app {
+            app.smooth.pass();
+        }
         if let Some(app) = self.app.as_mut().filter(|_| self.ready && self.linked)
             && let Some(number) = self.ahead.pass(app)
         {
@@ -1343,7 +1350,35 @@ impl Guest {
 
     /// Does anything still move towards where the last packet has it?
     pub fn awake(&self) -> bool {
-        self.news || self.since < PACE || self.ahead.is_on()
+        let late = self.app().is_some_and(|app| {
+            let smooth = &app.smooth;
+            !smooth.trails.is_empty() || !smooth.nudges.is_empty()
+        });
+        late || self.news || self.since < PACE || self.ahead.is_on()
+    }
+
+    pub(crate) fn tune(&mut self, tuning: Tuning) {
+        if let Some(app) = &mut self.app {
+            app.smooth.tuning = tuning;
+        }
+    }
+
+    pub(crate) fn measures(&mut self) -> Measures {
+        let ms = 1000.0 / STEPS_A_SECOND;
+        let mut all = Measures {
+            answer: self.ahead.waits() as f64 * ms,
+            mistake: self.ahead.take_mistake(),
+            packets: std::mem::take(&mut self.packets),
+            bytes: std::mem::take(&mut self.bytes),
+            ..Measures::default()
+        };
+        if let Some(app) = &self.app {
+            let clock = &app.smooth.clock;
+            all.buffer = clock.buffer() * ms;
+            all.uneven = clock.uneven() * ms;
+            all.host = clock.host();
+        }
+        all
     }
 
     /// For `App::things` and `App::sky`: steps since the last packet.
@@ -1471,6 +1506,7 @@ impl Guest {
 impl App {
     /// As before anything was there. The files stay.
     fn clear(&mut self) {
+        self.smooth.clear();
         let world = &mut *self.world_mut();
         world.tree = Default::default();
         world.fields.clear();
@@ -1482,27 +1518,17 @@ impl App {
         drop(std::mem::take(&mut world.queue));
     }
 
-    /// Where a node is from the one above it, as it is drawn: a guest lets it move on smoothly.
-    pub(crate) fn drawn(&self, world: &World, id: Id, between: f64) -> Frame {
-        let mut to = world.own(id, world.now as f64 + between);
-        if let Some(off) = self.nudges.get(&id) {
-            to.at = (DVec3::from(to.at) + *off).to_array();
-        }
-        match self.slides.get(&id) {
-            Some(from) if between < PACE => mix(from, &to, between / PACE),
-            _ => to,
-        }
-    }
-
-    fn apply(&mut self, packet: Packet, since: f64) -> Result<(), String> {
+    /// Takes in what the host has sent.
+    fn apply(&mut self, packet: Packet) -> Result<(), String> {
         let odd = || "the host has sent a tree that can't be".to_owned();
-        let moves = |(name, _): &(String, _)| name == "node.place" || name == "node.turn";
+        let moves = |(name, _): &(String, _)| is_place(name);
         let mut slides = BTreeMap::new();
+        let times = [self.world().now as f64, packet.now as f64];
         {
             let world = self.world();
             for (id, _) in packet.set.iter().filter(|(_, all)| all.iter().any(moves)) {
                 if world.tree.has(*id) {
-                    slides.insert(*id, self.drawn(&world, *id, since.min(PACE)));
+                    slides.insert(*id, Frame::own(&world.tree, *id));
                 }
             }
         }
@@ -1595,23 +1621,14 @@ impl App {
             world.input.rumbles.extend(packet.rumbles);
             world.input.orders.extend(packet.orders);
             world.focus.extend(packet.focus);
-            slides.retain(|id, from| {
-                let to = world.own(*id, world.now as f64);
-                DVec3::from(from.at).distance(to.at.into()) < JUMP
-            });
         }
-        self.slides = slides;
+        self.smooth.clock.heard(times[1]);
+        if times[0] < times[1] {
+            for (id, from) in slides {
+                let to = Frame::own(&self.world().tree, id);
+                self.smooth.trail(id, times, [from, to]);
+            }
+        }
         Ok(())
-    }
-}
-
-fn mix(from: &Frame, to: &Frame, part: f64) -> Frame {
-    let turn = |f: &Frame| DQuat::from_mat3(&DMat3::from_cols_array_2d(&f.turn).transpose());
-    let turned = turn(from).slerp(turn(to), part);
-    let turned = DMat3::from_quat(turned).transpose().to_cols_array_2d();
-    Frame {
-        at: DVec3::from(from.at).lerp(to.at.into(), part).to_array(),
-        turn: turned,
-        scale: from.scale + (to.scale - from.scale) * part,
     }
 }

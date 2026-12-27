@@ -8,6 +8,7 @@ use crate::{
     Value, Wish,
     input::{self, half},
     screen::Screen,
+    smooth::{Measures, Tuning},
     talk::step_of,
 };
 
@@ -512,6 +513,8 @@ impl Session {
                 // While guests are in a world that rests, only the host has something to do.
                 let rests = matches!(role, Role::Host(_)) && !app.awake();
                 let changes = if rests { Vec::new() } else { app.step() };
+                let world = app.world.clone();
+                app.smooth.stepped(&world.borrow(), &changes);
                 if let Role::Host(host) = role {
                     host.note(app, &changes);
                     host.pass(app, STEP);
@@ -605,8 +608,29 @@ impl Session {
         goes_on || self.screen.awake()
     }
 
+    /// How it was set to be drawn, or as it is by itself.
+    pub fn tuning(&self) -> Tuning {
+        self.app().map(|app| app.smooth.tuning).unwrap_or_default()
+    }
+
+    pub fn tune(&mut self, tuning: Tuning) {
+        match &mut self.side {
+            Side::Own(app, ..) => app.smooth.tuning = tuning,
+            Side::Guest(guest) => guest.tune(tuning),
+        }
+    }
+
+    /// How it goes, for a guest. Some of it counts from when this was last asked.
+    pub fn measures(&mut self) -> Option<Measures> {
+        self.as_guest().map(Guest::measures)
+    }
+
     /// For what is drawn `part` of a step after the last one.
     pub fn between(&self, part: f64) -> f64 {
+        if let Some(app) = self.app() {
+            // What rests is where it is.
+            app.smooth.part.set(if self.awake() { part } else { 1.0 });
+        }
         match &self.side {
             Side::Own(..) => part,
             Side::Guest(guest) => guest.between(part),

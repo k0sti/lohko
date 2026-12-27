@@ -370,7 +370,7 @@ impl Physics {
         sim.write(world);
         sim.driven(world);
         sim.read_joints(world, &mut told);
-        sim.hits(&mut told);
+        sim.hits(world, &mut told);
         sim.quiet = false;
         sim.new = false;
         told
@@ -1128,7 +1128,7 @@ impl Sim {
     }
 
     /// Tells those that have begun to touch, once they feel it.
-    fn hits(&mut self, told: &mut Vec<Message>) {
+    fn hits(&mut self, world: &World, told: &mut Vec<Message>) {
         let mut now: BTreeMap<(Id, Id), (f32, Option<Vector>)> = BTreeMap::new();
         for pair in self.world.contact_pairs() {
             let of = |c: ColliderHandle| Id(self.world.colliders[c].user_data as u32);
@@ -1167,6 +1167,8 @@ impl Sim {
             let at = at.unwrap_or_default().to_array().map(f64::from);
             for (to, with) in [key, (key.1, key.0)] {
                 if self.bodies.get(&to).is_some_and(|b| b.script) {
+                    let ground = world.world_of(to).map(|id| world.frame(id));
+                    let at = ground.map_or(at, |g| g.seen(at));
                     let with = [
                         ("with", Value::Node(with)),
                         ("at", at.into()),

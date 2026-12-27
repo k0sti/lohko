@@ -142,7 +142,8 @@ vec3 looks(uint code, vec3 own) {
     way.y += way.y >= 0.0 ? -over : over;
     return normalize(way);
 }
-void bend(inout vec3 p, inout vec3 n, inout vec3 colour) {
+// `over` is how far the two flat triangles that throw the shadow of the side are from it.
+void bend(inout vec3 p, inout vec3 n, inout vec3 colour, inout vec3 over) {
     uint kind = bend_c.w;
     if (kind == 0u) return;
     float wide = float(1u << (kind >> 4));
@@ -156,6 +157,10 @@ void bend(inout vec3 p, inout vec3 n, inout vec3 colour) {
     // The place on the side.
     int side = int((kind >> 1) & 7u);
     vec2 on = side < 2 ? at.yz : side < 4 ? at.zx : at.xy;
+    vec3 warp = side < 2 ? mix(c6 - c4 - c2 + c0, c7 - c5 - c3 + c1, at.x)
+        : side < 4 ? mix(c5 - c4 - c1 + c0, c7 - c6 - c3 + c2, at.y)
+        : mix(c3 - c2 - c1 + c0, c7 - c6 - c5 + c4, at.z);
+    over = wide * warp * (min(on.x, on.y) - on.x * on.y);
     colour += mix(mix(three(bend_c.x), three(bend_c.y), on.x),
         mix(three(bend_c.z), last(bend_c.x, bend_c.y, bend_c.z), on.x), on.y);
     colour = clamp(colour, 0.0, 1.0);
@@ -198,6 +203,7 @@ uniform int lights;
 uniform int shaded; // the first ones, with shadows
 #ifdef SHADOWS
 out vec3 v_shine; // all light that no shadow takes away
+out float v_lift; // how far over it its shadow begins, in metres
 out vec2 v_sun; // how much of each light with shadows falls on it
 out float v_haze;
 #else
@@ -230,8 +236,8 @@ void main() {
 #ifdef CLEAR
     v_mark = normal.w;
 #endif
-    vec3 bent = position, own = normal.xyz, tone = color.rgb;
-    bend(bent, own, tone);
+    vec3 bent = position, own = normal.xyz, tone = color.rgb, over = vec3(0.0);
+    bend(bent, own, tone, over);
     vec3 world = placement.xyz + middle + turned(bent * size.xyz);
     vec3 n = turned(own * (min(size.x, min(size.y, size.z)) / size.xyz));
     vec3 base = mix(tone, DARK, (1.0 - color.a) * size.w);
@@ -283,6 +289,11 @@ void main() {
 #ifdef SHADOWS
     v_color.rgb = base;
     v_shine = shine;
+#ifdef THINGS
+    v_lift = 2.0 * max(dot(turned(over * size.xyz), n), 0.0);
+#else
+    v_lift = 0.0;
+#endif
     v_sun = sun;
     v_haze = haze;
 #else
@@ -330,6 +341,7 @@ vec3 near_light() {
 #ifdef SHADOWS
 uniform vec3 light_from[LIGHTS];
 in vec3 v_shine;
+in float v_lift;
 in vec2 v_sun;
 in float v_haze;
 uniform vec4 fog;
@@ -342,7 +354,7 @@ uniform sampler2DArrayShadow shadows;
 float comes(int light) {
     for (int i = light * RINGS; i < light * RINGS + RINGS; i++) {
         // A little off the surface, or it would shade itself.
-        vec3 at = (rings[i] * vec4(v_place + v_normal * pixels[i] * 1.5, 1.0)).xyz;
+        vec3 at = (rings[i] * vec4(v_place + v_normal * (pixels[i] * 1.5 + v_lift), 1.0)).xyz;
         if (max(max(abs(at.x), abs(at.y)), abs(at.z)) > 0.995) continue;
         at = at * 0.5 + 0.5;
         float wide = 0.75 / float(textureSize(shadows, 0).x);

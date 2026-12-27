@@ -307,6 +307,24 @@ me.set 'all', [me.cell((0, 1, 0)), me.cell((0, -1, 0))]";
 }
 
 #[test]
+fn what_is_built_at_the_surface_keeps_the_sea_out() {
+    let lines = "me.make 'ball', {name: 'ball', 'node.place': (0, -4, 0)}
+me.fill {box: (8, 0.5, 8), at: (0, -0.5, 0)}, 'crate'
+me.set 'all', [me.cell((0, -2, 0)), me.cell((6, -2, 0))]";
+    let changes = [("nodes/app.toml", "seed = 6", "seed = 7")];
+    let mut app = with(&changes, lines).unwrap();
+    app.step();
+    assert_eq!(go(&mut app), "");
+    assert_eq!(texts(&app, "all"), ["null", "water"]);
+    // It falls as in air.
+    (0..60).for_each(|_| drop(app.step()));
+    let tree = app.tree();
+    let ball = tree.find(root(&app), "ball").unwrap();
+    let high = tree.get(ball, "node.place").unwrap().three().unwrap()[1];
+    assert!(high < -7.5, "{high}");
+}
+
+#[test]
 fn a_refused_message_leaves_the_land_as_it_was() {
     let changes = [(
         "scripts/app.koto",

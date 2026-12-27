@@ -37,11 +37,16 @@ fn colour(tree: &Tree, id: Id, name: &str) -> Vec3 {
     Vec3::from(colour.map(|c| f32::from(c) / 255.0))
 }
 
-/// Where a node is, or nothing if it or one above it is not shown.
+/// Where a node is, or nothing if it or one above it is not shown, or is only for people elsewhere.
 pub(crate) fn seen(app: &App, world: &World, id: Id, between: f64) -> Option<Frame> {
     let mut frame: Option<Frame> = None;
     for id in std::iter::successors(Some(id), |id| world.tree.up(*id)) {
         if world.tree.get(id, "node.shown") == Some(&Value::Flag(false)) {
+            return None;
+        }
+        if let (Some(Value::Int(person)), Some(here)) = (world.tree.get(id, "node.for"), &app.here)
+            && !here.contains(person)
+        {
             return None;
         }
         let own = app.drawn(world, id, between);

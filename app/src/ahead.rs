@@ -15,16 +15,16 @@ use crate::{
     app::{App, STEPS_A_SECOND, from_engine, rate},
     host::World,
     input::Input,
+    smooth::JUMP,
     tree::{Change, Id},
     value::Value,
 };
 
 /// So many steps are run ahead at most. With a slower answer one waits for the host.
 const MOST: usize = 45;
-/// What is wrong by more than this, in metres, was not a small mistake, but put there.
-const JUMP: f64 = 3.0;
-/// How much of a mistake is still seen after a step.
-const FADES: f64 = 0.85;
+/// Loose things so near to someone, in metres, are run ahead too, and no more of them than this.
+const NEAR: f64 = 4.0;
+const LOOSE: usize = 8;
 
 /// What the people here did in one step.
 struct Step {
@@ -48,6 +48,9 @@ pub(crate) struct Ahead {
     done: Vec<Change>,
     /// The nodes that are run ahead.
     nodes: BTreeSet<Id>,
+    /// Bodies near them that they may push. Their scripts are not run.
+    loose: BTreeSet<Id>,
+    mistake: f64,
 }
 
 impl Ahead {
@@ -105,15 +108,13 @@ impl Ahead {
         self.steps.clear();
         self.done.clear();
         self.nodes.clear();
+        self.loose.clear();
         self.acts.clear();
     }
 
     /// Lets a step go by. Gives its number if the host should know where it ends.
     pub fn pass(&mut self, app: &mut App) -> Option<u32> {
-        app.nudges.retain(|_, off| {
-            *off *= FADES;
-            off.length() > 0.001
-        });
+        app.smooth.steps.clear();
         if self.steps.len() >= MOST {
             return None;
         }
@@ -134,8 +135,21 @@ impl Ahead {
         Some(self.last)
     }
 
+    /// How many steps the host has not answered.
+    pub fn waits(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// The largest one since this was last asked.
+    pub fn take_mistake(&mut self) -> f64 {
+        std::mem::take(&mut self.mistake)
+    }
+
     fn run(&mut self, app: &mut App, number: usize) {
-        let more = app.go_ahead(&self.nodes, &self.steps[number], number as u64 + 1);
+        let who = (&self.nodes, &self.loose);
+        let more = app.go_ahead(who, &self.steps[number], number as u64 + 1);
+        let world = app.world.clone();
+        app.smooth.stepped(&world.borrow(), &more);
         self.done.extend(more);
     }
 
@@ -147,16 +161,21 @@ impl Ahead {
         mine: &BTreeSet<i64>,
         apply: impl FnOnce(&mut App) -> Result<(), String>,
     ) -> Result<(), String> {
+        // As it would be drawn at the end of the last step.
+        app.smooth.part.set(1.0);
         let place = |app: &App, id: Id| {
             let world = app.world();
             let there = world.tree.has(id);
             there.then(|| DVec3::from(app.drawn(&world, id, 0.0).at))
         };
-        let seen: Vec<_> = self
-            .nodes
-            .iter()
-            .filter_map(|id| Some((*id, place(app, *id)?)))
-            .collect();
+        let seen = |app: &App, all: &mut dyn Iterator<Item = Id>| -> BTreeMap<Id, DVec3> {
+            all.filter_map(|id| Some((id, place(app, id)?))).collect()
+        };
+        let mut before = seen(app, &mut self.nodes.union(&self.loose).copied());
+        // It may be one of them from now on.
+        let old_loose = self.loose.clone();
+        let others = bodies_near(&app.world(), &self.nodes);
+        before.extend(seen(app, &mut others.difference(&old_loose).copied()));
         for change in std::mem::take(&mut self.done).into_iter().rev() {
             if let Change::Set { id, name, old, .. } = change {
                 app.world_mut().tree.set(id, &name, old);
@@ -167,10 +186,21 @@ impl Ahead {
         let heard = |s: &Step| number.wrapping_sub(s.number) < u32::MAX / 2;
         self.steps.retain(|s| !heard(s));
         let old = std::mem::take(&mut self.nodes);
-        self.nodes = wanted(&app.world(), mine);
+        let tuning = app.smooth.tuning;
+        self.nodes = if tuning.ahead {
+            wanted(&app.world(), mine)
+        } else {
+            BTreeSet::new()
+        };
+        self.loose = if tuning.loose {
+            bodies_near(&app.world(), &self.nodes)
+        } else {
+            BTreeSet::new()
+        };
+        app.smooth.steps.clear();
         if !self.is_on() {
             self.steps.clear();
-            app.nudges.clear();
+            app.smooth.nudges.clear();
             app.world_mut().tree.take_changes();
             return Ok(());
         }
@@ -179,18 +209,25 @@ impl Ahead {
             app.stand_still();
             app.world_mut().tree.take_changes();
         }
-        app.slides.retain(|id, _| {
+        app.smooth.trails.retain(|id, _| {
             let world = app.world.borrow();
-            !self.nodes.iter().any(|own| world.tree.below(*id, *own))
+            let mut own = self.nodes.union(&self.loose);
+            !own.any(|own| world.tree.below(*id, *own))
         });
         for number in 0..self.steps.len() {
             self.run(app, number);
         }
-        app.nudges.clear();
-        for (id, old) in seen {
-            let off = place(app, id).map(|now| old - now);
-            app.nudges
-                .extend(off.filter(|off| off.length() < JUMP).map(|off| (id, off)));
+        app.smooth.nudges.clear();
+        for (id, old) in before {
+            let Some(off) = place(app, id).map(|now| old - now) else {
+                continue;
+            };
+            if off.length() < JUMP {
+                if self.nodes.contains(&id) {
+                    self.mistake = self.mistake.max(off.length());
+                }
+                app.smooth.nudges.insert(id, off);
+            }
         }
         Ok(())
     }
@@ -211,10 +248,40 @@ fn wanted(world: &World, mine: &BTreeSet<i64>) -> BTreeSet<Id> {
         .collect()
 }
 
+/// Loose things that these may push now, such as a ball: the nearest ones, without a script.
+fn bodies_near(world: &World, nodes: &BTreeSet<Id>) -> BTreeSet<Id> {
+    let tree = &world.tree;
+    let at = |id: Id| DVec3::from(world.frame(id).at);
+    let people: Vec<DVec3> = nodes.iter().map(|id| at(*id)).collect();
+    if people.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut all: Vec<(f64, Id)> = tree
+        .with("body.kind")
+        .iter()
+        .filter(|id| tree.get(**id, "body.kind").and_then(Value::text) == Some("moving"))
+        .filter(|id| tree.get(**id, "input.person").is_none())
+        .filter(|id| tree.get(**id, "script.file").is_none())
+        .filter_map(|id| {
+            let here = at(*id);
+            let far = people.iter().map(|p| p.distance(here));
+            let far = far.fold(f64::INFINITY, f64::min);
+            (far < NEAR).then_some((far, *id))
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    all.into_iter().take(LOOSE).map(|(_, id)| id).collect()
+}
+
 impl App {
-    /// One step of these nodes alone. `after` is how many steps after the last packet. Gives what
+    /// One step of these nodes alone, and of loose bodies near them. `after` is how many steps after the last packet. Gives what
     /// has changed.
-    fn go_ahead(&mut self, nodes: &BTreeSet<Id>, step: &Step, after: u64) -> Vec<Change> {
+    fn go_ahead(
+        &mut self,
+        (nodes, loose): (&BTreeSet<Id>, &BTreeSet<Id>),
+        step: &Step,
+        after: u64,
+    ) -> Vec<Change> {
         let (first, lines, input) = {
             let world = &mut *self.world_mut();
             let input = std::mem::replace(&mut world.input, step.input.clone());
@@ -269,7 +336,7 @@ impl App {
         world.log.truncate(lines);
         let all = world.tree.take_changes().split_off(first);
         // Others are where the host has them. That is told to the bodies in the next step.
-        let own = |id: Id| nodes.iter().any(|n| world.tree.below(id, *n));
+        let own = |id: Id| nodes.union(loose).any(|n| world.tree.below(id, *n));
         let (own, others): (Vec<_>, Vec<_>) = all
             .into_iter()
             .partition(|change| matches!(change, Change::Set { id, .. } if own(*id)));

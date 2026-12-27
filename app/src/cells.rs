@@ -985,10 +985,10 @@ impl World {
         }
         let voxel = voxel(at)?;
         let dug = self.fields.get(&id).map(|f| f.state.grid.get(voxel, 0));
-        let found = self.land(id, |lay, _| {
+        let found = self.land(id, |lay, own| {
             let ground = lay.natural(voxel).filter(|_| dug != Some(Some(AIR)));
             ground.and_then(crate::land::name).or_else(|| {
-                let wet = lay.water(at.into()).is_some_and(|top| at[1] < top);
+                let wet = lay.water(at.into(), own).is_some_and(|top| at[1] < top);
                 wet.then_some("water")
             })
         });

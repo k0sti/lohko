@@ -16,6 +16,7 @@ use crate::{
     acts::is_flat,
     package::{APP, KIT, id_of, uses_of},
     place::Frame,
+    smooth::Tuning,
     style::later,
 };
 
@@ -164,6 +165,27 @@ impl WebApp {
 
     pub fn between(&self, part: f64) -> f64 {
         self.0.between(part)
+    }
+
+    /// How a guest gets on, as JSON, or nothing for a world of one's own. See `Measures`.
+    pub fn measures(&mut self) -> Option<String> {
+        let all = self.0.measures()?;
+        let all = json!({
+            "answer": all.answer, "mistake": all.mistake, "buffer": all.buffer, "uneven": all.uneven,
+            "host": all.host, "packets": all.packets, "bytes": all.bytes,
+        });
+        Some(all.to_string())
+    }
+
+    /// Turns parts of the smoothing on and off. A `buffer` below 0 follows the connection.
+    pub fn tune(&mut self, between: bool, ahead: bool, loose: bool, buffer: f64) {
+        let buffer = Some(buffer).filter(|b| *b >= 0.0);
+        self.0.tune(Tuning {
+            between,
+            ahead,
+            loose,
+            buffer,
+        });
     }
 
     /// For tests. People come when they sit down.

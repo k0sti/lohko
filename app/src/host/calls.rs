@@ -370,6 +370,7 @@ pub(super) fn sound(world: &Shared) -> KMap {
         let file = text(ctx.args(), 0, "the path of a sound")?;
         let at = place_of(ctx.args().get(1))?;
         let mut world = shared.borrow_mut();
+        let at = world.ground().map_or(at, |g| g.put(at));
         let shot = louder(world.shot(None, file, at)?, Options::read(ctx.args(), 2)?)?;
         fire(&mut world, shot)?;
         Ok(KValue::Null)

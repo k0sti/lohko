@@ -90,7 +90,7 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   wide with the sea at height 0. `terrain.at` is the place of it at the node, and the other
   settings are those of the demo. The same five calls change it. Its cells keep only what was
   changed, so a save and what guests get stay small, and each machine makes the same land from the
-  seed. Things fall and roll on it, float in the sea, and `space.ray` meets it. `app/src/land.rs`
+  seed. Things fall and roll on it, float in the sea, which what is built at its surface keeps out, and `space.ray` meets it. `app/src/land.rs`
   makes it, as far as someone sees it or something moves there.
 - A node with `body` stands, moves by the laws of physics or is driven, and `joint` hangs it on
   another: hinge, slider, ball, fixed or spring, with limits and motors. Its form comes from
@@ -141,7 +141,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   has changed, 20 times a second. A guest sends only what its people press. `node.for` keeps a node
   from all but one person, and `node.near` from those farther away than that. With `input.ahead` on the node of
   a person, their own machine runs its script ahead of the host, so that they move at once
-  (`app/src/ahead.rs`). Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
+  (`app/src/ahead.rs`), and so do loose bodies near them, such as a ball. `app/src/smooth.rs` draws all
+  that moves between its steps, and what others do as much later as the connection is uneven. F3 on a page
+  shows how fast it is drawn and how the network goes, with switches for each of these (`web/meter.js`). Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
   carries the bytes over WebSockets, and `Session` is an app alone, as host or as guest.
 - Nodes in `screen/*.toml` are the 2D tree: boxes, texts, pictures, live models, bars, buttons,
   fields and lists. `app/src/flat.rs` says where everything is, `app/src/screen.rs` has the focus
@@ -151,6 +153,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   A box with `box.face` has depth: `glass`, `raised` or `sunk`. `render/src/panel.rs` draws those from
   a copy of what is behind them. `picture.icon` is a sign made of lines, and `outline.size` a thin box
   around a node of the world, over all else (`app/src/outlines.rs`).
+- `node.world = true` makes a node a world of its own: scripts at and below it take it for the root, and
+  places count from it. So a whole app can be a part of a larger one.
 - A node with `camera` is what someone sees the world through, `input.person` or `camera.of` says
   who. People at one screen share it, or `camera.part` puts a view anywhere on it, also over one for all. `camera.fine` and `camera.voxels` say up to how many metres
   blocks have all details and voxels. `app/src/cameras.rs` picks them, and `space.ray` and

@@ -29,8 +29,13 @@ pub(crate) fn turn([x, y, z]: Three) -> [Three; 3] {
 impl Frame {
     /// The node in the frame of its parent.
     pub(crate) fn own(tree: &Tree, id: Id) -> Self {
-        let three = |name| tree.get(id, name).and_then(Value::three);
-        let scale = tree.get(id, "node.scale").and_then(Value::number);
+        Self::with(|name| tree.get(id, name))
+    }
+
+    /// The same from properties that come from anywhere.
+    pub(crate) fn with<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Self {
+        let three = |name| get(name).and_then(Value::three);
+        let scale = get("node.scale").and_then(Value::number);
         Self {
             at: three("node.place").unwrap_or_default(),
             turn: turn(three("node.turn").unwrap_or_default()),

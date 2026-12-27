@@ -199,6 +199,17 @@ impl App {
             };
             let to = std::iter::successors(Some(id), |id| world.tree.up(*id)).find(knows);
             if let Some(to) = to {
+                // Where someone points is told as whoever hears of it counts places.
+                if let Some(ground) = world.world_of(to).map(|id| world.frame(id)) {
+                    for (name, value) in &mut with {
+                        let Some(old) = value.three() else { continue };
+                        match *name {
+                            "start" => *value = ground.seen(old).into(),
+                            "along" => *value = ground.way_seen(old).into(),
+                            _ => {}
+                        }
+                    }
+                }
                 let mut message = from_engine(to, &what, []);
                 message.with = with.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
                 world.queue.push_back(message);

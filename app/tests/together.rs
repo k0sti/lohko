@@ -1711,6 +1711,154 @@ fn what_runs_ahead_does_nothing_else() {
     assert!(trail.contains(&ball(&world.guest)));
 }
 
+/// Where a guest sees something, as often as given in each step, and how far it goes each time.
+fn seen(world: &mut Slow, name: &str, steps: usize, often: usize) -> Vec<[f64; 3]> {
+    let mut all = Vec::new();
+    for _ in 0..steps {
+        world.steps(1);
+        for n in 1..=often {
+            let between = world.guest.between(n as f64 / often as f64);
+            let app = world.guest.app().unwrap();
+            let tree = app.tree();
+            let id = tree.find(tree.root().unwrap(), name).unwrap();
+            let things = app.things(between, 0.0);
+            let at = things.iter().find(|t| t.of == id).unwrap().pose.w_axis;
+            all.push([at.x, at.y, at.z].map(f64::from));
+        }
+    }
+    all
+}
+
+fn went(all: &[[f64; 3]]) -> Vec<f64> {
+    let far = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+    all.windows(2).map(|w| far(w[0], w[1])).collect()
+}
+
+/// Something goes evenly at the host: 3 metres a second.
+fn cart(texts: &mut std::collections::BTreeMap<String, String>) {
+    texts.get_mut("scripts/app.koto").unwrap().push_str(
+        "\n\nexport on_cart = |me, msg| me.make 'cart', {name: 'cart', 'node.place': (0, 3, 0)}\n",
+    );
+    texts.insert(
+        "nodes/cart.toml".into(),
+        "[script]\nfile = \"scripts/cart.koto\"\nstep = 60\n\n[model]\nname = \"ball\"\nmaterial = \"stone\"\n".into(),
+    );
+    texts.insert(
+        "scripts/cart.koto".into(),
+        "export on_step = |me, msg|\n  p = me.get 'node.place'\n  me.set 'node.place', (p[0] + 0.05, p[1], p[2])\n".into(),
+    );
+}
+
+#[test]
+fn others_move_evenly_though_packets_do_not_come_so() {
+    for (slow, shakes) in [(3, 0), (6, 3), (6, 8)] {
+        let mut world = Slow::with("plaza", true, (slow, shakes), &cart);
+        let app = world.host.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, "cart", []);
+        // Until it is known how unevenly they come.
+        world.steps(240);
+        let went = went(&seen(&mut world, "cart", 240, 3));
+        let least = went.iter().copied().fold(9.0, f64::min) * 3.0;
+        let most = went.iter().copied().fold(0.0, f64::max) * 3.0;
+        let measures = world.guest.measures().unwrap();
+        println!("{slow} {shakes}: {least:.3} to {most:.3} m a step, {measures:?}");
+        assert!(
+            least > 0.04 && most < 0.06,
+            "{slow} {shakes}: {least} to {most}"
+        );
+    }
+}
+
+#[test]
+fn a_world_of_ones_own_is_drawn_between_its_steps() {
+    let (app, kits) = open_files(&folder("plaza")).unwrap();
+    let mut app = app;
+    cart(&mut app.texts);
+    let own = App::start(Package::load(app, kits).unwrap(), 7).unwrap();
+    let mut session = Session::alone(own);
+    session.sit("keys", "Keyboard");
+    let app = session.app_mut().unwrap();
+    let root = app.tree().root().unwrap();
+    app.post(root, "cart", []);
+    (0..10).for_each(|_| _ = session.step());
+    let at = |part: f64| {
+        let between = session.between(part);
+        let app = session.app().unwrap();
+        let id = app.tree().find(root, "cart").unwrap();
+        let things = app.things(between, 0.0);
+        things.iter().find(|t| t.of == id).unwrap().pose.w_axis.x
+    };
+    assert!((at(1.0) - at(0.0) - 0.05).abs() < 1e-5);
+    assert!((at(0.5) - at(0.0) - 0.025).abs() < 1e-5);
+}
+
+/// Someone walks into a ball. It rolls away on their own screen at once, and there is where the
+/// host will have it.
+#[test]
+fn a_ball_is_pushed_at_once() {
+    let edit = |texts: &mut std::collections::BTreeMap<String, String>| {
+        *texts.get_mut("scripts/walker.koto").unwrap() = BODY.into();
+        texts.get_mut("nodes/walker.toml").unwrap().push_str(
+            "\n[body]\nkind = \"moving\"\nmass = 60\nfriction = 0\n\n[shape]\nform = \"capsule\"\nsize = [0.6, 1.8]\n",
+        );
+        texts.get_mut("scripts/app.koto").unwrap().push_str(
+            "\n\nexport on_kit = |me, msg|\n  me.make 'football', {name: 'football', 'node.place': (-1, 0.8, 1)}\n  me.fill {box: (14, 2, 1), at: (0, 0.5, -1)}, 'floor'\n  me.fill {box: (14, 2, 1), at: (0, 0.5, 3)}, 'floor'\n  me.fill {box: (1, 2, 5), at: (6, 0.5, 1)}, 'floor'\n",
+        );
+        texts.insert("nodes/football.toml".into(), "[model]\nname = \"ball\"\nmaterial = \"stone\"\n\n[body]\nkind = \"moving\"\nmass = 0.5\nbounce = 0.6\nfriction = 0.6\ndrag = 0.5\nturn_drag = 0.8\n\n[shape]\nform = \"ball\"\nsize = 0.25\n".into());
+    };
+    for loose in [false, true] {
+        let mut world = Slow::with("plaza", true, (6, 3), &edit);
+        let app = world.host.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, "kit", []);
+        world.guest.tune(lohko_app::Tuning {
+            loose,
+            ..world.guest.tuning()
+        });
+        world.steps(120);
+        world.guest.feel(1, "KeyD", 1.0);
+        let (mut walker, mut ball) = (Vec::new(), Vec::new());
+        let mut worst: f64 = 0.0;
+        for _ in 0..40 {
+            walker.extend(seen(&mut world, "walker1", 1, 1));
+            let app = world.guest.app().unwrap();
+            let id = app
+                .tree()
+                .find(app.tree().root().unwrap(), "football")
+                .unwrap();
+            let things = app.things(0.0, 0.0);
+            let at = things.iter().find(|t| t.of == id).unwrap().pose.w_axis;
+            ball.push([at.x, at.y, at.z].map(f64::from));
+            let (w, b) = (walker.last().unwrap(), ball.last().unwrap());
+            let gap = ((w[0] - b[0]).powi(2) + (w[2] - b[2]).powi(2)).sqrt();
+            worst = worst.max(0.55 - gap);
+        }
+        // How unevenly the walker goes at full speed.
+        let steps = went(&walker);
+        let shakes = steps[12..]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f64::max);
+        println!(
+            "loose {loose}: {worst:.3} m into the ball, the walker shakes by {shakes:.3} m a step, ball {:?} {:?}",
+            ball[0],
+            ball.last().unwrap()
+        );
+        if loose {
+            assert!(worst < 0.1, "{worst}");
+            assert!(shakes < 0.03, "{shakes}");
+            world.guest.feel(1, "KeyD", 0.0);
+            world.steps(400);
+            assert!(
+                world.far("football") < 0.01,
+                "{:?}",
+                world.places("football")
+            );
+        }
+    }
+}
+
 /// How well a game from elsewhere runs ahead, and what that costs: `LOHKO_GAME` is its folder.
 /// Its people must have `input.ahead`.
 #[test]
