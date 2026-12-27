@@ -188,7 +188,7 @@ impl State {
     }
 
     /// The number of a cell as rules see it.
-    fn seen(&self, blocks: &Blocks, at: Corner, level: u8) -> u16 {
+    pub fn seen(&self, blocks: &Blocks, at: Corner, level: u8) -> u16 {
         // What is too far away is neither empty nor anything else.
         if at.iter().any(|v| !(-FAR..FAR).contains(v)) {
             return MIXED;

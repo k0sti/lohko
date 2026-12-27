@@ -62,6 +62,15 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   hash of 16 digits, `blocks.hash id, states`, and a rule can ask for its beginning:
   `{ hash = "????????6" }` is all that is 16 voxels wide. `catalogue/` keeps the list, and
   `app/tests/apps/masonry` shows it.
+- Blocks with `round`, 0 to 1, are smooth ground: where nothing is around them, their corners go
+  towards what is there, for eyes, bodies and rays alike. Beside any other block they stay straight.
+  `app/src/bends.rs` works out the corners. A state with another `round` keeps what people build
+  square: `look = [{ when = { laid = true }, round = 0 }]`.
+- A block with `pillar = true` is a round trunk that stands in its cell, for eyes, bodies and rays,
+  and `ends` is the material of its two ends, with rings as those of a tree. A material with
+  `clear`, 0 to 1, lets one see through its blocks and voxels, tinted by its colour: glass, ice and
+  water. `waves = true` makes its surface move and shine as water does. What is clear comes last in
+  a picture, the farthest first, and throws no shadow.
 - Near the eye, blocks have details of 0.8 cm. Each `pattern` of a material has a rule that
   repeats itself in smaller and smaller cells, and `data/details.toml` can have others, which
   `detail` names in a material or a block. `models/src/detail.rs` makes them. Models are as before.
@@ -86,21 +95,30 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - With `sky.form` air, the colours of the sky, the haze and the light follow the height of the
   sun, from blue at noon to red in the evening and stars at night. A node with `light.form` moon
   shines at night, and shows the side that the sun lights. `sky.clouds`, `sky.wind`, `sky.rain`
-  and `sky.thunder` make the weather, `sky.volume` its loudness. `render/src/air.rs` draws the sky
+  and `sky.thunder` make the weather, `sky.volume` its loudness. `sky.aurora` gives northern lights
+  from dusk on. `render/src/air.rs` draws the sky
   and the rain, which roofs of blocks and things keep off. `render/src/clouds.rs` grows clouds as
   octrees: six forms that change slowly, a part of one in each picture, and drift with the wind.
+  They are smooth, one sees through them a little, and below them the light of the sun is weaker.
   `app/src/weather.rs` says when lightning strikes, which is the same for everyone, and makes the
   sounds. Thunder comes as late as its sound needs.
 - With `light.form` lamp a node lights what is near it on all sides, and with cone only the way that
   it looks, `light.cone` degrees wide. Nothing is left of it after `light.reach` metres. Lamps light
   the ground and plants too, throw no shadows and shine through walls. In each picture the 16
   nearest count. An app with lamps but neither a sun nor a sky keeps its clear day.
-- `app/src/input.rs` has the devices: keys, gamepads and touch as the host gives them, and
+- `app/src/input.rs` has the devices: keys, gamepads, a mouse and touch as the host gives them, and
   virtual gamepads that scripts press, which nothing can tell from real ones. `input/actions.toml`
   makes named actions of them, for the nodes with that `input.person`. `[links]` in a node puts
   an action straight into a property, and `[bind]` a sum of other properties. With `ship.charge`
   a sum reads `charge` of the node that the property `ship` holds. A sum is worked out only when
   something that it reads has changed.
+- One machine has one mouse, of the person at the keys unless `input.give` gives it to another. With
+  `input.mouse = "held"` at that person it has no pointer, and `input.mouse person` tells scripts how
+  far it has gone. With `input.split = true` the keyboard is two gamepads, and the right half
+  brings one more person, as a real one would. `HALVES` in `app/src/input.rs` has their keys.
+- `machine` in scripts is the computer that a person sits at: what it keeps for an app, its screen, its
+  clipboard, and going to other worlds. `Session::orders` gives the shells what is to be done, and
+  `Session::tell_here` answers. Only `keep`, `louder` and `recall` work without a person pressing something.
 - `sound/` reads Ogg Vorbis and WAV files and mixes them for two ears: from the side, from
   behind, with distance, by speed and through groups with filters. It is the same code natively
   and in a page. `app/src/sounds.rs` knows which nodes sound, and tells in the same step
@@ -108,7 +126,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - With `shared = true` in `app.toml`, people on other machines can come in. `app/src/together.rs`
   has both sides: the host runs the app, and a guest gets the files, the whole tree, and then what
   has changed, 20 times a second. A guest sends only what its people press. `node.for` keeps a node
-  from all but one person. Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
+  from all but one person, and `node.near` from those farther away than that. With `input.ahead` on the node of
+  a person, their own machine runs its script ahead of the host, so that they move at once
+  (`app/src/ahead.rs`). Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
   carries the bytes over WebSockets, and `Session` is an app alone, as host or as guest.
 - Nodes in `screen/*.toml` are the 2D tree: boxes, texts, pictures, live models, bars, buttons,
   fields and lists. `app/src/flat.rs` says where everything is, `app/src/screen.rs` has the focus
@@ -116,7 +136,7 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   people do. `screen/style.json` changes the colours, and names the app's own
   fonts (`"fonts": {"text": "letters.ttf"}`), which `text.font` picks. An app without models is only this.
 - A node with `camera` is what someone sees the world through, `input.person` or `camera.of` says
-  who. People at one screen share it. `camera.fine` and `camera.voxels` say up to how many metres
+  who. People at one screen share it, or `camera.part` puts a view anywhere on it, also over one for all. `camera.fine` and `camera.voxels` say up to how many metres
   blocks have all details and voxels. `app/src/cameras.rs` picks them, and `space.ray` and
   `space.near` in `app/src/space.rs` tell scripts what is in the way and what is around.
 - `app/src/cars.rs` drives cars on four tyres, for apps that ask for the module `cars`. The engine,
@@ -125,12 +145,15 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - `App::things` lists every stiff piece of the models with its place, and `Picture` draws
   them with `render/`.
 - `vendor/koto_runtime` is Koto's runtime with limits that scripts can't get around. Its `PROVENANCE.md` lists
-  the changes.
+  the changes. `vendor/koto_bytecode` is its compiler, with one fault mended.
 
 `just open app/tests/apps/plaza --host 0.0.0.0:7777` opens a shared app and writes an invitation.
 `just play --join INVITATION` goes there, and so does the page. `just play FOLDER --host ADDRESS`
 is a host that plays along. `app.html#visit=INVITATION`, with the invitation written as
 `encodeURIComponent` gives it, is a page for that one world: it asks for a name and fills the window.
+
+`web/rooms.ts` is a server for the internet: whoever has an account reserves places in a room there and
+shares its link. [How to check and run it](web/rooms-check.md).
 
 `just play app/tests/apps/yard` opens an app in a window, with keys, gamepads and sound.
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
@@ -203,7 +226,7 @@ and puts them on lohko.app.
 
 An app brings its own tests in `tests/*.koto`, and `just open FOLDER --test` plays them. Real apps
 and the kits that they share are in the space ATOM, in `Apps/`: home ship is one of them, and it
-has the rules of the game in `lohko-apps` without its Rust. Drift is another, with cars. `just test-apps` plays the tests of all
+has the rules of the game that was first written in Rust. Drift is another, with cars. `just test-apps` plays the tests of all
 of them, and checks that the engine has no id of theirs in it.
 
 ## Space
@@ -295,7 +318,7 @@ Plug one in at any time; it works along with the keys while the window has focus
 gives its standard mapping. The native app reads them from `/dev/input` (`pads/src/gamepads.rs`),
 so only on Linux.
 
-The marble race and the home ship in Rust are in a repository of their own, `lohko-apps`.
+The marble race and the home ship in Rust are kept in the repository `lohko-games`, under the tag `lohko-apps`.
 
 ## Debug panel
 
@@ -565,5 +588,5 @@ terrain has measured 80% slower then.
 
 Lohko is under the MIT licence or the Apache License 2.0, whichever you choose: see `LICENSE-MIT` and
 `LICENSE-APACHE`. So are the copies from Holodeck in `vendor/`. What others made keeps its own: the
-runtime of Koto in `vendor/koto_runtime` is MIT, and the fonts in `web/site/app/screen/fonts` are under
+runtime and compiler of Koto in `vendor/` are MIT, and the fonts in `web/site/app/screen/fonts` are under
 the Open Font License, with its texts beside them.

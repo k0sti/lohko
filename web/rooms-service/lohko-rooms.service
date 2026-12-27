@@ -1,0 +1,43 @@
+[Unit]
+Description=Lohko rooms pilot on Studio
+After=network.target
+
+[Service]
+Type=exec
+User=lohko-rooms
+Group=lohko-rooms
+WorkingDirectory=/srv/lohko
+ExecStart=/run/current-system/sw/bin/bun web/rooms.ts /etc/lohko/rooms.json
+KillMode=control-group
+TimeoutStopSec=15s
+Restart=no
+OOMPolicy=kill
+
+# One cgroup for the gateway and every game process.
+CPUQuota=50%
+CPUWeight=10
+IOWeight=10
+MemoryHigh=384M
+MemoryMax=512M
+MemorySwapMax=0
+TasksMax=128
+
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadOnlyPaths=-/dev/shm
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,size=64M,mode=1777,nr_inodes=4096
+Environment=HOME=/tmp TMPDIR=/tmp XDG_CACHE_HOME=/tmp/cache
+LimitCORE=0
+StandardOutput=null
+StandardError=null

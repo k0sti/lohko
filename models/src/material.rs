@@ -43,6 +43,10 @@ pub struct Material {
     pub spread: f32,
     /// It is dark without power.
     pub glows: bool,
+    /// How much one sees through it: 0 is nothing. What is behind takes on its colour.
+    pub clear: f32,
+    /// Its surface moves as water does.
+    pub waves: bool,
     /// Kilograms in a cubic metre.
     pub weight: f32,
     /// How much it holds what slides on it: 0 is ice, 1 is rubber.
@@ -56,9 +60,23 @@ impl Default for Material {
             pattern: Pattern::default(),
             spread: 0.0,
             glows: false,
+            clear: 0.0,
+            waves: false,
             weight: 1000.0,
             grip: 0.6,
         }
+    }
+}
+
+impl Material {
+    /// What the last number of a normal says: 0 for what is solid, and else how clear it is, less
+    /// than 0 if it has waves.
+    pub(crate) fn mark(&self) -> i8 {
+        if self.clear <= 0.0 {
+            return 0;
+        }
+        let clear = 1 + (self.clear.min(1.0) * 126.0) as i8;
+        if self.waves { -clear } else { clear }
     }
 }
 
@@ -105,6 +123,13 @@ impl Materials {
 
     pub fn get(&self, m: Mat) -> &Material {
         &self.all[usize::from(m.0)]
+    }
+
+    /// What the last number of a normal says of the material of a shade.
+    pub(crate) fn mark(&self, colour: [u8; 3]) -> i8 {
+        let own = self.all.iter().zip(self.shades.chunks(SHADES));
+        let mut own = own.filter(|(m, shades)| m.clear > 0.0 && shades.contains(&colour));
+        own.next().map_or(0, |(m, _)| m.mark())
     }
 
     /// Its four shades. The alpha is 0 where it glows.

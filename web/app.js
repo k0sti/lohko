@@ -18,7 +18,7 @@ let bring;
 const brought = given && new Promise((done) => { bring = done; });
 const LINES = 200;
 // A page that is only for one world, whose link holds an invitation. It shows no more than that.
-const visit = new URLSearchParams(location.hash.slice(1)).get("visit");
+const visit = globalThis.lohkoRoom?.visit ?? new URLSearchParams(location.hash.slice(1)).get("visit");
 // A page of one app at an address of its own: see page.js.
 const single = document.documentElement.classList.contains("page");
 let app, picture, actions = [], timer = 0;
@@ -392,7 +392,7 @@ async function opened() {
   asks();
   picture?.clear();
   Object.assign(look, START);
-  if (!line) keys = app.sit("keys", "Keyboard");
+  if (!line) { keys = app.sit("keys", "Keyboard"); mouse = app.sit("mouse", "Mouse"); }
   glass = $("stick").hidden ? 0 : app.sit("touch", "Touch screen");
   pads.clear();
   asking ||= requestAnimationFrame(ask);
@@ -403,7 +403,7 @@ async function opened() {
 // The way to the host of a shared app. It is made anew whenever it breaks.
 const SILENCE = 15000;
 let line, watch = 0;
-function join(link, name) {
+export function join(link, name) {
   const [address, code] = link.trim().split(/#(.*)/s);
   leave();
   stop();
@@ -414,6 +414,7 @@ function join(link, name) {
   if (!key) sessionStorage.setItem("key", key = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join(""));
   app = WebApp.guest(code, name.trim().slice(0, 30), key);
   keys = app.sit("keys", "Keyboard");
+  mouse = app.sit("mouse", "Mouse");
   line = { address };
   call();
 }
@@ -435,7 +436,8 @@ function call() {
       leave();
       stop();
       $("running").hidden = true;
-      return faults(error.message);
+      if (!globalThis.lohkoRoom?.refused(error.message)) faults(error.message);
+      return;
     }
     if (!was && app.ready()) {
       $("line").textContent = visit ? "" : "You are in the world of someone else.";
@@ -458,13 +460,14 @@ function call() {
     deaf();
     $("line").textContent = "The connection is gone. Trying again…";
     own.again = setTimeout(call, 1000);
+    globalThis.lohkoRoom?.lost();
   };
 }
 /** Sends what people here have done. */
 function talk() {
   if (line?.socket.readyState === WebSocket.OPEN) for (const bytes of app.say()) line.socket.send(bytes);
 }
-function leave() {
+export function leave() {
   const old = line;
   line = undefined;
   clearTimeout(watch);
@@ -548,7 +551,7 @@ function press(action, down) {
 }
 
 // What people hold goes to the engine as it is, and the engine makes actions of it.
-let keys = 0, glass = 0;
+let keys = 0, glass = 0, mouse = 0;
 const held = new Set(), pads = new Map();
 function feel(device, control, far) {
   if (!app || !device) return;
@@ -569,6 +572,7 @@ for (const [event, down] of [["keydown", true], ["keyup", false]]) {
       e.preventDefault();
       action.element?.classList.toggle("held", down);
     }
+    if (down && app?.is_button(e.code)) e.preventDefault();
     feel(keys, e.code, +down);
   });
 }
@@ -576,6 +580,7 @@ addEventListener("blur", () => {
   actions.forEach((action) => press(action, false));
   for (const code of held) feel(keys, code, 0);
   held.clear();
+  letGo();
   document.querySelectorAll(".held").forEach((e) => e.classList.remove("held"));
 });
 
@@ -653,10 +658,53 @@ function run() {
   }
   if (app.wants_save()) saving?.();
   errands();
+  if (!obey()) return;
   rumble();
   listen();
   show(changed);
   if (app.awake()) timer = setTimeout(run, Math.max(0, next - performance.now()));
+}
+
+// A server with rooms, if the page has one: <meta name="lohko-rooms" content="https://play.example.org">.
+// An app here can ask for a room there, and goes to rooms of no other server.
+const ROOMS = document.querySelector('meta[name="lohko-rooms"]')?.content;
+/** Shows a page of that server beside this one, as only that one knows who the person is. */
+function toRooms(person, address) {
+  const page = window.open(address, "_blank");
+  if (page) page.opener = null;
+  else app.tell_failed(person, `Open this in your browser: ${address}`);
+}
+// What scripts want of this computer. Another page around this one can end the app by `lohko-quit`.
+const place = () => `lohko:kept:${JSON.parse(app.about()).id}`;
+function here(person) {
+  let kept = "";
+  // Some frames have no store of their own.
+  try { kept = localStorage.getItem(place()) ?? ""; } catch {}
+  app.tell_here(person, kept, !!document.fullscreenElement, document.fullscreenEnabled, !!ROOMS && !line, globalThis.lohkoRoom?.invitation ?? "");
+}
+/** False if this app is no longer here. */
+function obey() {
+  for (const [person, what, { List: [first, second] = [] }] of JSON.parse(app.orders())) {
+    if (what === "recall") here(person);
+    else if (what === "keep") try { localStorage.setItem(place(), JSON.stringify(first)); } catch {}
+    else if (what === "copy") navigator.clipboard?.writeText(first?.Text ?? "").catch(() => {});
+    else if (what === "full") {
+      const done = first?.Flag ? document.documentElement.requestFullscreen() : document.fullscreenElement && document.exitFullscreen();
+      const session = app;
+      Promise.resolve(done).catch(() => {}).then(() => { if (app === session) { here(person); wake(); } });
+    } else if (what === "quit") {
+      if (dispatchEvent(new Event("lohko-quit", { cancelable: true }))) location.reload();
+      return false;
+    } else if (what === "host") {
+      if (ROOMS && !line) toRooms(person, `${ROOMS}/?${new URLSearchParams({ game: JSON.parse(app.about()).id })}`);
+    } else if (what === "join" && ROOMS && first?.Text?.trim().startsWith(`${ROOMS}/play#`)) {
+      toRooms(person, first.Text.trim());
+    } else if (what === "join") {
+      if (/^wss?:\/\/[^/]+.*#./.test(first?.Text?.trim() ?? "")) { join(first.Text, second?.Text ?? ""); return false; }
+      app.tell_failed(person, "An invitation looks like ws://192.168.1.5:7777/#letters.");
+    }
+  }
+  return true;
 }
 
 // The picture. It is drawn again only when something in it has changed or moves.
@@ -679,6 +727,7 @@ function paint() {
   const canvas = $("picture");
   if (single && app && !picture && app.seen()) $("about").textContent = "This browser can't show the picture: it has no WebGL 2, or it is turned off.";
   if (!app || !picture) return;
+  grab();
   try {
     canvas.hidden = !app.seen();
     if (canvas.hidden) return;
@@ -708,28 +757,94 @@ let turning = false;
 function point(e, how) {
   if (!app || !e.isPrimary) return false;
   let own = app.point(e.offsetX, e.offsetY, how, e.pointerType !== "mouse");
+  // Only what the 2D tree doesn't want is a button of the mouse for the app.
+  if (how === 0 && !own && e.pointerType === "mouse") pressMouse(e.button);
   const { clientWidth: w, clientHeight: h } = $("picture");
   // A camera of the app is told where in the world that is.
   if (!own && picture) own = app.aim(picture, e.offsetX / w, e.offsetY / h, how);
   flat();
   return own;
 }
+
+// The mouse, for apps that name its buttons or hold it. While they do, it has no pointer. The
+// browser allows that only after a click, and Escape ends it, which the app hears as that key.
+const MOUSE = ["mouse-left", "mouse-middle", "mouse-right", "mouse-back", "mouse-forward"];
+const pressed = new Set();
+const locked = () => document.pointerLockElement === $("picture");
+function pressMouse(button) {
+  if (!MOUSE[button]) return;
+  pressed.add(button);
+  feel(mouse, MOUSE[button], 1);
+}
+function letGo() {
+  for (const button of pressed) feel(mouse, MOUSE[button], 0);
+  pressed.clear();
+}
+let freed = false, wanted = false, turned = 0;
+/** Holds the mouse or lets it go, as the app wants now. */
+function grab() {
+  const now = !!app?.grabs();
+  if (locked() && !now) { freed = true; document.exitPointerLock(); }
+  // It was held before, so the browser allows it without another click.
+  if (now && !wanted && freed) lock();
+  wanted = now;
+}
+function lock() {
+  $("picture").requestPointerLock()?.catch?.(() => {});
+}
+document.addEventListener("pointerlockchange", () => {
+  if (locked()) return;
+  letGo();
+  if (freed) return;
+  // The person did that.
+  if (app?.grabs() && document.hasFocus()) { feel(keys, "Escape", 1); feel(keys, "Escape", 0); }
+});
+document.addEventListener("mousemove", (e) => {
+  if (!locked()) return;
+  if (e.movementX) feel(mouse, "mouse-x", e.movementX);
+  if (e.movementY) feel(mouse, "mouse-y", -e.movementY);
+});
+document.addEventListener("mousedown", (e) => {
+  if (locked()) { e.preventDefault(); pressMouse(e.button); }
+});
+document.addEventListener("mouseup", (e) => {
+  if (!pressed.delete(e.button)) return;
+  feel(mouse, MOUSE[e.button], 0);
+});
+$("picture").addEventListener("contextmenu", (e) => { if (actions.some((a) => a.mouse) || app?.grabs()) e.preventDefault(); });
+
 $("picture").onpointerdown = (e) => {
+  if (locked()) return;
+  // This click only takes the mouse.
+  if (e.pointerType === "mouse" && app?.grabs()) { freed = false; $("picture").focus(); return lock(); }
   $("picture").setPointerCapture(e.pointerId);
+  if (e.button && e.pointerType === "mouse" && !app?.busy()) pressMouse(e.button);
   if (e.button === 0) turning = !point(e, 0);
 };
 $("picture").onpointermove = (e) => {
+  if (locked()) return;
   if (turning && e.buttons) turn(e.movementX * -0.008, e.movementY * 0.008);
   else point(e, 1);
 };
-$("picture").onpointerup = (e) => { if (e.button === 0) { point(e, 2); turning = false; } };
+$("picture").onpointerup = (e) => { if (locked()) return; if (e.button === 0) { point(e, 2); turning = false; } };
 $("picture").onpointercancel = (e) => { point(e, 2); app?.away(); draw(); };
 $("picture").onpointerleave = () => { app?.away(); draw(); };
 $("picture").addEventListener("wheel", (e) => {
   e.preventDefault();
   if (!app) return;
-  if (app.wheel(e.offsetX, e.offsetY, e.deltaMode ? e.deltaY * 40 : e.deltaY)) flat();
-  else turn(0, 0, Math.exp(Math.sign(e.deltaY) * 0.12));
+  const by = e.deltaMode ? e.deltaY * 40 : e.deltaY;
+  // A wheel turns far at once, and fingers on a pad a little many times.
+  const notch = () => {
+    turned = Math.sign(turned) === -Math.sign(by) ? by : turned + by;
+    if (Math.abs(turned) < 40) return;
+    const name = turned < 0 ? "mouse-wheel-up" : "mouse-wheel-down";
+    turned = 0;
+    feel(mouse, name, 1);
+    feel(mouse, name, 0);
+  };
+  if (locked()) return notch();
+  if (app.wheel(e.offsetX, e.offsetY, by)) flat();
+  else { notch(); turn(0, 0, Math.exp(Math.sign(e.deltaY) * 0.12)); }
 }, { passive: false });
 
 // The 2D tree. Text is written in a field of the browser that nobody sees, and the engine draws it.
@@ -800,7 +915,7 @@ writing.onkeydown = (e) => { flatKey(e); };
 $("picture").onkeydown = (e) => {
   if (flatKey(e)) return e.stopPropagation();
   const by = { ArrowLeft: [-0.1, 0], ArrowRight: [0.1, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1], "+": [0, 0, 0.9], "-": [0, 0, 1.1] }[e.key];
-  if (!by || actions.some((action) => action.keys.includes(e.code))) return;
+  if (!by || app?.is_button(e.code) || actions.some((action) => action.keys.includes(e.code))) return;
   e.preventDefault();
   e.stopPropagation();
   turn(...by);

@@ -78,6 +78,9 @@ pub(crate) fn space(world: &Shared, physics: &Rc<RefCell<Physics>>) -> KMap {
         if let Some(block) = hit.block {
             map.insert("block", block.as_str());
         }
+        if let Some(middle) = hit.middle {
+            map.insert("middle", host::to_koto(&shared, &middle.into()));
+        }
         Ok(map.into())
     });
 

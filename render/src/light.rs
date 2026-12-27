@@ -160,7 +160,14 @@ pub(crate) struct Lit {
     pub air: Option<Air>,
     /// The eye, counted as places in shaders.
     pub viewer: Vec3,
+    /// Where places in shaders count from, within a square that waves repeat in, and the time.
+    pub waves: [f32; 4],
+    /// How the first light sees the picture of the clouds before it, if there is one.
+    pub veil: Option<Mat4>,
 }
+
+/// Metres after which waves on water are the same again.
+pub(crate) const WAVES: f64 = 64.0;
 
 impl Lit {
     /// Without lamps yet. `seen` tells how to look at the shadows of a light, or gives nothing if
@@ -186,6 +193,8 @@ impl Lit {
             lamps: Lamps::default(),
             air: sky.air.clone(),
             viewer: Vec3::ZERO,
+            waves: [0.0; 4],
+            veil: None,
         };
         for (i, light) in lights.iter().enumerate() {
             let to = light.to.try_normalize().unwrap_or(Vec3::NEG_Y);

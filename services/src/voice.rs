@@ -430,8 +430,8 @@ mod tests {
             (key, (seconds.parse::<f64>().unwrap() * 60.0) as usize)
         });
         let (address, code) = read_link(link).unwrap();
-        let mut line = Line::to(address).unwrap();
-        let mut session = Session::guest(Guest::new(code, name, &secret()));
+        let mut line = Line::to(&address).unwrap();
+        let mut session = Session::guest(Guest::new(&code, name, &secret()));
         let device = session.sit("keys", "Keyboard").unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (hear, heard) = unbounded_channel();

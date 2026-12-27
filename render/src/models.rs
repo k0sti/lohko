@@ -1,9 +1,9 @@
 //! Models that are drawn many times: on chunks, such as plants, or anywhere, such as
 //! things that move.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashSet};
 
-use bytemuck::Zeroable;
+use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3, Vec4};
 use glow::HasContext;
 
@@ -11,6 +11,7 @@ use crate::{
     draw::{ChunkBuffers, Drawn, Program, vertex_array},
     light::{self, Ball, Lit},
     mesh::{Instance, Plant, Vertex},
+    still::{Run, Still},
 };
 
 /// All models, one after another. [`Plant::model`] is the place in `ranges`.
@@ -172,6 +173,51 @@ unsafe fn upload(
     }
 }
 
+/// Where the corners of a cube go, and with them all that is in it. By default they stay.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Bend {
+    /// 0 if nothing moves.
+    wide: f32,
+    corners: [[i8; 4]; 8],
+}
+
+impl Bend {
+    /// A cube `2^level` wide stands with the middle of its floor at the place of the model. Its
+    /// corners move by these shares of its width: along x first, then y, then z. With each is where
+    /// the surface looks there, for its light, or zero if every side looks its own way.
+    pub fn new(level: u8, corners: [(Vec3, Vec3); 8]) -> Self {
+        let all = corners.map(|(by, out)| {
+            let [x, y, z] = by.to_array().map(|v| (v * 127.0).round() as i8);
+            // Five steps along each axis are enough.
+            let steps = (out / out.abs().max_element().max(1e-6) * 2.0).round();
+            let code = steps.dot(Vec3::new(1.0, 5.0, 25.0)) as i8;
+            [x, y, z, code]
+        });
+        let wide = match all.iter().all(|c| c[..3] == [0; 3]) {
+            true => 0.0,
+            false => f32::from(level).exp2(),
+        };
+        Self { wide, corners: all }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.wide == 0.0
+    }
+
+    /// How far a corner goes, by the width.
+    pub fn corner(&self, i: usize) -> Vec3 {
+        let [x, y, z, _] = self.corners[i];
+        Vec3::from([x, y, z].map(f32::from)) / 127.0
+    }
+
+    /// How far the farthest corner goes.
+    fn reach(&self) -> f32 {
+        let far = (0..8).map(|i| self.corner(i).length());
+        far.fold(0.0, f32::max) * self.wide
+    }
+}
+
 /// A model anywhere, at any turn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Loose {
@@ -186,6 +232,18 @@ pub struct Loose {
     pub size: [f32; 3],
     /// 1 where what glows is dark: vertices with an alpha of 0.
     pub dark: f32,
+    pub bend: Bend,
+}
+
+impl Loose {
+    fn numbers(&self) -> Numbers {
+        let ([a, b, c], [x, y, z, w]) = (self.middle, self.turn);
+        let [u, v, t] = self.size;
+        Numbers {
+            all: [a, b, c, x, y, z, w, u, v, t, self.dark],
+            bend: self.bend,
+        }
+    }
 }
 
 /// Draws all things of a model at once.
@@ -193,6 +251,16 @@ pub(crate) struct Things {
     program: Program,
     /// Draws them as what throws shadows.
     casts: Program,
+    /// Draws what is clear of them.
+    clear: Program,
+    /// What is clear of each model, if anything is.
+    clears: Vec<Option<Clear>>,
+    /// Things with something clear: those that are seen, and those that stay, with their groups. And
+    /// the groups that are hidden.
+    clear_seen: Vec<Loose>,
+    clear_still: Vec<(usize, Loose)>,
+    hidden: HashSet<usize>,
+    clear_placed: glow::Buffer,
     array: glow::VertexArray,
     models: [glow::Buffer; 2],
     /// Those that are seen, and all as what throws shadows.
@@ -205,6 +273,18 @@ pub(crate) struct Things {
     models_in: Vec<Ball>,
     /// None around one of a model that isn't there.
     things_in: Vec<Option<Ball>>,
+    /// Those that stay, and all of them in the order of what is seen and of what throws shadows.
+    still: Still,
+    still_placed: [glow::Buffer; 2],
+}
+
+/// The triangles of a model that one sees through.
+#[derive(Clone, Copy)]
+struct Clear {
+    first: u32,
+    count: u32,
+    /// Its surface is water, which one also sees from below.
+    waves: bool,
 }
 
 /// Things for the graphics card, those of a model one after another.
@@ -214,8 +294,14 @@ struct Placed {
     counts: Vec<usize>,
 }
 
-/// Of a middle, a turn, a size and how dark it is.
-const NUMBERS: usize = 11;
+/// What the graphics card gets of a thing.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Numbers {
+    /// Of a middle, a turn, a size and how dark it is.
+    all: [f32; 11],
+    bend: Bend,
+}
 
 impl Placed {
     /// Those of a model come one after the other.
@@ -237,11 +323,9 @@ impl Placed {
         if sum == 0 {
             return;
         }
-        let mut numbers = vec![[0.0; NUMBERS]; sum];
+        let mut numbers = vec![Numbers::zeroed(); sum];
         for (model, thing) in things {
-            let ([a, b, c], [x, y, z, w]) = (thing.middle, thing.turn);
-            let [u, v, t] = thing.size;
-            numbers[next[model]] = [a, b, c, x, y, z, w, u, v, t, thing.dark];
+            numbers[next[model]] = thing.numbers();
             next[model] += 1;
         }
         // SAFETY: the slice outlives the call, which copies it.
@@ -258,10 +342,12 @@ impl Things {
         unsafe {
             let program = Program::new(gl, &format!("{header}#define THINGS\n#define SHADOWS\n"))?;
             let casts = Program::new(gl, &format!("{header}#define THINGS\n#define CASTS\n"))?;
+            let clear = "#define THINGS\n#define SHADOWS\n#define CLEAR\n";
+            let clear = Program::new(gl, &format!("{header}{clear}"))?;
             let (array, vertices) = vertex_array(gl)?;
             let indices = gl.create_buffer()?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
-            for i in 3..6 {
+            for i in 3..15 {
                 gl.enable_vertex_attrib_array(i);
                 gl.vertex_attrib_divisor(i, 1);
             }
@@ -276,8 +362,16 @@ impl Things {
                 placed: [placed()?, placed()?],
                 program,
                 casts,
+                clear,
+                clears: Vec::new(),
+                clear_seen: Vec::new(),
+                clear_still: Vec::new(),
+                hidden: HashSet::new(),
+                clear_placed: gl.create_buffer()?,
                 models_in: Vec::new(),
                 things_in: Vec::new(),
+                still: Still::default(),
+                still_placed: [gl.create_buffer()?, gl.create_buffer()?],
                 array,
                 models: [vertices, indices],
                 ranges: Vec::new(),
@@ -290,11 +384,15 @@ impl Things {
     pub unsafe fn upload(&mut self, gl: &glow::Context, library: Library) {
         (self.filled, self.room) = ([0; 2], [0; 2]);
         self.ranges.clear();
+        self.clears.clear();
         self.models_in.clear();
+        self.still = Still::default();
+        self.clear_still.clear();
         unsafe { self.grow(gl, &library) };
     }
 
-    /// Takes over what a library has more than the last one, which must have begun the same.
+    /// Takes over what a library has more than the last one, which must have begun the same. In
+    /// each model, what is clear comes last.
     pub unsafe fn grow(&mut self, gl: &glow::Context, library: &Library) {
         let all: [&[u8]; 2] = [
             bytemuck::cast_slice(&library.vertices),
@@ -323,7 +421,17 @@ impl Things {
         };
         let more = &library.ranges[self.ranges.len()..];
         self.models_in.extend(more.iter().map(of));
-        self.ranges.extend_from_slice(more);
+        for &(first, count) in more {
+            let own = &library.indices[first as usize..][..count as usize];
+            let mark = |i: &u32| library.vertices[*i as usize].normal[3];
+            let solid = own.partition_point(|i| mark(i) == 0) as u32;
+            self.ranges.push((first, solid));
+            self.clears.push((solid < count).then(|| Clear {
+                first: first + solid,
+                count: count - solid,
+                waves: mark(&own[solid as usize]) < 0,
+            }));
+        }
     }
 
     /// How far around all of them reach, from the place that they are around.
@@ -335,13 +443,9 @@ impl Things {
     pub unsafe fn place(&mut self, gl: &glow::Context, things: &[Loose]) {
         let ranges = self.ranges.len();
         self.things_in.clear();
-        self.things_in.extend(things.iter().map(|thing| {
-            let &(middle, reach) = self.models_in.get(thing.model)?;
-            let size = Vec3::from(thing.size);
-            let at = Vec3::from(thing.middle) + Quat::from_array(thing.turn) * (middle * size);
-            // What is finer may stand out a little.
-            (thing.casts < ranges).then_some((at, reach * size.abs().max_element() * 1.05))
-        }));
+        let models = &self.models_in;
+        self.things_in
+            .extend(things.iter().map(|t| ball_of(models, t)));
         let known = things.iter().zip(&self.things_in);
         let all = known.filter(|(_, ball)| ball.is_some());
         let all = all.map(|(t, _)| (t.casts, t));
@@ -364,7 +468,71 @@ impl Things {
             })
         });
         let seen: Vec<_> = seen.map(|(t, _)| (t.model, t)).collect();
+        let clears = &self.clears;
+        let own = seen.iter().filter(|(model, _)| clears[*model].is_some());
+        self.clear_seen = own.map(|(_, t)| **t).collect();
         unsafe { self.placed[0].fill(gl, ranges, seen.into_iter()) }
+    }
+
+    /// Others that are drawn from now on, until there are others again: groups of them, by where
+    /// each ends.
+    pub unsafe fn stay(&mut self, gl: &glow::Context, things: &[Loose], ends: &[usize]) {
+        let models = &self.models_in;
+        let (still, orders) = Still::new(things, ends, |t| ball_of(models, t));
+        self.hidden.clear();
+        self.clear_still.clear();
+        let mut group = 0;
+        for (i, thing) in things.iter().enumerate() {
+            while ends.get(group).is_some_and(|end| i >= *end) {
+                group += 1;
+            }
+            if self.clears.get(thing.model).is_some_and(Option::is_some) {
+                self.clear_still.push((group, *thing));
+            }
+        }
+        self.still = still;
+        for (buffer, order) in self.still_placed.iter().zip(orders) {
+            let numbers = order.iter().map(|i| things[*i as usize].numbers());
+            let numbers: Vec<_> = numbers.collect();
+            // SAFETY: the slice outlives the call, which copies it.
+            unsafe {
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(*buffer));
+                let bytes = bytemuck::cast_slice(&numbers);
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
+            }
+        }
+    }
+
+    /// Hides a group of those that stay, or shows it again.
+    pub unsafe fn show(&mut self, gl: &glow::Context, group: usize, shows: bool) {
+        if shows {
+            self.hidden.remove(&group);
+        } else {
+            self.hidden.insert(group);
+        }
+        for (order, buffer) in self.still_placed.iter().enumerate() {
+            let one = |(thing, at): (&Loose, [u32; 2])| {
+                // What has no size has no triangles to draw.
+                let size = if shows { thing.size } else { [0.0; 3] };
+                (at[order], Loose { size, ..*thing }.numbers())
+            };
+            let mut all: Vec<_> = self.still.group(group).map(one).collect();
+            all.sort_unstable_by_key(|(at, _)| *at);
+            // SAFETY: they are within what was uploaded there.
+            unsafe {
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(*buffer));
+                for own in all.chunk_by(|a, b| a.0 + 1 == b.0) {
+                    let numbers: Vec<_> = own.iter().map(|(_, n)| *n).collect();
+                    let at = own[0].0 as usize * size_of::<Numbers>();
+                    let bytes = bytemuck::cast_slice(&numbers);
+                    gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, at as i32, bytes);
+                }
+            }
+        }
+    }
+
+    pub fn still(&self) -> &Still {
+        &self.still
     }
 
     pub fn is_empty(&self) -> bool {
@@ -381,12 +549,148 @@ impl Things {
         around: Vec3,
         lit: &Lit,
     ) -> usize {
-        let (program, placed) = match space {
-            Some(_) => (&self.program, &self.placed[0]),
-            None => (&self.casts, &self.placed[1]),
+        let placed = &self.placed[usize::from(space.is_none())];
+        let mut next = 0;
+        let runs = placed.counts.iter().enumerate().map(|(model, &count)| {
+            next += count;
+            let first = next - count;
+            Run {
+                model,
+                first,
+                count,
+            }
+        });
+        // SAFETY: the instance ranges lie within the uploaded data.
+        unsafe { self.draw_runs(gl, matrix, space, around, lit, placed.instances, runs) }
+    }
+
+    /// The same of those that stay. `around` is their own place.
+    pub unsafe fn draw_still(
+        &self,
+        gl: &glow::Context,
+        matrix: Mat4,
+        space: Option<(f64, bool)>,
+        around: Vec3,
+        lit: &Lit,
+    ) -> usize {
+        let own = matrix * Mat4::from_translation(around);
+        let runs = match space {
+            Some(_) => self.still.seen(own),
+            None => self.still.casts(own),
         };
-        let stride = (NUMBERS * size_of::<f32>()) as i32;
-        let (mut first_thing, mut triangles) = (0, 0);
+        if runs.is_empty() {
+            return 0;
+        }
+        let from = self.still_placed[usize::from(space.is_none())];
+        // SAFETY: the runs are of what was uploaded there.
+        unsafe { self.draw_runs(gl, matrix, space, around, lit, from, runs.into_iter()) }
+    }
+
+    /// Is there any water?
+    pub fn has_waves(&self) -> bool {
+        let still = self.clear_still.iter().map(|(_, t)| t);
+        let waves = |t: &Loose| self.clears[t.model].is_some_and(|c| c.waves);
+        self.clear_seen.iter().chain(still).any(waves)
+    }
+
+    /// Draws what is clear over all else, the farthest first. `around` has the places of the things,
+    /// and of those that stay if these are shown.
+    pub unsafe fn draw_clear(
+        &self,
+        gl: &glow::Context,
+        matrix: Mat4,
+        space: (f64, bool),
+        (things, still): (Vec3, Option<Vec3>),
+        lit: &Lit,
+    ) -> usize {
+        let planes = crate::draw::side_planes(matrix);
+        let stay = still.map(|at| {
+            let shown = self.clear_still.iter();
+            let shown = shown.filter(|(group, _)| !self.hidden.contains(group));
+            shown.map(move |(_, t)| (at, t))
+        });
+        let all = self.clear_seen.iter().map(|t| (things, t));
+        let all = all.chain(stay.into_iter().flatten());
+        let mut all: Vec<(f32, Loose)> = all
+            .filter_map(|(from, thing)| {
+                let (at, reach) = ball_of(&self.models_in, thing)?;
+                let at = at + from;
+                let inside =
+                    |p: &Vec4| p.truncate().dot(at) + p.w >= -reach * p.truncate().length();
+                let middle = (Vec3::from(thing.middle) + from).to_array();
+                let own = Loose { middle, ..*thing };
+                let seen = planes.iter().all(inside);
+                seen.then(|| (at.distance_squared(lit.viewer), own))
+            })
+            .collect();
+        if all.is_empty() {
+            return 0;
+        }
+        all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let numbers: Vec<Numbers> = all.iter().map(|(_, t)| t.numbers()).collect();
+        let program = &self.clear;
+        let mut triangles = 0;
+        // SAFETY: the instance ranges lie within the uploaded data.
+        unsafe {
+            program.start(gl, matrix, Some(space), lit);
+            gl.uniform_4_f32(program.placement.as_ref(), 0.0, 0.0, 0.0, 1.0);
+            gl.bind_vertex_array(Some(self.array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.clear_placed));
+            let bytes = bytemuck::cast_slice(&numbers);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
+            gl.enable(glow::BLEND);
+            gl.depth_mask(false);
+            let mut first = 0;
+            for same in all.chunk_by(|a, b| a.1.model == b.1.model) {
+                let Some(own) = self.clears[same[0].1.model] else {
+                    continue;
+                };
+                if own.waves {
+                    gl.disable(glow::CULL_FACE);
+                } else {
+                    gl.enable(glow::CULL_FACE);
+                }
+                instances(gl, first);
+                // What is behind takes on its colour, and then comes what it shines back.
+                for (adds, from, to) in
+                    [(0, glow::ZERO, glow::SRC_COLOR), (1, glow::ONE, glow::ONE)]
+                {
+                    gl.uniform_1_i32(program.adds.as_ref(), adds);
+                    gl.blend_func_separate(from, to, glow::ZERO, glow::ONE);
+                    gl.draw_elements_instanced(
+                        glow::TRIANGLES,
+                        own.count as i32,
+                        glow::UNSIGNED_INT,
+                        own.first as i32 * 4,
+                        same.len() as i32,
+                    );
+                }
+                first += same.len();
+                triangles += 2 * same.len() * own.count as usize / 3;
+            }
+            gl.depth_mask(true);
+            gl.disable(glow::BLEND);
+            gl.enable(glow::CULL_FACE);
+        }
+        triangles
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_runs(
+        &self,
+        gl: &glow::Context,
+        matrix: Mat4,
+        space: Option<(f64, bool)>,
+        around: Vec3,
+        lit: &Lit,
+        from: glow::Buffer,
+        runs: impl Iterator<Item = Run>,
+    ) -> usize {
+        let program = match space {
+            Some(_) => &self.program,
+            None => &self.casts,
+        };
+        let mut triangles = 0;
         // SAFETY: the instance ranges lie within the uploaded data.
         unsafe {
             program.start(gl, matrix, space, lit);
@@ -394,26 +698,51 @@ impl Things {
             gl.uniform_4_f32(program.placement.as_ref(), x, y, z, 1.0);
             gl.enable(glow::CULL_FACE);
             gl.bind_vertex_array(Some(self.array));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(placed.instances));
-            for (&(first, count), &things) in self.ranges.iter().zip(&placed.counts) {
-                if things == 0 {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(from));
+            for run in runs.filter(|r| r.count > 0) {
+                let (first, count) = self.ranges[run.model];
+                // All of it is clear.
+                if count == 0 {
                     continue;
                 }
-                let at = first_thing * stride;
-                gl.vertex_attrib_pointer_f32(3, 3, glow::FLOAT, false, stride, at);
-                gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, at + 12);
-                gl.vertex_attrib_pointer_f32(5, 4, glow::FLOAT, false, stride, at + 28);
+                instances(gl, run.first);
                 gl.draw_elements_instanced(
                     glow::TRIANGLES,
                     count as i32,
                     glow::UNSIGNED_INT,
                     first as i32 * 4,
-                    things as i32,
+                    run.count as i32,
                 );
-                first_thing += things as i32;
-                triangles += things * count as usize / 3;
+                triangles += run.count * count as usize / 3;
             }
         }
         triangles
     }
+}
+
+/// Things are read from the buffer that is bound, from the `first` on.
+unsafe fn instances(gl: &glow::Context, first: usize) {
+    let stride = size_of::<Numbers>() as i32;
+    let at = first as i32 * stride;
+    // SAFETY: the numbers are laid out so.
+    unsafe {
+        gl.vertex_attrib_pointer_f32(3, 3, glow::FLOAT, false, stride, at);
+        gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, at + 12);
+        gl.vertex_attrib_pointer_f32(5, 4, glow::FLOAT, false, stride, at + 28);
+        gl.vertex_attrib_pointer_f32(14, 1, glow::FLOAT, false, stride, at + 44);
+        for i in 0..8 {
+            let own = at + 48 + i * 4;
+            gl.vertex_attrib_pointer_f32(6 + i as u32, 4, glow::BYTE, true, stride, own);
+        }
+    }
+}
+
+/// How far around a thing it reaches. None if there is no such model.
+fn ball_of(models: &[Ball], thing: &Loose) -> Option<Ball> {
+    let &(middle, reach) = models.get(thing.model)?;
+    let size = Vec3::from(thing.size);
+    let at = Vec3::from(thing.middle) + Quat::from_array(thing.turn) * (middle * size);
+    // What is finer may stand out a little.
+    let reach = reach * 1.05 + thing.bend.reach();
+    (thing.casts < models.len()).then_some((at, reach * size.abs().max_element()))
 }

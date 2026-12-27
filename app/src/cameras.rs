@@ -15,8 +15,8 @@ use crate::{
     value::Value,
 };
 
-/// Views on one screen.
-const MOST: usize = 8;
+/// Views on one screen: as many as an app can have people.
+const MOST: usize = 64;
 
 pub(crate) struct View {
     pub node: Id,
@@ -29,18 +29,33 @@ pub(crate) struct View {
     /// Metres up to which blocks have all details, and up to which they have voxels.
     pub sharp: [f64; 2],
     pub filter: Filter,
+    /// It doesn't show this node and what is below it. Their shadows stay.
+    pub without: Option<Id>,
+    /// Whose it is.
+    pub person: Option<i64>,
     /// Left, top, width and height, as shares of the screen.
     pub part: [f64; 4],
 }
 
 /// Whose camera it is: the person it says, or that of the nearest node at or above it.
-fn person(tree: &Tree, id: Id) -> Option<i64> {
+pub(crate) fn person(tree: &Tree, id: Id) -> Option<i64> {
     let whole = |id, name| match tree.get(id, name) {
         Some(Value::Int(person)) => Some(*person),
         _ => None,
     };
     let mut up = std::iter::successors(Some(id), |id| tree.up(*id));
     whole(id, "camera.of").or_else(|| up.find_map(|id| whole(id, "input.person")))
+}
+
+/// The nearest node with the name in `camera.without`, looked for from the camera up to its person.
+fn without(tree: &Tree, id: Id) -> Option<Id> {
+    let name = tree.get(id, "camera.without").and_then(Value::text)?;
+    let above = |id: &Id| {
+        let up = tree.up(*id);
+        up.filter(|_| tree.get(*id, "input.person").is_none())
+    };
+    let mut up = std::iter::successors(above(&id), above);
+    up.find_map(|id| tree.find(id, name))
 }
 
 /// Parts of a screen for so many views: rows of about as many as there are columns.
@@ -58,12 +73,9 @@ fn share(count: usize) -> Vec<[f64; 4]> {
 }
 
 impl App {
-    /// The part of the screen that each person has, if several share it.
+    /// The part of the screen that each person looks through.
     pub(crate) fn parts(&self) -> BTreeMap<i64, [f64; 4]> {
         let views = self.views(0.0);
-        if views.len() < 2 {
-            return BTreeMap::new();
-        }
         let world = self.world();
         let own = |v: View| Some((person(&world.tree, v.node)?, v.part));
         // Someone may have more, as a mirror, and the first is what they look through.
@@ -109,6 +121,8 @@ impl App {
                     style,
                     corners: number("camera.corners") as f32,
                 },
+                without: without(tree, id),
+                person,
                 part: part.unwrap_or_default(),
             };
             if part.is_none() {
@@ -195,6 +209,27 @@ mod tests {
     }
 
     #[test]
+    fn a_view_can_be_anywhere() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/range");
+        let mut app = App::start(crate::open_folder(folder.as_ref()).unwrap(), 1).unwrap();
+        app.join(1);
+        app.step();
+        app.here = Some([1].into());
+        assert_eq!(app.parts()[&1], [0.0, 0.0, 1.0, 1.0]);
+        // What is on the glass for one person is in their view, also if there is no other.
+        let part = [0.25, 0.1, 0.5, 0.3];
+        let eye = app.views(0.0)[0].node;
+        let all = part.map(Value::Float).to_vec();
+        app.world_mut()
+            .tree
+            .set(eye, "camera.part", Some(Value::List(all)));
+        // The camera for all is behind it then, on the whole screen.
+        let views: Vec<_> = app.views(0.0).iter().map(|v| v.part).collect();
+        assert_eq!(views, [[0.0, 0.0, 1.0, 1.0], part]);
+        assert_eq!(app.parts()[&1], part);
+    }
+
+    #[test]
     fn views_fill_the_screen() {
         for count in 1..=MOST {
             let all = share(count);
@@ -218,5 +253,15 @@ mod tests {
             .tree
             .set(eye, "camera.voxels", Some(Value::Int(20)));
         assert_eq!(sharp(&app), [6.0, 20.0]);
+
+        // It may leave out what it looks out of, but nothing of others.
+        let world = app.world();
+        let up = world.tree.up(eye).unwrap();
+        let name = world.tree.get(eye, "node.name").cloned();
+        drop(world);
+        for (name, without) in [(name, Some(eye)), (Some("nothing".into()), None)] {
+            app.world_mut().tree.set(eye, "camera.without", name);
+            assert_eq!(app.views(0.0)[0].without, without, "of {up:?}");
+        }
     }
 }

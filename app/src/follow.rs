@@ -236,13 +236,15 @@ fn known(tree: &Tree, id: Id, name: &str) -> Option<Value> {
     })
 }
 
-/// All properties that a name can lead to: `ship.charge`, `ship` and `charge`.
-fn parts(name: &str) -> impl Iterator<Item = &str> {
+/// All properties that a name can lead to: `ship.charge`, `ship` and `charge`. Each with whether it
+/// can be that of another node than those from the reader up.
+fn parts(name: &str) -> impl Iterator<Item = (&str, bool)> {
     let starts = std::iter::once(0).chain(name.match_indices('.').map(|(at, _)| at + 1));
     starts.flat_map(move |from| {
         let left = &name[from..];
         let ends = left.match_indices('.').map(|(at, _)| at);
-        ends.chain([left.len()]).map(move |to| &left[..to])
+        ends.chain([left.len()])
+            .map(move |to| (&left[..to], from > 0))
     })
 }
 
@@ -260,25 +262,23 @@ pub(crate) fn can_follow(name: &str, bind: bool) -> Result<(), String> {
     }
 }
 
+type Readers = HashMap<String, BTreeSet<Id>>;
+
 /// All that follows by `[bind]`. A sum is read once, and worked out only when a property with a name
-/// that it reads has changed anywhere, or when nodes have moved.
+/// that it reads has changed where it may see it, or when nodes have moved.
 #[derive(Default)]
 pub(crate) struct Sums {
     read: HashMap<String, Rc<Sum>>,
     /// What each node has that follows.
     nodes: BTreeMap<Id, Vec<(String, Rc<Sum>)>>,
-    /// Who reads a property, or has it follow, by its name.
-    readers: HashMap<String, BTreeSet<Id>>,
+    /// Who reads a property of a node from itself up, by its name.
+    near: Readers,
+    /// Who reads one of any node, as another property holds that.
+    far: Readers,
     /// Those that are to be worked out.
     due: BTreeSet<Id>,
     /// How many changes of this step were looked at.
     seen: usize,
-}
-
-pub(crate) fn follows(tree: &Tree, id: Id) -> bool {
-    ["node.links", "node.bind", "list.of"]
-        .iter()
-        .any(|n| tree.get(id, n).is_some())
 }
 
 fn pairs(tree: &Tree, id: Id, name: &str) -> Vec<(String, String)> {
@@ -306,8 +306,9 @@ fn keep(world: &mut World, id: Id, name: &str, value: Option<Value>) {
 }
 
 /// What people press goes to properties, before scripts run.
-pub(crate) fn link<'a>(world: &mut World, ids: impl Iterator<Item = &'a Id>) {
-    for &id in ids {
+pub(crate) fn link(world: &mut World) {
+    let ids: Vec<Id> = world.tree.with("node.links").iter().copied().collect();
+    for id in ids {
         for (name, action) in pairs(&world.tree, id, "node.links") {
             let far =
                 input::person(&world.tree, id).map_or(0.0, |p| world.input.action(p, &action));
@@ -332,8 +333,9 @@ impl Sums {
         if all.is_empty() {
             return;
         }
-        for name in names(&all) {
-            self.readers.entry(name).or_default().insert(id);
+        for (name, far) in names(&all) {
+            let readers = if far { &mut self.far } else { &mut self.near };
+            readers.entry(name).or_default().insert(id);
         }
         self.nodes.insert(id, all);
         self.due.insert(id);
@@ -344,11 +346,12 @@ impl Sums {
         let Some(old) = self.nodes.remove(&id) else {
             return;
         };
-        for name in names(&old) {
-            if let Some(readers) = self.readers.get_mut(&name) {
+        for (name, far) in names(&old) {
+            let all = if far { &mut self.far } else { &mut self.near };
+            if let Some(readers) = all.get_mut(&name) {
                 readers.remove(&id);
                 if readers.is_empty() {
-                    self.readers.remove(&name);
+                    all.remove(&name);
                 }
             }
         }
@@ -361,17 +364,26 @@ impl Sums {
         for change in new {
             match change {
                 Change::Set { id, name, .. } if name == "node.bind" => self.learn(tree, *id),
-                Change::Set { name, .. } => {
-                    if let Some(readers) = self.readers.get(name) {
-                        self.due.extend(readers);
+                Change::Set { id, name, .. } => {
+                    // What follows a sum can't be set by another for long.
+                    let own = self.nodes.get(id).into_iter().flatten();
+                    if own.into_iter().any(|(follows, _)| follows == name) {
+                        self.due.insert(*id);
                     }
+                    let near = self.near.get(name).into_iter().flatten();
+                    self.due.extend(near.filter(|r| tree.below(**r, *id)));
+                    self.due.extend(self.far.get(name).into_iter().flatten());
                 }
                 Change::Gone { id, .. } => {
                     self.forget(*id);
                     // It may have been held by a property.
-                    self.due.extend(self.nodes.keys());
+                    self.due.extend(self.far.values().flatten());
                 }
-                Change::Moved { .. } => self.due.extend(self.nodes.keys()),
+                Change::Moved { id, .. } => {
+                    let below = self.nodes.keys().filter(|n| tree.below(**n, *id));
+                    self.due.extend(below);
+                    self.due.extend(self.far.values().flatten());
+                }
                 Change::Made { .. } | Change::Blocks { .. } => {}
             }
         }
@@ -382,11 +394,11 @@ impl Sums {
         self.seen = 0;
     }
 
-    /// Sums are worked out when all else in a step is done. `ids` are those that may have some.
-    pub fn bind<'a>(&mut self, world: &mut World, ids: impl Iterator<Item = &'a Id>) {
+    /// Sums are worked out when all else in a step is done.
+    pub fn bind(&mut self, world: &mut World) {
         // After opening a save, no change tells of them.
-        for &id in ids {
-            if !self.nodes.contains_key(&id) && world.tree.get(id, "node.bind").is_some() {
+        if self.nodes.is_empty() {
+            for &id in world.tree.with("node.bind") {
                 self.learn(&world.tree, id);
             }
         }
@@ -415,16 +427,16 @@ impl Sums {
     }
 }
 
-/// The properties that sums read, and those that follow them.
-fn names(sums: &[(String, Rc<Sum>)]) -> BTreeSet<String> {
+/// The properties that sums read, and whether they can be those of any node.
+fn names(sums: &[(String, Rc<Sum>)]) -> BTreeSet<(String, bool)> {
     let mut all = BTreeSet::new();
-    for (follows, sum) in sums {
+    for (_, sum) in sums {
         let mut read = Vec::new();
         sum.names(&mut read);
         let parts = read.into_iter().flat_map(parts);
-        for name in parts.chain([follows.as_str()]) {
+        for (name, far) in parts {
             let name = if name == "name" { "node.name" } else { name };
-            all.insert(name.to_owned());
+            all.insert((name.to_owned(), far));
         }
     }
     all

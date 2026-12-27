@@ -3,7 +3,7 @@
 //! people do. How the bytes travel is up to others.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
 };
 
@@ -11,13 +11,15 @@ use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    acts::Act,
+    acts::{Act, has},
+    ahead::Ahead,
     app::{App, STEPS_A_SECOND},
+    cameras,
     cells::{Moving, Place},
     files::{Fault, Files},
     grid::Corner,
     host::World,
-    input::{self, Seats},
+    input::{self, Input, Order, Seats},
     models::Look,
     outside::Answer,
     package::Package,
@@ -30,7 +32,7 @@ use crate::{
 };
 
 /// Of what the two say to each other.
-const VERSION: u32 = 4;
+const VERSION: u32 = 6;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -44,10 +46,20 @@ const PART: usize = 256 << 10;
 /// What a part begins with: more follow, or it is the last one.
 const PARTS: [u8; 2] = [2, 3];
 const MOST_BYTES: usize = 256 << 20;
-const MOST_DEVICES: usize = 16;
+/// Of one machine.
+const MOST_DEVICES: usize = 64;
 const MOST_LINKS: usize = 256;
 const MOST_NAME: usize = 64;
+/// Seconds that a connection has to say who it is.
+const NAMELESS: f64 = 10.0;
+/// Steps of a guest that wait for theirs here, and what may come in one.
+const MOST_STEPS: usize = 120;
+const MOST_IN_STEP: usize = 1000;
 const MOST_WHY: usize = 200;
+/// What is this many times farther than `node.near` goes, so that nothing flickers at the edge.
+const LEAVES: f64 = 1.25;
+/// Bytes of what a machine tells its people's nodes.
+const MOST_TOLD: usize = 256 << 10;
 
 #[derive(Serialize, Deserialize)]
 enum ToHost {
@@ -79,6 +91,10 @@ enum ToHost {
     Enter(i64),
     /// How loud someone speaks there.
     Loud(i64, f64),
+    /// What the machine of someone tells their nodes, as JSON: that can't be too deep to read.
+    Machine(i64, String, String),
+    /// So far went the step of the guest with this number. It runs its people ahead.
+    Step(u32),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -88,6 +104,8 @@ enum ToGuest {
     /// All there is.
     Whole(Packet),
     Packet(Packet),
+    /// The next packet has all until this step of the guest.
+    Answer(u32),
     /// Listen to this person until they stop.
     Listen(u64, i64),
     /// Where voices are, and what lets one in.
@@ -117,6 +135,7 @@ struct Packet {
     speech: Vec<(u64, Vec<u8>)>,
     shots: Vec<Shot>,
     rumbles: Vec<(i64, [f64; 2], f64)>,
+    orders: Vec<Order>,
     focus: Vec<(Id, Option<i64>)>,
     /// Which person has which device of the guest.
     people: Option<Vec<(u32, i64)>>,
@@ -259,22 +278,133 @@ pub(crate) fn is_for(world: &World, id: Id, people: &dyn Fn(i64) -> bool) -> boo
     })
 }
 
+/// Which nodes are only for those near them, and where people are.
+#[derive(Default)]
+struct Near {
+    /// Each with where it is and how far it is known.
+    nodes: Vec<(Id, DVec3, f64)>,
+    /// Bodies and cameras.
+    people: Vec<(Option<i64>, DVec3)>,
+}
+
+impl Near {
+    fn of(world: &World) -> Self {
+        let tree = &world.tree;
+        let at = |id| DVec3::from(world.frame(id).at);
+        let far = |id| tree.get(id, "node.near").and_then(|v| v.number());
+        let nodes: Vec<_> = tree
+            .ids()
+            .filter_map(|id| Some((id, at(id), far(id)?)))
+            .collect();
+        if nodes.is_empty() {
+            return Self::default();
+        }
+        let mut people = Vec::new();
+        for id in tree.ids() {
+            if let Some(Value::Int(person)) = tree.get(id, "input.person") {
+                people.push((Some(*person), at(id)));
+            }
+            if has(tree, id, "camera") && tree.get(id, "camera.on") != Some(&Value::Flag(false)) {
+                people.push((cameras::person(tree, id), at(id)));
+            }
+        }
+        Self { nodes, people }
+    }
+
+    /// The nodes that are too far from all of these people. `before` were so until now.
+    fn far(&self, whose: &BTreeSet<i64>, before: &BTreeSet<Id>) -> BTreeSet<Id> {
+        // A camera for all doesn't tell where somebody is if they have a place of their own.
+        let own = |(p, _): &&(Option<i64>, DVec3)| p.is_some_and(|p| whose.contains(&p));
+        let mut from: Vec<DVec3> = self.people.iter().filter(own).map(|(_, at)| *at).collect();
+        if from.is_empty() {
+            let all = self.people.iter().filter(|(p, _)| p.is_none());
+            from.extend(all.map(|(_, at)| *at));
+        }
+        if from.is_empty() {
+            return BTreeSet::new();
+        }
+        let is_far = |(id, at, near): &&(Id, DVec3, f64)| {
+            let most = if before.contains(id) {
+                *near
+            } else {
+                near * LEAVES
+            };
+            from.iter().all(|f| f.distance(*at) > most)
+        };
+        self.nodes
+            .iter()
+            .filter(is_far)
+            .map(|(id, ..)| *id)
+            .collect()
+    }
+}
+
+/// Is a node, or one above it, among these?
+fn is_in(world: &World, id: Id, all: &BTreeSet<Id>) -> bool {
+    !all.is_empty()
+        && std::iter::successors(Some(id), |id| world.tree.up(*id)).any(|id| all.contains(&id))
+}
+
+/// Not everyone gets nodes that have one of these.
+fn is_private(name: &str) -> bool {
+    name == "node.for" || name == "node.near"
+}
+
 struct Link {
     /// None until it has said who it is.
     seats: Option<Seats>,
+    /// Seconds without that.
+    nameless: f64,
     /// Its number of a device, and ours.
     devices: BTreeMap<u32, i64>,
     /// The nodes that it knows, if some are not for all.
     seen: BTreeSet<Id>,
     /// The people that `seen` was worked out for.
     known: BTreeSet<i64>,
+    /// The nodes that are too far from them.
+    far: BTreeSet<Id>,
     told: Option<Vec<(u32, i64)>>,
     rumbles: Vec<(i64, [f64; 2], f64)>,
+    orders: Vec<Order>,
     /// Whom it was asked to listen to, and for what.
     listens: BTreeMap<u64, i64>,
     /// What it knows of sounds and speech, if some are not for all.
     tracks: BTreeMap<Id, Track>,
     speaking: BTreeMap<Id, Speaking>,
+    paced: Option<Paced>,
+}
+
+/// Steps of a guest that runs ahead. Each counts in one step here, so that both do the same.
+#[derive(Default)]
+struct Paced {
+    /// What has come of the step that is not over.
+    open: Vec<ToHost>,
+    waits: VecDeque<(u32, Vec<ToHost>)>,
+    /// The last one that was taken.
+    taken: u32,
+    /// How many have waited at least, in so many steps.
+    least: usize,
+    steps: u32,
+}
+
+impl Paced {
+    /// What counts now. If more always wait than are needed, some are taken together.
+    fn next(&mut self) -> Vec<ToHost> {
+        self.least = self.least.min(self.waits.len());
+        self.steps += 1;
+        let mut count = 1;
+        if self.steps >= 60 {
+            count += self.least.saturating_sub(2);
+            (self.steps, self.least) = (0, usize::MAX);
+        }
+        count += self.waits.len().saturating_sub(MOST_STEPS);
+        let mut all = Vec::new();
+        for (number, step) in self.waits.drain(..count.min(self.waits.len())) {
+            self.taken = number;
+            all.extend(step);
+        }
+        all
+    }
 }
 
 /// The side that runs the app.
@@ -284,7 +414,7 @@ pub struct Host {
     invitation: String,
     links: BTreeMap<u32, Link>,
     news: News,
-    /// Is anything only for one person?
+    /// Is anything only for one person, or for those near it?
     private: bool,
     now: u64,
     since: f64,
@@ -323,7 +453,7 @@ impl Host {
             private: world
                 .tree
                 .ids()
-                .any(|id| world.tree.get(id, "node.for").is_some()),
+                .any(|id| world.tree.properties(id).any(|(name, _)| is_private(name))),
             now: world.now,
             since: 0.0,
             fired: world.fired,
@@ -344,14 +474,18 @@ impl Host {
         }
         let new = Link {
             seats: None,
+            nameless: 0.0,
             devices: BTreeMap::new(),
             seen: BTreeSet::new(),
             known: BTreeSet::new(),
+            far: BTreeSet::new(),
             told: None,
             rumbles: Vec::new(),
+            orders: Vec::new(),
             listens: BTreeMap::new(),
             tracks: BTreeMap::new(),
             speaking: BTreeMap::new(),
+            paced: None,
         };
         self.links.insert(link, new);
         true
@@ -380,6 +514,52 @@ impl Host {
     /// What a guest says. After an error, its connection should be closed.
     pub fn hear(&mut self, app: &mut App, link: u32, bytes: &[u8]) -> Result<(), String> {
         let message: ToHost = unpack(bytes, 1 << 20)?;
+        let Some(own) = self.links.get_mut(&link) else {
+            return Err("it has no connection".into());
+        };
+        if own.seats.is_some() {
+            use ToHost::{Act, Feel, Press, Rise, Sit, Step};
+            match (message, &mut own.paced) {
+                (Step(number), paced) => {
+                    let paced = paced.get_or_insert_default();
+                    let step = std::mem::take(&mut paced.open);
+                    paced.waits.push_back((number, step));
+                    if paced.waits.len() > MOST_STEPS * 2 {
+                        return Err("it goes too far ahead".into());
+                    }
+                    return Ok(());
+                }
+                (
+                    message @ (Sit { .. } | Rise(_) | Feel(_) | Press { .. } | Act(..)),
+                    Some(paced),
+                ) => {
+                    if paced.open.len() >= MOST_IN_STEP {
+                        return Err("it does too much at once".into());
+                    }
+                    paced.open.push(message);
+                    return Ok(());
+                }
+                (message, _) => return self.take(app, link, message),
+            }
+        }
+        self.take(app, link, message)
+    }
+
+    /// Must be called before every step.
+    pub fn before(&mut self, app: &mut App) {
+        let paced = |(link, own): (&u32, &mut Link)| Some((*link, own.paced.as_mut()?.next()));
+        let all: Vec<_> = self.links.iter_mut().filter_map(paced).collect();
+        for (link, step) in all {
+            let taken = step
+                .into_iter()
+                .try_for_each(|message| self.take(app, link, message));
+            if taken.is_err() {
+                self.drop_link(app, link);
+            }
+        }
+    }
+
+    fn take(&mut self, app: &mut App, link: u32, message: ToHost) -> Result<(), String> {
         let Some(own) = self.links.get_mut(&link) else {
             return Err("it has no connection".into());
         };
@@ -413,7 +593,7 @@ impl Host {
         };
         match seats {
             (ToHost::Sit { device, kind, name }, seats) => {
-                let known = ["gamepad", "keys", "touch"].contains(&kind.as_str());
+                let known = ["gamepad", "keys", "mouse", "touch"].contains(&kind.as_str());
                 if !known || own.devices.len() >= MOST_DEVICES || own.devices.contains_key(&device)
                 {
                     return Err("such a device can't be".into());
@@ -472,6 +652,17 @@ impl Host {
                     }
                 }
             }
+            (ToHost::Machine(person, what, value), seats) => {
+                let fits = what.len() <= MOST_NAME && value.len() <= MOST_TOLD;
+                let value = serde_json::from_str::<Value>(&value).ok().filter(|_| fits);
+                let Some(value) = value else {
+                    return Err("it can't tell that".into());
+                };
+                if !seats.people().any(|p| p == person) {
+                    return Err("it can't tell that".into());
+                }
+                app.machine_says(person, &what, value);
+            }
             (ToHost::Enter(person), seats) => {
                 if !seats.people().any(|p| p == person) {
                     return Err("it is not that person".into());
@@ -484,7 +675,7 @@ impl Host {
                 }
                 app.loud(person, level);
             }
-            (ToHost::Hello { .. }, _) => unreachable!("it was seen above"),
+            (ToHost::Hello { .. } | ToHost::Step(_), _) => unreachable!("it was seen above"),
         }
         Ok(())
     }
@@ -558,7 +749,7 @@ impl Host {
     /// Must be called after every step, with what that gave.
     pub fn note(&mut self, app: &mut App, changes: &[Change]) {
         let world = &mut *app.world_mut();
-        let secret = |c: &Change| matches!(c, Change::Set { name, .. } if name == "node.for");
+        let secret = |c: &Change| matches!(c, Change::Set { name, .. } if is_private(name));
         if !self.private && changes.iter().any(secret) {
             self.private = true;
             let known = world.tree.ids().filter(|id| !self.news.made.contains(id));
@@ -583,16 +774,34 @@ impl Host {
         let first = world.shots.len() - new;
         self.news.shots.extend_from_slice(&world.shots[first..]);
         self.news.focus.extend_from_slice(&world.focus);
-        let rumbles = &mut world.input.rumbles;
+        let Input {
+            rumbles, orders, ..
+        } = &mut world.input;
         for link in self.links.values_mut() {
             let Some(seats) = &link.seats else { continue };
             let own = rumbles.extract_if(.., |(person, ..)| seats.people().any(|p| p == *person));
             link.rumbles.extend(own);
+            let own = orders.extract_if(.., |(person, ..)| seats.people().any(|p| p == *person));
+            link.orders.extend(own);
         }
+        // Nobody would ever take what is for someone who has left, and there is room for only so much.
+        let people = &world.people;
+        let here = |person: &i64| people.get(person).is_some_and(|p| p.away.is_none());
+        rumbles.retain(|(person, ..)| here(person));
+        orders.retain(|(person, ..)| here(person));
     }
 
     /// Lets time go by. Then `take_out` has what is to be sent.
     pub fn pass(&mut self, app: &App, seconds: f64) {
+        let dropped = &mut self.dropped;
+        self.links.retain(|number, link| {
+            link.nameless += seconds;
+            let stays = link.seats.is_some() || link.nameless < NAMELESS;
+            if !stays {
+                dropped.push(*number);
+            }
+            stays
+        });
         self.since += seconds * STEPS_A_SECOND;
         let world = &*app.world();
         // Not later than needed: the next steps come a little early or late.
@@ -656,8 +865,12 @@ impl Host {
                 if link.seats.is_none() {
                     continue;
                 }
+                self.out.extend(answer(*number, link));
                 let told = people(link);
-                if link.told.as_ref() == Some(&told) && link.rumbles.is_empty() {
+                if link.told.as_ref() == Some(&told)
+                    && link.rumbles.is_empty()
+                    && link.orders.is_empty()
+                {
                     self.out.push((*number, bytes.clone()));
                     continue;
                 }
@@ -671,6 +884,7 @@ impl Host {
                 let own = Packet {
                     people: Some(told.clone()),
                     rumbles: std::mem::take(&mut link.rumbles),
+                    orders: std::mem::take(&mut link.orders),
                     ..own
                 };
                 link.told = Some(told);
@@ -678,6 +892,7 @@ impl Host {
             }
             return;
         }
+        let near = Near::of(world);
         for (number, link) in &mut self.links {
             let Some(seats) = &link.seats else { continue };
             let is_mine = |p| seats.people().any(|q| q == p);
@@ -690,11 +905,17 @@ impl Host {
                 shown.extend(own.flat_map(|id| below(world, id)));
                 link.known = now;
             }
+            let far = near.far(&link.known, &link.far);
+            let other = far.symmetric_difference(&link.far);
+            let other = other.filter(|id| world.tree.has(**id));
+            shown.extend(other.flat_map(|id| below(world, *id)));
+            link.far = far;
+            let far = &link.far;
             let heard = |shot: &&Shot| shot.whose.iter().all(|p| is_mine(*p));
             let seen = &link.seen;
             let know = |id| match (
                 seen.contains(&id),
-                world.tree.has(id) && is_for(world, id, &is_mine),
+                world.tree.has(id) && is_for(world, id, &is_mine) && !is_in(world, id, far),
             ) {
                 (true, true) => Know::Same,
                 (true, false) => Know::Gone,
@@ -708,6 +929,7 @@ impl Host {
                 shots: common.shots.iter().filter(heard).cloned().collect(),
                 focus: common.focus.clone(),
                 rumbles: std::mem::take(&mut link.rumbles),
+                orders: std::mem::take(&mut link.orders),
                 ..Packet::default()
             };
             fill(&mut packet, world, &news, &shown, &know);
@@ -735,6 +957,7 @@ impl Host {
             }
             let moving = common.moving.iter().filter(|(id, _)| seen.contains(id));
             packet.moving = moving.cloned().collect();
+            self.out.extend(answer(*number, link));
             self.out.push((*number, pack(&ToGuest::Packet(packet))));
         }
     }
@@ -750,6 +973,12 @@ impl Host {
     pub fn take_dropped(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.dropped)
     }
+}
+
+/// Goes before a packet to a guest that runs ahead.
+fn answer(number: u32, link: &Link) -> Option<(u32, Arc<[u8]>)> {
+    let taken = link.paced.as_ref()?.taken;
+    Some((number, pack(&ToGuest::Answer(taken))))
 }
 
 /// What a guest knows of a node, and should.
@@ -863,11 +1092,13 @@ fn whole(world: &World, link: &mut Link, private: bool) -> Packet {
     let seats = link.seats.as_ref().expect("it has said who it is");
     let is_mine = |p| seats.people().any(|q| q == p);
     let all: Vec<Id> = tree.root().map_or(Vec::new(), |root| below(world, root));
-    let all: Vec<Id> = all
-        .into_iter()
-        .filter(|id| !private || is_for(world, *id, &is_mine))
-        .collect();
     let people = seats.people().collect();
+    link.far = match private {
+        true => Near::of(world).far(&people, &BTreeSet::new()),
+        false => BTreeSet::new(),
+    };
+    let gets = |id: &Id| is_for(world, *id, &is_mine) && !is_in(world, *id, &link.far);
+    let all: Vec<Id> = all.into_iter().filter(|id| !private || gets(id)).collect();
     if private {
         link.seen = all.iter().copied().collect();
     }
@@ -929,6 +1160,9 @@ pub struct Guest {
     since: f64,
     news: bool,
     pub(crate) errands: Vec<Errand>,
+    ahead: Ahead,
+    /// The last step here that the host has heard.
+    heard: u32,
 }
 
 impl Guest {
@@ -952,6 +1186,8 @@ impl Guest {
             since: 0.0,
             news: false,
             errands: Vec::new(),
+            ahead: Ahead::default(),
+            heard: 0,
         }
     }
 
@@ -971,6 +1207,7 @@ impl Guest {
         self.out.clear();
         self.parts.clear();
         self.feels.clear();
+        self.ahead.reset();
         self.say(&ToHost::Hello {
             version: VERSION,
             invitation: self.invitation.clone(),
@@ -1016,6 +1253,7 @@ impl Guest {
                 let app = self.app.as_mut().ok_or("there are no files")?;
                 app.clear();
                 app.apply(packet, 0.0)?;
+                app.world_mut().tree.take_changes();
                 (self.ready, self.news, self.since) = (true, true, PACE);
                 self.linked = true;
                 self.people.clear();
@@ -1035,10 +1273,15 @@ impl Guest {
                     self.people = people.iter().copied().collect();
                     let here = self.people.values().copied().collect();
                     app.here = Some(here);
+                    self.ahead.people(&self.people);
                 }
-                app.apply(packet, self.since)?;
+                let mine = self.people.values().copied().collect();
+                let since = self.since;
+                self.ahead
+                    .answered(app, self.heard, &mine, |app| app.apply(packet, since))?;
                 (self.news, self.since) = (true, 0.0);
             }
+            ToGuest::Answer(number) => self.heard = number,
             ToGuest::Listen(number, person) => {
                 // Only who is here decides about the microphone here.
                 let allowed = self.app.as_ref().is_some_and(|a| a.allows("speech"));
@@ -1070,12 +1313,19 @@ impl Guest {
     /// Lets time go by. Has anything changed since this was last asked?
     pub fn pass(&mut self, seconds: f64) -> bool {
         self.since = (self.since + seconds * STEPS_A_SECOND).min(PACE * 2.0);
+        self.flush();
+        if let Some(app) = self.app.as_mut().filter(|_| self.ready && self.linked)
+            && let Some(number) = self.ahead.pass(app)
+        {
+            self.news = true;
+            self.say(&ToHost::Step(number));
+        }
         std::mem::take(&mut self.news)
     }
 
     /// Does anything still move towards where the last packet has it?
     pub fn awake(&self) -> bool {
-        self.news || self.since < PACE
+        self.news || self.since < PACE || self.ahead.is_on()
     }
 
     /// For `App::things` and `App::sky`: steps since the last packet.
@@ -1087,6 +1337,7 @@ impl Guest {
         self.next += 1;
         let device = (kind.to_owned(), name.to_owned(), BTreeMap::new());
         self.devices.insert(self.next, device);
+        self.ahead.sit(self.next, kind, name);
         if self.ready {
             let device = self.next;
             let (kind, name) = (kind.to_owned(), name.to_owned());
@@ -1097,6 +1348,7 @@ impl Guest {
 
     pub fn rise(&mut self, device: u32) {
         self.flush();
+        self.ahead.rise(device);
         if self.devices.remove(&device).is_some() && self.ready {
             self.say(&ToHost::Rise(device));
         }
@@ -1106,7 +1358,16 @@ impl Guest {
         let Some((.., held)) = self.devices.get_mut(&device) else {
             return;
         };
-        if far == 0.0 {
+        self.ahead.feel(device, control, far);
+        // How far a mouse goes is added up by the host. On the way there, once a packet is enough.
+        let motion = input::MOTION.contains(&control);
+        if motion {
+            let own = |f: &&mut (u32, String, f64)| f.0 == device && f.1 == control;
+            if let Some((.., sum)) = self.feels.iter_mut().find(own) {
+                *sum += far;
+                return;
+            }
+        } else if far == 0.0 {
             held.remove(control);
         } else {
             held.insert(control.to_owned(), far);
@@ -1119,6 +1380,7 @@ impl Guest {
     pub fn press(&mut self, action: &str, down: bool) {
         self.flush();
         if let (true, Some(person)) = (self.ready, self.people.values().next().copied()) {
+            self.ahead.press(person, action, down);
             let action = action.to_owned();
             self.say(&ToHost::Press {
                 person,
@@ -1131,7 +1393,15 @@ impl Guest {
     pub(crate) fn act(&mut self, person: i64, node: Id, act: Act) {
         self.flush();
         if self.ready {
+            self.ahead.act(person, node, &act);
             self.say(&ToHost::Act(person, node, act));
+        }
+    }
+
+    pub(crate) fn machine_says(&mut self, person: i64, what: &str, value: Value) {
+        if self.ready {
+            let value = serde_json::to_string(&value).expect("all of it can be written");
+            self.say(&ToHost::Machine(person, what.to_owned(), value));
         }
     }
 
@@ -1196,7 +1466,10 @@ impl App {
 
     /// Where a node is from the one above it, as it is drawn: a guest lets it move on smoothly.
     pub(crate) fn drawn(&self, world: &World, id: Id, between: f64) -> Frame {
-        let to = world.own(id, world.now as f64 + between);
+        let mut to = world.own(id, world.now as f64 + between);
+        if let Some(off) = self.nudges.get(&id) {
+            to.at = (DVec3::from(to.at) + *off).to_array();
+        }
         match self.slides.get(&id) {
             Some(from) if between < PACE => mix(from, &to, between / PACE),
             _ => to,
@@ -1261,8 +1534,18 @@ impl App {
                 world.stamp += 1;
                 field.state.stamp = world.stamp;
             }
-            for (id, bounds) in changed {
-                world.cells_changed(id, bounds);
+            // Those near each other are told as one, or a new land would be a long list.
+            let mut told: BTreeMap<(Id, Corner), [Corner; 2]> = BTreeMap::new();
+            for (id, [low, high]) in changed {
+                world.cells_changed(id, [low, high]);
+                let bounds = told.entry((id, low.map(|v| v >> 6))).or_insert([low, high]);
+                for a in 0..3 {
+                    bounds[0][a] = bounds[0][a].min(low[a]);
+                    bounds[1][a] = bounds[1][a].max(high[a]);
+                }
+            }
+            for ((id, _), bounds) in told {
+                world.tree.blocks(id, bounds);
             }
             for (id, all) in packet.moving {
                 if let Some(field) = world.fields.get_mut(&id) {
@@ -1292,8 +1575,8 @@ impl App {
                 world.shoot(shot);
             }
             world.input.rumbles.extend(packet.rumbles);
+            world.input.orders.extend(packet.orders);
             world.focus.extend(packet.focus);
-            world.tree.take_changes();
             slides.retain(|id, from| {
                 let to = world.own(*id, world.now as f64);
                 DVec3::from(from.at).distance(to.at.into()) < JUMP

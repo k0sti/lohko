@@ -14,7 +14,7 @@ use koto::{
 };
 use lohko_models::{
     Axis, Hold, Kept, Maker, Mat, Material, Materials, Model, Motion,
-    detail::{Finest, Rule, block},
+    detail::{Finest, Rule, block, pillar},
 };
 
 use crate::{
@@ -23,6 +23,7 @@ use crate::{
     host,
     package::Package,
     place::Frame,
+    solids::Shapes,
     tree::{Id, Tree},
     value::Value,
 };
@@ -78,6 +79,19 @@ pub(crate) struct Detail {
     pub seed: u32,
     /// If it is cut through its middle: where that side looks. It is one more piece.
     pub slant: Option<[i8; 3]>,
+    /// If it is a round pillar: what its ends are made of.
+    pub pillar: Option<Rc<str>>,
+    /// One sees through it. Then all of a material are the same, near and far.
+    pub clear: bool,
+}
+
+/// All flat sides with the same one throw the same shadow, whatever they are made of.
+pub(crate) type Casts = (u8, Option<[i8; 3]>, bool, bool);
+
+impl Detail {
+    pub fn casts(&self) -> Casts {
+        (self.level, self.slant, self.pillar.is_some(), self.clear)
+    }
 }
 
 /// A model that was made for an app.
@@ -86,6 +100,7 @@ pub struct Made {
     pub(crate) number: usize,
     pub model: Model,
     pub(crate) clips: BTreeMap<String, Clip>,
+    pub(crate) shapes: Shapes,
 }
 
 impl Made {
@@ -228,6 +243,7 @@ impl Models {
 
     /// A full block of a material with a piece for each side, as fine as is asked.
     pub fn cube(&self, detail: &Detail, finest: Finest) -> Option<Rc<Made>> {
+        let finest = if detail.clear { Finest::Block } else { finest };
         let key = (detail.clone(), finest);
         if let Some(made) = self.cubes.borrow().get(&key) {
             return Some(made.clone());
@@ -246,14 +262,14 @@ impl Models {
                 &own
             }
         };
-        let model = block(
-            &self.materials,
-            mat,
-            rule,
-            detail.level,
-            detail.seed,
-            finest,
-        );
+        let (level, seed) = (detail.level, detail.seed);
+        let model = match &detail.pillar {
+            Some(ends) => {
+                let both = (mat, self.materials.find(ends)?);
+                pillar(&self.materials, both, rule, level, seed, finest)
+            }
+            None => block(&self.materials, mat, rule, level, seed, finest),
+        };
         let mut model = model.ok()?;
         if let Some(way) = detail.slant {
             cut(&mut model, f32::from(1u16 << detail.level), way);
@@ -263,6 +279,7 @@ impl Models {
             number: usize::MAX - self.cubes.borrow().len(),
             model,
             clips: BTreeMap::new(),
+            shapes: Shapes::default(),
         });
         self.cubes.borrow_mut().insert(key, made.clone());
         Some(made)
@@ -270,7 +287,7 @@ impl Models {
 
     /// Is it made already?
     pub fn has_cube(&self, detail: &Detail, finest: Finest) -> bool {
-        self.cubes.borrow().contains_key(&(detail.clone(), finest))
+        detail.clear || self.cubes.borrow().contains_key(&(detail.clone(), finest))
     }
 
     /// Makes a model, unless it is there. An error has the file and the line.
@@ -288,6 +305,7 @@ impl Models {
             number,
             model,
             clips,
+            shapes: Shapes::default(),
         });
         self.made.borrow_mut().insert(look.clone(), made.clone());
         Ok(made)

@@ -1,7 +1,11 @@
 //! What is solid of a node: the shape of its model, its blocks, or a ball, a box or a capsule. And
 //! how heavy that is.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    rc::Rc,
+};
 
 use glam::{DMat3, DQuat, DVec3, Vec3};
 use holodeck_vehicle::CarParams;
@@ -11,6 +15,7 @@ use rapier3d::{
 };
 
 use crate::{
+    bends::{self, Bends},
     blocks::Blocks,
     cells::State,
     components,
@@ -286,10 +291,49 @@ fn out(p: DVec3, scale: f64) -> DVec3 {
     p * DVec3::new(-1.0, 1.0, -1.0) * scale / VOXELS
 }
 
+/// A part of a model, the bits of its scale, and whether it is exact.
+type Shape = (usize, u64, bool);
+
+/// What was made solid of a model, so that many nodes with the same one share it.
+#[derive(Default)]
+pub(crate) struct Shapes(RefCell<HashMap<Shape, Rc<Vec<Stiff>>>>);
+
+/// A script can turn a scale all the time, and none of these should stay then.
+const MOST_SHAPES: usize = 64;
+
+/// One stiff piece of a model, from the place of its part.
+struct Stiff {
+    shape: SharedShape,
+    heft: Heft,
+    lumps: Vec<Lump>,
+}
+
 /// Every stiff piece of a part of a model. Exact if `exact`, else each a hull.
 pub(crate) fn model(made: &Made, part: usize, at: Frame, grip: f32, exact: bool) -> Vec<Solid> {
-    let mut all = Vec::new();
+    let key = (part, at.scale.to_bits(), exact);
+    let known = made.shapes.0.borrow().get(&key).cloned();
+    let all = known.unwrap_or_else(|| {
+        let new = Rc::new(stiff(made, part, at.scale, exact));
+        let mut shapes = made.shapes.0.borrow_mut();
+        if shapes.len() >= MOST_SHAPES {
+            shapes.clear();
+        }
+        shapes.insert(key, new.clone());
+        new
+    });
     let place = Frame { scale: 1.0, ..at };
+    let solid = |one: &Stiff| Solid {
+        shape: one.shape.clone(),
+        at: place,
+        heft: one.heft.at(&place),
+        grip,
+        lumps: one.lumps.clone(),
+    };
+    all.iter().map(solid).collect()
+}
+
+fn stiff(made: &Made, part: usize, scale: f64, exact: bool) -> Vec<Stiff> {
+    let mut all = Vec::new();
     for piece in made.model.pieces.iter().filter(|p| p.part == part) {
         // Flames are not solid, and have no pose without power.
         let Some(own) = piece.pose(0.0, 0.0) else {
@@ -303,7 +347,7 @@ pub(crate) fn model(made: &Made, part: usize, at: Frame, grip: f32, exact: bool)
         // To a sixteenth of a voxel, so that corners of neighbouring faces are the same.
         let point = |v: &[f32; 3]| {
             let p = own.transform_point3(Vec3::from(*v).as_dvec3());
-            out((p * 16.0).round() / 16.0, at.scale)
+            out((p * 16.0).round() / 16.0, scale)
         };
         let points: Vec<DVec3> = piece.vertices.iter().map(|v| point(&v.position)).collect();
         let Some(first) = points.first() else {
@@ -316,7 +360,7 @@ pub(crate) fn model(made: &Made, part: usize, at: Frame, grip: f32, exact: bool)
         } else {
             hull(&points, low, high)
         };
-        let size = at.scale / VOXELS;
+        let size = scale / VOXELS;
         let [xx, yy, zz, xy, yz, zx] = bulk.squares;
         let spread = DMat3::from_cols(
             DVec3::new(xx, xy, zx),
@@ -324,19 +368,17 @@ pub(crate) fn model(made: &Made, part: usize, at: Frame, grip: f32, exact: bool)
             DVec3::new(zx, yz, zz),
         );
         let turn = DMat3::from_diagonal(DVec3::new(-1.0, 1.0, -1.0)) * DMat3::from_mat4(own);
-        let more = at.scale.powi(3);
+        let more = scale.powi(3);
         let heft = Heft {
             weight: bulk.weight * more,
             centre: DVec3::ZERO,
             spread: spread * (more * size * size),
         };
-        let centre = out(own.transform_point3(bulk.centre), at.scale);
+        let centre = out(own.transform_point3(bulk.centre), scale);
         let volume = (bulk.volume * size.powi(3)) as f32;
-        all.push(Solid {
+        all.push(Stiff {
             shape,
-            at: place,
-            heft: heft.moved(turn, centre).at(&place),
-            grip,
+            heft: heft.moved(turn, centre),
             lumps: lumps(low.as_vec3(), high.as_vec3(), volume),
         });
     }
@@ -385,12 +427,14 @@ fn hull(points: &[DVec3], low: DVec3, high: DVec3) -> SharedShape {
     SharedShape::compound(vec![(middle, cuboid)])
 }
 
-/// What is solid of the blocks in a box, `at` their node.
+/// What is solid of the blocks in a box, `at` their node. Of those with `round` the surface is
+/// solid if they are `ground`, and else they are cubes, as what moves needs an inside.
 pub(crate) fn blocks(
     state: &State,
     (blocks, models): (&Blocks, &Models),
     bounds: [Corner; 2],
     at: Frame,
+    ground: bool,
 ) -> Vec<Solid> {
     let mut found: BTreeMap<u16, usize> = BTreeMap::new();
     // What is around the box too, so that nothing stumbles where two boxes meet.
@@ -444,6 +488,9 @@ pub(crate) fn blocks(
         let cells = cells.map(|at| at.map(|v| v >> level));
         around.entry(level).or_default().extend(cells);
     });
+    let mut bends = Bends::new(state, blocks);
+    // Triangles, by their grip.
+    let mut bent: BTreeMap<u32, Vec<DVec3>> = BTreeMap::new();
     state.leaves(blocks, bounds, &mut |low, size, number| {
         let Some(&kind) = kinds.get(&number) else {
             return;
@@ -458,8 +505,36 @@ pub(crate) fn blocks(
             }
             return;
         }
-        let cells = crate::grid::cells(low, size, level, bounds);
-        cubes.extend(cells.into_iter().map(|at| at.map(|v| v >> level)));
+        let is_pillar = ground && blocks.shown(number).is_some_and(|s| s.pillar);
+        for low in crate::grid::cells(low, size, level, bounds) {
+            if is_pillar && level == blocks.level(number).unwrap_or(level) {
+                let ends = [-1, 1].map(|by| {
+                    let beside = [low[0], low[1] + (by << level), low[2]];
+                    state.seen(blocks, beside, level) != number
+                });
+                let points = bends::pillar((level, low), ends).into_iter().flatten();
+                let points = points.map(|p| p / VOXELS * at.scale);
+                bent.entry(grip).or_default().extend(points);
+                continue;
+            }
+            let moved = ground.then(|| bends.of(number, (level, low))).flatten();
+            let Some(moved) = moved else {
+                cubes.push(low.map(|v| v >> level));
+                continue;
+            };
+            let corners = bends::corners((level, low), &moved);
+            for side in 0..6 {
+                let mut beside = low;
+                beside[side / 2] += if side % 2 == 1 { 1 } else { -1 } << level;
+                let other = state.seen(blocks, beside, level);
+                if blocks.is_full(other) && blocks.shown(other).is_some_and(|s| s.solid) {
+                    continue;
+                }
+                let points = bends::triangles(&corners, side).into_iter().flatten();
+                let points = points.map(|p| p / VOXELS * at.scale);
+                bent.entry(grip).or_default().extend(points);
+            }
+        }
     });
     let place = Frame { scale: 1.0, ..at };
     let mut wedges: BTreeMap<u16, BTreeSet<Corner>> = BTreeMap::new();
@@ -476,7 +551,14 @@ pub(crate) fn blocks(
             }
         });
     }
-    let mut more = Vec::new();
+    let bent = bent.into_iter().map(|(grip, points)| Solid {
+        shape: surface(&points),
+        at: place,
+        heft: Heft::default(),
+        grip: f32::from_bits(grip),
+        lumps: Vec::new(),
+    });
+    let mut more: Vec<Solid> = bent.collect();
     for (number, mut left) in wedges {
         let (level, way, grip, weight) = slanted[&number];
         // Those beside each other are one, along the axis that stays level.

@@ -3,7 +3,7 @@
 
 use std::{
     collections::BTreeMap,
-    io,
+    io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     sync::{
         Arc,
@@ -15,8 +15,8 @@ use std::{
 };
 
 use tungstenite::{
-    Error, Message, WebSocket, accept_with_config, client::client_with_config,
-    protocol::WebSocketConfig,
+    Connector, Error, Message, WebSocket, accept_with_config, client_tls_with_config,
+    protocol::WebSocketConfig, stream::MaybeTlsStream,
 };
 
 use crate::Session;
@@ -37,6 +37,8 @@ const LARGEST: [usize; 2] = [1 << 20, 128 << 20];
 enum Event {
     Came(SyncSender<Arc<[u8]>>),
     Said(Vec<u8>),
+    /// It doesn't let anybody in, and won't later.
+    Refused(&'static str),
     Left,
 }
 
@@ -50,13 +52,14 @@ fn settings(largest: usize) -> WebSocketConfig {
 }
 
 /// Carries bytes both ways until one side has enough, or `most` goes by three times without a word.
+/// `stream` is what is under the socket.
 fn carry(
-    socket: &mut WebSocket<TcpStream>,
+    socket: &mut WebSocket<impl Read + Write>,
+    stream: &TcpStream,
     out: &Receiver<Arc<[u8]>>,
     say: &dyn Fn(Vec<u8>) -> bool,
     most: Duration,
 ) -> Result<(), Error> {
-    let stream = socket.get_ref();
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(TURN))?;
     stream.set_write_timeout(Some(PATIENCE))?;
@@ -165,6 +168,7 @@ impl Door {
                         host.drop_link(app, link);
                     }
                 }
+                Event::Refused(_) => {}
                 Event::Left => {
                     host.left(app, link);
                     self.out.remove(&link);
@@ -186,6 +190,7 @@ impl Door {
 fn welcome(stream: TcpStream, number: u32, tell: &Events) -> Result<(), Error> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
+    let under = stream.try_clone()?;
     let settings = settings(LARGEST[0]);
     let Ok(mut socket) = accept_with_config(stream, Some(settings)) else {
         return Ok(());
@@ -195,7 +200,7 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events) -> Result<(), Error> {
         return Ok(());
     }
     let say = |bytes| tell.send((number, Event::Said(bytes))).is_ok();
-    let done = carry(&mut socket, &waiting, &say, QUIET);
+    let done = carry(&mut socket, &under, &waiting, &say, QUIET);
     let _ = tell.send((number, Event::Left));
     done
 }
@@ -209,21 +214,37 @@ pub struct Line {
 }
 
 impl Line {
-    /// To an address such as `ws://192.168.1.5:7777`.
+    /// To an address such as `ws://192.168.1.5:7777`, or `wss://` for one on the internet.
     pub fn to(address: &str) -> Result<Self, String> {
-        let plain = address.strip_prefix("ws://");
-        let plain = plain.ok_or("an address begins with ws://")?;
+        let (plain, port) = match (
+            address.strip_prefix("ws://"),
+            address.strip_prefix("wss://"),
+        ) {
+            (Some(plain), _) => (plain, 80),
+            (_, Some(plain)) => (plain, 443),
+            _ => return Err("an address begins with ws:// or wss://".into()),
+        };
         let place = plain.split('/').next().unwrap_or_default().to_owned();
         let place = if place.contains(':') {
             place
         } else {
-            format!("{place}:80")
+            format!("{place}:{port}")
         };
         let address = address.to_owned();
         let (tell, events) = sync_channel(4096);
         thread::spawn(move || {
+            let mut before = false;
             loop {
-                let _ = call(&address, &place, &tell);
+                match call(&address, &place, &tell) {
+                    Err(Error::Http(answer)) => {
+                        if let Some(why) = refusal(answer.status().as_u16(), before) {
+                            let _ = tell.send((0, Event::Refused(why)));
+                            return;
+                        }
+                    }
+                    Ok(()) => before = true,
+                    Err(_) => {}
+                }
                 // The other side of the channel is gone when the guest is.
                 if tell.send((0, Event::Left)).is_err() {
                     return;
@@ -251,6 +272,7 @@ impl Line {
                     (self.out, self.connected) = (Some(out), true);
                 }
                 Event::Said(bytes) => guest.hear(&bytes)?,
+                Event::Refused(why) => return Err(why.into()),
                 Event::Left => {
                     guest.lost();
                     (self.out, self.connected) = (None, false);
@@ -268,7 +290,36 @@ impl Line {
     }
 }
 
-fn call(address: &str, place: &str, tell: &Events) -> Result<(), Error> {
+/// What a server with rooms says no for. `before`: has it let us in already?
+fn refusal(status: u16, before: bool) -> Option<&'static str> {
+    match status {
+        401 => Some("This room is only for those who sign in. Open its link in a browser."),
+        404 => Some("This room is closed, or its link was changed."),
+        // One that we have lost is still counted for a moment.
+        503 if !before => Some("The room is full."),
+        _ => None,
+    }
+}
+
+/// As the system trusts servers.
+fn trust() -> Result<Connector, Error> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    let ciphers = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let settings = rustls::ClientConfig::builder_with_provider(ciphers)
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Connector::Rustls(Arc::new(settings)))
+}
+
+/// Opens a connection. The second is what is under it.
+pub(crate) fn connect(
+    address: &str,
+    place: &str,
+    largest: usize,
+) -> Result<(WebSocket<MaybeTlsStream<TcpStream>>, TcpStream), Error> {
     let mut last = Err(Error::ConnectionClosed);
     for at in place.to_socket_addrs()? {
         match TcpStream::connect_timeout(&at, PATIENCE) {
@@ -282,16 +333,30 @@ fn call(address: &str, place: &str, tell: &Events) -> Result<(), Error> {
     let stream = last?;
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
-    let settings = settings(LARGEST[1]);
-    let Ok((mut socket, _)) = client_with_config(address, stream, Some(settings)) else {
-        return Ok(());
+    let under = stream.try_clone()?;
+    let trust = if address.starts_with("wss://") {
+        trust()?
+    } else {
+        Connector::Plain
     };
+    let settings = Some(settings(largest));
+    match client_tls_with_config(address, stream, settings, Some(trust)) {
+        Ok((socket, _)) => Ok((socket, under)),
+        Err(tungstenite::HandshakeError::Failure(error)) => Err(error),
+        Err(tungstenite::HandshakeError::Interrupted(_)) => Err(Error::ConnectionClosed),
+    }
+}
+
+fn call(address: &str, place: &str, tell: &Events) -> Result<(), Error> {
+    let (mut socket, under) = connect(address, place, LARGEST[1])?;
     let (out, waiting) = sync_channel(MOST_WAITING);
     if tell.send((0, Event::Came(out))).is_err() {
         return Ok(());
     }
     let say = |bytes| tell.send((0, Event::Said(bytes))).is_ok();
-    carry(&mut socket, &waiting, &say, QUIET)
+    // It was let in, however that ended.
+    let _ = carry(&mut socket, &under, &waiting, &say, QUIET);
+    Ok(())
 }
 
 /// Letters by chance that nobody can guess.
@@ -304,16 +369,60 @@ pub fn secret() -> String {
     bytes.iter().map(letter).collect()
 }
 
-/// What a host gives to those who may come in: `ws://ADDRESS/#INVITATION`.
-pub fn read_link(link: &str) -> Result<(&str, &str), String> {
-    let parts = link.split_once('#').filter(|(a, _)| a.starts_with("ws"));
-    parts.ok_or_else(|| "an invitation looks like ws://192.168.1.5:7777/#letters".into())
+/// The address and the invitation of what a host gives to those who may come in,
+/// `ws://ADDRESS/#INVITATION`, or a server with rooms, `https://ADDRESS/play#ROOM.INVITATION`.
+pub fn read_link(link: &str) -> Result<(String, String), String> {
+    let (at, code) = link.split_once('#').unwrap_or_default();
+    if at.starts_with("ws://") || at.starts_with("wss://") {
+        return Ok((at.to_owned(), code.to_owned()));
+    }
+    let server = at.strip_prefix("https://");
+    let server = server.and_then(|a| a.strip_suffix("/play"));
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let parts = server.zip(code.split_once('.'));
+    let parts = parts.filter(|(server, (room, code))| {
+        !server.contains(['/', '@', '?'])
+            && !room.is_empty()
+            && !code.is_empty()
+            && room.chars().chain(code.chars()).all(plain)
+    });
+    let (server, (room, code)) = parts.ok_or(
+        "an invitation looks like ws://192.168.1.5:7777/#letters or https://…/play#letters",
+    )?;
+    Ok((format!("wss://{server}/rooms/{room}/socket"), code.into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn links_lead_to_a_host_or_to_a_room() {
+        let read = |link| read_link(link).ok();
+        let both = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+        assert_eq!(
+            read("ws://10.0.0.1:7777/#abc"),
+            both("ws://10.0.0.1:7777/", "abc")
+        );
+        assert_eq!(
+            read("https://play.test:444/play#Ro_m-1.abc"),
+            both("wss://play.test:444/rooms/Ro_m-1/socket", "abc")
+        );
+        for wrong in [
+            "",
+            "abc",
+            "https://play.test/play",
+            "https://play.test/play#room",
+            "https://play.test/play#../x.abc",
+            "https://play.test/play#room.",
+            "https://a@play.test/play#room.abc",
+            "https://play.test/more/play#room.abc",
+            "http://play.test/play#room.abc",
+        ] {
+            assert_eq!(read(wrong), None, "{wrong}");
+        }
+    }
 
     #[test]
     fn a_host_waits_for_one_that_takes_long_to_read() {
@@ -334,6 +443,7 @@ mod tests {
             thread::sleep(Duration::from_millis(300));
         });
         let (stream, _) = listener.accept().unwrap();
+        let under = stream.try_clone().unwrap();
         let mut socket = tungstenite::accept(stream).unwrap();
         let (out, waiting) = sync_channel(1);
         out.send(vec![0; SIZE].into()).unwrap();
@@ -342,7 +452,14 @@ mod tests {
             said.borrow_mut().push(bytes);
             false
         };
-        carry(&mut socket, &waiting, &say, Duration::from_millis(100)).unwrap();
+        carry(
+            &mut socket,
+            &under,
+            &waiting,
+            &say,
+            Duration::from_millis(100),
+        )
+        .unwrap();
         assert_eq!(*said.borrow(), [vec![7]]);
         far.join().unwrap();
     }

@@ -236,3 +236,21 @@ fn rain_brings_clouds_and_hides_what_is_far() {
     assert!(rain.fog < fair.fog / 10.0);
     assert!(rain.lights[0].colour.x < fair.lights[0].colour.x / 2.0);
 }
+
+#[test]
+fn northern_lights_come_with_the_night() {
+    let power = |sun: i32, more: &str| {
+        let sky = sky(&air(
+            sun,
+            -sun,
+            &format!("sky.clouds = 0\nsky.aurora = 0.6{more}"),
+        ));
+        sky.air.unwrap().aurora()
+    };
+    assert_eq!([power(30, ""), power(-40, "")], [0.0, 0.6]);
+    let dusk = power(-3, "");
+    assert!(dusk > 0.0 && dusk < 0.6, "{dusk}");
+    assert!(power(-40, "\nsky.rain = 1") < 0.1, "clouds are before them");
+    let without = sky(&air(-40, 40, ""));
+    assert!(without.air.unwrap().aurora.is_none());
+}

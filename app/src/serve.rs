@@ -1,7 +1,10 @@
 //! Runs an app without a window, for people on other machines.
 
 use std::{
+    io::Read,
     path::Path,
+    sync::mpsc::{Receiver, Sender, TryRecvError, channel},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -19,6 +22,20 @@ pub struct Serve<'a> {
     /// It goes on from there, and is written there.
     pub save: Option<&'a Path>,
     pub chance: u64,
+    /// A program has started it, such as `web/rooms.ts`. It gets a line of JSON whenever other
+    /// people are there, and the app ends when that program does.
+    pub room: bool,
+}
+
+/// Its other end is gone as soon as nobody can write to this program any more.
+fn until_alone() -> Receiver<()> {
+    let (tell, over) = channel();
+    thread::spawn(move || {
+        let _tell: Sender<()> = tell;
+        let mut some = [0; 256];
+        while std::io::stdin().read(&mut some).is_ok_and(|n| n > 0) {}
+    });
+    over
 }
 
 fn lines(faults: Vec<Fault>) -> String {
@@ -54,6 +71,8 @@ impl Serve<'_> {
             door.at()
         );
 
+        let over = self.room.then(until_alone);
+        let mut told = None;
         let mut next = Instant::now();
         let (mut saved, mut changed) = (Instant::now(), false);
         loop {
@@ -63,17 +82,30 @@ impl Serve<'_> {
             door.tend(&mut session);
             let app = session.app_mut().expect("a host has the app");
             app.take_log().iter().for_each(|line| eprintln!("{line}"));
+            let alone = over
+                .as_ref()
+                .is_some_and(|over| over.try_recv() == Err(TryRecvError::Disconnected));
+            if self.room {
+                let roster = app.roster();
+                if told.as_ref() != Some(&roster) {
+                    println!("{roster}");
+                    told = Some(roster);
+                }
+            }
             let now = Instant::now();
-            let due = app.wants_save() || (changed && now - saved > SAVED);
+            let due = app.wants_save() || (changed && (alone || now - saved > SAVED));
             if let Some(file) = self.save.filter(|_| due) {
                 if let Err(error) = write_save(file, app) {
                     eprintln!("{}: {error}", file.display());
                 }
                 (saved, changed) = (now, false);
             }
+            if alone {
+                return Ok(());
+            }
             // One that is late by much doesn't try to catch up with all of it.
             next = (next + STEP).max(now.checked_sub(STEP * 15).unwrap_or(now));
-            std::thread::sleep(next.saturating_duration_since(now));
+            thread::sleep(next.saturating_duration_since(now));
         }
     }
 }

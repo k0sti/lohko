@@ -1,0 +1,27 @@
+[model]
+name = "crate"
+material = "wood"
+
+[script]
+file = "scripts/person.koto"
+step = 60
+
+[input]
+mouse = "held"
+
+[properties]
+digs = 0
+nexts = 0
+yaw = 0.0
+held = true
+got = ""
+
+[child.eye]
+node.place = [0, 1.5, 0]
+camera.fov = 70
+
+[child.words]
+box.at = "bottom"
+[child.words.text]
+text = "?"
+size = 14

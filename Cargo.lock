@@ -2079,8 +2079,6 @@ dependencies = [
 [[package]]
 name = "koto_bytecode"
 version = "0.16.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37da3a0d6fdf7af4aeda26f53aadc117da719527c4e7b460c3437cc76fd6a2a1"
 dependencies = [
  "circular-buffer",
  "derive-name",
@@ -2476,6 +2474,8 @@ dependencies = [
  "png",
  "postcard",
  "rapier3d",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "toml",
@@ -2566,6 +2566,7 @@ dependencies = [
  "lohko-services",
  "lohko-sound",
  "png",
+ "serde_json",
  "winit",
 ]
 
@@ -4951,6 +4952,9 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.10.5",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "sha1 0.11.0",
  "thiserror 2.0.21",
 ]

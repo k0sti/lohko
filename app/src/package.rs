@@ -93,6 +93,7 @@ pub struct Action {
     pub keys: Vec<String>,
     pub pad: Option<String>,
     pub touch: Option<String>,
+    pub mouse: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1022,6 +1023,12 @@ impl<'a> Reader<'a> {
                     },
                     ("glows", Some(Value::Flag(glows))) => material.glows = glows,
                     ("glows", Some(_)) => self.at(value, "`glows` is true or false"),
+                    ("clear", Some(got)) => match got.number() {
+                        Some(n) if (0.0..=1.0).contains(&n) => material.clear = n as f32,
+                        _ => self.at(value, "`clear` is a number from 0 to 1"),
+                    },
+                    ("waves", Some(Value::Flag(waves))) => material.waves = waves,
+                    ("waves", Some(_)) => self.at(value, "`waves` is true or false"),
                     ("weight", Some(got)) => match got.number() {
                         Some(n) if (0.01..=1e5).contains(&n) => material.weight = n as f32,
                         _ => self.at(
@@ -1053,7 +1060,11 @@ impl<'a> Reader<'a> {
                 self.at(value, "an action is a table");
                 continue;
             };
-            self.only(inner, &["kind", "hint", "keys", "pad", "touch"], "");
+            self.only(
+                inner,
+                &["kind", "hint", "keys", "pad", "touch", "mouse"],
+                "",
+            );
             let kind = self.text(inner, "kind", false);
             if let Some(odd) = kind.as_ref().filter(|k| *k != "button" && *k != "axis") {
                 let text = format!("`kind` is button or axis, not {odd}");
@@ -1092,6 +1103,16 @@ impl<'a> Reader<'a> {
                     &format!("`touch` is one of {}", input::TOUCH.join(", ")),
                 );
             }
+            let mouse = self.text(inner, "mouse", false);
+            if mouse
+                .as_ref()
+                .is_some_and(|m| !input::MOUSE.contains(&m.as_str()))
+            {
+                self.at(
+                    &inner["mouse"],
+                    &format!("`mouse` is one of {}", input::MOUSE.join(", ")),
+                );
+            }
             all.push(Action {
                 hint: self
                     .text(inner, "hint", false)
@@ -1100,6 +1121,7 @@ impl<'a> Reader<'a> {
                 keys,
                 pad,
                 touch,
+                mouse,
                 name,
             });
         }

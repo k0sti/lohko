@@ -1,5 +1,7 @@
 //! A sky with air in it: its colours follow the sun through the day, and it has the sun, a moon,
-//! stars, rain and [`clouds`](crate::clouds).
+//! stars, northern lights, rain and [`clouds`](crate::clouds).
+
+use std::f64::consts::TAU;
 
 use glam::{DVec3, Mat4, Vec3, Vec4Swizzles};
 use glow::HasContext;
@@ -23,6 +25,15 @@ pub struct Air {
     pub gloom: f32,
     pub clouds: Option<Clouds>,
     pub rain: Option<Rain>,
+    pub aurora: Option<Aurora>,
+}
+
+/// Northern lights: bands of light that wave, green below and violet above. One sees them at night.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aurora {
+    /// 0 to 1.
+    pub power: f32,
+    pub seconds: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -157,6 +168,12 @@ impl Air {
         all.around += light * 0.45;
         all
     }
+
+    /// How bright its northern lights are now. They are there from dusk on, before most stars.
+    pub fn aurora(&self) -> f32 {
+        let dark = (Colours::night(self.sun.y) * 2.5).min(1.0) * (1.0 - self.gloom);
+        self.aurora.map_or(0.0, |a| a.power * dark)
+    }
 }
 
 /// The places of the uniforms above.
@@ -201,6 +218,7 @@ uniform vec4 moon; // and how bright it is
 uniform vec3 shine; // of the sun
 uniform float stars;
 uniform float pixel; // how wide one is at one metre
+uniform vec2 aurora; // how bright it is, and how far it has waved
 float dice(vec3 p) {
     p = fract(p * vec3(0.1031, 0.1030, 0.0973));
     p += dot(p, p.yxz + 33.33);
@@ -221,6 +239,15 @@ vec3 heaven(vec3 to) {
             vec3 hue = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.9, 0.75), fract(chance * 41.0));
             colour += hue * light * stars * smoothstep(0.0, 0.35, to.y);
         }
+    }
+    if (aurora.x > 0.0 && to.y > 0.0) {
+        // On a ceiling far up, that comes down a little at the horizon.
+        vec2 at = to.xz / (to.y + 0.35);
+        float fold = at.y * 1.6 + 0.9 * sin(at.x * 1.3 + aurora.y) + 0.35 * sin(at.x * 3.7 - aurora.y * 1.7);
+        float band = pow(0.5 + 0.5 * cos(fold * 2.2), 7.0);
+        float rays = 0.65 + 0.35 * sin(at.x * 26.0 + 4.0 * sin(at.y * 3.0 + aurora.y));
+        vec3 hue = mix(vec3(0.1, 0.85, 0.48), vec3(0.55, 0.25, 0.85), smoothstep(0.25, 0.8, to.y));
+        colour += hue * band * rays * smoothstep(0.02, 0.3, to.y) * 0.9 * aurora.x;
     }
     float near = max(dot(to, sunward), 0.0);
     float halo = 0.16 * pow(near, 10.0) + 0.24 * pow(near, 90.0) + 0.35 * pow(near, 900.0);
@@ -251,26 +278,30 @@ vec3 heaven(vec3 to) {
 ";
 
 /// The places of the uniforms above.
-pub(crate) struct Heaven([Option<glow::UniformLocation>; 4]);
+pub(crate) struct Heaven([Option<glow::UniformLocation>; 5]);
 
 impl Heaven {
     pub unsafe fn new(gl: &glow::Context, program: glow::Program) -> Self {
-        let names = ["moon", "shine", "stars", "pixel"];
+        let names = ["moon", "shine", "stars", "pixel", "aurora"];
         Self(names.map(|name| unsafe { gl.get_uniform_location(program, name) }))
     }
 
     pub unsafe fn set(&self, gl: &glow::Context, air: &Air, sight: &Sight) {
-        let [moon, shine, stars, pixel] = self.0.each_ref().map(Option::as_ref);
+        let [moon, shine, stars, pixel, aurora] = self.0.each_ref().map(Option::as_ref);
         let night = Colours::night(air.sun.y);
         let clear = 1.0 - air.gloom;
         let at = air.moon.unwrap_or(Vec3::Y).normalize_or_zero();
         let bright = air.moon.map_or(0.0, |_| (0.3 + 0.7 * night) * clear);
         let sun = Colours::at(air.sun.y.max(0.03), air.gloom).sun;
+        // After ten turns all of its waves are as at the beginning.
+        let waved = air.aurora.map_or(0.0, |a| a.seconds * 0.12) % (10.0 * TAU);
+        let waved = waved as f32;
         unsafe {
             gl.uniform_4_f32(moon, at.x, at.y, at.z, bright);
             gl.uniform_3_f32(shine, sun.x, sun.y, sun.z);
             gl.uniform_1_f32(stars, night * clear);
             gl.uniform_1_f32(pixel, sight.pixel());
+            gl.uniform_2_f32(aurora, air.aurora(), waved);
         }
     }
 }

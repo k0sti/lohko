@@ -1,0 +1,6 @@
+# Many at one screen: one view for all, and a small one of each person wherever the app wants it.
+api = 1
+id = "couch"
+name = "Couch"
+version = "0.1"
+people = [1, 12]

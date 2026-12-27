@@ -11,13 +11,14 @@ fn main() -> std::process::ExitCode {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::{
-        collections::BTreeMap,
+        collections::{BTreeMap, BTreeSet},
         error::Error,
         ffi::CString,
         fs,
+        net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
         num::NonZeroU32,
         path::{Path, PathBuf},
-        process::ExitCode,
+        process::{Command, ExitCode},
         sync::{Arc, Mutex, MutexGuard, PoisonError},
         time::{Duration, Instant},
     };
@@ -34,8 +35,9 @@ mod native {
     };
     use glutin_winit::DisplayBuilder;
     use lohko_app::{
-        AXES, App, BUTTONS, Clip, Door, Fault, Guest, Hearing, Key, Line, Look, Package, Picture,
-        Point, Session, Shot, open_files, read_link, secret, write_save,
+        AXES, App, Asked, Asking, BUTTONS, Clip, Door, Fault, Guest, Hearing, Here, Key, Line,
+        Look, Package, Picture, Point, Session, Shot, Value, ask_room, open_files, read_link,
+        secret, write_save,
     };
     use lohko_pads::gamepads::Gamepads;
     use lohko_render::draw::Renderer;
@@ -44,26 +46,31 @@ mod native {
     use winit::{
         application::ApplicationHandler,
         dpi::LogicalSize,
-        event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
+        event::{
+            DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase,
+            WindowEvent,
+        },
         event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
         keyboard::{KeyCode, ModifiersState, PhysicalKey},
         raw_window_handle::HasWindowHandle,
-        window::{Fullscreen, Window, WindowId},
+        window::{CursorGrabMode, Fullscreen, Window, WindowId},
     };
 
     const HELP: &str = "\
 lohko-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
-            [--docs FOLDER]
+            [--docs FOLDER] [--rooms SERVER]
 lohko-player --join INVITATION [--name NAME]
             [--allow NAME] [--services FILE]
             [--fullscreen] [--mute] [--people COUNT] [--screenshot FILE [--after SECONDS]]
 
 Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
-and whenever the app asks. --docs is where your own files are, and --allow lets the app use a
+and whenever the app asks. An invitation is what a host says, or the link of a room on a server.
+With --rooms, as https://play.example.org, an app lets others in through a room there, and without
+it from your own network. --docs is where your own files are, and --allow lets the app use a
 folder there that it asks for, or speech, voice or mind. With what these are done is in --services,
 or else in ~/.config/lohko/host.toml. --people shares the screen as if so many had a gamepad. Drag to look around, and turn the wheel to come closer. F11 fills the
-screen, F10 turns the sound off and on, and Escape quits. With voice, F9 turns the
+screen, F10 turns the sound off and on, and Escape quits, unless the app uses that key. With voice, F9 turns the
 microphone on and off. It is off at first, and the title of the window tells which. Tab goes to the first button or field on
 the screen, and Escape back from there.";
 
@@ -83,6 +90,7 @@ the screen, and Escape back from there.";
         host: Option<String>,
         invitation: Option<String>,
         join: Option<String>,
+        rooms: Option<String>,
         name: String,
         screenshot: Option<PathBuf>,
         after: f64,
@@ -104,6 +112,7 @@ the screen, and Escape back from there.";
                 "--host" => all.host = Some(value()?),
                 "--invitation" => all.invitation = Some(value()?),
                 "--join" => all.join = Some(value()?),
+                "--rooms" => all.rooms = Some(value()?),
                 "--name" => all.name = value()?,
                 "--screenshot" => all.screenshot = Some(value()?.into()),
                 "--docs" => all.docs = Some(value()?.into()),
@@ -146,14 +155,16 @@ the screen, and Escape back from there.";
             lines.join("\n")
         };
         let mut way = Way::None;
+        let mut invitation = None;
         let mut title = "Lohko".to_owned();
         let services = Services::new(Settings::load(options.services.as_deref())?)?;
         let crew;
         let mut session = if let Some(link) = &options.join {
             let (address, code) = read_link(link)?;
-            way = Way::Line(Line::to(address)?);
+            way = Way::Line(Line::to(&address)?);
+            invitation = Some(link.clone());
             crew = Crew::for_guest(services, &options.allow);
-            Session::guest(Guest::new(code, &options.name, &secret()))
+            Session::guest(Guest::new(&code, &options.name, &secret()))
         } else {
             let files = open_files(&options.folder).map_err(lines)?;
             let package = Package::load(files.0.clone(), files.1.clone()).map_err(lines)?;
@@ -177,6 +188,11 @@ the screen, and Escape back from there.";
                 let code = options.invitation.clone().unwrap_or_else(secret);
                 let door = Door::open(at).map_err(|e| format!("{at}: {e}"))?;
                 println!("The invitation is ws://{}/#{code}", door.at());
+                let mut at = door.at();
+                if at.ip().is_unspecified() {
+                    at.set_ip(address());
+                }
+                invitation = Some(format!("ws://{at}/#{code}"));
                 way = Way::Door(door);
                 Session::host(app, files, &code)?
             } else {
@@ -184,6 +200,7 @@ the screen, and Escape back from there.";
             }
         };
         let keys = session.sit("keys", "Keyboard");
+        let mouse = session.sit("mouse", "Mouse");
         // The first gamepad belongs to the person at the keys, and each further one brings a person.
         if options.people > 1 {
             for _ in 0..options.people {
@@ -204,6 +221,14 @@ the screen, and Escape back from there.";
             crew,
             told: false,
             keys,
+            mouse,
+            pressed: BTreeSet::new(),
+            grabbed: false,
+            quits: false,
+            invitation,
+            asked: None,
+            turned: 0.0,
+            focused: true,
             pads: BTreeMap::new(),
             gamepads: Gamepads::new(),
             hearing: Hearing::default(),
@@ -229,6 +254,40 @@ the screen, and Escape back from there.";
         EventLoop::new()?.run_app(&mut shell)?;
         shell.save();
         shell.error.map_or(Ok(()), Err)
+    }
+
+    /// Of this machine, as others near it reach it. Nothing is sent to find out.
+    fn address() -> IpAddr {
+        let found = UdpSocket::bind("0.0.0.0:0").and_then(|socket| {
+            socket.connect("192.0.2.1:9")?;
+            socket.local_addr()
+        });
+        found.map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |at| at.ip())
+    }
+
+    /// Shows a page in the browser of the person.
+    fn show(page: &str) -> std::io::Result<()> {
+        let mut open = if cfg!(windows) {
+            let mut open = Command::new("rundll32");
+            open.arg("url.dll,FileProtocolHandler");
+            open
+        } else if cfg!(target_os = "macos") {
+            Command::new("open")
+        } else {
+            Command::new("xdg-open")
+        };
+        let mut child = open.arg(page).spawn()?;
+        // Some of them stay until the browser ends.
+        std::thread::spawn(move || child.wait());
+        Ok(())
+    }
+
+    fn keep(file: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
+        fs::create_dir_all(file.parent().ok_or("it has no folder")?)?;
+        // Never half of it.
+        let new = file.with_extension("new");
+        fs::write(&new, serde_json::to_vec(value)?)?;
+        Ok(fs::rename(new, file)?)
     }
 
     fn lock(mixer: &Mutex<Mixer>) -> MutexGuard<'_, Mixer> {
@@ -296,6 +355,19 @@ the screen, and Escape back from there.";
         /// Does the title say which app it is, and are the keys written down?
         told: bool,
         keys: Option<i64>,
+        mouse: Option<i64>,
+        /// The buttons of the mouse that the app knows to be down.
+        pressed: BTreeSet<&'static str>,
+        /// Does the window hold the mouse, without a pointer?
+        grabbed: bool,
+        quits: bool,
+        /// For others, if they can come in.
+        invitation: Option<String>,
+        /// Someone here waits for a room on a server.
+        asked: Option<(i64, Asking)>,
+        /// Notches of the wheel that the app doesn't know yet.
+        turned: f64,
+        focused: bool,
         pads: BTreeMap<u32, Pad>,
         gamepads: Gamepads,
         hearing: Hearing,
@@ -418,6 +490,8 @@ the screen, and Escape back from there.";
                 self.behind = 0.0;
             }
             self.crew.tend(&mut self.session);
+            self.obey()?;
+            self.enter();
             self.tend()?;
             self.tell();
             let wants = self.session.app_mut().is_some_and(|app| {
@@ -463,6 +537,193 @@ the screen, and Escape back from there.";
             }
         }
 
+        /// Does what scripts want of this machine.
+        fn obey(&mut self) -> Result<(), Box<dyn Error>> {
+            for (person, what, value) in self.session.orders() {
+                let mut rest = match value {
+                    Value::List(list) => list.into_iter(),
+                    _ => continue,
+                };
+                let first = rest.next();
+                let text = first.as_ref().and_then(Value::text).unwrap_or_default();
+                match what.as_str() {
+                    "quit" => self.quits = true,
+                    "copy" => Clip::set(&mut self.copied, text.to_owned()),
+                    "full" => {
+                        self.fill(first == Some(Value::Flag(true)));
+                        self.tell_here(person);
+                    }
+                    "keep" => {
+                        if let (Some(file), Some(value)) = (self.kept(), first)
+                            && let Err(why) = keep(&file, &value)
+                        {
+                            eprintln!("{}: {why}", file.display());
+                        }
+                    }
+                    "recall" => self.tell_here(person),
+                    "host" if self.options.rooms.is_some() => self.ask_room(person),
+                    "host" => {
+                        if let Err(why) = self.share() {
+                            self.session
+                                .tell_machine(person, "failed", why.as_str().into());
+                        }
+                        self.tell_here(person);
+                    }
+                    "join" => {
+                        let name = rest.next();
+                        let name = name.as_ref().and_then(Value::text).unwrap_or_default();
+                        if let Err(why) = self.go(text, name) {
+                            self.session
+                                .tell_machine(person, "failed", why.as_str().into());
+                        }
+                        // It is another app now.
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+
+        /// Asks the server for a room. The person does the rest in their browser.
+        fn ask_room(&mut self, person: i64) {
+            let server = self.options.rooms.as_deref().unwrap_or_default();
+            let app = self.session.app().map(|app| &app.package().manifest);
+            let why = match app {
+                Some(app) if app.shared && matches!(self.way, Way::None) => {
+                    match ask_room(server, &app.id) {
+                        Ok(asked) => {
+                            self.asked = Some((person, asked));
+                            return;
+                        }
+                        Err(why) => why,
+                    }
+                }
+                _ => "this world can't go to a room".into(),
+            };
+            self.session
+                .tell_machine(person, "failed", why.as_str().into());
+        }
+
+        /// Goes to the room as soon as there is one.
+        fn enter(&mut self) {
+            let Some((person, asked)) = &self.asked else {
+                return;
+            };
+            let (person, Ok(news)) = (*person, asked.try_recv()) else {
+                return;
+            };
+            let words = match news {
+                Asked::Open(page, code) => match show(&page) {
+                    Ok(()) => format!(
+                        "Reserve the places in your browser. The code there is {code}. The game goes there by itself."
+                    ),
+                    Err(_) => format!("Open this in a browser: {page} The code there is {code}."),
+                },
+                Asked::Invite(link) => {
+                    self.asked = None;
+                    let name = self.options.name.clone();
+                    match self.go(&link, &name) {
+                        Ok(()) => return,
+                        Err(why) => why,
+                    }
+                }
+                Asked::Failed(why) => {
+                    self.asked = None;
+                    why
+                }
+            };
+            self.session
+                .tell_machine(person, "failed", words.as_str().into());
+        }
+
+        fn tell_here(&mut self, person: i64) {
+            let read = |file: PathBuf| serde_json::from_slice(&fs::read(file).ok()?).ok();
+            let full = self.state.as_ref().map(|s| s.window.fullscreen().is_some());
+            let mut can = vec!["copy", "full", "join", "quit"];
+            let shared = self
+                .session
+                .app()
+                .is_some_and(|a| a.package().manifest.shared);
+            if shared && matches!(self.way, Way::None) {
+                can.push("host");
+                if self.options.rooms.is_some() {
+                    can.push("rooms");
+                }
+            }
+            let here = Here {
+                kept: self.kept().and_then(read),
+                can,
+                full: full.unwrap_or(false),
+                invitation: self.invitation.clone(),
+            };
+            self.session.tell_here(person, here);
+        }
+
+        /// Where the choices of a person for this app are.
+        fn kept(&self) -> Option<PathBuf> {
+            let id = &self.session.app()?.package().manifest.id;
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+            // The app may come from someone else.
+            if id.is_empty() || id.len() > 64 || !id.chars().all(plain) {
+                return None;
+            }
+            let folder = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+            let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share"));
+            let windows = || std::env::var_os("APPDATA").map(PathBuf::from);
+            let folder = folder.or_else(home).or_else(windows)?;
+            Some(folder.join("lohko/settings").join(format!("{id}.json")))
+        }
+
+        /// Lets others in from now on.
+        fn share(&mut self) -> Result<(), String> {
+            if !matches!(self.way, Way::None) {
+                return Err("it is shared already".into());
+            }
+            let files = open_files(&self.options.folder);
+            let files = files.map_err(|_| "its files can't be read any more")?;
+            let code = secret();
+            // The usual door, or any that is free.
+            let door = Door::open("0.0.0.0:7777").or_else(|_| Door::open("0.0.0.0:0"));
+            let door = door.map_err(|why| why.to_string())?;
+            self.session.share(files, &code)?;
+            let at = SocketAddr::new(address(), door.at().port());
+            self.invitation = Some(format!("ws://{at}/#{code}"));
+            self.way = Way::Door(door);
+            Ok(())
+        }
+
+        /// To the world of someone else, instead of this one.
+        fn go(&mut self, link: &str, name: &str) -> Result<(), String> {
+            let (address, code) = read_link(link.trim())?;
+            let line = Line::to(&address).map_err(|why| why.to_string())?;
+            self.save();
+            let name: String = name.chars().take(30).collect();
+            self.session = Session::guest(Guest::new(&code, &name, &secret()));
+            self.way = Way::Line(line);
+            self.invitation = Some(link.trim().to_owned());
+            self.asked = None;
+            // What was saved of the other app isn't of this one.
+            self.options.save = None;
+            self.hearing = Hearing::default();
+            if let Some(state) = &mut self.state {
+                state.picture.clear();
+            }
+            self.told = false;
+            self.pressed.clear();
+            self.keys = self.session.sit("keys", "Keyboard");
+            self.mouse = self.session.sit("mouse", "Mouse");
+            // They are asked again, and sit down there.
+            self.pads.clear();
+            Ok(())
+        }
+
+        fn fill(&self, full: bool) {
+            if let Some(State { window, .. }) = &self.state {
+                window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
+            }
+        }
+
         /// Once the app is known: what it is, and what its keys do.
         fn tell(&mut self) {
             let Some(app) = self.session.app().filter(|_| !self.told) else {
@@ -473,7 +734,9 @@ the screen, and Escape back from there.";
             println!("{} {}", package.manifest.name, package.manifest.version);
             for action in &package.actions {
                 let pad = action.pad.iter().map(|p| format!("gamepad {p}"));
-                let ways: Vec<String> = action.keys.iter().cloned().chain(pad).collect();
+                let mouse = action.mouse.iter().map(|m| format!("mouse {m}"));
+                let keys = action.keys.iter().cloned();
+                let ways: Vec<String> = keys.chain(mouse).chain(pad).collect();
                 println!("  {}: {}", action.hint, ways.join(", "));
             }
             self.title = package.manifest.name.clone();
@@ -549,9 +812,56 @@ the screen, and Escape back from there.";
             Ok(())
         }
 
+        /// Holds the mouse or lets it go, as the app wants now.
+        fn grab(&mut self) {
+            let wanted = self.focused && self.session.grabs();
+            let Some(State { window, .. }) = &self.state else {
+                return;
+            };
+            if wanted == self.grabbed {
+                return;
+            }
+            self.grabbed = wanted;
+            let done = if wanted {
+                // Not all systems can lock it. In the window it moves as well.
+                let locked = window.set_cursor_grab(CursorGrabMode::Locked);
+                locked.or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+            } else {
+                window.set_cursor_grab(CursorGrabMode::None)
+            };
+            if let Err(why) = done {
+                eprintln!("the mouse can't be held: {why}");
+            }
+            window.set_cursor_visible(!wanted);
+            self.dragging = false;
+            self.let_go();
+            if wanted {
+                self.session.screen().away();
+            }
+        }
+
+        fn click(&mut self, button: &'static str, down: bool) {
+            let changed = if down {
+                self.pressed.insert(button)
+            } else {
+                self.pressed.remove(button)
+            };
+            if let Some(mouse) = self.mouse.filter(|_| changed) {
+                self.session.feel(mouse, button, f64::from(u8::from(down)));
+            }
+        }
+
+        fn let_go(&mut self) {
+            for button in std::mem::take(&mut self.pressed) {
+                if let Some(mouse) = self.mouse {
+                    self.session.feel(mouse, button, 0.0);
+                }
+            }
+        }
+
         fn key(&mut self, key: KeyCode, down: bool, event_loop: &ActiveEventLoop) {
             match key {
-                KeyCode::Escape => event_loop.exit(),
+                KeyCode::Escape if !self.session.escapes() => event_loop.exit(),
                 KeyCode::F9 if down => {
                     self.crew.speak(!self.crew.speaks());
                     self.entitle();
@@ -561,13 +871,8 @@ the screen, and Escape back from there.";
                     mixer.muted = !mixer.muted;
                 }
                 KeyCode::F11 if down => {
-                    if let Some(State { window, .. }) = &self.state {
-                        let full = match window.fullscreen() {
-                            Some(_) => None,
-                            None => Some(Fullscreen::Borderless(None)),
-                        };
-                        window.set_fullscreen(full);
-                    }
+                    let full = self.state.as_ref().map(|s| s.window.fullscreen().is_some());
+                    self.fill(full == Some(false));
                 }
                 _ => {
                     if let Some(keys) = self.keys {
@@ -579,11 +884,15 @@ the screen, and Escape back from there.";
             }
         }
 
-        /// Where the mouse or a finger is, in points. True if the 2D tree has something there.
+        /// Where the mouse or a finger is, in points. True if the 2D tree or a camera of the app has
+        /// something there. A mouse that goes down elsewhere than in the 2D tree is a button too.
         fn point(&mut self, at: (f64, f64), how: Point, touch: bool) -> bool {
             let sharp = self.state.as_ref().map_or(1.0, |s| s.window.scale_factor());
             let at = [(at.0 / sharp) as f32, (at.1 / sharp) as f32];
             let mut own = self.session.point(at, how, touch);
+            if !own && !touch && how == Point::Down {
+                self.click("mouse-left", true);
+            }
             if let Some(state) = self.state.as_ref().filter(|_| !own) {
                 let size = state.window.inner_size();
                 let part = |v: f32, whole: u32| f64::from(v) * sharp / f64::from(whole.max(1));
@@ -643,15 +952,29 @@ the screen, and Escape back from there.";
         /// While the app sleeps, only gamepads are asked, and nothing is drawn.
         fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
             self.ask();
+            self.grab();
             if let Err(why) = self.tend() {
                 self.error = Some(why.into());
                 event_loop.exit();
             }
+            self.enter();
             if self.session.awake() || self.moves || self.session.screen().stale() {
                 self.redraw();
                 event_loop.set_control_flow(ControlFlow::Wait);
             } else {
                 event_loop.set_control_flow(ControlFlow::wait_duration(ASKED));
+            }
+        }
+
+        fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+            if let (DeviceEvent::MouseMotion { delta: (x, y) }, true, Some(mouse)) =
+                (event, self.grabbed, self.mouse)
+            {
+                for (control, far) in [("mouse-x", x), ("mouse-y", -y)] {
+                    if far != 0.0 {
+                        self.session.feel(mouse, control, far);
+                    }
+                }
             }
         }
 
@@ -690,7 +1013,10 @@ the screen, and Escape back from there.";
                     }
                     self.redraw();
                 }
+                WindowEvent::Focused(true) => self.focused = true,
                 WindowEvent::Focused(false) => {
+                    self.focused = false;
+                    self.let_go();
                     // Keys that go up now are not told, so all are let go.
                     if let Some(keys) = self.keys.take() {
                         self.session.rise(keys);
@@ -736,16 +1062,38 @@ the screen, and Escape back from there.";
                     self.pointer = Some(at);
                     self.redraw();
                 }
+                WindowEvent::MouseInput { state, button, .. }
+                    if self.grabbed || button != MouseButton::Left =>
+                {
+                    let down = state == ElementState::Pressed;
+                    let name = match button {
+                        MouseButton::Left => "mouse-left",
+                        MouseButton::Right => "mouse-right",
+                        MouseButton::Middle => "mouse-middle",
+                        MouseButton::Back => "mouse-back",
+                        MouseButton::Forward => "mouse-forward",
+                        MouseButton::Other(_) => return,
+                    };
+                    // Who uses the 2D tree doesn't do anything in the world.
+                    if !down || !self.session.busy() {
+                        self.click(name, down);
+                    }
+                    self.redraw();
+                }
                 WindowEvent::MouseInput {
                     state,
                     button: MouseButton::Left,
                     ..
                 } => {
                     let down = state == ElementState::Pressed;
+                    if !down {
+                        self.click("mouse-left", false);
+                    }
                     let how = if down { Point::Down } else { Point::Up };
                     let own = self.pointer.is_some_and(|at| self.point(at, how, false));
                     self.dragging = down && !own;
                 }
+                WindowEvent::CursorMoved { .. } if self.grabbed => {}
                 WindowEvent::CursorMoved { position, .. } => {
                     let now = (position.x, position.y);
                     if let (true, Some(old)) = (self.dragging, self.pointer) {
@@ -764,7 +1112,22 @@ the screen, and Escape back from there.";
                     let sharp = self.state.as_ref().map_or(1.0, |s| s.window.scale_factor());
                     let at = self.pointer.unwrap_or_default();
                     let at = [(at.0 / sharp) as f32, (at.1 / sharp) as f32];
-                    if !self.session.wheel(at, up as f32 * -48.0) {
+                    if self.grabbed || !self.session.wheel(at, up as f32 * -48.0) {
+                        // Fingers on a pad turn it a little many times.
+                        if self.turned * up < 0.0 {
+                            self.turned = 0.0;
+                        }
+                        self.turned += up;
+                        let name = if self.turned > 0.0 {
+                            "mouse-wheel-up"
+                        } else {
+                            "mouse-wheel-down"
+                        };
+                        if let Some(mouse) = self.mouse.filter(|_| self.turned.abs() >= 0.6) {
+                            self.turned = 0.0;
+                            self.session.feel(mouse, name, 1.0);
+                            self.session.feel(mouse, name, 0.0);
+                        }
                         self.turn(0.0, 0.0, (-0.12 * up).exp());
                     }
                     self.redraw();
@@ -772,6 +1135,9 @@ the screen, and Escape back from there.";
                 WindowEvent::RedrawRequested => {
                     if let Err(error) = self.frame() {
                         self.error = Some(error);
+                        event_loop.exit();
+                    }
+                    if self.quits {
                         event_loop.exit();
                     }
                 }

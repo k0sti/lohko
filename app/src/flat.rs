@@ -122,6 +122,17 @@ enum Form {
     Column,
     Row,
     Stack,
+    /// So many columns.
+    Grid(usize),
+}
+
+/// How many cells a grid has across and down.
+fn cells(count: usize, columns: usize) -> Vec2 {
+    Vec2::new(columns as f32, count.div_ceil(columns).max(1) as f32)
+}
+
+fn gaps_of(cells: Vec2, gap: f32) -> Vec2 {
+    (cells - Vec2::splat(1.0)) * gap
 }
 
 /// What is known of a node before it has a place.
@@ -246,6 +257,7 @@ impl<'f> Layout<'_, 'f> {
         let form = match self.text(id, "box.form") {
             Some("row") => Form::Row,
             Some("stack") => Form::Stack,
+            Some("grid") => Form::Grid(self.number(id, "box.columns").max(1.0) as usize),
             Some(_) => Form::Column,
             None if has(tree, id, "button") => Form::Row,
             None => Form::Column,
@@ -295,8 +307,10 @@ impl<'f> Layout<'_, 'f> {
     fn leaves(&mut self, id: Id, wide: f32) -> Vec<Leaf> {
         let tree = &self.world.tree;
         let mut all = Vec::new();
-        if let Some(name) = self.text(id, "view.model") {
-            let own = |name| self.text(id, name).map(str::to_owned);
+        // `bind` gives an empty text for nothing.
+        let some = |name| self.text(id, name).filter(|t| !t.is_empty());
+        if let Some(name) = some("view.model") {
+            let own = |name| some(name).map(str::to_owned);
             all.push(Leaf::View(Look {
                 name: name.to_owned(),
                 material: own("view.material"),
@@ -356,7 +370,11 @@ impl<'f> Layout<'_, 'f> {
             let share = |n: f32, all: f32| if n <= 1.0 { n * all } else { n };
             Vec2::new(share(size[0], room.x), share(size[1], room.y))
         });
-        let sized = sized.unwrap_or_default();
+        let mut sized = sized.unwrap_or_default();
+        if matches!(own.form, Form::Grid(_)) && room.x > 0.0 {
+            // Its cells get narrower where there is little room.
+            sized.x = sized.x.min(room.x);
+        }
         let pick = |own: f32, room: f32| if own > 0.0 { own } else { room };
         let outer = Vec2::new(pick(sized.x, room.x), pick(sized.y, room.y));
         let inner = (outer - own.pad * 2.0).max(Vec2::ZERO);
@@ -389,6 +407,12 @@ impl<'f> Layout<'_, 'f> {
         deep: usize,
     ) -> (Vec<(Leaf, Vec2)>, Vec<Vec2>) {
         let row = own.form == Form::Row;
+        let mut inner = inner;
+        if let Form::Grid(columns) = own.form {
+            // Each has the room of a cell.
+            let cells = cells(own.down.len(), columns);
+            inner = ((inner - gaps_of(cells, own.gap)) / cells).max(Vec2::ZERO);
+        }
         let mut left = inner.x;
         let mut leaves = Vec::new();
         // In a row, a text comes after pictures and before bars, and has what is left.
@@ -441,6 +465,10 @@ impl<'f> Layout<'_, 'f> {
             Form::Column => Vec2::new(most.x, sum.y + gaps),
             Form::Row => Vec2::new(sum.x + gaps, most.y),
             Form::Stack => most,
+            Form::Grid(columns) => {
+                let cells = cells(all.len(), columns);
+                most * cells + gaps_of(cells, own.gap)
+            }
         }
     }
 
@@ -489,7 +517,11 @@ impl<'f> Layout<'_, 'f> {
                 colour = colour.map(|c| ((u32::from(c) * 6 + light) / 7) as u8);
             }
             back = colour;
-            self.out.covers.push(clip.intersect(rect));
+            let cover = clip.intersect(rect);
+            // Models are drawn after all else, so those under this must go.
+            let views = &mut self.out.views;
+            views.retain(|v| !cover.contains_rect(v.rect.intersect(v.clip)));
+            self.out.covers.push(cover);
             self.draw(clip, Shape::rect_filled(rect, ROUND, ink(colour)));
         }
         if has(tree, id, "field") {
@@ -616,7 +648,7 @@ impl<'f> Layout<'_, 'f> {
                     sizes[*i].x = (sizes[*i].x + more / grows.len() as f32).max(LEAST);
                 }
             }
-            Form::Stack => {}
+            Form::Stack | Form::Grid(_) => {}
         }
         let mut at = inner.min;
         for (leaf, size) in leaves {
@@ -625,7 +657,7 @@ impl<'f> Layout<'_, 'f> {
                 Form::Row => {
                     Rect::from_min_size(Pos2::new(at.x, inner.center().y - size.y / 2.0), size)
                 }
-                Form::Stack => place(inner, size, "middle"),
+                Form::Stack | Form::Grid(_) => place(inner, size, "middle"),
             };
             // What has a size of its own is filled.
             let alone = count == 1 && own.size.is_some();
@@ -643,11 +675,22 @@ impl<'f> Layout<'_, 'f> {
             match own.form {
                 Form::Column => at.y += rect.height() + own.gap,
                 Form::Row => at.x += rect.width() + own.gap,
-                Form::Stack => {}
+                Form::Stack | Form::Grid(_) => {}
             }
             self.leaf(id, leaf, rect, clip, back);
         }
-        for (down, size) in own.down.iter().zip(sizes) {
+        let cell = match own.form {
+            Form::Grid(columns) => {
+                let count = cells(own.down.len(), columns);
+                let mut cell = (inner.size() - gaps_of(count, own.gap)) / count;
+                if own.size.is_none_or(|[_, high]| high == 0.0) {
+                    cell.y = sizes.iter().fold(0.0, |most, s| s.y.max(most));
+                }
+                Some((columns, cell))
+            }
+            _ => None,
+        };
+        for (i, (down, size)) in own.down.iter().zip(sizes).enumerate() {
             let asked = self.text(*down, "box.at").map(str::to_owned);
             let tree = &self.world.tree;
             let sized = tree.get(*down, "box.size").and_then(components::two);
@@ -665,17 +708,26 @@ impl<'f> Layout<'_, 'f> {
                     let line = Rect::from_min_size(at, Vec2::new(size.x, inner.height()));
                     place(line, size, to.as_deref().unwrap_or("middle"))
                 }
-                (Form::Stack, None) => {
-                    let wide = if w > 0.0 { size.x } else { inner.width() };
-                    let high = if h > 0.0 { size.y } else { inner.height() };
-                    Rect::from_min_size(inner.min, Vec2::new(wide, high))
+                (Form::Stack | Form::Grid(_), to) => {
+                    let room = cell.map_or(inner, |(columns, cell)| {
+                        let at = Vec2::new((i % columns) as f32, (i / columns) as f32);
+                        let by = cell + Vec2::splat(own.gap);
+                        Rect::from_min_size(inner.min + at * by, cell)
+                    });
+                    match to {
+                        Some(to) => place(room, size, &to),
+                        None => {
+                            let wide = if w > 0.0 { size.x } else { room.width() };
+                            let high = if h > 0.0 { size.y } else { room.height() };
+                            Rect::from_min_size(room.min, Vec2::new(wide, high))
+                        }
+                    }
                 }
-                (Form::Stack, Some(to)) => place(inner, size, &to),
             };
             match own.form {
                 Form::Column => at.y += size.y + own.gap,
                 Form::Row => at.x += size.x + own.gap,
-                Form::Stack => {}
+                Form::Stack | Form::Grid(_) => {}
             }
             self.put(*down, rect, clip, only, back, deep + 1);
         }

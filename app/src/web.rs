@@ -11,8 +11,8 @@ use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
-    Answer, App, Errand, Fault, Files, Guest, Hearing, Key, Look, Package, Picture, Point, Session,
-    Shot,
+    Answer, App, Errand, Fault, Files, Guest, Hearing, Here, Key, Look, Package, Picture, Point,
+    Session, Shot,
     acts::is_flat,
     package::{APP, KIT, id_of, uses_of},
     place::Frame,
@@ -183,7 +183,7 @@ impl WebApp {
         self.0.press(action, down);
     }
 
-    /// A device was plugged in: `keys`, `touch` or `gamepad`. Gives its number, or 0.
+    /// A device was plugged in: `keys`, `mouse`, `touch` or `gamepad`. Gives its number, or 0.
     pub fn sit(&mut self, kind: &str, name: &str) -> f64 {
         self.0.sit(kind, name).unwrap_or(0) as f64
     }
@@ -194,6 +194,21 @@ impl WebApp {
 
     pub fn feel(&mut self, device: f64, control: &str, far: f64) {
         self.0.feel(device as i64, control, far);
+    }
+
+    /// Should the page lock the pointer, and give what the mouse does to `feel` alone?
+    pub fn grabs(&self) -> bool {
+        self.0.grabs()
+    }
+
+    /// Does the first person use the 2D tree now?
+    pub fn busy(&self) -> bool {
+        self.0.busy()
+    }
+
+    /// Is this key a button of a gamepad, as the keyboard is two of them?
+    pub fn is_button(&self, key: &str) -> bool {
+        self.0.is_button(key)
     }
 
     /// A key goes down. True if it was for the 2D tree, and `feel` must not get it.
@@ -256,6 +271,47 @@ impl WebApp {
 
     pub fn person_of(&self, device: f64) -> Option<f64> {
         self.0.person_of(device as i64).map(|p| p as f64)
+    }
+
+    /// What the page should do for people here, as JSON: `[[1, "full", {"List": [{"Flag": true}]}]]`.
+    pub fn orders(&mut self) -> String {
+        serde_json::to_string(&self.0.orders()).expect("it can be written")
+    }
+
+    /// What a script asked for with `machine.recall`: what was last kept, as JSON, or nothing.
+    /// `rooms`: is there a server that has rooms? `invitation` is empty if there is none.
+    pub fn tell_here(
+        &mut self,
+        person: f64,
+        kept: &str,
+        full: bool,
+        copy: bool,
+        rooms: bool,
+        invitation: &str,
+    ) {
+        let mut can = vec!["join", "quit"];
+        if copy {
+            can.extend(["copy", "full"]);
+        }
+        let shared = |app: &App| app.package().manifest.shared;
+        if rooms && self.0.app().is_some_and(shared) {
+            can.extend(["host", "rooms"]);
+        }
+        let here = Here {
+            kept: serde_json::from_str(kept).ok(),
+            can,
+            full,
+            invitation: Some(invitation.to_owned()).filter(|i| !i.is_empty()),
+        };
+        self.0.tell_here(person as i64, here);
+    }
+
+    pub fn tell_failed(&mut self, person: f64, why: &str) {
+        self.0.tell_machine(person as i64, "failed", why.into());
+    }
+
+    pub fn escapes(&self) -> bool {
+        self.0.escapes()
     }
 
     /// Four numbers for each: person, low, high and seconds.

@@ -96,6 +96,8 @@ static KNOWN: &[Property] = &[
     property("node.shown", Holds::Flag, || Some(true.into())),
     // Only this person gets it.
     plain("node.for", Holds::Whole),
+    // Only those get it who are, or look from, within so many metres. They keep it for a quarter more.
+    plain("node.near", Holds::Number(0.01, FAR)),
     // From [links] and [bind]: which properties follow an action or a sum.
     Property {
         who: Who::Engine,
@@ -114,6 +116,14 @@ static KNOWN: &[Property] = &[
         Some(MESSAGE.into())
     }),
     property("input.person", Holds::Whole, || None),
+    // While it is held, the mouse of that person has no pointer, and only its movement counts.
+    // On their own machine its script also runs ahead of the host, so that they move at once.
+    property("input.ahead", Holds::Flag, || Some(false.into())),
+    property("input.mouse", Holds::One(&["free", "held"]), || {
+        Some("free".into())
+    }),
+    // The keyboard of that person is two gamepads. Without a person at or above it, each one is.
+    property("input.split", Holds::Flag, || Some(false.into())),
     property("model.name", Holds::Text, || None),
     property("model.material", Holds::Text, || None),
     property("model.accent", Holds::Text, || None),
@@ -308,6 +318,8 @@ static KNOWN: &[Property] = &[
     ),
     // How much darker it gets where little light from all around comes, as in corners.
     property("camera.corners", Holds::Number(0.0, 1.0), || Some(0.into())),
+    // The name of a node beside it or higher that it doesn't show, such as the body it looks out of.
+    plain("camera.without", Holds::Text),
     // Left, top, width and height, as shares of the screen. Without it, views share the screen.
     plain("camera.part", Holds::Four),
     // A sun or a moon shines on everything, the way that its node looks. A lamp lights what is near on all
@@ -342,13 +354,19 @@ static KNOWN: &[Property] = &[
     property("sky.wind", Holds::Three, || Some([5.0, 0.0, 2.0].into())),
     property("sky.rain", Holds::Number(0.0, 1.0), || Some(0.into())),
     property("sky.thunder", Holds::Number(0.0, 1.0), || Some(0.into())),
+    // Northern lights, which one sees from dusk on.
+    property("sky.aurora", Holds::Number(0.0, 1.0), || Some(0.into())),
     // Of rain and thunder.
     property("sky.volume", Holds::Number(0.0, 10.0), || Some(1.into())),
     // The 2D tree. A place and a size are in points, which are pixels on a screen of old.
-    property("box.form", Holds::One(&["column", "row", "stack"]), || {
-        Some("column".into())
-    }),
+    property(
+        "box.form",
+        Holds::One(&["column", "row", "stack", "grid"]),
+        || Some("column".into()),
+    ),
     property("box.gap", Holds::Number(0.0, 1000.0), || Some(8.into())),
+    // Of a grid: all of them are as wide.
+    property("box.columns", Holds::Number(1.0, 100.0), || Some(3.into())),
     plain("box.pad", Holds::Number(0.0, 1000.0)),
     plain("box.at", Holds::One(&PLACES)),
     // 0 is what it needs, and up to 1 a share of the room that there is.

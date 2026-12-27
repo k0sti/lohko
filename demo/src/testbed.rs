@@ -411,8 +411,9 @@ pub fn show(app: &mut App, view: &str, coarse: bool) -> Result<(), String> {
         settings.depth = settings.max_lod;
     }
     app.close();
-    app.restart();
     app.set(settings);
+    // Not before: who walks was just put down where the last picture was, on the ground of there.
+    app.restart();
     (app.camera, app.around) = (settings.scene.camera(), AROUND);
     if let Some(orbit) = orbit {
         let [height, yaw, pitch, distance] = orbit.map(|v| v as f32);

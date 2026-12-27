@@ -8,7 +8,7 @@ use lohko_sound::Mixer;
 const HELP: &str =
     "lohko-app FOLDER [--join PERSON] [--press ACTION] [--steps COUNT] [--chance NUMBER]
          [--save FILE] [--from FILE] [--listen FILE] [--docs FOLDER --allow NAME]
-lohko-app FOLDER --host ADDRESS [--invitation TEXT] [--save FILE] [--docs FOLDER --allow NAME]
+lohko-app FOLDER --host ADDRESS [--max-people N] [--invitation TEXT] [--save FILE] [--docs FOLDER --allow NAME]
 lohko-app FOLDER --test
 
 Opens an app and does what follows, in that order. Then it writes the tree.
@@ -18,6 +18,9 @@ Opens an app and does what follows, in that order. Then it writes the tree.
 
 --host opens the app for people on other machines, as 0.0.0.0:7777, until it is stopped. With
 --save it goes on from that file if it is there, and writes it now and then.
+
+--max-people caps a room at N people (1 to 64), at most eight per connection.
+The app’s own maximum still applies.
 
 --docs is where your own files are, and --allow lets the app use a folder there that it asks for in
 app.toml. It can be there several times. Without them it reaches none of your files.
@@ -75,9 +78,19 @@ fn host(
         invitation: code.map(String::as_str),
         save,
         chance,
+        room: std::env::var_os("LOHKO_ROOM").is_some_and(|v| v == "1"),
     };
     serve.run(
-        |app| docs(app, orders),
+        |app| {
+            let mut limits = orders.iter().filter(|o| o[0] == "--max-people");
+            if let Some([_, count]) = limits.next() {
+                if limits.next().is_some() {
+                    return Err("--max-people may be given only once".into());
+                }
+                app.limit_room(count.parse().map_err(|_| "invalid --max-people")?)?;
+            }
+            docs(app, orders)
+        },
         |docs, session| {
             if let (Some(docs), Some(app)) = (docs, session.app_mut()) {
                 docs.tend(app);
@@ -125,6 +138,7 @@ fn run(args: &[String]) -> Result<(), String> {
     if let Some(at) = find("--host") {
         let known = [
             "--host",
+            "--max-people",
             "--invitation",
             "--save",
             "--chance",

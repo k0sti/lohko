@@ -6,6 +6,7 @@ use std::{
     rc::Rc,
 };
 
+use glam::DVec3;
 use koto::{
     prelude::*,
     runtime::{allow, fix, left},
@@ -48,8 +49,6 @@ pub struct App {
     steppers: BTreeMap<Id, f64>,
     /// Those whose clips still change something. It follows from the tree too.
     players: BTreeSet<Id>,
-    /// Those with properties that follow others.
-    pub(crate) followers: BTreeSet<Id>,
     sums: Sums,
     /// What is seen of the blocks of nodes. It follows from them.
     pub(crate) walls: Walls,
@@ -59,6 +58,10 @@ pub struct App {
     pub(crate) here: Option<BTreeSet<i64>>,
     /// Of a guest: where nodes were drawn when the last packet came.
     pub(crate) slides: BTreeMap<Id, Frame>,
+    /// Of a guest: how far nodes that it runs ahead are still drawn from where they are.
+    pub(crate) nudges: BTreeMap<Id, DVec3>,
+    /// Messages are handled ahead of the host, and count only for the tree. See ahead.rs.
+    pub(crate) ahead: bool,
 }
 
 #[derive(Serialize)]
@@ -181,9 +184,6 @@ impl App {
             if plays(&world, id) {
                 app.players.insert(id);
             }
-            if follow::follows(&world.tree, id) {
-                app.followers.insert(id);
-            }
         }
         world.input.opened();
         world.log.append(&mut app.world.borrow_mut().log);
@@ -202,7 +202,6 @@ impl App {
         *self.physics.borrow_mut() = physics;
         self.steppers = new.steppers;
         self.players = new.players;
-        self.followers = new.followers;
         self.walls = Walls::default();
         self.sums = Sums::default();
     }
@@ -235,12 +234,13 @@ impl App {
             scripts: HashMap::new(),
             steppers: BTreeMap::new(),
             players: BTreeSet::new(),
-            followers: BTreeSet::new(),
             sums: Sums::default(),
             walls: Walls::default(),
             physics,
             here: None,
             slides: BTreeMap::new(),
+            nudges: BTreeMap::new(),
+            ahead: false,
         };
         allow(LOADING);
         let mut faults = Vec::new();
@@ -537,14 +537,13 @@ impl App {
         }
         {
             let world = &mut *self.world.borrow_mut();
-            self.sums.bind(world, self.followers.iter());
+            self.sums.bind(world);
         }
         if self.lists() {
             self.settle(mark, 0);
             // What lists have made follows from the start.
             let mark = self.tree().mark();
-            self.sums
-                .bind(&mut self.world.borrow_mut(), self.followers.iter());
+            self.sums.bind(&mut self.world.borrow_mut());
             self.settle(mark, 0);
         } else {
             self.settle(mark, 0);
@@ -567,8 +566,13 @@ impl App {
         for (person, action, down) in world.input.step(&self.package.actions) {
             let what = if down { "pressed" } else { "released" };
             let tree = &world.tree;
-            let own = |id: &Id| tree.get(*id, "input.person") == Some(&Value::Int(person));
-            let to: Vec<Id> = tree.ids().filter(own).collect();
+            let own = |id: &&Id| tree.get(**id, "input.person") == Some(&Value::Int(person));
+            let to: Vec<Id> = tree
+                .with("input.person")
+                .iter()
+                .filter(own)
+                .copied()
+                .collect();
             for id in to {
                 let with = [("action", action.as_str().into())];
                 world.queue.push_back(from_engine(id, what, with));
@@ -581,7 +585,7 @@ impl App {
         }
         world.give_up();
         world.talks();
-        follow::link(world, self.followers.iter());
+        follow::link(world);
         let mut behind = BTreeSet::new();
         for message in &mut world.queue {
             message.round = 0;
@@ -623,7 +627,7 @@ impl App {
     }
 
     /// Lets an actor handle a message, whole or not at all. Gives the instructions it took.
-    fn handle(&mut self, message: Message) -> u64 {
+    pub(crate) fn handle(&mut self, message: Message) -> u64 {
         let world = self.world.borrow();
         let text = |name| world.tree.get(message.to, name).and_then(Value::text);
         let Some(path) = text("script.file").map(str::to_owned) else {
@@ -688,13 +692,18 @@ impl App {
         let spent = limit - left();
 
         let mut world = self.world.borrow_mut();
-        let doing = world.doing.take().expect("it was put there");
+        let mut doing = world.doing.take().expect("it was put there");
         // A script that catches the error of `refuse` has refused all the same.
-        let failed = match (doing.refusal, result) {
+        let failed = match (doing.refusal.take(), result) {
             (Some(why), _) => Some((Some(why), None)),
             (None, Err(error)) => Some((None, Some(error))),
             (None, Ok(_)) => None,
         };
+        if failed.is_none() && self.ahead {
+            self.physics.borrow_mut().heard(&mut world, true);
+            forget(&mut world, doing);
+            return spent;
+        }
         let Some((refusal, error)) = failed else {
             world.queue.extend(doing.out);
             // What it has sent after that is still to come.
@@ -723,23 +732,9 @@ impl App {
         };
         world.tree.undo(mark);
         self.physics.borrow_mut().heard(&mut world, false);
-        world.touched.clear();
         world.pushes.truncate(doing.pushes);
-        for (id, state) in doing.cells {
-            if let Some(field) = world.fields.get_mut(&id) {
-                field.state = state;
-            }
-            world.cells_restored(id);
-        }
         world.chance = chance;
-        if let Some(input) = doing.input {
-            world.input = input;
-        }
-        world.fired -= world.shots.len().saturating_sub(doing.shots) as u64;
-        world.shots.truncate(doing.shots);
-        if let Some(levels) = doing.levels {
-            world.levels = levels;
-        }
+        forget(&mut world, doing);
         let called = world.called(message.to);
         if let Some(error) = error {
             drop(world);
@@ -803,13 +798,7 @@ impl App {
                         self.players.insert(*id);
                     }
                 }
-                Change::Set { id, name, .. }
-                    if name == "node.links" || name == "node.bind" || name == "list.of" =>
-                {
-                    self.followers.insert(*id);
-                }
                 Change::Gone { id, .. } => {
-                    self.followers.remove(id);
                     world.tracks.remove(id);
                     world.talk.forget(*id);
                     heard.remove(id);
@@ -826,7 +815,26 @@ impl App {
     }
 }
 
-fn rate(tree: &Tree, id: Id) -> Option<f64> {
+/// What a message has done besides the tree, and what it pushes, is taken back.
+fn forget(world: &mut World, doing: Doing) {
+    world.touched.clear();
+    for (id, state) in doing.cells {
+        if let Some(field) = world.fields.get_mut(&id) {
+            field.state = state;
+        }
+        world.cells_restored(id);
+    }
+    if let Some(input) = doing.input {
+        world.input = input;
+    }
+    world.fired -= world.shots.len().saturating_sub(doing.shots) as u64;
+    world.shots.truncate(doing.shots);
+    if let Some(levels) = doing.levels {
+        world.levels = levels;
+    }
+}
+
+pub(crate) fn rate(tree: &Tree, id: Id) -> Option<f64> {
     let rate = tree.get(id, "script.step")?.number()?;
     (rate > 0.0).then_some(rate)
 }

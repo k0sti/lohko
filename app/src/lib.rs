@@ -2,7 +2,9 @@
 //! those nodes and send each other messages. Nothing here knows of any app.
 
 mod acts;
+mod ahead;
 mod app;
+mod bends;
 mod blocks;
 mod cameras;
 mod cars;
@@ -29,6 +31,8 @@ mod physics;
 mod picture;
 pub mod place;
 mod play;
+#[cfg(not(target_arch = "wasm32"))]
+mod room;
 mod screen;
 mod seams;
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,16 +58,18 @@ pub use app::App;
 #[cfg(not(target_arch = "wasm32"))]
 pub use docs::Docs;
 pub use files::{Fault, Files, find_kits, open_files, open_folder, write_save};
-pub use input::{AXES, BUTTONS, Seats};
+pub use input::{AXES, BUTTONS, Order, Seats};
 pub use models::Made;
 pub use outside::{Answer, MOST_TEXT, Wish, version_of};
 pub use package::{Action, Kind, Manifest, Package};
 pub use picture::{Along, Look, Picture, Thing};
 pub use play::{Played, play};
+#[cfg(not(target_arch = "wasm32"))]
+pub use room::{Asked, Asking, ask_room};
 pub use screen::{Clip, Key, Point, Screen};
 #[cfg(not(target_arch = "wasm32"))]
 pub use serve::Serve;
-pub use session::{Errand, Session, Shot};
+pub use session::{Errand, Here, Session, Shot};
 pub use sounds::Hearing;
 pub use talk::{Sends, Turn};
 pub use together::{Guest, Host};

@@ -63,8 +63,11 @@ look = [{ when = { open = true }, clip = "open", solid = false }]
 | `shapes` | `full`, `slab`, and `stairs`, `slope` and `under` in four directions, as `slope-north`. A slope rises by half a right angle and has no steps, and `under` is all that it leaves out: one above the other they make a slanted slab. |
 | `variants` | 1 to 64 that differ a little. Which one shows follows from the place. |
 | `state.NAME` | The values that a state can have |
-| `look` | What a state looks like: material, model, power, clip, parts or detail |
+| `look` | What a state looks like: material, model, power, clip, parts, round, pillar, ends or detail |
 | `solid` | Does it stop bodies |
+| `round` | 0 to 1: how smooth it is as ground. Where nothing is around it, its corners give way, for eyes, bodies and rays alike. Beside other blocks it stays straight. For blocks of one size, 8 to 32 voxels, with a material. |
+| `pillar` | `true` for a round trunk that stands in its cell, for eyes, bodies and rays. For the same blocks as `round`. |
+| `ends` | The material of the two ends of a pillar, which has rings as in a tree |
 | `tags` | Names for groups of blocks, used in rules as `#soil` |
 | `node` | The kind of node that it has while it stands, for a script, a sound or things inside |
 | `detail` | A rule in `data/details.toml` for its surface |

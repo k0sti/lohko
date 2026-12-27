@@ -84,6 +84,7 @@ impl App {
             rain: number("sky.rain"),
             thunder: number("sky.thunder"),
             volume: number("sky.volume"),
+            aurora: number("sky.aurora"),
             seconds: (world.now as f64 + between) / STEPS_A_SECOND,
         })
     }
