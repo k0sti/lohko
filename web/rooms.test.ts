@@ -457,6 +457,102 @@ test("a game outside of a browser gets the link of the room that was made for it
   expect((await make()).told).toBeUndefined();
 });
 
+/** A game on the computer of someone, that is opened to others. It echoes what guests say. */
+async function ownGame(base: string, asked = "game=garden&name=My%20garden&least=1&most=9") {
+  const ws = base.replace("http", "ws"), said: any[] = [], brought: WebSocket[] = [];
+  const connect = (path: string) => {
+    const socket = new WebSocket(ws + path);
+    socket.onmessage = ({ data }) => {
+      const line = JSON.parse(data);
+      said.push(line);
+      if (!line.guest) return;
+      const guest = new WebSocket(ws + "/pair/" + line.guest);
+      guest.binaryType = "arraybuffer";
+      guest.onmessage = ({ data }) => guest.send(data);
+      brought.push(guest);
+    };
+    cleanup.push(() => socket.close());
+    return socket;
+  };
+  const until = async (ready: () => boolean) => { for (let i = 0; i < 400 && !ready(); i++) await Bun.sleep(5); expect(ready()).toBe(true); };
+  const socket = connect("/pair?own=1&" + asked);
+  await until(() => said.length > 0);
+  return { socket, said, brought, connect, until, waits: new URL(said[0].open).searchParams.get("for")! };
+}
+
+test("a game on one's own computer is open to others for as long as it runs", async () => {
+  const { base, call, host } = fixture(20);
+  const game = await ownGame(base);
+  expect(new URL(game.said[0].open).searchParams.get("own")).toBe("1");
+  expect(await (await call("/own?for=" + game.waits)).json()).toEqual({ id: "garden", name: "My garden", people: [1, 4] });
+  const open = (cookie: string, waits = game.waits) => call("/rooms", cookie, { game: "garden", waits, own: true, places: 3 });
+  // Nobody opens it without an account, and it isn't one of the server's own.
+  expect((await open("")).status).toBe(401);
+  expect((await open("owner", "0000-nothing")).status).toBe(404);
+  expect((await call("/rooms", "owner", { game: "garden" })).status).toBe(400);
+  const room = await (await open("owner")).json();
+  expect(host.launches).toBe(0);
+  expect(room).toMatchObject({ name: "My garden", places: 3, own: true, told: true, by: "Name of owner" });
+  await game.until(() => game.said.length > 1);
+  expect(game.said[1]).toEqual({ invite: room.invite, places: 3, own: true });
+  expect((await open("owner")).status).toBe(404);
+  expect((await call("/own?for=" + game.waits)).status).toBe(404);
+  // An empty room stays, as the owner plays in it.
+  await Bun.sleep(60);
+  game.socket.send(JSON.stringify({ players: [{ id: 1, name: "Owner" }] }));
+  const about = async () => (await call(`/rooms/${room.id}/about`)).json();
+  for (let i = 0; i < 400 && (await about()).left !== 2; i++) await Bun.sleep(5);
+  expect(await about()).toMatchObject({ left: 2, own: true });
+  const guest = echo(base.replace("http", "ws") + `/rooms/${room.id}/socket`);
+  await guest.result;
+  expect(game.brought.length).toBe(1);
+  // A new link comes to the game, and whoever plays goes on.
+  const now = await (await call(`/rooms/${room.id}/link`, "owner", {})).json();
+  await game.until(() => game.said.at(-1).invite === now.invite);
+  // The end of the game is the end of the room, and its places are free.
+  game.socket.close(1000);
+  await guest.closed;
+  expect((await call(`/rooms/${now.id}/about`)).status).toBe(404);
+  expect(await (await call("/places")).json()).toMatchObject({ free: 12 });
+});
+
+test("a game that lost its connection comes back to its room", async () => {
+  const { base, call } = fixture();
+  const game = await ownGame(base);
+  const room = await (await call("/rooms", "owner", { waits: game.waits, own: true })).json();
+  await game.until(() => game.said.length > 1);
+  const again = game.connect("/pair?again=" + game.waits);
+  await game.until(() => game.said.length > 2);
+  expect(game.said.at(-1).invite).toBe(room.invite);
+  await Bun.sleep(20);
+  const guest = echo(base.replace("http", "ws") + `/rooms/${room.id}/socket`);
+  await guest.result;
+  // The owner closes it on the page.
+  const closed = new Promise(done => { again.onclose = done; });
+  expect((await call(`/rooms/${room.id}/stop`, "owner", {})).ok).toBe(true);
+  await closed;
+  await expect(echo(base.replace("http", "ws") + "/pair?again=" + game.waits).result).rejects.toThrow("refused");
+});
+
+test("what a game of someone says is not trusted", async () => {
+  const { base, call } = fixture();
+  const ws = base.replace("http", "ws");
+  for (const wrong of ["game=../x&name=A&least=1&most=4", "game=a&name=&least=1&most=4", "game=a&name=A&least=0&most=4", "game=a&name=A&least=9&most=9", "game=a&name=A"])
+    await expect(echo(ws + "/pair?own=1&" + wrong).result).rejects.toThrow("refused");
+  await expect(echo(ws + "/pair/nobody").result).rejects.toThrow("refused");
+  await expect(echo(ws + "/pair?own=1&game=a&name=A&least=1&most=4", { origin }).result).rejects.toThrow("refused");
+  for (const wrong of ["no", "{}", JSON.stringify({ players: [{ id: "1", name: "A" }] }), JSON.stringify({ players: Array(65).fill({ id: 1, name: "A" }) })]) {
+    const game = await ownGame(base);
+    const room = await (await call("/rooms", "owner", { waits: game.waits, own: true })).json();
+    const closed = new Promise(done => { game.socket.onclose = done; });
+    game.socket.send(wrong);
+    await closed;
+    const status = async () => (await call(`/rooms/${room.id}/about`)).status;
+    for (let i = 0; i < 400 && await status() !== 404; i++) await Bun.sleep(5);
+    expect(await status()).toBe(404);
+  }
+});
+
 test("a room that was used waits less for others than a new one", async () => {
   const { base, call, start } = fixture(undefined, undefined, undefined, { idleMs: 30000, unclaimedMs: 90000 });
   const { id, ends } = await (await start()).json();

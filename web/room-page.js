@@ -12,6 +12,8 @@ globalThis.lohkoRoom = {
   // Without a room there is still the page, to say so.
   visit: link?.socket ?? "none",
   invitation: link && location.href,
+  /** Is the game from the computer of whoever invites, and not one of this server? */
+  foreign: false,
   /** The game has all of this in its own menu, so the page has no icon for it. */
   inside() { corner.hidden = true; document.querySelector("main").style.paddingTop = ""; },
   /** The room has a new link. This page goes on with it, also after it was loaded again. */
@@ -43,7 +45,9 @@ const places = (n) => n === 1 ? "1 place is" : `${n} places are`;
 /** What everybody with the link may know, null if there is no such room any more, or undefined if nobody answers. */
 async function look() {
   try {
-    return about = await request(`/rooms/${link.room}/about`);
+    about = await request(`/rooms/${link.room}/about`);
+    globalThis.lohkoRoom.foreign = !!about.own;
+    return about;
   } catch (error) {
     return error.status === 404 ? null : undefined;
   }
@@ -64,7 +68,7 @@ function over() {
 function invite() {
   document.title = `${about.name} · Lohko`;
   const who = about.by || "Somebody";
-  tell(`${who} invites you to play ${about.name}. ${about.left ? `${places(about.left)} free of ${about.places}.` : `All ${about.places} places are taken now.`}`);
+  tell(`${who} invites you to play ${about.name}${about.own ? ", which runs on their own computer" : ""}. ${about.left ? `${places(about.left)} free of ${about.places}.` : `All ${about.places} places are taken now.`}`);
   come.textContent = !about.left ? "Wait for a place" : about.requiresLogin && !person ? "Sign in with Kota and play" : "Play";
 }
 

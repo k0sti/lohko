@@ -12,7 +12,13 @@ $("code").textContent = waits?.slice(0, 4) ?? "";
 /** Games with a page of their own have rooms in their menu. This page is for the others, and for
     games outside of a browser. */
 const here = () => waits ? games : games.filter((g) => !g.page);
-$("not").href = "/?" + new URLSearchParams({ game: asked.get("game") ?? "" });
+/** The game runs on the computer of its owner, and is opened to others from there. */
+const opens = !!waits && asked.has("own");
+$("not").href = opens ? "/" : "/?" + new URLSearchParams({ game: asked.get("game") ?? "" });
+$("opens").hidden = !opens;
+$("reserve").querySelector("h2").textContent = opens ? "Open your game to friends" : "Reserve places";
+$("what").hidden = opens;
+if (opens) $("waits").firstChild.textContent = "Go on only if it is your own game, and it shows the code ";
 let person, own = [], games = [], free = 0;
 
 const game = () => games.find((g) => g.id === $("game").value);
@@ -27,11 +33,15 @@ $("game").onchange = limits;
 
 function show() {
   const needed = here().length > 0;
-  $("who").hidden = $("one").hidden = !needed;
+  $("who").hidden = $("one").hidden = !needed && !own.length;
   $("who").replaceChildren(...person
     ? [face(person), make("span", person.name), button("Log out", async () => { await request("/auth/logout", {}); person = undefined; own = []; show(); }, tell)]
     : [button("Sign in with Kota", login, tell)]);
-  $("own").replaceChildren(...own.filter((room) => here().some((g) => g.id === room.game)).map((room) => {
+  $("own").replaceChildren(...own.filter((room) => room.own || waits || here().some((g) => g.id === room.game)).map((room) => {
+    if (room.own) {
+      const now = (after) => { own = own.flatMap((r) => r !== room ? r : after ?? []); show(); look(); };
+      return make("section", "", make("h2", `Your open game: ${room.name}`), ownRoom(room, now, tell));
+    }
     const play = make("button", "Play");
     play.className = "main";
     play.onclick = () => { location.href = room.invite; };
@@ -43,6 +53,7 @@ function show() {
     return make("section", "", make("h2", `Your room: ${room.name}`), ownRoom(room, changed, tell, play));
   }));
   $("reserve").hidden = !needed || own.length > 0;
+  if (opens) $("reserve").querySelector("button.main").textContent = person ? "Open it and get a link" : "Sign in with Kota and open it";
 }
 
 async function login() {
@@ -80,9 +91,9 @@ $("reserve").querySelector("form").onsubmit = async (e) => {
   try {
     if (!person && !(person = await signIn(tell))) return;
     tell("Opening the room …");
-    const room = await request("/rooms", { game: game().id, places: Number($("places").value), waits });
+    const room = await request("/rooms", { game: game().id, places: Number($("places").value), waits, own: opens || undefined });
     own = [room];
-    tell(room.told ? "Your game goes there now. Send the link to your friends." : "The room is yours. Send the link to your friends.");
+    tell(opens ? "Your game is open. Send the link to your friends, and go on playing. It closes with the game." : room.told ? "Your game goes there now. Send the link to your friends." : "The room is yours. Send the link to your friends.");
   } catch (error) {
     tell(words(error));
   } finally {
@@ -93,7 +104,11 @@ $("reserve").querySelector("form").onsubmit = async (e) => {
 };
 
 try {
-  [games, person] = await Promise.all([request("/games"), whoami()]);
+  [games, person] = await Promise.all([opens ? request(`/own?for=${waits}`).then((game) => [game]).catch((error) => {
+    if (error.status !== 404) throw error;
+    tell("That game doesn't wait any more. Open it to others again in its menu.");
+    return [];
+  }) : request("/games"), whoami()]);
   $("list").replaceChildren(...(waits ? [] : games.filter((g) => g.page)).map((g) => {
     const link = make("a", g.name);
     link.href = g.page;
@@ -107,7 +122,7 @@ try {
   }));
   if (games.some((g) => g.id === asked.get("game"))) $("game").value = asked.get("game");
   else if (asked.get("game")) tell("That game isn't on this server. Here are those that are.");
-  if (!games.length) tell("This server has no games now.");
+  if (!games.length && !opens) tell("This server has no games now.");
   show();
   await look();
   limits();

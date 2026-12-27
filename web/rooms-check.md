@@ -45,11 +45,24 @@ works: for an app with `shared`, on a page from the server with rooms.
 
 ## Games outside of a browser
 
-`lohko-player FOLDER --rooms https://play.example.org` lets others in through a room on that server:
-*machine.host* in a script opens the start page in the browser, and the game goes to the room when
-its places are reserved. The page and
-the game show the same code. It never gets the account. `--join` takes the link of a room, too. A page
-with an app does the same with `<meta name="lohko-rooms" content="https://play.example.org">`.
+`lohko-player FOLDER --host https://play.example.org` opens a game of one's own through that server, and
+so does `lohko-app FOLDER --host https://play.example.org`, without a window. A game with
+`server = "https://play.example.org"` in its `app.toml` does it when a script says *machine.host*, as
+the menu of `lohko-menu` does. The server need not have the game.
+
+- A page opens in the browser. There its owner signs in with Kota, sees that the code is the one that the
+  game shows, and opens it. Who may do that is in `owners`, as for other rooms.
+- Friends come by the link, in a browser and without an account, or with `lohko-player --join LINK`.
+- The world stays on the computer of its owner. The game holds a connection to `/pair` and brings one
+  more to each guest at `/pair/NAME`, so nobody has to reach that computer, and guests never learn its
+  address. All bytes go through the server, with the limits that other rooms have.
+- The room ends with the game, or when its owner closes it on the page. A game that loses its
+  connection has 30 seconds to come back.
+- The scripts of such a game run in the browsers of guests on the page of this server. They get
+  nothing of the account there: *machine.server* does nothing in its rooms.
+
+A page with an app opens the start page with `<meta name="lohko-rooms" content="https://play.example.org">`.
+A proxy has to let `/pair` and all below it through as sockets.
 A game that requires signing in works only in a browser.
 
 ## Pilot limits

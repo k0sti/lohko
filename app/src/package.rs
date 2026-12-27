@@ -46,6 +46,8 @@ pub struct Manifest {
     pub people: [i64; 2],
     /// Can people on other machines come in?
     pub shared: bool,
+    /// The server through which it is opened to others, as `https://play.example.org`.
+    pub server: Option<String>,
     /// Does time stand still while nobody is there?
     pub rests: bool,
     /// The kind of the node that all others are below.
@@ -514,8 +516,8 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
         return Err(vec![Fault::new(APP, text)]);
     }
     let known = [
-        "api", "id", "name", "version", "people", "shared", "rests", "root", "uses", "modules",
-        "asks",
+        "api", "id", "name", "version", "people", "shared", "server", "rests", "root", "uses",
+        "modules", "asks",
     ];
     reader.only(&table, &known, "");
     reader.api(&table);
@@ -525,6 +527,7 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
         version: reader.text(&table, "version", true).unwrap_or_default(),
         people: [1, 1],
         shared: reader.flag(&table, "shared"),
+        server: reader.text(&table, "server", false),
         rests: reader.flag(&table, "rests"),
         root: reader
             .text(&table, "root", false)
@@ -546,6 +549,16 @@ fn manifest(text: &str, faults: &mut Vec<Fault>) -> Result<Manifest, Vec<Fault>>
             Some(_) => reader.at(value, "`people` is the fewest and the most, as [1, 4]"),
             None => {}
         }
+    }
+    if all
+        .server
+        .as_ref()
+        .is_some_and(|s| !s.starts_with("https://"))
+    {
+        reader.at(
+            &table["server"],
+            "`server` looks like https://play.example.org",
+        );
     }
     for module in all
         .modules

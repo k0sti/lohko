@@ -17,7 +17,8 @@ Opens an app and does what follows, in that order. Then it writes the tree.
 --from goes on from a file that --save has written, and comes first.
 
 --host opens the app for people on other machines, as 0.0.0.0:7777, until it is stopped. With
---save it goes on from that file if it is there, and writes it now and then.
+--save it goes on from that file if it is there, and writes it now and then. With an ADDRESS as
+https://play.example.org it goes through that server: you sign in there in a browser first.
 
 --max-people caps a room at N people (1 to 64), at most eight per connection.
 The app’s own maximum still applies.

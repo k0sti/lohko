@@ -65,8 +65,8 @@ enum Side {
 pub struct Here {
     /// What was last kept for this app.
     pub kept: Option<Value>,
-    /// What it can do of `copy`, `full`, `host`, `join` and `quit`. With `rooms`, `host` asks a
-    /// server for a room, so that others can come in over the internet. With `server`, scripts
+    /// What it can do of `copy`, `full`, `host`, `join` and `quit`. With `rooms`, `host` opens the
+    /// app through a server, so that others can come in over the internet. With `server`, scripts
     /// can use `machine.server`: signing in, and rooms of one's own.
     pub can: Vec<&'static str>,
     pub full: bool,
@@ -194,8 +194,15 @@ impl Session {
         }
     }
 
-    /// Lets others come into an app that was alone until now. The people here stay.
+    /// Lets others come into an app that was alone until now, or was open to others before. The
+    /// people here stay.
     pub fn share(&mut self, files: (Files, Vec<Files>), invitation: &str) -> Result<(), String> {
+        if let Side::Own(_, _, Role::Host(host)) = &mut self.side
+            && host.is_shut()
+        {
+            host.invite(invitation);
+            return Ok(());
+        }
         let Side::Own(app, seats, role @ Role::Alone) = &mut self.side else {
             return Err("it is shared already".into());
         };
@@ -207,6 +214,14 @@ impl Session {
         }
         *role = Role::Host(Box::new(host));
         Ok(())
+    }
+
+    /// Nobody else can come in any more, and those from elsewhere are gone.
+    pub fn shut(&mut self) {
+        if let Side::Own(app, _, Role::Host(host)) = &mut self.side {
+            host.drop_all(app);
+            host.invite("");
+        }
     }
 
     pub fn answer(&mut self, number: u64, answer: Answer) {

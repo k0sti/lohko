@@ -108,6 +108,7 @@ fn carry(
 
 /// Where guests come in.
 pub struct Door {
+    /// Port 0 if nobody can come to this machine by themselves.
     at: SocketAddr,
     events: Receiver<(u32, Event)>,
     out: BTreeMap<u32, SyncSender<Arc<[u8]>>>,
@@ -145,6 +146,25 @@ impl Door {
             events,
             out: BTreeMap::new(),
         })
+    }
+
+    /// One where nobody can come by themselves: the other half brings them.
+    pub(crate) fn brought() -> (Self, Bringer) {
+        let (tell, events) = sync_channel(4096);
+        let door = Self {
+            at: (std::net::Ipv4Addr::UNSPECIFIED, 0).into(),
+            events,
+            out: BTreeMap::new(),
+        };
+        let there = Arc::new(AtomicUsize::new(0));
+        (
+            door,
+            Bringer {
+                tell,
+                last: 0,
+                there,
+            },
+        )
     }
 
     pub fn at(&self) -> SocketAddr {
@@ -192,15 +212,50 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events) -> Result<(), Error> {
     stream.set_write_timeout(Some(PATIENCE))?;
     let under = stream.try_clone()?;
     let settings = settings(LARGEST[0]);
-    let Ok(mut socket) = accept_with_config(stream, Some(settings)) else {
+    let Ok(socket) = accept_with_config(stream, Some(settings)) else {
         return Ok(());
     };
+    let_in(socket, &under, number, tell)
+}
+
+/// Brings guests to a door over connections that begin here.
+pub(crate) struct Bringer {
+    tell: Events,
+    last: u32,
+    there: Arc<AtomicUsize>,
+}
+
+impl Bringer {
+    /// `address` leads to one guest.
+    pub fn bring(&mut self, address: String, place: String) {
+        if self.there.load(Ordering::Relaxed) >= MOST {
+            return;
+        }
+        self.there.fetch_add(1, Ordering::Relaxed);
+        self.last += 1;
+        let (tell, there, number) = (self.tell.clone(), self.there.clone(), self.last);
+        thread::spawn(move || {
+            // Whatever goes wrong here, only this connection ends.
+            if let Ok((socket, under)) = connect(&address, &place, LARGEST[0]) {
+                let _ = let_in(socket, &under, number, &tell);
+            }
+            there.fetch_sub(1, Ordering::Relaxed);
+        });
+    }
+}
+
+fn let_in(
+    mut socket: WebSocket<impl Read + Write>,
+    under: &TcpStream,
+    number: u32,
+    tell: &Events,
+) -> Result<(), Error> {
     let (out, waiting) = sync_channel(MOST_WAITING);
     if tell.send((number, Event::Came(out))).is_err() {
         return Ok(());
     }
     let say = |bytes| tell.send((number, Event::Said(bytes))).is_ok();
-    let done = carry(&mut socket, &under, &waiting, &say, QUIET);
+    let done = carry(&mut socket, under, &waiting, &say, QUIET);
     let _ = tell.send((number, Event::Left));
     done
 }

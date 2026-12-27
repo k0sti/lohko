@@ -149,38 +149,78 @@ try {
   await start.reload();
   await start.locator("#reserve:not([hidden])").waitFor();
   check(await start.locator("#free").innerText() === "12 of 12 places are free now.", "the places are free again");
-  // A game outside of a browser asks for a room, and its person does the rest in one.
-  const game = Bun.spawn(["cargo", "test", "-q", "--profile", "quick", "-p", "lohko-app", "--test", "all", "--", "--ignored", "--nocapture", "a_game_goes_to_a_room_on_a_server"], {
+  // A game outside of a browser is opened to others through the server. It has no picture here.
+  const game = Bun.spawn(["cargo", "test", "-q", "--profile", "quick", "-p", "lohko-app", "--test", "all", "--", "--ignored", "--nocapture", "a_game_is_open_to_others_through_a_server"], {
     cwd: join(import.meta.dir, ".."), env: { ...process.env, LOHKO_TEST_ROOMS: origin, SSL_CERT_FILE: cert }, stdout: "pipe", stderr: "inherit",
   });
-  let told = "", arrived = Promise.withResolvers<void>(), page = Promise.withResolvers<string>();
+  let told = "", page = Promise.withResolvers<string>();
   const read = (async () => {
     for await (const part of game.stdout.pipeThrough(new TextDecoderStream())) {
       told += part;
       const at = /open (https:\S+)\n/.exec(told)?.[1];
       if (at) page.resolve(at);
-      if (/^inside$/m.test(told)) arrived.resolve();
     }
     page.reject(new Error("the game ended"));
-    arrived.reject(new Error("the game ended"));
   })();
-  arrived.promise.catch(() => {});
+  const says = async (words: RegExp) => {
+    for (const end = Date.now() + 20_000; Date.now() < end; await Bun.sleep(50)) if (words.test(told)) return;
+    throw new Error(`the game didn't say ${words}: ${told.slice(-600)}`);
+  };
+  await start.goto(origin);
+  await start.locator("html[data-ready]").waitFor({ state: "attached" });
+  await start.getByRole("button", { name: "Log out" }).click();
+  await start.getByRole("button", { name: "Sign in with Kota" }).waitFor();
   await start.goto(await page.promise);
   const code = new URL(await page.promise).searchParams.get("for")!.slice(0, 4);
   await start.getByText(`it shows the code ${code}`).waitFor();
   if (shots) await start.screenshot({ path: join(shots, "waits.png") });
   // Not without a look at the code.
-  await start.getByRole("button", { name: "Reserve and get a link" }).click();
-  if (await start.locator("#own section").count() || told.includes("inside")) throw new Error("it went on without the code");
+  const go = start.getByRole("button", { name: "Sign in with Kota and open it" });
+  await go.click();
+  if (await start.locator("#own section").count() || told.includes("link ")) throw new Error("it went on without the code");
   await start.getByLabel("It is mine, and shows that code").check();
-  await start.getByRole("button", { name: "Reserve and get a link" }).click();
-  await start.getByText("Your game goes there now.").waitFor();
-  await arrived.promise;
-  check(true, "a native game goes to the room that was reserved for it, with TLS");
+  await go.click();
+  await start.getByText("Your game is open.").waitFor();
+  await says(/^link /m);
+  check(true, "whoever opens their own game signs in with Kota first");
+  if (shots) await start.screenshot({ path: join(shots, "opened.png") });
+  const open = await start.getByLabel("Link for others").inputValue();
+  check(told.includes(`link ${open}\n`), "the page and the game have the same link", open);
+  const friend = await second.newPage();
+  await friend.goto(open);
+  await about(friend).getByText("Aino Test invites you to play Plaza, which runs on their own computer.").waitFor();
+  await friend.getByPlaceholder("Your name").fill("Eero");
+  await friend.getByRole("button", { name: "Play" }).click();
+  await inside(friend);
+  await says(/^guests 1$/m);
+  check(true, "a friend without an account is in the world on that computer");
+  await shot(friend, "friend");
+  const steps = await seen(friend);
+  await friend.locator("#picture").focus();
+  await friend.keyboard.down("KeyW");
+  await friend.waitForTimeout(700);
+  await friend.keyboard.up("KeyW");
+  await friend.waitForTimeout(300);
+  check(await seen(friend) !== steps, "and walks there");
+  await start.getByText("2 of 4 places are taken.").waitFor();
+  check((await start.locator("#own li").allInnerTexts()).includes("Eero"), "the owner sees them on the page");
   start.on("dialog", (d) => d.accept());
+  await start.getByRole("button", { name: "Make a new link" }).click();
+  for (const end = Date.now() + 10_000; Date.now() < end && told.match(/^link /gm)!.length < 2; await Bun.sleep(50));
+  const newer = await start.getByLabel("Link for others").inputValue();
+  check(newer !== open && told.includes(`link ${newer}\n`), "a new link comes to the game, too");
+  check(await friend.evaluate(() => !document.getElementById("running")!.hidden), "and the friend plays on");
+  // A page can't go to a computer at home, and says so instead of breaking.
+  const lan = await second.newPage();
+  await lan.goto(newer);
+  await lan.locator("html[data-ready]").waitFor({ state: "attached" });
+  await lan.evaluate(async () => (await import(new URL("app.js", location.href).href)).join("ws://192.168.8.102:7777/#abc", "Eero"));
+  await lan.getByText("A page in a browser can't go to that computer.").waitFor();
+  check(true, "an address at home is refused with words");
   await start.getByRole("button", { name: "Close the room" }).click();
+  await about(friend).getByText("This room is closed").waitFor();
   await read;
-  check(await game.exited === 0, "and is told when the room is closed", told.slice(-600));
+  check(await game.exited === 0, "the owner closes it, and all are told", told.slice(-600));
   check(!errors.length, "no page had an error", errors.join("\n"));
 } catch (error) {
   check(false, "the test came to its end", String(error));

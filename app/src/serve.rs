@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{App, Door, Fault, Package, Session, open_files, secret, write_save};
+use crate::{
+    App, Asked, Asking, Door, Fault, Package, Session, ask_room, open_files, read_link, secret,
+    write_save,
+};
 
 const STEP: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// Between two saves, if nothing asks for one.
@@ -16,7 +19,8 @@ const SAVED: Duration = Duration::from_secs(30);
 
 pub struct Serve<'a> {
     pub folder: &'a Path,
-    /// An address and a port.
+    /// An address and a port, or a server as `https://play.example.org`. Whoever starts it signs in
+    /// there first, and then others come in through that.
     pub at: &'a str,
     pub invitation: Option<&'a str>,
     /// It goes on from there, and is written there.
@@ -43,6 +47,19 @@ fn lines(faults: Vec<Fault>) -> String {
     all.join("\n")
 }
 
+/// Waits until its owner has opened it in a browser. Gives the link, and for how many it is.
+fn opened(asked: &Asking) -> Result<(String, i64), String> {
+    loop {
+        match asked.recv().map_err(|e| e.to_string())? {
+            Asked::Open(page, code) => {
+                println!("Sign in with Kota and open it here: {page}\nThe code there is {code}.");
+            }
+            Asked::Invite(link, places) => return Ok((link, places)),
+            Asked::Failed(why) => return Err(why),
+        }
+    }
+}
+
 impl Serve<'_> {
     /// Until something is wrong. `prepare` gets the app before anybody is there, and `tend` does
     /// what it wishes for, after every step.
@@ -64,12 +81,24 @@ impl Serve<'_> {
         };
         let mut own = prepare(&mut app)?;
         let code = self.invitation.map_or_else(secret, str::to_owned);
-        let mut session = Session::host(app, files, &code)?;
-        let mut door = Door::open(self.at).map_err(|e| format!("{}: {e}", self.at))?;
-        println!(
-            "{name} is open. The invitation is ws://{}/#{code}",
-            door.at()
-        );
+        let mut asked = None;
+        let (mut session, mut door);
+        if self.at.starts_with("https://") {
+            let mut asking = ask_room(self.at, &app.package().manifest)?;
+            let (link, places) = opened(&asking)?;
+            app.limit_room(places)?;
+            session = Session::host(app, files, &read_link(&link)?.1)?;
+            door = asking.door().expect("nobody has taken it");
+            println!("{name} is open. The invitation is {link}");
+            asked = Some(asking);
+        } else {
+            session = Session::host(app, files, &code)?;
+            door = Door::open(self.at).map_err(|e| format!("{}: {e}", self.at))?;
+            println!(
+                "{name} is open. The invitation is ws://{}/#{code}",
+                door.at()
+            );
+        }
 
         let over = self.room.then(until_alone);
         let mut told = None;
@@ -85,6 +114,20 @@ impl Serve<'_> {
             let alone = over
                 .as_ref()
                 .is_some_and(|over| over.try_recv() == Err(TryRecvError::Disconnected));
+            if let Some(asked) = &mut asked {
+                asked.tell(app);
+                match asked.try_recv() {
+                    Ok(Asked::Invite(link, _)) => println!("The invitation is {link} now"),
+                    Ok(Asked::Failed(why)) => {
+                        if let Some(file) = self.save {
+                            write_save(file, app)
+                                .map_err(|e| format!("{}: {e}", file.display()))?;
+                        }
+                        return Err(why);
+                    }
+                    _ => {}
+                }
+            }
             if self.room {
                 let roster = app.roster();
                 if told.as_ref() != Some(&roster) {
