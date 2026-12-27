@@ -204,7 +204,7 @@ impl State {
 
     /// Breaks a block where something touches it, down to a level. What is empty in it becomes
     /// `none`.
-    fn split(
+    pub fn split(
         &mut self,
         blocks: &Blocks,
         (number, (level, at)): (u16, Place),
@@ -982,7 +982,7 @@ impl World {
 
     /// Nodes and clips of the blocks in a box, after a change there. `one` is what a single block
     /// was and is.
-    fn follow(
+    pub fn follow(
         &mut self,
         id: Id,
         bounds: [Corner; 2],
@@ -1382,7 +1382,7 @@ impl Moving {
 }
 
 /// The level of cells that are this many metres wide.
-fn level_of(size: f64) -> Option<u8> {
+pub(crate) fn level_of(size: f64) -> Option<u8> {
     (0..=8).find(|l| f64::from(1 << l) / VOXELS == size)
 }
 

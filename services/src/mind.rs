@@ -19,6 +19,8 @@ use crate::settings::Ask;
 const MOST: i64 = 8000;
 /// Times that it is asked for one answer: it can send something first, and then say it.
 const TIMES: usize = 3;
+/// Tokens of something that is built.
+const MOST_BUILT: i64 = 64_000;
 
 pub fn effort(name: &str) -> Result<BetaEffortLevel, String> {
     Ok(match name {
@@ -29,10 +31,8 @@ pub fn effort(name: &str) -> Result<BetaEffortLevel, String> {
     })
 }
 
-fn client(ask: &Ask) -> Result<Client, String> {
-    let mut all = ClientBuilder::from_env()
-        .timeout(Duration::from_secs(25))
-        .max_retries(1);
+fn client(ask: &Ask, patience: Duration) -> Result<Client, String> {
+    let mut all = ClientBuilder::from_env().timeout(patience).max_retries(1);
     if let Some(key) = &ask.key {
         all = all.api_key(key.get());
     }
@@ -47,13 +47,13 @@ struct Named {
     name: String,
 }
 
-pub async fn ask(
+fn params(
     ask: &Ask,
     about: &str,
-    may: &[(String, String)],
     talk: &[Turn],
-) -> Result<Answer, String> {
-    let client = client(ask)?;
+    most: i64,
+    how: &str,
+) -> Result<MessageCreateParams, String> {
     let turns: Vec<BetaMessageParam> = talk
         .iter()
         .map(|turn| match turn.model {
@@ -61,14 +61,48 @@ pub async fn ask(
             false => BetaMessageParam::user(turn.text.as_str()),
         })
         .collect();
-    let mut params = MessageCreateParams::new(ask.model.as_str(), turns, MOST)
-        .output_config(BetaOutputConfig::new().effort(effort(&ask.effort)?))
+    let params = MessageCreateParams::new(ask.model.as_str(), turns, most)
+        .output_config(BetaOutputConfig::new().effort(effort(how)?))
         // If the model declines, another one may answer. Anthropic chooses which.
         .add_beta("server-side-fallback-2026-07-01")
         .fallbacks(BetaFallbacksParam::Default);
-    if !about.is_empty() {
-        params = params.system(about);
+    Ok(match about.is_empty() {
+        true => params,
+        false => params.system(about),
+    })
+}
+
+/// A long answer, for the person at this machine.
+pub async fn build(ask: &Ask, about: &str, talk: &[Turn]) -> Result<String, String> {
+    let client = client(ask, Duration::from_secs(600))?;
+    // Little thought gives plain boxes.
+    let how = if ask.effort == "low" {
+        "medium"
+    } else {
+        &ask.effort
+    };
+    let params = params(ask, about, talk, MOST_BUILT, how)?;
+    let named = |e: &dyn std::fmt::Display| format!("claude: {e}");
+    let messages = client.beta().messages();
+    let stream = messages.create_stream(params).accumulate().await;
+    let reply = stream.map_err(|e| named(&e))?.final_message().await;
+    let reply = reply.map_err(|e| named(&e))?;
+    match &reply.stop_reason {
+        Some(BetaStopReason::EndTurn) => Ok(reply.text()),
+        Some(BetaStopReason::MaxTokens) => Err("it became too long. Try something smaller".into()),
+        Some(BetaStopReason::Refusal) => Err("claude: it declined".into()),
+        other => Err(format!("claude: it stopped with {other:?}")),
     }
+}
+
+pub async fn ask(
+    ask: &Ask,
+    about: &str,
+    may: &[(String, String)],
+    talk: &[Turn],
+) -> Result<Answer, String> {
+    let client = client(ask, Duration::from_secs(25))?;
+    let mut params = params(ask, about, talk, MOST, &ask.effort)?;
     for (name, what) in may {
         let what = match what.is_empty() {
             true => format!("Sends the message `{name}` to the app"),

@@ -33,7 +33,8 @@ mod ground;
 mod joints;
 
 use areas::Area;
-use ground::{Ground, LAYERS, of_chunk, over_land, part};
+pub(crate) use ground::over_land;
+use ground::{Ground, LAYERS, of_chunk, part};
 use joints::Joint;
 
 const STEP: f32 = 1.0 / 60.0;

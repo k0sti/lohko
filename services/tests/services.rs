@@ -323,3 +323,71 @@ fn faults_in_the_file_are_told_without_the_keys() {
     let all = Settings::read("[ask]\nkey = \"secret-key\"").unwrap();
     assert!(!format!("{all:?}").contains("secret-key"));
 }
+
+#[test]
+fn a_program_can_be_the_model_of_an_app_and_of_a_builder() {
+    let settings = "[ask]\nrun = [\"sh\", \"-c\", \"cat; echo {about}\"]";
+    let mut own = services(settings);
+    own.wish(1, question());
+    let answer = own.next().unwrap().1;
+    let Answer::Answered { text, .. } = answer else {
+        panic!("{answer:?}");
+    };
+    assert!(
+        text.starts_with("The person:\nHello\n\nYou answered:\nGood day."),
+        "{text}"
+    );
+    assert!(text.ends_with("You are a robot."), "{text}");
+
+    let settings = Settings::read("[ask]\nrun = [\"cat\"]").unwrap();
+    assert_eq!(built(settings), Ok("Know this.\n\nA hut".into()));
+    let settings =
+        Settings::read("[ask]\nrun = [\"sh\", \"-c\", \"echo no such thing >&2; exit 3\"]");
+    assert!(
+        built(settings.unwrap())
+            .unwrap_err()
+            .contains("no such thing")
+    );
+}
+
+fn built(settings: Settings) -> Result<String, String> {
+    let talk = vec![Turn {
+        model: false,
+        text: "A hut".into(),
+    }];
+    let mut own = lohko_services::build(settings, "Know this.".into(), talk);
+    loop {
+        match own.take() {
+            Some(answer) => return answer,
+            None => std::thread::sleep(std::time::Duration::from_millis(5)),
+        }
+    }
+}
+
+#[test]
+fn a_builder_gets_a_long_answer_in_pieces() {
+    let events = [
+        json!({ "type": "message_start", "message": { "id": "msg_1", "type": "message", "role": "assistant",
+            "model": "claude-opus-5-5", "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": { "input_tokens": 20, "output_tokens": 1 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "{\"parts\":" } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": " []}" } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn", "stop_sequence": null }, "usage": { "output_tokens": 9 } }),
+        json!({ "type": "message_stop" }),
+    ];
+    let lines = events.map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()));
+    let (at, calls) = stand_in(vec![(200, lines.concat().into_bytes())]);
+    let settings = format!("[ask]\nkey = \"secret-key\"\naddress = \"{at}\"");
+    assert_eq!(
+        built(Settings::read(&settings).unwrap()),
+        Ok("{\"parts\": []}".into())
+    );
+    let body = calls.recv().unwrap().body;
+    assert_eq!(
+        (&body["stream"], &body["system"]),
+        (&json!(true), &json!("Know this."))
+    );
+    assert_eq!(body["output_config"]["effort"], "medium");
+}

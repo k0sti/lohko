@@ -62,6 +62,10 @@ pub(crate) fn name(material: u16) -> Option<&'static str> {
         .map(|(n, _)| *n)
 }
 
+pub(crate) fn colour(material: u16) -> Option<[u8; 3]> {
+    natural::PALETTE.get(usize::from(material)).copied()
+}
+
 /// The name of the property for a setting of the terrain, if apps have it.
 fn property(info: &Info) -> Option<String> {
     match info.param {

@@ -55,6 +55,18 @@ pub struct Ask {
     pub effort: String,
     pub key: Option<Secret>,
     pub address: Option<String>,
+    /// A program to ask instead. It gets the talk as its input, and writes its answer. `{about}` in
+    /// it is what it has to know first, which otherwise comes before the talk.
+    #[serde(default)]
+    pub run: Vec<String>,
+}
+
+/// Where a program is, if it is on this machine.
+pub fn path_of(program: &str) -> Option<PathBuf> {
+    let all = std::env::var_os("PATH")?;
+    std::env::split_paths(&all)
+        .map(|p| p.join(program))
+        .find(|p| p.is_file())
 }
 
 fn model() -> String {

@@ -250,6 +250,9 @@ impl Session {
             },
         };
         let moves = picture.draw(app, shot.size, shot.look, shot.between, shot.seconds);
+        if picture.gaze.is_some() {
+            return moves;
+        }
         let screen = &mut self.screen;
         picture.draw_over(app, screen, shot.size, shot.sharp, shot.seconds) || moves
     }

@@ -414,7 +414,7 @@ impl World {
     }
 
     /// Sets a property. Another model brings its parts, and may need the messages for them.
-    fn change(&mut self, id: Id, name: &str, value: Value) -> Result<(), String> {
+    pub fn change(&mut self, id: Id, name: &str, value: Value) -> Result<(), String> {
         let mark = self.tree.mark();
         self.set(id, name, value)?;
         let mut told = Vec::new();
@@ -585,7 +585,7 @@ impl World {
     }
 
     /// A node with values of its own, which count before its parts are made.
-    fn make_with(
+    pub fn make_with(
         &mut self,
         up: Id,
         kind: &Kind,
@@ -603,6 +603,31 @@ impl World {
         self.finish(id, kind, &mut told)?;
         self.tell_made(told)?;
         Ok(id)
+    }
+}
+
+impl Doing {
+    /// Of an actor that has done nothing yet.
+    pub fn of(actor: Id, round: u8, world: &World) -> Self {
+        Self {
+            actor,
+            round,
+            out: Vec::new(),
+            later: Vec::new(),
+            watches: Vec::new(),
+            unwatches: Vec::new(),
+            cancels: Vec::new(),
+            save: false,
+            cells: BTreeMap::new(),
+            pushes: world.pushes.len(),
+            input: None,
+            shots: world.shots.len(),
+            levels: None,
+            refusal: None,
+            asks: Vec::new(),
+            focus: Vec::new(),
+            columns: RefCell::default(),
+        }
     }
 }
 

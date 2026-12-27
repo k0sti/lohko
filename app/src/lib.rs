@@ -15,6 +15,7 @@ mod details;
 #[cfg(not(target_arch = "wasm32"))]
 mod docs;
 mod edit;
+mod editing;
 mod files;
 mod flat;
 mod follow;
@@ -57,6 +58,7 @@ pub use acts::{Act, How};
 pub use app::App;
 #[cfg(not(target_arch = "wasm32"))]
 pub use docs::Docs;
+pub use editing::{Brick, Gaze, Kept, Layer, Met, Past, Swatch};
 pub use files::{Fault, Files, find_kits, open_files, open_folder, write_save};
 pub use input::{AXES, BUTTONS, Order, Seats};
 pub use models::Made;

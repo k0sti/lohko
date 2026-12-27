@@ -304,6 +304,22 @@ impl Tree {
         self.changes.push(Change::Blocks { id, low, high });
     }
 
+    /// A node that was there before, with the number it had. False if that can't be.
+    pub(crate) fn again(&mut self, id: Id, kind: &str, up: Id) -> bool {
+        if self.has(id) || !self.has(up) || id.0 >= self.next {
+            return false;
+        }
+        self.put(id, kind);
+        let last = self.nodes[&up].down.len();
+        self.hang(id, (up, last));
+        self.changes.push(Change::Made {
+            id,
+            kind: kind.to_owned(),
+            up: Some(up),
+        });
+        true
+    }
+
     pub(crate) fn next(&self) -> u32 {
         self.next
     }

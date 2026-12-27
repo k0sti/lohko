@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use lohko_catalogue::{Catalogue, FULL, Kind, Part, SHAPES};
 
 use crate::{
+    editing::Swatch,
     files::Fault,
     grid::{self, Corner, EMPTY},
-    land::NATURAL,
+    land::{self, NATURAL},
     models::{Look, Models},
     package::Package,
     value::Value,
@@ -944,6 +945,60 @@ impl Blocks {
 
     pub fn level(&self, number: u16) -> Option<u8> {
         self.shown(number).map(|s| s.level)
+    }
+
+    /// All that a layer with cells of a level can be built of: blocks, then materials.
+    pub fn swatches(
+        &self,
+        finest: u8,
+        on_land: bool,
+        material: &dyn Fn(&str) -> lohko_models::Material,
+        colour_of: &dyn Fn(&Look) -> Option<[u8; 3]>,
+    ) -> Vec<Swatch> {
+        let mut all = Vec::new();
+        for block in &self.all {
+            let Some(shown) = self.shown(block.first) else {
+                continue;
+            };
+            let is_material = block.id.starts_with('#');
+            let mut levels: Vec<u8> = match is_material {
+                true => vec![shown.level],
+                false => self.levels(block.first).to_vec(),
+            };
+            levels.retain(|l| *l >= finest);
+            levels.sort_unstable();
+            let land = block.id.starts_with("#land/");
+            // Cells of materials are there in the size of the layer alone.
+            let fits = !is_material || (levels == [finest] && (on_land || !land));
+            if levels.is_empty() || !fits {
+                continue;
+            }
+            let name = shown.material.clone();
+            let of_model = shown.model.as_ref().and_then(|l| l.material.clone());
+            let name = name.or(of_model);
+            // It has the colours that its file gives it.
+            let bare = name.is_none();
+            let name = name.unwrap_or_else(|| block.name().to_owned());
+            let colour = shown.natural.and_then(land::colour);
+            let colour = colour.or_else(|| colour_of(shown.model.as_ref().filter(|_| bare)?));
+            let material = material(&name);
+            let states = block.states.iter().filter(|(name, _)| name != "size");
+            all.push(Swatch {
+                id: block.id.clone(),
+                name: block.name().to_owned(),
+                material: is_material,
+                levels,
+                colour: colour.unwrap_or(material.colour),
+                spread: material.spread,
+                clear: material.clear,
+                glows: material.glows,
+                model: shown.model.is_some(),
+                solid: shown.solid,
+                tags: block.tags.clone(),
+                states: states.cloned().collect(),
+            });
+        }
+        all
     }
 
     pub fn tagged(&self, tag: &str) -> Vec<&str> {
