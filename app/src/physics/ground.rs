@@ -1,0 +1,340 @@
+//! Blocks and land under those who move: made solid near them, a part at a time.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::DVec3;
+use rapier3d::{math::Vector, prelude::*};
+
+use crate::{
+    grid::{Corner, EMPTY},
+    host::World,
+    models::VOXELS,
+    place::Frame,
+    solids::{self, CHUNK, Heft, Solid, vector},
+    tree::Id,
+};
+
+use super::{Body, FASTEST, Hit, Kind, Ray3, STEP, Sim, body_box, number, through};
+
+/// Blocks of a node that become solid only where something is near.
+pub(super) struct Ground {
+    pub body: Id,
+    pub chunks: BTreeMap<Corner, Vec<ColliderHandle>>,
+    /// The land, by its smallest chunks. None where nothing is solid.
+    pub land: BTreeMap<[u32; 3], Option<ColliderHandle>>,
+}
+
+/// Names of layers.
+pub(super) const LAYERS: usize = 32;
+
+/// Chunks of land that stay solid when nothing is near them any more.
+pub(super) const MOST_LAND: usize = 512;
+
+pub(super) fn of_chunk(chunk: Corner) -> [Corner; 2] {
+    [chunk, chunk.map(|v| v + 1)].map(|c| c.map(|v| v << CHUNK))
+}
+
+/// The chunks that a box in voxels touches.
+pub(super) fn chunks([low, high]: [Corner; 2]) -> impl Iterator<Item = Corner> {
+    let side = move |a: usize| (low[a] >> CHUNK)..((high[a] + (1 << CHUNK) - 1) >> CHUNK);
+    side(0).flat_map(move |x| side(1).flat_map(move |y| side(2).map(move |z| [x, y, z])))
+}
+
+/// The first that a ray meets of the land of a node, and what a script pays for it.
+pub(super) fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
+    let frame = world.frame(id);
+    let end: [f64; 3] = std::array::from_fn(|i| from[i] + along[i] * far);
+    let start = DVec3::from(frame.seen(from));
+    let way = DVec3::from(frame.seen(end)) - start;
+    let (long, along) = (way.length(), way.normalize_or_zero());
+    let found = world.land(id, |lay, dug| lay.ray((start, along, long), dug));
+    let Some((hit, columns)) = found else {
+        return (None, 0);
+    };
+    let hit = hit.map(|(there, face)| {
+        let inside = start + along * there - face * 0.05;
+        let [a, b] = [DVec3::ZERO, face].map(|v| DVec3::from(frame.put(v.to_array())));
+        Hit {
+            node: id,
+            far: there * far / long.max(1e-9),
+            face: (b - a).normalize_or_zero().to_array(),
+            block: world.material_at(id, inside.to_array()).ok().flatten(),
+        }
+    });
+    (hit, world.asks(id, columns))
+}
+
+/// Where a ray, in voxels, comes into a part of a block between two shares of its way, and where that
+/// side looks. `face` is for one that is inside from the beginning.
+pub(super) fn part(
+    (level, low): (u8, Corner),
+    slant: Option<[i8; 3]>,
+    (start, way, [mut enters, mut leaves]): (DVec3, DVec3, [f64; 2]),
+    mut face: DVec3,
+) -> Option<(f64, DVec3)> {
+    let wide = f64::from(1u32 << level);
+    let low = DVec3::from(low.map(f64::from));
+    // It is within all of these planes: how far out it begins, and how fast it goes out.
+    let mut within = |out: DVec3, on: DVec3| {
+        let (far, goes) = ((start - on).dot(out), way.dot(out));
+        if goes.abs() < 1e-12 {
+            return far <= 0.0;
+        }
+        let there = -far / goes;
+        if goes > 0.0 {
+            leaves = leaves.min(there);
+        } else if there > enters {
+            (enters, face) = (there, out);
+        }
+        true
+    };
+    let sides = DVec3::AXES
+        .into_iter()
+        .all(|a| within(-a, low) && within(a, low + wide));
+    let cut = slant.is_none_or(|out| {
+        let out = DVec3::from(out.map(f64::from)).normalize();
+        within(out, low + wide / 2.0)
+    });
+    (sides && cut && enters < leaves).then_some((enters, face))
+}
+
+impl Sim {
+    /// Blocks of a node have changed.
+    pub(super) fn dug(&mut self, world: &mut World, id: Id, [low, high]: [Corner; 2]) {
+        let Some(ground) = self.grounds.get_mut(&id) else {
+            // A body that moves is all there at once.
+            if let Some(body) = self.held.get(&id).copied() {
+                self.make(world, body);
+                let joints = self.joints.iter();
+                let hang = joints.filter(|(j, joint)| **j == body || joint.with == Some(body));
+                let hang: Vec<Id> = hang.map(|(id, _)| *id).collect();
+                hang.into_iter().for_each(|id| self.join(world, id));
+            }
+            return;
+        };
+        let touched = |c: &Corner| {
+            // Those beside it too, as blocks at an edge know what is beside them.
+            (0..3).all(|a| c[a] << CHUNK <= high[a] && (c[a] + 1) << CHUNK >= low[a])
+        };
+        let gone: Vec<Corner> = ground.chunks.keys().copied().filter(touched).collect();
+        let gone: Vec<_> = gone
+            .iter()
+            .filter_map(|c| ground.chunks.remove(c))
+            .collect();
+        let near = world.land(id, |lay, _| lay.around([low, high]));
+        let near = near.into_iter().flatten();
+        let land = near.filter_map(|c| ground.land.remove(&c).flatten());
+        for handle in gone.into_iter().flatten().chain(land.collect::<Vec<_>>()) {
+            self.world.remove_collider(handle);
+        }
+        let frame = world.frame(id);
+        let corners = [low, high].map(|c| c.map(|v| f64::from(v) / VOXELS));
+        let mut around = Aabb::new_invalid();
+        for i in 0..8 {
+            let at = std::array::from_fn(|a| corners[i >> a & 1][a]);
+            around.take_point(vector(frame.put(at)));
+        }
+        self.wake_near(around);
+    }
+
+    /// Puts bodies on the ground whose middle is in it now, as land has only a surface: they would
+    /// fall for ever. With a box of changed cells, only those that are in what fills these.
+    pub(super) fn lift(&mut self, world: &World, id: Id, bounds: Option<[Corner; 2]>) {
+        if !self.grounds.contains_key(&id) || world.land_level(id).is_none() {
+            return;
+        }
+        let frame = world.frame(id);
+        let seen = |p: Vector| frame.seen(p.to_array().map(f64::from));
+        let grid = world.fields.get(&id).map(|f| &f.state.grid);
+        let filled = |at: Corner| {
+            let Some([low, high]) = bounds else {
+                return true;
+            };
+            (0..3).all(|a| (low[a]..high[a]).contains(&at[a]))
+                && grid.and_then(|g| g.get(at, 0)) != Some(EMPTY)
+        };
+        let is_there = |b: &&Body| b.kind == Kind::Moving && !b.lost && !b.solids.is_empty();
+        let mut lifted = Vec::new();
+        for body in self.bodies.values().filter(is_there) {
+            let middle = seen(self.world.bodies[body.handle].center_of_mass());
+            let voxel = middle.map(|v| (v * VOXELS).floor() as i32);
+            if !filled(voxel) {
+                continue;
+            }
+            let around = body_box(&self.world, body.handle);
+            let ends = [around.mins, around.maxs].map(|p| p.to_array());
+            let (mut low, mut high) = (f64::MAX, f64::MIN);
+            for i in 0..8 {
+                let y = seen(Vector::from_array([0, 1, 2].map(|a| ends[i >> a & 1][a])))[1];
+                (low, high) = (low.min(y), high.max(y));
+            }
+            let Some(free) = world.free_over(id, voxel, high - low) else {
+                continue;
+            };
+            // The ground is smooth, and so is not where its cells end.
+            let size = number(&world.tree, id, "cells.size").unwrap_or(1.0);
+            let from = frame.put([middle[0], free + size, middle[2]]);
+            let down = frame.put([middle[0], free - 2.0 * size, middle[2]]);
+            let way = DVec3::from(down) - DVec3::from(from);
+            let ray = (from, way.normalize_or_zero().to_array(), way.length());
+            let hits = [through(world, id, ray).0, over_land(world, id, ray).0];
+            let near = hits.into_iter().flatten().map(|h| h.far);
+            let top = near
+                .min_by(f64::total_cmp)
+                .map_or(free, |far| free + size - far / frame.scale);
+            if top > middle[1] {
+                let up = -way.normalize_or_zero();
+                lifted.push((body.handle, up, (top - low) * frame.scale + 0.01));
+            }
+        }
+        for (handle, up, far) in lifted {
+            let own = &mut self.world.bodies[handle];
+            let mut at = *own.position();
+            at.translation += vector(up * far);
+            own.set_position(at, true);
+            let (speed, up) = (own.linvel(), vector(up));
+            own.set_linvel(speed - up * speed.dot(up).min(0.0), true);
+        }
+    }
+
+    /// Makes the blocks solid that are near something that moves.
+    pub(super) fn near(&mut self, world: &World) {
+        if self.grounds.is_empty() {
+            return;
+        }
+        let awake = |b: &&Body| {
+            b.kind == Kind::Moving && !self.world.bodies[b.handle].is_sleeping() && !b.lost
+        };
+        let boxes = self.bodies.values().filter(awake).map(|b| {
+            let speed = self.world.bodies[b.handle].linvel().length();
+            let speed = speed.min(FASTEST as f32);
+            (
+                b.handle,
+                body_box(&self.world, b.handle).loosened(0.25 + speed * STEP * 2.0),
+            )
+        });
+        let boxes: Vec<_> = boxes.collect();
+        self.near_land(world, boxes.iter().map(|(_, around)| *around).collect());
+        let mut wanted: Vec<(Id, Corner)> = Vec::new();
+        for (id, ground) in &self.grounds {
+            let Some(field) = world.fields.get(id) else {
+                continue;
+            };
+            let all = field.state.grid.bounds();
+            let frame = world.frame(*id);
+            let mut new = BTreeSet::new();
+            for (_, around) in &boxes {
+                let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+                for i in 0..8 {
+                    let ends = [around.mins, around.maxs].map(|p| p.to_array());
+                    let at = std::array::from_fn(|a| f64::from(ends[i >> a & 1][a]));
+                    let at = frame.seen(at).map(|v| (v * VOXELS).floor() as i32);
+                    (0..3).for_each(|a| {
+                        low[a] = low[a].min(at[a]);
+                        high[a] = high[a].max(at[a].saturating_add(1));
+                    });
+                }
+                (0..3).for_each(|a| {
+                    low[a] = low[a].max(all[0][a]);
+                    high[a] = high[a].min(all[1][a]);
+                });
+                for chunk in chunks([low, high]) {
+                    if !ground.chunks.contains_key(&chunk) {
+                        new.insert(chunk);
+                    }
+                }
+            }
+            wanted.extend(new.into_iter().map(|c| (*id, c)));
+        }
+        for (id, chunk) in wanted {
+            let body = self.grounds[&id].body;
+            let place = Frame {
+                scale: 1.0,
+                ..world.frame(body)
+            };
+            let at = world.frame(id).within(&place);
+            let bounds = of_chunk(chunk);
+            let with = (&*world.blocks, &*world.models);
+            let solids = solids::blocks(&world.fields[&id].state, with, bounds, at);
+            let to = self.bodies[&body].handle;
+            let made = solids.into_iter().map(|s| self.insert(body, to, s));
+            let made: Vec<_> = made.collect();
+            self.dress(world, body, &made);
+            if let Some(ground) = self.grounds.get_mut(&id) {
+                ground.chunks.insert(chunk, made);
+            }
+        }
+    }
+
+    /// Makes the land solid near something that moves.
+    pub(super) fn near_land(&mut self, world: &World, boxes: Vec<Aabb>) {
+        let ids: Vec<Id> = self.grounds.keys().copied().collect();
+        for id in ids {
+            let frame = world.frame(id);
+            let chunks = |boxes: &[Aabb]| -> Option<BTreeSet<[u32; 3]>> {
+                world.land(id, |lay, _| {
+                    let touched = boxes.iter().flat_map(|around| {
+                        let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
+                        for i in 0..8 {
+                            let ends = [around.mins, around.maxs].map(|p| p.to_array());
+                            let at = std::array::from_fn(|a| f64::from(ends[i >> a & 1][a]));
+                            let at = frame.seen(at);
+                            (0..3).for_each(|a| {
+                                low[a] = low[a].min(at[a]);
+                                high[a] = high[a].max(at[a]);
+                            });
+                        }
+                        lay.chunks(low, high)
+                    });
+                    touched.collect()
+                })
+            };
+            let Some(wanted) = chunks(&boxes) else {
+                continue;
+            };
+            let body = self.grounds[&id].body;
+            if self.grounds[&id].land.len() > MOST_LAND {
+                // Also where something sleeps.
+                let moving = self
+                    .bodies
+                    .values()
+                    .filter(|b| b.kind == Kind::Moving && !b.lost);
+                let all = moving.map(|b| body_box(&self.world, b.handle).loosened(1.0));
+                let mut keep = chunks(&all.collect::<Vec<_>>()).unwrap_or_default();
+                keep.extend(&wanted);
+                let ground = self.grounds.get_mut(&id).expect("it was there");
+                let far = |c: &[u32; 3]| !keep.contains(c);
+                let gone: Vec<_> = ground.land.keys().copied().filter(far).collect();
+                let gone = gone.iter().filter_map(|c| ground.land.remove(c).flatten());
+                for handle in gone.collect::<Vec<_>>() {
+                    self.world.remove_collider(handle);
+                }
+            }
+            let place = Frame {
+                scale: 1.0,
+                ..world.frame(body)
+            };
+            let at = frame.within(&place);
+            let grip = world.models.material(None).grip;
+            for chunk in wanted {
+                if self.grounds[&id].land.contains_key(&chunk) {
+                    continue;
+                }
+                let shape = world.land(id, |lay, dug| lay.solid(chunk, dug)).flatten();
+                let made = shape.map(|shape| {
+                    let solid = Solid {
+                        shape,
+                        at,
+                        heft: Heft::default(),
+                        grip,
+                        lumps: Vec::new(),
+                    };
+                    self.insert(body, self.bodies[&body].handle, solid)
+                });
+                self.dress(world, body, made.as_slice());
+                let ground = self.grounds.get_mut(&id).expect("it was there");
+                ground.land.insert(chunk, made);
+            }
+        }
+    }
+}

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec3;
 use rapier3d::{
-    math::{Pose, Rotation, Vector},
+    math::{Pose, Vector},
     parry::query::{DefaultQueryDispatcher, QueryDispatcher},
     prelude::*,
 };
@@ -16,16 +16,23 @@ use crate::{
     cars::{self, Car},
     clips::Offset,
     components,
-    grid::{Corner, EMPTY},
+    grid::Corner,
     host::{Message, World},
-    land::is_land,
     models::VOXELS,
     place::Frame,
     seams::{Seams, Sweeps},
-    solids::{self, CHUNK, Heft, Lump, Solid, frame, matrix, pose, vector},
+    solids::{self, CHUNK, Heft, Lump, Solid, frame, pose, vector},
     tree::{Change, Id, Tree},
     value::Value,
 };
+
+mod areas;
+mod ground;
+mod joints;
+
+use areas::Area;
+use ground::{Ground, LAYERS, of_chunk, over_land, part};
+use joints::Joint;
 
 const STEP: f32 = 1.0 / 60.0;
 /// Metres per second squared, where no area says otherwise.
@@ -40,16 +47,8 @@ const FASTEST: f64 = 400.0;
 const JUMP: f64 = 2.0;
 /// A change of speed that is told, in metres a second. Resting on something gives 0.16 a step.
 const HIT: f32 = 0.5;
-/// How far out of an area something must be to have left it, in metres.
-const EDGE: f64 = 0.1;
 /// How quickly a motor nears its goal: this share of the way in a second, at first.
 const NEARS: f64 = 30.0;
-/// Names of layers.
-const LAYERS: usize = 32;
-/// Chunks of land that stay solid when nothing is near them any more.
-const MOST_LAND: usize = 512;
-/// Metres.
-const SEA_DEPTH: f64 = 10_000.0;
 /// How many times more forces are worked out for bodies with joints.
 const PASSES: usize = 7;
 
@@ -84,70 +83,6 @@ struct Piece {
     /// Where it is from the body, and what it weighs from there.
     at: Frame,
     heft: Heft,
-}
-
-/// Blocks of a node that become solid only where something is near.
-struct Ground {
-    body: Id,
-    chunks: BTreeMap<Corner, Vec<ColliderHandle>>,
-    /// The land, by its smallest chunks. None where nothing is solid.
-    land: BTreeMap<[u32; 3], Option<ColliderHandle>>,
-}
-
-struct Joint {
-    handle: Option<ImpulseJointHandle>,
-    /// The other body. None is the world.
-    with: Option<Id>,
-    form: Form,
-    /// From the other body, and from its own: x is the axis.
-    frames: [Pose; 2],
-    /// Speed and force that its motor has now.
-    motor: Option<[f32; 2]>,
-    /// The goal, speed and force that the motor has from the tree.
-    asked: [Option<f64>; 3],
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Form {
-    Hinge,
-    Slider,
-    Ball,
-    Spring,
-    Fixed,
-}
-
-struct Area {
-    id: Id,
-    /// Without one it is everywhere.
-    form: Option<(String, Vec<f64>)>,
-    frame: Frame,
-    gravity: Option<DVec3>,
-    wind: Option<DVec3>,
-    liquid: Option<f64>,
-}
-
-impl Area {
-    /// How far below its surface a place is, in metres. Less than 0 is outside.
-    fn depth(&self, at: [f64; 3]) -> f64 {
-        let Some((form, size)) = &self.form else {
-            return f64::INFINITY;
-        };
-        let s = self.frame.scale;
-        let [x, y, z] = self.frame.seen(at);
-        let own = match (form.as_str(), size.as_slice()) {
-            ("ball", [r]) => r - (x * x + y * y + z * z).sqrt(),
-            ("box", [w, h, d]) => {
-                let aside = (w / 2.0 - x.abs()).min(d / 2.0 - z.abs()).min(y);
-                if aside < 0.0 { aside.min(h - y) } else { h - y }
-            }
-            ("capsule", [r, h]) => {
-                let near = y.clamp(*r, h - r);
-                r - (x * x + (y - near) * (y - near) + z * z).sqrt()
-            }
-            _ => -1.0,
-        };
-        own * s
-    }
 }
 
 /// What a script does to a body in this step.
@@ -1061,104 +996,6 @@ impl Sim {
         }
     }
 
-    /// Blocks of a node have changed.
-    fn dug(&mut self, world: &mut World, id: Id, [low, high]: [Corner; 2]) {
-        let Some(ground) = self.grounds.get_mut(&id) else {
-            // A body that moves is all there at once.
-            if let Some(body) = self.held.get(&id).copied() {
-                self.make(world, body);
-                let joints = self.joints.iter();
-                let hang = joints.filter(|(j, joint)| **j == body || joint.with == Some(body));
-                let hang: Vec<Id> = hang.map(|(id, _)| *id).collect();
-                hang.into_iter().for_each(|id| self.join(world, id));
-            }
-            return;
-        };
-        let touched = |c: &Corner| {
-            // Those beside it too, as blocks at an edge know what is beside them.
-            (0..3).all(|a| c[a] << CHUNK <= high[a] && (c[a] + 1) << CHUNK >= low[a])
-        };
-        let gone: Vec<Corner> = ground.chunks.keys().copied().filter(touched).collect();
-        let gone: Vec<_> = gone
-            .iter()
-            .filter_map(|c| ground.chunks.remove(c))
-            .collect();
-        let near = world.land(id, |lay, _| lay.around([low, high]));
-        let near = near.into_iter().flatten();
-        let land = near.filter_map(|c| ground.land.remove(&c).flatten());
-        for handle in gone.into_iter().flatten().chain(land.collect::<Vec<_>>()) {
-            self.world.remove_collider(handle);
-        }
-        let frame = world.frame(id);
-        let corners = [low, high].map(|c| c.map(|v| f64::from(v) / VOXELS));
-        let mut around = Aabb::new_invalid();
-        for i in 0..8 {
-            let at = std::array::from_fn(|a| corners[i >> a & 1][a]);
-            around.take_point(vector(frame.put(at)));
-        }
-        self.wake_near(around);
-    }
-
-    /// Puts bodies on the ground whose middle is in it now, as land has only a surface: they would
-    /// fall for ever. With a box of changed cells, only those that are in what fills these.
-    fn lift(&mut self, world: &World, id: Id, bounds: Option<[Corner; 2]>) {
-        if !self.grounds.contains_key(&id) || world.land_level(id).is_none() {
-            return;
-        }
-        let frame = world.frame(id);
-        let seen = |p: Vector| frame.seen(p.to_array().map(f64::from));
-        let grid = world.fields.get(&id).map(|f| &f.state.grid);
-        let filled = |at: Corner| {
-            let Some([low, high]) = bounds else {
-                return true;
-            };
-            (0..3).all(|a| (low[a]..high[a]).contains(&at[a]))
-                && grid.and_then(|g| g.get(at, 0)) != Some(EMPTY)
-        };
-        let is_there = |b: &&Body| b.kind == Kind::Moving && !b.lost && !b.solids.is_empty();
-        let mut lifted = Vec::new();
-        for body in self.bodies.values().filter(is_there) {
-            let middle = seen(self.world.bodies[body.handle].center_of_mass());
-            let voxel = middle.map(|v| (v * VOXELS).floor() as i32);
-            if !filled(voxel) {
-                continue;
-            }
-            let around = body_box(&self.world, body.handle);
-            let ends = [around.mins, around.maxs].map(|p| p.to_array());
-            let (mut low, mut high) = (f64::MAX, f64::MIN);
-            for i in 0..8 {
-                let y = seen(Vector::from_array([0, 1, 2].map(|a| ends[i >> a & 1][a])))[1];
-                (low, high) = (low.min(y), high.max(y));
-            }
-            let Some(free) = world.free_over(id, voxel, high - low) else {
-                continue;
-            };
-            // The ground is smooth, and so is not where its cells end.
-            let size = number(&world.tree, id, "cells.size").unwrap_or(1.0);
-            let from = frame.put([middle[0], free + size, middle[2]]);
-            let down = frame.put([middle[0], free - 2.0 * size, middle[2]]);
-            let way = DVec3::from(down) - DVec3::from(from);
-            let ray = (from, way.normalize_or_zero().to_array(), way.length());
-            let hits = [through(world, id, ray).0, over_land(world, id, ray).0];
-            let near = hits.into_iter().flatten().map(|h| h.far);
-            let top = near
-                .min_by(f64::total_cmp)
-                .map_or(free, |far| free + size - far / frame.scale);
-            if top > middle[1] {
-                let up = -way.normalize_or_zero();
-                lifted.push((body.handle, up, (top - low) * frame.scale + 0.01));
-            }
-        }
-        for (handle, up, far) in lifted {
-            let own = &mut self.world.bodies[handle];
-            let mut at = *own.position();
-            at.translation += vector(up * far);
-            own.set_position(at, true);
-            let (speed, up) = (own.linvel(), vector(up));
-            own.set_linvel(speed - up * speed.dot(up).min(0.0), true);
-        }
-    }
-
     /// Wakes what touches a box, as what it lies on may be gone.
     fn wake_near(&mut self, around: Aabb) {
         let around = around.loosened(0.1);
@@ -1168,168 +1005,6 @@ impl Sim {
         let near = near.filter(|h| body_box(&self.world, *h).intersects(&around));
         let near: Vec<_> = near.collect();
         near.into_iter().for_each(|h| self.world.wake_up(h, true));
-    }
-
-    /// Makes the blocks solid that are near something that moves.
-    fn near(&mut self, world: &World) {
-        if self.grounds.is_empty() {
-            return;
-        }
-        let awake = |b: &&Body| {
-            b.kind == Kind::Moving && !self.world.bodies[b.handle].is_sleeping() && !b.lost
-        };
-        let boxes = self.bodies.values().filter(awake).map(|b| {
-            let speed = self.world.bodies[b.handle].linvel().length();
-            let speed = speed.min(FASTEST as f32);
-            (
-                b.handle,
-                body_box(&self.world, b.handle).loosened(0.25 + speed * STEP * 2.0),
-            )
-        });
-        let boxes: Vec<_> = boxes.collect();
-        self.near_land(world, boxes.iter().map(|(_, around)| *around).collect());
-        let mut wanted: Vec<(Id, Corner)> = Vec::new();
-        for (id, ground) in &self.grounds {
-            let Some(field) = world.fields.get(id) else {
-                continue;
-            };
-            let all = field.state.grid.bounds();
-            let frame = world.frame(*id);
-            let mut new = BTreeSet::new();
-            for (_, around) in &boxes {
-                let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
-                for i in 0..8 {
-                    let ends = [around.mins, around.maxs].map(|p| p.to_array());
-                    let at = std::array::from_fn(|a| f64::from(ends[i >> a & 1][a]));
-                    let at = frame.seen(at).map(|v| (v * VOXELS).floor() as i32);
-                    (0..3).for_each(|a| {
-                        low[a] = low[a].min(at[a]);
-                        high[a] = high[a].max(at[a].saturating_add(1));
-                    });
-                }
-                (0..3).for_each(|a| {
-                    low[a] = low[a].max(all[0][a]);
-                    high[a] = high[a].min(all[1][a]);
-                });
-                for chunk in chunks([low, high]) {
-                    if !ground.chunks.contains_key(&chunk) {
-                        new.insert(chunk);
-                    }
-                }
-            }
-            wanted.extend(new.into_iter().map(|c| (*id, c)));
-        }
-        for (id, chunk) in wanted {
-            let body = self.grounds[&id].body;
-            let place = Frame {
-                scale: 1.0,
-                ..world.frame(body)
-            };
-            let at = world.frame(id).within(&place);
-            let bounds = of_chunk(chunk);
-            let with = (&*world.blocks, &*world.models);
-            let solids = solids::blocks(&world.fields[&id].state, with, bounds, at);
-            let to = self.bodies[&body].handle;
-            let made = solids.into_iter().map(|s| self.insert(body, to, s));
-            let made: Vec<_> = made.collect();
-            self.dress(world, body, &made);
-            if let Some(ground) = self.grounds.get_mut(&id) {
-                ground.chunks.insert(chunk, made);
-            }
-        }
-    }
-
-    /// Makes the land solid near something that moves.
-    fn near_land(&mut self, world: &World, boxes: Vec<Aabb>) {
-        let ids: Vec<Id> = self.grounds.keys().copied().collect();
-        for id in ids {
-            let frame = world.frame(id);
-            let chunks = |boxes: &[Aabb]| -> Option<BTreeSet<[u32; 3]>> {
-                world.land(id, |lay, _| {
-                    let touched = boxes.iter().flat_map(|around| {
-                        let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
-                        for i in 0..8 {
-                            let ends = [around.mins, around.maxs].map(|p| p.to_array());
-                            let at = std::array::from_fn(|a| f64::from(ends[i >> a & 1][a]));
-                            let at = frame.seen(at);
-                            (0..3).for_each(|a| {
-                                low[a] = low[a].min(at[a]);
-                                high[a] = high[a].max(at[a]);
-                            });
-                        }
-                        lay.chunks(low, high)
-                    });
-                    touched.collect()
-                })
-            };
-            let Some(wanted) = chunks(&boxes) else {
-                continue;
-            };
-            let body = self.grounds[&id].body;
-            if self.grounds[&id].land.len() > MOST_LAND {
-                // Also where something sleeps.
-                let moving = self
-                    .bodies
-                    .values()
-                    .filter(|b| b.kind == Kind::Moving && !b.lost);
-                let all = moving.map(|b| body_box(&self.world, b.handle).loosened(1.0));
-                let mut keep = chunks(&all.collect::<Vec<_>>()).unwrap_or_default();
-                keep.extend(&wanted);
-                let ground = self.grounds.get_mut(&id).expect("it was there");
-                let far = |c: &[u32; 3]| !keep.contains(c);
-                let gone: Vec<_> = ground.land.keys().copied().filter(far).collect();
-                let gone = gone.iter().filter_map(|c| ground.land.remove(c).flatten());
-                for handle in gone.collect::<Vec<_>>() {
-                    self.world.remove_collider(handle);
-                }
-            }
-            let place = Frame {
-                scale: 1.0,
-                ..world.frame(body)
-            };
-            let at = frame.within(&place);
-            let grip = world.models.material(None).grip;
-            for chunk in wanted {
-                if self.grounds[&id].land.contains_key(&chunk) {
-                    continue;
-                }
-                let shape = world.land(id, |lay, dug| lay.solid(chunk, dug)).flatten();
-                let made = shape.map(|shape| {
-                    let solid = Solid {
-                        shape,
-                        at,
-                        heft: Heft::default(),
-                        grip,
-                        lumps: Vec::new(),
-                    };
-                    self.insert(body, self.bodies[&body].handle, solid)
-                });
-                self.dress(world, body, made.as_slice());
-                let ground = self.grounds.get_mut(&id).expect("it was there");
-                ground.land.insert(chunk, made);
-            }
-        }
-    }
-
-    /// The sea of the land where a body is, as an area with water.
-    fn sea(&self, world: &World, middle: [f64; 3]) -> Option<Area> {
-        self.grounds.keys().find_map(|id| {
-            let frame = world.frame(*id);
-            let [x, y, z] = frame.seen(middle);
-            let top = world.land(*id, |lay, _| lay.water([x, y.min(-0.05), z].into()))??;
-            let low = [x, top - SEA_DEPTH, z];
-            Some(Area {
-                id: *id,
-                form: Some(("box".into(), vec![1e4, SEA_DEPTH, 1e4])),
-                frame: Frame {
-                    at: frame.put(low),
-                    ..frame
-                },
-                gravity: None,
-                wind: None,
-                liquid: Some(1000.0),
-            })
-        })
     }
 
     /// New colliders of a body get what `tune` has given to the others.
@@ -1358,275 +1033,6 @@ impl Sim {
         }
     }
 
-    /// Hangs a body on another, or lets it go.
-    fn join(&mut self, world: &mut World, id: Id) {
-        let old = self.joints.remove(&id);
-        let old = old.and_then(|j| Some((j.handle?, j.with)));
-        if let Some((handle, _)) = old {
-            self.world.remove_impulse_joint(handle);
-        }
-        let tree = &world.tree;
-        let form = match text(tree, id, "joint.form") {
-            Some("hinge") => Form::Hinge,
-            Some("slider") => Form::Slider,
-            Some("ball") => Form::Ball,
-            Some("spring") => Form::Spring,
-            Some(_) => Form::Fixed,
-            None => {
-                for name in ["joint.rest", "joint.at"] {
-                    world.tree.set(id, name, None);
-                }
-                return;
-            }
-        };
-        let own = self.bodies.get(&id).filter(|b| b.kind == Kind::Moving);
-        let Some(own) = own.map(|b| b.handle) else {
-            let line = format!("{} has a joint, but no body that moves", world.called(id));
-            world.log(line);
-            return;
-        };
-        // The node that it hangs on, and the body of that.
-        let named = tree.get(id, "joint.with");
-        let node = match named {
-            Some(Value::Node(node)) => Some(*node).filter(|n| tree.has(*n)),
-            Some(Value::Text(name)) => {
-                let above = std::iter::successors(tree.up(id), |id| tree.up(*id));
-                above.into_iter().find_map(|up| tree.find(up, name))
-            }
-            _ => tree.up(id),
-        };
-        let with = node.and_then(|node| {
-            let above = std::iter::successors(Some(node), |id| tree.up(*id));
-            above.into_iter().find(|id| self.bodies.contains_key(id))
-        });
-        let waits = named.is_some() && node.is_none() || with == Some(id);
-        if waits {
-            let line = format!("{} has a joint with nothing", world.called(id));
-            world.log(line);
-        }
-        if old.is_some_and(|(_, old)| waits || old != with) {
-            // It hung on something else, and where it was from that says nothing here.
-            world.tree.set(id, "joint.rest", None);
-        }
-        let tree = &world.tree;
-        let mut joint = Joint {
-            handle: None,
-            with,
-            form,
-            frames: [Pose::IDENTITY; 2],
-            motor: None,
-            asked: [None; 3],
-        };
-        if waits {
-            self.joints.insert(id, joint);
-            return;
-        }
-        let world_frame = Frame {
-            at: [0.0; 3],
-            ..frame(&Pose::IDENTITY)
-        };
-        let place = with.map_or(world_frame, |with| Frame {
-            scale: 1.0,
-            ..world.frame(with)
-        });
-        // It counts from how the two were at first, also after a save.
-        let kept = match tree.get(id, "joint.rest") {
-            Some(Value::List(all)) => {
-                let all: Vec<f64> = all.iter().filter_map(Value::number).collect();
-                <[f64; 6]>::try_from(all).ok()
-            }
-            _ => None,
-        };
-        let now = world.frame(id).within(&place);
-        let rest = match kept {
-            Some([x, y, z, a, b, c]) => Frame {
-                at: [x, y, z],
-                turn: crate::place::turn([a, b, c]),
-                scale: 1.0,
-            },
-            None => Frame { scale: 1.0, ..now },
-        };
-        if kept.is_none() {
-            let all = rest.at.into_iter().chain(rest.angles());
-            let all = Value::List(all.map(Value::Float).collect());
-            world.tree.set(id, "joint.rest", Some(all));
-        }
-        let tree = &world.tree;
-        let axis = DVec3::from(three(tree, id, "joint.axis").unwrap_or([0.0, 1.0, 0.0]));
-        let axis = axis.try_normalize().unwrap_or(DVec3::Y);
-        let axis = Pose::from_rotation(Rotation::from_rotation_arc(Vector::X, vector(axis)));
-        joint.frames = [pose(&rest) * axis, axis];
-        let limits = [("joint.least", f64::MIN), ("joint.most", f64::MAX)]
-            .map(|(name, first)| number(tree, id, name).unwrap_or(first));
-        let limited = ["joint.least", "joint.most"]
-            .iter()
-            .any(|n| tree.get(id, n).is_some());
-        let locked = match form {
-            Form::Hinge => JointAxesMask::LOCKED_REVOLUTE_AXES,
-            Form::Slider => JointAxesMask::LOCKED_PRISMATIC_AXES,
-            Form::Ball => JointAxesMask::LOCKED_SPHERICAL_AXES,
-            Form::Fixed => JointAxesMask::LOCKED_FIXED_AXES,
-            Form::Spring => JointAxesMask::empty(),
-        };
-        let mut data = GenericJointBuilder::new(locked).contacts_enabled(false);
-        match form {
-            Form::Hinge if limited => {
-                let turns = limits.map(|v| v.clamp(-180.0, 180.0).to_radians() as f32);
-                data = data.limits(JointAxis::AngX, turns);
-            }
-            Form::Slider if limited => {
-                let ways = limits.map(|v| v.clamp(-FAR, FAR) as f32);
-                data = data.limits(JointAxis::LinX, ways);
-            }
-            Form::Spring => {
-                // Between the two nodes, wherever those are in their bodies.
-                let to = node.map_or(DVec3::ZERO, |n| world.frame(n).within(&place).at.into());
-                joint.frames = [Pose::from_translation(vector(to)), Pose::IDENTITY];
-                let long = (DVec3::from(rest.at) - to).length();
-                let long = number(tree, id, "joint.goal").unwrap_or(long).max(0.0);
-                let force = number(tree, id, "joint.force").unwrap_or(1000.0);
-                let mass = world.masses.get(&id).copied().unwrap_or(1.0);
-                // It comes to rest after a few swings.
-                let slows = 2.0 * 0.15 * (force * mass).sqrt();
-                data = data
-                    .coupled_axes(JointAxesMask::LIN_AXES)
-                    .motor_position(JointAxis::LinX, long as f32, force as f32, slows as f32)
-                    .motor_model(JointAxis::LinX, MotorModel::ForceBased);
-            }
-            _ => {}
-        }
-        let data = data
-            .local_frame1(joint.frames[0])
-            .local_frame2(joint.frames[1]);
-        let to = with.map_or(self.ground, |with| self.bodies[&with].handle);
-        joint.handle = Some(self.world.insert_impulse_joint(to, own, data));
-        for body in [to, own] {
-            self.world.bodies[body].set_additional_pgs_iterations(PASSES);
-        }
-        self.joints.insert(id, joint);
-    }
-
-    /// How far a joint is from where it began, in degrees or metres.
-    fn at(&self, id: Id, joint: &Joint) -> f64 {
-        let of = |handle: RigidBodyHandle| *self.world.bodies[handle].position();
-        let to = joint.with.and_then(|w| self.bodies.get(&w));
-        let to = of(to.map_or(self.ground, |b| b.handle)) * joint.frames[0];
-        let own = of(self.bodies[&id].handle) * joint.frames[1];
-        let between = to.inv_mul(&own);
-        match joint.form {
-            Form::Hinge => {
-                let [x, _, _, w] = between.rotation.to_array().map(f64::from);
-                let turn = 2.0 * libm::atan2(x, w).to_degrees();
-                (turn + 180.0).rem_euclid(360.0) - 180.0
-            }
-            Form::Slider => f64::from(between.translation.x),
-            _ => f64::from(between.translation.length()),
-        }
-    }
-
-    /// Motors that go to a goal slow down before it.
-    fn motors(&mut self, world: &World) {
-        let tree = &world.tree;
-        let mut again = Vec::new();
-        for (id, joint) in &self.joints {
-            let Some(handle) = joint.handle else {
-                continue;
-            };
-            let get = |name| number(tree, *id, name);
-            let (speed, goal, force) = (get("joint.speed"), get("joint.goal"), get("joint.force"));
-            if joint.form == Form::Spring {
-                let old = self.world.impulse_joints.get(handle);
-                let old = old.and_then(|j| j.data.motor(JointAxis::LinX).copied());
-                if let (Some(old), Some(goal)) = (old, goal)
-                    && old.target_pos != goal.max(0.0) as f32
-                {
-                    again.push((handle, JointAxis::LinX, None, goal.max(0.0) as f32, old));
-                }
-                continue;
-            }
-            let (axis, unit) = match joint.form {
-                Form::Hinge => (JointAxis::AngX, 1f64.to_radians()),
-                Form::Slider => (JointAxis::LinX, 1.0),
-                _ => continue,
-            };
-            let wanted = match (goal, speed, force) {
-                (None, None, None) => None,
-                (Some(goal), ..) => {
-                    let mut left = goal - self.at(*id, joint);
-                    let free = get("joint.least").is_none() && get("joint.most").is_none();
-                    if joint.form == Form::Hinge && free {
-                        // The shorter way round.
-                        left = (left + 180.0).rem_euclid(360.0) - 180.0;
-                    }
-                    let most = speed.map_or(f64::MAX, f64::abs);
-                    let still = left.abs() * unit < 1e-4;
-                    Some(if still {
-                        0.0
-                    } else {
-                        (left * NEARS).clamp(-most, most)
-                    })
-                }
-                // With only a force it holds against what turns it.
-                (None, speed, _) => Some(speed.unwrap_or(0.0)),
-            };
-            let wanted = wanted.map(|speed| {
-                let force = force.unwrap_or(f64::from(f32::MAX));
-                [(speed * unit) as f32, force as f32]
-            });
-            // It is kept from its rest only while it has some way to go.
-            let at = self.at(*id, joint);
-            let slack = if joint.form == Form::Hinge { 0.5 } else { 0.01 };
-            let busy = match (goal, speed.unwrap_or(0.0)) {
-                (Some(goal), _) => {
-                    let left = (goal - at).abs();
-                    let left = if joint.form == Form::Hinge {
-                        left.min(360.0 - left)
-                    } else {
-                        left
-                    };
-                    left > slack
-                }
-                (None, speed) if speed > 0.0 => get("joint.most").is_none_or(|m| at < m - slack),
-                (None, speed) if speed < 0.0 => get("joint.least").is_none_or(|m| at > m + slack),
-                _ => false,
-            };
-            let asked = [goal, speed, force];
-            let wakes = busy || asked != joint.asked;
-            let same = wanted == joint.motor && !wakes;
-            if !same {
-                let none = JointMotor::default();
-                again.push((handle, axis, Some((*id, wanted, asked, wakes)), 0.0, none));
-            }
-        }
-        for (handle, axis, wanted, length, old) in again {
-            let wakes = wanted.is_none_or(|w| w.3);
-            let Some(own) = self.world.impulse_joints.get_mut(handle, wakes) else {
-                continue;
-            };
-            match wanted {
-                None => {
-                    _ = own
-                        .data
-                        .set_motor(axis, length, 0.0, old.stiffness, old.damping)
-                }
-                Some((id, None, asked, _)) => {
-                    own.data.motor_axes = JointAxesMask::empty();
-                    self.joints
-                        .entry(id)
-                        .and_modify(|j| (j.motor, j.asked) = (None, asked));
-                }
-                Some((id, Some([speed, force]), asked, _)) => {
-                    own.data.set_motor_velocity(axis, speed, 1e4);
-                    own.data.set_motor_max_force(axis, force);
-                    let motor = Some([speed, force]);
-                    self.joints
-                        .entry(id)
-                        .and_modify(|j| (j.motor, j.asked) = (motor, asked));
-                }
-            }
-        }
-    }
-
     /// What scripts push.
     fn push(&mut self, world: &World, pushes: Vec<Pushed>) {
         for body in self.bodies.values().filter(|b| b.kind == Kind::Moving) {
@@ -1650,89 +1056,6 @@ impl Sim {
                 Push::Kick => own.apply_impulse_at_point(much, at, true),
                 Push::Twist => own.add_torque(much, true),
             }
-        }
-    }
-
-    /// Gravity, wind and liquids, and who comes and goes.
-    fn areas(&mut self, world: &mut World, told: &mut Vec<Message>) {
-        let mut woken = false;
-        for area in &mut self.areas {
-            let frame = world.frame(area.id);
-            woken |= frame != area.frame;
-            area.frame = frame;
-        }
-        if woken {
-            self.world.wake_up_all(true);
-        }
-        let everywhere = self.areas.iter().rev().filter(|a| a.form.is_none());
-        let gravity = everywhere.clone().find_map(|a| a.gravity);
-        let gravity = gravity.unwrap_or(DVec3::Y * -GRAVITY);
-        self.world.gravity = vector(gravity);
-        let land = self.grounds.keys().any(|id| is_land(&world.tree, *id));
-        if self.areas.is_empty() && !land {
-            return;
-        }
-        for (id, body) in &self.bodies {
-            let own = &self.world.bodies[body.handle];
-            if body.kind == Kind::Fixed || body.lost || own.is_sleeping() {
-                continue;
-            }
-            let middle = own.center_of_mass().to_array().map(f64::from);
-            for area in self.areas.iter().filter(|a| a.form.is_some()) {
-                let depth = area.depth(middle);
-                let key = (area.id, *id);
-                let what = if depth >= 0.0 && self.inside.insert(key) {
-                    "entered"
-                } else if depth < -EDGE && self.inside.remove(&key) {
-                    "left"
-                } else {
-                    continue;
-                };
-                if self.quiet {
-                    continue;
-                }
-                for (to, node) in [(area.id, *id), (*id, area.id)] {
-                    if world.tree.get(to, "script.file").is_some() {
-                        told.push(from_engine(to, what, [("node", Value::Node(node))]));
-                    }
-                }
-            }
-            if body.kind != Kind::Moving {
-                continue;
-            }
-            // Of those that say the same thing, one with a shape counts before one without, and
-            // then the one that was made last.
-            let here = |a: &&Area| a.form.is_some() && a.depth(middle) >= 0.0;
-            let mut here: Vec<&Area> = self.areas.iter().rev().filter(here).collect();
-            here.extend(everywhere.clone());
-            let mass = own.mass();
-            let mut force = Vector::ZERO;
-            let mut torque = Vector::ZERO;
-            let mut down = gravity;
-            if let Some(other) = here.iter().find_map(|a| a.gravity) {
-                force += vector(other - gravity) * (mass * own.gravity_scale());
-                down = other;
-            }
-            let mut wet = 0.0;
-            let liquid = |a: &&Area| a.liquid.is_some();
-            let sea = land.then(|| self.sea(world, middle)).flatten();
-            if sea.is_some() || self.areas.iter().any(|a| liquid(&a)) {
-                let areas = || sea.iter().chain(&self.areas);
-                let (f, t, w) = floats(&self.world, body, &areas, down);
-                force += f;
-                torque += t;
-                wet = w;
-            }
-            if let Some(wind) = here.iter().find_map(|a| a.wind) {
-                // Half of the weight of air, for each square metre that it blows against.
-                let by = vector(wind) - own.linvel();
-                let wide = libm::cbrtf(body.volume).powi(2) * (1.0 - wet);
-                let most = mass / STEP / 2.0;
-                force += by * (0.6 * wide * by.length()).min(most);
-            }
-            let own = &mut self.world.bodies[body.handle];
-            own.add_force(force, false);
-            own.add_torque(torque, false);
         }
     }
 
@@ -1791,40 +1114,6 @@ impl Sim {
                 ("body.spin", spin),
             ] {
                 world.tree.set(id, name, Some(value.into()));
-            }
-        }
-    }
-
-    /// Where joints are, and which have broken.
-    fn read_joints(&mut self, world: &mut World, told: &mut Vec<Message>) {
-        let mut broken = Vec::new();
-        for (id, joint) in &self.joints {
-            let Some(own) = joint.handle.and_then(|h| self.world.impulse_joints.get(h)) else {
-                continue;
-            };
-            let force = Vector::new(own.impulses[0], own.impulses[1], own.impulses[2]).length();
-            // Rapier divides a step, and keeps what the last part of it took.
-            let parts = self.world.integration_parameters.num_solver_iterations;
-            let force = f64::from(force / STEP * parts as f32);
-            if number(&world.tree, *id, "joint.breaks").is_some_and(|most| force > most) {
-                broken.push((*id, joint.with, force));
-            }
-            if matches!(joint.form, Form::Hinge | Form::Slider | Form::Spring) {
-                let at = (self.at(*id, joint) * 1e4).round() / 1e4;
-                world.tree.set(*id, "joint.at", Some(Value::Float(at)));
-            }
-        }
-        for (id, with, force) in broken {
-            if let Some(handle) = self.joints.remove(&id).and_then(|j| j.handle) {
-                self.world.remove_impulse_joint(handle);
-            }
-            for name in ["joint.form", "joint.rest", "joint.at"] {
-                world.tree.set(id, name, None);
-            }
-            if world.tree.get(id, "script.file").is_some() {
-                let with = with.map_or(Value::Null, Value::Node);
-                let with = [("with", with), ("force", Value::Float(force))];
-                told.push(from_engine(id, "broke", with));
             }
         }
     }
@@ -1889,52 +1178,6 @@ fn or_ball(heft: Heft, wanted: Option<f64>) -> Heft {
     Heft::new(wanted.unwrap_or(1.0), DVec3::splat(0.01))
 }
 
-/// What a liquid does to a body: it lifts what is in it by its size, and holds it back. Gives the
-/// force, the torque and how much of the body is wet.
-fn floats<'a, I: DoubleEndedIterator<Item = &'a Area>>(
-    world: &PhysicsWorld,
-    body: &Body,
-    areas: &dyn Fn() -> I,
-    down: DVec3,
-) -> (Vector, Vector, f32) {
-    let own = &world.bodies[body.handle];
-    let (middle, mass) = (own.center_of_mass(), own.mass());
-    let (mut force, mut torque, mut wet) = (Vector::ZERO, Vector::ZERO, 0.0);
-    for Piece {
-        collider, lumps, ..
-    } in &body.solids
-    {
-        let at = *world.colliders[*collider].position();
-        for lump in lumps {
-            let place = at.transform_point(Vector::from_array(lump.at.to_array()));
-            let far = place.to_array().map(f64::from);
-            let there = areas().rev().filter_map(|a| {
-                let half = matrix(&a.frame).y_axis.as_vec3();
-                let half = at.inverse_transform_vector(Vector::from_array(half.to_array()));
-                let half = half.abs().to_array();
-                let half: f32 = (0..3).map(|i| half[i] * lump.half[i]).sum();
-                let part = a.depth(far) as f32 / (half * 2.0).max(1e-4) + 0.5;
-                (part > 0.0).then_some((a, a.liquid?, part.min(1.0)))
-            });
-            let Some((area, weight, part)) = there.into_iter().next() else {
-                continue;
-            };
-            let heavy = lump.volume * part * weight as f32;
-            let flows = vector(area.wind.unwrap_or(DVec3::ZERO));
-            let speed = own.velocity_at_point(place) - flows;
-            let size = (lump.volume).max(1e-9);
-            let slows = heavy * (1.0 + 0.5 * speed.length() / libm::cbrtf(size));
-            // Never more than would stop it, or it would shake.
-            let most = mass * lump.volume / body.volume.max(1e-9) / STEP / 4.0;
-            let push = vector(-down) * heavy - speed * slows.min(most);
-            force += push;
-            torque += (place - middle).cross(push);
-            wet += lump.volume * part;
-        }
-    }
-    (force, torque, (wet / body.volume.max(1e-9)).min(1.0))
-}
-
 fn near_enough(pose: &Pose) -> bool {
     let at = pose.translation.to_array();
     pose.is_finite() && at.iter().all(|v| f64::from(v.abs()) <= FAR)
@@ -1948,74 +1191,6 @@ fn body_box(world: &PhysicsWorld, handle: RigidBodyHandle) -> Aabb {
         all.merge(&world.colliders[*collider].compute_aabb());
     }
     all
-}
-
-fn of_chunk(chunk: Corner) -> [Corner; 2] {
-    [chunk, chunk.map(|v| v + 1)].map(|c| c.map(|v| v << CHUNK))
-}
-
-/// The chunks that a box in voxels touches.
-fn chunks([low, high]: [Corner; 2]) -> impl Iterator<Item = Corner> {
-    let side = move |a: usize| (low[a] >> CHUNK)..((high[a] + (1 << CHUNK) - 1) >> CHUNK);
-    side(0).flat_map(move |x| side(1).flat_map(move |y| side(2).map(move |z| [x, y, z])))
-}
-
-/// The first that a ray meets of the land of a node, and what a script pays for it.
-fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
-    let frame = world.frame(id);
-    let end: [f64; 3] = std::array::from_fn(|i| from[i] + along[i] * far);
-    let start = DVec3::from(frame.seen(from));
-    let way = DVec3::from(frame.seen(end)) - start;
-    let (long, along) = (way.length(), way.normalize_or_zero());
-    let found = world.land(id, |lay, dug| lay.ray((start, along, long), dug));
-    let Some((hit, columns)) = found else {
-        return (None, 0);
-    };
-    let hit = hit.map(|(there, face)| {
-        let inside = start + along * there - face * 0.05;
-        let [a, b] = [DVec3::ZERO, face].map(|v| DVec3::from(frame.put(v.to_array())));
-        Hit {
-            node: id,
-            far: there * far / long.max(1e-9),
-            face: (b - a).normalize_or_zero().to_array(),
-            block: world.material_at(id, inside.to_array()).ok().flatten(),
-        }
-    });
-    (hit, world.asks(id, columns))
-}
-
-/// Where a ray, in voxels, comes into a part of a block between two shares of its way, and where that
-/// side looks. `face` is for one that is inside from the beginning.
-fn part(
-    (level, low): (u8, Corner),
-    slant: Option<[i8; 3]>,
-    (start, way, [mut enters, mut leaves]): (DVec3, DVec3, [f64; 2]),
-    mut face: DVec3,
-) -> Option<(f64, DVec3)> {
-    let wide = f64::from(1u32 << level);
-    let low = DVec3::from(low.map(f64::from));
-    // It is within all of these planes: how far out it begins, and how fast it goes out.
-    let mut within = |out: DVec3, on: DVec3| {
-        let (far, goes) = ((start - on).dot(out), way.dot(out));
-        if goes.abs() < 1e-12 {
-            return far <= 0.0;
-        }
-        let there = -far / goes;
-        if goes > 0.0 {
-            leaves = leaves.min(there);
-        } else if there > enters {
-            (enters, face) = (there, out);
-        }
-        true
-    };
-    let sides = DVec3::AXES
-        .into_iter()
-        .all(|a| within(-a, low) && within(a, low + wide));
-    let cut = slant.is_none_or(|out| {
-        let out = DVec3::from(out.map(f64::from)).normalize();
-        within(out, low + wide / 2.0)
-    });
-    (sides && cut && enters < leaves).then_some((enters, face))
 }
 
 /// Goes from cell to cell through the blocks of a node, to the first that is solid.

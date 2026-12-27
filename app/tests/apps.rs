@@ -45,14 +45,15 @@ fn all_apps_play_their_own_tests() {
 }
 
 /// The engine's own words that happen to be ids in these apps too: groups of the files, a
-/// component, a shape, joints, a colour of the style, a pattern of the materials, and what a test
-/// in `tree.rs` calls its nodes.
+/// component, a shape, joints, a colour of the style, a pattern of the materials, a number of a
+/// shader, and what a test in `tree.rs` calls its nodes.
 const COMMON: &[&str] = &[
     "ball",
     "brick",
     "camera",
     "hinge",
     "lamp",
+    "lens",
     "materials",
     "of",
     "parts",

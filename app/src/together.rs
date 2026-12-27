@@ -612,6 +612,11 @@ impl Host {
             let own = orders.extract_if(.., |(person, ..)| seats.people().any(|p| p == *person));
             link.orders.extend(own);
         }
+        // Nobody would ever take what is for someone who has left, and there is room for only so much.
+        let people = &world.people;
+        let here = |person: &i64| people.get(person).is_some_and(|p| p.away.is_none());
+        rumbles.retain(|(person, ..)| here(person));
+        orders.retain(|(person, ..)| here(person));
     }
 
     /// Lets time go by. Then `take_out` has what is to be sent.

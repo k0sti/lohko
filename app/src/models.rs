@@ -23,6 +23,7 @@ use crate::{
     host,
     package::Package,
     place::Frame,
+    solids::Shapes,
     tree::{Id, Tree},
     value::Value,
 };
@@ -86,6 +87,7 @@ pub struct Made {
     pub(crate) number: usize,
     pub model: Model,
     pub(crate) clips: BTreeMap<String, Clip>,
+    pub(crate) shapes: Shapes,
 }
 
 impl Made {
@@ -263,6 +265,7 @@ impl Models {
             number: usize::MAX - self.cubes.borrow().len(),
             model,
             clips: BTreeMap::new(),
+            shapes: Shapes::default(),
         });
         self.cubes.borrow_mut().insert(key, made.clone());
         Some(made)
@@ -288,6 +291,7 @@ impl Models {
             number,
             model,
             clips,
+            shapes: Shapes::default(),
         });
         self.made.borrow_mut().insert(look.clone(), made.clone());
         Ok(made)

@@ -1205,6 +1205,41 @@ fn an_app_asks_the_machine_of_a_person() {
 }
 
 #[test]
+fn what_is_for_someone_who_left_takes_no_room() {
+    let mut world = open("plaza", |texts| {
+        *texts.get_mut("scripts/app.koto").unwrap() += "
+export on_many = |me, msg|
+  for _ in 0..100
+    machine.recall 99
+    input.rumble 99, 1, 1, 1
+export on_one = |me, msg|
+  machine.recall msg.person
+  input.rumble msg.person, 1, 1, 1
+";
+    });
+    let at = world.guest("Aino");
+    world.steps(12);
+    let person = world.guests[at].session.first();
+    let ask = |world: &mut World, what: &str| {
+        let app = world.host.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, what, [("person".into(), person.into())]);
+        world.steps(1);
+        let app = world.host.app_mut().unwrap();
+        assert_eq!(app.take_log(), Vec::<String>::new());
+    };
+    // More than there is room for. A host without a window never takes any of it.
+    for _ in 0..11 {
+        ask(&mut world, "many");
+    }
+    ask(&mut world, "one");
+    world.steps(8);
+    let guest = &mut world.guests[at].session;
+    assert_eq!(guest.orders().len(), 1);
+    assert_eq!(guest.app_mut().unwrap().take_rumbles().len(), 1);
+}
+
+#[test]
 fn a_world_opens_to_others_while_one_plays() {
     let files = open_files(&folder("plaza")).unwrap();
     let package = Package::load(files.0.clone(), files.1.clone()).unwrap();

@@ -2,6 +2,7 @@
 // must pass and report the same in both, and pictures must look alike. Also tries the
 // controls of the web page. Everything ends up in output/testbed/index.html, to read.
 // With --bench, runs both benchmarks instead, and writes output/benchmark.md.
+import { availableParallelism } from "node:os";
 import { mkdirSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,7 +14,8 @@ const folder = join(output, "testbed");
 const native = join(import.meta.dir, "../target/release/lohko-demo");
 // Rasterisers may disagree along edges, so a few pixels can differ.
 const TOLERANCE = 0.01;
-const PAGES = 6;
+// Each works on one core and has a world of its own, so a small machine gets fewer.
+const PAGES = Math.max(2, Math.min(16, Math.floor(availableParallelism() / 2)));
 
 type Row = { says: string; ok: boolean; said: string; ms: number };
 type Screen = { title: string; text: string; views: [string, string][]; checks: string[] };

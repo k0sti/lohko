@@ -1,5 +1,5 @@
-//! What people hold: gamepads, keys, a mouse, touch, and controllers that scripts press. Each step reads
-//! them once, before all else, and makes named actions of them.
+//! What people hold: gamepads, keys, a mouse, touch, and controllers that scripts press. Each step
+//! reads them once, before all else, and makes named actions of them.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -518,8 +518,8 @@ impl App {
     }
 }
 
-/// Who plays with what on one machine. The first person has the keys, the mouse and the first gamepad, and
-/// each further gamepad brings one more, as many as the app takes.
+/// Who plays with what on one machine. The first person has the keys, the mouse and the first
+/// gamepad, and each further gamepad brings one more, as many as the app takes.
 #[derive(Default)]
 pub struct Seats {
     here: Vec<(i64, Vec<i64>)>,
