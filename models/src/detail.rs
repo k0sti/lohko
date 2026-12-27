@@ -47,6 +47,8 @@ pub struct Rule {
     pub kinds: Vec<Kind>,
     /// Chance is the same all along it.
     pub along: Option<Axis>,
+    /// Blocks that are larger than `2^from` voxels have the details of many of that size.
+    pub from: u8,
 }
 
 /// How fine a block is made.
@@ -134,13 +136,17 @@ impl Rule {
                 kind(2, 0, &[(20, 2), (1, 0)], &[]),
             ],
         };
-        Self { kinds, along }
+        Self {
+            kinds,
+            along,
+            from: LARGEST,
+        }
     }
 
     /// What the cell of `finest` units with a unit in it is, in a block `wide` units wide.
     fn at(&self, unit: [i32; 3], wide: i32, finest: i32, seed: u32) -> &Kind {
-        let (mut kind, mut size) = (0, wide);
-        let mut frame = ([0; 3], wide);
+        let (mut kind, mut size) = (0, wide.min(UNITS << self.from.min(LARGEST)));
+        let mut frame = (unit.map(|v| v & -size), size);
         loop {
             // As there are only so many kinds, one that comes again would come forever.
             for _ in 0..self.kinds.len() {
@@ -675,6 +681,7 @@ mod tests {
                 },
             ],
             along: None,
+            from: LARGEST,
         };
         side(&round, 64, Finest::Unit, 0, 0, false);
     }

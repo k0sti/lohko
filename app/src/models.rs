@@ -18,6 +18,7 @@ use lohko_models::{
 };
 
 use crate::{
+    bends::FINEST,
     clips::Clip,
     files::Fault,
     host,
@@ -81,6 +82,8 @@ pub(crate) struct Detail {
     pub slant: Option<[i8; 3]>,
     /// If it is a round pillar: what its ends are made of.
     pub pillar: Option<Rc<str>>,
+    /// Its grain is that of the smallest size, so that cells of all sizes look the same together.
+    pub fine: bool,
     /// One sees through it. Then all of a material are the same, near and far.
     pub clear: bool,
 }
@@ -270,14 +273,12 @@ impl Models {
             let name = name.or_else(|| p.detailed.get(&*detail.material).map(String::as_str));
             p.details.get(name?)
         });
-        let own;
-        let rule = match rule {
-            Some(rule) => rule,
-            None => {
-                own = Rule::built_in(self.materials.get(mat).pattern);
-                &own
-            }
-        };
+        let built_in = || Rule::built_in(self.materials.get(mat).pattern);
+        let mut rule = rule.cloned().unwrap_or_else(built_in);
+        if detail.fine {
+            rule.from = FINEST;
+        }
+        let rule = &rule;
         let (level, seed) = (detail.level, detail.seed);
         let model = match &detail.pillar {
             Some(ends) => {

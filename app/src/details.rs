@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use lohko_models::{
     Axis,
-    detail::{Chances, DEEPEST, Kind, Rule},
+    detail::{Chances, DEEPEST, Kind, LARGEST, Rule},
 };
 
 use crate::{blocks::Row, files::Fault, value::Value};
@@ -57,6 +57,7 @@ fn rule(row: &Row) -> Result<Rule, (Option<u32>, String)> {
     Ok(Rule {
         kinds: kinds.collect::<Result<_, _>>()?,
         along,
+        from: LARGEST,
     })
 }
 

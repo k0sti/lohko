@@ -141,8 +141,9 @@ vec3 looks(uint code, vec3 own) {
     way.y += way.y >= 0.0 ? -over : over;
     return normalize(way);
 }
-// `over` is how far the two flat triangles that throw the shadow of the side are from it.
-void bend(inout vec3 p, inout vec3 n, inout vec3 colour, inout vec3 over) {
+// `over` is how far the two flat triangles that throw the shadow of the side are from it, and
+// `rough` how far small sides that are lit as one surface stand out of that.
+void bend(inout vec3 p, inout vec3 n, inout vec3 colour, inout vec3 over, inout float rough) {
     uint kind = bend_c.w;
     if (kind == 0u) return;
     float wide = float(1u << (kind >> 4));
@@ -176,7 +177,9 @@ void bend(inout vec3 p, inout vec3 n, inout vec3 colour, inout vec3 over) {
     // Sides beside each other are lit as one surface, but for what stands out of it.
     vec3 all = mix(mix(looks(bend_b.z & 65535u, n), looks(bend_b.z >> 16, n), on.x),
         mix(looks(bend_b.w & 65535u, n), looks(bend_b.w >> 16, n), on.x), on.y);
-    n = mix(n, all, smoothstep(0.1, 0.5, dot(n, all)));
+    float share = smoothstep(0.1, 0.5, dot(n, all));
+    n = mix(n, all, share);
+    if (wide < 32.0) rough = share * wide;
     n /= max(length(n), 1e-3);
 }
 const vec3 DARK = vec3(0.227, 0.251, 0.314);
@@ -232,7 +235,8 @@ void main() {
     v_mark = normal.w;
 #endif
     vec3 bent = position, own = normal.xyz, tone = color.rgb, over = vec3(0.0);
-    bend(bent, own, tone, over);
+    float rough = 0.0;
+    bend(bent, own, tone, over, rough);
     vec3 world = placement.xyz + middle + turned(bent * size.xyz);
     vec3 n = turned(own * (min(size.x, min(size.y, size.z)) / size.xyz));
     vec3 base = mix(tone, DARK, (1.0 - color.a) * size.w);
@@ -275,6 +279,8 @@ void main() {
     v_shine = shine;
 #ifdef THINGS
     v_lift = 2.0 * max(dot(turned(over * size.xyz), n), 0.0);
+    // Where light comes along a surface, each step in it would throw a shadow.
+    v_lift = max(v_lift, rough * size.y * (1.0 - smoothstep(0.3, 0.8, sun.x)));
 #else
     v_lift = 0.0;
 #endif
