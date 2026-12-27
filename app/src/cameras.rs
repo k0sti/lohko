@@ -29,6 +29,8 @@ pub(crate) struct View {
     /// Metres up to which blocks have all details, and up to which they have voxels.
     pub sharp: [f64; 2],
     pub filter: Filter,
+    /// It doesn't show this node and what is below it. Their shadows stay.
+    pub without: Option<Id>,
     /// Left, top, width and height, as shares of the screen.
     pub part: [f64; 4],
 }
@@ -41,6 +43,17 @@ fn person(tree: &Tree, id: Id) -> Option<i64> {
     };
     let mut up = std::iter::successors(Some(id), |id| tree.up(*id));
     whole(id, "camera.of").or_else(|| up.find_map(|id| whole(id, "input.person")))
+}
+
+/// The nearest node with the name in `camera.without`, looked for from the camera up to its person.
+fn without(tree: &Tree, id: Id) -> Option<Id> {
+    let name = tree.get(id, "camera.without").and_then(Value::text)?;
+    let above = |id: &Id| {
+        let up = tree.up(*id);
+        up.filter(|_| tree.get(*id, "input.person").is_none())
+    };
+    let mut up = std::iter::successors(above(&id), above);
+    up.find_map(|id| tree.find(id, name))
 }
 
 /// Parts of a screen for so many views: rows of about as many as there are columns.
@@ -106,6 +119,7 @@ impl App {
                     style,
                     corners: number("camera.corners") as f32,
                 },
+                without: without(tree, id),
                 part: part.unwrap_or_default(),
             };
             if part.is_none() {
@@ -236,5 +250,15 @@ mod tests {
             .tree
             .set(eye, "camera.voxels", Some(Value::Int(20)));
         assert_eq!(sharp(&app), [6.0, 20.0]);
+
+        // It may leave out what it looks out of, but nothing of others.
+        let world = app.world();
+        let up = world.tree.up(eye).unwrap();
+        let name = world.tree.get(eye, "node.name").cloned();
+        drop(world);
+        for (name, without) in [(name, Some(eye)), (Some("nothing".into()), None)] {
+            app.world_mut().tree.set(eye, "camera.without", name);
+            assert_eq!(app.views(0.0)[0].without, without, "of {up:?}");
+        }
     }
 }

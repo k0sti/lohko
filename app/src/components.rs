@@ -314,6 +314,8 @@ static KNOWN: &[Property] = &[
     ),
     // How much darker it gets where little light from all around comes, as in corners.
     property("camera.corners", Holds::Number(0.0, 1.0), || Some(0.into())),
+    // The name of a node beside it or higher that it doesn't show, such as the body it looks out of.
+    plain("camera.without", Holds::Text),
     // Left, top, width and height, as shares of the screen. Without it, views share the screen.
     plain("camera.part", Holds::Four),
     // A sun or a moon shines on everything, the way that its node looks. A lamp lights what is near on all
