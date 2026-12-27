@@ -5,11 +5,15 @@
 //   "profile":"small","maxPeople":4,"places":12,
 //   "owners":["<Kota key in hex>"],"clientHeader":"x-real-ip",
 //   "binary":"/srv/lohko/target/release/lohko-app",
+//   "stun":["stun:stun.example.org:3478"],"hear":"http://127.0.0.1:8178/inference",
 //   "games":[{"id":"plaza","name":"Plaza","folder":"/srv/lohko/app/tests/apps/plaza","requiresLogin":false}]
 // }
 // `owners` tells who may reserve places: the keys of their Kota accounts, or "any" for everybody
 // with an account. Without it nobody can. `places` is for all rooms together. The `id` of a game
 // should be the one in its app.toml, so that the game itself can ask for a room.
+// People of a room have a chat (chat.ts). Voices and pictures go from browser to browser, for which
+// `stun` tells them their addresses. `hear` is a whisper-server of whisper.cpp, which writes down
+// what they say. Both can be left out.
 // Supply the existing web/pkg artifacts. Register origin + /auth/callback with Kota.
 // `clientHeader` is where the proxy says whose request it is. The proxy must always set it itself.
 // Terminate TLS at a proxy on origin, forwarding all paths to 127.0.0.1:8044.
@@ -28,6 +32,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, randomInt } from "node:crypto";
 import type { ServerWebSocket } from "bun";
+import { Chat, whisper, type Hearing } from "./chat";
 
 // Both profiles require a host supporting --max-people. The matching Host
 // enforces eight seats per link and the game's own lower limit.
@@ -84,6 +89,9 @@ type Config = {
   places?: number;
   /** Rooms that one account can have at once. */
   roomsEach?: number;
+  /** For the chat: servers that tell a browser its address, and what writes down speech, or where that is. */
+  stun?: string[];
+  hear?: string | Hearing;
   /** Where Kota is, for the pictures of people. */
   kota?: string;
   tls?: { cert: string; key: string };
@@ -188,7 +196,11 @@ type Room = {
   came: boolean; ends?: number;
   idle?: Timer; admitting: number;
   tickets: Map<string, Ticket>; guests: Set<Link>;
+  /** What its people say to each other, and those who have a connection for that. */
+  chat: Chat; talkers: number;
 };
+/** Such a connection. It belongs to the room once it has shown the invitation. */
+type Talker = { talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
 type Link = {
   room: Room; session?: string; socket?: ServerWebSocket<Link>;
   host?: Way; uploads: PayloadBudget; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
@@ -214,14 +226,15 @@ function rosterOf(text: string): Player[] | undefined {
 }
 const pages = new Map([["/", "/rooms.html"], ["/play", "/app.html"]]);
 const files = new Set(["/app.js", "/server.js", "/room-ui.js", "/room-page.js", "/rooms.js",
-  "/loading.js", "/meter.js", "/loading.css", "/speaker.js",
+  "/loading.js", "/meter.js", "/chat.js", "/loading.css", "/speaker.js",
   "/pkg/voice.js", "/pkg/lohko_app.js", "/pkg/lohko_app_bg.wasm"]);
 const reply = (value: object, status = 200) =>
   Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (status: number, why?: string, more: object = {}) => reply({ error: status, why, ...more }, status);
 const seconds = (until?: number) => until && Math.max(0, Math.ceil((until - Date.now()) / 1000));
 
-export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, idleMs = 300_000, unclaimedMs = 900_000, owners = [], places, roomsEach = 1, kota, games, binary, auth, launch: start }: Config) {
+export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, idleMs = 300_000, unclaimedMs = 900_000, owners = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, hear }: Config) {
+  const hearing: Hearing | undefined = typeof hear === "string" ? whisper(hear) : hear;
   if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
   const world = profile === "world64";
   const ceiling = world ? 64 : 4;
@@ -360,6 +373,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     clearTimeout(room.idle);
     room.tickets.clear();
     for (const link of room.guests) disconnect(link, "Room closed");
+    room.chat.end();
     room.host.stop();
     room.ends = undefined;
   }
@@ -388,7 +402,9 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     empty(link.room);
   }
 
+  const talkers = new Set<Talker>();
   auth.onLogout(session => {
+    for (const talker of [...talkers]) if (talker.session === session) talker.socket?.close(1008, "Signed out");
     for (const room of rooms.values()) {
       for (const [k, t] of room.tickets) if (t.session === session) room.tickets.delete(k);
       for (const link of room.guests) if (link.session === session) disconnect(link, "Signed out");
@@ -502,6 +518,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       room = {
         id: key(), invitation: door.invitation, game, owner: claimed, by, places: wanted, host,
         address: own ? "" : new URL(door.address).href, own, came: false, admitting: 0, guests: new Set(), tickets: new Map(),
+        chat: new Chat({ hear: hearing, stun, most: wanted }), talkers: 0,
       };
       rooms.set(room.id, room);
       empty(room);
@@ -529,7 +546,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   /** The old link stops. Those who are playing stay, unless `out`, and need the new one only if
       they lose their connection. */
   function relink(room: Room, out: boolean) {
-    if (out) for (const link of room.guests) disconnect(link, "Everyone was sent out");
+    if (out) { for (const link of room.guests) disconnect(link, "Everyone was sent out"); room.chat.end(); }
     rooms.delete(room.id);
     room.id = key();
     room.tickets.clear();
@@ -560,7 +577,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     };
   }
 
-  const server = Bun.serve<Link | Pair | Brought>({
+  const server = Bun.serve<Link | Pair | Brought | Talker>({
     hostname: "127.0.0.1", port, tls, maxRequestBodySize: 16384,
     async fetch(req, server) {
       const path = new URL(req.url).pathname;
@@ -652,7 +669,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         return account ? reply(mine(account).map(described)) : fail(401);
       }
 
-      const match = /^\/rooms\/([\w-]+)(?:\/(stop|socket|join|link|about))?$/.exec(path);
+      const match = /^\/rooms\/([\w-]+)(?:\/(stop|socket|join|link|about|chat))?$/.exec(path);
       const room = match && rooms.get(match[1]);
       if (!room) return fail(404);
       const action = match![2];
@@ -692,6 +709,18 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           room.admitting--;
         }
       }
+      if (req.method === "GET" && action === "chat") {
+        // Only for pages of this server.
+        if (!from) return fail(403);
+        let session: string | undefined;
+        if (room.game.requiresLogin) {
+          if (!(await auth.account(req)) || !(session = auth.sessionId(req))) return fail(401);
+          if (rooms.get(match![1]) !== room) return fail(404);
+        }
+        // Some may be on their way out while they come back.
+        if (room.talkers >= 2 * room.places) return fail(503, "full");
+        return server.upgrade(req, { data: { talks: room, session } }) ? undefined : fail(400);
+      }
       if (req.method === "POST" && action === "join") {
         if (!room.game.requiresLogin) return reply({ requiresLogin: false });
         const account = await auth.account(req);
@@ -724,6 +753,14 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       // Some proxies end a connection on which nothing comes for 100 seconds. This asks before.
       idleTimeout: 60, maxPayloadLength: FRAME, backpressureLimit: 2 * FRAME, closeOnBackpressureLimit: true,
       open(socket) {
+        if ("talks" in socket.data) {
+          const talker = socket.data;
+          talker.talks.talkers++;
+          talkers.add(talker);
+          talker.socket = socket as ServerWebSocket<Talker>;
+          talker.late = setTimeout(() => socket.close(1008, "Not understood"), 10_000);
+          return;
+        }
         if ("brings" in socket.data) {
           const link = socket.data.brings;
           if (!link.room.guests.has(link)) return socket.close();
@@ -785,6 +822,20 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         host.onerror = host.onclose = () => guest.close();
       },
       message(socket, bytes) {
+        if ("talks" in socket.data) {
+          const talker = socket.data;
+          if (talker.within) return talker.within.hear(bytes);
+          clearTimeout(talker.late);
+          let first: any;
+          try { first = typeof bytes === "string" && JSON.parse(bytes); } catch {}
+          if (first?.code !== talker.talks.invitation || rooms.get(talker.talks.id) !== talker.talks) return socket.close(1008, "Not understood");
+          talker.within = talker.talks.chat.enter({
+            // One that can't keep up loses its connection, and comes back.
+            send: text => { if (socket.sendText(text) === 0) socket.close(); }, close: why => socket.close(1001, why),
+          }, first.hello);
+          if (!talker.within) socket.close(1013, "Full");
+          return;
+        }
         if ("brings" in socket.data) {
           const link = socket.data.brings;
           if (typeof bytes === "string") return disconnect(link, "Invalid frame");
@@ -807,6 +858,12 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         else disconnect(guest.data, "Handshake buffer full");
       },
       close(socket, code) {
+        if ("talks" in socket.data) {
+          clearTimeout(socket.data.late);
+          socket.data.talks.talkers--;
+          talkers.delete(socket.data);
+          return socket.data.within?.leave();
+        }
         if ("brings" in socket.data) return disconnect(socket.data.brings, "The game is away");
         if ("pair" in socket.data) {
           const { own } = socket.data;

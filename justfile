@@ -33,9 +33,9 @@ test-app PROFILE="release": (build-app PROFILE)
 build-space: build-app
     rm -rf dist/space
     mkdir -p dist/space/pkg
-    cp web/app.html web/app.js web/loading.js web/meter.js web/loading.css web/speaker.js web/space.js dist/space/
+    cp web/app.html web/app.js web/loading.js web/meter.js web/chat.js web/loading.css web/speaker.js web/space.js dist/space/
     cp web/pkg/lohko_app.js web/pkg/lohko_app_bg.wasm dist/space/pkg/
-    cd dist/space && sha256sum app.html app.js loading.js meter.js loading.css speaker.js space.js pkg/* > SHA256SUMS
+    cd dist/space && sha256sum app.html app.js loading.js meter.js chat.js loading.css speaker.js space.js pkg/* > SHA256SUMS
 
 # Collect the page of one app, as a web address serves it: in dist/page, with BUILD.json. Whoever
 # serves it puts the address of these files where `page.html` has {{{{engine}}
@@ -60,8 +60,9 @@ test-apps FOLDER="~/kota/personal/atom/Apps":
 # Test rooms with places and links, as web/rooms.ts serves them: see web/rooms-check.md
 test-rooms: build-app
     cargo build --release -p lohko-app
-    bun test web/rooms.test.ts web/room-auth.test.ts web/room-ui.test.js
+    bun test web/chat.test.ts web/rooms.test.ts web/room-auth.test.ts web/room-ui.test.js
     bun web/rooms.page.ts
+    bun web/chat.page.ts
 
 # The pages of lohko.app, an app in web/site/app, on http://127.0.0.1:8080
 site: build-app

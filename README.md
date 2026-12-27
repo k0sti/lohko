@@ -177,6 +177,17 @@ world goes on running here and others come in through that server, after its own
 `web/rooms.ts` is a server for the internet: whoever has an account reserves places in a room there and
 shares its link. [How to check and run it](web/rooms-check.md).
 
+People in a room have a chat over the game, whatever the game is (`web/chat.js`, and `web/chat.ts` on the
+server): F2 opens it and F4 is the microphone. Text goes through the server, which keeps the last 50
+messages in memory for who comes later. Voices and pictures of cameras go from browser to browser (WebRTC),
+only between those who have joined the call, and nothing is sent before a person presses for it. With `stun`
+in the configuration they find each other also from different networks. There is no relay, so some networks
+have no way to each other; they are told so, and text still works. With `hear`, the address of a
+whisper-server of whisper.cpp, what people say is written in the chat while they speak. Each can turn that
+off for themselves. Only speech is sent there, and the server keeps none of it. Any other server that has a
+page for a world can use `chat.ts`, too: the page takes the address from `globalThis.lohkoChat`.
+`bun web/chat.page.ts` tests all of it with two browsers.
+
 `just play app/tests/apps/yard` opens an app in a window, with keys, gamepads and sound.
 `just open app/tests/apps/lamp --join 1 --press toggle` opens one without a picture, and
 `just web-app` serves a page that opens folders, and draws their models and their tree.

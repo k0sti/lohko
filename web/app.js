@@ -2,6 +2,7 @@
 // text, never as HTML.
 
 import { engine as bringing, waiting } from "./loading.js";
+import { chat } from "./chat.js";
 import { meter, tuning } from "./meter.js";
 
 const $ = (id) => document.getElementById(id);
@@ -427,7 +428,7 @@ export function join(link, name) {
   app = WebApp.guest(code, name.trim().slice(0, 30), key);
   keys = app.sit("keys", "Keyboard");
   mouse = app.sit("mouse", "Mouse");
-  line = { address };
+  line = { address, code, name: name.trim().slice(0, 30) };
   call();
 }
 function call() {
@@ -454,7 +455,7 @@ function call() {
     }
     if (!was && app.ready()) {
       $("line").textContent = visit ? "" : "You are in the world of someone else.";
-      if (!own.opened) { own.opened = true; await opened(); }
+      if (!own.opened) { own.opened = true; if (beside(own)) words.enter(() => beside(own), own.code, own.name); await opened(); }
       else {
         // The app may have come anew, and then it knows nothing of this person's choices.
         app.able(await services);
@@ -477,11 +478,28 @@ function call() {
     else if (server) server.then((all) => all.lost());
   };
 }
+/** Where the chat of that world is, if its server has one. */
+function beside({ address }) {
+  return server ? address.replace(/\/socket$/, "/chat") : globalThis.lohkoChat;
+}
+const words = chat({
+  free() {
+    const had = locked();
+    dispatchEvent(new Event("blur"));
+    if (had) { freed = true; document.exitPointerLock(); }
+    return had;
+  },
+  back(had) {
+    $("picture").focus();
+    if (had && app?.grabs()) lock();
+  },
+});
 /** Sends what people here have done. */
 function talk() {
   if (line?.socket?.readyState === WebSocket.OPEN) for (const bytes of app.say()) line.socket.send(bytes);
 }
 export function leave() {
+  words.leave();
   const old = line;
   line = undefined;
   clearTimeout(watch);

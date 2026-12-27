@@ -26,7 +26,7 @@ const script = (await Bun.file(join(web, "page.js")).text()).replace("globalThis
 const own: Record<string, Uint8Array> = { "page.html": new TextEncoder().encode(page), "page.js": new TextEncoder().encode(script) };
 
 const files = [];
-for (const path of ["page.html", "page.js", "app.js", "loading.js", "meter.js", "speaker.js", "pkg/lohko_app.js", "pkg/lohko_app_bg.wasm"]) {
+for (const path of ["page.html", "page.js", "app.js", "loading.js", "meter.js", "chat.js", "speaker.js", "pkg/lohko_app.js", "pkg/lohko_app_bg.wasm"]) {
   const bytes = own[path] ?? await Bun.file(join(web, path)).bytes();
   await Bun.write(join(out, path), bytes);
   files.push({ path, bytes: bytes.length, sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") });

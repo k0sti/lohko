@@ -743,3 +743,26 @@ test.skipIf(!root)("real Plaza pilot admits 3 rooms × 4 WebApp guests over WSS"
     expect(four.every(socket => socket.readyState === WebSocket.OPEN)).toBe(true);
   }
 });
+
+test("the chat of a room is for those with its link, and ends with it", async () => {
+  const { start, base, call, door } = fixture();
+  const { id } = await (await start()).json();
+  const at = base.replace("http", "ws") + "/rooms/" + id + "/chat";
+  function talk(code: string, headers: object = { origin }) {
+    const socket = new WebSocket(at, { headers } as any), got: any[] = [];
+    socket.onopen = () => socket.send(JSON.stringify({ hello: "Aino", code }));
+    const first = new Promise<any>((done, fail) => { socket.onmessage = ({ data }) => { got.push(JSON.parse(data)); done(got[0]); }; socket.onerror = () => fail(Error("refused")); });
+    const closed = new Promise<number>(done => { socket.onclose = ({ code }) => done(code); });
+    return { socket, got, first, closed };
+  }
+  await expect(talk(door.invitation, {}).first).rejects.toThrow("refused");
+  expect(await talk("wrong").closed).toBe(1008);
+  const [one, two] = [talk(door.invitation), talk(door.invitation)];
+  expect((await one.first).hears).toBe(false);
+  await two.first;
+  one.socket.send(JSON.stringify({ say: "hello" }));
+  while (!two.got.some(g => g.said)) await Bun.sleep(5);
+  expect((await call("/rooms/" + id + "/link", "owner", { out: true })).ok).toBe(true);
+  expect(await one.closed).toBe(1001);
+  expect(await talk(door.invitation).first.catch(e => e.message)).toBe("refused");
+});

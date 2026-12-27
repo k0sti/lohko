@@ -1,0 +1,147 @@
+// Two people in a room of a real server write to each other, talk, show their cameras, and see what
+// they say as text. The microphones and cameras are made up by the browser: just test-rooms
+// HEAR=http://127.0.0.1:8178/inference has a real whisper-server write, SPEECH=file.wav is what is said.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, type Page } from "playwright-core";
+import { serveRooms } from "./rooms";
+
+let failed = 0;
+const began = performance.now();
+const check = (ok: boolean, what: string, more = "") => {
+  console.log(`${ok ? "ok    " : "FAILED"} ${((performance.now() - began) / 1000).toFixed(1).padStart(5)} s  ${what}${ok ? "" : ` ${more}`}`);
+  if (!ok) failed++;
+};
+const folder = mkdtempSync(join(tmpdir(), "lohko-chat-")), shots = process.env.SHOTS;
+/** Two seconds of a voice, as loud as one, and two of nothing. */
+function voice() {
+  const rate = 48_000, all = new Int16Array(rate * 4), bytes = new Uint8Array(44 + all.length * 2), view = new DataView(bytes.buffer);
+  for (let i = 0; i < rate * 2; i++) all[i] = 9000 * Math.sin(i / rate * 6.283 * 220) * (0.6 + 0.4 * Math.sin(i / rate * 6.283 * 4));
+  bytes.set(new TextEncoder().encode("RIFF____WAVEfmt "));
+  bytes.set(new TextEncoder().encode("data"), 36);
+  for (const [at, value] of [[4, 36 + all.length * 2], [16, 16], [24, rate], [28, rate * 2], [40, all.length * 2]]) view.setUint32(at, value, true);
+  for (const [at, value] of [[20, 1], [22, 1], [32, 2], [34, 16]]) view.setUint16(at, value, true);
+  bytes.set(new Uint8Array(all.buffer), 44);
+  return bytes;
+}
+const speech = process.env.SPEECH ?? join(folder, "speech.wav");
+if (!process.env.SPEECH) writeFileSync(speech, voice());
+const [key, cert] = ["key.pem", "cert.pem"].map((name) => join(folder, name));
+await Bun.$`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -addext basicConstraints=critical,CA:FALSE -keyout ${key} -out ${cert}`.quiet();
+const spare = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+const port = spare.port!;
+await spare.stop(true);
+const origin = `https://127.0.0.1:${port}`;
+const heard: number[] = [];
+const rooms = serveRooms({
+  origin, port, owners: "any", idleMs: 60_000, tls: { key: await Bun.file(key).text(), cert: await Bun.file(cert).text() },
+  hear: process.env.HEAR ?? (async (wav) => { heard.push((wav.length - 44) / 32_000); return "these are the words"; }),
+  auth: { async handle() { return null; }, name: () => "Aino", sessionId: () => "one", holder: () => "a", onLogout() {}, account: async () => "a" } as any,
+  binary: process.env.LOHKO_APP ?? join(import.meta.dir, "../target/release/lohko-app"),
+  games: [{ id: "plaza", name: "Plaza", folder: join(import.meta.dir, "../app/tests/apps/plaza"), requiresLogin: false }],
+});
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM ?? Bun.which("chromium") ?? undefined,
+  args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${speech}`, "--autoplay-policy=no-user-gesture-required",
+    ...(process.env.SOFTWARE_GL ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : ["--use-angle=gl-egl", "--ignore-gpu-blocklist", "--enable-gpu"])],
+});
+const errors: string[] = [];
+async function come(link: string, name: string) {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 900, height: 600 } });
+  context.setDefaultTimeout(20_000);
+  const page = await context.newPage();
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => { if (/Content Security Policy|A call:/.test(m.text())) errors.push(m.text()); });
+  // How many ways to others there are, and what comes by them.
+  await page.addInitScript(() => {
+    const all: RTCPeerConnection[] = (window as any).ways = [], Own = RTCPeerConnection;
+    (window as any).RTCPeerConnection = class extends Own { constructor(how: any) { super(how); all.push(this); } };
+    (window as any).comes = async (kind: string) => {
+      let sum = 0;
+      for (const way of all) if (way.connectionState === "connected") for (const one of (await way.getStats()).values())
+        if (one.type === "inbound-rtp" && one.kind === kind) sum += kind === "video" ? one.framesDecoded ?? 0 : one.totalAudioEnergy ?? 0;
+      return sum;
+    };
+  });
+  await page.goto(link);
+  await page.locator("html[data-ready]").waitFor({ state: "attached" });
+  await page.getByPlaceholder("Your name").fill(name);
+  await page.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click();
+  await page.locator("#chat").waitFor();
+  return page;
+}
+const chat = (page: Page) => page.locator("#chat");
+const comes = (page: Page, kind: string, more: number) => page.waitForFunction(async ([kind, more]) => await (window as any).comes(kind) > (more as number), [kind, more] as const, { timeout: 15_000 }).then(() => true, () => false);
+const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
+
+try {
+  const made = await fetch(`${origin}/rooms`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ game: "plaza" }), tls: { rejectUnauthorized: false } } as any);
+  const { invite, id, ...why } = await made.json() as any;
+  if (!invite) throw new Error(`No room: ${JSON.stringify(why)}`);
+  const [aino, eero] = await Promise.all([come(invite, "Aino"), come(invite, "Eero")]);
+  await aino.keyboard.press("F2");
+  check(await aino.getByLabel("Message").evaluate((e) => e === document.activeElement), "F2 opens the chat, and one can write at once");
+  await aino.keyboard.type("Hello wasd");
+  await aino.keyboard.press("Enter");
+  await chat(eero).getByText("Aino: Hello wasd").waitFor();
+  check(true, "the other one sees it");
+  await shot(eero, "closed");
+  check(await aino.getByLabel("Message").isHidden(), "and the game goes on after one message");
+  await aino.keyboard.press("F2");
+  await aino.keyboard.press("Escape");
+  check(await aino.getByLabel("Message").isHidden() && await aino.evaluate(() => document.activeElement?.id === "picture"), "Escape closes it, and the keys are for the game again");
+  check(await aino.evaluate(() => (window as any).ways.length) === 0, "nothing goes to the other browser before a call");
+
+  await aino.keyboard.press("F4");
+  await chat(eero).getByText("Aino is in the call").waitFor();
+  check(await eero.evaluate(() => (window as any).ways.length) === 0, "who didn't join gives no address");
+  await eero.getByRole("button", { name: "Join the call (1)" }).click();
+  check(await comes(eero, "audio", 0.001), "who joins hears the other one");
+  check(await aino.evaluate(() => (window as any).comes("audio")) === 0, "and isn't heard without a microphone");
+  await chat(eero).locator(".heard").first().waitFor();
+  const words = await chat(eero).locator(".heard").first().innerText();
+  check(process.env.HEAR ? words.length > 12 : words === "Aino: these are the words", "what is said comes as text", words);
+  console.log(`       ${words}`);
+
+  await eero.keyboard.press("F2");
+  await eero.getByRole("button", { name: "Camera off" }).click();
+  await aino.locator("#faces figure").waitFor();
+  check(await comes(aino, "video", 10), "the picture of a camera comes to the other one");
+  await eero.getByRole("button", { name: "Microphone off F4" }).click();
+  check(await comes(aino, "audio", 0.001), "both hear each other");
+  await eero.waitForTimeout(3000);
+  await shot(aino, "call");
+  await shot(eero, "open");
+  await aino.keyboard.press("F4");
+  await chat(aino).getByText("Microphone off").waitFor();
+  // What was on its way still comes.
+  await eero.waitForTimeout(500);
+  const energy = await eero.evaluate(() => (window as any).comes("audio"));
+  await eero.waitForTimeout(2500);
+  check(await eero.evaluate(() => (window as any).comes("audio")) - energy < 0.00001, "a microphone that is turned off is silent");
+  if (!process.env.HEAR) {
+    await eero.getByRole("button", { name: "My speech is written here" }).click();
+    await eero.waitForTimeout(500);
+    const many = heard.length;
+    await eero.waitForTimeout(4500);
+    check(heard.length === many, "nobody's speech is written who doesn't want it");
+  }
+  await eero.getByRole("button", { name: "Leave the call" }).click();
+  await aino.locator("#faces figure").waitFor({ state: "detached" });
+  check(await eero.evaluate(() => (window as any).ways.every((w: any) => w.connectionState === "closed")), "leaving the call ends all of it");
+
+  // Who comes later sees what was written, but not what was said.
+  const late = await come(invite, "Iida");
+  await chat(late).getByText("Aino: Hello wasd").waitFor();
+  check(await chat(late).locator(".heard").count() === 0, "who comes later sees what was written before, and nothing that was said");
+  await fetch(`${origin}/rooms/${id}/stop`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: "{}", tls: { rejectUnauthorized: false } } as any);
+  await chat(aino).waitFor({ state: "hidden" });
+  check(true, "the chat ends with the room");
+  check(!errors.length, "no errors", errors.join("\n"));
+} finally {
+  await browser.close();
+  await rooms.stop();
+  rmSync(folder, { recursive: true, force: true });
+}
+process.exit(failed ? 1 : 0);
