@@ -124,7 +124,7 @@ impl Branching {
         while at < open.len() {
             let branch = open[at];
             let size = if self.leaves(&branch) {
-                self.leaf * self.lump(&branch).max(1.0)
+                self.leaf
             } else {
                 Vec3::splat(branch.radius[1])
             };
