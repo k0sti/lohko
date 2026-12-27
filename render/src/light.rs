@@ -144,6 +144,8 @@ pub(crate) struct Ring {
 pub(crate) struct Lit {
     /// Do pictures tell in their alpha how much light falls on things?
     pub tells: bool,
+    /// Is it for a filter that draws all in its own way?
+    pub styled: bool,
     pub colour: Vec3,
     pub above: Vec3,
     pub below: Vec3,
@@ -190,6 +192,7 @@ impl Lit {
             rings: Vec::new(),
             roof: None,
             tells: false,
+            styled: false,
             lamps: Lamps::default(),
             air: sky.air.clone(),
             viewer: Vec3::ZERO,

@@ -98,8 +98,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   and `sky.thunder` make the weather, `sky.volume` its loudness. `sky.aurora` gives northern lights
   from dusk on. `render/src/air.rs` draws the sky
   and the rain, which roofs of blocks and things keep off. `render/src/clouds.rs` grows clouds as
-  octrees: six forms that change slowly, a part of one in each picture, and drift with the wind.
-  They are smooth, one sees through them a little, and below them the light of the sun is weaker.
+  octrees: heaps, towers, fields and, far up, threads of ice, that change slowly and drift with the
+  wind. One sees through them where they are thin, which comes from adding up the way to all sides
+  that look away, less that to those that look here. Below them the light of the sun is weaker.
   `app/src/weather.rs` says when lightning strikes, which is the same for everyone, and makes the
   sounds. Thunder comes as late as its sound needs.
 - With `light.form` lamp a node lights what is near it on all sides, and with cone only the way that

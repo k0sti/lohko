@@ -377,6 +377,9 @@ pub(crate) struct Sight<'a> {
     pub log_depth: f32,
     pub alpha: f32,
     pub size: (i32, i32),
+    /// Its lowest corner in what it is drawn to.
+    pub corner: [i32; 2],
+    pub target: Option<glow::Framebuffer>,
 }
 
 impl Sight<'_> {

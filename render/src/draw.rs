@@ -7,7 +7,7 @@ use glow::HasContext;
 
 use crate::{
     air::{self, Backdrop, GLSL, Places, Sight},
-    filter::{Filter, Filters, Seen},
+    filter::{Filter, Filters, Seen, Style},
     light::{self, Ball, LAMPS, LIGHTS, Lamps, Lit, RINGS, SHADED, Shadows, Sky},
     mesh::{Mesh, Plant, Vertex, lod_color},
     models::{Library, Loose, Plants, Things},
@@ -328,7 +328,7 @@ float under_clouds() {
     if (veiled <= 0.0) return 1.0;
     vec2 at = (veil * vec4(v_place, 1.0)).xy;
     float edge = 1.0 - smoothstep(0.8, 1.0, max(abs(at.x), abs(at.y)));
-    return 1.0 - veiled * edge * texture(veils, at * 0.5 + 0.5).r;
+    return 1.0 - veiled * edge * (1.0 - exp(-max(texture(veils, at * 0.5 + 0.5).r, 0.0)));
 }
 #else
 in vec3 v_base;
@@ -644,6 +644,7 @@ pub struct Renderer {
     offscreen: Option<Offscreen>,
     /// Is the alpha of what is drawn now the light on it?
     tells: bool,
+    styled: bool,
     /// Made when a picture first needs them. An error says why they can't be.
     filters: Option<Result<Filters, String>>,
 }
@@ -796,6 +797,7 @@ impl Renderer {
                 backdrop: None,
                 offscreen: None,
                 tells: false,
+                styled: false,
                 seconds: 0.0,
                 filters: None,
             })
@@ -1033,6 +1035,7 @@ impl Renderer {
         unsafe {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
             self.tells = true;
+            self.styled = filter.style != Style::Plain;
             let drawn = self.draw_to(Some(target), pass, all, all, 1.0);
             self.tells = false;
             if let Some(Ok(filters)) = &self.filters {
@@ -1082,6 +1085,7 @@ impl Renderer {
                 .as_ref()
                 .map_or(DVec3::ZERO, |_| chunk_base(eye));
             lit.tells = self.tells;
+            lit.styled = self.styled;
             let [x, y, z] = base.map(|v| v.rem_euclid(light::WAVES)).to_array();
             lit.waves = [x as f32, y as f32, z as f32, self.seconds];
             lit.viewer = (eye - base).as_vec3();
@@ -1113,6 +1117,8 @@ impl Renderer {
                 log_depth: logarithmic(),
                 alpha,
                 size: (width, height),
+                corner: [left, low],
+                target,
             };
             let air = lit.air.as_ref().zip(self.backdrop.as_ref());
             let air = air.and_then(|(air, made)| Some((air, made.as_ref().ok()?)));
