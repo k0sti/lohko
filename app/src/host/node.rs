@@ -715,7 +715,7 @@ impl KotoObject for Node {
 /// The box around a shape, in metres.
 pub(super) fn around(shape: &Shape) -> [[f64; 3]; 2] {
     let [low, high] = match shape {
-        Shape::Box(low, high) => [*low, *high],
+        Shape::Box(low, high) | Shape::Slope(low, high, _) => [*low, *high],
         Shape::Ball(at, r) => [at.map(|v| v - r), at.map(|v| v + r)],
     };
     [low, high].map(|c| c.map(|v| v / VOXELS))

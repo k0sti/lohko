@@ -140,6 +140,14 @@ pub(super) fn shape(args: &[KValue]) -> Koto<Shape> {
     Ok(shape_and(args, None)?.0)
 }
 
+fn heights(value: &Value) -> Option<[f64; 4]> {
+    let Value::List(all) = value else {
+        return None;
+    };
+    let all: Option<Vec<f64>> = all.iter().map(Value::number).collect();
+    all?.try_into().ok()
+}
+
 /// The same with one more key, which may be there.
 pub(super) fn shape_and(args: &[KValue], more: Option<&str>) -> Koto<(Shape, Option<Value>)> {
     let usage = "a shape is {box: (4, 1, 4), at: (0, 0, 0)} or {ball: 2, at: (0, 0, 0)}";
@@ -152,12 +160,26 @@ pub(super) fn shape_and(args: &[KValue], more: Option<&str>) -> Koto<(Shape, Opt
     let more = more.and_then(|key| map.remove(key));
     let at = map.remove("at").as_ref().and_then(Value::three);
     let (size, radius) = (map.remove("box"), map.remove("ball"));
+    let tops = match map.remove("top") {
+        Some(top) if size.is_some() => match heights(&top) {
+            Some(tops) => Some(tops),
+            None => {
+                return runtime_error!("`top` is four heights over the floor of a box, in metres");
+            }
+        },
+        Some(_) => return runtime_error!(usage),
+        None => None,
+    };
     let shape = match (at, size, radius) {
         (Some([x, y, z]), Some(size), None) => size.three().map(|[w, h, d]| {
             let low = [x - w / 2.0, y, z - d / 2.0];
             let high = [x + w / 2.0, y + h, z + d / 2.0];
             let fits = [w, h, d].iter().all(|v| *v > 0.0);
-            fits.then(|| Shape::Box(low.map(|v| v * VOXELS), high.map(|v| v * VOXELS)))
+            let [low, high] = [low, high].map(|c| c.map(|v| v * VOXELS));
+            fits.then(|| match tops {
+                Some(tops) => Shape::Slope(low, high, tops.map(|v| low[1] + v * VOXELS)),
+                None => Shape::Box(low, high),
+            })
         }),
         (Some(at), None, Some(radius)) => radius.number().map(|r| {
             let at = at.map(|v| v * VOXELS);

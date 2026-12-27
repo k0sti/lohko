@@ -274,6 +274,45 @@ export on_throw = |me, msg| me.find('ball').set 'body.speed', (7, 0, 0)
     assert_eq!(app.take_log(), Vec::<String>::new());
 }
 
+/// A box whose top slopes takes what is under it, in each size.
+#[test]
+fn a_box_can_have_a_sloping_top() {
+    let blocks = BLOCKS.replacen("size = 32", "size = [8, 16, 32]\nfine = true", 1);
+    let start = |line: &str| {
+        let script = format!(
+            "
+export on_start = |me, msg|
+  {line}
+  me.set 'met', me.blocks({{box: (1, 1, 2), at: (0.5, 0, 0)}}).get 'ground'
+"
+        );
+        start(&blocks, &script).unwrap_or_else(|f| panic!("{f:?}"))
+    };
+    let much = |fill: &str| {
+        let mut app = start(&format!("me.fill {{{fill}}}, 'ground', {{size: 8}}"));
+        app.step();
+        assert_eq!(app.take_log(), Vec::<String>::new());
+        get(&app, "", "met").number().unwrap()
+    };
+    // From nothing to a metre along x: half of it, less the cells whose middle is on the slope.
+    let whole = "box: (1, 1, 2), at: (0.5, 0, 0), top";
+    assert_eq!(much(&format!("{whole}: (0, 1, 0, 1)")), 0.75);
+    assert_eq!(much(&format!("{whole}: (1, 0, 1, 0)")), 0.75);
+    assert_eq!(much(&format!("{whole}: (0, 0, 1, 1)")), 1.0);
+    assert_eq!(much(&format!("{whole}: (0.5, 0.5, 0.5, 0.5)")), 1.0);
+    assert_eq!(much(&format!("{whole}: (3, 3, 3, 3)")), 2.0);
+    for wrong in ["top: (1, 2, 3)", "top: 1", "top: ('a', 1, 1, 1)"] {
+        let mut app = start(&format!(
+            "me.fill {{box: (1, 1, 1), at: (0, 0, 0), {wrong}}}, 'ground'"
+        ));
+        app.step();
+        assert!(
+            app.take_log().iter().any(|l| l.contains("four heights")),
+            "{wrong}"
+        );
+    }
+}
+
 /// How many sides are drawn of some blocks alone.
 fn sides(fill: &str) -> usize {
     let mut app = start(BLOCKS, &format!("export on_start = |me, msg|\n  {fill}\n")).unwrap();

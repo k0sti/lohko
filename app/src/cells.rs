@@ -92,6 +92,9 @@ pub(crate) struct Field {
 pub(crate) enum Shape {
     Box([f64; 3], [f64; 3]),
     Ball([f64; 3], f64),
+    /// A box up to a surface that goes evenly from one of its heights to the next: over its low
+    /// corner, then along x first, and then along z.
+    Slope([f64; 3], [f64; 3], [f64; 4]),
 }
 
 impl Shape {
@@ -105,7 +108,7 @@ impl Shape {
     /// The cells of a level around it.
     fn bounds(&self, level: u8) -> Result<[Corner; 2], String> {
         let (low, high) = match *self {
-            Self::Box(low, high) => (low, high),
+            Self::Box(low, high) | Self::Slope(low, high, _) => (low, high),
             Self::Ball(at, r) => (at.map(|v| v - r), at.map(|v| v + r)),
         };
         let far = f64::from(FAR);
@@ -125,7 +128,9 @@ impl Shape {
     pub fn cells(&self, level: u8) -> f64 {
         let size = f64::from(1 << level);
         let around = match self {
-            Self::Box(low, high) => (0..3).map(|a| high[a] - low[a]).collect::<Vec<_>>(),
+            Self::Box(low, high) | Self::Slope(low, high, _) => {
+                (0..3).map(|a| high[a] - low[a]).collect::<Vec<_>>()
+            }
             Self::Ball(_, r) => vec![r * 2.0; 3],
         };
         around.iter().map(|v| (v / size).max(1.0)).product()
@@ -143,6 +148,26 @@ impl Shape {
                 }
                 let all = (0..3).all(|a| first[a] >= low[a] && last[a] < high[a]);
                 all.then_some(true)
+            }
+            Self::Slope(low, high, tops) => {
+                let inside = Self::Box(*low, *high).within(at, size, level);
+                if inside == Some(false) {
+                    return inside;
+                }
+                // It is highest and lowest at a corner of what is looked at.
+                let share = |a: usize, v: f64| ((v - low[a]) / (high[a] - low[a])).clamp(0.0, 1.0);
+                let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+                for (x, z) in [(first, first), (last, first), (first, last), (last, last)] {
+                    let (x, z) = (share(0, x[0]), share(2, z[2]));
+                    let near = tops[0] + (tops[1] - tops[0]) * x;
+                    let far = tops[2] + (tops[3] - tops[2]) * x;
+                    let top = near + (far - near) * z;
+                    (least, most) = (least.min(top), most.max(top));
+                }
+                if first[1] >= most {
+                    return Some(false);
+                }
+                inside.filter(|_| last[1] < least)
             }
             Self::Ball(middle, r) => {
                 let (mut near, mut far) = (0.0, 0.0);
@@ -604,8 +629,8 @@ impl World {
                         })
                         .product(),
                     // Those whose middle is in it.
-                    Shape::Ball(..) if shape.within(at, level, level) == Some(true) => wide.powi(3),
-                    Shape::Ball(..) => 0.0,
+                    _ if shape.within(at, level, level) == Some(true) => wide.powi(3),
+                    _ => 0.0,
                 };
                 if much > 0.0 {
                     let one = all.entry(number).or_default();
