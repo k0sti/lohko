@@ -28,6 +28,7 @@ use crate::{
     app::App,
     bends,
     cameras::View,
+    editing::Gaze,
     host::World,
     models::{Detail, Made, VOXELS},
     place::Frame,
@@ -173,6 +174,8 @@ pub struct Picture {
     told: BTreeSet<String>,
     /// Each picture waits for all of the land. Otherwise it comes in while one looks.
     pub whole: bool,
+    /// Looks from here, and not through the cameras of the app. Its 2D tree is not drawn then.
+    pub gaze: Option<Gaze>,
     /// Another one when `places` begins anew.
     number: u64,
     kept: Kept,
@@ -193,7 +196,7 @@ struct Ground {
 const DETAIL: f64 = 96.0;
 const SHARP: f64 = 720.0;
 /// `camera.fine` and `camera.voxels` of an eye that is no camera.
-const SHARPNESS: [f64; 2] = [6.0, 64.0];
+pub(crate) const SHARPNESS: [f64; 2] = [6.0, 64.0];
 /// Eyes that are so many metres from each other can count places from the same one.
 const TOGETHER: f64 = 500.0;
 /// Milliseconds for each picture, to make details in.
@@ -282,6 +285,7 @@ impl Picture {
             wind: None,
             told: BTreeSet::new(),
             whole: false,
+            gaze: None,
             number: next_number(),
             kept: Kept::default(),
         }
@@ -378,7 +382,10 @@ impl Picture {
         between: f64,
         seconds: f32,
     ) -> bool {
-        let views = app.views(between);
+        let views = match self.gaze {
+            Some(gaze) => gaze.view(app).into_iter().collect(),
+            None => app.views(between),
+        };
         let start = lohko_terrain::now_ms();
         let near = (!views.is_empty()).then(|| {
             let eye = |v: &View| {
@@ -400,6 +407,11 @@ impl Picture {
             self.around = None;
         }
         let mut sky = app.sky(between);
+        if self.gaze.is_some_and(|gaze| gaze.lit) {
+            // Lamps would be too much on top of it.
+            sky = Sky::default();
+            sky.lights.iter_mut().for_each(|l| l.shadows = true);
+        }
         let has_land = app.world().first_land().is_some();
         if is_empty && !app.has_sky() && !has_land {
             // Nothing but the 2D tree is there, and it has the colours of the style.

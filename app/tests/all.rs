@@ -4,6 +4,7 @@ mod actors;
 mod apps;
 mod blocks;
 mod cars;
+mod editing;
 mod helpers;
 mod input;
 mod interface;

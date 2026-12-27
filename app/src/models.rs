@@ -233,6 +233,22 @@ impl Models {
         found.map_or_else(Material::default, |m| *self.materials.get(m))
     }
 
+    /// Of a whole model, as one sees it from far away.
+    pub fn colour(&self, look: &Look) -> Option<[u8; 3]> {
+        let made = self.get(look).ok()?;
+        let (mut sum, mut all) = (Vec3::ZERO, 0.0);
+        for piece in &made.model.pieces {
+            for [a, b, c] in piece.vertices.as_chunks::<3>().0 {
+                let [from, to, other] = [a, b, c].map(|v| Vec3::from(v.position));
+                let area = (to - from).cross(other - from).length();
+                let [r, g, b, _] = a.color;
+                sum += Vec3::new(r.into(), g.into(), b.into()) * area;
+                all += area;
+            }
+        }
+        (all > 0.0).then(|| (sum / all).to_array().map(|v| v as u8))
+    }
+
     pub fn take_log(&self) -> Vec<String> {
         self.log.take()
     }

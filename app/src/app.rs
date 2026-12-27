@@ -666,25 +666,7 @@ impl App {
         let me = host::to_koto(&self.world, &Value::Node(message.to));
         let mut world = self.world.borrow_mut();
         let (mark, chance) = (world.tree.mark(), world.chance);
-        world.doing = Some(Doing {
-            actor: message.to,
-            round: message.round,
-            out: Vec::new(),
-            later: Vec::new(),
-            watches: Vec::new(),
-            unwatches: Vec::new(),
-            cancels: Vec::new(),
-            save: false,
-            cells: BTreeMap::new(),
-            pushes: world.pushes.len(),
-            input: None,
-            shots: world.shots.len(),
-            levels: None,
-            refusal: None,
-            asks: Vec::new(),
-            focus: Vec::new(),
-            columns: RefCell::default(),
-        });
+        world.doing = Some(Doing::of(message.to, message.round, &world));
         drop(world);
 
         allow(limit);
@@ -772,7 +754,7 @@ impl App {
     }
 
     /// What follows from changes that stay.
-    fn settle(&mut self, mark: usize, round: u8) {
+    pub(crate) fn settle(&mut self, mark: usize, round: u8) {
         let mut world = self.world.borrow_mut();
         let world = &mut *world;
         let seen = if world.watches.is_empty() {
@@ -816,7 +798,7 @@ impl App {
 }
 
 /// What a message has done besides the tree, and what it pushes, is taken back.
-fn forget(world: &mut World, doing: Doing) {
+pub(crate) fn forget(world: &mut World, doing: Doing) {
     world.touched.clear();
     for (id, state) in doing.cells {
         if let Some(field) = world.fields.get_mut(&id) {

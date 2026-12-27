@@ -2,6 +2,7 @@
 //! people hear each other. Whoever runs the app chooses in a file with what, and pays for it. The
 //! keys are only there: no app and no guest ever sees them.
 
+mod builder;
 mod command;
 mod crew;
 mod mind;
@@ -21,6 +22,7 @@ use std::{
 use lohko_app::{Answer, Wish};
 use tokio::runtime::Runtime;
 
+pub use builder::{Building, build};
 pub use crew::Crew;
 pub use settings::Settings;
 
@@ -88,7 +90,14 @@ impl Services {
                     about, may, talk, ..
                 } => {
                     let ask = settings.ask.as_ref().ok_or(NOTHING)?;
-                    mind::ask(ask, about, may, talk).await
+                    if ask.run.is_empty() {
+                        return mind::ask(ask, about, may, talk).await;
+                    }
+                    Ok(Answer::Answered {
+                        text: command::ask(&ask.run, about, talk).await?,
+                        tokens: 0,
+                        sends: Vec::new(),
+                    })
                 }
                 _ => Err(NOTHING.into()),
             }

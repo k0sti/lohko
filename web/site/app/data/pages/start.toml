@@ -1,7 +1,7 @@
 title = "Start here"
 lead = "What you make with Lohko, what you need for it, and where to go next."
 text = '''
-Lohko opens an **app**: a folder with a file `app.toml` in it. An app can be a game, a world to walk in, a tool or a list of things to do. You write its files in any text editor. There is no editor of its own to learn, and nothing to build when a file changes.
+Lohko opens an **app**: a folder with a file `app.toml` in it. An app can be a game, a world to walk in, a tool or a list of things to do. You write its files in any text editor, and there is nothing to build when a file changes. On a computer, F4 in the window of an app opens an editor for its world of blocks.
 
 ## What is in an app
 

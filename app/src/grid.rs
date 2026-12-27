@@ -337,6 +337,35 @@ impl Grid {
         go(&old.root, &new.root, [-half; 3], new.level, f);
     }
 
+    /// The same, but all of each cell that it gives is another number than before.
+    pub fn differs(&self, old: &Self, f: &mut dyn FnMut(Corner, u8, u16)) {
+        fn go(old: &Cell, new: &Cell, at: Corner, here: u8, f: &mut dyn FnMut(Corner, u8, u16)) {
+            match (old, new) {
+                (Cell::Many(a), Cell::Many(b)) if Rc::ptr_eq(a, b) => {}
+                (Cell::One(a), Cell::One(b)) => {
+                    if a != b {
+                        f(at, here, *b);
+                    }
+                }
+                _ => {
+                    let part = |cell: &Cell, i: usize| match cell {
+                        Cell::One(_) => cell.clone(),
+                        Cell::Many(cells) => cells[i].clone(),
+                    };
+                    for i in 0..8 {
+                        let (old, new) = (part(old, i), part(new, i));
+                        go(&old, &new, octant(at, here - 1, i), here - 1, f);
+                    }
+                }
+            }
+        }
+        let (mut old, mut new) = (old.clone(), self.clone());
+        let half = 1i32 << (old.level.max(new.level) - 1);
+        old.grow([-half; 3], [half; 3]);
+        new.grow([-half; 3], [half; 3]);
+        go(&old.root, &new.root, [-half; 3], new.level, f);
+    }
+
     /// Is anything in a box but `EMPTY`?
     pub fn has(&self, [low, high]: [Corner; 2]) -> bool {
         fn go(cell: &Cell, at: Corner, here: u8, low: Corner, high: Corner) -> bool {

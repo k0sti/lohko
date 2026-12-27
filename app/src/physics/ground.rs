@@ -41,7 +41,7 @@ pub(super) fn chunks([low, high]: [Corner; 2]) -> impl Iterator<Item = Corner> {
 }
 
 /// The first that a ray meets of the land of a node, and what a script pays for it.
-pub(super) fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
+pub(crate) fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Option<Hit>, usize) {
     let frame = world.frame(id);
     let end: [f64; 3] = std::array::from_fn(|i| from[i] + along[i] * far);
     let start = DVec3::from(frame.seen(from));

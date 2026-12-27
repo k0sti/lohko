@@ -6,6 +6,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use lohko_app::Turn;
 use serde::Deserialize;
 use tokio::{io::AsyncWriteExt, process::Command};
 
@@ -70,6 +71,31 @@ impl Say {
         let fill = |t: &String| t.replace("{voice}", voice).replace("{language}", language);
         run(self.run.iter().map(fill).collect(), text.as_bytes()).await
     }
+}
+
+/// Asks a program that can write.
+pub async fn ask(all: &[String], about: &str, talk: &[Turn]) -> Result<String, String> {
+    let knows = all.iter().any(|t| t.contains("{about}"));
+    let mut input = String::new();
+    if !knows {
+        input = format!("{about}\n\n");
+    }
+    match talk {
+        [turn] => input += &turn.text,
+        _ => {
+            for turn in talk {
+                let who = if turn.model {
+                    "You answered"
+                } else {
+                    "The person"
+                };
+                input += &format!("{who}:\n{}\n\n", turn.text);
+            }
+        }
+    }
+    let all = all.iter().map(|t| t.replace("{about}", about));
+    let out = run(all.collect(), input.as_bytes()).await?;
+    Ok(String::from_utf8_lossy(&out).trim().to_owned())
 }
 
 /// A file that is gone when it is no longer needed.
