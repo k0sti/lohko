@@ -72,8 +72,10 @@ lohko-player --join INVITATION [--name NAME]
 Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
 and whenever the app asks. An invitation is what a host says, or the link of a room on a server.
-With --rooms, as https://play.example.org, an app lets others in through a room there, and without
-it from your own network. --docs is where your own files are, and --allow lets the app use a
+--host https://play.example.org opens it through a server instead: you sign in there in your
+browser, the app stays on this machine, and friends come in from anywhere by a link. When an app
+lets others in by itself, it goes through the server of --rooms or the `server` in its app.toml, and
+without one is open to your own network. --docs is where your own files are, and --allow lets the app use a
 folder there that it asks for, or speech, voice or mind. With what these are done is in --services,
 or else in ~/.config/lohko/host.toml. --people shares the screen as if so many had a gamepad.
 
@@ -103,6 +105,8 @@ or field on the screen, and Escape back from there.";
         invitation: Option<String>,
         join: Option<String>,
         rooms: Option<String>,
+        /// Is it opened to others at the start, through that server?
+        opens: bool,
         name: String,
         screenshot: Option<PathBuf>,
         after: f64,
@@ -121,7 +125,13 @@ or field on the screen, and Escape back from there.";
                 "--fullscreen" => all.fullscreen = true,
                 "--mute" => all.mute = true,
                 "--save" => all.save = Some(value()?.into()),
-                "--host" => all.host = Some(value()?),
+                "--host" => match value()? {
+                    server if server.starts_with("https://") => {
+                        all.rooms = Some(server);
+                        all.opens = true;
+                    }
+                    at => all.host = Some(at),
+                },
                 "--invitation" => all.invitation = Some(value()?),
                 "--join" => all.join = Some(value()?),
                 "--rooms" => all.rooms = Some(value()?),
@@ -281,6 +291,10 @@ or field on the screen, and Escape back from there.";
         };
         EventLoop::new()?.run_app(&mut shell)?;
         shell.save();
+        if shell.asked.take().is_some() {
+            // So the server hears that it is over, and friends don't wait for us.
+            std::thread::sleep(Duration::from_millis(200));
+        }
         shell.error.map_or(Ok(()), Err)
     }
 
@@ -407,7 +421,7 @@ or field on the screen, and Escape back from there.";
         quits: bool,
         /// For others, if they can come in.
         invitation: Option<String>,
-        /// Someone here waits for a room on a server.
+        /// Someone here opens the world through a server, or has done so. It ends with this.
         asked: Option<(i64, Asking)>,
         /// Notches of the wheel that the app doesn't know yet.
         turned: f64,
@@ -750,7 +764,7 @@ or field on the screen, and Escape back from there.";
                         }
                     }
                     "recall" => self.tell_here(person),
-                    "host" if self.options.rooms.is_some() => self.ask_room(person),
+                    "host" if self.server().is_some() => self.ask_room(person),
                     "host" => {
                         if let Err(why) = self.share() {
                             self.session
@@ -774,56 +788,97 @@ or field on the screen, and Escape back from there.";
             Ok(())
         }
 
-        /// Asks the server for a room. The person does the rest in their browser.
-        fn ask_room(&mut self, person: i64) {
-            let server = self.options.rooms.as_deref().unwrap_or_default();
-            let app = self.session.app().map(|app| &app.package().manifest);
-            let why = match app {
-                Some(app) if app.shared && matches!(self.way, Way::None) => {
-                    match ask_room(server, &app.id) {
-                        Ok(asked) => {
-                            self.asked = Some((person, asked));
-                            return;
-                        }
-                        Err(why) => why,
-                    }
-                }
-                _ => "this world can't go to a room".into(),
-            };
-            self.session
-                .tell_machine(person, "failed", why.as_str().into());
+        /// The server through which others come in, if there is one.
+        fn server(&self) -> Option<String> {
+            let own = || self.session.app()?.package().manifest.server.clone();
+            self.options.rooms.clone().or_else(own)
         }
 
-        /// Goes to the room as soon as there is one.
+        /// Asks the server to let others come. The person signs in there, in their browser.
+        fn ask_room(&mut self, person: i64) {
+            let app = self.session.app().map(|app| &app.package().manifest);
+            let asked = match (app, self.server()) {
+                (Some(app), Some(server)) if matches!(self.way, Way::None) => {
+                    ask_room(&server, app)
+                }
+                _ => Err("this world can't be opened to others".into()),
+            };
+            match asked {
+                Ok(asked) => self.asked = Some((person, asked)),
+                Err(why) => self.say(person, &why),
+            }
+        }
+
+        /// Tells a person here, and whoever has started the program.
+        fn say(&mut self, person: i64, words: &str) {
+            eprintln!("{words}");
+            self.session.tell_machine(person, "failed", words.into());
+        }
+
+        /// Opens the world as soon as the server has a link for it, and closes it with that.
         fn enter(&mut self) {
-            let Some((person, asked)) = &self.asked else {
-                return;
-            };
-            let (person, Ok(news)) = (*person, asked.try_recv()) else {
-                return;
-            };
-            let words = match news {
-                Asked::Open(page, code) => match show(&page) {
-                    Ok(()) => format!(
-                        "Reserve the places in your browser. The code there is {code}. The game goes there by itself."
-                    ),
-                    Err(_) => format!("Open this in a browser: {page} The code there is {code}."),
-                },
-                Asked::Invite(link) => {
-                    self.asked = None;
-                    let name = self.options.name.clone();
-                    match self.go(&link, &name) {
-                        Ok(()) => return,
-                        Err(why) => why,
+            while let Some((person, asked)) = &mut self.asked {
+                let person = *person;
+                if let (Way::Door(_), Some(app)) = (&self.way, self.session.app()) {
+                    asked.tell(app);
+                }
+                let Ok(news) = asked.try_recv() else {
+                    return;
+                };
+                match news {
+                    Asked::Open(page, code) => {
+                        let words = match show(&page) {
+                            Ok(()) => format!(
+                                "Sign in with Kota in your browser, and open the game there. The code is {code}."
+                            ),
+                            Err(_) => format!("Open this in a browser: {page} The code is {code}."),
+                        };
+                        self.say(person, &words);
+                    }
+                    Asked::Invite(link, places) => match self.open_by(&link, places) {
+                        Ok(()) => {
+                            println!("Others come in by {link}");
+                            self.session.tell_machine(
+                                person,
+                                "failed",
+                                "Your world is open now.".into(),
+                            );
+                            self.tell_here(person);
+                        }
+                        Err(why) => {
+                            self.asked = None;
+                            self.say(person, &why);
+                        }
+                    },
+                    Asked::Failed(why) => {
+                        self.asked = None;
+                        if matches!(self.way, Way::Door(_)) {
+                            self.way = Way::None;
+                            self.session.shut();
+                            self.invitation = None;
+                        }
+                        self.say(person, &why);
+                        self.tell_here(person);
                     }
                 }
-                Asked::Failed(why) => {
-                    self.asked = None;
-                    why
-                }
-            };
-            self.session
-                .tell_machine(person, "failed", words.as_str().into());
+            }
+        }
+
+        /// Others come in by this link, which may be another one than before.
+        fn open_by(&mut self, link: &str, places: i64) -> Result<(), String> {
+            let (_, code) = read_link(link)?;
+            if !matches!(self.way, Way::Door(_)) {
+                let door = self.asked.as_mut().and_then(|(_, asked)| asked.door());
+                let door = door.ok_or("it is shared already")?;
+                let files = open_files(&self.options.folder);
+                let files = files.map_err(|_| "its files can't be read any more")?;
+                let app = self.session.app_mut().ok_or("there is no world")?;
+                app.limit_room(places)?;
+                self.session.share(files, &code)?;
+                self.way = Way::Door(door);
+            }
+            self.invitation = Some(link.to_owned());
+            Ok(())
         }
 
         fn tell_here(&mut self, person: i64) {
@@ -836,7 +891,7 @@ or field on the screen, and Escape back from there.";
                 .is_some_and(|a| a.package().manifest.shared);
             if shared && matches!(self.way, Way::None) {
                 can.push("host");
-                if self.options.rooms.is_some() {
+                if self.server().is_some() {
                     can.push("rooms");
                 }
             }
@@ -1191,6 +1246,9 @@ or field on the screen, and Escape back from there.";
                     if !saved && self.desk.as_ref().is_some_and(|d| d.open) {
                         self.young = YOUNG;
                     }
+                }
+                if std::mem::take(&mut self.options.opens) {
+                    self.ask_room(self.session.first());
                 }
                 if let Some(file) = self.options.screenshot.clone() {
                     self.shoot(&file)?;

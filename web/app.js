@@ -403,8 +403,19 @@ async function opened() {
 // The way to the host of a shared app. It is made anew whenever it breaks.
 const SILENCE = 15000;
 let line, watch = 0;
+/** Why this page can't go to such an address, if it can't. Browsers let a safe page only to safe
+    ones, and a page from a server with rooms only goes to those. */
+function barred(link) {
+  let url;
+  try { url = new URL(link); } catch { return; }
+  const own = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (server ? url.origin === ROOMS.replace(/^http/, "ws") : location.protocol !== "https:" || url.protocol === "wss:" || own) return;
+  return "A page in a browser can't go to that computer. Ask its owner to open the game through a server, and to send the link, which begins with https://.";
+}
 export function join(link, name) {
   const [address, code] = link.trim().split(/#(.*)/s);
+  const why = barred(address);
+  if (why) return faults(why);
   leave();
   stop();
   $("faults").hidden = $("running").hidden = true;
@@ -466,7 +477,7 @@ function call() {
 }
 /** Sends what people here have done. */
 function talk() {
-  if (line?.socket.readyState === WebSocket.OPEN) for (const bytes of app.say()) line.socket.send(bytes);
+  if (line?.socket?.readyState === WebSocket.OPEN) for (const bytes of app.say()) line.socket.send(bytes);
 }
 export function leave() {
   const old = line;
@@ -700,7 +711,7 @@ function here(person) {
   let kept = "";
   // Some frames have no store of their own.
   try { kept = localStorage.getItem(place()) ?? ""; } catch {}
-  app.tell_here(person, kept, !!document.fullscreenElement, document.fullscreenEnabled, !!ROOMS && !server && !line, !!server, globalThis.lohkoRoom?.invitation ?? "");
+  app.tell_here(person, kept, !!document.fullscreenElement, document.fullscreenEnabled, !!ROOMS && !server && !line, !!server && !globalThis.lohkoRoom?.foreign, globalThis.lohkoRoom?.invitation ?? "");
 }
 /** False if this app is no longer here. */
 function obey() {
@@ -716,7 +727,8 @@ function obey() {
       if (dispatchEvent(new Event("lohko-quit", { cancelable: true }))) location.reload();
       return false;
     } else if (what === "server") {
-      if (server) server.then((all) => all.obey(person, first?.Text, second?.Int));
+      // A game from the computer of someone else has nothing to do with the account.
+      if (server && !globalThis.lohkoRoom?.foreign) server.then((all) => all.obey(person, first?.Text, second?.Int));
     } else if (what === "join" && server && /^https:/.test(first?.Text?.trim() ?? "")) {
       server.then((all) => all.visit(person, first.Text.trim(), second?.Text?.trim()));
     } else if (what === "host") {
@@ -724,6 +736,8 @@ function obey() {
     } else if (what === "join" && ROOMS && first?.Text?.trim().startsWith(`${ROOMS}/play#`)) {
       toRooms(person, first.Text.trim());
     } else if (what === "join") {
+      const why = barred(first?.Text?.trim() ?? "");
+      if (why) { app.tell_failed(person, why); continue; }
       if (/^wss?:\/\/[^/]+.*#./.test(first?.Text?.trim() ?? "")) { join(first.Text, second?.Text ?? ""); return false; }
       app.tell_failed(person, "An invitation looks like ws://192.168.1.5:7777/#letters.");
     }

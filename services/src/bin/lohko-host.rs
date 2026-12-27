@@ -9,7 +9,8 @@ const HELP: &str = "\
 lohko-host FOLDER ADDRESS [--invitation TEXT] [--save FILE] [--chance NUMBER]
           [--docs FOLDER] [--allow NAME] [--services FILE]
 
-Runs an app for people on other machines, at an address as 0.0.0.0:7777. --allow lets it have
+Runs an app for people on other machines, at an address as 0.0.0.0:7777, or through a server as
+https://play.example.org, where you sign in first. --allow lets it have
 something that it asks for, as speech, and can be there many times. With what that is done is in
 --services, or else in ~/.config/lohko/host.toml.";
 

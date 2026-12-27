@@ -154,7 +154,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 
 `just open app/tests/apps/plaza --host 0.0.0.0:7777` opens a shared app and writes an invitation.
 `just play --join INVITATION` goes there, and so does the page. `just play FOLDER --host ADDRESS`
-is a host that plays along. `app.html#visit=INVITATION`, with the invitation written as
+is a host that plays along. With `--host https://play.example.org`, or `server` in `app.toml`, the
+world goes on running here and others come in through that server, after its owner has signed in there
+(`app/src/room.rs`). `app.html#visit=INVITATION`, with the invitation written as
 `encodeURIComponent` gives it, is a page for that one world: it asks for a name and fills the window.
 
 `web/rooms.ts` is a server for the internet: whoever has an account reserves places in a room there and

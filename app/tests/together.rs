@@ -1285,38 +1285,75 @@ fn whoever_never_says_who_they_are_is_sent_away() {
     assert!(world.guests[near].session.app().is_some());
 }
 
+#[test]
+fn a_world_that_was_closed_to_others_opens_again() {
+    let mut world = open("plaza", |_| {});
+    let first = world.guest("Aino");
+    world.steps(4);
+    assert!(world.guests[first].session.app().is_some());
+    world.host.shut();
+    assert_eq!(world.host.as_host().unwrap().0.guests(), 0);
+    let files = || open_files(&folder("plaza")).unwrap();
+    world.host.share(files(), CODE).unwrap();
+    assert!(world.host.share(files(), "another").is_err());
+    // The numbers of connections begin anew.
+    world.guests.clear();
+    world.links = 0;
+    let again = world.guest("Eero");
+    assert!(world.guests[again].session.app().is_some());
+}
+
 /// `web/rooms.page.ts` runs this against a server of its own, and does what the page asks for.
 #[test]
 #[ignore = "it needs a server with rooms"]
-fn a_game_goes_to_a_room_on_a_server() {
+fn a_game_is_open_to_others_through_a_server() {
     let server = std::env::var("LOHKO_TEST_ROOMS").unwrap();
-    let asked = lohko_app::ask_room(&server, "plaza").unwrap();
-    let wait = || asked.recv_timeout(Duration::from_secs(30)).unwrap();
-    let lohko_app::Asked::Open(page, _) = wait() else {
+    let files = open_files(&folder("plaza")).unwrap();
+    let mut app = App::start(Package::load(files.0.clone(), files.1.clone()).unwrap(), 1).unwrap();
+    let mut asked = lohko_app::ask_room(&server, &app.package().manifest).unwrap();
+    let wait = |asked: &lohko_app::Asking| asked.recv_timeout(Duration::from_secs(60)).unwrap();
+    let lohko_app::Asked::Open(page, _) = wait(&asked) else {
         panic!("there is no page");
     };
     println!("open {page}");
-    let lohko_app::Asked::Invite(link) = wait() else {
+    let lohko_app::Asked::Invite(link, places) = wait(&asked) else {
         panic!("there is no room");
     };
-    let (address, code) = read_link(&link).unwrap();
-    let mut session = Session::guest(Guest::new(&code, "Native", "abcdefghijklmnopqrst"));
-    let mut line = Line::to(&address).unwrap();
+    // It has gone on for a while before anybody comes.
+    (0..500).for_each(|_| _ = app.step());
+    let mut session = Session::alone(app);
     session.sit("keys", "Keyboard");
-    let begun = std::time::Instant::now();
-    let mut closed = None;
-    while closed.is_none() && begun.elapsed() < Duration::from_secs(30) {
-        closed = line.tend(&mut session).err();
-        if session.app().is_some() && session.first() > 0 {
-            println!("inside");
+    session.app_mut().unwrap().limit_room(places).unwrap();
+    session.share(files, &read_link(&link).unwrap().1).unwrap();
+    let mut door = asked.door().unwrap();
+    println!("link {link}");
+    let (begun, mut most) = (std::time::Instant::now(), 0);
+    let why = loop {
+        assert!(
+            begun.elapsed() < Duration::from_secs(60),
+            "nobody closed it"
+        );
+        door.tend(&mut session);
+        session.step();
+        door.tend(&mut session);
+        asked.tell(session.app().unwrap());
+        let guests = session.as_host().unwrap().0.guests();
+        if guests > most {
+            most = guests;
+            println!("guests {guests}");
         }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // The owner closes it, and the game is told.
-    assert_eq!(
-        closed.as_deref(),
-        Some("This room is closed, or its link was changed.")
-    );
+        match asked.try_recv() {
+            Ok(lohko_app::Asked::Invite(link, _)) => println!("link {link}"),
+            Ok(lohko_app::Asked::Failed(why)) => break why,
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    };
+    assert_eq!(why, "The room is closed.");
+    // The world goes on without them, and can be opened again.
+    session.shut();
+    assert_eq!(session.as_host().unwrap().0.guests(), 0);
+    println!("closed");
 }
 
 #[test]

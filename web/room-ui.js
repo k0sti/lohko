@@ -26,6 +26,7 @@ export async function request(path, data) {
 
 /** Words for what went wrong. */
 export function words(error) {
+  if (error.why === "gone") return "That game doesn't wait any more. Open it to others again in its menu.";
   if (error.why === "owners") return "Your account can't reserve places on this server.";
   if (error.why === "yours") return "You have a room already. Close it first.";
   if (error.why === "rooms") return "All rooms are in use now. Try again later.";

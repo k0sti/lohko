@@ -467,6 +467,11 @@ impl Host {
         })
     }
 
+    /// From now on others come in with this one. Those who are here stay.
+    pub fn invite(&mut self, invitation: &str) {
+        self.invitation = invitation.to_owned();
+    }
+
     /// Someone has a connection, with a new number. False if there are too many.
     pub fn came(&mut self, link: u32) -> bool {
         if self.links.len() >= MOST_LINKS {
@@ -504,6 +509,19 @@ impl Host {
     pub fn drop_link(&mut self, app: &mut App, link: u32) {
         self.left(app, link);
         self.dropped.push(link);
+    }
+
+    /// Without an invitation nobody comes in.
+    pub fn is_shut(&self) -> bool {
+        self.invitation.is_empty()
+    }
+
+    /// All connections are gone, and their numbers may be used again.
+    pub fn drop_all(&mut self, app: &mut App) {
+        let links: Vec<u32> = self.links.keys().copied().collect();
+        links.into_iter().for_each(|link| self.left(app, link));
+        self.dropped.clear();
+        self.out.clear();
     }
 
     /// How many other machines are here.
@@ -577,7 +595,7 @@ impl Host {
             ) => {
                 let why = if version != VERSION {
                     "The host has another version of Lohko."
-                } else if invitation != self.invitation {
+                } else if self.is_shut() || invitation != self.invitation {
                     "The invitation is not right."
                 } else if long(&name) || key.len() < 16 || long(&key) {
                     "The name is too long."

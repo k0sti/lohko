@@ -18,6 +18,8 @@
 // credential/query logging. Run the server plus its children as a single service group.
 // A game with a page of its own in web/games/ID (or `page`) is at /ID/: there one signs in, makes a
 // room and looks after it in the menu of the game. For others the start page does it.
+// `lohko-player FOLDER --host https://play.example.org` opens a game of one's own through this server:
+// its owner signs in here, the game stays on that computer, and friends come by the link of the room.
 // Two-home check: owner signs in at /, reserves places for Plaza and copies the link.
 // A signed-out visitor on a second home network opens it. Check WSS and movement in
 // both directions, reconnect, roster, visitor denied admin, owner stop disconnects both.
@@ -160,11 +162,28 @@ function launch(binary: string, game: Game, maxPeople: number): Host {
   return { ready: door.promise, exited: child.exited, players: () => players, stop };
 }
 
+/** A game that runs on the computer of its owner, who opens it to others through this server. It
+    asks for that at /pair, and brings a connection of its own to each guest, so nobody has to reach
+    that computer from outside. See app/src/room.rs. */
+type Own = {
+  pair: string; game: Game; people: [number, number]; socket?: ServerWebSocket<Pair>;
+  /** Is there a room for it, or one being made? */
+  used: boolean;
+  invitation: string; players: Player[]; words: PayloadBudget;
+  /** Guests that it should bring a connection to. */
+  calls: Map<string, { link: Link; late: Timer }>;
+  gone: PromiseWithResolvers<void>; over: boolean; hold?: Timer;
+};
+/** The connection of a game to one of its guests. */
+type Brought = { brings: Link };
+/** The way to the host of a guest, whichever side has begun it. */
+type Way = { ready(): boolean; waiting(): number; send(bytes: Uint8Array): void; close(): void };
+
 type Ticket = { session: string; request: Request; account: string; until: number };
 type Room = {
   /** Part of the link, so it changes with that. */
   id: string; invitation: string;
-  game: Game; owner: string; by: string; places: number; host: Host; address: string;
+  game: Game; owner: string; by: string; places: number; host: Host; address: string; own?: Own;
   /** Has anybody been there yet? When does it end if nobody comes? */
   came: boolean; ends?: number;
   idle?: Timer; admitting: number;
@@ -172,13 +191,27 @@ type Room = {
 };
 type Link = {
   room: Room; session?: string; socket?: ServerWebSocket<Link>;
-  host?: WebSocket; uploads: PayloadBudget; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
+  host?: Way; uploads: PayloadBudget; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
   /** Bytes that it may get now. */
   credit: number;
 };
 /** A game outside of a browser that waits for a room. */
-type Pair = { pair: string; client: string; game: string; over?: () => void };
+type Pair = { pair: string; client: string; game: string; over?: () => void; own?: Own };
+// A game that lost its connection has so long to come back, and to bring one to a guest.
+const HOLDS = 30_000, BRINGS = 10_000;
 const key = () => randomBytes(18).toString("base64url");
+/** As `secret` in app/src/wire.rs. */
+const letters = () => Array.from({ length: 20 }, () => "abcdefghjkmnpqrstuvwxyz23456789"[randomInt(31)]).join("");
+/** The people of a game as it tells them itself. It isn't trusted. */
+function rosterOf(text: string): Player[] | undefined {
+  try {
+    const all = JSON.parse(text).players;
+    if (!Array.isArray(all) || all.length > 64) return;
+    const players = all.map(({ id, name, away }) => ({ id, name, away: away === true }));
+    if (players.every(p => Number.isSafeInteger(p.id) && typeof p.name === "string"))
+      return players.map(p => ({ ...p, name: p.name.slice(0, 60) }));
+  } catch {}
+}
 const pages = new Map([["/", "/rooms.html"], ["/play", "/app.html"]]);
 const files = new Set(["/app.js", "/server.js", "/room-ui.js", "/room-page.js", "/rooms.js",
   "/loading.js", "/loading.css", "/speaker.js",
@@ -254,7 +287,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   /** For all who have the link. */
   const shown = (room: Room) => ({
     game: room.game.id, name: room.game.name, by: room.by, requiresLogin: room.game.requiresLogin,
-    places: room.places, left: left(room), computers: linksOf(room),
+    places: room.places, left: left(room), computers: linksOf(room), own: room.own ? true : undefined,
   });
   /** For its owner. */
   function described(room: Room) {
@@ -334,6 +367,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   // An owner can leave while the create response is in flight. Bound the life of
   // an unclaimed room too, which is longer, as friends have to be told first.
   function empty(room: Room) {
+    // The owner is in a game of their own, and its room ends with it.
+    if (room.own) return;
     if (!room.guests.size && rooms.has(room.id)) {
       clearTimeout(room.idle);
       const patience = room.came ? idleMs : unclaimedMs;
@@ -360,13 +395,47 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     }
   });
 
+  // Games on the computers of their owners, by the letters that they and the page have.
+  const owns = new Map<string, Own>();
+  function finish(own: Own) {
+    if (own.over) return;
+    own.over = true;
+    clearTimeout(own.hold);
+    owns.delete(own.pair);
+    for (const { link, late } of own.calls.values()) { clearTimeout(late); disconnect(link, "Room closed"); }
+    own.calls.clear();
+    own.socket?.close(1000, "Room closed");
+    own.gone.resolve();
+  }
+  const relay = (own: Own): Host => ({
+    ready: Promise.resolve({ address: "", invitation: own.invitation }),
+    players: () => own.players, exited: own.gone.promise, stop: () => finish(own),
+  });
+  const tells = (own: Own, what: object) => (own.socket?.sendText(JSON.stringify(what)) ?? 0) !== 0;
+  const invites = (room: Room) => tells(room.own!, { invite: described(room).invite, places: room.places, own: true });
+  /** Asks the game to bring a connection to a guest. */
+  function call(own: Own, link: Link) {
+    const name = key();
+    const late = setTimeout(() => { own.calls.delete(name); disconnect(link, "The game doesn't answer"); }, BRINGS);
+    own.calls.set(name, { link, late });
+    if (!tells(own, { guest: name })) { clearTimeout(late); own.calls.delete(name); disconnect(link, "The game is away"); }
+  }
+  /** The guest has a way to its host now, and what it has said meanwhile goes there. */
+  function reached(link: Link, way: Way) {
+    link.host = way;
+    for (const bytes of link.waiting.splice(0)) if (!forward(link, bytes)) break;
+  }
+
   const mine = (owner: string) => [...rooms.values()].filter(r => r.owner === owner);
 
   async function create(req: Request) {
     const body = await req.json().catch(() => null);
-    const game = catalog.get(body?.game);
+    const own = typeof body?.waits === "string" ? owns.get(body.waits) : undefined;
+    // A game that waited for this and is gone, or has its room already.
+    if (body?.own === true && (!own || own.used)) return fail(404, "gone");
+    const game = own?.game ?? catalog.get(body?.game);
     if (!game) return fail(400);
-    const range = ranges.get(game.id);
+    const range = own ? own.people : ranges.get(game.id);
     if (!range) return fail(422);
     // What the session says is enough to say no. Nobody holds a slot who can't have a room anyway.
     const claimed = auth.holder(req);
@@ -377,17 +446,20 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     // reports child exit, even if stop or a failed startup removed its room.
     if (stopped || launching + processes >= maxRooms) return fail(503, "rooms");
     launching++;
+    if (own) own.used = true;
     making.set(claimed, (making.get(claimed) ?? 0) + 1);
     try {
-      return await open(req, body, game, range, claimed);
+      return await open(req, body, game, range, claimed, own);
     } finally {
+      // Without a room it can be asked again.
+      if (own && ![...rooms.values()].some(r => r.own === own)) own.used = false;
       const others = making.get(claimed)! - 1;
       if (others) making.set(claimed, others);
       else making.delete(claimed);
     }
   }
 
-  async function open(req: Request, body: any, game: Game, range: [number, number], claimed: string) {
+  async function open(req: Request, body: any, game: Game, range: [number, number], claimed: string, own?: Own) {
     let owner: string | null;
     try {
       owner = await auth.account(req);
@@ -402,13 +474,15 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     if (!Number.isSafeInteger(wanted) || wanted < range[0] || wanted > range[1])
       return fail(400, "places", { people: range });
     if (wanted > free) return fail(409, "places", { free });
-    const host = start ? start(game, wanted) : launch(binary, game, wanted);
+    if (own?.over) return fail(404, "gone");
+    const host = own ? relay(own) : start ? start(game, wanted) : launch(binary, game, wanted);
     processes++;
     taken += wanted;
     starting.add(host);
     const by = (auth.name?.(req) ?? "").slice(0, 60);
     let room: Room | undefined, alive = true;
     const exited = () => {
+      if (!alive) return;
       alive = false;
       processes--;
       taken -= wanted;
@@ -421,22 +495,29 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         host.ready,
         new Promise<never>((_, reject) => { timer = setTimeout(reject, 10000); }),
       ]);
-      if (!/^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/?$/.test(door.address) ||
+      if (!own && !/^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/?$/.test(door.address) ||
           !/^[a-z0-9-]{20}$/.test(door.invitation)) return fail(502);
       if (await auth.account(req) !== owner) return fail(403);
       if (!alive || stopped || req.signal.aborted) return fail(503);
       room = {
         id: key(), invitation: door.invitation, game, owner: claimed, by, places: wanted, host,
-        address: new URL(door.address).href, came: false, admitting: 0, guests: new Set(), tickets: new Map(),
+        address: own ? "" : new URL(door.address).href, own, came: false, admitting: 0, guests: new Set(), tickets: new Map(),
       };
       rooms.set(room.id, room);
       empty(room);
+      if (own) {
+        // It waits no longer, and its connection stays for as long as the room.
+        own.socket?.data.over?.();
+        return reply({ ...described(room), told: invites(room) || undefined });
+      }
       const told = typeof body.waits === "string" && calling.get(body.waits)?.(described(room).invite);
       return reply({ ...described(room), told: told || undefined });
     } finally {
       clearTimeout(timer);
       starting.delete(host);
-      if (!room) host.stop();
+      // A game of one's own goes on waiting, and may be asked for again.
+      if (!room && own) { if (alive) { processes--; taken -= wanted; alive = false; } }
+      else if (!room) host.stop();
     }
   }
 
@@ -453,12 +534,13 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     room.id = key();
     room.tickets.clear();
     rooms.set(room.id, room);
+    if (room.own) invites(room);
   }
 
   function forward(link: Link, bytes: Uint8Array) {
     const host = link.host;
-    if (!host || host.readyState !== WebSocket.OPEN ||
-        host.bufferedAmount + bytes.byteLength > FRAME || !link.uploads.admit(bytes.byteLength)) {
+    if (!host?.ready() ||
+        host.waiting() + bytes.byteLength > FRAME || !link.uploads.admit(bytes.byteLength)) {
       disconnect(link, "Upload limit");
       return false;
     }
@@ -466,7 +548,19 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     return true;
   }
 
-  const server = Bun.serve<Link | Pair>({
+  /** A game outside of a browser wants others to come to it, or is back after it lost us. */
+  function offered(asked: URLSearchParams, pair: string): Own | number {
+    const id = asked.get("game") ?? "", name = (asked.get("name") ?? "").trim().slice(0, 60);
+    const [least, most] = ["least", "most"].map(n => Number(asked.get(n)));
+    if (!/^[a-z0-9-]{1,64}$/.test(id) || !name || ![least, most].every(Number.isSafeInteger) || least < 1 || least > most) return 400;
+    if (least > maxPeople) return 422;
+    return {
+      pair, game: { id, name, folder: "", requiresLogin: false }, people: [least, Math.min(most, maxPeople)], used: false,
+      invitation: letters(), players: [], words: new PayloadBudget(), calls: new Map(), gone: Promise.withResolvers(), over: false,
+    };
+  }
+
+  const server = Bun.serve<Link | Pair | Brought>({
     hostname: "127.0.0.1", port, tls, maxRequestBodySize: 16384,
     async fetch(req, server) {
       const path = new URL(req.url).pathname;
@@ -499,17 +593,48 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       if (req.method === "GET" && path === "/pair") {
         // Only a game outside of a browser.
         if (from !== null) return fail(403);
-        const client = auth.client?.(req) ?? "";
+        const asked = new URL(req.url).searchParams, client = auth.client?.(req) ?? "";
+        const again = asked.get("again");
+        if (again !== null) {
+          const own = owns.get(again);
+          if (!own?.used) return fail(404);
+          return server.upgrade(req, { data: { pair: again, client, game: own.game.id, own } }) ? undefined : fail(400);
+        }
         if (client && [...pairs].filter(p => p.client === client).length >= WAITING_EACH) return fail(429);
         if (pairs.size >= MOST_WAITING) return fail(503);
-        const game = new URL(req.url).searchParams.get("game") ?? "";
+        const game = asked.get("game") ?? "";
         // The game and the page both show how it begins, so that people see that it is their own game.
         const code = String(randomInt(10_000)).padStart(4, "0");
         const pair: Pair = { pair: code + "-" + key(), client, game: game.slice(0, 64) };
+        if (asked.get("own") !== null) {
+          const own = offered(asked, pair.pair);
+          if (typeof own === "number") return fail(own);
+          pair.own = own;
+        }
         pairs.add(pair);
         if (server.upgrade(req, { data: pair })) return;
         pairs.delete(pair);
         return fail(400);
+      }
+      if (req.method === "GET" && path.startsWith("/pair/")) {
+        // The game brings a connection to a guest.
+        if (from !== null) return fail(403);
+        const name = path.slice(6);
+        for (const own of owns.values()) {
+          const called = own.calls.get(name);
+          if (!called) continue;
+          own.calls.delete(name);
+          clearTimeout(called.late);
+          if (server.upgrade(req, { data: { brings: called.link } })) return;
+          disconnect(called.link, "The game doesn't answer");
+          return fail(400);
+        }
+        return fail(404);
+      }
+      if (req.method === "GET" && path === "/own") {
+        // What the start page tells of a game that waits.
+        const own = owns.get(new URL(req.url).searchParams.get("for") ?? "");
+        return own && !own.used ? reply({ id: own.game.id, name: own.game.name, people: own.people }) : fail(404);
       }
       if (req.method === "GET" && path === "/games")
         return reply(games.flatMap(game => {
@@ -599,11 +724,34 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       // Some proxies end a connection on which nothing comes for 100 seconds. This asks before.
       idleTimeout: 60, maxPayloadLength: FRAME, backpressureLimit: 2 * FRAME, closeOnBackpressureLimit: true,
       open(socket) {
+        if ("brings" in socket.data) {
+          const link = socket.data.brings;
+          if (!link.room.guests.has(link)) return socket.close();
+          return reached(link, {
+            ready: () => socket.readyState === WebSocket.OPEN, waiting: () => socket.getBufferedAmount(),
+            send: bytes => { socket.sendBinary(bytes); }, close: () => socket.close(),
+          });
+        }
         if ("pair" in socket.data) {
-          const { pair, game } = socket.data;
+          const { pair, game, own: opens } = socket.data;
+          if (opens?.used) {
+            // It is back. The link may be another one by now.
+            const old = opens.socket;
+            opens.socket = socket as ServerWebSocket<Pair>;
+            clearTimeout(opens.hold);
+            old?.close();
+            for (const room of rooms.values()) if (room.own === opens) invites(room);
+            return;
+          }
           const over = setTimeout(() => socket.close(1000, "It took too long"), WAITS);
           const own = socket.data;
           own.over = () => { clearTimeout(over); calling.delete(pair); pairs.delete(own); };
+          if (opens) {
+            opens.socket = socket as ServerWebSocket<Pair>;
+            owns.set(pair, opens);
+            socket.sendText(JSON.stringify({ open: `${origin}/?${new URLSearchParams({ game, own: "1", for: pair })}`, own: true }));
+            return;
+          }
           calling.set(pair, invite => {
             calling.delete(pair);
             const sent = socket.sendText(JSON.stringify({ invite })) !== 0;
@@ -614,17 +762,21 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           return;
         }
         const guest = socket as ServerWebSocket<Link>;
-        const { room, waiting } = guest.data;
+        const { room } = guest.data;
         if (!room.guests.has(guest.data)) return guest.close();
         clearTimeout(room.idle);
         room.ends = undefined;
         room.came = true;
         guest.data.socket = guest;
-        const host = guest.data.host = new WebSocket(room.address);
+        if (room.own) return call(room.own, guest.data);
+        const host = new WebSocket(room.address);
         host.binaryType = "arraybuffer";
-        host.onopen = () => {
-          for (const bytes of waiting.splice(0)) if (!forward(guest.data, bytes)) break;
+        const way: Way = {
+          ready: () => host.readyState === WebSocket.OPEN, waiting: () => host.bufferedAmount,
+          send: bytes => host.send(bytes), close: () => host.close(),
         };
+        guest.data.host = way;
+        host.onopen = () => reached(guest.data, way);
         host.onmessage = ({ data }) => {
           if (!room.guests.has(guest.data)) return;
           if (!(data instanceof ArrayBuffer)) return disconnect(guest.data, "Invalid frame");
@@ -633,17 +785,39 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         host.onerror = host.onclose = () => guest.close();
       },
       message(socket, bytes) {
-        if ("pair" in socket.data) return socket.close();
+        if ("brings" in socket.data) {
+          const link = socket.data.brings;
+          if (typeof bytes === "string") return disconnect(link, "Invalid frame");
+          if (link.room.guests.has(link)) enqueue(link, Uint8Array.from(bytes).buffer);
+          return;
+        }
+        if ("pair" in socket.data) {
+          const own = socket.data.own;
+          const players = own && typeof bytes === "string" && own.words.admit(bytes.length + 1) ? rosterOf(bytes) : undefined;
+          if (!players) return socket.close(1008, "Not understood");
+          own!.players = players;
+          return;
+        }
         const guest = socket as ServerWebSocket<Link>;
         const { room, host, waiting } = guest.data;
-        if (!room.guests.has(guest.data) || !host || typeof bytes === "string") return guest.close();
-        if (host.readyState !== WebSocket.CONNECTING) forward(guest.data, bytes);
+        if (!room.guests.has(guest.data) || typeof bytes === "string") return guest.close();
+        if (host?.ready()) forward(guest.data, bytes);
         else if (waiting.length < 4 && waiting.reduce((n, b) => n + b.byteLength, bytes.byteLength) <= FRAME)
           waiting.push(Uint8Array.from(bytes));
         else disconnect(guest.data, "Handshake buffer full");
       },
-      close(socket) {
-        if ("pair" in socket.data) return socket.data.over?.();
+      close(socket, code) {
+        if ("brings" in socket.data) return disconnect(socket.data.brings, "The game is away");
+        if ("pair" in socket.data) {
+          const { own } = socket.data;
+          socket.data.over?.();
+          if (!own || own.socket !== socket || own.over) return;
+          own.socket = undefined;
+          // A game that ends says so. One that is only lost may come back.
+          if (!own.used || code !== 1006) return finish(own);
+          own.hold = setTimeout(() => finish(own), HOLDS);
+          return;
+        }
         disconnect(socket.data);
       },
     },
@@ -652,6 +826,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     stopped = true;
     for (const room of rooms.values()) end(room);
     for (const host of starting) host.stop();
+    for (const own of [...owns.values()]) finish(own);
     return server.stop(true);
   } };
 }
