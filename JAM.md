@@ -98,7 +98,7 @@ unset `CARGO_TARGET_DIR` and do it only in a copy outside Kota. Tell in the Stre
 ## Change the engine
 
 Copy all of the source out of the read-only space; the parts find each other by their place.
-The marble race is not here but in the repository `lohko-apps`. Always build with `--release`, and never run `cargo update`.
+The marble race is not here but in the repository `lohko-games`, under the tag `lohko-apps`. Always build with `--release`, and never run `cargo update`.
 
 - Two people editing one file at once can get a conflict copy from Kota. Agree who has which.
 - No passwords or keys in the spaces: every member can read them.
