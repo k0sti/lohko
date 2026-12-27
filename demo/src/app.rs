@@ -9,9 +9,8 @@ use crate::{
     contour,
     flow::Line,
     grow::{
-        self,
-        local::{Local, Pace},
         recipe::Recipe,
+        viewer::{Aim, Ask, Viewer},
     },
     landscape::START,
     mesh::View,
@@ -193,7 +192,9 @@ pub struct App {
     pub renderer: Renderer,
     pub world: World,
     /// What the form scene shows.
-    pub local: Local,
+    pub form: Viewer,
+    /// The last picture of the form that was asked for.
+    asked: Option<Aim>,
     models: Models,
     /// A world from a file, shown instead of the scene.
     opened: Option<Opened>,
@@ -221,7 +222,8 @@ impl App {
             around: AROUND,
             renderer: Renderer::new(gl)?,
             world: grown(&settings),
-            local: Local::new(settings.recipe),
+            form: Viewer::new(settings.recipe),
+            asked: None,
             models: Models::new(&settings.forms),
             opened: None,
             settings,
@@ -259,13 +261,13 @@ impl App {
             self.camera = new.scene.camera();
         }
         if old.recipe != new.recipe {
-            self.local = Local::new(new.recipe);
+            self.form = Viewer::new(new.recipe);
         }
         if (old.scene, old.depth) != (new.scene, new.depth) {
             self.build_scene();
         }
         if old != new {
-            self.meshed_eye = None;
+            (self.meshed_eye, self.asked) = (None, None);
         }
         if old.smooth != new.smooth {
             self.renderer.set_things(things::library(new.smooth));
@@ -363,20 +365,15 @@ impl App {
     /// Grow the form of the form scene: `step`, `run` step by step, `pause`, `finish` at
     /// once, or `reset` to a single cell. False if there is no such thing to do.
     pub fn grow(&mut self, what: &str) -> bool {
-        let local = &mut self.local;
-        match what {
-            "step" => local.step(),
-            "run" => {
-                if local.grown() {
-                    local.reset();
-                }
-                local.pace = Pace::Steady;
-            }
-            "pause" => local.pace = Pace::Paused,
-            "finish" => local.pace = Pace::Fast,
-            "reset" => local.reset(),
+        let ask = match what {
+            "step" => Ask::Step,
+            "run" => Ask::Run,
+            "pause" => Ask::Pause,
+            "finish" => Ask::Finish,
+            "reset" => Ask::Reset,
             _ => return false,
-        }
+        };
+        self.form.ask(ask);
         true
     }
 
@@ -438,7 +435,7 @@ impl App {
         (self.tree, self.root) = self.settings.scene.build(self.settings.depth);
         self.stats.build_ms = now_ms() - start;
         self.stats.nodes = (self.tree.len(), self.tree.bytes());
-        self.meshed_eye = None;
+        (self.meshed_eye, self.asked) = (None, None);
     }
 
     /// Ground or water height under the flying camera.
@@ -790,26 +787,28 @@ impl App {
             self.settings.detail <= 0.0 || old.distance(eye) < 0.02 * self.camera.distance
         });
         if self.settings.scene == Scene::Form {
-            if !fresh {
-                let Settings {
-                    detail,
-                    max_lod,
-                    smooth,
-                    ..
-                } = self.settings;
-                self.local.aim(eye, detail, max_lod, smooth > 0.0);
+            let aim = Aim {
+                eye,
+                detail: self.settings.detail,
+                depth: self.settings.max_lod,
+                smooth: self.settings.smooth,
+                tint_lod: self.settings.tint_lod,
+                outlines: self.settings.outlines,
+            };
+            if !fresh && self.asked != Some(aim) {
+                self.form.ask(Ask::Aim(aim));
+                self.asked = Some(aim);
             }
-            let start = now_ms();
-            let changed = self.local.work(budget_ms);
-            if changed {
-                self.stats.build_ms = now_ms() - start;
-                let tree = self.local.tree().0;
-                self.stats.nodes = (tree.len(), tree.bytes());
+            if let Some(picture) = self.form.work(budget_ms) {
+                self.renderer.upload(&picture.mesh);
+                self.stats.nodes = picture.nodes;
+                self.stats.mesh_ms = picture.mesh_ms;
+                self.stats.drawn_cells = picture.mesh.cells;
+                self.meshed_eye = Some(picture.eye);
             }
-            if !(changed || !fresh && self.local.complete()) {
-                return;
-            }
-        } else if fresh {
+            return;
+        }
+        if fresh {
             return;
         }
         self.remesh();
@@ -826,20 +825,11 @@ impl App {
             smooth,
             ..
         } = self.settings;
-        let (tree, root, palette, detail, max_lod): (_, _, &[[u8; 3]], _, _) =
-            match self.settings.scene {
-                Scene::Form => {
-                    let (tree, root) = self.local.tree();
-                    // It has only the cells that should be drawn.
-                    (tree, root, &grow::PALETTE, 0.0, grow::DEEPEST)
-                }
-                _ => (&self.tree, self.root, &PALETTE, detail, max_lod),
-            };
         let mesh = contour::build(
-            tree,
-            root,
+            &self.tree,
+            self.root,
             &View {
-                palette,
+                palette: &PALETTE,
                 eye,
                 max_lod,
                 detail,
@@ -985,7 +975,7 @@ impl App {
         if set.scene == Scene::Form {
             return format!(
                 "form | {} | detail {}, cells down to 1/{} | {} cells drawn | {} triangles | {} nodes, {:.1} kB | mesh {:.1} ms",
-                self.local.status(),
+                self.form.status(),
                 set.detail,
                 1u32 << set.max_lod,
                 s.drawn_cells,

@@ -890,6 +890,41 @@ impl Octree {
         }
     }
 
+    /// A node of another octree with the same [`Symmetry`], and all below it. `known` keeps
+    /// what was copied from there, for the next ones. None if a node contains itself.
+    pub fn copy(
+        &mut self,
+        from: &Self,
+        link: Link,
+        known: &mut HashMap<usize, Option<Link>>,
+    ) -> Option<Link> {
+        debug_assert!(self.symmetry == from.symmetry);
+        let id = link.index();
+        let plain = match known.get(&id) {
+            // None while it is being copied.
+            Some(copied) => (*copied)?,
+            None => {
+                known.insert(id, None);
+                let copied = match from.node(Link::new(id as u32, Transform::IDENTITY)) {
+                    Node::Branch(mut children) => {
+                        for child in &mut children {
+                            *child = self.copy(from, *child, known)?;
+                        }
+                        self.branch(children)
+                    }
+                    Node::Placed(mut placed) => {
+                        placed.link = self.copy(from, placed.link, known)?;
+                        self.intern(Node::Placed(placed))
+                    }
+                    node => self.intern(node),
+                };
+                known.insert(id, Some(copied));
+                copied
+            }
+        };
+        Some(self.turned(plain, link.turn()))
+    }
+
     /// `root` with another node at an address. `root` itself does not change.
     pub fn set(&mut self, root: Link, address: &Address, node: Link) -> Link {
         self.set_below(root, address.octants(), node)

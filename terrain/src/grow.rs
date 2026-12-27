@@ -2,8 +2,8 @@
 //! a rule can make.
 //!
 //! A step starts from the root. Each cell gets a new value from its parent's new
-//! value, the values its children had after the last step, and its place. A cell
-//! that is neither empty nor full then opens, one level per step.
+//! value, the values its children had after the last step, its own last value, and its
+//! place. A cell that is neither empty nor full then opens, one level per step.
 //!
 //! Children are heard only down to the *form depth*. Below it values only flow
 //! down, so finer cells can be made when somebody comes close enough to see them,
@@ -11,14 +11,19 @@
 //! each other through the parent they share.
 
 pub mod branching;
+mod light;
+pub mod living;
 pub mod local;
 pub mod picture;
 pub mod recipe;
 pub mod search;
+mod shape;
 pub mod table;
+pub mod tiered;
+pub mod viewer;
 
 use glam::Vec3;
-use lohko::{Link, Octree, Symmetry};
+use lohko::{Address, Link, Octree, Symmetry};
 
 use crate::landscape::hash;
 
@@ -96,6 +101,8 @@ impl Cell {
 pub struct Input<'a, V> {
     /// None for the root.
     pub parent: Option<&'a V>,
+    /// What the cell was after the last step. None if it is new, or below the form depth.
+    pub own: Option<&'a V>,
     /// After the last step. None if there are none, or from the form depth on.
     pub children: Option<[&'a V; 8]>,
     /// Will its parent hear of it? Not below the form depth.
@@ -112,8 +119,8 @@ pub enum Look {
     Open(Option<u16>),
 }
 
-pub trait Rule {
-    type Value: Clone + Default + PartialEq;
+pub trait Rule: Send + Sync {
+    type Value: Clone + Default + PartialEq + Send + Sync;
     fn next(&self, input: Input<Self::Value>) -> Self::Value;
     fn look(&self, value: &Self::Value, cell: Cell) -> Look;
 
@@ -158,6 +165,7 @@ impl<R: Rule> Form<R> {
     pub fn new(rule: R, form_depth: u8) -> Self {
         let value = rule.next(Input {
             parent: None,
+            own: None,
             children: None,
             heard: true,
             cell: Cell::ROOT,
@@ -199,6 +207,22 @@ impl<R: Rule> Form<R> {
         (0..steps).any(|_| !self.step())
     }
 
+    fn root(&self) -> &R::Value {
+        &self.nodes[0].value
+    }
+
+    /// The smallest cell at a point, of those that are kept.
+    fn find(&self, at: Vec3) -> (&R::Value, Cell) {
+        let (mut id, mut cell) = (0, Cell::ROOT);
+        while self.nodes[id].children > 0 {
+            let above = at.cmpge(cell.middle());
+            let octant = (0..3).map(|a| (above.test(a) as usize) << a).sum();
+            id = self.nodes[id].children as usize + octant;
+            cell = cell.child(octant);
+        }
+        (&self.nodes[id].value, cell)
+    }
+
     fn values(&self, first: u32) -> [&R::Value; 8] {
         std::array::from_fn(|i| &self.nodes[first as usize + i].value)
     }
@@ -229,6 +253,7 @@ impl<R: Rule> Form<R> {
             let children = (first > 0).then(|| self.values(first));
             value = self.rule.next(Input {
                 parent,
+                own: Some(&old),
                 children,
                 heard: true,
                 cell,
@@ -278,6 +303,7 @@ impl<R: Rule> Form<R> {
     fn below(&self, parent: &R::Value, cell: Cell) -> R::Value {
         self.rule.next(Input {
             parent: Some(parent),
+            own: None,
             children: None,
             heard: cell.depth <= self.form_depth,
             cell,
@@ -364,8 +390,19 @@ fn material(look: Look) -> Option<u16> {
     }
 }
 
+/// What came of a little finer growth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refined {
+    /// All that is wanted is there.
+    Done,
+    /// There is more to do, and nothing to see yet.
+    Working,
+    /// It looks different between these corners.
+    Changed([Vec3; 2]),
+}
+
 /// A form with either kind of rule behind it, for those who do not care which.
-pub trait Grows {
+pub trait Grows: Send + Sync {
     fn step(&mut self) -> bool;
     fn run(&mut self, steps: u32) -> bool;
     fn steps(&self) -> u32;
@@ -383,6 +420,12 @@ pub trait Grows {
     }
     /// As voxels.
     fn grid(&self, depth: u8) -> Grid;
+    /// Which places should have the finest growth, by corner and size, if it has such.
+    fn want(&mut self, _near: &dyn Fn(Vec3, f32) -> bool) {}
+    /// A little of that, once all steps are done.
+    fn refine(&mut self) -> Refined {
+        Refined::Done
+    }
 }
 
 impl<R: Rule> Grows for Form<R> {
@@ -483,6 +526,31 @@ impl Grid {
         }
     }
 
+    /// Put what is in an octree of the same size where nothing is yet, as `to` has it from
+    /// the place and the material there.
+    pub fn lay(&mut self, tree: &Octree, root: Link, to: impl Fn([usize; 3], u16) -> Option<u16>) {
+        let last = self.side() - 1;
+        for i in 0..self.voxels.len() {
+            let at = [i & last, i >> self.depth & last, i >> (2 * self.depth)];
+            let place = at.map(|v| v as u64);
+            let address = Address::from_grid(place, self.depth).expect("inside the cube");
+            let there = tree.material(tree.get(root, &address));
+            if self.voxels[i] == 0
+                && let Some(material) = there.and_then(|m| to(at, m))
+            {
+                self.voxels[i] = material as u8 + 1;
+            }
+        }
+    }
+
+    /// Put something where nothing is yet.
+    fn add(&mut self, at: [usize; 3], material: u16) {
+        let i = self.index(at);
+        if self.voxels[i] == 0 {
+            self.voxels[i] = material as u8 + 1;
+        }
+    }
+
     pub fn get(&self, at: [usize; 3]) -> Option<u16> {
         (self.voxels[self.index(at)] as u16).checked_sub(1)
     }
@@ -494,6 +562,42 @@ impl Grid {
         let filled = self.voxels.iter().enumerate().filter(|(_, v)| **v > 0);
         filled.map(move |(i, v)| (place(i), *v as u16 - 1))
     }
+}
+
+/// How many threads grow and make things at once. One is left for the window.
+#[cfg(not(target_arch = "wasm32"))]
+fn threads() -> usize {
+    let all = std::thread::available_parallelism().map_or(2, usize::from);
+    all.saturating_sub(1).clamp(1, 16)
+}
+
+/// Do something for each, on threads. What comes of it is in the order of `items`.
+#[cfg(not(target_arch = "wasm32"))]
+fn each<T: Send, U: Send>(items: Vec<T>, work: impl Fn(T) -> U + Sync) -> Vec<U> {
+    use std::sync::Mutex;
+    let count = items.len();
+    if count < 2 {
+        return items.into_iter().map(work).collect();
+    }
+    let items = Mutex::new(items.into_iter().enumerate());
+    let mut done: Vec<(usize, U)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..threads().min(count))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let item = items.lock().unwrap().next();
+                        let Some((i, item)) = item else { return done };
+                        done.push((i, work(item)));
+                    }
+                })
+            })
+            .collect();
+        let results = threads.into_iter();
+        results.flat_map(|t| t.join().unwrap()).collect()
+    });
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
 }
 
 /// A number from 0 to 1 that depends only on these.

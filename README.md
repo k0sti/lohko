@@ -436,6 +436,14 @@ draws a seed or a random one, searches for good seeds and keeps favourites. WASD
 and C move the point that the camera turns around. A form is also a text, such as
 `tree:4539,shade=0.8`, to copy or to open with `just demo --form tree:4539,shade=0.8`.
 `terrain/src/grow/local.rs` makes its cells finer where the camera is near, a few at a time.
+`terrain/src/grow/viewer.rs` does all of that on a thread, up to the mesh, so that drawing never
+waits. On the web it is done a little in each frame.
+
+`terrain/src/grow/living.rs` is a rule whose plants find their own shape. Cells that hold a bud
+feel the light and what is around: shoots go where it is light, roots go through soil, and both go
+around rock. Branches with too little light die. With `clumps`, `tiered.rs` has each leafy end grow
+on in finer cells when somebody comes close, while the limbs stay as they are. `--example living`
+draws some among rocks and walls. No plant of the land uses it yet.
 
     just forms output/forms.png presets
     just forms output/forms.png tree 0 5000 18      # the best 18 of 5000 seeds

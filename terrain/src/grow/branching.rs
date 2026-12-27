@@ -9,8 +9,10 @@
 use glam::Vec3;
 
 use super::{
-    BARK, Cell, Input, LEAF, Look, Rule, chance,
+    Cell, Input, Look, Rule, chance,
+    light::{self, Map},
     recipe::{Gene, Recipe},
+    shape::{self, Hit, Lump, limb},
 };
 use crate::{landscape::hash, plants::circle};
 
@@ -39,39 +41,6 @@ pub struct Value {
     above: Map,
 }
 
-/// A square of numbers over a cell, by X and Z.
-type Map = [[u8; MAP]; MAP];
-const MAP: usize = 8;
-/// Leaves as thick as the cube.
-const SHADES: f32 = 255.0;
-
-/// The quarter of a map that is over a child, stretched to a map of its own.
-fn quarter(map: &Map, octant: usize) -> Map {
-    let corner = [octant >> 2 & 1, octant & 1].map(|o| o * MAP / 2);
-    let get = |z: usize, x: usize| map[z.min(MAP - 1)][x.min(MAP - 1)] as u32;
-    std::array::from_fn(|z| {
-        std::array::from_fn(|x| {
-            // Between the four nearest, by quarters.
-            let place = |v: usize, corner: usize| {
-                let v = 2 * (2 * corner + v) + 1;
-                let low = v.saturating_sub(2) / 4;
-                (low, if v < 2 { 0 } else { (v - 2) as u32 % 4 })
-            };
-            let ((zi, zt), (xi, xt)) = (place(z, corner[0]), place(x, corner[1]));
-            let row = |z| get(z, xi) * (4 - xt) + get(z, xi + 1) * xt;
-            ((row(zi) * (4 - zt) + row(zi + 1) * zt + 8) / 16) as u8
-        })
-    })
-}
-
-impl Value {
-    /// Leaves above, against what lets hardly any light through.
-    fn shade(&self) -> f32 {
-        let sum: u32 = self.above.iter().flatten().map(|v| *v as u32).sum();
-        sum as f32 / ((MAP * MAP) as f32 * SHADES) * 6.0
-    }
-}
-
 pub struct Branching {
     individual: u32,
     stems: usize,
@@ -98,19 +67,6 @@ pub struct Branching {
     length: f32,
     /// How far all that grows from a branch gets, against its length, by level.
     reaches: [f32; 8],
-}
-
-/// Where a cell is, as seen by a shape.
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
-enum Hit {
-    Outside,
-    /// The surface may pass through, but the middle is outside.
-    Near,
-    /// Too thin to have the middle, but shown.
-    Line,
-    /// The surface may pass through, and the middle is inside.
-    Within,
-    Inside,
 }
 
 impl Branching {
@@ -288,62 +244,36 @@ impl Branching {
     }
 
     fn wood(&self, branch: &Branch, middle: Vec3, half: f32) -> Hit {
-        let whole = branch.to - branch.from;
-        let t = (middle - branch.from).dot(whole) / whole.length_squared().max(1e-12);
-        let t = t.clamp(0.0, 1.0);
-        let away = (middle - branch.from - whole * t).length();
-        let mut radius = branch.radius[0] + (branch.radius[1] - branch.radius[0]) * t;
+        // Thin wood fills cells, or leaves would float, unless it is short.
+        let long = (branch.to - branch.from).length_squared() > half * half || branch.level < 2;
         // The foot widens into roots.
-        if branch.level == 0 && !self.green {
-            let low = (1.0 - t * 7.0).max(0.0);
-            radius *= 1.0 + 0.7 * low * low;
-        }
-        let corner = half * 1.733;
-        if away > radius + corner {
-            Hit::Outside
-        } else if away < radius - corner {
-            Hit::Inside
-        } else {
-            // Thin wood fills cells, or leaves would float, unless it is short. This far
-            // from the middle, a line at any angle leaves no gaps.
-            let long = whole.length_squared() > half * half || branch.level < 2;
-            let thin = if long { 1.42 * half } else { 0.0 };
-            match away {
-                a if a < radius => Hit::Within,
-                a if a < thin => Hit::Line,
-                _ => Hit::Near,
-            }
-        }
+        let flare = branch.level == 0 && !self.green;
+        limb(
+            [branch.from, branch.to],
+            branch.radius,
+            flare,
+            long,
+            middle,
+            half,
+        )
     }
 
     /// `finely` if it matters whether the middle of a cell on the surface is inside.
     fn cluster(&self, branch: &Branch, middle: Vec3, half: f32, shade: f32, finely: bool) -> Hit {
-        let size = self.leaf * (0.8 + 0.4 * chance(branch.id, 12));
-        let place = (middle - branch.to) / size;
-        let away = place.length();
-        let corner = half * 1.733 / size.min_element();
-        if away > 1.0 + corner {
-            return Hit::Outside;
-        }
-        let least = 1.0 - self.rough - self.shade * shade;
-        if away < least - corner {
-            return Hit::Inside;
-        }
-        if least <= -corner && self.shade * shade >= 1.0 {
-            return Hit::Outside;
-        }
-        // Noise is slow, and matters only near the surface.
-        if away < least || away >= 1.0 || !finely {
-            return if away < least { Hit::Within } else { Hit::Near };
-        }
-        let edge = 1.0 - self.rough * lumps(place * 3.0, branch.id) - self.shade * shade;
-        if away < edge { Hit::Within } else { Hit::Near }
+        let lump = Lump {
+            at: branch.to,
+            size: self.leaf * (0.8 + 0.4 * chance(branch.id, 12)),
+            id: branch.id,
+            rough: self.rough,
+            withered: self.shade * shade,
+        };
+        lump.hit(middle, half, finely)
     }
 
     /// The strongest of wood and leaves in a cell.
     fn hits(&self, value: &Value, cell: Cell) -> (Hit, Hit) {
         let (middle, half) = (cell.middle(), cell.size() / 2.0);
-        let shade = value.shade();
+        let shade = light::shade(&value.above);
         let (mut wood, mut leaves) = (Hit::Outside, Hit::Outside);
         let most = |into: &mut Hit, hit: Hit| {
             if hit > *into {
@@ -403,6 +333,7 @@ impl Rule for Branching {
             children,
             heard,
             cell,
+            ..
         }: Input<Value>,
     ) -> Value {
         let mut value = Value::default();
@@ -410,18 +341,8 @@ impl Rule for Branching {
             None => (0..self.stems).for_each(|i| value.branches.push(self.stem(i))),
             Some(parent) => {
                 let octant = cell.octant();
-                value.above = quarter(&parent.above, octant);
-                if octant & 2 == 0 {
-                    // The upper half is in the way too.
-                    let over = quarter(&parent.leafy[0], octant);
-                    for (above, over) in value.above.iter_mut().zip(over) {
-                        for (above, over) in above.iter_mut().zip(over) {
-                            let more = over as f32 * cell.size() + 0.5;
-                            *above = above.saturating_add(more as u8);
-                        }
-                    }
-                }
-                let shade = value.shade();
+                value.above = light::above(&parent.above, &parent.leafy, octant, cell.size());
+                let shade = light::shade(&value.above);
                 for branch in &parent.branches {
                     self.sort(branch, cell, shade, &mut value);
                 }
@@ -431,26 +352,9 @@ impl Rule for Branching {
             return value;
         }
         if let Some(children) = children {
-            for (half, map) in value.leafy.iter_mut().enumerate() {
-                for (z, row) in map.iter_mut().enumerate() {
-                    for (x, leafy) in row.iter_mut().enumerate() {
-                        let [[xo, x], [zo, z]] = [x, z].map(|v| [v / (MAP / 2), v % (MAP / 2) * 2]);
-                        let child = &children[xo | (1 - half) << 1 | zo << 2];
-                        let sum: u32 = (0..8)
-                            .map(|i| child.leafy[i & 1][z + (i >> 1 & 1)][x + (i >> 2)] as u32)
-                            .sum();
-                        *leafy = (sum / 8) as u8;
-                    }
-                }
-            }
+            value.leafy = light::gather(children.map(|c| &c.leafy));
         } else if !value.branches.is_empty() {
-            let leafy = match self.hits(&value, cell).1 {
-                Hit::Outside => 0,
-                Hit::Near | Hit::Line => 50,
-                Hit::Within => 150,
-                Hit::Inside => 255,
-            };
-            value.leafy = [[[leafy; MAP]; MAP]; 2];
+            value.leafy = light::even(self.hits(&value, cell).1);
         }
         value
     }
@@ -462,39 +366,6 @@ impl Rule for Branching {
 
     fn look(&self, value: &Value, cell: Cell) -> Look {
         let (wood, leaves) = self.hits(value, cell);
-        let grain = cell.grain();
-        let bark = if self.green {
-            LEAF + 1 + (grain % 3) as u16
-        } else {
-            BARK + (grain % 4) as u16
-        };
-        // Lighter where the sun gets to, and a little by chance.
-        let light = 2.6 - 3.0 * value.shade() + (grain % 256) as f32 / 160.0;
-        let leaf = LEAF + light.clamp(0.0, 3.0) as u16;
-        match (wood, leaves) {
-            (Hit::Inside, _) => Look::Full(if self.green { LEAF + 2 } else { BARK + 1 }),
-            (Hit::Outside, Hit::Inside) => Look::Full(LEAF + 1),
-            (Hit::Outside, Hit::Outside) => Look::Empty,
-            (Hit::Within, _) => Look::Open(Some(bark)),
-            // Leaves hide thin wood, also from afar.
-            (_, Hit::Within | Hit::Inside) => Look::Open(Some(leaf)),
-            (Hit::Line, _) => Look::Open(Some(bark)),
-            _ => Look::Open(None),
-        }
+        shape::look(wood, leaves, light::shade(&value.above), cell, self.green)
     }
-}
-
-/// Smooth noise from 0 to 1.
-fn lumps(place: Vec3, id: u32) -> f32 {
-    let low = place.floor();
-    let t = place - low;
-    let t = t * t * (3.0 - 2.0 * t);
-    let [x, y, z] = low.to_array().map(|v| v as i32);
-    let corner = |i: i32| {
-        let h = hash(x + (i & 1) + 1024 * (y + (i >> 1 & 1)), z + (i >> 2), id);
-        (h >> 8) as f32 / (1 << 24) as f32
-    };
-    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let row = |i: i32| mix(corner(i), corner(i + 1), t.x);
-    mix(mix(row(0), row(2), t.y), mix(row(4), row(6), t.y), t.z)
 }
