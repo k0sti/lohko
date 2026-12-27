@@ -23,7 +23,7 @@ use crate::{
     tree::Id,
 };
 
-use super::{Thing, matrix, out_of_voxels};
+use super::{Thing, coarse::Coarse, matrix, out_of_voxels};
 
 /// Who is so near that sides of blocks are not flat.
 pub(super) struct Near {
@@ -222,14 +222,16 @@ impl Seen {
             && let Some(chunk) = self.stale.pop_first()
         {
             let room = MOST_SEEN - self.count;
-            let mut walls = together(still(world, state, chunk, &mut self.looks));
+            let mut walls = together(still(world, state, chunk, &mut self.looks, false));
             let full = walls.len() >= room;
             walls.truncate(room);
             self.count += walls.len();
             if full {
                 self.stale.insert(chunk);
             }
-            if !walls.is_empty() {
+            // There may be something small to see from near.
+            let is_mixed = blocks.fine && state.grid.get(chunk, CHUNK).is_none();
+            if !walls.is_empty() || is_mixed {
                 self.chunks.insert(chunk, walls);
             }
         }
@@ -302,7 +304,7 @@ impl Walls {
                 late = true;
                 break;
             }
-            near.insert(*chunk, still(world, state, *chunk, looks));
+            near.insert(*chunk, still(world, state, *chunk, looks, true));
         }
         let mut walls: Vec<&Wall> = Vec::new();
         if let Some(far) = far {
@@ -415,8 +417,15 @@ pub(super) fn together(walls: Vec<Wall>) -> Vec<Wall> {
     all
 }
 
-/// All blocks in a chunk whose clips don't move now.
-pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Looks) -> Vec<Wall> {
+/// All blocks in a chunk whose clips don't move now. Where nobody is near, ground that is `fine` has
+/// large sides.
+pub(super) fn still(
+    world: &World,
+    state: &State,
+    chunk: Voxel,
+    looks: &mut Looks,
+    is_near: bool,
+) -> Vec<Wall> {
     let blocks = &world.blocks;
     let bounds = [chunk, chunk.map(|v| v + (1 << CHUNK))];
     let mut all = Vec::new();
@@ -443,30 +452,14 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
             }
             return;
         }
+        if shown.fine && !is_near {
+            return;
+        }
         let tile = match shown.fine {
             true => size.min(TILE),
             false => level.min(TILE),
         };
-        let mut look = |tile: u8, seed: u32| {
-            let found = looks.entry((number, tile, seed)).or_insert_with(|| {
-                let detail = Detail {
-                    material: shown.material.as_deref()?.into(),
-                    rule: shown.detail.as_deref().map(Rc::from),
-                    level: tile,
-                    fine: shown.fine,
-                    seed: if shown.clear { 0 } else { seed },
-                    slant: shown.slant,
-                    pillar: shown.pillar.then(|| {
-                        let ends = shown.ends.as_deref().or(shown.material.as_deref());
-                        ends.unwrap_or_default().into()
-                    }),
-                    clear: shown.clear,
-                };
-                let made = world.models.cube(&detail, Finest::Voxel)?;
-                Some((made, Rc::new(detail)))
-            });
-            found.clone()
-        };
+        let mut look = |tile: u8, seed: u32| look_of(world, looks, (number, tile, seed));
         let (wide, step) = (1i32 << size, 1i32 << tile);
         if let Some(way) = shown.slant {
             for place in grid::cells(at, size, level, bounds) {
@@ -660,10 +653,96 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
             }
         }
     });
+    if blocks.fine && !is_near {
+        coarse(
+            world,
+            state,
+            chunk,
+            &mut mean,
+            (looks, &mut shores, &mut all),
+        );
+    }
     for place in shores {
         shore(world, state, place, &mut all, looks);
     }
     all
+}
+
+/// How a cell of a block without a model looks.
+fn look_of(
+    world: &World,
+    looks: &mut Looks,
+    (number, tile, seed): (u16, u8, u32),
+) -> Option<(Rc<Made>, Rc<Detail>)> {
+    let found = looks.entry((number, tile, seed)).or_insert_with(|| {
+        let shown = world.blocks.shown(number)?;
+        let detail = Detail {
+            material: shown.material.as_deref()?.into(),
+            rule: shown.detail.as_deref().map(Rc::from),
+            level: tile,
+            fine: shown.fine,
+            seed: if shown.clear { 0 } else { seed },
+            slant: shown.slant,
+            pillar: shown.pillar.then(|| {
+                let ends = shown.ends.as_deref().or(shown.material.as_deref());
+                ends.unwrap_or_default().into()
+            }),
+            clear: shown.clear,
+        };
+        let made = world.models.cube(&detail, Finest::Voxel)?;
+        Some((made, Rc::new(detail)))
+    });
+    found.clone()
+}
+
+/// The sides of ground that is `fine` in a chunk where nobody is near.
+fn coarse(
+    world: &World,
+    state: &State,
+    chunk: Voxel,
+    mean: &mut dyn FnMut(u16) -> Vec3,
+    (looks, shores, all): (&mut Looks, &mut BTreeSet<Place>, &mut Vec<Wall>),
+) {
+    let blocks = &world.blocks;
+    let Some(mut ground) = Coarse::new(state, blocks, chunk, 1 << CHUNK) else {
+        return;
+    };
+    let bounds = [chunk, chunk.map(|v| v + (1 << CHUNK))];
+    for at in grid::cells(chunk, CHUNK, TILE, bounds) {
+        if ground.is_ground(at) {
+            shores.insert((TILE, at));
+        }
+        if !ground.is_there(at) {
+            continue;
+        }
+        for side in 0..6 {
+            let mut beside = at;
+            beside[side / 2] += if side % 2 == 1 { 1 } else { -1 } << TILE;
+            if ground.is_there(beside) || state.covers(blocks, (TILE, beside)) {
+                continue;
+            }
+            let ring = corners_of(side);
+            let Some((number, moved, ways, tones)) = ground.side(at, ring, mean) else {
+                continue;
+            };
+            let seed = mix(&at.map(|v| (v >> TILE) as u32)) % LOOKS;
+            let Some((made, detail)) = look_of(world, looks, (number, TILE, seed)) else {
+                continue;
+            };
+            let (bend, is_flat) = bend_of(((TILE, at), side), moved, ways, tones);
+            all.push(Wall {
+                made,
+                detail: Some(detail),
+                piece: side,
+                pose: DMat4::from_translation(cells::floor((TILE, at)).into())
+                    * DMat4::from_scale(DVec3::splat(1.0 / VOXELS)),
+                power: 1.0,
+                sunk: false,
+                side: is_flat.then_some(((TILE, at), number, None)),
+                bend,
+            });
+        }
+    }
 }
 
 /// How a side of a smooth block goes on in those beside it, and whether it is as flat as any other.
@@ -680,6 +759,17 @@ fn bent(
     let own = mean(number);
     let mut tone = |at| bends.colour(number, at, mean).map(|all| all - own);
     let tones = at.map(|at| tone(at).unwrap_or_default());
+    bend_of((place, side), moved, looks, tones)
+}
+
+/// The same from what is at its corners.
+fn bend_of(
+    (place, side): (Place, usize),
+    moved: bends::Moved,
+    looks: [Vec3; 4],
+    tones: [Vec3; 4],
+) -> (Bend, bool) {
+    let ring = corners_of(side);
     let mut out = Vec3::ZERO;
     out[side / 2] = if side % 2 == 1 { 1.0 } else { -1.0 };
     let is_flat = (0..4).all(|i| {

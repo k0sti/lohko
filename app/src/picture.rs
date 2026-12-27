@@ -39,6 +39,7 @@ use crate::{
     value::Value,
 };
 
+mod coarse;
 mod kept;
 mod walls;
 
@@ -1149,7 +1150,7 @@ mod tests {
             ),
             (
                 "nodes/app.toml",
-                "script.file = \"scripts/app.koto\"\ncells.size = 0.25",
+                "script.file = \"scripts/app.koto\"\ncells.size = 0.25\nscript.limit = 1_000_000",
             ),
             (
                 "data/materials.toml",
@@ -1317,6 +1318,51 @@ mod tests {
                 assert!((far - 0.01).abs() < 1e-4, "{middle}: {far}");
             }
         }
+    }
+
+    #[test]
+    fn fine_ground_is_where_it_is_from_afar_too() {
+        // A slope of a quarter, in steps of a quarter of a metre, and a slab that is thin. No side
+        // is where whole blocks have theirs, so none are put together.
+        let app = fine_world(
+            "export on_start = |me, msg|
+  for i in 0..32
+    me.fill {box: (1, 2 + i / 4, 32), at: (i - 15, 0.25, 0.5)}, 'a', {size: 8}
+  me.fill {box: (4, 0.25, 4), at: (40, 0.75, 0)}, 'a', {size: 8}",
+        );
+        let far = Near {
+            eyes: vec![(DVec3::new(0.0, 900.0, 0.0), 64.0)],
+            until: f64::INFINITY,
+        };
+        let (things, _) = app.things_for(0.0, 0.0, Some(&far), None);
+        let (near, _) = app.things_for(0.0, 0.0, None, None);
+        assert!(
+            things.len() * 5 < near.len(),
+            "{} of {}",
+            things.len(),
+            near.len()
+        );
+        assert!(is_closed(&things));
+        let mut tops = 0;
+        for thing in things.iter().filter(|t| t.piece == 3) {
+            for at in ring(thing) {
+                let at = at / VOXELS;
+                if at.x.abs() < 13.0 && at.z.abs() < 13.0 {
+                    // Half of a step more, as steps are around the slope.
+                    let high = 2.25 + (at.x + 15.0) / 4.0;
+                    assert!((at.y - high).abs() < 0.1, "{at} is not at {high}");
+                    tops += 1;
+                }
+            }
+        }
+        assert!(tops > 1000, "{tops}");
+        let slab = |things: &[Thing]| things.iter().any(|t| t.pose.w_axis.x > 30.0);
+        assert!(slab(&near) && !slab(&things));
+        let there = Near {
+            eyes: vec![(DVec3::new(40.0, 2.0, 0.0), 10.0)],
+            until: f64::INFINITY,
+        };
+        assert!(slab(&app.things_for(0.0, 0.0, Some(&there), None).0));
     }
 
     #[test]

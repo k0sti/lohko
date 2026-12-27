@@ -221,10 +221,6 @@ impl Wide {
         let i = (z * self.side + y) * self.side + x;
         let mut look = near;
         for (looks, odd) in self.looks.iter().zip(&self.odd) {
-            let smooth = |from: f32, to: f32, v: f32| {
-                let v = ((v - from) / (to - from)).clamp(0.0, 1.0);
-                v * v * (3.0 - 2.0 * v)
-            };
             let mut share = smooth(0.8, 0.94, looks[i].dot(look));
             share *= 1.0 - odd.get(i).map_or(0.0, |v| smooth(0.0, 0.2, *v));
             look = look.lerp(looks[i], share).normalize_or_zero();
@@ -558,6 +554,12 @@ impl<'a> Bends<'a> {
             seen: std::array::from_fn(|i| if open(i) { smooth[i] } else { EMPTY }),
         }
     }
+}
+
+/// From 0 to 1 between two values, without an edge.
+pub(crate) fn smooth(from: f32, to: f32, v: f32) -> f32 {
+    let v = ((v - from) / (to - from)).clamp(0.0, 1.0);
+    v * v * (3.0 - 2.0 * v)
 }
 
 /// The colour that all together have.
