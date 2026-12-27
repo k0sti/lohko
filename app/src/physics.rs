@@ -1714,11 +1714,11 @@ impl Sim {
                 down = other;
             }
             let mut wet = 0.0;
-            let liquid = |a: &&Area| a.liquid.is_some();
             let sea = land.then(|| self.sea(world, middle)).flatten();
-            if sea.is_some() || self.areas.iter().any(|a| liquid(&a)) {
-                let areas = || sea.iter().chain(&self.areas);
-                let (f, t, w) = floats(&self.world, body, &areas, down);
+            let areas = self.areas.iter().rev().chain(&sea);
+            let liquids: Vec<Liquid> = areas.filter_map(Liquid::of).collect();
+            if !liquids.is_empty() {
+                let (f, t, w) = floats(&self.world, body, &liquids, down);
                 force += f;
                 torque += t;
                 wet = w;
@@ -1889,12 +1889,32 @@ fn or_ball(heft: Heft, wanted: Option<f64>) -> Heft {
     Heft::new(wanted.unwrap_or(1.0), DVec3::splat(0.01))
 }
 
+/// An area with something to float in.
+struct Liquid<'a> {
+    area: &'a Area,
+    /// Of a cubic metre.
+    weight: f32,
+    /// Where up is in it.
+    up: Vector,
+}
+
+impl<'a> Liquid<'a> {
+    fn of(area: &'a Area) -> Option<Self> {
+        let up = matrix(&area.frame).y_axis.as_vec3();
+        Some(Self {
+            area,
+            weight: area.liquid? as f32,
+            up: Vector::from_array(up.to_array()),
+        })
+    }
+}
+
 /// What a liquid does to a body: it lifts what is in it by its size, and holds it back. Gives the
-/// force, the torque and how much of the body is wet.
-fn floats<'a, I: DoubleEndedIterator<Item = &'a Area>>(
+/// force, the torque and how much of the body is wet. The first liquid that a lump is in counts.
+fn floats(
     world: &PhysicsWorld,
     body: &Body,
-    areas: &dyn Fn() -> I,
+    liquids: &[Liquid],
     down: DVec3,
 ) -> (Vector, Vector, f32) {
     let own = &world.bodies[body.handle];
@@ -1908,19 +1928,17 @@ fn floats<'a, I: DoubleEndedIterator<Item = &'a Area>>(
         for lump in lumps {
             let place = at.transform_point(Vector::from_array(lump.at.to_array()));
             let far = place.to_array().map(f64::from);
-            let there = areas().rev().filter_map(|a| {
-                let half = matrix(&a.frame).y_axis.as_vec3();
-                let half = at.inverse_transform_vector(Vector::from_array(half.to_array()));
-                let half = half.abs().to_array();
+            let there = liquids.iter().find_map(|l| {
+                let half = at.inverse_transform_vector(l.up).abs().to_array();
                 let half: f32 = (0..3).map(|i| half[i] * lump.half[i]).sum();
-                let part = a.depth(far) as f32 / (half * 2.0).max(1e-4) + 0.5;
-                (part > 0.0).then_some((a, a.liquid?, part.min(1.0)))
+                let part = l.area.depth(far) as f32 / (half * 2.0).max(1e-4) + 0.5;
+                (part > 0.0).then_some((l, part.min(1.0)))
             });
-            let Some((area, weight, part)) = there.into_iter().next() else {
+            let Some((liquid, part)) = there else {
                 continue;
             };
-            let heavy = lump.volume * part * weight as f32;
-            let flows = vector(area.wind.unwrap_or(DVec3::ZERO));
+            let heavy = lump.volume * part * liquid.weight;
+            let flows = vector(liquid.area.wind.unwrap_or(DVec3::ZERO));
             let speed = own.velocity_at_point(place) - flows;
             let size = (lump.volume).max(1e-9);
             let slows = heavy * (1.0 + 0.5 * speed.length() / libm::cbrtf(size));
