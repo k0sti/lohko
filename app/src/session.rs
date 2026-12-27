@@ -4,14 +4,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Act, Answer, App, Clip, Files, Guest, Host, How, Id, Key, Look, Picture, Point, Seats, Value,
-    Wish,
+    Act, Answer, App, Clip, Files, Guest, Host, How, Id, Key, Look, Order, Picture, Point, Seats,
+    Value, Wish,
     input::{self, half},
     screen::Screen,
     talk::step_of,
 };
 
 const STEP: f64 = 1.0 / 60.0;
+/// So many steps after someone has pressed something, an app may still do what only they can want.
+const RECENT: u32 = 300;
 
 enum Role {
     Alone,
@@ -30,6 +32,8 @@ pub struct Session {
     halves: Option<[Option<i64>; 2]>,
     /// Does the app want the mouse for itself?
     grabs: bool,
+    /// Steps since someone here pressed something.
+    calm: u32,
     /// Who here speaks how loud, as the app knows it.
     loud: Option<(i64, f64)>,
 }
@@ -56,6 +60,18 @@ enum Side {
     Guest(Box<Guest>),
 }
 
+/// What a machine tells of itself, when a script asks with `machine.recall`.
+#[derive(Clone, Debug, Default)]
+pub struct Here {
+    /// What was last kept for this app.
+    pub kept: Option<Value>,
+    /// What it can do of `copy`, `full`, `host`, `join` and `quit`.
+    pub can: Vec<&'static str>,
+    pub full: bool,
+    /// For others to come in, if it is open to them.
+    pub invitation: Option<String>,
+}
+
 /// How it is looked at.
 #[derive(Clone, Copy, Debug)]
 pub struct Shot {
@@ -79,6 +95,7 @@ impl Session {
             errands: Vec::new(),
             halves: None,
             grabs: false,
+            calm: RECENT,
             loud: None,
         }
     }
@@ -112,6 +129,79 @@ impl Session {
             Side::Guest(guest) => all.append(&mut guest.errands),
         }
         all
+    }
+
+    /// What this machine should do for the people here. Some of it only if someone has just pressed
+    /// something: an app can't quit by itself, or take them elsewhere.
+    pub fn orders(&mut self) -> Vec<Order> {
+        let here: Vec<i64> = match &self.side {
+            Side::Own(_, seats, _) => seats.people().collect(),
+            Side::Guest(guest) => guest.people().collect(),
+        };
+        let recent = self.calm < RECENT;
+        let Some(app) = self.app_mut() else {
+            return Vec::new();
+        };
+        let world = &mut *app.world_mut();
+        let mut all = std::mem::take(&mut world.input.orders);
+        all.retain(|(person, what, value)| {
+            if !here.contains(person) || !input::ORDERS.contains(&what.as_str()) {
+                return false;
+            }
+            if let ("louder", Value::List(list)) = (what.as_str(), value) {
+                if let [Value::Text(group), volume] = list.as_slice()
+                    && let Some(volume) = volume.number()
+                    && world.sounds.group(group).is_some()
+                {
+                    world.louder.insert(group.clone(), volume.clamp(0.0, 4.0));
+                }
+                return false;
+            }
+            recent || what == "keep" || what == "recall"
+        });
+        all
+    }
+
+    /// The answer to `recall`, or what has changed since.
+    pub fn tell_here(&mut self, person: i64, here: Here) {
+        let role = match &self.side {
+            Side::Own(_, _, Role::Alone) => "alone",
+            Side::Own(..) => "host",
+            Side::Guest(_) => "guest",
+        };
+        let can = here.can.into_iter().map(Value::from).collect();
+        let mut all = BTreeMap::from([
+            ("can".to_owned(), Value::List(can)),
+            ("full".to_owned(), here.full.into()),
+            ("role".to_owned(), role.into()),
+        ]);
+        all.extend(here.kept.map(|v| ("kept".to_owned(), v)));
+        let link = here.invitation.map(|v| v.as_str().into());
+        all.extend(link.map(|v| ("invitation".to_owned(), v)));
+        self.tell_machine(person, "here", Value::Map(all));
+    }
+
+    /// The nodes of a person get `on_machine`, with this.
+    pub fn tell_machine(&mut self, person: i64, what: &str, value: Value) {
+        match &mut self.side {
+            Side::Own(app, ..) => app.machine_says(person, what, value),
+            Side::Guest(guest) => guest.machine_says(person, what, value),
+        }
+    }
+
+    /// Lets others come into an app that was alone until now. The people here stay.
+    pub fn share(&mut self, files: (Files, Vec<Files>), invitation: &str) -> Result<(), String> {
+        let Side::Own(app, seats, role @ Role::Alone) = &mut self.side else {
+            return Err("it is shared already".into());
+        };
+        let host = Host::new(app, files, invitation)?;
+        for person in seats.people() {
+            if let Some(own) = app.world_mut().people.get_mut(&person) {
+                own.away = None;
+            }
+        }
+        *role = Role::Host(Box::new(host));
+        Ok(())
     }
 
     pub fn answer(&mut self, number: u64, answer: Answer) {
@@ -228,14 +318,29 @@ impl Session {
     /// `feel`. `round` is whether Tab goes on with the first after the last.
     pub fn key(&mut self, device: i64, key: &Key, clip: &mut dyn Clip, round: bool) -> bool {
         let person = self.person_of(device).unwrap_or_else(|| self.first());
+        self.calm = 0;
         // On a keyboard that is two gamepads it goes on as a button of one, unless it writes.
         if self.is_button(key.code) && self.screen.writing(person).is_none() {
             return false;
         }
+        let writes = self.screen.writing(person).is_some();
         let had = self.screen.has(person);
         let own = self.screen.key(person, key, clip, round);
+        // Escape leaves the 2D tree, and closes what the app has open, if it asks for that key.
+        if own && key.code == "Escape" && !writes && self.escapes() {
+            self.after(person, had);
+            return false;
+        }
         self.after(person, had);
         own
+    }
+
+    /// Does the app do something with Escape?
+    pub fn escapes(&self) -> bool {
+        self.app().is_some_and(|app| {
+            let mut all = app.package().actions.iter();
+            all.any(|a| a.keys.iter().any(|k| k == "Escape"))
+        })
     }
 
     /// Is this key a button of a gamepad now?
@@ -258,6 +363,9 @@ impl Session {
 
     /// A mouse or a finger at a place in points. True if there is something of the 2D tree.
     pub fn point(&mut self, at: [f32; 2], how: Point, touch: bool) -> bool {
+        if how != Point::Move {
+            self.calm = 0;
+        }
         let person = self.first();
         let had = self.screen.has(person);
         let own = self.screen.point(person, at, how, touch);
@@ -370,6 +478,7 @@ impl Session {
 
     /// Lets a sixtieth of a second go by. Whether anything has changed.
     pub fn step(&mut self) -> bool {
+        self.calm = self.calm.saturating_add(1);
         self.screen.pass(STEP);
         self.tell();
         let changed = match &mut self.side {
@@ -506,6 +615,9 @@ impl Session {
 
     /// Something is pressed so far. What a gamepad does in the 2D tree doesn't reach the app.
     pub fn feel(&mut self, device: i64, control: &str, far: f64) {
+        if far.abs() >= 0.5 && !input::MOTION.contains(&control) {
+            self.calm = 0;
+        }
         let person = self.person_of(device);
         let pad = self
             .felt

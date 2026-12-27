@@ -2566,6 +2566,7 @@ dependencies = [
  "lohko-services",
  "lohko-sound",
  "png",
+ "serde_json",
  "winit",
 ]
 

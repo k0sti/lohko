@@ -105,6 +105,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   `input.mouse = "held"` at that person it has no pointer, and `input.mouse person` tells scripts how
   far it has gone. With `input.split = true` the keyboard is two gamepads, and the right half
   brings one more person, as a real one would. `HALVES` in `app/src/input.rs` has their keys.
+- `machine` in scripts is the computer that a person sits at: what it keeps for an app, its screen, its
+  clipboard, and going to other worlds. `Session::orders` gives the shells what is to be done, and
+  `Session::tell_here` answers. Only `keep`, `louder` and `recall` work without a person pressing something.
 - `sound/` reads Ogg Vorbis and WAV files and mixes them for two ears: from the side, from
   behind, with distance, by speed and through groups with filters. It is the same code natively
   and in a page. `app/src/sounds.rs` knows which nodes sound, and tells in the same step

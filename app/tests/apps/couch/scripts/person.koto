@@ -1,3 +1,10 @@
+# The computer of each says what it kept.
+export on_made = |me, msg| machine.recall me.get('input.person')
+export on_machine = |me, msg|
+  if msg.about == 'here' and me.get('input.person') == 1
+    kept = msg.value.get 'kept'
+    me.set 'got', 'here {msg.value.role} {if kept then kept.speed else 'null'}'
+
 export on_step = |me, msg|
   yaw = me.get('yaw') - 2 * me.action 'turn'
   gone = input.mouse me.get 'input.person'
@@ -13,6 +20,9 @@ export on_pressed = |me, msg|
     'dig' then me.set 'digs', me.get('digs') + 1
     'next' then me.set 'nexts', me.get('nexts') + 1
     'split' then me.root().send 'split'
+    'keep' then
+      machine.keep me.get('input.person'), {speed: 5}
+      machine.recall me.get('input.person')
     'menu' then
       held = not me.get 'held'
       me.set 'held', held

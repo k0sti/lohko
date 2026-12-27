@@ -10,3 +10,5 @@ mouse = "wheel-down"
 keys = ["Escape"]
 [split]
 keys = ["Tab"]
+[keep]
+keys = ["F2"]

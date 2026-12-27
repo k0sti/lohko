@@ -54,7 +54,7 @@ pub use app::App;
 #[cfg(not(target_arch = "wasm32"))]
 pub use docs::Docs;
 pub use files::{Fault, Files, find_kits, open_files, open_folder, write_save};
-pub use input::{AXES, BUTTONS, Seats};
+pub use input::{AXES, BUTTONS, Order, Seats};
 pub use models::Made;
 pub use outside::{Answer, MOST_TEXT, Wish, version_of};
 pub use package::{Action, Kind, Manifest, Package};
@@ -63,7 +63,7 @@ pub use play::{Played, play};
 pub use screen::{Clip, Key, Point, Screen};
 #[cfg(not(target_arch = "wasm32"))]
 pub use serve::Serve;
-pub use session::{Errand, Session, Shot};
+pub use session::{Errand, Here, Session, Shot};
 pub use sounds::Hearing;
 pub use talk::{Sends, Turn};
 pub use together::{Guest, Host};

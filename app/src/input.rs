@@ -62,6 +62,15 @@ const PRESSED: [f64; 2] = [0.5, 0.4];
 const SCREEN: &str = "screen";
 pub(crate) const VIRTUAL: &str = "virtual";
 
+/// What a script wants of the machine of a person: whose, what, and with what.
+pub type Order = (i64, String, Value);
+/// How large what it gets with that can be.
+pub(crate) const KEPT: usize = 4000;
+/// All that it can want.
+pub(crate) const ORDERS: [&str; 8] = [
+    "copy", "full", "host", "join", "keep", "louder", "quit", "recall",
+];
+
 /// By person and name.
 type Actions = BTreeMap<i64, BTreeMap<String, (f64, bool)>>;
 
@@ -87,6 +96,9 @@ pub(crate) struct Input {
     /// For the hosts of these people: low and high, 0 to 1, and seconds.
     #[serde(skip)]
     pub rumbles: Vec<(i64, [f64; 2], f64)>,
+    /// What the machines of these people should do.
+    #[serde(skip)]
+    pub orders: Vec<Order>,
 }
 
 /// `a` is short for `KeyA`, and `5` for `Digit5`. Others are as browsers name them.
@@ -415,6 +427,22 @@ impl App {
     /// What gamepads should do: whose, how strongly the slow and the fast motor, and for how long.
     pub fn take_rumbles(&mut self) -> Vec<(i64, [f64; 2], f64)> {
         std::mem::take(&mut self.world_mut().input.rumbles)
+    }
+
+    /// The machine of a person tells their nodes something, as `on_machine`.
+    pub(crate) fn machine_says(&mut self, person: i64, what: &str, value: Value) {
+        let to: Vec<Id> = {
+            let tree = self.tree();
+            let own = |id: &Id| tree.get(*id, "input.person") == Some(&Value::Int(person));
+            tree.ids().filter(own).collect()
+        };
+        for id in to {
+            let with = [
+                ("about".into(), what.into()),
+                ("value".into(), value.clone()),
+            ];
+            self.post(id, "machine", with);
+        }
     }
 
     pub fn person_of(&self, device: i64) -> Option<i64> {

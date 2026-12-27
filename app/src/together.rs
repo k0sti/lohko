@@ -17,7 +17,7 @@ use crate::{
     files::{Fault, Files},
     grid::Corner,
     host::World,
-    input::{self, Seats},
+    input::{self, Input, Order, Seats},
     models::Look,
     outside::Answer,
     package::Package,
@@ -49,6 +49,8 @@ const MOST_DEVICES: usize = 64;
 const MOST_LINKS: usize = 256;
 const MOST_NAME: usize = 64;
 const MOST_WHY: usize = 200;
+/// Bytes of what a machine tells its people's nodes.
+const MOST_TOLD: usize = 256 << 10;
 
 #[derive(Serialize, Deserialize)]
 enum ToHost {
@@ -80,6 +82,8 @@ enum ToHost {
     Enter(i64),
     /// How loud someone speaks there.
     Loud(i64, f64),
+    /// What the machine of someone tells their nodes, as JSON: that can't be too deep to read.
+    Machine(i64, String, String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -118,6 +122,7 @@ struct Packet {
     speech: Vec<(u64, Vec<u8>)>,
     shots: Vec<Shot>,
     rumbles: Vec<(i64, [f64; 2], f64)>,
+    orders: Vec<Order>,
     focus: Vec<(Id, Option<i64>)>,
     /// Which person has which device of the guest.
     people: Option<Vec<(u32, i64)>>,
@@ -271,6 +276,7 @@ struct Link {
     known: BTreeSet<i64>,
     told: Option<Vec<(u32, i64)>>,
     rumbles: Vec<(i64, [f64; 2], f64)>,
+    orders: Vec<Order>,
     /// Whom it was asked to listen to, and for what.
     listens: BTreeMap<u64, i64>,
     /// What it knows of sounds and speech, if some are not for all.
@@ -350,6 +356,7 @@ impl Host {
             known: BTreeSet::new(),
             told: None,
             rumbles: Vec::new(),
+            orders: Vec::new(),
             listens: BTreeMap::new(),
             tracks: BTreeMap::new(),
             speaking: BTreeMap::new(),
@@ -473,6 +480,17 @@ impl Host {
                     }
                 }
             }
+            (ToHost::Machine(person, what, value), seats) => {
+                let fits = what.len() <= MOST_NAME && value.len() <= MOST_TOLD;
+                let value = serde_json::from_str::<Value>(&value).ok().filter(|_| fits);
+                let Some(value) = value else {
+                    return Err("it can't tell that".into());
+                };
+                if !seats.people().any(|p| p == person) {
+                    return Err("it can't tell that".into());
+                }
+                app.machine_says(person, &what, value);
+            }
             (ToHost::Enter(person), seats) => {
                 if !seats.people().any(|p| p == person) {
                     return Err("it is not that person".into());
@@ -584,11 +602,15 @@ impl Host {
         let first = world.shots.len() - new;
         self.news.shots.extend_from_slice(&world.shots[first..]);
         self.news.focus.extend_from_slice(&world.focus);
-        let rumbles = &mut world.input.rumbles;
+        let Input {
+            rumbles, orders, ..
+        } = &mut world.input;
         for link in self.links.values_mut() {
             let Some(seats) = &link.seats else { continue };
             let own = rumbles.extract_if(.., |(person, ..)| seats.people().any(|p| p == *person));
             link.rumbles.extend(own);
+            let own = orders.extract_if(.., |(person, ..)| seats.people().any(|p| p == *person));
+            link.orders.extend(own);
         }
     }
 
@@ -658,7 +680,10 @@ impl Host {
                     continue;
                 }
                 let told = people(link);
-                if link.told.as_ref() == Some(&told) && link.rumbles.is_empty() {
+                if link.told.as_ref() == Some(&told)
+                    && link.rumbles.is_empty()
+                    && link.orders.is_empty()
+                {
                     self.out.push((*number, bytes.clone()));
                     continue;
                 }
@@ -672,6 +697,7 @@ impl Host {
                 let own = Packet {
                     people: Some(told.clone()),
                     rumbles: std::mem::take(&mut link.rumbles),
+                    orders: std::mem::take(&mut link.orders),
                     ..own
                 };
                 link.told = Some(told);
@@ -709,6 +735,7 @@ impl Host {
                 shots: common.shots.iter().filter(heard).cloned().collect(),
                 focus: common.focus.clone(),
                 rumbles: std::mem::take(&mut link.rumbles),
+                orders: std::mem::take(&mut link.orders),
                 ..Packet::default()
             };
             fill(&mut packet, world, &news, &shown, &know);
@@ -1144,6 +1171,13 @@ impl Guest {
         }
     }
 
+    pub(crate) fn machine_says(&mut self, person: i64, what: &str, value: Value) {
+        if self.ready {
+            let value = serde_json::to_string(&value).expect("all of it can be written");
+            self.say(&ToHost::Machine(person, what.to_owned(), value));
+        }
+    }
+
     pub(crate) fn listened(&mut self, number: u64, sound: Result<Vec<u8>, String>) {
         if self.linked {
             self.say(&ToHost::Heard(number, sound));
@@ -1301,6 +1335,7 @@ impl App {
                 world.shoot(shot);
             }
             world.input.rumbles.extend(packet.rumbles);
+            world.input.orders.extend(packet.orders);
             world.focus.extend(packet.focus);
             world.tree.take_changes();
             slides.retain(|id, from| {
