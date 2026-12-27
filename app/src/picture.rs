@@ -43,8 +43,11 @@ mod kept;
 mod walls;
 
 use kept::{Kept, Rest, loose_far};
+pub(crate) use walls::TILE;
 pub(crate) use walls::Walls;
-use walls::{Far, Near, Plain, Quickly, SLANTED};
+use walls::{Far, Near, Plain, SLANTED};
+
+use crate::quick::Quickly;
 
 /// A piece of a model, somewhere.
 pub struct Thing {
@@ -996,7 +999,7 @@ fn looks_at(thing: &Thing, detail: &Detail, eye: DVec3) -> bool {
     }
     if !thing.bend.is_none() {
         // Each half of it looks another way, and which halves it has depends on its details.
-        let corners = std::array::from_fn(|i| (thing.bend.corner(i), Vec3::ZERO));
+        let corners = std::array::from_fn(|i| thing.bend.corner(i));
         let from = [-(1i32 << detail.level) / 2, 0, -(1i32 << detail.level) / 2];
         let corners = bends::corners((detail.level, from), &corners);
         let ring = bends::ring(thing.piece).map(|i| corners[i]);
@@ -1110,8 +1113,8 @@ fn around(things: &[Thing]) -> (DVec3, f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{kept::at_chunk, walls::TILE, *};
-    use crate::{files::Files, package::Package};
+    use super::{kept::at_chunk, *};
+    use crate::{bends::Bends, files::Files, package::Package};
 
     /// Where a side is: its direction, and its corners in voxels.
     fn sides(app: &App, eyes: Option<&Near>) -> Vec<(usize, [i32; 3], [i32; 3])> {
@@ -1234,7 +1237,7 @@ mod tests {
         // Each edge of a closed surface is there once in each direction.
         let mut edges: BTreeMap<[[i32; 3]; 2], i32> = BTreeMap::new();
         for thing in &things {
-            let moved = std::array::from_fn(|i| (thing.bend.corner(i), Vec3::ZERO));
+            let moved = std::array::from_fn(|i| thing.bend.corner(i));
             let corners = bends::corners((TILE, [-16, 0, -16]), &moved);
             let ring = bends::ring(thing.piece).map(|i| {
                 let at = thing.pose.transform_point3(corners[i]) * VOXELS * 100.0;
@@ -1262,5 +1265,72 @@ mod tests {
         let (all, late) = app.things_for(0.0, 0.0, Some(&eyes(f64::INFINITY)), None);
         assert!(!late && few.len() * 4 < all.len());
         assert_eq!(all.len(), 2 * 1600 + 4 * 40);
+    }
+
+    #[test]
+    fn light_goes_on_over_round_ground_but_not_onto_walls() {
+        let app = round_world(
+            "export on_start = |me, msg|
+  for i in 0..6
+    me.fill {box: (3, i + 1, 12), at: (i * 3 - 7.5, 0, 0)}, 'a'
+  me.fill {box: (10, 6, 12), at: (14, 0, 0)}, 'a'
+  me.fill {box: (1, 4, 1), at: (14.5, 6, 0.5)}, 'b'",
+        );
+        let world = app.world();
+        let field = world.fields.values().next().unwrap();
+        let mut bends = Bends::new(&field.state, &world.blocks);
+        let mut looks = |x: i32, y: i32, z: i32| bends.looks((TILE, [x, y, z].map(|v| v * 32)));
+        // Each third metre goes up by one, and all of it is lit as a slope.
+        for x in -2..6 {
+            let at = looks(x, (x + 9).div_euclid(3) + 1, 3);
+            assert!(at.x < -0.1 && at.y > 0.8 && at.z.abs() < 1e-6, "{x}: {at}");
+        }
+        // Where the wall stands every side looks its own way, and beside it the ground is flat.
+        assert_eq!(looks(14, 6, 0), Vec3::ZERO);
+        assert_eq!(looks(13, 6, 0), Vec3::Y);
+    }
+
+    #[test]
+    fn colours_of_round_blocks_go_over_into_each_other() {
+        let blocks = format!("{A}round = 0.75\n{B}round = 0.75\n");
+        let app = world_of(
+            &blocks,
+            "export on_start = |me, msg|
+  me.fill {box: (8, 1, 8), at: (-4, 0, 0)}, 'a'
+  me.fill {box: (8, 1, 8), at: (4, 0, 0)}, 'b'",
+        );
+        let (things, _) = app.things_for(0.0, 0.0, None, None);
+        let top = |x: f64| {
+            let mut all = things.iter().filter(|t| t.piece == 3);
+            let is_there =
+                |t: &&Thing| t.pose.w_axis.truncate().distance(DVec3::new(x, 0.0, 0.5)) < 0.1;
+            all.find(is_there).unwrap().bend
+        };
+        // Along z first, then along x: half way at the edge that they share, each from its side.
+        let [dark, light] = [top(-0.5), top(0.5)].map(|b| b.tones());
+        assert!(dark[0] == Vec3::ZERO && dark[1] == Vec3::ZERO && dark[2].x < -0.05);
+        assert!(light[2] == Vec3::ZERO && light[3] == Vec3::ZERO && light[0].x > 0.05);
+        assert!((dark[2] + light[0]).length() < 0.02);
+        assert!(top(-2.5).is_none() && top(2.5).is_none());
+    }
+
+    #[test]
+    fn round_ground_that_changes_looks_as_if_it_had_been_so() {
+        let ground = "me.fill {box: (16, 4, 16), at: (0, -4, 0)}, 'a'";
+        let dig = "for x, z in ((-4, 0), (3, 3), (-1, -5), (4, 4))
+    me.dig {box: (1, 2, 1), at: (x + 0.5, -2, z + 0.5)}";
+        let all = |app: &App| {
+            let (things, _) = app.things_for(0.0, 0.0, None, None);
+            let one = |t: &Thing| format!("{} {:.3} {:?}", t.piece, t.pose.w_axis, t.bend);
+            things.iter().map(one).collect::<BTreeSet<_>>()
+        };
+        let at_once = round_world(&format!("export on_start = |me, msg|\n  {ground}\n  {dig}"));
+        let mut later = round_world(&format!(
+            "export on_start = |me, msg|\n  {ground}\n  me.after 0.1, 'go'\nexport on_go = |me, msg|\n  {dig}"
+        ));
+        let before = all(&later);
+        (0..20).for_each(|_| _ = later.step());
+        let after = all(&later);
+        assert!(before != after && after == all(&at_once));
     }
 }

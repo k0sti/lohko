@@ -64,7 +64,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   `app/tests/apps/masonry` shows it.
 - Blocks with `round`, 0 to 1, are smooth ground: where nothing is around them, their corners go
   towards what is there, for eyes, bodies and rays alike. Beside any other block they stay straight.
-  `app/src/bends.rs` works out the corners. A state with another `round` keeps what people build
+  `app/src/bends.rs` works out the corners, and for each the light, from two blocks around, and the
+  colour that the blocks which meet there have together: steps of a hill are lit as one slope, and
+  sand goes over into grass. Only what is seen changes by that. A state with another `round` keeps what people build
   square: `look = [{ when = { laid = true }, round = 0 }]`. Of a kind with several sizes the largest
   is round, and the pieces that break off it are square.
 - A block with `pillar = true` is a round trunk that stands in its cell, for eyes, bodies and rays,

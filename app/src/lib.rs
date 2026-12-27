@@ -33,6 +33,7 @@ mod physics;
 mod picture;
 pub mod place;
 mod play;
+mod quick;
 #[cfg(not(target_arch = "wasm32"))]
 mod room;
 mod screen;

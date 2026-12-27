@@ -173,48 +173,114 @@ unsafe fn upload(
     }
 }
 
-/// Where the corners of a cube go, and with them all that is in it. By default they stay.
+/// How a side of a cube goes on in those beside it: where the corners of the cube go, and with them
+/// all that is in it, and how the light and the colour are at the corners of the side. By default
+/// it is straight, and as its model is.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Bend {
-    /// 0 if nothing moves.
-    wide: f32,
-    corners: [[i8; 4]; 8],
+    /// Three bytes for each corner. The last two are in the fourth bytes of the others.
+    corners: [[i8; 4]; 6],
+    /// Where the surface looks at the corners of the side, 0 where it looks its own way.
+    looks: [u16; 4],
+    /// What is added to the colour there, laid out as the corners are.
+    tones: [[i8; 4]; 3],
+    /// 0 if nothing is changed, or else 1, and from bits 1 and 4 on the side and the level.
+    kind: u32,
+}
+
+/// The corners of a side of a cube, in the order in which [`Bend`] has them: along x first, then y,
+/// then z. The sides are -x, +x, -y, +y, -z and +z.
+pub fn corners_of(side: usize) -> [usize; 4] {
+    let (axis, up) = (side / 2, side % 2);
+    let [b, c] = [1, 2].map(|i| 1 << ((axis + i) % 3));
+    [0, b, c, b | c].map(|i| i | up << axis)
+}
+
+/// A direction in two bytes, neither of them 0: on the sides of an octahedron, laid flat.
+fn packed(way: Vec3) -> u16 {
+    if way == Vec3::ZERO {
+        return 0;
+    }
+    let way = way / way.abs().element_sum();
+    let mut flat = [way.x, way.y];
+    if way.z < 0.0 {
+        flat = [
+            (1.0 - way.y.abs()).copysign(way.x),
+            (1.0 - way.x.abs()).copysign(way.y),
+        ];
+    }
+    let [x, y] = flat.map(|v| (v * 127.0).round() as i16 + 128);
+    (x | y << 8) as u16
+}
+
+fn bytes(v: Vec3) -> [i8; 3] {
+    v.to_array().map(|v| (v * 127.0).round() as i8)
 }
 
 impl Bend {
-    /// A cube `2^level` wide stands with the middle of its floor at the place of the model. Its
-    /// corners move by these shares of its width: along x first, then y, then z. With each is where
-    /// the surface looks there, for its light, or zero if every side looks its own way.
-    pub fn new(level: u8, corners: [(Vec3, Vec3); 8]) -> Self {
-        let all = corners.map(|(by, out)| {
-            let [x, y, z] = by.to_array().map(|v| (v * 127.0).round() as i8);
-            // Five steps along each axis are enough.
-            let steps = (out / out.abs().max_element().max(1e-6) * 2.0).round();
-            let code = steps.dot(Vec3::new(1.0, 5.0, 25.0)) as i8;
-            [x, y, z, code]
-        });
-        let wide = match all.iter().all(|c| c[..3] == [0; 3]) {
-            true => 0.0,
-            false => f32::from(level).exp2(),
+    /// Of a side of a cube `2^level` wide that stands with the middle of its floor at the place of
+    /// the model. The corners of the cube move by these shares of its width: along x first, then
+    /// y, then z. For the corners of the side, as [`corners_of`] gives them, there is where the
+    /// surface looks, or zero where it looks its own way, and what is added to the colour.
+    pub fn new(
+        (level, side): (u8, usize),
+        corners: [Vec3; 8],
+        looks: [Vec3; 4],
+        tones: [Vec3; 4],
+    ) -> Self {
+        let mut own = Self {
+            looks: looks.map(packed),
+            ..Self::default()
         };
-        Self { wide, corners: all }
+        for (i, by) in corners.map(bytes).into_iter().enumerate() {
+            for (k, v) in by.into_iter().enumerate() {
+                match i {
+                    0..6 => own.corners[i][k] = v,
+                    _ => own.corners[(i - 6) * 3 + k][3] = v,
+                }
+            }
+        }
+        for (i, by) in tones.map(bytes).into_iter().enumerate() {
+            for (k, v) in by.into_iter().enumerate() {
+                match i {
+                    0..3 => own.tones[i][k] = v,
+                    _ => own.tones[k][3] = v,
+                }
+            }
+        }
+        if own != Self::default() {
+            own.kind = 1 | (side as u32) << 1 | u32::from(level) << 4;
+        }
+        own
     }
 
     pub fn is_none(&self) -> bool {
-        self.wide == 0.0
+        self.kind == 0
     }
 
     /// How far a corner goes, by the width.
     pub fn corner(&self, i: usize) -> Vec3 {
-        let [x, y, z, _] = self.corners[i];
-        Vec3::from([x, y, z].map(f32::from)) / 127.0
+        let all = &self.corners;
+        let by = match i {
+            0..6 => [all[i][0], all[i][1], all[i][2]],
+            _ => [0, 1, 2].map(|k| all[(i - 6) * 3 + k][3]),
+        };
+        Vec3::from(by.map(f32::from)) / 127.0
+    }
+
+    /// What is added to the colour at the corners of the side.
+    pub fn tones(&self) -> [Vec3; 4] {
+        let [a, b, c] = self.tones;
+        let last = [a[3], b[3], c[3]];
+        let first = [a, b, c].map(|v| [v[0], v[1], v[2]]);
+        [first[0], first[1], first[2], last].map(|v| Vec3::from(v.map(f32::from)) / 127.0)
     }
 
     /// How far the farthest corner goes.
     fn reach(&self) -> f32 {
         let far = (0..8).map(|i| self.corner(i).length());
-        far.fold(0.0, f32::max) * self.wide
+        far.fold(0.0, f32::max) * (1u32 << (self.kind >> 4)) as f32
     }
 }
 
@@ -347,7 +413,7 @@ impl Things {
             let (array, vertices) = vertex_array(gl)?;
             let indices = gl.create_buffer()?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
-            for i in 3..15 {
+            for i in 3..9 {
                 gl.enable_vertex_attrib_array(i);
                 gl.vertex_attrib_divisor(i, 1);
             }
@@ -729,10 +795,9 @@ unsafe fn instances(gl: &glow::Context, first: usize) {
         gl.vertex_attrib_pointer_f32(3, 3, glow::FLOAT, false, stride, at);
         gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, at + 12);
         gl.vertex_attrib_pointer_f32(5, 4, glow::FLOAT, false, stride, at + 28);
-        gl.vertex_attrib_pointer_f32(14, 1, glow::FLOAT, false, stride, at + 44);
-        for i in 0..8 {
-            let own = at + 48 + i * 4;
-            gl.vertex_attrib_pointer_f32(6 + i as u32, 4, glow::BYTE, true, stride, own);
+        for i in 0..3 {
+            let own = at + 44 + i * 16;
+            gl.vertex_attrib_pointer_i32(6 + i as u32, 4, glow::UNSIGNED_INT, stride, own);
         }
     }
 }
@@ -745,4 +810,43 @@ fn ball_of(models: &[Ball], thing: &Loose) -> Option<Ball> {
     // What is finer may stand out a little.
     let reach = reach * 1.05 + thing.bend.reach();
     (thing.casts < models.len()).then_some((at, reach * size.abs().max_element()))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_direction_fits_in_two_bytes() {
+        // As the shader reads it.
+        let read = |code: u16| {
+            let [x, y] = [code & 255, code >> 8].map(|v| (f32::from(v) - 128.0) / 127.0);
+            let mut way = Vec3::new(x, y, 1.0 - x.abs() - y.abs());
+            let over = (-way.z).max(0.0);
+            way.x += if way.x >= 0.0 { -over } else { over };
+            way.y += if way.y >= 0.0 { -over } else { over };
+            way.normalize()
+        };
+        assert_eq!(packed(Vec3::ZERO), 0);
+        for i in (0..27).filter(|i| *i != 13) {
+            let way = Vec3::new(
+                (i % 3) as f32,
+                (i / 3 % 3) as f32 * 0.4 + 0.6,
+                (i / 9) as f32,
+            );
+            let way = (way - 1.0).normalize();
+            assert!(read(packed(way)).dot(way) > 0.999, "{way}");
+        }
+    }
+
+    #[test]
+    fn all_corners_of_a_bend_are_kept() {
+        let at = |i: usize| Vec3::new(i as f32, -(i as f32), 1.0) / 16.0;
+        let from = std::array::from_fn(at);
+        let bend = Bend::new((5, 3), std::array::from_fn(at), [Vec3::Y; 4], from);
+        assert!((0..8).all(|i| bend.corner(i).distance(at(i)) < 0.01));
+        assert!((0..4).all(|i| bend.tones()[i].distance(at(i)) < 0.01));
+        assert!(!bend.is_none() && bend.reach() > 0.6 * 32.0);
+        let none = [Vec3::ZERO; 4];
+        assert!(Bend::new((5, 3), [Vec3::ZERO; 8], none, none).is_none());
+    }
 }

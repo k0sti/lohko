@@ -13,8 +13,9 @@ use crate::{grid::Corner as Voxel, models::VOXELS, tree::Id};
 
 use super::{
     TOGETHER,
-    walls::{Chunked, Far, Plain, Quickly},
+    walls::{Chunked, Far, Plain},
 };
+use crate::quick::Quickly;
 
 /// A node that has moved is drawn piece by piece for so many pictures. It may move on.
 const STOOD: u32 = 30;

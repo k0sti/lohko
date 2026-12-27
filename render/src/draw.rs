@@ -124,35 +124,50 @@ vec3 turned(vec3 v) { return vec3(shape.z * v.x - shape.w * v.z, v.y, shape.w * 
 layout(location = 3) in vec3 middle;
 layout(location = 4) in vec4 turn; // a quaternion
 layout(location = 5) in vec4 size; // and how dark what glows is
-// How the corners of a cube move, by its width: those with the lowest z, and the others. The last
-// number of each says where the surface looks there.
-layout(location = 6) in mat4 fore;
-layout(location = 10) in mat4 back;
-layout(location = 14) in float wide; // 0 if they stay
-vec3 looks(float code) {
-    float n = floor(code * 127.0 + 0.5) + 62.0, z = floor(n / 25.0), y = floor((n - z * 25.0) / 5.0);
-    vec3 way = vec3(n - z * 25.0 - y * 5.0, y, z) - 2.0;
-    return way / max(length(way), 1e-3);
+// How a side of a cube goes on in those beside it: see `Bend`.
+layout(location = 6) in uvec4 bend_a;
+layout(location = 7) in uvec4 bend_b;
+layout(location = 8) in uvec4 bend_c;
+float part(uint word, int from) { return float(int(word << (24 - from)) >> 24) / 127.0; }
+vec3 three(uint word) { return vec3(part(word, 0), part(word, 8), part(word, 16)); }
+vec3 last(uint a, uint b, uint c) { return vec3(part(a, 24), part(b, 24), part(c, 24)); }
+// Where the surface looks, or its own way if that isn't said.
+vec3 looks(uint code, vec3 own) {
+    if (code == 0u) return own;
+    vec2 at = (vec2(float(code & 255u), float(code >> 8)) - 128.0) / 127.0;
+    vec3 way = vec3(at, 1.0 - abs(at.x) - abs(at.y));
+    float over = max(-way.z, 0.0);
+    way.x += way.x >= 0.0 ? -over : over;
+    way.y += way.y >= 0.0 ? -over : over;
+    return normalize(way);
 }
-void bend(inout vec3 p, inout vec3 n) {
-    if (wide == 0.0) return;
+void bend(inout vec3 p, inout vec3 n, inout vec3 colour) {
+    uint kind = bend_c.w;
+    if (kind == 0u) return;
+    float wide = float(1u << (kind >> 4));
     vec3 at = p / wide + vec3(0.5, 0.0, 0.5);
-    mat4 rows = fore * (1.0 - at.z) + back * at.z;
-    vec3 low = mix(rows[0].xyz, rows[1].xyz, at.x), high = mix(rows[2].xyz, rows[3].xyz, at.x);
+    vec3 c0 = three(bend_a.x), c1 = three(bend_a.y), c2 = three(bend_a.z), c3 = three(bend_a.w);
+    vec3 c4 = three(bend_b.x), c5 = three(bend_b.y);
+    vec3 c6 = last(bend_a.x, bend_a.y, bend_a.z), c7 = last(bend_a.w, bend_b.x, bend_b.y);
+    vec3 r0 = mix(c0, c4, at.z), r1 = mix(c1, c5, at.z), r2 = mix(c2, c6, at.z), r3 = mix(c3, c7, at.z);
+    vec3 low = mix(r0, r1, at.x), high = mix(r2, r3, at.x);
     p += wide * mix(low, high, at.y);
+    // The place on the side.
+    int side = int((kind >> 1) & 7u);
+    vec2 on = side < 2 ? at.yz : side < 4 ? at.zx : at.xy;
+    colour += mix(mix(three(bend_c.x), three(bend_c.y), on.x),
+        mix(three(bend_c.z), last(bend_c.x, bend_c.y, bend_c.z), on.x), on.y);
+    colour = clamp(colour, 0.0, 1.0);
     if (dot(n, n) < 0.01) return;
     // What the axes become around here, and from them the way that a surface looks.
-    vec3 x = mix(rows[1].xyz - rows[0].xyz, rows[3].xyz - rows[2].xyz, at.y) + vec3(1.0, 0.0, 0.0);
+    vec3 x = mix(r1 - r0, r3 - r2, at.y) + vec3(1.0, 0.0, 0.0);
     vec3 y = high - low + vec3(0.0, 1.0, 0.0);
-    mat4 deep = back - fore;
-    vec3 z = mix(mix(deep[0].xyz, deep[1].xyz, at.x), mix(deep[2].xyz, deep[3].xyz, at.x), at.y);
-    z.z += 1.0;
+    vec3 z = mix(mix(c4 - c0, c5 - c1, at.x), mix(c6 - c2, c7 - c3, at.x), at.y) + vec3(0.0, 0.0, 1.0);
     n = n.x * cross(y, z) + n.y * cross(z, x) + n.z * cross(x, y);
     n /= max(length(n), 1e-3);
     // Sides beside each other are lit as one surface, but for what stands out of it.
-    vec3 left = mix(mix(looks(fore[0].w), looks(back[0].w), at.z), mix(looks(fore[2].w), looks(back[2].w), at.z), at.y);
-    vec3 right = mix(mix(looks(fore[1].w), looks(back[1].w), at.z), mix(looks(fore[3].w), looks(back[3].w), at.z), at.y);
-    vec3 all = mix(left, right, at.x);
+    vec3 all = mix(mix(looks(bend_b.z & 65535u, n), looks(bend_b.z >> 16, n), on.x),
+        mix(looks(bend_b.w & 65535u, n), looks(bend_b.w >> 16, n), on.x), on.y);
     n = mix(n, all, smoothstep(0.1, 0.5, dot(n, all)));
     n /= max(length(n), 1e-3);
 }
@@ -207,11 +222,11 @@ void main() {
 #ifdef CLEAR
     v_mark = normal.w;
 #endif
-    vec3 bent = position, own = normal.xyz;
-    bend(bent, own);
+    vec3 bent = position, own = normal.xyz, tone = color.rgb;
+    bend(bent, own, tone);
     vec3 world = placement.xyz + middle + turned(bent * size.xyz);
     vec3 n = turned(own * (min(size.x, min(size.y, size.z)) / size.xyz));
-    vec3 base = mix(color.rgb, DARK, (1.0 - color.a) * size.w);
+    vec3 base = mix(tone, DARK, (1.0 - color.a) * size.w);
 #else
     vec3 world = placement.xyz + position * placement.w;
     vec3 n = normal.xyz;

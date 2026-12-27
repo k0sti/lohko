@@ -3,26 +3,80 @@
 //! blocks that share it, so nothing opens between them. Beside any other block it stays, so that
 //! walls and floors are straight.
 
-use std::collections::HashMap;
-
 use glam::{DVec2, DVec3, Vec3};
 use lohko_models::detail::PILLAR;
 
 use crate::{
-    blocks::{Blocks, Shown},
+    blocks::Blocks,
     cells::{Place, State},
     grid::{Corner, EMPTY},
+    picture::TILE,
+    quick::Quickly,
 };
 
-/// How far the corners of a block are moved, by its width, and where the surface looks there: along
-/// x first, then y, then z.
-pub(crate) type Moved = [(Vec3, Vec3); 8];
+/// How far the corners of a block are moved, by its width: along x first, then y, then z.
+pub(crate) type Moved = [Vec3; 8];
+
+/// What is around a corner.
+#[derive(Clone, Copy, Default)]
+struct Known {
+    /// How far it moves.
+    by: Vec3,
+    /// To where there is less, and farther the more there is on the other side. None if something
+    /// that is not smooth is around it.
+    out: Option<Vec3>,
+    /// The blocks whose sides meet there, 0 for the others.
+    seen: [u16; 8],
+}
+
+/// What a cell is for its corners.
+#[derive(Clone, Copy)]
+enum Cell {
+    Empty,
+    /// Of a pillar, it has no number.
+    Smooth(u16, f32),
+    /// No corner of it moves.
+    Straight,
+}
+
+/// What is known of a cell, and of the corner of it that is lowest.
+#[derive(Clone, Copy, Default)]
+struct Slot {
+    cell: Option<Cell>,
+    corner: Option<Known>,
+    look: Option<Vec3>,
+}
+
+/// Cells of [`TILE`] around a chunk.
+struct Cells {
+    low: Corner,
+    side: i32,
+    all: Vec<Slot>,
+}
+
+impl Cells {
+    fn slot(&mut self, (level, at): Place) -> Option<&mut Slot> {
+        let [x, y, z]: Corner = std::array::from_fn(|a| (at[a] >> TILE) - self.low[a]);
+        let is_in = |v: i32| (0..self.side).contains(&v);
+        let found = level == TILE && is_in(x) && is_in(y) && is_in(z);
+        found.then(|| &mut self.all[((z * self.side + y) * self.side + x) as usize])
+    }
+}
+
+/// A place, for maps.
+type Key = [u64; 2];
+
+fn key((level, [x, y, z]): Place) -> Key {
+    let [x, y, z] = [x, y, z].map(|v| u64::from(v as u32));
+    [x | y << 32, z | u64::from(level) << 32]
+}
 
 /// Works out the corners of the blocks of a node, each one once.
 pub(crate) struct Bends<'a> {
     state: &'a State,
     blocks: &'a Blocks,
-    known: HashMap<Place, (Vec3, Vec3)>,
+    known: Quickly<Key, Slot>,
+    near: Option<Cells>,
 }
 
 impl<'a> Bends<'a> {
@@ -30,60 +84,161 @@ impl<'a> Bends<'a> {
         Self {
             state,
             blocks,
-            known: HashMap::new(),
+            known: Quickly::default(),
+            near: None,
         }
     }
 
     /// Of the block of a number at a place. None if it is as straight as any other.
     pub fn of(&mut self, number: u16, (level, at): Place) -> Option<Moved> {
-        let shown = self.blocks.shown(number)?;
-        if shown.round <= 0.0 {
+        if self.blocks.shown(number)?.round <= 0.0 {
             return None;
         }
-        let all: Moved = std::array::from_fn(|i| {
-            let corner = [0, 1, 2].map(|a| at[a] + (((i >> a & 1) as i32) << level));
-            self.corner((level, corner))
-        });
-        all.iter().any(|(by, _)| *by != Vec3::ZERO).then_some(all)
+        let all: Moved =
+            std::array::from_fn(|i| self.corner((level, corner_at((level, at), i))).by);
+        all.iter().any(|by| *by != Vec3::ZERO).then_some(all)
     }
 
-    fn corner(&mut self, place: Place) -> (Vec3, Vec3) {
-        let (state, blocks) = (self.state, self.blocks);
-        *self
-            .known
-            .entry(place)
-            .or_insert_with(|| corner(state, blocks, place))
+    /// The same, for all that is in a chunk: what is around it is looked up only once.
+    pub fn of_chunk(state: &'a State, blocks: &'a Blocks, chunk: Corner, wide: i32) -> Self {
+        let side = (wide >> TILE) + 4;
+        let near = Cells {
+            low: chunk.map(|v| (v >> TILE) - 2),
+            side,
+            all: vec![Slot::default(); (side * side * side) as usize],
+        };
+        Self {
+            near: Some(near),
+            ..Self::new(state, blocks)
+        }
+    }
+
+    /// Where the surface looks at a corner, as light sees it. That is worked out from farther
+    /// around than its place is, or each step of a hill would be seen in its light. Zero where
+    /// each side looks its own way.
+    pub fn looks(&mut self, (level, at): Place) -> Vec3 {
+        if let Some(known) = self.slot((level, at)).look {
+            return known;
+        }
+        let own = self.corner((level, at)).out.unwrap_or_default();
+        let all = match own == Vec3::ZERO {
+            true => own,
+            false => self.wide_look((level, at), own),
+        };
+        self.slot((level, at)).look = Some(all);
+        all
+    }
+
+    /// From the four cells along each axis that are nearest to a corner.
+    fn wide_look(&mut self, (level, at): Place, own: Vec3) -> Vec3 {
+        const ALONG: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
+        const ACROSS: [f32; 4] = [1.0, 3.0, 3.0, 1.0];
+        let mut to = Vec3::ZERO;
+        for i in 0..64 {
+            let by = [i & 3, i >> 2 & 3, i >> 4];
+            let place =
+                |by: [usize; 3]| std::array::from_fn(|a| at[a] + ((by[a] as i32 - 2) << level));
+            let mut cell = self.cell((level, place(by)));
+            // Ground goes on under what stands on it or beside it as it is before that.
+            if matches!(cell, Cell::Straight) {
+                cell = self.cell((level, place(by.map(|v| v.clamp(1, 2)))));
+            }
+            if !matches!(cell, Cell::Empty) {
+                let [x, y, z] = by;
+                to.x += ALONG[x] * ACROSS[y] * ACROSS[z];
+                to.y += ACROSS[x] * ALONG[y] * ACROSS[z];
+                to.z += ACROSS[x] * ACROSS[y] * ALONG[z];
+            }
+        }
+        // What is farther may be the other side of something thin.
+        let own = own.normalize();
+        let all = (-to).normalize_or_zero();
+        if all.dot(own) > 0.1 { all } else { own }
+    }
+
+    /// The colour of a surface at a corner: that of all smooth blocks whose sides meet there. None
+    /// if they are of one colour, or if something else is there too.
+    pub fn colour(&mut self, place: Place, of: &mut dyn FnMut(u16) -> Vec3) -> Option<Vec3> {
+        let known = self.corner(place);
+        known.out?;
+        let mut all = known.seen.into_iter().filter(|n| *n != EMPTY).map(of);
+        let first = all.next()?;
+        let (mut sum, mut count, mut same) = (first, 1.0, true);
+        for one in all {
+            (sum, count, same) = (sum + one, count + 1.0, same && one == first);
+        }
+        (!same).then(|| sum / count)
+    }
+
+    fn cell(&mut self, place: Place) -> Cell {
+        let near = self.near.as_mut().and_then(|near| near.slot(place));
+        let new = || cell(self.state, self.blocks, place);
+        near.map_or_else(new, |slot| *slot.cell.get_or_insert_with(new))
+    }
+
+    fn corner(&mut self, place: Place) -> Known {
+        if let Some(known) = self.slot(place).corner {
+            return known;
+        }
+        let known = self.new_corner(place);
+        self.slot(place).corner = Some(known);
+        known
+    }
+
+    fn slot(&mut self, place: Place) -> &mut Slot {
+        match self.near.as_mut().and_then(|near| near.slot(place)) {
+            Some(slot) => slot,
+            None => self.known.entry(key(place)).or_default(),
+        }
+    }
+
+    fn new_corner(&mut self, (level, at): Place) -> Known {
+        let (mut to, mut count, mut round) = (Vec3::ZERO, 0, 1.0f32);
+        let (mut full, mut smooth) = ([false; 8], [EMPTY; 8]);
+        for i in 0..8 {
+            let side = [0, 1, 2].map(|a| i >> a & 1);
+            let beside: Corner = std::array::from_fn(|a| at[a] + ((side[a] - 1) << level));
+            match self.cell((level, beside)) {
+                Cell::Empty => continue,
+                Cell::Straight => return Known::default(),
+                Cell::Smooth(number, own) => {
+                    full[i as usize] = true;
+                    smooth[i as usize] = number;
+                    round = round.min(own);
+                }
+            }
+            to += Vec3::from(side.map(|v: i32| (v * 2 - 1) as f32));
+            count += 1;
+        }
+        let open = |i: usize| [1, 2, 4].iter().any(|by| !full[i ^ by]);
+        Known {
+            // Half of what is around it is ground where that is flat, and there it stays.
+            by: to.normalize_or_zero() * (4 - count) as f32 / 4.0 * round,
+            out: Some(-to),
+            seen: std::array::from_fn(|i| if open(i) { smooth[i] } else { EMPTY }),
+        }
     }
 }
 
-fn corner(state: &State, blocks: &Blocks, (level, at): Place) -> (Vec3, Vec3) {
-    let (mut to, mut count, mut round) = (Vec3::ZERO, 0, 1.0f32);
-    for i in 0..8 {
-        let side = [0, 1, 2].map(|a| i >> a & 1);
-        let beside: Corner = std::array::from_fn(|a| at[a] + ((side[a] - 1) << level));
-        let number = state.seen(blocks, beside, level);
-        if number == EMPTY {
-            continue;
-        }
-        // What is of another size could not follow.
-        let own = blocks.shown(number);
-        // Ground goes on under water, and up to the trunk of a tree.
-        if own.is_some_and(|s| s.waves) {
-            continue;
-        }
-        let gives = |s: &&Shown| (s.round > 0.0 || s.pillar) && s.level == level;
-        let Some(own) = own.filter(gives) else {
-            return (Vec3::ZERO, Vec3::ZERO);
-        };
-        if !own.pillar {
-            round = round.min(own.round);
-        }
-        to += Vec3::from(side.map(|v: i32| (v * 2 - 1) as f32));
-        count += 1;
+fn cell(state: &State, blocks: &Blocks, (level, at): Place) -> Cell {
+    let number = state.seen(blocks, at, level);
+    if number == EMPTY {
+        return Cell::Empty;
     }
-    // Half of what is around it is ground where that is flat, and there it stays.
-    let to = to.normalize_or_zero();
-    (to * (4 - count) as f32 / 4.0 * round, -to)
+    match blocks.shown(number) {
+        // Ground goes on under water, and up to the trunk of a tree.
+        Some(own) if own.waves => Cell::Empty,
+        // What is of another size could not follow.
+        Some(own) if own.level != level => Cell::Straight,
+        Some(own) if own.pillar => Cell::Smooth(EMPTY, 1.0),
+        Some(own) if own.round > 0.0 => Cell::Smooth(number, own.round),
+        _ => Cell::Straight,
+    }
+}
+
+/// Where a corner of a block is before it moves.
+pub(crate) fn corner_at((level, at): Place, i: usize) -> Corner {
+    std::array::from_fn(|a| at[a] + (((i >> a & 1) as i32) << level))
 }
 
 /// Where the corners of a block are, in voxels.
@@ -91,7 +246,7 @@ pub(crate) fn corners((level, at): Place, moved: &Moved) -> [DVec3; 8] {
     let wide = f64::from(1u32 << level);
     std::array::from_fn(|i| {
         let corner = DVec3::from([0, 1, 2].map(|a| f64::from(i as u32 >> a & 1)));
-        DVec3::from(at.map(f64::from)) + (corner + moved[i].0.as_dvec3()) * wide
+        DVec3::from(at.map(f64::from)) + (corner + moved[i].as_dvec3()) * wide
     })
 }
 

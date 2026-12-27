@@ -3,14 +3,13 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
-    hash::{BuildHasherDefault, Hasher},
     rc::Rc,
 };
 
 use glam::{DMat4, DVec3, Vec3};
 use lohko_catalogue::mix;
 use lohko_models::detail::Finest;
-use lohko_render::models::Bend;
+use lohko_render::models::{Bend, corners_of};
 
 use crate::{
     bends::{self, Bends},
@@ -20,6 +19,7 @@ use crate::{
     host::World,
     models::{Casts, Detail, Made, VOXELS},
     place::Frame,
+    quick::Quickly,
     tree::Id,
 };
 
@@ -33,35 +33,11 @@ pub(super) struct Near {
     pub until: f64,
 }
 
-/// For small keys of the engine's own, of which there are very many in each picture.
-#[derive(Default)]
-pub(super) struct Quick(u64);
-
-impl Hasher for Quick {
-    fn finish(&self) -> u64 {
-        self.0 ^ (self.0 >> 32)
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        bytes.iter().for_each(|b| self.write_u64(u64::from(*b)));
-    }
-
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    }
-
-    fn write_usize(&mut self, n: usize) {
-        self.write_u64(n as u64);
-    }
-}
-
-pub(super) type Quickly<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
-
 /// Most sides and pieces of the blocks of a node that are drawn, those put together counted once.
 pub(super) const MOST_SEEN: usize = 500_000;
 
 /// Sides of larger blocks are put together from those of 32 voxels.
-pub(super) const TILE: u8 = 5;
+pub(crate) const TILE: u8 = 5;
 
 /// How many looks there are of a block without variants of its own.
 pub(super) const LOOKS: u32 = 4;
@@ -192,8 +168,9 @@ impl Seen {
         let blocks = &world.blocks;
         let (stale, chunks) = (&mut self.stale, &self.chunks);
         state.grid.changes(&self.grid, &mut |at, size, number| {
-            // Sides of what is beside it may come or go.
-            let edge = 1 << TILE;
+            // Sides of what is beside it may come or go, and the light on smooth ones comes from
+            // one block farther.
+            let edge = (1 + i32::from(blocks.bulge > 0)) << TILE;
             let end = at.map(|v| v + (1 << size));
             let low = at.map(|v| (v - edge) >> CHUNK);
             let high = end.map(|v| (v + edge - 1) >> CHUNK);
@@ -442,8 +419,15 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
     let blocks = &world.blocks;
     let bounds = [chunk, chunk.map(|v| v + (1 << CHUNK))];
     let mut all = Vec::new();
-    let mut bends = Bends::new(state, blocks);
+    let mut bends = Bends::of_chunk(state, blocks, chunk, 1 << CHUNK);
     let mut shores = Vec::new();
+    // Of each kind of block, all of it together.
+    let mut means: Quickly<u16, Vec3> = Quickly::default();
+    let mut mean = |number: u16| {
+        *means
+            .entry(number)
+            .or_insert_with(|| colour(world, number).unwrap_or_default())
+    };
     state.leaves(blocks, bounds, &mut |at, size, number| {
         let (Some(shown), Some(level)) = (blocks.shown(number), blocks.level(number)) else {
             return;
@@ -613,9 +597,12 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                 let Some((made, detail)) = look(seed) else {
                     return;
                 };
-                let moved = bends.of(number, (tile, place)).unwrap_or_default();
-                let is_flat = bends::ring(side).iter().all(|i| moved[*i].0 == Vec3::ZERO);
-                if side == 3 && !is_flat {
+                let (bend, is_flat) = match shown.round > 0.0 {
+                    true => bent(&mut bends, number, ((tile, place), side), &mut mean),
+                    false => (Bend::default(), true),
+                };
+                let moves = |i: usize| bend.corner(i) != Vec3::ZERO;
+                if side == 3 && corners_of(side).into_iter().any(moves) {
                     shores.push((tile, place));
                 }
                 let mut size = DVec3::ONE;
@@ -633,7 +620,7 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
                     power: 1.0,
                     sunk,
                     side: is_flat.then_some(((tile, place), number, variant)),
-                    bend: Bend::new(tile, moved),
+                    bend,
                 });
             }
         }
@@ -642,6 +629,48 @@ pub(super) fn still(world: &World, state: &State, chunk: Voxel, looks: &mut Look
         shore(world, state, place, &mut all, looks);
     }
     all
+}
+
+/// How a side of a smooth block goes on in those beside it, and whether it is as flat as any other.
+fn bent(
+    bends: &mut Bends,
+    number: u16,
+    (place, side): (Place, usize),
+    mean: &mut dyn FnMut(u16) -> Vec3,
+) -> (Bend, bool) {
+    let moved = bends.of(number, place).unwrap_or_default();
+    let ring = corners_of(side);
+    let at = ring.map(|i| (place.0, bends::corner_at(place, i)));
+    let looks = at.map(|at| bends.looks(at));
+    let own = mean(number);
+    let tones = at.map(|at| bends.colour(at, mean).map_or(Vec3::ZERO, |all| all - own));
+    let mut out = Vec3::ZERO;
+    out[side / 2] = if side % 2 == 1 { 1.0 } else { -1.0 };
+    let is_flat = (0..4).all(|i| {
+        let stays = moved[ring[i]] == Vec3::ZERO && tones[i] == Vec3::ZERO;
+        stays && (looks[i] == Vec3::ZERO || looks[i].dot(out) > 0.9999)
+    });
+    if is_flat && moved == bends::Moved::default() {
+        return (Bend::default(), true);
+    }
+    (Bend::new((place.0, side), moved, looks, tones), is_flat)
+}
+
+/// Of a block without a model, as it is where each of its sides has one colour.
+fn colour(world: &World, number: u16) -> Option<Vec3> {
+    let shown = world.blocks.shown(number)?;
+    let detail = Detail {
+        material: shown.material.as_deref()?.into(),
+        rule: shown.detail.as_deref().map(Rc::from),
+        level: world.blocks.level(number)?.min(TILE),
+        seed: 0,
+        slant: None,
+        pillar: None,
+        clear: shown.clear,
+    };
+    let made = world.models.cube(&detail, Finest::Block)?;
+    let [r, g, b, _] = made.model.pieces.first()?.vertices.first()?.color;
+    Some(Vec3::from([r, g, b].map(f32::from)) / 255.0)
 }
 
 /// The pieces of a block with a model. Without a clip that plays, it is as its state's clip ends.
