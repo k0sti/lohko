@@ -650,6 +650,7 @@ struct Eye {
     sharp: [f64; 2],
     filter: Filter,
     without: Option<Id>,
+    person: Option<i64>,
     part: [f64; 4],
 }
 
@@ -850,6 +851,7 @@ impl Picture {
                 sharp: SHARPNESS,
                 filter: Filter::default(),
                 without: None,
+                person: None,
                 frame,
                 part,
             }]
@@ -864,6 +866,7 @@ impl Picture {
                     sharp: view.sharp,
                     filter: view.filter,
                     without: view.without,
+                    person: view.person,
                     frame: view.frame,
                     part: view.part,
                 }
@@ -905,6 +908,14 @@ impl Picture {
         let sides: Vec<usize> = sides.filter(|i| things[*i].detail.is_some()).collect();
         let mut loose: Vec<Loose> = Vec::new();
         let mut around: Option<DVec3> = None;
+        let own: Vec<(Id, i64)> = {
+            let world = app.world();
+            let whose = |id: Id| match world.tree.get(id, "node.for") {
+                Some(Value::Int(person)) => Some((id, *person)),
+                _ => None,
+            };
+            world.tree.ids().filter_map(whose).collect()
+        };
         for at in 0..self.eyes.len() {
             late |= self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start);
             self.learn(&things);
@@ -927,7 +938,11 @@ impl Picture {
                 self.renderer.set_loose(&loose, from + shift, Some(view));
                 around = Some(from);
             }
-            let hidden = eye.without.map(|id| below(app, id)).unwrap_or_default();
+            // What is for one person is not for the others at this screen.
+            let others = own
+                .iter()
+                .filter(|(_, p)| eye.person.is_some_and(|e| e != *p));
+            let hidden = below(app, others.map(|(id, _)| *id).chain(eye.without));
             if hidden.is_empty() {
                 if same.is_some() {
                     self.renderer.see_loose(&loose, Some(view));
@@ -1260,10 +1275,10 @@ impl Picture {
     }
 }
 
-/// A node and all below it.
-fn below(app: &App, id: Id) -> BTreeSet<Id> {
+/// Nodes and all below them.
+fn below(app: &App, ids: impl Iterator<Item = Id>) -> BTreeSet<Id> {
     let world = app.world();
-    let (mut all, mut next) = (BTreeSet::new(), vec![id]);
+    let (mut all, mut next) = (BTreeSet::new(), ids.collect::<Vec<_>>());
     while let Some(id) = next.pop() {
         next.extend(world.tree.down(id));
         all.insert(id);

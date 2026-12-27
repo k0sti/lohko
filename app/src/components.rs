@@ -353,10 +353,14 @@ static KNOWN: &[Property] = &[
     // Of rain and thunder.
     property("sky.volume", Holds::Number(0.0, 10.0), || Some(1.into())),
     // The 2D tree. A place and a size are in points, which are pixels on a screen of old.
-    property("box.form", Holds::One(&["column", "row", "stack"]), || {
-        Some("column".into())
-    }),
+    property(
+        "box.form",
+        Holds::One(&["column", "row", "stack", "grid"]),
+        || Some("column".into()),
+    ),
     property("box.gap", Holds::Number(0.0, 1000.0), || Some(8.into())),
+    // Of a grid: all of them are as wide.
+    property("box.columns", Holds::Number(1.0, 100.0), || Some(3.into())),
     plain("box.pad", Holds::Number(0.0, 1000.0)),
     plain("box.at", Holds::One(&PLACES)),
     // 0 is what it needs, and up to 1 a share of the room that there is.

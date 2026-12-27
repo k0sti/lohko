@@ -456,8 +456,8 @@ fn faults_of_the_screen_have_their_file() {
         ),
         (
             "screen/a.toml",
-            "box.form = \"grid\"",
-            "`box.form` is column, row, stack, not `grid`",
+            "box.form = \"ring\"",
+            "`box.form` is column, row, stack, grid, not `ring`",
         ),
         (
             "screen/a.toml",
@@ -609,5 +609,37 @@ fn an_app_brings_its_own_fonts() {
         let found = load(bytes, style, node).unwrap_err();
         let found: Vec<String> = found.iter().map(ToString::to_string).collect();
         assert!(found.iter().any(|f| f.contains(wanted)), "{found:?}");
+    }
+}
+
+/// So many beside each other, all of the same size, whatever is in them.
+#[test]
+fn a_grid_has_cells_of_one_size() {
+    let mut grid = String::from(
+        "[box]\nat = \"top-left\"\nform = \"grid\"\ncolumns = 3\ngap = 10\nsize = [320, 210]\n",
+    );
+    for i in 0..5 {
+        grid += &format!(
+            "[child.c{i}]\nbutton.sends = \"start\"\nbox.size = [1, 1]\ntext.text = \"cell {}\"\n",
+            "x".repeat(i)
+        );
+    }
+    let mut menu = Menu::new(|texts| {
+        texts.insert("screen/app.toml".into(), grid.clone());
+    });
+    let places = menu.session.screen().places();
+    let cell = |i: usize| {
+        let words = format!("cell {}", "x".repeat(i));
+        let place = places.iter().find(|(own, _)| own.trim() == words.trim());
+        place.unwrap_or_else(|| panic!("no {words}: {places:?}")).1
+    };
+    let first = cell(0);
+    for i in 0..5 {
+        let (x, y) = ((i % 3) as f32 * 110.0, (i / 3) as f32 * 110.0);
+        assert_eq!(
+            cell(i),
+            [first[0] + x, first[1] + y, 100.0, 100.0],
+            "cell {i}"
+        );
     }
 }
