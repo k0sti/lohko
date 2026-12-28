@@ -30,7 +30,8 @@ function fixture(idleMs?: number, responseSize?: number, burst?: number, more: o
   const echo = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch(req, server) { if (!server.upgrade(req)) return new Response("No"); },
-    websocket: { message(socket, message) {
+    // The real host keeps all that waits.
+    websocket: { backpressureLimit: 1 << 30, message(socket, message) {
       for (let i = 0; i < (burst ?? 1); i++)
         socket.send(responseSize ? new Uint8Array(responseSize).fill(i) : message);
     } },
@@ -144,8 +145,10 @@ test("world64 paces join parts in order across guests", () => pacedJoin(2, 30000
 test.skipIf(!process.env.LOHKO_ROOM_TEST_BURST)("eight concurrent 2.6 MB cold joins",
   () => pacedJoin(8, 260000, 10), 25000);
 
+test("who comes in gets a world of many megabytes, as one with a map of its land", () => pacedJoin(1, 262145, 24), 15000);
+
 test("world64 rejects an oversized host frame and bounds queued joins", async () => {
-  for (const [size, packets] of [[300001, 1], [300000, 17]]) {
+  for (const [size, packets] of [[300001, 1], [300000, 120]]) {
     await expect(pacedJoin(1, size, packets)).rejects.toThrow("Download queue full");
   }
 });
