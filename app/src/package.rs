@@ -10,6 +10,7 @@ use koto::{
 use koto_lexer::{Lexer, Token};
 use lohko_models::{Material, Materials, Pattern, detail::Rule, figure::Figure};
 use lohko_sound::Sound;
+use lohko_terrain::drawn::Map;
 use toml::{
     Spanned,
     de::{DeTable, DeValue},
@@ -20,7 +21,7 @@ use crate::{
     cars::Sheets,
     components::{self, Owner, Who},
     details,
-    files::{Fault, Files},
+    files::{Fault, Files, LAND},
     follow::{self, Sum},
     host::DEEPEST,
     input, land,
@@ -115,6 +116,8 @@ pub struct Package {
     pub(crate) sounds: Sounds,
     /// Bodies that bend, by the names of their files.
     pub(crate) figures: Figures,
+    /// Maps that land follows, by the names of their files.
+    pub(crate) maps: Maps,
     /// The kinds of cars, from data/cars/.
     pub(crate) cars: Sheets,
     pub(crate) style: Style,
@@ -134,7 +137,7 @@ impl Package {
             return Err(vec![Fault::new(APP, "is not there")]);
         };
         let manifest = manifest(text, &mut faults)?;
-        let (heard, pictures, letters, figures) =
+        let (heard, pictures, letters, figures, maps) =
             heard(&mut app, &mut kits, &manifest.uses, &mut faults);
         let files = merge(app, kits, &manifest.uses, &mut faults);
         let models = files.iter().filter(|(path, _)| path.starts_with("models/"));
@@ -162,6 +165,7 @@ impl Package {
                 ..Sounds::default()
             },
             figures,
+            maps,
             style: Style {
                 pictures,
                 letters,
@@ -207,6 +211,9 @@ impl Package {
         match value.text() {
             Some(car) if name == "car.name" && !self.cars.contains_key(car) => {
                 Err(format!("`car.name`: there is no data/cars/{car}.toml"))
+            }
+            Some(map) if name == "terrain.map" && !self.maps.contains_key(map) => {
+                Err(format!("`terrain.map`: there is no data/{map}.{LAND}"))
             }
             Some(kind) if name == "list.kind" && !self.kinds.contains_key(kind) => {
                 Err(format!("`list.kind`: there is no kind `{kind}`"))
@@ -374,18 +381,20 @@ type Heard = BTreeMap<String, Arc<Sound>>;
 type Seen = BTreeMap<String, Arc<Pixels>>;
 type Letters = BTreeMap<String, Arc<[u8]>>;
 type Figures = BTreeMap<String, Arc<Figure>>;
+pub(crate) type Maps = BTreeMap<String, Arc<Map>>;
 /// With the bytes that they are from.
 type Bodies = BTreeMap<String, (Arc<Figure>, Arc<[u8]>)>;
 
-/// Reads the sounds, pictures, fonts and figures of the app and of the kits that it uses.
+/// Reads the sounds, pictures, fonts, figures and maps of the app and of the kits that it uses.
 fn heard(
     app: &mut Files,
     kits: &mut [Files],
     uses: &[String],
     faults: &mut Vec<Fault>,
-) -> (Heard, Seen, Letters, Bodies) {
+) -> (Heard, Seen, Letters, Bodies, Maps) {
     let (mut all, mut pictures) = (Heard::new(), Seen::new());
     let (mut letters, mut figures) = (Letters::new(), Bodies::new());
+    let mut maps = Maps::new();
     let mut read = |id: &str, path: String, bytes: Arc<[u8]>, faults: &mut Vec<Fault>| {
         let label = format!("{id}{}{path}", if id.is_empty() { "" } else { "/" });
         let font = path
@@ -393,7 +402,13 @@ fn heard(
             .filter(|name| name.ends_with(".ttf"));
         let body = path.strip_prefix("models/");
         let body = body.and_then(|name| name.strip_suffix(".figure"));
-        let result = if let Some(name) = body {
+        let map = path.strip_prefix("data/");
+        let map = map.and_then(|name| name.strip_suffix(LAND)?.strip_suffix('.'));
+        let result = if let Some(name) = map {
+            Map::read(&bytes)
+                .map(|map| _ = maps.insert(name.to_owned(), Arc::new(map)))
+                .ok_or_else(|| "is not a map of land (lohko-land/2)".to_owned())
+        } else if let Some(name) = body {
             Figure::read(&bytes)
                 .map(|own| _ = figures.insert(name.to_owned(), (Arc::new(own), bytes.clone())))
         } else if let Some(name) = font {
@@ -435,7 +450,7 @@ fn heard(
     for (path, bytes) in own {
         read("", path, bytes, faults);
     }
-    (all, pictures, letters, figures)
+    (all, pictures, letters, figures, maps)
 }
 
 fn merge(

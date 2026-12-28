@@ -44,7 +44,9 @@ import { Chat, soniox, type Hearing, type Soniox } from "./chat";
 // Both profiles require a host supporting --max-people. The matching Host
 // enforces eight seats per link and the game's own lower limit.
 const FRAME = 300_000;
-const QUEUE_LIMIT = 4 * 1024 * 1024;
+// What may wait for one guest. Whoever comes in gets all files of the game and its world at once, and a land
+// by a map has some megabytes.
+const QUEUE_LIMIT = 32 * 1024 * 1024;
 // Of one guest in a second. A mouse and gamepads give a message for each picture. What a machine
 // keeps for a game comes at once, so a whole message may, too.
 const BYTES = 62_500, FRAMES = 1024;

@@ -80,20 +80,15 @@ export async function signIn(tell) {
 }
 /** Signs in with Kota in place of this page, which comes back afterwards: see `signedIn`. */
 export async function goSignIn() {
-  const { claim, url } = await request("/auth/start", { back: location.pathname });
+  const { url } = await request("/auth/start", { back: location.pathname });
   if (new URL(url).protocol !== "https:") throw new Error("Not a safe address");
-  sessionStorage.setItem("lohko:claim", claim);
   location.replace(url);
-}
-/** The person who comes back from Kota by `goSignIn`, or nothing if nobody does or they gave up. */
-export async function signedIn() {
-  const claim = sessionStorage.getItem("lohko:claim");
-  sessionStorage.removeItem("lohko:claim");
-  if (!claim) return;
-  return (await request("/auth/finish", { claim }).catch((error) => { if (error.status === 403) return; throw error; }))?.person;
 }
 
 export const whoami = () => request("/auth/me").catch((error) => { if (error.status === 401) return undefined; throw error; });
+/** The person who comes back from Kota by `goSignIn`, or nothing if nobody does or they gave up. The
+    server has signed them in on the way, so this works in any tab, such as that of a link in an email. */
+export const signedIn = whoami;
 
 /** The picture of a person, or their first letter. */
 export function face(person) {

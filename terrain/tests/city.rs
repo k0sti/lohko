@@ -7,6 +7,7 @@ use lohko_terrain::{
     landscape::{Clearing, START},
     materials::{GLASS, MASONRY},
     params::{Biome, Param, Params},
+    plan::{Built, Drawn},
     terrain::{METRE, SEA_METRES, cell_size},
     world::Land,
 };
@@ -108,6 +109,55 @@ fn a_chunk_is_the_same_whatever_was_made_before() {
     assert!(drawn > 1000, "only {drawn} triangles");
 }
 
+/// A plan with a corner missing: nothing is built where both x and z are beyond the middle.
+fn corner(middle: [i32; 2]) -> Drawn {
+    let cells = (0..64 * 64).map(|n| {
+        let none = n % 64 >= 32 && n / 64 >= 32;
+        Built {
+            share: if none { 0.0 } else { 1.0 },
+            high: if n % 64 < 16 { 60.0 } else { 15.0 },
+        }
+    });
+    Drawn::new(middle.map(|m| m - 1024), 32, 64, cells.collect()).unwrap()
+}
+
+#[test]
+fn a_drawn_city_stands_where_it_was_drawn() {
+    // Where the seed has one there is room.
+    let old = land().1;
+    let mut params = Params::default();
+    params.set(Param::Cities, 0.0);
+    let mut land = Land::new(&params, None);
+    assert_eq!(land.terrain.nearest_city(START), None);
+    let draw = |land: &mut Land, middle, radius| {
+        land.terrain.draw_city(middle, radius, corner(old.middle))
+    };
+    // Over the edge of its square, too large, and too small.
+    let edge = old.middle.map(|v| v.div_euclid(8192) * 8192 + 300);
+    assert_eq!(draw(&mut land, edge, 600), None);
+    assert_eq!(draw(&mut land, old.middle, 5000), None);
+    assert_eq!(draw(&mut land, old.middle, 10), None);
+    let city = draw(&mut land, old.middle, old.radius).unwrap();
+    assert_eq!(draw(&mut land, old.middle, old.radius), None, "twice");
+    assert_eq!(land.terrain.nearest_city(START), Some(city));
+    let level = SEA_METRES + f64::from(city.level);
+    let (mut roads, mut walls) = (0, 0);
+    for [x, z] in places(&city, 23) {
+        let [dx, dz] = [x - f64::from(city.middle[0]), z - f64::from(city.middle[1])];
+        if dx.hypot(dz) >= f64::from(city.radius) {
+            continue;
+        }
+        let cover = land.terrain.ground(x, z, 0.25).1.cover;
+        let held = land.holds(cells([x, level + 2.1, z]));
+        if dx > 120.0 && dz > 120.0 {
+            assert_eq!((cover, held), (Cover::Wild, None), "at {dx}, {dz}");
+        }
+        roads += usize::from(cover == Cover::Road);
+        walls += usize::from(matches!(held, Some(MASONRY | GLASS)));
+    }
+    assert!(roads > 100 && walls > 100, "{roads} roads, {walls} walls");
+}
+
 /// A cube of air.
 struct Hole([i32; 3], i32);
 
@@ -179,6 +229,7 @@ fn town() -> (Land, City) {
         radius: 280,
         slope: 90,
         seed: 1,
+        drawn: None,
     };
     let mut params = Params::default();
     params.set(Param::Seed, 6.0);

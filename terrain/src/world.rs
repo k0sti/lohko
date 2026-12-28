@@ -164,7 +164,7 @@ impl Land {
 
     /// The same with cities at places of one's own.
     pub fn settled(mut self, towns: Vec<City>) -> Self {
-        self.terrain.towns = towns;
+        self.terrain.towns.extend(towns);
         self
     }
 

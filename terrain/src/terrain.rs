@@ -348,16 +348,23 @@ impl Column {
         for city in terrain.cities(low, high) {
             // Finer chunks may show what these don't.
             self.canopy = self.canopy.max(city::highest(&city));
-            if let Some(quarter) =
-                Quarter::new(builder, &city, &terrain.clearings, self.origin, self.step)
-            {
+            let plan = terrain.plan(&city);
+            let quarter = Quarter::new(
+                builder,
+                &city,
+                plan,
+                &terrain.clearings,
+                self.origin,
+                self.step,
+            );
+            if let Some(quarter) = quarter {
                 self.built = Some(quarter);
             }
             // Those of large cells would only be lumps.
             if self.step <= 4 * METRE
                 && let Some(forest) = forest.as_deref_mut()
             {
-                let places = city::trees(&city, low, high);
+                let places = city::trees(&city, plan, low, high);
                 self.trees.extend(forest.planted(terrain, &city, &places));
             }
         }
