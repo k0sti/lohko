@@ -51,13 +51,14 @@ pub(crate) fn over_land(world: &World, id: Id, (from, along, far): Ray3) -> (Opt
     let Some((hit, columns)) = found else {
         return (None, 0);
     };
-    let hit = hit.map(|(there, face)| {
+    let hit = hit.map(|(there, face, within)| {
         let inside = start + along * there - face * 0.05;
         let [a, b] = [DVec3::ZERO, face].map(|v| DVec3::from(frame.put(v.to_array())));
         Hit {
             node: id,
             far: there * far / long.max(1e-9),
             face: (b - a).normalize_or_zero().to_array(),
+            inside: within,
             block: world.material_at(id, inside.to_array()).ok().flatten(),
             middle: None,
             wide: None,

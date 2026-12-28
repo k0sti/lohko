@@ -80,7 +80,6 @@ impl Plants {
         gl: &glow::Context,
         matrix: Mat4,
         space: (f64, bool),
-        holes: &[f32],
         chunks: &[(&ChunkBuffers, Vec3)],
         lit: &Lit,
     ) -> Drawn {
@@ -119,7 +118,6 @@ impl Plants {
         // SAFETY: the instance ranges lie within the uploaded data.
         unsafe {
             self.program.start(gl, matrix, Some(space), lit);
-            gl.uniform_4_f32_slice(self.program.holes.as_ref(), holes);
             // Leaves and blades show both sides.
             gl.disable(glow::CULL_FACE);
             gl.bind_vertex_array(Some(self.array));
@@ -763,6 +761,9 @@ impl Things {
             let [x, y, z] = around.to_array();
             gl.uniform_4_f32(program.placement.as_ref(), x, y, z, 1.0);
             gl.enable(glow::CULL_FACE);
+            if space.is_some() {
+                program.cap(gl, lit);
+            }
             gl.bind_vertex_array(Some(self.array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(from));
             for run in runs.filter(|r| r.count > 0) {
@@ -781,6 +782,7 @@ impl Things {
                 );
                 triangles += run.count * count as usize / 3;
             }
+            gl.enable(glow::CULL_FACE);
         }
         triangles
     }

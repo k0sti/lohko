@@ -314,7 +314,10 @@ void main() {}
 in vec4 v_color;
 in vec2 v_edge;
 uniform float edges; // 0 hides them
-uniform vec4 holes[HOLES]; // place and radius in pixels, and how far away they end
+uniform vec4 cut_from; // the eye, and how high the feet are of whom it sees
+uniform vec4 cut_to; // their middle, and how wide the way to them is open, or 0
+uniform vec3 cut_roof; // from which height on nothing is drawn, and how far around them, or 0
+uniform bool caps; // are the insides of what is cut shown?
 uniform float tells; // 1 if alpha is half of the light that falls on it
 uniform int lamps;
 uniform vec4 lamp_at[LAMPS]; // and 1 over the reach, squared
@@ -324,6 +327,28 @@ in float v_light;
 in vec3 v_place;
 in vec3 v_normal;
 out vec4 fragment;
+// Is this between the eye and whom it sees, or over their head?
+bool is_cut() {
+    if (cut_to.w <= 0.0 && cut_roof.y <= 0.0) return false;
+    // The edge goes over into the rest by more and more pixels.
+    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    if (v_place.y > cut_roof.x) {
+        float off = distance(v_place.xz, cut_to.xz);
+        if (off < cut_roof.y * (1.0 - 0.03 * grain)) return true;
+    }
+    // What one stands on stays.
+    if (cut_to.w <= 0.0 || v_place.y < cut_from.w + 0.25) return false;
+    vec3 way = cut_to.xyz - cut_from.xyz, at = v_place - cut_from.xyz;
+    float far = length(way);
+    way /= far;
+    float along = dot(at, way);
+    if (along > far - 0.7) return false;
+    // So does ground that rises, and what is as low as a table.
+    if (v_place.y < cut_to.y && v_normal.y > 0.7 * length(v_normal)) return false;
+    // Wider at the eye, as it can be in the middle of a tree.
+    float wide = cut_to.w * mix(1.7, 0.9, clamp(along / far, 0.0, 1.0));
+    return length(at - way * along) < wide * (1.0 - 0.12 * grain);
+}
 // What comes here from the lamps.
 vec3 near_light() {
     vec3 sum = vec3(0.0);
@@ -407,12 +432,7 @@ vec2 slope(vec2 at, float far) {
     return sum;
 }
 void main() {
-#ifdef SEAS
-    for (int i = 0; i < HOLES; i++) {
-        bool near = 1.0 / gl_FragCoord.w < holes[i].w;
-        if (near && distance(gl_FragCoord.xy, holes[i].xy) < holes[i].z) discard;
-    }
-#endif
+    if (is_cut()) discard;
     float clear = (abs(v_mark) * 127.0 - 1.0) / 126.0;
     vec3 way = normalize(v_place - viewer), n = normalize(v_normal);
     bool water = v_mark < 0.0;
@@ -464,9 +484,15 @@ void main() {
 }
 #else
 void main() {
-    for (int i = 0; i < HOLES; i++) {
-        bool near = 1.0 / gl_FragCoord.w < holes[i].w;
-        if (near && distance(gl_FragCoord.xy, holes[i].xy) < holes[i].z) discard;
+    if (is_cut()) discard;
+    if (caps && !gl_FrontFacing) {
+        // The inside of what is cut has no light of its own.
+        vec3 dim = v_color.rgb * 0.55;
+#ifdef SHADOWS
+        dim *= v_shine;
+#endif
+        fragment = vec4(dim, 1.0);
+        return;
     }
     // Lines a pixel or so wide, until cells get too small for them.
     vec2 pixel = max(fwidth(v_edge), vec2(1e-6));
@@ -523,7 +549,8 @@ pub(crate) struct Program {
     tint: Option<glow::UniformLocation>,
     fog: Option<glow::UniformLocation>,
     log_depth: Option<glow::UniformLocation>,
-    pub(crate) holes: Option<glow::UniformLocation>,
+    /// What isn't drawn so that someone is seen, and if the insides of it are.
+    cut: [Option<glow::UniformLocation>; 4],
     edges: Option<glow::UniformLocation>,
     tells: Option<glow::UniformLocation>,
     /// Only of patches, as the next two.
@@ -549,7 +576,7 @@ impl Program {
     pub(crate) unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
         unsafe {
             let numbers = format!(
-                "#define HOLES {HOLES}\n#define LIGHTS {LIGHTS}\n#define SHADED {SHADED}\n#define RINGS {RINGS}\n#define LAMPS {LAMPS}\n"
+                "#define LIGHTS {LIGHTS}\n#define SHADED {SHADED}\n#define RINGS {RINGS}\n#define LAMPS {LAMPS}\n"
             );
             let program = shader(gl, &format!("{header}{numbers}{GLSL}"), VERTEX, FRAGMENT)?;
             let uniform = |name| gl.get_uniform_location(program, name);
@@ -559,7 +586,7 @@ impl Program {
                 tint: uniform("tint"),
                 fog: uniform("fog"),
                 log_depth: uniform("log_depth"),
-                holes: uniform("holes"),
+                cut: ["cut_from", "cut_to", "cut_roof", "caps"].map(uniform),
                 edges: uniform("edges"),
                 tells: uniform("tells"),
                 smoothness: uniform("smoothness"),
@@ -586,6 +613,16 @@ impl Program {
         }
     }
 
+    /// After `start`: what is cut open shows its insides, for closed shapes only.
+    pub(crate) unsafe fn cap(&self, gl: &glow::Context, lit: &Lit) {
+        if lit.cut.is_some() {
+            unsafe {
+                gl.uniform_1_i32(self.cut[3].as_ref(), 1);
+                gl.disable(glow::CULL_FACE);
+            }
+        }
+    }
+
     /// `space` is the size of the root of the chunks, if any, and whether there is haze.
     pub(crate) unsafe fn start(
         &self,
@@ -601,7 +638,12 @@ impl Program {
             gl.uniform_4_f32(self.tint.as_ref(), 0.0, 0.0, 0.0, 0.0);
             gl.uniform_1_f32(self.log_depth.as_ref(), log_depth);
             gl.uniform_1_f32(self.tells.as_ref(), if lit.tells { 1.0 } else { 0.0 });
-            gl.uniform_4_f32_slice(self.holes.as_ref(), &[0.0; 4 * HOLES]);
+            let [from, to, roof, caps] = self.cut.each_ref().map(Option::as_ref);
+            let cut = lit.cut.unwrap_or_default();
+            gl.uniform_4_f32_slice(from, &cut.from.to_array());
+            gl.uniform_4_f32_slice(to, &cut.to.to_array());
+            gl.uniform_3_f32_slice(roof, &cut.roof.to_array());
+            gl.uniform_1_i32(caps, 0);
             self.air.set(gl, lit.air.as_ref(), lit.viewer);
             let [r, g, b] = lit.colour.to_array();
             gl.uniform_4_f32(self.fog.as_ref(), r, g, b, haze);
@@ -651,34 +693,6 @@ impl Program {
 
 /// How much a thick cloud takes of the light that it is before.
 const VEILED: f32 = 0.72;
-/// Holes that can be shown at once.
-const HOLES: usize = 6;
-/// Metres before a hole's place where it ends, so that the ground under that stays.
-const BEFORE: f32 = 4.0;
-
-/// As the shaders want them, for a camera at `base` and so many pixels up.
-type Holes = [f32; 4 * HOLES];
-
-fn holes(chunks: &Chunks, matrix: Mat4, [left, low, width, height]: [i32; 4]) -> Holes {
-    let mut all = [0.0; 4 * HOLES];
-    let base = chunk_base(chunks.eye);
-    let up = matrix.row(1).truncate().length();
-    for (to, (place, radius)) in all.as_chunks_mut::<4>().0.iter_mut().zip(chunks.holes) {
-        let at = matrix * (*place - base).as_vec3().extend(1.0);
-        if at.w > BEFORE {
-            let pixels = |v: f32, size: i32| (v / at.w + 1.0) / 2.0 * size as f32;
-            let wide = radius * up / at.w / 2.0 * height as f32;
-            *to = [
-                left as f32 + pixels(at.x, width),
-                low as f32 + pixels(at.y, height),
-                wide,
-                at.w - BEFORE,
-            ];
-        }
-    }
-    all
-}
-
 pub struct Renderer {
     gl: glow::Context,
     program: Program,
@@ -804,8 +818,51 @@ pub struct Chunks<'a> {
     pub plants: bool,
     /// Close the gaps between LODs.
     pub walls: bool,
-    /// Places that can be seen through what is before them, and how wide around, in metres.
-    pub holes: &'a [(DVec3, f32)],
+    /// What isn't drawn, so that someone can be seen.
+    pub cut: Option<Cut>,
+}
+
+/// What is left out of a picture, so that one sees someone among trees and in buildings. It is all
+/// still there: it throws its shadow, and things fall on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cut {
+    /// Where their feet are, and how high over them the middle is that one wants to see.
+    pub feet: DVec3,
+    pub middle: f64,
+    /// Metres around the way from the eye to them that are open, or 0.
+    pub clear: f32,
+    /// Nothing is drawn from so many metres over their feet on, and how far around them.
+    pub roof: Option<(f32, f32)>,
+}
+
+impl Cut {
+    /// As the shaders want it, for places that count from `base`. Nothing if nothing is left out.
+    fn seen(&self, eye: DVec3, base: DVec3) -> Option<Cutting> {
+        let to = self.feet + DVec3::Y * self.middle;
+        let feet = (self.feet.y - base.y) as f32;
+        // Whoever looks out of their own eyes has nothing before them.
+        let clear = if eye.distance(to) > 1.0 {
+            self.clear
+        } else {
+            0.0
+        };
+        let roof = self.roof.filter(|(_, reach)| *reach > 0.0);
+        (clear > 0.0 || roof.is_some()).then(|| Cutting {
+            from: (eye - base).as_vec3().extend(feet),
+            to: (to - base).as_vec3().extend(clear),
+            roof: roof.map_or(Vec3::ZERO, |(high, reach)| {
+                Vec3::new(feet + high, reach, 0.0)
+            }),
+        })
+    }
+}
+
+/// See `cut_from`, `cut_to` and `cut_roof` in the shaders.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Cutting {
+    from: Vec4,
+    to: Vec4,
+    roof: Vec3,
 }
 
 /// What a frame shows: the uploaded mesh, or chunks if given.
@@ -1195,6 +1252,8 @@ impl Renderer {
             let [x, y, z] = base.map(|v| v.rem_euclid(light::WAVES)).to_array();
             lit.waves = [x as f32, y as f32, z as f32, self.seconds];
             lit.viewer = (eye - base).as_vec3();
+            let cut = pass.chunks.as_ref().and_then(|c| c.cut);
+            lit.cut = cut.and_then(|c| c.seen(eye, base));
             lit.lamps = Lamps::new(&self.sky, eye, base, &side_planes(matrix));
             let clouds = lit.air.as_ref().zip(self.backdrop.as_ref());
             if let Some((air, Ok(backdrop))) = clouds
@@ -1243,7 +1302,7 @@ impl Renderer {
 
             let mut drawn = Drawn::default();
             if let Some(chunks) = &pass.chunks {
-                drawn = self.draw_chunks(matrix, chunks, holes(chunks, matrix, part), &lit);
+                drawn = self.draw_chunks(matrix, chunks, &lit);
             } else {
                 gl.uniform_4_f32(self.program.placement.as_ref(), 0.0, 0.0, 0.0, 1.0);
                 gl.bind_vertex_array(Some(self.triangles.0));
@@ -1322,7 +1381,7 @@ impl Renderer {
         lit
     }
 
-    unsafe fn draw_chunks(&self, matrix: Mat4, chunks: &Chunks, holes: Holes, lit: &Lit) -> Drawn {
+    unsafe fn draw_chunks(&self, matrix: Mat4, chunks: &Chunks, lit: &Lit) -> Drawn {
         let gl = &self.gl;
         // Things throw shadows on the land. Looking them up costs, so only when there are some.
         let patches = if lit.rings.is_empty() {
@@ -1369,7 +1428,7 @@ impl Renderer {
         // SAFETY: counts match the uploaded buffers.
         unsafe {
             patches.start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
-            gl.uniform_4_f32_slice(patches.holes.as_ref(), &holes);
+            patches.cap(gl, lit);
             let shown = |on: bool| if on { 1.0 } else { 0.0 };
             gl.uniform_1_f32(patches.edges.as_ref(), shown(chunks.edges));
             gl.uniform_1_f32(patches.smoothness.as_ref(), chunks.smooth);
@@ -1392,7 +1451,6 @@ impl Renderer {
                 self.seas_seen.set(true);
                 let seas = &self.seas;
                 seas.start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
-                gl.uniform_4_f32_slice(seas.holes.as_ref(), &holes);
                 gl.uniform_1_f32(seas.smoothness.as_ref(), chunks.smooth);
                 gl.uniform_3_i32(seas.shift.as_ref(), 0, 0, 0);
                 for (buffers, placement, lod, _) in &placed {
@@ -1442,17 +1500,12 @@ impl Renderer {
                 patches_from(gl, 0);
             }
             gl.disable(glow::POLYGON_OFFSET_FILL);
+            gl.enable(glow::CULL_FACE);
         }
         if chunks.plants {
             let plants = unsafe {
-                self.plants.draw(
-                    gl,
-                    matrix,
-                    (chunks.size, chunks.haze),
-                    &holes,
-                    &visible,
-                    lit,
-                )
+                self.plants
+                    .draw(gl, matrix, (chunks.size, chunks.haze), &visible, lit)
             };
             drawn.triangles += plants.triangles;
             drawn.plants = plants.plants;
@@ -1490,7 +1543,7 @@ impl Renderer {
         }
         placed.retain(|(buffers, ..)| buffers.patches.is_some_and(|(_, _, counts)| counts[8] > 0));
         if !placed.is_empty() {
-            drawn.triangles += unsafe { self.draw_seas(matrix, chunks, &holes, lit, placed) };
+            drawn.triangles += unsafe { self.draw_seas(matrix, chunks, lit, placed) };
         }
         let things = (self.things_around - base).as_vec3();
         let still = (self.still_around - base).as_vec3();
@@ -1506,7 +1559,6 @@ impl Renderer {
         &self,
         matrix: Mat4,
         chunks: &Chunks,
-        holes: &Holes,
         lit: &Lit,
         mut placed: Vec<(&ChunkBuffers, Vec4, u8, u8)>,
     ) -> usize {
@@ -1536,7 +1588,6 @@ impl Renderer {
         // SAFETY: counts match the uploaded buffers.
         unsafe {
             patches.start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
-            gl.uniform_4_f32_slice(patches.holes.as_ref(), holes);
             gl.uniform_1_i32(patches.clear.as_ref(), 1);
             gl.uniform_3_i32(patches.shift.as_ref(), 0, 0, 0);
             gl.enable(glow::BLEND);

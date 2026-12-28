@@ -122,6 +122,8 @@ pub(crate) struct Hit {
     pub far: f64,
     /// Which way the surface looks.
     pub face: [f64; 3],
+    /// Does the ray begin in it?
+    pub inside: bool,
     pub block: Option<String>,
     /// The middle of that block.
     pub middle: Option<[f64; 3]>,
@@ -446,6 +448,7 @@ impl Sim {
                         node: *node,
                         far: f64::from(hit.time_of_impact),
                         face: face.map(f64::from),
+                        inside: hit.time_of_impact <= 0.0,
                         block: None,
                         middle: None,
                         wide: None,
@@ -1380,6 +1383,7 @@ pub(crate) fn through(world: &World, id: Id, (from, along, far): Ray3) -> (Optio
                 node: id,
                 far: now * far,
                 face: (b - a).normalize_or_zero().to_array(),
+                inside: now * far <= 1e-9,
                 block: Some(world.blocks.named(number).0.to_owned()),
                 middle: Some(frame.put(middle)),
                 wide: Some(half * 2.0 / VOXELS * frame.scale),

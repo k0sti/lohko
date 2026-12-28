@@ -453,6 +453,8 @@ bed = met.place[1]
 me.dig {box: (6, 4, 6), at: (0, bed - 10, 0)}
 up = space.ray (0, bed - 8, 0), (0, 1, 0), 50
 down = space.ray (0, bed - 8, 0), (0, -1, 0), 50
+out = space.ray (0, bed - 3, 0), (0, 1, 0), 50
+me.set 'inside', out.contains_key('inside') and not (up.contains_key('inside') or met.contains_key('inside'))
 me.set 'roof', up.place[1] - bed
 me.set 'floor', down.place[1] - bed";
     let mut app = with(&changes, lines).unwrap();
@@ -460,6 +462,11 @@ me.set 'floor', down.place[1] - bed";
     assert_eq!(go(&mut app), "");
     assert!((number(&app, "roof") + 6.0).abs() < 0.5);
     assert!((number(&app, "floor") + 10.0).abs() < 0.5);
+    assert_eq!(
+        get(&app, "inside"),
+        Value::Flag(true),
+        "a ray tells that it begins in the ground"
+    );
 }
 
 #[test]

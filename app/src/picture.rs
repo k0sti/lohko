@@ -11,7 +11,7 @@ use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
 use lohko_models::{detail::Finest, figure::Skin};
 use lohko_render::{
     clouds::Flash,
-    draw::{Chunks, Pass, Renderer},
+    draw::{Chunks, Cut, Pass, Renderer},
     figures::{Bending, Posed},
     filter::Filter,
     flat::{Corner, Flat, Layer, Pixels, Sheet},
@@ -255,6 +255,7 @@ struct Eye {
     sharp: [f64; 2],
     filter: Filter,
     without: Option<Id>,
+    cut: Option<Cut>,
     person: Option<i64>,
     part: [f64; 4],
 }
@@ -476,6 +477,7 @@ impl Picture {
                 sharp: SHARPNESS,
                 filter: Filter::default(),
                 without: None,
+                cut: None,
                 person: None,
                 frame,
                 part,
@@ -491,6 +493,7 @@ impl Picture {
                     sharp: view.sharp,
                     filter: view.filter,
                     without: view.without,
+                    cut: view.cut,
                     person: view.person,
                     frame: view.frame,
                     part: view.part,
@@ -608,6 +611,12 @@ impl Picture {
             let y = [top + high, top].map(|v| ((1.0 - v) * h).round() as i32);
             let part = [x[0], y[0], x[1] - x[0], y[1] - y[0]];
             let mut pass = pass(eye.view, eye.at() + shift);
+            if let Some(chunks) = &mut pass.chunks {
+                chunks.cut = eye.cut.map(|c| Cut {
+                    feet: c.feet + shift,
+                    ..c
+                });
+            }
             if let (Some(land), Some(chunks)) = (&self.land, &mut pass.chunks) {
                 chunks.keys = &land.stream.drawn;
                 chunks.borders = &land.stream.borders;
@@ -1117,7 +1126,7 @@ fn pass(view: Mat4, eye: DVec3) -> Pass<'static> {
             smooth: 1.0,
             plants: false,
             walls: false,
-            holes: &[],
+            cut: None,
         }),
     }
 }

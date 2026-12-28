@@ -337,6 +337,11 @@ static KNOWN: &[Property] = &[
     property("camera.corners", Holds::Number(0.0, 1.0), || Some(0.into())),
     // The name of a node beside it or higher that it doesn't show, such as the body it looks out of.
     plain("camera.without", Holds::Text),
+    // So that its person is seen among trees and in buildings: how many metres around the way to them
+    // are open, and from how high over their feet on nothing is drawn, within so many metres.
+    plain("camera.clear", Holds::Number(0.0, 100.0)),
+    plain("camera.roof", Holds::Number(0.0, 1e4)),
+    property("camera.around", Holds::Number(0.0, 1e4), || Some(20.into())),
     // Left, top, width and height, as shares of the screen. Without it, views share the screen.
     plain("camera.part", Holds::Four),
     // A sun or a moon shines on everything, the way that its node looks. A lamp lights what is near on all

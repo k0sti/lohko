@@ -1,0 +1,12 @@
+[script]
+file = "scripts/app.koto"
+
+[cells]
+size = 1
+
+[child.sun]
+node.turn = [-50, 20, 0]
+light.form = "sun"
+
+[child.sky]
+sky.colour = "#ffffff"

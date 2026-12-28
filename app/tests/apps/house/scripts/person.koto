@@ -1,0 +1,8 @@
+export on_pressed = |me, msg|
+  eye = me.find 'eye'
+  match msg.action
+    'clear' then eye.set 'camera.clear', 1.2
+    'roof' then eye.set 'camera.roof', 2.4
+    'above' then
+      eye.set 'node.place', (0, 12, 0.1)
+      eye.set 'node.turn', (-89, 0, 0)

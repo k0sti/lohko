@@ -1,0 +1,7 @@
+export on_start = |me, msg|
+  me.fill {box: (9, 1, 9), at: (0, -1, 0)}, 'floor'
+  me.fill {box: (9, 3, 1), at: (0, 0, 2)}, 'wall'
+  me.fill {box: (9, 1, 9), at: (0, 3, 0)}, 'roof'
+
+export on_join = |me, msg|
+  me.make 'person', {name: 'person', 'input.person': msg.person}

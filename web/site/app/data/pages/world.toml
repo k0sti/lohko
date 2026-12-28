@@ -53,7 +53,7 @@ Kinds of blocks, their sizes and states, and the rules between them have a page 
 | `me.block at` | The block there: its id as `is`, and its states |
 | `blocks.of tag` | The ids of all blocks with a tag |
 | `blocks.rule name, values` | A rule made by a script, with the same keys as in a file. Only while loading. |
-| `space.ray start, along, far, {without}` | The first body in the way, or null: node, place, far, face (the way its surface looks), block, and middle and wide, which are where the block is and how many metres wide. On smooth ground face is the side of the block. It meets slabs, stairs and slopes in their own shape. |
+| `space.ray start, along, far, {without}` | The first body in the way, or null: node, place, far, face (the way its surface looks), block, and middle and wide, which are where the block is and how many metres wide. inside is there, as true, if the ray begins in something solid. On smooth ground face is the side of the block. It meets slabs, stairs and slopes in their own shape. |
 | `space.near at, metres` | Nodes with a model or a body near a place, the nearest first |
 | `path.nearest at` | The place nearest to it on any line: node, place, ahead, along, beside (to the right), far, length and width |
 | `path.at node, metres` | The same, so far along a line |

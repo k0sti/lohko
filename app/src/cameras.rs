@@ -3,18 +3,24 @@
 
 use std::collections::BTreeMap;
 
-use lohko_render::filter::{Filter, Style};
+use lohko_render::{
+    draw::Cut,
+    filter::{Filter, Style},
+};
 
 use crate::{
     App,
     acts::has,
     components::{self, four},
+    host::World,
     lights::seen,
     place::Frame,
     tree::{Id, Tree},
     value::Value,
 };
 
+/// How high over the feet of a person one looks to see them, in metres.
+const MIDDLE: f64 = 1.1;
 /// Views on one screen: as many as an app can have people.
 const MOST: usize = 64;
 
@@ -31,6 +37,8 @@ pub(crate) struct View {
     pub filter: Filter,
     /// It doesn't show this node and what is below it. Their shadows stay.
     pub without: Option<Id>,
+    /// What it leaves out to see its person.
+    pub cut: Option<Cut>,
     /// Whose it is.
     pub person: Option<i64>,
     /// Left, top, width and height, as shares of the screen.
@@ -63,6 +71,27 @@ fn without(tree: &Tree, id: Id) -> Option<Id> {
         };
         own &= !is_person(id);
         found
+    })
+}
+
+/// What `camera.clear` and `camera.roof` leave out around the person that the camera is below of.
+fn cut(app: &App, world: &World, id: Id, between: f64) -> Option<Cut> {
+    let tree = &world.tree;
+    let number = |name| tree.get(id, name).and_then(Value::number);
+    let (clear, roof) = (number("camera.clear"), number("camera.roof"));
+    if clear.is_none_or(|c| c <= 0.0) && roof.is_none() {
+        return None;
+    }
+    let mut up = std::iter::successors(Some(id), |id| tree.up(*id));
+    let person = up.find(|id| tree.get(*id, "input.person").is_some())?;
+    let frame = seen(app, world, person, between)?;
+    let around = number("camera.around").or_else(|| components::first("camera.around")?.number());
+    let metres = |v: f64| (v * frame.scale) as f32;
+    Some(Cut {
+        feet: frame.at.into(),
+        middle: MIDDLE * frame.scale,
+        clear: metres(clear.unwrap_or(0.0)),
+        roof: roof.map(|high| (metres(high), metres(around.unwrap_or_default()))),
     })
 }
 
@@ -130,6 +159,7 @@ impl App {
                     corners: number("camera.corners") as f32,
                 },
                 without: without(tree, id),
+                cut: cut(self, &world, id, between),
                 person,
                 part: part.unwrap_or_default(),
             };

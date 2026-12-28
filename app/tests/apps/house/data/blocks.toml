@@ -1,0 +1,11 @@
+[wall]
+size = 32
+material = "wall"
+
+[roof]
+size = 32
+material = "roof"
+
+[floor]
+size = 32
+material = "floor"

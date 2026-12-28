@@ -8,6 +8,7 @@ use glam::{DMat4, DVec3, Mat4, Vec3, Vec4, Vec4Swizzles};
 use glow::HasContext;
 
 use crate::air::{Air, ROOFS};
+use crate::draw::Cutting;
 
 /// Lights that shine on everything, at once.
 pub const LIGHTS: usize = 4;
@@ -166,6 +167,8 @@ pub(crate) struct Lit {
     pub waves: [f32; 4],
     /// How the first light sees the picture of the clouds before it, if there is one.
     pub veil: Option<Mat4>,
+    /// What isn't drawn, but in the pictures of the lights.
+    pub cut: Option<Cutting>,
 }
 
 /// Metres after which waves on water are the same again.
@@ -198,6 +201,7 @@ impl Lit {
             viewer: Vec3::ZERO,
             waves: [0.0; 4],
             veil: None,
+            cut: None,
         };
         for (i, light) in lights.iter().enumerate() {
             let to = light.to.try_normalize().unwrap_or(Vec3::NEG_Y);
