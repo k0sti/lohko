@@ -56,6 +56,25 @@ try {
   await page.goto(`${server.url}app.html`);
   await page.waitForSelector("html[data-ready]");
 
+  // A tab of an app that answers late, as from a server, stays as it was put.
+  const bare = await browser.newPage();
+  await bare.goto(`${server.url}tabs.js`);
+  same(await bare.evaluate(async () => {
+    const { tabs } = await import(location.href), asked: boolean[] = [];
+    const all = tabs({ free: () => false, back() {}, moved() {}, turned: (_: number, open: boolean) => asked.push(open) });
+    const says = (shown: boolean) => all.app([{ node: 7, title: "Map", shown }]), seen: unknown[] = [];
+    const now = () => seen.push([all.shown, asked.join(" ")]);
+    says(false), all.show(true), now();
+    all.show(false), now();                       // closed before the app has said that it is open
+    says(true), now();
+    says(false), now();
+    says(true), now();                            // the app opens it by itself
+    all.show(false), now();
+    says(false), all.show(true), says(true), says(false), now();
+    return seen;
+  }), [[true, "true"], [false, "true false"], [false, "true false"], [false, "true false"], [true, "true false"], [false, "true false false"], [true, "true false false true"]], "a tab stays as it was put until the app has answered");
+  await bare.close();
+
   const kits = JSON.stringify([folder("kit")]);
   for (const [name, actions] of [["lamp", ["toggle"]], ["turret", ["aim", "fire", "power"]], ["checklist", ["new"]], ["garden", ["sand", "stone", "wire", "gate"]], ["yard", ["drop", "aim", "lift", "kick", "hole"]], ["road", ["go"]], ["quarry", ["dig", "pave", "heap", "build", "drop"]], ["masonry", ["hole", "base", "brick", "hole"]], ["needs", []]] as const) {
     const file = join(tmpdir(), `lohko-app-${process.pid}.json`);
@@ -218,7 +237,10 @@ try {
     const [r, g, b] = paint.getImageData(0, 0, 1, 1).data as any;
     return r > g && r > b ? "wall" : g > r && g > b ? "someone" : "roof";
   }, shot);
-  same(await colour(await picture()), "wall", "a wall hides someone");
+  // The house is there a moment after the words.
+  let seen = await colour(await picture());
+  for (let i = 0; i < 50 && seen !== "wall"; i++) { await Bun.sleep(100); seen = await colour(await picture()); }
+  same(seen, "wall", "a wall hides someone");
   same(await colour(await wait("See through the wall")), "someone", "`camera.clear` leaves out what is before them");
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-house.png") });
   same(await colour(await wait("Look from above, or from behind")), "someone", "also a roof");

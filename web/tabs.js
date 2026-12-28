@@ -86,7 +86,7 @@ export function tabs({ free, back, moved, turned }) {
   let layout = fresh(), shown = false, had = false, alone = false, box, mark, narrow = innerWidth < NARROW, single, queued = 0;
   try { layout = checked(JSON.parse(localStorage.getItem(KEPT))); } catch {}
   const keep = () => { try { localStorage.setItem(KEPT, JSON.stringify(layout)); } catch {} };
-  // By id: { id, title, element or node, shown (by the app), asked, changed, focus }.
+  // By id: { id, title, element or node, shown (by the app), asked (of the app), changed, focus }.
   const all = new Map(), bodies = new Map();
   /** On a small screen all tabs are in one group, and nobody's layout is changed by that. */
   const now = () => {
@@ -139,11 +139,24 @@ export function tabs({ free, back, moved, turned }) {
     for (const [panel, on] of order) {
       if (panel.node !== undefined) {
         // The app decides whether it is there. It is asked once for each change.
-        if (on !== panel.on && on !== panel.shown) turned(panel.node, on);
+        if (on !== panel.on && on !== (panel.asked ?? panel.shown)) ask(panel, on);
       } else if (on !== !!panel.on) panel.changed?.(on);
       panel.on = on;
     }
     moved();
+  }
+
+  /** From a server the answer takes a while. What the app says until then is from before it knew, so
+      nothing follows that, unless no other answer comes. */
+  function ask(panel, on) {
+    panel.asked = on;
+    panel.other = false;
+    clearTimeout(panel.late);
+    panel.late = setTimeout(() => {
+      panel.asked = undefined;
+      if (panel.other && all.get(panel.id) === panel && panel.shown !== !!panel.on) turn(panel.id, panel.shown);
+    }, 3000);
+    turned(panel.node, on);
   }
 
   function draw() {
@@ -375,7 +388,12 @@ export function tabs({ free, back, moved, turned }) {
         ids.add(id);
         const old = all.get(id);
         if (old?.node === node) {
-          if (old.shown !== is) { old.shown = is; if (is !== !!old.on) (is ? opened : closed).push(id); }
+          if (old.shown === is) continue;
+          old.shown = is;
+          if (old.asked !== undefined) {
+            old.other = is !== old.asked;
+            if (!old.other) { old.asked = undefined; clearTimeout(old.late); }
+          } else if (is !== !!old.on) (is ? opened : closed).push(id);
           continue;
         }
         all.set(id, { id, title, node, shown: is, on: false });
@@ -386,8 +404,10 @@ export function tabs({ free, back, moved, turned }) {
       for (const [id, panel] of all) if (panel.node !== undefined && !ids.has(id)) { all.delete(id); changed = true; }
       if (!all.size) show(false);
       if (changed && shown) draw();
-      for (const id of closed) turn(id, false);
+      // One instead of another: the group of the new one is there alone, and the mouse stays free.
+      if (opened.length && closed.includes(alone)) alone = opened[0];
       for (const id of opened) turn(id, true);
+      for (const id of closed) turn(id, false);
       if (changed) moved();
     },
     /** For each panel of the app its node, and where it is on the page, or null if it isn't seen. */
