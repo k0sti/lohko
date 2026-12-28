@@ -3,12 +3,14 @@
 
 pub mod changes;
 pub mod city;
+pub mod drawn;
 pub mod grow;
 pub mod inlay;
 pub mod landscape;
 pub mod materials;
 pub mod nature;
 pub mod params;
+pub mod plan;
 pub mod plants;
 pub mod terrain;
 pub mod world;

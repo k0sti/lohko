@@ -887,6 +887,50 @@ fn several_dig_in_one_land() {
     }
 }
 
+/// The map is one of the files, so a guest has it before anything is made of the land.
+#[test]
+fn guests_have_the_land_of_a_map() {
+    let (app, kits) = open_files(&folder("quarry")).unwrap();
+    let mut app = app
+        .with_bytes([("data/plain.land".to_owned(), crate::terrain::plain())])
+        .unwrap();
+    let node = app.texts.get_mut("nodes/app.toml").unwrap();
+    *node = node.replace("seed = 6", "seed = 6\nmap = 'plain'");
+    let script = app.texts.get_mut("scripts/app.koto").unwrap();
+    script.push_str("\nexport on_map = |me, msg| me.set 'terrain.map', msg.name\n");
+    let package = Package::load(app.clone(), kits.clone()).unwrap_or_else(|f| panic!("{f:?}"));
+    let own = App::start(package, 7).unwrap_or_else(|f| panic!("{f:?}"));
+    let mut world = World {
+        host: Session::host(own, (app, kits), CODE).unwrap(),
+        guests: Vec::new(),
+        links: 0,
+        bytes: 0,
+    };
+    let ann = world.guest("Ann");
+    let all = |app: &App| {
+        let root = app.tree().root().unwrap();
+        let at = |i: i32| [i % 20 * 40 - 400, i / 400 * 2 + 280, i / 20 % 20 * 40 - 400];
+        let at = |i: i32| at(i).map(|v| f64::from(v) + 0.25);
+        (0..20 * 400)
+            .map(|i| app.material(root, at(i)))
+            .collect::<Vec<_>>()
+    };
+    let own = all(world.app());
+    let ground = own.iter().filter(|m| m.is_some()).count();
+    assert!((1000..7000).contains(&ground), "{ground}");
+    assert!(all(world.guests[ann].session.app().unwrap()) == own);
+    // It can go, and come back to a world that was saved without it.
+    for (name, same) in [(Value::Null, false), ("plain".into(), true)] {
+        let app = world.app();
+        let root = app.tree().root().unwrap();
+        app.post(root, "map", [("name".to_owned(), name)]);
+        world.steps(30);
+        let now = all(world.app());
+        assert_eq!(now == own, same);
+        assert!(all(world.guests[ann].session.app().unwrap()) == now);
+    }
+}
+
 /// Guests have the same pieces, also of blocks that broke before they came.
 #[test]
 fn broken_blocks_are_the_same_for_guests() {

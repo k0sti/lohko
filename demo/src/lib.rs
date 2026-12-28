@@ -14,4 +14,6 @@ mod web;
 pub use lohko_render::{
     camera, chunk, contour, draw as render, mesh, models, patch, stored, stream, whole,
 };
-pub use lohko_terrain::{city, grow, inlay, landscape, now_ms, params, plants, terrain, world};
+pub use lohko_terrain::{
+    city, drawn, grow, inlay, landscape, now_ms, params, plants, terrain, world,
+};

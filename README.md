@@ -469,6 +469,25 @@ their own strength and size under *Landforms* or in their biome's tab, and lette
 mark their width among the bars. *Mountains* and *hills* remain as
 sliders: their waves overlap from 8 m to 3 km, so bars cannot tell them apart.
 
+### Land from a map
+
+`terrain.draw(map)` lets the land follow a `drawn::Map`: a grid of cells of 32 m that says how
+high, warm and wet a place is, and if it has water, sand, red rock, swamp or a volcano
+(`terrain/src/drawn.rs`). A small learned function makes hills and shores from it, from cells of
+512 m down to 32 m. What is smaller, and trees, are Lohko's own. Beyond its
+border the map goes on as it is there, and goes over into the land of the seed within a kilometre, or
+as many metres as `with_edge` says. The land's own cities keep off it. Without a map nothing changes.
+
+A map can have towns (`drawn::Town`): a middle, a radius, and how much is built and how high in each cell of
+a grid. Lohko's rule for cities builds them on the learned land. It can also have rivers
+(`drawn::River`): a line and half of the width. All water lies at the height of the sea, so a river in
+high land gets a deep valley.
+
+`just demo --map FILE` opens one. An app has it as a file in its `data`, and names it in `terrain.map`:
+`data/island.land` is `map = "island"`. Guests get it with the app's other files, before any land is
+made. A script can set it too, as when a saved world moves to a map (`on_upgrade`). It doesn't go with `terrain.overhangs`. The learned numbers are in `terrain/src/drawn/land.bin`: other
+numbers make other land, so they are not to change under a world that somebody has built in.
+
 ## LOD and the huge terrain
 
 `terrain/src/landscape.rs` gives the height and climate at any point from a seed,
@@ -518,6 +537,10 @@ their roofs and see them from far away. Houses have rooms: one walks in by the o
 stairs at the back to each floor. That is only in cells of up to a quarter of a metre, and towers are solid. An app can
 put cities at places of its own with `terrain.towns`, and nothing is built in a region of
 `terrain.clearings`. A world with overhangs has no cities.
+
+What is built on a block, and how high, is asked of a `Plan` (`terrain/src/plan.rs`). Cities of the seed
+are `Round`. `Terrain::draw_city` lets one stand at a place by a `Drawn` plan, a map of how much is built
+and how high, so a city can have any shape. Towns of a map stand that way.
 
 `terrain/src/plants.rs` places 15 kinds of trees, bushes, grass and flowers, and rocks.
 Each kind is grown from a form (see below), in three individuals. Any form can stand for any kind: *Plants grown from* in the panel

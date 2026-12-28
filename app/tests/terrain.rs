@@ -1,6 +1,7 @@
 //! What the specification promises of land.
 
 use lohko_app::{App, Fault, Files, Package, Value};
+use lohko_terrain::drawn::{Cause, Map};
 
 use crate::helpers::{folder, root};
 
@@ -710,5 +711,61 @@ export on_open = |me, msg|
         (0..60).for_each(|_| _ = app.step());
         let crates = app.blocks(root(&app)).get("crate").copied();
         assert_eq!(crates.unwrap_or(0), left, "{what} {:?}", app.take_log());
+    }
+}
+
+/// A map of a plain at 300 m, 4 km wide, with the usual place of land in the middle.
+pub fn plain() -> Vec<u8> {
+    let low = lohko_terrain::landscape::START.map(|v| (v as i32 / 512 - 4) * 512);
+    let cause = Cause {
+        height: 300.0,
+        temperature: 0.5,
+        moisture: 0.5,
+        ..Cause::default()
+    };
+    let map = Map::new(low, 128, vec![cause; 128 * 128], 1, 0.0);
+    map.expect("it is a map").write()
+}
+
+fn with_map(bytes: Vec<u8>, name: &str) -> Result<App, Vec<Fault>> {
+    let mut files = Files::from_folder(&folder("quarry")).unwrap();
+    let node = files.texts.get_mut("nodes/app.toml").unwrap();
+    *node = node.replace("seed = 6", &format!("seed = 6\n{name}"));
+    let files = files.with_bytes([("data/plain.land".to_owned(), bytes)])?;
+    App::start(Package::load(files, vec![])?, 1)
+}
+
+#[test]
+fn land_follows_a_map_among_the_files() {
+    let app = with_map(plain(), "map = 'plain'").unwrap_or_else(|f| panic!("{f:?}"));
+    let solid = |y: f64| app.material(root(&app), [0.25, y, 0.25]).is_some();
+    assert!(solid(270.0) && !solid(330.0));
+    // Without its name the land is the seed's.
+    let app = with_map(plain(), "").unwrap_or_else(|f| panic!("{f:?}"));
+    assert!(app.material(root(&app), [0.25, 270.0, 0.25]).is_none());
+}
+
+#[test]
+fn what_is_wrong_with_a_map_is_told() {
+    let said = |bytes, name: &str| {
+        let faults = with_map(bytes, name).err().expect("it is wrong");
+        faults.iter().map(Fault::to_string).collect::<String>()
+    };
+    let cut = plain()[..5000].to_vec();
+    for (bytes, name, part) in [
+        (plain(), "map = 'hills'", "there is no data/hills.land"),
+        (
+            cut,
+            "map = 'plain'",
+            "data/plain.land: is not a map of land",
+        ),
+        (
+            plain(),
+            "map = 'plain'\noverhangs = 1",
+            "`terrain.overhangs`",
+        ),
+    ] {
+        let said = said(bytes, name);
+        assert!(said.contains(part), "{said}");
     }
 }
