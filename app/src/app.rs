@@ -191,6 +191,28 @@ impl App {
         Ok(app)
     }
 
+    /// The land of the first node that has some, from above, as a picture (PNG) of `side` pixels to
+    /// each side. `middle` is in metres from that node, and `wide` the metres along a side.
+    pub fn chart(&self, middle: [f64; 2], wide: f64, side: usize) -> Result<Vec<u8>, String> {
+        let world = self.world.borrow();
+        let mut next: Vec<Id> = world.tree.root().into_iter().collect();
+        let mut found = None;
+        while let (None, Some(id)) = (&found, next.pop()) {
+            found = world.land(id, |lay, _| lay.chart(middle, wide, side));
+            next.extend(world.tree.down(id).iter().rev());
+        }
+        let pixels = found.ok_or("the app has no land")?;
+        let mut file = Vec::new();
+        let mut encoder = png::Encoder::new(&mut file, side as u32, side as u32);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_compression(png::Compression::High);
+        let written = encoder
+            .write_header()
+            .and_then(|mut w| w.write_image_data(&pixels));
+        written.map_err(|e| e.to_string())?;
+        Ok(file)
+    }
+
     /// Becomes another one of the same app, for tests. Who holds nodes of this one finds those of
     /// the other.
     pub(crate) fn become_of(&mut self, new: Self) {

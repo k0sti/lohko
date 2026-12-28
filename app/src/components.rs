@@ -405,6 +405,8 @@ static KNOWN: &[Property] = &[
     property("box.columns", Holds::Number(1.0, 100.0), || Some(3.into())),
     plain("box.pad", Holds::Number(0.0, 1000.0)),
     plain("box.at", Holds::One(&PLACES)),
+    // In a stack: where its middle is, as shares of the width and height, for a mark on a map.
+    plain("box.middle", Holds::Two),
     // 0 is what it needs, and up to 1 a share of the room that there is.
     plain("box.size", Holds::Two),
     // As #rrggbb, or the name of one in the style.
@@ -523,6 +525,11 @@ pub(crate) fn words_of(name: &str) -> Option<&'static [&'static str]> {
 /// Can text be put there by the engine?
 pub(crate) fn holds_text(name: &str) -> bool {
     matches!(owner(name), Ok(Owner::Engine(p)) if matches!(p.holds, Holds::Text))
+}
+
+/// Can two numbers be put there by the engine, as the place of a mark?
+pub(crate) fn holds_two(name: &str) -> bool {
+    matches!(owner(name), Ok(Owner::Engine(p)) if matches!(p.holds, Holds::Two))
 }
 
 /// Whose a property is. `name` is short for `node.name`.

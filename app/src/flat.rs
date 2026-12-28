@@ -729,6 +729,7 @@ impl<'f> Layout<'_, 'f> {
             Form::Stack | Form::Grid(_) => {}
         }
         let mut at = inner.min;
+        let mut chart = None;
         for (leaf, size) in leaves {
             let mut rect = match own.form {
                 Form::Column => Rect::from_min_size(at, size),
@@ -738,7 +739,11 @@ impl<'f> Layout<'_, 'f> {
                 Form::Stack | Form::Grid(_) => place(inner, size, "middle"),
             };
             // What has a size of its own is filled.
-            let alone = count == 1 && own.size.is_some();
+            // So is a map: a picture in a stack with marks on it, which keep to the picture.
+            let marked = own.form == Form::Stack
+                && matches!(leaf, Leaf::Picture(..))
+                && (own.down.iter()).any(|d| self.world.tree.get(*d, "box.middle").is_some());
+            let alone = (count == 1 || marked) && own.size.is_some();
             if !matches!(leaf, Leaf::Text(_)) && alone {
                 rect = match leaf {
                     Leaf::Picture(..) => {
@@ -754,6 +759,9 @@ impl<'f> Layout<'_, 'f> {
                 Form::Column => at.y += rect.height() + own.gap,
                 Form::Row => at.x += rect.width() + own.gap,
                 Form::Stack | Form::Grid(_) => {}
+            }
+            if marked {
+                chart = Some(rect);
             }
             self.leaf(id, leaf, rect, clip, back);
         }
@@ -792,9 +800,15 @@ impl<'f> Layout<'_, 'f> {
                         let by = cell + Vec2::splat(own.gap);
                         Rect::from_min_size(inner.min + at * by, cell)
                     });
-                    match to {
-                        Some(to) => place(room, size, &to),
-                        None => {
+                    let middle = tree.get(*down, "box.middle").and_then(components::two);
+                    match (middle, to) {
+                        (Some(at), _) => {
+                            let room = chart.unwrap_or(room);
+                            let part = Vec2::from(at.map(|n| n.min(1.0) as f32));
+                            Rect::from_center_size(room.min + part * room.size(), size)
+                        }
+                        (None, Some(to)) => place(room, size, &to),
+                        (None, None) => {
                             let wide = if w > 0.0 { size.x } else { room.width() };
                             let high = if h > 0.0 { size.y } else { room.height() };
                             Rect::from_min_size(room.min, Vec2::new(wide, high))

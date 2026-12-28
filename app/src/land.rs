@@ -12,7 +12,7 @@ use lohko_terrain::{
     materials as natural,
     params::{Info, Param, Params, TABLE},
     plants::models::Forms,
-    terrain::{CHUNK_CELLS, METRE, SEA, SEA_METRES, WORLD_METRES},
+    terrain::{CHUNK_CELLS, Column, METRE, SEA, SEA_METRES, WORLD_METRES, metres},
     world::Land,
 };
 use rapier3d::prelude::{FeatureId, Ray, SharedShape};
@@ -226,6 +226,40 @@ impl Lay {
             news: Vec::new(),
             fresh: true,
         }
+    }
+
+    /// The land from above, north (-z) up, as `side` rows of as many pixels of red, green and blue.
+    /// `middle` is in metres from the node, and `wide` the metres along a side. Trees and what
+    /// people have built aren't on it.
+    pub fn chart(&self, middle: [f64; 2], wide: f64, side: usize) -> Vec<u8> {
+        let cell = |lod: u8| metres(lod) / f64::from(CHUNK_CELLS);
+        let pixel = wide / side as f64;
+        let finest = self.land.finest();
+        let lod = (0..finest).find(|l| cell(*l) <= pixel).unwrap_or(finest);
+        let origin = self.origin();
+        let most = WORLD_METRES / cell(lod) - 1.0;
+        let along = |axis: usize, n: usize| {
+            let from = [origin.x, origin.z][axis] + middle[axis] - wide / 2.0;
+            let at = ((from + (n as f64 + 0.5) * pixel) / cell(lod)).clamp(0.0, most) as u32;
+            (at / CHUNK_CELLS, (at % CHUNK_CELLS) as i32)
+        };
+        let mut pixels = Vec::with_capacity(side * side * 3);
+        let mut columns: HashMap<[u32; 2], Column> = HashMap::new();
+        for row in 0..side {
+            let (z, j) = along(1, row);
+            columns.retain(|at, _| at[1] == z);
+            for (x, i) in (0..side).map(|n| along(0, n)) {
+                let column = columns
+                    .entry([x, z])
+                    .or_insert_with(|| Column::new(&self.land.terrain, lod, x, z));
+                // The sun is in the north-west, as on maps.
+                let climb = column.surface(i + 1, j + 1) - column.surface(i, j);
+                let light = 1.0 + (climb as f32 / column.step as f32 * -0.5).clamp(-0.4, 0.3);
+                let (_, colour) = column.ground(i, j);
+                pixels.extend(colour.map(|c| (f32::from(c) * light).min(255.0) as u8));
+            }
+        }
+        pixels
     }
 
     /// Is it another one than when this was last asked?
