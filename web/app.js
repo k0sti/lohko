@@ -441,7 +441,7 @@ async function opened() {
 }
 
 // The way to the host of a shared app. It is made anew whenever it breaks.
-const SILENCE = 15000;
+const SILENCE = 15000, LAST = 3;       // what the last part of a large message begins with: PARTS in together.rs
 let line, watch = 0;
 /** Why this page can't go to such an address, if it can't. Browsers let a safe page only to safe
     ones, and a page from a server with rooms only goes to those. */
@@ -478,9 +478,30 @@ function call() {
   socket.binaryType = "arraybuffer";
   const heard = () => { clearTimeout(watch); watch = setTimeout(() => socket.close(), SILENCE); };
   socket.onopen = () => { if (line === own) { heard(); app.connected(); talk(); } };
-  socket.onmessage = async ({ data }) => {
+  // Making the world of what has come keeps the page busy for a while, so that it says so first.
+  let later;
+  socket.onmessage = ({ data }) => {
     if (line !== own || app !== session) return socket.close();
     heard();
+    if (later) return void later.push(data);
+    if (app.ready() || new Uint8Array(data, 0, 1)[0] !== LAST) return void takes_in(data);
+    later = [data];
+    coming(true);
+    // A page that nobody sees draws nothing.
+    Promise.race([new Promise((done) => requestAnimationFrame(() => setTimeout(done))), new Promise((done) => setTimeout(done, 100))]).then(() => {
+      const all = later;
+      later = undefined;
+      for (const data of all) if (line === own && app === session) takes_in(data);
+    });
+  };
+  /** How much of the world has come, for this page and for one around the engine. */
+  function coming(making = false) {
+    const [got, total] = app.coming();
+    if (!total) return;
+    $("line").textContent = making ? "Making the world…" : `The world is coming: ${(got / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB`;
+    dispatchEvent(new CustomEvent("lohko-coming", { detail: { got, total, making } }));
+  }
+  async function takes_in(data) {
     gauge.packet(performance.now());
     const was = app.ready();
     try {
@@ -493,6 +514,7 @@ function call() {
       if (!globalThis.lohkoRoom?.refused(error.message)) faults(error.message);
       return;
     }
+    if (!app.ready()) coming();
     if (!was && app.ready()) {
       $("line").textContent = visit ? "" : "You are in the world of someone else.";
       if (!own.opened) { own.opened = true; if (beside(own)) words.enter(() => beside(own), own.code, own.name); await opened(); }
@@ -504,7 +526,7 @@ function call() {
     }
     talk();
     wake();
-  };
+  }
   socket.onclose = () => {
     if (line !== own) return;
     clearTimeout(watch);

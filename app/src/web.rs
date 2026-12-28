@@ -154,6 +154,12 @@ impl WebApp {
         all.iter().map(|b| Uint8Array::from(&b[..])).collect()
     }
 
+    /// How much of the host's world has come, and how much there is, in bytes. See `Guest::coming`.
+    pub fn coming(&mut self) -> Vec<f64> {
+        let (got, all) = self.0.as_guest().map_or((0, 0), |g| g.coming());
+        vec![got as f64, all as f64]
+    }
+
     /// Is the app here?
     pub fn ready(&self) -> bool {
         self.0.app().is_some()

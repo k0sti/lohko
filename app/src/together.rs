@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// Of what the two say to each other.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -115,6 +115,8 @@ enum ToGuest {
         address: String,
         token: String,
     },
+    /// So many bytes come now, until all is there: the files, if the guest needs them, and the world.
+    Coming(u64),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -781,13 +783,14 @@ impl Host {
             self.refuse(link, why);
             return Err(why.into());
         }
-        if has != Some(self.digest) {
-            self.out.push((link, self.files.clone()));
-        }
         let own = self.links.get_mut(&link).expect("it was seen");
         own.seats = Some(seats);
-        let whole = whole(&app.world(), own, self.private);
-        self.out.push((link, pack(&ToGuest::Whole(whole))));
+        let whole = pack(&ToGuest::Whole(whole(&app.world(), own, self.private)));
+        let files = (has != Some(self.digest)).then(|| self.files.clone());
+        let all: Vec<_> = files.into_iter().chain([whole]).collect();
+        let bytes = all.iter().map(|m| m.len() as u64).sum();
+        self.out.push((link, pack(&ToGuest::Coming(bytes))));
+        self.out.extend(all.into_iter().map(|m| (link, m)));
         Ok(())
     }
 
@@ -1202,6 +1205,8 @@ pub struct Guest {
     out: Vec<Arc<[u8]>>,
     /// Of a large message that is still coming.
     parts: Vec<u8>,
+    /// Bytes of the files and the world that have come, and how many there are.
+    coming: (u64, u64),
     /// Steps since the last packet.
     since: f64,
     news: bool,
@@ -1232,6 +1237,7 @@ impl Guest {
             feels: Vec::new(),
             out: Vec::new(),
             parts: Vec::new(),
+            coming: (0, 0),
             since: 0.0,
             news: false,
             errands: Vec::new(),
@@ -1262,6 +1268,7 @@ impl Guest {
         self.ready = false;
         self.out.clear();
         self.parts.clear();
+        self.coming = (0, 0);
         self.feels.clear();
         self.ahead.reset();
         self.say(&ToHost::Hello {
@@ -1281,6 +1288,9 @@ impl Guest {
     /// What the host says. After an error, there is no point in trying again.
     pub fn hear(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.bytes += bytes.len() as u64;
+        // What each part begins with isn't counted by the host.
+        let mark = usize::from(bytes.first().is_some_and(|how| PARTS.contains(how)));
+        self.coming.0 = (self.coming.0 + (bytes.len() - mark) as u64).min(self.coming.1);
         let whole;
         let bytes = match bytes.split_first() {
             Some((how, part)) if PARTS.contains(how) => {
@@ -1340,6 +1350,7 @@ impl Guest {
                 (self.news, self.since) = (true, 0.0);
             }
             ToGuest::Answer(number) => self.heard = number,
+            ToGuest::Coming(bytes) => self.coming = (0, bytes),
             ToGuest::Listen(number, person) => {
                 // Only who is here decides about the microphone here.
                 let allowed = self.app.as_ref().is_some_and(|a| a.allows("speech"));
@@ -1357,6 +1368,12 @@ impl Guest {
             }
         }
         Ok(())
+    }
+
+    /// Bytes of the files and the world that have come, and how many there are. Both are 0 until the
+    /// host has said it.
+    pub fn coming(&self) -> (u64, u64) {
+        self.coming
     }
 
     /// The app as the host has it, once it is there.
