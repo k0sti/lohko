@@ -228,7 +228,11 @@ world goes on running here and others come in through that server, after its own
 shares its link. [How to check and run it](web/rooms-check.md).
 
 People in a room have a chat over the game, whatever the game is (`web/chat.js`, and `web/chat.ts` on the
-server): F2 opens it and F4 is the microphone. Text goes through the server, which keeps the last 50
+server): F2 opens it and F4 is the microphone. A bar on top shows who is there: the face of their avatar,
+which the page around gives as `globalThis.lohkoFace`, an emoji for what they do, and whether their microphone
+is on. F1 opens the list, where one chooses that emoji and, if the page has `globalThis.lohkoGoes`, goes to
+someone. Who does nothing for three minutes is away. Visitors of a world for everyone are in the list without
+a picture, and neither write nor hear. Text goes through the server, which keeps the last 50
 messages in memory for who comes later. Voices and pictures of cameras go from browser to browser (WebRTC),
 only between those who have joined the call, and nothing is sent before a person presses for it. With `stun`
 in the configuration they find each other also from different networks. There is no relay, so some networks

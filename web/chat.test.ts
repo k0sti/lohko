@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { Chat, soniox, type Hearing } from "./chat";
 import { speech } from "./chat.js";
 
-function person(chat: Chat, name: string) {
+function person(chat: Chat, name: string, how = {}) {
   const got: any[] = [], own = { got, closed: "", all: (key: string) => got.filter(g => key in g).map(g => g[key]) };
-  const within = chat.enter({ send: text => got.push(JSON.parse(text)), close: why => { own.closed = why; } }, name);
+  const within = chat.enter({ send: text => got.push(JSON.parse(text)), close: why => { own.closed = why; } }, name, how);
   return { ...within!, own, tell: (what: object) => within!.hear(JSON.stringify(what)) };
 }
 const sound = (seconds: number) => new Uint8Array(seconds * 32_000);
@@ -38,7 +38,7 @@ test("browsers learn of each other only when both are in the call", () => {
   a.tell({ state: { call: true, voice: true } });
   a.tell({ to: 2, signal: "early" });
   b.tell({ state: { voice: true } });
-  expect(a.own.all("person").at(-1)).toEqual({ id: 2, name: "B", call: false, voice: false, video: false });
+  expect(a.own.all("person").at(-1)).toMatchObject({ id: 2, name: "B", call: false, voice: false, video: false });
   b.tell({ state: { call: true } });
   a.tell({ to: 2, signal: "now" });
   expect(b.own.all("signal")).toEqual(["now"]);
@@ -130,4 +130,32 @@ test("only speech is sent, at the rate of the server", () => {
     run(0.03, 90);
     expect(run(0.03, 5)).toEqual([]);
   }
+});
+
+test("everyone sees who is there, what they look like and what they do", () => {
+  const face = "data:image/webp;base64,AAAA", chat = new Chat({ most: 9 }), a = person(chat, "A", { face }), b = person(chat, "B");
+  expect(b.own.got[0].people).toEqual([{ id: 1, name: "A", quiet: false, face, call: false, voice: false, video: false, status: "", away: false, player: 0 }]);
+  const does = (state: object) => { a.tell({ state }); const { status, away, player } = b.own.all("person").at(-1); return [status, away, player]; };
+  expect(does({ status: "🤔", away: true, player: 3 })).toEqual(["🤔", true, 3]);
+  expect(does({ status: "👩‍🚀" })).toEqual(["👩‍🚀", false, 0]);
+  for (const status of ["hi", "🤔🤔", "7", "<b>", 5]) expect(does({ status, away: 1, player: -1 })).toEqual(["", false, 0]);
+  expect(b.own.all("person").at(-1)).not.toHaveProperty("face");
+  for (const wrong of ["https://a.test/a.png", "data:image/svg+xml;base64,AAAA", `data:image/png;base64,${"A".repeat(12_000)}`, "data:image/png;base64,A\" onerror=", 7])
+    person(chat, "C", { face: wrong }).leave();
+  expect(b.own.all("person").filter((p: any) => p.name === "C").map((p: any) => p.face)).toEqual(["", "", "", "", ""]);
+});
+
+test("visitors are seen, and neither write nor hear", () => {
+  const chat = new Chat({ most: 4, hear: () => ({ sound() { throw new Error("heard"); }, end() {} }) }), a = person(chat, "A");
+  a.tell({ say: "before" });
+  const v = person(chat, "V", { quiet: true, face: "data:image/png;base64,AAAA" });
+  expect(v.own.got[0]).toMatchObject({ quiet: true, hears: false, past: [], people: [{ name: "A" }] });
+  expect(a.own.all("person").at(-1)).toMatchObject({ name: "V", quiet: true, face: "" });
+  a.tell({ say: "hello" });
+  v.tell({ say: "me too" });
+  v.tell({ state: { call: true, voice: true, status: "👋" } });
+  v.hear(sound(0.4));
+  expect(v.own.all("said")).toEqual([]);
+  expect(a.own.all("said").map((s: any) => s.text)).toEqual(["before", "hello"]);
+  expect(a.own.all("person").at(-1)).toMatchObject({ call: false, voice: false, status: "👋" });
 });

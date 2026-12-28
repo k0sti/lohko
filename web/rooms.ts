@@ -14,7 +14,7 @@
 // With "world":{"game":"plaza","places":16,"save":"/private/world.json"} one world is always open,
 // for everybody and without a link: /world tells of it, and / leads to the page of its game. It goes
 // on from its save after a restart, under the same address. Its app hears who is not signed in, as
-// `visitor`, and may let them do less. Only those who are signed in have a chat there.
+// `visitor`, and may let them do less. Only those who are signed in write and talk there; the others are seen.
 // People of a room have a chat (chat.ts). Voices and pictures go from browser to browser, for which
 // `stun` tells them their addresses. With `hear`, Soniox writes down what they say: `keyFile` has the
 // key, of a project in the EU unless there is another `address`, and `languages` are those that are
@@ -900,7 +900,6 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           talker.talks.talkers++;
           talkers.add(talker);
           talker.socket = socket as ServerWebSocket<Talker>;
-          if (talker.talks.standing && !talker.session) return socket.close(4001, "Sign in to chat");
           talker.late = setTimeout(() => socket.close(1008, "Not understood"), 10_000);
           return;
         }
@@ -975,7 +974,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           talker.within = talker.talks.chat.enter({
             // One that can't keep up loses its connection, and comes back.
             send: text => { if (socket.sendText(text) === 0) socket.close(); }, close: why => socket.close(1001, why),
-          }, first.hello);
+          // In the world for everyone, visitors are only seen there.
+          }, first.hello, { quiet: !!talker.talks.standing && !talker.session, face: first.face });
           if (!talker.within) socket.close(1013, "Full");
           return;
         }

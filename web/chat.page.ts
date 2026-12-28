@@ -58,7 +58,7 @@ async function come(link: string, name: string) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 900, height: 600 } });
   context.setDefaultTimeout(20_000);
   const page = await context.newPage();
-  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("pageerror", (e) => { errors.push(e.message); console.log(e.stack); });
   page.on("console", (m) => { if (/Content Security Policy|A call:/.test(m.text())) errors.push(m.text()); });
   // How many ways to others there are, and what comes by them.
   await page.addInitScript(() => {
@@ -100,6 +100,17 @@ try {
   check(await aino.getByLabel("Message").isHidden() && await aino.evaluate(() => document.activeElement?.id === "picture"), "Escape closes it, and the keys are for the game again");
   check(await aino.evaluate(() => (window as any).ways.length) === 0, "nothing goes to the other browser before a call");
 
+  await aino.keyboard.press("F1");
+  await aino.locator("#live .row", { hasText: "Eero" }).getByText("Playing").waitFor();
+  await aino.locator("#live").getByRole("button", { name: "Puzzled" }).click();
+  await eero.locator("#live .bar [title='Aino, Puzzled']").waitFor();
+  await aino.getByLabel("Any emoji").fill("🦊");
+  await eero.locator("#live .bar [title='Aino, 🦊']").waitFor();
+  await shot(aino, "people");
+  check(await aino.locator("#live").getByRole("button", { name: "Go to" }).count() === 0, "each sees who is there and what they do");
+  await aino.keyboard.press("F1");
+  check(await aino.locator("#live .list").isHidden() && await aino.evaluate(() => document.activeElement?.id === "picture"), "and the list closes by its key");
+
   await aino.keyboard.press("F4");
   await chat(eero).getByText("Aino is in the call").waitFor();
   await chat(aino).getByText("What you say is written here by").waitFor();
@@ -123,7 +134,7 @@ try {
   await shot(aino, "call");
   await shot(eero, "open");
   await aino.keyboard.press("F4");
-  await chat(aino).getByText("Microphone off").waitFor();
+  await aino.getByRole("button", { name: "Microphone off F4" }).waitFor();
   // What was on its way still comes.
   await eero.waitForTimeout(500);
   const energy = await eero.evaluate(() => (window as any).comes("audio"));

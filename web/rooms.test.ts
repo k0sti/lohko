@@ -791,17 +791,21 @@ test("one world is always open, to everybody, and knows who is signed in", async
   // It takes nothing from the rooms, and nobody can close it.
   expect(await (await get("/places")).json()).toMatchObject({ all: 12, free: 12 });
   expect((await fetch(`${base}/rooms/${id}/stop`, { method: "POST", body: "{}", headers: { origin, cookie: "owner", "content-type": "application/json" } })).status).toBe(403);
+  let first: any;
   const come = (path: string, cookie?: string) => new Promise<string | number>((done) => {
     const socket = new WebSocket(way + path, { headers: { origin, ...cookie && { cookie } } } as any);
     socket.onopen = () => socket.send(path === "/chat" ? JSON.stringify({ hello: "Ann", code: "everyone-may-come-in" }) : Uint8Array.of(1));
-    socket.onmessage = () => done("in");
+    socket.onmessage = ({ data }) => { if (typeof data === "string") first = JSON.parse(data); done("in"); };
     socket.onclose = ({ code }) => done(code);
   });
   expect(await come("/socket")).toBe("in");
   expect(await come("/socket", "ann")).toBe("in");
   expect(asked).toEqual(["/visitor", "/"]);
-  expect(await come("/chat")).toBe(4001);
+  // Visitors are seen there, and have no part in what is said.
+  expect(await come("/chat")).toBe("in");
+  expect(first.quiet).toBe(true);
   expect(await come("/chat", "ann")).toBe("in");
+  expect(first.quiet).toBe(false);
   // After a fault it opens again under the same address, and meanwhile nobody is told that it is gone.
   opened[0].gone.resolve();
   await Bun.sleep(20);
