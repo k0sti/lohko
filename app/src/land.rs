@@ -469,6 +469,7 @@ pub(crate) fn towns(value: &Value) -> Option<Vec<City>> {
             && (1..=2000).contains(&level)
             && seed >= 0;
         fits.then_some(City {
+            drawn: None,
             middle: [x, z],
             level,
             radius,
