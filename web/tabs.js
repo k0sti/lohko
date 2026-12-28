@@ -28,11 +28,15 @@ export function group_of(layout, id) {
   for (const side of SIDES) for (const group of layout[side].groups) if (group.tabs.includes(id)) return { side, group };
 }
 
-/** Puts a new panel to the others of its side, unless it had a place already. */
-export function place(layout, id, side) {
+/** Puts a new panel to the others of its side, unless it had a place already. If `next` is there, it
+    comes before that, and is open instead of it. */
+export function place(layout, id, side, next) {
   if (group_of(layout, id)) return;
-  const { groups } = layout[side];
-  if (groups.length) groups[0].tabs.push(id);
+  const { groups } = layout[side], other = groups.find((g) => g.tabs.includes(next));
+  if (other) {
+    other.tabs.splice(other.tabs.indexOf(next), 0, id);
+    if (other.now === next) other.now = id;
+  } else if (groups.length) groups[0].tabs.push(id);
   else groups.push({ tabs: [id], now: id, part: 1 });
 }
 
@@ -70,6 +74,7 @@ const STYLE = `
 #tabs .wider, #tabs .higher { position: absolute; pointer-events: auto; touch-action: none; }
 #tabs .wider { top: 0; bottom: 0; width: 10px; cursor: ew-resize; } #tabs .left .wider { right: -10px; } #tabs .right .wider { left: -10px; }
 #tabs .higher { position: relative; flex: none; height: 8px; margin: -8px 0; cursor: ns-resize; }
+body:has(> #tabs:not([hidden])) > #chat { display: none; }
 #tabs .mark { position: fixed; z-index: 1; border-radius: 10px; background: #a4d64a55; box-shadow: inset 0 0 0 2px #a4d64a; }
 `;
 
@@ -344,11 +349,11 @@ export function tabs({ free, back, moved, turned }) {
     get shown() { return shown; },
     is_on, show, turn,
     /** An element of the page as a panel. `changed(open)` hears when it can be seen or no longer.
-        `side` is where it is until someone drags it. */
+        `side` is where it is until someone drags it, and `next` the panel that it is before. */
     add(panel) {
       if (all.has(panel.id)) return;
       all.set(panel.id, panel);
-      place(layout, panel.id, panel.side ?? "right");
+      place(layout, panel.id, panel.side ?? "right", panel.next);
       if (shown) draw();
     },
     remove(id) {

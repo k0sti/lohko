@@ -559,8 +559,9 @@ function lists() {
 }
 addEventListener("keydown", (e) => {
   if (!app || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
-  // In an app without panels it goes from one thing to the next, as everywhere.
-  if (e.code === "Tab" && (panels.has_app || locked() || panels.shown)) {
+  // In an app without panels it goes from one thing to the next, as everywhere, and an app can have
+  // a use of its own for it.
+  if (e.code === "Tab" && (panels.shown || ((panels.has_app || locked()) && !app.is_button("Tab") && !actions.some((a) => a.keys.includes("Tab"))))) {
     if (e.shiftKey && panels.shown && e.target !== $("picture") && e.target !== writing) return;
     e.preventDefault();
     e.stopPropagation();

@@ -16,6 +16,12 @@ test("new panels join the others of their side, and one that had a place keeps i
   expect(seen(layout)).toEqual([["[menu] bag map"], ["[chat]"]]);
 });
 
+test("a panel can be before another one, and is open instead of it", () => {
+  const layout = fresh();
+  for (const id of ["speed", "people", "chat"]) place(layout, id, "right", id === "speed" ? undefined : "speed");
+  expect(seen(layout)).toEqual([[], ["[people] chat speed"]]);
+});
+
 test("a tab goes above, below, into another group and to the other side", () => {
   const layout: any = three(), left = () => layout.left.groups;
   move(layout, "map", { side: "left", group: left()[0], how: "below" });
