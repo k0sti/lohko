@@ -994,13 +994,17 @@ impl Terrain {
         let continent = self.sum_with(&CONTINENTS, step, |wave, amp, seed| {
             blend.strength(wave) * (amp * noise(wx / wave, wz / wave, seed))
         });
-        let base = profile(continent + 0.12 + set[Param::Land]);
+        let natural = profile(continent + 0.12 + set[Param::Land]);
         let base = drawn
             .as_ref()
-            .map_or(base, |d| mix(base, d.height, d.share));
+            .map_or(natural, |d| mix(natural, d.height, d.share));
         // Swamps are only on low land.
         let low = boggy * (1.0 - ramp(base, 12.0, 60.0)) * ramp(base, -10.0, 0.0);
         let low = hear(low, |c| c.swamp);
+        // Where a map says only a part, nature's own hills are as high as without it. The edges of maps
+        // that say all have it otherwise, and stay as they are for the worlds that stand on them.
+        let parts = self.map.as_ref().is_some_and(|m| m.says_parts());
+        let base = if parts { natural } else { base };
         let shares = shares(red, low);
         let blend = if low > 0.0 {
             self.blend(&shares)

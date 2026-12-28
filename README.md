@@ -478,6 +478,9 @@ high, warm and wet a place is, and if it has water, sand, red rock, swamp or a v
 border the map goes on as it is there, and goes over into the land of the seed within a kilometre, or
 as many metres as `with_edge` says. The land's own cities keep off it. Without a map nothing changes.
 
+`with_shares` says for each cell how much the map says there. At 0 the land is just as the seed has it,
+its cities too, and between 0 and 1 it is some of both.
+
 A map can have towns (`drawn::Town`): a middle, a radius, and how much is built and how high in each cell of
 a grid. Lohko's rule for cities builds them on the learned land. It can also have rivers
 (`drawn::River`): a line and half of the width. All water lies at the height of the sea, so a river in
