@@ -73,6 +73,7 @@ try {
     says(false), all.show(true), says(true), says(false), now();
     return seen;
   }), [[true, "true"], [false, "true false"], [false, "true false"], [false, "true false"], [true, "true false"], [false, "true false false"], [true, "true false false true"]], "a tab stays as it was put until the app has answered");
+  await bare.reload();
   // In the game what is open stays, but no row of tabs without an open one, and not the menu.
   same(await bare.evaluate(async () => {
     localStorage.clear();
@@ -92,6 +93,34 @@ try {
     seen.push(all.of_key("menu"));
     return seen;
   }), [[true, false, "Menu People", "1 true"], [true, true, "People", "1 false, plays true, back true"], [true, false, "Menu People", "1 true, plays false"], [false, false, "", "1 false, plays true, back true, plays false, back false"], [true, false, "People", ""], "app:Menu"], "panels that are open stay in the game");
+  await bare.reload();
+  // One that is beside the game leaves the mouse alone, and comes back when others close.
+  same(await bare.evaluate(async () => {
+    localStorage.clear();
+    const { tabs } = await import(location.href), said: string[] = [];
+    const all = tabs({ free: () => (said.push("free"), true), back: () => said.push("back"), moved() {}, turned: (node: number, open: boolean) => said.push(`${node} ${open}`), plays: (yes: boolean) => said.push(`plays ${yes}`) });
+    const shown = { 1: false, 2: false, 3: false } as Record<number, boolean>;
+    const says = (more: Record<number, boolean>) => { Object.assign(shown, more); all.app([{ node: 1, title: "Map" }, { node: 2, title: "Plans", mouse: "held", side: "right", high: 200 }, { node: 3, title: "Decorate", mouse: "free" }].map((p) => ({ ...p, shown: shown[p.node] }))); };
+    const seen: unknown[] = [];
+    const now = () => seen.push([all.shown, all.playing, all.points, all.mere, ["Map", "Plans", "Decorate"].filter((t) => all.is_on(`app:${t}`)).join(" "), said.splice(0).join(", ")]);
+    says({}), says({ 2: true }), now();
+    all.turn("app:Map", true), says({ 1: true }), now();
+    all.turn("app:Map", false), says({ 1: false }), now();
+    says({ 3: true }), now();
+    all.use(true), all.show(false), says({ 3: false }), now();
+    all.use(true), now();                         // not into the world's own again
+    // What is taken away may ask for that again when it hears of it.
+    all.add({ id: "chat", title: "Chat", element: document.createElement("p"), changed(on: boolean) { if (!on) all.remove("chat"); } });
+    all.turn("chat", true), all.remove("chat");
+    return seen;
+  }), [
+    [true, true, false, true, "Plans", "plays true"],
+    [true, false, false, false, "Map Plans", "free, plays false, 1 true"],
+    [true, true, false, true, "Plans", "1 false, plays true, back"],
+    [true, true, true, true, "Plans Decorate", ""],
+    [true, true, false, true, "Plans", "free, plays false, 3 false, plays true, back"],
+    [true, false, false, true, "Plans", "free, plays false"],
+  ], "panels beside the game leave it the mouse");
   await bare.close();
 
   const kits = JSON.stringify([folder("kit")]);

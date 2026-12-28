@@ -4,6 +4,7 @@
 import { engine as bringing, waiting } from "./loading.js";
 import { chat } from "./chat.js";
 import { easing, meter, tuning } from "./meter.js";
+import { trip_bar, trips } from "./trip.js";
 import { tabs } from "./tabs.js";
 
 const $ = (id) => document.getElementById(id);
@@ -544,7 +545,8 @@ function call() {
 function beside({ address }) {
   return server ? address.replace(/\/socket$/, "/chat") : globalThis.lohkoChat;
 }
-let since = 0;
+// Since when they play beside panels, and whether the app had the mouse before those were used.
+let since = 0, mouse_was = false;
 /** All panels are in tabs, also those that the app draws. Tab shows them and frees the mouse, and
     gives the mouse back, with what is open still there. */
 const panels = tabs({
@@ -557,7 +559,7 @@ const panels = tabs({
   back(had) {
     $("picture").focus();
     // What the app says of the mouse can still be from before it knew.
-    if (had && holds) lock();
+    if (had && mouse_was && !panels.points) lock();
   },
   plays(yes) {
     since = performance.now();
@@ -602,9 +604,9 @@ addEventListener("keydown", (e) => {
     else if (panels.playing) panels.use(true);
     else {
       if (holds) panels.play(); else panels.show(false);
-      if (holds && !locked()) { freed = true; lock(); }
+      if (panels.playing && mouse_was && !panels.points && !locked()) { freed = true; lock(); }
     }
-  } else if (e.key === "Escape" && panels.shown && !panels.app_on && (e.target === $("picture") || e.target === document.body)) {
+  } else if (e.key === "Escape" && panels.shown && !panels.playing && !panels.app_on && (e.target === $("picture") || e.target === document.body)) {
     e.preventDefault();
     e.stopPropagation();
     panels.show(false);
@@ -654,6 +656,8 @@ export function stop() {
   lists();
   gauge.here(false);
   holds = false;
+  trip(0, [], undefined, 0);
+  trip_shown();
   docked = "[]";
   old?.free();
   mixer?.free();
@@ -932,7 +936,7 @@ function draw() {
   frame ||= requestAnimationFrame(paint);
 }
 // Where the graphics card is too slow for all pixels of a sharp screen, there are fewer of them.
-const eased = easing();
+const eased = easing(), trip = trips(), trip_shown = trip_bar();
 let painted = 0;
 function paint() {
   frame = 0;
@@ -955,6 +959,7 @@ function paint() {
     painted = now;
     const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
+    trip_shown(trip(now, picture.eye(look.yaw, look.pitch, look.far), app.waits(), picture.pending()));
     // The picture is only there until the browser shows it.
     if (photos.length) takes(canvas);
     const why = picture.trouble();
@@ -1005,7 +1010,9 @@ let freed = false, wanted = false, holds = false, turned = 0;
 function grab() {
   // While the panels are there, it is for them.
   // It takes a while until an app on a server knows that one plays again.
-  const now = panels.shown ? panels.playing && holds && (app.grabs() || performance.now() - since < 2000) : !!app?.grabs();
+  const wants = !!app?.grabs(), soon = panels.playing && performance.now() - since < 2000;
+  if (!panels.shown || (panels.playing && !soon)) mouse_was = wants;
+  const now = panels.shown ? panels.playing && !panels.points && (wants || (soon && mouse_was)) : wants;
   holds ||= now;
   if (locked() && !now) { freed = true; document.exitPointerLock(); }
   // It was held before, so the browser allows it without another click.
@@ -1020,7 +1027,7 @@ document.addEventListener("pointerlockchange", () => {
   letGo();
   if (freed) return;
   // The person did that. With panels beside the game, it is for them.
-  if (panels.playing) return panels.use();
+  if (panels.playing && !panels.mere) return panels.use();
   if (app?.grabs() && document.hasFocus()) { feel(keys, "Escape", 1); feel(keys, "Escape", 0); }
 });
 document.addEventListener("mousemove", (e) => {
@@ -1040,10 +1047,9 @@ $("picture").addEventListener("contextmenu", (e) => { if (actions.some((a) => a.
 $("picture").onpointerdown = (e) => {
   if (locked()) return;
   // A click beside the panels goes back to a game that holds the mouse.
-  if (e.pointerType === "mouse" && panels.shown && holds && !panels.docks().some(([, at]) => at && e.clientX >= at[0] && e.clientX < at[0] + at[2] && e.clientY >= at[1] && e.clientY < at[1] + at[3])) {
-    freed = true;
-    lock();
-    return panels.play();
+  if (e.pointerType === "mouse" && panels.shown && !panels.playing && holds && !panels.docks().some(([, at]) => at && e.clientX >= at[0] && e.clientX < at[0] + at[2] && e.clientY >= at[1] && e.clientY < at[1] + at[3])) {
+    panels.play();
+    if (mouse_was && !panels.points) { freed = true; return lock(); }
   }
   // This click only takes the mouse.
   if (e.pointerType === "mouse" && app?.grabs()) { freed = false; $("picture").focus(); return lock(); }

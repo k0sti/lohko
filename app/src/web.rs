@@ -234,6 +234,11 @@ impl WebApp {
         self.0.grabs()
     }
 
+    /// As `Session::waits`.
+    pub fn waits(&self) -> Option<String> {
+        self.0.waits()
+    }
+
     /// Does the first person use the 2D tree now?
     pub fn busy(&self) -> bool {
         self.0.busy()
@@ -613,6 +618,11 @@ impl WebPicture {
             let turn = (0..3).flat_map(|i| eye.turn.map(|row| row[i]));
             eye.at.into_iter().chain(turn).collect()
         })
+    }
+
+    /// As `Picture::pending`.
+    pub fn pending(&self) -> usize {
+        self.0.pending()
     }
 
     /// Which part of the detail of the land to draw from now on, up to 1.

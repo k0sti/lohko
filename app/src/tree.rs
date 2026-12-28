@@ -55,11 +55,12 @@ pub enum Change {
 }
 
 /// Properties that few nodes have, and that are looked for in each step.
-const LISTED: [&str; 9] = [
+const LISTED: [&str; 10] = [
     "body.kind",
     "input.mouse",
     "input.person",
     "input.split",
+    "input.waits",
     "list.of",
     "node.bind",
     "node.links",

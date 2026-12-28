@@ -739,6 +739,12 @@ impl Picture {
         ground.stream.stats.pending > 0 || plants.missing() > 0
     }
 
+    /// How many pieces of the land are still to be made for what was drawn last.
+    pub fn pending(&self) -> usize {
+        let land = self.land.as_ref();
+        land.map_or(0, |land| land.stream.stats.pending)
+    }
+
     /// The 2D tree over the picture, with `sharp` pixels in a point. Whether anything in it moves by
     /// itself.
     pub fn draw_over(

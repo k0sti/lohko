@@ -127,6 +127,8 @@ static KNOWN: &[Property] = &[
     property("input.mouse", Holds::One(&["free", "held"]), || {
         Some("free".into())
     }),
+    // What that person waits for, in words. A page shows it with a bar.
+    plain("input.waits", Holds::Text),
     // The keyboard of that person is two gamepads. Without a person at or above it, each one is.
     property("input.split", Holds::Flag, || Some(false.into())),
     property("model.name", Holds::Text, || None),
@@ -464,6 +466,11 @@ static KNOWN: &[Property] = &[
     plain("panel.key", Holds::Text),
     // Is it away while people play with their panels beside them?
     property("panel.leaves", Holds::Flag, || Some(false.into())),
+    // Who has the mouse while it is open: the panel, or the app has it `held` or `free`.
+    plain("panel.mouse", Holds::Text),
+    // The side that its tab is on at first, `left` or `right`, and how high it is at most.
+    plain("panel.side", Holds::Text),
+    plain("panel.high", Holds::Number(0.0, FAR)),
     // In a panel: only where no tab says the same, as its title and what closes it.
     property("panel.head", Holds::Flag, || Some(false.into())),
 ];

@@ -175,6 +175,12 @@ pub struct Panel {
     pub key: Option<String>,
     /// Is it away while people play with their panels beside them?
     pub leaves: bool,
+    /// Who has the mouse while it is open: itself, or the app has it `held` or `free`.
+    pub mouse: Option<String>,
+    /// Where its tab is at first.
+    pub side: Option<String>,
+    /// How many points it is high at most.
+    pub high: Option<f64>,
 }
 
 /// Those of the app, and after them the ones that every app has.
@@ -852,6 +858,15 @@ impl Screen {
                 .get(id, "panel.key")
                 .and_then(Value::text)
                 .map(Into::into),
+            mouse: tree
+                .get(id, "panel.mouse")
+                .and_then(Value::text)
+                .map(Into::into),
+            side: tree
+                .get(id, "panel.side")
+                .and_then(Value::text)
+                .map(Into::into),
+            high: tree.get(id, "panel.high").and_then(Value::number),
             leaves: tree.get(id, "panel.leaves") == Some(&Value::Flag(true)),
         });
         all.collect()

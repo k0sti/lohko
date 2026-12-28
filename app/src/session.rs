@@ -380,6 +380,17 @@ impl Session {
         self.halves.is_some() && half(key).is_some()
     }
 
+    /// What the first of the people here waits for, in words.
+    pub fn waits(&self) -> Option<String> {
+        let (app, person) = (self.app()?, self.first());
+        let world = app.world();
+        let tree = &world.tree;
+        let mut all = tree.with("input.waits").iter();
+        let own = all.find(|id| input::person(tree, **id) == Some(person))?;
+        let words = tree.get(*own, "input.waits")?.text()?;
+        (!words.is_empty()).then(|| words.to_owned())
+    }
+
     /// Should the mouse have no pointer, and tell only `feel` what it does? Not while the 2D tree is
     /// used.
     pub fn grabs(&self) -> bool {

@@ -80,6 +80,9 @@ bind."text.text" = "robot.note"
 | `panel.sends` | The message for when its tab is opened or closed, with `open`. The script then sets `node.shown`. |
 | `panel.key` | The action that opens and closes it. In a tab it is there at once, before the app has heard of it. |
 | `panel.leaves` | true for one that is away while people play with their panels beside them, as a menu |
+| `panel.mouse` | `held` or `free` for one that is beside the game: people go on playing when it opens. With `free` the mouse is for the world, as when they build with it. |
+| `panel.side` | `left` or `right`, where its tab is at first |
+| `panel.high` | How many points it is high at most, in a tab |
 | `panel.head` | true for what a tab says too, as a title and a button to close: left out in a tab |
 
 ## What scripts can call

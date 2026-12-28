@@ -8,6 +8,7 @@ const RATE = 16000, FADES = 9000, LINES = 100, KEPT = "lohko:chat";
 const AWAY = 3 * 60_000, PLAYS = "🎮", SLEEPS = "💤", FACES = 6;
 const DOES = [["", PLAYS, "Playing"], [SLEEPS, SLEEPS, "Away"], ["🤔", "🤔", "Puzzled"], ["🔨", "🔨", "Building"], ["👋", "👋", "Hello"], ["🎉", "🎉", "Hooray"], ["❤️", "❤️", "Love"], ["🆘", "🆘", "Needs help"]];
 const SIGNS = {
+  chat: '<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
   voice: '<path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/>',
   video: '<path d="M3 7h12v10H3zM15 11l6-4v10l-6-4z"/>',
   people: '<path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6M18 14a6.5 6.5 0 0 1 3.5 6"/>',
@@ -15,7 +16,7 @@ const SIGNS = {
 const sign = (name, off) => `<svg viewBox="0 0 24 24" aria-hidden="true">${SIGNS[name]}${off ? '<path d="M4 4l16 16"/>' : ""}</svg>`;
 const LANGUAGES = [["auto", "Any language"], ["en", "English"], ["fi", "Suomi"], ["sv", "Svenska"], ["de", "Deutsch"], ["fr", "Français"], ["es", "Español"], ["et", "Eesti"]];
 const STYLE = `
-#chat { position: fixed; left: 12px; bottom: 12px; z-index: 40; width: min(340px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 6px; pointer-events: none; color: #eef2f8; font: 14px/1.4 system-ui, sans-serif; text-align: left; }
+#chat { position: fixed; left: calc(12px + var(--beside, 0px)); bottom: 12px; z-index: 40; width: min(340px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 6px; pointer-events: none; color: #eef2f8; font: 14px/1.4 system-ui, sans-serif; text-align: left; }
 #chat [hidden] { display: none !important; }
 #chat * { box-sizing: border-box; }
 #chat :is(button, input, select) { all: unset; box-sizing: border-box; pointer-events: auto; cursor: pointer; padding: 6px 10px; border-radius: 6px; background: #1a2130e6; color: inherit; font: inherit; font-size: 13px; white-space: nowrap; }
@@ -85,7 +86,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts = {
       lines: make("div", "", { className: "lines" }),
       form: make("form"), field: make("input", "", { maxLength: 500, placeholder: "Write to everyone here", autocomplete: "off" }),
-      toggle: make("button", "", { type: "button" }), voice: make("button", "", { type: "button" }), video: make("button", "", { type: "button" }),
+      toggle: make("button", "", { type: "button", className: "tool" }), voice: make("button", "", { type: "button" }), video: make("button", "", { type: "button" }),
       call: make("button", "", { type: "button" }), more: make("div", "", { className: "row" }),
       writes: make("button", "", { type: "button" }), language: make("select"), about: make("small"),
       bar: make("div", "", { className: "bar" }), others: make("button", "", { type: "button", className: "tool" }), all: make("div", "", { className: "bar" }),
@@ -107,7 +108,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     };
     parts.others.onclick = parts.all.onclick = () => list(!listed);
     parts.list.append(parts.mine, parts.does, parts.rows, parts.hint);
-    parts.bar.append(parts.call, parts.video, parts.voice, parts.others, parts.all);
+    parts.bar.append(parts.call, parts.video, parts.voice, parts.toggle, parts.others, parts.all);
     live.append(parts.bar);
     people_tab = { id: "people", title: "People", key: "F1", next: "speed", element: parts.list, changed(on) { listed = on; draw(); }, focus: () => parts.does.querySelector("button").focus() };
     parts.lines.setAttribute("role", "log");
@@ -117,9 +118,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.language.value = kept.language ?? "auto";
     parts.form.append(parts.field);
     parts.more.append(parts.writes, parts.language);
-    const row = make("div", "", { className: "row" });
-    row.append(parts.toggle);
-    box.append(parts.lines, parts.form, row, parts.more, parts.about);
+    box.append(parts.lines, parts.form, parts.more, parts.about);
     document.body.append(live, box, faces);
     parts.toggle.onclick = () => show(!open);
     parts.voice.onclick = () => own?.turn("voice");
@@ -215,14 +214,14 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     const { state, people, hears } = own, calling = [...people.values()].filter((p) => p.call);
     box.classList.toggle("open", open);
     for (const part of [parts.form, parts.more, parts.about]) part.hidden = !open;
-    parts.toggle.hidden = open;
-    parts.toggle.textContent = `Chat F2${unread ? ` (${unread})` : ""}`;
     const tool = (part, html, name, pressed) => { if (part.ariaLabel !== name) { part.innerHTML = html; part.ariaLabel = part.title = name; } part.ariaPressed = pressed; };
     tool(parts.voice, `${sign("voice", !state.voice)}<span>F4</span>`, state.voice ? "Microphone ON F4" : "Microphone off F4", state.voice);
     tool(parts.video, sign("video", !state.video), state.video ? "Camera ON" : "Camera off", state.video);
     const call = state.call ? "Leave the call" : calling.length ? `Join the call (${calling.length})` : "Join the call";
     tool(parts.call, call, call, null);
-    parts.voice.hidden = parts.video.hidden = own.quiet;
+    tool(parts.toggle, `${sign("chat")}<span>${unread || ""} F2</span>`, unread ? `Chat F2, ${unread} new` : "Chat F2", null);
+    parts.toggle.ariaExpanded = open;
+    parts.toggle.hidden = parts.voice.hidden = parts.video.hidden = own.quiet;
     parts.call.hidden = own.quiet || (!state.call && !calling.length);
     parts.more.hidden = !open || !hears;
     parts.writes.textContent = own.writes ? "My speech is written here" : "My speech is not written";
