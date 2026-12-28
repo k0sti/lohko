@@ -408,9 +408,35 @@ impl Land {
         let more = 4 * column.step;
         let low = column.place(bottom, [0; 3]).map(|v| v - more);
         let changes = changes.filter(|c| c.meets(low, size + 2 * more));
+        // One sees through the water to the ground under it, unless the world is cut open.
+        let bed = (self.region.is_none() && column.has_water())
+            .then(|| self.bed(lod, coord[0], coord[2]));
+        let seas = bed
+            .as_ref()
+            .map_or(Vec::new(), |bed| column.seas(bed, bottom, changed(changes)));
+        let column = bed.unwrap_or(column);
         // Anything else is buried or open air, and draws nothing unless it is cut.
         let surface = column.may_split(bottom, size, changed(changes));
-        if !surface && sides == 0 {
+        // Nobody sees the ground through so much water, unless they dive.
+        let dark = bottom + size <= SEA - CLEAR_WATER && lod + 2 < self.finest;
+        if (!surface || dark) && sides == 0 {
+            if !seas.is_empty() {
+                let mesh = Mesh {
+                    seas: seas.len(),
+                    patches: seas,
+                    ..Mesh::default()
+                };
+                return Loaded {
+                    mesh: Some(mesh),
+                    finer: surface && lod < self.finest,
+                };
+            }
+            if surface {
+                return Loaded {
+                    mesh: None,
+                    finer: lod < self.finest,
+                };
+            }
             return Loaded {
                 mesh: None,
                 finer: false,
@@ -426,7 +452,7 @@ impl Land {
         let soil = self
             .region
             .map_or(0, |r| r.side as i32 * cell_size(r.lod) / 24);
-        let mesh = chunk_mesh(
+        let mut mesh = chunk_mesh(
             mesher,
             &mut self.ground,
             node,
@@ -434,6 +460,8 @@ impl Land {
             bottom,
             (sides, soil),
         );
+        mesh.seas += seas.len();
+        mesh.patches.extend(seas);
         self.ground.sweep(&mut self.root);
         Loaded {
             mesh: Some(mesh),
@@ -441,6 +469,9 @@ impl Land {
         }
     }
 }
+
+/// Through so much water one sees next to nothing, in finest cells.
+const CLEAR_WATER: i32 = 14 * METRE;
 
 fn chunk_mesh(
     mesher: &mut Mesher,
@@ -575,5 +606,36 @@ mod tests {
             let [column, bed] = [land.column(lod, x, z), land.bed(lod, x, z)];
             assert!(Rc::ptr_eq(column.sheet(), bed.sheet()));
         }
+    }
+
+    #[test]
+    fn all_water_has_a_surface_over_its_ground() {
+        // A pool in the shared world of lohko-games, which was levelled to the height of the sea.
+        let mut params = Params::default();
+        params.set(Param::Seed, 6.0);
+        let mut land = Land::new(&params, None);
+        let mut mesher = Mesher::default();
+        let mut some = 0;
+        for lod in land.finest() - 6..=land.finest() {
+            let size = cell_size(lod);
+            let step = size / CHUNK_CELLS as i32;
+            let [x, z] = [2055120 - 2, 2300620 - 22].map(|v| (v * METRE / size) as u32);
+            let y = (SEA / size) as u32 - 1;
+            let column = land.column(lod, x, z);
+            let mesh = land.load((lod, [x, y, z]), &mut mesher).mesh.unwrap();
+            let seas = &mesh.patches[mesh.patches.len() - mesh.seas..];
+            let covered: i32 = seas.iter().map(|p| p.wide().iter().product::<i32>()).sum();
+            let corner = column.corner();
+            let mut wet = 0;
+            for n in 0..CHUNK_CELLS as i32 * CHUNK_CELLS as i32 {
+                let [i, j] = [n % 32, n / 32];
+                wet += column.is_water([corner[0] + i * step, corner[1] + j * step]) as i32;
+            }
+            // Large ones would seem farther than the ground under them where they reach behind the eye.
+            assert!(seas.iter().all(|p| p.wide().iter().all(|w| *w <= 4)));
+            assert!(covered >= wet, "{lod}: {covered} of {wet}");
+            some += wet;
+        }
+        assert!(some > 0);
     }
 }

@@ -13,6 +13,7 @@ use lohko_render::{
     chunk::{MARGIN, Mesher},
     contour::Quick,
     mesh::Plant,
+    patch::{self, Moved, Patch},
 };
 
 use crate::{
@@ -45,6 +46,10 @@ pub use lohko_render::patch::{CHUNK_CELLS, CHUNK_LEVELS};
 /// Heights within a cell are multiples of its size over this, so that slopes
 /// repeat and their nodes can be shared.
 pub const FINE: i32 = 8;
+/// How deep water is at least, in the same.
+const POOL: i32 = FINE * METRE / 8;
+/// Cells along the largest patches of its surface.
+const WIDEST: usize = 4;
 
 /// Finest cells per side of a cell at `lod`.
 pub fn cell_size(lod: u8) -> i32 {
@@ -224,6 +229,17 @@ impl Column {
                 heights.collect()
             }
         };
+        let mut heights = heights;
+        if !wet {
+            // Lowland that is levelled to pools is as high as the sea, and they have a ground, too.
+            for surface in [&mut heights, &mut lowest] {
+                for (height, climate) in surface.iter_mut().zip(&sheet.climates) {
+                    if climate.above <= 0.0 {
+                        *height = (*height).min(SEA * FINE - POOL);
+                    }
+                }
+            }
+        }
         let steepness = nature.params().steepness(step as f64 / METRE as f64);
         let mut column = Self {
             step,
@@ -467,6 +483,13 @@ impl Column {
                 );
                 let grass = blend(grass_color(climate), leaves, canopy);
                 blend(grass, [122.0, 104.0, 82.0], bare)
+            }
+            // The ground under it: sand, or mud in a swamp, and darker where it is deep.
+            WATER if !self.wet => {
+                let mud = ramp32(climate.swamp, 0.2, 0.6);
+                let ground = blend([186.0, 170.0, 126.0], [92.0, 82.0, 58.0], mud);
+                let dark = 0.7 * ramp32(-climate.above, 1.0, 14.0);
+                blend(ground, [84.0, 92.0, 76.0], dark)
             }
             WATER => {
                 let shallow = [58.0, 104.0 + 50.0 * climate.temperature, 150.0];
@@ -812,7 +835,13 @@ impl Column {
             let [i, up, j] = [0, 1, 2].map(|a| (n >> a & 1) as i32);
             let depth = profiles[sample(x + i, z + j)].depth(low / self.step + up);
             let water = (SEA - low) as f32 / self.step as f32 - up as f32;
-            if wet { depth.max(water) } else { depth }
+            if wet {
+                depth.max(water)
+            } else if self.sheet.climates[sample(x + i, z + j)].above <= 0.0 {
+                depth.min(water - (POOL / FINE) as f32 / self.step as f32)
+            } else {
+                depth
+            }
         })
     }
 
@@ -825,6 +854,64 @@ impl Column {
     /// Is this material here the water itself, and not the ground under it, which has its name too?
     pub fn shows_water(&self, material: u16) -> bool {
         self.wet && material == WATER
+    }
+
+    /// The surface of the water in a chunk, from this column and its bed. It goes on a little
+    /// under the shore, so that no gap is left there. Instead of a colour each has how deep
+    /// the water is and how warm: see `SEAS` in the shaders of `render`.
+    pub fn seas(&self, bed: &Column, bottom: i32, with: With) -> Vec<Patch> {
+        let y = (SEA - bottom) / self.step - 1;
+        let cells = CHUNK_CELLS as i32;
+        if SEA <= bottom || y >= cells {
+            return Vec::new();
+        }
+        let mut seas = Vec::new();
+        // Depth is only right at corners, and what reaches behind the eye would seem to be under
+        // the ground. So only a few become one.
+        let blocks = (0..cells)
+            .step_by(WIDEST)
+            .flat_map(|z| (0..cells).step_by(WIDEST).map(move |x| [x, z]));
+        for [left, back] in blocks {
+            let mut block = Vec::new();
+            let wide = WIDEST as i32;
+            for (z, x) in (back..back + wide).flat_map(|z| (left..left + wide).map(move |x| (z, x)))
+            {
+                let around = (-1..2).flat_map(|j| (-1..2).map(move |i| (x + i, z + j)));
+                let mut around = around.map(|(i, j)| self.materials[sample(i, j)]);
+                let corners = bed.corners(x, z);
+                let dry = corners.iter().all(|h| *h >= SEA * FINE);
+                if dry && self.materials[sample(x, z)] != WATER
+                    || self.materials[sample(x, z)] == ICE
+                    || !around.any(|m| m == WATER)
+                {
+                    continue;
+                }
+                // Something else may stand there, or be built up to it.
+                let changed = with
+                    .changes
+                    .and_then(|c| c.at(self.place(bottom, [x, y, z]), self.step));
+                if changed.is_some_and(|c| c != Change::Air) {
+                    continue;
+                }
+                let deep: i32 = corners.iter().map(|h| (SEA * FINE - h).max(0)).sum();
+                let deep = deep as f32 / (4 * FINE * METRE) as f32;
+                let warm = self.sheet.climates[sample(x, z)].temperature;
+                let code = [
+                    (8.0 * deep.sqrt()).round().min(255.0) as u8,
+                    (warm.clamp(0.0, 1.0) * 15.0).round() as u8 * 17,
+                    0,
+                ];
+                block.push(Patch::surface(
+                    [x, y, z],
+                    3,
+                    [Moved::new([0.0; 3]); 4],
+                    code,
+                ));
+            }
+            patch::merge(&mut block);
+            seas.append(&mut block);
+        }
+        seas
     }
 
     /// Is there water anywhere in the chunk or beside it?
