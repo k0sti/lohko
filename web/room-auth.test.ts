@@ -78,6 +78,27 @@ test("web login binds the browser and issuer and never returns a grant to JS", a
   expect(calls).toEqual(["token","me","me","me"]);
 });
 
+test("a page that signs in without another window gets the browser back, and nobody else does", async () => {
+  const {auth, get, post, api} = fixture();
+  for (const back of ["//else.example/", "https://else.example/", "/a/../b/", "/\\else.example/", "/plaza", "/", "/plaza/?x", "/plaza/\n", 7, null])
+    expect((await post("start", {back})).status).toBe(400);
+  expect((await post("start", {native:true, back:"/plaza/"}, {})).status).toBe(400);
+  for (const given of [{code:"approved"}, {error:"access_denied"}]) {
+    const begun = await post("start", {back:"/plaza/"});
+    const {url, claim} = await begun.json(), params = new URL(url).searchParams;
+    api.challenge = params.get("code_challenge")!;
+    const cookie = begun.headers.get("set-cookie")!.split(";")[0];
+    const callback = "/auth/callback?" + new URLSearchParams({state:params.get("state")!, iss:kota, ...given} as any);
+    expect((await get(callback)).status).toBe(403);
+    const gone = await get(callback, {cookie});
+    expect([gone.status, gone.headers.get("location")]).toEqual([303, origin + "/plaza/"]);
+    expect((await post("finish", {claim})).status).toBe(403);
+    const done = await post("finish", {claim}, {origin, cookie});
+    expect(done.status).toBe(given.code ? 200 : 403);
+    if (given.code) expect(await auth.account(new Request(origin, {headers: {cookie: done.headers.getSetCookie()[0].split(";")[0]}}))).toBe(key);
+  }
+});
+
 test("native pairing requires browser PIN, pins identity and rejects cookie substitution", async () => {
   const {auth, get, post, start, api} = fixture();
   const {callback, claim} = await start(true);

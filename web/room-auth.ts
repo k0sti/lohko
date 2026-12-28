@@ -16,6 +16,8 @@ type Login = {
   native: boolean;
   state: string;
   verifier: string;
+  /** The page here that signs in without another window. The browser goes back to it. */
+  back?: string;
   expires: number;
   code?: string;
   pin?: string;
@@ -119,7 +121,7 @@ export class RoomAuth {
     return this.options.clientHeader ? network(req.headers.get(this.options.clientHeader)?.trim() ?? "") : "";
   }
 
-  private start(native: boolean, client: string) {
+  private start(native: boolean, client: string, back?: string) {
     for (const [claim, login] of this.logins) if (login.expires <= Date.now()) this.logins.delete(claim);
     if (client && [...this.logins.values()].filter(l => l.client === client).length >= LOGINS_EACH) return failure(429);
     // Someone may have many networks of version 6, all beginning alike.
@@ -128,7 +130,7 @@ export class RoomAuth {
       return failure(429);
     if (this.logins.size >= LOGINS || this.sessions.size >= SESSIONS) return failure(503);
     const claim = random(), state = random(), verifier = random();
-    this.logins.set(claim, { client, native, state, verifier, expires: Date.now() + 300_000, attempts: 0 });
+    this.logins.set(claim, { client, native, state, verifier, back, expires: Date.now() + 300_000, attempts: 0 });
     const params = new URLSearchParams({
       response_type: "code", client_id: this.id, redirect_uri: this.callback, state,
       code_challenge_method: "S256",
@@ -136,6 +138,10 @@ export class RoomAuth {
     });
     return json({ claim, url: this.api + "/authorize?" + params }, 200,
       native ? undefined : cookie(pending, state, 300));
+  }
+
+  private goes(back: string) {
+    return new Response(null, { status: 303, headers: { ...headers, Location: this.options.origin + back } });
   }
 
   private receive(req: Request, params: URLSearchParams) {
@@ -148,12 +154,13 @@ export class RoomAuth {
     const code = params.get("code");
     if (params.has("error") || !code || code.length > 1024) {
       this.logins.delete(claim);
-      return failure(403);
+      return login.back ? this.goes(login.back) : failure(403);
     }
     // Exchange only after the initiating client proves possession. A native
     // pairing URL alone must not let its sender sign in as whoever opens it.
     login.code = code;
     login.expires = Math.min(login.expires, Date.now() + 120_000);
+    if (login.back) return this.goes(login.back);
     login.pin = login.native ? randomInt(1_000_000).toString().padStart(6, "0") : undefined;
     const message = login.native
       ? "Enter this code only in your own Lohko app. Never share it. <b>" + login.pin + "</b>"
@@ -260,7 +267,9 @@ export class RoomAuth {
       if (!body || typeof body !== "object") return failure(400);
       if (pathname === "/auth/start") {
         if ((body.native === true) !== (origin === null)) return failure(403);
-        return this.start(body.native === true, this.client(req));
+        // Only the page of a game here, and never another server.
+        if (body.back !== undefined && (body.native === true || typeof body.back !== "string" || !/^\/[a-z0-9-]+\/$/.test(body.back))) return failure(400);
+        return this.start(body.native === true, this.client(req), body.back);
       }
       if (pathname === "/auth/finish") return await this.finish(req, body.claim, body.code);
       if (pathname === "/auth/logout") {
