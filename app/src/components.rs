@@ -473,6 +473,8 @@ static KNOWN: &[Property] = &[
     plain("panel.high", Holds::Number(0.0, FAR)),
     // The function key of its tab: 6 is F6. F1 to F4 are the page's, and it finds one for those without.
     plain("panel.number", Holds::Number(6.0, 10.0)),
+    // What a page may show in its tab instead, if it has something of this name.
+    plain("panel.page", Holds::Text),
     // In a panel: only where no tab says the same, as its title and what closes it.
     property("panel.head", Holds::Flag, || Some(false.into())),
 ];

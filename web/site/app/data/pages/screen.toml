@@ -84,6 +84,7 @@ bind."text.text" = "robot.note"
 | `panel.side` | `left` or `right`, where its tab is at first |
 | `panel.high` | How many points it is high at most, in a tab |
 | `panel.number` | The function key of its tab, 6 to 10 for F6 to F10. Without one, the tab gets the first that is free |
+| `panel.page` | What a page may show in the tab instead of this tree, by its name. It gives `globalThis.lohkoPanels` something of that name with an `element`, the names of the properties of the panel that it `reads`, and `show(name, value)` for when they change. |
 | `panel.head` | true for what a tab says too, as a title and a button to close: left out in a tab |
 
 ## What scripts can call

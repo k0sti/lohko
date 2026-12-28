@@ -318,6 +318,11 @@ impl WebApp {
         self.0.screen().rest(rests);
     }
 
+    /// A property of a node as JSON, for what the page itself shows in a panel.
+    pub fn look(&self, node: u32, name: &str) -> Option<String> {
+        Some(self.0.app()?.property(node, name)?.to_string())
+    }
+
     /// The tab of a panel was opened or closed.
     pub fn turn(&mut self, node: u32, open: bool) {
         let person = self.0.first();
