@@ -296,6 +296,8 @@ pub struct Loose {
     pub size: [f32; 3],
     /// 1 where what glows is dark: vertices with an alpha of 0.
     pub dark: f32,
+    /// Does someone wear or hold it, or is it their body?
+    pub own: bool,
     pub bend: Bend,
 }
 
@@ -303,8 +305,10 @@ impl Loose {
     fn numbers(&self) -> Numbers {
         let ([a, b, c], [x, y, z, w]) = (self.middle, self.turn);
         let [u, v, t] = self.size;
+        // The shader takes them apart again.
+        let dark = self.dark + if self.own { 2.0 } else { 0.0 };
         Numbers {
-            all: [a, b, c, x, y, z, w, u, v, t, self.dark],
+            all: [a, b, c, x, y, z, w, u, v, t, dark],
             bend: self.bend,
         }
     }

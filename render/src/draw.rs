@@ -124,7 +124,7 @@ vec3 turned(vec3 v) { return vec3(shape.z * v.x - shape.w * v.z, v.y, shape.w * 
 #ifdef THINGS
 layout(location = 3) in vec3 middle;
 layout(location = 4) in vec4 turn; // a quaternion
-layout(location = 5) in vec4 size; // and how dark what glows is
+layout(location = 5) in vec4 size; // and how dark what glows is, and whose it is
 // How a side of a cube goes on in those beside it: see `Bend`.
 layout(location = 6) in uvec4 bend_a;
 layout(location = 7) in uvec4 bend_b;
@@ -214,6 +214,7 @@ out vec3 v_place;
 out vec3 v_normal;
 out vec4 v_color;
 out vec2 v_edge; // whole on the edges of cells
+flat out float v_own; // is it a figure, or does someone wear or hold it?
 #ifdef CLEAR
 flat out float v_mark; // how clear it is, less than 0 for water
 #endif
@@ -228,6 +229,7 @@ void main() {
 #else
     v_edge = vec2(0.5);
 #endif
+    v_own = 0.0;
 #ifdef PLANTS
     vec3 world = foot + turned(position * shape.xyx);
     vec3 n = turned(normal.xyz);
@@ -240,7 +242,9 @@ void main() {
     bend(bent, own, tone, over);
     vec3 world = placement.xyz + middle + turned(bent * size.xyz);
     vec3 n = turned(own * (min(size.x, min(size.y, size.z)) / size.xyz));
-    vec3 base = mix(tone, DARK, (1.0 - color.a) * size.w);
+    // It has 2 more if it is someone's.
+    v_own = step(1.5, size.w);
+    vec3 base = mix(tone, DARK, (1.0 - color.a) * (size.w - 2.0 * v_own));
 #elif defined(BONES)
     vec4 rows[3];
     for (int k = 0; k < 3; k++) {
@@ -251,6 +255,7 @@ void main() {
     vec3 world = placement.xyz + vec3(dot(rows[0], at), dot(rows[1], at), dot(rows[2], at));
     vec3 n = vec3(dot(rows[0].xyz, normal.xyz), dot(rows[1].xyz, normal.xyz), dot(rows[2].xyz, normal.xyz));
     n /= max(length(n), 1e-6);
+    v_own = 1.0;
     vec3 base = mix(color.rgb, DARK, (1.0 - color.a) * dark);
 #else
     vec3 world = placement.xyz + position * placement.w;
@@ -312,6 +317,7 @@ void main() {}
 #else
 in vec4 v_color;
 in vec2 v_edge;
+flat in float v_own;
 uniform float edges; // 0 hides them
 uniform vec4 cut_from; // the eye, and how high the feet are of whom it sees
 uniform vec4 cut_to; // their middle, and how wide the way to them is open, or 0
@@ -329,6 +335,8 @@ out vec4 fragment;
 // Is this between the eye and whom it sees, or over their head?
 bool is_cut() {
     if (cut_to.w <= 0.0 && cut_roof.y <= 0.0) return false;
+    // Whom one sees is whole, with what they wear and hold.
+    if (v_own > 0.5 && distance(v_place.xz, cut_to.xz) < 0.8) return false;
     // The edge goes over into the rest by more and more pixels.
     float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     if (v_place.y > cut_roof.x) {
@@ -341,7 +349,8 @@ bool is_cut() {
     float far = length(way);
     way /= far;
     float along = dot(at, way);
-    if (along > far - 0.7) return false;
+    // Up to their back, but nothing that they look at. From above it is up to their middle.
+    if (dot(v_place - cut_to.xyz, normalize(way * vec3(1.0, 0.3, 1.0))) > -0.1) return false;
     // So does ground that rises, and what is as low as a table.
     if (v_place.y < cut_to.y && v_normal.y > 0.7 * length(v_normal)) return false;
     // Wider at the eye, as it can be in the middle of a tree.

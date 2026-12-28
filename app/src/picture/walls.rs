@@ -403,6 +403,7 @@ impl Walls {
                 piece: wall.piece,
                 pose,
                 power: wall.power,
+                own: false,
                 detail: wall.detail.clone(),
                 casts: None,
                 bend: wall.bend,

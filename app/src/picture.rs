@@ -60,6 +60,8 @@ pub struct Thing {
     /// From the voxels of the piece to metres in the world.
     pub pose: DMat4,
     pub power: f32,
+    /// It is of a person: the node or one above it has `input.person`.
+    pub(crate) own: bool,
     /// It is a side of a block, which is made finer where one is near.
     pub(crate) detail: Option<Rc<Detail>>,
     /// What throws its shadow, if not that.
@@ -109,8 +111,8 @@ impl App {
         let now = world.now as f64 + between;
         // Where the parts are of models that bend, by the nodes that show these.
         let mut limbs: BTreeMap<(Id, usize), DMat4> = BTreeMap::new();
-        let mut next = vec![(root, DMat4::IDENTITY, None)];
-        while let Some((id, up, model)) = next.pop() {
+        let mut next = vec![(root, DMat4::IDENTITY, None, false)];
+        while let Some((id, up, model, of_one)) = next.pop() {
             if world.tree.get(id, "node.shown") == Some(&Value::Flag(false)) {
                 continue;
             }
@@ -120,6 +122,7 @@ impl App {
             {
                 continue;
             }
+            let of_one = of_one || world.tree.get(id, "input.person").is_some();
             let at = up * matrix(&self.drawn(&world, id, between));
             let (model, part) = seen(&world, id, model);
             if let Some((made, power, whose)) = &model {
@@ -137,6 +140,7 @@ impl App {
                         piece: number,
                         pose: at * out_of_voxels() * own.as_dmat4(),
                         power: *power,
+                        own: of_one,
                         detail: None,
                         casts: None,
                         bend: Bend::default(),
@@ -147,7 +151,7 @@ impl App {
             let to = (&mut all, far.as_deref_mut());
             late |= self.walls.add(&world, id, at, (now, seconds), eyes, to);
             let down = world.tree.down(id).iter();
-            next.extend(down.map(|d| (*d, at, model.clone())));
+            next.extend(down.map(|d| (*d, at, model.clone(), of_one)));
         }
         for thing in &mut all {
             let made = thing.made.clone();
@@ -1016,6 +1020,7 @@ impl Picture {
                 turn: turn.to_array(),
                 size: size.to_array(),
                 dark: 1.0 - thing.power,
+                own: thing.own,
                 bend: thing.bend,
             }
         });
@@ -1161,6 +1166,7 @@ fn alone(made: &Rc<Made>, power: f32, seconds: f32) -> Vec<Thing> {
             piece: number,
             pose: of(piece.part)? * own,
             power,
+            own: false,
             detail: None,
             casts: None,
             bend: Bend::default(),

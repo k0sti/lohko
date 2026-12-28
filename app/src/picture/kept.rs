@@ -203,6 +203,7 @@ pub(super) fn loose_far(pose: DMat4, plain: &[Plain], middle: DVec3, all: &mut V
             turn: turn.to_array(),
             size: (side.size * scale).to_array(),
             dark: 0.0,
+            own: false,
             bend: side.bend,
         }));
     }

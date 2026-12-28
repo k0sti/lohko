@@ -686,6 +686,7 @@ impl App {
             turn: t.turn,
             size: [1.0; 3],
             dark: 0.0,
+            own: false,
             bend: Default::default(),
         });
         self.renderer
