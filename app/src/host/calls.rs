@@ -498,6 +498,8 @@ pub(crate) fn prelude(
             let map = KMap::new();
             map.insert("person", *person);
             map.insert("name", about.name.as_str());
+            map.insert("card", about.card.as_str());
+            map.insert("visitor", about.visitor);
             map.insert("host", about.at_host());
             map.insert("away", about.away.is_some());
             KValue::from(map)

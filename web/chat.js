@@ -164,7 +164,7 @@ export function chat({ free, back }) {
       parts.lines.replaceChildren();
       speeches.clear();
       unread = 0;
-      own = connect({ address, code, name, kept, keep, faces, make, draw, put, note });
+      const here = own = connect({ address, code, name, kept, keep, faces, make, draw, put, note, refused: () => { if (own === here) this.leave(); } });
       draw();
     },
     leave() {
@@ -177,7 +177,7 @@ export function chat({ free, back }) {
   };
 }
 
-function connect({ address, code, name, kept, keep, faces, make, draw, put, note }) {
+function connect({ address, code, name, kept, keep, faces, make, draw, put, note, refused }) {
   const state = { call: false, voice: false, video: false }, people = new Map(), local = {};
   const me = { state, people, hears: false, get writes() { return kept.writes !== false; } };
   let socket, over = false, again = 0, you = 0, stun = [], greeted = false, ear, busy = Promise.resolve();
@@ -189,9 +189,11 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     const own = socket = new WebSocket(address());
     own.onopen = () => { if (socket === own) send({ hello: name, code }); };
     own.onmessage = ({ data }) => { if (socket === own) heard(JSON.parse(data)); };
-    own.onclose = () => {
+    own.onclose = ({ code }) => {
       if (over || socket !== own) return;
       for (const id of [...people.keys()]) gone(id);
+      // The server lets only those have it who are signed in.
+      if (code === 4001) return refused();
       draw();
       again = setTimeout(open, 2000);
     };

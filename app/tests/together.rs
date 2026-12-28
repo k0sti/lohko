@@ -316,6 +316,52 @@ fn only_those_who_may_come_in() {
 }
 
 #[test]
+fn a_host_knows_what_people_say_of_themselves_and_who_only_visits() {
+    let mut world = open("plaza", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        let hears = "log 'join {msg.name} {msg.card} {msg.visitor}'";
+        *script = script.replace(
+            "on_join = |me, msg|
+",
+            &format!(
+                "on_join = |me, msg|
+  {hears}
+"
+            ),
+        );
+        script.push_str(
+            "
+export on_changed = |me, msg|
+  one = people.here()[0]
+  log 'changed {one.name} {one.card} {one.visitor} {msg.visitor}'
+",
+        );
+    });
+    let mut come = |card: &str, visitor: bool| {
+        let mut guest = Guest::new(CODE, "Ann", "Ann-0123456789abcdef");
+        guest.introduce("Ann", card);
+        guest.connected();
+        world.links += 1;
+        let (host, app) = world.host.as_host().unwrap();
+        host.came(world.links);
+        if visitor {
+            host.visits(world.links);
+        }
+        let all = guest.take_out();
+        let done = all.iter().try_for_each(|b| host.hear(app, world.links, b));
+        world.host.step();
+        done.map(|()| world.host.app_mut().unwrap().take_log())
+    };
+    assert_eq!(come("red", true).unwrap(), ["join Ann red true"]);
+    // The same person comes back, first as before and then signed in.
+    assert_eq!(come("red", true).unwrap(), [""; 0]);
+    let changed = ["changed Ann blue false false"];
+    assert_eq!(come("blue", false).unwrap(), changed);
+    let long = "x".repeat(300);
+    assert!(come(&long, false).unwrap_err().contains("too long"));
+}
+
+#[test]
 fn an_app_must_want_to_be_shared() {
     let files = open_files(&folder("yard")).unwrap();
     let package = Package::load(files.0.clone(), files.1.clone()).unwrap();

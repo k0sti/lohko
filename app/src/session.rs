@@ -637,6 +637,15 @@ impl Session {
         }
     }
 
+    /// The first person here says what they are called, and what else the app should know of them:
+    /// up to 256 bytes that only the app understands. It must be done before the first device.
+    pub fn introduce(&mut self, name: &str, card: &str) {
+        match &mut self.side {
+            Side::Own(_, seats, _) => seats.introduce(name, card),
+            Side::Guest(guest) => guest.introduce(name, card),
+        }
+    }
+
     /// A device was plugged in: `keys`, `mouse`, `touch` or `gamepad`. Gives its number.
     pub fn sit(&mut self, kind: &str, name: &str) -> Option<i64> {
         let device = match &mut self.side {

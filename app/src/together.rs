@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// Of what the two say to each other.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -49,6 +49,7 @@ const MOST_BYTES: usize = 256 << 20;
 const MOST_DEVICES: usize = 64;
 const MOST_LINKS: usize = 256;
 const MOST_NAME: usize = 64;
+const MOST_CARD: usize = 256;
 /// Seconds that a connection has to say who it is.
 const NAMELESS: f64 = 10.0;
 /// Steps of a guest that wait for theirs here, and what may come in one.
@@ -66,6 +67,8 @@ enum ToHost {
         version: u32,
         invitation: String,
         name: String,
+        /// What they say of themselves. The app knows what it means.
+        card: String,
         /// Only this machine knows it. Who comes back with it is the same person.
         key: String,
         /// Of the files that it has.
@@ -352,6 +355,8 @@ fn is_private(name: &str) -> bool {
 struct Link {
     /// None until it has said who it is.
     seats: Option<Seats>,
+    /// Is it someone whom the server that brings them doesn't know?
+    visitor: bool,
     /// Seconds without that.
     nameless: f64,
     /// Its number of a device, and ours.
@@ -478,6 +483,7 @@ impl Host {
         }
         let new = Link {
             seats: None,
+            visitor: false,
             nameless: 0.0,
             devices: BTreeMap::new(),
             seen: BTreeSet::new(),
@@ -493,6 +499,13 @@ impl Host {
         };
         self.links.insert(link, new);
         true
+    }
+
+    /// The server that brings this connection doesn't know who it is. The app hears of that.
+    pub fn visits(&mut self, link: u32) {
+        if let Some(own) = self.links.get_mut(&link) {
+            own.visitor = true;
+        }
     }
 
     /// The connection is gone. Its people stay for a while, in case they come back.
@@ -587,6 +600,7 @@ impl Host {
                     version,
                     invitation,
                     name,
+                    card,
                     key,
                     digest,
                 },
@@ -598,8 +612,10 @@ impl Host {
                     "The invitation is not right."
                 } else if long(&name) || key.len() < 16 || long(&key) {
                     "The name is too long."
+                } else if card.len() > MOST_CARD {
+                    "What it says of itself is too long."
                 } else {
-                    return self.welcome(app, link, (name, key, digest));
+                    return self.welcome(app, link, ([name, card, key], digest));
                 };
                 self.refuse(link, why);
                 return Err(why.into());
@@ -732,7 +748,7 @@ impl Host {
         &mut self,
         app: &mut App,
         link: u32,
-        (name, key, has): (String, String, Option<u64>),
+        ([name, card, key], has): ([String; 3], Option<u64>),
     ) -> Result<(), String> {
         let key = digest([key]);
         // The same machine has a new connection, and the old one isn't known to be dead yet.
@@ -747,7 +763,8 @@ impl Host {
             self.refuse(old, "You have come in from somewhere else.");
             self.drop_link(app, old);
         }
-        let mut seats = Seats::far(key, &name);
+        let visitor = self.links.get(&link).is_some_and(|own| own.visitor);
+        let mut seats = Seats::far(key, &name, &card, visitor);
         if !seats.enter(app) {
             let why = "The world is full.";
             self.refuse(link, why);
@@ -1157,6 +1174,7 @@ fn whole(world: &World, link: &mut Link, private: bool) -> Packet {
 pub struct Guest {
     invitation: String,
     name: String,
+    card: String,
     key: String,
     digest: Option<u64>,
     app: Option<App>,
@@ -1190,6 +1208,7 @@ impl Guest {
         Self {
             invitation: invitation.to_owned(),
             name: name.to_owned(),
+            card: String::new(),
             key: key.to_owned(),
             digest: None,
             app: None,
@@ -1210,6 +1229,11 @@ impl Guest {
             packets: 0,
             bytes: 0,
         }
+    }
+
+    /// What the host's app should know of this person. It counts from the next connection on.
+    pub fn introduce(&mut self, name: &str, card: &str) {
+        (self.name, self.card) = (name.to_owned(), card.to_owned());
     }
 
     /// The connection is gone. The room of voices belonged to it, and so did what was listened for.
@@ -1233,6 +1257,7 @@ impl Guest {
             version: VERSION,
             invitation: self.invitation.clone(),
             name: self.name.clone(),
+            card: self.card.clone(),
             key: self.key.clone(),
             digest: self.digest,
         });

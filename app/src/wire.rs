@@ -15,8 +15,10 @@ use std::{
 };
 
 use tungstenite::{
-    Connector, Error, Message, WebSocket, accept_with_config, client_tls_with_config,
-    protocol::WebSocketConfig, stream::MaybeTlsStream,
+    Connector, Error, Message, WebSocket, accept_hdr_with_config, client_tls_with_config,
+    handshake::server::{Request, Response},
+    protocol::WebSocketConfig,
+    stream::MaybeTlsStream,
 };
 
 use crate::Session;
@@ -31,11 +33,14 @@ const QUIET: Duration = Duration::from_secs(5);
 const MOST_WAITING: usize = 2000;
 /// Connections at once.
 const MOST: usize = 300;
+/// Where a server with rooms brings those who are not signed in.
+const VISITORS: &str = "/visitor";
 /// Bytes in a message to a host, and to a guest.
 const LARGEST: [usize; 2] = [1 << 20, 128 << 20];
 
 enum Event {
-    Came(SyncSender<Arc<[u8]>>),
+    /// Is it someone whom the server that brings them doesn't know?
+    Came(SyncSender<Arc<[u8]>>, bool),
     Said(Vec<u8>),
     /// It doesn't let anybody in, and won't later.
     Refused(&'static str),
@@ -178,8 +183,11 @@ impl Door {
         };
         for (link, event) in self.events.try_iter() {
             match event {
-                Event::Came(out) => {
+                Event::Came(out, visitor) => {
                     if host.came(link) {
+                        if visitor {
+                            host.visits(link);
+                        }
                         self.out.insert(link, out);
                     }
                 }
@@ -212,10 +220,16 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events) -> Result<(), Error> {
     stream.set_write_timeout(Some(PATIENCE))?;
     let under = stream.try_clone()?;
     let settings = settings(LARGEST[0]);
-    let Ok(socket) = accept_with_config(stream, Some(settings)) else {
+    // Whoever hides that they are signed in can only do less, so anybody may say this.
+    let mut visitor = false;
+    let look = |asked: &Request, answer: Response| {
+        visitor = asked.uri().path() == VISITORS;
+        Ok(answer)
+    };
+    let Ok(socket) = accept_hdr_with_config(stream, look, Some(settings)) else {
         return Ok(());
     };
-    let_in(socket, &under, number, tell)
+    let_in(socket, &under, number, tell, visitor)
 }
 
 /// Brings guests to a door over connections that begin here.
@@ -237,7 +251,7 @@ impl Bringer {
         thread::spawn(move || {
             // Whatever goes wrong here, only this connection ends.
             if let Ok((socket, under)) = connect(&address, &place, LARGEST[0]) {
-                let _ = let_in(socket, &under, number, &tell);
+                let _ = let_in(socket, &under, number, &tell, false);
             }
             there.fetch_sub(1, Ordering::Relaxed);
         });
@@ -249,9 +263,10 @@ fn let_in(
     under: &TcpStream,
     number: u32,
     tell: &Events,
+    visitor: bool,
 ) -> Result<(), Error> {
     let (out, waiting) = sync_channel(MOST_WAITING);
-    if tell.send((number, Event::Came(out))).is_err() {
+    if tell.send((number, Event::Came(out, visitor))).is_err() {
         return Ok(());
     }
     let say = |bytes| tell.send((number, Event::Said(bytes))).is_ok();
@@ -322,7 +337,7 @@ impl Line {
         };
         for (_, event) in self.events.try_iter() {
             match event {
-                Event::Came(out) => {
+                Event::Came(out, _) => {
                     guest.connected();
                     (self.out, self.connected) = (Some(out), true);
                 }
@@ -405,7 +420,7 @@ pub(crate) fn connect(
 fn call(address: &str, place: &str, tell: &Events) -> Result<(), Error> {
     let (mut socket, under) = connect(address, place, LARGEST[1])?;
     let (out, waiting) = sync_channel(MOST_WAITING);
-    if tell.send((0, Event::Came(out))).is_err() {
+    if tell.send((0, Event::Came(out, false))).is_err() {
         return Ok(());
     }
     let say = |bytes| tell.send((0, Event::Said(bytes))).is_ok();

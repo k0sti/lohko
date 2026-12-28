@@ -29,6 +29,21 @@ export const running = () => app;
 let saving;
 export const onsave = (then) => { saving = then; };
 
+// What the person said of themselves on some page here: a name, and a card for the apps. Apps know
+// what is in it, such as how they want to look.
+let me = { name: "", card: "" };
+try { me = { ...me, ...JSON.parse(localStorage.getItem("lohko:me") ?? "{}") }; } catch {}
+/** From the next app or world on, and on this computer also later. */
+export function introduce(name, card) {
+  me = { name: name.trim().slice(0, 30), card };
+  try { localStorage.setItem("lohko:me", JSON.stringify(me)); } catch {}
+}
+/** Tells the app of the first person something, as `on_machine` with `about` 'server'. */
+export function say(value) {
+  app?.tell_server(1, JSON.stringify(value));
+  wake();
+}
+
 /** The engine. After a crash it can't be used again, and a new one is made. */
 let module, WebApp, made = 0;
 async function engine() {
@@ -86,8 +101,11 @@ async function crashed(error) {
   await engine();
 }
 
+// Of several that are asked for soon after each other, the last one counts.
+let starts = 0;
 /** True if it runs. If not, its faults are shown. */
 export async function start(files, kits, saved) {
+  const own = ++starts;
   leave();
   stop();
   $("faults").hidden = $("running").hidden = true;
@@ -97,6 +115,7 @@ export async function start(files, kits, saved) {
   for (const { folder, sounds: own } of [files, ...kits]) for (const [path, file] of own) {
     sounds.add(folder, path, new Uint8Array(await file.arrayBuffer()));
   }
+  if (own !== starts) return false;
   for (const { folder, later = [] } of [files, ...kits]) for (const [path, width, height] of later) sounds.later(folder, path, width, height);
   try {
     const texts = [files, kits].map((all) => JSON.stringify(all));
@@ -104,6 +123,7 @@ export async function start(files, kits, saved) {
   } catch (error) {
     return error instanceof WebAssembly.RuntimeError ? crashed(error) : faults(error.message);
   }
+  app.introduce(me.name, me.card);
   await opened();
   return !!app;
 }
@@ -418,6 +438,7 @@ export function join(link, name) {
   const [address, code] = link.trim().split(/#(.*)/s);
   const why = barred(address);
   if (why) return faults(why);
+  starts++;
   leave();
   stop();
   $("faults").hidden = $("running").hidden = true;
@@ -426,6 +447,7 @@ export function join(link, name) {
   let key = sessionStorage.getItem("key");
   if (!key) sessionStorage.setItem("key", key = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join(""));
   app = WebApp.guest(code, name.trim().slice(0, 30), key);
+  app.introduce(name.trim().slice(0, 30), me.card);
   keys = app.sit("keys", "Keyboard");
   mouse = app.sit("mouse", "Mouse");
   line = { address, code, name: name.trim().slice(0, 30) };
@@ -712,6 +734,13 @@ const server = ROOMS === location.origin && import("./server.js").then(({ tools 
   game: () => JSON.parse(app.about()).id,
   at: () => line?.address,
   join,
+  called: () => me.name,
+  /** The person is signed in now, and comes in anew as who they are. */
+  again() {
+    if (!line) return;
+    words.enter(() => beside(line), line.code, line.name);
+    line.socket?.close();
+  },
   /** The room has another link. Who loses the connection comes back by that one. */
   moved(socket, invite) {
     if (line) line.address = socket.split("#")[0];
@@ -1058,7 +1087,7 @@ $("folder").onchange = async () => {
     element.onclick = () => start(a, kits);
     return element;
   }));
-  if (apps.length === 1) start(apps[0], kits);
+  if (apps.length === 1) await start(apps[0], kits);
   else if (!apps.length) { stop(); $("running").hidden = true; faults("There is no folder with app.toml in it."); }
 };
 // A link can hold an invitation.

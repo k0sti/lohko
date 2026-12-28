@@ -11,6 +11,10 @@
 // `owners` tells who may reserve places: the keys of their Kota accounts, or "any" for everybody
 // with an account. Without it nobody can. `places` is for all rooms together. The `id` of a game
 // should be the one in its app.toml, so that the game itself can ask for a room.
+// With "world":{"game":"plaza","places":16,"save":"/private/world.json"} one world is always open,
+// for everybody and without a link: /world tells of it, and / leads to the page of its game. It goes
+// on from its save after a restart, under the same address. Its app hears who is not signed in, as
+// `visitor`, and may let them do less. Only those who are signed in have a chat there.
 // People of a room have a chat (chat.ts). Voices and pictures go from browser to browser, for which
 // `stun` tells them their addresses. With `hear`, Soniox writes down what they say: `keyFile` has the
 // key, of a project in the EU unless there is another `address`, and `languages` are those that are
@@ -29,7 +33,7 @@
 // A signed-out visitor on a second home network opens it. Check WSS and movement in
 // both directions, reconnect, roster, visitor denied admin, owner stop disconnects both.
 // Repeat with requiresLogin=true and check the visitor needs a separate Kota login.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, randomInt } from "node:crypto";
 import type { ServerWebSocket } from "bun";
@@ -79,6 +83,8 @@ type Host = {
 type Config = {
   profile?: "small" | "world64";
   maxPeople?: number;
+  /** The world that is always open. Its places are not among those of the rooms. */
+  world?: { game: string; places: number; save?: string };
   origin: string;
   port: number;
   /** An empty room gives its places back after this, and one where nobody ever came after that. */
@@ -110,7 +116,7 @@ type Config = {
     onLogout(callback: (session: string) => void): void;
     handle(req: Request): Promise<Response | null>;
   };
-  launch?: (game: Game, maxPeople: number) => Host;
+  launch?: (game: Game, maxPeople: number, save?: string) => Host;
 };
 
 /** The fewest and most players of a game here, or nothing if it can't be played here. */
@@ -128,18 +134,24 @@ function seats(game: Game, maxPeople: number): [number, number] | undefined {
 // prints {"players":[{"id":1,"name":"A","away":false}]} at the start and whenever
 // that changes. From a host that doesn't, the roster is explicitly unavailable.
 // Only the Host knows who completed Hello and which players are reconnecting.
-function launch(binary: string, game: Game, maxPeople: number): Host {
+function launch(binary: string, game: Game, maxPeople: number, save?: string): Host {
   const args = [binary, game.folder, "--host", "127.0.0.1:0", "--max-people", String(maxPeople)];
+  if (save) args.push("--save", save, "--invitation", WELCOME);
   const child = Bun.spawn(args, {
-    env: { LOHKO_ROOM: "1" }, stdin: "pipe", stdout: "pipe", stderr: "ignore",
+    env: { LOHKO_ROOM: "1" }, stdin: "pipe", stdout: "pipe", stderr: save ? "pipe" : "ignore",
   });
+  if (save) void unreadable(child.stderr as ReadableStream<Uint8Array>, save).catch(() => {});
   const door = Promise.withResolvers<Door>();
   let players: Player[] | undefined, ended = false;
   function stop() {
     if (ended) return;
     ended = true;
     child.stdin.end();
-    if (child.exitCode === null) child.kill();
+    if (child.exitCode !== null) return;
+    // It writes its save when nobody speaks to it any more, and then ends by itself.
+    if (!save) return void child.kill();
+    const late = setTimeout(() => child.kill(), SAVES);
+    void child.exited.then(() => clearTimeout(late));
   }
   async function read() {
     let tail = "", first = true;
@@ -171,6 +183,19 @@ function launch(binary: string, game: Game, maxPeople: number): Host {
   return { ready: door.promise, exited: child.exited, players: () => players, stop };
 }
 
+/** A save that the engine can't open is put aside, never deleted, and the world begins anew. */
+async function unreadable(said: ReadableStream<Uint8Array>, save: string) {
+  let first = "";
+  for await (const part of said.pipeThrough(new TextDecoderStream())) {
+    if (first.length < 4096) first += part;
+  }
+  // `Serve::run` in app/src/serve.rs begins with the file, and with this after it.
+  if (!first.startsWith(`${save}: the save`) || !existsSync(save)) return;
+  const aside = `${save}.${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  renameSync(save, aside);
+  console.error(`The world can't go on from its save, which is now ${aside}: ${first.trim()}`);
+}
+
 /** A game that runs on the computer of its owner, who opens it to others through this server. It
     asks for that at /pair, and brings a connection of its own to each guest, so nobody has to reach
     that computer from outside. See app/src/room.rs. */
@@ -193,6 +218,8 @@ type Room = {
   /** Part of the link, so it changes with that. */
   id: string; invitation: string;
   game: Game; owner: string; by: string; places: number; host: Host; address: string; own?: Own;
+  /** Is it the world that is always open? */
+  standing?: boolean;
   /** Has anybody been there yet? When does it end if nobody comes? */
   came: boolean; ends?: number;
   idle?: Timer; admitting: number;
@@ -203,7 +230,7 @@ type Room = {
 /** Such a connection. It belongs to the room once it has shown the invitation. */
 type Talker = { talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
 type Link = {
-  room: Room; session?: string; socket?: ServerWebSocket<Link>;
+  room: Room; session?: string; client?: string; socket?: ServerWebSocket<Link>;
   host?: Way; uploads: PayloadBudget; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
   /** Bytes that it may get now. */
   credit: number;
@@ -212,6 +239,11 @@ type Link = {
 type Pair = { pair: string; client: string; game: string; over?: () => void; own?: Own };
 // A game that lost its connection has so long to come back, and to bring one to a guest.
 const HOLDS = 30_000, BRINGS = 10_000;
+// The world that is always open has the same address for ever, so that those in it come back by
+// themselves after a restart. Everybody may come, so its invitation is no secret.
+const WORLD = "the-shared-world", WELCOME = "everyone-may-come-in";
+/** So long it may take to write its save, and so many connections one address can have there. */
+const SAVES = 10_000, WORLD_EACH = 8;
 const key = () => randomBytes(18).toString("base64url");
 /** As `secret` in app/src/wire.rs. */
 const letters = () => Array.from({ length: 20 }, () => "abcdefghjkmnpqrstuvwxyz23456789"[randomInt(31)]).join("");
@@ -225,7 +257,7 @@ function rosterOf(text: string): Player[] | undefined {
       return players.map(p => ({ ...p, name: p.name.slice(0, 60) }));
   } catch {}
 }
-const pages = new Map([["/", "/rooms.html"], ["/play", "/app.html"]]);
+const pages = new Map([["/", "/rooms.html"], ["/all", "/rooms.html"], ["/play", "/app.html"]]);
 const files = new Set(["/app.js", "/server.js", "/room-ui.js", "/room-page.js", "/rooms.js",
   "/loading.js", "/meter.js", "/chat.js", "/loading.css", "/speaker.js",
   "/pkg/voice.js", "/pkg/lohko_app.js", "/pkg/lohko_app_bg.wasm"]);
@@ -242,7 +274,7 @@ function written({ keyFile, ...how }: Omit<Soniox, "key"> & { keyFile: string })
   console.error("There is no key for Soniox, so what people say isn't written down");
 }
 
-export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, idleMs = 300_000, unclaimedMs = 900_000, owners = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, hear }: Config) {
+export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, unclaimedMs = 900_000, owners = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, hear }: Config) {
   const hearing = typeof hear === "object" ? written(hear) : hear;
   if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
   const world = profile === "world64";
@@ -256,7 +288,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   if (owners !== "any" && !(Array.isArray(owners) && owners.every(k => /^[0-9a-f]{64}$/.test(k))))
     throw Error("owners must be \"any\" or keys of Kota accounts");
   // Bytes a second to all guests together.
-  const rate = world ? 1_500_000 : 750_000;
+  const rate = world || standing ? 1_500_000 : 750_000;
   const base = new URL(origin);
   if (origin !== base.origin || !(base.protocol === "https:" ||
       (base.protocol === "http:" && base.hostname === "127.0.0.1"))) throw Error("Use an HTTPS origin");
@@ -269,6 +301,9 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     catalog.set(game.id, game);
     ranges.set(game.id, seats(game, maxPeople));
   }
+  const everyone = standing && catalog.get(standing.game);
+  if (standing && (!everyone || !Number.isSafeInteger(standing.places) || standing.places < 1 || standing.places > 64 || !seats(everyone, standing.places)))
+    throw Error("world needs a shared game of this server, and 1 to 64 places");
   // All files of the pages of games, by path. Nothing else is ever read for a request.
   const own = new Map<string, string>();
   for (const game of games) {
@@ -300,7 +335,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   let taken = 0;
   const making = new Map<string, number>();
   const total = places;
-  const linksOf = (room: Room) => Math.min(room.places, computers);
+  const linksOf = (room: Room) => room.standing ? room.places : Math.min(room.places, computers);
   /** Those who come back within seconds still have their place, so it isn't free. */
   function left(room: Room) {
     const links = room.guests.size + room.admitting;
@@ -309,7 +344,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   /** For all who have the link. */
   const shown = (room: Room) => ({
     game: room.game.id, name: room.game.name, by: room.by, requiresLogin: room.game.requiresLogin,
-    places: room.places, left: left(room), computers: linksOf(room), own: room.own ? true : undefined,
+    places: room.places, left: left(room), computers: linksOf(room), own: room.own ? true : undefined, world: room.standing,
   });
   /** For its owner. */
   function described(room: Room) {
@@ -391,7 +426,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   // an unclaimed room too, which is longer, as friends have to be told first.
   function empty(room: Room) {
     // The owner is in a game of their own, and its room ends with it.
-    if (room.own) return;
+    if (room.own || room.standing) return;
     if (!room.guests.size && rooms.has(room.id)) {
       clearTimeout(room.idle);
       const patience = room.came ? idleMs : unclaimedMs;
@@ -449,6 +484,35 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   function reached(link: Link, way: Way) {
     link.host = way;
     for (const bytes of link.waiting.splice(0)) if (!forward(link, bytes)) break;
+  }
+
+  // The world that is always open ----------------------------------------------------------------
+  let reopens: Timer | undefined, tries = 0, closing: Promise<unknown> = Promise.resolve();
+  async function openWorld() {
+    if (!standing || !everyone || stopped) return;
+    const began = Date.now(), places = seats(everyone, standing.places)![1];
+    const host = start ? start(everyone, places, standing.save) : launch(binary, everyone, places, standing.save);
+    closing = host.exited.catch(() => {});
+    starting.add(host);
+    let room: Room | undefined;
+    try {
+      const door = await host.ready;
+      if (stopped) host.stop();
+      else {
+        room = {
+          id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href,
+          standing: true, came: true, admitting: 0, guests: new Set(), tickets: new Map(),
+          chat: new Chat({ hear: hearing, stun, most: places }), talkers: 0,
+        };
+        rooms.set(WORLD, room);
+      }
+    } catch { host.stop(); } finally { starting.delete(host); }
+    await closing;
+    if (room) end(room);
+    if (stopped) return;
+    // One that can't stay open is not tried all the time.
+    tries = Date.now() - began > 60_000 ? 0 : Math.min(tries + 1, 5);
+    reopens = setTimeout(openWorld, 1000 * 2 ** tries);
   }
 
   const mine = (owner: string) => [...rooms.values()].filter(r => r.owner === owner);
@@ -574,6 +638,12 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     return true;
   }
 
+  /** The session of who is signed in, or nothing. */
+  async function signedIn(req: Request) {
+    if (!auth.sessionId(req)) return;
+    try { return await auth.account(req) ? auth.sessionId(req) : undefined; } catch { return; }
+  }
+
   /** A game outside of a browser wants others to come to it, or is back after it lost us. */
   function offered(asked: URLSearchParams, pair: string): Own | number {
     const id = asked.get("game") ?? "", name = (asked.get("name") ?? "").trim().slice(0, 60);
@@ -592,6 +662,9 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       const path = new URL(req.url).pathname;
       if (path.startsWith("/auth/")) return (await auth.handle(req)) ?? fail(404);
       const page = pages.get(path);
+      // Whoever comes without a wish is where one begins. A game that waits for a room asks for more.
+      if (req.method === "GET" && path === "/" && everyone && own.has(`/${everyone.id}/index.html`) && !new URL(req.url).search)
+        return Response.redirect(`${origin}/${everyone.id}/`, 302);
       if (req.method === "GET" && (page || files.has(path))) {
         const file = Bun.file(import.meta.dir + (page ?? path));
         if (!await file.exists()) return fail(404);
@@ -673,6 +746,13 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         // `more`: in how many seconds at the latest an empty room gives its places back.
         return reply({ all: total, free, computers, more: ends.length ? seconds(Math.min(...ends)) : undefined });
       }
+      if (req.method === "GET" && path === "/world") {
+        if (!standing) return fail(404);
+        const room = rooms.get(WORLD);
+        // Without `invite` it is being opened, and is there in a moment.
+        return reply({ game: everyone!.id, name: everyone!.name, places: room?.places ?? standing.places, left: room ? left(room) : 0,
+          here: room?.host.players()?.length ?? 0, invite: room && `${origin}/play#${WORLD}.${WELCOME}` });
+      }
       if (req.method === "GET" && path === "/rooms") {
         const account = await auth.account(req);
         return account ? reply(mine(account).map(described)) : fail(401);
@@ -680,15 +760,20 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
 
       const match = /^\/rooms\/([\w-]+)(?:\/(stop|socket|join|link|about|chat))?$/.exec(path);
       const room = match && rooms.get(match[1]);
-      if (!room) return fail(404);
+      // The world that is always open is back in a moment, so nobody should give up.
+      if (!room) return fail(standing && match?.[1] === WORLD ? 503 : 404);
       const action = match![2];
       if (req.method === "GET" && action === "about") return reply(shown(room));
       if (req.method === "GET" && action === "socket") {
         if (room.admitting + room.guests.size >= linksOf(room)) return fail(503, "full");
+        const client = auth.client?.(req) || undefined;
+        if (room.standing && client && [...room.guests].filter(l => l.client === client).length >= WORLD_EACH) return fail(429);
         room.admitting++;
         try {
           let session: string | undefined;
-          if (room.game.requiresLogin) {
+          // Everybody may come here. Who is signed in can do more.
+          if (room.standing) session = await signedIn(req);
+          else if (room.game.requiresLogin) {
             if (from) {
               if (bearer || !(await auth.account(req))) return fail(401);
               session = auth.sessionId(req);
@@ -704,7 +789,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           }
           if (rooms.get(match![1]) !== room) return fail(404);
           // Register before upgrade so logout/stop can also revoke a pending open.
-          const link: Link = { room, session, uploads: new PayloadBudget(), waiting: [], queue: [], queued: 0, credit: 0 };
+          const link: Link = { room, session, client, uploads: new PayloadBudget(), waiting: [], queue: [], queued: 0, credit: 0 };
           room.guests.add(link);
           let upgraded = false;
           try {
@@ -722,7 +807,9 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         // Only for pages of this server.
         if (!from) return fail(403);
         let session: string | undefined;
-        if (room.game.requiresLogin) {
+        // Told by the way in which it closes, as a page doesn't learn why it can't open one.
+        if (room.standing) session = await signedIn(req);
+        else if (room.game.requiresLogin) {
           if (!(await auth.account(req)) || !(session = auth.sessionId(req))) return fail(401);
           if (rooms.get(match![1]) !== room) return fail(404);
         }
@@ -767,6 +854,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           talker.talks.talkers++;
           talkers.add(talker);
           talker.socket = socket as ServerWebSocket<Talker>;
+          if (talker.talks.standing && !talker.session) return socket.close(4001, "Sign in to chat");
           talker.late = setTimeout(() => socket.close(1008, "Not understood"), 10_000);
           return;
         }
@@ -815,7 +903,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room.came = true;
         guest.data.socket = guest;
         if (room.own) return call(room.own, guest.data);
-        const host = new WebSocket(room.address);
+        const host = new WebSocket(room.address + (room.standing && !guest.data.session ? "visitor" : ""));
         host.binaryType = "arraybuffer";
         const way: Way = {
           ready: () => host.readyState === WebSocket.OPEN, waiting: () => host.bufferedAmount,
@@ -888,12 +976,16 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       },
     },
   });
-  return { server, stop() {
+  void openWorld();
+  return { server, async stop() {
     stopped = true;
+    clearTimeout(reopens);
     for (const room of rooms.values()) end(room);
     for (const host of starting) host.stop();
     for (const own of [...owns.values()]) finish(own);
-    return server.stop(true);
+    await server.stop(true);
+    // It writes its save.
+    await closing;
   } };
 }
 
@@ -902,7 +994,6 @@ if (import.meta.main) {
   if (!options.clientHeader) console.warn("Without clientHeader, one visitor can keep all others from signing in.");
   const { RoomAuth } = await import("./room-auth");
   const { server, stop } = serveRooms({ ...options, auth: new RoomAuth(options) });
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => void stop().then(() => process.exit(0)));
   console.log("Lohko rooms listening on", server.url.href);
 }

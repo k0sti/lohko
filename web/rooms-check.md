@@ -22,6 +22,18 @@ for 10 seconds. Who waits comes in when a place is free: the first to ask gets i
 A new link stops the old one. Those who play stay, but need the new link if they lose the connection.
 *Send everyone out* also closes all connections, against somebody who shouldn't have the link.
 
+## The world for everyone
+
+With `world` in the configuration one world is always open, and `/` leads to the page of its game.
+Nobody needs an account or a link. The app hears who has none as `visitor`, and may let them do less.
+Only those with an account have the chat there. `/world` tells how many are in it, `/all` has the
+other games. Its places are not among those of the rooms, and one address has at most 8 connections.
+
+It is saved now and then, and when the server is told to stop: give it 10 seconds, and don't stop its
+host yourself (`KillMode=mixed` in systemd). It goes on from there under the same address, and those
+who were in it come back by themselves. A save that can't be read is put aside with another name, and
+a new world begins.
+
 ## In the menu of a game
 
 A game with a page of its own is at `/ID/`. The page is a folder `web/games/ID` with an `index.html`
