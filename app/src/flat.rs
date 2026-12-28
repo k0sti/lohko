@@ -116,6 +116,8 @@ pub(crate) struct Layout<'a, 'f> {
     /// The node at the top, and what scrolls, while those below are laid out.
     pub top: Option<Id>,
     pub within: Option<Id>,
+    /// Where the page has a place for a panel. Without one it isn't seen.
+    pub docks: &'a BTreeMap<Id, Option<Rect>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -223,6 +225,14 @@ impl<'f> Layout<'_, 'f> {
 
     fn top(&mut self, id: Id, room: Rect) {
         let tree = &self.world.tree;
+        let back = self.style.colour("dark").unwrap_or_default();
+        if let Some(dock) = self.docks.get(&id) {
+            if let Some(rect) = *dock {
+                self.top = Some(id);
+                self.put(id, rect, rect, None, back, 0);
+            }
+            return;
+        }
         let inner = room.shrink(MARGIN.min(room.width() / 8.0));
         let follows = match tree.get(id, "follow.node") {
             None => None,
@@ -249,7 +259,6 @@ impl<'f> Layout<'_, 'f> {
         // On whole pixels, so that lines are sharp.
         let sharp = |v: f32| (v * 4.0).round() / 4.0;
         let rect = Rect::from_min_size(Pos2::new(sharp(rect.min.x), sharp(rect.min.y)), size);
-        let back = self.style.colour("dark").unwrap_or_default();
         self.top = Some(id);
         self.put(id, rect, room, None, back, 0);
     }
@@ -277,13 +286,15 @@ impl<'f> Layout<'_, 'f> {
         let least = size.map_or(Vec2::splat(f32::MAX), |[w, h]| Vec2::new(most(w), most(h)));
         let pad = pad.min(least);
         let down = tree.down(id).iter().copied();
+        let docked = self.top.is_some_and(|top| self.docks.contains_key(&top));
+        let head = |id| docked && tree.get(id, "panel.head") == Some(&Value::Flag(true));
         Own {
             form,
             gap: self.number(id, "box.gap"),
             pad,
             size: size.map(|s| s.map(|n| n as f32)),
             down: down
-                .filter(|d| self.shown(*d) && is_flat(tree, *d))
+                .filter(|d| self.shown(*d) && is_flat(tree, *d) && !head(*d))
                 .collect(),
         }
     }
@@ -610,6 +621,10 @@ impl<'f> Layout<'_, 'f> {
     }
 
     fn round(&self, id: Id) -> CornerRadius {
+        // The page has a frame around it.
+        if self.top == Some(id) && self.docks.contains_key(&id) {
+            return CornerRadius::ZERO;
+        }
         let round = value(&self.world.tree, id, "box.round").and_then(|v| v.number());
         CornerRadius::same(round.unwrap_or(4.0).clamp(0.0, 200.0) as u8)
     }

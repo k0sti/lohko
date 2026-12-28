@@ -75,6 +75,9 @@ bind."text.text" = "robot.note"
 | `list.of, list.kind` | A property with a list, and the kind of node made for each of its items. What an item has becomes properties, and `list.item` is its number. |
 | `scroll.at` | How far it is scrolled |
 | `follow.node` | Stay over a node of the world |
+| `panel.title` | At the top of a 2D tree: it is a panel of this title. A page shows all panels in tabs, which people put where they like. Elsewhere it is where `box.at` has it. |
+| `panel.sends` | The message for when its tab is opened or closed, with `open`. The script then sets `node.shown`. |
+| `panel.head` | true for what a tab says too, as a title and a button to close: left out in a tab |
 
 ## What scripts can call
 

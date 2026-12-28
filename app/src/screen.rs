@@ -14,7 +14,7 @@ use epaint::{
 
 use crate::{
     App, Value,
-    acts::{Act, Done, value},
+    acts::{Act, Done, could_be, value},
     edit::{Edit, Go},
     flat::{Flat, Layout, MARGIN, Seen, Spot, View, What, ink},
     style::Style,
@@ -158,6 +158,17 @@ pub struct Screen {
     asked: BTreeMap<i64, Id>,
     /// Where the tree has what scrolls.
     known: BTreeMap<Id, f64>,
+    /// Where the page wants panels, or that it doesn't show them now.
+    docks: BTreeMap<Id, Option<Rect>>,
+}
+
+/// A panel of the app, for the tabs of a page.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Panel {
+    pub node: u32,
+    pub title: String,
+    /// Does the app show it now?
+    pub shown: bool,
 }
 
 /// Those of the app, and after them the ones that every app has.
@@ -212,6 +223,7 @@ impl Default for Screen {
             stale: true,
             asked: BTreeMap::new(),
             known: BTreeMap::new(),
+            docks: BTreeMap::new(),
         }
     }
 }
@@ -286,6 +298,7 @@ impl Screen {
             out: Flat::default(),
             top: None,
             within: None,
+            docks: &self.docks,
         };
         self.flat = layout.all(self.room);
         let scrolls = self.flat.spots.iter().filter(|s| s.is_scroll());
@@ -808,6 +821,39 @@ impl Screen {
             [seen.min.x, seen.min.y, seen.width(), seen.height()]
         };
         spots.map(|s| (s.words.clone(), place(s))).collect()
+    }
+
+    /// The panels that this person could see, as the page may show them in tabs.
+    pub(crate) fn panels(app: &App, person: i64) -> Vec<Panel> {
+        let world = app.world();
+        let tree = &world.tree;
+        let all = tree.with("panel.title").iter().copied();
+        let all = all.filter(|id| could_be(tree, *id, person));
+        let all = all.map(|id| Panel {
+            node: id.0,
+            title: tree
+                .get(id, "panel.title")
+                .and_then(Value::text)
+                .unwrap_or_default()
+                .into(),
+            shown: tree.get(id, "node.shown") != Some(&Value::Flag(false)),
+        });
+        all.collect()
+    }
+
+    /// The page has places for panels: left, top, width and height in points, or none for one that
+    /// is behind another tab. All others are where the app has them.
+    pub fn dock(&mut self, all: &[(u32, Option<[f32; 4]>)]) {
+        let rect = |[x, y, w, h]: [f32; 4]| Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+        let all = all.iter().map(|(id, at)| (Id(*id), at.map(rect)));
+        let all = all.collect();
+        self.stale |= self.docks != all;
+        self.docks = all;
+    }
+
+    /// The tab of a panel was opened or closed.
+    pub fn turn(&mut self, person: i64, node: u32, open: bool) {
+        self.out.push((person, Id(node), Act::Panel(open)));
     }
 
     /// Does this person use the 2D tree now, so that keys are not for the world?

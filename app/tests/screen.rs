@@ -707,3 +707,80 @@ export on_choose = |me, msg|
     assert_eq!(of_rest(&menu, "picture.icon"), None);
     assert_eq!(menu.log(), Vec::<String>::new());
 }
+
+#[test]
+fn a_panel_is_where_the_page_has_a_place_for_it() {
+    let bag = "
+node.shown = false
+panel.title = 'Bag'
+panel.sends = 'bag'
+[box]
+at = 'middle'
+form = 'column'
+size = [300, 300]
+face = 'glass'
+[child.close]
+panel.head = true
+box.size = [0, 30]
+button.sends = 'shut'
+text.text = 'Close'
+[child.rest]
+box.size = [1, 1]
+button.sends = 'rest'
+text.text = 'Rest'
+";
+    let script = "
+export on_start = |me, msg|
+  me.make 'bag', {name: 'bag', 'node.for': 1}
+  me.make 'bag', {name: 'of another', 'node.for': 2}
+export on_bag = |me, msg|
+  msg.node.set 'node.shown', msg.open
+export on_rest = |me, msg|
+  me.set 'rested', true
+";
+    let nodes = "script.file = 'scripts/app.koto'\n[properties]\nrested = false\n";
+    let files = crate::helpers::changed(
+        "yard",
+        &[
+            ("nodes/app.toml", nodes),
+            ("screen/bag.toml", bag),
+            ("scripts/app.koto", script),
+        ],
+    );
+    let package = Package::load(files, vec![]).unwrap_or_else(|f| panic!("{f:?}"));
+    let app = App::start(package, 1).unwrap_or_else(|f| panic!("{f:?}"));
+    let mut menu = Menu::of(Session::alone(app));
+    let first = menu.session.first();
+    let all = menu.session.panels();
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!((all[0].title.as_str(), all[0].shown), ("Bag", false));
+    let node = all[0].node;
+    let turn = |menu: &mut Menu, open| {
+        menu.session.screen().turn(first, node, open);
+        // What is done with the mouse next is told together with it.
+        menu.session.point([1.0, 1.0], Point::Move, false);
+        menu.steps(2);
+    };
+    turn(&mut menu, true);
+    assert!(menu.session.panels()[0].shown);
+    let words = |menu: &mut Menu| -> Vec<String> {
+        let all = menu.session.screen().places();
+        all.into_iter().map(|(words, _)| words).collect()
+    };
+    // Where the app has it, with its head.
+    assert_eq!(words(&mut menu), ["Close", "Rest"]);
+    let dock = [600.0, 40.0, 200.0, 500.0];
+    menu.session.screen().dock(&[(node, Some(dock))]);
+    menu.steps(1);
+    assert_eq!(menu.session.screen().places(), [("Rest".into(), dock)]);
+    menu.click("Rest", false);
+    assert_eq!(menu.get("rested"), true.into());
+    // Behind another tab.
+    menu.session.screen().dock(&[(node, None)]);
+    menu.steps(1);
+    assert_eq!(words(&mut menu), Vec::<String>::new());
+    assert!(menu.session.panels()[0].shown);
+    turn(&mut menu, false);
+    assert!(!menu.session.panels()[0].shown);
+    assert_eq!(menu.log(), Vec::<String>::new());
+}

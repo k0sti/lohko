@@ -291,6 +291,24 @@ impl WebApp {
         serde_json::to_string(&self.0.screen().places()).expect("it can be written")
     }
 
+    /// The panels of the app for the first person, in JSON. See `Panel`.
+    pub fn panels(&self) -> String {
+        serde_json::to_string(&self.0.panels()).expect("it can be written")
+    }
+
+    /// As `Screen::dock`, from JSON: `[[12, [0, 40, 400, 600]], [14, null]]`.
+    pub fn dock(&mut self, all: &str) {
+        let all: Vec<(u32, Option<[f32; 4]>)> = serde_json::from_str(all).unwrap_or_default();
+        self.0.screen().dock(&all);
+    }
+
+    /// The tab of a panel was opened or closed.
+    pub fn turn(&mut self, node: u32, open: bool) {
+        let person = self.0.first();
+        self.0.screen().turn(person, node, open);
+        self.0.tell();
+    }
+
     /// Does the 2D tree look different from when it was last drawn?
     pub fn stale(&mut self) -> bool {
         self.0.screen().stale()

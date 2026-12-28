@@ -29,6 +29,8 @@ pub enum Act {
     /// At the world, through a camera: from where, which way, where that is in the view, as shares
     /// from its left and top, and whether it is pressed, moved or let go.
     Pointed([f64; 3], [f64; 3], [f64; 2], How),
+    /// The tab of a panel was opened or closed.
+    Panel(bool),
 }
 
 impl Act {
@@ -84,13 +86,18 @@ pub(crate) fn value(tree: &Tree, id: Id, name: &str) -> Option<Value> {
 
 /// Can this person see it?
 fn is_there(tree: &Tree, id: Id, person: i64) -> bool {
-    tree.has(id)
-        && std::iter::successors(Some(id), |id| tree.up(*id)).all(|id| {
-            let other = tree
-                .get(id, "node.for")
-                .is_some_and(|p| *p != Value::Int(person));
-            tree.get(id, "node.shown") != Some(&Value::Flag(false)) && !other
-        })
+    tree.get(id, "node.shown") != Some(&Value::Flag(false)) && could_be(tree, id, person)
+}
+
+/// Could this person see it, if it were shown itself?
+pub(crate) fn could_be(tree: &Tree, id: Id, person: i64) -> bool {
+    let hidden = |id: Id| tree.get(id, "node.shown") == Some(&Value::Flag(false));
+    let others = |id: Id| {
+        let whose = tree.get(id, "node.for");
+        whose.is_some_and(|p| *p != Value::Int(person))
+    };
+    let mut above = std::iter::successors(tree.up(id), |id| tree.up(*id));
+    tree.has(id) && !others(id) && above.all(|id| !hidden(id) && !others(id))
 }
 
 impl App {
@@ -125,7 +132,12 @@ impl App {
 
     pub(crate) fn acts(&mut self, world: &mut World) {
         for (person, id, act) in std::mem::take(&mut world.acts) {
-            if !is_there(&world.tree, id, person) {
+            let there = match act {
+                // It may be what shows it.
+                Act::Panel(_) => could_be(&world.tree, id, person),
+                _ => is_there(&world.tree, id, person),
+            };
+            if !there {
                 continue;
             }
             let (needs, mut what) = match &act {
@@ -135,6 +147,7 @@ impl App {
                 Act::Confirmed => ("field", "confirmed".into()),
                 Act::Scrolled(_) => ("scroll", String::new()),
                 Act::Pointed(..) => ("camera", "pointed".into()),
+                Act::Panel(_) => ("panel", String::new()),
             };
             if !needs.is_empty() && !has(&world.tree, id, needs) {
                 continue;
@@ -187,6 +200,13 @@ impl App {
                         ("how", how.into()),
                     ]);
                     with.retain(|(name, _)| *name != "from");
+                }
+                Act::Panel(open) => {
+                    let Some(Value::Text(name)) = world.tree.get(id, "panel.sends") else {
+                        continue;
+                    };
+                    (what, asked) = (name.clone(), true);
+                    with.push(("open", open.into()));
                 }
                 Act::Focused => {}
             }

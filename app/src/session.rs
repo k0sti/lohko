@@ -7,7 +7,7 @@ use crate::{
     Act, Answer, App, Clip, Files, Guest, Host, How, Id, Key, Look, Order, Picture, Point, Seats,
     Value, Wish,
     input::{self, half},
-    screen::Screen,
+    screen::{Panel, Screen},
     smooth::{Measures, Tuning},
     talk::step_of,
 };
@@ -291,6 +291,13 @@ impl Session {
         self.screen.lay(app, size, 1.0, world, &|_| None);
     }
 
+    /// What the page can show in tabs, for the first of the people here.
+    pub fn panels(&self) -> Vec<Panel> {
+        let person = self.first();
+        self.app()
+            .map_or_else(Vec::new, |app| Screen::panels(app, person))
+    }
+
     pub fn screen(&mut self) -> &mut Screen {
         &mut self.screen
     }
@@ -309,7 +316,7 @@ impl Session {
     }
 
     /// What was done in the 2D tree goes to the app.
-    fn tell(&mut self) {
+    pub(crate) fn tell(&mut self) {
         for (person, node, act) in self.screen.take_acts() {
             match &mut self.side {
                 Side::Own(app, ..) => app.act(person, node, act),

@@ -451,6 +451,12 @@ static KNOWN: &[Property] = &[
     // In points, from the top.
     property("scroll.at", Holds::Number(0.0, FAR), || Some(0.into())),
     plain("follow.node", Holds::Other),
+    // At the top of a 2D tree: it is a panel of this title, which a page can show in a tab.
+    plain("panel.title", Holds::Text),
+    // What it sends when its tab is opened or closed, with `open`.
+    plain("panel.sends", Holds::Text),
+    // In a panel: only where no tab says the same, as its title and what closes it.
+    property("panel.head", Holds::Flag, || Some(false.into())),
 ];
 
 pub(crate) const ICONS: [&str; 16] = [
