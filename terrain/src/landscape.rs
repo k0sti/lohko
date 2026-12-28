@@ -10,6 +10,7 @@ use std::{
 
 use crate::{
     city::{self, City, Cover},
+    drawn::{Cause, Map, Place},
     inlay::Inlay,
     params::{BANDS, Biome, Param, Params, TRAITS, Trait, band},
     terrain::SEA_METRES,
@@ -69,6 +70,8 @@ pub struct Terrain {
     pub clearings: Vec<Clearing>,
     /// Cities that someone has put there, where the seed has none.
     pub towns: Vec<City>,
+    /// Where somebody drew what the land is like.
+    map: Option<Arc<Map>>,
 }
 
 /// Settings where biomes meet.
@@ -197,6 +200,7 @@ struct Site {
     boggy: f64,
     /// How much of the ground is that of a city, and how high that is, in metres over the sea.
     town: Option<(f64, f64)>,
+    drawn: Option<Place>,
     climate: Climate,
 }
 
@@ -345,6 +349,14 @@ fn mix(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
+/// In steps of 45 m, each nearly level up to a steep edge.
+fn terraced(h: f64) -> f64 {
+    let layer = h / 45.0;
+    let whole = floor(layer);
+    let t = layer - whole;
+    (whole + 0.2 * t + 0.8 * ramp(t, 0.78, 1.0)) * 45.0
+}
+
 /// Octaves of noise from `wave` metres down to `last`, each `gain` as high as
 /// the one before.
 struct Waves {
@@ -426,6 +438,7 @@ impl Terrain {
             cities: RwLock::default(),
             clearings: Vec::new(),
             towns: Vec::new(),
+            map: None,
         }
     }
 
@@ -490,6 +503,17 @@ impl Terrain {
 
     pub fn params(&self) -> &Params {
         &self.params
+    }
+
+    /// Let the land follow a map where it has one. To be done before anything is made of the
+    /// land. A world with overhangs doesn't hear it.
+    pub fn draw(&mut self, map: Arc<Map>) {
+        self.map = (!self.params.is_deep()).then_some(map);
+        self.cities = RwLock::default();
+    }
+
+    pub fn map(&self) -> Option<&Map> {
+        self.map.as_deref()
     }
 
     /// The city at a place or right beside it, in metres.
@@ -867,6 +891,7 @@ impl Terrain {
             };
             (share, f64::from(c.level) + kerb, cover)
         });
+        let drawn = self.map.as_ref().and_then(|m| m.place(x, z, step));
         let set = &self.params;
         let size = set.size();
         let [x, z] = [(x, START[0]), (z, START[1])].map(|(v, c)| c + (v - c) / size);
@@ -878,13 +903,21 @@ impl Terrain {
             noise(x / wave_x, z / wave_z, self.seed.wrapping_add(seed))
         };
 
+        // What the map says, as far as it does.
+        let hear = |own: f64, said: fn(&Cause) -> f32| match &drawn {
+            Some(d) => mix(own, f64::from(said(&d.cause)), d.share),
+            None => own,
+        };
         let temperature =
             0.56 + 0.95 * self.sum(&TEMPERATURE, wx, wz, step) + set[Param::Temperature];
-        let mut moisture = 0.5 + 0.95 * self.sum(&MOISTURE, wx, wz, step) + set[Param::Moisture];
+        let temperature = hear(temperature, |c| c.temperature);
+        let moisture = 0.5 + 0.95 * self.sum(&MOISTURE, wx, wz, step) + set[Param::Moisture];
+        let mut moisture = hear(moisture, |c| c.moisture);
         let rock = set.scale(Param::RedRockSize);
         let red = ramp(single(230, 98_304.0 * rock, 98_304.0 * rock), 0.0, 0.2)
             * ramp(temperature, 0.5, 0.58)
             * (1.0 - ramp(moisture, 0.42, 0.52));
+        let red = hear(red, |c| c.red_rock);
         let boggy = ramp(moisture, 0.62, 0.7) * ramp(temperature, 0.42, 0.5);
         // Rivers add to it below, but not to what decides the biome.
         let climate_moisture = moisture;
@@ -900,8 +933,12 @@ impl Terrain {
             blend.strength(wave) * (amp * noise(wx / wave, wz / wave, seed))
         });
         let base = profile(continent + 0.12 + set[Param::Land]);
+        let base = drawn
+            .as_ref()
+            .map_or(base, |d| mix(base, d.height, d.share));
         // Swamps are only on low land.
         let low = boggy * (1.0 - ramp(base, 12.0, 60.0)) * ramp(base, -10.0, 0.0);
+        let low = hear(low, |c| c.swamp);
         let shares = shares(red, low);
         let blend = if low > 0.0 {
             self.blend(&shares)
@@ -921,7 +958,9 @@ impl Terrain {
         let dry = ramp(temperature, 0.56, 0.66) * (1.0 - ramp(moisture, 0.34, 0.44));
         let mesa = red * set[Param::RedRock].min(1.0);
         let dunes = dry * (1.0 - mesa) * (1.0 - ramp(valley, 0.3, 0.8));
-        moisture += 0.3 * valley * valley;
+        let dunes = hear(dunes, |c| c.sand);
+        let own = drawn.as_ref().map_or(1.0, |d| 1.0 - d.share);
+        moisture += 0.3 * valley * valley * own;
 
         let rough = ramp(self.sum(&ROUGHNESS, x, z, step), -0.25, 0.35);
         let coast = 0.15 + 0.85 * ramp(base, -150.0, 200.0);
@@ -939,8 +978,8 @@ impl Terrain {
             dunes: dunes as f32,
             mesa: mesa as f32,
             swamp: 0.0,
-            volcano: (1.0 - ramp(volcano, 0.35, 0.8)) as f32,
-            lava: volcano < 0.045,
+            volcano: hear(1.0 - ramp(volcano, 0.35, 0.8), |c| c.volcano) as f32,
+            lava: volcano < 0.045 && own == 1.0,
             biome: largest(&shares),
             plants: [Trait::Trees, Trait::Bushes, Trait::Grass]
                 .map(|t| blend.traits[t as usize] as f32),
@@ -979,6 +1018,7 @@ impl Terrain {
             range,
             boggy: ramp(moisture, 0.62, 0.7) * ramp(temperature, 0.42, 0.5),
             town: town.map(|(share, level, _)| (share, level)),
+            drawn,
             climate,
         }
     }
@@ -1049,11 +1089,7 @@ impl Terrain {
                     -0.1,
                     0.35,
                 );
-            let layer = (h + plateau) / 45.0;
-            let whole = floor(layer);
-            let t = layer - whole;
-            let terraced = (whole + 0.2 * t + 0.8 * ramp(t, 0.78, 1.0)) * 45.0;
-            h = mix(h, terraced, mesa);
+            h = mix(h, terraced(h + plateau), mesa);
         }
         tell(4, h);
         if valley > 0.0 {
@@ -1080,6 +1116,10 @@ impl Terrain {
         tell(7, h + site.crater);
         h = (h + site.crater) * set.height();
         let mut swamp = swamp;
+        if let Some(place) = &site.drawn {
+            h = mix(h, self.follow(site, place), place.share);
+            swamp = mix(swamp, f64::from(place.cause.swamp), place.share);
+        }
         if let Some((share, level)) = site.town {
             h = mix(h, level, share);
             swamp *= 1.0 - share;
@@ -1092,6 +1132,34 @@ impl Terrain {
             ..site.climate
         };
         (h, climate)
+    }
+
+    /// The height that a map gives a place, with what is too small for it: bumps, and the
+    /// steps of red rock.
+    fn follow(
+        &self,
+        site: &Site,
+        Place {
+            height,
+            steep,
+            cause,
+            ..
+        }: &Place,
+    ) -> f64 {
+        /// 0.48, six times.
+        const SIXTH: f64 = 0.012_230_590_464;
+        const BUMPS: Waves = waves(76, 48.0, 1.0, 0.48);
+        // As high as those of Lohko's hills are in the same waves, and higher on slopes.
+        let rough = (25.0 + 190.0 * ramp(*steep, 0.05, 0.6)) * SIXTH;
+        let smooth = 1.0 - 0.8 * f64::from(cause.sand.max(cause.swamp));
+        let bumps = self.relief(&BUMPS, site, &site.blend, Level::Flat);
+        let h = height + rough * smooth * bumps * ramp(height.abs(), 0.0, 3.0);
+        let mesa = f64::from(cause.red_rock);
+        if mesa > 0.0 {
+            mix(h, terraced(h), mesa)
+        } else {
+            h
+        }
     }
 
     /// Sharp crests where the noise crosses zero; valleys stay smoother.

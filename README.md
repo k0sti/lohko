@@ -462,6 +462,17 @@ their own strength and size under *Landforms* or in their biome's tab, and lette
 mark their width among the bars. *Mountains* and *hills* remain as
 sliders: their waves overlap from 8 m to 3 km, so bars cannot tell them apart.
 
+### Land from a map
+
+`terrain.draw(map)` lets the land follow a `drawn::Map`: a grid of cells of 32 m that says how
+high, warm and wet a place is, and if it has water, sand, red rock, swamp or a volcano
+(`terrain/src/drawn.rs`). A small learned function makes hills and shores from it, from cells of
+512 m down to 32 m. What is smaller, and trees and towns, are Lohko's own. Over the last
+kilometre of the map it goes over into the land of the seed. Without a map nothing changes.
+
+`just demo --map FILE` opens one. The learned numbers are in `terrain/src/drawn/land.bin`: other
+numbers make other land, so they are not to change under a world that somebody has built in.
+
 ## LOD and the huge terrain
 
 `terrain/src/landscape.rs` gives the height and climate at any point from a seed,

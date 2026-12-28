@@ -49,6 +49,7 @@ mod native {
     use lohko_demo::{
         app::{App, Mode, Settings},
         bench::{self, Measurement},
+        drawn::Map,
         grow::recipe::Recipe,
         now_ms,
         params::TABLE,
@@ -85,6 +86,7 @@ Lohko demo. Without options, opens a window.
   --no-plants         hide plants
   --no-walls          hide the walls between LODs
   --world FILE        open a world of Kota (IOWORLD1) instead of a scene
+  --map FILE          let the huge scene follow a map (lohko-map/1)
   --look X,Z,ABOVE,YAW,PITCH   place the camera of the huge scene or the world
   --screenshot FILE   write a PNG and exit
   --pixels FILE       write raw RGBA rows and exit
@@ -133,6 +135,7 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
         look: Option<[f64; 5]>,
         things: usize,
         world: Option<PathBuf>,
+        map: Option<PathBuf>,
     }
 
     impl Options {
@@ -184,6 +187,7 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
                     }
                     "--things" => options.things = value()?.parse()?,
                     "--plant" => options.settings.forms.read(&value()?)?,
+                    "--map" => options.map = Some(value()?.into()),
                     "--world" => options.world = Some(value()?.into()),
                     "--tint" => options.settings.tint_lod = true,
                     "--outlines" => options.settings.outlines = true,
@@ -518,6 +522,9 @@ away all that was thrown, B goes to the ground, Y is M. The D-pad zooms, except 
                 })
             };
             let mut app = App::new(gl(), self.options.settings)?;
+            if let Some(path) = &self.options.map {
+                app.follow(Map::read(&fs::read(path)?).ok_or("this is not a map")?);
+            }
             if let Some(path) = &self.options.world {
                 app.open(&fs::read(path)?)?;
             }

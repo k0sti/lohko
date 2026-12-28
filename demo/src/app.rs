@@ -1,5 +1,7 @@
 //! Demo state shared by the native window and the web page.
 
+use std::sync::Arc;
+
 use glam::{DVec3, Vec2, Vec3};
 use lohko::{Link, Octree, Ray, Symmetry};
 use lohko_physics::{EYE, Ground, Physics};
@@ -7,6 +9,7 @@ use lohko_physics::{EYE, Ground, Physics};
 use crate::{
     camera::{Camera, Fly},
     contour,
+    drawn::Map,
     flow::Line,
     grow::{
         recipe::Recipe,
@@ -165,10 +168,14 @@ impl Solid<'_> {
     }
 }
 
-/// The huge world as it is set.
-fn grown(settings: &Settings) -> World {
+/// The huge world as it is set, on a map if there is one.
+fn grown(settings: &Settings, map: Option<&Arc<Map>>) -> World {
     let forms = settings.plants.then_some(&settings.forms);
-    World::grown(&settings.params, forms)
+    let mut world = World::grown(&settings.params, forms);
+    if let Some(map) = map {
+        world.land.terrain.draw(map.clone());
+    }
+    world
 }
 
 struct Opened {
@@ -191,6 +198,8 @@ pub struct App {
     pub around: Camera,
     pub renderer: Renderer,
     pub world: World,
+    /// What the huge world follows.
+    map: Option<Arc<Map>>,
     /// What the form scene shows.
     pub form: Viewer,
     /// The last picture of the form that was asked for.
@@ -221,7 +230,8 @@ impl App {
             firm: DVec3::ZERO,
             around: AROUND,
             renderer: Renderer::new(gl)?,
-            world: grown(&settings),
+            world: grown(&settings, None),
+            map: None,
             form: Viewer::new(settings.recipe),
             asked: None,
             models: Models::new(&settings.forms),
@@ -282,7 +292,8 @@ impl App {
         );
         if was != now {
             let above = self.fly.position.y - self.ground();
-            std::mem::replace(&mut self.world, grown(&new)).clear(&mut self.renderer);
+            std::mem::replace(&mut self.world, grown(&new, self.map.as_ref()))
+                .clear(&mut self.renderer);
             if self.opened.is_none() {
                 self.fly.position.y = self.ground() + above;
                 // It would be in or over the new ground.
@@ -315,6 +326,17 @@ impl App {
         }
     }
 
+    /// Let the huge world follow a map, and go to its middle.
+    pub fn follow(&mut self, map: Map) {
+        let [x, z] = map.middle();
+        self.map = Some(Arc::new(map));
+        let world = grown(&self.settings, self.map.as_ref());
+        std::mem::replace(&mut self.world, world).clear(&mut self.renderer);
+        self.physics.clear();
+        self.physics.forget_ground();
+        self.look(x, z, 1500.0, self.fly.yaw, self.fly.pitch);
+    }
+
     /// Show a world from an `IOWORLD1` file until another scene is chosen.
     pub fn open(&mut self, file: &[u8]) -> Result<(), String> {
         let (stored, size) = Stored::from_io(file)?;
@@ -327,7 +349,7 @@ impl App {
         self.close();
         self.physics = Physics::new(DVec3::ZERO);
         // Its chunks would be in the way.
-        let world = grown(&self.settings);
+        let world = grown(&self.settings, self.map.as_ref());
         std::mem::replace(&mut self.world, world).clear(&mut self.renderer);
         self.opened = Some(Opened {
             stored,

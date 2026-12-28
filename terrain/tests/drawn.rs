@@ -1,0 +1,174 @@
+//! Land that follows a map.
+
+use std::sync::Arc;
+
+use lohko_terrain::{
+    drawn::{CELL, Cause, Map},
+    landscape::Terrain,
+    params::{Biome, Params},
+    terrain::SEA_METRES,
+};
+
+const CORNER: [i32; 2] = [2_051_072, 2_295_808];
+const WIDE: usize = 128;
+/// Metres across.
+const SIDE: f64 = 4096.0;
+
+/// A lake in the west, a mountain in the north-east and a desert in the south.
+fn cause(i: usize, j: usize) -> Cause {
+    let [x, z] = [i, j].map(|v| (v as f32 + 0.5) / WIDE as f32);
+    let far = |a: f32, b: f32| ((x - a) * (x - a) + (z - b) * (z - b)).sqrt();
+    let water = far(0.3, 0.45) < 0.12;
+    let south = z > 0.7;
+    Cause {
+        height: if water {
+            -20.0
+        } else {
+            20.0 + 900.0 * (1.0 - far(0.7, 0.3) / 0.25).max(0.0)
+        },
+        temperature: if south { 0.8 } else { 0.55 },
+        moisture: if south { 0.2 } else { 0.6 },
+        water: f32::from(water),
+        sand: f32::from(south),
+        ..Cause::default()
+    }
+}
+
+fn map(strength: f64) -> Map {
+    let cells = (0..WIDE).flat_map(|j| (0..WIDE).map(move |i| cause(i, j)));
+    Map::new(CORNER, WIDE, cells.collect(), 5, strength).expect("it is a map")
+}
+
+fn land(strength: f64) -> Terrain {
+    let mut land = Terrain::new(&Params::default());
+    land.draw(Arc::new(map(strength)));
+    land
+}
+
+/// A place by its share of the sides.
+fn at(x: f64, z: f64) -> [f64; 2] {
+    [x, z]
+        .iter()
+        .zip(CORNER)
+        .map(|(v, c)| f64::from(c) + v * SIDE)
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("they are two")
+}
+
+#[test]
+fn land_is_as_drawn() {
+    let land = land(1.0);
+    let ground = |x, z| {
+        let [x, z] = at(x, z);
+        let (height, climate) = land.ground(x, z, 1.0);
+        (height - SEA_METRES, climate)
+    };
+    assert!(ground(0.3, 0.45).0 < -5.0);
+    let (top, _) = ground(0.7, 0.3);
+    assert!((500.0..1100.0).contains(&top), "{top}");
+    let (_, south) = ground(0.5, 0.74);
+    assert_eq!(south.biome, Biome::Desert);
+    assert!(south.dunes > 0.9);
+    assert_eq!(ground(0.5, 0.5).1.biome, Biome::Forest);
+}
+
+#[test]
+fn nearly_all_water_is_where_it_was_drawn() {
+    let land = land(1.0);
+    let (mut both, mut any) = (0, 0);
+    // Where the map alone says how it is.
+    for j in 32..WIDE - 32 {
+        for i in 32..WIDE - 32 {
+            let half = 0.5 / WIDE as f64;
+            let [x, z] = [i, j].map(|v| v as f64 / WIDE as f64 + half);
+            let [x, z] = at(x, z);
+            let wet = land.height(x, z, 32.0) < SEA_METRES;
+            let drawn = cause(i, j).water > 0.5;
+            both += u32::from(wet && drawn);
+            any += u32::from(wet || drawn);
+        }
+    }
+    assert!(any > 100 && both * 100 >= any * 97, "{both} of {any}");
+}
+
+#[test]
+fn outside_of_the_map_is_the_land_of_the_seed() {
+    let (usual, drawn) = (Terrain::new(&Params::default()), land(1.0));
+    for [x, z] in [at(-0.01, 0.5), at(0.5, 1.0), at(3.0, -2.0)] {
+        for step in [1.0, 64.0, 2048.0] {
+            let [a, b] = [&usual, &drawn].map(|l| l.height(x, z, step).to_bits());
+            assert_eq!(a, b);
+        }
+    }
+}
+
+#[test]
+fn a_place_is_the_same_wherever_one_begins() {
+    let places: Vec<_> = (0..40)
+        .map(|n| at(f64::from(n * 7 % 40) / 40.0, f64::from(n * 11 % 40) / 40.0))
+        .collect();
+    for step in [1.0, 64.0, 256.0, 512.0] {
+        let [there, back] = [land(1.0), land(1.0)];
+        let of = |l: &Terrain, [x, z]: [f64; 2]| l.height(x, z, step).to_bits();
+        let there: Vec<_> = places.iter().map(|p| of(&there, *p)).collect();
+        let mut back: Vec<_> = places.iter().rev().map(|p| of(&back, *p)).collect();
+        back.reverse();
+        assert_eq!(there, back);
+    }
+}
+
+#[test]
+fn there_is_no_step_from_tile_to_tile() {
+    let land = land(1.0);
+    // Along a line over the lake and the plain, where tiles of 2 km end.
+    let mut most = 0f64;
+    for n in 0..4000 {
+        let [x, z] = at(0.2 + f64::from(n) * 0.0001, 0.6);
+        let [a, b] = [x, x + 0.25].map(|x| land.height(x, z, 1.0));
+        most = most.max((a - b).abs());
+    }
+    assert!(most < 1.0, "{most} m in a quarter of a metre");
+}
+
+#[test]
+fn a_map_can_be_kept() {
+    let bytes = map(0.5).write();
+    let read = Map::read(&bytes).expect("it was written here");
+    assert_eq!(read.write(), bytes);
+    assert_eq!(read.middle(), at(0.5, 0.5));
+    let cut = &bytes[..bytes.len() - 1];
+    let no_cells = &bytes[..32];
+    for bad in [&b""[..], b"lohko-map/2\n", cut, no_cells] {
+        assert!(Map::read(bad).is_none());
+    }
+}
+
+#[test]
+fn what_is_no_map_is_refused() {
+    let cells = |count| vec![Cause::default(); count];
+    let new = |corner, wide, cells| Map::new(corner, wide, cells, 1, 1.0);
+    assert!(new([0, 0], 16, cells(256)).is_some());
+    assert!(new([0, 0], 0, cells(0)).is_none());
+    assert!(new([0, 0], 16, cells(255)).is_none());
+    assert!(new([0, 0], 24, cells(24 * 16)).is_none());
+    assert!(new([CELL, 0], 16, cells(256)).is_none());
+    assert!(new([-512, 0], 16, cells(256)).is_none());
+    let mut odd = cells(256);
+    odd[3].height = f32::NAN;
+    assert!(new([0, 0], 16, odd).is_none());
+}
+
+/// The same number in every runtime. Whoever changes the learned numbers changes it.
+#[test]
+fn drawn_land_is_what_it_was() {
+    let land = land(1.0);
+    let mut sum = 0xcbf2_9ce4_8422_2325u64;
+    for n in 0..10_000 {
+        let [x, z] = at(f64::from(n % 100) / 100.0, f64::from(n / 100) / 100.0);
+        let step = [1.0, 32.0, 200.0, 600.0][n as usize % 4];
+        let bits = land.height(x, z, step).to_bits();
+        sum = (sum ^ bits).wrapping_mul(0x100_0000_01b3);
+    }
+    assert_eq!(sum, 0x39db_8041_5fb4_d5dc, "{sum:#x}");
+}
