@@ -766,3 +766,46 @@ test("the chat of a room is for those with its link, and ends with it", async ()
   expect(await one.closed).toBe(1001);
   expect(await talk(door.invitation).first.catch(e => e.message)).toBe("refused");
 });
+
+test("one world is always open, to everybody, and knows who is signed in", async () => {
+  const asked: string[] = [];
+  const echo = Bun.serve({ hostname: "127.0.0.1", port: 0,
+    fetch(req, server) { asked.push(new URL(req.url).pathname); if (!server.upgrade(req)) return new Response("No"); },
+    websocket: { message(socket, message) { socket.send(message); } } });
+  cleanup.push(() => echo.stop(true));
+  const opened: { save?: string; places: number; gone: PromiseWithResolvers<void> }[] = [];
+  const rooms = serveRooms({ origin, port: 0, owners: "any", games, binary: "", auth, idleMs: 20, unclaimedMs: 20, world: { game: "plaza", places: 3, save: "/save" },
+    launch(_game, places, save) {
+      const gone = Promise.withResolvers<void>();
+      opened.push({ save, places, gone });
+      return { ready: Promise.resolve({ address: `ws://127.0.0.1:${echo.port}`, invitation }), players: () => [], exited: gone.promise, stop: () => gone.resolve() };
+    } });
+  cleanup.push(rooms.stop);
+  const base = rooms.server.url.origin, get = (path: string) => fetch(base + path, { headers: { origin } });
+  await Bun.sleep(60);
+  const { invite, ...world } = await (await get("/world")).json();
+  expect(world).toEqual({ game: "plaza", name: "Plaza", places: 3, left: 3, here: 0 });
+  expect(opened.map(({ save, places }) => [save, places])).toEqual([["/save", 3]]);
+  const id = /#([\w-]+)\./.exec(invite)![1], way = base.replace("http", "ws") + `/rooms/${id}`;
+  // It takes nothing from the rooms, and nobody can close it.
+  expect(await (await get("/places")).json()).toMatchObject({ all: 12, free: 12 });
+  expect((await fetch(`${base}/rooms/${id}/stop`, { method: "POST", body: "{}", headers: { origin, cookie: "owner", "content-type": "application/json" } })).status).toBe(403);
+  const come = (path: string, cookie?: string) => new Promise<string | number>((done) => {
+    const socket = new WebSocket(way + path, { headers: { origin, ...cookie && { cookie } } } as any);
+    socket.onopen = () => socket.send(path === "/chat" ? JSON.stringify({ hello: "Ann", code: "everyone-may-come-in" }) : Uint8Array.of(1));
+    socket.onmessage = () => done("in");
+    socket.onclose = ({ code }) => done(code);
+  });
+  expect(await come("/socket")).toBe("in");
+  expect(await come("/socket", "ann")).toBe("in");
+  expect(asked).toEqual(["/visitor", "/"]);
+  expect(await come("/chat")).toBe(4001);
+  expect(await come("/chat", "ann")).toBe("in");
+  // After a fault it opens again under the same address, and meanwhile nobody is told that it is gone.
+  opened[0].gone.resolve();
+  await Bun.sleep(20);
+  expect((await get(`/rooms/${id}/about`)).status).toBe(503);
+  for (let i = 0; i < 100 && opened.length < 2; i++) await Bun.sleep(50);
+  await Bun.sleep(20);
+  expect((await (await get("/world")).json()).invite).toBe(invite);
+});

@@ -13,11 +13,13 @@ function value(v) {
   return { Map: Object.fromEntries(Object.entries(v).filter(([, w]) => w !== undefined).map(([k, w]) => [k, value(w)])) };
 }
 
-export function tools({ session, game, at, join, moved, over, wake }) {
+export function tools({ session, game, at, join, called, again, moved, over, wake }) {
   let person, known = false, games, note = "", busy = false;
   const read = (link) => readLink(link, location.origin);
   /** Is this the room where one is now? */
-  const here = (room) => !!at() && read(room.invite)?.socket.split("#")[0] === at();
+  const here = (room) => !!at() && !!room.invite && read(room.invite)?.socket.split("#")[0] === at();
+  /** The world that is always open, if this server has one. */
+  const world = () => request("/world").catch((error) => { if (error.status === 404) return undefined; throw error; });
 
   async function state() {
     games ??= await request("/games");
@@ -27,11 +29,12 @@ export function tools({ session, game, at, join, moved, over, wake }) {
       person = undefined;
       return [];
     }) : [];
-    const { free, all } = await request("/places"), room = rooms[0];
+    const [{ free, all }, open] = await Promise.all([request("/places"), world()]), room = rooms[0];
     const [least, most] = games.find((g) => g.id === game())?.people ?? [0, 0];
     return {
       room, told: {
         known: true, busy, note, signed: !!person, name: person?.name || "Player", free, all, least, most,
+        world: open && { name: open.name, here: here(open), players: open.here, places: open.places, left: open.left, link: open.invite },
         room: room && {
           name: room.name, here: here(room), places: room.places, taken: room.places - room.left, link: room.invite,
           ends: room.ends === undefined ? undefined : minutes(room.ends),
@@ -50,13 +53,19 @@ export function tools({ session, game, at, join, moved, over, wake }) {
   }
   function enter(invite, name) {
     if (globalThis.lohkoRoom) return globalThis.lohkoRoom.go(invite);
-    join(read(invite).socket, name || person?.name || "");
+    join(read(invite).socket, name || called() || person?.name || "");
   }
 
   const work = {
-    async login(who) { person = await signIn((text) => { note = text; tell(who); }) ?? person; known = true; if (person) note = ""; },
+    async login(who) { person = await signIn((text) => { note = text; tell(who); }) ?? person; known = true; if (!person) return; note = ""; const open = await world(); if (open && here(open)) again(); },
     async logout() { await request("/auth/logout", {}); person = undefined; note = "You are signed out."; },
     async create(who, places) { enter((await request("/rooms", { game: game(), places })).invite); },
+    async world() {
+      const open = await world();
+      if (!open?.invite) note = "The world opens in a moment. Try again.";
+      else if (!open.left) note = "The world is full now. Try again in a while.";
+      else enter(open.invite);
+    },
     async go() { const { room } = await state(); if (room) enter(room.invite); },
     async link() {
       const { room } = await state(), own = room && here(room);
@@ -72,7 +81,7 @@ export function tools({ session, game, at, join, moved, over, wake }) {
       note = "Everyone was sent out. There is a new link.";
       if (!own) return;
       moved(read(now.invite).socket, now.invite);
-      join(read(now.invite).socket, person?.name ?? "");
+      join(read(now.invite).socket, called() || person?.name || "");
     },
     async close() { const { room } = await state(); if (room) await request(`/rooms/${room.id}/stop`, {}); note = "The room is closed."; },
   };

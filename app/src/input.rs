@@ -506,9 +506,15 @@ impl App {
 const PATIENCE: u64 = 600;
 
 /// Someone who uses the app.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Person {
     pub name: String,
+    /// What they say of themselves, such as how they want to look. Only the app knows what it means.
+    #[serde(default)]
+    pub card: String,
+    /// Has the server through which they came never seen them sign in?
+    #[serde(default)]
+    pub visitor: bool,
     /// The same for all who are at one machine. 0 is the one that runs the app.
     key: u64,
     /// Since which step they are away, if they are.
@@ -533,32 +539,29 @@ impl World {
 }
 
 impl App {
-    fn tell_person(&mut self, what: &str, person: i64, name: &str) {
+    fn tell_person(&mut self, what: &str, person: i64, about: &Person) {
         let root = self.tree().root().expect("an app has a root");
         let with = [
             ("person".into(), person.into()),
-            ("name".into(), name.into()),
+            ("name".into(), about.name.as_str().into()),
+            ("card".into(), about.card.as_str().into()),
+            ("visitor".into(), about.visitor.into()),
         ];
         self.post(root, what, with);
     }
 
     pub fn join(&mut self, person: i64) {
-        self.join_as(person, "", 0);
+        self.join_as(person, Person::default());
     }
 
-    fn join_as(&mut self, person: i64, name: &str, key: u64) {
-        let new = Person {
-            name: name.into(),
-            key,
-            away: None,
-        };
+    pub(crate) fn join_as(&mut self, person: i64, new: Person) {
+        self.tell_person("join", person, &new);
         self.world_mut().people.insert(person, new);
-        self.tell_person("join", person, name);
     }
 
     pub fn leave(&mut self, person: i64) {
         let gone = self.world_mut().people.remove(&person);
-        self.tell_person("leave", person, &gone.unwrap_or_default().name);
+        self.tell_person("leave", person, &gone.unwrap_or_default());
     }
 
     /// After opening a save: those who were there then have to come back, or they leave.
@@ -575,22 +578,33 @@ impl App {
 #[derive(Default)]
 pub struct Seats {
     here: Vec<(i64, Vec<i64>)>,
-    name: String,
-    key: u64,
+    /// What is known of whoever sits there.
+    about: Person,
 }
 
 impl Seats {
     /// Of another machine.
-    pub(crate) fn far(key: u64, name: &str) -> Self {
+    pub(crate) fn far(key: u64, name: &str, card: &str, visitor: bool) -> Self {
+        let about = Person {
+            name: name.into(),
+            card: card.into(),
+            visitor,
+            key,
+            away: None,
+        };
         Self {
             here: Vec::new(),
-            name: name.into(),
-            key,
+            about,
         }
     }
 
+    /// The person at this machine says who they are, before they sit down.
+    pub(crate) fn introduce(&mut self, name: &str, card: &str) {
+        (self.about.name, self.about.card) = (name.into(), card.into());
+    }
+
     pub(crate) fn key(&self) -> u64 {
-        self.key
+        self.about.key
     }
 
     pub fn people(&self) -> impl Iterator<Item = i64> {
@@ -606,7 +620,18 @@ impl Seats {
     /// no room.
     pub(crate) fn enter(&mut self, app: &mut App) -> bool {
         let most = app.package().manifest.people[1];
-        let key = self.key;
+        let key = self.about.key;
+        // Further ones at the same machine only have its name in common.
+        let first = self.here.is_empty();
+        let about = Person {
+            card: if first {
+                self.about.card.clone()
+            } else {
+                String::new()
+            },
+            ..self.about.clone()
+        };
+        let mut changed = false;
         let known = {
             let world = &mut *app.world_mut();
             let room = world.input.room;
@@ -621,6 +646,12 @@ impl Seats {
             }
             back.map(|(id, p)| {
                 p.away = None;
+                // Without a word from them, what a save knows of them stays.
+                if first && (key != 0 || about != Person::default()) {
+                    let is = |p: &Person| (p.name.clone(), p.card.clone(), p.visitor);
+                    changed = is(p) != is(&about);
+                    *p = about.clone();
+                }
                 *id
             })
         };
@@ -629,7 +660,9 @@ impl Seats {
             return false;
         };
         if known.is_none() {
-            app.join_as(person, &self.name, key);
+            app.join_as(person, about);
+        } else if changed {
+            app.tell_person("changed", person, &about);
         }
         self.here.push((person, Vec::new()));
         self.tell(app);
@@ -638,7 +671,7 @@ impl Seats {
 
     /// On the machine that runs the app, what is only for others is not shown.
     fn tell(&self, app: &mut App) {
-        if self.key == 0 {
+        if self.about.key == 0 {
             app.here = Some(self.people().collect());
         }
     }

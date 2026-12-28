@@ -130,6 +130,11 @@ impl WebApp {
         page(Session::guest(Guest::new(invitation, name, key)))
     }
 
+    /// The person says who they are, before anything is plugged in. See `Session::introduce`.
+    pub fn introduce(&mut self, name: &str, card: &str) {
+        self.0.introduce(name, card);
+    }
+
     /// There is a new connection to the host.
     pub fn connected(&mut self) {
         if let Some(guest) = self.0.as_guest() {

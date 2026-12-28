@@ -10,7 +10,9 @@ use koto::{
     runtime::{Result as Koto, allow, left},
 };
 
-use crate::{App, Fault, Package, acts::Act, host, outside::Others, tree::Id, value::Value};
+use crate::{
+    App, Fault, Package, acts::Act, host, input::Person, outside::Others, tree::Id, value::Value,
+};
 
 /// Instructions for one test, besides those of the app.
 const MOST: u64 = 4_000_000_000;
@@ -78,10 +80,22 @@ impl Play {
 
 #[koto_impl]
 impl Play {
+    /// With a map, that says who comes: `name`, `card` and `visitor`, as in `people.here()`.
     #[koto_method]
     fn join(&self, args: &[KValue]) -> Koto<KValue> {
         let person = whole(args, 0, "a person")?;
-        self.with(|app| app.join(person));
+        let mut about = Person::default();
+        if let Some(KValue::Map(map)) = args.get(1) {
+            for (key, value) in map.data().iter() {
+                match (key.to_string().as_str(), value) {
+                    ("name", KValue::Str(name)) => about.name = name.to_string(),
+                    ("card", KValue::Str(card)) => about.card = card.to_string(),
+                    ("visitor", KValue::Bool(visitor)) => about.visitor = *visitor,
+                    (key, _) => return runtime_error!("nobody can come with `{key}` like that"),
+                }
+            }
+        }
+        self.with(|app| app.join_as(person, about.clone()));
         self.steps(1.0);
         Ok(KValue::Null)
     }

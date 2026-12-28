@@ -68,6 +68,11 @@ function over() {
 function invite() {
   document.title = `${about.name} · Lohko`;
   const who = about.by || "Somebody";
+  if (about.world) {
+    tell(`${about.name} is open to everybody. ${about.left ? `${places(about.left)} free of ${about.places}.` : `All ${about.places} places are taken now.`}`);
+    come.textContent = about.left ? "Join the world" : "Wait for a place";
+    return;
+  }
   tell(`${who} invites you to play ${about.name}${about.own ? ", which runs on their own computer" : ""}. ${about.left ? `${places(about.left)} free of ${about.places}.` : `All ${about.places} places are taken now.`}`);
   come.textContent = !about.left ? "Wait for a place" : about.requiresLogin && !person ? "Sign in with Kota and play" : "Play";
 }
