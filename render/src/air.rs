@@ -340,7 +340,7 @@ void main() {
     int corner = gl_VertexID;
     vec3 world = at + viewer + along * float(corner >> 1) + side * wide * (float(corner & 1) - 0.5);
     gl_Position = view_projection * vec4(world, 1.0);
-    if (log_depth > 0.0) gl_Position.z = (log2(max(1e-6, 1.0 + gl_Position.w)) * log_depth - 1.0) * gl_Position.w;
+    if (log_depth > 0.0) gl_Position.z = (log2(1.0 + max(gl_Position.w, 0.0)) * log_depth - 1.0) * gl_Position.w;
     if (roofs >= 0) {
         vec3 on = (roof * vec4(at + viewer + along, 1.0)).xyz * 0.5 + 0.5;
         if (texture(shadows, vec4(on.xy, float(roofs), on.z)) < 0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);

@@ -268,8 +268,9 @@ void main() {
     gl_Position = view_projection * vec4(world, 1.0);
     // Logarithmic depth keeps the same relative precision at any distance. Set
     // per vertex, it needs triangles that are small for their distance.
+    // Behind the eye it goes on straight, or what reaches there would seem far away.
     if (log_depth > 0.0) {
-        gl_Position.z = (log2(max(1e-6, 1.0 + gl_Position.w)) * log_depth - 1.0) * gl_Position.w;
+        gl_Position.z = (log2(1.0 + max(gl_Position.w, 0.0)) * log_depth - 1.0) * gl_Position.w;
     }
 #ifdef CASTS
     // What is before the picture of the light still throws its shadow into it.
