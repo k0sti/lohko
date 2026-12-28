@@ -374,10 +374,16 @@ impl Screen {
         self.flat.spots.iter().find(|s| s.id == id)
     }
 
+    /// Is it only looked at? Not where the app itself has its panels, as when several people share
+    /// the screen: then the page can only have its own beside them.
+    fn looks(&self) -> bool {
+        self.rests && !self.docks.is_empty()
+    }
+
     /// Those that a person can go to, in the order of the tree.
     fn open(&self, person: i64) -> impl Iterator<Item = &Spot> {
         let spots = self.flat.spots.iter();
-        let spots = spots.filter(|_| !self.rests);
+        let spots = spots.filter(|_| !self.looks());
         spots.filter(move |s| !s.is_scroll() && s.only.is_none_or(|p| p == person))
     }
 
@@ -411,7 +417,7 @@ impl Screen {
     }
 
     fn focus(&mut self, person: i64, id: Id, ring: bool) {
-        if self.rests {
+        if self.looks() {
             return;
         }
         self.stale = true;

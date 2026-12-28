@@ -856,7 +856,14 @@ export on_rest = |me, msg|
     menu.click("Rest", false);
     assert_eq!(menu.get("rested"), 2.into());
     assert!(!menu.session.screen().has(first));
+    // Without tabs of the app the keys are for what it has open, whatever the page shows beside it.
+    menu.session.screen().dock(&[]);
+    menu.steps(1);
+    menu.click("Rest", false);
+    assert!(menu.session.screen().has(first));
+    menu.session.screen().dock(&[(node, Some(dock))]);
     menu.session.screen().rest(false);
+    menu.steps(1);
     // With an open tab it is there before the app says so.
     turn(&mut menu, false);
     assert!(!menu.session.panels()[0].shown);

@@ -51,7 +51,8 @@ export function place(layout, id, side, next, apart = false) {
     to the foot of `column`, or into a new one: at the edge of the screen if `edge`, or before all others. */
 export function move(layout, id, { side, group, how = "below", before, column, edge }) {
   const from = group_of(layout, id);
-  if (!from || (group === from.group && (before === id || group.tabs.length === 1))) return;
+  const beside = (how === "left" || how === "right") && from?.column.groups.length > 1;
+  if (!from || (group === from.group && (before === id || (group.tabs.length === 1 && !beside)))) return;
   from.group.tabs = from.group.tabs.filter((other) => other !== id);
   if (from.group.now === id) from.group.now = from.group.tabs[0] ?? null;
   const columns = layout[side], alone = { tabs: [id], now: id, part: 1 };
@@ -253,6 +254,8 @@ export function tabs({ free, back, moved, turned, plays }) {
       const tab = make("button", { type: "button", textContent: panel.title, title: keys_of(panel) });
       tab.setAttribute("role", "tab");
       tab.dataset.id = id;
+      tab.ariaLabel = panel.title;
+      if (panel.f) tab.ariaKeyShortcuts = `F${panel.f}`;
       if (panel.f && !narrow) tab.dataset.f = `F${panel.f}`;
       tab.ariaSelected = group.now === id;
       tab.tabIndex = group.now === id || (!open && id === group.tabs.find((t) => all.has(t))) ? 0 : -1;

@@ -67,6 +67,10 @@ test("a tab goes to the left or right of a panel, into a column of its own", () 
   move(layout, "map", { side: "right", group: group("chat"), how: "right" });
   expect(columns(layout)).toEqual([["menu"], ["map", "chat", "bag"]]);
   move(layout, "chat", { side: "right", column: layout.right[0] });
+  // Alone in its group it can still leave the others of its column.
+  move(layout, "chat", { side: "right", group: group("chat"), how: "left" });
+  expect(columns(layout)).toEqual([["menu"], ["map", "chat", "bag"]]);
+  move(layout, "chat", { side: "right", column: layout.right[0] });
   move(layout, "bag", { side: "left", edge: true });
   expect(columns(layout)).toEqual([["bag", "menu"], ["map / chat"]]);
   expect(checked(JSON.parse(JSON.stringify(layout)))).toEqual(layout);

@@ -75,7 +75,7 @@ async function come(link: string, name: string) {
   await page.locator("html[data-ready]").waitFor({ state: "attached" });
   await page.getByPlaceholder("Your name").fill(name);
   await page.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click();
-  await page.locator("#chat").waitFor();
+  await page.getByRole("button", { name: /^Chat F2/ }).waitFor();
   return page;
 }
 const chat = (page: Page) => page.locator("#chat");
@@ -130,15 +130,16 @@ try {
   const below = JSON.stringify(await groups());
   check(below === '[["Chat","Speed"],["People"]]', "and below another one", below);
   check(await aino.getByLabel("Message").isVisible() && await aino.locator("#people").isVisible(), "and all of them are there at once");
-  await one("Speed").press("Alt+ArrowRight");
-  const keyed = JSON.stringify(await groups());
-  check(keyed === '[["Chat"],["People Speed"]]', "keys move tabs too", keyed);
+  // First into a column of its own, then to the other side, and there to the others.
+  const keyed: string[] = [];
+  for (let n = 0; n < 3; n++) { await one("Speed").press("Alt+ArrowRight"); keyed.push(JSON.stringify(await groups())); }
+  check(keyed.join() === '[["Chat","Speed"],["People"]],[["Chat"],["People","Speed"]],[["Chat"],["People Speed"]]', "keys move tabs too", keyed.join());
   await aino.keyboard.press("Escape");
   await aino.reload();
   await aino.locator("html[data-ready]").waitFor({ state: "attached" });
   await aino.getByPlaceholder("Your name").fill("Aino");
   await aino.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click();
-  await aino.locator("#chat").waitFor();
+  await aino.getByRole("button", { name: /^Chat F2/ }).waitFor();
   await aino.keyboard.press("F2");
   check(await one("Chat").isVisible() && await one("People").isHidden(), "a key opens only its own panel, where one had put it");
   await aino.keyboard.press("F2");
