@@ -473,13 +473,18 @@ sliders: their waves overlap from 8 m to 3 km, so bars cannot tell them apart.
 `terrain.draw(map)` lets the land follow a `drawn::Map`: a grid of cells of 32 m that says how
 high, warm and wet a place is, and if it has water, sand, red rock, swamp or a volcano
 (`terrain/src/drawn.rs`). A small learned function makes hills and shores from it, from cells of
-512 m down to 32 m. What is smaller, and trees, are Lohko's own. Over the last
-kilometre of the map it goes over into the land of the seed. Without a map nothing changes.
+512 m down to 32 m. What is smaller, and trees, are Lohko's own. Beyond its
+border the map goes on as it is there, and goes over into the land of the seed within a kilometre, or
+as many metres as `with_edge` says. The land's own cities keep off it. Without a map nothing changes.
 
 A map can have towns (`drawn::Town`): a middle, a radius, and how much is built and how high in each cell of
-a grid. Lohko's rule for cities builds them on the learned land.
+a grid. Lohko's rule for cities builds them on the learned land. It can also have rivers
+(`drawn::River`): a line and half of the width. All water lies at the height of the sea, so a river in
+high land gets a deep valley.
 
-`just demo --map FILE` opens one. The learned numbers are in `terrain/src/drawn/land.bin`: other
+`just demo --map FILE` opens one. An app has it as a file in its `data`, and names it in `terrain.map`:
+`data/island.land` is `map = "island"`. Guests get it with the app's other files, before any land is
+made. It doesn't go with `terrain.overhangs`. The learned numbers are in `terrain/src/drawn/land.bin`: other
 numbers make other land, so they are not to change under a world that somebody has built in.
 
 ## LOD and the huge terrain

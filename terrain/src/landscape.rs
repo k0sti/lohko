@@ -626,7 +626,12 @@ impl Terrain {
                     x.hypot(z) > f64::from(c.radius + c.slope + t.radius + t.slope)
                 })
             };
-            let found = self.settle(square).filter(apart);
+            // Nor on a map, which says itself where towns are.
+            let free = |c: &City| {
+                let reach = c.radius + c.slope;
+                self.map.as_ref().is_none_or(|m| !m.meets(c.middle, reach))
+            };
+            let found = self.settle(square).filter(apart).filter(free);
             if let Ok(mut cities) = self.cities.write() {
                 cities.insert(square, found);
             }
@@ -1199,6 +1204,7 @@ impl Terrain {
         Place {
             height,
             steep,
+            most,
             cause,
             ..
         }: &Place,
@@ -1212,11 +1218,24 @@ impl Terrain {
         let bumps = self.relief(&BUMPS, site, &site.blend, Level::Flat);
         let h = height + rough * smooth * bumps * ramp(height.abs(), 0.0, 3.0);
         let mesa = f64::from(cause.red_rock);
-        if mesa > 0.0 {
+        let h = if mesa > 0.0 {
             mix(h, terraced(h), mesa)
         } else {
             h
+        };
+        if *most == f64::INFINITY {
+            return h;
         }
+        // The sides of its valley are rough too, and go over into the land.
+        let most = most + 0.5 * rough * bumps * ramp(*most, 1.0, 40.0);
+        let round = (0.5 * most).clamp(0.0, 60.0);
+        let near = (round - (h - most).abs()).max(0.0);
+        let less = if round > 0.0 {
+            near * near / (4.0 * round)
+        } else {
+            0.0
+        };
+        h.min(most) - less
     }
 
     /// Sharp crests where the noise crosses zero; valleys stay smoother.
@@ -1294,7 +1313,7 @@ fn floor(v: f64) -> f64 {
 }
 
 /// Gradient noise, about -1 to 1.
-fn noise(x: f64, z: f64, seed: u32) -> f64 {
+pub(crate) fn noise(x: f64, z: f64, seed: u32) -> f64 {
     layer_noise(x, z, seed, 0).0
 }
 

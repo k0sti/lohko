@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use lohko_terrain::{
     city::Kind,
-    drawn::{CELL, Cause, Map, Town},
+    drawn::{CELL, Cause, Map, River, Town},
     landscape::Terrain,
     params::{Biome, Params},
     plan::{Built, Drawn},
@@ -97,10 +97,16 @@ fn nearly_all_water_is_where_it_was_drawn() {
 #[test]
 fn outside_of_the_map_is_the_land_of_the_seed() {
     let (usual, drawn) = (Terrain::new(&Params::default()), land(1.0));
-    for [x, z] in [at(-0.01, 0.5), at(0.5, 1.0), at(3.0, -2.0)] {
+    for [x, z] in [at(-0.26, 0.5), at(0.5, 1.26), at(3.0, -2.0)] {
         for step in [1.0, 64.0, 2048.0] {
             let [a, b] = [&usual, &drawn].map(|l| l.height(x, z, step).to_bits());
-            assert_eq!(a, b);
+            assert_eq!(
+                a,
+                b,
+                "{x} {z} {step} {:?} {:?}",
+                usual.city(x, z),
+                drawn.city(x, z)
+            );
         }
     }
 }
@@ -123,10 +129,10 @@ fn a_place_is_the_same_wherever_one_begins() {
 #[test]
 fn there_is_no_step_from_tile_to_tile() {
     let land = land(1.0);
-    // Along a line over the lake and the plain, where tiles of 2 km end.
+    // Along a line from outside over the border, the lake and the plain, where tiles of 2 km end.
     let mut most = 0f64;
-    for n in 0..4000 {
-        let [x, z] = at(0.2 + f64::from(n) * 0.0001, 0.6);
+    for n in 0..9000 {
+        let [x, z] = at(-0.3 + f64::from(n) * 0.0001, 0.6);
         let [a, b] = [x, x + 0.25].map(|x| land.height(x, z, 1.0));
         most = most.max((a - b).abs());
     }
@@ -141,7 +147,7 @@ fn a_map_can_be_kept() {
     assert_eq!(read.middle(), at(0.5, 0.5));
     let cut = &bytes[..bytes.len() - 1];
     let no_cells = &bytes[..32];
-    for bad in [&b""[..], b"lohko-map/2\n", cut, no_cells] {
+    for bad in [&b""[..], b"lohko-land/1\n", cut, no_cells] {
         assert!(Map::read(bad).is_none());
     }
 }
@@ -172,7 +178,7 @@ fn drawn_land_is_what_it_was() {
         let bits = land.height(x, z, step).to_bits();
         sum = (sum ^ bits).wrapping_mul(0x100_0000_01b3);
     }
-    assert_eq!(sum, 0x39db_8041_5fb4_d5dc, "{sum:#x}");
+    assert_eq!(sum, 0x8430_84b9_5c7d_8f0c, "{sum:#x}");
 }
 
 /// Towns stand where the map has them, as high as it says, and nothing is built elsewhere.
@@ -229,4 +235,42 @@ fn a_map_has_its_towns() {
         }
     }
     assert!(some > 4, "only {some} blocks");
+}
+
+/// A narrow river runs through a mountain, in a valley, and changes nothing far away.
+#[test]
+fn a_river_runs_where_it_was_drawn() {
+    let line = [[0.45, 0.2], [0.7, 0.33], [0.95, 0.3]].map(|[x, z]| at(x, z).map(|v| v as i32));
+    let river = River {
+        radius: 12,
+        line: line.to_vec(),
+    };
+    let map = map(1.0).with_edge(2000).with_rivers(vec![river]);
+    let bytes = map.write();
+    let map = Map::read(&bytes).expect("it was written");
+    assert_eq!(map.write(), bytes);
+    let mut with = Terrain::new(&Params::default());
+    with.draw(Arc::new(map));
+    let mut without = Terrain::new(&Params::default());
+    without.draw(Arc::new(self::map(1.0).with_edge(2000)));
+    let mut most = 0f64;
+    for n in 0..=200 {
+        let part = f64::from(n % 100) / 100.0;
+        let [a, b] = [line[n as usize / 101], line[n as usize / 101 + 1]];
+        let [x, z] = [0, 1].map(|k| f64::from(a[k]) + part * f64::from(b[k] - a[k]));
+        assert!(with.height(x, z, 1.0) < SEA_METRES, "it is dry at {n}");
+        // One walks down to it: no walls beside it.
+        for k in 0..400 {
+            let [p, q] = [k, k + 1].map(|k| with.height(x, z - 30.0 - f64::from(k), 1.0));
+            most = most.max((p - q).abs());
+        }
+        // Coarse samples have a valley, but no ponds.
+        assert!(with.height(x, z, 200.0) > SEA_METRES);
+    }
+    assert!(most < 3.0, "{most} m in a metre");
+    let [x, z] = at(0.2, 0.9);
+    assert_eq!(
+        with.height(x, z, 1.0).to_bits(),
+        without.height(x, z, 1.0).to_bits()
+    );
 }

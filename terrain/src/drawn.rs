@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::{
-    landscape::{hash, ramp},
+    landscape::{hash, noise, ramp},
     plan::{Built, Drawn},
 };
 
@@ -21,8 +21,13 @@ use crate::{
 pub const CELL: i32 = 32;
 /// The one of the map, of 512 m, and those that the function makes.
 const LEVELS: usize = 5;
-/// Over how many metres the land of a map goes over into what is around it.
-const EDGE: f64 = 1024.0;
+/// Over how many metres beyond its border a map goes over into what is around it, if nobody
+/// says so.
+const EDGE: u32 = 1024;
+/// Metres from the bank of a river to where its valley ends.
+const VALLEY: f64 = 2000.0;
+/// How wide the parts are that know which rivers are near.
+const PART: i32 = 512;
 
 /// Why the land is as it is at a place. Shares are from 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -89,11 +94,18 @@ struct Grid<T> {
     cells: Vec<T>,
 }
 
+impl<T> Grid<T> {
+    /// What is nearest to a place, which may be outside.
+    fn at(&self, x: i32, z: i32) -> &T {
+        let deep = self.cells.len() as i32 / self.wide;
+        &self.cells[(z.clamp(0, deep - 1) * self.wide + x.clamp(0, self.wide - 1)) as usize]
+    }
+}
+
 impl<T: Copy> Grid<T> {
     /// What is nearest to a place, which may be outside.
     fn near(&self, x: i32, z: i32) -> T {
-        let deep = self.cells.len() as i32 / self.wide;
-        self.cells[(z.clamp(0, deep - 1) * self.wide + x.clamp(0, self.wide - 1)) as usize]
+        *self.at(x, z)
     }
 }
 
@@ -105,6 +117,8 @@ pub struct Place {
     pub height: f64,
     /// Metres of climb for each metre.
     pub steep: f64,
+    /// The land is no higher, for a river and its valley.
+    pub most: f64,
     pub cause: Cause,
 }
 
@@ -117,6 +131,19 @@ pub struct Town {
     pub radius: i32,
     pub plan: Drawn,
 }
+
+/// A river on a map. It lies at the height of the sea, as all water does, so in high land it has a
+/// deep valley.
+#[derive(Clone, Debug)]
+pub struct River {
+    /// Half of its width, in metres.
+    pub radius: i32,
+    /// Places in metres from the corner of the world.
+    pub line: Vec<[i32; 2]>,
+}
+
+/// A straight part of a river: both ends, and half of the width.
+type Reach = ([[f64; 2]; 2], f64);
 
 type Tiles = HashMap<(usize, [i32; 2]), Arc<Heights>>;
 
@@ -131,6 +158,11 @@ pub struct Map {
     /// Heights that were made, by level and tile.
     made: RwLock<Tiles>,
     pub(crate) towns: Vec<Town>,
+    rivers: Vec<River>,
+    /// Those near each part of the map and of its edge.
+    reaches: Grid<Vec<Reach>>,
+    /// In metres.
+    edge: u32,
 }
 
 /// Cells along a tile of heights that are kept.
@@ -184,12 +216,105 @@ impl Map {
             levels: levels.try_into().ok()?,
             made: RwLock::default(),
             towns: Vec::new(),
+            rivers: Vec::new(),
+            reaches: Grid {
+                wide: 1,
+                cells: Vec::new(),
+            },
+            edge: EDGE,
         })
     }
 
     /// With towns on it, instead of those it had.
     pub fn with_towns(self, towns: Vec<Town>) -> Self {
         Self { towns, ..self }
+    }
+
+    /// Beyond its border a map goes on as it is there, and goes over into the land around it within
+    /// so many metres, not in a straight line. At least 512.
+    pub fn with_edge(self, metres: u32) -> Self {
+        let rivers = self.rivers.clone();
+        let edge = metres.clamp(512, 1 << 17);
+        Self { edge, ..self }.with_rivers(rivers)
+    }
+
+    /// With rivers on it, instead of those it had.
+    pub fn with_rivers(self, rivers: Vec<River>) -> Self {
+        let all: Vec<Reach> = rivers
+            .iter()
+            .flat_map(|r| {
+                let ends = r.line.windows(2);
+                ends.map(|e| ([e[0], e[1]].map(|p| p.map(f64::from)), f64::from(r.radius)))
+            })
+            .collect();
+        let mut reaches = Grid {
+            wide: 1,
+            cells: Vec::new(),
+        };
+        if !all.is_empty() {
+            let more = self.edge_parts();
+            let [wide, deep] = self.sides().map(|v| v as i32 / PART + 2 * more);
+            let half = f64::from(PART) / 2.0;
+            // From the middle of a part to its corner.
+            let corner = half * 1.42;
+            let near = |i: i32, j: i32| {
+                let at = [i, j];
+                let at =
+                    [0, 1].map(|a| f64::from(self.corner[a] * CELL + (at[a] - more) * PART) + half);
+                let far: Vec<f64> = all.iter().map(|r| beside(r, at)).collect();
+                let least = far.iter().copied().fold(VALLEY, f64::min);
+                let some = all.iter().zip(far);
+                let some = some.filter(|(_, f)| f - corner <= least + corner);
+                some.map(|(r, _)| *r).collect()
+            };
+            reaches = Grid {
+                wide,
+                cells: (0..deep)
+                    .flat_map(|j| (0..wide).map(move |i| [i, j]))
+                    .map(|[i, j]| near(i, j))
+                    .collect(),
+            };
+        }
+        Self {
+            rivers,
+            reaches,
+            ..self
+        }
+    }
+
+    fn edge_parts(&self) -> i32 {
+        self.edge.div_ceil(PART as u32) as i32
+    }
+
+    /// How high the land can be for a river and its valley.
+    fn most(&self, x: f64, z: f64, step: f64) -> f64 {
+        /// Coarser samples would show a river as scattered ponds.
+        const COARSE: f64 = 128.0;
+        if self.reaches.cells.is_empty() {
+            return f64::INFINITY;
+        }
+        let part = |v: f64, a: usize| {
+            let low = f64::from(self.corner[a] * CELL);
+            whole((v - low) / f64::from(PART)).0 + self.edge_parts()
+        };
+        let reaches = self.reaches.at(part(x, 0), part(z, 1));
+        let more = |r: &Reach| (0.6 * step - r.1).max(0.0);
+        let near = reaches.iter().map(|r| (beside(r, [x, z]) - more(r), r.1));
+        let Some((far, half)) = near.min_by(|a, b| a.0.total_cmp(&b.0)) else {
+            return f64::INFINITY;
+        };
+        if far >= VALLEY {
+            return f64::INFINITY;
+        }
+        if far <= 0.0 {
+            let deep = (2.0 + 0.15 * half).min(11.0);
+            let t = (1.0 + far / half).max(0.0);
+            let bed = -0.3 - deep * (1.0 - t * t);
+            return if step > COARSE { 1.0 } else { bed };
+        }
+        let up = 0.1 * far + 0.4 * far * far / (far + 60.0);
+        let most = up / (1.0 - far / VALLEY) - 0.3;
+        if step > COARSE { most.max(1.0) } else { most }
     }
 
     /// Read what [`Self::write`] wrote.
@@ -202,6 +327,7 @@ impl Map {
         let place = |v: u32| i32::try_from(v).ok();
         let corner = [place(next()?)?, place(next()?)?];
         let (wide, seed, strength) = (next()? as usize, next()?, f32::from_bits(next()?));
+        let edge = next()?;
         let mut towns = Vec::new();
         for _ in 0..next()? {
             let middle = [place(next()?)?, place(next()?)?];
@@ -220,25 +346,45 @@ impl Map {
                 plan,
             });
         }
+        let mut rivers = Vec::new();
+        for _ in 0..next()? {
+            let radius = place(next()?)?;
+            let mut line = Vec::new();
+            for _ in 0..next()? {
+                line.push([place(next()?)?, place(next()?)?]);
+            }
+            if !(1..=1000).contains(&radius) || line.len() < 2 {
+                return None;
+            }
+            rivers.push(River { radius, line });
+        }
         let rest: Vec<f32> = numbers.map(f32::from_bits).collect();
         let (cells, []) = rest.as_chunks() else {
             return None;
         };
         let cells = cells.iter().map(|c| Cause::of(*c)).collect();
         let map = Self::new(corner, wide, cells, seed, f64::from(strength))?;
-        Some(map.with_towns(towns))
+        Some(map.with_towns(towns).with_edge(edge).with_rivers(rivers))
     }
 
-    /// All in numbers of four bytes, the low one first: the corner in metres, the width, the seed
-    /// and the strength; how many towns there are, and for each its middle, its radius, and the
-    /// low corner, cell, width and count of its plan with share and height of each cell; then
-    /// the cells of the land.
+    /// All in numbers of four bytes, the low one first: the corner in metres, the width, the seed,
+    /// the strength and the edge; how many towns there are, and for each its middle, its radius, and the
+    /// low corner, cell, width and count of its plan with share and height of each cell; how
+    /// many rivers, and for each its radius and its places; then the cells of the land.
     pub fn write(&self) -> Vec<u8> {
         let finest = &self.levels[LEVELS - 1];
         let [x, z] = self.corner.map(|v| (v * CELL) as u32);
         let strength = (self.strength as f32).to_bits();
         let count = self.towns.len() as u32;
-        let mut numbers = vec![x, z, finest.wide as u32, self.seed, strength, count];
+        let mut numbers = vec![
+            x,
+            z,
+            finest.wide as u32,
+            self.seed,
+            strength,
+            self.edge,
+            count,
+        ];
         for Town {
             middle,
             radius,
@@ -250,6 +396,11 @@ impl Map {
             numbers.extend([plan.across, plan.cells.len()].map(|v| v as u32));
             let cells = plan.cells.iter().flat_map(|b| [b.share, b.high]);
             numbers.extend(cells.map(f32::to_bits));
+        }
+        numbers.push(self.rivers.len() as u32);
+        for River { radius, line } in &self.rivers {
+            numbers.extend([*radius as u32, line.len() as u32]);
+            numbers.extend(line.iter().flatten().map(|v| *v as u32));
         }
         let land = finest.cells.iter().flat_map(|c| c.numbers());
         numbers.extend(land.map(f32::to_bits));
@@ -270,22 +421,43 @@ impl Map {
         [*wide, cells.len() as i32 / wide].map(|v| f64::from(v * CELL))
     }
 
+    /// Does it, or where it goes over into what is around it, come so near to a place, in metres?
+    pub fn meets(&self, place: [i32; 2], reach: i32) -> bool {
+        let sides = self.sides();
+        let more = f64::from(reach) + f64::from(self.edge);
+        (0..2).all(|a| {
+            let inside = f64::from(place[a] - self.corner[a] * CELL);
+            inside > -more && inside < sides[a] + more
+        })
+    }
+
     /// What it says about a place in metres, for samples `step` metres apart. None outside.
     pub fn place(&self, x: f64, z: f64, step: f64) -> Option<Place> {
         let sides = self.sides();
         let from = [x, z];
         let inside = [0, 1].map(|a| from[a] - f64::from(self.corner[a] * CELL));
-        let edge = (0..2).map(|a| inside[a].min(sides[a] - inside[a]));
-        let edge = edge.fold(f64::MAX, f64::min);
-        if edge <= 0.0 {
+        let out = [0, 1].map(|a| (-inside[a]).max(inside[a] - sides[a]).max(0.0));
+        let edge = f64::from(self.edge);
+        let out = (out[0] * out[0] + out[1] * out[1]).sqrt() / edge;
+        if out >= 1.0 {
             return None;
         }
+        let share = if out > 0.0 {
+            let wave = |by: f64, seed: u32| {
+                noise(x * by / edge, z * by / edge, self.seed.wrapping_add(seed))
+            };
+            let far: f64 = 0.5 + 0.7 * wave(2.0, 7000) + 0.3 * wave(6.0, 7001);
+            1.0 - ramp(out * (1.0 + 1.5 * far.clamp(0.0, 1.0)), 0.5, 1.0)
+        } else {
+            1.0
+        };
         let level = (1..LEVELS).rev().find(|l| cell_of(*l) >= step).unwrap_or(0);
         let (height, steep) = self.height(level, x, z);
         Some(Place {
-            share: ramp(edge, 0.0, EDGE),
+            share,
             height,
             steep,
+            most: self.most(x, z, step),
             cause: self.cause(inside, level),
         })
     }
@@ -412,7 +584,7 @@ impl Map {
     }
 }
 
-const MAGIC: &[u8] = b"lohko-land/1\n";
+const MAGIC: &[u8] = b"lohko-land/2\n";
 
 fn cell_of(level: usize) -> f64 {
     f64::from(CELL << (LEVELS - 1 - level))
@@ -430,6 +602,17 @@ fn halved(grid: &Grid<Cause>) -> Grid<Cause> {
     let cells = (0..deep).flat_map(|z| (0..wide).map(move |x| [x, z]));
     let cells = cells.map(|[x, z]| mean(x, z)).collect();
     Grid { wide, cells }
+}
+
+/// Metres from the bank of a straight part of a river, less than 0 in it.
+fn beside((ends, half): &Reach, at: [f64; 2]) -> f64 {
+    let [ax, az] = ends[0];
+    let [dx, dz] = [0, 1].map(|a| ends[1][a] - ends[0][a]);
+    let [x, z] = [at[0] - ax, at[1] - az];
+    let long = (dx * dx + dz * dz).max(1.0);
+    let t = ((x * dx + z * dz) / long).clamp(0.0, 1.0);
+    let [x, z] = [x - t * dx, z - t * dz];
+    (x * x + z * z).sqrt() - half
 }
 
 /// The whole number at or under one, and what is left.
