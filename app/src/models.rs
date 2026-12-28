@@ -706,6 +706,10 @@ fn calls(maker: &Shared) -> KMap {
             move |m: M| m.prism(sides, at, numbers, of)
         }
     );
+    shape!("limb", "from, to, radius, other, material", |m, a| {
+        let ([from, to], sizes, of) = ([a.at()?, a.at()?], a.numbers()?, a.material()?);
+        move |m: M| m.limb(from, to, sizes, of)
+    });
     shape!("lump", "at, radius, seed, material", |m, a| {
         let (at, r, seed, of) = (a.at()?, a.number()?, a.count()?, a.material()?);
         move |m: M| m.lump(at, r, seed as u32, of)
@@ -770,6 +774,8 @@ fn calls(maker: &Shared) -> KMap {
         a.float()?,
         a.place()?
     ));
+    holds!("blend", "soft, function", |a| Hold::Blend(a.number()?));
+    holds!("fine", "times, function", |a| Hold::Fine(a.count()?));
     holds!("spin", "axis, at, speed, function", |a| Hold::Motion(
         Motion::Spin(a.axis()?, a.at()?, a.number()?)
     ));
