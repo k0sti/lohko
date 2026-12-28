@@ -46,6 +46,11 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   parts and sockets, which become nodes below the node that shows it. Their places count
   from where the model has them, so 0 is as made. `me.play` plays a clip of the file and
   `me.aim` turns a part to a place. Materials are in `data/materials.toml`.
+- Round things of a model are drawn with `m.limb from, to, radius, other, material`, a bar that is
+  thicker at one end, and in `m.blend 3, || ...`, where shapes that are nearer than 3 voxels flow
+  into each other: a neck into shoulders, a nose into a face. A `m.cut` in it is as soft, and
+  `m.paint` only colours. `m.fine 2, || ...` makes what is in it of voxels half as long, up to a
+  quarter, for eyes and buttons, and as a piece of its own that keeps a sharp edge against others.
 - A model can be a body that bends instead of voxels. `m.figure 'people', {shapes: {tall: 0.4},
   wears: {skin: 'pale', shirt: {main: 'red', trim: 'white'}}}` takes `models/people.figure`: a
   mesh on up to 32 bones, with shapes that are mixed and layers that are put on, and what a layer
