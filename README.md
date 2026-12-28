@@ -467,6 +467,10 @@ then houses in rows around yards, with shops below, and at the edge houses with 
 lie between them. Buildings are cells of the ground like trees, so one can dig into them, stand on
 their roofs and see them from far away. They are solid, without rooms. A world with overhangs has no cities.
 
+What is built on a block, and how high, is asked of a `Plan` (`terrain/src/plan.rs`). Cities of the seed
+are `Round`. `Terrain::draw_city` lets one stand at a place by a `Drawn` plan, a map of how much is built
+and how high, so a city can have any shape. No app can do so yet.
+
 `terrain/src/plants.rs` places 15 kinds of trees, bushes, grass and flowers, and rocks.
 Each kind is grown from a form (see below), in three individuals. Any form can stand for any kind: *Plants grown from* in the panel
 lists them, *Plant as this* in the form scene takes the one shown there, and so does

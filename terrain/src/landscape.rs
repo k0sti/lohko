@@ -12,6 +12,7 @@ use crate::{
     city::{self, City, Cover},
     inlay::Inlay,
     params::{BANDS, Biome, Param, Params, TRAITS, Trait, band},
+    plan::{Drawn, Plan, Round},
     terrain::SEA_METRES,
 };
 
@@ -57,6 +58,8 @@ pub struct Terrain {
     pub inlay: Option<Arc<dyn Inlay>>,
     /// Those that were looked for, by their square.
     cities: RwLock<HashMap<[i32; 2], Option<City>>>,
+    /// Cities whose plan was given. Each is the only one of its square.
+    drawn: Vec<(City, Drawn)>,
     pub clearings: Vec<Clearing>,
 }
 
@@ -413,6 +416,7 @@ impl Terrain {
             differ: params.has_biomes(),
             inlay: None,
             cities: RwLock::default(),
+            drawn: Vec::new(),
             clearings: Vec::new(),
         }
     }
@@ -514,8 +518,65 @@ impl Terrain {
             .collect()
     }
 
+    /// What a city is built by.
+    pub fn plan(&self, city: &City) -> &dyn Plan {
+        let drawn = city.drawn.and_then(|n| self.drawn.get(usize::from(n)));
+        drawn.map_or(&Round, |(_, plan)| plan)
+    }
+
+    /// Let a city stand around a place, in metres, built as a plan says. The ground is made
+    /// level for it, however rough it is. It takes the place of the city that the seed has in
+    /// its square of [`city::SPACING`], and must lie within that with all its slopes.
+    ///
+    /// None if it doesn't, if the square has a drawn one, or if the middle is under water. To be
+    /// done before anything is made of the land.
+    pub fn draw_city(&mut self, middle: [i32; 2], radius: i32, plan: Drawn) -> Option<City> {
+        let edge = radius + city::SLOPE as i32;
+        let square = middle.map(|v| v.div_euclid(city::SPACING));
+        let fits = (0..2).all(|a| {
+            let within = middle[a].rem_euclid(city::SPACING);
+            within >= edge && within + edge <= city::SPACING
+        });
+        let taken = self.drawn_in(square).is_some();
+        let sized = (2 * city::PITCH[0]..=city::LARGEST).contains(&radius);
+        if self.params.is_deep() || !fits || taken || !sized {
+            return None;
+        }
+        let heights = (-3..=3).flat_map(|i| (-3..=3).map(move |j| [i, j]));
+        let heights: Vec<f64> = heights
+            .filter(|[i, j]| i * i + j * j <= 10)
+            .map(|k| {
+                let [x, z] = [0, 1].map(|a| f64::from(middle[a] + k[a] * radius / 3));
+                let site = self.site_of(x, z, 32.0, None);
+                self.rise(&site, Level::Flat).0
+            })
+            .collect();
+        // Shores count as if the water ended there.
+        let mean = heights.iter().map(|h| h.max(0.0)).sum::<f64>() / heights.len() as f64;
+        if heights[heights.len() / 2] <= 0.0 {
+            return None;
+        }
+        let city = City {
+            middle,
+            level: (mean as i32).max(4),
+            radius,
+            seed: hash(square[0], square[1], self.seed.wrapping_add(404)) >> 8,
+            drawn: Some(u16::try_from(self.drawn.len()).ok()?),
+        };
+        self.drawn.push((city, plan));
+        Some(city)
+    }
+
+    fn drawn_in(&self, square: [i32; 2]) -> Option<City> {
+        let own = |c: &City| c.middle.map(|v| v.div_euclid(city::SPACING)) == square;
+        self.drawn.iter().map(|(c, _)| *c).find(own)
+    }
+
     /// The city of a square of [`city::SPACING`], if it has one.
     fn city_of(&self, square: [i32; 2]) -> Option<City> {
+        if let Some(city) = self.drawn_in(square) {
+            return Some(city);
+        }
         let chance = hash(square[0], square[1], self.seed.wrapping_add(400));
         if chance % 100 >= self.params.whole(Param::Cities) as u32 {
             return None;
@@ -573,6 +634,7 @@ impl Terrain {
                 level: (mean as i32).max(4),
                 radius,
                 seed: part(3),
+                drawn: None,
             })
         })
     }
@@ -831,9 +893,9 @@ impl Terrain {
             let cover = if share < 1.0 {
                 Cover::Wild
             } else {
-                c.cover(x + half, z + half, step)
+                c.cover(self.plan(&c), x + half, z + half, step)
             };
-            let kerb = match c.cover(x, z, step.max(1.0)) {
+            let kerb = match c.cover(self.plan(&c), x, z, step.max(1.0)) {
                 Cover::Paving | Cover::Yard | Cover::Park if share == 1.0 && step < 4.0 => {
                     city::KERB
                 }

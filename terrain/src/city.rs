@@ -13,6 +13,7 @@ use lohko_render::chunk::MARGIN;
 use crate::{
     landscape::hash,
     materials::{GLASS, IRON, LEAVES, MASONRY, ROOFING},
+    plan::{Plan, Use},
     plants::cells::Wood,
     terrain::{CHUNK_CELLS, METRE, SEA},
 };
@@ -24,7 +25,7 @@ pub const SLOPE: f64 = 220.0;
 /// No radius is larger.
 pub const LARGEST: i32 = 950;
 /// Metres between the middles of streets, along x and z.
-const PITCH: [i32; 2] = [88, 72];
+pub(crate) const PITCH: [i32; 2] = [88, 72];
 /// They are off by at most so much.
 const OFF: i32 = 7;
 /// Every so many streets there is a wide one.
@@ -57,6 +58,8 @@ pub struct City {
     /// In metres.
     pub radius: i32,
     pub seed: u32,
+    /// Which of the terrain's drawn plans it follows, or none if it is round.
+    pub drawn: Option<u16>,
 }
 
 /// What the ground is covered with.
@@ -75,7 +78,8 @@ pub enum Cover {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub enum Kind {
+    /// With the clock tower, in the middle.
     Square,
     Park,
     Towers,
@@ -138,30 +142,46 @@ impl City {
         [side(0), side(1)]
     }
 
+    /// Decides by chance what a block has.
+    pub(crate) fn chance(&self, block: [i32; 2]) -> u32 {
+        self.hash(block[0], block[1], 2)
+    }
+
+    /// How far a block is from the middle, in metres.
+    pub(crate) fn away(&self, block: [i32; 2]) -> f64 {
+        let [x, z] = [0, 1].map(|a| f64::from(block[a] * PITCH[a]));
+        (x * x + z * z).sqrt()
+    }
+
+    /// The middle of a block, in metres from the corner of the world.
+    pub(crate) fn place(&self, block: [i32; 2]) -> [i32; 2] {
+        [0, 1].map(|a| self.middle[a] + block[a] * PITCH[a])
+    }
+
+    /// Is all of a block on the level ground?
+    pub(crate) fn reaches(&self, block: [i32; 2]) -> bool {
+        let [x, z] = self.rect(block).map(|[from, to]| from.abs().max(to.abs()));
+        x * x + z * z <= self.radius * self.radius
+    }
+
     /// What a block has, if it is one of the city.
-    fn kind(&self, at: [i32; 2]) -> Option<Kind> {
-        if at == [0, 0] {
-            return Some(Kind::Square);
-        }
-        let [x, z] = [0, 1].map(|a| f64::from(at[a] * PITCH[a]));
-        // Blocks reach half their width beyond their middle.
-        let out = (x * x + z * z).sqrt() / f64::from(self.radius - PITCH[0]);
-        let h = self.hash(at[0], at[1], 2);
-        let fray = f64::from(h >> 24) / 255.0;
-        if out > 0.8 + 0.2 * fray {
-            return None;
-        }
-        let out = out + 0.12 * (fray - 0.5);
-        Some(match () {
-            _ if h % 100 < 9 => Kind::Park,
-            _ if out < 0.32 => Kind::Towers,
-            _ if out < 0.68 => Kind::Rows,
-            _ => Kind::Houses,
-        })
+    fn on(&self, plan: &dyn Plan, block: [i32; 2]) -> Option<Use> {
+        let built = plan.built(self, block)?;
+        // The square is there whatever the plan has in the middle.
+        let kind = if block == [0, 0] {
+            Kind::Square
+        } else {
+            built.kind
+        };
+        Some(Use { kind, ..built })
+    }
+
+    fn kind(&self, plan: &dyn Plan, block: [i32; 2]) -> Option<Kind> {
+        self.on(plan, block).map(|b| b.kind)
     }
 
     /// What covers the ground at a place in metres, seen by samples that are `step` apart.
-    pub fn cover(&self, x: f64, z: f64, step: f64) -> Cover {
+    pub fn cover(&self, plan: &dyn Plan, x: f64, z: f64, step: f64) -> Cover {
         let at = [x - f64::from(self.middle[0]), z - f64::from(self.middle[1])];
         let own = [self.block(0, at[0]), self.block(1, at[1])];
         // For each axis: the nearer street, how far its middle is, and how far its pavement
@@ -175,7 +195,7 @@ impl City {
         let on = streets.map(|s| s.2 > 0.0);
         if on == [false; 2] {
             let rect = || self.rect(own).map(|side| side.map(f64::from));
-            return match self.kind(own) {
+            return match self.kind(plan, own) {
                 None => Cover::Wild,
                 Some(Kind::Square | Kind::Towers) => Cover::Paving,
                 Some(Kind::Rows) => {
@@ -209,7 +229,7 @@ impl City {
             if on[a] { [k - 1, k] } else { [own[a]; 2] }
         };
         let some = beside(0).iter().any(|i| {
-            let there = |j: &i32| self.kind([*i, *j]).is_some();
+            let there = |j: &i32| self.kind(plan, [*i, *j]).is_some();
             beside(1).iter().any(there)
         });
         if !some {
@@ -239,8 +259,8 @@ impl City {
     }
 
     /// Trees beside the streets around a block, in metres from the middle of the city.
-    fn trees(&self, at: [i32; 2]) -> Vec<[i32; 2]> {
-        let Some(kind) = self.kind(at) else {
+    fn trees(&self, plan: &dyn Plan, at: [i32; 2]) -> Vec<[i32; 2]> {
+        let Some(kind) = self.kind(plan, at) else {
             return Vec::new();
         };
         let mut trees = Vec::new();
@@ -270,8 +290,8 @@ impl City {
     }
 
     /// All that stands on a block and the pavements around it.
-    fn build(&self, at: [i32; 2]) -> Vec<Part> {
-        let Some(kind) = self.kind(at) else {
+    fn build(&self, plan: &dyn Plan, at: [i32; 2]) -> Vec<Part> {
+        let Some(Use { kind, floors }) = self.on(plan, at) else {
             return Vec::new();
         };
         let mut site = Site {
@@ -282,11 +302,7 @@ impl City {
         match kind {
             Kind::Square => site.square(rect),
             Kind::Park => site.park(rect),
-            Kind::Towers => {
-                let [x, z] = [0, 1].map(|a| f64::from(at[a] * PITCH[a]));
-                let out = (x * x + z * z).sqrt() / (0.32 * f64::from(self.radius));
-                site.towers(rect, (1.0 - 0.6 * out).clamp(0.3, 1.0), self.radius);
-            }
+            Kind::Towers => site.towers(rect, floors),
             Kind::Rows => site.rows(rect),
             Kind::Houses => site.houses(rect),
         }
@@ -637,7 +653,7 @@ impl Site {
         lots
     }
 
-    fn towers(&mut self, rect: Rect, high: f64, radius: i32) {
+    fn towers(&mut self, rect: Rect, floors: i32) {
         let halves = |r: &mut Random, [from, to]: [i32; 2]| {
             let middle = (from + to) / 2 + r.within(-4, 4);
             if r.below(3) == 0 {
@@ -648,11 +664,9 @@ impl Site {
         };
         let xs = halves(&mut self.random, rect[0]);
         let zs = halves(&mut self.random, rect[1]);
-        // Small cities have lower ones.
-        let high = high * (0.45 + 0.55 * f64::from(radius) / f64::from(LARGEST));
         for x in &xs {
             for z in &zs {
-                self.tower([*x, *z], (high * 60.0) as i32);
+                self.tower([*x, *z], floors);
             }
         }
     }
@@ -885,12 +899,13 @@ pub struct Builder {
 const KEPT: usize = 4096;
 
 impl Builder {
-    fn block(&mut self, city: &City, at: [i32; 2]) -> Rc<Vec<Part>> {
+    fn block(&mut self, city: &City, plan: &dyn Plan, at: [i32; 2]) -> Rc<Vec<Part>> {
         if self.blocks.len() >= KEPT {
             self.blocks.clear();
         }
         let made = self.blocks.entry((*city, at));
-        made.or_insert_with(|| Rc::new(city.build(at))).clone()
+        made.or_insert_with(|| Rc::new(city.build(plan, at)))
+            .clone()
     }
 }
 
@@ -911,7 +926,13 @@ const ROW: i32 = CHUNK_CELLS as i32 + 2 * MARGIN;
 impl Quarter {
     /// Under a square with this corner, in finest cells, as cells that are `step` wide show
     /// it. None if there is nothing.
-    pub fn new(builder: &mut Builder, city: &City, corner: [i32; 2], step: i32) -> Option<Self> {
+    pub fn new(
+        builder: &mut Builder,
+        city: &City,
+        plan: &dyn Plan,
+        corner: [i32; 2],
+        step: i32,
+    ) -> Option<Self> {
         if step >= LOST {
             return None;
         }
@@ -934,7 +955,7 @@ impl Quarter {
         let mut parts = Vec::new();
         for z in blocks[1].clone() {
             for x in blocks[0].clone() {
-                let block = builder.block(city, [x, z]);
+                let block = builder.block(city, plan, [x, z]);
                 let near =
                     |p: &&Part| (0..2).all(|a| p.low[2 * a] < high[a] && p.high[2 * a] > low[a]);
                 parts.extend(block.iter().filter(near).copied());
@@ -1124,7 +1145,7 @@ impl Part {
 }
 
 /// Trees beside streets that reach into a square, in metres from the corner of the world.
-pub fn trees(city: &City, low: [f64; 2], high: [f64; 2]) -> Vec<[i32; 2]> {
+pub fn trees(city: &City, plan: &dyn Plan, low: [f64; 2], high: [f64; 2]) -> Vec<[i32; 2]> {
     const REACH: f64 = 12.0;
     let radius = f64::from(city.radius);
     let own =
@@ -1141,7 +1162,7 @@ pub fn trees(city: &City, low: [f64; 2], high: [f64; 2]) -> Vec<[i32; 2]> {
         for x in blocks[0].clone() {
             let near =
                 |t: &[i32; 2]| (0..2).all(|a| (own[a][0]..own[a][1]).contains(&f64::from(t[a])));
-            let found = city.trees([x, z]).into_iter().filter(near);
+            let found = city.trees(plan, [x, z]).into_iter().filter(near);
             all.extend(found.map(|t| [t[0] + city.middle[0], t[1] + city.middle[1]]));
         }
     }
@@ -1156,12 +1177,14 @@ pub fn highest(city: &City) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plan::{Built, Drawn, Round};
 
     const CITY: City = City {
         middle: [2_000_000, 2_100_000],
         level: 20,
         radius: LARGEST,
         seed: 7,
+        drawn: None,
     };
 
     fn blocks() -> impl Iterator<Item = [i32; 2]> {
@@ -1170,7 +1193,7 @@ mod tests {
 
     #[test]
     fn a_city_has_all_kinds_of_blocks_and_ends_within_its_radius() {
-        let kinds: Vec<_> = blocks().filter_map(|b| CITY.kind(b)).collect();
+        let kinds: Vec<_> = blocks().filter_map(|b| CITY.kind(&Round, b)).collect();
         for kind in [
             Kind::Square,
             Kind::Park,
@@ -1180,7 +1203,7 @@ mod tests {
         ] {
             assert!(kinds.contains(&kind), "no {kind:?}");
         }
-        for block in blocks().filter(|b| CITY.kind(*b).is_some()) {
+        for block in blocks().filter(|b| CITY.kind(&Round, *b).is_some()) {
             let [x, z] = CITY.rect(block);
             for [x, z] in [[x[0], z[0]], [x[1], z[0]], [x[0], z[1]], [x[1], z[1]]] {
                 assert!(x * x + z * z <= CITY.radius * CITY.radius, "{block:?}");
@@ -1192,7 +1215,7 @@ mod tests {
     fn what_is_built_stands_on_its_block_and_off_the_roads() {
         for block in blocks() {
             let rect = CITY.rect(block).map(|s| s.map(|v| v * METRE));
-            for part in CITY.build(block) {
+            for part in CITY.build(&Round, block) {
                 assert!((0..3).all(|a| part.low[a] < part.high[a]), "{part:?}");
                 assert!(part.low[1] >= 0 && part.high[1] <= TALLEST, "{part:?}");
                 // Lamps and eaves reach over the pavement.
@@ -1205,11 +1228,91 @@ mod tests {
                     );
                 }
             }
-            for [x, z] in CITY.trees(block) {
+            for [x, z] in CITY.trees(&Round, block) {
                 let at = [0, 1].map(|a| f64::from(CITY.middle[a]) + f64::from([x, z][a]));
-                assert_eq!(CITY.cover(at[0], at[1], 0.25), Cover::Paving);
+                assert_eq!(CITY.cover(&Round, at[0], at[1], 0.25), Cover::Paving);
             }
         }
+    }
+
+    /// Whoever changes how cities are made on purpose may set the sums anew.
+    #[test]
+    fn cities_from_the_seed_stay_as_they_are() {
+        let sums = [(LARGEST, 7), (640, 3_000_000), (400, 99)].map(|(radius, seed)| {
+            let city = City {
+                radius,
+                seed,
+                ..CITY
+            };
+            let mut sum = 0xCBF2_9CE4_8422_2325_u64;
+            let mut add = |what: String| {
+                for byte in what.bytes() {
+                    sum = (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
+                }
+            };
+            for block in blocks() {
+                add(format!(
+                    "{:?}{:?}",
+                    city.build(&Round, block),
+                    city.trees(&Round, block)
+                ));
+            }
+            for (i, j) in (-150..150).flat_map(|i| (-150..150).map(move |j| (i, j))) {
+                let [x, z] = [(0, i), (1, j)].map(|(a, k)| f64::from(CITY.middle[a] + k * 7));
+                add([0.25, 2.0, 4.0]
+                    .map(|s| format!("{:?}", city.cover(&Round, x, z, s)))
+                    .concat());
+            }
+            sum
+        });
+        assert_eq!(
+            sums,
+            [
+                8_850_004_133_497_632_984,
+                17_817_359_125_370_358_877,
+                9_191_781_650_366_764_380
+            ]
+        );
+    }
+
+    #[test]
+    fn a_drawn_city_is_built_where_and_as_high_as_its_map_says() {
+        // Towers in the west, houses in the east, and nothing in the north.
+        let cells = (0..64 * 64).map(|n| match (n % 64, n / 64) {
+            (_, z) if z < 28 => Built::default(),
+            (x, _) if x < 24 => Built {
+                share: 1.0,
+                high: 90.0,
+            },
+            _ => Built {
+                share: 0.5,
+                high: 8.0,
+            },
+        });
+        let low = CITY.middle.map(|m| m - 1024);
+        let plan = Drawn::new(low, 32, 64, cells.collect()).unwrap();
+        let (mut towers, mut houses) = (0, 0);
+        for block in blocks() {
+            let [x, z] = [0, 1].map(|a| block[a] * PITCH[a]);
+            match CITY.kind(&plan, block) {
+                None => assert!(z < -128 || !CITY.reaches(block), "{block:?} is empty"),
+                Some(kind) => {
+                    assert!(z >= -128 && CITY.reaches(block), "{block:?} is built");
+                    match kind {
+                        Kind::Towers => assert!(x < -256),
+                        Kind::Houses => assert!(x >= -256),
+                        Kind::Rows => panic!("no rows were drawn"),
+                        Kind::Square | Kind::Park => {}
+                    }
+                    towers += i32::from(kind == Kind::Towers);
+                    houses += i32::from(kind == Kind::Houses);
+                }
+            }
+            let parts = CITY.build(&plan, block);
+            assert!(parts.iter().all(|p| p.high[1] <= TALLEST));
+        }
+        assert!(towers > 20 && houses > 50, "{towers} and {houses}");
+        assert!(Drawn::new(low, 32, 64, vec![Built::default(); 65]).is_none());
     }
 
     #[test]
