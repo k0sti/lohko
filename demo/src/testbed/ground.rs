@@ -520,14 +520,16 @@ pub fn neighbours() -> Outcome {
 
 #[derive(Default)]
 struct Meshes {
-    /// Checksum and area from above.
-    kept: HashMap<Key, (u64, f64)>,
+    /// Checksum, and the area from above of all and of water, which has ground under it.
+    kept: HashMap<Key, (u64, [f64; 2])>,
     twice: bool,
 }
 
 impl Sink for Meshes {
     fn insert(&mut self, key: Key, mesh: &Mesh) {
-        let new = (mesh.checksum(), upward(mesh.outside()));
+        let seas = &mesh.patches[mesh.patches.len() - mesh.seas..];
+        let areas = [upward(mesh.outside()), upward(seas.iter())];
+        let new = (mesh.checksum(), areas);
         self.twice |= self.kept.insert(key, new).is_some();
     }
     fn remove(&mut self, key: Key) {
@@ -573,12 +575,15 @@ pub fn complete_view() -> Outcome {
         .iter()
         .filter_map(|k| Some((*k, meshes.kept.get(k)?.1)))
         .collect();
-    // Together they show the whole world from above.
-    let area: f64 = shown
-        .iter()
-        .map(|(k, area)| area / 4f64.powi(k.0.into()))
-        .sum();
-    ensure!((0.99..1.01).contains(&area), "{area} of the world");
+    // Together they show the whole world from above, most of the water with its ground.
+    let [area, water] = [0, 1].map(|i| {
+        let areas = shown.iter().map(|(k, a)| a[i] / 4f64.powi(k.0.into()));
+        areas.sum::<f64>()
+    });
+    ensure!(
+        area > 0.99 && area - water < 1.01,
+        "{area} of the world, {water} of it water"
+    );
     ensure!(shown.iter().any(|(k, _)| k.0 == 19));
     for (key, _) in shown.iter().filter(|(k, _)| k.0 < 19) {
         let (near, size) = distance(WORLD_METRES, *key, eye);

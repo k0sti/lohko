@@ -32,6 +32,8 @@ pub(super) struct Kept {
     /// is in `chunks`.
     groups: Quickly<usize, usize>,
     chunks: Vec<Rc<Vec<Plain>>>,
+    /// The number of the first group of each batch, and how many sides it has.
+    batches: Vec<(usize, usize)>,
     hidden: BTreeSet<usize>,
     nodes: BTreeMap<Id, Stood>,
 }
@@ -46,6 +48,16 @@ struct Stood {
     new: Vec<usize>,
     /// Groups of the renderer that are no longer there.
     gone: Vec<usize>,
+}
+
+/// What the renderer should get.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Wants {
+    Nothing,
+    /// What is new, beside what it has.
+    More,
+    /// All of it anew.
+    All,
 }
 
 /// Flat sides of a chunk that the renderer doesn't keep.
@@ -75,9 +87,10 @@ impl Kept {
         !self.chunks.is_empty()
     }
 
-    /// Learns what there is now. Whether the renderer should get all anew: when much is new, when
-    /// something of it moves or is `apart`, or when the eye is far from where it was.
-    pub fn look(&mut self, far: &[Far], apart: &BTreeSet<Id>, eye: DVec3) -> bool {
+    /// Learns what there is now. The renderer should get more when much is new. It should get all
+    /// anew when something of it moves or is `apart`, when the eye is far from where it was, or when
+    /// much of it is no longer there.
+    pub fn look(&mut self, far: &[Far], apart: &BTreeSet<Id>, eye: DVec3) -> Wants {
         let mut fresh = 0;
         let mut before = std::mem::take(&mut self.nodes);
         for far in far {
@@ -108,7 +121,20 @@ impl Kept {
             self.nodes.get(id).is_some_and(|n| n.pose == *pose) && !apart.contains(id)
         };
         let is_far = self.any() && self.around.distance(eye) >= TOGETHER;
-        fresh > FRESH || is_far || !self.poses.iter().all(as_it_was)
+        if is_far || !self.poses.iter().all(as_it_was) {
+            return Wants::All;
+        }
+        if fresh <= FRESH {
+            return Wants::Nothing;
+        }
+        let gone = self.nodes.values().flat_map(|n| &n.gone);
+        let gone: usize = gone.map(|g| count(&self.chunks[*g])).sum();
+        let kept: usize = self.batches.iter().map(|(_, sides)| sides).sum();
+        if self.batches.is_empty() || gone * 2 > kept {
+            Wants::All
+        } else {
+            Wants::More
+        }
     }
 
     /// Takes all that stands, after [`Self::look`]. Gives the groups in their order, all shown.
@@ -118,23 +144,67 @@ impl Kept {
         apart: &BTreeSet<Id>,
         eye: DVec3,
     ) -> Vec<(DMat4, &'a [Plain])> {
-        let stands = |f: &&Far| !apart.contains(&f.of) && self.nodes[&f.of].pictures >= STOOD;
-        let own: Vec<&Far> = far.iter().filter(stands).collect();
         self.around = eye.round();
-        self.poses = own.iter().map(|f| (f.of, f.pose)).collect();
-        (self.groups, self.chunks, self.hidden) = Default::default();
-        let mut all = Vec::new();
-        for far in own {
+        self.poses.clear();
+        self.batches.clear();
+        self.add(far, apart, 0)
+    }
+
+    /// Takes what is new, with the last batches if they are not much larger, so that there are never
+    /// many, and each side is only seldom taken again. Gives how many batches stay as they are, and
+    /// the groups after those.
+    pub fn take_more<'a>(
+        &mut self,
+        far: &'a [Far],
+        apart: &BTreeSet<Id>,
+    ) -> (usize, Vec<(DMat4, &'a [Plain])>) {
+        let stood = far.iter().filter(|f| self.stands(f, apart));
+        let new = stood.flat_map(|f| self.nodes[&f.of].new.iter().map(|i| &f.chunks[*i].1));
+        let mut sides: usize = new.map(|plain| count(plain)).sum();
+        let mut first = self.chunks.len();
+        while let Some((begin, own)) = self.batches.pop_if(|(_, own)| *own <= 2 * sides) {
+            (first, sides) = (begin, sides + own);
+        }
+        (self.batches.len(), self.add(far, apart, first))
+    }
+
+    fn stands(&self, far: &Far, apart: &BTreeSet<Id>) -> bool {
+        !apart.contains(&far.of) && self.nodes[&far.of].pictures >= STOOD
+    }
+
+    /// A batch of all that stands and is not in the groups before `first`, which stay.
+    fn add<'a>(
+        &mut self,
+        far: &'a [Far],
+        apart: &BTreeSet<Id>,
+        first: usize,
+    ) -> Vec<(DMat4, &'a [Plain])> {
+        self.groups.retain(|_, group| *group < first);
+        self.chunks.truncate(first);
+        self.hidden.retain(|group| *group < first);
+        let (mut all, mut sides) = (Vec::new(), 0);
+        for far in far
+            .iter()
+            .filter(|f| self.stands(f, apart))
+            .collect::<Vec<_>>()
+        {
+            self.poses.insert(far.of, far.pose);
             for (chunk, plain) in far.chunks.iter() {
+                if self.groups.contains_key(&address(plain)) {
+                    continue;
+                }
                 self.groups.insert(address(plain), self.chunks.len());
                 self.chunks.push(plain.clone());
+                sides += count(plain);
                 all.push((at_chunk(far.pose, chunk), &plain[..]));
             }
         }
+        self.batches.push((first, sides));
         for far in far {
-            let (new, gone) = self.changes(far, None);
+            let (new, _) = self.changes(far, None);
             let node = self.nodes.get_mut(&far.of).expect("it was looked at");
-            (node.new, node.gone) = (new, gone);
+            node.new = new;
+            node.gone.retain(|group| *group < first);
         }
         all
     }
@@ -211,7 +281,14 @@ pub(super) fn loose_far(pose: DMat4, plain: &[Plain], middle: DVec3, all: &mut V
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::cell::Cell;
+
+    use glam::Vec3;
+    use lohko_models::Model;
+    use lohko_render::models::Bend;
+
+    use super::{super::walls::Side, *};
+    use crate::{models::Made, solids::Shapes};
 
     /// A chunk with no sides is enough, as only its address counts here.
     fn chunk(x: i32) -> (Voxel, Rc<Vec<Plain>>) {
@@ -224,17 +301,25 @@ mod tests {
         kept: Kept,
         groups: Vec<(DMat4, usize, bool)>,
         taken: usize,
+        /// Sides that came in further batches.
+        added: usize,
     }
 
     impl Screen {
         /// Draws a picture, and sees that each chunk that isn't near is there once, in its place.
         fn draw(&mut self, far: &[Far], apart: &BTreeSet<Id>, eye: DVec3, always: bool) {
-            if self.kept.look(far, apart, eye) || always {
+            let wants = self.kept.look(far, apart, eye);
+            let group = |(pose, plain): (DMat4, &[Plain])| (pose, plain.as_ptr() as usize, true);
+            if wants == Wants::All || always {
                 let own = self.kept.take(far, apart, eye);
-                let group =
-                    |(pose, plain): (DMat4, &[Plain])| (pose, plain.as_ptr() as usize, true);
                 self.groups = own.into_iter().map(group).collect();
                 self.taken += 1;
+            } else if wants == Wants::More {
+                let (batches, own) = self.kept.take_more(far, apart);
+                assert_eq!(self.kept.batches.len(), batches + 1);
+                self.groups.truncate(self.kept.batches[batches].0);
+                self.groups.extend(own.into_iter().map(group));
+                self.added += self.kept.batches[batches].1;
             }
             let count = self.kept.chunks.len();
             assert_eq!(self.groups.len(), count);
@@ -310,5 +395,65 @@ mod tests {
         assert_eq!(screen.taken, taken + 1);
         screen.draw(&[], &none, DVec3::ZERO, false);
         assert!(!screen.kept.any());
+    }
+
+    /// A chunk with so many sides.
+    fn full(x: i32, sides: usize) -> (Voxel, Rc<Vec<Plain>>) {
+        let model = Model {
+            parts: Vec::new(),
+            pieces: Vec::new(),
+            voxels: 0,
+        };
+        let made = Rc::new(Made {
+            number: 0,
+            model,
+            clips: BTreeMap::new(),
+            shapes: Shapes::default(),
+        });
+        let side = Side {
+            at: Vec3::ZERO,
+            size: Vec3::ONE,
+            bend: Bend::default(),
+        };
+        let plain = Plain {
+            made: made.clone(),
+            piece: 0,
+            casts: made,
+            known: Cell::default(),
+            all: vec![side; sides],
+        };
+        ([x, 0, 0], Rc::new(vec![plain]))
+    }
+
+    #[test]
+    fn what_comes_bit_by_bit_is_seldom_taken_again() {
+        let mut screen = Screen::default();
+        let none = BTreeSet::new();
+        let mut land = Chunked::new();
+        let draw = |screen: &mut Screen, land: &Chunked, near: Vec<Voxel>| {
+            let far = [Far {
+                of: Id(1),
+                pose: DMat4::IDENTITY,
+                chunks: Rc::new(land.clone()),
+                near,
+            }];
+            screen.draw(&far, &none, DVec3::ZERO, false);
+        };
+        const TIMES: usize = 64;
+        for i in 0..TIMES as i32 {
+            land.extend([full(2 * i, FRESH), full(2 * i + 1, 1)]);
+            // Someone walks after it.
+            draw(&mut screen, &land, vec![[i, 0, 0]]);
+            assert!(screen.kept.batches.len() < 8);
+        }
+        assert_eq!(screen.taken, 1);
+        assert!(screen.added < 8 * TIMES * FRESH, "{}", screen.added);
+        // Once most of it is others, nothing is left of what it was.
+        for i in 0..TIMES {
+            land[2 * i] = full(2 * i as i32, FRESH + 1);
+            draw(&mut screen, &land, Vec::new());
+        }
+        let kept: usize = screen.kept.chunks.iter().map(|c| count(c)).sum();
+        assert!(kept < 3 * TIMES * FRESH, "{kept}");
     }
 }
