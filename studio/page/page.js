@@ -115,7 +115,7 @@ function show(what) {
   $("world").style.visibility = what === "world" ? "" : "hidden";
   for (const tab of $("tabs").querySelectorAll("button")) tab.ariaPressed = tab.dataset.show === what;
   $("help").textContent = what === "world" ? "W A S D fly, E and Q go up and down, Shift is faster. Drag to look around."
-    : brushing ? "Paint over the place that may change. The rest stays as it is." : picture === "view.png" ? "This is the view that is painted over." : "Drag a box around a thing to make a model of it.";
+    : brushing ? "Paint over the place where it should be, about as large as it should be." : picture === "view.png" ? "This is the view that is painted over." : "Drag a box around a thing to make a model of it.";
   if (what === "world") $("world").focus();
 }
 for (const tab of $("tabs").querySelectorAll("button")) tab.onclick = () => show(tab.dataset.show);
@@ -132,7 +132,7 @@ const pen = $("marks").getContext("2d");
 function marks() {
   const { clientWidth: w, clientHeight: h } = $("marks");
   Object.assign($("marks"), { width: w, height: h });
-  if (marked) {
+  if (marked && (brushing || picture === from[0])) {
     pen.globalAlpha = 0.45;
     pen.drawImage(mask, 0, 0, w, h);
     pen.globalAlpha = 1;
