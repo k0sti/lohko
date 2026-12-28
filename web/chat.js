@@ -164,7 +164,7 @@ export function chat({ free, back }) {
       parts.lines.replaceChildren();
       speeches.clear();
       unread = 0;
-      own = connect({ address, code, name, kept, faces, make, draw, put, note });
+      own = connect({ address, code, name, kept, keep, faces, make, draw, put, note });
       draw();
     },
     leave() {
@@ -177,7 +177,7 @@ export function chat({ free, back }) {
   };
 }
 
-function connect({ address, code, name, kept, faces, make, draw, put, note }) {
+function connect({ address, code, name, kept, keep, faces, make, draw, put, note }) {
   const state = { call: false, voice: false, video: false }, people = new Map(), local = {};
   const me = { state, people, hears: false, get writes() { return kept.writes !== false; } };
   let socket, over = false, again = 0, you = 0, stun = [], greeted = false, ear, busy = Promise.resolve();
@@ -368,6 +368,12 @@ function connect({ address, code, name, kept, faces, make, draw, put, note }) {
     me.tell();
     draw();
     for (const person of people.values()) await give(person).catch(() => {});
+  }).catch((error) => {
+    // Never on without a way to turn it off.
+    drop(kind);
+    me.tell();
+    draw();
+    note(`The ${kind === "voice" ? "microphone" : "camera"} is off, as something went wrong: ${error.message}`);
   });
 
   /** Sends one's speech to be written down, while the microphone is on and the person wants that. */

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
-import { soniox } from "./chat";
+import { soniox, type Hearing } from "./chat";
 import { serveRooms } from "./rooms";
 
 let failed = 0;
@@ -35,12 +35,15 @@ const port = spare.port!;
 await spare.stop(true);
 const origin = `https://127.0.0.1:${port}`;
 const heard: number[] = [], real = process.env.SONIOX_API_KEY;
+const pretend: Hearing = (_, tell) => {
+  heard.push(heard.length);
+  return { sound() { tell("these are", false); }, end() { tell("these are the words", true); } };
+};
+// A service that people are told about.
+pretend.by = "Somebody";
 const rooms = serveRooms({
   origin, port, owners: "any", idleMs: 60_000, tls: { key: await Bun.file(key).text(), cert: await Bun.file(cert).text() },
-  hear: real ? soniox({ key: real, languages: ["en"] }) : (_, tell) => {
-    heard.push(heard.length);
-    return { sound() { tell("these are", false); }, end() { tell("these are the words", true); } };
-  },
+  hear: real ? soniox({ key: real, languages: ["en"] }) : pretend,
   auth: { async handle() { return null; }, name: () => "Aino", sessionId: () => "one", holder: () => "a", onLogout() {}, account: async () => "a" } as any,
   binary: process.env.LOHKO_APP ?? join(import.meta.dir, "../target/release/lohko-app"),
   games: [{ id: "plaza", name: "Plaza", folder: join(import.meta.dir, "../app/tests/apps/plaza"), requiresLogin: false }],
@@ -99,6 +102,8 @@ try {
 
   await aino.keyboard.press("F4");
   await chat(eero).getByText("Aino is in the call").waitFor();
+  await chat(aino).getByText("What you say is written here by").waitFor();
+  check(true, "who turns on the microphone is told where the speech goes");
   check(await eero.evaluate(() => (window as any).ways.length) === 0, "who didn't join gives no address");
   await eero.getByRole("button", { name: "Join the call (1)" }).click();
   check(await comes(eero, "audio", 0.001), "who joins hears the other one");
