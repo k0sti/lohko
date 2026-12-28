@@ -360,6 +360,15 @@ bool is_cut() {
     float wide = cut_to.w * mix(1.7, 0.9, clamp(along / far, 0.0, 1.0));
     return length(at - way * along) < wide * (1.0 - 0.12 * grain);
 }
+// Can one look in here through what is cut? Elsewhere insides are seen only through cracks, far away.
+bool is_opened() {
+    if (distance(v_place.xz, cut_to.xz) < cut_roof.y * 1.05) return true;
+    if (cut_to.w <= 0.0) return false;
+    vec3 way = cut_to.xyz - cut_from.xyz, at = v_place - cut_from.xyz;
+    float along = clamp(dot(at, way) / dot(way, way), 0.0, 1.0);
+    // What is cut is seldom much larger than a tree.
+    return length(at - way * along) < cut_to.w * 1.7 + 5.0;
+}
 // What comes here from the lamps.
 vec3 near_light() {
     vec3 sum = vec3(0.0);
@@ -497,6 +506,7 @@ void main() {
 void main() {
     if (is_cut()) discard;
     if (caps && !gl_FrontFacing) {
+        if (!is_opened()) discard;
         // The inside of what is cut has no light of its own.
         vec3 dim = v_color.rgb * 0.55;
 #ifdef SHADOWS
@@ -1113,8 +1123,18 @@ impl Renderer {
     /// of which are shown.
     pub fn set_still(&mut self, things: &[Loose], ends: &[usize], around: DVec3) {
         (self.still_around, self.shows_still) = (around, true);
+        self.add_still(things, ends, 0);
+    }
+
+    /// The same with another batch beside the first `batches` of those that are there, the first of
+    /// which [`Self::set_still`] gave. Groups are counted on from the last one that is left. This
+    /// costs as much as is new.
+    pub fn add_still(&mut self, things: &[Loose], ends: &[usize], batches: usize) {
         // SAFETY: the context is current.
-        unsafe { self.things.stay(&self.gl, things, ends) }
+        unsafe {
+            self.things.leave(&self.gl, batches);
+            self.things.stay(&self.gl, things, ends);
+        }
     }
 
     /// Hides a group of them, or shows it again.
@@ -1355,11 +1375,10 @@ impl Renderer {
         let balls = self.things.balls().map(|(at, r)| (at + things, r));
         let bent = (self.figures_around - base).as_vec3();
         let balls = balls.chain(self.figures.balls().map(|(at, r)| (at + bent, r)));
-        let still = self.shows_still.then(|| self.things.still());
-        let still = still.filter(|s| !s.is_empty());
+        let shows_still = self.shows_still && self.things.still().next().is_some();
         let still_around = (self.still_around - base).as_vec3();
-        let ends = still.map(|s| s.ends(matrix.row(3).truncate()));
-        let ends = ends.into_iter().flatten();
+        let still = self.things.still().filter(|_| shows_still);
+        let ends = still.flat_map(|s| s.ends(matrix.row(3).truncate()));
         let balls = balls.chain(ends.map(|(at, r)| (at + still_around, r)));
         let (at, reach) = self.loose_ball;
         let triangles = (self.loose_count > 0).then_some((at + loose, reach));
@@ -1377,7 +1396,7 @@ impl Renderer {
                 let matrix = ring.matrix;
                 self.things.draw_casts(gl, ring, things, &lit);
                 self.figures.draw(gl, matrix, None, bent, &lit);
-                if still.is_some() {
+                if shows_still {
                     self.things.draw_still(gl, matrix, None, still_around, &lit);
                 }
                 if self.loose_count > 0 {
@@ -1539,7 +1558,7 @@ impl Renderer {
             // SAFETY: the context is current.
             drawn.triangles += unsafe { self.figures.draw(gl, matrix, space, around, lit) };
         }
-        if self.shows_still && !self.things.still().is_empty() {
+        if self.shows_still {
             let around = (self.still_around - base).as_vec3();
             let space = Some((chunks.size, chunks.haze));
             // SAFETY: the context is current.
