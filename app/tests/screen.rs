@@ -787,6 +787,7 @@ fn a_panel_is_where_the_page_has_a_place_for_it() {
 node.shown = false
 panel.title = 'Bag'
 panel.sends = 'bag'
+panel.page = 'sack'
 [box]
 at = 'middle'
 form = 'column'
@@ -828,6 +829,11 @@ export on_rest = |me, msg|
     assert_eq!(all.len(), 1, "{all:?}");
     assert_eq!((all[0].title.as_str(), all[0].shown), ("Bag", false));
     let node = all[0].node;
+    // A page can show something of its own there, from what the node has.
+    assert_eq!(all[0].page.as_deref(), Some("sack"));
+    let app = menu.session.app().unwrap();
+    assert_eq!(app.property(node, "panel.sends"), Some("bag".into()));
+    assert_eq!(app.property(node, "nothing"), None);
     let turn = |menu: &mut Menu, open| {
         menu.session.screen().turn(first, node, open);
         // What is done with the mouse next is told together with it.

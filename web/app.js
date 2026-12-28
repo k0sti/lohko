@@ -588,7 +588,23 @@ function lists() {
   if (now === listed) return;
   listed = now;
   const keys_of = (action) => actions.find((a) => a.name === action)?.keys[0]?.replace(/^Key|^Digit/, "");
-  panels.app(JSON.parse(now).map((panel) => ({ ...panel, letter: panel.key && keys_of(panel.key) })));
+  panels.app(JSON.parse(now).map((panel) => ({ ...panel, letter: panel.key && keys_of(panel.key), element: globalThis.lohkoPanels?.[panel.page]?.element })));
+}
+// What pages have in panels of the app instead of what it would draw, and what they were told last.
+const heard_by = new Map();
+let looked = 0;
+function pages(now) {
+  if (!globalThis.lohkoPanels || now - looked < 80) return;
+  looked = now;
+  for (const panel of JSON.parse(listed)) {
+    const page = globalThis.lohkoPanels[panel.page];
+    if (page?.element.isConnected) for (const name of page.reads) {
+      const value = app.look(panel.node, name), key = `${panel.page} ${name}`;
+      if (value === undefined || heard_by.get(key) === value) continue;
+      heard_by.set(key, value);
+      page.show(name, JSON.parse(value));
+    }
+  }
 }
 addEventListener("keydown", (e) => {
   if (!app || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
@@ -665,6 +681,7 @@ export function stop() {
   trip(0, [], undefined, 0);
   trip_shown();
   docked = "[]";
+  heard_by.clear();
   old?.free();
   mixer?.free();
   mixer = undefined;
@@ -960,6 +977,7 @@ function paint() {
     const [width, height] = [canvas.clientWidth, canvas.clientHeight].map((n) => Math.max(1, Math.round(n * sharp)));
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
     const now = performance.now(), awake = app.awake();
+    pages(now);
     gauge.frame(now);
     if (awake && !tuning.sharp) eased.frame(now - painted, tuning.target);
     painted = now;

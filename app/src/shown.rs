@@ -15,6 +15,13 @@ impl App {
     }
 }
 
+impl App {
+    /// One property of a node, as JSON.
+    pub fn property(&self, node: u32, name: &str) -> Option<Json> {
+        self.world().tree.get(Id(node), name).map(plain)
+    }
+}
+
 impl Package {
     pub fn shown(&self) -> Json {
         let actions = self.actions.iter().map(|a| {

@@ -183,6 +183,8 @@ pub struct Panel {
     pub high: Option<f64>,
     /// The function key of its tab, 6 for F6.
     pub number: Option<f64>,
+    /// The page may show something of its own by this name instead.
+    pub page: Option<String>,
 }
 
 /// Those of the app, and after them the ones that every app has.
@@ -876,6 +878,10 @@ impl Screen {
                 .map(Into::into),
             high: tree.get(id, "panel.high").and_then(Value::number),
             number: tree.get(id, "panel.number").and_then(Value::number),
+            page: tree
+                .get(id, "panel.page")
+                .and_then(Value::text)
+                .map(Into::into),
             leaves: tree.get(id, "panel.leaves") == Some(&Value::Flag(true)),
         });
         all.collect()

@@ -538,7 +538,7 @@ export function tabs({ free, back, moved, turned, plays }) {
     app(panels) {
       let changed = false;
       const ids = new Set(), opened = [], closed = [];
-      for (const { node, title, shown: is, key: action, letter: key, leaves, mouse, side, high, number } of panels) {
+      for (const { node, title, shown: is, key: action, letter: key, leaves, mouse, side, high, number, element } of panels) {
         let id = `app:${title}`;
         while (ids.has(id)) id += "'";
         ids.add(id);
@@ -552,7 +552,7 @@ export function tabs({ free, back, moved, turned, plays }) {
           } else if (is !== !!old.on) (is ? opened : closed).push(id);
           continue;
         }
-        all.set(id, { id, title, node, shown: is, on: false, action, key, leaves, mouse, high, number });
+        all.set(id, { id, title, node, shown: is, on: false, action, key, leaves, mouse, high, number, element });
         place(layout, id, side === "right" ? "right" : "left", undefined, mouse === "held");
         changed = true;
         if (is) opened.push(id);
@@ -569,7 +569,8 @@ export function tabs({ free, back, moved, turned, plays }) {
     /** For each panel of the app its node, and where it is on the page, or null if it isn't seen. */
     docks() {
       return [...all.values()].filter((p) => p.node !== undefined).map((p) => {
-        const rect = is_on(p.id) ? bodies.get(p.id)?.getBoundingClientRect() : undefined;
+        // What the page shows itself is not drawn by the app.
+        const rect = is_on(p.id) && !p.element ? bodies.get(p.id)?.getBoundingClientRect() : undefined;
         return [p.node, rect?.width && rect.height ? [rect.left, rect.top, rect.width, rect.height] : null];
       });
     },
