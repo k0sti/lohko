@@ -1,0 +1,29 @@
+view = files.read 'data/view.toml'
+rad = 3.14159265 / 180
+
+# The height of what one can stand on, from below a height.
+height = |x, z, top|
+  met = space.ray (x, top, z), (0, -1, 0), 2000
+  if met then met.place[1] else 0
+
+# A light that looks from where it is in the sky at an hour. It rises in the east at six.
+aim = |light, hour|
+  turn = (hour - 6) * 15 * rad
+  x, y, z = turn.cos(), turn.sin() * 0.82, turn.sin() * 0.57
+  light.set 'node.turn', (-y.asin() / rad, x.atan2(z) / rad, 0)
+
+export on_start = |me, msg|
+  aim me.find('sun'), view.hour
+  aim me.find('moon'), view.hour + 14.5
+  eye = view.get 'eye'
+  if eye
+    me.find('eye').set 'node.place', (eye.place[0], eye.place[1], eye.place[2])
+    me.find('eye').set 'around', eye.around
+    me.find('eye').set 'tilt', eye.tilt
+    me.find('eye').set 'node.turn', (eye.tilt, eye.around, 0)
+  else
+    me.find('eye').set 'node.place', (0, height(0, 0, 900).max(0) + 3, 0)
+  for thing in view.things
+    x, y, z = thing.place[0], thing.place[1], thing.place[2]
+    made = me.make 'thing', {name: thing.model, 'model.name': thing.model, 'node.turn': (0, thing.turn, 0), 'node.scale': thing.scale}
+    made.set 'node.place', (x, height(x, z, y + 2), z)

@@ -1,0 +1,45 @@
+# What the models of the studio can be made of. A model can bring more of its own.
+stone = { colour = "#8d949c", pattern = "rock", spread = 0.12 }
+dark-stone = { colour = "#5b6067", pattern = "rock", spread = 0.12 }
+sandstone = { colour = "#c9ab7c", pattern = "rock", spread = 0.1 }
+marble = { colour = "#e4e2dc", pattern = "plain", spread = 0.04 }
+brick = { colour = "#a9503b", pattern = "brick", spread = 0.14 }
+grey-brick = { colour = "#8b8d90", pattern = "brick", spread = 0.12 }
+plaster = { colour = "#d9d3bd", pattern = "plain", spread = 0.05 }
+planks = { colour = "#a9794a", pattern = "grain", spread = 0.14 }
+dark-wood = { colour = "#5f4330", pattern = "grain", spread = 0.12 }
+pale-wood = { colour = "#d3b88a", pattern = "grain", spread = 0.1 }
+bark = { colour = "#6b4f3a", pattern = "grain", spread = 0.16 }
+thatch = { colour = "#c2a057", pattern = "grain", spread = 0.14 }
+slate = { colour = "#4b5560", pattern = "plate", spread = 0.1 }
+roof-tile = { colour = "#a14a35", pattern = "plate", spread = 0.12 }
+moss = { colour = "#6c8f35", pattern = "rock", spread = 0.14 }
+leaves = { colour = "#4f8a3c", pattern = "rock", spread = 0.16 }
+needles = { colour = "#2f5a3c", pattern = "rock", spread = 0.14 }
+grass = { colour = "#6f9d3e", pattern = "rock", spread = 0.1 }
+soil = { colour = "#6d5138", pattern = "rock", spread = 0.12 }
+sand = { colour = "#dcc894", pattern = "rock", spread = 0.06 }
+snow = { colour = "#eef3f6", pattern = "plain", spread = 0.03 }
+iron = { colour = "#4a4f55", pattern = "plate", spread = 0.08 }
+steel = { colour = "#a7b0b8", pattern = "plate", spread = 0.05 }
+rust = { colour = "#8c4f2c", pattern = "plate", spread = 0.16 }
+bronze = { colour = "#9a7437", pattern = "plate", spread = 0.08 }
+gold = { colour = "#d9ab3b", pattern = "plate", spread = 0.05 }
+black = { colour = "#26272b", pattern = "plain", spread = 0.04 }
+white = { colour = "#f3f1ea", pattern = "plain", spread = 0.03 }
+red = { colour = "#c43c36", pattern = "plain", spread = 0.05 }
+orange = { colour = "#dd7f2f", pattern = "plain", spread = 0.05 }
+yellow = { colour = "#e6bf3f", pattern = "plain", spread = 0.05 }
+green = { colour = "#3f9a56", pattern = "plain", spread = 0.05 }
+blue = { colour = "#3a6fb5", pattern = "plain", spread = 0.05 }
+purple = { colour = "#7d57ab", pattern = "plain", spread = 0.05 }
+pink = { colour = "#dd86ad", pattern = "plain", spread = 0.05 }
+cloth = { colour = "#b8a98c", pattern = "weave", spread = 0.05 }
+red-cloth = { colour = "#a83a37", pattern = "weave", spread = 0.05 }
+blue-cloth = { colour = "#3e6296", pattern = "weave", spread = 0.05 }
+glass = { colour = "#bfe0e6", clear = 0.7 }
+ice = { colour = "#a9d8ea", clear = 0.4 }
+water = { colour = "#4f9fc4", clear = 0.6, waves = true }
+warm-light = { colour = "#ffd08a", glows = true }
+aqua-light = { colour = "#62f0e4", glows = true }
+fire = { colour = "#ff9a3c", glows = true }

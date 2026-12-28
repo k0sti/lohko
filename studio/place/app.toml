@@ -1,0 +1,7 @@
+# The land that the studio looks at. The server gives it a view and the models that were made:
+# see `folder` in ../rounds.py.
+api = 1
+id = "studio"
+name = "Studio"
+version = "0.1"
+modules = ["terrain"]

@@ -1,0 +1,40 @@
+[script]
+file = "scripts/app.koto"
+
+[cells]
+size = 0.5
+
+[terrain]
+seed = 6
+
+[child.sun]
+light.form = "sun"
+
+[child.moon]
+light.form = "moon"
+
+[child.sky]
+sky.form = "air"
+sky.clouds = 0.35
+sky.wind = [7, 0, 3]
+
+[child.eye]
+script.file = "scripts/eye.koto"
+script.step = 60
+script.limit = 90000
+input.person = 1
+camera.fov = 50
+camera.far = 1000000
+
+# Which way it looks: degrees around, and degrees up. `depths` are the metres to what is seen, row
+# by row from the top left, once `shoot` has been asked for. 0 is the sky, or too far.
+[child.eye.properties]
+around = 0
+tilt = 0
+depths = []
+next = -1
+
+# A page shows an app only if it has a model, and land is none. Nobody sees this one.
+[child.stone]
+model.name = "nothing"
+node.place = [0, -1000, 0]
