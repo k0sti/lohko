@@ -366,22 +366,48 @@ impl Grid {
         go(&old.root, &new.root, [-half; 3], new.level, f);
     }
 
-    /// Is anything in a box but `EMPTY`?
+    /// Is anything in a box but `EMPTY`? Land asks this for each of its cells.
     pub fn has(&self, [low, high]: [Corner; 2]) -> bool {
-        fn go(cell: &Cell, at: Corner, here: u8, low: Corner, high: Corner) -> bool {
-            let size = 1i32 << here;
-            if (0..3).any(|a| at[a] >= high[a] || at[a] + size <= low[a]) {
-                return false;
-            }
-            match cell {
-                Cell::One(n) => *n != EMPTY,
-                Cell::Many(cells) => {
-                    (0..8).any(|i| go(&cells[i], octant(at, here - 1, i), here - 1, low, high))
+        /// The box is within the cell, and counted from its corner.
+        fn go(cell: &Cell, here: u8, low: Corner, high: Corner) -> bool {
+            let cells = match cell {
+                Cell::One(n) => return *n != EMPTY,
+                // Not everything in it is `EMPTY`, or it would be one.
+                Cell::Many(_) if low == [0; 3] && high == [1 << here; 3] => return true,
+                Cell::Many(cells) => cells,
+            };
+            let half = 1i32 << (here - 1);
+            // The box in the lower and in the upper half along an axis: nothing if it ends where it
+            // begins.
+            let side = |a: usize, up: usize| match up {
+                0 => (low[a], high[a].min(half)),
+                _ => ((low[a] - half).max(0), high[a] - half),
+            };
+            for z in 0..2 {
+                let (z0, z1) = side(2, z);
+                if z0 >= z1 {
+                    continue;
+                }
+                for y in 0..2 {
+                    let (y0, y1) = side(1, y);
+                    if y0 >= y1 {
+                        continue;
+                    }
+                    for x in 0..2 {
+                        let (x0, x1) = side(0, x);
+                        let cell = &cells[x | y << 1 | z << 2];
+                        if x0 < x1 && go(cell, here - 1, [x0, y0, z0], [x1, y1, z1]) {
+                            return true;
+                        }
+                    }
                 }
             }
+            false
         }
         let half = 1i32 << (self.level - 1);
-        go(&self.root, [-half; 3], self.level, low, high)
+        let low = low.map(|v| v.max(-half) + half);
+        let high = high.map(|v| v.min(half) + half);
+        (0..3).all(|a| low[a] < high[a]) && go(&self.root, self.level, low, high)
     }
 
     /// Where something can be: outside of this all is empty.
@@ -506,6 +532,28 @@ mod tests {
             "[4,[70000]]",
         ] {
             assert!(serde_json::from_str::<Grid>(broken).is_err(), "{broken}");
+        }
+    }
+
+    #[test]
+    fn it_has_something_where_a_cell_is_not_empty() {
+        let mut roll = rolls();
+        let mut grid = Grid::default();
+        for _ in 0..400 {
+            let level = roll(4) as u8;
+            let at = corner([0; 3].map(|_| roll(48) - 24), level);
+            grid.set(at, level, [EMPTY, EMPTY, AIR, 5][roll(4) as usize]);
+            for _ in 0..20 {
+                let low = [0; 3].map(|_| roll(80) - 40);
+                let high = low.map(|v| v + roll(12));
+                let side = |a: usize| low[a]..high[a];
+                let mut all = side(0)
+                    .flat_map(|x| side(1).flat_map(move |y| side(2).map(move |z| [x, y, z])));
+                let has = all.any(|at| grid.get(at, 0) != Some(EMPTY));
+                assert_eq!(grid.has([low, high]), has, "{low:?} {high:?}");
+            }
+            let all = grid.bounds();
+            assert_eq!(grid.has(all), grid.root != Cell::One(EMPTY));
         }
     }
 

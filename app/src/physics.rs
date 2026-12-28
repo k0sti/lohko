@@ -947,6 +947,7 @@ impl Sim {
         while let Some((id, carried)) = next.pop() {
             let mut carries = carried;
             if let Some(body) = self.bodies.get_mut(&id) {
+                let was = (body.kind == Kind::Fixed).then(|| body_box(&self.world, body.handle));
                 let own = &mut self.world.bodies[body.handle];
                 let to = pose(&world.frame(id));
                 match body.kind {
@@ -964,8 +965,10 @@ impl Sim {
                         }
                     }
                 }
-                if body.kind == Kind::Fixed {
-                    self.wake_near(body_box(&self.world, self.bodies[&id].handle));
+                if let Some(was) = was {
+                    let handle = body.handle;
+                    self.wake_near(was);
+                    self.wake_near(body_box(&self.world, handle));
                 }
             } else if let Some(of) = self.held.get(&id) {
                 let body = self.bodies.get_mut(of).expect("it holds this");
@@ -983,6 +986,7 @@ impl Sim {
                         _ => None,
                     };
                     let at = sized.map_or(at, |s| s.at);
+                    let was = body_box(&self.world, body.handle);
                     for piece in body.solids.iter_mut().filter(|p| p.node == id) {
                         self.world.colliders[piece.collider].set_position_wrt_parent(pose(&at));
                         piece.at = at;
@@ -991,6 +995,7 @@ impl Sim {
                         self.shifted.insert(*of);
                     }
                     let around = body_box(&self.world, body.handle);
+                    self.wake_near(was);
                     self.wake_near(around);
                 }
                 if let Some(ground) = self.grounds.get_mut(&id) {
@@ -1199,7 +1204,11 @@ fn body_box(world: &PhysicsWorld, handle: RigidBodyHandle) -> Aabb {
     let at = own.position().translation;
     let mut all = Aabb::new(at, at);
     for collider in own.colliders() {
-        all.merge(&world.colliders[*collider].compute_aabb());
+        let solid = &world.colliders[*collider];
+        // A body that was put elsewhere takes its solids there only in the next step. With where they
+        // are now, the box would reach all the way from there, and all land on it would be made.
+        let on = solid.position_wrt_parent().copied().unwrap_or_default();
+        all.merge(&solid.shape().compute_aabb(&(*own.position() * on)));
     }
     all
 }

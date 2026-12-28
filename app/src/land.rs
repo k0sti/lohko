@@ -502,7 +502,37 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::{Owner, owner};
+    use crate::{
+        App, Files, Package,
+        components::{Owner, owner},
+    };
+
+    #[test]
+    fn who_is_put_far_away_needs_no_land_on_the_way() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/quarry");
+        let mut files = Files::from_folder(folder.as_ref()).unwrap();
+        let script = files.texts.get_mut("scripts/app.koto").unwrap();
+        script.push_str(
+            "
+export on_go = |me, msg|
+  me.make 'ball', {name: 'far', 'node.place': (0, 100, 0)}
+export on_away = |me, msg|
+  me.find('far').set 'node.place', (300, 100, 300)
+",
+        );
+        let mut app = App::start(Package::load(files, vec![]).unwrap(), 1).unwrap();
+        app.step();
+        let root = app.tree().root().unwrap();
+        let mut made = |what: &str| {
+            app.post(root, what, []);
+            (0..3).for_each(|_| drop(app.step()));
+            assert_eq!(app.take_log(), Vec::<String>::new());
+            app.world.borrow().lands.borrow()[&root].shapes.len()
+        };
+        let before = made("go");
+        let after = made("away");
+        assert!(after - before < 50, "{before} {after}");
+    }
 
     #[test]
     fn settings_are_those_of_the_terrain() {

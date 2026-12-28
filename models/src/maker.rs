@@ -47,7 +47,8 @@ pub enum Motion {
     Blink(f32, f32),
 }
 
-type Field = Box<dyn Fn(Vec3) -> f32>;
+type Field = Rc<dyn Fn(Vec3) -> f32>;
+type Pick = Rc<dyn Fn(Vec3) -> Mat>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Mode {
@@ -56,12 +57,17 @@ pub(crate) enum Mode {
     Paint,
 }
 
+#[derive(Clone)]
 pub(crate) struct Shape {
     pub field: Field,
     pub lo: Vec3,
     pub hi: Vec3,
     pub m: Mat,
     pub mode: Mode,
+    /// Of several that flow together: which material is where. It is shaded as a round thing.
+    pub pick: Option<Pick>,
+    /// All that `pick` can say.
+    pub picks: Rc<[Mat]>,
 }
 
 impl Shape {
@@ -76,12 +82,76 @@ impl Shape {
             (lo, hi) = (lo.min(p), hi.max(p));
         }
         let field = self.field;
+        let pick = self
+            .pick
+            .map(|pick| -> Pick { Rc::new(move |p| pick(back.transform_point3(p))) });
         Self {
-            field: Box::new(move |p| field(back.transform_point3(p))),
+            field: Rc::new(move |p| field(back.transform_point3(p))),
             lo,
             hi,
+            pick,
             ..self
         }
+    }
+
+    /// So many times as large.
+    fn larger(&self, times: f32) -> Self {
+        let (field, pick) = (self.field.clone(), self.pick.clone());
+        Self {
+            field: Rc::new(move |p| field(p / times) * times),
+            lo: self.lo * times,
+            hi: self.hi * times,
+            pick: pick.map(|pick| -> Pick { Rc::new(move |p| pick(p / times)) }),
+            picks: self.picks.clone(),
+            ..*self
+        }
+    }
+
+    /// Shapes that flow together where they are nearer than `soft`, as one. Those that cut do it as
+    /// softly, and those that paint only colour what is there.
+    fn flow(shapes: Vec<Self>, soft: f32) -> Option<Self> {
+        let adds = || shapes.iter().filter(|s| s.mode == Mode::Add);
+        let m = adds().next()?.m;
+        // What fills a corner between two is never farther out than this.
+        let more = soft / 4.0;
+        let lo = adds().fold(Vec3::splat(1e9), |a, s| a.min(s.lo)) - more;
+        let hi = adds().fold(Vec3::splat(-1e9), |a, s| a.max(s.hi)) + more;
+        let picks = shapes.iter().map(|s| s.m).collect();
+        let shapes: Rc<[Self]> = shapes.into();
+        let own = shapes.clone();
+        let least = move |a: f32, b: f32| {
+            let near = (soft - (a - b).abs()).max(0.0);
+            a.min(b) - near * near / (4.0 * soft.max(1e-6))
+        };
+        let field = move |p| {
+            let one = |away: f32, s: &Self| match s.mode {
+                Mode::Add => least(away, (s.field)(p)),
+                Mode::Cut => -least(-away, (s.field)(p)),
+                Mode::Paint => away,
+            };
+            own.iter().fold(1e6, one)
+        };
+        let pick = move |p| {
+            let (mut best, mut found) = (f32::MAX, m);
+            for s in shapes.iter() {
+                let away = (s.field)(p);
+                match s.mode {
+                    Mode::Add if away < best => (best, found) = (away, s.m),
+                    Mode::Paint if away < 0.0 => found = s.m,
+                    _ => {}
+                }
+            }
+            found
+        };
+        Some(Self {
+            field: Rc::new(field),
+            lo,
+            hi,
+            m,
+            mode: Mode::Add,
+            pick: Some(Rc::new(pick)),
+            picks,
+        })
     }
 }
 
@@ -94,6 +164,8 @@ struct Group {
     motion: Motion,
     /// Which part it is in.
     part: usize,
+    /// How many of its voxels are as long as one of the model.
+    fine: u8,
     shapes: Vec<Shape>,
 }
 
@@ -139,6 +211,10 @@ pub enum Hold {
     /// In degrees, around a place.
     Turn(Axis, f64, DVec3),
     Motion(Motion),
+    /// Shapes flow together where they are nearer than this.
+    Blend(f32),
+    /// So many voxels along each of the model's.
+    Fine(usize),
 }
 
 /// What to go back to.
@@ -147,6 +223,8 @@ pub struct Kept {
     group: usize,
     turn: DAffine3,
     mode: Mode,
+    /// How softly, and the first shape of the group that does.
+    blend: Option<(f32, usize)>,
 }
 
 /// Builds one model. x and z are around 0, y goes up from 0, all in voxels.
@@ -216,6 +294,7 @@ impl Maker {
             frame: DAffine3::IDENTITY,
             motion: Motion::Still,
             part: 0,
+            fine: 1,
             shapes: Vec::new(),
         };
         Self {
@@ -226,6 +305,7 @@ impl Maker {
                 group: 0,
                 turn: DAffine3::IDENTITY,
                 mode: Mode::Add,
+                blend: None,
             },
             shapes: 0,
             skin: None,
@@ -259,10 +339,10 @@ impl Maker {
             (lo, hi) = (lo.min(p), hi.max(p));
         }
         let field: Field = if plain {
-            Box::new(move |p| field(p - middle))
+            Rc::new(move |p| field(p - middle))
         } else {
             let back = Mat4::from(self.now.turn.inverse().as_affine3a());
-            Box::new(move |p| field(back.transform_point3(p) - middle))
+            Rc::new(move |p| field(back.transform_point3(p) - middle))
         };
         self.groups[self.now.group].shapes.push(Shape {
             field,
@@ -270,6 +350,8 @@ impl Maker {
             hi,
             m,
             mode: self.now.mode,
+            pick: None,
+            picks: Rc::new([]),
         });
         Ok(())
     }
@@ -386,6 +468,35 @@ impl Maker {
         })
     }
 
+    /// Round bar between two places, of another radius at each.
+    pub fn limb(&mut self, from: Vec3, to: Vec3, [r, s]: [f32; 2], m: Mat) -> Done {
+        numbers(&from.to_array())?;
+        numbers(&to.to_array())?;
+        sizes(&[r, s])?;
+        let (middle, along) = ((from + to) / 2.0, to - from);
+        let long = along.length();
+        if long <= (r - s).abs() {
+            return Err("a limb has to be longer than its radii differ".into());
+        }
+        let way = along / long;
+        let (sin, cos) = ((r - s) / long, 1.0 - ((r - s) / long).powi(2));
+        let cos = cos.sqrt();
+        self.put(middle, along.abs() / 2.0 + r.max(s), m, move |p| {
+            let p = p + along / 2.0;
+            let high = p.dot(way);
+            let out = (p - way * high).length();
+            // Where the side of the cone begins and ends, along itself.
+            let on = high * cos - out * sin;
+            if on <= 0.0 {
+                p.length() - r
+            } else if on >= long * cos {
+                (p - along).length() - s
+            } else {
+                out * cos + high * sin - r
+            }
+        })
+    }
+
     /// Upright, with `n` flat sides.
     pub fn prism(&mut self, n: usize, at: Vec3, [r, s, long]: [f32; 3], m: Mat) -> Done {
         if !(3..=64).contains(&n) {
@@ -482,11 +593,37 @@ impl Maker {
                 let part = self.groups[kept.group].part;
                 self.group(motion, part)?;
             }
+            Hold::Blend(soft) => {
+                number(soft)?;
+                if soft < 0.0 || kept.blend.is_some() || kept.mode != Mode::Add {
+                    return Err(
+                        "`blend` takes 0 or more, and is in no other, nor a cut or paint".into(),
+                    );
+                }
+                self.now.blend = Some((soft, self.groups[kept.group].shapes.len()));
+            }
+            Hold::Fine(times) => {
+                let of = &self.groups[kept.group];
+                if !(1..=4).contains(&times) || of.fine != 1 {
+                    return Err("`fine` takes 1 to 4, and is in no other".into());
+                }
+                let part = of.part;
+                self.group(Motion::Still, part)?;
+                // Its places are those of what it is in.
+                self.now.turn = kept.turn;
+                let own = &mut self.groups[self.now.group];
+                (own.fine, own.frame) = (times as u8, DAffine3::IDENTITY);
+            }
         }
         Ok(kept)
     }
 
     pub fn close(&mut self, kept: Kept) {
+        if let (None, Some((soft, first))) = (kept.blend, self.now.blend) {
+            let all = &mut self.groups[self.now.group].shapes;
+            let own = all.split_off(first);
+            all.extend(Shape::flow(own, soft));
+        }
         self.now = kept;
     }
 
@@ -499,6 +636,10 @@ impl Maker {
     }
 
     fn group(&mut self, motion: Motion, part: usize) -> Done {
+        if self.now.blend.is_some() {
+            return Err("`blend` is for shapes: put it into the part or movement".into());
+        }
+        let fine = self.groups[self.now.group].fine;
         if self.groups.len() >= MOST_GROUPS {
             return Err(format!(
                 "a model can have {MOST_GROUPS} parts and movements"
@@ -509,12 +650,14 @@ impl Maker {
             frame: self.now.turn,
             motion,
             part,
+            fine,
             shapes: Vec::new(),
         });
         self.now = Kept {
             group: self.groups.len() - 1,
             turn: DAffine3::IDENTITY,
             mode: Mode::Add,
+            blend: None,
         };
         Ok(())
     }
@@ -607,22 +750,69 @@ impl Maker {
         Ok(all)
     }
 
-    pub fn build(self) -> Result<Model, String> {
+    /// Does it stay where its part is, in the same places?
+    fn is_still<'a>(&'a self, mut group: &'a Group) -> bool {
+        loop {
+            if group.motion != Motion::Still {
+                return false;
+            }
+            let up = &self.groups[group.up];
+            if std::ptr::eq(up, group) || up.part != group.part {
+                return true;
+            }
+            group = up;
+        }
+    }
+
+    fn is_clear(&self, group: &Group) -> bool {
+        let mut all = group
+            .shapes
+            .iter()
+            .flat_map(|s| s.picks.iter().chain([&s.m]));
+        all.any(|m| self.materials.get(*m).clear > 0.0)
+    }
+
+    pub fn build(mut self) -> Result<Model, String> {
         let mut pieces = Vec::new();
         let mut voxels = 0;
-        if let Some((skin, bulk)) = self.skin {
+        if let Some((skin, bulk)) = self.skin.take() {
             pieces.push(Piece {
                 skin: Some(Box::new(skin)),
                 ..Piece::still(Vec::new(), bulk)
             });
         }
         for group in self.groups.iter().filter(|g| !g.shapes.is_empty()) {
-            let (mut vertices, mut bulk) =
-                mesh::build(&group.shapes, &self.materials, &mut voxels)?;
+            let times = f32::from(group.fine);
+            let larger: Vec<Shape>;
+            let shapes = if group.fine == 1 {
+                &group.shapes
+            } else {
+                larger = group.shapes.iter().map(|s| s.larger(times)).collect();
+                &larger
+            };
+            let (mut vertices, bulk) = mesh::build(shapes, &self.materials, &mut voxels)?;
+            let mut bulk = bulk.smaller(times.into());
+            for v in &mut vertices {
+                v.position = v.position.map(|p| p / times);
+            }
+            // Others that always are in the same places hide some of it.
+            let is_round = |g: &Group| g.fine > 1 || g.shapes.iter().any(|s| s.pick.is_some());
+            let still = |g: &Group| g.part == group.part && self.is_still(g);
+            if is_round(group) && still(group) {
+                let solid = |g: &&Group| !std::ptr::eq(*g, group) && still(g) && !self.is_clear(g);
+                let solids = self.groups.iter().filter(solid);
+                let solids: Vec<_> = solids.map(|g| (&g.shapes[..], f32::from(g.fine))).collect();
+                mesh::bury(&mut vertices, &solids);
+            }
             let mut motions = Vec::new();
             let mut at = group;
-            while at.motion != Motion::Still {
-                motions.push((Mat4::from(at.frame.as_affine3a()), at.motion));
+            // One that is only finer moves as what it is in.
+            loop {
+                if at.motion != Motion::Still {
+                    motions.push((Mat4::from(at.frame.as_affine3a()), at.motion));
+                } else if self.groups[at.up].part != at.part || std::ptr::eq(at, &self.groups[0]) {
+                    break;
+                }
                 at = &self.groups[at.up];
             }
             motions.reverse();

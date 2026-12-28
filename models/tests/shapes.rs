@@ -118,3 +118,128 @@ fn what_is_too_large_is_refused() {
     }
     assert!(result.is_err(), "there is a most number of shapes");
 }
+
+#[test]
+fn a_limb_is_round_and_as_thick_as_it_says() {
+    let model = made(|m, s| m.limb(Vec3::ZERO, vec3(0.0, 24.0, 0.0), [8.0, 4.0], s));
+    // Both ends are parts of balls, and between them is a cone.
+    let volume = PI * 24.0 / 3.0 * (64.0 + 32.0 + 16.0) + 2.0 / 3.0 * PI * (512.0 + 64.0);
+    let off = model.pieces[0].bulk.volume as f32 / volume;
+    assert!((0.9..1.1).contains(&off), "{off}");
+    let (lo, hi) = tall(&model);
+    assert!(
+        (lo + 8.0).abs() < 0.3 && (hi - 28.0).abs() < 0.3,
+        "{lo} to {hi}"
+    );
+
+    let (mut maker, steel) = maker();
+    let within = maker.limb(Vec3::ZERO, vec3(0.0, 2.0, 0.0), [8.0, 4.0], steel);
+    assert!(within.is_err(), "one end is all in the other");
+}
+
+/// Between which heights it is.
+fn tall(model: &Model) -> (f32, f32) {
+    let all = model.pieces.iter().flat_map(|p| &p.vertices);
+    all.fold((f32::MAX, f32::MIN), |(lo, hi), v| {
+        (lo.min(v.position[1]), hi.max(v.position[1]))
+    })
+}
+
+#[test]
+fn blended_shapes_flow_together() {
+    let two = |soft: Option<f32>| {
+        made(|m, s| {
+            let kept = soft.map(|soft| m.open(Hold::Blend(soft))).transpose()?;
+            m.ball(vec3(-9.0, 0.0, 0.0), 8.0, s)?;
+            m.ball(vec3(9.0, 0.0, 0.0), 8.0, s)?;
+            if let Some(kept) = kept {
+                m.close(kept);
+            }
+            Ok(())
+        })
+    };
+    let volume = |model: Model| model.pieces[0].bulk.volume;
+    let (apart, hard, soft) = (
+        volume(two(None)),
+        volume(two(Some(0.0))),
+        volume(two(Some(12.0))),
+    );
+    assert!((hard / apart - 1.0).abs() < 0.03, "{hard} is not {apart}");
+    assert!(
+        soft > apart * 1.03,
+        "nothing fills the gap: {soft} of {apart}"
+    );
+}
+
+#[test]
+fn fine_shapes_have_more_triangles_in_the_same_place() {
+    let ball = |times: usize| {
+        made(|m, s| {
+            let kept = m.open(Hold::Fine(times))?;
+            m.ball(vec3(3.0, 5.0, 0.0), 6.0, s)?;
+            m.close(kept);
+            Ok(())
+        })
+    };
+    let (one, three) = (ball(1), ball(3));
+    assert!(three.pieces[0].vertices.len() > one.pieces[0].vertices.len() * 5);
+    let volume = 4.0 / 3.0 * std::f64::consts::PI * 216.0;
+    let bulk = three.pieces[0].bulk;
+    assert!((bulk.volume / volume - 1.0).abs() < 0.05, "{}", bulk.volume);
+    assert!((bulk.centre - DVec3::new(3.0, 5.0, 0.0)).length() < 0.1);
+    let (lo, hi) = tall(&three);
+    assert!(
+        (lo + 1.0).abs() < 0.2 && (hi - 11.0).abs() < 0.2,
+        "{lo} to {hi}"
+    );
+}
+
+#[test]
+fn what_is_fine_moves_with_what_it_is_in() {
+    let model = made(|m, s| {
+        let part = m.part("head", DVec3::new(0.0, 4.0, 0.0))?;
+        let spin = m.open(Hold::Motion(Motion::Spin(Axis::Y, Vec3::ZERO, 1.0)))?;
+        let fine = m.open(Hold::Fine(2))?;
+        m.ball(vec3(8.0, 4.0, 0.0), 2.0, s)?;
+        m.close(fine);
+        m.close(spin);
+        m.close(part);
+        Ok(())
+    });
+    let pieces: Vec<_> = model.pieces.iter().map(|p| (p.part, p.moves())).collect();
+    assert_eq!(pieces, [(1, true)]);
+}
+
+#[test]
+fn what_is_buried_in_another_is_left_out() {
+    let eye = |deep: f32| {
+        let model = made(|m, s| {
+            m.ball(Vec3::ZERO, 16.0, s)?;
+            let fine = m.open(Hold::Fine(2))?;
+            m.ball(vec3(0.0, 0.0, deep), 4.0, s)?;
+            m.close(fine);
+            Ok(())
+        });
+        // One that nothing is left of may be no piece at all.
+        model.pieces.get(1).map_or(0, |p| p.vertices.len())
+    };
+    let (out, half, inside) = (eye(30.0), eye(16.0), eye(0.0));
+    assert_eq!(inside, 0);
+    assert!(half > out / 4 && half < out * 3 / 4, "{half} of {out}");
+}
+
+#[test]
+fn blend_and_fine_are_not_within_themselves() {
+    let refused = |outer: Hold, inner: Hold| {
+        let (mut maker, _) = maker();
+        maker.open(outer).unwrap();
+        maker.open(inner).is_err()
+    };
+    assert!(refused(Hold::Blend(2.0), Hold::Blend(2.0)));
+    assert!(refused(Hold::Fine(2), Hold::Fine(2)));
+    assert!(refused(Hold::Cut, Hold::Blend(2.0)));
+    let spin = Hold::Motion(Motion::Spin(Axis::Y, Vec3::ZERO, 1.0));
+    assert!(refused(Hold::Blend(2.0), spin));
+    let (mut maker, _) = maker();
+    assert!(maker.open(Hold::Fine(5)).is_err() && maker.open(Hold::Blend(-1.0)).is_err());
+}

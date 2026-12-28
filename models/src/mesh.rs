@@ -16,6 +16,8 @@ use crate::{
     material::Materials,
 };
 
+/// Voxels along a side of what is skipped at once.
+const BLOCK: i32 = 4;
 /// Most voxels in the box around a part.
 const MOST_VOXELS: i64 = 8 << 20;
 /// Most voxels that all shapes of a part are looked at in.
@@ -48,6 +50,19 @@ pub struct Bulk {
     /// Its weight times the squares of how far it is from the centre along x, y and z, and times
     /// the products xy, yz and zx.
     pub squares: [f64; 6],
+}
+
+impl Bulk {
+    /// Of the same thing, in voxels that are so many times as long.
+    pub(crate) fn smaller(self, times: f64) -> Self {
+        let cube = times.powi(3);
+        Self {
+            volume: self.volume / cube,
+            weight: self.weight / cube,
+            centre: self.centre / times,
+            squares: self.squares.map(|s| s / (cube * times * times)),
+        }
+    }
 }
 
 /// How many voxels are a cubic metre.
@@ -83,9 +98,31 @@ fn fill(shapes: &[Shape], materials: &Materials) -> Result<Option<(Grid, Vec3)>,
         size,
     };
     for (shape, (from, to)) in shapes.iter().zip(ranges) {
+        // What flows together costs much to look at, and most of the box around it is empty.
+        let blocks = (to - from + BLOCK - 1).max(IVec3::ZERO) / BLOCK;
+        let block = |p: IVec3| {
+            let i = (p - from) / BLOCK;
+            ((i.z * blocks.y + i.y) * blocks.x + i.x) as usize
+        };
+        let mut seen = Vec::new();
+        if shape.pick.is_some() {
+            for i in 0..blocks.element_product() {
+                let i = IVec3::new(
+                    i % blocks.x,
+                    i / blocks.x % blocks.y,
+                    i / blocks.x / blocks.y,
+                );
+                let middle = lo + (from + i * BLOCK).as_vec3() + BLOCK as f32 / 2.0;
+                // Twice as far as the corners are, as stretched balls only guess how far they are.
+                seen.push((shape.field)(middle) < BLOCK as f32 * 1.8 + 1.0);
+            }
+        }
         for z in from.z..to.z {
             for y in from.y..to.y {
                 for x in from.x..to.x {
+                    if !seen.is_empty() && !seen[block(IVec3::new(x, y, z))] {
+                        continue;
+                    }
                     let p = lo + vec3(x as f32, y as f32, z as f32) + 0.5;
                     let place = grid.place([x, y, z]);
                     let cell = &mut grid.cells[place];
@@ -134,6 +171,7 @@ pub(crate) fn build(
     let some = grid.cells.iter().filter(|c| !matches!(c, Cell::Empty));
     *voxels += some.count();
     let bulk = grid.bulk(lo.as_dvec3(), materials);
+    let round: Vec<&Shape> = shapes.iter().filter(|s| s.mode == Mode::Add).collect();
     let is_clear = |m: u16| materials.of_shade(m).clear > 0.0;
     let any = grid.cells.iter().any(|c| c.shade().is_some_and(is_clear));
     // What is clear hides nothing, so it gets sides of its own.
@@ -144,7 +182,74 @@ pub(crate) fn build(
             vertices.extend(sides(&grid, &own, lo, n, materials));
         }
     }
+    if round.iter().any(|s| s.pick.is_some()) {
+        smooth(&mut vertices, &round);
+    }
     Ok((vertices, bulk))
+}
+
+/// What flows together is shaded as the round thing that it is, and not by its small flat sides.
+fn smooth(vertices: &mut [Vertex], shapes: &[&Shape]) {
+    // Most corners are those of six triangles.
+    let mut known: HashMap<(usize, [u32; 3]), Vec3> = HashMap::new();
+    for side in vertices.as_chunks_mut::<3>().0 {
+        let middle = side.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 3.0;
+        let away = |i: usize| (shapes[i].field)(middle).abs();
+        let near = if shapes.len() == 1 {
+            0
+        } else {
+            let all = (0..shapes.len()).map(|i| (away(i), i));
+            let near = all.min_by(|a, b| a.0.total_cmp(&b.0));
+            near.map_or(0, |(_, i)| i)
+        };
+        if shapes[near].pick.is_none() || away(near) > 1.0 {
+            continue;
+        }
+        let flat = Vec3::from_slice(&side[0].normal.map(f32::from)[..3]);
+        for v in side {
+            let own = known.entry((near, v.position.map(f32::to_bits)));
+            let own = *own.or_insert_with(|| shapes[near].slope(Vec3::from(v.position), 0.4));
+            // At an edge that is cut, the side itself knows better.
+            if own.dot(flat) > 0.4 * flat.length() {
+                let [x, y, z] = (own * 127.0).to_array().map(|n| n.round() as i8);
+                v.normal = [x, y, z, v.normal[3]];
+            }
+        }
+    }
+}
+
+/// Takes away the triangles that are all inside one of these solids, deeper than a voxel of theirs.
+/// Each solid has its shapes, and how fine they are.
+pub(crate) fn bury(vertices: &mut Vec<Vertex>, solids: &[(&[Shape], f32)]) {
+    let mut known: HashMap<[u32; 3], u64> = HashMap::new();
+    // Which of them a corner is deep in, as bits.
+    let mut deep = |v: &Vertex| {
+        *known
+            .entry(v.position.map(f32::to_bits))
+            .or_insert_with(|| {
+                let p = Vec3::from(v.position);
+                let within = |(shapes, fine): &(&[Shape], f32)| depth(shapes, p) < -1.0 / fine;
+                let all = solids.iter().take(64).enumerate();
+                all.fold(0, |bits, (i, s)| bits | u64::from(within(s)) << i)
+            })
+    };
+    let kept = vertices.as_chunks::<3>().0.iter();
+    let kept = kept.filter(|side| side.iter().fold(u64::MAX, |all, v| all & deep(v)) == 0);
+    *vertices = kept.flatten().copied().collect();
+}
+
+/// How far a place is from all of these together.
+fn depth(shapes: &[Shape], p: Vec3) -> f32 {
+    let mut away = 1e6f32;
+    for s in shapes {
+        let near = p.cmpge(s.lo).all() && p.cmple(s.hi).all();
+        match s.mode {
+            Mode::Add if near => away = away.min((s.field)(p)),
+            Mode::Cut if away < 0.0 => away = away.max(-(s.field)(p)),
+            _ => {}
+        }
+    }
+    away
 }
 
 /// The sides of those voxels whose shades are asked for, in a cube of `n`.
@@ -168,10 +273,13 @@ fn sides(
     };
     let mesh = contour::build(&tree, root, &view);
     let mut vertices = merge(&mesh, n as f32, lo);
+    let mut known = HashMap::new();
     for v in &mut vertices {
         let [r, g, b, _] = v.color;
-        v.color[3] = if materials.glows([r, g, b]) { 0 } else { 255 };
-        v.normal[3] = materials.mark([r, g, b]);
+        let own = known.entry([r, g, b]);
+        let (glows, mark) = *own.or_insert_with_key(|c| (materials.glows(*c), materials.mark(*c)));
+        v.color[3] = if glows { 0 } else { 255 };
+        v.normal[3] = mark;
     }
     vertices
 }
@@ -259,9 +367,31 @@ impl Grid {
 }
 
 impl Shape {
+    /// Which way leads out of it.
+    fn slope(&self, p: Vec3, e: f32) -> Vec3 {
+        if self.pick.is_some() {
+            // Four corners of a cube tell it too, in fewer looks.
+            let ways = [
+                vec3(1.0, -1.0, -1.0),
+                vec3(-1.0, -1.0, 1.0),
+                vec3(-1.0, 1.0, -1.0),
+                Vec3::ONE,
+            ];
+            let slope: Vec3 = ways.iter().map(|w| *w * (self.field)(p + *w * e)).sum();
+            return slope.try_normalize().unwrap_or(Vec3::Y);
+        }
+        let d = |a: Vec3| (self.field)(p + a) - (self.field)(p - a);
+        let slope = vec3(d(Vec3::X * e), d(Vec3::Y * e), d(Vec3::Z * e));
+        slope.try_normalize().unwrap_or(Vec3::Y)
+    }
+
     fn over(&self, cell: Cell, p: Vec3, materials: &Materials) -> Cell {
         let away = (self.field)(p);
-        let mine = materials.shade(self.m, p);
+        let m = match &self.pick {
+            Some(pick) if away < 1.0 => pick(p),
+            _ => self.m,
+        };
+        let mine = materials.shade(m, p);
         if self.mode == Mode::Paint {
             return match cell {
                 Cell::Full(_) if away < 0.0 => Cell::Full(mine),
@@ -278,10 +408,11 @@ impl Shape {
         if away > 1.0 {
             return cell;
         }
-        let e = 0.05;
-        let d = |a: Vec3| (self.field)(p + a) - (self.field)(p - a);
-        let slope = vec3(d(Vec3::X * e), d(Vec3::Y * e), d(Vec3::Z * e));
-        let normal = slope.try_normalize().unwrap_or(Vec3::Y);
+        // A plane this deep leaves nothing out, however it is turned.
+        if self.mode == Mode::Add && away < -0.9 {
+            return Cell::Full(mine);
+        }
+        let normal = self.slope(p, 0.05);
         let reach = normal.abs().element_sum() / 2.0 - 0.01;
         if away >= reach {
             return cell;
