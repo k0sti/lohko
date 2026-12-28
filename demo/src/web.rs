@@ -6,7 +6,9 @@ use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
     app::{App, Mode, Settings},
-    bench, flow,
+    bench,
+    drawn::Map,
+    flow,
     grow::{
         picture::picture,
         recipe::{self, Recipe},
@@ -16,6 +18,7 @@ use crate::{
     },
     params,
     scene::Scene,
+    terrain::SEA_METRES,
     testbed,
 };
 use lohko_pads::pad::Pad;
@@ -204,6 +207,21 @@ impl Demo {
     /// changed the settings.
     pub fn steer(&mut self, right: f32, up: f32, forward: f32, seconds: f32) -> bool {
         self.0.steer(Vec3::new(right, up, forward), seconds)
+    }
+
+    /// Let the huge scene follow a map, a file of `lohko-land/2`. The first time one comes to its
+    /// middle, and then stays where one is.
+    pub fn follow(&mut self, map: &[u8]) -> Result<(), JsValue> {
+        self.0.follow(Map::read(map).ok_or("this is not a map")?);
+        Ok(())
+    }
+
+    /// Where one is in the huge scene, and which way one looks: x, metres above the sea, z,
+    /// yaw and pitch.
+    pub fn place(&self) -> Vec<f64> {
+        let fly = &self.0.fly;
+        let [x, y, z] = fly.position.to_array();
+        vec![x, y - SEA_METRES, z, fly.yaw.into(), fly.pitch.into()]
     }
 
     /// Put the flying camera at a place, `above` the ground.
