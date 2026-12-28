@@ -1,0 +1,61 @@
+rad = 3.14159265 / 180
+wide, high = 32, 18
+# Rays in one step, as each has only so much time, and how far they go.
+many, most = 16, 600
+aspect = 16 / 9
+
+# The way that a place of the picture is seen: shares from the left and from the top.
+export along = |me, u, v|
+  half = (me.get('camera.fov') * rad / 2).tan()
+  x, y = (u * 2 - 1) * half * aspect, (1 - v * 2) * half
+  long = (x * x + y * y + 1).sqrt()
+  tilt, around = me.get('tilt') * rad, me.get('around') * rad
+  up = y * tilt.cos() + tilt.sin()
+  back = y * tilt.sin() - tilt.cos()
+  (x * around.cos() + back * around.sin()) / long, up / long, (back * around.cos() - x * around.sin()) / long
+
+measure = |me, next|
+  start = me.get 'node.place'
+  depths = me.get('depths').to_list()
+  for i in next..(next + many)
+    way = along me, (i % wide + 0.5) / wide, ((i / wide).floor() + 0.5) / high
+    met = space.ray start, way, most
+    # Rays go through the sea, which is at height 0.
+    sea = if way[1] < 0 and start[1] > 0 then -start[1] / way[1] else most
+    far = if met then met.far.min(sea) else sea
+    depths.push if far < most then (far * 100).round() / 100 else 0
+  me.set 'depths', depths
+  me.set 'next', next + many
+
+export on_step = |me, msg|
+  next = me.get 'next'
+  if next >= 0
+    if next < wide * high
+      measure me, next
+    return
+  x, y, z = me.action('right'), me.action('up'), me.action('ahead')
+  if x == 0 and y == 0 and z == 0
+    return
+  at = me.get 'node.place'
+  around, tilt = me.get('around') * rad, me.get('tilt') * rad
+  far = msg.seconds * if me.action('fast') then 60 else 8
+  flat = z * tilt.cos()
+  land = space.ray (at[0], at[1] + 0.5, at[2]), (0, -1, 0), 1.5
+  y = at[1] + (y + z * tilt.sin()) * far
+  if land
+    y = y.max(land.place[1] + 0.8)
+  me.set 'node.place', (at[0] + (x * around.cos() - flat * around.sin()) * far, y, at[2] - (x * around.sin() + flat * around.cos()) * far)
+
+export on_pressed = |me, msg|
+  if msg.action == 'shoot'
+    me.set 'depths', []
+    me.set 'next', 0
+
+export on_pointed = |me, msg|
+  old = me.get 'from'
+  if msg.how == 'move' and old != null
+    me.add 'around', (msg.at[0] - old[0]) * 90
+    me.set 'tilt', (me.get('tilt') + (msg.at[1] - old[1]) * 50).max(-85).min(85)
+    me.set 'node.turn', (me.get('tilt'), me.get('around'), 0)
+    me.set 'next', -1
+  me.set 'from', if msg.how == 'up' then null else msg.at

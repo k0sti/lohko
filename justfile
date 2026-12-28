@@ -191,3 +191,13 @@ test-voice:
     glib="$(nix build nixpkgs#glib.dev --no-link --print-out-paths)"
     nix shell nixpkgs#clang nixpkgs#pkg-config -c env CXX=clang++ PKG_CONFIG_PATH="$glib/lib/pkgconfig" \
         cargo test --release -p lohko-services --features voice --lib -- --nocapture
+
+# Paint ideas over views of Lohko and make models of them, on http://127.0.0.1:8090: see studio/README.md
+studio: build-app
+    cargo build --release -p lohko-app
+    cd studio && LD_LIBRARY_PATH="/run/opengl-driver/lib:${LD_LIBRARY_PATH:-}" uv run --locked server.py
+
+# Test the studio, without a graphics card or an account
+test-studio:
+    cargo build --release -p lohko-app
+    cd studio && uv run --locked python -m unittest test

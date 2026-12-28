@@ -1,0 +1,13 @@
+[project]
+name = "lohko-studio"
+version = "0.1.0"
+description = "Paint ideas over pictures of Lohko, pick some, and make models of them"
+requires-python = "==3.12.*"
+dependencies = [
+  "accelerate",
+  "diffusers>=0.37",
+  "huggingface-hub",
+  "pillow",
+  "torch",
+  "transformers",
+]

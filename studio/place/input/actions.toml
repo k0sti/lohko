@@ -1,0 +1,22 @@
+[right]
+hint = "Left and right"
+kind = "axis"
+keys = ["KeyA", "KeyD"]
+
+[ahead]
+hint = "Back and ahead"
+kind = "axis"
+keys = ["KeyS", "KeyW"]
+
+[up]
+hint = "Down and up"
+kind = "axis"
+keys = ["KeyQ", "KeyE"]
+
+[fast]
+hint = "Fast"
+keys = ["ShiftLeft"]
+
+[shoot]
+hint = "Take the picture"
+keys = ["Enter"]
