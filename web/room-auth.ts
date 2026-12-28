@@ -29,6 +29,13 @@ type Session = { asking?: Promise<Person | null>; ref: string; timeout: ReturnTy
 const LOGINS = 1024, LOGINS_EACH = 8, LOGINS_NEAR = 32, SESSIONS = 8192, SESSIONS_EACH = 8;
 const pending = "__Host-lohko-pending";
 const session = "__Host-lohko-session";
+/** Where a browser was when it went to Kota. Not a secret: it only leads back when nothing else does. */
+const returns = "__Host-lohko-back";
+/** Only the page of a game here, and never another server. */
+const GAME = /^\/[a-z0-9-]+\/$/;
+/** Seconds that a sign-in may take. In place of the page there is time for the email of Kota, whose
+    link is good for 15 minutes. */
+const WINDOW = 300, PLACE = 1200;
 const random = () => randomBytes(32).toString("hex");
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
 
@@ -58,6 +65,14 @@ export function network(address: string) {
   const [first, last] = same.split("::").map(half => half.split(":").filter(Boolean));
   const zeros = last ? Array(8 - first.length - last.length).fill("0") : [];
   return [...first, ...zeros, ...last ?? []].slice(0, 4).join(":");
+}
+
+/** Words for a browser that comes back from Kota when nobody waits for it. */
+function told(status: number) {
+  return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Lohko</title>' +
+    '<p>Signing in was not finished, or took too long. <a href="/">Go to the game</a> and try again.</p>', {
+    status, headers: { ...headers, "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" },
+  });
 }
 
 function failure(status: number) {
@@ -121,46 +136,63 @@ export class RoomAuth {
     return this.options.clientHeader ? network(req.headers.get(this.options.clientHeader)?.trim() ?? "") : "";
   }
 
-  private start(native: boolean, client: string, back?: string) {
-    for (const [claim, login] of this.logins) if (login.expires <= Date.now()) this.logins.delete(claim);
+  private start(native: boolean, client: string, back?: string, before?: string) {
+    // A browser has one at a time, as its cookie only fits the last.
+    for (const [claim, login] of this.logins) if (login.expires <= Date.now() || (before && !login.native && login.state === before)) this.logins.delete(claim);
     if (client && [...this.logins.values()].filter(l => l.client === client).length >= LOGINS_EACH) return failure(429);
     // Someone may have many networks of version 6, all beginning alike.
     const wide = (c: string) => c.split(":").slice(0, 3).join(":");
     if (client.includes(":") && [...this.logins.values()].filter(l => wide(l.client) === wide(client)).length >= LOGINS_NEAR)
       return failure(429);
     if (this.logins.size >= LOGINS || this.sessions.size >= SESSIONS) return failure(503);
-    const claim = random(), state = random(), verifier = random();
-    this.logins.set(claim, { client, native, state, verifier, back, expires: Date.now() + 300_000, attempts: 0 });
+    const claim = random(), state = random(), verifier = random(), seconds = back ? PLACE : WINDOW;
+    this.logins.set(claim, { client, native, state, verifier, back, expires: Date.now() + seconds * 1000, attempts: 0 });
     const params = new URLSearchParams({
       response_type: "code", client_id: this.id, redirect_uri: this.callback, state,
       code_challenge_method: "S256",
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
     });
-    return json({ claim, url: this.api + "/authorize?" + params }, 200,
-      native ? undefined : cookie(pending, state, 300));
+    const result = json({ claim, url: this.api + "/authorize?" + params }, 200,
+      native ? undefined : cookie(pending, state, seconds));
+    if (back) result.headers.append("Set-Cookie", cookie(returns, back, 86_400));
+    return result;
   }
 
-  private goes(back: string) {
-    return new Response(null, { status: 303, headers: { ...headers, Location: this.options.origin + back } });
+  private goes(back: string, ...cookies: string[]) {
+    const answer = new Response(null, { status: 303, headers: { ...headers, Location: this.options.origin + back } });
+    for (const one of cookies) answer.headers.append("Set-Cookie", one);
+    return answer;
   }
 
-  private receive(req: Request, params: URLSearchParams) {
+  /** A return that signs nobody in: it came too late, or a second time by the way back in the browser. */
+  private astray(req: Request, status: number) {
+    const back = readCookie(req, returns);
+    return GAME.test(back) ? this.goes(back) : told(status);
+  }
+
+  private async receive(req: Request, params: URLSearchParams) {
     const state = params.get("state");
     const entry = [...this.logins.entries()].find(([, login]) => login.state === state);
-    if (!entry || params.get("iss") !== this.options.kota) return failure(400);
+    if (!entry || params.get("iss") !== this.options.kota) return this.astray(req, 400);
     const [claim, login] = entry;
     if (login.code || login.expires <= Date.now() ||
-        (!login.native && readCookie(req, pending) !== state)) return failure(403);
+        (!login.native && readCookie(req, pending) !== state)) return this.astray(req, 403);
     const code = params.get("code");
     if (params.has("error") || !code || code.length > 1024) {
       this.logins.delete(claim);
-      return login.back ? this.goes(login.back) : failure(403);
+      return login.back ? this.goes(login.back, cookie(pending, "", 0)) : told(403);
+    }
+    login.code = code;
+    // The cookie shows that this is the browser that began, so nothing else is needed. It may be another
+    // tab, as the link in an email of Kota opens one, and that one doesn't know the claim.
+    if (login.back) {
+      this.logins.delete(claim);
+      const done = await this.exchange(login).catch(() => undefined);
+      return this.goes(login.back, cookie(pending, "", 0), ...done && "id" in done ? [this.keep(req, done)] : []);
     }
     // Exchange only after the initiating client proves possession. A native
     // pairing URL alone must not let its sender sign in as whoever opens it.
-    login.code = code;
     login.expires = Math.min(login.expires, Date.now() + 120_000);
-    if (login.back) return this.goes(login.back);
     login.pin = login.native ? randomInt(1_000_000).toString().padStart(6, "0") : undefined;
     const message = login.native
       ? "Enter this code only in your own Lohko app. Never share it. <b>" + login.pin + "</b>"
@@ -197,19 +229,35 @@ export class RoomAuth {
       return failure(403);
     }
     this.logins.delete(claim);
+    const done = await this.exchange(login);
+    if ("status" in done) return failure(done.status);
+    if (login.native) return json({ person: done.person, session: done.id });
+    const result = json({ person: done.person }, 200, this.keep(req, done));
+    result.headers.append("Set-Cookie", cookie(pending, "", 0));
+    return result;
+  }
+
+  /** The cookie of a new session, in place of the one that this browser had. */
+  private keep(req: Request, { id, expires }: { id: string; expires: number }) {
+    this.end(readCookie(req, session));
+    return cookie(session, id, Math.floor((expires - Date.now()) / 1000));
+  }
+
+  /** A session for the code that Kota gave, or the status that tells why there is none. */
+  private async exchange(login: Login): Promise<{ id: string; person: Person; expires: number } | { status: number }> {
     const before = Date.now();
     const response = await this.call("/token", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ client_id: this.id, redirect_uri: this.callback, code: login.code,
         code_verifier: login.verifier, grant_type: "authorization_code" }),
     });
-    if (!response.ok) return failure(401);
+    if (!response.ok) return { status: 401 };
     const grant = await response.json();
     if (grant?.token_type !== "Bearer" || typeof grant.access_token !== "string" ||
-      !grant.access_token || !Number.isSafeInteger(grant.expires_in) || grant.expires_in <= 0) return failure(502);
+      !grant.access_token || !Number.isSafeInteger(grant.expires_in) || grant.expires_in <= 0) return { status: 502 };
     const expires = before + Math.min(grant.expires_in, 3600) * 1000;
     const person = await this.profile(grant.access_token);
-    if (!person || expires <= Date.now()) return failure(401);
+    if (!person || expires <= Date.now()) return { status: 401 };
     const id = random();
     // The oldest are first.
     const own = [...this.sessions].filter(([, s]) => s.key === person.key);
@@ -217,11 +265,7 @@ export class RoomAuth {
     const timeout = setTimeout(() => this.end(id), expires - Date.now());
     timeout.unref();
     this.sessions.set(id, { ref: random(), timeout, token: grant.access_token, key: person.key, name: person.name, native: login.native, expires });
-    if (login.native) return json({ person, session: id });
-    this.end(readCookie(req, session));
-    const result = json({ person }, 200, cookie(session, id, Math.floor((expires - Date.now()) / 1000)));
-    result.headers.append("Set-Cookie", cookie(pending, "", 0));
-    return result;
+    return { id, person, expires };
   }
 
   private lookup(req: Request) {
@@ -254,7 +298,7 @@ export class RoomAuth {
     const { pathname, searchParams } = new URL(req.url);
     if (!pathname.startsWith("/auth/")) return null;
     try {
-      if (req.method === "GET" && pathname === "/auth/callback") return this.receive(req, searchParams);
+      if (req.method === "GET" && pathname === "/auth/callback") return await this.receive(req, searchParams);
       if (req.method === "GET" && pathname === "/auth/me") {
         const person = await this.current(req);
         return person ? json(person) : failure(401);
@@ -267,9 +311,8 @@ export class RoomAuth {
       if (!body || typeof body !== "object") return failure(400);
       if (pathname === "/auth/start") {
         if ((body.native === true) !== (origin === null)) return failure(403);
-        // Only the page of a game here, and never another server.
-        if (body.back !== undefined && (body.native === true || typeof body.back !== "string" || !/^\/[a-z0-9-]+\/$/.test(body.back))) return failure(400);
-        return this.start(body.native === true, this.client(req), body.back);
+        if (body.back !== undefined && (body.native === true || typeof body.back !== "string" || !GAME.test(body.back))) return failure(400);
+        return this.start(body.native === true, this.client(req), body.back, readCookie(req, pending));
       }
       if (pathname === "/auth/finish") return await this.finish(req, body.claim, body.code);
       if (pathname === "/auth/logout") {

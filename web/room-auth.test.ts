@@ -87,15 +87,60 @@ test("a page that signs in without another window gets the browser back, and nob
     const begun = await post("start", {back:"/plaza/"});
     const {url, claim} = await begun.json(), params = new URL(url).searchParams;
     api.challenge = params.get("code_challenge")!;
-    const cookie = begun.headers.get("set-cookie")!.split(";")[0];
+    const cookie = begun.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
     const callback = "/auth/callback?" + new URLSearchParams({state:params.get("state")!, iss:kota, ...given} as any);
     expect((await get(callback)).status).toBe(403);
+    // Coming back is enough, also in another tab, which knows nothing of the claim.
     const gone = await get(callback, {cookie});
     expect([gone.status, gone.headers.get("location")]).toEqual([303, origin + "/plaza/"]);
-    expect((await post("finish", {claim})).status).toBe(403);
-    const done = await post("finish", {claim}, {origin, cookie});
-    expect(done.status).toBe(given.code ? 200 : 403);
-    if (given.code) expect(await auth.account(new Request(origin, {headers: {cookie: done.headers.getSetCookie()[0].split(";")[0]}}))).toBe(key);
+    const session = gone.headers.getSetCookie().find(c => c.startsWith("__Host-lohko-session="));
+    expect(!!session).toBe(!!given.code);
+    if (session) {
+      expect(session).toContain("Secure; HttpOnly");
+      expect(await auth.account(new Request(origin, {headers: {cookie: session.split(";")[0]}}))).toBe(key);
+    }
+    expect((await post("finish", {claim}, {origin, cookie})).status).toBe(403);
+    // The same address again, as by the way back in the browser, leads to the game and signs nobody in.
+    const again = await get(callback, {cookie});
+    expect([again.status, again.headers.get("location")]).toEqual([303, origin + "/plaza/"]);
+    expect(again.headers.getSetCookie().some(c => c.startsWith("__Host-lohko-session="))).toBe(false);
+  }
+});
+
+test("whoever takes long at Kota is still signed in, and later at least gets back to the game", async () => {
+  const {get, post, api} = fixture(), now = Date.now;
+  try {
+    for (const [minutes, signed] of [[16, true], [30, false]] as const) {
+      const begun = await post("start", {back:"/plaza/"}), params = new URL((await begun.json()).url).searchParams;
+      api.challenge = params.get("code_challenge")!;
+      const set = begun.headers.getSetCookie(), cookie = set.map(c => c.split(";")[0]).join("; ");
+      expect(Number(/Max-Age=(\d+)/.exec(set.find(c => c.includes("pending"))!)![1])).toBeGreaterThan(16 * 60);
+      Date.now = () => now() + minutes * 60_000;
+      const back = await get("/auth/callback?" + new URLSearchParams({state:params.get("state")!, iss:kota, code:"approved"}), {cookie});
+      expect([back.status, back.headers.get("location")]).toEqual([303, origin + "/plaza/"]);
+      expect(back.headers.getSetCookie().some(c => c.startsWith("__Host-lohko-session="))).toBe(signed);
+      Date.now = now;
+    }
+  } finally { Date.now = now; }
+});
+
+test("a return that leads nowhere is told in words, and never sends to another server", async () => {
+  const {get} = fixture(), callback = "/auth/callback?" + new URLSearchParams({state:"gone", iss:kota, code:"approved"});
+  for (const cookie of ["", "__Host-lohko-back=//else.example/", "__Host-lohko-back=https://else.example/"]) {
+    const answer = await get(callback, cookie ? {cookie} : {});
+    expect([answer.status, answer.headers.get("location")]).toEqual([400, null]);
+    expect(answer.headers.get("content-type")).toContain("text/html");
+    expect(await answer.text()).toContain('<a href="/">');
+  }
+});
+
+test("trying again and again to sign in doesn't use up the sign-ins of a client", async () => {
+  const {post} = fixture({ clientHeader: "x-real-ip" });
+  let cookie = "";
+  for (let i = 0; i < 20; i++) {
+    const begun = await post("start", {back:"/plaza/"}, {origin, "x-real-ip":"192.0.2.1", ...cookie ? {cookie} : {}});
+    expect(begun.status).toBe(200);
+    cookie = begun.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
   }
 });
 
