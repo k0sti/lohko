@@ -515,6 +515,10 @@ pub(crate) struct Person {
     /// Has the server through which they came never seen them sign in?
     #[serde(default)]
     pub visitor: bool,
+    /// Is this world theirs to look after? It is of whoever sits at the machine that runs it, and of
+    /// those whom the server that brings them says it of.
+    #[serde(default)]
+    pub admin: bool,
     /// The same for all who are at one machine. 0 is the one that runs the app.
     key: u64,
     /// Since which step they are away, if they are.
@@ -546,6 +550,7 @@ impl App {
             ("name".into(), about.name.as_str().into()),
             ("card".into(), about.card.as_str().into()),
             ("visitor".into(), about.visitor.into()),
+            ("admin".into(), about.admin.into()),
         ];
         self.post(root, what, with);
     }
@@ -584,11 +589,12 @@ pub struct Seats {
 
 impl Seats {
     /// Of another machine.
-    pub(crate) fn far(key: u64, name: &str, card: &str, visitor: bool) -> Self {
+    pub(crate) fn far(key: u64, name: &str, card: &str, [visitor, admin]: [bool; 2]) -> Self {
         let about = Person {
             name: name.into(),
             card: card.into(),
             visitor,
+            admin,
             key,
             away: None,
         };
@@ -629,7 +635,12 @@ impl Seats {
             } else {
                 String::new()
             },
+            admin: key == 0 || self.about.admin,
             ..self.about.clone()
+        };
+        let silent = Person {
+            admin: true,
+            ..Person::default()
         };
         let mut changed = false;
         let known = {
@@ -647,22 +658,26 @@ impl Seats {
             back.map(|(id, p)| {
                 p.away = None;
                 // Without a word from them, what a save knows of them stays.
-                if first && (key != 0 || about != Person::default()) {
-                    let is = |p: &Person| (p.name.clone(), p.card.clone(), p.visitor);
+                if first && (key != 0 || about != silent) {
+                    let is = |p: &Person| (p.name.clone(), p.card.clone(), p.visitor, p.admin);
                     changed = is(p) != is(&about);
                     *p = about.clone();
+                } else {
+                    // But not who looks after the app: that is for this time.
+                    changed = p.admin != about.admin;
+                    p.admin = about.admin;
                 }
-                *id
+                (*id, p.clone())
             })
         };
         let free = |app: &App| (1..=most).find(|p| !app.world().people.contains_key(p));
-        let Some(person) = known.or_else(|| free(app)) else {
+        let Some(person) = known.as_ref().map(|k| k.0).or_else(|| free(app)) else {
             return false;
         };
-        if known.is_none() {
-            app.join_as(person, about);
-        } else if changed {
-            app.tell_person("changed", person, &about);
+        match known {
+            None => app.join_as(person, about),
+            Some((_, about)) if changed => app.tell_person("changed", person, &about),
+            Some(_) => {}
         }
         self.here.push((person, Vec::new()));
         self.tell(app);

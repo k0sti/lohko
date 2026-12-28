@@ -63,7 +63,7 @@ cargo run --release --locked -p lohko-app -- my-lamp --test
 
 | In a test | What it does |
 |---|---|
-| `app.join person` | Someone comes. `app.join 1, {name: 'Ann', card: 'red', visitor: true}` says who, as in `people.here()` |
+| `app.join person` | Someone comes. `app.join 1, {name: 'Ann', card: 'red', visitor: true, admin: false}` says who, as in `people.here()` |
 | `app.leave person` | Someone goes |
 | `app.press person, action, far` | Presses and lets go. With `true`, `false` or a number, only that. |
 | `app.choose person, node` | Chooses a button of the 2D tree |

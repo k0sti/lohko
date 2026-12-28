@@ -771,6 +771,31 @@ test("the chat of a room is for those with its link, and ends with it", async ()
   expect(await talk(door.invitation).first.catch(e => e.message)).toBe("refused");
 });
 
+test("a host hears who is an admin: an owner in the world for everyone, and who made a room in that", async () => {
+  const asked: string[] = [], word = "a-word-that-only-they-know";
+  const host = Bun.serve({ hostname: "127.0.0.1", port: 0,
+    fetch(req, server) { asked.push(new URL(req.url).pathname); if (!server.upgrade(req)) return new Response("No"); },
+    websocket: { message(socket, message) { socket.send(message); } } });
+  cleanup.push(() => host.stop(true));
+  const key = "a".repeat(64), other = "b".repeat(64);
+  const rooms = serveRooms({ origin, port: 0, owners: [key], games, binary: "", auth, world: { game: "plaza", places: 3, save: "/save" },
+    launch() {
+      const gone = Promise.withResolvers<void>();
+      return { ready: Promise.resolve({ address: `ws://127.0.0.1:${host.port}`, invitation, admins: word }), players: () => [], exited: gone.promise, stop: () => gone.resolve() };
+    } });
+  cleanup.push(rooms.stop);
+  const base = rooms.server.url.origin;
+  await Bun.sleep(60);
+  const come = (id: string, cookie?: string) => echo(base.replace("http", "ws") + `/rooms/${id}/socket`, { origin, ...cookie && { cookie } });
+  const { invite } = await (await fetch(base + "/world")).json(), world = /#([\w-]+)\./.exec(invite)![1];
+  for (const cookie of [undefined, other, key]) await come(world, cookie).result;
+  expect(asked.splice(0)).toEqual(["/visitor", "/", "/admin/" + word]);
+  const made = await fetch(base + "/rooms", { method: "POST", body: JSON.stringify({ game: "plaza" }), headers: { origin, cookie: key, "content-type": "application/json" } });
+  const { id } = await made.json();
+  for (const cookie of [undefined, other, key]) await come(id, cookie).result;
+  expect(asked).toEqual(["/", "/", "/admin/" + word]);
+});
+
 test("one world is always open, to everybody, and knows who is signed in", async () => {
   const asked: string[] = [];
   const echo = Bun.serve({ hostname: "127.0.0.1", port: 0,
@@ -804,6 +829,8 @@ test("one world is always open, to everybody, and knows who is signed in", async
   expect(await come("/socket")).toBe("in");
   expect(await come("/socket", "ann")).toBe("in");
   expect(asked).toEqual(["/visitor", "/"]);
+  // Where anybody may have a room, nobody looks after the world.
+
   // Visitors are seen there, and have no part in what is said.
   expect(await come("/chat")).toBe("in");
   expect(first.quiet).toBe(true);

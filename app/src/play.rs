@@ -80,7 +80,7 @@ impl Play {
 
 #[koto_impl]
 impl Play {
-    /// With a map, that says who comes: `name`, `card` and `visitor`, as in `people.here()`.
+    /// With a map, that says who comes: `name`, `card`, `visitor` and `admin`, as in `people.here()`.
     #[koto_method]
     fn join(&self, args: &[KValue]) -> Koto<KValue> {
         let person = whole(args, 0, "a person")?;
@@ -91,6 +91,7 @@ impl Play {
                     ("name", KValue::Str(name)) => about.name = name.to_string(),
                     ("card", KValue::Str(card)) => about.card = card.to_string(),
                     ("visitor", KValue::Bool(visitor)) => about.visitor = *visitor,
+                    ("admin", KValue::Bool(admin)) => about.admin = *admin,
                     (key, _) => return runtime_error!("nobody can come with `{key}` like that"),
                 }
             }

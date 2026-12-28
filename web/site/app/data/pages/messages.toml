@@ -41,7 +41,7 @@ export on_refused = |me, msg|
 | `refuse text` | Stop, take back all that this message did, and tell the sender why |
 | `chance.roll()` | 0 to 1, the same after loading and on every machine |
 | `chance.pick list` | One of them |
-| `people.here()` | Those in the world: `person`, `name`, `card` (what they say of themselves, such as how they look: a text that only the app understands), `visitor` (a server with rooms brought them, and they are not signed in there), `host` (at the machine that runs the app) and `away` (the connection is gone, and they may come back) |
+| `people.here()` | Those in the world: `person`, `name`, `card` (what they say of themselves, such as how they look: a text that only the app understands), `visitor` (a server with rooms brought them, and they are not signed in there), `admin` (this world is theirs to look after: they sit at the machine that runs it, have made its room, or are an owner of the server with the world for everyone), `host` (at the machine that runs the app) and `away` (the connection is gone, and they may come back) |
 | `mind.ask text, {about, may, keep}` | Ask a language model. `may` names the messages that it can send back, and `keep` a talk that goes on. |
 | `mind.can_ask()` | Is there one, and is it allowed? |
 
@@ -51,7 +51,7 @@ export on_refused = |me, msg|
 |---|---|
 | `on_<what>` | me, msg: any message. `msg.from` is who sent it. |
 | `on_start` | To the root: the first time, when there is no save |
-| `on_join, on_leave` | To the root: person, name, card, visitor, as in `people.here()` |
+| `on_join, on_leave` | To the root: person, name, card, visitor, admin, as in `people.here()` |
 | `on_changed` | To the root: the same, when someone came back with another name or card, or has signed in |
 | `on_answered, on_unanswered` | text and tokens, or why: from a language model |
 | `on_step` | seconds |

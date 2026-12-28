@@ -500,6 +500,7 @@ pub(crate) fn prelude(
             map.insert("name", about.name.as_str());
             map.insert("card", about.card.as_str());
             map.insert("visitor", about.visitor);
+            map.insert("admin", about.admin);
             map.insert("host", about.at_host());
             map.insert("away", about.away.is_some());
             KValue::from(map)
