@@ -10,6 +10,7 @@ const HELP: &str =
          [--save FILE] [--from FILE] [--listen FILE] [--docs FOLDER --allow NAME]
 lohko-app FOLDER --host ADDRESS [--max-people N] [--invitation TEXT] [--save FILE] [--docs FOLDER --allow NAME]
 lohko-app FOLDER --test
+lohko-app FOLDER --chart FILE --around X,Z,METRES
 
 Opens an app and does what follows, in that order. Then it writes the tree.
 --press is by the last person who joined, and is let go again a step later.
@@ -26,7 +27,10 @@ The app’s own maximum still applies.
 --docs is where your own files are, and --allow lets the app use a folder there that it asks for in
 app.toml. It can be there several times. Without them it reaches none of your files.
 
---test plays the tests of the app, tests/*.koto.";
+--test plays the tests of the app, tests/*.koto.
+
+--chart draws the land of the app from above into a PNG file of 1024 pixels to each side, for a map:
+so many METRES along a side, around X,Z in metres from the node with the land.";
 
 /// Samples a second.
 const RATE: u32 = 48_000;
@@ -152,6 +156,20 @@ fn run(args: &[String]) -> Result<(), String> {
         let chance = find("--chance").map_or(Ok(1), number)?;
         let (code, save) = (find("--invitation"), find("--save"));
         return host(folder, at, code, save.map(Path::new), chance as u64, orders);
+    }
+    if let Some(file) = find("--chart") {
+        let around = find("--around").ok_or(HELP)?;
+        let numbers: Result<Vec<f64>, _> = around.split(',').map(str::parse).collect();
+        let Ok([x, z, wide]) = numbers.as_deref() else {
+            return Err(format!("{around}: three numbers, as 0,0,2000?"));
+        };
+        if orders.len() != 2 || !(1.0..=1e6).contains(wide) {
+            return Err(HELP.into());
+        }
+        let package = open_folder(Path::new(folder)).map_err(lines)?;
+        let app = App::start(package, 1).map_err(lines)?;
+        let picture = app.chart([*x, *z], *wide, 1024)?;
+        return std::fs::write(file, picture).map_err(|e| format!("{file}: {e}"));
     }
     let package = open_folder(Path::new(folder)).map_err(lines)?;
     for note in &package.notes {

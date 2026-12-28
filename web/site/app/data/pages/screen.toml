@@ -60,6 +60,7 @@ bind."text.text" = "robot.note"
 | `box.form, box.gap, box.pad` | column, row, stack or grid, and the room between and around |
 | `box.columns` | Of a grid: how many are beside each other, all of the same width. 3 if left out. A share as `box.size` counts from a cell. |
 | `box.at` | Where in the room it has: `top-left`, `middle` and so on |
+| `box.middle` | In a stack: where its middle is, as two shares of the width and height, 0 to 1, such as for a mark on a map. It counts instead of `box.at`. If the stack has a picture, that is as large as fits, and the shares are of the picture. It can follow another property with two numbers, by `bind`. |
 | `box.size` | Width and height: 0 as needed, up to 1 a share, more is points |
 | `box.face` | `glass` is a clear pane in a raised frame, `raised` a key that goes down when pressed, and `sunk` a well. They show what is behind them. `flat` if left out. |
 | `box.round, box.edge, box.clear` | How round the corners are, how wide the frame or slope is, both in points, and 0 to 1: how much is seen through it |

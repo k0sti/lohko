@@ -644,6 +644,79 @@ fn a_grid_has_cells_of_one_size() {
     }
 }
 
+/// A mark is at its place on a map, however large that is, and may stand over the edge.
+#[test]
+fn a_mark_has_its_middle_at_a_share_of_a_stack() {
+    let chart = "
+[box]
+at = 'top-left'
+form = 'stack'
+size = [400, 200]
+[child.there]
+box.middle = [0.25, 0.5]
+box.size = [40, 20]
+button.sends = 'start'
+button.says = 'there'
+[child.edge]
+box.middle = [1, 0]
+box.size = [40, 20]
+button.sends = 'start'
+button.says = 'edge'
+";
+    let mut menu = Menu::new(|texts| {
+        texts.insert("screen/app.toml".into(), chart.into());
+    });
+    let places = menu.session.screen().places();
+    let at = |name: &str| {
+        let found = places.iter().find(|(own, _)| own.trim() == name);
+        found.unwrap_or_else(|| panic!("no {name}: {places:?}")).1
+    };
+    let ([x, y, w, h], edge) = (at("there"), at("edge"));
+    assert_eq!([w, h], [40.0, 20.0]);
+    assert_eq!([edge[0] - x, edge[1] - y], [300.0, -100.0]);
+}
+
+/// The picture of a map is as large as fits, and marks keep to it, not to the room beside it.
+#[test]
+fn marks_keep_to_the_picture_of_a_map() {
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 2, 2);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[90; 12]).unwrap();
+    }
+    let chart = "
+[box]
+at = 'top-left'
+form = 'stack'
+size = [400, 200]
+[picture]
+file = 'land.png'
+[child.start]
+box.middle = [0, 0]
+box.size = [20, 20]
+button.sends = 'start'
+button.says = 'start'
+[properties]
+corner = [1, 1]
+[child.end]
+bind.'box.middle' = 'corner'
+box.size = [20, 20]
+button.sends = 'start'
+button.says = 'end'
+";
+    let (mut app, kits) = open_files(&folder("menu")).unwrap();
+    app.texts.insert("screen/app.toml".into(), chart.into());
+    let app = app.with_bytes([("screen/land.png".to_owned(), png)]);
+    let package = Package::load(app.unwrap(), kits).unwrap();
+    let mut menu = Menu::of(Session::alone(App::start(package, 7).unwrap()));
+    let places = menu.session.screen().places();
+    let at = |name: &str| places.iter().find(|(own, _)| own.trim() == name).unwrap().1;
+    let (start, end) = (at("start"), at("end"));
+    assert_eq!([end[0] - start[0], end[1] - start[1]], [200.0, 200.0]);
+}
+
 /// A sign says its words, a face follows a property, and what asks for all of the height gets what
 /// the others leave.
 #[test]
