@@ -83,6 +83,7 @@ impl Cause {
 }
 
 /// A grid of cells, a row for each step to larger Z.
+#[derive(Debug)]
 struct Grid<T> {
     wide: i32,
     cells: Vec<T>,
@@ -119,6 +120,7 @@ pub struct Town {
 
 type Tiles = HashMap<(usize, [i32; 2]), Arc<Heights>>;
 
+#[derive(Debug)]
 pub struct Map {
     /// Its low corner, in cells of [`CELL`] from the corner of the world.
     corner: [i32; 2],
@@ -437,6 +439,7 @@ fn whole(v: f64) -> (i32, f64) {
 }
 
 /// Numbers of the cells in a rectangle.
+#[derive(Debug)]
 struct Heights {
     from: [i32; 2],
     wide: i32,

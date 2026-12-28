@@ -48,6 +48,8 @@ const SOUNDS: [&str; 2] = ["ogg", "wav"];
 const SEEN: [&str; 2] = ["png", "ttf"];
 /// In models/: bodies that bend.
 pub(crate) const FIGURE: &str = "figure";
+/// In data/: maps that land follows.
+pub(crate) const LAND: &str = "land";
 const MOST_SOUNDS: usize = 512;
 /// Of sounds and pictures.
 const MOST_BYTES: u64 = 64 << 20;
@@ -61,7 +63,8 @@ pub struct Files {
     /// What the folder is called, for faults.
     pub folder: String,
     pub texts: BTreeMap<String, String>,
-    /// The bytes of those that are no text: in sounds/, pictures in screen/, and figures in models/.
+    /// The bytes of those that are no text: in sounds/, pictures in screen/, figures in
+    /// models/, and maps of land in data/.
     pub bytes: BTreeMap<String, Arc<[u8]>>,
 }
 
@@ -181,7 +184,8 @@ fn has_bytes(path: &str) -> bool {
     let end = path.rsplit_once('.').map_or("", |(_, end)| end);
     let sound = path.starts_with("sounds/") && SOUNDS.contains(&end);
     let figure = path.starts_with("models/") && end == FIGURE;
-    (sound || figure || path.starts_with("screen/") && SEEN.contains(&end))
+    let map = path.starts_with("data/") && end == LAND;
+    (sound || figure || map || path.starts_with("screen/") && SEEN.contains(&end))
         && path.split('/').all(|part| !part.starts_with('.'))
 }
 

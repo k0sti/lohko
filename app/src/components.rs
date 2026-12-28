@@ -172,6 +172,12 @@ static KNOWN: &[Property] = &[
         who: Who::Files,
         ..property("terrain.towns", Holds::Towns, || None)
     },
+    // A file data/NAME.land that says what the land is like where it reaches. It is laid over the
+    // land of the seed by its own place, not from the node.
+    Property {
+        who: Who::Files,
+        ..property("terrain.map", Holds::Text, || None)
+    },
     land("terrain.overhangs", [0.0, 4.0], || Some(Value::Float(0.0))),
     land("terrain.size", [0.1, 4.0], || Some(Value::Float(0.25))),
     land("terrain.shift", [-3.0, 3.0], || Some(Value::Float(0.0))),

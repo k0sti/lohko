@@ -22,6 +22,7 @@ use crate::{
     grid::{AIR, Corner, EMPTY, FAR, Grid},
     host::World,
     models::VOXELS,
+    package::Maps,
     solids,
     tree::{Id, Tree},
     value::Value,
@@ -108,18 +109,22 @@ pub(crate) fn fits<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Result<(), &'
     }
     let turn = get("node.turn").and_then(Value::three).unwrap_or_default();
     let scale = get("node.scale").and_then(Value::number).unwrap_or(1.0);
+    let deep = get("terrain.overhangs").and_then(Value::number);
+    if get("terrain.map").is_some() && deep.is_some_and(|v| v > 0.0) {
+        return Err("land with `terrain.overhangs` can't follow a `terrain.map`");
+    }
     if turn != [0.0; 3] || scale != 1.0 {
         return Err("a node with `terrain` has no `node.turn` and no `node.scale`");
     }
     Ok(())
 }
 
-/// What makes one land another: its seed, and which place of it is at the node.
-type Which = (Option<Value>, Option<Value>);
+/// What makes one land another: its seed, which place of it is at the node, and its map.
+type Which = [Option<Value>; 3];
 
 fn which(tree: &Tree, id: Id) -> Which {
-    let own = |name| tree.get(id, name).cloned();
-    (own("terrain.seed"), own("terrain.at"))
+    let own = |name: &str| tree.get(id, name).cloned();
+    ["terrain.seed", "terrain.at", "terrain.map"].map(own)
 }
 
 /// The land of a node, as far as it was made.
@@ -182,7 +187,7 @@ impl Changes for Dug<'_> {
 pub(crate) type Met = (f64, DVec3, bool);
 
 impl Lay {
-    fn new(tree: &Tree, id: Id) -> Self {
+    fn new(tree: &Tree, id: Id, maps: Option<&Maps>) -> Self {
         let mut params = Params::default();
         let number = |name: &str| tree.get(id, name).and_then(Value::number);
         for info in &TABLE {
@@ -208,11 +213,14 @@ impl Lay {
         for one in &mut towns {
             one.middle = [0, 1].map(|a| one.middle[a] + at[a] as i32);
         }
+        let mut land = Land::new(&params, Some(&Forms::default()));
+        let map = tree.get(id, "terrain.map").and_then(Value::text);
+        if let Some(map) = map.and_then(|name| maps?.get(name)) {
+            land.terrain.draw(map.clone());
+        }
         Self {
             which: which(tree, id),
-            land: Land::new(&params, Some(&Forms::default()))
-                .cleared(clearings)
-                .settled(towns),
+            land: land.cleared(clearings).settled(towns),
             origin: [x, SEA, z],
             shapes: HashMap::new(),
             news: Vec::new(),
@@ -505,7 +513,8 @@ impl World {
             .is_none_or(|lay| lay.which != which(&self.tree, id));
         if new {
             lands.retain(|id, _| is_land(&self.tree, *id));
-            lands.insert(id, Lay::new(&self.tree, id));
+            let maps = self.package.as_ref().map(|p| &p.maps);
+            lands.insert(id, Lay::new(&self.tree, id, maps));
         }
         let lay = lands.get_mut(&id).expect("it was made");
         let dug = Dug {
