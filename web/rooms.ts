@@ -312,6 +312,17 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     for (const path of readdirSync(folder, { recursive: true }) as string[])
       if (statSync(join(folder, path)).isFile()) own.set(`/${game.id}/${path}`, join(folder, path));
   }
+  // Where else the page of a game is, as its game.json tells in `pages`. From there one can come into the
+  // world that is always open, as somebody who isn't signed in, and do nothing else.
+  const elsewhere = new Set<string>();
+  for (const game of games) {
+    const about = own.get(`/${game.id}/game.json`);
+    for (const page of about ? JSON.parse(readFileSync(about, "utf8")).pages ?? [] : []) {
+      if (typeof page !== "string" || !URL.canParse(page) || new URL(page).origin !== page || !page.startsWith("https:"))
+        throw Error(`pages of ${game.id} must be HTTPS origins`);
+      elsewhere.add(page);
+    }
+  }
   /** A file that a browser may keep, if it asks each time whether it is still the same. */
   function kept(req: Request, path: string, headers: Record<string, string>) {
     const { size, mtimeMs } = statSync(path), tag = `"${size.toString(36)}-${Math.round(mtimeMs).toString(36)}"`;
@@ -683,7 +694,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       }
       const from = req.headers.get("origin");
       const bearer = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1];
-      if (from !== null && from !== origin) return fail(403);
+      const visits = from !== null && from !== origin;
+      if (visits && !(standing && elsewhere.has(from) && req.method === "GET" && (path === "/world" || path === `/rooms/${WORLD}/socket`))) return fail(403);
       if (req.method === "POST") {
         if (!from && !bearer && (!path.endsWith("/join") || req.headers.has("cookie"))) return fail(403);
         if (req.headers.get("content-type")?.split(";")[0] !== "application/json") return fail(415);
@@ -750,8 +762,11 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         if (!standing) return fail(404);
         const room = rooms.get(WORLD);
         // Without `invite` it is being opened, and is there in a moment.
-        return reply({ game: everyone!.id, name: everyone!.name, places: room?.places ?? standing.places, left: room ? left(room) : 0,
+        const answer = reply({ game: everyone!.id, name: everyone!.name, places: room?.places ?? standing.places, left: room ? left(room) : 0,
           here: room?.host.players()?.length ?? 0, invite: room && `${origin}/play#${WORLD}.${WELCOME}` });
+        answer.headers.set("Vary", "Origin");
+        if (visits) answer.headers.set("Access-Control-Allow-Origin", from);
+        return answer;
       }
       if (req.method === "GET" && path === "/rooms") {
         const account = await auth.account(req);
@@ -772,7 +787,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         try {
           let session: string | undefined;
           // Everybody may come here. Who is signed in can do more.
-          if (room.standing) session = await signedIn(req);
+          if (room.standing) session = visits ? undefined : await signedIn(req);
           else if (room.game.requiresLogin) {
             if (from) {
               if (bearer || !(await auth.account(req))) return fail(401);

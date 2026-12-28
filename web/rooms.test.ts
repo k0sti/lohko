@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PayloadBudget, serveRooms } from "./rooms";
 
 const origin = "https://play.example";
@@ -808,4 +809,47 @@ test("one world is always open, to everybody, and knows who is signed in", async
   for (let i = 0; i < 100 && opened.length < 2; i++) await Bun.sleep(50);
   await Bun.sleep(20);
   expect((await (await get("/world")).json()).invite).toBe(invite);
+});
+
+test("from its own pages elsewhere one can only visit the world, and never as who is signed in", async () => {
+  const asked: string[] = [];
+  const echo = Bun.serve({ hostname: "127.0.0.1", port: 0,
+    fetch(req, server) { asked.push(new URL(req.url).pathname); if (!server.upgrade(req)) return new Response("No"); },
+    websocket: { message(socket, message) { socket.send(message); } } });
+  cleanup.push(() => echo.stop(true));
+  const page = mkdtempSync(join(tmpdir(), "lohko-page-")), friend = "https://plaza.example";
+  cleanup.push(() => rmSync(page, { recursive: true }));
+  writeFileSync(join(page, "index.html"), "");
+  const settings = (pages: unknown[]) => {
+    writeFileSync(join(page, "game.json"), JSON.stringify({ pages }));
+    return { origin, port: 0, owners: "any" as const, games: games.map((g) => g.id === "plaza" ? { ...g, page } : g), binary: "", auth, world: { game: "plaza", places: 3 },
+      launch() {
+        const gone = Promise.withResolvers<void>();
+        return { ready: Promise.resolve({ address: `ws://127.0.0.1:${echo.port}`, invitation }), players: () => [], exited: gone.promise, stop: () => gone.resolve() };
+      } };
+  };
+  for (const wrong of ["*", "http://plaza.example", "https://plaza.example/", 7]) expect(() => serveRooms(settings([wrong]))).toThrow("HTTPS origins");
+  const rooms = serveRooms(settings([friend]));
+  cleanup.push(rooms.stop);
+  await Bun.sleep(60);
+  const base = rooms.server.url.origin, get = (path: string, from: string) => fetch(base + path, { headers: { origin: from, cookie: "owner" } });
+  const world = await get("/world", friend);
+  expect(world.headers.get("access-control-allow-origin")).toBe(friend);
+  expect(world.headers.get("access-control-allow-credentials")).toBeNull();
+  const id = /#([\w-]+)\./.exec((await world.json()).invite)![1];
+  expect((await get("/world", origin)).headers.get("access-control-allow-origin")).toBeNull();
+  for (const from of ["https://else.example", "null", "https://plaza.example.else.example"]) expect((await get("/world", from)).status).toBe(403);
+  for (const path of ["/rooms", "/places", "/games", `/rooms/${id}/about`, `/rooms/${id}`]) expect((await get(path, friend)).status).toBe(403);
+  for (const path of ["/rooms", "/world", `/rooms/${id}/stop`, `/rooms/${id}/join`])
+    expect((await fetch(base + path, { method: "POST", body: "{}", headers: { origin: friend, cookie: "owner", "content-type": "application/json" } })).status).toBe(403);
+  const come = (path: string, from: string) => new Promise<string>((done) => {
+    const socket = new WebSocket(base.replace("http", "ws") + `/rooms/${id}${path}`, { headers: { origin: from, cookie: "ann" } } as any);
+    socket.onopen = () => socket.send(Uint8Array.of(1));
+    socket.onmessage = () => done("in");
+    socket.onclose = () => done("refused");
+  });
+  expect(await come("/socket", friend)).toBe("in");
+  expect(asked).toEqual(["/visitor"]);
+  expect(await come("/socket", "https://else.example")).toBe("refused");
+  expect(await come("/chat", friend)).toBe("refused");
 });
