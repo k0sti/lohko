@@ -40,9 +40,19 @@ export function progress(place, total) {
   return add;
 }
 
+// A server can fail for a moment, and an app needs every one of its files: so it is asked again.
+async function asked(url, tries = 5) {
+  for (let n = 1; ; n++) {
+    const answer = await fetch(url).catch((error) => { if (n === tries) throw error; });
+    if (answer && (answer.status < 500 || n === tries)) return answer;
+    // Not all at the same moment again.
+    await new Promise((done) => setTimeout(done, 250 * 2 ** n * (0.5 + Math.random() / 2)));
+  }
+}
+
 /** The answer of an address. `hears` gets it first, and gives what to call with each part's bytes. */
 export async function fetched(url, hears) {
-  const answer = await fetch(url);
+  const answer = await asked(url);
   if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
   const hear = hears(answer);
   const count = new TransformStream({ transform(part, on) { hear(part.length); on.enqueue(part); } });
