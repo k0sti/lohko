@@ -363,13 +363,13 @@ pub fn bounds() -> Outcome {
 
 // Chunks
 
-fn triangles(patches: &[Patch]) -> impl Iterator<Item = [DVec3; 3]> {
-    let all = patches.iter().flat_map(|p| p.triangles());
+fn triangles<'a>(patches: impl Iterator<Item = &'a Patch>) -> impl Iterator<Item = [DVec3; 3]> {
+    let all = patches.flat_map(|p| p.triangles());
     all.map(|t| t.map(|p| Vec3::from_array(p).as_dvec3()))
 }
 
 /// Area seen from above less that seen from below, where the chunk has 1.
-fn upward(patches: &[Patch]) -> f64 {
+fn upward<'a>(patches: impl Iterator<Item = &'a Patch>) -> f64 {
     triangles(patches)
         .map(|[a, b, c]| (b - a).cross(c - a).y / 2.0)
         .sum()
@@ -413,8 +413,8 @@ pub fn columns() -> Outcome {
         for y in levels(&column, lod) {
             let bottom = y * cell_size(lod);
             let shape = builder.chunk(&column, bottom);
-            area += upward(&shape.surface);
-            for t in triangles(&shape.surface) {
+            area += upward(shape.outside());
+            for t in triangles(shape.outside()) {
                 let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
                 count += 1;
                 sloped += (n.y > 0.1 && n.y < 0.999) as usize;
@@ -435,7 +435,7 @@ pub fn columns() -> Outcome {
                 }
             }
             // Walls hang from the far edges of aprons and face away from the chunk.
-            ensure!(!shape.surface.iter().any(|p| p.is_wall()));
+            ensure!(!shape.outside().any(|p| p.is_wall()));
             for (side, apron) in shape.aprons.iter().enumerate() {
                 let (axis, up) = (side / 2, side & 1 == 1);
                 for patch in apron {
@@ -484,7 +484,7 @@ pub fn neighbours() -> Outcome {
                 for y in levels(&column, lod) {
                     let shape = builder.chunk(&column, y * cell_size(lod));
                     let place = [dx as i32, y - SEA / cell_size(lod), dz as i32];
-                    for t in shape.surface.iter().flat_map(|p| p.triangles()) {
+                    for t in shape.outside().flat_map(|p| p.triangles()) {
                         let t =
                             t.map(|p| [0, 1, 2].map(|a| (p[a] * 2048.0) as i32 + place[a] * 2048));
                         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -527,7 +527,7 @@ struct Meshes {
 
 impl Sink for Meshes {
     fn insert(&mut self, key: Key, mesh: &Mesh) {
-        let new = (mesh.checksum(), upward(mesh.surface()));
+        let new = (mesh.checksum(), upward(mesh.outside()));
         self.twice |= self.kept.insert(key, new).is_some();
     }
     fn remove(&mut self, key: Key) {

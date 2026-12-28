@@ -7,7 +7,7 @@ use glam::DVec3;
 use lohko_render::stream::lod_size;
 use lohko_terrain::{
     changes::{Change, Changes},
-    landscape::START,
+    landscape::{Clearing, START},
     materials as natural,
     params::{Info, Param, Params, TABLE},
     plants::models::Forms,
@@ -189,10 +189,16 @@ impl Lay {
         params.set(Param::Subdivisions, size.into());
         let at = tree.get(id, "terrain.at").and_then(place).unwrap_or(START);
         // Whole metres, so that its cells and those of the node are the same.
-        let [x, z] = at.map(|v| v.round() as i32 * METRE);
+        let at = at.map(f64::round);
+        let [x, z] = at.map(|v| v as i32 * METRE);
+        let clearings = tree.get(id, "terrain.clearings").and_then(clearings);
+        let mut clearings = clearings.unwrap_or_default();
+        for one in &mut clearings {
+            one.middle = [0, 1].map(|a| one.middle[a] + at[a]);
+        }
         Self {
             which: which(tree, id),
-            land: Land::new(&params, Some(&Forms::default())),
+            land: Land::new(&params, Some(&Forms::default())).cleared(clearings),
             origin: [x, SEA, z],
             shapes: HashMap::new(),
             news: Vec::new(),
@@ -398,6 +404,33 @@ impl Lay {
         let news = std::mem::take(&mut self.news).into_iter();
         news.map(|b| self.metres(b).map(|v| v + origin)).collect()
     }
+}
+
+/// Regions without trees, in metres from the node: `[x, z, radius]` for a round one, or
+/// `[x, z, half its width, half its depth]`.
+pub(crate) fn clearings(value: &Value) -> Option<Vec<Clearing>> {
+    let Value::List(list) = value else {
+        return None;
+    };
+    let one = |value: &Value| {
+        let Value::List(numbers) = value else {
+            return None;
+        };
+        let numbers: Option<Vec<f64>> = numbers.iter().map(Value::number).collect();
+        let (middle, half, round) = match numbers?.as_slice() {
+            [x, z, radius] => ([*x, *z], [*radius; 2], true),
+            [x, z, wide, deep] => ([*x, *z], [*wide, *deep], false),
+            _ => return None,
+        };
+        let far = |v: &f64| v.abs() <= WORLD_METRES;
+        let fits = middle.iter().all(far) && half.iter().all(|v| *v > 0.0 && far(v));
+        fits.then_some(Clearing {
+            middle,
+            half,
+            round,
+        })
+    };
+    list.iter().map(one).collect()
 }
 
 /// Two numbers, as `[x, z]`.

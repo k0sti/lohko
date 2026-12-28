@@ -25,6 +25,27 @@ const VOLCANO_RADIUS: f64 = 13_000.0;
 /// The world is scaled around this place, where the demo starts.
 pub const START: [f64; 2] = [2_055_000.0, 2_300_000.0];
 
+/// A region where no tree stands, and into which none reaches. In metres from the corner of the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clearing {
+    pub middle: [f64; 2],
+    /// Half of its width and depth, or how far it reaches all around if it is round.
+    pub half: [f64; 2],
+    pub round: bool,
+}
+
+impl Clearing {
+    /// Does something that reaches so far around a place come into it?
+    pub fn meets(&self, [x, z]: [f64; 2], reach: f64) -> bool {
+        let off = [x - self.middle[0], z - self.middle[1]].map(f64::abs);
+        if self.round {
+            return off[0].hypot(off[1]) < self.half[0] + reach;
+        }
+        let [x, z] = [0, 1].map(|a| (off[a] - self.half[a]).max(0.0));
+        x.hypot(z) < reach
+    }
+}
+
 pub struct Terrain {
     seed: u32,
     params: Params,
@@ -36,6 +57,7 @@ pub struct Terrain {
     pub inlay: Option<Arc<dyn Inlay>>,
     /// Those that were looked for, by their square.
     cities: RwLock<HashMap<[i32; 2], Option<City>>>,
+    pub clearings: Vec<Clearing>,
 }
 
 /// Settings where biomes meet.
@@ -391,6 +413,7 @@ impl Terrain {
             differ: params.has_biomes(),
             inlay: None,
             cities: RwLock::default(),
+            clearings: Vec::new(),
         }
     }
 

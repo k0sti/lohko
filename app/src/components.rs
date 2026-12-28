@@ -28,6 +28,8 @@ pub(crate) enum Holds {
     Two,
     /// A place in the land.
     Land,
+    /// Regions of it.
+    Clearings,
     /// From the first to the second.
     Number(f64, f64),
 }
@@ -159,6 +161,11 @@ static KNOWN: &[Property] = &[
     property("terrain.at", Holds::Land, || {
         Some(Value::List(START.map(Value::Float).to_vec()))
     }),
+    // Where no trees are, nor their crowns, in metres from the node.
+    Property {
+        who: Who::Files,
+        ..property("terrain.clearings", Holds::Clearings, || None)
+    },
     land("terrain.overhangs", [0.0, 4.0], || Some(Value::Float(0.0))),
     land("terrain.size", [0.1, 4.0], || Some(Value::Float(0.25))),
     land("terrain.shift", [-3.0, 3.0], || Some(Value::Float(0.0))),
@@ -572,6 +579,11 @@ impl Property {
             Holds::Land => (
                 land::place(value).is_some(),
                 format!("a list of two numbers, from 0 to {WORLD_METRES}"),
+            ),
+            Holds::Clearings => (
+                land::clearings(value).is_some(),
+                "a list of regions, each [x, z, radius] or [x, z, half its width, half its depth]"
+                    .into(),
             ),
             Holds::Size => (
                 sizes(value).is_some(),

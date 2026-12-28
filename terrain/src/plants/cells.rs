@@ -14,7 +14,7 @@ use super::{
 use crate::{
     city::{self, City},
     grow::{Grid, LEAF, OTHER, PALETTE},
-    landscape::Terrain,
+    landscape::{Clearing, Terrain},
     materials::{BOULDER, LEAVES, WOOD},
     params::{Biome, Param, Trait},
     terrain::{CHUNK_CELLS, CHUNK_LEVELS, METRE, SEA, SEA_METRES, cell_size},
@@ -481,7 +481,7 @@ impl Forest {
             } else {
                 SEA_METRES + py
             };
-            Some(Rc::new(Tree {
+            let tree = Tree {
                 species,
                 body: self.body(species, variant % VARIANTS),
                 at: [x, y, z],
@@ -489,7 +489,10 @@ impl Forest {
                 tall: i.height,
                 turn: i.turn,
                 tint: [i.color[0], i.color[1], i.color[2]].map(f32::from),
-            }))
+            };
+            let reach = (tree.body.reach * tree.width) as f64;
+            let away = |c: &Clearing| !c.meets([x, z], reach);
+            terrain.clearings.iter().all(away).then(|| Rc::new(tree))
         });
         let grove = Rc::new(trees.collect::<Grove>());
         if self.groves.len() >= KEPT_GROVES {
@@ -528,7 +531,7 @@ impl Forest {
             let light = random.within(1.0, 1.25);
             let half = random.within(-1.0, 1.0);
             let turn = [1.0 - half * half, 2.0 * half].map(|v| v / (1.0 + half * half));
-            Some(Rc::new(Tree {
+            let tree = Tree {
                 species,
                 body: self.body(species, random.below(VARIANTS)),
                 at: [
@@ -541,7 +544,10 @@ impl Forest {
                 tall: size * random.within(0.75, 0.95),
                 turn,
                 tint: canopy_color(&climate).map(|c| c * light),
-            }))
+            };
+            let reach = f64::from(tree.body.reach * tree.width);
+            let away = |c: &Clearing| !c.meets(at.map(f64::from), reach);
+            terrain.clearings.iter().all(away).then(|| Rc::new(tree))
         };
         places.iter().filter_map(plant).collect()
     }
