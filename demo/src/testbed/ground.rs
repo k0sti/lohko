@@ -8,6 +8,7 @@ use lohko::Address;
 use super::{Outcome, Random};
 use crate::{
     chunk::{Mesher, Shape},
+    city::Cover,
     flow::{self, CARDS, Flow, Line, Piece, pieces},
     landscape::{HEIGHTS, START, Terrain},
     mesh::Mesh,
@@ -19,7 +20,7 @@ use crate::{
     },
     scene::{ICE, WATER},
     terrain::{Column, DEPTH, Ground, METRE, SEA, SEA_METRES, WORLD_METRES, With, cell_size},
-    world::{Key, Seams, Sink, World, distance},
+    world::{Key, Land, Seams, Sink, World, distance},
 };
 
 /// The usual world with changes, as in `size=1 y=2`. `flat` takes away all waves.
@@ -201,8 +202,12 @@ pub fn flat() -> Outcome {
     Ok("one height at 3000 places, to the last bit".into())
 }
 
+/// Streets are as wide in a world of any size, so cities are left out.
 pub fn shift() -> Outcome {
-    let (one, two) = (terrain("size=1"), terrain("size=1 shift=1"));
+    let (one, two) = (
+        terrain("size=1 cities=0"),
+        terrain("size=1 shift=1 cities=0"),
+    );
     let mut random = Random::default();
     for _ in 0..500 {
         let place = nearby(&mut random);
@@ -244,8 +249,38 @@ pub fn biomes() -> Outcome {
     Ok(format!("{} biomes, each flattened alone", Biome::ALL.len()))
 }
 
+/// Tells what is found in each city, so that other machines can be seen to have the same.
+pub fn cities() -> Outcome {
+    let mut land = Land::new(&world(""), None);
+    let (mut roads, mut solid, mut sum) = (0, 0, 0u64);
+    for square in 0..3 {
+        let from = START.map(|v| v + f64::from(square) * 40_000.0);
+        let city = land.terrain.nearest_city(from).ok_or("no city")?;
+        let floor = SEA_METRES + f64::from(city.level) + 2.1;
+        let half = city.radius / 2;
+        for n in 0..900 {
+            let off = [n % 30, n / 30].map(|k| (k - 15) * half / 15);
+            let [x, z] = [0, 1].map(|a| f64::from(city.middle[a] + off[a]));
+            let held = land.holds([x, floor, z].map(|v| (v * METRE as f64) as i32));
+            if land.terrain.ground(x, z, 0.25).1.cover == Cover::Road {
+                ensure!(held.is_none(), "{held:?} on the street at {x}, {z}");
+                roads += 1;
+            }
+            solid += usize::from(held.is_some());
+            sum = sum
+                .wrapping_mul(31)
+                .wrapping_add(held.map_or(0, |m| u64::from(m) + 1));
+        }
+    }
+    ensure!(roads > 200 && solid > 200, "{roads} and {solid}");
+    Ok(format!(
+        "{roads} places on streets, {solid} in buildings, sum {sum:x}"
+    ))
+}
+
 pub fn overhangs() -> Outcome {
-    let (usual, deep, taiga) = (terrain(""), terrain("y=2"), terrain("taiga.y=2"));
+    // A world with overhangs has no cities.
+    let (usual, deep, taiga) = (terrain("cities=0"), terrain("y=2"), terrain("taiga.y=2"));
     let mut random = Random::default();
     let (mut over, mut arches) = (0, 0);
     for _ in 0..300 {

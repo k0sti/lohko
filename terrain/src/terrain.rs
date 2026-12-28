@@ -17,10 +17,12 @@ use lohko_render::{
 
 use crate::{
     changes::{Change, Changes},
+    city::{self, Builder, Cover, Quarter},
     inlay::{self, Inlay},
     landscape::{Climate, Profile, Terrain, hash, ramp32},
     materials::{
-        BASALT, DIRT, GRASS, ICE, LAVA, LEAVES, PALETTE, REDROCK, SAND, SNOW, STONE, WATER,
+        ASPHALT, BASALT, DIRT, GRASS, ICE, LAVA, LEAVES, MARKING, PALETTE, PAVING, REDROCK, SAND,
+        SNOW, STONE, WATER,
     },
     nature::{self, Nature, ROW, Relief, Sheet, Square, sample},
     plants::{
@@ -171,6 +173,8 @@ pub struct Column {
     /// Those that are cells of the ground, and how high they may reach here at any LOD,
     /// in finest cells.
     trees: Vec<Rc<Tree>>,
+    /// What a city has built there.
+    built: Option<Quarter>,
     canopy: i32,
     /// With water, or only what is under it.
     wet: bool,
@@ -232,6 +236,7 @@ impl Column {
             walls: (5.0 * steepness).ceil() as i32,
             plants: Vec::new(),
             trees: Vec::new(),
+            built: None,
             canopy: (nature.inlay().iter())
                 .find_map(|i| i.top(origin, cell_size(square.lod)))
                 .unwrap_or(0),
@@ -313,10 +318,42 @@ impl Column {
         }
     }
 
+    /// Let a city stand on it, if one is there, and its trees after those that [`Self::grow`]
+    /// brings.
+    pub fn settle(
+        &mut self,
+        builder: &mut Builder,
+        mut forest: Option<&mut Forest>,
+        terrain: &Terrain,
+        lod: u8,
+    ) {
+        let low = self.origin.map(|v| f64::from(v) / f64::from(METRE));
+        let high = low.map(|v| v + metres(lod));
+        for city in terrain.cities(low, high) {
+            // Finer chunks may show what these don't.
+            self.canopy = self.canopy.max(city::highest(&city));
+            if let Some(quarter) = Quarter::new(builder, &city, self.origin, self.step) {
+                self.built = Some(quarter);
+            }
+            // Those of large cells would only be lumps.
+            if self.step <= 4 * METRE
+                && let Some(forest) = forest.as_deref_mut()
+            {
+                let places = city::trees(&city, low, high);
+                self.trees.extend(forest.planted(terrain, &city, &places));
+            }
+        }
+    }
+
     /// What its trees put into the chunk from `bottom` up.
     pub fn wood(&self, bottom: i32, leaves: bool) -> Option<Wood> {
         let [x, z] = self.origin;
-        Wood::new(&self.trees, [x, bottom, z], self.step, leaves)
+        let corner = [x, bottom, z];
+        let mut wood = Wood::new(&self.trees, corner, self.step, leaves);
+        if let Some(built) = &self.built {
+            built.fill(&mut wood, corner, self.step, leaves);
+        }
+        wood
     }
 
     pub fn sheet(&self) -> &Rc<Sheet> {
@@ -875,6 +912,14 @@ impl Column {
         }
         let slope = self.slope(corners);
         let share = |weight: f32| weight > 0.35 + 0.3 * fray;
+        match climate.cover {
+            Cover::Road => return ASPHALT,
+            Cover::Line => return MARKING,
+            Cover::Paving => return PAVING,
+            // Greener than what is around the city, if that is sand.
+            Cover::Yard | Cover::Park if warmth >= 0.17 => return GRASS,
+            _ => {}
+        }
         match climate {
             c if c.lava => LAVA,
             // Snow slides off slopes.

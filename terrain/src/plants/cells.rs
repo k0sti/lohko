@@ -7,15 +7,16 @@ use std::{collections::HashMap, rc::Rc};
 use lohko_render::chunk::MARGIN;
 
 use super::{
-    Random, Species, VARIANTS, hash,
+    Random, Species, VARIANTS, canopy_color, hash,
     models::{FLATTEST, Forms, HABITS},
     place, who,
 };
 use crate::{
+    city::{self, City},
     grow::{Grid, LEAF, OTHER, PALETTE},
     landscape::{Clearing, Terrain},
     materials::{BOULDER, LEAVES, WOOD},
-    params::Param,
+    params::{Biome, Param, Trait},
     terrain::{CHUNK_CELLS, CHUNK_LEVELS, METRE, SEA, SEA_METRES, cell_size},
 };
 
@@ -501,6 +502,56 @@ impl Forest {
         grove
     }
 
+    /// Those that a city has planted at places in a square, in metres from the world's corner.
+    pub fn planted(
+        &mut self,
+        terrain: &Terrain,
+        city: &City,
+        places: &[[i32; 2]],
+    ) -> Vec<Rc<Tree>> {
+        let [x, z] = city.middle.map(f64::from);
+        let (_, climate) = terrain.ground(x, z, 32.0);
+        let warmth = climate.warmth();
+        let kinds = match () {
+            _ if warmth > 0.66 => [Species::Palm; 2],
+            _ if warmth < 0.36 => [Species::Birch, Species::Spruce],
+            _ => [Species::Oak, Species::Birch],
+        };
+        let params = terrain.params();
+        let share =
+            params[Param::Trees].min(1.0) * params.biome(Biome::City, Trait::Trees).min(1.0);
+        let size = params[Param::TreeSize] as f32;
+        let plant = |at: &[i32; 2]| {
+            let mut random = Random(hash(at[0], at[1], city.seed) | 1);
+            if !random.chance(0.92 * share as f32) {
+                return None;
+            }
+            // Each street has its own kind.
+            let species = kinds[(hash(at[0] / 512, at[1] / 512, city.seed) >> 31) as usize];
+            let light = random.within(1.0, 1.25);
+            let half = random.within(-1.0, 1.0);
+            let turn = [1.0 - half * half, 2.0 * half].map(|v| v / (1.0 + half * half));
+            let tree = Tree {
+                species,
+                body: self.body(species, random.below(VARIANTS)),
+                at: [
+                    f64::from(at[0]),
+                    SEA_METRES + f64::from(city.level) + city::KERB,
+                    f64::from(at[1]),
+                ],
+                // Cut, so that people and cars pass.
+                width: size * random.within(0.5, 0.6),
+                tall: size * random.within(0.75, 0.95),
+                turn,
+                tint: canopy_color(&climate).map(|c| c * light),
+            };
+            let reach = f64::from(tree.body.reach * tree.width);
+            let away = |c: &Clearing| !c.meets(at.map(f64::from), reach);
+            terrain.clearings.iter().all(away).then(|| Rc::new(tree))
+        };
+        places.iter().filter_map(plant).collect()
+    }
+
     /// Those that reach into a square, made for cells of a LOD. Places are in finest cells.
     pub fn near(&mut self, terrain: &Terrain, lod: u8, low: [i32; 2], size: i32) -> Vec<Rc<Tree>> {
         let wide = grove_size(lod);
@@ -566,12 +617,7 @@ impl Wood {
             if (0..3).any(|a| low[a] >= high[a]) {
                 continue;
             }
-            let wood = wood.get_or_insert_with(|| Self {
-                cells: vec![(0, 0); (WIDE * WIDE * WIDE) as usize],
-                colors: vec![[0; 3]; (WIDE * WIDE * WIDE) as usize],
-                low: [i32::MAX; 3],
-                high: [i32::MIN; 3],
-            });
+            let wood = wood.get_or_insert_with(Self::empty);
             // One of a few cells looks the same wherever it stands: its foot is in the
             // middle of a cell, or between two if it is wide.
             let wide = 2.0 * (tree.body.reach * tree.width) as f64 / size;
@@ -588,6 +634,30 @@ impl Wood {
             wood.put(tree, foot, size as f32, [low, high], leaves);
         }
         wood.filter(|w| w.low[0] < w.high[0])
+    }
+
+    /// With nothing in it yet.
+    pub(crate) fn empty() -> Self {
+        Self {
+            cells: vec![(0, 0); (WIDE * WIDE * WIDE) as usize],
+            colors: vec![[0; 3]; (WIDE * WIDE * WIDE) as usize],
+            low: [i32::MAX; 3],
+            high: [i32::MIN; 3],
+        }
+    }
+
+    /// Fill eighths of a cell with something else than a tree. It looks as what fills most.
+    pub(crate) fn add(&mut self, cell: [i32; 3], mask: u8, (material, color): (u16, [u8; 3])) {
+        let at = index(cell);
+        let (before, old) = self.cells[at];
+        if before == 0 || old == LEAVES || mask.count_ones() >= before.count_ones() {
+            (self.cells[at].1, self.colors[at]) = (material, color);
+        }
+        self.cells[at].0 |= mask;
+        for (a, v) in cell.into_iter().enumerate() {
+            self.low[a] = self.low[a].min(v);
+            self.high[a] = self.high[a].max(v + 1);
+        }
     }
 
     fn put(

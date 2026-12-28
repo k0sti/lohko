@@ -2,6 +2,7 @@
 //! what has been changed about it since.
 
 pub mod changes;
+pub mod city;
 pub mod grow;
 pub mod inlay;
 pub mod landscape;

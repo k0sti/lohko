@@ -91,8 +91,8 @@ pub const CARDS: [Card; 13] = [
         "h + {volcano-height} · 3400 m · (1 − r)²\n{volcanoes} % of places, {volcano-size} wide",
         "Cones with a lava lake. r is the distance from the middle, 1 at the foot."),
     card("× Height", [0, 3, 1], Shows::Height(8),
-        "h · {height} {shift}",
-        "Stretches all heights and depths."),
+        "h · {height} {shift}\nlevel in {cities} % of places for a city",
+        "Stretches all heights and depths. Then the ground of a city is made level."),
     card("Ground", [1, 3, 3], Shows::Ground,
         "ground is where h(x, y · k, z) > y,   k = {y} + {@y}",
         "With k at 0 each place has one height. Above that the waves change going up too, and ground can be over air: overhangs, arches and holes."),
@@ -290,6 +290,7 @@ pub const BIOME_COLORS: [[u8; 3]; Biome::ALL.len()] = [
     [235, 190, 115],
     [195, 95, 60],
     [90, 120, 105],
+    [150, 146, 150],
 ];
 
 /// The cards for the web page, without what they draw.

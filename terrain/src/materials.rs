@@ -20,6 +20,13 @@ pub const PLANKS: u16 = 14;
 pub const IRON: u16 = 15;
 pub const RUBBER: u16 = 16;
 pub const PAINT: u16 = 17;
+/// Of cities.
+pub const ASPHALT: u16 = 18;
+pub const PAVING: u16 = 19;
+pub const MARKING: u16 = 20;
+pub const MASONRY: u16 = 21;
+pub const GLASS: u16 = 22;
+pub const ROOFING: u16 = 23;
 
 /// How a material behaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +65,7 @@ pub fn density(material: u16) -> f32 {
 }
 
 /// Their colours.
-pub const PALETTE: [[u8; 3]; 18] = [
+pub const PALETTE: [[u8; 3]; 24] = [
     [226, 170, 62],
     [122, 124, 130],
     [118, 84, 54],
@@ -77,4 +84,10 @@ pub const PALETTE: [[u8; 3]; 18] = [
     [74, 78, 86],
     [204, 74, 56],
     [238, 228, 204],
+    [78, 80, 86],
+    [164, 160, 154],
+    [222, 220, 212],
+    [188, 176, 160],
+    [84, 120, 142],
+    [124, 76, 62],
 ];

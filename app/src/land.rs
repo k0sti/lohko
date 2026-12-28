@@ -38,15 +38,22 @@ const BULGE: f64 = 1.0 / CHUNK_CELLS as f64;
 const NEWS: usize = 256;
 
 /// What land is made of, by the names that scripts use.
-pub(crate) const NATURAL: [(&str, u16); 13] = [
+pub(crate) const NATURAL: [(&str, u16); 20] = [
+    ("asphalt", natural::ASPHALT),
     ("basalt", natural::BASALT),
     ("boulder", natural::BOULDER),
     ("dirt", natural::DIRT),
+    ("glass", natural::GLASS),
     ("grass", natural::GRASS),
     ("ice", natural::ICE),
+    ("iron", natural::IRON),
     ("lava", natural::LAVA),
     ("leaves", natural::LEAVES),
+    ("marking", natural::MARKING),
+    ("masonry", natural::MASONRY),
+    ("paving", natural::PAVING),
     ("redrock", natural::REDROCK),
+    ("roofing", natural::ROOFING),
     ("sand", natural::SAND),
     ("snow", natural::SNOW),
     ("stone", natural::STONE),

@@ -13,9 +13,10 @@ use lohko_render::{
 
 use crate::{
     changes::Changes,
+    city::Builder,
     inlay::Inlay,
     landscape::{Clearing, Terrain},
-    materials::{BOULDER, LEAVES, WOOD},
+    materials::{BOULDER, GLASS, IRON, LEAVES, MASONRY, ROOFING, WOOD},
     nature::{Sheets, Square},
     now_ms,
     params::{Param, Params},
@@ -45,6 +46,8 @@ pub struct Land {
     root: Link,
     /// The trees, if there are any.
     forest: Option<Forest>,
+    /// The blocks of cities.
+    builder: Builder,
     /// LOD of the smallest chunks.
     finest: u8,
     /// All that is shown, if not the whole world.
@@ -142,6 +145,7 @@ impl Land {
             ground: Ground::default(),
             root: Link::EMPTY,
             forest: forms.map(Forest::new),
+            builder: Builder::default(),
             finest: METRE_LOD + params.whole(Param::Subdivisions) as u8 - CHUNK_LEVELS,
             region: None,
             sheets: Sheets::new(CACHED_COLUMNS),
@@ -218,19 +222,31 @@ impl Land {
     /// The nearest place, more or less, with room for someone to stand on the ground.
     pub fn clearing(&mut self, place: [f64; 2]) -> [f64; 2] {
         let mut at = place;
-        for i in 1..200 {
+        for i in 1..700 {
             if !self.wooded(at) {
                 return at;
             }
-            // Around it in growing circles.
-            let out = circle(0.618 * i as f32) * (i as f32).sqrt();
+            // Around it in growing circles, which grow faster when it is in a large building.
+            let far = (i as f32).sqrt() * (i as f32 / 200.0).max(1.0);
+            let out = circle(0.618 * i as f32) * far;
             at = [place[0] + out.x as f64, place[1] + out.y as f64];
         }
         place
     }
 
-    /// Does a tree or boulder take the room of someone who stands there?
+    /// Does a tree, boulder or building take the room of someone who stands there?
     fn wooded(&mut self, [x, z]: [f64; 2]) -> bool {
+        if self.terrain.city(x, z).is_some() {
+            let floor = self.terrain.height(x, z, 1.0);
+            let around = [[0.0, 0.0], [-0.5, 0.0], [0.5, 0.0], [0.0, -0.5], [0.0, 0.5]];
+            let full = |by: &[f64; 2]| {
+                let at = [x + by[0], floor + 1.0, z + by[1]];
+                self.holds(at.map(|v| (v * METRE as f64) as i32)).is_some()
+            };
+            if around.iter().any(full) {
+                return true;
+            }
+        }
         let Some(forest) = &mut self.forest else {
             return false;
         };
@@ -260,11 +276,13 @@ impl Land {
         let column = self.columns.entry((lod, x, z));
         let square = Square { lod, at: [x, z] };
         let (terrain, forest, sheets) = (&self.terrain, &mut self.forest, &mut self.sheets);
+        let builder = &mut self.builder;
         let make = || {
             let sheet = sheets.get(terrain, square);
             grown(
                 Column::of(terrain, square, sheet, true),
                 forest,
+                builder,
                 terrain,
                 lod,
             )
@@ -280,11 +298,13 @@ impl Land {
         let column = self.beds.entry((lod, x, z));
         let square = Square { lod, at: [x, z] };
         let (terrain, forest, sheets) = (&self.terrain, &mut self.forest, &mut self.sheets);
+        let builder = &mut self.builder;
         let make = || {
             let sheet = sheets.get(terrain, square);
             grown(
                 Column::of(terrain, square, sheet, false),
                 forest,
+                builder,
                 terrain,
                 lod,
             )
@@ -308,12 +328,14 @@ impl Land {
 fn grown(
     mut column: Column,
     forest: &mut Option<Forest>,
+    builder: &mut Builder,
     terrain: &Terrain,
     lod: u8,
 ) -> Rc<Column> {
     if let Some(forest) = forest {
         column.grow(forest, terrain, lod);
     }
+    column.settle(builder, forest.as_mut(), terrain, lod);
     Rc::new(column)
 }
 
@@ -487,7 +509,11 @@ impl<'a> Seams<'a> {
 
 impl Outside for Seams<'_> {
     fn color(&self, cell: [i32; 3], material: u16) -> [u8; 3] {
-        if let (Some(wood), WOOD | LEAVES | BOULDER) = (self.with.wood, material)
+        let stands = matches!(
+            material,
+            WOOD | LEAVES | BOULDER | MASONRY | GLASS | ROOFING | IRON
+        );
+        if let (Some(wood), true) = (self.with.wood, stands)
             && wood.at(cell).is_some()
         {
             return wood.color(cell);

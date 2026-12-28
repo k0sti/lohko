@@ -27,6 +27,7 @@ pub enum Param {
     RedRockSize,
     Swamps,
     SwampSize,
+    Cities,
     Trees,
     TreeSize,
     Bushes,
@@ -52,10 +53,12 @@ pub enum Biome {
     Desert,
     RedRock,
     Swamp,
+    /// Not by climate: cities stand here and there.
+    City,
 }
 
 impl Biome {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Tundra,
         Self::Taiga,
         Self::Forest,
@@ -65,12 +68,14 @@ impl Biome {
         Self::Desert,
         Self::RedRock,
         Self::Swamp,
+        Self::City,
     ];
 
     /// Also the group in [`TABLE`] of what only this biome has.
     pub fn name(self) -> &'static str {
         [
             "Tundra", "Taiga", "Forest", "Steppe", "Savanna", "Jungle", DESERT, RED_ROCK, SWAMP,
+            CITY,
         ][self as usize]
     }
 
@@ -78,14 +83,18 @@ impl Biome {
     pub fn key(self) -> &'static str {
         [
             "tundra", "taiga", "forest", "steppe", "savanna", "jungle", "desert", "red-rock",
-            "swamp",
+            "swamp", "city",
         ][self as usize]
     }
 
     /// Bars that do something, from the shortest waves. A swamp is level, and too
-    /// small to move continents.
+    /// small to move continents. So is a city, but for its edge.
     pub fn bands(self) -> usize {
-        if self == Self::Swamp { 15 } else { BANDS }
+        if matches!(self, Self::Swamp | Self::City) {
+            15
+        } else {
+            BANDS
+        }
     }
 }
 
@@ -176,6 +185,7 @@ const LANDFORMS: &str = "Landforms";
 const DESERT: &str = "Desert";
 const RED_ROCK: &str = "Red rock";
 const SWAMP: &str = "Swamp";
+const CITY: &str = "City";
 const OBJECTS: &str = "Objects";
 
 /// In the order of [`Param`].
@@ -202,6 +212,7 @@ pub const TABLE: [Info; COUNT] = [
     info((RedRockSize, "red-rock-size"), RED_ROCK, ("Area size", "Width of an area of them."), [-2.0, 2.0, 0.5, 0.0]),
     info((Swamps, "swamps"), SWAMP, ("Pools", "How far wet lowland is levelled to pools; 0 is not at all."), [0.0, 1.0, 0.1, 1.0]),
     info((SwampSize, "swamp-size"), SWAMP, ("Pool size", "Width of the largest pools."), [-2.0, 2.0, 0.5, 0.0]),
+    info((Cities, "cities"), CITY, ("Cities, %", "Share of places for a city that have one, if the land allows it. None in a world with overhangs."), [0.0, 100.0, 5.0, 50.0]),
     info((Trees, "trees"), OBJECTS, ("Tree density", "Times the usual number."), [0.0, 4.0, 0.1, 1.0]),
     info((TreeSize, "tree-size"), OBJECTS, ("Tree size", "Times the usual size."), [0.25, 4.0, 0.05, 1.0]),
     info((Bushes, "bushes"), OBJECTS, ("Bush and rock density", "Times the usual number."), [0.0, 4.0, 0.1, 1.0]),
@@ -461,6 +472,7 @@ impl Params {
             return;
         }
         FORMS.iter().for_each(|f| self.set(f.strength, 0.0));
+        self.set(Cities, 0.0);
     }
 
     /// How people read a value of a parameter.
