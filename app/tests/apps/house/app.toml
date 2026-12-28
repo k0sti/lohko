@@ -1,0 +1,6 @@
+# Someone in a house, whom one sees from behind through a wall, or from above without the roof.
+api = 1
+id = "house"
+name = "House"
+version = "0.1"
+people = [1, 1]

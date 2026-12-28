@@ -14,7 +14,7 @@ use lohko_terrain::{
     terrain::{CHUNK_CELLS, METRE, SEA, SEA_METRES, WORLD_METRES},
     world::Land,
 };
-use rapier3d::prelude::{Ray, SharedShape};
+use rapier3d::prelude::{FeatureId, Ray, SharedShape};
 
 use crate::{
     blocks::Blocks,
@@ -176,6 +176,10 @@ impl Changes for Dug<'_> {
     }
 }
 
+/// Where a ray meets the land: how far, which way the surface looks, and whether the ray comes out
+/// of the land there.
+pub(crate) type Met = (f64, DVec3, bool);
+
 impl Lay {
     fn new(tree: &Tree, id: Id) -> Self {
         let mut params = Params::default();
@@ -297,13 +301,13 @@ impl Lay {
         shape
     }
 
-    /// The first of the land that a ray meets, in metres from the node: how far, and which way it
-    /// looks. Also the columns of chunks that were looked at.
+    /// The first of the land that a ray meets, in metres from the node. Also the columns of chunks
+    /// that were looked at.
     pub fn ray(
         &mut self,
         (from, along, far): (DVec3, DVec3, f64),
         dug: &Dug,
-    ) -> (Option<(f64, DVec3)>, BTreeSet<[u32; 2]>) {
+    ) -> (Option<Met>, BTreeSet<[u32; 2]>) {
         let wide = self.wide();
         let start = (from + self.origin()) / wide;
         let most = i64::from(1u32 << self.land.finest());
@@ -313,7 +317,7 @@ impl Lay {
         let aside = DVec3::splat((from.abs().max_element() * 1e-6).max(5e-4));
         let rays = [DVec3::ZERO, aside]
             .map(|by| Ray::new(solids::vector(from + by), solids::vector(along)));
-        let mut best: Option<(f64, DVec3)> = None;
+        let mut best: Option<Met> = None;
         let mut tried = BTreeSet::new();
         let mut began = 0.0;
         let mut columns = BTreeSet::new();
@@ -352,13 +356,16 @@ impl Lay {
                     .find_map(|ray| shape.cast_local_ray_and_get_normal(ray, far as f32, false));
                 let Some(hit) = hit else { continue };
                 let there = f64::from(hit.time_of_impact);
-                if best.is_none_or(|(far, _)| there < far) {
+                if best.is_none_or(|(far, ..)| there < far) {
                     let out = DVec3::from(hit.normal.to_array().map(f64::from));
                     // It has no inside, but a ray from below still looks at its lower side.
-                    best = Some((there, if out.dot(along) > 0.0 { -out } else { out }));
+                    let out = if out.dot(along) > 0.0 { -out } else { out };
+                    // The library counts the back of a triangle as its second face.
+                    let within = hit.feature == FeatureId::Face(1);
+                    best = Some((there, out, within));
                 }
             }
-            if best.is_some_and(|(far, _)| far <= end * wide) || ends[a] * wide > far {
+            if best.is_some_and(|(far, ..)| far <= end * wide) || ends[a] * wide > far {
                 return (best, columns);
             }
             chunk[a] += if along[a] > 0.0 { 1 } else { -1 };

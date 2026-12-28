@@ -1,0 +1,4 @@
+wall = { colour = "#c03020" }
+roof = { colour = "#2040c0" }
+floor = { colour = "#808080" }
+green = { colour = "#20c040" }

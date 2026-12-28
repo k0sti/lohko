@@ -320,7 +320,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     smooth: 1.0,
                     plants: false,
                     walls: false,
-                    holes: &[],
+                    cut: None,
                 }),
             };
             let (pixels, _) = renderer.draw_offscreen(&pass, size);

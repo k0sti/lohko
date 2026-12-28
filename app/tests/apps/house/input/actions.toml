@@ -1,0 +1,14 @@
+[clear]
+hint = "See through the wall"
+keys = ["Digit1"]
+pad = "west"
+
+[roof]
+hint = "Take the roof off"
+keys = ["Digit2"]
+pad = "north"
+
+[above]
+hint = "Look from above, or from behind"
+keys = ["Digit3"]
+pad = "east"

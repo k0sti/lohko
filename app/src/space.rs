@@ -86,6 +86,9 @@ pub(crate) fn space(world: &Shared, physics: &Rc<RefCell<Physics>>) -> KMap {
         let at: [f64; 3] = std::array::from_fn(|i| from[i] + along[i] * hit.far);
         map.insert("place", host::to_koto(&shared, &at.into()));
         map.insert("face", host::to_koto(&shared, &hit.face.into()));
+        if hit.inside {
+            map.insert("inside", true);
+        }
         if let Some(block) = hit.block {
             map.insert("block", block.as_str());
         }

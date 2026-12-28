@@ -1,0 +1,9 @@
+[model]
+name = "someone"
+
+[script]
+file = "scripts/person.koto"
+
+[child.eye]
+node.place = [0, 1.2, 6]
+camera.fov = 40

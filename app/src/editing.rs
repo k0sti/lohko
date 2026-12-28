@@ -164,6 +164,7 @@ impl Gaze {
             sharp: crate::picture::SHARPNESS,
             filter: Default::default(),
             without,
+            cut: None,
             person: None,
             part: [0.0, 0.0, 1.0, 1.0],
         })

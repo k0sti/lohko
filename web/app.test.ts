@@ -208,6 +208,26 @@ try {
   await canvas.screenshot({ path: join(import.meta.dir, "../output/app-garden-open.png") });
   check(open !== shut && await wait("Open or close the gate") === shut, "the gate opens and closes in the picture");
 
+  // Someone in a house. The camera leaves out what is before them: the colour of the middle tells.
+  await page.setInputFiles("#folder", join(apps, "house"));
+  await page.getByText("Asleep").waitFor({ timeout: 60000 });
+  const colour = (shot: string) => page.evaluate(async (shot) => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${shot}`)).blob());
+    const paint = new OffscreenCanvas(1, 1).getContext("2d")!;
+    paint.drawImage(image, image.width / 2, image.height / 2, 1, 1, 0, 0, 1, 1);
+    const [r, g, b] = paint.getImageData(0, 0, 1, 1).data as any;
+    return r > g && r > b ? "wall" : g > r && g > b ? "someone" : "roof";
+  }, shot);
+  same(await colour(await picture()), "wall", "a wall hides someone");
+  same(await colour(await wait("See through the wall")), "someone", "`camera.clear` leaves out what is before them");
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-house.png") });
+  same(await colour(await wait("Look from above, or from behind")), "someone", "also a roof");
+  await page.setInputFiles("#folder", join(apps, "house"));
+  await page.getByText("Asleep").waitFor({ timeout: 60000 });
+  same(await colour(await wait("Look from above, or from behind")), "roof", "a roof hides them from above");
+  same(await colour(await wait("Take the roof off")), "someone", "`camera.roof` takes it off");
+  await canvas.screenshot({ path: join(import.meta.dir, "../output/app-house-open.png") });
+
   // The yard. Things fall, float and hang on joints.
   await page.setInputFiles("#folder", join(apps, "yard"));
   await page.getByText("wet: 2").waitFor({ timeout: 60000 });
@@ -552,7 +572,7 @@ try {
 
   await page.setInputFiles("#folder", apps);
   await page.getByRole("button", { name: "broken" }).waitFor();
-  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "couch", "garden", "guide", "lamp", "looks", "masonry", "menu", "needs", "plaza", "quarry", "range", "road", "turret", "yard"], "a folder of apps lists them");
+  same(await page.locator("#apps button").allTextContents(), ["broken", "checklist", "couch", "garden", "guide", "house", "lamp", "looks", "masonry", "menu", "needs", "plaza", "quarry", "range", "road", "turret", "yard"], "a folder of apps lists them");
   await page.getByRole("button", { name: "needs" }).click();
   await page.getByText('greeting: "from the app"').waitFor({ timeout: 60000 });
   check(true, "an app finds its kit in the same folder");
