@@ -93,6 +93,12 @@ impl Mesh {
         &self.patches[..self.patches.len() - others]
     }
 
+    /// Those and the water that moves: all that closes the ground from outside.
+    pub fn outside(&self) -> impl Iterator<Item = &Patch> {
+        let seas = &self.patches[self.patches.len() - self.seas..];
+        self.surface().iter().chain(seas)
+    }
+
     pub fn triangles(&self) -> usize {
         self.indices.len() / 3 + 2 * self.patches.len()
     }

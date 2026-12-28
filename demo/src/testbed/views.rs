@@ -22,7 +22,7 @@ struct Cut(HashMap<Key, (u64, DVec3, DVec3)>);
 impl Sink for Cut {
     fn insert(&mut self, key: Key, mesh: &Mesh) {
         let (mut areas, mut volumes) = (DVec3::ZERO, DVec3::ZERO);
-        for corners in mesh.surface().iter().flat_map(|p| p.triangles()) {
+        for corners in mesh.outside().flat_map(|p| p.triangles()) {
             let [a, b, c] = corners.map(|p| Vec3::from(p).as_dvec3());
             let area = (b - a).cross(c - a) / 2.0;
             areas += area;

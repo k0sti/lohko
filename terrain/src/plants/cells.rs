@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     grow::{Grid, LEAF, OTHER, PALETTE},
-    landscape::Terrain,
+    landscape::{Clearing, Terrain},
     materials::{BOULDER, LEAVES, WOOD},
     params::Param,
     terrain::{CHUNK_CELLS, CHUNK_LEVELS, METRE, SEA, SEA_METRES, cell_size},
@@ -480,7 +480,7 @@ impl Forest {
             } else {
                 SEA_METRES + py
             };
-            Some(Rc::new(Tree {
+            let tree = Tree {
                 species,
                 body: self.body(species, variant % VARIANTS),
                 at: [x, y, z],
@@ -488,7 +488,10 @@ impl Forest {
                 tall: i.height,
                 turn: i.turn,
                 tint: [i.color[0], i.color[1], i.color[2]].map(f32::from),
-            }))
+            };
+            let reach = (tree.body.reach * tree.width) as f64;
+            let away = |c: &Clearing| !c.meets([x, z], reach);
+            terrain.clearings.iter().all(away).then(|| Rc::new(tree))
         });
         let grove = Rc::new(trees.collect::<Grove>());
         if self.groves.len() >= KEPT_GROVES {

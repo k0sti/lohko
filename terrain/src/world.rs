@@ -14,7 +14,7 @@ use lohko_render::{
 use crate::{
     changes::Changes,
     inlay::Inlay,
-    landscape::Terrain,
+    landscape::{Clearing, Terrain},
     materials::{BOULDER, LEAVES, WOOD},
     nature::{Sheets, Square},
     now_ms,
@@ -149,6 +149,12 @@ impl Land {
             beds: HashMap::new(),
             woods: HashMap::new(),
         }
+    }
+
+    /// The same with regions where no trees are.
+    pub fn cleared(mut self, clearings: Vec<Clearing>) -> Self {
+        self.terrain.clearings = clearings;
+        self
     }
 
     /// What fills the smallest cell at a place, in finest cells, as the seed gave it. Water

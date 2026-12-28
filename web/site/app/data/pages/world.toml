@@ -35,6 +35,7 @@ Kinds of blocks, their sizes and states, and the rules between them have a page 
 | `path.points, path.closed, path.width` | A line in the world, such as a road: places from its node, whether it comes back to the first, and how wide it is |
 | `terrain.seed` | From the module `terrain`: a land under the node, 4,194 km wide, with the sea at height 0. It needs a `cells.size` of 0.125, 0.25, 0.5 or 1. |
 | `terrain.at` | Which place of the land is at the node: two numbers, in metres |
+| `terrain.clearings` | Regions where no tree stands and into which no crown reaches, in metres from the node: `[[x, z, radius], [x, z, half its width, half its depth]]` |
 | `terrain.hills, terrain.mountains, terrain.rivers, terrain.trees, terrain.bushes …` | The sliders of the demo, by the same names. They can't change while the app runs. |
 
 ## What scripts can call

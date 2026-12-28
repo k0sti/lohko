@@ -37,6 +37,11 @@ pub struct Shape {
 }
 
 impl Shape {
+    /// All that closes the ground from outside, water too.
+    pub fn outside(&self) -> impl Iterator<Item = &Patch> {
+        self.surface.iter().chain(&self.seas)
+    }
+
     /// See [`patch::merge`].
     pub fn merge(&mut self) {
         patch::merge(&mut self.surface);
