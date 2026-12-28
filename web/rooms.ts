@@ -77,7 +77,7 @@ export class PayloadBudget {
     the menu of the game there. */
 type Game = { id: string; name: string; folder: string; requiresLogin: boolean; page?: string };
 type Player = { id: number; name: string; away?: boolean };
-type Door = { address: string; invitation: string };
+type Door = { address: string; invitation: string; admins?: string };
 type Host = {
   ready: Promise<Door>;
   players(): Player[] | undefined;
@@ -141,8 +141,10 @@ function seats(game: Game, maxPeople: number): [number, number] | undefined {
 function launch(binary: string, game: Game, maxPeople: number, save?: string): Host {
   const args = [binary, game.folder, "--host", "127.0.0.1:0", "--max-people", String(maxPeople)];
   if (save) args.push("--save", save, "--invitation", WELCOME);
+  // Only the host and this server know this word. It says of a connection that it is of an admin.
+  const admins = key();
   const child = Bun.spawn(args, {
-    env: { LOHKO_ROOM: "1" }, stdin: "pipe", stdout: "pipe", stderr: save ? "pipe" : "ignore",
+    env: { LOHKO_ROOM: "1", LOHKO_ADMINS: admins }, stdin: "pipe", stdout: "pipe", stderr: save ? "pipe" : "ignore",
   });
   if (save) void unreadable(child.stderr as ReadableStream<Uint8Array>, save).catch(() => {});
   const door = Promise.withResolvers<Door>();
@@ -168,7 +170,7 @@ function launch(binary: string, game: Game, maxPeople: number, save?: string): H
           if (first) {
             const match = / is open\. The invitation is (ws:\/\/127\.0\.0\.1:\d+\/)#([a-z0-9-]+)$/.exec(line);
             if (!match) throw Error("No host invitation");
-            door.resolve({ address: match[1], invitation: match[2] });
+            door.resolve({ address: match[1], invitation: match[2], admins });
             first = false;
           } else {
             players = JSON.parse(line).players.map(({ id, name, away }: Player) => {
@@ -222,6 +224,8 @@ type Room = {
   /** Part of the link, so it changes with that. */
   id: string; invitation: string;
   game: Game; owner: string; by: string; places: number; host: Host; address: string; own?: Own;
+  /** The word by which its host knows an admin. */
+  admins?: string;
   /** Is it the world that is always open? */
   standing?: boolean;
   /** Has anybody been there yet? When does it end if nobody comes? */
@@ -234,7 +238,7 @@ type Room = {
 /** Such a connection. It belongs to the room once it has shown the invitation. */
 type Talker = { talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
 type Link = {
-  room: Room; session?: string; client?: string; socket?: ServerWebSocket<Link>;
+  room: Room; session?: string; admin?: boolean; client?: string; socket?: ServerWebSocket<Link>;
   host?: Way; uploads: PayloadBudget; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
   /** Bytes that it may get now. */
   credit: number;
@@ -542,7 +546,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       if (stopped) host.stop();
       else {
         room = {
-          id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href,
+          id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href, admins: door.admins,
           standing: true, came: true, admitting: 0, guests: new Set(), tickets: new Map(),
           chat: new Chat({ hear: hearing, stun, most: places }), talkers: 0,
         };
@@ -632,7 +636,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       if (!alive || stopped || req.signal.aborted) return fail(503);
       room = {
         id: key(), invitation: door.invitation, game, owner: claimed, by, places: wanted, host,
-        address: own ? "" : new URL(door.address).href, own, came: false, admitting: 0, guests: new Set(), tickets: new Map(),
+        address: own ? "" : new URL(door.address).href, admins: door.admins, own, came: false, admitting: 0, guests: new Set(), tickets: new Map(),
         chat: new Chat({ hear: hearing, stun, most: wanted }), talkers: 0,
       };
       rooms.set(room.id, room);
@@ -678,6 +682,14 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     }
     host.send(bytes);
     return true;
+  }
+
+  /** Is this world theirs to look after? A room is of whoever made it, and the world for everyone of the owners. */
+  async function looksAfter(req: Request, room: Room) {
+    const may = (who?: string | null) => !!who && (room.standing ? Array.isArray(owners) && owners.includes(who) : who === room.owner);
+    // Kota is only asked about those whose session says so.
+    if (!may(auth.holder(req))) return false;
+    try { return may(await auth.account(req)); } catch { return false; }
   }
 
   /** The session of who is signed in, or nothing. */
@@ -835,9 +847,10 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
             }
             if (!session) return fail(401);
           }
+          const admin = !visits && await looksAfter(req, room);
           if (rooms.get(match![1]) !== room) return fail(404);
           // Register before upgrade so logout/stop can also revoke a pending open.
-          const link: Link = { room, session, client, uploads: new PayloadBudget(), waiting: [], queue: [], queued: 0, credit: 0 };
+          const link: Link = { room, session, admin, client, uploads: new PayloadBudget(), waiting: [], queue: [], queued: 0, credit: 0 };
           room.guests.add(link);
           let upgraded = false;
           try {
@@ -950,7 +963,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room.came = true;
         guest.data.socket = guest;
         if (room.own) return call(room.own, guest.data);
-        const host = new WebSocket(room.address + (room.standing && !guest.data.session ? "visitor" : ""));
+        const host = new WebSocket(room.address + (room.standing && !guest.data.session ? "visitor" : guest.data.admin && room.admins ? "admin/" + room.admins : ""));
         host.binaryType = "arraybuffer";
         const way: Way = {
           ready: () => host.readyState === WebSocket.OPEN, waiting: () => host.bufferedAmount,

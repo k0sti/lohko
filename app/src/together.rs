@@ -357,6 +357,8 @@ struct Link {
     seats: Option<Seats>,
     /// Is it someone whom the server that brings them doesn't know?
     visitor: bool,
+    /// Does that server say that the world is theirs to look after?
+    admin: bool,
     /// Seconds without that.
     nameless: f64,
     /// Its number of a device, and ours.
@@ -484,6 +486,7 @@ impl Host {
         let new = Link {
             seats: None,
             visitor: false,
+            admin: false,
             nameless: 0.0,
             devices: BTreeMap::new(),
             seen: BTreeSet::new(),
@@ -505,6 +508,13 @@ impl Host {
     pub fn visits(&mut self, link: u32) {
         if let Some(own) = self.links.get_mut(&link) {
             own.visitor = true;
+        }
+    }
+
+    /// The server that brings this connection says that it is of an admin.
+    pub fn admits_admin(&mut self, link: u32) {
+        if let Some(own) = self.links.get_mut(&link) {
+            own.admin = true;
         }
     }
 
@@ -763,8 +773,9 @@ impl Host {
             self.refuse(old, "You have come in from somewhere else.");
             self.drop_link(app, old);
         }
-        let visitor = self.links.get(&link).is_some_and(|own| own.visitor);
-        let mut seats = Seats::far(key, &name, &card, visitor);
+        let own = self.links.get(&link);
+        let is = own.map_or([false; 2], |own| [own.visitor, own.admin]);
+        let mut seats = Seats::far(key, &name, &card, is);
         if !seats.enter(app) {
             let why = "The world is full.";
             self.refuse(link, why);

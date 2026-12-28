@@ -77,6 +77,7 @@ fn host(
     chance: u64,
     orders: &[[String; 2]],
 ) -> Result<(), String> {
+    let admins = std::env::var("LOHKO_ADMINS").ok();
     let serve = lohko_app::Serve {
         folder: Path::new(folder),
         at,
@@ -84,6 +85,7 @@ fn host(
         save,
         chance,
         room: std::env::var_os("LOHKO_ROOM").is_some_and(|v| v == "1"),
+        admins: admins.as_deref(),
     };
     serve.run(
         |app| {

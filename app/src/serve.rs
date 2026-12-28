@@ -29,6 +29,8 @@ pub struct Serve<'a> {
     /// A program has started it, such as `web/rooms.ts`. It gets a line of JSON whenever other
     /// people are there, and the app ends when that program does.
     pub room: bool,
+    /// By this word that program tells who of those that it brings is an admin. None is without it.
+    pub admins: Option<&'a str>,
 }
 
 /// Its other end is gone as soon as nobody can write to this program any more.
@@ -93,7 +95,7 @@ impl Serve<'_> {
             asked = Some(asking);
         } else {
             session = Session::host(app, files, &code)?;
-            door = Door::open(self.at).map_err(|e| format!("{}: {e}", self.at))?;
+            door = Door::open_for(self.at, self.admins).map_err(|e| format!("{}: {e}", self.at))?;
             println!(
                 "{name} is open. The invitation is ws://{}/#{code}",
                 door.at()

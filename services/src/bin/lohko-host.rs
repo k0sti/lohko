@@ -44,6 +44,7 @@ fn run() -> Result<(), String> {
         save: save.as_deref(),
         chance,
         room: false,
+        admins: None,
     };
     serve.run(
         |app| Crew::for_app(app, services, docs.as_deref(), &allowed),
