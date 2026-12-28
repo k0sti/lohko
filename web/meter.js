@@ -153,7 +153,7 @@ export function meter(change, tabs) {
     /** There is something to measure, or nothing. */
     here(yes) {
       if (!yes) return tabs.remove("speed");
-      tabs.add({ id: "speed", title: "Speed", key: "F3", element: box, changed(on) { box.hidden = !on; lastFrame = lastPacket = 0; } });
+      tabs.add({ id: "speed", title: "Speed", number: 3, element: box, changed(on) { box.hidden = !on; lastFrame = lastPacket = 0; } });
     },
     toggle() { tabs.turn("speed", !tabs.is_on("speed")); },
     /** What gives the numbers of the network, or nothing in a world of one's own. */

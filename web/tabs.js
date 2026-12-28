@@ -1,73 +1,103 @@
-// Panels in tabs, over a game. They stand in a column on the left and one on the right, and each
-// column has groups of tabs above each other. A tab can be dragged to another group, above or below
-// one, or to the other side. A panel is an element of the page, or one that the app draws: then the
+// Panels in tabs, over a game. They stand in columns on the left and on the right, and each column has
+// groups of tabs above each other. A tab can be dragged into another group, to any of the four sides
+// of one, or to a side of the screen, and each has a function key that opens and closes it there. A panel is an element of the page, or one that the app draws: then the
 // page only has a frame with a hole for it, and `docks` says where that is.
 const KEPT = "lohko:tabs", SIDES = ["left", "right"], NARROW = 760, LEAST = 90;
 
-// The layout: { left: { wide, groups: [{ tabs, now, part }] }, right: ... }. `now` is the tab that is
-// open, or null if the group is only its row of tabs, and `part` its share of the height. Tabs of
-// panels that aren't there now keep their places.
+// The layout: { left: [{ wide, groups: [{ tabs, now, part }] }], right: ... }, with the column at the
+// edge of the screen first. `now` is the tab that is open, or null if the group is only its row of
+// tabs, and `part` its share of the height. Tabs of panels that aren't there now keep their places.
+const WIDE = { left: 540, right: 340 };
 
-export const fresh = () => ({ left: { wide: 540, groups: [] }, right: { wide: 340, groups: [] } });
+export const fresh = () => ({ left: [], right: [] });
+/** The groups of a side, or of both. */
+export const groups_of = (layout, side) => (side ? [side] : SIDES).flatMap((one) => layout[one].flatMap((column) => column.groups));
 
-/** A layout from storage, without what doesn't fit. */
+/** A layout from storage, without what doesn't fit. Before, each side was only one column. */
 export function checked(kept) {
   const all = fresh(), seen = new Set();
-  for (const side of SIDES) {
-    const own = kept?.[side];
-    if (own?.wide >= 200 && own.wide <= 2000) all[side].wide = own.wide;
+  for (const side of SIDES) for (const own of [kept?.[side] ?? []].flat()) {
+    const column = { wide: own?.wide >= 200 && own.wide <= 2000 ? own.wide : WIDE[side], groups: [] };
     for (const group of Array.isArray(own?.groups) ? own.groups : []) {
       const tabs = (Array.isArray(group?.tabs) ? group.tabs : []).filter((id) => typeof id === "string" && !seen.has(id) && seen.add(id));
-      if (tabs.length) all[side].groups.push({ tabs, now: tabs.includes(group.now) ? group.now : null, part: group.part > 0 && group.part < 100 ? group.part : 1 });
+      if (tabs.length) column.groups.push({ tabs, now: tabs.includes(group.now) ? group.now : null, part: group.part > 0 && group.part < 100 ? group.part : 1 });
     }
+    if (column.groups.length) all[side].push(column);
   }
   return all;
 }
 
 export function group_of(layout, id) {
-  for (const side of SIDES) for (const group of layout[side].groups) if (group.tabs.includes(id)) return { side, group };
+  for (const side of SIDES) for (const column of layout[side]) for (const group of column.groups) if (group.tabs.includes(id)) return { side, column, group };
 }
 
 /** Puts a new panel to the others of its side, unless it had a place already. If `next` is there, it
     comes before that, and is open instead of it. One that is `apart` has a group of its own. */
 export function place(layout, id, side, next, apart = false) {
   if (group_of(layout, id)) return;
-  const { groups } = layout[side], other = groups.find((g) => g.tabs.includes(next));
+  const groups = groups_of(layout, side), other = groups.find((g) => g.tabs.includes(next));
   if (other) {
     other.tabs.splice(other.tabs.indexOf(next), 0, id);
     if (other.now === next) other.now = id;
   } else if (groups.length && !apart) groups[0].tabs.push(id);
-  else groups.push({ tabs: [id], now: apart ? null : id, part: 1 });
+  else {
+    if (!layout[side].length) layout[side].push({ wide: WIDE[side], groups: [] });
+    layout[side][0].groups.push({ tabs: [id], now: apart ? null : id, part: 1 });
+  }
 }
 
 /** Moves a tab. `to` is { side, group, how }: `in` a group, before the tab `before` if there is one,
-    `above` or `below` it, or without a group at the foot of that side. */
-export function move(layout, id, { side, group, how = "below", before }) {
+    `above` or `below` it, or in a new column to the `left` or `right` of it. Without a group it goes
+    to the foot of `column`, or into a new one: at the edge of the screen if `edge`, or before all others. */
+export function move(layout, id, { side, group, how = "below", before, column, edge }) {
   const from = group_of(layout, id);
-  if (!from || (group === from.group && (before === id || (how !== "in" && group.tabs.length === 1)))) return;
+  if (!from || (group === from.group && (before === id || group.tabs.length === 1))) return;
   from.group.tabs = from.group.tabs.filter((other) => other !== id);
   if (from.group.now === id) from.group.now = from.group.tabs[0] ?? null;
-  const { groups } = layout[side];
+  const columns = layout[side], alone = { tabs: [id], now: id, part: 1 };
+  const other = group && columns.find((c) => c.groups.includes(group));
   if (group && how === "in") {
     const at = before ? group.tabs.indexOf(before) : -1;
     group.tabs.splice(at < 0 ? group.tabs.length : at, 0, id);
     group.now = id;
-  } else {
-    const at = group ? groups.indexOf(group) + (how === "below" ? 1 : 0) : groups.length;
-    groups.splice(at, 0, { tabs: [id], now: id, part: 1 });
+  } else if (group && (how === "left" || how === "right")) {
+    // Columns are counted from the edge, so that on the right they go the other way.
+    columns.splice(columns.indexOf(other) + (how === side ? 0 : 1), 0, { wide: Math.min(other.wide, WIDE.right), groups: [alone] });
+  } else if (group) other.groups.splice(other.groups.indexOf(group) + (how === "below" ? 1 : 0), 0, alone);
+  else if (column) column.groups.push(alone);
+  else columns.splice(edge ? 0 : columns.length, 0, { wide: columns.length ? WIDE.right : WIDE[side], groups: [alone] });
+  for (const one of SIDES) {
+    for (const c of layout[one]) c.groups = c.groups.filter((g) => g.tabs.length);
+    layout[one] = layout[one].filter((c) => c.groups.length);
   }
-  for (const one of SIDES) layout[one].groups = layout[one].groups.filter((g) => g.tabs.length);
+}
+
+/** Gives each panel its function key: the one that it asks for with `number`, or else the first that is
+    free. F5, F11 and F12 are the browser's own, and F1 to F4 the page's. */
+export function numbered(panels) {
+  const used = new Set(), late = [];
+  for (const panel of panels) {
+    const { number } = panel;
+    if (number >= 1 && number <= 12 && !used.has(number)) used.add(panel.f = number);
+    else late.push(panel);
+  }
+  for (const panel of late) {
+    panel.f = [6, 7, 8, 9, 10].find((n) => !used.has(n));
+    if (panel.f) used.add(panel.f);
+  }
 }
 
 const STYLE = `
 #tabs { position: fixed; inset: 0; z-index: 42; pointer-events: none; color: #e2dfd4; font: 14px/1.35 system-ui, sans-serif; text-align: left; }
 #tabs[hidden], #tabs [hidden] { display: none !important; }
 #tabs, #tabs * { box-sizing: border-box; }
-#tabs .side { position: absolute; top: 64px; bottom: 12px; display: flex; flex-direction: column; gap: 8px; max-width: calc(100vw - 24px); }
-#tabs .left { left: 12px; } #tabs .right { right: 12px; }
+#tabs .side { position: absolute; top: 64px; bottom: 12px; display: flex; gap: 10px; }
+#tabs .left { left: 12px; } #tabs .right { right: 12px; flex-direction: row-reverse; }
+#tabs .column { position: relative; flex: none; display: flex; flex-direction: column; gap: 8px; max-width: calc(100vw - 24px); }
 #tabs .group { display: flex; flex-direction: column; min-height: 0; border-radius: 14px; overflow: hidden; box-shadow: 0 0 0 1px #3c4b45; }
 #tabs .row-of-tabs { display: flex; flex: none; gap: 2px; padding: 4px; background: #16211e; pointer-events: auto; overflow-x: auto; scrollbar-width: none; }
 #tabs [role=tab] { all: unset; box-sizing: border-box; flex: none; padding: 7px 12px; border-radius: 10px; cursor: pointer; font-weight: 600; color: #b3b9ae; white-space: nowrap; touch-action: none; user-select: none; }
+#tabs [role=tab][data-f]::after { content: attr(data-f); margin-left: 7px; font-size: 11px; font-weight: 500; opacity: .6; }
 #tabs [role=tab]:hover { background: #35483f; } #tabs [role=tab][aria-selected=true] { background: #3c4b45; color: #fff; }
 #tabs [role=tab]:focus-visible { outline: 3px solid #ffb347; outline-offset: -3px; } #tabs [role=tab].taken { opacity: .4; }
 #tabs .body { flex: 1; min-height: 0; overflow: auto; } #tabs .body.own { background: #16211ef2; pointer-events: auto; padding: 12px; }
@@ -75,7 +105,9 @@ const STYLE = `
 #tabs .wider { top: 0; bottom: 0; width: 10px; cursor: ew-resize; } #tabs .left .wider { right: -10px; } #tabs .right .wider { left: -10px; }
 #tabs .higher { position: relative; flex: none; height: 8px; margin: -8px 0; cursor: ns-resize; }
 body:has(> #tabs:not([hidden], .playing)) > #chat { display: none; }
-#tabs .mark { position: fixed; z-index: 1; border-radius: 10px; background: #a4d64a55; box-shadow: inset 0 0 0 2px #a4d64a; }
+#tabs .mark { position: fixed; z-index: 3; border-radius: 10px; background: #a4d64a55; box-shadow: inset 0 0 0 2px #a4d64a; }
+#tabs .goal { position: fixed; z-index: 2; border-radius: 10px; background: #0f1816aa; box-shadow: inset 0 0 0 1px #a4d64a99; }
+#tabs .ghost { position: fixed; z-index: 4; padding: 7px 12px; border-radius: 10px; background: #3c4b45; color: #fff; font-weight: 600; box-shadow: 0 4px 14px #0008; }
 `;
 
 /** Panels are used, with a free mouse, or they stay beside a game that is played: `play` and `use` go
@@ -95,10 +127,10 @@ export function tabs({ free, back, moved, turned, plays }) {
   /** On a small screen all tabs are in one group, and nobody's layout is changed by that. */
   const now = () => {
     if (!narrow) return layout;
-    const ids = SIDES.flatMap((side) => layout[side].groups.flatMap((g) => g.tabs));
-    single ??= { tabs: [], now: SIDES.flatMap((side) => layout[side].groups).find((g) => all.has(g.now))?.now ?? null, part: 1 };
-    single.tabs = ids;
-    return { left: { wide: innerWidth - 24, groups: [single] }, right: { wide: 0, groups: [] } };
+    const groups = groups_of(layout);
+    single ??= { tabs: [], now: groups.find((g) => all.has(g.now))?.now ?? null, part: 1 };
+    single.tabs = groups.flatMap((g) => g.tabs);
+    return { left: [{ wide: innerWidth - 24, groups: [single] }], right: [] };
   };
   /** With `alone`, a set, only the groups are there that have one of these tabs. */
   const has_any = (group) => group.tabs.some((id) => all.has(id));
@@ -128,11 +160,12 @@ export function tabs({ free, back, moved, turned, plays }) {
     });
   }
 
-  /** How wide a side may be here, so that both fit. */
-  function room(side, view) {
-    const other = view[side === "left" ? "right" : "left"], { wide } = view[side], all = innerWidth - 40;
-    const both = other.groups.some((g) => is_there(g) && has_any(g));
-    return both && wide + other.wide > all ? all * wide / (wide + other.wide) : all;
+  /** The groups of a column that can be seen now. */
+  const seen = (column) => column.groups.filter((g) => is_there(g) && has_any(g) && (!playing || is_on(g.now)));
+  /** By how much columns are narrower here than they were made, so that all fit. */
+  function squeeze(view) {
+    const columns = SIDES.flatMap((side) => view[side]).filter((c) => seen(c).length);
+    return Math.min(1, (innerWidth - 24 - 10 * columns.length) / columns.reduce((sum, c) => sum + c.wide, 1));
   }
 
   /** Tells everyone whose tab is open now, once. */
@@ -175,24 +208,36 @@ export function tabs({ free, back, moved, turned, plays }) {
     // Elements of panels keep what they have, so they are taken out before the rest is made anew.
     const scrolls = [...bodies].map(([id, body]) => [id, body.scrollTop]);
     bodies.clear();
+    const part = squeeze(view);
     box.replaceChildren(mark, ...SIDES.map((side) => {
-      const { wide, groups } = view[side], column = make("div", { className: `side ${side}` });
-      column.style.width = `${Math.min(wide, room(side, view))}px`;
-      const there = groups.filter((g) => is_there(g) && has_any(g) && (!playing || is_on(g.now)));
-      there.forEach((group, i) => {
-        const above = there[i - 1];
-        if (above && all.has(above.now) && all.has(group.now)) column.append(divider(above, group));
-        column.append(drawn(side, group));
-      });
-      if (there.some((g) => all.has(g.now)) && !narrow) column.append(edge(side, column));
-      return column;
+      const whole = make("div", { className: `side ${side}` });
+      for (const one of view[side]) {
+        const there = seen(one), column = make("div", { className: "column" });
+        if (!there.length) continue;
+        column.column = one;
+        column.side = side;
+        column.style.width = `${one.wide * part}px`;
+        there.forEach((group, i) => {
+          const above = there[i - 1];
+          if (above && all.has(above.now) && all.has(group.now)) column.append(divider(above, group));
+          column.append(drawn(side, group));
+        });
+        if (there.some((g) => all.has(g.now)) && !narrow) column.append(edge(side, one, column));
+        whole.append(column);
+      }
+      return whole;
     }));
     for (const [id, top] of scrolls) if (bodies.has(id)) bodies.get(id).scrollTop = top;
-    const left = shown && box.querySelector(".left .group");
-    document.body.style.setProperty("--beside", left ? `${left.offsetWidth + 12}px` : "0px");
+    const left = shown && box.querySelector(".left");
+    document.body.style.setProperty("--beside", left?.firstChild ? `${left.offsetWidth + 12}px` : "0px");
     if (focused) box.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus();
     settle();
   }
+
+  const keys_of = ({ title, f, key }) => {
+    const keys = [f && `F${f}`, key].filter(Boolean).join(", ");
+    return keys ? `${title} (${keys})` : title;
+  };
 
   function drawn(side, group) {
     const element = make("div", { className: "group" }), head = make("div", { className: "row-of-tabs" });
@@ -205,9 +250,10 @@ export function tabs({ free, back, moved, turned, plays }) {
     for (const id of group.tabs) {
       const panel = all.get(id);
       if (!panel) continue;
-      const tab = make("button", { type: "button", textContent: panel.title, title: panel.key ? `${panel.title} (${panel.key})` : panel.title });
+      const tab = make("button", { type: "button", textContent: panel.title, title: keys_of(panel) });
       tab.setAttribute("role", "tab");
       tab.dataset.id = id;
+      if (panel.f && !narrow) tab.dataset.f = `F${panel.f}`;
       tab.ariaSelected = group.now === id;
       tab.tabIndex = group.now === id || (!open && id === group.tabs.find((t) => all.has(t))) ? 0 : -1;
       drags(tab, id, group);
@@ -253,11 +299,16 @@ export function tabs({ free, back, moved, turned, plays }) {
     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); return press(id); }
     if (!way) return;
     e.preventDefault();
-    const { side, group } = group_of(now(), id), flat = e.key === "ArrowLeft" || e.key === "ArrowRight";
+    const { side, column, group } = group_of(now(), id), flat = e.key === "ArrowLeft" || e.key === "ArrowRight";
     if (e.altKey && !narrow) {
-      const { groups } = layout[side];
-      if (flat) move(layout, id, { side: way < 0 ? "left" : "right", group: layout[way < 0 ? "left" : "right"].groups[0], how: "in" });
-      else if (group.tabs.length > 1) move(layout, id, { side, group, how: way < 0 ? "above" : "below" });
+      const { groups } = column;
+      if (flat) {
+        // Out of a group into a column of its own, and from that into the next one.
+        const at = layout[side].indexOf(column), step = (way < 0) === (side === "left") ? -1 : 1, next = layout[side][at + step];
+        if (group.tabs.length > 1 || groups.length > 1) move(layout, id, { side, group, how: way < 0 ? "left" : "right" });
+        else if (next) move(layout, id, { side, group: next.groups[0], how: "in" });
+        else if (step > 0) { const to = side === "left" ? "right" : "left"; move(layout, id, { side: to }); }
+      } else if (group.tabs.length > 1) move(layout, id, { side, group, how: way < 0 ? "above" : "below" });
       else { const next = groups[groups.indexOf(group) + way]; if (next) move(layout, id, { side, group: next, how: "in" }); }
       keep();
       return draw();
@@ -279,27 +330,59 @@ export function tabs({ free, back, moved, turned, plays }) {
         return { to: { side, group, how: "in", before: next?.[0] }, rect: [(next ? next[1].left : last.right) - 2, head.top, 5, head.height] };
       }
       if (group.tabs.length === 1 && group.tabs[0] === id) return;
-      const above = y < rect.top + rect.height / 2;
-      return { to: { side, group, how: above ? "above" : "below" }, rect: [rect.left, above ? rect.top : rect.top + rect.height / 2, rect.width, rect.height / 2] };
+      // The nearest of its four sides, or in the middle the group itself.
+      const [dx, dy] = [(x - rect.left) / rect.width, (y - rect.top) / rect.height];
+      const [far, how] = [[dx, "left"], [1 - dx, "right"], [dy, "above"], [1 - dy, "below"]].sort(([a], [b]) => a - b)[0];
+      if (far > 0.28) return { to: { side, group, how: "in" }, rect: [rect.left, rect.top, rect.width, rect.height] };
+      const flat = how === "left" || how === "right", [w, h] = flat ? [rect.width / 2, rect.height] : [rect.width, rect.height / 2];
+      return { to: { side, group, how }, rect: [how === "right" ? rect.left + w : rect.left, how === "below" ? rect.top + h : rect.top, w, h] };
     }
-    const side = x < innerWidth / 4 ? "left" : x > innerWidth * 3 / 4 ? "right" : undefined;
-    if (!side) return;
-    const last = [...box.querySelectorAll(`.${side} .group`)].at(-1)?.getBoundingClientRect(), wide = layout[side].wide;
-    const top = last ? last.bottom + 8 : 64, left = side === "left" ? 12 : innerWidth - 12 - wide;
-    return { to: { side }, rect: [left, Math.min(top, innerHeight - 60), wide, Math.max(48, innerHeight - 12 - top)] };
+    for (const element of box.querySelectorAll(".column")) {
+      const rect = element.getBoundingClientRect(), last = [...element.querySelectorAll(".group")].at(-1).getBoundingClientRect();
+      if (x < rect.left || x >= rect.right || y < last.bottom) continue;
+      const top = Math.min(last.bottom + 8, innerHeight - 60);
+      return { to: { side: element.side, column: element.column }, rect: [rect.left, top, rect.width, innerHeight - 12 - top] };
+    }
+    return goals().find(({ rect: [left, top, width, height] }) => inside({ left, top, right: left + width, bottom: top + height }));
+  }
+
+  /** New columns: at the edges of the screen, and beside the columns that are there. */
+  function goals() {
+    const high = innerHeight - 76;
+    return SIDES.flatMap((side) => {
+      const own = box.querySelector(`.${side}`).getBoundingClientRect(), left = side === "left", there = own.width > 0;
+      const inner = there ? (left ? own.right + 4 : own.left - 68) : left ? 4 : innerWidth - 68;
+      const all = [{ to: { side }, rect: [inner, 64, 64, high] }];
+      if (there) all.push({ to: { side, edge: true }, rect: [left ? 0 : innerWidth - 11, 64, 11, high] });
+      return all;
+    });
   }
 
   function drags(tab, id) {
-    let from, target;
-    const drop = () => { from = target = undefined; mark.hidden = true; tab.classList.remove("taken"); };
+    let from, target, ghost, hints = [];
+    const drop = () => {
+      from = target = undefined;
+      mark.hidden = true;
+      tab.classList.remove("taken");
+      for (const element of [ghost, ...hints]) element?.remove();
+      hints = [];
+    };
+    const at = (element, rect) => ["left", "top", "width", "height"].forEach((name, i) => { element.style[name] = `${rect[i]}px`; });
     tab.onpointerdown = (e) => { if (e.button === 0) { from = [e.clientX, e.clientY]; tab.setPointerCapture(e.pointerId); } };
     tab.onpointermove = (e) => {
       if (!from || narrow) return;
       if (!tab.classList.contains("taken") && Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 8) return;
-      tab.classList.add("taken");
+      if (!tab.classList.contains("taken")) {
+        tab.classList.add("taken");
+        ghost = make("div", { className: "ghost", textContent: all.get(id).title });
+        hints = goals().map(({ rect }) => { const hint = make("div", { className: "goal" }); at(hint, rect); return hint; });
+        box.append(...hints, ghost);
+      }
+      ghost.style.left = `${e.clientX + 12}px`;
+      ghost.style.top = `${e.clientY + 12}px`;
       target = aim(e.clientX, e.clientY, id);
       mark.hidden = !target;
-      if (target) ["left", "top", "width", "height"].forEach((name, i) => { mark.style[name] = `${target.rect[i]}px`; });
+      if (target) at(mark, target.rect);
     };
     tab.onpointerup = () => {
       if (!from) return;
@@ -329,12 +412,13 @@ export function tabs({ free, back, moved, turned, plays }) {
     };
     return element;
   }
-  const edge = (side, column) => grip("wider", () => {
-    const { wide } = layout[side], other = layout[side === "left" ? "right" : "left"];
+  const edge = (side, own, column) => grip("wider", () => {
+    const { wide } = own, part = squeeze(layout);
+    const others = SIDES.flatMap((one) => layout[one]).filter((c) => c !== own && seen(c).length).reduce((sum, c) => sum + c.wide + 10, 0);
     return (dx) => {
-      const most = Math.max(240, innerWidth - 40 - (other.groups.length ? other.wide : 0));
-      layout[side].wide = Math.min(most, Math.max(240, wide + (side === "left" ? dx : -dx)));
-      column.style.width = `${layout[side].wide}px`;
+      const most = Math.max(240, innerWidth - 34 - others);
+      own.wide = Math.min(most, Math.max(240, wide + (side === "left" ? dx : -dx) / part));
+      column.style.width = `${own.wide * squeeze(layout)}px`;
     };
   });
   const divider = (above, below) => {
@@ -354,7 +438,7 @@ export function tabs({ free, back, moved, turned, plays }) {
 
   /** What is only open while the world is worked on with it isn't opened again by all of them. */
   function rested() {
-    for (const { groups } of Object.values(now())) for (const group of groups) {
+    for (const group of groups_of(now())) {
       const panel = all.get(group.now);
       if (panel?.mouse === "free" && !panel.shown) group.now = null;
     }
@@ -425,6 +509,8 @@ export function tabs({ free, back, moved, turned, plays }) {
     get points() { return playing && [...all.values()].some((p) => p.on && p.mouse === "free"); },
     /** Whose tab opens and closes with this action. */
     of_key(key) { return [...all.values()].find((p) => p.node !== undefined && p.action === key)?.id; },
+    /** Whose tab opens and closes with this function key. */
+    of_number(f) { return [...all.values()].find((p) => p.f === f)?.id; },
     is_on, show, turn, play, use,
     /** An element of the page as a panel. `changed(open)` hears when it can be seen or no longer.
         `side` is where it is until someone drags it, and `next` the panel that it is before. */
@@ -432,6 +518,7 @@ export function tabs({ free, back, moved, turned, plays }) {
       if (all.has(panel.id)) return;
       all.set(panel.id, panel);
       place(layout, panel.id, panel.side ?? "right", panel.next);
+      numbered([...all.values()]);
       if (shown) draw();
     },
     remove(id) {
@@ -448,7 +535,7 @@ export function tabs({ free, back, moved, turned, plays }) {
     app(panels) {
       let changed = false;
       const ids = new Set(), opened = [], closed = [];
-      for (const { node, title, shown: is, key: action, letter: key, leaves, mouse, side, high } of panels) {
+      for (const { node, title, shown: is, key: action, letter: key, leaves, mouse, side, high, number } of panels) {
         let id = `app:${title}`;
         while (ids.has(id)) id += "'";
         ids.add(id);
@@ -462,12 +549,13 @@ export function tabs({ free, back, moved, turned, plays }) {
           } else if (is !== !!old.on) (is ? opened : closed).push(id);
           continue;
         }
-        all.set(id, { id, title, node, shown: is, on: false, action, key, leaves, mouse, high });
+        all.set(id, { id, title, node, shown: is, on: false, action, key, leaves, mouse, high, number });
         place(layout, id, side === "right" ? "right" : "left", undefined, mouse === "held");
         changed = true;
         if (is) opened.push(id);
       }
       for (const [id, panel] of all) if (panel.node !== undefined && !ids.has(id)) { all.delete(id); changed = true; }
+      if (changed) numbered([...all.values()]);
       if (!all.size) show(false);
       if (changed && shown) draw();
       // What opens comes first, so that the mouse stays free when it is one instead of another.

@@ -610,6 +610,12 @@ addEventListener("keydown", (e) => {
     e.preventDefault();
     e.stopPropagation();
     panels.show(false);
+  } else if (/^F\d+$/.test(e.key) && panels.of_number(+e.key.slice(1)) && !["F1", "F2", "F3"].includes(e.key)) {
+    // Wherever one writes, the function key of a tab opens and closes it, where that has its place.
+    e.preventDefault();
+    e.stopPropagation();
+    const id = panels.of_number(+e.key.slice(1));
+    if (!e.repeat) panels.turn(id, !panels.is_on(id));
   } else if (!e.repeat && (e.target === $("picture") || e.target === document.body)) {
     // The key of a panel moves its tab, without waiting for what the app says.
     const action = actions.find((a) => a.keys.includes(e.code)), id = action && panels.of_key(action.name);

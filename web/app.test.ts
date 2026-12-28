@@ -121,6 +121,41 @@ try {
     [true, true, false, true, "Plans", "free, plays false, 3 false, plays true, back"],
     [true, false, false, true, "Plans", "free, plays false"],
   ], "panels beside the game leave it the mouse");
+  await bare.reload();
+  // A tab is dragged beside a panel, into the middle of one, and to a side of the screen.
+  await bare.setViewportSize({ width: 1400, height: 800 });
+  await bare.evaluate(async () => {
+    localStorage.clear();
+    const { tabs } = await import(location.href);
+    const all = tabs({ free: () => false, back() {}, moved() {}, turned() {} });
+    for (const [id, side] of [["Map", "left"], ["Bag", "left"], ["Chat", "right"]]) all.add({ id, title: id, side, element: document.createElement("p") });
+    all.show(true);
+  });
+  const columns = () => bare.evaluate(() => [...document.querySelectorAll("#tabs .column")].map((c) => [...c.querySelectorAll(".group")].map((g) => [...g.querySelectorAll("[role=tab]")].map((t) => (t as HTMLElement).dataset.id).join(" ")).join(" / ")).join(" | "));
+  const drag = async (id: string, to: (box: { x: number; y: number; width: number; height: number }) => [number, number], over: string) => {
+    const at = (await bare.locator(`#tabs [data-id=${id}]`).boundingBox())!, box = (await bare.locator(over).last().boundingBox())!;
+    await bare.mouse.move(at.x + 9, at.y + 9);
+    await bare.mouse.down();
+    await bare.mouse.move(...to(box), { steps: 4 });
+    const marks = await bare.evaluate(() => [document.querySelectorAll("#tabs .goal").length, !(document.querySelector("#tabs .mark") as HTMLElement).hidden]);
+    await bare.mouse.up();
+    return [...marks, await columns(), await bare.evaluate(() => document.querySelectorAll("#tabs .goal, #tabs .ghost").length)];
+  };
+  same([
+    await columns(),
+    await drag("Bag", (b) => [b.x + b.width - 20, b.y + 300], "#tabs .left .group"),
+    await drag("Chat", (b) => [b.x + b.width / 2, b.y + 380], "#tabs .left .group"),
+    await drag("Map", () => [1370, 400], "#tabs"),
+    await drag("Bag", (b) => [b.x + b.width / 2, b.y + b.height - 20], "#tabs .right .group"),
+    await drag("Chat", () => [4, 400], "#tabs"),
+  ], [
+    "Map Bag | Chat",
+    [4, true, "Map | Bag | Chat", 0],
+    [4, true, "Map | Bag Chat", 0],
+    [3, true, "Bag Chat | Map", 0],
+    [4, true, "Chat | Map / Bag", 0],
+    [4, true, "Chat | Map / Bag", 0],
+  ], "tabs are dragged to all sides of others");
   await bare.close();
 
   const kits = JSON.stringify([folder("kit")]);

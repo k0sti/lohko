@@ -181,6 +181,8 @@ pub struct Panel {
     pub side: Option<String>,
     /// How many points it is high at most.
     pub high: Option<f64>,
+    /// The function key of its tab, 6 for F6.
+    pub number: Option<f64>,
 }
 
 /// Those of the app, and after them the ones that every app has.
@@ -867,6 +869,7 @@ impl Screen {
                 .and_then(Value::text)
                 .map(Into::into),
             high: tree.get(id, "panel.high").and_then(Value::number),
+            number: tree.get(id, "panel.number").and_then(Value::number),
             leaves: tree.get(id, "panel.leaves") == Some(&Value::Flag(true)),
         });
         all.collect()

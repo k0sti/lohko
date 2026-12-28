@@ -83,6 +83,7 @@ bind."text.text" = "robot.note"
 | `panel.mouse` | `held` or `free` for one that is beside the game: people go on playing when it opens. With `free` the mouse is for the world, as when they build with it. |
 | `panel.side` | `left` or `right`, where its tab is at first |
 | `panel.high` | How many points it is high at most, in a tab |
+| `panel.number` | The function key of its tab, 6 to 10 for F6 to F10. Without one, the tab gets the first that is free |
 | `panel.head` | true for what a tab says too, as a title and a button to close: left out in a tab |
 
 ## What scripts can call

@@ -110,7 +110,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.list.append(parts.mine, parts.does, parts.rows, parts.hint);
     parts.bar.append(parts.call, parts.video, parts.voice, parts.toggle, parts.others, parts.all);
     live.append(parts.bar);
-    people_tab = { id: "people", title: "People", key: "F1", next: "speed", element: parts.list, changed(on) { listed = on; draw(); }, focus: () => parts.does.querySelector("button").focus() };
+    people_tab = { id: "people", title: "People", number: 1, next: "speed", element: parts.list, changed(on) { listed = on; draw(); }, focus: () => parts.does.querySelector("button").focus() };
     parts.lines.setAttribute("role", "log");
     parts.field.ariaLabel = "Message";
     parts.language.ariaLabel = "What language you speak";
@@ -148,7 +148,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     brief = key;
     tabs.turn("chat", yes, yes);
   }
-  const chat_tab = { id: "chat", title: "Chat", key: "F2", next: "speed", changed: opened, focus: () => parts.field.focus() };
+  const chat_tab = { id: "chat", title: "Chat", number: 2, next: "speed", changed: opened, focus: () => parts.field.focus() };
   /** Closed, the last lines are at the corner of the game. */
   function opened(on) {
     open = on;
