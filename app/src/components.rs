@@ -1,7 +1,7 @@
 //! The properties that the engine knows. A component is a group of them: `node.place` is one of
 //! `node`. All other properties belong to the app.
 
-use lohko_terrain::{landscape::START, terrain::WORLD_METRES};
+use lohko_terrain::{city, landscape::START, terrain::WORLD_METRES};
 
 use crate::{land, package::colour_of, paths::points, value::Value};
 
@@ -30,6 +30,7 @@ pub(crate) enum Holds {
     Land,
     /// Regions of it.
     Clearings,
+    Towns,
     /// From the first to the second.
     Number(f64, f64),
 }
@@ -161,10 +162,15 @@ static KNOWN: &[Property] = &[
     property("terrain.at", Holds::Land, || {
         Some(Value::List(START.map(Value::Float).to_vec()))
     }),
-    // Where no trees are, nor their crowns, in metres from the node.
+    // Where no trees are, nor their crowns, nor buildings, in metres from the node.
     Property {
         who: Who::Files,
         ..property("terrain.clearings", Holds::Clearings, || None)
+    },
+    // Cities besides those of the seed.
+    Property {
+        who: Who::Files,
+        ..property("terrain.towns", Holds::Towns, || None)
     },
     land("terrain.overhangs", [0.0, 4.0], || Some(Value::Float(0.0))),
     land("terrain.size", [0.1, 4.0], || Some(Value::Float(0.25))),
@@ -589,6 +595,14 @@ impl Property {
                 land::clearings(value).is_some(),
                 "a list of regions, each [x, z, radius] or [x, z, half its width, half its depth]"
                     .into(),
+            ),
+            Holds::Towns => (
+                land::towns(value).is_some(),
+                format!(
+                    "a list of cities, each [x, z, radius, height of its streets, seed] in whole numbers, with a radius from {} to {}",
+                    city::SMALLEST,
+                    city::LARGEST
+                ),
             ),
             Holds::Size => (
                 sizes(value).is_some(),

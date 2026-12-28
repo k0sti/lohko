@@ -465,7 +465,10 @@ land allows it; *Cities, %* (`terrain.cities` in an app) sets how many. `terrain
 invents each from the seed. Streets lead to a square with a clock tower, with towers around it,
 then houses in rows around yards, with shops below, and at the edge houses with gardens. Parks
 lie between them. Buildings are cells of the ground like trees, so one can dig into them, stand on
-their roofs and see them from far away. They are solid, without rooms. A world with overhangs has no cities.
+their roofs and see them from far away. Houses have rooms: one walks in by the open door, and up the
+stairs at the back to each floor. That is only in cells of up to a quarter of a metre, and towers are solid. An app can
+put cities at places of its own with `terrain.towns`, and nothing is built in a region of
+`terrain.clearings`. A world with overhangs has no cities.
 
 `terrain/src/plants.rs` places 15 kinds of trees, bushes, grass and flowers, and rocks.
 Each kind is grown from a form (see below), in three individuals. Any form can stand for any kind: *Plants grown from* in the panel

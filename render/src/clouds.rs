@@ -751,7 +751,7 @@ void main() {
     n = vec3(c * n.x + s * n.z, n.y, c * n.z - s * n.x);
     if (bolt > 0.5) world = place.xyz + (cell - vec3(128.0, BOLT, 128.0)) * place.w;
     gl_Position = view_projection * vec4(world, 1.0);
-    gl_Position.z = (log2(max(1e-6, 1.0 + gl_Position.w)) * log_depth - 1.0) * gl_Position.w;
+    gl_Position.z = (log2(1.0 + max(gl_Position.w, 0.0)) * log_depth - 1.0) * gl_Position.w;
     vec3 off = world - viewer, way = normalize(off);
     v_way = off;
     v_normal = n;

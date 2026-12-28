@@ -25,7 +25,7 @@ const VOLCANO_RADIUS: f64 = 13_000.0;
 /// The world is scaled around this place, where the demo starts.
 pub const START: [f64; 2] = [2_055_000.0, 2_300_000.0];
 
-/// A region where no tree stands, and into which none reaches. In metres from the corner of the world.
+/// A region where no tree or building stands, and into which none reaches. In metres from the corner of the world.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clearing {
     pub middle: [f64; 2],
@@ -44,6 +44,15 @@ impl Clearing {
         let [x, z] = [0, 1].map(|a| (off[a] - self.half[a]).max(0.0));
         x.hypot(z) < reach
     }
+
+    /// Does a box come into it, with this middle and half of its width and depth?
+    pub fn meets_box(&self, middle: [f64; 2], half: [f64; 2]) -> bool {
+        let off = [0, 1].map(|a| ((middle[a] - self.middle[a]).abs() - half[a]).max(0.0));
+        if self.round {
+            return off[0].hypot(off[1]) < self.half[0];
+        }
+        off[0] < self.half[0] && off[1] < self.half[1]
+    }
 }
 
 pub struct Terrain {
@@ -58,6 +67,8 @@ pub struct Terrain {
     /// Those that were looked for, by their square.
     cities: RwLock<HashMap<[i32; 2], Option<City>>>,
     pub clearings: Vec<Clearing>,
+    /// Cities that someone has put there, where the seed has none.
+    pub towns: Vec<City>,
 }
 
 /// Settings where biomes meet.
@@ -414,6 +425,7 @@ impl Terrain {
             inlay: None,
             cities: RwLock::default(),
             clearings: Vec::new(),
+            towns: Vec::new(),
         }
     }
 
@@ -485,8 +497,12 @@ impl Terrain {
         if self.params.is_deep() {
             return None;
         }
+        let there = |c: &City| c.share(x, z) > 0.0;
+        if let Some(town) = self.towns.iter().find(|c| there(c)) {
+            return Some(*town);
+        }
         let square = [x, z].map(|v| (v / f64::from(city::SPACING)).floor() as i32);
-        self.city_of(square).filter(|c| c.share(x, z) > 0.0)
+        self.city_of(square).filter(there)
     }
 
     /// Those that reach into a square, from its low corner to its high one, in metres. None if it
@@ -502,7 +518,7 @@ impl Terrain {
         });
         let squares = xs.flat_map(|x| zs.clone().map(move |z| [x, z]));
         let reaches = |c: &City| {
-            let radius = f64::from(c.radius) + city::SLOPE;
+            let radius = f64::from(c.radius + c.slope);
             (0..2).all(|a| {
                 let middle = f64::from(c.middle[a]);
                 middle + radius > low[a] && middle - radius < high[a]
@@ -510,6 +526,7 @@ impl Terrain {
         };
         squares
             .filter_map(|s| self.city_of(s))
+            .chain(self.towns.iter().copied())
             .filter(reaches)
             .collect()
     }
@@ -522,7 +539,14 @@ impl Terrain {
         }
         let known = || self.cities.read().ok()?.get(&square).copied();
         known().unwrap_or_else(|| {
-            let found = self.settle(square);
+            // There is no room for it beside a town.
+            let apart = |c: &City| {
+                self.towns.iter().all(|t| {
+                    let [x, z] = [0, 1].map(|a| f64::from(c.middle[a] - t.middle[a]));
+                    x.hypot(z) > f64::from(c.radius + c.slope + t.radius + t.slope)
+                })
+            };
+            let found = self.settle(square).filter(apart);
             if let Ok(mut cities) = self.cities.write() {
                 cities.insert(square, found);
             }
@@ -535,7 +559,7 @@ impl Terrain {
         const TRIES: i32 = 12;
         /// Metres that the ground may be off the level of the city.
         const ROUGH: f64 = 45.0;
-        let edge = city::LARGEST + city::SLOPE as i32 + 30;
+        let edge = city::LARGEST + city::SLOPE + 30;
         (0..TRIES).find_map(|n| {
             let part = |what: u32| {
                 let seed = self.seed.wrapping_add(401 + what);
@@ -572,6 +596,7 @@ impl Terrain {
                 middle,
                 level: (mean as i32).max(4),
                 radius,
+                slope: city::SLOPE,
                 seed: part(3),
             })
         })
@@ -589,7 +614,8 @@ impl Terrain {
             let [dx, dz] = [0, 1].map(|a| f64::from(c.middle[a]) - place[a]);
             dx * dx + dz * dz
         };
-        let mut best: Option<City> = None;
+        let nearest = |a: &&City, b: &&City| far(a).total_cmp(&far(b));
+        let mut best = self.towns.iter().min_by(nearest).copied();
         for ring in 0..64 {
             // One in the next ring can be nearer than one in the corner of this.
             let sure = f64::from(ring - 1) * spacing;

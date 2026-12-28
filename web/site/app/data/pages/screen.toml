@@ -42,7 +42,7 @@ bind."text.text" = "robot.note"
 | `outline.colour, outline.width, outline.round` | Its colour, how wide the lines are in points, 1.5 if left out, and the radius of its corners as a share of the smallest side, 0.1 if left out |
 | `camera.corners` | How much darker corners and narrow places are, 0 to 1. 0 if left out. |
 | `camera.of, camera.part` | Whose it is. If left out, the `input.person` above it. And its part of the screen: left, top, width, height, each 0 to 1. If left out, people at one screen share it evenly. |
-| `camera.without` | The name of a node that this camera doesn't show, such as the body that it looks out of. It is looked for from the camera up. Others see it, and its shadow stays. |
+| `camera.without` | The name of a node that this camera doesn't show, such as the body that it looks out of. It is looked for from the camera up; beyond its person, only right under the nodes on the way. Others see it, and its shadow stays. |
 | `camera.clear` | So that one sees the person whose node it is below, among trees and in buildings: how many metres around the way to them are open. What is there isn't drawn, but for ground and what is lower than a table. It still throws its shadow and is in the way. |
 | `camera.roof, camera.around` | From so many metres over their feet on nothing is drawn, as one looks into a doll's house, within so many metres around them, 20 if left out |
 | `light.form` | sun: shines on everything, the way that its node looks. moon: the same, and in a sky with air it shines at night. lamp: lights what is near, on all sides. cone: the same, but only the way that its node looks. |

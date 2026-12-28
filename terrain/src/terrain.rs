@@ -332,7 +332,9 @@ impl Column {
         for city in terrain.cities(low, high) {
             // Finer chunks may show what these don't.
             self.canopy = self.canopy.max(city::highest(&city));
-            if let Some(quarter) = Quarter::new(builder, &city, self.origin, self.step) {
+            if let Some(quarter) =
+                Quarter::new(builder, &city, &terrain.clearings, self.origin, self.step)
+            {
                 self.built = Some(quarter);
             }
             // Those of large cells would only be lumps.

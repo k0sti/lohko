@@ -345,11 +345,14 @@ impl Walls {
             eyes.any(|(eye, far)| eye.distance(middle) < far + reach)
         };
         near.retain(|chunk, _| is_near(chunk));
+        let mut n = 0;
         for chunk in chunks.keys().filter(|c| is_near(c)) {
             if near.contains_key(chunk) {
                 continue;
             }
-            if eyes.is_some_and(|e| lohko_terrain::now_ms() > e.until) {
+            // One at least, or those of a node would never come when others take all the time.
+            n += 1;
+            if n > 1 && eyes.is_some_and(|e| lohko_terrain::now_ms() > e.until) {
                 late = true;
                 break;
             }

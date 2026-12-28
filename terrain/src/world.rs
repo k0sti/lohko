@@ -13,7 +13,7 @@ use lohko_render::{
 
 use crate::{
     changes::Changes,
-    city::Builder,
+    city::{Builder, City},
     inlay::Inlay,
     landscape::{Clearing, Terrain},
     materials::{BOULDER, GLASS, IRON, LEAVES, MASONRY, ROOFING, WOOD},
@@ -155,9 +155,15 @@ impl Land {
         }
     }
 
-    /// The same with regions where no trees are.
+    /// The same with regions where no trees or buildings are.
     pub fn cleared(mut self, clearings: Vec<Clearing>) -> Self {
         self.terrain.clearings = clearings;
+        self
+    }
+
+    /// The same with cities at places of one's own.
+    pub fn settled(mut self, towns: Vec<City>) -> Self {
+        self.terrain.towns = towns;
         self
     }
 

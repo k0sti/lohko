@@ -11,7 +11,7 @@ use std::{collections::HashMap, rc::Rc};
 use lohko_render::chunk::MARGIN;
 
 use crate::{
-    landscape::hash,
+    landscape::{Clearing, hash},
     materials::{GLASS, IRON, LEAVES, MASONRY, ROOFING},
     plants::cells::Wood,
     terrain::{CHUNK_CELLS, METRE, SEA},
@@ -19,10 +19,12 @@ use crate::{
 
 /// At most one city per square of this size, in metres.
 pub const SPACING: i32 = 8192;
-/// The ground beside a city goes over to its level within so many metres.
-pub const SLOPE: f64 = 220.0;
+/// So many metres it takes beside the cities that the seed has.
+pub const SLOPE: i32 = 220;
 /// No radius is larger.
 pub const LARGEST: i32 = 950;
+/// A smaller one has no room for blocks around its square.
+pub const SMALLEST: i32 = 200;
 /// Metres between the middles of streets, along x and z.
 const PITCH: [i32; 2] = [88, 72];
 /// They are off by at most so much.
@@ -47,6 +49,15 @@ const FLOOR: i32 = 3 * METRE;
 const SHOP: i32 = 4 * METRE;
 const BAY: i32 = 3 * METRE;
 
+/// Cells up to this size show the rooms of houses, in finest cells.
+const ROOMS_SEEN: i32 = 2;
+/// The outer walls of a house with rooms.
+const THICK: i32 = 4;
+/// Where stairs begin along the back wall, and how far they reach from it.
+const STAIRS: [i32; 2] = [8, 14];
+/// Over the stairs so much of the floor above is open, along them.
+const HEAD: i32 = 18;
+
 /// Where a city is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct City {
@@ -56,6 +67,8 @@ pub struct City {
     pub level: i32,
     /// In metres.
     pub radius: i32,
+    /// The ground beside it goes over to its level within so many metres.
+    pub slope: i32,
     pub seed: u32,
 }
 
@@ -95,10 +108,11 @@ impl City {
         let [dx, dz] = [x - f64::from(self.middle[0]), z - f64::from(self.middle[1])];
         let far = dx * dx + dz * dz;
         let radius = f64::from(self.radius);
-        if far >= (radius + SLOPE) * (radius + SLOPE) {
+        let end = radius + f64::from(self.slope);
+        if far >= end * end {
             return 0.0;
         }
-        1.0 - crate::landscape::ramp(far.sqrt(), radius, radius + SLOPE)
+        1.0 - crate::landscape::ramp(far.sqrt(), radius, end)
     }
 
     /// The middle of a street, in metres from the middle of the city.
@@ -270,13 +284,15 @@ impl City {
     }
 
     /// All that stands on a block and the pavements around it.
-    fn build(&self, at: [i32; 2]) -> Vec<Part> {
+    fn build(&self, at: [i32; 2], clearings: &[Clearing]) -> Vec<Part> {
         let Some(kind) = self.kind(at) else {
             return Vec::new();
         };
         let mut site = Site {
             random: Random(self.hash(at[0], at[1], 3) | 1),
             parts: Vec::new(),
+            middle: self.middle.map(f64::from),
+            clearings,
         };
         let rect = self.rect(at);
         match kind {
@@ -367,6 +383,7 @@ const GRAVEL: Color = [116, 114, 112];
 const WHITE: Color = [226, 222, 212];
 const DARK: Color = [54, 58, 62];
 const HEDGE: Color = [70, 116, 58];
+const BOARDS: Color = [158, 118, 82];
 
 /// How a wall looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,6 +407,8 @@ struct Wall {
     door: Option<(usize, Color)>,
     /// With a flat roof behind a low wall.
     flat: bool,
+    /// One can go in: see [`Part::room`].
+    rooms: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -459,11 +478,56 @@ impl Part {
         (side, ends[side], p[along] - self.low[along])
     }
 
+    /// What is behind the face of a house with rooms: floors, stairs and a wall between two rooms.
+    /// The stairs go up along the back, each flight over the one below.
+    fn room(&self, wall: &Wall, p: [i32; 3]) -> Option<Seen> {
+        let door = wall.door.map_or(2, |d| d.0);
+        let (depth, along) = if door < 2 { (0, 2) } else { (2, 0) };
+        // From the wall at the back, and along it.
+        let back = if door.is_multiple_of(2) {
+            self.high[depth] - 1 - p[depth]
+        } else {
+            p[depth] - self.low[depth]
+        };
+        let at = p[along] - self.low[along];
+        let up = p[1] - self.low[1];
+        let base = if wall.shop.is_some() { SHOP } else { 0 };
+        // The height of this storey and of the one below, and how far over its floor this is.
+        let (tall, below, over) = match up - base {
+            v if v < 0 => (SHOP, 0, up),
+            v if v < FLOOR => (FLOOR, base, v),
+            v => (FLOOR, FLOOR, v % FLOOR),
+        };
+        let last = up - over + tall + FLOOR > self.high[1] - self.low[1];
+        let run = at - STAIRS[0];
+        let on_stairs = (THICK..STAIRS[1]).contains(&back) && run >= 0;
+        if on_stairs && !last && run < tall {
+            let tread = run / 2 * 2 + 2;
+            if (tread - 6..tread).contains(&over) {
+                return Some((MASONRY, BOARDS));
+            }
+        }
+        if over < 2 && up >= base {
+            // Whoever comes up needs room for the head.
+            let hole = on_stairs && (below - HEAD..below).contains(&run);
+            return (!hole).then_some((MASONRY, BOARDS));
+        }
+        // Beside the door, with a way through.
+        let long = self.high[along] - self.low[along];
+        let bays = long / BAY;
+        let between = (long - bays * BAY) / 2 + bays / 2 * BAY;
+        let way = (STAIRS[1] + 2..STAIRS[1] + 14).contains(&back) && over < 19;
+        let is_wall = (between..between + 2).contains(&at) && back >= STAIRS[1] + 2 && !way;
+        is_wall.then_some((MASONRY, WHITE))
+    }
+
     fn wall(&self, wall: &Wall, p: [i32; 3], step: i32) -> Option<Seen> {
         let (up, high) = (p[1] - self.low[1], self.high[1] - self.low[1]);
         let (side, deep, along) = self.side(p);
+        // From afar nobody sees that a house has rooms.
+        let rooms = wall.rooms && step <= ROOMS_SEEN;
         // All of a large cell looks as the face of the wall does.
-        let thick = step.max(3);
+        let thick = if rooms { THICK } else { step.max(3) };
         if wall.flat && up >= high - 7 {
             if deep >= thick {
                 return (up < high - 6).then_some((ROOFING, GRAVEL));
@@ -472,7 +536,7 @@ impl Part {
         }
         let solid = Some((MASONRY, wall.color));
         if deep >= thick {
-            return solid;
+            return if rooms { self.room(wall, p) } else { solid };
         }
         let axis = if side < 2 { 2 } else { 0 };
         let long = self.high[axis] - self.low[axis];
@@ -486,8 +550,10 @@ impl Part {
         };
         let inside = (0..bays).contains(&bay);
         // What is not in the wall's face, if cells are small enough to show it.
-        let set_back =
-            |color: Color, material: u16| (deep > 0 || step > 2).then_some((material, color));
+        // Doors and windows of houses with rooms are open.
+        let set_back = |color: Color, material: u16| {
+            (!rooms && (deep > 0 || step > 2)).then_some((material, color))
+        };
         if let Some((of, color)) = wall.door
             && of == side
             && bay == bays / 2
@@ -545,9 +611,11 @@ impl Part {
 }
 
 /// A block that is being built on. Places are in metres, and heights in finest cells.
-struct Site {
+struct Site<'a> {
     random: Random,
     parts: Vec<Part>,
+    middle: [f64; 2],
+    clearings: &'a [Clearing],
 }
 
 fn wide([[x0, x1], [z0, z1]]: Rect) -> [i32; 2] {
@@ -558,7 +626,19 @@ fn inset(rect: Rect, by: i32) -> Rect {
     rect.map(|[from, to]| [from + by, to - by])
 }
 
-impl Site {
+impl Site<'_> {
+    /// Is all of a lot free to build on? It is not where a clearing is.
+    fn is_free(&self, rect: Rect) -> bool {
+        let [x, z] = [0, 1].map(|a| {
+            let [from, to] = rect[a].map(f64::from);
+            (self.middle[a] + (from + to) / 2.0, (to - from) / 2.0)
+        });
+        !self
+            .clearings
+            .iter()
+            .any(|c| c.meets_box([x.0, z.0], [x.1, z.1]))
+    }
+
     fn put(&mut self, rect: Rect, [from, to]: [i32; 2], look: Look) {
         let [[x0, x1], [z0, z1]] = rect.map(|side| side.map(|v| v * METRE));
         self.put_fine([[x0, x1], [z0, z1]], [from, to], look);
@@ -584,6 +664,7 @@ impl Site {
             shop: None,
             door: Some((3, DOORS[0])),
             flat: false,
+            rooms: false,
         };
         let m = METRE;
         self.put(around(7), [0, m / 2], Look::Plain(MASONRY, STONES[1]));
@@ -659,6 +740,9 @@ impl Site {
 
     /// Floors of a foot that fills the lot, and up to three pieces on it, each narrower.
     fn tower(&mut self, lot: Rect, most: i32) {
+        if !self.is_free(lot) {
+            return;
+        }
         let r = &mut self.random;
         let floors = r.within((most / 2).max(5), most.max(6));
         let style = r.one(&[Style::Curtain, Style::Curtain, Style::Piers]);
@@ -673,6 +757,7 @@ impl Site {
             shop: None,
             door: None,
             flat: true,
+            rooms: false,
         };
         let foot = r.within(1, 3) * FLOOR + SHOP;
         let sign = r.one(&SIGNS);
@@ -738,6 +823,9 @@ impl Site {
     }
 
     fn row_house(&mut self, rect: Rect, side: usize) {
+        if !self.is_free(rect) {
+            return;
+        }
         let r = &mut self.random;
         let color = if r.below(3) == 0 {
             r.one(&BRICKS)
@@ -753,6 +841,7 @@ impl Site {
             shop,
             door: Some((side, r.one(&DOORS))),
             flat,
+            rooms: true,
         };
         let base = if shop.is_some() { SHOP } else { 0 };
         let top = base + r.within(3, 6) * FLOOR;
@@ -801,6 +890,9 @@ impl Site {
     }
 
     fn house(&mut self, lot: Rect, side: usize) {
+        if !self.is_free(lot) {
+            return;
+        }
         let r = &mut self.random;
         let [long, deep] = [r.within(9, 12), r.within(8, 10)];
         let [x0, x1] = lot[0];
@@ -819,6 +911,7 @@ impl Site {
             shop: None,
             door: Some((side, r.one(&DOORS))),
             flat: false,
+            rooms: true,
         };
         let top = r.within(1, 2) * FLOOR;
         let roof = r.one(&ROOFS);
@@ -859,9 +952,11 @@ impl Site {
         for axis in 0..2 {
             for across in [rect[1 - axis][0] - 1, rect[1 - axis][1] + 1] {
                 for along in (rect[axis][0] + 10..rect[axis][1] - 4).step_by(22) {
-                    let mut place = [along * METRE; 2];
-                    place[1 - axis] = across * METRE;
-                    self.lamp(place);
+                    let mut place = [along; 2];
+                    place[1 - axis] = across;
+                    if self.is_free(place.map(|v| [v, v + 1])) {
+                        self.lamp(place.map(|v| v * METRE));
+                    }
                 }
             }
         }
@@ -885,12 +980,13 @@ pub struct Builder {
 const KEPT: usize = 4096;
 
 impl Builder {
-    fn block(&mut self, city: &City, at: [i32; 2]) -> Rc<Vec<Part>> {
+    fn block(&mut self, city: &City, at: [i32; 2], clearings: &[Clearing]) -> Rc<Vec<Part>> {
         if self.blocks.len() >= KEPT {
             self.blocks.clear();
         }
         let made = self.blocks.entry((*city, at));
-        made.or_insert_with(|| Rc::new(city.build(at))).clone()
+        made.or_insert_with(|| Rc::new(city.build(at, clearings)))
+            .clone()
     }
 }
 
@@ -911,7 +1007,13 @@ const ROW: i32 = CHUNK_CELLS as i32 + 2 * MARGIN;
 impl Quarter {
     /// Under a square with this corner, in finest cells, as cells that are `step` wide show
     /// it. None if there is nothing.
-    pub fn new(builder: &mut Builder, city: &City, corner: [i32; 2], step: i32) -> Option<Self> {
+    pub fn new(
+        builder: &mut Builder,
+        city: &City,
+        clearings: &[Clearing],
+        corner: [i32; 2],
+        step: i32,
+    ) -> Option<Self> {
         if step >= LOST {
             return None;
         }
@@ -934,7 +1036,7 @@ impl Quarter {
         let mut parts = Vec::new();
         for z in blocks[1].clone() {
             for x in blocks[0].clone() {
-                let block = builder.block(city, [x, z]);
+                let block = builder.block(city, [x, z], clearings);
                 let near =
                     |p: &&Part| (0..2).all(|a| p.low[2 * a] < high[a] && p.high[2 * a] > low[a]);
                 parts.extend(block.iter().filter(near).copied());
@@ -1089,7 +1191,10 @@ impl Part {
         // Deep inside, all is alike, and nobody sees it.
         let buried =
             (0..3).all(|a| from[a] - self.low[a] >= 8 && self.high[a] - from[a] - step >= 8);
-        if buried && let Look::Wall(wall) = self.look {
+        if buried
+            && let Look::Wall(wall) = self.look
+            && !(wall.rooms && step <= ROOMS_SEEN)
+        {
             return Some((255, (MASONRY, wall.color)));
         }
 
@@ -1161,6 +1266,7 @@ mod tests {
         middle: [2_000_000, 2_100_000],
         level: 20,
         radius: LARGEST,
+        slope: SLOPE,
         seed: 7,
     };
 
@@ -1192,7 +1298,7 @@ mod tests {
     fn what_is_built_stands_on_its_block_and_off_the_roads() {
         for block in blocks() {
             let rect = CITY.rect(block).map(|s| s.map(|v| v * METRE));
-            for part in CITY.build(block) {
+            for part in CITY.build(block, &[]) {
                 assert!((0..3).all(|a| part.low[a] < part.high[a]), "{part:?}");
                 assert!(part.low[1] >= 0 && part.high[1] <= TALLEST, "{part:?}");
                 // Lamps and eaves reach over the pavement.
@@ -1216,6 +1322,8 @@ mod tests {
     fn lots_are_as_wide_as_asked_and_fill_the_side() {
         for seed in 0..500 {
             let mut site = Site {
+                middle: [0.0; 2],
+                clearings: &[],
                 random: Random(seed),
                 parts: Vec::new(),
             };
