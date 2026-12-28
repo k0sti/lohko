@@ -218,6 +218,9 @@ flat out float v_own; // is it a figure, or does someone wear or hold it?
 #ifdef CLEAR
 flat out float v_mark; // how clear it is, less than 0 for water
 #endif
+#ifdef SEAS
+flat out float v_deep; // how deep the water is in metres, or less than 0 if one sees nothing in it
+#endif
 // Patches and meshes share edges.
 invariant gl_Position;
 const vec3 GREY = vec3(0.299, 0.587, 0.114);
@@ -264,6 +267,16 @@ void main() {
 #endif
 #if defined(PATCHES) && defined(CLEAR)
     v_mark = -1.0;
+#endif
+#ifdef SEAS
+    // Water that one sees through has no blue: how deep and how warm it is are there instead.
+    v_deep = -1.0;
+    if (color.b == 0.0) {
+        v_deep = color.r * 255.0 / 8.0;
+        v_deep *= v_deep;
+        vec3 shallow = vec3(0.247, 0.55 + 0.1 * color.g, 0.769);
+        base = mix(shallow, vec3(0.12, 0.30, 0.50), smoothstep(2.0, 50.0, v_deep));
+    }
 #endif
 #ifdef PATCHES
     v_color.a = color.a;
@@ -360,6 +373,15 @@ bool is_cut() {
     float wide = cut_to.w * mix(1.7, 0.9, clamp(along / far, 0.0, 1.0));
     return length(at - way * along) < wide * (1.0 - 0.12 * grain);
 }
+// Can one look in here through what is cut? Elsewhere insides are seen only through cracks, far away.
+bool is_opened() {
+    if (distance(v_place.xz, cut_to.xz) < cut_roof.y * 1.05) return true;
+    if (cut_to.w <= 0.0) return false;
+    vec3 way = cut_to.xyz - cut_from.xyz, at = v_place - cut_from.xyz;
+    float along = clamp(dot(at, way) / dot(way, way), 0.0, 1.0);
+    // What is cut is seldom much larger than a tree.
+    return length(at - way * along) < cut_to.w * 1.7 + 5.0;
+}
 // What comes here from the lamps.
 vec3 near_light() {
     vec3 sum = vec3(0.0);
@@ -421,6 +443,11 @@ in vec3 v_base;
 #endif
 #ifdef CLEAR
 flat in float v_mark;
+#ifdef SEAS
+flat in float v_deep;
+// How much of each colour a metre of water takes away.
+const vec3 TAKES = vec3(0.50, 0.22, 0.17);
+#endif
 uniform vec4 waves; // where places count from, and the seconds
 uniform bool adds; // what it shines back, or else what it leaves of what is behind
 // How the surface of water leans at a place. All of it is the same again after 64 metres.
@@ -455,13 +482,21 @@ void main() {
         crest = clamp(dot(lean, vec2(0.8, 0.6)) * 1.6, -0.35, 0.5);
         n = normalize(vec3(-lean.x, 1.0, -lean.y)) * sign(n.y);
     }
+    bool under = way.y > 0.0; // of the surface, for the sea
     if (dot(n, way) > 0.0) n = reflect(n, way);
     float faces = clamp(-dot(n, way), 0.0, 1.0);
     // What looks along a surface sees what it mirrors, and not what is behind it.
     float mirrors = 0.03 + (water ? 0.75 : 0.6) * pow(1.0 - faces, 5.0);
     vec3 base = v_color.rgb;
     vec3 hue = base / max(max(base.r, max(base.g, base.b)), 0.05);
-#ifndef SEAS
+#ifdef SEAS
+    // The way through it is longer from the side. From below there is only air behind it.
+    vec3 left = v_deep < 0.0 ? vec3(0.0) : under ? vec3(0.6, 0.8, 0.85) : exp(-TAKES * v_deep / max(faces, 0.12));
+    if (!adds) {
+        fragment = vec4(left * (1.0 - mirrors) * (1.0 + crest) * (1.0 - v_haze), 1.0);
+        return;
+    }
+#else
     if (!adds) {
         // The way through it is longer from the side.
         vec3 left = clear * pow(mix(vec3(1.0), hue, 0.9), vec3(1.0 / (0.35 + 0.65 * faces)));
@@ -482,8 +517,7 @@ void main() {
     back.y = abs(back.y);
     vec3 sky = airy > 0.5 ? gradient(back) : fog.rgb;
 #ifdef SEAS
-    // One doesn't see through the sea of the land.
-    vec3 colour = base * light * (1.0 - mirrors) * (1.0 + crest) + sky * mirrors + spark * 2.2;
+    vec3 colour = base * light * (1.0 - left) * (1.0 - mirrors) * (1.0 + crest) + sky * mirrors + spark * 2.2;
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(way) : fog.rgb;
     float alpha = mix(1.0, 0.5 * dot(light, vec3(0.299, 0.587, 0.114)), tells);
     if (tells * airy > 0.5) alpha = min(alpha, 0.88);
@@ -497,6 +531,7 @@ void main() {
 void main() {
     if (is_cut()) discard;
     if (caps && !gl_FrontFacing) {
+        if (!is_opened()) discard;
         // The inside of what is cut has no light of its own.
         vec3 dim = v_color.rgb * 0.55;
 #ifdef SHADOWS
@@ -1113,8 +1148,18 @@ impl Renderer {
     /// of which are shown.
     pub fn set_still(&mut self, things: &[Loose], ends: &[usize], around: DVec3) {
         (self.still_around, self.shows_still) = (around, true);
+        self.add_still(things, ends, 0);
+    }
+
+    /// The same with another batch beside the first `batches` of those that are there, the first of
+    /// which [`Self::set_still`] gave. Groups are counted on from the last one that is left. This
+    /// costs as much as is new.
+    pub fn add_still(&mut self, things: &[Loose], ends: &[usize], batches: usize) {
         // SAFETY: the context is current.
-        unsafe { self.things.stay(&self.gl, things, ends) }
+        unsafe {
+            self.things.leave(&self.gl, batches);
+            self.things.stay(&self.gl, things, ends);
+        }
     }
 
     /// Hides a group of them, or shows it again.
@@ -1355,11 +1400,10 @@ impl Renderer {
         let balls = self.things.balls().map(|(at, r)| (at + things, r));
         let bent = (self.figures_around - base).as_vec3();
         let balls = balls.chain(self.figures.balls().map(|(at, r)| (at + bent, r)));
-        let still = self.shows_still.then(|| self.things.still());
-        let still = still.filter(|s| !s.is_empty());
+        let shows_still = self.shows_still && self.things.still().next().is_some();
         let still_around = (self.still_around - base).as_vec3();
-        let ends = still.map(|s| s.ends(matrix.row(3).truncate()));
-        let ends = ends.into_iter().flatten();
+        let still = self.things.still().filter(|_| shows_still);
+        let ends = still.flat_map(|s| s.ends(matrix.row(3).truncate()));
         let balls = balls.chain(ends.map(|(at, r)| (at + still_around, r)));
         let (at, reach) = self.loose_ball;
         let triangles = (self.loose_count > 0).then_some((at + loose, reach));
@@ -1377,7 +1421,7 @@ impl Renderer {
                 let matrix = ring.matrix;
                 self.things.draw_casts(gl, ring, things, &lit);
                 self.figures.draw(gl, matrix, None, bent, &lit);
-                if still.is_some() {
+                if shows_still {
                     self.things.draw_still(gl, matrix, None, still_around, &lit);
                 }
                 if self.loose_count > 0 {
@@ -1461,30 +1505,6 @@ impl Renderer {
                     drawn.triangles += 2 * counts[0] as usize;
                 }
             }
-            if placed
-                .iter()
-                .any(|(b, ..)| b.patches.is_some_and(|p| p.2[9] > 0))
-            {
-                self.seas_seen.set(true);
-                let seas = &self.seas;
-                seas.start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
-                gl.uniform_1_f32(seas.smoothness.as_ref(), chunks.smooth);
-                gl.uniform_3_i32(seas.shift.as_ref(), 0, 0, 0);
-                for (buffers, placement, lod, _) in &placed {
-                    let Some((array, buffer, counts)) = buffers.patches.filter(|p| p.2[9] > 0)
-                    else {
-                        continue;
-                    };
-                    place(seas, *placement, *lod);
-                    gl.bind_vertex_array(Some(array));
-                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-                    patches_from(gl, counts[..9].iter().sum());
-                    gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, counts[9]);
-                    patches_from(gl, 0);
-                    drawn.triangles += 2 * counts[9] as usize;
-                }
-                gl.use_program(Some(patches.program));
-            }
             // Aprons lie on or near the surface of the neighbour, which goes first.
             gl.enable(glow::POLYGON_OFFSET_FILL);
             gl.polygon_offset(2.0, 8.0);
@@ -1539,7 +1559,7 @@ impl Renderer {
             // SAFETY: the context is current.
             drawn.triangles += unsafe { self.figures.draw(gl, matrix, space, around, lit) };
         }
-        if self.shows_still && !self.things.still().is_empty() {
+        if self.shows_still {
             let around = (self.still_around - base).as_vec3();
             let space = Some((chunks.size, chunks.haze));
             // SAFETY: the context is current.
@@ -1558,9 +1578,17 @@ impl Renderer {
             }
             drawn.triangles += self.loose_count as usize / 3;
         }
+        let watery = placed
+            .iter()
+            .filter(|(b, ..)| b.patches.is_some_and(|(_, _, counts)| counts[9] > 0));
+        let waters: Vec<_> = watery.copied().collect();
         placed.retain(|(buffers, ..)| buffers.patches.is_some_and(|(_, _, counts)| counts[8] > 0));
         if !placed.is_empty() {
             drawn.triangles += unsafe { self.draw_seas(matrix, chunks, lit, placed) };
+        }
+        if !waters.is_empty() {
+            self.seas_seen.set(true);
+            drawn.triangles += unsafe { self.draw_water(matrix, chunks, lit, &waters) };
         }
         let things = (self.things_around - base).as_vec3();
         let still = (self.still_around - base).as_vec3();
@@ -1569,6 +1597,58 @@ impl Renderer {
         // SAFETY: the context is current.
         drawn.triangles += unsafe { self.things.draw_clear(gl, matrix, space, around, lit) };
         drawn
+    }
+
+    /// The surface of the water in these chunks, over all that is in it. Gives the number of
+    /// triangles.
+    unsafe fn draw_water(
+        &self,
+        matrix: Mat4,
+        chunks: &Chunks,
+        lit: &Lit,
+        waters: &[(&ChunkBuffers, Vec4, u8, u8)],
+    ) -> usize {
+        let (gl, seas) = (&self.gl, &self.seas);
+        let mut triangles = 0;
+        // SAFETY: counts match the uploaded buffers.
+        unsafe {
+            seas.start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
+            gl.uniform_1_f32(seas.smoothness.as_ref(), chunks.smooth);
+            gl.uniform_3_i32(seas.shift.as_ref(), 0, 0, 0);
+            // One sees it from below, too.
+            gl.disable(glow::CULL_FACE);
+            gl.enable(glow::BLEND);
+            // What is under it gets darker first, and then comes what the water shines back. Its
+            // alpha is that of the water, as for all that isn't seen through.
+            for (adds, from, to, alpha) in [
+                (0, glow::ZERO, glow::SRC_COLOR, [glow::ZERO, glow::ONE]),
+                (1, glow::ONE, glow::ONE, [glow::ONE, glow::ZERO]),
+            ] {
+                gl.uniform_1_i32(seas.adds.as_ref(), adds);
+                gl.blend_func_separate(from, to, alpha[0], alpha[1]);
+                gl.depth_mask(adds == 1);
+                for (buffers, placement, lod, _) in waters {
+                    let Some((array, buffer, counts)) = buffers.patches else {
+                        continue;
+                    };
+                    let [x, y, z, size] = placement.to_array();
+                    gl.uniform_4_f32(seas.placement.as_ref(), x, y, z, size);
+                    if chunks.tint_lod {
+                        let [r, g, b] = lod_color(*lod).map(|c| c as f32 / 255.0);
+                        gl.uniform_4_f32(seas.tint.as_ref(), r, g, b, 0.6);
+                    }
+                    gl.bind_vertex_array(Some(array));
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+                    patches_from(gl, counts[..9].iter().sum());
+                    gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, counts[9]);
+                    patches_from(gl, 0);
+                    triangles += 2 * counts[9] as usize;
+                }
+            }
+            gl.disable(glow::BLEND);
+            gl.enable(glow::CULL_FACE);
+        }
+        triangles
     }
 
     /// The see-through patches of these chunks. Gives the number of triangles.

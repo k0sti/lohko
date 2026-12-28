@@ -44,7 +44,7 @@ use crate::{
 mod kept;
 mod walls;
 
-use kept::{Kept, Rest, loose_far};
+use kept::{Kept, Rest, Wants, loose_far};
 pub(crate) use walls::TILE;
 pub(crate) use walls::Walls;
 use walls::{Far, Near, Plain, SLANTED};
@@ -1083,8 +1083,13 @@ impl Picture {
     /// the rest, to be drawn piece by piece.
     fn keep<'a>(&mut self, far: &'a [Far], apart: &BTreeSet<Id>, shift: DVec3) -> Vec<Rest<'a>> {
         let eye = self.eyes[0].at() + shift;
-        if self.kept.look(far, apart, eye) {
-            let own = self.kept.take(far, apart, eye);
+        let wants = self.kept.look(far, apart, eye);
+        let (batches, own) = match wants {
+            Wants::Nothing => (0, Vec::new()),
+            Wants::More => self.kept.take_more(far, apart),
+            Wants::All => (0, self.kept.take(far, apart, eye)),
+        };
+        if wants != Wants::Nothing {
             self.learn_far(own.iter().flat_map(|(_, plain)| plain.iter()));
             let around = self.kept.around;
             let (mut loose, mut ends) = (Vec::new(), Vec::new());
@@ -1092,7 +1097,11 @@ impl Picture {
                 loose_far(pose, plain, around - shift, &mut loose);
                 ends.push(loose.len());
             }
-            self.renderer.set_still(&loose, &ends, around);
+            if wants == Wants::All {
+                self.renderer.set_still(&loose, &ends, around);
+            } else {
+                self.renderer.add_still(&loose, &ends, batches);
+            }
         }
         let (turned, rest) = self.kept.show(far);
         for (group, shows) in turned {

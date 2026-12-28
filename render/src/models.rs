@@ -343,16 +343,40 @@ pub(crate) struct Things {
     simple: Vec<u32>,
     simple_buffer: glow::Buffer,
     simple_ranges: Vec<[(u32, u32); 3]>,
-    /// How many bytes of vertices and indices are in `models`, and how many have room there.
-    filled: [usize; 2],
-    room: [usize; 2],
+    /// How many bytes of vertices and indices are in `models` and of simpler forms in
+    /// `simple_buffer`, and how many have room there.
+    filled: [usize; 3],
+    room: [usize; 3],
     /// Around each model, and around each thing.
     models_in: Vec<Ball>,
     /// None around one of a model that isn't there.
     things_in: Vec<Option<Ball>>,
     /// Those that stay, and all of them in the order of what is seen and of what throws shadows.
+    still: Vec<Batch>,
+}
+
+/// Some of those that stay, which came together.
+struct Batch {
     still: Still,
-    still_placed: [glow::Buffer; 2],
+    placed: [glow::Buffer; 2],
+    /// The number of its first group, and how many it has.
+    first: usize,
+    count: usize,
+}
+
+/// Brings what is new at the end of `all` into the buffer that is bound, which gets room for more
+/// than there is, so that seldom all of it has to go there again.
+unsafe fn add(gl: &glow::Context, target: u32, all: &[u8], filled: &mut usize, room: &mut usize) {
+    // SAFETY: the slice outlives the calls, which copy it into a buffer with room for it.
+    unsafe {
+        if all.len() > *room || *room == 0 {
+            *room = (all.len() * 2).clamp(1 << 16, i32::MAX as usize);
+            gl.buffer_data_size(target, *room as i32, glow::DYNAMIC_DRAW);
+            *filled = 0;
+        }
+        gl.buffer_sub_data_u8_slice(target, *filled as i32, &all[*filled..]);
+        *filled = all.len();
+    }
 }
 
 /// The triangles of a model that one sees through.
@@ -449,28 +473,28 @@ impl Things {
                 clear_placed: gl.create_buffer()?,
                 models_in: Vec::new(),
                 things_in: Vec::new(),
-                still: Still::default(),
-                still_placed: [gl.create_buffer()?, gl.create_buffer()?],
+                still: Vec::new(),
                 array,
                 models: [vertices, indices],
                 ranges: Vec::new(),
-                filled: [0; 2],
-                room: [0; 2],
+                filled: [0; 3],
+                room: [0; 3],
             })
         }
     }
 
     pub unsafe fn upload(&mut self, gl: &glow::Context, library: Library) {
-        (self.filled, self.room) = ([0; 2], [0; 2]);
+        (self.filled, self.room) = ([0; 3], [0; 3]);
         self.ranges.clear();
         self.clears.clear();
         self.models_in.clear();
         self.simple.clear();
         self.simple_ranges.clear();
         self.casting.clear();
-        self.still = Still::default();
-        self.clear_still.clear();
-        unsafe { self.grow(gl, &library) };
+        unsafe {
+            self.leave(gl, 0);
+            self.grow(gl, &library);
+        }
     }
 
     /// Takes over what a library has more than the last one, which must have begun the same. In
@@ -486,14 +510,13 @@ impl Things {
             gl.bind_vertex_array(Some(self.array));
             for i in 0..2 {
                 gl.bind_buffer(targets[i], Some(self.models[i]));
-                if all[i].len() > self.room[i] || self.room[i] == 0 {
-                    self.room[i] = (all[i].len() * 2).clamp(1 << 16, i32::MAX as usize);
-                    gl.buffer_data_size(targets[i], self.room[i] as i32, glow::DYNAMIC_DRAW);
-                    self.filled[i] = 0;
-                }
-                let from = self.filled[i];
-                gl.buffer_sub_data_u8_slice(targets[i], from as i32, &all[i][from..]);
-                self.filled[i] = all[i].len();
+                add(
+                    gl,
+                    targets[i],
+                    all[i],
+                    &mut self.filled[i],
+                    &mut self.room[i],
+                );
             }
             gl.bind_vertex_array(None);
         }
@@ -528,7 +551,8 @@ impl Things {
             unsafe {
                 gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.simple_buffer));
                 let bytes = bytemuck::cast_slice(&self.simple);
-                gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
+                let (filled, room) = (&mut self.filled[2], &mut self.room[2]);
+                add(gl, glow::ELEMENT_ARRAY_BUFFER, bytes, filled, room);
                 gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
             }
         }
@@ -574,33 +598,56 @@ impl Things {
         unsafe { self.placed.fill(gl, ranges, seen.into_iter()) }
     }
 
-    /// Others that are drawn from now on, until there are others again: groups of them, by where
-    /// each ends.
+    /// Forgets all batches of those that stay but the first ones.
+    pub unsafe fn leave(&mut self, gl: &glow::Context, batches: usize) {
+        for batch in self.still.drain(batches.min(self.still.len())..) {
+            for buffer in batch.placed {
+                // SAFETY: nothing else has it.
+                unsafe { gl.delete_buffer(buffer) };
+            }
+        }
+        let groups = self.still.last().map_or(0, |b| b.first + b.count);
+        self.hidden.retain(|group| *group < groups);
+        self.clear_still.retain(|(group, _)| *group < groups);
+    }
+
+    /// Another batch that is drawn from now on, beside those that are there: groups of things, by
+    /// where each ends. Their numbers go on after those of the last batch.
     pub unsafe fn stay(&mut self, gl: &glow::Context, things: &[Loose], ends: &[usize]) {
         let models = &self.models_in;
         let (still, orders) = Still::new(things, ends, |t| ball_of(models, t));
-        self.hidden.clear();
-        self.clear_still.clear();
+        let first = self.still.last().map_or(0, |b| b.first + b.count);
         let mut group = 0;
         for (i, thing) in things.iter().enumerate() {
             while ends.get(group).is_some_and(|end| i >= *end) {
                 group += 1;
             }
             if self.clears.get(thing.model).is_some_and(Option::is_some) {
-                self.clear_still.push((group, *thing));
+                self.clear_still.push((first + group, *thing));
             }
         }
-        self.still = still;
-        for (buffer, order) in self.still_placed.iter().zip(orders) {
+        let placed = orders.map(|order| {
             let numbers = order.iter().map(|i| things[*i as usize].numbers());
             let numbers: Vec<_> = numbers.collect();
             // SAFETY: the slice outlives the call, which copies it.
             unsafe {
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(*buffer));
+                let buffer = gl.create_buffer().ok()?;
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
                 let bytes = bytemuck::cast_slice(&numbers);
                 gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
+                Some(buffer)
             }
-        }
+        });
+        // Without buffers the graphics card is gone, and nothing is drawn anyway.
+        let [Some(seen), Some(casts)] = placed else {
+            return;
+        };
+        self.still.push(Batch {
+            still,
+            placed: [seen, casts],
+            first,
+            count: ends.len(),
+        });
     }
 
     /// Hides a group of those that stay, or shows it again.
@@ -610,13 +657,17 @@ impl Things {
         } else {
             self.hidden.insert(group);
         }
-        for (order, buffer) in self.still_placed.iter().enumerate() {
+        let after = self.still.partition_point(|b| b.first <= group);
+        let Some(batch) = after.checked_sub(1).map(|i| &self.still[i]) else {
+            return;
+        };
+        for (order, buffer) in batch.placed.iter().enumerate() {
             let one = |(thing, at): (&Loose, [u32; 2])| {
                 // What has no size has no triangles to draw.
                 let size = if shows { thing.size } else { [0.0; 3] };
                 (at[order], Loose { size, ..*thing }.numbers())
             };
-            let mut all: Vec<_> = self.still.group(group).map(one).collect();
+            let mut all: Vec<_> = batch.still.group(group - batch.first).map(one).collect();
             all.sort_unstable_by_key(|(at, _)| *at);
             // SAFETY: they are within what was uploaded there.
             unsafe {
@@ -631,8 +682,12 @@ impl Things {
         }
     }
 
-    pub fn still(&self) -> &Still {
-        &self.still
+    /// Those that stay, in their batches.
+    pub fn still(&self) -> impl Iterator<Item = &Still> {
+        self.still
+            .iter()
+            .map(|b| &b.still)
+            .filter(|s| !s.is_empty())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -747,16 +802,21 @@ impl Things {
         lit: &Lit,
     ) -> usize {
         let own = matrix * Mat4::from_translation(around);
-        let runs = match space {
-            Some(_) => self.still.seen(own),
-            None => self.still.casts(own),
-        };
-        if runs.is_empty() {
-            return 0;
+        let mut triangles = 0;
+        for batch in &self.still {
+            let runs = match space {
+                Some(_) => batch.still.seen(own),
+                None => batch.still.casts(own),
+            };
+            if runs.is_empty() {
+                continue;
+            }
+            let from = batch.placed[usize::from(space.is_none())];
+            let runs = runs.into_iter();
+            // SAFETY: the runs are of what was uploaded there.
+            triangles += unsafe { self.draw_runs(gl, matrix, space, around, lit, from, runs) };
         }
-        let from = self.still_placed[usize::from(space.is_none())];
-        // SAFETY: the runs are of what was uploaded there.
-        unsafe { self.draw_runs(gl, matrix, space, around, lit, from, runs.into_iter()) }
+        triangles
     }
 
     /// Is there any water?
