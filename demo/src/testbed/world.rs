@@ -180,7 +180,7 @@ pub fn glass() -> Outcome {
     equal!(stored.bounds(), [[0; 3], [64, 26, 64]]);
     ensure!(stored.root != Link::EMPTY && stored.clear != Link::EMPTY);
     let (mut stream, mut volumes) = (Stream::new(size), Volumes::default());
-    stream.update(&mut stored, DVec3::ZERO, 1e9, None, &mut volumes);
+    stream.update(&mut stored, DVec3::ZERO, 1e9, None, None, &mut volumes);
     let drawn = stream.drawn.iter().filter_map(|k| volumes.0.get(k));
     let sum = drawn.fold([0.0; 2], |[a, b], [c, d]| [a + c, b + d]);
     let count = |glass: bool| {
@@ -283,7 +283,7 @@ pub fn merges() -> Outcome {
             let (mut stored, mut covers) = (make(), Covers::default());
             (stored.merge, stored.whole) = (merge, false);
             let (mut stream, eye) = (Stream::new(1.0), DVec3::new(0.2, 0.3, 0.2));
-            stream.update(&mut stored, eye, 40.0, None, &mut covers);
+            stream.update(&mut stored, eye, 40.0, None, None, &mut covers);
             covers
         };
         let (apart, merged) = (run(false), run(true));

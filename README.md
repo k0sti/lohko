@@ -191,7 +191,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   a person, their own machine runs its script ahead of the host, so that they move at once
   (`app/src/ahead.rs`), and so do loose bodies near them, such as a ball. `app/src/smooth.rs` draws all
   that moves between its steps, and what others do as much later as the connection is uneven. F3 on a page
-  shows how fast it is drawn and how the network goes, with switches for each of these (`web/meter.js`). Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
+  shows how fast it is drawn and how the network goes, with switches for each of these (`web/meter.js`). A page aims at 60 pictures a second, or what is
+  chosen there: when they are slower, it draws fewer pixels and less detail of the land, and more again
+  when there is time for it (`easing` in `web/meter.js`). Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
   carries the bytes over WebSockets, and `Session` is an app alone, as host or as guest.
 - Nodes in `screen/*.toml` are the 2D tree: boxes, texts, pictures, live models, bars, buttons,
   fields and lists. `app/src/flat.rs` says where everything is, `app/src/screen.rs` has the focus

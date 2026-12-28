@@ -36,6 +36,8 @@
 import { existsSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, randomInt } from "node:crypto";
+import { promisify } from "node:util";
+import { brotliCompress, constants } from "node:zlib";
 import type { ServerWebSocket } from "bun";
 import { Chat, soniox, type Hearing, type Soniox } from "./chat";
 
@@ -274,6 +276,9 @@ function written({ keyFile, ...how }: Omit<Soniox, "key"> & { keyFile: string })
   console.error("There is no key for Soniox, so what people say isn't written down");
 }
 
+/** The part of the address of a large file that tells what is in it. The build of a page makes the same. */
+export const lastingHash = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 20);
+
 export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, unclaimedMs = 900_000, owners = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, hear }: Config) {
   const hearing = typeof hear === "object" ? written(hear) : hear;
   if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
@@ -322,6 +327,30 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         throw Error(`pages of ${game.id} must be HTTPS origins`);
       elsewhere.add(page);
     }
+  }
+  // The large ones have an address that follows from what is in them. So browsers and a proxy may
+  // keep them, and this computer sends each of them only seldom. A proxy keeps only kinds that it
+  // knows by their ending, such as .bin.
+  type Lasting = { path: string; type: string; packed?: Uint8Array<ArrayBuffer> };
+  const lasting = new Map<string, Lasting>(), engines = new Map<string, Lasting>();
+  for (const game of games) for (const name of ["pkg/lohko_app_bg.wasm", "app/files.txt", "app/start.txt"]) {
+    const path = own.get(`/${game.id}/${name}`);
+    if (!path) continue;
+    const hash = lastingHash(readFileSync(path)), wasm = name.endsWith(".wasm");
+    // The games have the same engine.
+    const one = engines.get(hash) ?? { path, type: wasm ? "application/wasm" : "application/octet-stream" };
+    if (wasm) engines.set(hash, one);
+    lasting.set(`/${game.id}/kept/${hash}.bin`, one);
+  }
+  // This takes a while, and makes it a third smaller than a proxy would. Until then it is sent as it is.
+  (async () => {
+    const { BROTLI_PARAM_QUALITY, BROTLI_PARAM_LGWIN } = constants;
+    for (const one of engines.values()) one.packed = new Uint8Array(await promisify(brotliCompress)(readFileSync(one.path), { params: { [BROTLI_PARAM_QUALITY]: 11, [BROTLI_PARAM_LGWIN]: 24 } }));
+  })().catch(error => console.error("The engine isn't packed:", error));
+  function lasts(req: Request, { path, type, packed }: Lasting) {
+    const headers = { ...pageHeaders, "Content-Type": type, "Cache-Control": "public, max-age=31536000, immutable", Vary: "Accept-Encoding" };
+    const takes = packed && /\bbr\b/.test(req.headers.get("accept-encoding") ?? "");
+    return takes ? new Response(packed, { headers: { ...headers, "Content-Encoding": "br" } }) : new Response(Bun.file(path), { headers });
   }
   /** A file that a browser may keep, if it asks each time whether it is still the same. */
   function kept(req: Request, path: string, headers: Record<string, string>) {
@@ -686,6 +715,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         return new Response(text, { headers: { ...pageHeaders, "Content-Type": "text/html; charset=utf-8" } });
       }
       if (req.method === "GET" && own.has(`${path}/index.html`)) return Response.redirect(`${origin}${path}/`, 302);
+      const large = req.method === "GET" && lasting.get(path);
+      if (large) return lasts(req, large);
       const asset = req.method === "GET" && own.get(path.endsWith("/") ? path + "index.html" : path);
       if (asset) {
         if (!asset.endsWith("index.html")) return kept(req, asset, pageHeaders);

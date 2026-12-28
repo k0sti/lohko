@@ -3,7 +3,11 @@
 
 use glam::{Mat4, Vec3, Vec4};
 
-use crate::{draw::side_planes, light::Ball, models::Loose};
+use crate::{
+    draw::side_planes,
+    light::{Ball, casting_planes},
+    models::Loose,
+};
 
 /// Metres along the side of a cell.
 const CELL: f32 = 16.0;
@@ -116,12 +120,9 @@ impl Still {
         self.runs(0, &side_planes(matrix))
     }
 
-    /// What to draw for a light, which sees with `matrix`. What is nearer to the light than all of
-    /// its picture still throws a shadow in there.
+    /// What to draw for a light, which sees with `matrix`.
     pub fn casts(&self, matrix: Mat4) -> Vec<Run> {
-        let [a, b, c, d, _] = side_planes(matrix);
-        let far = matrix.row(3) - matrix.row(2);
-        self.runs(1, &[a, b, c, d, far])
+        self.runs(1, &casting_planes(matrix))
     }
 
     fn runs(&self, order: usize, planes: &[Vec4]) -> Vec<Run> {

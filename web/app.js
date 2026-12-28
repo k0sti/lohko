@@ -3,7 +3,7 @@
 
 import { engine as bringing, waiting } from "./loading.js";
 import { chat } from "./chat.js";
-import { meter, tuning } from "./meter.js";
+import { easing, meter, tuning } from "./meter.js";
 
 const $ = (id) => document.getElementById(id);
 const make = (tag, text = "", ...inner) => {
@@ -819,6 +819,9 @@ function want() {
 function draw() {
   frame ||= requestAnimationFrame(paint);
 }
+// Where the graphics card is too slow for all pixels of a sharp screen, there are fewer of them.
+const eased = easing();
+let painted = 0;
 function paint() {
   frame = 0;
   tell();
@@ -829,11 +832,15 @@ function paint() {
   try {
     canvas.hidden = !app.seen();
     if (canvas.hidden) return;
-    const sharp = Math.min(devicePixelRatio, tuning.sharp);
+    // Letters stay readable, also where a point has only one pixel.
+    const full = Math.min(devicePixelRatio, tuning.sharp || 2), sharp = tuning.sharp ? full : Math.max(Math.min(full, 0.8), full * eased.part);
+    picture.ease(tuning.sharp ? 1 : eased.part);
     const [width, height] = [canvas.clientWidth, canvas.clientHeight].map((n) => Math.max(1, Math.round(n * sharp)));
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
     const now = performance.now(), awake = app.awake();
     gauge.frame(now);
+    if (awake && !tuning.sharp) eased.frame(now - painted, tuning.target);
+    painted = now;
     const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
     const why = picture.trouble();

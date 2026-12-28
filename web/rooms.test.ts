@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PayloadBudget, serveRooms } from "./rooms";
+import { PayloadBudget, lastingHash, serveRooms } from "./rooms";
 
 const origin = "https://play.example";
 const invitation = "abcdefghjkmnpqrstuvw";
@@ -852,4 +852,31 @@ test("from its own pages elsewhere one can only visit the world, and never as wh
   expect(asked).toEqual(["/visitor"]);
   expect(await come("/socket", "https://else.example")).toBe("refused");
   expect(await come("/chat", friend)).toBe("refused");
+});
+
+test("the large files of a page have an address that browsers and proxies may keep", async () => {
+  const page = mkdtempSync(tmpdir() + "/lohko-page-"), engine = new Uint8Array(100_000).fill(7);
+  cleanup.push(() => rmSync(page, { recursive: true }));
+  writeFileSync(join(page, "index.html"), "");
+  await Bun.write(join(page, "pkg/lohko_app_bg.wasm"), engine);
+  await Bun.write(join(page, "app/files.txt"), "all files");
+  const { base } = fixture(undefined, undefined, undefined, { games: [{ ...games[0], page }] });
+  const at = (bytes: Uint8Array) => `${base}/plaza/kept/${lastingHash(bytes)}.bin`;
+  const first = await fetch(at(engine), { headers: { "accept-encoding": "identity" } });
+  expect(first.headers.get("cache-control")).toContain("immutable");
+  expect(first.headers.get("content-type")).toBe("application/wasm");
+  expect(first.headers.get("content-encoding")).toBeNull();
+  expect(new Uint8Array(await first.arrayBuffer())).toEqual(engine);
+  // It is packed a moment later.
+  let packed = first;
+  for (let i = 0; i < 100 && packed.headers.get("content-encoding") !== "br"; i++) {
+    await Bun.sleep(50);
+    packed = await fetch(at(engine), { headers: { "accept-encoding": "gzip, br" } });
+  }
+  expect(packed.headers.get("content-encoding")).toBe("br");
+  expect(new Uint8Array(await packed.arrayBuffer())).toEqual(engine);
+  expect(await (await fetch(at(new TextEncoder().encode("all files")))).text()).toBe("all files");
+  expect((await fetch(at(new TextEncoder().encode("others")))).status).toBe(404);
+  // At its usual address it is asked for each time.
+  expect((await fetch(`${base}/plaza/pkg/lohko_app_bg.wasm`)).headers.get("cache-control")).toContain("no-cache");
 });
