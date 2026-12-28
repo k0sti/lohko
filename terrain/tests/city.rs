@@ -4,7 +4,7 @@ use lohko_render::{chunk::Mesher, stream::Source};
 use lohko_terrain::{
     changes::{Change, Changes},
     city::{City, Cover, KERB},
-    landscape::START,
+    landscape::{Clearing, START},
     materials::{GLASS, MASONRY},
     params::{Biome, Param, Params},
     terrain::{METRE, SEA_METRES, cell_size},
@@ -81,7 +81,8 @@ fn buildings_stop_things_and_streets_are_free() {
         let [x, z] = land.clearing([x, z]);
         assert_eq!(land.holds(cells([x, level + 1.0, z])), None);
     }
-    assert!(roads > 50 && walls > 60, "{roads} roads, {walls} walls");
+    // Houses have rooms, so few places are in a wall.
+    assert!(roads > 50 && walls > 20, "{roads} roads, {walls} walls");
 }
 
 #[test]
@@ -168,4 +169,129 @@ fn some_worlds_have_no_cities() {
             .height(c.middle[0].into(), c.middle[1].into(), 1.0)
             > SEA_METRES
     }));
+}
+
+/// A land with a town of our own.
+fn town() -> (Land, City) {
+    let city = City {
+        middle: [2_055_440, 2_300_440],
+        level: 3,
+        radius: 280,
+        slope: 90,
+        seed: 1,
+    };
+    let mut params = Params::default();
+    params.set(Param::Seed, 6.0);
+    params.set(Param::Subdivisions, 2.0);
+    (Land::new(&params, None).settled(vec![city]), city)
+}
+
+#[test]
+fn a_town_is_where_someone_put_it() {
+    let (land, city) = town();
+    let middle = city.middle.map(f64::from);
+    assert_eq!(land.terrain.nearest_city(middle), Some(city));
+    let (height, climate) = land.terrain.ground(middle[0] - 40.0, middle[1], 0.25);
+    assert_eq!(climate.biome, Biome::City);
+    assert!((height - SEA_METRES - 3.0).abs() <= KERB, "{height}");
+    // Beyond its slope all is as before.
+    let mut params = Params::default();
+    params.set(Param::Seed, 6.0);
+    params.set(Param::Subdivisions, 2.0);
+    let bare = Land::new(&params, None);
+    let out = middle[0] + 371.0;
+    let both = [&land, &bare].map(|l| l.terrain.height(out, middle[1], 0.25));
+    assert_eq!(both[0], both[1]);
+}
+
+/// Is a cell of a building there? Heights are over the streets.
+fn built(land: &mut Land, city: &City, [x, y, z]: [f64; 3]) -> bool {
+    let at = [x, SEA_METRES + f64::from(city.level) + y, z];
+    matches!(land.holds(cells(at)), Some(MASONRY | GLASS))
+}
+
+#[test]
+fn nothing_is_built_in_a_clearing() {
+    let (mut land, city) = town();
+    let one = |x: f64, z: f64| Clearing {
+        middle: [f64::from(city.middle[0]) + x, f64::from(city.middle[1]) + z],
+        half: [36.0, 27.0],
+        round: false,
+    };
+    let count = |land: &mut Land, clearing: &Clearing| {
+        let along = |a: usize| {
+            let (from, half) = (clearing.middle[a] - clearing.half[a], clearing.half[a]);
+            (0..half as i32 * 2).map(move |n| from + 0.5 + f64::from(n))
+        };
+        let mut all = 0;
+        for x in along(0) {
+            for z in along(1) {
+                all += usize::from(built(land, &city, [x, 1.5, z]));
+            }
+        }
+        all
+    };
+    let clearing = one(-88.0, 0.0);
+    assert!(count(&mut land, &clearing) > 100);
+    let mut land = town().0.cleared(vec![clearing]);
+    assert_eq!(count(&mut land, &clearing), 0);
+    assert!(
+        count(&mut land, &one(88.0, 0.0)) > 100,
+        "elsewhere there are houses"
+    );
+}
+
+/// Who walks in from the street gets to every floor.
+#[test]
+fn one_gets_into_houses_and_up_their_stairs() {
+    let (mut land, city) = town();
+    let level = SEA_METRES + f64::from(city.level);
+    // Places of a quarter of a metre where someone can stand: solid below and free above.
+    const WIDE: i32 = 260;
+    let at = |i: i32, k: i32| {
+        [
+            f64::from(city.middle[0]) - 120.0 + (f64::from(i) + 0.5) / 4.0,
+            f64::from(city.middle[1]) - 32.0 + (f64::from(k) + 0.5) / 4.0,
+        ]
+    };
+    let mut known = std::collections::HashMap::new();
+    let mut full = |i: i32, y: i32, k: i32| {
+        *known.entry((i, y, k)).or_insert_with(|| {
+            let [x, z] = at(i, k);
+            y < 0
+                || land
+                    .holds(cells([x, level + (f64::from(y) + 0.5) / 4.0, z]))
+                    .is_some()
+        })
+    };
+    let mut free = |i: i32, y: i32, k: i32| (y..y + 7).all(|y| !full(i, y, k));
+    let mut stand = |i: i32, near: i32, k: i32| {
+        // Up or down one step.
+        (near - 1..=near + 1)
+            .rev()
+            .find(|y| free(i, *y, k) && !free(i, *y - 1, k))
+    };
+    let start = (0..WIDE).find_map(|i| stand(i, 1, 2).map(|y| (i, y, 2)));
+    let mut open = vec![start.expect("a street")];
+    let mut seen: std::collections::HashSet<_> = open.iter().copied().collect();
+    while let Some((i, y, k)) = open.pop() {
+        for (i, k) in [(i - 1, k), (i + 1, k), (i, k - 1), (i, k + 1)] {
+            if !(0..WIDE).contains(&i) || !(0..WIDE).contains(&k) {
+                continue;
+            }
+            if let Some(y) = stand(i, y, k)
+                && seen.insert((i, y, k))
+            {
+                open.push((i, y, k));
+            }
+        }
+    }
+    let floors: Vec<_> = (0..8)
+        .map(|n| {
+            seen.iter()
+                .filter(|s| (n * 12 + 4..n * 12 + 16).contains(&s.1))
+                .count()
+        })
+        .collect();
+    assert!(floors[1] > 500 && floors[2] > 300, "{floors:?}");
 }

@@ -7,6 +7,7 @@ use glam::DVec3;
 use lohko_render::stream::lod_size;
 use lohko_terrain::{
     changes::{Change, Changes},
+    city::{self, City},
     landscape::{Clearing, START},
     materials as natural,
     params::{Info, Param, Params, TABLE},
@@ -196,9 +197,18 @@ impl Lay {
         for one in &mut clearings {
             one.middle = [0, 1].map(|a| one.middle[a] + at[a]);
         }
+        let mut towns = tree
+            .get(id, "terrain.towns")
+            .and_then(towns)
+            .unwrap_or_default();
+        for one in &mut towns {
+            one.middle = [0, 1].map(|a| one.middle[a] + at[a] as i32);
+        }
         Self {
             which: which(tree, id),
-            land: Land::new(&params, Some(&Forms::default())).cleared(clearings),
+            land: Land::new(&params, Some(&Forms::default()))
+                .cleared(clearings)
+                .settled(towns),
             origin: [x, SEA, z],
             shapes: HashMap::new(),
             news: Vec::new(),
@@ -428,6 +438,36 @@ pub(crate) fn clearings(value: &Value) -> Option<Vec<Clearing>> {
             middle,
             half,
             round,
+        })
+    };
+    list.iter().map(one).collect()
+}
+
+/// Cities, in whole metres from the node: `[x, z, radius, height of the streets, seed]`.
+pub(crate) fn towns(value: &Value) -> Option<Vec<City>> {
+    let Value::List(list) = value else {
+        return None;
+    };
+    let one = |value: &Value| {
+        let Value::List(numbers) = value else {
+            return None;
+        };
+        let whole = |v: &Value| match v {
+            Value::Int(n) if n.abs() <= WORLD_METRES as i64 => Some(*n as i32),
+            _ => None,
+        };
+        let numbers: Option<Vec<i32>> = numbers.iter().map(whole).collect();
+        let [x, z, radius, level, seed] = numbers?.try_into().ok()?;
+        let fits = (city::SMALLEST..=city::LARGEST).contains(&radius)
+            && (1..=2000).contains(&level)
+            && seed >= 0;
+        fits.then_some(City {
+            middle: [x, z],
+            level,
+            radius,
+            // A small one takes less of the land around it.
+            slope: (radius / 3).min(city::SLOPE),
+            seed: seed as u32,
         })
     };
     list.iter().map(one).collect()

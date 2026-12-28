@@ -202,6 +202,10 @@ impl Panels {
     pub fn draw(&self, gl: &glow::Context, panel: &Panel, room: (f32, f32), sharp: f32) {
         let [x, y, wide, high] = panel.rect;
         let least = wide.min(high) / 2.0;
+        // One with no room for its insides, or whose place isn't known, has nothing to draw.
+        if !(least > 0.0 && x.is_finite() && y.is_finite()) {
+            return;
+        }
         let place = |name: &str| {
             let at = NAMES.iter().position(|n| *n == name);
             at.and_then(|at| self.places[at].as_ref())

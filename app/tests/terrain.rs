@@ -233,6 +233,12 @@ fn what_is_wrong_is_told() {
         said[0].contains("`terrain.clearings` is a list of regions"),
         "{said:?}"
     );
+    let small = "seed = 6\ntowns = [[0, 0, 20, 3, 1]]";
+    let said = faults(&[("nodes/app.toml", "seed = 6", small)]);
+    assert!(
+        said[0].contains("`terrain.towns` is a list of cities"),
+        "{said:?}"
+    );
     for (line, said) in [
         (
             "me.dig {box: (24, 24, 24), at: (0, 0, 0)}",

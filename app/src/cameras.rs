@@ -47,15 +47,23 @@ pub(crate) fn person(tree: &Tree, id: Id) -> Option<i64> {
     whole(id, "camera.of").or_else(|| up.find_map(|id| whole(id, "input.person")))
 }
 
-/// The nearest node with the name in `camera.without`, looked for from the camera up to its person.
+/// The nearest node with the name in `camera.without`, looked for from the camera up. Beyond its
+/// person only children count, as other people have nodes of the same names.
 fn without(tree: &Tree, id: Id) -> Option<Id> {
     let name = tree.get(id, "camera.without").and_then(Value::text)?;
-    let above = |id: &Id| {
-        let up = tree.up(*id);
-        up.filter(|_| tree.get(*id, "input.person").is_none())
-    };
-    let mut up = std::iter::successors(above(&id), above);
-    up.find_map(|id| tree.find(id, name))
+    let is_person = |id| tree.get(id, "input.person").is_some();
+    let mut own = !is_person(id);
+    let mut up = std::iter::successors(tree.up(id), |id| tree.up(*id));
+    up.find_map(|id| {
+        let found = if own {
+            tree.find(id, name)
+        } else {
+            let mut below = tree.down(id).iter().copied();
+            below.find(|n| tree.get(*n, "node.name").and_then(Value::text) == Some(name))
+        };
+        own &= !is_person(id);
+        found
+    })
 }
 
 /// Parts of a screen for so many views: rows of about as many as there are columns.
