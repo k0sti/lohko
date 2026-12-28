@@ -78,6 +78,8 @@ bind."text.text" = "robot.note"
 | `follow.node` | Stay over a node of the world |
 | `panel.title` | At the top of a 2D tree: it is a panel of this title. A page shows all panels in tabs, which people put where they like. Elsewhere it is where `box.at` has it. |
 | `panel.sends` | The message for when its tab is opened or closed, with `open`. The script then sets `node.shown`. |
+| `panel.key` | The action that opens and closes it. In a tab it is there at once, before the app has heard of it. |
+| `panel.leaves` | true for one that is away while people play with their panels beside them, as a menu |
 | `panel.head` | true for what a tab says too, as a title and a button to close: left out in a tab |
 
 ## What scripts can call

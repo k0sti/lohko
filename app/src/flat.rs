@@ -185,7 +185,9 @@ impl<'f> Layout<'_, 'f> {
             Some(Value::Int(person)) => self.seen.here.is_some_and(|h| !h.contains(person)),
             _ => false,
         };
-        tree.get(id, "node.shown") != Some(&Value::Flag(false)) && !other
+        // A panel whose tab is open is there at once, also if the app hears of that only later.
+        let docked = matches!(self.docks.get(&id), Some(Some(_)));
+        (docked || tree.get(id, "node.shown") != Some(&Value::Flag(false))) && !other
     }
 
     /// Lays out all of it. `room` is the screen, in points.

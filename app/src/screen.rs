@@ -160,6 +160,8 @@ pub struct Screen {
     known: BTreeMap<Id, f64>,
     /// Where the page wants panels, or that it doesn't show them now.
     docks: BTreeMap<Id, Option<Rect>>,
+    /// It is only looked at, while people play.
+    rests: bool,
 }
 
 /// A panel of the app, for the tabs of a page.
@@ -169,6 +171,10 @@ pub struct Panel {
     pub title: String,
     /// Does the app show it now?
     pub shown: bool,
+    /// The action that opens and closes it, if one does.
+    pub key: Option<String>,
+    /// Is it away while people play with their panels beside them?
+    pub leaves: bool,
 }
 
 /// Those of the app, and after them the ones that every app has.
@@ -224,6 +230,7 @@ impl Default for Screen {
             asked: BTreeMap::new(),
             known: BTreeMap::new(),
             docks: BTreeMap::new(),
+            rests: false,
         }
     }
 }
@@ -362,6 +369,7 @@ impl Screen {
     /// Those that a person can go to, in the order of the tree.
     fn open(&self, person: i64) -> impl Iterator<Item = &Spot> {
         let spots = self.flat.spots.iter();
+        let spots = spots.filter(|_| !self.rests);
         spots.filter(move |s| !s.is_scroll() && s.only.is_none_or(|p| p == person))
     }
 
@@ -395,6 +403,9 @@ impl Screen {
     }
 
     fn focus(&mut self, person: i64, id: Id, ring: bool) {
+        if self.rests {
+            return;
+        }
         self.stale = true;
         if let Some(focus) = self.people.get_mut(&person)
             && focus.id == id
@@ -837,6 +848,11 @@ impl Screen {
                 .unwrap_or_default()
                 .into(),
             shown: tree.get(id, "node.shown") != Some(&Value::Flag(false)),
+            key: tree
+                .get(id, "panel.key")
+                .and_then(Value::text)
+                .map(Into::into),
+            leaves: tree.get(id, "panel.leaves") == Some(&Value::Flag(true)),
         });
         all.collect()
     }
@@ -849,6 +865,16 @@ impl Screen {
         let all = all.collect();
         self.stale |= self.docks != all;
         self.docks = all;
+    }
+
+    /// The panels stay in sight while people play, and nobody has the focus there. Keys are for the
+    /// world then.
+    pub fn rest(&mut self, rests: bool) {
+        self.stale |= self.rests != rests;
+        self.rests = rests;
+        if rests {
+            self.people.clear();
+        }
     }
 
     /// The tab of a panel was opened or closed.

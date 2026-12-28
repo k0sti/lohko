@@ -544,8 +544,9 @@ function call() {
 function beside({ address }) {
   return server ? address.replace(/\/socket$/, "/chat") : globalThis.lohkoChat;
 }
+let since = 0;
 /** All panels are in tabs, also those that the app draws. Tab shows them and frees the mouse, and
-    gives the mouse back. */
+    gives the mouse back, with what is open still there. */
 const panels = tabs({
   free() {
     const had = locked();
@@ -555,7 +556,14 @@ const panels = tabs({
   },
   back(had) {
     $("picture").focus();
-    if (had && app?.grabs()) lock();
+    // What the app says of the mouse can still be from before it knew.
+    if (had && holds) lock();
+  },
+  plays(yes) {
+    since = performance.now();
+    app?.rest(yes);
+    if (app) say({ Map: { play: { Flag: yes } } });
+    flat();
   },
   moved: dock,
   turned(node, open) { app?.turn(node, open); flat(); },
@@ -577,7 +585,8 @@ function lists() {
   const now = app?.ready() ? app.panels() : "[]";
   if (now === listed) return;
   listed = now;
-  panels.app(JSON.parse(now));
+  const keys_of = (action) => actions.find((a) => a.name === action)?.keys[0]?.replace(/^Key|^Digit/, "");
+  panels.app(JSON.parse(now).map((panel) => ({ ...panel, letter: panel.key && keys_of(panel.key) })));
 }
 addEventListener("keydown", (e) => {
   if (!app || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
@@ -588,11 +597,24 @@ addEventListener("keydown", (e) => {
     e.preventDefault();
     e.stopPropagation();
     if (e.shiftKey) { if (panels.shown) panels.focus(); return; }
-    if (!e.repeat) panels.show(!panels.shown);
+    if (e.repeat) return;
+    if (!panels.shown) panels.show(true);
+    else if (panels.playing) panels.use(true);
+    else {
+      if (holds) panels.play(); else panels.show(false);
+      if (holds && !locked()) { freed = true; lock(); }
+    }
   } else if (e.key === "Escape" && panels.shown && !panels.app_on && (e.target === $("picture") || e.target === document.body)) {
     e.preventDefault();
     e.stopPropagation();
     panels.show(false);
+  } else if (!e.repeat && (e.target === $("picture") || e.target === document.body)) {
+    // The key of a panel moves its tab, without waiting for what the app says.
+    const action = actions.find((a) => a.keys.includes(e.code)), id = action && panels.of_key(action.name);
+    if (!id) return;
+    e.preventDefault();
+    e.stopPropagation();
+    panels.turn(id, !panels.is_on(id));
   }
 }, true);
 const words = chat({
@@ -982,7 +1004,8 @@ let freed = false, wanted = false, holds = false, turned = 0;
 /** Holds the mouse or lets it go, as the app wants now. */
 function grab() {
   // While the panels are there, it is for them.
-  const now = !!app?.grabs() && !panels.shown;
+  // It takes a while until an app on a server knows that one plays again.
+  const now = panels.shown ? panels.playing && holds && (app.grabs() || performance.now() - since < 2000) : !!app?.grabs();
   holds ||= now;
   if (locked() && !now) { freed = true; document.exitPointerLock(); }
   // It was held before, so the browser allows it without another click.
@@ -996,7 +1019,8 @@ document.addEventListener("pointerlockchange", () => {
   if (locked()) return;
   letGo();
   if (freed) return;
-  // The person did that.
+  // The person did that. With panels beside the game, it is for them.
+  if (panels.playing) return panels.use();
   if (app?.grabs() && document.hasFocus()) { feel(keys, "Escape", 1); feel(keys, "Escape", 0); }
 });
 document.addEventListener("mousemove", (e) => {
@@ -1019,7 +1043,7 @@ $("picture").onpointerdown = (e) => {
   if (e.pointerType === "mouse" && panels.shown && holds && !panels.docks().some(([, at]) => at && e.clientX >= at[0] && e.clientX < at[0] + at[2] && e.clientY >= at[1] && e.clientY < at[1] + at[3])) {
     freed = true;
     lock();
-    return panels.show(false);
+    return panels.play();
   }
   // This click only takes the mouse.
   if (e.pointerType === "mouse" && app?.grabs()) { freed = false; $("picture").focus(); return lock(); }

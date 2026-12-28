@@ -73,6 +73,25 @@ try {
     says(false), all.show(true), says(true), says(false), now();
     return seen;
   }), [[true, "true"], [false, "true false"], [false, "true false"], [false, "true false"], [true, "true false"], [false, "true false false"], [true, "true false false true"]], "a tab stays as it was put until the app has answered");
+  // In the game what is open stays, but no row of tabs without an open one, and not the menu.
+  same(await bare.evaluate(async () => {
+    localStorage.clear();
+    const { tabs } = await import(location.href), said: string[] = [];
+    let had = true;
+    const all = tabs({ free: () => had, back: (yes: boolean) => said.push(`back ${yes}`), moved() {}, turned: (node: number, open: boolean) => said.push(`${node} ${open}`), plays: (yes: boolean) => said.push(`plays ${yes}`) });
+    const panel = (node: number, title: string, more = {}) => ({ node, title, shown: false, ...more });
+    all.app([panel(1, "Menu", { leaves: true, key: "menu" })]);
+    all.add({ id: "people", title: "People", side: "right", element: document.createElement("p") });
+    const seen: unknown[] = [];
+    const now = () => seen.push([all.shown, all.playing, [...document.querySelectorAll("#tabs:not([hidden]) [role=tab]")].map((t) => t.textContent).join(" "), said.splice(0).join(", ")]);
+    all.show(true), now();
+    all.play(), now();
+    all.use(true), now();
+    all.play(), all.turn("people", false), now();   // the last one is gone, and all with it
+    all.turn("people", true), now();
+    seen.push(all.of_key("menu"));
+    return seen;
+  }), [[true, false, "Menu People", "1 true"], [true, true, "People", "1 false, plays true, back true"], [true, false, "Menu People", "1 true, plays false"], [false, false, "", "1 false, plays true, back true, plays false, back false"], [true, false, "People", ""], "app:Menu"], "panels that are open stay in the game");
   await bare.close();
 
   const kits = JSON.stringify([folder("kit")]);

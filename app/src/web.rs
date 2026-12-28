@@ -308,6 +308,11 @@ impl WebApp {
         self.0.screen().dock(&all);
     }
 
+    /// As `Screen::rest`.
+    pub fn rest(&mut self, rests: bool) {
+        self.0.screen().rest(rests);
+    }
+
     /// The tab of a panel was opened or closed.
     pub fn turn(&mut self, node: u32, open: bool) {
         let person = self.0.first();

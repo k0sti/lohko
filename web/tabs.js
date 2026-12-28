@@ -78,12 +78,15 @@ body:has(> #tabs:not([hidden])) > #chat { display: none; }
 #tabs .mark { position: fixed; z-index: 1; border-radius: 10px; background: #a4d64a55; box-shadow: inset 0 0 0 2px #a4d64a; }
 `;
 
-/** `free` lets the mouse go and gives true if the game had it, and `back` gives it back. `moved` is
+/** Panels are used, with a free mouse, or they stay beside a game that is played: `play` and `use` go
+    from one to the other, and `plays` hears which it is. Tabs without an open panel, and panels that
+    `leaves`, are away in the game.
+    `free` lets the mouse go and gives true if the game had it, and `back` gives it back. `moved` is
     called when the panels of the app have other places. `turned(node, open)` tells the app that the
     tab of one of its panels was opened or closed. */
-export function tabs({ free, back, moved, turned }) {
+export function tabs({ free, back, moved, turned, plays }) {
   const make = (tag, more = {}) => Object.assign(document.createElement(tag), more);
-  let layout = fresh(), shown = false, had = false, alone = false, box, mark, narrow = innerWidth < NARROW, single, queued = 0;
+  let layout = fresh(), shown = false, playing = false, had = false, alone = false, box, mark, narrow = innerWidth < NARROW, single, queued = 0;
   try { layout = checked(JSON.parse(localStorage.getItem(KEPT))); } catch {}
   const keep = () => { try { localStorage.setItem(KEPT, JSON.stringify(layout)); } catch {} };
   // By id: { id, title, element or node, shown (by the app), asked (of the app), changed, focus }.
@@ -99,9 +102,10 @@ export function tabs({ free, back, moved, turned }) {
   /** With `alone`, only the group is there that has this tab. */
   const has_any = (group) => group.tabs.some((id) => all.has(id));
   const is_there = (group) => !alone || group.tabs.includes(alone);
+  const stays = (id) => !playing || (all.has(id) && !all.get(id).leaves);
   function is_on(id) {
     const group = shown && all.has(id) && group_of(now(), id)?.group;
-    return !!group && group.now === id && is_there(group);
+    return !!group && group.now === id && is_there(group) && stays(id);
   }
 
   function build() {
@@ -169,7 +173,7 @@ export function tabs({ free, back, moved, turned }) {
     box.replaceChildren(mark, ...SIDES.map((side) => {
       const { wide, groups } = view[side], column = make("div", { className: `side ${side}` });
       column.style.width = `${Math.min(wide, room(side, view))}px`;
-      const there = groups.filter((g) => is_there(g) && has_any(g));
+      const there = groups.filter((g) => is_there(g) && has_any(g) && (!playing || is_on(g.now)));
       there.forEach((group, i) => {
         const above = there[i - 1];
         if (above && all.has(above.now) && all.has(group.now)) column.append(divider(above, group));
@@ -335,9 +339,31 @@ export function tabs({ free, back, moved, turned }) {
     build();
     shown = yes;
     if (yes) had = free();
-    else { alone = false; if (box.contains(document.activeElement)) document.activeElement.blur(); }
+    else { alone = false; if (playing) { playing = false; plays?.(false); } if (box.contains(document.activeElement)) document.activeElement.blur(); }
     draw();
     if (!yes) { back(had); had = false; }
+  }
+
+  /** To the game, with what is open still there. Without anything open, all of it is away. */
+  function play() {
+    if (!shown || playing) return;
+    playing = true;
+    if (![...all.keys()].some(is_on)) { playing = false; return show(false); }
+    if (box.contains(document.activeElement)) document.activeElement.blur();
+    draw();
+    plays?.(true);
+    back(had);
+    had = false;
+  }
+
+  /** And back to the panels, all of them if `whole`. */
+  function use(whole = false) {
+    if (!shown || !playing) return;
+    playing = false;
+    if (whole) alone = false;
+    had = free();
+    draw();
+    plays?.(false);
   }
 
   /** Opens or closes one tab. If nothing was open, only its group is there, until it closes. */
@@ -347,6 +373,7 @@ export function tabs({ free, back, moved, turned }) {
     const { group } = group_of(now(), id);
     if (yes) {
       const was = shown;
+      use();
       if (group.now !== id) { group.now = id; keep(); }
       if (!was) { alone = id; show(true); } else { if (alone && !group.tabs.includes(alone)) alone = false; draw(); }
       if (focus) all.get(id).focus?.();
@@ -354,13 +381,18 @@ export function tabs({ free, back, moved, turned }) {
       if (alone) return show(false);
       group.now = null;
       keep();
+      if (playing && ![...all.keys()].some(is_on)) return show(false);
       draw();
     }
   }
 
   return {
     get shown() { return shown; },
-    is_on, show, turn,
+    /** Are they only beside a game that is played? */
+    get playing() { return playing; },
+    /** Whose tab opens and closes with this action. */
+    of_key(key) { return [...all.values()].find((p) => p.node !== undefined && p.action === key)?.id; },
+    is_on, show, turn, play, use,
     /** An element of the page as a panel. `changed(open)` hears when it can be seen or no longer.
         `side` is where it is until someone drags it, and `next` the panel that it is before. */
     add(panel) {
@@ -383,7 +415,7 @@ export function tabs({ free, back, moved, turned }) {
     app(panels) {
       let changed = false;
       const ids = new Set(), opened = [], closed = [];
-      for (const { node, title, shown: is } of panels) {
+      for (const { node, title, shown: is, key: action, letter: key, leaves } of panels) {
         let id = `app:${title}`;
         while (ids.has(id)) id += "'";
         ids.add(id);
@@ -397,7 +429,7 @@ export function tabs({ free, back, moved, turned }) {
           } else if (is !== !!old.on) (is ? opened : closed).push(id);
           continue;
         }
-        all.set(id, { id, title, node, shown: is, on: false });
+        all.set(id, { id, title, node, shown: is, on: false, action, key, leaves });
         place(layout, id, "left");
         changed = true;
         if (is) opened.push(id);

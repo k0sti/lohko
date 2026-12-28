@@ -460,6 +460,10 @@ static KNOWN: &[Property] = &[
     plain("panel.title", Holds::Text),
     // What it sends when its tab is opened or closed, with `open`.
     plain("panel.sends", Holds::Text),
+    // The action that opens and closes it, for a tab that doesn't wait for the app.
+    plain("panel.key", Holds::Text),
+    // Is it away while people play with their panels beside them?
+    property("panel.leaves", Holds::Flag, || Some(false.into())),
     // In a panel: only where no tab says the same, as its title and what closes it.
     property("panel.head", Holds::Flag, || Some(false.into())),
 ];

@@ -193,7 +193,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   (`app/src/ahead.rs`), and so do loose bodies near them, such as a ball. `app/src/smooth.rs` draws all
   that moves between its steps, and what others do as much later as the connection is uneven. F3 on a page
   shows how fast it is drawn and how the network goes, with switches for each of these (`web/meter.js`). All panels on a page are in tabs (`web/tabs.js`), also those of the
-  app itself whose top node has a `panel.title`: Tab shows them and frees the mouse, and gives it back. A tab
+  app itself whose top node has a `panel.title`: Tab shows them and frees the mouse, and gives it back while what is open stays; Escape puts them away.
+  The page tells an app which it is as `on_machine` with `about` 'server' and `play` in its value. A tab
   can be dragged to a column on the left or right, above or below another one, or moved with Alt and an arrow key. Shift+Tab goes
   through them. The page draws only the frame, and tells the app by `Screen::dock` where its panel is. In a window
   of its own, and where several people share a screen, a panel is where the app has it. A page aims at 60 pictures a second, or what is

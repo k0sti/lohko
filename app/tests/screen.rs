@@ -848,6 +848,18 @@ export on_rest = |me, msg|
     assert_eq!(menu.session.screen().places(), [("Rest".into(), dock)]);
     menu.click("Rest", false);
     assert_eq!(menu.get("rested"), true.into());
+    // While people play it is only looked at, and nobody has the focus.
+    menu.session.screen().rest(true);
+    menu.steps(1);
+    assert_eq!(menu.session.screen().places(), [("Rest".into(), dock)]);
+    assert!(!menu.session.screen().has(first));
+    menu.session.screen().rest(false);
+    // With an open tab it is there before the app says so.
+    turn(&mut menu, false);
+    assert!(!menu.session.panels()[0].shown);
+    menu.steps(1);
+    assert_eq!(menu.session.screen().places(), [("Rest".into(), dock)]);
+    turn(&mut menu, true);
     // Behind another tab.
     menu.session.screen().dock(&[(node, None)]);
     menu.steps(1);
