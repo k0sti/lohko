@@ -354,6 +354,8 @@ bool is_cut() {
     if (dot(v_place - cut_to.xyz, normalize(way * vec3(1.0, 0.3, 1.0))) > -0.1) return false;
     // So does ground that rises, and what is as low as a table.
     if (v_place.y < cut_to.y && v_normal.y > 0.7 * length(v_normal)) return false;
+    // A ceiling over both hides nobody.
+    if (v_place.y > max(cut_from.y, cut_to.y) + 0.05 && v_normal.y < -0.7 * length(v_normal)) return false;
     // Wider at the eye, as it can be in the middle of a tree.
     float wide = cut_to.w * mix(1.7, 0.9, clamp(along / far, 0.0, 1.0));
     return length(at - way * along) < wide * (1.0 - 0.12 * grain);
