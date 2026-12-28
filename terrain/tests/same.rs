@@ -118,12 +118,19 @@ impl Inlay for Block {
 #[test]
 fn worlds_are_what_they_were() {
     let forms = Forms::default();
+    // As before there were cities.
+    let wild = |mut params: Params| {
+        params.set(Param::Cities, 0.0);
+        params
+    };
+    let [usual, wide] = [Params::default(), Params::wide()].map(wild);
+    // Overhangs leave no room for any.
     let mut deep = Params::default();
     deep.set(Param::Vertical, 1.0);
-    let inlaid = World::inlaid(&Params::default(), None, Arc::new(Block));
+    let inlaid = World::inlaid(&usual, None, Arc::new(Block));
     let sums = [
-        sum(&mut Land::new(&Params::default(), Some(&forms)), &PLACES),
-        sum(&mut Land::new(&Params::wide(), Some(&forms)), &PLACES),
+        sum(&mut Land::new(&usual, Some(&forms)), &PLACES),
+        sum(&mut Land::new(&wide, Some(&forms)), &PLACES),
         sum(&mut Land::new(&deep, None), &PLACES[..2]),
         sum(&mut { inlaid }.land, &PLACES[..1]),
         sum(&mut Land::new(&deep, None), &OVERHANGS),

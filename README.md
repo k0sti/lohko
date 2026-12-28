@@ -404,7 +404,7 @@ On the command line, bars go by their waves at feature size 1:
 
 *All land* holds what is set everywhere. Each biome has a tab with a spectrum and Y
 multiplier of its own, on top of those: tundra, taiga, forest, steppe, savanna,
-jungle, desert, red rock and swamp. Below are its height of mountains and hills, its
+jungle, desert, red rock, swamp and city. Below are its height of mountains and hills, its
 trees, bushes and grass, and what only it has: dunes, plateaus or pools. *Find* flies
 to the nearest one, and the numbers tell which biome the camera is over. Biomes come
 from temperature and moisture and blend into each other, settings included.
@@ -458,6 +458,13 @@ with height they give ice, tundra, taiga, mixed forest, steppe, savanna, jungle,
 swamp and desert, with colours that blend across borders. Some also have their
 own landforms: dunes, terraced red rock, swamp pools, and volcanoes with lava
 lakes. Rivers cut valleys to the sea.
+
+Cities stand on level land in any climate, about one in every second square of 8 km where the
+land allows it; *Cities, %* (`terrain.cities` in an app) sets how many. `terrain/src/city.rs`
+invents each from the seed. Streets lead to a square with a clock tower, with towers around it,
+then houses in rows around yards, with shops below, and at the edge houses with gardens. Parks
+lie between them. Buildings are cells of the ground like trees, so one can dig into them, stand on
+their roofs and see them from far away. They are solid, without rooms. A world with overhangs has no cities.
 
 `terrain/src/plants.rs` places 15 kinds of trees, bushes, grass and flowers, and rocks.
 Each kind is grown from a form (see below), in three individuals. Any form can stand for any kind: *Plants grown from* in the panel

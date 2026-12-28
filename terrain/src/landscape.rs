@@ -2,9 +2,14 @@
 //! operations that are exact in every runtime are used (no trigonometry or
 //! powers), so native and wasm agree on every bit.
 
-use std::{cell::Cell, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    sync::{Arc, RwLock},
+};
 
 use crate::{
+    city::{self, City, Cover},
     inlay::Inlay,
     params::{BANDS, Biome, Param, Params, TRAITS, Trait, band},
     terrain::SEA_METRES,
@@ -29,6 +34,8 @@ pub struct Terrain {
     /// Do any?
     differ: bool,
     pub inlay: Option<Arc<dyn Inlay>>,
+    /// Those that were looked for, by their square.
+    cities: RwLock<HashMap<[i32; 2], Option<City>>>,
 }
 
 /// Settings where biomes meet.
@@ -155,6 +162,8 @@ struct Site {
     hills: f64,
     range: f64,
     boggy: f64,
+    /// How much of the ground is that of a city, and how high that is, in metres over the sea.
+    town: Option<(f64, f64)>,
     climate: Climate,
 }
 
@@ -216,6 +225,12 @@ pub struct Cut {
 /// Shares of the biomes at a place, together 1.
 type Shares = [f64; Biome::ALL.len()];
 
+/// A biome that takes its share of what others have.
+fn taken(shares: &mut Shares, biome: Biome, share: f64) {
+    shares.iter_mut().for_each(|s| *s *= 1.0 - share);
+    shares[biome as usize] = share;
+}
+
 /// By temperature and moisture without rivers. `red` and `swamp` are the shares
 /// that red rock, and then swamps, take first.
 fn shares(temperature: f64, moisture: f64, red: f64, swamp: f64) -> Shares {
@@ -259,6 +274,8 @@ pub struct Climate {
     pub biome: Biome,
     /// Times the usual number of trees, of bushes and of grass.
     pub plants: [f32; 3],
+    /// What a city covers the ground with.
+    pub cover: Cover,
 }
 
 impl Climate {
@@ -373,6 +390,7 @@ impl Terrain {
             }),
             differ: params.has_biomes(),
             inlay: None,
+            cities: RwLock::default(),
         }
     }
 
@@ -408,6 +426,9 @@ impl Terrain {
     /// The nearest land found that is mostly this biome, looking in wider and wider
     /// squares around a place.
     pub fn find(&self, biome: Biome, [x, z]: [f64; 2]) -> Option<[f64; 2]> {
+        if biome == Biome::City {
+            return self.nearest_city([x, z]).map(|c| c.middle.map(f64::from));
+        }
         let apart = 6000.0 * self.params.size();
         let inside = 0.0..2.0 * SEA_METRES;
         for ring in 0..400i32 {
@@ -434,6 +455,138 @@ impl Terrain {
 
     pub fn params(&self) -> &Params {
         &self.params
+    }
+
+    /// The city at a place or right beside it, in metres.
+    pub fn city(&self, x: f64, z: f64) -> Option<City> {
+        if self.params.is_deep() {
+            return None;
+        }
+        let square = [x, z].map(|v| (v / f64::from(city::SPACING)).floor() as i32);
+        self.city_of(square).filter(|c| c.share(x, z) > 0.0)
+    }
+
+    /// Those that reach into a square, from its low corner to its high one, in metres. None if it
+    /// is so large that a city can't be seen in it.
+    pub fn cities(&self, low: [f64; 2], high: [f64; 2]) -> Vec<City> {
+        let spacing = f64::from(city::SPACING);
+        if self.params.is_deep() || high[0] - low[0] > 2.0 * spacing {
+            return Vec::new();
+        }
+        let [xs, zs] = [0, 1].map(|a| {
+            let of = |v: f64| (v / spacing).floor() as i32;
+            of(low[a])..=of(high[a])
+        });
+        let squares = xs.flat_map(|x| zs.clone().map(move |z| [x, z]));
+        let reaches = |c: &City| {
+            let radius = f64::from(c.radius) + city::SLOPE;
+            (0..2).all(|a| {
+                let middle = f64::from(c.middle[a]);
+                middle + radius > low[a] && middle - radius < high[a]
+            })
+        };
+        squares
+            .filter_map(|s| self.city_of(s))
+            .filter(reaches)
+            .collect()
+    }
+
+    /// The city of a square of [`city::SPACING`], if it has one.
+    fn city_of(&self, square: [i32; 2]) -> Option<City> {
+        let chance = hash(square[0], square[1], self.seed.wrapping_add(400));
+        if chance % 100 >= self.params.whole(Param::Cities) as u32 {
+            return None;
+        }
+        let known = || self.cities.read().ok()?.get(&square).copied();
+        known().unwrap_or_else(|| {
+            let found = self.settle(square);
+            if let Ok(mut cities) = self.cities.write() {
+                cities.insert(square, found);
+            }
+            found
+        })
+    }
+
+    /// Look for room for a city in a square: land that is not far from level.
+    fn settle(&self, square: [i32; 2]) -> Option<City> {
+        const TRIES: i32 = 12;
+        /// Metres that the ground may be off the level of the city.
+        const ROUGH: f64 = 45.0;
+        let edge = city::LARGEST + city::SLOPE as i32 + 30;
+        (0..TRIES).find_map(|n| {
+            let part = |what: u32| {
+                let seed = self.seed.wrapping_add(401 + what);
+                hash(square[0].wrapping_add(n * 7919), square[1], seed) >> 8
+            };
+            // Smaller ones fit where a large one did not.
+            let most = (city::LARGEST - 400) as u32 * (TRIES - n) as u32 / TRIES as u32;
+            let radius = 400 + (part(2) % (most + 1)) as i32;
+            // Large cells are to begin where the city does.
+            let middle = [0, 1].map(|a| {
+                let room = (city::SPACING - 2 * edge) as u32;
+                (square[a] * city::SPACING + edge + (part(a as u32) % room) as i32) / 64 * 64
+            });
+            let ground = |i: i32, j: i32| {
+                let [x, z] = [(0, i), (1, j)].map(|(a, k)| f64::from(middle[a] + k * radius / 3));
+                self.rise(&self.site_of(x, z, 32.0, None), Level::Flat)
+            };
+            let places = (-3..=3).flat_map(|i| (-3..=3).map(move |j| (i, j)));
+            let places = places.filter(|(i, j)| i * i + j * j <= 10);
+            let mut heights = Vec::with_capacity(32);
+            let (mut least, mut most) = (f64::MAX, f64::MIN);
+            for (i, j) in places {
+                let (height, climate) = ground(i, j);
+                (least, most) = (least.min(height), most.max(height));
+                // Most places end here, long before all is known.
+                if height <= 2.0 || climate.volcano >= 0.2 || most - least >= 2.0 * ROUGH {
+                    return None;
+                }
+                heights.push(height);
+            }
+            let mean = heights.iter().sum::<f64>() / heights.len() as f64;
+            let fits = most - mean < ROUGH && mean - least < ROUGH;
+            fits.then(|| City {
+                middle,
+                level: (mean as i32).max(4),
+                radius,
+                seed: part(3),
+            })
+        })
+    }
+
+    /// The city whose middle is nearest to a place, more or less.
+    pub fn nearest_city(&self, place: [f64; 2]) -> Option<City> {
+        if self.params.is_deep() {
+            return None;
+        }
+        let spacing = f64::from(city::SPACING);
+        let own = place.map(|v| (v / spacing).floor() as i32);
+        let last = (2.0 * SEA_METRES / spacing) as i32;
+        let far = |c: &City| {
+            let [dx, dz] = [0, 1].map(|a| f64::from(c.middle[a]) - place[a]);
+            dx * dx + dz * dz
+        };
+        let mut best: Option<City> = None;
+        for ring in 0..64 {
+            // One in the next ring can be nearer than one in the corner of this.
+            let sure = f64::from(ring - 1) * spacing;
+            if best.is_some_and(|b| ring > 0 && far(&b) <= sure * sure) {
+                break;
+            }
+            for i in -ring..=ring {
+                for j in -ring..=ring {
+                    let square = [own[0] + i, own[1] + j];
+                    let is_new = i.abs() == ring || j.abs() == ring;
+                    if !is_new || square.iter().any(|v| !(0..last).contains(v)) {
+                        continue;
+                    }
+                    let found = self.city_of(square);
+                    let nearer = |c: &City| best.as_ref().is_none_or(|b| far(c) < far(b));
+                    best = found.filter(nearer).or(best);
+                }
+            }
+        }
+        best
     }
 
     /// Ground height in metres, under any water.
@@ -641,6 +794,30 @@ impl Terrain {
     }
 
     fn site(&self, x: f64, z: f64, step: f64) -> Site {
+        // A picture of all the world would look for a site in each of its squares.
+        const LOST: f64 = 512.0;
+        let city = (step < LOST).then(|| self.city(x, z)).flatten();
+        self.site_of(x, z, step, city)
+    }
+
+    fn site_of(&self, x: f64, z: f64, step: f64, city: Option<City>) -> Site {
+        let town = city.map(|c| {
+            let share = c.share(x, z);
+            // What is between samples counts as what is in the middle.
+            let half = step / 2.0;
+            let cover = if share < 1.0 {
+                Cover::Wild
+            } else {
+                c.cover(x + half, z + half, step)
+            };
+            let kerb = match c.cover(x, z, step.max(1.0)) {
+                Cover::Paving | Cover::Yard | Cover::Park if share == 1.0 && step < 4.0 => {
+                    city::KERB
+                }
+                _ => 0.0,
+            };
+            (share, f64::from(c.level) + kerb, cover)
+        });
         let set = &self.params;
         let size = set.size();
         let [x, z] = [(x, START[0]), (z, START[1])].map(|(v, c)| c + (v - c) / size);
@@ -660,14 +837,23 @@ impl Terrain {
             * ramp(temperature, 0.5, 0.58)
             * (1.0 - ramp(moisture, 0.42, 0.52));
         let boggy = ramp(moisture, 0.62, 0.7) * ramp(temperature, 0.42, 0.5);
-        let blend = self.blend(&shares(temperature, moisture, red, 0.0));
+        // Rivers add to it below, but not to what decides the biome.
+        let climate_moisture = moisture;
+        let shares = |red: f64, swamp: f64| {
+            let mut shares = shares(temperature, climate_moisture, red, swamp);
+            if let Some((share, ..)) = town {
+                taken(&mut shares, Biome::City, share);
+            }
+            shares
+        };
+        let blend = self.blend(&shares(red, 0.0));
         let continent = self.sum_with(&CONTINENTS, step, |wave, amp, seed| {
             blend.strength(wave) * (amp * noise(wx / wave, wz / wave, seed))
         });
         let base = profile(continent + 0.12 + set[Param::Land]);
         // Swamps are only on low land.
         let low = boggy * (1.0 - ramp(base, 12.0, 60.0)) * ramp(base, -10.0, 0.0);
-        let shares = shares(temperature, moisture, red, low);
+        let shares = shares(red, low);
         let blend = if low > 0.0 {
             self.blend(&shares)
         } else {
@@ -696,7 +882,7 @@ impl Terrain {
             * (1.0 - 0.9 * dunes)
             * (1.0 - 0.6 * mesa)
             * calm;
-        let climate = Climate {
+        let mut climate = Climate {
             above: 0.0,
             temperature: temperature as f32,
             moisture: moisture as f32,
@@ -709,7 +895,25 @@ impl Terrain {
             biome: largest(&shares),
             plants: [Trait::Trees, Trait::Bushes, Trait::Grass]
                 .map(|t| blend.traits[t as usize] as f32),
+            cover: Cover::Wild,
         };
+        if let Some((_, _, cover)) = town {
+            climate.cover = cover;
+            let some = match cover {
+                Cover::Wild => [1.0; 3],
+                Cover::Road | Cover::Line | Cover::Paving => [0.0; 3],
+                Cover::Yard => [0.0, 0.0, 1.0],
+                Cover::Park => [0.3, 0.4, 1.0],
+            };
+            climate.plants = [0, 1, 2].map(|k| climate.plants[k] * some[k]);
+            if cover != Cover::Wild {
+                // It is neither sand nor rock, and parks are watered.
+                (climate.dunes, climate.mesa) = (0.0, 0.0);
+            }
+            if cover == Cover::Park {
+                (climate.groves, climate.moisture) = (0.8, climate.moisture.max(0.5));
+            }
+        }
         Site {
             x,
             z,
@@ -725,6 +929,7 @@ impl Terrain {
             hills,
             range,
             boggy: ramp(moisture, 0.62, 0.7) * ramp(temperature, 0.42, 0.5),
+            town: town.map(|(share, level, _)| (share, level)),
             climate,
         }
     }
@@ -825,6 +1030,11 @@ impl Terrain {
         tell(6, h);
         tell(7, h + site.crater);
         h = (h + site.crater) * set.height();
+        let mut swamp = swamp;
+        if let Some((share, level)) = site.town {
+            h = mix(h, level, share);
+            swamp *= 1.0 - share;
+        }
         tell(8, h);
 
         let climate = Climate {

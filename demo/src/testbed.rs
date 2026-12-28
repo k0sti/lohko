@@ -188,14 +188,18 @@ pub const SCREENS: &[Screen] = &[
     },
     Screen {
         title: "Biomes",
-        text: "Temperature and moisture vary over hundreds of kilometres and decide the biome: tundra, taiga, forest, steppe, savanna, jungle, desert, red rock or swamp. \
+        text: "Temperature and moisture vary over hundreds of kilometres and decide the biome: tundra, taiga, forest, steppe, savanna, jungle, desert, red rock or swamp. Cities stand on level land in any of them. \
             Each has its own spectrum and settings on top of those for all land. Where biomes meet, their settings blend.",
         views: &[
             ("Steppe with three times its relief", "tundra.wave-64=2 taiga.wave-256=2 forest.wave-1024=0 steppe.relief=3 taiga.trees=0 look=2193000,2152000,300,0.6,-0.2"),
             ("High dunes and plateaus", "desert.wave-128=2 dunes=2 red-rock.wave-2048=2 jungle.wave-512=2 savanna.trees=3 swamp.wave-64=2 look=2055000,2300000,1500,1.5,-0.15"),
             ("Jungle ridges of the same world, straight down", "desert.wave-128=2 dunes=2 red-rock.wave-2048=2 jungle.wave-512=2 savanna.trees=3 swamp.wave-64=2 look=2090000,2263000,900,0.3,-1.5"),
+            ("A city in the desert", "look=2052928,2295500,170,3.14,-0.2"),
         ],
-        checks: &[check("A biome's settings change it and no other.", ground::biomes)],
+        checks: &[
+            check("A biome's settings change it and no other.", ground::biomes),
+            check("A city is the same everywhere: its streets are free and its buildings solid.", ground::cities),
+        ],
     },
     Screen {
         title: "Ground over air",
