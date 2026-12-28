@@ -373,8 +373,9 @@ export function tabs({ free, back, moved, turned }) {
       const panel = all.get(id);
       if (!panel) return;
       if (alone === id) show(false);
-      if (panel.on) panel.changed?.(false);
+      // It is gone before it hears of it, as it may ask for that again.
       all.delete(id);
+      if (panel.on) panel.changed?.(false);
       if (!all.size) show(false);
       if (shown) draw();
     },

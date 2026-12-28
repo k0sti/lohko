@@ -189,15 +189,34 @@ impl Flat {
 
     /// Over what is there, on a screen of `size` pixels with `sharp` of them in a point.
     pub fn draw(&mut self, gl: &glow::Context, all: &[Layer], size: (i32, i32), sharp: f32) {
-        let glass = all.iter().any(|l| matches!(l, Layer::Panel(..)));
-        let glass = glass.then(|| {
-            let made = || Panels::new(gl, header(gl));
-            self.panels.get_or_insert_with(made).as_ref().ok()
+        // Where panels are, from the lower left.
+        let parts = all.iter().filter_map(|layer| match layer {
+            Layer::Panel(panel, [left, top, wide, high]) if *wide > 0 && *high > 0 => {
+                let [x, y, w, h] = panel.rect.map(|v| v * sharp);
+                let (right, foot) = ((x + w).ceil() as i32, (y + h).ceil() as i32);
+                Some([
+                    (x as i32).max(*left),
+                    size.1 - foot.min(top + high),
+                    right.min(left + wide),
+                    size.1 - (y as i32).max(*top),
+                ])
+            }
+            _ => None,
         });
-        let glass = glass.flatten();
-        if let Some(panels) = glass {
-            panels.look(gl, size);
-        }
+        let part = parts.reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        });
+        let glass = part.and_then(|part| {
+            let made = || Panels::new(gl, header(gl));
+            let panels = self.panels.get_or_insert_with(made).as_mut().ok()?;
+            panels.look(gl, size, part);
+            Some(&*panels)
+        });
         // SAFETY: the slices outlive the calls, which copy them, and indices stay within them.
         unsafe {
             gl.viewport(0, 0, size.0, size.1);
