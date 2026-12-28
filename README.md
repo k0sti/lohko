@@ -45,6 +45,7 @@ cargo run --release --locked -p lohko-player -- app/tests/apps/yard
 | `render/`, `physics/`, `terrain/`, `sound/`, `models/` | Pictures, bodies, huge lands from a seed, sound, models |
 | `services/` | Speech, language models and voices, for apps that ask for them |
 | `demo/` | Scenes that show the engine alone |
+| `studio/` | Paint ideas over views of a land on your own computer, and have models made of them: `just studio` |
 
 The rest of this page is for those who work on the engine itself.
 

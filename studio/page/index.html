@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lohko studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="page.css">
+<header>
+  <h1>Lohko studio</h1>
+  <label>Round <select id="rounds"></select></label>
+  <p id="state" role="status"></p>
+</header>
+<main>
+  <section id="left">
+    <div class="row" id="tabs" role="group" aria-label="What is shown">
+      <button data-show="world" aria-pressed="true">World</button>
+      <button data-show="picture" aria-pressed="false" disabled>Picture</button>
+      <span id="which"></span>
+    </div>
+    <div id="stage">
+      <iframe id="world" title="The land. W, A, S and D fly, E and Q go up and down, Shift is faster, and dragging looks around."></iframe>
+      <div id="flat" hidden><img id="shown" alt=""><canvas id="marks"></canvas></div>
+      <p id="busy" hidden></p>
+    </div>
+    <p id="help"></p>
+    <div id="variants" aria-label="Painted pictures"></div>
+  </section>
+  <aside>
+    <form id="look">
+      <h2><i>1</i> Find a view</h2>
+      <div class="row">
+        <label>Land <input id="seed" type="number" min="1" max="999" value="6"></label>
+        <label>Hour <input id="hour" type="number" min="0" max="24" step="0.5" value="9.5"></label>
+        <button>Go there</button>
+        <button type="button" id="other">Another land</button>
+      </div>
+      <button type="button" id="take" class="main" disabled>Take this view</button>
+    </form>
+    <form id="paint">
+      <h2><i>2</i> Say what should be there</h2>
+      <textarea id="words" rows="3" placeholder="An old stone watchtower with a mossy roof, on the hill"></textarea>
+      <p id="from"></p>
+      <div class="row">
+        <button type="button" id="brush" aria-pressed="false">Mark where</button>
+        <button type="button" id="wipe" hidden>Clear the mark</button>
+        <label>Pictures <input id="count" type="number" min="1" max="8" value="4"></label>
+      </div>
+      <button class="main" disabled>Paint</button>
+    </form>
+    <form id="thing">
+      <h2><i>3</i> Make a model of it</h2>
+      <p>Open a painted picture and drag a box around one thing, with its lower edge where it stands.</p>
+      <input id="what" placeholder="What is it? A stone watchtower" aria-label="What the thing is">
+      <button class="main" disabled>Make the model</button>
+      <small>Claude writes it. This picture goes to Anthropic, with the account of the <code>claude</code> command on this computer.</small>
+    </form>
+    <div id="models" aria-label="Models"></div>
+  </aside>
+</main>
+<script type="module" src="page.js"></script>
+</html>
