@@ -11,6 +11,8 @@ ROUNDS = Path(os.environ.get("LOHKO_ROUNDS", HERE / "rounds"))
 WIDE, HIGH = 32, 18
 ASPECT = 16 / 9
 VOXELS = 32  # in a metre
+# What is asked for without words of a person.
+MORE = "Make it more like the picture"
 MOST = 220  # voxels, of the 256 that a part of a model can have
 lock = threading.RLock()
 
@@ -48,12 +50,13 @@ def change(id, how):
         return out
 
 
-def begin(view, picture, things):
+def begin(view, picture, things, group=None):
     id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
     folder(id).mkdir(parents=True)
     (folder(id) / "models").mkdir()
     picture.save(folder(id) / "view.png")
-    save({"id": id, "made": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "engine": commit(),
+    # What was made from the same things stays together when it is taught or tested.
+    save({"id": id, "group": group or id, "made": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "engine": commit(),
           "view": view, "things": things, "pictures": [], "models": []})
     return id
 
@@ -174,6 +177,12 @@ def thing(round, model):
             "materials": materials.read_text() if materials.exists() else ""}
 
 
+def write_app(at, view, all):
+    for path, text in texts(view, all).items():
+        (at / path).parent.mkdir(parents=True, exist_ok=True)
+        (at / path).write_text(text)
+
+
 def check(view, all):
     """What the engine says of these models, or nothing if they can be made."""
     import tempfile
@@ -181,9 +190,7 @@ def check(view, all):
     with tempfile.TemporaryDirectory(prefix="lohko-studio-") as around:
         # The engine looks for kits in all folders beside that of the app, so it has none.
         at = Path(around) / "app"
-        for path, text in texts(view, all).items():
-            (at / path).parent.mkdir(parents=True, exist_ok=True)
-            (at / path).write_text(text)
+        write_app(at, view, all)
         try:
             out = subprocess.run([program, at, "--join", "1", "--steps", "3"], capture_output=True, text=True, timeout=90)
         except subprocess.TimeoutExpired:

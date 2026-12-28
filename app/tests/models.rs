@@ -570,3 +570,29 @@ fn a_view_is_made_of_its_own_material() {
         "{why:?}"
     );
 }
+
+/// What `--cells` writes, for tools outside of the engine.
+#[test]
+fn the_cells_of_a_model_are_runs_along_z() {
+    let lines = "
+export make = |m|
+  m.box (0, 0, 0), (2, 1, 4), 'steel'
+  m.part 'lid', (0, 1, 0), ||
+    m.box (0, 1, 1), (2, 1, 2), 'glass'
+";
+    let app = with(&[("models/crate.koto", lines)]).unwrap();
+    let all = app.cells("crate").unwrap();
+    let all: serde_json::Value = serde_json::from_str(&all).unwrap();
+    let names: Vec<_> = all["materials"].as_array().unwrap().iter().collect();
+    let names: Vec<_> = names.iter().map(|m| m["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["glass", "steel"]);
+    let runs = [
+        [-1, 0, -2, 4, 1],
+        [-1, 1, 0, 2, 0],
+        [0, 0, -2, 4, 1],
+        [0, 1, 0, 2, 0],
+    ];
+    assert_eq!(all["runs"], serde_json::json!(runs));
+    assert_eq!((&all["voxels"], &all["metre"]), (&12.into(), &32.0.into()));
+    assert!(app.cells("nothing").unwrap_err().contains("nothing.koto"));
+}

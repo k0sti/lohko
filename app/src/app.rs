@@ -20,7 +20,7 @@ use crate::{
     files::Fault,
     follow::{self, Sums},
     host::{self, Doing, Message, Shared, World},
-    models::{Look, Models, whole},
+    models::{Look, Models, VOXELS, whole},
     package::Package,
     physics::Physics,
     picture::Walls,
@@ -211,6 +211,50 @@ impl App {
             .and_then(|mut w| w.write_image_data(&pixels));
         written.map_err(|e| e.to_string())?;
         Ok(file)
+    }
+
+    /// The voxels of a model as JSON, with its moving parts at rest: `metre`, how many of them are a
+    /// metre, `materials` with their colours, and `runs`. Each run is x, y and z of its first
+    /// voxel in the file of the model, how many there are along z, and the number of its material.
+    pub fn cells(&self, model: &str) -> Result<String, String> {
+        let world = self.world.borrow();
+        let look = Look {
+            name: model.into(),
+            ..Look::default()
+        };
+        let voxels = world.models.voxels(&look).map_err(|f| f.to_string())?;
+        let mut names: Vec<&str> = voxels.values().map(String::as_str).collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut runs: Vec<[i32; 5]> = Vec::new();
+        for ([x, y, z], name) in &*voxels {
+            let material = names.partition_point(|n| *n < name.as_str()) as i32;
+            match runs.last_mut() {
+                Some([a, b, c, long, m]) if [*a, *b, *c + *long, *m] == [*x, *y, *z, material] => {
+                    *long += 1;
+                }
+                _ => runs.push([*x, *y, *z, 1, material]),
+            }
+        }
+        let materials = names.iter().map(|name| {
+            let of = world.models.material(Some(name));
+            let [r, g, b] = of.colour;
+            serde_json::json!({
+                "name": name,
+                "colour": format!("#{r:02x}{g:02x}{b:02x}"),
+                "clear": of.clear,
+                "glows": of.glows,
+            })
+        });
+        let materials: Vec<_> = materials.collect();
+        let all = serde_json::json!({
+            "model": model,
+            "metre": VOXELS,
+            "voxels": voxels.len(),
+            "materials": materials,
+            "runs": runs,
+        });
+        Ok(all.to_string())
     }
 
     /// Becomes another one of the same app, for tests. Who holds nodes of this one finds those of

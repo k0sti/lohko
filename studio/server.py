@@ -9,13 +9,13 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from PIL import Image, ImageDraw
 
-import painter, rounds, writer
+import games, painter, rounds, writer
 
 PORT = int(os.environ.get("PORT", 8090))
 WEB = rounds.ENGINE / "web"
 MOST = 40 << 20
 # Files of the player that the page needs.
-PLAYER = {"app.html", "app.js", "loading.js", "meter.js", "chat.js", "loading.css", "speaker.js", "server.js",
+PLAYER = {"app.html", "app.js", "loading.js", "meter.js", "tabs.js", "trip.js", "chat.js", "loading.css", "speaker.js", "server.js",
           "pkg/lohko_app.js", "pkg/lohko_app_bg.wasm"}
 mimetypes.add_type("text/javascript", ".js")
 
@@ -86,10 +86,11 @@ def cut(picture, box, more=0.15):
 # What the page can ask for.
 
 def begin(given):
-    came = []
+    came, group = [], None
     if given.get("things"):
-        came = rounds.things(rounds.load(given["things"]))
-    return {"id": rounds.begin(rounds.viewed(given["view"]), image(given["picture"]).convert("RGB").resize(painter.SIZE, Image.LANCZOS), came)}
+        old = rounds.load(given["things"])
+        came, group = rounds.things(old), old.get("group") or old["id"]
+    return {"id": rounds.begin(rounds.viewed(given["view"]), image(given["picture"]).convert("RGB").resize(painter.SIZE, Image.LANCZOS), came, group)}
 
 
 def paint(given):
@@ -119,7 +120,7 @@ def paint(given):
 
 def judge(given):
     def how(round):
-        for one in round["pictures"] + round["models"]:
+        for one in [*round["pictures"], *round["models"], *(a for m in round["models"] for a in m.get("alone", []))]:
             if given["what"] in (one.get("file"), one.get("name")):
                 one["verdict"] = verdict(given["verdict"])
     rounds.change(given["round"], how)
@@ -174,7 +175,7 @@ def version(id, name, content, words):
 
     def add(round):
         own = next(m for m in round["models"] if m["name"] == name)
-        file = f"{name}-v{len(own['versions']) + 1}"
+        file = f"{name}-v{len(own['versions']) + len(own.get('undone', [])) + 1}"
         where = rounds.folder(id) / "models"
         (where / f"{file}.koto").write_text(thing["koto"])
         if thing["materials"]:
@@ -207,8 +208,47 @@ def change(given):
         content = [{"type": "text", "text": f"The thing in the painted picture. It is: {own['words']}"}, writer.picture(cut(painted, own["box"], 0.3)),
                    {"type": "text", "text": "Your model of it now, seen from the same place in the engine:"}, writer.picture(cut(seen, own["box"], 0.3)),
                    {"type": "text", "text": f"{size_words(own['stand'])}\n\nThe model now:\n\n```koto\n{now['koto']}```\n\n```toml\n{now['materials']}```\n\n{wish}\n\nAnswer with the whole model again."}]
-        version(round["id"], own["name"], content, words or "Make it more like the picture")
+        version(round["id"], own["name"], content, words or rounds.MORE)
     return job("write", round["id"], f"{own['name']}: {words or 'more like the picture'}", do)
+
+
+def alone(given):
+    """Pictures of one thing by itself, for makers of polygon models."""
+    round, count = rounds.load(given["round"]), max(1, min(4, int(given.get("count", 2))))
+    own = next((m for m in round["models"] if m["name"] == given["model"]), None)
+    if not own:
+        raise ValueError(f"There is no model {given['model']}")
+    thing = cut(picture_of(round, own["picture"]), own["box"], 0.1)
+
+    def one(told):
+        seed = random.randrange(2**31)
+        out, clear, prompt, back, seconds = painter.alone(own["words"], thing, seed)
+
+        def add(round):
+            all = next(m for m in round["models"] if m["name"] == own["name"]).setdefault("alone", [])
+            name = f"alone-{own['name']}-{len(all) + 1}"
+            out.save(rounds.folder(round["id"]) / f"{name}.png")
+            clear.save(rounds.folder(round["id"]) / f"{name}-cut.png")
+            all.append({"file": f"{name}.png", "cut": f"{name}-cut.png", "prompt": prompt, "background": back, "seed": seed, "steps": painter.STEPS,
+                        "maker": painter.MAKER, "seconds": seconds, "verdict": None})
+        rounds.change(round["id"], add)
+    return [job("paint", round["id"], f"{own['words']}, alone", one) for _ in range(count)]
+
+
+def game(given):
+    round = rounds.load(given["round"])
+    own = own_model(round, given["model"])
+    if own["verdict"] != "picked":
+        raise ValueError("Say first that the model is good")
+    with rounds.lock:
+        done = games.put(round, own, str(given["game"]))
+
+        def add(round):
+            one = own_model(round, given["model"])
+            others = [g for g in one.get("games", []) if (g["game"], g["name"]) != (done["game"], done["name"])]
+            one["games"] = [*others, {**done, "version": own["versions"][-1]["file"]}]
+        rounds.change(round["id"], add)
+    return done
 
 
 def back(given):
@@ -239,7 +279,7 @@ def place(given):
 
 
 def told(query):
-    out = {"rounds": rounds.everything(), "jobs": [{**j, "seconds": round_(time.time() - j["begun"])} for j in jobs.values() if j["state"] != "done"]}
+    out = {"rounds": rounds.everything(), "games": games.names(), "jobs": [{**j, "seconds": round_(time.time() - j["begun"])} for j in jobs.values() if j["state"] != "done"]}
     if query.get("round"):
         out["round"] = rounds.load(query["round"][0])
     return out
@@ -250,7 +290,7 @@ def dismiss(given):
         del jobs[given["job"]]
 
 
-CALLS = {f.__name__: f for f in (begin, paint, judge, model, change, back, seen, place, dismiss)}
+CALLS = {f.__name__: f for f in (begin, paint, judge, model, change, back, seen, place, dismiss, alone, game)}
 
 
 class Page(BaseHTTPRequestHandler):

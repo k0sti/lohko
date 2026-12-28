@@ -21,7 +21,7 @@ const tried = (what) => async (event) => {
   try { await what(event); } catch (error) { say(error.message); $("state").className = "failed"; }
 };
 
-let round, picture = "", from = [], box, brushing = false, opened = "", jobs = [], opening = 0;
+let round, picture = "", from = [], box, brushing = false, opened = "", jobs = [], games = [], opening = 0;
 const mask = document.createElement("canvas");
 Object.assign(mask, { width: 640, height: 360 });
 let marked = false;
@@ -99,6 +99,7 @@ async function refresh() {
   if (id !== round?.id) return;
   const old = JSON.stringify([round, jobs.map((j) => [j.number, j.state])]);
   jobs = told.jobs;
+  games = told.games;
   if (told.round) round = told.round;
   const options = [make("option", "New", { value: "" }), ...told.rounds.map((r) => make("option", `${r.id.slice(0, 13)} ${r.words.slice(0, 40)}${r.models ? ` (${r.models})` : ""}`, { value: r.id }))];
   $("rounds").replaceChildren(...options);
@@ -238,6 +239,27 @@ function modelled(m) {
     ...(m.versions.length > 1 ? [button("Back one version", tried(async () => { await call("back", { round: round.id, model: m.name }); await refresh(); }), { disabled: !!working })] : [])));
   card.append(form, make("div", "", { className: "row" }, button("Good", judge(m.name, m.verdict === "picked" ? null : "picked"), { ariaPressed: m.verdict === "picked" }),
     button("Throw away", judge(m.name, rejected ? null : "rejected"), { ariaPressed: rejected })));
+  const alone = make("details", "", { open: !!m.alone?.length }, make("summary", "Pictures of it alone"),
+    make("p", "On a clear background, for tools that make polygon models of a picture."),
+    make("div", "", { className: "alone" }, ...(m.alone ?? []).map((a) => make("figure", "", { className: a.verdict ?? "" },
+      make("img", "", { src: address(a.cut), alt: `${m.words}, alone`, loading: "lazy" }), make("div", "", { className: "row" },
+        button("Pick", judge(a.file, a.verdict === "picked" ? null : "picked"), { ariaPressed: a.verdict === "picked" }),
+        button("No", judge(a.file, a.verdict === "rejected" ? null : "rejected"), { ariaPressed: a.verdict === "rejected" }))))),
+    button("Paint two", tried(async () => { await call("alone", { round: round.id, model: m.name, count: 2 }); await refresh(); })));
+  card.append(alone);
+  if (m.verdict === "picked" && games.length) {
+    const which = make("select", "", { ariaLabel: "Game" }, ...games.map((g) => make("option", g, { value: g })));
+    which.value = games.includes(localStorage.game) ? localStorage.game : games[0];
+    which.onchange = () => { localStorage.game = which.value; };
+    const put = tried(async () => {
+      say(`Trying it in ${which.value}…`);
+      const done = await call("game", { round: round.id, model: m.name, game: which.value });
+      await refresh();
+      say(`${done.name} is in ${done.game}. ${done.how}`);
+    });
+    card.append(make("div", "", { className: "row" }, which, button("Put into this game", put)));
+    for (const g of m.games ?? []) card.append(make("p", `In ${g.game} as ${g.name}, ${g.version.split("-").at(-1)}: ${g.files.join(", ")}. ${g.how}`));
+  }
   const code = make("details", "", {}, make("summary", `models/${last.file}.koto`));
   code.ontoggle = async () => { if (code.open && code.children.length < 2) code.append(make("pre", await (await fetch(address(`models/${last.file}.koto`))).text())); };
   card.append(code);

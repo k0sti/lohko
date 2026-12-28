@@ -11,6 +11,7 @@ const HELP: &str =
 lohko-app FOLDER --host ADDRESS [--max-people N] [--invitation TEXT] [--save FILE] [--docs FOLDER --allow NAME]
 lohko-app FOLDER --test
 lohko-app FOLDER --chart FILE --around X,Z,METRES
+lohko-app FOLDER --cells FILE --model NAME
 
 Opens an app and does what follows, in that order. Then it writes the tree.
 --press is by the last person who joined, and is let go again a step later.
@@ -30,7 +31,10 @@ app.toml. It can be there several times. Without them it reaches none of your fi
 --test plays the tests of the app, tests/*.koto.
 
 --chart draws the land of the app from above into a PNG file of 1024 pixels to each side, for a map:
-so many METRES along a side, around X,Z in metres from the node with the land.";
+so many METRES along a side, around X,Z in metres from the node with the land.
+
+--cells writes the voxels of a model, models/NAME.koto, into a JSON file. Each of `runs` is x, y, z,
+how many there are along z, and the number of the material. `metre` tells how many voxels that is.";
 
 /// Samples a second.
 const RATE: u32 = 48_000;
@@ -172,6 +176,15 @@ fn run(args: &[String]) -> Result<(), String> {
         let app = App::start(package, 1).map_err(lines)?;
         let picture = app.chart([*x, *z], *wide, 1024)?;
         return std::fs::write(file, picture).map_err(|e| format!("{file}: {e}"));
+    }
+    if let Some(file) = find("--cells") {
+        let model = find("--model").ok_or(HELP)?;
+        if orders.len() != 2 {
+            return Err(HELP.into());
+        }
+        let package = open_folder(Path::new(folder)).map_err(lines)?;
+        let cells = App::start(package, 1).map_err(lines)?.cells(model)?;
+        return std::fs::write(file, cells).map_err(|e| format!("{file}: {e}"));
     }
     let package = open_folder(Path::new(folder)).map_err(lines)?;
     for note in &package.notes {

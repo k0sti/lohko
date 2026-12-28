@@ -1,8 +1,13 @@
 """Quick tests, without a graphics card or an account: python -m unittest test"""
 
-import json, subprocess, unittest
+import csv, gzip, json, subprocess, tempfile, tomllib, unittest
+from pathlib import Path
+from unittest.mock import patch
 
-import rounds, writer
+import numpy as np
+from PIL import Image, ImageDraw
+
+import export, games, painter, rounds, writer
 
 VIEW = {"seed": 6, "hour": 9.5, "fov": 50, "eye": {"place": [0, 40, 0], "around": 30, "tilt": -20}}
 
@@ -16,8 +21,6 @@ class Studio(unittest.TestCase):
         files = rounds.texts(view, [])
         files["scripts/eye.koto"] = script + "\nexport on_joined = |me, msg|\n  me.set 'way', along(me, 0.2, 0.7)\n"
         files["scripts/app.koto"] += "\nexport on_join = |me, msg| me.find('eye').send 'joined'\n"
-        import tempfile
-        from pathlib import Path
         with tempfile.TemporaryDirectory() as around:
             for path, text in files.items():
                 (Path(around) / "app" / path).parent.mkdir(parents=True, exist_ok=True)
@@ -57,6 +60,88 @@ class Studio(unittest.TestCase):
         for id in ("..", "../x", "20261228-180546-25955", ""):
             with self.assertRaises(KeyError):
                 rounds.folder(id)
+
+    def round(self, at, koto, materials="", verdict="picked"):
+        """A round with one model, as the server keeps it."""
+        id = "20260101-000000-0000"
+        (at / id / "models").mkdir(parents=True)
+        for file in ("view.png", "painted-1.png", "thing-hut.png", "seen-hut-v1.png"):
+            Image.new("RGB", (32, 18)).save(at / id / file)
+        (at / id / "models/hut-v1.koto").write_text(koto)
+        if materials:
+            (at / id / "models/hut-v1.toml").write_text(materials)
+        maker = {"model": "someone", "licence": "theirs", "where": "there"}
+        stand = {"place": [0, 40, -5], "turn": 0, "scale": 2, "metres": [0.5, 0.5], "voxels": [8, 8]}
+        version = {"file": "hut-v1", "words": "a \"hut\"", "said": "", "maker": maker, "faults": [], "seconds": 1, "seen": "seen-hut-v1.png"}
+        round = {"id": id, "group": "20250101-000000-0000", "made": "2026-01-01T00:00:00+0000", "engine": None, "view": VIEW, "things": [],
+                 "pictures": [{"file": "painted-1.png", "words": "a hut", "prompt": "a hut.", "from": ["view.png"], "mask": None, "seed": 1, "steps": 4, "maker": maker, "seconds": 1, "verdict": "rejected"}],
+                 "models": [{"name": "hut", "words": "a \"hut\"", "picture": "painted-1.png", "box": [0, 0, 1, 1], "cut": "thing-hut.png", "stand": stand, "versions": [version], "verdict": verdict}]}
+        (at / id / "round.json").write_text(json.dumps(round))
+        return round
+
+    def test_a_round_becomes_examples(self):
+        koto = "export make = |m|\n  m.box (0, 0, 0), (6, 6, 6), 'stone'\n  m.cut ||\n    m.box (0, 2, 0), (2, 2, 2), 'stone'\n  m.box (0, 6, 0), (2, 1, 2), 'pine-needles'\n"
+        with tempfile.TemporaryDirectory() as around, patch.object(rounds, "ROUNDS", Path(around) / "rounds"):
+            round = self.round(rounds.ROUNDS, koto, "pine-needles = { colour = \"#112233\" }\n")
+            out = Path(around) / "out"
+            for _ in range(2):
+                self.assertEqual(export.export(out, tell=lambda _: None), 2)
+            self.assertEqual(sorted(p.name for p in out.iterdir()), [f"{round['id']}-hut-v1", f"{round['id']}-painting-1"])
+            painted, about = (tomllib.loads((out / f"{round['id']}-{n}/about.toml").read_text()) for n in ("painting-1", "hut-v1"))
+            with gzip.open(out / f"{round['id']}-hut-v1/cells.csv.gz", "rt") as file:
+                rows = list(csv.DictReader(file))
+        self.assertEqual({painted["group"], about["group"]}, {round["group"]})
+        self.assertEqual(painted["picked"], {"verdict": "rejected", "maker": export.PERSON})
+        self.assertEqual((about["words"]["text"], about["maker"]["model"]), ('a "hut"', "someone"))
+        cells = about["cells"]
+        self.assertEqual((cells["metres"], cells["count"], cells["hollow"], cells["enclosed_empty"]), (2 / 32, 6 ** 3 - 8 + 4, True, 8))
+        self.assertEqual((cells["low"], cells["high"]), ([-3, 0, -3], [3, 7, 3]))
+        self.assertEqual({m["name"]: m["kind"] for m in about["materials"]}, {"stone": "solid", "pine-needles": "leaves"})
+        top = [r for r in rows if r["y"] == "6"]
+        self.assertEqual((len(rows), len(top), {about["materials"][int(r["material"])]["name"] for r in top}), (cells["count"], 4, {"pine-needles"}))
+
+    def test_a_model_goes_into_a_game_or_leaves_it_as_it_was(self):
+        koto = "export make = |m|\n  m.box (0, 0, 0), (6, 6, 6), 'stone'\n  m.box (0, 6, 0), (2, 1, 2), 'gold'\n"
+        gold = tomllib.loads((rounds.HERE / "place/data/materials.toml").read_text())["gold"]
+        with tempfile.TemporaryDirectory() as around, patch.object(rounds, "ROUNDS", Path(around) / "rounds"), patch.object(games, "GAMES", Path(around) / "games"):
+            round = self.round(rounds.ROUNDS, koto)
+            game = games.GAMES / "yard"
+            for path, text in rounds.texts(VIEW, []).items():
+                (game / path).parent.mkdir(parents=True, exist_ok=True)
+                (game / path).write_text(text)
+            (game / "data/materials.toml").write_text(games.line("gold", gold) + "stone = { colour = \"#ff0000\" }\n")
+            (game / "data/kinds.toml").write_text("[sofa]\ntitle = \"Sofa\"\n")
+            (game / "data/library.toml").write_text("groups = [\n  { title = \"Seats\", kinds = [\"sofa\"] },\n]\n")
+            state = lambda: {p.relative_to(game): p.read_text() for p in game.rglob("*") if p.is_file()}
+            self.assertEqual(games.names(), ["yard"])
+            first, second = (games.put(round, round["models"][0], "yard") for _ in range(2))
+            self.assertEqual((first["name"], second["name"]), ("hut", "hut-2"))
+            self.assertIn("'hut-stone'", (game / "models/hut.koto").read_text())
+            self.assertEqual(list(tomllib.loads((game / "data/materials/hut.toml").read_text())), ["hut-stone"], "gold is the same there")
+            self.assertEqual(tomllib.loads((game / "data/library.toml").read_text())["groups"][-1], {"title": "Studio", "kinds": ["hut", "hut-2"]})
+            self.assertEqual(tomllib.loads((game / "data/kinds.toml").read_text())["hut"]["size"], [0.25, 7 / 32, 0.25])
+            # A new version takes the place of the old one, unless someone has changed that.
+            model = {**round["models"][0], "games": [first]}
+            (rounds.ROUNDS / round["id"] / "models/hut-v1.koto").write_text("export make = |m| m.box (0, 0, 0), (8, 8, 8), 'gold'\n")
+            again = games.put(round, model, "yard")
+            self.assertEqual((again["name"], tomllib.loads((game / "data/kinds.toml").read_text())["hut"]["size"][1]), ("hut", 8 / 32))
+            self.assertEqual(tomllib.loads((game / "data/materials/hut.toml").read_text()), {})
+            (game / "models/hut.koto").write_text((game / "models/hut.koto").read_text() + "# mine\n")
+            self.assertEqual(games.put(round, {**model, "games": [again]}, "yard")["name"], "hut-3")
+            before = state()
+            with patch.object(games, "opens", side_effect=["", "something is odd"]), self.assertRaisesRegex(ValueError, "odd"):
+                games.put(round, round["models"][0], "yard")
+            self.assertEqual(state(), before)
+
+    def test_a_plain_background_becomes_clear(self):
+        picture = Image.new("RGB", (128, 128), (238, 8, 246))
+        ImageDraw.Draw(picture).rectangle([20, 70, 60, 90], fill=(140, 5, 145))
+        ImageDraw.Draw(picture).rectangle([40, 40, 80, 80], fill="#8d949c")
+        clear = np.asarray(painter.key(picture))
+        self.assertEqual((clear[5, 5, 3], clear[80, 25, 3], clear[60, 60].tolist()), (0, 0, [0x8D, 0x94, 0x9C, 255]))
+        with self.assertRaises(RuntimeError):
+            painter.key(Image.effect_noise((128, 128), 90).convert("RGB"))
+        self.assertNotEqual(painter.backdrop(Image.new("RGB", (64, 64), "#30c030")), "bright green")
 
 
 if __name__ == "__main__":

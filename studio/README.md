@@ -18,7 +18,14 @@ Then open http://127.0.0.1:8090/. `PORT` changes the port, and `LOHKO_ROUNDS` th
 4. **Steer it.** Say what to change, or ask for *More like the picture*: then Claude gets the painting
    and the model side by side.
 
-*Take this view* in a round begins a new one there, and the models that you made come along.
+5. **Put it into a game.** Say that it is *Good*, choose a game of `../lohko-games` (`LOHKO_GAMES` is another
+   folder) and *Put into this game*. The model and the materials that it needs are added, and in a game
+   with the library of `lohko-decor` it can be placed from there, in the group Studio. A new version takes the place of the
+   old one, unless someone has changed that. If the game doesn't open
+   with it, all is taken out again. Nothing is committed: look at it, and do that yourself.
+
+*Pictures of it alone* paints the thing by itself, whole and with a clear background, for tools that make
+polygon models of a picture. *Take this view* in a round begins a new one there, and the models that you made come along.
 
 ## What it needs
 
@@ -39,11 +46,30 @@ Each round is a folder in `studio/rounds/`, which git leaves out:
 | `view.png`, `painted-*.png`, `mask-*.png` | What was seen and painted |
 | `models/*.koto`, `models/*.toml` | Every version of every model, and materials of its own |
 | `seen-*.png`, `thing-*.png` | The model in the view, and what it was made from |
+| `alone-*.png`, `alone-*-cut.png` | The thing by itself, as painted and with a clear background |
 
 What you refuse is kept too, with that verdict, as it tells as much as what you pick. `maker` says for
 each item who made it: before a model is trained on them, check there what its licence allows. FLUX.2
 klein 4B is under Apache 2.0. For what Claude writes, Anthropic's terms count, and they don't allow
 training models that compete with Claude.
+
+## Examples to learn from
+
+    just studio-export FOLDER
+
+writes every painted picture, every picture of a thing alone and every version of every model as a folder of
+its own, also those that were refused. `about.toml` in it tells what it is:
+
+- `group`: all that came from one round, and from rounds that began in its world. Teach with a whole group or
+  keep all of it away.
+- `words` and `picked`, each with its own `maker`, and the `maker` of the picture or model with its licence.
+- `cells.csv.gz` of a model has a row for each full cell: x, y, z and the number of its material. `[cells]` says
+  how many metres a cell is, where 0, 0, 0 is, that y is up and the front is +z, and how many empty cells are
+  shut in. `[[materials]]` has their colours, and whether they are solid, see-through or leaves. Leaves are known
+  by their names only.
+- `taught` is always `undecided`: whoever teaches decides.
+
+The words count as those of the person at the studio, also if a program typed them.
 
 ## Limits
 
@@ -51,11 +77,11 @@ training models that compete with Claude.
 - A thing over 7 m is made of larger voxels, since a part of a model can be 256 of them wide.
 - A thing that is painted behind a bush can come to stand too far back, or too near. Mark open ground.
 - Things farther than 600 m have no known place.
-- Models that you like are taken into a game by hand: copy the `.koto`, and the materials that it names
-  from `place/data/materials.toml` or its own `.toml`.
+- The library of a game knows no scale, so a thing over 7 m is smaller there than it was painted.
+- Pictures of a thing alone can still have a little of its shadow, and what was hidden is made up.
 
 ## How it is made
 
 `server.py` answers the page and has a queue for each AI, `rounds.py` keeps the rounds and finds where a box
-is in the world, `painter.py` paints and `writer.py` asks Claude. `place/` is the Lohko app that is shown in the
+is in the world, `painter.py` paints, `writer.py` asks Claude, `games.py` puts models into games and `export.py` writes the examples. `place/` is the Lohko app that is shown in the
 player of `web/`. `just test-studio` tests what needs neither card nor account.

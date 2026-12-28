@@ -197,6 +197,11 @@ studio: build-app
     cargo build --release -p lohko-app
     cd studio && LD_LIBRARY_PATH="/run/opengl-driver/lib:${LD_LIBRARY_PATH:-}" uv run --locked server.py
 
+# Write all rounds of the studio as examples to learn from and compare with, each in a folder of FOLDER
+studio-export FOLDER:
+    cargo build --release -p lohko-app
+    cd studio && uv run --locked python export.py "{{absolute_path(FOLDER)}}"
+
 # Test the studio, without a graphics card or an account
 test-studio:
     cargo build --release -p lohko-app

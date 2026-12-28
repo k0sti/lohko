@@ -9,6 +9,11 @@ STEPS = 4
 KEEP = ("Keep everything else exactly as it is: the same camera, land, light and time of day. "
         "What is new is made of small cubic voxels with flat colours, in the same style as the rest of the picture.")
 WHERE = " It is exactly where the pink area is, and as large as it. Nothing pink is left."
+BACKS = {"magenta": (255, 0, 255), "bright green": (0, 255, 0), "bright blue": (0, 0, 255)}
+ALONE = ("Product photo of a voxel model: {words}. Remove everything around it: no ground, no grass, no hills, no sky, no shadow. "
+         "Replace the whole background with one flat, solid {back} colour that fills the picture from edge to edge. "
+         "Keep the thing itself the same, made of small cubic voxels with flat colours, whole and centred with empty {back} around it, "
+         "turned so that its front corner is seen, from a little above.")
 _all = None
 _lock = threading.Lock()
 
@@ -50,6 +55,67 @@ def free():
         gc.collect()
         import torch
         torch.cuda.empty_cache()
+
+
+def key(image):
+    """Makes a picture clear where it has the hue of its edges, and takes that colour out of what is half
+    clear. The painter doesn't meet the colour that it was told, and shades it: a shadow is the same
+    hue, only darker."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    from spread import spread
+    pixels = np.asarray(image.convert("RGB")).astype(np.float32)
+    edge = np.concatenate([part.reshape(-1, 3) for part in (pixels[:8], pixels[-8:], pixels[:, :8], pixels[:, -8:])])
+    long = lambda p: np.maximum(np.linalg.norm(p, axis=-1, keepdims=True), 1)
+    own = np.median(edge / long(edge), axis=0)
+    own /= np.linalg.norm(own)
+    away = lambda p: np.degrees(np.arccos(np.clip((p / long(p)) @ own, -1, 1)))
+    if own.max() - own.min() < 0.5 or np.percentile(away(edge), 95) > 10:
+        raise RuntimeError("The painter gave no plain background. Try again.")
+    bright = long(pixels)[..., 0] / np.median(long(edge))
+    angle = away(pixels)
+    start = np.zeros(angle.shape, dtype=bool)
+    start[[0, -1]] = start[:, [0, -1]] = True
+    # From the edges on also shadows count. Within the thing only what is just like the background is a hole.
+    clear = spread(start, (angle < 10) & (bright > 0.12))
+    holes = (angle < 4) & (bright > 0.6)
+    # Of some size: 5 pixels across.
+    whole = np.asarray(Image.fromarray(holes).convert("L").filter(ImageFilter.MinFilter(5))) > 0
+    clear |= spread(whole, holes)
+    # One pixel on each side of the outline is half clear, and gives the colour of the background back.
+    soft = np.asarray(Image.fromarray((~clear * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1)), dtype=np.float32) / 255
+    share = np.clip(soft * 2 - 1, 0, 1)[..., None]
+    behind = own * np.median(long(edge))
+    mixed = (share > 0) & (share < 1)
+    pure = np.where(mixed, (pixels - (1 - share) * behind) / np.maximum(share, 0.3), pixels) * (share > 0)
+    return Image.fromarray(np.concatenate([np.clip(pure, 0, 255), share * 255], axis=2).round().astype(np.uint8), "RGBA")
+
+
+def backdrop(thing):
+    """The colour whose hue is least like that of anything in the middle of a picture."""
+    import numpy as np
+    w, h = thing.size
+    pixels = np.asarray(thing.convert("RGB").crop((w // 5, h // 5, w - w // 5, h - h // 5)).resize((64, 64))).reshape(-1, 3).astype(np.float32) + 1
+    pixels /= np.linalg.norm(pixels, axis=1, keepdims=True)
+    like = lambda c: np.percentile(pixels @ (np.array(c) / np.linalg.norm(c)), 95)
+    return min(BACKS, key=lambda name: like(BACKS[name]))
+
+
+def alone(words, thing, seed):
+    """One thing by itself, whole and evenly lit. Gives the picture, the same with a clear background,
+    the whole prompt, the background and the seconds."""
+    import torch
+    from PIL import Image
+    with _lock:
+        pipeline = _pipeline()
+        begun = time.time()
+        name = backdrop(thing)
+        small = thing.convert("RGB")
+        small.thumbnail((720, 720), Image.LANCZOS)
+        prompt = ALONE.format(words=words.strip().rstrip("."), back=name)
+        out = pipeline(image=small.resize([n // 16 * 16 for n in small.size]), prompt=prompt, height=1024, width=1024, num_inference_steps=STEPS,
+                       guidance_scale=1.0, generator=torch.Generator("cpu").manual_seed(seed)).images[0]
+        return out, key(out), prompt, name, round(time.time() - begun, 1)
 
 
 def paint(words, sources, seed, mask=None):
