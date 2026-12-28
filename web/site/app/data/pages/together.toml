@@ -31,12 +31,30 @@ It writes an invitation, an address with 20 letters by chance. Send it to your f
 cargo run --release --locked -p lohko-player -- --join "ws://192.168.1.5:7777/#letters" --name Anna
 ```
 
-> The connection is not encrypted, so keep to a network that you trust. Playing across the internet has not been tried yet.
+> This connection is not encrypted, so keep to a network that you trust. Across the internet, go through a server.
+
+## Across the internet
+
+A server with rooms does it without opening a port. Name it in `app.toml`:
+
+```toml In app.toml
+server = "https://play.example.org"
+```
+
+Or name it when you open the app:
+
+```sh In a terminal
+cargo run --release --locked -p lohko-player -- my-garden --host https://play.example.org
+```
+
+You sign in there in your browser, and get a link for your friends. They need no account. The app goes on running on your machine. How to run such a server is told in `web/rooms-check.md` of the source.
 
 ## What to think of in your scripts
 
 - Make a node for each person in `on_join`, with `'input.person': msg.person`. Take it away in `on_leave`.
 - A person who loses the connection has 10 seconds to come back as the same person. Until then they are `away` in `people.here()`.
+- `input.ahead = true` on that node lets the person move at once, also when the host is far away.
+- `node.near = 60` sends a node only to those within 60 metres, which a large world needs.
 - `node.for` sends a node only to one person: their menu, or the cards in their hand.
 - Handing something over is done by a script above both, such as the root. Then it happens to both or to neither.
 - What others move is seen a twentieth of a second late, and smoothly.

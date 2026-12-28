@@ -31,7 +31,7 @@ article img { max-width: 100%; height: auto; border-radius: 4px; }
 @media (max-width: 760px) { #text { grid-template-columns: minmax(0, 1fr); } #text nav { order: 2; } h1 { font-size: 34px; } }
 .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; padding: 0; list-style: none; } .apps li { background: var(--bank); border-radius: 4px; overflow: hidden; padding: 0 16px 12px; }
 .apps img { display: block; width: calc(100% + 32px); max-width: none; margin: 0 -16px; border-radius: 0; } .apps h3 { font-size: 22px; margin: 14px 0 4px; } .apps p { margin: 0 0 10px; color: var(--soft); font-size: 16px; }
-.apps dl { display: grid; grid-template-columns: 88px 1fr; gap: 4px 10px; margin: 0 0 10px; font-size: 14px; } .apps dt { color: var(--moss); font-weight: 600; } .apps dd { margin: 0; }
+.apps dl { display: grid; grid-template-columns: 88px 1fr; gap: 4px 10px; margin: 0 0 10px; font-size: 14px; } .apps dt { color: var(--moss); font-weight: 600; } .apps dd { margin: 0; } .best li:first-child { grid-column: 1 / -1; }
 
 /* The app, over all of the window. The engine keeps 16 points free around its screen. */
 #stage, #world { display: none; }

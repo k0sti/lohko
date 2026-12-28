@@ -42,7 +42,7 @@ This puts an app, its kits and the engine in a folder that any web server or gam
 just export ../my-app ../my-app-page
 ```
 
-Upload that folder. Kits must stand beside the app. For now, each visitor plays alone: a shared world needs a host.
+Upload that folder. Kits must stand beside the app. On such a page each visitor plays alone. For a shared world, a server with rooms has to run it: see Worlds together.
 
 ## Headers
 

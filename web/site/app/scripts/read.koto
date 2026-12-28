@@ -104,4 +104,6 @@ export all = ||
         pieces: list
         parts: parts
       pages.insert id, page
-  {groups: site.groups, pages: pages, home: site.home, plays: site.plays}
+  apps = files.read('data/apps.toml').apps
+  best = site.home.best.each(|id| apps.find |app| app.id == id).to_list()
+  {groups: site.groups, pages: pages, home: site.home, plays: site.plays, best: best}

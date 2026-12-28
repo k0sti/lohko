@@ -23,6 +23,7 @@ Every 3D object is a model, made by a small script. Jää, the spirit of ice, cu
 |---|---|
 | `model.name` | A file, such as `battery` |
 | `model.material, model.accent` | What it is made of, and the colour of its category |
+| `model.seed` | A whole number that the model file has as `m.seed`. With `m.chance 'hair'`, a number from 0 to 1 that follows from it, one file can be many people, trees or houses. |
 | `model.power` | 0 to 1: whether it glows and moves by itself |
 | `model.part` | For a part: which one it is. Set by the engine. |
 

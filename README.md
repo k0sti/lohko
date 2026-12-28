@@ -1,10 +1,52 @@
 # Lohko
 
-A recursive octree world model. The `lohko` crate at the root has no
-dependencies and holds the octree. `render/` draws octrees, `physics/` lets things fall
-and walk on them; `terrain/` makes huge lands from a seed, with their plants, and scenes live
-in `demo/`. The design is in the
-Kota space ATOM, `Design/ATOM.md`.
+![A mossy boulder by a forest pond. On one side it opens into a grid of light and bright cubes.](web/site/app/screen/art/hero.png)
+
+**Lohko is an engine for games and other apps, in worlds made of blocks of any size.** A world can be
+4,194 km wide, and a pebble in it has details of 0.8 cm. An app is a folder of text files: settings in
+TOML and scripts in Koto, with nothing to build. It runs in a window and in the browser, alone or
+together. Lohko means *block* in Finnish.
+
+**[lohko.app](https://lohko.app)** has the guides, the reference and [what works so far](https://lohko.app/status/).
+
+## Play
+
+| | |
+|---|---|
+| [![Maailma](web/site/app/screen/apps/maailma.png)](https://maailma.vibery.games/) | [![Palikka](web/site/app/screen/apps/palikka.png)](https://palikka-cvha.vibery.games/) |
+| **[Maailma](https://maailma.vibery.games/)**: one huge land with whole games in it, open to everybody | **[Palikka](https://palikka-cvha.vibery.games/)**: dig, craft and build on an island of blocks |
+| [![Joulumaa](web/site/app/screen/apps/joulumaa.png)](https://joulumaa-together-wfwd.vibery.games/) | [![Porukka](web/site/app/screen/apps/porukka.png)](https://porukka.vibery.games/) |
+| **[Joulumaa](https://joulumaa-together-wfwd.vibery.games/)**: find the lost presents and light the big tree | **[Porukka](https://porukka.vibery.games/)**: a sleepover with friends who go everywhere together |
+
+They open in the browser. [See all apps](https://lohko.app/apps/).
+
+## Make your own
+
+[Make your first app](https://lohko.app/first-app/) is a lamp that lights, in six small files. You can
+[open your folder in the browser](https://lohko.app/app.html) with nothing to install, or build the engine
+with Rust and open it in a window:
+
+```sh
+git clone https://github.com/k0sti/lohko && cd lohko
+cargo run --release --locked -p lohko-player -- app/tests/apps/yard
+```
+
+[Build the engine](https://lohko.app/install/) tells what your system needs for that. More examples are in
+`app/tests/apps`.
+
+## What is where
+
+| Folder | What it is |
+|---|---|
+| `src/` | The octree, without dependencies |
+| `app/` | Opens and runs an app: nodes, scripts, physics, playing together |
+| `player/` | An app in a window |
+| `web/` | An app in a browser, the server with rooms, and lohko.app in `web/site` |
+| `render/`, `physics/`, `terrain/`, `sound/`, `models/` | Pictures, bodies, huge lands from a seed, sound, models |
+| `services/` | Speech, language models and voices, for apps that ask for them |
+| `demo/` | Scenes that show the engine alone |
+
+The rest of this page is for those who work on the engine itself.
 
 ## Octree
 

@@ -100,6 +100,11 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
     if (!(await Bun.file(join(app, `screen/apps/${id}.png`)).exists())) throw new Error(`The app ${id} has no picture`);
     if (!at.startsWith("https://")) throw new Error(`The app ${id} has no address`);
   }
+  const best = site.home.best.map((id: string) => {
+    const app = apps.find((a) => a.id === id);
+    if (!app) throw new Error(`There is no app \`${id}\` for the front page`);
+    return app;
+  }) as App[];
   const pages: Page[] = [];
   for (const id of site.groups.flatMap((g: any) => g.pages)) pages.push({ id, ...(await toml(`data/pages/${id}.toml`)) });
   const names = new Set(["home", ...pages.map((p) => p.id)]), examples = new Set(site.plays.map((p: any) => p.id));
@@ -180,6 +185,7 @@ ${app ? `<div id="stage">${wait("Opening Lohko", ` id="wait"`, `<a href="?text">
   // The same picture as in app.koto, so that it is on its way before the app asks for it.
   const front = `<picture><source media="(max-width: 699px)" srcset="/app/screen/art/hero-tall.png"><img src="/app/screen/art/hero.png" width="1600" height="720" alt="A mossy boulder by a forest pond. On one side it opens into a grid of light and bright cubes."></picture>
 ${top(home)}<p>${home.ways.map((w: any) => `<a class="go" href="/${w.to}/">${safe(w.title)}</a>`).join("\n")}</p>
+<h2>${safe(home.best_title)}</h2><p>${safe(home.best_about)}</p><ul class="apps best">${best.map(card).join("\n")}</ul><p><a class="go" href="/apps/">See all apps</a></p>
 <h2>${safe(home.what)}</h2>${home.facts.map((f: any) => `<h3>${safe(f.title)}</h3><p>${safe(f.about)}</p>`).join("\n")}
 <h2>${safe(home.parts)}</h2><p>${safe(home.parts_about)}</p><ul>${home.nine.map((n: string) => { const p = pages.find((o) => o.id === n)!; return `<li><a href="/${n}/">${safe(p.title)}</a>: ${safe(p.lead)}</li>`; }).join("\n")}</ul>
 <h2>${safe(home.jam)}</h2><p>${safe(home.jam_about)}</p>

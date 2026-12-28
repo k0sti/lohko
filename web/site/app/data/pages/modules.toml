@@ -29,9 +29,18 @@ bushes = 0.5
 - `terrain.at` is the place of the land at the node, as two numbers in metres.
 - `sand`, `stone`, `dirt` and its other materials need no file.
 
-The other settings are `hills`, `mountains`, `rivers`, `trees`, `bushes`, `overhangs`, `size`, `shift`, `height`, `land`, `temperature`, `moisture`, `volcanoes`, `volcano_height`, `volcano_size`, `river_size`, `dunes`, `red_rock`, `red_rock_size`, `swamps`, `swamp_size`, `tree_size`, `bush_size`, `grass` and `grass_size`. They can't change while the app runs.
+`terrain.clearings` are places without trees and buildings, and `terrain.towns` are towns with streets and houses that one can walk into, besides those of the seed:
 
-> An app opens with all of these set, but only hills, trees and bushes have been checked for what they do to the land.
+```toml nodes/app.toml
+[terrain]
+seed = 6
+clearings = [[0, 0, 40], [90, 20, 15, 10]]   # x, z and radius, or x, z, half the width and half the depth
+towns = [[320, -180, 280, 3, 24]]            # x, z, radius, height of the streets, seed
+```
+
+The other settings are `hills`, `mountains`, `rivers`, `trees`, `bushes`, `overhangs`, `size`, `shift`, `height`, `land`, `temperature`, `moisture`, `volcanoes`, `volcano_height`, `volcano_size`, `cities`, `river_size`, `dunes`, `red_rock`, `red_rock_size`, `swamps`, `swamp_size`, `tree_size`, `bush_size`, `grass` and `grass_size`. They can't change while the app runs.
+
+> An app opens with all of these set, but only hills, trees, bushes, clearings and towns have been checked for what they do to the land.
 
 ## Cars
 

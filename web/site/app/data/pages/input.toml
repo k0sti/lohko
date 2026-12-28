@@ -38,6 +38,7 @@ A node hears a person when its `input.person` is that person. Keys have the name
 |---|---|
 | `input.person` | Whose actions this node gets |
 | `input.mouse` | `held`: the mouse of that person has no pointer, and its movement is for scripts. `free` gives it back, as for a menu. While a person uses the 2D tree, it is free too. |
+| `input.ahead` | `true`: on this person's own machine the node's script runs before the host has answered, so that they move at once |
 | `input.split` | `true`: the keyboard of that person is two gamepads. At the root, each keyboard is. |
 | `[links]` | An action straight to a property, each step: `'car.throttle' = 'gas'` |
 | `[bind]` | A sum of other properties: + − * /, brackets, `min`, `max`, `abs`, `sqrt` and `mix`. `charge` is that of the node, or of the nearest above it that has one. `ship.charge` is that of the node that the property `ship` holds. A name that nothing has is 0, or empty text. |

@@ -6,7 +6,7 @@ text = '''
 
 - One machine runs the actors: the **host**. It is a server without a picture, or the machine of someone who plays.
 - The others are **guests**. They get the files of the app and its whole tree when they come in, and then what has changed, 20 times a second.
-- A guest sends only what its people do: actions, sticks and text. It runs no scripts.
+- A guest sends only what its people do: actions, sticks and text. It runs no scripts, except those that its own people need to move at once.
 - Windows and browsers can be in one world.
 
 ## What an app must do
@@ -32,16 +32,30 @@ The host gives an invitation: an address with 20 letters by chance. Who has it c
 
 A node with `node.for` is sent only to that person: their menu, or their cards. Others can't find it in what they get.
 
+A node with `node.near = 60` is sent only to those who are within 60 metres of it, or look from there. They keep it for a quarter more.
+
+## Moving at once
+
+With `input.ahead = true` on the node of a person, their own machine runs its script before the host has answered. So they move at once, however far the host is. The host stays right: when it says something else, the picture follows within a few frames. Only what the script does to its own node, and those below it, counts here. What it sends, makes, digs or plays comes from the host. Loose things within 4 metres, such as a ball, are run ahead too.
+
+## A server for the internet
+
+A server with rooms lets people play across the internet without opening a port. Someone who signs in there reserves places and shares a link, and whoever has the link needs no account. It can also keep one world open to everybody, all the time.
+
+- A game that runs on your own machine can go through it as well. The world stays with you.
+- Everyone in a room has a chat over the game: `F2` opens it, and `F4` is the microphone.
+- On a page, `F3` shows how fast the game is drawn and how the network goes.
+
+The server is `web/rooms.ts` in the source, and `web/rooms-check.md` tells how to run it.
+
 ## How much it sends
 
 In a small world, one more person takes about 9 KB to come in, then about 3.5 KB a second. This was measured with one ball that bounces and one person who walks.
 
 ## Not there yet
 
-- A guest's own person moves when the host has answered, so a slow connection can be felt.
-- Everyone gets the whole world, also what is far from them.
-- The window can only use `ws://`, which is not encrypted. Browsers can also use `wss://`.
-- Two people have played from two windows on one computer. Two computers and the internet have not been tried.
+- What has no `node.near` goes to everyone, also what is far from them.
+- Voices and cameras go straight from browser to browser. Some networks have no way to each other, and there is no relay for them yet. Text works everywhere.
 
 !play plaza | Walk about in Plaza
 '''

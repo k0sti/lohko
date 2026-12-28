@@ -47,6 +47,8 @@ sound.repeat = true
 | `node.shown` | Is it drawn |
 | `node.name` | For `find` |
 | `node.for` | Only this person gets it: a menu, or the cards in a hand |
+| `node.near` | Only those get it who are, or look from, within so many metres |
+| `node.world` | `true`: a world of its own. Scripts at and below it take it for the root, and places count from it, so a whole app can be a part of a larger one. |
 | `<own>` | What the kind lists under `[properties]` |
 
 ## What scripts can call

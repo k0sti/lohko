@@ -1,6 +1,13 @@
 # The apps on the page "Apps", in their order. The picture of each is screen/apps/ID.png, 640 × 360.
 # `facts` are pairs of a name and a value.
 [[apps]]
+id = "maailma"
+name = "Maailma"
+about = "One huge land with whole games in it: the island of Palikka, the presents of Joulumaa, the friends of Porukka and a village of domes. Walk from one to the next, or travel by the map."
+at = "https://maailma.vibery.games/"
+facts = [["Kind", "World of games"], ["Players", "Up to 8 on one screen, more over the internet"], ["Played with", "Keyboard, mouse, gamepads"], ["Made of", "App files only"]]
+
+[[apps]]
 id = "palikka"
 name = "Palikka"
 about = "An island of blocks. Dig, find ore in the hills, make tools and build what you like, alone or together."
@@ -13,6 +20,13 @@ name = "Joulumaa together"
 about = "Presents fell from the sleigh onto a snowy island. Find all 24 and carry them to the big tree."
 at = "https://joulumaa-together-wfwd.vibery.games/"
 facts = [["Kind", "Adventure"], ["Players", "1 to 8, split screen"], ["Played with", "Keyboard, mouse, gamepads"], ["Made of", "App files only"]]
+
+[[apps]]
+id = "porukka"
+name = "Porukka"
+about = "A sleepover with friends who go everywhere together. One leads, the others tag along, and you elect a new leader now and then."
+at = "https://porukka.vibery.games/"
+facts = [["Kind", "Party"], ["Players", "1 to 8, split screen"], ["Played with", "Keyboard, mouse, gamepads"], ["Made of", "App files only"]]
 
 [[apps]]
 id = "kompura"
