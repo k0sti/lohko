@@ -10,9 +10,10 @@ use std::{
 
 use crate::{
     city::{self, City, Cover},
-    drawn::{Cause, Map, Place},
+    drawn::{Cause, Map, Place, Town},
     inlay::Inlay,
     params::{BANDS, Biome, Param, Params, TRAITS, Trait, band},
+    plan::{Drawn, Plan, Round},
     terrain::SEA_METRES,
 };
 
@@ -67,6 +68,8 @@ pub struct Terrain {
     pub inlay: Option<Arc<dyn Inlay>>,
     /// Those that were looked for, by their square.
     cities: RwLock<HashMap<[i32; 2], Option<City>>>,
+    /// The plans of towns that have their own.
+    drawn: Vec<Drawn>,
     pub clearings: Vec<Clearing>,
     /// Cities that someone has put there, where the seed has none.
     pub towns: Vec<City>,
@@ -436,6 +439,7 @@ impl Terrain {
             differ: params.has_biomes(),
             inlay: None,
             cities: RwLock::default(),
+            drawn: Vec::new(),
             clearings: Vec::new(),
             towns: Vec::new(),
             map: None,
@@ -507,9 +511,13 @@ impl Terrain {
 
     /// Let the land follow a map where it has one. To be done before anything is made of the
     /// land. A world with overhangs doesn't hear it.
-    pub fn draw(&mut self, map: Arc<Map>) {
-        self.map = (!self.params.is_deep()).then_some(map);
+    ///
+    /// Gives the towns of the map that found a place, see [`Self::draw_city`].
+    pub fn draw(&mut self, map: Arc<Map>) -> Vec<City> {
+        self.map = (!self.params.is_deep()).then(|| Arc::clone(&map));
         self.cities = RwLock::default();
+        let stand = |t: &Town| self.draw_city(t.middle, t.radius, t.plan.clone());
+        map.towns.iter().filter_map(stand).collect()
     }
 
     pub fn map(&self) -> Option<&Map> {
@@ -553,6 +561,54 @@ impl Terrain {
             .chain(self.towns.iter().copied())
             .filter(reaches)
             .collect()
+    }
+
+    /// What a city is built by.
+    pub fn plan(&self, city: &City) -> &dyn Plan {
+        let drawn = city.drawn.and_then(|n| self.drawn.get(usize::from(n)));
+        drawn.map_or(&Round, |plan| plan)
+    }
+
+    /// Let a city stand around a place, in metres, built as a plan says. The ground is made
+    /// level for it, however rough it is.
+    ///
+    /// None if another town is in its way, if the middle is under water, or if it is too small or
+    /// too large. To be done before anything is made of the land.
+    pub fn draw_city(&mut self, middle: [i32; 2], radius: i32, plan: Drawn) -> Option<City> {
+        let sized = (2 * city::PITCH[0]..=city::LARGEST).contains(&radius);
+        let taken = self.towns.iter().any(|t| {
+            let [x, z] = [0, 1].map(|a| f64::from(middle[a] - t.middle[a]));
+            x.hypot(z) <= f64::from(radius + city::SLOPE + t.radius + t.slope)
+        });
+        if self.params.is_deep() || taken || !sized {
+            return None;
+        }
+        let ground = |i: i32, j: i32| {
+            let [x, z] = [(0, i), (1, j)].map(|(a, k)| f64::from(middle[a] + k * radius / 3));
+            self.rise(&self.site_of(x, z, 32.0, None), Level::Flat).0
+        };
+        if ground(0, 0) <= 0.0 {
+            return None;
+        }
+        let places = (-3..=3).flat_map(|i| (-3..=3).map(move |j| (i, j)));
+        // Shores count as if the water ended there.
+        let heights: Vec<f64> = places
+            .filter(|(i, j)| i * i + j * j <= 10)
+            .map(|(i, j)| ground(i, j).max(0.0))
+            .collect();
+        let mean = heights.iter().sum::<f64>() / heights.len() as f64;
+        let city = City {
+            middle,
+            level: (mean as i32).max(4),
+            radius,
+            slope: city::SLOPE,
+            seed: hash(middle[0], middle[1], self.seed.wrapping_add(404)) >> 8,
+            drawn: Some(u16::try_from(self.drawn.len()).ok()?),
+        };
+        self.drawn.push(plan);
+        self.towns.push(city);
+        self.cities = RwLock::default();
+        Some(city)
     }
 
     /// The city of a square of [`city::SPACING`], if it has one.
@@ -622,6 +678,7 @@ impl Terrain {
                 radius,
                 slope: city::SLOPE,
                 seed: part(3),
+                drawn: None,
             })
         })
     }
@@ -881,9 +938,9 @@ impl Terrain {
             let cover = if share < 1.0 {
                 Cover::Wild
             } else {
-                c.cover(x + half, z + half, step)
+                c.cover(self.plan(&c), x + half, z + half, step)
             };
-            let kerb = match c.cover(x, z, step.max(1.0)) {
+            let kerb = match c.cover(self.plan(&c), x, z, step.max(1.0)) {
                 Cover::Paving | Cover::Yard | Cover::Park if share == 1.0 && step < 4.0 => {
                     city::KERB
                 }

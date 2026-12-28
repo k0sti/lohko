@@ -467,8 +467,11 @@ sliders: their waves overlap from 8 m to 3 km, so bars cannot tell them apart.
 `terrain.draw(map)` lets the land follow a `drawn::Map`: a grid of cells of 32 m that says how
 high, warm and wet a place is, and if it has water, sand, red rock, swamp or a volcano
 (`terrain/src/drawn.rs`). A small learned function makes hills and shores from it, from cells of
-512 m down to 32 m. What is smaller, and trees and towns, are Lohko's own. Over the last
+512 m down to 32 m. What is smaller, and trees, are Lohko's own. Over the last
 kilometre of the map it goes over into the land of the seed. Without a map nothing changes.
+
+A map can have towns (`drawn::Town`): a middle, a radius, and how much is built and how high in each cell of
+a grid. Lohko's rule for cities builds them on the learned land.
 
 `just demo --map FILE` opens one. The learned numbers are in `terrain/src/drawn/land.bin`: other
 numbers make other land, so they are not to change under a world that somebody has built in.
@@ -522,6 +525,10 @@ their roofs and see them from far away. Houses have rooms: one walks in by the o
 stairs at the back to each floor. That is only in cells of up to a quarter of a metre, and towers are solid. An app can
 put cities at places of its own with `terrain.towns`, and nothing is built in a region of
 `terrain.clearings`. A world with overhangs has no cities.
+
+What is built on a block, and how high, is asked of a `Plan` (`terrain/src/plan.rs`). Cities of the seed
+are `Round`. `Terrain::draw_city` lets one stand at a place by a `Drawn` plan, a map of how much is built
+and how high, so a city can have any shape. Towns of a map stand that way.
 
 `terrain/src/plants.rs` places 15 kinds of trees, bushes, grass and flowers, and rocks.
 Each kind is grown from a form (see below), in three individuals. Any form can stand for any kind: *Plants grown from* in the panel

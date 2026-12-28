@@ -3,9 +3,11 @@
 use std::sync::Arc;
 
 use lohko_terrain::{
-    drawn::{CELL, Cause, Map},
+    city::Kind,
+    drawn::{CELL, Cause, Map, Town},
     landscape::Terrain,
     params::{Biome, Params},
+    plan::{Built, Drawn},
     terrain::SEA_METRES,
 };
 
@@ -171,4 +173,60 @@ fn drawn_land_is_what_it_was() {
         sum = (sum ^ bits).wrapping_mul(0x100_0000_01b3);
     }
     assert_eq!(sum, 0x39db_8041_5fb4_d5dc, "{sum:#x}");
+}
+
+/// Towns stand where the map has them, as high as it says, and nothing is built elsewhere.
+#[test]
+fn a_map_has_its_towns() {
+    let built = |x: usize| Built {
+        share: f32::from(u8::from(x < 4)),
+        high: 9.0,
+    };
+    let [x, z] = at(0.5, 0.55).map(|v| v as i32);
+    let plan = Drawn::new(
+        [x - 400, z - 400],
+        100,
+        8,
+        (0..64).map(|n| built(n % 8)).collect(),
+    );
+    let town = Town {
+        middle: [x, z],
+        radius: 400,
+        plan: plan.expect("it is a plan"),
+    };
+    let lake = at(0.3, 0.45).map(|v| v as i32);
+    let drowned = Town {
+        middle: lake,
+        ..town.clone()
+    };
+    let same = town.clone();
+    let map = map(1.0).with_towns(vec![town, drowned, same]);
+    let bytes = map.write();
+    let map = Map::read(&bytes).expect("it was written");
+    assert_eq!(map.write(), bytes);
+
+    let mut land = Terrain::new(&Params::default());
+    let towns = land.draw(Arc::new(map));
+    assert_eq!(
+        towns.len(),
+        1,
+        "one is in the lake and one on top of another"
+    );
+    let city = towns[0];
+    assert_eq!(land.city(x.into(), z.into()), Some(city));
+    let level = SEA_METRES + f64::from(city.level);
+    assert!((land.height(x.into(), z.into(), 1.0) - level).abs() < 1.0);
+    let plan = land.plan(&city);
+    let mut some = 0;
+    for i in -4..4 {
+        for k in -4..4 {
+            let Some(what) = plan.built(&city, [i, k]) else {
+                continue;
+            };
+            assert!(city.place([i, k])[0] < x, "nothing is drawn in the east");
+            assert!(matches!(what.kind, Kind::Houses | Kind::Park));
+            some += 1;
+        }
+    }
+    assert!(some > 4, "only {some} blocks");
 }

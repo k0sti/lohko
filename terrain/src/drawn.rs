@@ -12,7 +12,10 @@ use std::{
     sync::{Arc, LazyLock, RwLock},
 };
 
-use crate::landscape::{hash, ramp};
+use crate::{
+    landscape::{hash, ramp},
+    plan::{Built, Drawn},
+};
 
 /// Metres across a cell of a [`Map`], and of the finest level that the function makes.
 pub const CELL: i32 = 32;
@@ -104,6 +107,16 @@ pub struct Place {
     pub cause: Cause,
 }
 
+/// A town on a map.
+#[derive(Clone, Debug)]
+pub struct Town {
+    /// In metres from the corner of the world.
+    pub middle: [i32; 2],
+    /// In metres.
+    pub radius: i32,
+    pub plan: Drawn,
+}
+
 type Tiles = HashMap<(usize, [i32; 2]), Arc<Heights>>;
 
 pub struct Map {
@@ -115,6 +128,7 @@ pub struct Map {
     levels: [Grid<Cause>; LEVELS],
     /// Heights that were made, by level and tile.
     made: RwLock<Tiles>,
+    pub(crate) towns: Vec<Town>,
 }
 
 /// Cells along a tile of heights that are kept.
@@ -167,50 +181,78 @@ impl Map {
             strength,
             levels: levels.try_into().ok()?,
             made: RwLock::default(),
+            towns: Vec::new(),
         })
+    }
+
+    /// With towns on it, instead of those it had.
+    pub fn with_towns(self, towns: Vec<Town>) -> Self {
+        Self { towns, ..self }
     }
 
     /// Read what [`Self::write`] wrote.
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        let rest = bytes.strip_prefix(MAGIC)?;
-        let (head, cells) = rest.split_at_checked(20)?;
-        let number = |n: usize| {
-            let four = head[n * 4..][..4].try_into().expect("they are four");
-            u32::from_le_bytes(four)
-        };
-        let (numbers, []) = cells.as_chunks() else {
+        let (numbers, []) = bytes.strip_prefix(MAGIC)?.as_chunks() else {
             return None;
         };
-        let (cells, []) = numbers.as_chunks::<{ Cause::COUNT }>() else {
+        let mut numbers = numbers.iter().map(|n| u32::from_le_bytes(*n));
+        let mut next = || numbers.next();
+        let place = |v: u32| i32::try_from(v).ok();
+        let corner = [place(next()?)?, place(next()?)?];
+        let (wide, seed, strength) = (next()? as usize, next()?, f32::from_bits(next()?));
+        let mut towns = Vec::new();
+        for _ in 0..next()? {
+            let middle = [place(next()?)?, place(next()?)?];
+            let radius = place(next()?)?;
+            let low = [place(next()?)?, place(next()?)?];
+            let (cell, across) = (place(next()?)?, next()? as usize);
+            let mut cells = Vec::new();
+            for _ in 0..next()? {
+                let [share, high] = [f32::from_bits(next()?), f32::from_bits(next()?)];
+                cells.push(Built { share, high });
+            }
+            let plan = Drawn::new(low, cell, across, cells)?;
+            towns.push(Town {
+                middle,
+                radius,
+                plan,
+            });
+        }
+        let rest: Vec<f32> = numbers.map(f32::from_bits).collect();
+        let (cells, []) = rest.as_chunks() else {
             return None;
         };
-        let cells = cells.iter().map(|c| Cause::of(c.map(f32::from_le_bytes)));
-        let corner = [
-            i32::try_from(number(0)).ok()?,
-            i32::try_from(number(1)).ok()?,
-        ];
-        let strength = f64::from(f32::from_bits(number(4)));
-        Self::new(
-            corner,
-            number(2) as usize,
-            cells.collect(),
-            number(3),
-            strength,
-        )
+        let cells = cells.iter().map(|c| Cause::of(*c)).collect();
+        let map = Self::new(corner, wide, cells, seed, f64::from(strength))?;
+        Some(map.with_towns(towns))
     }
 
-    /// The corner in metres, the width, the seed and the strength, then the cells: all of four
-    /// bytes, the low one first.
+    /// All in numbers of four bytes, the low one first: the corner in metres, the width, the seed
+    /// and the strength; how many towns there are, and for each its middle, its radius, and the
+    /// low corner, cell, width and count of its plan with share and height of each cell; then
+    /// the cells of the land.
     pub fn write(&self) -> Vec<u8> {
         let finest = &self.levels[LEVELS - 1];
         let [x, z] = self.corner.map(|v| (v * CELL) as u32);
         let strength = (self.strength as f32).to_bits();
-        let mut bytes = MAGIC.to_vec();
-        for v in [x, z, finest.wide as u32, self.seed, strength] {
-            bytes.extend(v.to_le_bytes());
+        let count = self.towns.len() as u32;
+        let mut numbers = vec![x, z, finest.wide as u32, self.seed, strength, count];
+        for Town {
+            middle,
+            radius,
+            plan,
+        } in &self.towns
+        {
+            let [x, z] = plan.low;
+            numbers.extend([middle[0], middle[1], *radius, x, z, plan.cell].map(|v| v as u32));
+            numbers.extend([plan.across, plan.cells.len()].map(|v| v as u32));
+            let cells = plan.cells.iter().flat_map(|b| [b.share, b.high]);
+            numbers.extend(cells.map(f32::to_bits));
         }
-        let numbers = finest.cells.iter().flat_map(|c| c.numbers());
-        bytes.extend(numbers.flat_map(f32::to_le_bytes));
+        let land = finest.cells.iter().flat_map(|c| c.numbers());
+        numbers.extend(land.map(f32::to_bits));
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend(numbers.into_iter().flat_map(u32::to_le_bytes));
         bytes
     }
 
@@ -368,7 +410,7 @@ impl Map {
     }
 }
 
-const MAGIC: &[u8] = b"lohko-map/1\n";
+const MAGIC: &[u8] = b"lohko-land/1\n";
 
 fn cell_of(level: usize) -> f64 {
     f64::from(CELL << (LEVELS - 1 - level))
