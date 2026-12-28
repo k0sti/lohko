@@ -9,8 +9,9 @@ use glow::HasContext;
 
 use crate::{
     draw::{ChunkBuffers, Drawn, Program, vertex_array},
-    light::{self, Ball, Lit},
+    light::{self, Ball, Lit, Ring},
     mesh::{Instance, Plant, Vertex},
+    simple,
     still::{Run, Still},
 };
 
@@ -331,9 +332,17 @@ pub(crate) struct Things {
     clear_placed: glow::Buffer,
     array: glow::VertexArray,
     models: [glow::Buffer; 2],
-    /// Those that are seen, and all as what throws shadows.
-    placed: [Placed; 2],
+    /// Those that are seen.
+    placed: Placed,
+    /// All, as what throws shadows: the model of each, and a ball around it. Those of a light's
+    /// picture are gathered in the buffer when it is drawn.
+    casting: Vec<(usize, Ball, Numbers)>,
+    casting_placed: glow::Buffer,
     ranges: Vec<(u32, u32)>,
+    /// Simpler forms of models, for shadows: indices, and where those of each form are.
+    simple: Vec<u32>,
+    simple_buffer: glow::Buffer,
+    simple_ranges: Vec<[(u32, u32); 3]>,
     /// How many bytes of vertices and indices are in `models`, and how many have room there.
     filled: [usize; 2],
     room: [usize; 2],
@@ -420,14 +429,16 @@ impl Things {
                 gl.vertex_attrib_divisor(i, 1);
             }
             gl.bind_vertex_array(None);
-            let placed = || -> Result<Placed, String> {
-                Ok(Placed {
+            Ok(Self {
+                placed: Placed {
                     instances: gl.create_buffer()?,
                     counts: Vec::new(),
-                })
-            };
-            Ok(Self {
-                placed: [placed()?, placed()?],
+                },
+                casting: Vec::new(),
+                casting_placed: gl.create_buffer()?,
+                simple: Vec::new(),
+                simple_buffer: gl.create_buffer()?,
+                simple_ranges: Vec::new(),
                 program,
                 casts,
                 clear,
@@ -454,6 +465,9 @@ impl Things {
         self.ranges.clear();
         self.clears.clear();
         self.models_in.clear();
+        self.simple.clear();
+        self.simple_ranges.clear();
+        self.casting.clear();
         self.still = Still::default();
         self.clear_still.clear();
         unsafe { self.grow(gl, &library) };
@@ -489,16 +503,34 @@ impl Things {
         };
         let more = &library.ranges[self.ranges.len()..];
         self.models_in.extend(more.iter().map(of));
+        let had = self.simple.len();
         for &(first, count) in more {
             let own = &library.indices[first as usize..][..count as usize];
             let mark = |i: &u32| library.vertices[*i as usize].normal[3];
             let solid = own.partition_point(|i| mark(i) == 0) as u32;
+            let ball = self.models_in[self.ranges.len()];
+            let forms = simple::forms(&library.vertices, &own[..solid as usize], ball);
+            self.simple_ranges.push(forms.map(|form| {
+                let first = self.simple.len() as u32;
+                self.simple.extend(&form);
+                (first, form.len() as u32)
+            }));
             self.ranges.push((first, solid));
             self.clears.push((solid < count).then(|| Clear {
                 first: first + solid,
                 count: count - solid,
                 waves: mark(&own[solid as usize]) < 0,
             }));
+        }
+        if self.simple.len() > had {
+            // SAFETY: the slice outlives the call, which copies it. No vertex array is bound that
+            // could take the buffer for its own.
+            unsafe {
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.simple_buffer));
+                let bytes = bytemuck::cast_slice(&self.simple);
+                gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
+            }
         }
     }
 
@@ -507,17 +539,17 @@ impl Things {
         self.things_in.iter().flatten().copied()
     }
 
-    /// What all of them throw shadows with. Those that are seen are given with [`Self::see`].
-    pub unsafe fn place(&mut self, gl: &glow::Context, things: &[Loose]) {
-        let ranges = self.ranges.len();
+    /// All of them, with what they throw shadows with. Those that are seen are given with
+    /// [`Self::see`].
+    pub fn place(&mut self, things: &[Loose]) {
         self.things_in.clear();
         let models = &self.models_in;
         self.things_in
             .extend(things.iter().map(|t| ball_of(models, t)));
-        let known = things.iter().zip(&self.things_in);
-        let all = known.filter(|(_, ball)| ball.is_some());
-        let all = all.map(|(t, _)| (t.casts, t));
-        unsafe { self.placed[1].fill(gl, ranges, all) }
+        let all = things.iter().zip(&self.things_in);
+        let all = all.filter_map(|(t, ball)| Some((t.casts, (*ball)?, t.numbers())));
+        self.casting.clear();
+        self.casting.extend(all);
     }
 
     /// Which of those placed are seen: not those outside of `planes`, given from the same place as
@@ -539,7 +571,7 @@ impl Things {
         let clears = &self.clears;
         let own = seen.iter().filter(|(model, _)| clears[*model].is_some());
         self.clear_seen = own.map(|(_, t)| **t).collect();
-        unsafe { self.placed[0].fill(gl, ranges, seen.into_iter()) }
+        unsafe { self.placed.fill(gl, ranges, seen.into_iter()) }
     }
 
     /// Others that are drawn from now on, until there are others again: groups of them, by where
@@ -607,19 +639,18 @@ impl Things {
         self.things_in.is_empty()
     }
 
-    /// Draw them all, around a place, in a root of a size, or without one as what throws shadows.
-    /// Gives the number of triangles.
+    /// Draw those that are seen, around a place, in a root of a size. Gives the number of triangles.
     pub unsafe fn draw(
         &self,
         gl: &glow::Context,
         matrix: Mat4,
-        space: Option<(f64, bool)>,
+        space: (f64, bool),
         around: Vec3,
         lit: &Lit,
     ) -> usize {
-        let placed = &self.placed[usize::from(space.is_none())];
         let mut next = 0;
-        let runs = placed.counts.iter().enumerate().map(|(model, &count)| {
+        let runs = self.placed.counts.iter().enumerate();
+        let runs = runs.map(|(model, &count)| {
             next += count;
             let first = next - count;
             Run {
@@ -628,8 +659,82 @@ impl Things {
                 count,
             }
         });
+        let from = self.placed.instances;
         // SAFETY: the instance ranges lie within the uploaded data.
-        unsafe { self.draw_runs(gl, matrix, space, around, lit, placed.instances, runs) }
+        unsafe { self.draw_runs(gl, matrix, Some(space), around, lit, from, runs) }
+    }
+
+    /// Draws what throws shadows into the picture of a light: all that is in it, as simply as its
+    /// pixels allow.
+    pub unsafe fn draw_casts(&self, gl: &glow::Context, ring: &Ring, around: Vec3, lit: &Lit) {
+        let own = ring.matrix * Mat4::from_translation(around);
+        let planes = light::casting_planes(own).map(|p| (p.truncate(), p.w, p.truncate().length()));
+        // Each with its model and which form of it is enough: 0 for the model itself.
+        let mut all: Vec<((usize, usize), &Numbers)> = Vec::new();
+        for (model, (at, reach), numbers) in &self.casting {
+            let inside = |(n, w, long): &(Vec3, f32, f32)| n.dot(*at) + w >= -reach * long;
+            // What is so small covers no pixel.
+            if *reach < 0.35 * ring.pixel || !planes.iter().all(inside) {
+                continue;
+            }
+            let fits = |i: &usize| {
+                simple::wide(*i) * reach <= 1.5 * ring.pixel && self.simple_ranges[*model][*i].1 > 0
+            };
+            let form = (0..simple::CELLS.len()).rev().find(fits);
+            all.push(((*model, form.map_or(0, |i| i + 1)), numbers));
+        }
+        if all.is_empty() {
+            return;
+        }
+        all.sort_by_key(|(of, _)| *of);
+        let numbers: Vec<Numbers> = all.iter().map(|(_, n)| **n).collect();
+        // SAFETY: the instance ranges lie within what is uploaded, which is copied, and the indices
+        // within the buffers of the models.
+        unsafe {
+            self.casts.start(gl, ring.matrix, None, lit);
+            let [x, y, z] = around.to_array();
+            gl.uniform_4_f32(self.casts.placement.as_ref(), x, y, z, 1.0);
+            gl.bind_vertex_array(Some(self.array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.casting_placed));
+            let bytes = bytemuck::cast_slice(&numbers);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
+            // First the models themselves, and then all simpler forms, which have other indices.
+            for simple in [false, true] {
+                let mut next = 0;
+                if simple {
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.simple_buffer));
+                    // Where corners were moved, triangles can look the other way.
+                    gl.disable(glow::CULL_FACE);
+                } else {
+                    gl.enable(glow::CULL_FACE);
+                }
+                for same in all.chunk_by(|a, b| a.0 == b.0) {
+                    let first = next;
+                    next += same.len();
+                    let (model, form) = same[0].0;
+                    if (form > 0) != simple {
+                        continue;
+                    }
+                    let (from, count) = match form {
+                        0 => self.ranges[model],
+                        _ => self.simple_ranges[model][form - 1],
+                    };
+                    if count == 0 {
+                        continue;
+                    }
+                    instances(gl, first);
+                    gl.draw_elements_instanced(
+                        glow::TRIANGLES,
+                        count as i32,
+                        glow::UNSIGNED_INT,
+                        from as i32 * 4,
+                        same.len() as i32,
+                    );
+                }
+            }
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.models[1]));
+            gl.enable(glow::CULL_FACE);
+        }
     }
 
     /// The same of those that stay. `around` is their own place.

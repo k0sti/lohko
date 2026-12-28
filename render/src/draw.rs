@@ -1078,8 +1078,7 @@ impl Renderer {
     /// near them. With a view from that place, what is outside of it only throws shadows.
     pub fn set_loose(&mut self, things: &[Loose], around: DVec3, view: Option<Mat4>) {
         self.things_around = around;
-        // SAFETY: the context is current.
-        unsafe { self.things.place(&self.gl, things) }
+        self.things.place(things);
         self.see_loose(things, view);
     }
 
@@ -1374,8 +1373,9 @@ impl Renderer {
         }
         // SAFETY: counts match the uploaded buffers.
         unsafe {
-            shadows.draw(gl, lit.rings.iter().chain(&lit.roof), target, |matrix| {
-                self.things.draw(gl, matrix, None, things, &lit);
+            shadows.draw(gl, lit.rings.iter().chain(&lit.roof), target, |ring| {
+                let matrix = ring.matrix;
+                self.things.draw_casts(gl, ring, things, &lit);
                 self.figures.draw(gl, matrix, None, bent, &lit);
                 if still.is_some() {
                     self.things.draw_still(gl, matrix, None, still_around, &lit);
@@ -1427,6 +1427,12 @@ impl Renderer {
             visible.push((buffers, origin));
             placed.push((buffers, origin.extend(size), lod, *borders));
         }
+        // The nearest first, as what they hide then costs little.
+        let eye = (chunks.eye - base).as_vec3();
+        placed.sort_by_cached_key(|(_, at, ..)| {
+            let middle = at.truncate() + at.w / 2.0;
+            (middle.distance(eye) * 16.0) as u32
+        });
         drawn.chunks = placed.len();
         let place = |program: &Program, placement: Vec4, lod: u8| unsafe {
             let [x, y, z, size] = placement.to_array();
@@ -1525,7 +1531,7 @@ impl Renderer {
             let around = (self.things_around - base).as_vec3();
             // SAFETY: the context is current.
             let space = (chunks.size, chunks.haze);
-            drawn.triangles += unsafe { self.things.draw(gl, matrix, Some(space), around, lit) };
+            drawn.triangles += unsafe { self.things.draw(gl, matrix, space, around, lit) };
         }
         if !self.figures.is_empty() {
             let around = (self.figures_around - base).as_vec3();

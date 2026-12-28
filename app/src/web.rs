@@ -586,6 +586,11 @@ impl WebPicture {
         })
     }
 
+    /// Which part of the detail of the land to draw from now on, up to 1.
+    pub fn ease(&mut self, part: f64) {
+        self.0.ease = part.clamp(0.25, 1.0);
+    }
+
     /// As `Session::draw`, on the whole canvas, with `sharp` pixels in a point.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(

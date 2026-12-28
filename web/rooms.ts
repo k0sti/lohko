@@ -14,7 +14,7 @@
 // With "world":{"game":"plaza","places":16,"save":"/private/world.json"} one world is always open,
 // for everybody and without a link: /world tells of it, and / leads to the page of its game. It goes
 // on from its save after a restart, under the same address. Its app hears who is not signed in, as
-// `visitor`, and may let them do less. Only those who are signed in have a chat there.
+// `visitor`, and may let them do less. Only those who are signed in write and talk there; the others are seen.
 // People of a room have a chat (chat.ts). Voices and pictures go from browser to browser, for which
 // `stun` tells them their addresses. With `hear`, Soniox writes down what they say: `keyFile` has the
 // key, of a project in the EU unless there is another `address`, and `languages` are those that are
@@ -36,6 +36,8 @@
 import { existsSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, randomInt } from "node:crypto";
+import { promisify } from "node:util";
+import { brotliCompress, constants } from "node:zlib";
 import type { ServerWebSocket } from "bun";
 import { Chat, soniox, type Hearing, type Soniox } from "./chat";
 
@@ -274,6 +276,9 @@ function written({ keyFile, ...how }: Omit<Soniox, "key"> & { keyFile: string })
   console.error("There is no key for Soniox, so what people say isn't written down");
 }
 
+/** The part of the address of a large file that tells what is in it. The build of a page makes the same. */
+export const lastingHash = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 20);
+
 export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, unclaimedMs = 900_000, owners = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, hear }: Config) {
   const hearing = typeof hear === "object" ? written(hear) : hear;
   if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
@@ -311,6 +316,41 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     if (!/^[a-z0-9-]+$/.test(game.id) || pages.has("/" + game.id) || !existsSync(join(folder, "index.html"))) continue;
     for (const path of readdirSync(folder, { recursive: true }) as string[])
       if (statSync(join(folder, path)).isFile()) own.set(`/${game.id}/${path}`, join(folder, path));
+  }
+  // Where else the page of a game is, as its game.json tells in `pages`. From there one can come into the
+  // world that is always open, as somebody who isn't signed in, and do nothing else.
+  const elsewhere = new Set<string>();
+  for (const game of games) {
+    const about = own.get(`/${game.id}/game.json`);
+    for (const page of about ? JSON.parse(readFileSync(about, "utf8")).pages ?? [] : []) {
+      if (typeof page !== "string" || !URL.canParse(page) || new URL(page).origin !== page || !page.startsWith("https:"))
+        throw Error(`pages of ${game.id} must be HTTPS origins`);
+      elsewhere.add(page);
+    }
+  }
+  // The large ones have an address that follows from what is in them. So browsers and a proxy may
+  // keep them, and this computer sends each of them only seldom. A proxy keeps only kinds that it
+  // knows by their ending, such as .bin.
+  type Lasting = { path: string; type: string; packed?: Uint8Array<ArrayBuffer> };
+  const lasting = new Map<string, Lasting>(), engines = new Map<string, Lasting>();
+  for (const game of games) for (const name of ["pkg/lohko_app_bg.wasm", "app/files.txt", "app/start.txt"]) {
+    const path = own.get(`/${game.id}/${name}`);
+    if (!path) continue;
+    const hash = lastingHash(readFileSync(path)), wasm = name.endsWith(".wasm");
+    // The games have the same engine.
+    const one = engines.get(hash) ?? { path, type: wasm ? "application/wasm" : "application/octet-stream" };
+    if (wasm) engines.set(hash, one);
+    lasting.set(`/${game.id}/kept/${hash}.bin`, one);
+  }
+  // This takes a while, and makes it a third smaller than a proxy would. Until then it is sent as it is.
+  (async () => {
+    const { BROTLI_PARAM_QUALITY, BROTLI_PARAM_LGWIN } = constants;
+    for (const one of engines.values()) one.packed = new Uint8Array(await promisify(brotliCompress)(readFileSync(one.path), { params: { [BROTLI_PARAM_QUALITY]: 11, [BROTLI_PARAM_LGWIN]: 24 } }));
+  })().catch(error => console.error("The engine isn't packed:", error));
+  function lasts(req: Request, { path, type, packed }: Lasting) {
+    const headers = { ...pageHeaders, "Content-Type": type, "Cache-Control": "public, max-age=31536000, immutable", Vary: "Accept-Encoding" };
+    const takes = packed && /\bbr\b/.test(req.headers.get("accept-encoding") ?? "");
+    return takes ? new Response(packed, { headers: { ...headers, "Content-Encoding": "br" } }) : new Response(Bun.file(path), { headers });
   }
   /** A file that a browser may keep, if it asks each time whether it is still the same. */
   function kept(req: Request, path: string, headers: Record<string, string>) {
@@ -675,6 +715,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         return new Response(text, { headers: { ...pageHeaders, "Content-Type": "text/html; charset=utf-8" } });
       }
       if (req.method === "GET" && own.has(`${path}/index.html`)) return Response.redirect(`${origin}${path}/`, 302);
+      const large = req.method === "GET" && lasting.get(path);
+      if (large) return lasts(req, large);
       const asset = req.method === "GET" && own.get(path.endsWith("/") ? path + "index.html" : path);
       if (asset) {
         if (!asset.endsWith("index.html")) return kept(req, asset, pageHeaders);
@@ -683,7 +725,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       }
       const from = req.headers.get("origin");
       const bearer = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1];
-      if (from !== null && from !== origin) return fail(403);
+      const visits = from !== null && from !== origin;
+      if (visits && !(standing && elsewhere.has(from) && req.method === "GET" && (path === "/world" || path === `/rooms/${WORLD}/socket`))) return fail(403);
       if (req.method === "POST") {
         if (!from && !bearer && (!path.endsWith("/join") || req.headers.has("cookie"))) return fail(403);
         if (req.headers.get("content-type")?.split(";")[0] !== "application/json") return fail(415);
@@ -750,8 +793,11 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         if (!standing) return fail(404);
         const room = rooms.get(WORLD);
         // Without `invite` it is being opened, and is there in a moment.
-        return reply({ game: everyone!.id, name: everyone!.name, places: room?.places ?? standing.places, left: room ? left(room) : 0,
+        const answer = reply({ game: everyone!.id, name: everyone!.name, places: room?.places ?? standing.places, left: room ? left(room) : 0,
           here: room?.host.players()?.length ?? 0, invite: room && `${origin}/play#${WORLD}.${WELCOME}` });
+        answer.headers.set("Vary", "Origin");
+        if (visits) answer.headers.set("Access-Control-Allow-Origin", from);
+        return answer;
       }
       if (req.method === "GET" && path === "/rooms") {
         const account = await auth.account(req);
@@ -772,7 +818,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         try {
           let session: string | undefined;
           // Everybody may come here. Who is signed in can do more.
-          if (room.standing) session = await signedIn(req);
+          if (room.standing) session = visits ? undefined : await signedIn(req);
           else if (room.game.requiresLogin) {
             if (from) {
               if (bearer || !(await auth.account(req))) return fail(401);
@@ -854,7 +900,6 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           talker.talks.talkers++;
           talkers.add(talker);
           talker.socket = socket as ServerWebSocket<Talker>;
-          if (talker.talks.standing && !talker.session) return socket.close(4001, "Sign in to chat");
           talker.late = setTimeout(() => socket.close(1008, "Not understood"), 10_000);
           return;
         }
@@ -929,7 +974,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           talker.within = talker.talks.chat.enter({
             // One that can't keep up loses its connection, and comes back.
             send: text => { if (socket.sendText(text) === 0) socket.close(); }, close: why => socket.close(1001, why),
-          }, first.hello);
+          // In the world for everyone, visitors are only seen there.
+          }, first.hello, { quiet: !!talker.talks.standing && !talker.session, face: first.face });
           if (!talker.within) socket.close(1013, "Full");
           return;
         }

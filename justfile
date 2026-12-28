@@ -60,7 +60,7 @@ test-apps FOLDER="~/kota/personal/atom/Apps":
 # Test rooms with places and links, as web/rooms.ts serves them: see web/rooms-check.md
 test-rooms: build-app
     cargo build --release -p lohko-app
-    bun test web/chat.test.ts web/rooms.test.ts web/room-auth.test.ts web/room-ui.test.js
+    bun test web/chat.test.ts web/meter.test.ts web/rooms.test.ts web/room-auth.test.ts web/room-ui.test.js
     bun web/rooms.page.ts
     bun web/chat.page.ts
 

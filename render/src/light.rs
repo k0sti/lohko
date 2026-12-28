@@ -8,7 +8,7 @@ use glam::{DMat4, DVec3, Mat4, Vec3, Vec4, Vec4Swizzles};
 use glow::HasContext;
 
 use crate::air::{Air, ROOFS};
-use crate::draw::Cutting;
+use crate::draw::{Cutting, side_planes};
 
 /// Lights that shine on everything, at once.
 pub const LIGHTS: usize = 4;
@@ -310,6 +310,13 @@ pub(crate) fn rings(view: Mat4, [near, far]: [f32; 2], to: Vec3) -> Option<[Ring
     }))
 }
 
+/// The sides of what a light sees with `matrix`. What is nearer to the light than all of its
+/// picture still throws a shadow in there.
+pub(crate) fn casting_planes(matrix: Mat4) -> [Vec4; 5] {
+    let [a, b, c, d, _] = side_planes(matrix);
+    [a, b, c, d, matrix.row(3) - matrix.row(2)]
+}
+
 /// How the rain sees what is around the eye.
 pub(crate) fn roof(eye: Vec3, speed: Vec3) -> Ring {
     let to = speed.try_normalize().unwrap_or(Vec3::NEG_Y);
@@ -397,7 +404,7 @@ impl Shadows {
         gl: &glow::Context,
         rings: impl Iterator<Item = &'a Ring>,
         back: Option<glow::Framebuffer>,
-        casts: impl Fn(Mat4),
+        casts: impl Fn(&Ring),
     ) {
         unsafe {
             gl.active_texture(glow::TEXTURE1);
@@ -416,7 +423,7 @@ impl Shadows {
             for (layer, ring) in (0..self.layers).zip(rings) {
                 self.onto(gl, layer);
                 gl.clear(glow::DEPTH_BUFFER_BIT);
-                casts(ring.matrix);
+                casts(ring);
             }
             gl.disable(glow::POLYGON_OFFSET_FILL);
             gl.bind_framebuffer(glow::FRAMEBUFFER, back);

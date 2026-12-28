@@ -252,7 +252,7 @@ pub fn stored_worlds() -> Outcome {
         };
         let (mut stream, mut pieces) = (Stream::new(1.0), Pieces::default());
         let eye = DVec3::new(0.1, 0.3, 0.1);
-        stream.update(&mut stored, eye, 1e9, None, &mut pieces);
+        stream.update(&mut stored, eye, 1e9, None, None, &mut pieces);
         let (fine, gap) = within(&stream, &pieces);
         ensure!((fine - whole).abs() < 1e-5, "{name}: {fine}, not {whole}");
         ensure!(gap.length() < 1e-5, "{name} is open");
@@ -260,7 +260,7 @@ pub fn stored_worlds() -> Outcome {
         chunks += stream.stats.chunks;
 
         // Farther cells are larger. The rest of the finer chunks goes.
-        stream.update(&mut stored, eye, 20.0, None, &mut pieces);
+        stream.update(&mut stored, eye, 20.0, None, None, &mut pieces);
         let lods: Vec<_> = stream.drawn.iter().map(|k| k.0).collect();
         ensure!(lods.contains(&1) && lods.contains(&2), "{name}: {lods:?}");
         let (mixed, _) = within(&stream, &pieces);

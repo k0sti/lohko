@@ -778,13 +778,20 @@ impl App {
         self.show_loose();
         if let Some(Opened { stored, stream }) = &mut self.opened {
             let start = now_ms();
-            let late = || now_ms() - start >= budget_ms;
-            let late: Option<&dyn Fn() -> bool> = budget_ms.is_finite().then_some(&late);
+            let late = |_| now_ms() - start >= budget_ms;
+            let late: Option<&dyn Fn(bool) -> bool> = budget_ms.is_finite().then_some(&late);
             let detail = match self.settings.detail {
                 detail if detail <= 0.0 => f64::INFINITY,
                 detail => (detail * WORLD_DETAIL).max(MIN_DETAIL) as f64,
             };
-            stream.update(stored, self.fly.position, detail, late, &mut self.renderer);
+            stream.update(
+                stored,
+                self.fly.position,
+                detail,
+                None,
+                late,
+                &mut self.renderer,
+            );
             return;
         }
         if self.huge() {

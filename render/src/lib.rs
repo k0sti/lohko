@@ -18,6 +18,7 @@ pub mod mesh;
 pub mod models;
 pub mod panel;
 pub mod patch;
+mod simple;
 mod still;
 pub mod stored;
 pub mod stream;

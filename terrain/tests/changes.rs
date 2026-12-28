@@ -6,7 +6,7 @@ use glam::DVec3;
 use lohko_render::{
     chunk::Mesher,
     mesh::Mesh,
-    stream::{Key, Sink, Source, Stream},
+    stream::{Key, Sink, Source, Stream, lod_size},
 };
 use lohko_terrain::{
     changes::{Change, Changes},
@@ -319,7 +319,7 @@ fn many_small_holes_are_seen_from_far_away_as_one() {
     let near = metres([x, y + 2 * METRE, z]);
     let far = near + DVec3::Y * 6000.0;
     let (mut stream, mut seen) = (Stream::new(WORLD_METRES), Kept::default());
-    stream.update(&mut land, near, 32.0, None, &mut seen);
+    stream.update(&mut land, near, 32.0, None, None, &mut seen);
 
     let wide = 80 * METRE;
     let from = [x - wide, y - wide, z - wide];
@@ -334,14 +334,44 @@ fn many_small_holes_are_seen_from_far_away_as_one() {
         land: &mut land,
         changes: &hole,
     };
-    stream.update(&mut land, near, 32.0, None, &mut seen);
-    stream.update(&mut land, far, 32.0, None, &mut seen);
+    stream.update(&mut land, near, 32.0, None, None, &mut seen);
+    stream.update(&mut land, far, 32.0, None, None, &mut seen);
     let (mut other, mut new) = (Stream::new(WORLD_METRES), Kept::default());
-    other.update(&mut land, far, 32.0, None, &mut new);
+    other.update(&mut land, far, 32.0, None, None, &mut new);
     assert_eq!(stream.drawn, other.drawn);
     for key in &stream.drawn {
         assert!(seen.0.get(key) == new.0.get(key), "{key:?}");
     }
+}
+
+#[test]
+fn what_is_in_sight_comes_first() {
+    let mut params = Params::default();
+    params.set(Param::Subdivisions, 0.0);
+    let mut land = Land::new(&params, None);
+    let [x, z] = place();
+    let y = top(&mut land, [x, z]);
+    let eye = DVec3::from([x, y + 2 * METRE, z].map(f64::from)) / f64::from(METRE);
+    // Only what is on one side.
+    let sees = |middle: DVec3, reach: f64| middle.x + reach > eye.x;
+    let (mut stream, mut seen) = (Stream::new(WORLD_METRES), Kept::default());
+    let late = |in_sight: bool| !in_sight;
+    stream.update(&mut land, eye, 32.0, Some(&sees), Some(&late), &mut seen);
+    let there = stream.drawn.clone();
+    assert!(stream.stats.pending > 0);
+    stream.update(&mut land, eye, 32.0, Some(&sees), None, &mut seen);
+    assert_eq!(stream.stats.pending, 0);
+    let in_sight = |key: &&Key| {
+        let size = lod_size(WORLD_METRES, key.0);
+        // The one that is cut into it and those beside it are there together.
+        f64::from(key.1[0] & !1) * size > eye.x
+    };
+    let all: Vec<_> = stream.drawn.iter().filter(in_sight).collect();
+    assert!(all.len() > 100 && all.iter().all(|key| there.contains(key)));
+    // The rest is as if one had waited for all of it.
+    let (mut other, mut new) = (Stream::new(WORLD_METRES), Kept::default());
+    other.update(&mut land, eye, 32.0, None, None, &mut new);
+    assert_eq!(stream.drawn, other.drawn);
 }
 
 #[test]

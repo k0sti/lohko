@@ -383,7 +383,7 @@ impl Column {
     }
 
     /// The place of a cell of the chunk from `bottom` up, in finest cells.
-    fn place(&self, bottom: i32, [x, y, z]: [i32; 3]) -> [i32; 3] {
+    pub(crate) fn place(&self, bottom: i32, [x, y, z]: [i32; 3]) -> [i32; 3] {
         [
             self.origin[0] + x * self.step,
             bottom + y * self.step,
