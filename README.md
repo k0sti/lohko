@@ -484,7 +484,7 @@ high land gets a deep valley.
 
 `just demo --map FILE` opens one. An app has it as a file in its `data`, and names it in `terrain.map`:
 `data/island.land` is `map = "island"`. Guests get it with the app's other files, before any land is
-made. It doesn't go with `terrain.overhangs`. The learned numbers are in `terrain/src/drawn/land.bin`: other
+made. A script can set it too, as when a saved world moves to a map (`on_upgrade`). It doesn't go with `terrain.overhangs`. The learned numbers are in `terrain/src/drawn/land.bin`: other
 numbers make other land, so they are not to change under a world that somebody has built in.
 
 ## LOD and the huge terrain

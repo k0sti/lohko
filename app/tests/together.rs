@@ -896,6 +896,8 @@ fn guests_have_the_land_of_a_map() {
         .unwrap();
     let node = app.texts.get_mut("nodes/app.toml").unwrap();
     *node = node.replace("seed = 6", "seed = 6\nmap = 'plain'");
+    let script = app.texts.get_mut("scripts/app.koto").unwrap();
+    script.push_str("\nexport on_map = |me, msg| me.set 'terrain.map', msg.name\n");
     let package = Package::load(app.clone(), kits.clone()).unwrap_or_else(|f| panic!("{f:?}"));
     let own = App::start(package, 7).unwrap_or_else(|f| panic!("{f:?}"));
     let mut world = World {
@@ -917,6 +919,16 @@ fn guests_have_the_land_of_a_map() {
     let ground = own.iter().filter(|m| m.is_some()).count();
     assert!((1000..7000).contains(&ground), "{ground}");
     assert!(all(world.guests[ann].session.app().unwrap()) == own);
+    // It can go, and come back to a world that was saved without it.
+    for (name, same) in [(Value::Null, false), ("plain".into(), true)] {
+        let app = world.app();
+        let root = app.tree().root().unwrap();
+        app.post(root, "map", [("name".to_owned(), name)]);
+        world.steps(30);
+        let now = all(world.app());
+        assert_eq!(now == own, same);
+        assert!(all(world.guests[ann].session.app().unwrap()) == now);
+    }
 }
 
 /// Guests have the same pieces, also of blocks that broke before they came.
