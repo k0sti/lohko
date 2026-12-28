@@ -627,9 +627,9 @@ impl<'f> Layout<'_, 'f> {
     fn panel(&mut self, id: Id, rect: Rect, clip: Rect, (face, tint, light): (Face, [u8; 3], f32)) {
         let own = |name| self.world.tree.get(id, name).and_then(Value::number);
         let (edge, clear) = match face {
-            Face::Glass => (9.0, 0.5),
-            Face::Raised => (4.0, 0.5),
-            Face::Sunk => (3.0, 0.5),
+            Face::Glass => (1.0, 0.4),
+            Face::Raised => (1.0, 0.4),
+            Face::Sunk => (1.0, 0.5),
         };
         let panel = Panel {
             rect: [rect.min.x, rect.min.y, rect.width(), rect.height()],

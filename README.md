@@ -182,9 +182,9 @@ server): F2 opens it and F4 is the microphone. Text goes through the server, whi
 messages in memory for who comes later. Voices and pictures of cameras go from browser to browser (WebRTC),
 only between those who have joined the call, and nothing is sent before a person presses for it. With `stun`
 in the configuration they find each other also from different networks. There is no relay, so some networks
-have no way to each other; they are told so, and text still works. With `hear`, the address of a
-whisper-server of whisper.cpp, what people say is written in the chat while they speak. Each can turn that
-off for themselves. Only speech is sent there, and the server keeps none of it. Any other server that has a
+have no way to each other; they are told so, and text still works. With `hear`, which
+names a file with a key for Soniox, what people say is written in the chat while they speak. Each can turn
+that off for themselves, and is told where their speech goes. Only speech is sent, and the server keeps none of it. Any other server that has a
 page for a world can use `chat.ts`, too: the page takes the address from `globalThis.lohkoChat`.
 `bun web/chat.page.ts` tests all of it with two browsers.
 

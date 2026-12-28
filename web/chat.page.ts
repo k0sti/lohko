@@ -1,10 +1,11 @@
 // Two people in a room of a real server write to each other, talk, show their cameras, and see what
 // they say as text. The microphones and cameras are made up by the browser: just test-rooms
-// HEAR=http://127.0.0.1:8178/inference has a real whisper-server write, SPEECH=file.wav is what is said.
+// With SONIOX_API_KEY Soniox writes it down, SPEECH=file.wav is what is said.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
+import { soniox } from "./chat";
 import { serveRooms } from "./rooms";
 
 let failed = 0;
@@ -33,10 +34,13 @@ const spare = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Respo
 const port = spare.port!;
 await spare.stop(true);
 const origin = `https://127.0.0.1:${port}`;
-const heard: number[] = [];
+const heard: number[] = [], real = process.env.SONIOX_API_KEY;
 const rooms = serveRooms({
   origin, port, owners: "any", idleMs: 60_000, tls: { key: await Bun.file(key).text(), cert: await Bun.file(cert).text() },
-  hear: process.env.HEAR ?? (async (wav) => { heard.push((wav.length - 44) / 32_000); return "these are the words"; }),
+  hear: real ? soniox({ key: real, languages: ["en"] }) : (_, tell) => {
+    heard.push(heard.length);
+    return { sound() { tell("these are", false); }, end() { tell("these are the words", true); } };
+  },
   auth: { async handle() { return null; }, name: () => "Aino", sessionId: () => "one", holder: () => "a", onLogout() {}, account: async () => "a" } as any,
   binary: process.env.LOHKO_APP ?? join(import.meta.dir, "../target/release/lohko-app"),
   games: [{ id: "plaza", name: "Plaza", folder: join(import.meta.dir, "../app/tests/apps/plaza"), requiresLogin: false }],
@@ -99,9 +103,9 @@ try {
   await eero.getByRole("button", { name: "Join the call (1)" }).click();
   check(await comes(eero, "audio", 0.001), "who joins hears the other one");
   check(await aino.evaluate(() => (window as any).comes("audio")) === 0, "and isn't heard without a microphone");
-  await chat(eero).locator(".heard").first().waitFor();
-  const words = await chat(eero).locator(".heard").first().innerText();
-  check(process.env.HEAR ? words.length > 12 : words === "Aino: these are the words", "what is said comes as text", words);
+  await chat(eero).locator(".heard:not(.begun)").first().waitFor();
+  const words = await chat(eero).locator(".heard:not(.begun)").first().innerText();
+  check(real ? words.length > 12 : words === "Aino: these are the words", "what is said comes as text", words);
   console.log(`       ${words}`);
 
   await eero.keyboard.press("F2");
@@ -120,7 +124,7 @@ try {
   const energy = await eero.evaluate(() => (window as any).comes("audio"));
   await eero.waitForTimeout(2500);
   check(await eero.evaluate(() => (window as any).comes("audio")) - energy < 0.00001, "a microphone that is turned off is silent");
-  if (!process.env.HEAR) {
+  if (!real) {
     await eero.getByRole("button", { name: "My speech is written here" }).click();
     await eero.waitForTimeout(500);
     const many = heard.length;

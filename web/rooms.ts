@@ -5,15 +5,16 @@
 //   "profile":"small","maxPeople":4,"places":12,
 //   "owners":["<Kota key in hex>"],"clientHeader":"x-real-ip",
 //   "binary":"/srv/lohko/target/release/lohko-app",
-//   "stun":["stun:stun.example.org:3478"],"hear":"http://127.0.0.1:8178/inference",
+//   "stun":["stun:stun.example.org:3478"],"hear":{"keyFile":"/private/soniox-key","languages":["en"]},
 //   "games":[{"id":"plaza","name":"Plaza","folder":"/srv/lohko/app/tests/apps/plaza","requiresLogin":false}]
 // }
 // `owners` tells who may reserve places: the keys of their Kota accounts, or "any" for everybody
 // with an account. Without it nobody can. `places` is for all rooms together. The `id` of a game
 // should be the one in its app.toml, so that the game itself can ask for a room.
 // People of a room have a chat (chat.ts). Voices and pictures go from browser to browser, for which
-// `stun` tells them their addresses. `hear` is a whisper-server of whisper.cpp, which writes down
-// what they say. Both can be left out.
+// `stun` tells them their addresses. With `hear`, Soniox writes down what they say: `keyFile` has the
+// key, of a project in the EU unless there is another `address`, and `languages` are those that are
+// likely. Without a key in the file nobody's speech is asked for. Both can be left out.
 // Supply the existing web/pkg artifacts. Register origin + /auth/callback with Kota.
 // `clientHeader` is where the proxy says whose request it is. The proxy must always set it itself.
 // Terminate TLS at a proxy on origin, forwarding all paths to 127.0.0.1:8044.
@@ -32,7 +33,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, randomInt } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { Chat, whisper, type Hearing } from "./chat";
+import { Chat, soniox, type Hearing, type Soniox } from "./chat";
 
 // Both profiles require a host supporting --max-people. The matching Host
 // enforces eight seats per link and the game's own lower limit.
@@ -91,7 +92,7 @@ type Config = {
   roomsEach?: number;
   /** For the chat: servers that tell a browser its address, and what writes down speech, or where that is. */
   stun?: string[];
-  hear?: string | Hearing;
+  hear?: Hearing | Omit<Soniox, "key"> & { keyFile: string };
   /** Where Kota is, for the pictures of people. */
   kota?: string;
   tls?: { cert: string; key: string };
@@ -233,8 +234,16 @@ const reply = (value: object, status = 200) =>
 const fail = (status: number, why?: string, more: object = {}) => reply({ error: status, why, ...more }, status);
 const seconds = (until?: number) => until && Math.max(0, Math.ceil((until - Date.now()) / 1000));
 
+/** Soniox with the key in a file, or nothing without one. */
+function written({ keyFile, ...how }: Omit<Soniox, "key"> & { keyFile: string }): Hearing | undefined {
+  let key = "";
+  try { key = readFileSync(keyFile, "utf8").trim(); } catch { /* Said below. */ }
+  if (key) return soniox({ ...how, key });
+  console.error("There is no key for Soniox, so what people say isn't written down");
+}
+
 export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, idleMs = 300_000, unclaimedMs = 900_000, owners = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, hear }: Config) {
-  const hearing: Hearing | undefined = typeof hear === "string" ? whisper(hear) : hear;
+  const hearing = typeof hear === "object" ? written(hear) : hear;
   if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
   const world = profile === "world64";
   const ceiling = world ? 64 : 4;

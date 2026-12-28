@@ -490,6 +490,10 @@ impl Outside for Seams<'_> {
         self.column.color_at(bottom, cell, material, self.soil)
     }
 
+    fn waves(&self, material: u16) -> bool {
+        self.column.shows_water(material)
+    }
+
     fn lid(&self, [x, z]: [i32; 2]) -> bool {
         let buried = self.top + self.column.step * self.column.reach();
         // On steep ground it may be somewhat under the top at some corners.

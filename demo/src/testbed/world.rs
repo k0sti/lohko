@@ -164,7 +164,7 @@ impl Sink for Volumes {
             });
             volumes.sum::<f64>()
         };
-        let glass = mesh.patches.len() - mesh.clear;
+        let glass = mesh.patches.len() - mesh.clear - mesh.seas;
         let both = [volume(mesh.surface()), volume(&mesh.patches[glass..])];
         self.0.insert(key, both);
     }
@@ -249,7 +249,12 @@ struct Covers(HashMap<Key, Vec<Cover>>, usize);
 impl Sink for Covers {
     fn insert(&mut self, key: Key, mesh: &Mesh) {
         let mut rest = &mesh.patches[..];
-        let counts = [&[mesh.surface().len()], &mesh.aprons[..], &[mesh.clear]].concat();
+        let counts = [
+            &[mesh.surface().len()],
+            &mesh.aprons[..],
+            &[mesh.clear, mesh.seas],
+        ]
+        .concat();
         let covers = counts.into_iter().map(|count| {
             let (part, others) = rest.split_at(count);
             rest = others;

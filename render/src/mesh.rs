@@ -80,6 +80,8 @@ pub struct Mesh {
     /// Number of see-through patches, after those. Their colours are from
     /// [`crate::patch::clear`].
     pub clear: usize,
+    /// Number of patches of water that moves, after all others.
+    pub seas: usize,
     /// Plants on the ground, sorted by model.
     pub plants: Vec<Plant>,
 }
@@ -87,7 +89,7 @@ pub struct Mesh {
 impl Mesh {
     /// Patches that are always shown.
     pub fn surface(&self) -> &[Patch] {
-        let others = self.clear + self.aprons.iter().sum::<usize>();
+        let others = self.seas + self.clear + self.aprons.iter().sum::<usize>();
         &self.patches[..self.patches.len() - others]
     }
 

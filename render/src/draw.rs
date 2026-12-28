@@ -1,6 +1,6 @@
 //! The renderer, on the GL subset shared by OpenGL 3.3 and WebGL2.
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use glow::HasContext;
@@ -257,6 +257,9 @@ void main() {
     vec3 n = normal.xyz;
     vec3 base = color.rgb;
 #endif
+#if defined(PATCHES) && defined(CLEAR)
+    v_mark = -1.0;
+#endif
 #ifdef PATCHES
     v_color.a = color.a;
 #else
@@ -390,6 +393,8 @@ vec2 slope(vec2 at, float far) {
         vec4(13.0, 11.0, 2.7, 0.75), vec4(-19.0, 14.0, 3.3, 0.65), vec4(8.0, -31.0, 3.9, 0.6), vec4(37.0, 21.0, 4.7, 0.5),
         vec4(-59.0, 47.0, 5.9, 0.45), vec4(83.0, 74.0, 7.3, 0.4), vec4(-24.0, -139.0, 8.3, 0.35));
     vec2 p = at * 0.09817477, sum = vec2(0.0);
+    // From here on there are none.
+    if (far > 1.7) return sum;
     // They bend each other, or they would look like cloth.
     p += 0.035 * sin(p.yx * 9.0 + waves.w * 0.5) + 0.012 * sin(p.yx * 23.0 - waves.w * 0.8);
     for (int i = 0; i < 11; i++) {
@@ -401,6 +406,12 @@ vec2 slope(vec2 at, float far) {
     return sum;
 }
 void main() {
+#ifdef SEAS
+    for (int i = 0; i < HOLES; i++) {
+        bool near = 1.0 / gl_FragCoord.w < holes[i].w;
+        if (near && distance(gl_FragCoord.xy, holes[i].xy) < holes[i].z) discard;
+    }
+#endif
     float clear = (abs(v_mark) * 127.0 - 1.0) / 126.0;
     vec3 way = normalize(v_place - viewer), n = normalize(v_normal);
     bool water = v_mark < 0.0;
@@ -418,6 +429,7 @@ void main() {
     float mirrors = 0.03 + (water ? 0.75 : 0.6) * pow(1.0 - faces, 5.0);
     vec3 base = v_color.rgb;
     vec3 hue = base / max(max(base.r, max(base.g, base.b)), 0.05);
+#ifndef SEAS
     if (!adds) {
         // The way through it is longer from the side.
         vec3 left = clear * pow(mix(vec3(1.0), hue, 0.9), vec3(1.0 / (0.35 + 0.65 * faces)));
@@ -425,6 +437,7 @@ void main() {
         fragment = vec4(mix(left * (1.0 - mirrors), vec3(1.0), v_haze), 1.0);
         return;
     }
+#endif
     float open = under_clouds();
     vec3 light = v_shine, spark = vec3(0.0);
     vec3 back = reflect(way, n);
@@ -436,8 +449,17 @@ void main() {
     light += near_light();
     back.y = abs(back.y);
     vec3 sky = airy > 0.5 ? gradient(back) : fog.rgb;
+#ifdef SEAS
+    // One doesn't see through the sea of the land.
+    vec3 colour = base * light * (1.0 - mirrors) * (1.0 + crest) + sky * mirrors + spark * 2.2;
+    vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(way) : fog.rgb;
+    float alpha = mix(1.0, 0.5 * dot(light, vec3(0.299, 0.587, 0.114)), tells);
+    if (tells * airy > 0.5) alpha = min(alpha, 0.88);
+    fragment = vec4(mix(colour, behind, v_haze), alpha);
+#else
     vec3 colour = base * light * (1.0 - clear) * (1.0 + crest) + sky * mirrors + spark * 2.2;
     fragment = vec4(colour * (1.0 - v_haze), 1.0);
+#endif
 }
 #else
 void main() {
@@ -662,6 +684,10 @@ pub struct Renderer {
     patches: Program,
     /// The same, with the shadows of things.
     patches_shaded: Program,
+    /// Draws those that are water that moves.
+    seas: Program,
+    /// Was there any since the time was set?
+    seas_seen: Cell<bool>,
     plants: Plants,
     chunks: HashMap<Key, ChunkBuffers>,
     triangles: (glow::VertexArray, glow::Buffer),
@@ -701,9 +727,9 @@ pub struct Renderer {
 }
 
 pub(crate) struct ChunkBuffers {
-    /// With the number on the surface, in each apron, in the lids and of
-    /// see-through ones, one after another.
-    patches: Option<(glow::VertexArray, glow::Buffer, [i32; 9])>,
+    /// With the number on the surface, in each apron, in the lids, of
+    /// see-through ones and of water that moves, one after another.
+    patches: Option<(glow::VertexArray, glow::Buffer, [i32; 10])>,
     pub(crate) plants: Vec<Plant>,
     /// Largest scale of a plant. With the size of the models it tells how far plants
     /// may stick out of the chunk; models may come later or change.
@@ -742,6 +768,7 @@ impl ChunkBuffers {
                     std::array::from_fn(|i| match i {
                         0 => mesh.surface().len() as i32,
                         8 => mesh.clear as i32,
+                        9 => mesh.seas as i32,
                         _ => mesh.aprons[i - 1] as i32,
                     }),
                 ));
@@ -813,6 +840,8 @@ impl Renderer {
             );
             let patches = Program::new(&gl, &header_patches)?;
             let patches_shaded = Program::new(&gl, &format!("{header_patches}#define SHADOWS\n"))?;
+            let seas = format!("{header_patches}#define SHADOWS\n#define CLEAR\n#define SEAS\n");
+            let seas = Program::new(&gl, &seas)?;
             let plants = Plants::new(&gl, &format!("{header}#define PLANTS\n"))?;
             let triangles = vertex_array(&gl)?;
             let indices = gl.create_buffer()?;
@@ -828,6 +857,8 @@ impl Renderer {
                 program,
                 patches,
                 patches_shaded,
+                seas,
+                seas_seen: Cell::new(false),
                 plants,
                 triangles,
                 indices,
@@ -900,11 +931,12 @@ impl Renderer {
     /// What the time is, for water.
     pub fn set_seconds(&mut self, seconds: f32) {
         self.seconds = seconds;
+        self.seas_seen.set(false);
     }
 
     /// Is there water that moves?
     pub fn has_waves(&self) -> bool {
-        self.things.has_waves()
+        self.seas_seen.get() || self.things.has_waves()
     }
 
     /// Changes the clouds a little, or makes all of them as they should be now.
@@ -1351,6 +1383,31 @@ impl Renderer {
                     gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, counts[0]);
                     drawn.triangles += 2 * counts[0] as usize;
                 }
+            }
+            if placed
+                .iter()
+                .any(|(b, ..)| b.patches.is_some_and(|p| p.2[9] > 0))
+            {
+                self.seas_seen.set(true);
+                let seas = &self.seas;
+                seas.start(gl, matrix, Some((chunks.size, chunks.haze)), lit);
+                gl.uniform_4_f32_slice(seas.holes.as_ref(), &holes);
+                gl.uniform_1_f32(seas.smoothness.as_ref(), chunks.smooth);
+                gl.uniform_3_i32(seas.shift.as_ref(), 0, 0, 0);
+                for (buffers, placement, lod, _) in &placed {
+                    let Some((array, buffer, counts)) = buffers.patches.filter(|p| p.2[9] > 0)
+                    else {
+                        continue;
+                    };
+                    place(seas, *placement, *lod);
+                    gl.bind_vertex_array(Some(array));
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+                    patches_from(gl, counts[..9].iter().sum());
+                    gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, counts[9]);
+                    patches_from(gl, 0);
+                    drawn.triangles += 2 * counts[9] as usize;
+                }
+                gl.use_program(Some(patches.program));
             }
             // Aprons lie on or near the surface of the neighbour, which goes first.
             gl.enable(glow::POLYGON_OFFSET_FILL);

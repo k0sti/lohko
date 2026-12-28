@@ -1,10 +1,10 @@
-//! Boxes of the 2D tree with depth: panes of glass in a raised frame, raised keys and sunken wells.
-//! Their light comes from the upper left, and what is behind glass is seen through it, blurred.
+//! Boxes of the 2D tree with depth: panes of glass with a thin bright edge, flat keys and wells.
+//! Their light comes from above, and what is behind glass is seen through it, blurred.
 
 use glow::HasContext;
 
 /// How far a shadow goes beyond a box, in points.
-const SHADOW: f32 = 22.0;
+const SHADOW: f32 = 18.0;
 
 const VERTEX: &str = "
 layout(location = 0) in vec2 at;
@@ -63,54 +63,29 @@ void main() {
     vec2 outward;
     float d = away(v_at, outward);
     float inside = clamp(0.5 - d * sharp, 0.0, 1.0);
-    const vec3 lamp = vec3(-0.42, -0.62, 0.66);
-    vec3 up = vec3(0.0, 0.0, 1.0);
-    vec3 normal = up;
-    float deep = -d;
-    float rim = clamp(deep / edge, 0.0, 1.0);
-    bool on_rim = deep < edge;
-    if (on_rim) {
-        // A frame is half a round bar. A key only slopes outward, and a well inward.
-        float lean = face == 0 ? cos(rim * 3.1415927) : (1.0 - rim) * (face == 1 ? 1.0 : -1.0);
-        normal = normalize(vec3(outward * lean * 1.25, 1.0));
-    }
-    float lit = max(dot(normal, lamp), 0.0);
-    float shine = pow(max(dot(normal, normalize(lamp + up)), 0.0), 42.0);
+    // 1 on the edge, which is a line even if it is thinner than a pixel, and 0 within.
+    float rim = clamp((edge + d) * sharp + 0.5, 0.0, 1.0);
+    float high = 1.0 - (v_at.y + box.w / 2.0) / box.w;
+    // The edge is brighter where it looks up.
+    float lit = 0.6 - 0.4 * outward.y;
     vec3 made;
     if (face == 0) {
-        vec3 glass = seen(on_rim ? -normal.xy * 16.0 : vec2(0.0), on_rim ? 2.0 : 3.6);
-        float high = (v_at.y + box.w / 2.0) / box.w;
-        if (on_rim) {
-            made = mix(glass, tint * 1.5 + 0.10, 0.62) * (0.42 + 0.95 * lit) + shine * 0.75;
-        } else {
-            made = mix(tint, glass, clear);
-            // Light on the glass from above, and the shadow that the frame throws on it.
-            float slant = (v_at.x * 0.55 + v_at.y) / box.w;
-            made += 0.055 * smoothstep(0.02, 0.0, abs(slant + 0.22) - 0.10) + 0.05 * (1.0 - high);
-            vec2 other;
-            float under = -away(v_at - vec2(3.0, 5.0), other) - edge;
-            made *= 0.62 + 0.38 * smoothstep(-2.0, 9.0, under);
-            made += 0.10 * smoothstep(1.6, 0.0, deep - edge);
-        }
+        made = mix(tint, seen(vec2(0.0), 3.6), clear) * 0.86 + 0.025 * high;
+        made += 0.13 * rim * lit;
     } else if (face == 1) {
-        vec3 glass = seen(vec2(0.0), 3.0);
-        float high = (v_at.y + box.w / 2.0) / box.w;
-        made = mix(tint * 1.25 + 0.035, glass, clear * 0.6);
-        made *= (on_rim ? 0.40 + 0.95 * lit : 1.0) + 0.10 * (1.0 - high);
-        made += (on_rim ? shine * 0.45 : 0.0) + light;
+        made = mix(tint * 1.2 + 0.03, seen(vec2(0.0), 3.0), clear * 0.4) + 0.02 * high;
+        made += 0.08 * rim * lit + light;
     } else {
-        vec3 glass = seen(vec2(0.0), 3.0);
-        made = mix(tint * 0.62, glass * 0.6, clear * 0.7);
-        made *= on_rim ? 0.45 + 0.85 * lit : 1.0;
-        made += light;
+        made = mix(tint * 0.62, seen(vec2(0.0), 3.0) * 0.6, clear * 0.7);
+        made += 0.05 * rim * (1.6 - 1.4 * lit) + light;
     }
     // The shadow that it throws. A well throws none.
     float shadow = 0.0;
     if (face != 2) {
-        float tall = face == 0 ? 1.0 : 0.3;
+        float tall = face == 0 ? 0.8 : 0.15;
         vec2 other;
         float under = away(v_at - vec2(0.0, 6.0) * tall, other);
-        shadow = 0.5 * exp(-max(under, 0.0) / (7.0 * tall)) * smoothstep(BEYOND, BEYOND * 0.5, d);
+        shadow = 0.32 * exp(-max(under, 0.0) / (7.0 * tall)) * smoothstep(BEYOND, BEYOND * 0.5, d);
     }
     float alpha = inside + shadow * (1.0 - inside);
     colour = vec4(clamp(made, 0.0, 1.0) * inside, alpha);
@@ -118,7 +93,7 @@ void main() {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Face {
-    /// A pane in a raised frame.
+    /// A pane with a bright edge.
     Glass = 0,
     /// A key that stands out.
     Raised = 1,
@@ -135,7 +110,7 @@ pub struct Panel {
     pub tint: [u8; 3],
     /// Radius of the corners.
     pub round: f32,
-    /// How wide the part is that is not flat.
+    /// How wide the line around it is.
     pub edge: f32,
     /// How much of what is behind is seen, 0 to 1.
     pub clear: f32,

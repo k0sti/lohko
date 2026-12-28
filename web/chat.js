@@ -123,7 +123,7 @@ export function chat({ free, back }) {
     parts.writes.ariaPressed = own.writes;
     parts.language.hidden = !own.writes;
     parts.about.textContent = "In a call your voice and picture go straight to the others, whose computers then see your internet address." +
-      (hears ? " For writing it down, your speech goes to the server of this game, which keeps none of it." : "");
+      (hears ? ` To be written down, your speech goes through the server of this game${typeof hears === "string" ? ` to ${hears}, a service that turns it into text` : ""}. The server keeps none of it.` : "");
     parts.people.replaceChildren("Here: you", ...[...people.values()].flatMap((p) => [", ", make("span", p.name + (p.voice ? " 🎤" : "") + (p.video ? " 📷" : "") + (p.call && !p.voice && !p.video ? " 🎧" : ""), { className: p.loud ? "loud" : "" })]));
   }
 
@@ -356,6 +356,12 @@ function connect({ address, code, name, kept, faces, make, draw, put, note }) {
       state[kind] = true;
       // The person may pull it out, or take the permission back.
       track.onended = () => { if (local[kind] === track) me.turn(kind); };
+      // Before any of it goes there.
+      if (kind === "voice" && me.writes && typeof me.hears === "string" && kept.told !== me.hears) {
+        note(`What you say is written here by ${me.hears}, a service that gets your speech for it. You can turn that off in the chat, F2.`);
+        kept.told = me.hears;
+        keep();
+      }
       if (kind === "video") me.face = tile("You", new MediaStream([track]), true);
       me.call(true);
     }

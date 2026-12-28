@@ -387,7 +387,7 @@ static KNOWN: &[Property] = &[
     plain("box.size", Holds::Two),
     // As #rrggbb, or the name of one in the style.
     plain("box.colour", Holds::Text),
-    // Flat, or with depth: a pane of glass in a raised frame, a raised key, or a well.
+    // Flat, or with depth: a pane of glass with a bright edge, a key, or a well.
     property(
         "box.face",
         Holds::One(&["flat", "glass", "raised", "sunk"]),
@@ -395,7 +395,7 @@ static KNOWN: &[Property] = &[
     ),
     // Radius of its corners.
     property("box.round", Holds::Number(0.0, 200.0), || Some(4.into())),
-    // Of one with depth: how much of what is behind is seen, and how wide its frame or slope is.
+    // Of one with depth: how much of what is behind is seen, and how wide the line around it is.
     plain("box.clear", Holds::Number(0.0, 1.0)),
     plain("box.edge", Holds::Number(0.5, 60.0)),
     property("text.text", Holds::Text, || Some("".into())),

@@ -4,13 +4,14 @@
 // any server that has a page for a world.
 const TEXT = 500, NAME = 30, KEPT = 50, SIGNAL = 20_000;
 // What a microphone hears comes as 16-bit samples at this rate.
-const RATE = 16_000, LONGEST = 15 * RATE, SHORTEST = 0.3 * RATE, AGAIN = 1.2 * RATE;
+const RATE = 16_000, LONGEST = 30 * RATE, SHORTEST = 0.3 * RATE;
 
 /** One connection. `send` gives false if it didn't work. */
 export type Wire = { send(text: string): unknown; close(why: string): void };
-export type Hearing = ((wav: Uint8Array, language: string) => Promise<string>) & {
-  /** Somebody will speak soon, so it can get ready. */
-  wake?(): void;
+/** Begins to write down one speech. `tell` gets all of its words so far, again and again, and at last with `done`. */
+export type Hearing = ((language: string, tell: (text: string, done: boolean) => void) => { sound(bytes: Uint8Array): void; end(): void }) & {
+  /** Whose service it is, if speech goes on to one. People are told. */
+  by?: string;
 };
 export type Settings = {
   /** Writes down what is said. Without it nobody's speech is asked for. */
@@ -20,7 +21,8 @@ export type Settings = {
   most: number;
 };
 
-type Speech = { number: number; parts: Uint8Array[]; length: number; written: number; ended: boolean; waits: boolean };
+/** What is said without a pause. Only `early` until there is enough for words. */
+type Speech = { early: Uint8Array[]; length: number; hears?: ReturnType<Hearing> };
 type State = { call: boolean; voice: boolean; video: boolean };
 type Person = { id: number; name: string; wire: Wire; state: State; language: string; speech?: Speech; words: Allowance; sound: Allowance };
 
@@ -39,47 +41,62 @@ class Allowance {
   }
 }
 
-/** Asks a whisper-server (of whisper.cpp) at this address. One at a time, as it has one graphics card. */
-export function whisper(address: string): Hearing {
-  let last: Promise<unknown> = Promise.resolve();
-  const hear: Hearing = (wav, language) => {
-    const own = last.then(async () => {
-      const form = new FormData();
-      form.set("file", new Blob([wav as BlobPart], { type: "audio/wav" }), "speech.wav");
-      form.set("response_format", "json");
-      form.set("language", language);
-      const answer = await fetch(address, { method: "POST", body: form, signal: AbortSignal.timeout(20_000) });
-      if (!answer.ok) throw Error(`It answers ${answer.status}`);
-      const { text } = await answer.json() as { text?: unknown };
-      return typeof text === "string" ? text : "";
-    });
-    last = own.catch(() => {});
-    return own;
+export type Soniox = { key: string; languages?: string[]; address?: string };
+/** Speech as text by Soniox. `languages` are those that are likely if a person chose none. */
+export function soniox({ key, languages = [], address = "wss://stt-rt.eu.soniox.com/transcribe-websocket" }: Soniox): Hearing {
+  let told = "";
+  const hear: Hearing = (language, tell) => {
+    // Bun can send a header with it, which its type of the browser's class doesn't say.
+    const socket = new (WebSocket as any)(address, { headers: { Authorization: `Bearer ${key}` } }) as WebSocket;
+    const waits: Array<string | Uint8Array> = [JSON.stringify({
+      model: "stt-rt-v6", audio_format: "pcm_s16le", sample_rate: RATE, num_channels: 1,
+      language_hints: language === "auto" ? languages : [language], enable_language_identification: true,
+    })];
+    let sure = "", all = "", over = false, late: Timer | undefined;
+    const send = (what: string | Uint8Array) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(what as any);
+      else if (!over) waits.push(what);
+    };
+    const finish = (why = "") => {
+      if (over) return;
+      over = true;
+      clearTimeout(late);
+      // Once for each reason, or a wrong key would fill the log.
+      if (why && why !== told) console.error(`Soniox: ${told = why}`);
+      socket.close();
+      tell(all, true);
+    };
+    socket.onopen = () => { for (const what of waits.splice(0)) socket.send(what as any); };
+    socket.onmessage = ({ data }) => {
+      if (over) return;
+      let part: any;
+      try { part = JSON.parse(data); } catch { return finish("Its answer is odd"); }
+      if (part.error_code) return finish(`${part.error_code} ${line(part.error_message, 200)}`);
+      let guess = "";
+      for (const { text, is_final } of part.tokens ?? []) {
+        // Those in brackets are marks, such as <end>.
+        if (typeof text !== "string" || text.startsWith("<")) continue;
+        if (is_final) sure += text; else guess += text;
+      }
+      const old = all;
+      all = sure + guess;
+      if (part.finished) finish();
+      else if (all !== old) tell(all, false);
+    };
+    socket.onclose = ({ code }) => finish(`It has closed too early (${code})`);
+    return {
+      sound: send,
+      end() {
+        // An empty text says that there is no more.
+        send("");
+        late ??= setTimeout(() => finish("It takes too long"), 10_000);
+      },
+    };
   };
-  // It may only start when somebody asks, and is slow the first time.
-  let woken = -Infinity;
-  hear.wake = () => {
-    if (performance.now() - woken < 60_000) return;
-    woken = performance.now();
-    hear(wav([], RATE), "en").catch(() => {});
-  };
+  hear.by = "Soniox";
   return hear;
 }
 
-function wav(parts: Uint8Array[], length: number) {
-  // Without parts it is silence.
-  const bytes = new Uint8Array(44 + length), view = new DataView(bytes.buffer);
-  const word = (at: number, text: string) => { for (let i = 0; i < 4; i++) bytes[at + i] = text.charCodeAt(i); };
-  word(0, "RIFF"); view.setUint32(4, 36 + length, true); word(8, "WAVE"); word(12, "fmt ");
-  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-  view.setUint32(24, RATE, true); view.setUint32(28, RATE * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-  word(36, "data"); view.setUint32(40, length, true);
-  let at = 44;
-  for (const part of parts) { bytes.set(part, at); at += part.length; }
-  return bytes;
-}
-/** What is left of the words without what isn't speech, such as [music] or (coughs). */
-const plain = (text: string) => text.replace(/\[[^\]]*\]|\([^)]*\)|[♪*]/g, " ").replace(/\s+/g, " ").trim().slice(0, 2 * TEXT);
 const line = (text: unknown, most: number) =>
   typeof text === "string" ? text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+/gu, " ").trim().slice(0, most) : "";
 
@@ -102,7 +119,7 @@ export class Chat {
     };
     wire.send(JSON.stringify({
       you: person.id, people: [...this.people.values()].map(shown), past: this.past,
-      hears: !!this.settings.hear, stun: this.settings.stun ?? [],
+      hears: this.settings.hear ? this.settings.hear.by ?? true : false, stun: this.settings.stun ?? [],
     }));
     this.people.set(person.id, person);
     this.tell({ person: shown(person) }, person);
@@ -120,13 +137,13 @@ export class Chat {
 
   /** The world is closed, or everyone is sent out. */
   end() {
-    for (const person of [...this.people.values()]) { this.people.delete(person.id); person.wire.close("Closed"); }
+    for (const person of [...this.people.values()]) { this.people.delete(person.id); this.ended(person); person.wire.close("Closed"); }
     this.past = [];
   }
 
   private leave(person: Person) {
     if (!this.people.delete(person.id)) return;
-    person.speech = undefined;
+    this.ended(person);
     this.tell({ left: person.id });
   }
 
@@ -154,8 +171,7 @@ export class Chat {
       const { call, voice, video, language } = what.state ?? {};
       person.state = { call: call === true, voice: call === true && voice === true, video: call === true && video === true };
       if (typeof language === "string" && /^(auto|[a-z]{2})$/.test(language)) person.language = language;
-      if (person.state.voice) this.settings.hear?.wake?.();
-      else this.ended(person);
+      if (!person.state.voice) this.ended(person);
       this.tell({ person: shown(person) }, person);
     } else if ("to" in what) {
       const other = this.people.get(what.to);
@@ -170,35 +186,30 @@ export class Chat {
   private sounds(person: Person, bytes: Uint8Array) {
     if (bytes.length % 2 || bytes.length > RATE) return false;
     if (!this.settings.hear || !person.state.voice || !person.sound.take(bytes.length)) return true;
-    const speech = person.speech ??= { number: this.spoken++, parts: [], length: 0, written: 0, ended: false, waits: false };
-    speech.parts.push(Uint8Array.from(bytes));
-    speech.length += bytes.length;
+    const speech = person.speech ??= { early: [], length: 0 };
+    // It is only lent.
+    const own = Uint8Array.from(bytes);
+    speech.length += own.length;
+    if (speech.hears) speech.hears.sound(own);
+    else {
+      speech.early.push(own);
+      if (speech.length / 2 < SHORTEST) return true;
+      const number = this.spoken++;
+      speech.hears = this.settings.hear(person.language, (words, done) => {
+        // Whoever left isn't written down any further.
+        if (!this.people.has(person.id)) return;
+        const text = line(words, 2 * TEXT);
+        if (text || done) this.tell({ heard: { number, from: person.id, name: person.name, text, done } });
+      });
+      for (const part of speech.early.splice(0)) speech.hears.sound(part);
+    }
     if (speech.length / 2 >= LONGEST) this.ended(person);
-    else if ((speech.length - speech.written) / 2 >= AGAIN) void this.write(person, speech);
     return true;
   }
 
   private ended(person: Person) {
-    const { speech } = person;
-    if (!speech) return;
+    person.speech?.hears?.end();
     person.speech = undefined;
-    speech.ended = true;
-    if (speech.length / 2 >= SHORTEST) void this.write(person, speech);
-  }
-
-  /** Writes down what there is by now. While that takes, more may come, which is then written, too. */
-  private async write(person: Person, speech: Speech): Promise<void> {
-    if (speech.waits) return;
-    speech.waits = true;
-    const { ended } = speech;
-    speech.written = speech.length;
-    let text = "";
-    try { text = plain(await this.settings.hear!(wav(speech.parts, speech.length), person.language)); } catch { /* It goes on without. */ }
-    speech.waits = false;
-    // Whoever left isn't written down any further.
-    if (!this.people.has(person.id)) return;
-    if (text || ended) this.tell({ heard: { number: speech.number, from: person.id, name: person.name, text, done: ended } });
-    if (speech.ended && !ended) return this.write(person, speech);
   }
 }
 

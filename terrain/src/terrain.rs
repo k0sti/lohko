@@ -431,11 +431,16 @@ impl Column {
             }
             WATER => {
                 let shallow = [58.0, 104.0 + 50.0 * climate.temperature, 150.0];
-                blend(
+                let water = blend(
                     shallow,
                     [30.0, 70.0, 124.0],
                     ramp32(-climate.above, 0.0, 70.0),
-                )
+                );
+                // Close to the shore one sees the sand through it.
+                let sand = 0.55 * (1.0 - ramp32(-climate.above, 0.0, 3.0));
+                let water = blend(water, [176.0, 178.0, 140.0], sand);
+                // Its surface moves, so it has no grain.
+                return water.map(|c| c as u8);
             }
             SAND => blend(color, [214.0, 162.0, 98.0], climate.dunes),
             REDROCK => {
@@ -776,6 +781,11 @@ impl Column {
     pub fn is_water(&self, [x, z]: [i32; 2]) -> bool {
         let [i, j] = [x - self.origin[0], z - self.origin[1]].map(|v| v.div_euclid(self.step));
         self.materials[sample(i, j)] == WATER
+    }
+
+    /// Is this material here the water itself, and not the ground under it, which has its name too?
+    pub fn shows_water(&self, material: u16) -> bool {
+        self.wet && material == WATER
     }
 
     /// Is there water anywhere in the chunk or beside it?

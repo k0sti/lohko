@@ -48,6 +48,12 @@ impl Moved {
         Self(x | y << 7 | z << 14)
     }
 
+    /// The same, some steps lower.
+    pub fn sunk(self) -> Self {
+        let [x, y, z] = self.steps().map(|v| (v + STEPS) as u32);
+        Self(x | y.saturating_sub(6).max(1) << 7 | z << 14)
+    }
+
     fn steps(self) -> [i32; 3] {
         [0, 7, 14].map(|at| (self.0 >> at & 127) as i32 - STEPS)
     }

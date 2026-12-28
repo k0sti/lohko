@@ -32,7 +32,7 @@ fn key(lod: u8, chunk: [i32; 3]) -> Option<Key> {
 
 /// The surface of a chunk that is `size` metres wide, see-through parts included.
 fn surface(mesh: &Mesh, size: f64) -> Vec<[[f32; 3]; 3]> {
-    let clear = &mesh.patches[mesh.patches.len() - mesh.clear..];
+    let clear = &mesh.patches[mesh.patches.len() - mesh.clear - mesh.seas..];
     let patches = mesh.surface().iter().chain(clear);
     let triangles = patches.flat_map(|p| p.triangles());
     triangles

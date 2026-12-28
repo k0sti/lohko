@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Chat, type Hearing } from "./chat";
+import { Chat, soniox, type Hearing } from "./chat";
 import { speech } from "./chat.js";
 
 function person(chat: Chat, name: string) {
@@ -45,40 +45,75 @@ test("browsers learn of each other only when both are in the call", () => {
   expect(c.own.all("signal")).toEqual([]);
 });
 
-test("speech is written while it goes on and once more at its end", async () => {
-  const lengths: number[] = [];
-  const hear: Hearing = async (wav, language) => { lengths.push((wav.length - 44) / 32_000); return ` [music] words ${language} `; };
+test("speech goes on as it is said, and its words come while it does", () => {
+  const all: Array<{ language: string; seconds: number; ended: boolean; tell(text: string, done: boolean): void }> = [];
+  const hear: Hearing = (language, tell) => {
+    const own = { language, seconds: 0, ended: false, tell };
+    all.push(own);
+    return { sound(bytes) { own.seconds += bytes.length / 32_000; }, end() { own.ended = true; } };
+  };
+  hear.by = "Somebody";
   const chat = new Chat({ most: 4, hear }), a = person(chat, "A"), b = person(chat, "B");
+  expect(a.own.got[0].hears).toBe("Somebody");
   a.hear(sound(0.5));
-  expect(a.own.got.length).toBe(2);
+  expect(all.length).toBe(0);
   a.tell({ state: { call: true, voice: true, language: "fi" } });
-  for (let i = 0; i < 4; i++) { a.hear(sound(0.4)); await Bun.sleep(1); }
+  for (let i = 0; i < 4; i++) a.hear(sound(0.2));
+  expect(all.length).toBe(1);
+  expect(all[0]).toMatchObject({ language: "fi", ended: false });
+  expect(all[0].seconds).toBeCloseTo(0.8);
+  all[0].tell(" one", false);
   a.tell({ end: true });
-  await Bun.sleep(5);
-  expect(lengths.map(n => Math.round(n * 10) / 10)).toEqual([1.2, 1.6]);
-  const heard = { number: 1, from: 1, name: "A", text: "words fi" };
-  expect(b.own.all("heard")).toEqual([{ ...heard, done: false }, { ...heard, done: true }]);
-  // Without a microphone nothing is taken, and short noises are nothing.
+  expect(all[0].ended).toBe(true);
+  all[0].tell(" one\ntwo ", true);
+  const heard = { number: 1, from: 1, name: "A" };
+  expect(b.own.all("heard")).toEqual([{ ...heard, text: "one", done: false }, { ...heard, text: "one two", done: true }]);
+  // Short noises are nothing, and without a microphone nothing is taken.
   a.hear(sound(0.1));
+  a.tell({ end: true });
+  a.hear(sound(0.5));
   a.tell({ state: {} });
   a.hear(sound(0.5));
-  a.tell({ end: true });
-  await Bun.sleep(5);
-  expect(lengths.length).toBe(2);
+  expect(all.length).toBe(2);
+  expect(all[1].ended).toBe(true);
+  // Who leaves is heard no further.
+  a.tell({ state: { call: true, voice: true } });
+  a.hear(sound(0.5));
+  a.leave();
+  expect(all[2].ended).toBe(true);
+  all[2].tell("late", true);
+  expect(b.own.all("heard").length).toBe(2);
 });
 
-test("speech that ends while it is being written is written to its end", async () => {
-  const turns: Array<(text: string) => void> = [];
-  const chat = new Chat({ most: 4, hear: () => new Promise(done => turns.push(done)) }), a = person(chat, "A");
-  a.tell({ state: { call: true, voice: true } });
-  for (let i = 0; i < 3; i++) a.hear(sound(0.45));
-  a.tell({ end: true });
-  expect(turns.length).toBe(1);
-  turns[0]("one");
-  await Bun.sleep(1);
-  turns[1]("one two");
-  await Bun.sleep(1);
-  expect(a.own.all("heard").map((h: any) => [h.text, h.done])).toEqual([["one", false], ["one two", true]]);
+test("Soniox gets the key, the languages and the sound, and tells the words", async () => {
+  const got: any[] = [], keys: Array<string | null> = [];
+  const answer = (socket: any, what: object) => socket.send(JSON.stringify(what));
+  const server = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    fetch(request, server) { keys.push(request.headers.get("authorization")); return server.upgrade(request) ? undefined : new Response(); },
+    websocket: { message(socket, data) {
+      got.push(typeof data === "string" ? data && JSON.parse(data) : data.length);
+      if (typeof data !== "string") answer(socket, { tokens: [{ text: "Hi", is_final: true }, { text: " yo", is_final: false }] });
+      else if (data === "") {
+        answer(socket, { tokens: [{ text: " you", is_final: true }, { text: "<end>", is_final: true }] });
+        answer(socket, { tokens: [], finished: true });
+      } else if (JSON.parse(data).language_hints[0] === "de") answer(socket, { error_code: 402, error_message: "No money" });
+    } },
+  });
+  const say = (language: string, end = true) => new Promise<Array<[string, boolean]>>(done => {
+    const told: Array<[string, boolean]> = [];
+    const one = soniox({ key: "secret", languages: ["fi", "en"], address: `ws://127.0.0.1:${server.port}` })(language, (text, over) => { told.push([text, over]); if (over) done(told); });
+    one.sound(sound(0.5));
+    if (end) one.end();
+  });
+  expect(await say("auto")).toEqual([["Hi yo", false], ["Hi you", false], ["Hi you", true]]);
+  expect(keys).toEqual(["Bearer secret"]);
+  expect(got[0]).toMatchObject({ audio_format: "pcm_s16le", sample_rate: 16_000, num_channels: 1, language_hints: ["fi", "en"] });
+  expect(got.slice(1)).toEqual([16_000, ""]);
+  // Nothing hangs when it refuses, or isn't there.
+  expect((await say("de", false)).at(-1)?.[1]).toBe(true);
+  await server.stop(true);
+  expect(await say("sv")).toEqual([["", true]]);
 });
 
 test("only speech is sent, at the rate of the server", () => {
