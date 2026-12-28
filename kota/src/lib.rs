@@ -67,11 +67,12 @@ impl World {
     pub fn draw(&mut self, width: i32, height: i32, matrix: &[f32], eye: &[f64]) -> bool {
         let eye = DVec3::from_slice(eye);
         let start = now();
-        let late = || now() - start >= LOAD_MS;
+        let late = |_| now() - start >= LOAD_MS;
         self.stream.update(
             &mut self.stored,
             eye,
             DETAIL,
+            None,
             Some(&late),
             &mut self.renderer,
         );

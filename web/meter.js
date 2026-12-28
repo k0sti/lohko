@@ -1,7 +1,7 @@
 // How fast a game is drawn and how evenly the network goes: F3 opens it, over the game.
 // It has graphs of the last seconds, and switches to try out what makes it smooth.
 const KEPT = "lohko:meter", LONG = 240;
-export const tuning = { between: true, ahead: true, loose: true, buffer: -1, sharp: 2 };
+export const tuning = { between: true, ahead: true, loose: true, buffer: -1, sharp: 0, target: 60 };
 try { Object.assign(tuning, JSON.parse(localStorage.getItem(KEPT) ?? "{}")); } catch {}
 
 const SWITCHES = [
@@ -11,7 +11,8 @@ const SWITCHES = [
 ];
 const CHOICES = [
   ["buffer", "Others are shown later by", [[-1, "as needed"], [50, "50 ms"], [100, "100 ms"], [200, "200 ms"]]],
-  ["sharp", "Sharpness", [[2, "full"], [1, "normal"], [0.7, "low"]]],
+  ["sharp", "Sharpness", [[0, "as needed"], [2, "full"], [1, "normal"], [0.7, "low"]]],
+  ["target", "Pictures a second to aim at", [[30, "30"], [60, "60"], [120, "120"]]],
 ];
 // Name, unit, digits, what is still good, and the least that the graph reaches up to.
 const GRAPHS = {
@@ -21,6 +22,56 @@ const GRAPHS = {
   answer: ["Answer of the server", "ms", 0, 120, 200],
   mistake: ["Corrected", "cm", 1, 10, 20],
 };
+
+const PARTS = [1, 0.8, 0.65, 0.5, 0.4], EASED = "lohko:eased", WINDOW = 45, SETTLES = 15, SLOW = 1.15, QUICK = 1.06;
+/**
+ * Which part of the pixels along a side a picture gets, and of the detail of the land, so that it
+ * reaches the rate that is aimed at. When pictures are slower, it goes on with less and less. If
+ * they are slow even with the least, it looks whether they are any slower with all. If not, it was
+ * something else, and all is drawn. A browser starts with what was right the last time.
+ */
+export function easing() {
+  let step = 0, skips = SETTLES, waits = 0, times = [], least, patience = 8, quick = 0, raised = false;
+  try { step = Math.max(0, PARTS.indexOf(Number(localStorage.getItem(EASED) ?? 1))); } catch {}
+  const go = (to) => {
+    step = to;
+    [times, skips, quick] = [[], SETTLES, 0];
+    try { localStorage.setItem(EASED, PARTS[step]); } catch {}
+  };
+  return {
+    get part() { return PARTS[step]; },
+    /** Hears how many milliseconds after the one before a picture came, and how many a second there should be. */
+    frame(ms, target = 60) {
+      // Nobody looked, or something else took long.
+      if (ms > 500) return;
+      if (skips) return void skips--;
+      if (times.push(ms) < WINDOW) return;
+      // Without the few that something else held up. A screen shows some late and others in time.
+      const most = times.sort((a, b) => a - b).slice(0, WINDOW - 4), should = 1000 / target;
+      const middle = most.reduce((sum, v) => sum + v, 0) / most.length;
+      times = [];
+      if (least) {
+        const helps = middle > least * 1.08;
+        least = undefined;
+        waits = 200;
+        if (helps) go(PARTS.length - 1);
+        return;
+      }
+      if (waits && (step === 0 || step === PARTS.length - 1) && middle > should * SLOW) return void waits--;
+      if (middle > should * SLOW) {
+        // The last try with more was too much, so the next one comes later.
+        if (raised) patience = Math.min(256, patience * 2);
+        raised = false;
+        if (step + 1 < PARTS.length) return go(step + 1);
+        least = middle;
+        return go(0);
+      }
+      raised = false;
+      quick = middle <= should * QUICK && step ? quick + 1 : 0;
+      if (quick >= patience) { go(step - 1); raised = true; }
+    },
+  };
+}
 
 /** `change` is called when something was switched. */
 export function meter(change) {

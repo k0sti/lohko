@@ -2,6 +2,7 @@
 //! looks at it.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
@@ -212,6 +213,9 @@ pub struct Picture {
     told: BTreeSet<String>,
     /// Each picture waits for all of the land. Otherwise it comes in while one looks.
     pub whole: bool,
+    /// The part of the detail of the land that is drawn: 1 for all of it, less where that is too
+    /// much for the graphics card.
+    pub ease: f64,
     /// Looks from here, and not through the cameras of the app. Its 2D tree is not drawn then.
     pub gaze: Option<Gaze>,
     /// Another one when `places` begins anew.
@@ -227,6 +231,8 @@ struct Ground {
     shift: DVec3,
     /// When it was last looked at.
     last: f64,
+    /// Until when nothing is made that is out of sight.
+    rests: f64,
 }
 
 /// How many times their size away cells of land are cut in smaller ones, and from how many pixels
@@ -243,7 +249,11 @@ const MAKING: f64 = 4.0;
 const MOST_VERTICES: usize = 6_000_000;
 /// Milliseconds for each picture, to make land in. A quarter of the time that a picture takes, if
 /// that is more: land would else come very slowly where pictures are slow.
-const BUDGET: [f64; 2] = [12.0, 200.0];
+const BUDGET: [f64; 2] = [8.0, 200.0];
+/// Land that is out of sight is made so that this is the share of the time that goes into it.
+const HIDDEN: f64 = 0.15;
+/// Radians beside the picture that count as in sight, as one turns there soon.
+const BESIDE: f64 = 0.15;
 
 /// Who sees a part of the screen.
 struct Eye {
@@ -273,6 +283,16 @@ impl Eye {
     fn within(&self, [x, y]: [f64; 2]) -> bool {
         let [left, top, wide, high] = self.part;
         (left..left + wide).contains(&x) && (top..top + high).contains(&y)
+    }
+
+    /// Which way it looks, and how far from there its farthest corner is, in radians.
+    fn cone(&self) -> (DVec3, f64) {
+        let back = self.view.inverse();
+        let way = |x: f32, y: f32| {
+            let to = back.project_point3(Vec3::new(x, y, -1.0));
+            to.as_dvec3().normalize_or_zero()
+        };
+        (way(0.0, 0.0), way(0.0, 0.0).angle_between(way(1.0, 1.0)))
     }
 
     /// Where on the screen a place is, as shares of it. Nothing if this eye doesn't see it.
@@ -325,6 +345,7 @@ impl Picture {
             wind: None,
             told: BTreeSet::new(),
             whole: false,
+            ease: 1.0,
             gaze: None,
             number: next_number(),
             kept: Kept::default(),
@@ -652,6 +673,7 @@ impl Picture {
             stream: Stream::new(WORLD_METRES),
             shift: DVec3::ZERO,
             last: f64::INFINITY,
+            rests: 0.0,
         });
         let plants = self
             .plants
@@ -663,9 +685,23 @@ impl Picture {
             ((start - ground.last) / 4.0).clamp(BUDGET[0], BUDGET[1])
         };
         ground.last = start;
-        let late = || lohko_terrain::now_ms() - start >= budget;
-        let late: Option<&dyn Fn() -> bool> = budget.is_finite().then_some(&late);
-        let detail = DETAIL * (high / SHARP).clamp(0.25, 1.0);
+        // When something out of sight was begun.
+        let (rests, began) = (ground.rests, Cell::new(None));
+        let late = |seen: bool| {
+            let now = lohko_terrain::now_ms();
+            if seen {
+                return now - start >= budget;
+            }
+            // Only one of them for each picture.
+            let waits = now < rests || now - start >= BUDGET[0] / 2.0 || began.get().is_some();
+            if !waits {
+                began.set(Some(now));
+            }
+            waits
+        };
+        let late: Option<&dyn Fn(bool) -> bool> = budget.is_finite().then_some(&late);
+        let detail = DETAIL * (high / SHARP).clamp(0.25, 1.0) * self.ease;
+        let cones: Vec<_> = self.eyes.iter().map(|e| (e.at(), e.cone())).collect();
         let at = DVec3::from(world.frame(node).at);
         world.land(node, |lay, dug| {
             ground.shift = lay.origin() - at;
@@ -677,10 +713,26 @@ impl Picture {
                 changes: dug,
             };
             let eye = eye.at() + ground.shift;
+            let shift = ground.shift;
+            let sight = |middle: DVec3, reach: f64| {
+                cones.iter().any(|(at, (way, wide))| {
+                    let to = middle - shift - *at;
+                    let far = to.length();
+                    far <= reach || {
+                        let beside = way.angle_between(to) - (reach / far).asin();
+                        beside <= wide + BESIDE
+                    }
+                })
+            };
+            let sink = &mut self.renderer;
             ground
                 .stream
-                .update(source, eye, detail, late, &mut self.renderer);
+                .update(source, eye, detail, Some(&sight), late, sink);
         });
+        if let Some(began) = began.get() {
+            let now = lohko_terrain::now_ms();
+            ground.rests = now + (now - began) * (1.0 / HIDDEN - 1.0);
+        }
         if let Some(library) = plants.work(budget) {
             self.renderer.set_models(library);
         }

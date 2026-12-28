@@ -120,6 +120,9 @@ pub struct Stats {
     pub pending: usize,
 }
 
+/// Whether something can be seen that is in a ball around a place, both in metres.
+pub type Sight<'a> = &'a dyn Fn(DVec3, f64) -> bool;
+
 /// Which chunks are loaded and drawn. The chunks themselves are with a [`Sink`].
 pub struct Stream {
     /// Side of the root, in metres.
@@ -139,8 +142,8 @@ pub struct Stream {
 #[derive(Default)]
 struct Selection {
     drawn: Vec<Key>,
-    /// Missing chunks with distance per size.
-    wanted: Vec<(f64, Key)>,
+    /// Missing chunks: whether they are out of sight, and their distance per size.
+    wanted: Vec<(bool, f64, Key)>,
     merged: Vec<Key>,
     removed: Vec<Key>,
 }
@@ -226,15 +229,19 @@ impl Stream {
     }
 
     /// Choose the chunks for a viewer at `eye` (in metres) and load missing
-    /// ones, most needed first, until `late` says so: it is asked after each. Cells
+    /// ones, most needed first, until `late` says so. Cells
     /// split when nearer than `detail` times their size. Without `late` the
     /// view is completed, and then depends only on `eye` and `detail`.
+    ///
+    /// Those with something in a ball that `sight` sees come first. `late` hears whether the next
+    /// one is such a one. It is asked after each, and also before the first one out of sight.
     pub fn update(
         &mut self,
         source: &mut impl Source,
         eye: DVec3,
         detail: f64,
-        late: Option<&dyn Fn() -> bool>,
+        sight: Option<Sight>,
+        late: Option<&dyn Fn(bool) -> bool>,
         sink: &mut impl Sink,
     ) {
         if !self.top.ready {
@@ -247,21 +254,21 @@ impl Stream {
         } else {
             reach
         };
-        let late = || late.is_some_and(|late| late());
+        let late = |seen: bool| late.is_some_and(|late| late(seen));
         while let Some(key) = self.stale.pop_last() {
             if self.find(key).is_some_and(|c| c.ready) {
                 self.stats.chunks -= 1;
                 sink.remove(key);
                 self.load(source, key, sink);
             }
-            if late() {
+            if late(true) {
                 break;
             }
         }
         loop {
             let mut selection = Selection::default();
             let region = self.region.as_ref();
-            let view = (self.size, eye, [reach, keep], region);
+            let view = (self.size, eye, [reach, keep], region, sight);
             select(&mut self.top, view, &mut selection);
             for key in selection.removed {
                 self.stats.chunks -= 1;
@@ -273,15 +280,16 @@ impl Stream {
                 self.drawn = selection.drawn;
             }
             self.stats.pending = selection.wanted.len() + self.stale.len();
-            if selection.wanted.is_empty() || late() {
+            let mut wanted = selection.wanted;
+            wanted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            if wanted.first().is_none_or(|(hidden, ..)| late(!hidden)) {
                 return;
             }
-            selection.wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (_, key) in selection.wanted {
-                self.load(source, key, sink);
-                if late() {
+            for (i, (hidden, _, key)) in wanted.into_iter().enumerate() {
+                if i > 0 && late(!hidden) {
                     break;
                 }
+                self.load(source, key, sink);
             }
         }
     }
@@ -357,12 +365,12 @@ fn renew(chunk: &mut Chunk, old: Option<&Region>, new: Option<&Region>, out: &mu
 }
 
 /// Side of the root, the eye, how near chunks split, and the region.
-type View<'a> = (f64, DVec3, [f64; 2], Option<&'a Region>);
+type View<'a> = (f64, DVec3, [f64; 2], Option<&'a Region>, Option<Sight<'a>>);
 
 /// Chunks split nearer than `reach` times their size and stay split nearer than
 /// `keep` times it. Those across the edge of the region always do.
 fn select(chunk: &mut Chunk, view: View, out: &mut Selection) {
-    let (root, eye, [reach, keep], region) = view;
+    let (root, eye, [reach, keep], region, sight) = view;
     let across = match within(region, chunk.key) {
         Within::Outside => return,
         Within::Across => true,
@@ -395,8 +403,11 @@ fn select(chunk: &mut Chunk, view: View, out: &mut Selection) {
         children.iter_mut().for_each(|c| select(c, view, out));
         return;
     }
+    // It stands in for all of them until the last one is there.
+    let middle = DVec3::from_array(coord.map(|c| (f64::from(c) + 0.5) * size));
+    let hidden = sight.is_some_and(|sees| !sees(middle, size * 0.75_f64.sqrt()));
     for child in children.iter().filter(missing) {
-        out.wanted.push((near / size, child.key));
+        out.wanted.push((hidden, near / size, child.key));
     }
     if across {
         // It cannot stand in for them, but those that are there show.

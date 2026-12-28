@@ -1,8 +1,9 @@
 // What people of one world say to each other: text, what their microphones hear as text, and the
 // letters by which their browsers find each other for voice and picture. Those go straight from
-// browser to browser and never through here. The page's side is chat.js. Used by rooms.ts, and by
+// browser to browser and never through here. Everyone sees who is there, with a small picture and an
+// emoji for what they do. The page's side is chat.js. Used by rooms.ts, and by
 // any server that has a page for a world.
-const TEXT = 500, NAME = 30, KEPT = 50, SIGNAL = 20_000;
+const TEXT = 500, NAME = 30, KEPT = 50, SIGNAL = 20_000, FACE = 12_000;
 // What a microphone hears comes as 16-bit samples at this rate.
 const RATE = 16_000, LONGEST = 30 * RATE, SHORTEST = 0.3 * RATE;
 
@@ -23,8 +24,10 @@ export type Settings = {
 
 /** What is said without a pause. Only `early` until there is enough for words. */
 type Speech = { early: Uint8Array[]; length: number; hears?: ReturnType<Hearing> };
-type State = { call: boolean; voice: boolean; video: boolean };
-type Person = { id: number; name: string; wire: Wire; state: State; language: string; speech?: Speech; words: Allowance; sound: Allowance };
+/** `status` is an emoji or nothing, `away` is told by the page itself, and `player` is their number in the game. */
+type State = { call: boolean; voice: boolean; video: boolean; status: string; away: boolean; player: number };
+/** Who is `quiet` is only seen by the others: they neither write nor hear, and have no picture. */
+type Person = { id: number; name: string; quiet: boolean; face: string; wire: Wire; state: State; language: string; speech?: Speech; words: Allowance; sound: Allowance };
 
 /** So much in a second, and so much at once. */
 class Allowance {
@@ -100,6 +103,11 @@ export function soniox({ key, languages = [], address = "wss://stt-rt.eu.soniox.
 const line = (text: unknown, most: number) =>
   typeof text === "string" ? text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+/gu, " ").trim().slice(0, most) : "";
 
+/** Only small pictures that a page has drawn, and never an address. */
+const picture = (face: unknown) =>
+  typeof face === "string" && face.length <= FACE && /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(face) ? face : "";
+const emoji = (status: unknown) => typeof status === "string" && status.length <= 32 && /^\p{RGI_Emoji}$/v.test(status) ? status : "";
+
 export class Chat {
   private people = new Map<number, Person>();
   private past: object[] = [];
@@ -110,19 +118,19 @@ export class Chat {
   get size() { return this.people.size; }
 
   /** Somebody comes in, or nothing if there are too many. */
-  enter(wire: Wire, name: unknown) {
+  enter(wire: Wire, name: unknown, { quiet = false, face }: { quiet?: boolean; face?: unknown } = {}) {
     if (this.people.size >= this.settings.most) return;
     const person: Person = {
-      id: this.next++, name: line(name, NAME) || "Player", wire, language: "auto",
-      state: { call: false, voice: false, video: false },
+      id: this.next++, name: line(name, NAME) || "Player", quiet, face: quiet ? "" : picture(face), wire, language: "auto",
+      state: { call: false, voice: false, video: false, status: "", away: false, player: 0 },
       words: new Allowance(8, 60), sound: new Allowance(RATE * 2 * 1.5, RATE * 2 * 6),
     };
     wire.send(JSON.stringify({
-      you: person.id, people: [...this.people.values()].map(shown), past: this.past,
-      hears: this.settings.hear ? this.settings.hear.by ?? true : false, stun: this.settings.stun ?? [],
+      you: person.id, people: [...this.people.values()].map(whole), past: quiet ? [] : this.past, quiet,
+      hears: this.settings.hear && !quiet ? this.settings.hear.by ?? true : false, stun: this.settings.stun ?? [],
     }));
     this.people.set(person.id, person);
-    this.tell({ person: shown(person) }, person);
+    this.tell({ person: whole(person) }, person);
     return {
       hear: (data: string | Uint8Array) => {
         if (!this.people.has(person.id)) return;
@@ -152,6 +160,12 @@ export class Chat {
     for (const person of this.people.values()) if (person !== but) person.wire.send(text);
   }
 
+  /** What is said, for those who take part in it. */
+  private talk(what: object) {
+    const text = JSON.stringify(what);
+    for (const person of this.people.values()) if (!person.quiet) person.wire.send(text);
+  }
+
   /** False if this isn't from a page of ours. */
   private said(person: Person, text: string) {
     if (text.length > SIGNAL) return false;
@@ -162,14 +176,17 @@ export class Chat {
     if (!what || typeof what !== "object") return false;
     if ("say" in what) {
       const words = line(what.say, TEXT);
-      if (!words) return true;
+      if (!words || person.quiet) return true;
       const said = { from: person.id, name: person.name, text: words };
       this.past.push(said);
       if (this.past.length > KEPT) this.past.shift();
-      this.tell({ said });
+      this.talk({ said });
     } else if ("state" in what) {
-      const { call, voice, video, language } = what.state ?? {};
-      person.state = { call: call === true, voice: call === true && voice === true, video: call === true && video === true };
+      const { voice, video, language, status, away, player } = what.state ?? {}, call = what.state?.call === true && !person.quiet;
+      person.state = {
+        call, voice: call && voice === true, video: call && video === true,
+        status: emoji(status), away: away === true, player: Number.isInteger(player) && player > 0 && player < 1e6 ? player : 0,
+      };
       if (typeof language === "string" && /^(auto|[a-z]{2})$/.test(language)) person.language = language;
       if (!person.state.voice) this.ended(person);
       this.tell({ person: shown(person) }, person);
@@ -199,7 +216,7 @@ export class Chat {
         // Whoever left isn't written down any further.
         if (!this.people.has(person.id)) return;
         const text = line(words, 2 * TEXT);
-        if (text || done) this.tell({ heard: { number, from: person.id, name: person.name, text, done } });
+        if (text || done) this.talk({ heard: { number, from: person.id, name: person.name, text, done } });
       });
       for (const part of speech.early.splice(0)) speech.hears.sound(part);
     }
@@ -213,4 +230,6 @@ export class Chat {
   }
 }
 
-const shown = ({ id, name, state }: Person) => ({ id, name, ...state });
+const shown = ({ id, name, quiet, state }: Person) => ({ id, name, quiet, ...state });
+/** With the picture, which goes to each only once. */
+const whole = (person: Person) => ({ ...shown(person), face: person.face });

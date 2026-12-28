@@ -127,13 +127,14 @@ impl World {
     /// view.
     pub fn update(&mut self, eye: DVec3, detail: f64, budget_ms: f64, sink: &mut impl Sink) {
         let start = now_ms();
-        let late = || now_ms() - start >= budget_ms;
-        let late: Option<&dyn Fn() -> bool> = if budget_ms.is_finite() {
+        let late = |_| now_ms() - start >= budget_ms;
+        let late: Option<&dyn Fn(bool) -> bool> = if budget_ms.is_finite() {
             Some(&late)
         } else {
             None
         };
-        self.stream.update(&mut self.land, eye, detail, late, sink);
+        self.stream
+            .update(&mut self.land, eye, detail, None, late, sink);
     }
 }
 
@@ -402,6 +403,11 @@ impl Land {
         let column = self.column(lod, coord[0], coord[2]);
         let size = cell_size(lod);
         let bottom = coord[1] as i32 * size;
+        // Asked once for all of it, with what is beside it: most chunks have nothing changed, and
+        // then none of their cells has to ask.
+        let more = 4 * column.step;
+        let low = column.place(bottom, [0; 3]).map(|v| v - more);
+        let changes = changes.filter(|c| c.meets(low, size + 2 * more));
         // Anything else is buried or open air, and draws nothing unless it is cut.
         let surface = column.may_split(bottom, size, changed(changes));
         if !surface && sides == 0 {

@@ -192,7 +192,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   a person, their own machine runs its script ahead of the host, so that they move at once
   (`app/src/ahead.rs`), and so do loose bodies near them, such as a ball. `app/src/smooth.rs` draws all
   that moves between its steps, and what others do as much later as the connection is uneven. F3 on a page
-  shows how fast it is drawn and how the network goes, with switches for each of these (`web/meter.js`). Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
+  shows how fast it is drawn and how the network goes, with switches for each of these (`web/meter.js`). A page aims at 60 pictures a second, or what is
+  chosen there: when they are slower, it draws fewer pixels and less detail of the land, and more again
+  when there is time for it (`easing` in `web/meter.js`). Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
   carries the bytes over WebSockets, and `Session` is an app alone, as host or as guest.
 - Nodes in `screen/*.toml` are the 2D tree: boxes, texts, pictures, live models, bars, buttons,
   fields and lists. `app/src/flat.rs` says where everything is, `app/src/screen.rs` has the focus
@@ -227,7 +229,11 @@ world goes on running here and others come in through that server, after its own
 shares its link. [How to check and run it](web/rooms-check.md).
 
 People in a room have a chat over the game, whatever the game is (`web/chat.js`, and `web/chat.ts` on the
-server): F2 opens it and F4 is the microphone. Text goes through the server, which keeps the last 50
+server): F2 opens it and F4 is the microphone. A bar on top shows who is there: the face of their avatar,
+which the page around gives as `globalThis.lohkoFace`, an emoji for what they do, and whether their microphone
+is on. F1 opens the list, where one chooses that emoji and, if the page has `globalThis.lohkoGoes`, goes to
+someone. Who does nothing for three minutes is away. Visitors of a world for everyone are in the list without
+a picture, and neither write nor hear. Text goes through the server, which keeps the last 50
 messages in memory for who comes later. Voices and pictures of cameras go from browser to browser (WebRTC),
 only between those who have joined the call, and nothing is sent before a person presses for it. With `stun`
 in the configuration they find each other also from different networks. There is no relay, so some networks
