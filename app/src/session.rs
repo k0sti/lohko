@@ -291,11 +291,12 @@ impl Session {
         self.screen.lay(app, size, 1.0, world, &|_| None);
     }
 
-    /// What the page can show in tabs, for the first of the people here.
+    /// What the page can show in tabs, for the first of the people here. If several share the
+    /// screen, each has their panels in their own part of it.
     pub fn panels(&self) -> Vec<Panel> {
         let person = self.first();
-        self.app()
-            .map_or_else(Vec::new, |app| Screen::panels(app, person))
+        let app = self.app().filter(|app| app.parts().len() < 2);
+        app.map_or_else(Vec::new, |app| Screen::panels(app, person))
     }
 
     pub fn screen(&mut self) -> &mut Screen {

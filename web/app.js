@@ -4,6 +4,7 @@
 import { engine as bringing, waiting } from "./loading.js";
 import { chat } from "./chat.js";
 import { easing, meter, tuning } from "./meter.js";
+import { tabs } from "./tabs.js";
 
 const $ = (id) => document.getElementById(id);
 const make = (tag, text = "", ...inner) => {
@@ -521,11 +522,9 @@ function call() {
 function beside({ address }) {
   return server ? address.replace(/\/socket$/, "/chat") : globalThis.lohkoChat;
 }
-const words = chat({
-  player: () => keys && app?.person_of(keys),
-  // The page around has a picture of one's avatar, and knows whether its game brings one to others.
-  face: () => globalThis.lohkoFace?.() ?? "",
-  goes: () => globalThis.lohkoGoes,
+/** All panels are in tabs, also those that the app draws. Tab shows them and frees the mouse, and
+    gives the mouse back. */
+const panels = tabs({
   free() {
     const had = locked();
     dispatchEvent(new Event("blur"));
@@ -536,6 +535,49 @@ const words = chat({
     $("picture").focus();
     if (had && app?.grabs()) lock();
   },
+  moved: dock,
+  turned(node, open) { app?.turn(node, open); flat(); },
+});
+let docked = "[]";
+/** Tells the app where its panels are on the picture. */
+function dock() {
+  if (!app?.ready()) return;
+  const { left, top } = $("picture").getBoundingClientRect();
+  const now = JSON.stringify(panels.docks().map(([node, at]) => [node, at && [at[0] - left, at[1] - top, at[2], at[3]]]));
+  if (now === docked) return;
+  docked = now;
+  app.dock(now);
+  draw();
+}
+let listed = "[]";
+/** The app has other panels, or shows others. */
+function lists() {
+  const now = app?.ready() ? app.panels() : "[]";
+  if (now === listed) return;
+  listed = now;
+  panels.app(JSON.parse(now));
+}
+addEventListener("keydown", (e) => {
+  if (!app || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+  // In an app without panels it goes from one thing to the next, as everywhere.
+  if (e.code === "Tab" && (panels.has_app || locked() || panels.shown)) {
+    if (e.shiftKey && panels.shown && e.target !== $("picture") && e.target !== writing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.shiftKey) { if (panels.shown) panels.focus(); return; }
+    if (!e.repeat) panels.show(!panels.shown);
+  } else if (e.key === "Escape" && panels.shown && !panels.app_on && (e.target === $("picture") || e.target === document.body)) {
+    e.preventDefault();
+    e.stopPropagation();
+    panels.show(false);
+  }
+}, true);
+const words = chat({
+  tabs: panels,
+  player: () => keys && app?.person_of(keys),
+  // The page around has a picture of one's avatar, and knows whether its game brings one to others.
+  face: () => globalThis.lohkoFace?.() ?? "",
+  goes: () => globalThis.lohkoGoes,
 });
 /** Sends what people here have done. */
 function talk() {
@@ -564,6 +606,10 @@ export function stop() {
   timer = 0;
   const old = app;
   app = undefined;
+  lists();
+  gauge.here(false);
+  holds = false;
+  docked = "[]";
   old?.free();
   mixer?.free();
   mixer = undefined;
@@ -822,7 +868,7 @@ const START = { yaw: 0.6, pitch: 0.4, far: 2.8 };
 const look = { ...START };
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 let frame = 0, wants = 0;
-const gauge = meter(() => wake());
+const gauge = meter(() => wake(), panels);
 gauge.from(() => JSON.parse(app?.measures() ?? "null"));
 addEventListener("keydown", (e) => {
   if (e.key !== "F3" || !app) return;
@@ -909,10 +955,12 @@ function letGo() {
   for (const button of pressed) feel(mouse, MOUSE[button], 0);
   pressed.clear();
 }
-let freed = false, wanted = false, turned = 0;
+let freed = false, wanted = false, holds = false, turned = 0;
 /** Holds the mouse or lets it go, as the app wants now. */
 function grab() {
-  const now = !!app?.grabs();
+  // While the panels are there, it is for them.
+  const now = !!app?.grabs() && !panels.shown;
+  holds ||= now;
   if (locked() && !now) { freed = true; document.exitPointerLock(); }
   // It was held before, so the browser allows it without another click.
   if (now && !wanted && freed) lock();
@@ -944,6 +992,12 @@ $("picture").addEventListener("contextmenu", (e) => { if (actions.some((a) => a.
 
 $("picture").onpointerdown = (e) => {
   if (locked()) return;
+  // A click beside the panels goes back to a game that holds the mouse.
+  if (e.pointerType === "mouse" && panels.shown && holds && !panels.docks().some(([, at]) => at && e.clientX >= at[0] && e.clientX < at[0] + at[2] && e.clientY >= at[1] && e.clientY < at[1] + at[3])) {
+    freed = true;
+    lock();
+    return panels.show(false);
+  }
   // This click only takes the mouse.
   if (e.pointerType === "mouse" && app?.grabs()) { freed = false; $("picture").focus(); return lock(); }
   $("picture").setPointerCapture(e.pointerId);
@@ -1057,7 +1111,8 @@ calm.onchange = draw;
 
 function show(changed = true) {
   if (!app.ready()) return;
-  if (changed) draw();
+  gauge.here(true);
+  if (changed) { lists(); draw(); }
   $("state").textContent = app.awake() ? "Awake" : "Asleep until something is pressed";
   $("log").append(...app.log().map((line) => make("code", line)));
   while ($("log").childElementCount > LINES) $("log").firstChild.remove();

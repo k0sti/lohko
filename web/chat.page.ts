@@ -101,15 +101,47 @@ try {
   check(await aino.evaluate(() => (window as any).ways.length) === 0, "nothing goes to the other browser before a call");
 
   await aino.keyboard.press("F1");
-  await aino.locator("#live .row", { hasText: "Eero" }).getByText("Playing").waitFor();
-  await aino.locator("#live").getByRole("button", { name: "Puzzled" }).click();
+  await aino.locator("#people .row", { hasText: "Eero" }).getByText("Playing").waitFor();
+  await aino.locator("#people").getByRole("button", { name: "Puzzled" }).click();
   await eero.locator("#live .bar [title='Aino, Puzzled']").waitFor();
   await aino.getByLabel("Any emoji").fill("🦊");
   await eero.locator("#live .bar [title='Aino, 🦊']").waitFor();
   await shot(aino, "people");
-  check(await aino.locator("#live").getByRole("button", { name: "Go to" }).count() === 0, "each sees who is there and what they do");
+  check(await aino.locator("#people").getByRole("button", { name: "Go to" }).count() === 0, "each sees who is there and what they do");
   await aino.keyboard.press("F1");
-  check(await aino.locator("#live .list").isHidden() && await aino.evaluate(() => document.activeElement?.id === "picture"), "and the list closes by its key");
+  check(await aino.locator("#people").isHidden() && await aino.evaluate(() => document.activeElement?.id === "picture"), "and the list closes by its key");
+
+  await aino.keyboard.press("F1");
+  const groups = () => aino.evaluate(() => [...document.querySelectorAll("#tabs .side")].map((side) => [...side.querySelectorAll(".group")].map((g) => [...g.querySelectorAll("[role=tab]")].map((t) => t.textContent).sort().join(" "))));
+  const one = (name: string) => aino.getByRole("tab", { name });
+  const drag = async (name: string, x: number, y: number) => {
+    const { x: left, y: top, width, height } = (await one(name).boundingBox())!;
+    await aino.mouse.move(left + width / 2, top + height / 2);
+    await aino.mouse.down();
+    await aino.mouse.move(x, y, { steps: 4 });
+    await aino.mouse.up();
+  };
+  const was = JSON.stringify(await groups());
+  await drag("Chat", 60, 300);
+  const apart = JSON.stringify(await groups());
+  check(was === '[[],["Chat People Speed"]]' && apart === '[["Chat"],["People Speed"]]', "a tab can be dragged to the other side", `${was} ${apart}`);
+  const at = (await aino.locator("#tabs .left .body").boundingBox())!;
+  await drag("Speed", at.x + 40, at.y + at.height - 20);
+  const below = JSON.stringify(await groups());
+  check(below === '[["Chat","Speed"],["People"]]', "and below another one", below);
+  check(await aino.getByLabel("Message").isVisible() && await aino.locator("#people").isVisible(), "and all of them are there at once");
+  await one("Speed").press("Alt+ArrowRight");
+  const keyed = JSON.stringify(await groups());
+  check(keyed === '[["Chat"],["People Speed"]]', "keys move tabs too", keyed);
+  await aino.keyboard.press("Escape");
+  await aino.reload();
+  await aino.locator("html[data-ready]").waitFor({ state: "attached" });
+  await aino.getByPlaceholder("Your name").fill("Aino");
+  await aino.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click();
+  await aino.locator("#chat").waitFor();
+  await aino.keyboard.press("F2");
+  check(await one("Chat").isVisible() && await one("People").isHidden(), "a key opens only its own panel, where one had put it");
+  await aino.keyboard.press("F2");
 
   await aino.keyboard.press("F4");
   await chat(eero).getByText("Aino is in the call").waitFor();

@@ -1,4 +1,4 @@
-// How fast a game is drawn and how evenly the network goes: F3 opens it, over the game.
+// How fast a game is drawn and how evenly the network goes: a tab of tabs.js, which F3 opens.
 // It has graphs of the last seconds, and switches to try out what makes it smooth.
 const KEPT = "lohko:meter", LONG = 240;
 export const tuning = { between: true, ahead: true, loose: true, buffer: -1, sharp: 0, target: 60 };
@@ -73,14 +73,14 @@ export function easing() {
   };
 }
 
-/** `change` is called when something was switched. */
-export function meter(change) {
+/** `change` is called when something was switched, and `tabs` are of tabs.js. */
+export function meter(change, tabs) {
   const all = Object.fromEntries(Object.keys(GRAPHS).map((name) => [name, []]));
   const add = (name, value) => { const own = all[name]; own.push(value); if (own.length > LONG) own.shift(); };
   const box = document.createElement("div");
   box.id = "meter";
   box.hidden = true;
-  box.style.cssText = "position:fixed;top:8px;left:8px;z-index:50;width:290px;max-height:calc(100vh - 16px);overflow:auto;padding:10px;border-radius:8px;background:#10141ce0;color:#e8edf5;font:12px/1.4 system-ui,sans-serif";
+  box.style.cssText = "font:12px/1.4 system-ui,sans-serif";
   const line = (...parts) => { const row = document.createElement("div"); row.append(...parts); box.append(row); return row; };
   const text = (tag, words) => Object.assign(document.createElement(tag), { textContent: words });
   const sums = line("");
@@ -119,9 +119,6 @@ export function meter(change) {
     line(label);
   }
   line(text("small", "F3 closes this. The switches are kept in this browser."));
-  document.body.append(box);
-  // Keys in here are not for the game.
-  for (const event of ["keydown", "keyup", "pointerdown", "wheel"]) box.addEventListener(event, (e) => { if (e.key !== "F3") e.stopPropagation(); });
 
   let lastFrame = 0, lastPacket = 0, lastShown = 0, latest;
   const middle = (own, part) => own.length ? [...own].sort((a, b) => a - b)[Math.floor((own.length - 1) * part)] : 0;
@@ -153,7 +150,12 @@ export function meter(change) {
   }
   return {
     get open() { return !box.hidden; },
-    toggle() { box.hidden = !box.hidden; lastFrame = lastPacket = 0; },
+    /** There is something to measure, or nothing. */
+    here(yes) {
+      if (!yes) return tabs.remove("speed");
+      tabs.add({ id: "speed", title: "Speed", key: "F3", element: box, changed(on) { box.hidden = !on; lastFrame = lastPacket = 0; } });
+    },
+    toggle() { tabs.turn("speed", !tabs.is_on("speed")); },
     /** What gives the numbers of the network, or nothing in a world of one's own. */
     from(ask) { latest = ask; },
     frame(now) { if (lastFrame) add("frame", now - lastFrame); lastFrame = now; if (!box.hidden) show(now); },

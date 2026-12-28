@@ -1,6 +1,6 @@
 // The chat over a game: text, voices and pictures of those in the same world, and what they say as
 // text. F2 opens it and F4 is the microphone. A bar on top shows who is there and what they do, and F1
-// opens the list of them. The server's side is chat.ts, and voices and pictures of cameras go straight
+// opens the list of them. The chat and the list are tabs of tabs.js. The server's side is chat.ts, and voices and pictures of cameras go straight
 // from browser to browser. Of a person nothing but their name, their avatar's face and what they do is
 // sent before they press for it.
 const RATE = 16000, FADES = 9000, LINES = 100, KEPT = "lohko:chat";
@@ -28,31 +28,31 @@ const STYLE = `
 #chat .lines p.old { opacity: 0; }
 #chat .lines p b { color: #9fd0ff; font-weight: 600; } #chat .lines p.heard { font-style: italic; } #chat .lines p.note { color: #c3cbd8; }
 #chat .lines p.begun { opacity: .75; }
-#chat.open { pointer-events: auto; padding: 10px; border-radius: 10px; background: #10141ce6; }
-#chat.open .lines { overflow: auto; height: min(260px, 40vh); display: block; } #chat.open .lines p { background: none; padding: 2px 0; opacity: 1; }
+#chat.open { position: static; width: 100%; height: 100%; pointer-events: auto; }
+#chat.open .lines { overflow: auto; flex: 1; min-height: 60px; max-height: none; display: block; } #chat.open .lines p { background: none; padding: 2px 0; opacity: 1; }
 #chat input { cursor: text; width: 100%; background: #ffffff1c; white-space: normal; }
 #chat select { background: #ffffff1c; } #chat option { color: #111; background: #fff; }
 #chat small { color: #c3cbd8; font-size: 12px; }
 #live { position: fixed; right: 12px; top: 12px; z-index: 41; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: calc(100vw - 24px); pointer-events: none; color: #e2dfd4; font: 14px/1.35 system-ui, sans-serif; text-align: left; }
-#live [hidden] { display: none !important; } #live * { box-sizing: border-box; }
+#live [hidden], #people [hidden] { display: none !important; } #live *, #people * { box-sizing: border-box; }
 #live .bar { display: flex; align-items: center; gap: 6px; padding: 5px; border-radius: 24px; background: #16211ed9; pointer-events: auto; }
-#live :is(button, input) { all: unset; box-sizing: border-box; pointer-events: auto; cursor: pointer; font: inherit; color: inherit; border-radius: 8px; }
-#live :is(button, input):focus-visible { outline: 3px solid #ffb347; outline-offset: 1px; }
+:is(#live, #people) :is(button, input) { all: unset; box-sizing: border-box; pointer-events: auto; cursor: pointer; font: inherit; color: inherit; border-radius: 8px; }
+:is(#live, #people) :is(button, input):focus-visible { outline: 3px solid #ffb347; outline-offset: 1px; }
 #live .tool { display: flex; align-items: center; gap: 4px; height: 34px; padding: 0 9px; border-radius: 17px; font-size: 12px; white-space: nowrap; }
-#live .tool:hover, #live .row button:hover { background: #35483f; } #live .tool[aria-pressed="true"] { background: #7fa632; color: #10170a; }
-#live svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-#live .face { position: relative; display: block; width: 34px; height: 34px; flex: none; border-radius: 50%; }
-#live .face :is(img, b) { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; font-weight: 700; color: #10170a; }
-#live .face.loud { box-shadow: 0 0 0 3px #a4d64a; } #live .face.away :is(img, b) { opacity: .45; }
-#live .face i { position: absolute; font: 13px/1 system-ui, sans-serif; right: -4px; bottom: -3px; }
-#live .face svg { position: absolute; left: -4px; bottom: -3px; width: 15px; height: 15px; padding: 2px; border-radius: 50%; background: #7fa632; color: #10170a; stroke-width: 3; }
-#live .list { width: min(330px, calc(100vw - 24px)); max-height: calc(100vh - 90px); overflow: auto; padding: 12px; border-radius: 14px; background: #16211ef2; pointer-events: auto; display: grid; gap: 4px; }
-#live .list p { margin: 0; color: #b3b9ae; font-size: 13px; }
-#live .row { display: flex; align-items: center; gap: 12px; min-height: 46px; } #live .row div { flex: 1; min-width: 0; } #live .row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #live .row small { color: #b3b9ae; font-size: 12px; }
-#live .row button { padding: 8px 12px; background: #2a3a34; font-weight: 600; white-space: nowrap; }
-#live .does { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 0 10px; border-bottom: 1px solid #3c4b45; }
-#live .does button { width: 38px; height: 38px; text-align: center; font-size: 20px; } #live .does button:hover { background: #35483f; } #live .does button[aria-pressed="true"] { background: #3c4b45; box-shadow: inset 0 0 0 2px #7fa632; }
-#live .does input { flex: 1 1 90px; height: 38px; padding: 0 10px; background: #0e1614; border: 1px solid #3c4b45; cursor: text; }
+#live .tool:hover, #people .row button:hover { background: #35483f; } #live .tool[aria-pressed="true"] { background: #7fa632; color: #10170a; }
+:is(#live, #people) svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+:is(#live, #people) .face { position: relative; display: block; width: 34px; height: 34px; flex: none; border-radius: 50%; }
+:is(#live, #people) .face :is(img, b) { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; font-weight: 700; color: #10170a; }
+:is(#live, #people) .face.loud { box-shadow: 0 0 0 3px #a4d64a; } :is(#live, #people) .face.away :is(img, b) { opacity: .45; }
+:is(#live, #people) .face i { position: absolute; font: 13px/1 system-ui, sans-serif; right: -4px; bottom: -3px; }
+:is(#live, #people) .face svg { position: absolute; left: -4px; bottom: -3px; width: 15px; height: 15px; padding: 2px; border-radius: 50%; background: #7fa632; color: #10170a; stroke-width: 3; }
+#people { display: grid; gap: 4px; }
+#people p { margin: 0; color: #b3b9ae; font-size: 13px; }
+#people .row { display: flex; align-items: center; gap: 12px; min-height: 46px; } #people .row div { flex: 1; min-width: 0; } #people .row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #people .row small { color: #b3b9ae; font-size: 12px; }
+#people .row button { padding: 8px 12px; background: #2a3a34; font-weight: 600; white-space: nowrap; }
+#people .does { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 0 10px; border-bottom: 1px solid #3c4b45; }
+#people .does button { width: 38px; height: 38px; text-align: center; font-size: 20px; } #people .does button:hover { background: #35483f; } #people .does button[aria-pressed="true"] { background: #3c4b45; box-shadow: inset 0 0 0 2px #7fa632; }
+#people .does input { flex: 1 1 90px; height: 38px; padding: 0 10px; background: #0e1614; border: 1px solid #3c4b45; cursor: text; }
 @media (max-width: 620px) { #live .tool span { display: none; } }
 #faces { position: fixed; right: 12px; top: 64px; z-index: 39; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
 #faces figure { margin: 0; position: relative; width: clamp(110px, 14vw, 200px); }
@@ -63,15 +63,14 @@ const STYLE = `
 @media not ((hover: hover) and (pointer: fine)) { #chat { bottom: auto; top: 64px; } #chat .lines { max-height: 25vh; } }
 `;
 
-/** `free` lets the mouse and all keys go, and gives true if the game had the mouse. `back` gives them back.
-    `player` is the number that one has in the game, `face` a small picture of one's avatar, if there is
+/** `tabs` are of tabs.js. `player` is the number that one has in the game, `face` a small picture of one's avatar, if there is
     one, and `goes()` gives what brings one to another player, if the game can do that. */
-export function chat({ free, back, player = () => 0, face = () => "", goes = () => undefined }) {
+export function chat({ tabs, player = () => 0, face = () => "", goes = () => undefined }) {
   const make = (tag, text = "", more = {}) => Object.assign(document.createElement(tag), { textContent: text }, more);
   let kept = {};
   try { kept = JSON.parse(localStorage.getItem(KEPT) ?? "{}"); } catch {}
   const keep = () => { try { localStorage.setItem(KEPT, JSON.stringify(kept)); } catch {} };
-  let box, faces, live, parts, own, open = false, listed = false, unread = 0, held = false, brief = false;
+  let box, faces, live, parts, own, people_tab, open = false, listed = false, unread = 0, brief = false;
 
   function build() {
     if (box) return;
@@ -90,7 +89,7 @@ export function chat({ free, back, player = () => 0, face = () => "", goes = () 
       call: make("button", "", { type: "button" }), more: make("div", "", { className: "row" }),
       writes: make("button", "", { type: "button" }), language: make("select"), about: make("small"),
       bar: make("div", "", { className: "bar" }), others: make("button", "", { type: "button", className: "tool" }), all: make("div", "", { className: "bar" }),
-      list: make("div", "", { className: "list" }), mine: make("div", "", { className: "row" }), does: make("div", "", { className: "does" }), rows: make("div"), hint: make("p"),
+      list: make("div", "", { id: "people" }), mine: make("div", "", { className: "row" }), does: make("div", "", { className: "does" }), rows: make("div"), hint: make("p"),
       emoji: make("input", "", { maxLength: 32, placeholder: "Any emoji", autocomplete: "off" }),
     };
     parts.voice.className = parts.video.className = parts.call.className = "tool";
@@ -109,7 +108,8 @@ export function chat({ free, back, player = () => 0, face = () => "", goes = () 
     parts.others.onclick = parts.all.onclick = () => list(!listed);
     parts.list.append(parts.mine, parts.does, parts.rows, parts.hint);
     parts.bar.append(parts.call, parts.video, parts.voice, parts.others, parts.all);
-    live.append(parts.bar, parts.list);
+    live.append(parts.bar);
+    people_tab = { id: "people", title: "People", key: "F1", element: parts.list, changed(on) { listed = on; draw(); }, focus: () => parts.does.querySelector("button").focus() };
     parts.lines.setAttribute("role", "log");
     parts.field.ariaLabel = "Message";
     parts.language.ariaLabel = "What language you speak";
@@ -137,42 +137,26 @@ export function chat({ free, back, player = () => 0, face = () => "", goes = () 
     };
     // What is done in here is not for the game.
     for (const part of [box, live]) for (const event of ["keydown", "keyup", "pointerdown", "mousedown", "wheel"]) part.addEventListener(event, (e) => {
-      if (event === "keydown" && e.key === "Escape") { e.preventDefault(); show(false); list(false); }
+      if (event === "keydown" && e.key === "Escape") { e.preventDefault(); tabs.show(false); }
       e.stopPropagation();
     });
   }
 
   /** The list of who is here, open or not. */
-  function list(yes) {
-    if (!live || listed === yes) return;
-    listed = yes;
-    draw();
-    if (yes) {
-      if (!open) held = free();
-      parts.others.focus();
-    } else if (!open) {
-      document.activeElement?.blur?.();
-      back(held);
-      held = false;
-    }
-  }
+  const list = (yes) => tabs.turn("people", yes, yes);
 
   function show(yes, key = false) {
-    if (!box || open === yes) return;
-    open = yes;
     brief = key;
+    tabs.turn("chat", yes, yes);
+  }
+  const chat_tab = { id: "chat", title: "Chat", key: "F2", changed: opened, focus: () => parts.field.focus() };
+  /** Closed, the last lines are at the corner of the game. */
+  function opened(on) {
+    open = on;
     unread = 0;
+    if (!on) document.body.append(box);
     draw();
-    if (yes) {
-      // The list may have let the mouse go before.
-      if (!listed) held = free();
-      parts.lines.scrollTop = parts.lines.scrollHeight;
-      parts.field.focus();
-    } else if (!listed) {
-      document.activeElement?.blur?.();
-      back(held);
-      held = false;
-    }
+    if (on) parts.lines.scrollTop = parts.lines.scrollHeight;
   }
 
   const icon = (p) => p.away ? SLEEPS : p.status || PLAYS;
@@ -202,7 +186,6 @@ export function chat({ free, back, player = () => 0, face = () => "", goes = () 
     parts.others.innerHTML = `${sign("people")}<span>${others.length + 1} F1</span>`;
     parts.others.ariaLabel = `Who is here: ${others.length + 1}`;
     parts.others.ariaExpanded = listed;
-    parts.list.hidden = !listed;
     if (!listed) return;
     const words = (p, name) => { const all = make("div"); all.append(make("strong", name), make("small", [doing(p) === icon(p) ? icon(p) : `${icon(p)} ${doing(p)}`, voices(p), p.quiet ? "visitor" : ""].filter(Boolean).join(" · "))); return all; };
     parts.mine.replaceChildren(portrait(mine), words({ ...mine, quiet: own.quiet }, `${mine.name} (you)`));
@@ -225,12 +208,15 @@ export function chat({ free, back, player = () => 0, face = () => "", goes = () 
     if (!box) return;
     live.hidden = faces.hidden = !own;
     box.hidden = !own || own.quiet;
+    if (box.hidden) tabs.remove("chat");
+    else tabs.add({ ...chat_tab, element: box });
     if (!own) return;
     gathered();
     const { state, people, hears } = own, calling = [...people.values()].filter((p) => p.call);
     box.classList.toggle("open", open);
     for (const part of [parts.form, parts.more, parts.about]) part.hidden = !open;
-    parts.toggle.textContent = open ? "Close" : `Chat F2${unread ? ` (${unread})` : ""}`;
+    parts.toggle.hidden = open;
+    parts.toggle.textContent = `Chat F2${unread ? ` (${unread})` : ""}`;
     const tool = (part, html, name, pressed) => { if (part.ariaLabel !== name) { part.innerHTML = html; part.ariaLabel = part.title = name; } part.ariaPressed = pressed; };
     tool(parts.voice, `${sign("voice", !state.voice)}<span>F4</span>`, state.voice ? "Microphone ON F4" : "Microphone off F4", state.voice);
     tool(parts.video, sign("video", !state.video), state.video ? "Camera ON" : "Camera off", state.video);
@@ -271,9 +257,9 @@ export function chat({ free, back, player = () => 0, face = () => "", goes = () 
     if (!own || e.repeat || !["F1", "F2", "F4"].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     e.stopPropagation();
-    if (e.key === "F1") list(!listed);
+    if (e.key === "F1") list(!tabs.is_on("people"));
     else if (own.quiet) return;
-    else if (e.key === "F2") show(!open, true);
+    else if (e.key === "F2") show(!tabs.is_on("chat"), true);
     else own.turn("voice");
   }, true);
   // Who does nothing for long, or looks at another page, is away. A gamepad counts as a key.
@@ -291,6 +277,7 @@ export function chat({ free, back, player = () => 0, face = () => "", goes = () 
     enter(address, code, name) {
       own?.leave();
       build();
+      tabs.add(people_tab);
       parts.lines.replaceChildren();
       speeches.clear();
       unread = 0;
@@ -300,10 +287,9 @@ export function chat({ free, back, player = () => 0, face = () => "", goes = () 
     },
     leave() {
       if (!own) return;
-      show(false);
-      list(false);
       own.leave();
       own = undefined;
+      tabs.remove("people");
       draw();
     },
   };
