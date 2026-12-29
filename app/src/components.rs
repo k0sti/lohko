@@ -222,7 +222,7 @@ static KNOWN: &[Property] = &[
     plain("body.kind", Holds::One(&["fixed", "moving", "driven"])),
     plain("body.mass", Holds::Number(1e-6, FAR)),
     plain("body.friction", Holds::Number(0.0, 10.0)),
-    property("body.bounce", Holds::Number(0.0, 1.0), || Some(0.into())),
+    plain("body.bounce", Holds::Number(0.0, 1.0)),
     property("body.drag", Holds::Number(0.0, 1000.0), || Some(0.into())),
     property("body.turn_drag", Holds::Number(0.0, 1000.0), || {
         Some(Value::Float(0.1))

@@ -51,6 +51,12 @@ pub struct Material {
     pub weight: f32,
     /// How much it holds what slides on it: 0 is ice, 1 is rubber.
     pub grip: f32,
+    /// How much of its speed it keeps when it hits something: 0 is clay, 1 loses nothing.
+    pub bounce: f32,
+    /// 0 is a pillow, 1 is steel.
+    pub hard: f32,
+    /// How much corners and steps give way in models: 0 leaves them sharp.
+    pub round: f32,
 }
 
 impl Default for Material {
@@ -64,6 +70,9 @@ impl Default for Material {
             waves: false,
             weight: 1000.0,
             grip: 0.6,
+            bounce: 0.0,
+            hard: 0.7,
+            round: 0.0,
         }
     }
 }

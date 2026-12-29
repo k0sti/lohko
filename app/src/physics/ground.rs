@@ -334,6 +334,7 @@ impl Sim {
                         at,
                         heft: Heft::default(),
                         grip,
+                        bounce: 0.0,
                         lumps: Vec::new(),
                     };
                     self.insert(body, self.bodies[&body].handle, solid)

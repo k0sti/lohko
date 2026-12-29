@@ -516,7 +516,7 @@ impl Sim {
         for change in tree.since(0) {
             let (id, name) = match change {
                 Change::Set { id, name, new, .. } => {
-                    if name == "body.friction" && new.is_none() {
+                    if (name == "body.friction" || name == "body.bounce") && new.is_none() {
                         // Its materials have their own again.
                         stale
                             .bodies
@@ -861,6 +861,7 @@ impl Sim {
             .position(pose(&solid.at))
             .density(0.0)
             .friction(solid.grip)
+            .restitution(solid.bounce)
             .friction_combine_rule(CoefficientCombineRule::GeometricMean)
             .restitution_combine_rule(CoefficientCombineRule::Max)
             .user_data(u128::from(body.0));
@@ -937,9 +938,17 @@ impl Sim {
                         continue;
                     };
                     let look = owner.and_then(|id| text(tree, id, "model.material"));
-                    let grip = world.models.material(look).grip;
+                    // A material that the node names is that of most of it.
+                    let named = look.map(|_| world.models.material(look));
+                    let named = named.map(|m| [m.grip, m.bounce]);
+                    let touch =
+                        named.or_else(|| made.touch().map(|[grip, bounce, _]| [grip, bounce]));
+                    let touch = touch.unwrap_or_else(|| {
+                        let any = world.models.material(None);
+                        [any.grip, any.bounce]
+                    });
                     let exact = kind == Kind::Fixed;
-                    let solids = solids::model(&made, part, at, grip, exact);
+                    let solids = solids::model(&made, part, at, touch, exact);
                     found.extend(solids.into_iter().map(|s| (id, s)));
                 }
                 "car" => {
@@ -992,12 +1001,14 @@ impl Sim {
         };
         let groups = InteractionGroups::new(layer, meets, InteractionTestMode::And);
         let friction = number(tree, id, "body.friction").map(|n| n as f32);
-        let bounce = get("body.bounce", 0.0);
+        let bounce = number(tree, id, "body.bounce").map(|n| n as f32);
         let all = self.world.bodies[handle].colliders().to_vec();
         for collider in all {
             let collider = &mut self.world.colliders[collider];
             collider.set_collision_groups(groups);
-            collider.set_restitution(bounce);
+            if let Some(bounce) = bounce {
+                collider.set_restitution(bounce);
+            }
             if let Some(friction) = friction {
                 collider.set_friction(friction);
             }
@@ -1126,7 +1137,9 @@ impl Sim {
             let collider = &mut self.world.colliders[*handle];
             let and = InteractionTestMode::And;
             collider.set_collision_groups(InteractionGroups::new(layer, meets, and));
-            collider.set_restitution(number(tree, id, "body.bounce").unwrap_or(0.0) as f32);
+            if let Some(bounce) = number(tree, id, "body.bounce") {
+                collider.set_restitution(bounce as f32);
+            }
             if let Some(friction) = number(tree, id, "body.friction") {
                 collider.set_friction(friction as f32);
             }
@@ -1273,6 +1286,7 @@ impl Sim {
                         ("with", Value::Node(with)),
                         ("at", at.into()),
                         ("how_hard", Value::Float(f64::from(hard))),
+                        ("hard", Value::Float(world.hard(with).min(world.hard(to)))),
                     ];
                     told.push(from_engine(to, "hit", with));
                 }

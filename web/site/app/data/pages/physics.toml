@@ -34,7 +34,7 @@ area.liquid = 1000               # weight of a cubic metre, in kilograms
 |---|---|
 | `body.kind` | fixed, moving, or driven by its place |
 | `body.mass` | Kilograms. If left out, from the model's materials. |
-| `body.friction, body.bounce` | Friction is 0 to 10, bounce 0 to 1. Of two that touch, one with friction 0 is enough to make both slide. |
+| `body.friction, body.bounce` | Friction is 0 to 10, bounce 0 to 1. If left out, from the materials. Of two that touch, the bounce is that of the one with more. Of two that touch, one with friction 0 is enough to make both slide. |
 | `body.drag, body.turn_drag` | How fast it slows down |
 | `body.gravity` | 1 is normal, 0 none |
 | `body.speed, body.spin` | Metres and degrees a second |
@@ -63,7 +63,7 @@ area.liquid = 1000               # weight of a cubic metre, in kilograms
 
 | Message | What it is |
 |---|---|
-| `on_hit` | with, at, how_hard |
+| `on_hit` | with, at, how_hard, and hard: how hard the softer of the two is, 0 to 1, from the materials |
 | `on_entered, on_left` | node: an area |
 | `on_broke` | A joint gave way |
 

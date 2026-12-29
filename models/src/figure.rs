@@ -408,6 +408,7 @@ fn solid(sides: impl Iterator<Item = [DVec3; 3]>) -> Bulk {
         weight,
         centre: first / six,
         squares: [x, y, z, 0.0, 0.0, 0.0],
+        ..Bulk::default()
     }
 }
 
