@@ -67,6 +67,8 @@ impl Hall {
             name: name.into(),
             card: "13000000".into(),
             chat,
+            // Of another server, so this one must not get it.
+            key: Some(("play.example.org".into(), "secret".into())),
         })
         .unwrap();
         body.ready(Duration::from_secs(20)).unwrap();
@@ -211,6 +213,7 @@ fn it_follows_someone_and_hears_who_comes_and_goes() {
             name: "Aino".into(),
             card: String::new(),
             chat: None,
+            key: None,
         })
         .unwrap();
         aino.ready(Duration::from_secs(20)).unwrap();
@@ -253,6 +256,7 @@ fn it_says_why_it_is_not_there() {
         name: "Kodama".into(),
         card: String::new(),
         chat: None,
+        key: None,
     };
     let mut body = Body::join(&join(wrong)).unwrap();
     let (text, well) = call(&mut body, "around", json!({}));

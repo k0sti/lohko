@@ -46,6 +46,8 @@ pub struct Join {
     pub card: String,
     /// The address of the chat, if it doesn't follow from the link.
     pub chat: Option<String>,
+    /// The host for which it has a key to the chat, and the key.
+    pub key: Option<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -154,6 +156,17 @@ fn chat_of(address: &str) -> Option<String> {
     Some(format!("wss://{room}/chat"))
 }
 
+/// What is said first in a chat. No other server gets to know the key, and nobody on the way.
+fn hello(name: &str, code: &str, chat: &str, key: Option<&(String, String)>) -> Json {
+    let mut first = json!({"hello": name, "code": code});
+    if let Some((host, key)) = key
+        && chat.starts_with(&format!("wss://{host}/"))
+    {
+        first["key"] = json!(key);
+    }
+    first
+}
+
 impl Body {
     /// Begins to go to a world. It isn't there yet: see `ready`.
     pub fn join(join: &Join) -> Result<Self, String> {
@@ -167,8 +180,8 @@ impl Body {
         guest.introduce(&name, &join.card);
         let line = Line::to(&address)?;
         let chat = join.chat.clone().or_else(|| chat_of(&address));
-        let first = json!({"hello": name, "code": code}).to_string();
-        let chat = chat.map(|at| Talk::to(&at, first)).transpose()?;
+        let first = |at: &str| hello(&name, &code, at, join.key.as_ref()).to_string();
+        let chat = chat.map(|at| Talk::to(&at, first(&at))).transpose()?;
         Ok(Self {
             session: Session::guest(guest),
             line,
@@ -880,6 +893,32 @@ impl Body {
         while Instant::now() < end {
             let _ = self.line.tend(&mut self.session);
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_its_own_server_gets_the_key() {
+        let key = ("play.example.org".to_owned(), "secret".to_owned());
+        let told = |chat| {
+            hello("Kodama", "code", chat, Some(&key))
+                .get("key")
+                .cloned()
+        };
+        assert_eq!(
+            told("wss://play.example.org/rooms/a/chat"),
+            Some(json!("secret"))
+        );
+        for other in [
+            "ws://play.example.org/chat",
+            "wss://play.example.org.evil.net/chat",
+            "wss://evil.net/play.example.org/chat",
+        ] {
+            assert_eq!(told(other), None);
         }
     }
 }

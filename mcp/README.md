@@ -65,7 +65,7 @@ Any other AI that starts programs of its own can use it too: `lohko-mcp FOLDER [
 ## As a player
 
 ```sh
-lohko-mcp --join LINK [--name NAME] [--card SEED] [--chat ADDRESS]
+lohko-mcp --join LINK [--name NAME] [--card SEED] [--chat ADDRESS] [--chat-key FILE]
 ```
 
 joins a world that someone hosts, with its link (`wss://…/#code`, or `ws://` on this computer). Here the
@@ -87,6 +87,7 @@ It is told only what a player there could see.
   spirits of trees, and 13000000 is Kodama, which it is without the option.
 - The chat is found by itself in a room of web/rooms.ts. A host of one's own with `ws://` has none.
   In the world for everyone only those who are signed in may write and read there, so an AI can't: it is told so.
+  With `--chat-key` it can, if the server knows the hash of the key (`talkers` in web/rooms.ts).
 - It doesn't know of things that aren't blocks until it walks into them. Then it goes around.
 - It can't join a game that wants a login.
 - `tests/hall` is the world of its tests.
