@@ -439,7 +439,28 @@ impl App {
         let colour = |look: &Look| world.models.colour(look);
         world
             .blocks
-            .swatches(layer.level, layer.land, &material, &colour)
+            .swatches(layer.level, layer.land, None, &material, &colour)
+    }
+
+    /// One of them, by its id or its name. It can also be a material of the palette, which
+    /// `swatches` leaves out, or a name that the app has for one.
+    pub fn swatch(&self, layer: &Layer, name: &str) -> Option<Swatch> {
+        let world = self.world();
+        let material = |name: &str| world.models.material(Some(name));
+        let colour = |look: &Look| world.models.colour(look);
+        let find = |name: &str| {
+            let (level, land) = (layer.level, layer.land);
+            let mut all = world
+                .blocks
+                .swatches(level, land, Some(name), &material, &colour);
+            let place = all.iter().position(|s| s.id == name).unwrap_or(0);
+            (place < all.len()).then(|| all.swap_remove(place))
+        };
+        find(name).or_else(|| {
+            let of = name.strip_prefix('#').unwrap_or(name);
+            let number = world.blocks.cell(of, layer.level, layer.land)?;
+            find(&self.named(number)?.0)
+        })
     }
 
     /// The number of a block in one size. States that are not named are as they begin.

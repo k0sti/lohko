@@ -988,18 +988,24 @@ impl Blocks {
         self.shown(number).map(|s| s.level)
     }
 
-    /// All that a layer with cells of a level can be built of: blocks, then materials.
+    /// All that a layer with cells of a level can be built of: blocks, then materials. With a name,
+    /// only what has it, and that can be of the palette.
     pub fn swatches(
         &self,
         finest: u8,
         on_land: bool,
+        named: Option<&str>,
         material: &dyn Fn(&str) -> lohko_models::Material,
         colour_of: &dyn Fn(&Look) -> Option<[u8; 3]>,
     ) -> Vec<Swatch> {
         let mut all = Vec::new();
         // The palette would bury what the app has.
+        let wanted = |place: &usize, block: &Block| match named {
+            Some(name) => block.id == name || block.name() == name,
+            None => !self.palette.contains(place),
+        };
         let own = self.all.iter().enumerate();
-        for (_, block) in own.filter(|(place, _)| !self.palette.contains(place)) {
+        for (_, block) in own.filter(|(place, block)| wanted(place, block)) {
             let Some(shown) = self.shown(block.first) else {
                 continue;
             };

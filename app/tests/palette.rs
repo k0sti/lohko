@@ -78,6 +78,17 @@ fn any_app_can_use_the_palette() {
     app.step();
     assert_eq!(app.take_log(), Vec::<String>::new());
     assert!(app.save().contains("metal-red-light"));
+    // It isn't in the list of what there is to build of, and is found by its name.
+    let layer = &app.layers()[0];
+    let id = |name: &str| app.swatch(layer, name).map(|s| s.id);
+    assert!(app.swatches(layer).iter().all(|s| s.id != "#metal-red"));
+    for name in ["metal-red", "#metal-red"] {
+        assert_eq!(id(name).unwrap(), "#metal-red");
+    }
+    assert_eq!(id("stone").unwrap(), "#stone-grey");
+    assert_eq!(id("cheese"), None);
+    let red = app.number(layer, "#metal-red", layer.level, &BTreeMap::new());
+    assert!(red.is_some());
 }
 
 #[test]
