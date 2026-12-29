@@ -15,12 +15,13 @@ open *ARGS:
     cargo run --release -q -p lohko-app -- {{ARGS}}
 
 # Let Claude build in a meadow on this computer: ask it for a hut. WORLD is a copy of the meadow, and
-# WORLD.json keeps what it builds. SHELF has things to build with, from `just studio-model`
-mcp WORLD="output/meadow" SHELF="output/shelf":
+# WORLD.json keeps what it builds. SHELF has things to build with, from `just studio-model`. STUDIO makes
+# new ones: a folder, or HOST:FOLDER on another computer
+mcp WORLD="output/meadow" SHELF="output/shelf" STUDIO=env("LOHKO_STUDIO", "studio"):
     cargo build --release -q -p lohko-mcp
     mkdir -p "$(dirname "{{WORLD}}")" "{{SHELF}}"
     [ -e "{{WORLD}}" ] || cp -r mcp/world "{{WORLD}}"
-    claude --mcp-config "{\"mcpServers\":{\"lohko\":{\"command\":\"$PWD/target/release/lohko-mcp\",\"args\":[\"$(realpath "{{WORLD}}")\",\"--save\",\"$(realpath "{{WORLD}}").json\",\"--shelf\",\"$(realpath "{{SHELF}}")\"]}}}" --allowedTools mcp__lohko
+    claude --mcp-config "{\"mcpServers\":{\"lohko\":{\"command\":\"$PWD/target/release/lohko-mcp\",\"args\":[\"$(realpath "{{WORLD}}")\",\"--save\",\"$(realpath "{{WORLD}}").json\",\"--shelf\",\"$(realpath "{{SHELF}}")\",\"--studio\",\"{{STUDIO}}\"]}}}" --allowedTools mcp__lohko
 
 # Build what the page web/app.html needs into web/pkg
 build-app PROFILE="release": packages

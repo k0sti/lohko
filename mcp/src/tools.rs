@@ -3,22 +3,22 @@
 use serde_json::{Value as Json, json};
 
 use crate::{
-    look, parts, sight,
+    look, parts, sight, studio,
     world::{Built, Left, Which, World, place},
 };
 
 /// What a tool answers.
 pub struct Told {
     pub text: String,
-    /// A PNG.
-    pub picture: Option<Vec<u8>>,
+    /// PNGs.
+    pub pictures: Vec<Vec<u8>>,
 }
 
 impl From<String> for Told {
     fn from(text: String) -> Self {
         Self {
             text,
-            picture: None,
+            pictures: Vec::new(),
         }
     }
 }
@@ -117,10 +117,13 @@ Build it as a good builder would: on the ground and not floating, with clear pro
 a roof with eaves, several materials that go together, and doors that a person of 1.8 m gets \
 through. Blocks that others made stay, unless you set `over`.\n\n\
 Things from the shelf are finished models, such as a tree or a boat. Place them with the shape \
-`thing`, as often as you like. They are solid, and nobody can go into them.\n\n\
+`thing`, as often as you like. They are solid, and nobody can go into them. \
+Over water, [x, z] is the ground below it: give [x, y, z] for what floats. `map` and `find` land \
+don't show things.\n\n\
 To change what you have built, give all of it again with `replace`: the number of the old build.";
 
-pub fn list() -> Json {
+/// All, with those of a studio if there is one.
+pub fn list(studio: bool) -> Json {
     let place = |text: &str| {
         json!({
             "type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
@@ -179,7 +182,7 @@ pub fn list() -> Json {
             },
         })
     };
-    json!([
+    let mut all = vec![
         tool(
             "around",
             "Look around",
@@ -196,10 +199,10 @@ pub fn list() -> Json {
             "find",
             "Find",
             "Looks something up. `blocks`: what one can build with, with colours and sizes. \
-             `land`: level places to build on, best first. `things`: what isn't a block, in the world and on the shelf, from where `build` can place it. `builds`: \
-             what you have built, with numbers.",
+             `land`: level places to build on, best first. `things`: what isn't a block, in the world and on the shelf, from where `build` can place it. `pictures`: \
+             those that were painted, to `make` things of. `builds`: what you have built, with numbers.",
             json!({
-                "what": {"type": "string", "enum": ["blocks", "land", "things", "builds"]},
+                "what": {"type": "string", "enum": ["blocks", "land", "things", "pictures", "builds"]},
                 "text": {"type": "string", "description": "Only those with this in their name. For land, the kind of land, such as forest or desert"},
                 "near": spot,
                 "within": {"type": "number", "minimum": 8, "maximum": 1000, "description": "Metres, for land and things. 100 if not given"},
@@ -241,6 +244,8 @@ pub fn list() -> Json {
                 "far": {"type": "number", "minimum": 1, "maximum": 2000, "description": "Metres from the eye to it. If not given, so far that all of it is seen, up to 2000 m"},
                 "from": place("Where the eye is, to look from just there, also from inside a room"),
                 "four": {"type": "boolean", "description": "From north, east, south and west, in one picture"},
+                "thing": {"type": "string", "description": "Look at this thing of the shelf, by itself"},
+                "picture": {"type": "integer", "description": "Look at this painted picture, by its number"},
                 "large": {"type": "boolean", "description": "1280 x 720 and not 640 x 360, to judge details"},
             }),
             json!([]),
@@ -275,7 +280,14 @@ pub fn list() -> Json {
             json!([]),
             false,
         ),
-    ])
+    ];
+    if studio {
+        let new = studio::tools().into_iter();
+        all.extend(new.map(|(name, title, about, with, needs)| {
+            tool(name, title, about, with, needs, name == "wait")
+        }));
+    }
+    Json::Array(all)
 }
 
 type Tool = fn(&mut World, &Asked) -> Result<Told, String>;
@@ -294,7 +306,9 @@ pub fn call(world: &mut World, name: &str, with: &Json) -> Option<Result<Told, S
             sight::map(w, a).map(Told::from)
         }),
         "look" => (
-            &["at", "build", "side", "up", "far", "from", "four", "large"],
+            &[
+                "at", "build", "side", "up", "far", "from", "four", "large", "thing", "picture",
+            ],
             look::look,
         ),
         "build" => (
@@ -304,6 +318,13 @@ pub fn call(world: &mut World, name: &str, with: &Json) -> Option<Result<Told, S
         "undo" => (&["build", "all", "again"], |w, a| {
             undo(w, a).map(Told::from)
         }),
+        "paint" => (&["words", "tries", "old"], |w, a| {
+            studio::paint(w, a).map(Told::from)
+        }),
+        "make" => (&["picture", "name", "high", "words"], |w, a| {
+            studio::make(w, a).map(Told::from)
+        }),
+        "wait" => (&["seconds"], studio::wait),
         _ => return None,
     };
     Some(knows(with, names).and_then(|()| {
@@ -321,24 +342,27 @@ pub fn call(world: &mut World, name: &str, with: &Json) -> Option<Result<Told, S
 }
 
 fn left_over(left: &Left) -> String {
-    if left.is_empty() {
-        return String::new();
-    }
-    let places: Vec<String> = left
-        .iter()
-        .take(MOST_TOLD)
-        .map(|(level, at)| format!("{} ({} m)", place(*at), parts::metres(*level)))
-        .collect();
-    let more = if left.len() > MOST_TOLD {
-        " and more"
-    } else {
-        ""
+    let tell = |places: Vec<String>, what: &str| {
+        let more = if places.len() > MOST_TOLD {
+            " and more"
+        } else {
+            ""
+        };
+        let some = &places[..places.len().min(MOST_TOLD)];
+        match places.len() {
+            0 => String::new(),
+            n => format!(" {n} {what} since: {}{more}.", some.join(", ")),
+        }
     };
-    format!(
-        " {} places were left as they are, because something else has been built or dug there \
-         since: {}{more}.",
-        left.len(),
-        places.join(", ")
+    let blocks = left.blocks.iter();
+    let blocks = blocks.map(|(level, at)| format!("{} ({} m)", place(*at), parts::metres(*level)));
+    let things = left.things.iter().map(|at| place(*at));
+    tell(
+        blocks.collect(),
+        "places were left as they are, because something else has been built or dug there",
+    ) + &tell(
+        things.collect(),
+        "things were left as they are, because someone has moved or changed them",
     )
 }
 
@@ -356,7 +380,7 @@ fn build(world: &mut World, asked: &Asked) -> Result<String, String> {
     let check = asked.flag("check")?;
     let how = (asked.build("replace")?, asked.flag("over")?, check);
     let ground = crate::world::bounds(&bricks).and_then(|b| sight::ground_under(world, b));
-    let done = world.build(&name, (&bricks, &things), how)?;
+    let done = world.build(&name, (bricks, &things), how)?;
     let Built {
         number,
         count,

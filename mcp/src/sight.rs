@@ -6,7 +6,7 @@ use lohko_app::{Brick, Layer, Met};
 
 use crate::{
     parts::{VOXELS, metres},
-    things,
+    studio, things,
     tools::Asked,
     world::{Box3, World, place},
 };
@@ -38,7 +38,7 @@ pub fn short(text: &str, most: usize) -> String {
     text.take(most).collect()
 }
 
-fn round(v: f64) -> f64 {
+pub fn round(v: f64) -> f64 {
     let v = (v * 100.0).round() / 100.0;
     if v == 0.0 { 0.0 } else { v }
 }
@@ -183,8 +183,12 @@ impl<'a> Eye<'a> {
             let [low, high] = b.bounds;
             let how = if b.stands { "" } else { ", not there now" };
             let (low, high) = (place(low), place(high));
+            let things = match b.things {
+                0 => String::new(),
+                n => format!("{n} things and "),
+            };
             format!(
-                "build {}, \"{}\": {} blocks, from {low} to {high}{how}",
+                "build {}, \"{}\": {things}{} blocks, from {low} to {high}{how}",
                 b.number, b.name, b.count
             )
         })
@@ -520,6 +524,7 @@ pub fn find(world: &World, asked: &Asked) -> Result<String, String> {
                 rows.push(row);
             }
         }
+        "pictures" => rows.extend(studio::list(world.shelf()).into_iter().filter(|p| has(p))),
         "builds" => rows.extend(eye.builds().filter(|b| has(b))),
         "things" => {
             let near = eye.spot(asked, "near")?;
@@ -528,16 +533,12 @@ pub fn find(world: &World, asked: &Asked) -> Result<String, String> {
             rows.extend(all.filter(|t| has(t)).map(|t| format!("in the world: {t}")));
             for thing in things::all(world.shelf()) {
                 if has(&thing.name) || has(&thing.words) {
-                    let [wide, high, deep] = thing.size().map(round);
-                    rows.push(format!(
-                        "on the shelf, to build with: `{}`, {wide} m wide, {high} m high, {deep} m deep: \"{}\"",
-                        thing.name, thing.words
-                    ));
+                    rows.push(format!("on the shelf, to build with: {}", thing.about()));
                 }
             }
         }
         "land" => rows = land(&eye, asked, &text)?,
-        _ => return Err("`what` is blocks, land, things or builds".into()),
+        _ => return Err("`what` is blocks, land, things, pictures or builds".into()),
     }
     if rows.is_empty() {
         return Ok(format!("Nothing like that was found among {what}."));

@@ -8,7 +8,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use lohko_app::Value;
 use serde_json::Value as Json;
 
 use crate::{
@@ -47,14 +46,14 @@ pub struct Put {
 }
 
 /// The names of kinds, and of files.
-fn is_name(name: &str) -> bool {
+pub fn is_name(name: &str) -> bool {
     let known = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
     name.starts_with(|c: char| c.is_ascii_lowercase())
         && name.len() <= 60
         && name.chars().all(known)
 }
 
-fn read(file: &Path) -> Result<String, String> {
+pub fn read(file: &Path) -> Result<String, String> {
     let fault = |e: std::io::Error| format!("{}: {e}", file.display());
     // Links are not followed: they could lead to any file of the person.
     let about = fs::symlink_metadata(file).map_err(fault)?;
@@ -88,14 +87,17 @@ fn thing(folder: PathBuf, name: &str) -> Result<Thing, String> {
     if !all.clone().all(|v| v.abs() <= 1000.0) || (0..3).any(|a| low[a] >= high[a]) {
         return Err(format!("`{name}` has no size that can be true"));
     }
-    Ok(Thing {
+    let thing = Thing {
         name: name.to_owned(),
         words: sight::short(words.unwrap_or(""), 200),
         scale,
         low,
         high,
         folder,
-    })
+    };
+    // Nothing that has no shape.
+    thing.files()?;
+    Ok(thing)
 }
 
 /// All on a shelf, by their names. What is broken or half made is left out.
@@ -117,9 +119,10 @@ pub fn all(shelf: Option<&Path>) -> Vec<Thing> {
 }
 
 fn one(shelf: Option<&Path>, name: &str) -> Result<Thing, String> {
-    let folder = shelf
-        .map(|s| s.join(name))
-        .filter(|f| is_name(name) && f.is_dir());
+    let folder = shelf.map(|s| s.join(name)).filter(|f| {
+        // As above, no links.
+        is_name(name) && fs::symlink_metadata(f).is_ok_and(|f| f.is_dir())
+    });
     let folder = folder.ok_or_else(|| {
         format!(
             "there is no thing `{}` on the shelf. `find` things lists them",
@@ -151,7 +154,14 @@ impl Thing {
         ]))
     }
 
-    pub fn size(&self) -> [f64; 3] {
+    /// Its name, size and words, for an AI.
+    pub fn about(&self) -> String {
+        let [wide, high, deep] = self.size().map(sight::round);
+        let Self { name, words, .. } = self;
+        format!("`{name}`, {wide} m wide, {high} m high, {deep} m deep: \"{words}\"")
+    }
+
+    fn size(&self) -> [f64; 3] {
         std::array::from_fn(|a| self.high[a] - self.low[a])
     }
 }
@@ -223,10 +233,4 @@ pub fn part(world: &World, part: &Json, origin: [f64; 3]) -> Result<Put, String>
             high.map(|v| (v * VOXELS - 1e-6).ceil() as i32),
         ],
     })
-}
-
-/// How a thing stands: its place and turn.
-pub fn stands(world: &World, id: lohko_app::Id) -> [Option<Value>; 2] {
-    let tree = world.app.tree();
-    ["node.place", "node.turn"].map(|name| tree.get(id, name).cloned())
 }

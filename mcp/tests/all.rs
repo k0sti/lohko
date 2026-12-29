@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use lohko_app::{App, Brick, Value, open_folder, write_save};
-use lohko_mcp::{rpc, world::World};
+use lohko_mcp::{rpc, studio::Studio, world::World};
 use serde_json::{Value as Json, json};
 
 fn folder() -> PathBuf {
@@ -720,7 +720,7 @@ fn a_thing_that_someone_moved_stays() {
         .unwrap();
     write_save(&yard.0.join("save.json"), &other).unwrap();
     let text = done(&mut world, "undo", json!({}));
-    assert!(text.contains("1 places were left"), "{text}");
+    assert!(text.contains("1 things were left"), "{text}");
     assert_eq!(yard.posts().len(), 1);
 }
 
@@ -787,4 +787,349 @@ fn wrong_things_are_told_and_change_nothing() {
     let (text, well) = call(&mut world, "build", of(one));
     assert!(!well && text.contains("another `post` already"), "{text}");
     assert_eq!(yard.posts().len(), 1);
+}
+
+/// Stands in for the studio: one picture for each try but the second, and a thing with the name of the
+/// picture. It says what it was asked. Words with `broken` fail.
+const STUDIO: &str = r#"
+printf '%s|' "$@" | sed "s|$at||g" >> asked; echo >> asked
+case "$*" in *broken*) echo "loading"; echo "The painter fell over" >&2; exit 1;; *slow*) sleep 60;; esac
+if [ "$1" = picture ]; then
+  cp some.png "$2"; printf '{"words": "%s"}' "a boat" > "${2%.png}.json"
+  if [ "$5" -gt 2 ]; then cp some.png "${2%.png}-3.png"; cp "${2%.png}.json" "${2%.png}-3.json"; fi
+else
+  name=$(basename "$2" .png); cp -r ../shelf/post "$4/$name"
+  sed -i "s/post-paint/$name-paint/" "$4/$name"/*
+  cp some.png "$4/$name/drawn.png"; cp "$2" "$4/$name/behind.png"
+fi
+"#;
+
+impl Yard {
+    fn with_studio(&self) -> World {
+        self.write("studio/ask.sh", STUDIO);
+        let file = std::fs::File::create(self.0.join("studio/some.png")).unwrap();
+        // Clear on the left, and red on the right.
+        let mut encoder = png::Encoder::new(file, 1024, 1024);
+        encoder.set_color(png::ColorType::Rgba);
+        let pixel = |i: usize| {
+            if i % 1024 < 512 {
+                [0; 4]
+            } else {
+                [200, 20, 20, 255]
+            }
+        };
+        let rows: Vec<u8> = (0..1024 * 1024).flat_map(pixel).collect();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&rows)
+            .unwrap();
+        let studio = Studio::new(self.0.join("studio").to_str().unwrap()).unwrap();
+        self.open()
+            .with_studio(studio.asked_with("at=\"$at\" bash ask.sh"))
+            .unwrap()
+    }
+
+    fn asked(&self) -> String {
+        std::fs::read_to_string(self.0.join("studio/asked")).unwrap_or_default()
+    }
+}
+
+/// What `wait` says until nothing is being made, and how many pictures came with it.
+fn wait(world: &mut World) -> (String, usize) {
+    let (mut all, mut pictures) = (String::new(), 0);
+    loop {
+        let with = json!({"name": "wait", "arguments": {"seconds": 20}});
+        let answer = ask(world, "tools/call", with);
+        let content = answer["result"]["content"].as_array().unwrap();
+        let text = content[0]["text"].as_str().unwrap();
+        pictures += content.iter().filter(|c| c["type"] == "image").count();
+        if text.starts_with("Nothing is being") {
+            return (all, pictures);
+        }
+        all += text;
+        all += "\n";
+    }
+}
+
+#[test]
+fn a_thing_is_painted_made_and_placed() {
+    let yard = Yard::new("made");
+    let mut world = yard.with_studio();
+    let words = "it's a \"red\" $(touch oh) boat; `x`";
+    let text = done(&mut world, "paint", json!({"words": words, "tries": 3}));
+    assert!(text.contains("picture 1 and 2 and 3"), "{text}");
+    let (text, pictures) = wait(&mut world);
+    assert!(
+        text.contains("Picture 1 is ready") && text.contains("Picture 2 came to nothing"),
+        "{text}"
+    );
+    assert_eq!(pictures, 2);
+    assert_eq!(
+        yard.asked(),
+        format!("picture|/out/picture.png|{words}|--tries|3|\n")
+    );
+    assert!(!yard.0.join("studio/oh").exists());
+
+    // On from one of them, and a thing of it.
+    done(
+        &mut world,
+        "paint",
+        json!({"words": "a green boat", "old": 3}),
+    );
+    done(
+        &mut world,
+        "make",
+        json!({"picture": 1, "name": "red-boat", "high": 2.5}),
+    );
+    let (text, well) = call(
+        &mut world,
+        "make",
+        json!({"picture": 1, "name": "red-boat", "high": 1}),
+    );
+    assert!(!well && text.contains("`red-boat` already"), "{text}");
+    let (text, pictures) = wait(&mut world);
+    assert!(text.contains("Picture 4 is ready"), "{text}");
+    assert!(
+        text.contains("Ready to build with: `red-boat`, 2 m wide"),
+        "{text}"
+    );
+    assert_eq!(pictures, 3);
+    let asked = yard.asked();
+    assert!(
+        asked.contains("a green boat|--tries|1|--old|/in/old.png|"),
+        "{asked}"
+    );
+    assert!(
+        asked.contains("model|/in/red-boat.png|2.5|/out/|--words|a boat|"),
+        "{asked}"
+    );
+    assert!(!yard.0.join("shelf/pictures/work").exists());
+
+    let parts = json!([{"shape": "thing", "thing": "red-boat", "at": [0, 5, 0]}]);
+    done(&mut world, "build", json!({"name": "Boat", "parts": parts}));
+    let app = yard.other();
+    assert!(app.tree().ids().any(|id| app.tree().kind(id) == "red-boat"));
+
+    // Another session goes on with the pictures.
+    drop(world);
+    let mut world = yard.with_studio();
+    let text = done(&mut world, "find", json!({"what": "pictures"}));
+    assert!(
+        text.contains("picture 4: \"a boat\"") && !text.contains("picture 2"),
+        "{text}"
+    );
+    let text = done(&mut world, "paint", json!({"words": "a boat"}));
+    assert!(text.contains("picture 5"), "{text}");
+    let (_, size, rows) = look(&mut world, json!({"picture": 1})).unwrap();
+    assert_eq!(size, [512, 512]);
+    assert_eq!(
+        (&rows[..3], &rows[511 * 3..512 * 3]),
+        (&[200; 3][..], &[200, 20, 20][..])
+    );
+    done(&mut world, "look", json!({"thing": "red-boat"}));
+}
+
+#[test]
+fn what_cannot_be_made_is_told() {
+    let yard = Yard::new("unmade");
+    // Without a studio there are no such tools.
+    let mut plain = yard.open();
+    let names = |world: &mut World| {
+        ask(world, "tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(names(&mut plain), 6);
+    assert!(!call(&mut plain, "paint", json!({"words": "a boat"})).1);
+
+    let mut world = yard.with_studio();
+    assert_eq!(names(&mut world), 9);
+    done(&mut world, "paint", json!({"words": "a broken boat"}));
+    let (text, _) = wait(&mut world);
+    assert!(
+        text.contains("picture 1 failed: The painter fell over"),
+        "{text}"
+    );
+    for (tool, with, says) in [
+        ("paint", json!({}), "it needs `words`"),
+        (
+            "paint",
+            json!({"words": "--old=/etc/passwd"}),
+            "`words` says",
+        ),
+        ("paint", json!({"words": "a boat", "tries": 5}), "`tries`"),
+        (
+            "paint",
+            json!({"words": "a boat", "old": 1}),
+            "there is no picture 1",
+        ),
+        (
+            "make",
+            json!({"picture": 1, "name": "x", "high": 1}),
+            "there is no picture 1",
+        ),
+        ("look", json!({"picture": 1}), "there is no picture 1"),
+        ("look", json!({"thing": "../post"}), "there is no thing"),
+    ] {
+        let (text, well) = call(&mut world, tool, with);
+        assert!(!well && text.contains(says), "{text}");
+    }
+    std::fs::create_dir_all(yard.0.join("shelf/pictures")).unwrap();
+    std::fs::copy(
+        yard.0.join("studio/some.png"),
+        yard.0.join("shelf/pictures/1.png"),
+    )
+    .unwrap();
+    for (name, high) in [
+        ("../x", 1.0),
+        ("pictures", 1.0),
+        ("post", 1.0),
+        ("app", 1.0),
+        ("x", 0.0),
+    ] {
+        let with = json!({"picture": 1, "name": name, "high": high});
+        assert!(!call(&mut world, "make", with).1, "{name}");
+    }
+
+    // The end of the server ends what still runs.
+    done(&mut world, "paint", json!({"words": "a slow boat"}));
+    let text = done(&mut world, "wait", json!({"seconds": 0.5}));
+    assert!(text.contains("is being made, for 0 s"), "{text}");
+    let begun = std::time::Instant::now();
+    drop(world);
+    assert!(begun.elapsed().as_secs() < 5);
+}
+
+/// Another program changes the save. It gets the number of the first post.
+fn meddle(yard: &Yard, with: impl FnOnce(&mut App, Option<lohko_app::Id>)) {
+    let mut other = yard.other();
+    let id = other
+        .tree()
+        .ids()
+        .find(|id| other.tree().kind(*id) == "post");
+    with(&mut other, id);
+    write_save(&yard.0.join("save.json"), &other).unwrap();
+}
+
+#[test]
+fn blocks_stay_what_they_are_when_a_thing_brings_new_materials() {
+    let yard = Yard::new("numbers");
+    yard.shelve("apple", "#20d010");
+    let mut world = yard.open();
+    let thing = |name: &str| json!({"shape": "thing", "thing": name, "at": [0, 5, 0]});
+    let cell = |x: f64| json!({"shape": "blocks", "at": [[x, 5, 6]], "block": "#post-paint"});
+    done(
+        &mut world,
+        "build",
+        json!({"name": "Post", "parts": [thing("post")]}),
+    );
+    done(
+        &mut world,
+        "build",
+        json!({"name": "One", "parts": [cell(2.0)]}),
+    );
+    done(
+        &mut world,
+        "build",
+        json!({"name": "Two", "parts": [cell(4.0)]}),
+    );
+    done(&mut world, "undo", json!({}));
+    // The materials of `apple` come before those of `post`.
+    let with = json!({"name": "Apple", "parts": [thing("apple"), cell(6.0)]});
+    done(&mut world, "build", with);
+    let paint = |yard: &Yard| count(&yard.other()).into_iter().collect::<Vec<_>>();
+    assert_eq!(paint(&yard), [("post-paint".into(), 2)]);
+    done(&mut world, "undo", json!({"build": 3, "again": true}));
+    assert_eq!(paint(&yard), [("post-paint".into(), 3)]);
+    let text = done(&mut world, "undo", json!({"all": true}));
+    assert!(!text.contains("left as they are"), "{text}");
+    assert!(paint(&yard).is_empty());
+}
+
+#[test]
+fn undo_goes_the_right_way_whatever_others_did_to_a_thing() {
+    let yard = Yard::new("others");
+    let mut world = yard.open();
+    let again = json!({"again": true});
+    done(
+        &mut world,
+        "build",
+        json!({"name": "Post", "parts": post(json!([0, 5, 0]), "south")}),
+    );
+    let place = |x: f64| Some(Value::from([x, 5.0, 0.0]));
+
+    // Moved, left, and moved back: then it is there.
+    meddle(&yard, |app, id| {
+        _ = app.set(id.unwrap(), "node.place", place(3.0)).unwrap()
+    });
+    done(&mut world, "undo", json!({}));
+    meddle(&yard, |app, id| {
+        _ = app.set(id.unwrap(), "node.place", place(0.0)).unwrap()
+    });
+    done(&mut world, "undo", again.clone());
+    assert_eq!(yard.posts().len(), 1);
+
+    // Taken away by someone else, and made again.
+    meddle(&yard, |app, id| _ = app.pull(id.unwrap()).unwrap());
+    done(&mut world, "undo", json!({}));
+    done(&mut world, "undo", again.clone());
+    assert_eq!(yard.posts().len(), 1);
+
+    // An older save brings it back: it isn't made twice.
+    let old = yard.other();
+    done(&mut world, "undo", json!({}));
+    assert!(yard.posts().is_empty());
+    write_save(&yard.0.join("save.json"), &old).unwrap();
+    done(&mut world, "undo", again);
+    assert_eq!(yard.posts().len(), 1);
+
+    // What else someone changed counts too.
+    meddle(&yard, |app, id| {
+        _ = app
+            .set(id.unwrap(), "node.scale", Some(Value::Float(1.0)))
+            .unwrap();
+    });
+    let text = done(&mut world, "undo", json!({}));
+    assert!(text.contains("someone has moved or changed them"), "{text}");
+    assert_eq!(yard.posts().len(), 1);
+}
+
+#[test]
+fn a_thing_that_another_session_brings_is_known() {
+    let yard = Yard::new("two");
+    let (mut one, mut two) = (yard.open(), yard.open());
+    done(
+        &mut one,
+        "build",
+        json!({"name": "Post", "parts": post(json!([0, 5, 0]), "south")}),
+    );
+    let text = done(&mut two, "find", json!({"what": "things"}));
+    assert!(text.contains("in the world: post"), "{text}");
+    done(
+        &mut two,
+        "build",
+        json!({"name": "Post", "parts": post(json!([5, 5, 0]), "south")}),
+    );
+    done(&mut one, "undo", json!({}));
+    assert_eq!(yard.posts().len(), 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn nothing_is_written_through_links() {
+    let yard = Yard::new("links");
+    let mut world = yard.open();
+    let build = json!({"name": "Post", "parts": post(json!([0, 5, 0]), "south")});
+    let link = yard.0.join("world/nodes/post.toml");
+    std::os::unix::fs::symlink(yard.0.join("outside"), &link).unwrap();
+    assert!(!call(&mut world, "build", build.clone()).1);
+    std::fs::remove_file(link).unwrap();
+    std::fs::create_dir(yard.0.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(yard.0.join("elsewhere"), yard.0.join("world/models")).unwrap();
+    let (text, well) = call(&mut world, "build", build);
+    assert!(!well && text.contains("is a link"), "{text}");
+    assert!(!yard.0.join("outside").exists() && !yard.0.join("elsewhere/post.koto").exists());
+    assert!(!yard.0.join("world/nodes/post.toml").exists());
 }

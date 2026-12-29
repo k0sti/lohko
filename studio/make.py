@@ -1,7 +1,7 @@
 """The two things that the studio can do for others, such as an app or an AI: `picture` makes a picture of one thing from
 words, or after another picture, and `models` makes models of cells from pictures. All on this computer.
 
-    python make.py picture OUT.png WORDS [--old FILE] [--seed N] [--style simple]
+    python make.py picture OUT.png WORDS [--old FILE] [--seed N] [--style simple] [--tries N]
     python make.py model PICTURE.png METRES FOLDER [--words WORDS]
 
 `just studio-picture` and `just studio-model` call these."""
@@ -113,16 +113,30 @@ if __name__ == "__main__":
     p = what.add_parser("picture")
     p.add_argument("out", type=Path); p.add_argument("words"); p.add_argument("--old", type=Path); p.add_argument("--seed", type=int)
     p.add_argument("--style", default="simple")
+    # Several while it is loaded: OUT.png, OUT-2.png and so on, with the seeds after the first.
+    p.add_argument("--tries", type=int, default=1)
     m = what.add_parser("model")
     m.add_argument("picture", type=Path); m.add_argument("metres", type=float); m.add_argument("folder", type=Path); m.add_argument("--words")
     given = ask.parse_args()
     if given.what == "picture":
         from PIL import Image, ImageOps
         old = ImageOps.exif_transpose(Image.open(given.old)) if given.old else None
-        image, told = picture(given.words, old, given.seed, given.style)
-        image.save(given.out)
-        given.out.with_suffix(".json").write_text(json.dumps(told, indent=1, ensure_ascii=False) + "\n")
-        print(f"{given.out}, in {told['seconds']} s with seed {told['seed']}")
+        first = random.randrange(2**31) if given.seed is None else given.seed
+        made, wrong = 0, None
+        for i in range(given.tries):
+            out = given.out.with_stem(f"{given.out.stem}-{i + 1}") if i else given.out
+            try:
+                image, told = picture(given.words, old, first + i, given.style)
+            except RuntimeError as error:
+                wrong = error
+                print(f"{out}: {error}")
+                continue
+            image.save(out)
+            made += 1
+            out.with_suffix(".json").write_text(json.dumps(told, indent=1, ensure_ascii=False) + "\n")
+            print(f"{out}, in {told['seconds']} s with seed {told['seed']}")
+        if not made:
+            raise SystemExit(str(wrong))
     else:
         name = re.sub(r"[^a-z0-9]+", "-", given.picture.stem.lower()).strip("-")
         told = given.picture.with_suffix(".json")
