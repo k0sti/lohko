@@ -404,10 +404,13 @@ impl Tree {
     }
 }
 
+/// By habit and variant, with what they are grown from.
+type Grown = HashMap<(usize, usize), (Recipe, Vec<u8>)>;
+
 thread_local! {
     /// The voxels of forms that have been grown, packed, for all lands: they only depend on
     /// what they are grown from, and take long.
-    static GROWN: RefCell<HashMap<(usize, usize), (Recipe, Vec<u8>)>> = RefCell::default();
+    static GROWN: RefCell<Grown> = RefCell::default();
 }
 
 /// Species whose forms take long, those that stand in most lands first.
