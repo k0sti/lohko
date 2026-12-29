@@ -31,11 +31,13 @@ use crate::{
 mod areas;
 mod ground;
 mod joints;
+mod later;
 
 use areas::Area;
 pub(crate) use ground::over_land;
 use ground::{Ground, LAYERS, of_chunk, part};
 use joints::Joint;
+use later::Later;
 
 const STEP: f32 = 1.0 / 60.0;
 /// Metres per second squared, where no area says otherwise.
@@ -161,6 +163,10 @@ struct Sim {
     shifted: BTreeSet<Id>,
     /// Those that others move, and that stand still. See `Physics::ahead`.
     rests: BTreeSet<Id>,
+    /// Bodies that a guest makes when someone comes near.
+    later: BTreeMap<Id, Later>,
+    /// Until then none is made before it is needed, in milliseconds.
+    pause: f64,
     quiet: bool,
     /// It has made no step yet.
     new: bool,
@@ -292,6 +298,10 @@ impl Physics {
             .count()
     }
 
+    pub fn bodies(&self) -> usize {
+        self.sim.as_ref().map_or(0, |sim| sim.bodies.len())
+    }
+
     /// The app goes on from a save.
     pub fn open(&mut self, world: &mut World) {
         self.opened = true;
@@ -324,7 +334,9 @@ impl Physics {
         if self.sim.is_none() {
             self.before = Some((self.opened, world.masses.clone()));
         }
-        self.ready(world).ray(world, ray, without)
+        let sim = self.ready(world);
+        sim.come_along(world, ray);
+        sim.ray(world, ray, without)
     }
 
     /// A message was handled, and what it has changed stays or not.
@@ -377,6 +389,7 @@ impl Physics {
             }
         };
         sim.refresh(world, stale, players);
+        sim.come_near(world, self.ahead.as_ref());
         sim.rest(world, self.ahead.as_ref());
         sim.motors(world);
         sim.push(world, pushes);
@@ -421,6 +434,8 @@ impl Sim {
             played: BTreeSet::new(),
             shifted: BTreeSet::new(),
             rests: BTreeSet::new(),
+            later: BTreeMap::new(),
+            pause: 0.0,
             quiet,
             new: true,
         }
@@ -533,7 +548,7 @@ impl Sim {
                     while let Some(id) = next.pop() {
                         stale.bodies.extend(self.held.get(&id));
                         stale.bodies.extend(holder(tree, id));
-                        if self.bodies.contains_key(&id) {
+                        if self.bodies.contains_key(&id) || self.later.contains_key(&id) {
                             stale.bodies.insert(id);
                         }
                         next.extend(tree.down(id));
@@ -572,7 +587,7 @@ impl Sim {
             joints.extend(waits.map(|(id, _)| *id));
         }
         for id in &stale.bodies {
-            self.make(world, *id);
+            self.make_or_wait(world, *id);
         }
         for (id, bounds) in &stale.blocks {
             self.dug(world, *id, *bounds);
@@ -1010,7 +1025,11 @@ impl Sim {
     /// A node is somewhere else, by a script or by a clip. So all below it is.
     fn put(&mut self, world: &World, id: Id, by_script: bool) {
         let mut next = vec![(id, by_script)];
+        let mut later = BTreeSet::new();
         while let Some((id, carried)) = next.pop() {
+            if !self.later.is_empty() {
+                later.extend(holder(&world.tree, id));
+            }
             let mut carries = carried;
             if let Some(body) = self.bodies.get_mut(&id) {
                 let was = (body.kind == Kind::Fixed).then(|| body_box(&self.world, body.handle));
@@ -1074,6 +1093,7 @@ impl Sim {
             }
             next.extend(world.tree.down(id).iter().map(|d| (*d, carries)));
         }
+        later.into_iter().for_each(|id| self.moved_later(world, id));
     }
 
     /// Wakes what touches a box, as what it lies on may be gone.

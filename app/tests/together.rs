@@ -2182,3 +2182,97 @@ fn a_guest_does_not_simulate_all_that_stands_about() {
     println!("{moving:?} of 81 move");
     assert!(moving.iter().all(|m| *m <= 3), "{moving:?}");
 }
+
+/// A guest makes what is far away solid when someone comes near it, or a ray does.
+#[test]
+fn a_guest_makes_bodies_when_they_are_needed() {
+    let mut world = Slow::with("plaza", true, (4, 0), &|texts| {
+        let look = "
+  met = space.ray (at[0], at[1] + 1, at[2]), (0, 0, -1), 500, {without: me}
+  me.set 'sees', if met then met.far else -1
+";
+        *texts.get_mut("scripts/walker.koto").unwrap() = format!("{BODY}{look}");
+        texts.get_mut("nodes/walker.toml").unwrap().push_str(
+            "\n[body]\nkind = \"moving\"\nmass = 60\nfriction = 0\n\n[shape]\nform = \"capsule\"\nsize = [0.6, 1.8]\n",
+        );
+        texts.get_mut("scripts/app.koto").unwrap().push_str(
+            "
+
+export on_kit = |me, msg|
+  me.make 'plate', {'node.place': (0, 20, 0)}
+  for i in 0..30
+    me.make 'wall', {name: 'wall{i}', 'node.place': (300, 21, i * 15)}
+  me.make 'door', {name: 'door', 'node.place': (299, 21, -9)}
+  me.make 'wall', {name: 'seen', 'node.place': (0, 21, -400)}
+  me.find('walker1').set 'node.place', (0, 21.5, 0)
+
+export on_go = |me, msg|
+  me.find('walker1').set 'node.place', (296, 21.5, 0)
+
+export on_bring = |me, msg|
+  me.find('wall29').set 'node.place', (292, 21, 0)
+",
+        );
+        for (name, text) in [
+            (
+                "plate",
+                "[body]\nkind = \"fixed\"\n\n[shape]\nform = \"box\"\nsize = [1200, 1, 1200]\n",
+            ),
+            (
+                "wall",
+                "[child.stone]\nshape.form = \"box\"\nshape.size = [1, 3, 14]\n\n[body]\nkind = \"fixed\"\n",
+            ),
+            (
+                "door",
+                "[body]\nkind = \"moving\"\n\n[shape]\nform = \"box\"\nsize = [0.2, 2, 1]\n\n[joint]\nform = \"hinge\"\nwith = \"wall0\"\n",
+            ),
+        ] {
+            texts.insert(format!("nodes/{name}.toml"), text.into());
+        }
+    });
+    let post = |world: &mut Slow, what: &str| {
+        let app = world.host.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, what, []);
+    };
+    let bodies = |world: &Slow| [&world.host, &world.guest].map(|s| s.app().unwrap().bodies());
+    let sees = |s: &Session| {
+        let app = s.app().unwrap();
+        let tree = app.tree();
+        let id = tree.find(tree.root().unwrap(), "walker1").unwrap();
+        tree.get(id, "sees").and_then(Value::number).unwrap()
+    };
+    post(&mut world, "kit");
+    world.steps(120);
+    let [host, guest] = bodies(&world);
+    println!("{host} bodies, {guest} with the guest");
+    assert!(host >= 34 && guest <= 5, "{host} {guest}");
+    for side in [&world.host, &world.guest] {
+        let far = sees(side);
+        assert!((far - 393.0).abs() < 0.1, "a ray meets what is far: {far}");
+    }
+
+    // It walks against a wall there, and then against one that has just come.
+    let wrong = |world: &mut Slow, key: &str| {
+        world.guest.feel(1, key, 1.0);
+        for _ in 0..90 {
+            world.steps(1);
+        }
+        let [_, guest] = world.places("walker1");
+        let far = world.far("walker1");
+        world.guest.feel(1, key, 0.0);
+        world.steps(60);
+        (guest[0], far)
+    };
+    post(&mut world, "go");
+    world.steps(30);
+    let (at, far) = wrong(&mut world, "KeyD");
+    assert!((at - 298.9).abs() < 0.05 && far < 0.02, "{at} {far}");
+    let [_, guest] = bodies(&world);
+    assert!(guest > 7, "the door hangs there, too: {guest}");
+    assert!(world.far("door") < 0.01, "{:?}", world.places("door"));
+    post(&mut world, "bring");
+    world.steps(30);
+    let (at, far) = wrong(&mut world, "KeyA");
+    assert!((at - 293.1).abs() < 0.05 && far < 0.02, "{at} {far}");
+}

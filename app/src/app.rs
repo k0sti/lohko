@@ -590,6 +590,11 @@ impl App {
         self.physics.borrow().moving()
     }
 
+    /// How many bodies there are. A guest makes those that are far away when someone comes near.
+    pub fn bodies(&self) -> usize {
+        self.physics.borrow().bodies()
+    }
+
     /// 1/60 s. Gives all that has changed in the tree.
     pub fn step(&mut self) -> Vec<Change> {
         let mark = self.tree().mark();

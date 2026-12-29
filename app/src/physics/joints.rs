@@ -61,6 +61,10 @@ impl Sim {
                 return;
             }
         };
+        if self.later.contains_key(&id) {
+            // It hangs there once it is made.
+            return;
+        }
         let own = self.bodies.get(&id).filter(|b| b.kind == Kind::Moving);
         let Some(own) = own.map(|b| b.handle) else {
             let line = format!("{} has a joint, but no body that moves", world.called(id));
@@ -79,7 +83,8 @@ impl Sim {
         };
         let with = node.and_then(|node| {
             let above = std::iter::successors(Some(node), |id| tree.up(*id));
-            above.into_iter().find(|id| self.bodies.contains_key(id))
+            let is_there = |id: &Id| self.bodies.contains_key(id) || self.later.contains_key(id);
+            above.into_iter().find(is_there)
         });
         let waits = named.is_some() && node.is_none() || with == Some(id);
         if waits {
@@ -89,6 +94,9 @@ impl Sim {
         if old.is_some_and(|(_, old)| waits || old != with) {
             // It hung on something else, and where it was from that says nothing here.
             world.tree.set(id, "joint.rest", None);
+        }
+        if let Some(with) = with {
+            self.make_now(world, with);
         }
         let tree = &world.tree;
         let mut joint = Joint {
