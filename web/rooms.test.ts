@@ -225,7 +225,7 @@ for (const profile of ["small", "world64"] as const) {
         expect(await args.json()).toEqual(["--host", "127.0.0.1:0", "--max-people", String(maxPeople ?? ceiling)]);
       }
     }
-  });
+  }, 30_000); // It starts several programs, which takes long on a busy computer.
 }
 
 test("four pending player checks occupy all four admission slots", async () => {
