@@ -213,7 +213,7 @@ impl Lay {
         for one in &mut towns {
             one.middle = [0, 1].map(|a| one.middle[a] + at[a] as i32);
         }
-        let mut land = Land::new(&params, Some(&Forms::default()));
+        let mut land = Land::new(&params, Some(&Forms::default())).for_meshes();
         let map = tree.get(id, "terrain.map").and_then(Value::text);
         if let Some(map) = map.and_then(|name| maps?.get(name)) {
             land.terrain.draw(map.clone());
