@@ -159,3 +159,17 @@ test("visitors are seen, and neither write nor hear", () => {
   expect(a.own.all("said").map((s: any) => s.text)).toEqual(["before", "hello"]);
   expect(a.own.all("person").at(-1)).toMatchObject({ call: false, voice: false, status: "👋" });
 });
+
+test("one can have another name and picture in the middle of it", () => {
+  const chat = new Chat({ most: 4 }), a = person(chat, "Aino"), b = person(chat, "Eero"), c = person(chat, "Guest", { quiet: true });
+  const face = "data:image/webp;base64,AAAA";
+  a.tell({ called: { name: " Aada\n", face } });
+  expect(b.own.all("person").at(-1)).toMatchObject({ id: 1, name: "Aada", face });
+  a.tell({ say: "hi" });
+  expect(b.own.all("said")[0].name).toBe("Aada");
+  a.tell({ called: { name: " ", face: "https://example.org/a.png" } });
+  expect(b.own.all("person").at(-1)).toMatchObject({ name: "Aada", face: "" });
+  c.tell({ called: { name: "Someone", face } });
+  expect(b.own.all("person").at(-1)).toMatchObject({ id: 3, name: "Someone", face: "" });
+  expect(a.own.closed).toBe("");
+});

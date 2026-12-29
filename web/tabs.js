@@ -557,9 +557,11 @@ export function tabs({ free, back, moved, turned, plays }) {
         changed = true;
         if (is) opened.push(id);
       }
-      for (const [id, panel] of all) if (panel.node !== undefined && !ids.has(id)) { all.delete(id); changed = true; }
+      let went = false;
+      for (const [id, panel] of all) if (panel.node !== undefined && !ids.has(id)) { all.delete(id); alone?.delete(id); changed = went = true; }
       if (changed) numbered([...all.values()]);
-      if (!all.size) show(false);
+      // Where only those of the app were open, nothing is any more, or the next app would begin with them.
+      if (!all.size || (went && ![...all.keys()].some(is_on))) show(false);
       if (changed && shown) draw();
       // What opens comes first, so that the mouse stays free when it is one instead of another.
       for (const id of opened) turn(id, true);

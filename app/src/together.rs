@@ -35,7 +35,8 @@ use crate::{
 /// Of what the two say to each other.
 /// 10: guests let sleep what stands still. Without that a world full of vehicles is too much for them.
 /// 11: the ground under a car, which a page has to know to drive ahead of the host.
-const VERSION: u32 = 11;
+/// 12: a person can be called something else in the middle of it.
+const VERSION: u32 = 12;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -99,6 +100,11 @@ enum ToHost {
     Machine(i64, String, String),
     /// So far went the step of the guest with this number. It runs its people ahead.
     Step(u32),
+    /// They have another name or card now, as in `Hello`.
+    Called {
+        name: String,
+        card: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -757,6 +763,12 @@ impl Host {
                 }
                 self.errands.push(Errand::Enter(link, person));
             }
+            (ToHost::Called { name, card }, seats) => {
+                if long(&name) || card.len() > MOST_CARD {
+                    return Err("what it says of itself is too long".into());
+                }
+                seats.change(app, &name, &card);
+            }
             (ToHost::Loud(person, level), seats) => {
                 if !seats.people().any(|p| p == person) || !level.is_finite() {
                     return Err("it is not that person".into());
@@ -1294,9 +1306,18 @@ impl Guest {
         }
     }
 
-    /// What the host's app should know of this person. It counts from the next connection on.
+    /// What the host's app should know of this person, now and with each connection after this one.
     pub fn introduce(&mut self, name: &str, card: &str) {
+        if (&*self.name, &*self.card) == (name, card) {
+            return;
+        }
         (self.name, self.card) = (name.to_owned(), card.to_owned());
+        if self.ready && self.linked {
+            self.say(&ToHost::Called {
+                name: self.name.clone(),
+                card: self.card.clone(),
+            });
+        }
     }
 
     /// The connection is gone. The room of voices belonged to it, and so did what was listened for.

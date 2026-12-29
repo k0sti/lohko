@@ -65,8 +65,9 @@ const STYLE = `
 `;
 
 /** `tabs` are of tabs.js. `player` is the number that one has in the game, `face` a small picture of one's avatar, if there is
-    one, and `goes()` gives what brings one to another player, if the game can do that. */
-export function chat({ tabs, player = () => 0, face = () => "", goes = () => undefined }) {
+    one, and `goes()` gives what brings one to another player, if the game can do that. `me()` gives { name, open }
+    if the page has a panel about oneself: one's own picture is then a button that opens it, also without a chat. */
+export function chat({ tabs, player = () => 0, face = () => "", goes = () => undefined, me = () => undefined }) {
   const make = (tag, text = "", more = {}) => Object.assign(document.createElement(tag), { textContent: text }, more);
   let kept = {};
   try { kept = JSON.parse(localStorage.getItem(KEPT) ?? "{}"); } catch {}
@@ -89,7 +90,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       toggle: make("button", "", { type: "button", className: "tool" }), voice: make("button", "", { type: "button" }), video: make("button", "", { type: "button" }),
       call: make("button", "", { type: "button" }), more: make("div", "", { className: "row" }),
       writes: make("button", "", { type: "button" }), language: make("select"), about: make("small"),
-      bar: make("div", "", { className: "bar" }), others: make("button", "", { type: "button", className: "tool" }), all: make("div", "", { className: "bar" }),
+      bar: make("div", "", { className: "bar" }), others: make("button", "", { type: "button", className: "tool" }), all: make("div", "", { className: "bar" }), me: make("button", "", { type: "button" }),
       list: make("div", "", { id: "people" }), mine: make("div", "", { className: "row" }), does: make("div", "", { className: "does" }), rows: make("div"), hint: make("p"),
       emoji: make("input", "", { maxLength: 32, placeholder: "Any emoji", autocomplete: "off" }),
     };
@@ -108,7 +109,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     };
     parts.others.onclick = parts.all.onclick = () => list(!listed);
     parts.list.append(parts.mine, parts.does, parts.rows, parts.hint);
-    parts.bar.append(parts.call, parts.video, parts.voice, parts.toggle, parts.others, parts.all);
+    parts.bar.append(parts.call, parts.video, parts.voice, parts.toggle, parts.others, parts.all, parts.me);
+    parts.me.onclick = () => me()?.open();
     live.append(parts.bar);
     people_tab = { id: "people", title: "People", number: 1, next: "speed", element: parts.list, changed(on) { listed = on; draw(); }, focus: () => parts.does.querySelector("button").focus() };
     parts.lines.setAttribute("role", "log");
@@ -170,18 +172,24 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     return all;
   }
   const voices = (p) => p.voice ? "microphone on" : p.call ? "listens, microphone off" : "";
+  /** Oneself, as a button. */
+  function myself(mine, title) {
+    parts.me.replaceChildren(portrait(mine));
+    parts.me.title = parts.me.ariaLabel = title;
+  }
   let drawn = "";
   function gathered() {
     const mine = { ...own.state, name: own.name, face: own.face, away: own.away }, others = [...own.people.values()], go = goes();
-    const what = (p) => [p.id, p.name, p.face?.length, p.status, p.away, p.call, p.voice, p.loud, p.player, p.quiet];
+    const what = (p) => [p.id, p.name, p.face?.slice(-24), p.status, p.away, p.call, p.voice, p.loud, p.player, p.quiet];
     // Only what has changed is made anew, or a press could miss its button.
-    const now = JSON.stringify([what(mine), others.map(what), !!go, listed, own.quiet]);
+    const apart = !!me(), now = JSON.stringify([what(mine), others.map(what), !!go, listed, own.quiet, apart]);
     if (now === drawn) return;
     drawn = now;
     const title = (p) => [p.name, doing(p), voices(p)].filter(Boolean).join(", ");
     parts.all.title = "Who is here (F1)";
     parts.all.replaceChildren(...others.slice(0, FACES).map((p) => Object.assign(portrait(p), { title: title(p) })),
-      ...(others.length > FACES ? [make("span", `+${others.length - FACES}`)] : []), Object.assign(portrait(mine), { title: `You: ${title(mine)}` }));
+      ...(others.length > FACES ? [make("span", `+${others.length - FACES}`)] : []), ...(apart ? [] : [Object.assign(portrait(mine), { title: `You: ${title(mine)}` })]));
+    if (apart) myself(mine, `You: ${title(mine)}`);
     parts.others.innerHTML = `${sign("people")}<span>${others.length + 1} F1</span>`;
     parts.others.ariaLabel = `Who is here: ${others.length + 1}`;
     parts.others.ariaExpanded = listed;
@@ -204,12 +212,21 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   }
 
   function draw() {
+    const mine = me();
+    if (mine) build();
     if (!box) return;
-    live.hidden = faces.hidden = !own;
+    live.hidden = !own && !mine;
+    faces.hidden = !own;
+    for (const part of [parts.call, parts.video, parts.voice, parts.toggle, parts.others, parts.all]) part.hidden = !own;
+    parts.me.hidden = !mine;
     box.hidden = !own || own.quiet;
     if (box.hidden) tabs.remove("chat");
     else tabs.add({ ...chat_tab, element: box });
-    if (!own) return;
+    if (!own) {
+      drawn = "";
+      if (mine) myself({ name: mine.name, face: face() }, `You: ${mine.name}`);
+      return;
+    }
     gathered();
     const { state, people, hears } = own, calling = [...people.values()].filter((p) => p.call);
     box.classList.toggle("open", open);
@@ -272,6 +289,9 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   }, 1000);
 
   return {
+    draw,
+    /** One has another name or picture now. */
+    called(name) { own?.called(name, face()); draw(); },
     /** Goes to the chat of a world. `address` gives where it is now, `code` is its invitation. */
     enter(address, code, name) {
       own?.leave();
@@ -311,6 +331,12 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     draw();
   };
   me.say = (text) => send({ say: text });
+  me.called = (now, picture) => {
+    if (name === now && face === picture) return;
+    me.name = name = now;
+    me.face = face = picture;
+    send({ called: { name, face } });
+  };
 
   function open() {
     const own = socket = new WebSocket(address());
@@ -343,6 +369,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     } else if (what.person) {
       const old = people.get(what.person.id);
       if (!old) note(`${what.person.name} is here.`);
+      else if (old.name !== what.person.name) note(`${old.name} is now ${what.person.name}.`);
       else if (!old.call && what.person.call && !state.call) note(`${what.person.name} is in the call. Press “Join the call” to hear them.`);
       people.set(what.person.id, Object.assign(old ?? {}, what.person));
       meet();

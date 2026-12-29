@@ -35,11 +35,28 @@ export const onsave = (then) => { saving = then; };
 // what is in it, such as how they want to look.
 let me = { name: "", card: "" };
 try { me = { ...me, ...JSON.parse(localStorage.getItem("lohko:me") ?? "{}") }; } catch {}
-/** From the next app or world on, and on this computer also later. */
+/** At once, also in the middle of a game, and on this computer also later. */
 export function introduce(name, card) {
   me = { name: name.trim().slice(0, 30), card };
+  if (app && about_me) {
+    app.introduce(me.name, me.card);
+    if (line) line.name = me.name;
+    words.called(me.name);
+    talk();
+    wake();
+  }
   try { localStorage.setItem("lohko:me", JSON.stringify(me)); } catch {}
 }
+// The panel of the page around, about who one is: { element, name() }. It is only there in a game.
+let about_me;
+export function profile(panel) {
+  if (about_me) panels.remove("you");
+  about_me = panel;
+  if (panel) panels.add({ id: "you", title: "You", element: panel.element, changed: panel.changed });
+  words.draw();
+}
+/** What the menu of an app can do with the account on this server: `login` and `logout`. */
+export const account = async (what) => server && (await server).obey(app.person_of(keys) ?? 1, what);
 /** Tells the app of the person with the keys something, as `on_machine` with `about` 'server'. */
 export function say(value) {
   app?.tell_server(app.person_of(keys) ?? 1, JSON.stringify(value));
@@ -53,8 +70,8 @@ export function photo({ x, y, part, size }) {
   return new Promise((done) => { photos.push({ x, y, part, size, done }); draw(); });
 }
 const photos = [];
-function takes(canvas) {
-  for (const { x, y, part, size, done } of photos.splice(0)) {
+function takes(canvas, from = photos) {
+  for (const { x, y, part, size, done } of from.splice(0)) {
     const small = Object.assign(document.createElement("canvas"), { width: size, height: size }), wide = canvas.height * part;
     const pen = small.getContext("2d");
     pen.imageSmoothingQuality = "high";
@@ -186,6 +203,41 @@ export async function start(files, kits, saved) {
   app.introduce(me.name, me.card);
   await opened();
   return !!app;
+}
+
+/** A small app of the page on a canvas of its own, beside the one that runs: such as how one looks. It
+    hears `say` as that one does, and stays until `end`. */
+export async function beside_it(files, canvas) {
+  const all = await folders(files), sounds = new module.WebSounds(), own = [];
+  for (const { folder, sounds: more } of all) for (const [path, file] of more) sounds.add(folder, path, new Uint8Array(await file.arrayBuffer()));
+  let small = new WebApp(JSON.stringify(all.find((a) => !a.kit)), JSON.stringify(all.filter((a) => a.kit)), 1, sounds), glass, last = 0, time = performance.now();
+  const end = () => {
+    if (!small) return;
+    for (const it of [glass, small]) try { it?.free(); } catch {}
+    small = glass = undefined;
+    canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+  };
+  try { glass = new module.WebPicture(canvas); small.sit("keys", "Keyboard"); } catch (error) { end(); throw error; }
+  const paints = (now) => {
+    if (!small) return;
+    requestAnimationFrame(paints);
+    // Half as often as the game beside it, which needs the graphics card more.
+    if (now - last < 30 || !canvas.clientWidth) return;
+    last = now;
+    try {
+      for (time = Math.max(time, now - 200); time < now; time += STEP) small.step();
+      const sharp = Math.min(devicePixelRatio, 2), [width, height] = [canvas.clientWidth, canvas.clientHeight].map((n) => Math.round(n * sharp));
+      if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
+      glass.draw(small, sharp, 0, 0, 3, 1, 0);
+      if (own.length) takes(canvas, own);
+    } catch (error) { console.warn("Beside the game:", error); end(); }
+  };
+  requestAnimationFrame(paints);
+  return {
+    say(value) { small?.tell_server(1, JSON.stringify(value)); },
+    photo: (what) => new Promise((done) => { own.push({ ...what, done }); }),
+    end,
+  };
 }
 
 /** Shows an app that is there now. */
@@ -715,6 +767,7 @@ const words = chat({
   // The page around has a picture of one's avatar, and knows whether its game brings one to others.
   face: () => globalThis.lohkoFace?.() ?? "",
   goes: () => globalThis.lohkoGoes,
+  me: () => about_me && { name: about_me.name(), open: () => panels.turn("you", !panels.is_on("you"), true) },
 });
 /** Sends what people here have done. */
 function talk() {

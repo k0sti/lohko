@@ -609,6 +609,29 @@ impl Seats {
         (self.about.name, self.about.card) = (name.into(), card.into());
     }
 
+    /// They are called something else now, or say something else of themselves, while they are here.
+    pub(crate) fn change(&mut self, app: &mut App, name: &str, card: &str) {
+        self.introduce(name, card);
+        for (n, (person, _)) in self.here.iter().enumerate() {
+            let changed = {
+                let world = &mut *app.world_mut();
+                let Some(about) = world.people.get_mut(person) else {
+                    continue;
+                };
+                let old = about.clone();
+                about.name = name.into();
+                // As in `enter`: only the first one has the card.
+                if n == 0 {
+                    about.card = card.into();
+                }
+                (*about != old).then(|| about.clone())
+            };
+            if let Some(about) = changed {
+                app.tell_person("changed", *person, &about);
+            }
+        }
+    }
+
     pub(crate) fn key(&self) -> u64 {
         self.about.key
     }
