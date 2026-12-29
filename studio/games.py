@@ -1,7 +1,7 @@
 """Puts a model of a round into a game: its file, the materials it needs, and a place in the game's
 library if it has one. It only adds, and takes all back if the game doesn't open with it."""
 
-import hashlib, json, os, re, subprocess, textwrap, tomllib
+import hashlib, json, os, re, subprocess, sys, textwrap, tomllib
 from pathlib import Path
 
 import rounds
@@ -74,21 +74,55 @@ def before(model, game):
 
 
 def put(round, model, name):
-    """Gives what to tell the person."""
+    """A model of a round. Gives what to tell the person."""
+    thing = rounds.thing(round, model)
+    import export
+    rows = export.rows_of(export.runs_of(round["view"], thing)["runs"])
+    studio = tomllib.loads((rounds.HERE / "place/data/materials.toml").read_text()) | tomllib.loads(thing["materials"])
+    return add(name, model["name"], thing["koto"], used(thing["koto"], studio), rows, model["words"], NOTE.format(round=round["id"]),
+               model["stand"]["scale"], lambda game: before(model, game))
+
+
+def take(folder, name):
+    """An example with cells, as export.py writes them, whoever made it."""
+    import export, shapes
+    folder = Path(folder)
+    about = tomllib.loads((folder / "about.toml").read_text())
+    if "cells" not in about:
+        raise ValueError(f"{folder.name} has no cells, only pictures")
+    if about["cells"]["front"] != "+z":
+        raise ValueError("Its front has to be +z")
+    rows = export.read(folder / Path(about["cells"]["file"]).name)
+    all = {m["number"]: m for m in about["materials"]}
+    if missing := sorted(set(rows[:, 3].tolist()) - set(all)):
+        raise ValueError(f"The cells have materials that about.toml doesn't tell of: {missing[:5]}")
+    names = [all[i]["name"] if i in all else f"none-{i}" for i in range(max(all) + 1)]
+    koto, _ = shapes.koto(rows, names)
+    materials = {}
+    for m in all.values():
+        what = {"colour": m["srgb"], "pattern": m.get("pattern", "plain"), "spread": m.get("spread", 0.04)}
+        materials[m["name"]] = what | ({"clear": m["clear"]} if m.get("clear") else {}) | ({"glows": True} if m.get("glows") else {})
+    scale = about["cells"]["metres"] * rounds.VOXELS
+    maker = re.sub(r"\s+", " ", str(about["maker"].get("model", "not known")))
+    return add(name, about["thing"], koto, used(koto, materials), rows, about["words"]["text"], f"# From the example {folder.name}, made by {maker}.\n", scale, lambda game: None)
+
+
+def add(name, wanted, koto, materials, rows, words, note, scale, before):
     if name not in names():
         raise ValueError(f"There is no game {name} in {GAMES}")
-    game, thing, scale = GAMES / name, rounds.thing(round, model), model["stand"]["scale"]
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", wanted):
+        raise ValueError(f"{wanted}: a name has small letters, digits and hyphens")
+    game, rows = GAMES / name, rows[:, :3]
     if fault := opens(game):
         raise ValueError(f"{name} doesn't open even without the model: {fault}")
-    old = before(model, game)
+    old = before(game)
     # Materials of the older version go with it.
-    there, own = materials_of(game, old), model["name"]
+    there, own = materials_of(game, old), wanted
     taken = lambda n: any((game / p).exists() for p in (f"models/{n}.koto", f"data/materials/{n}.toml"))
     kinds = tomllib.loads((game / "data/kinds.toml").read_text()) if (game / "data/kinds.toml").exists() else {}
     own = old or next(n for n in [own, *(f"{own}-{i}" for i in range(2, 999))] if not taken(n) and n not in kinds)
-    koto, lines = thing["koto"], ""
-    studio = tomllib.loads((rounds.HERE / "place/data/materials.toml").read_text()) | tomllib.loads(thing["materials"])
-    for material, what in used(koto, studio).items():
+    lines = ""
+    for material, what in materials.items():
         if there.get(material) == what:
             continue
         # The game has another one of that name.
@@ -96,14 +130,11 @@ def put(round, model, name):
         if new != material:
             koto = re.sub(rf"(['\"]){re.escape(material)}\1", lambda m: f"{m[1]}{new}{m[1]}", koto)
         lines += line(new, what)
-    import export
-    rows = export.rows_of(export.runs_of(round["view"], thing)["runs"])[:, :3]
     # The library puts things around their middle. It knows no scale.
     half = abs(rows).max(0) + 1
     size = [float(half[0] * 2 / rounds.VOXELS), float((rows[:, 1].max() + 1) / rounds.VOXELS), float(half[2] * 2 / rounds.VOXELS)]
-    title = re.sub(r"^(an?|the) ", "", model["words"], flags=re.I)
+    title = re.sub(r"^(an?|the) ", "", words, flags=re.I)
     title = textwrap.shorten(title[:1].upper() + title[1:], 24, placeholder="")
-    note = NOTE.format(round=round["id"])
     files = {game / f"models/{own}.koto": note + koto, **shelf(game, own, title, size)}
     if lines:
         files[game / f"data/materials/{own}.toml"] = note + lines
@@ -123,7 +154,17 @@ def put(round, model, name):
     if fault:
         raise ValueError(f"{name} doesn't open with it, so it was taken out again: {fault}")
     listed = game / "data/kinds.toml" in files
-    how = "It is in the library there, under Studio." if listed else f"Nothing shows it yet: give a node `model.name = \"{own}\"`" + (f" and `node.scale = {scale}`." if scale > 1 else ".")
-    if listed and scale > 1:
-        how += f" There it is 1/{scale} as large as in the painting."
+    how = "It is in the library there, under Studio." if listed else f"Nothing shows it yet: give a node `model.name = \"{own}\"`" + (f" and `node.scale = {scale:g}`." if scale != 1 else ".")
+    if listed and scale != 1:
+        how += f" There it is {1 / scale:g} times as large as it should be, since the library knows no scale."
     return {"game": name, "name": own, "files": [str(p.relative_to(GAMES)) for p in files], "how": how, "digest": digest(note + koto)}
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("python games.py EXAMPLE GAME")
+    try:
+        done = take(*sys.argv[1:])
+        print(f"{done['name']} is in {done['game']}: {', '.join(done['files'])}. {done['how']}")
+    except (ValueError, OSError) as error:
+        sys.exit(str(error))

@@ -78,6 +78,22 @@ so that its picks don't count as those of a person. In older rounds it is `not k
 
 makes such examples of single things from a list: from models of any app, or painted from words.
 
+## Things from elsewhere
+
+    just studio-take EXAMPLE GAME
+
+puts any folder with such an `about.toml` and `cells.csv.gz` into a game, as the button does with models of the
+studio, whoever made it. The cells become boxes in a Koto file (`shapes.py`), exactly the same ones. It reads
+`thing`, `words.text`, `maker.model`, of `[cells]` `file`, `metres` and `front`, and of each of `[[materials]]`
+`number`, `name`, `srgb`, and if they are there `clear`, `glows`, `pattern` and `spread`.
+
+- The engine takes 250 cells along a side, 2^23 in the box around it, and 64 KiB in a file: about 7,000 boxes. A
+  round thing 80 cells across in 8 materials has 6,000 boxes and 53,000 triangles, as many as the heaviest model
+  of porukka. One of 64 cells has 32,000 triangles.
+- Colours that change from cell to cell make many boxes: give a surface one material, and let `spread` and
+  `pattern` make it lively. Eight to twelve materials are enough for most things.
+- It is one stiff piece. What should move has to be made in Koto.
+
 ## Limits
 
 - What nobody sees in the picture, Claude makes up. How deep a thing is, is a guess.
@@ -90,5 +106,5 @@ makes such examples of single things from a list: from models of any app, or pai
 ## How it is made
 
 `server.py` answers the page and has a queue for each AI, `rounds.py` keeps the rounds and finds where a box
-is in the world, `painter.py` paints, `writer.py` asks Claude, `games.py` puts models into games and `export.py` writes the examples. `place/` is the Lohko app that is shown in the
+is in the world, `painter.py` paints, `writer.py` asks Claude, `games.py` puts models into games and `export.py` writes the examples and `shapes.py` makes models of cells. `place/` is the Lohko app that is shown in the
 player of `web/`. `just test-studio` tests what needs neither card nor account.

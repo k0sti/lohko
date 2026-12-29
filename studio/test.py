@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image, ImageDraw
 
-import draw, export, games, painter, rounds, writer
+import draw, export, games, painter, rounds, shapes, writer
 
 VIEW = {"seed": 6, "hour": 9.5, "fov": 50, "eye": {"place": [0, 40, 0], "around": 30, "tilt": -20}}
 
@@ -128,10 +128,28 @@ class Studio(unittest.TestCase):
             self.assertEqual(tomllib.loads((game / "data/materials/hut.toml").read_text()), {})
             (game / "models/hut.koto").write_text((game / "models/hut.koto").read_text() + "# mine\n")
             self.assertEqual(games.put(round, {**model, "games": [again]}, "yard")["name"], "hut-3")
+            # The same by way of an example, with cells instead of a script.
+            (rounds.ROUNDS / round["id"] / "models/hut-v1.koto").write_text(koto)
+            export.export(Path(around) / "out", tell=lambda _: None)
+            taken = games.take(Path(around) / "out" / f"{round['id']}-hut-v1", "yard")
+            self.assertEqual(taken["name"], "hut-4")
+            rows = lambda n: sorted(json.loads(subprocess.run([rounds.ENGINE / "target/release/lohko-app", game, "--cells", "/dev/stdout", "--model", n], capture_output=True, text=True).stdout)["runs"])
+            self.assertEqual([r[:4] for r in rows("hut-4")], [r[:4] for r in rows("hut-2")])
+            with self.assertRaisesRegex(ValueError, "no cells"):
+                games.take(Path(around) / "out" / f"{round['id']}-painting-1", "yard")
             before = state()
             with patch.object(games, "opens", side_effect=["", "something is odd"]), self.assertRaisesRegex(ValueError, "odd"):
                 games.put(round, round["models"][0], "yard")
             self.assertEqual(state(), before)
+
+    def test_cells_become_as_few_boxes_as_they_can(self):
+        rows = np.array([[x, y, z, int(y > 2)] for x in range(-90, 90) for y in range(4) for z in range(5)])
+        self.assertEqual(len(shapes.boxes(rows)), 2 * 3)
+        text, count = shapes.koto(rows, ["stone", "gold"])
+        self.assertEqual((count, text.count("fill m, ")), (6, 2))
+        for bad, why in ((np.array([[0, 0, 0, 0], [0, 300, 0, 0]]), "larger cells"), (np.argwhere(np.indices((40, 40, 40)).sum(0) % 2 == 0), "calmer")):
+            with self.assertRaisesRegex(ValueError, why):
+                shapes.koto(np.c_[bad[:, :3], bad[:, 0] * 0], ["stone"])
 
     def test_cells_are_drawn_from_the_front_corner(self):
         rows = np.array([[x, y, z, int(z == 3)] for x in range(4) for y in range(4) for z in range(4)])
