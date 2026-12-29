@@ -68,7 +68,7 @@ lohko-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
             [--docs FOLDER] [--rooms SERVER]
 lohko-player --join INVITATION|SERVER [--sign-in] [--name NAME] [--card TEXT]
             [--allow NAME] [--services FILE]
-            [--fullscreen] [--mute] [--pace] [--people COUNT] [--screenshot FILE [--after SECONDS]]
+            [--fullscreen] [--mute] [--pace] [--detail PART] [--people COUNT] [--screenshot FILE [--after SECONDS]]
 
 Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
@@ -118,6 +118,8 @@ or field on the screen, and Escape back from there.";
         after: f64,
         /// Does it tell how evenly it draws?
         pace: bool,
+        /// How much of what is far is drawn finely: 1 is all of it.
+        detail: Option<f64>,
         docs: Option<PathBuf>,
         services: Option<PathBuf>,
         allow: Vec<String>,
@@ -133,6 +135,11 @@ or field on the screen, and Escape back from there.";
                 "--fullscreen" => all.fullscreen = true,
                 "--mute" => all.mute = true,
                 "--pace" => all.pace = true,
+                "--detail" => {
+                    let text = value()?;
+                    let part = text.parse().ok().filter(|p| (0.1..=1.0).contains(p));
+                    all.detail = Some(part.ok_or(format!("{text}: from 0.1 to 1?"))?);
+                }
                 "--save" => all.save = Some(value()?.into()),
                 "--host" => match value()? {
                     server if server.starts_with("https://") => {
@@ -586,8 +593,10 @@ or field on the screen, and Escape back from there.";
                 })
             };
             let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
+            let mut picture = Picture::new(Renderer::new(gl())?);
+            picture.ease = self.options.detail.unwrap_or(1.0);
             Ok(State {
-                picture: Picture::new(Renderer::new(gl())?),
+                picture,
                 gl: Arc::new(gl()),
                 surface,
                 context,
