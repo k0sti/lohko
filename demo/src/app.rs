@@ -326,15 +326,21 @@ impl App {
         }
     }
 
-    /// Let the huge world follow a map, and go to its middle.
+    /// Let the huge world follow a map, and go to its middle. While it follows one already, one
+    /// stays where one is, as high above the ground: the map is being edited.
     pub fn follow(&mut self, map: Map) {
-        let [x, z] = map.middle();
+        let (p, [x, z]) = (self.fly.position, map.middle());
+        let stays = self.map.is_some().then(|| p.y - self.ground());
         self.map = Some(Arc::new(map));
         let world = grown(&self.settings, self.map.as_ref());
         std::mem::replace(&mut self.world, world).clear(&mut self.renderer);
         self.physics.clear();
         self.physics.forget_ground();
-        self.look(x, z, 1500.0, self.fly.yaw, self.fly.pitch);
+        let (yaw, pitch) = (self.fly.yaw, self.fly.pitch);
+        match stays {
+            Some(above) => self.look(p.x, p.z, above, yaw, pitch),
+            None => self.look(x, z, 1500.0, yaw, pitch),
+        }
     }
 
     /// Show a world from an `IOWORLD1` file until another scene is chosen.

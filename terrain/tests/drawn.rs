@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use lohko_terrain::{
-    city::Kind,
+    city::{Cover, Kind},
     drawn::{CELL, Cause, Map, River, Town},
     landscape::Terrain,
     params::{Biome, Params},
@@ -183,6 +183,36 @@ fn drawn_land_is_what_it_was() {
 
 /// Towns stand where the map has them, as high as it says, and nothing is built elsewhere.
 #[test]
+fn a_town_with_nothing_built_is_level_ground() {
+    // On the side of the mountain.
+    let [x, z] = at(0.6, 0.4).map(|v| v as i32);
+    let plan = Drawn::new([x - 200, z - 200], 400, 1, vec![Built::default()]);
+    let town = Town {
+        middle: [x, z],
+        radius: 200,
+        plan: plan.expect("it is a plan"),
+    };
+    let steep = |land: &Terrain| {
+        let mut heights = vec![];
+        for i in -28..=28 {
+            for k in -28..=28 {
+                let [x, z] = [(x, i), (z, k)].map(|(v, n)| f64::from(v + 5 * n));
+                let (height, climate) = land.ground(x, z, 1.0);
+                heights.push(height);
+                assert_eq!(climate.cover, Cover::Wild, "nothing is built at {x} {z}");
+            }
+        }
+        heights.iter().copied().fold(f64::MIN, f64::max)
+            - heights.iter().copied().fold(f64::MAX, f64::min)
+    };
+    assert!(steep(&land(1.0)) > 50.0);
+    let mut level = Terrain::new(&Params::default());
+    let map = map(1.0).with_towns(vec![town]);
+    assert_eq!(level.draw(Arc::new(map)).len(), 1);
+    assert!(steep(&level) < 0.01);
+}
+
+#[test]
 fn a_map_has_its_towns() {
     let built = |x: usize| Built {
         share: f32::from(u8::from(x < 4)),
@@ -273,4 +303,70 @@ fn a_river_runs_where_it_was_drawn() {
         with.height(x, z, 1.0).to_bits(),
         without.height(x, z, 1.0).to_bits()
     );
+}
+
+/// How much the map of [`map`] says, all in the middle of the mountain and nothing in the west.
+fn shares() -> Vec<f32> {
+    let share = |i: usize| ((i as f32 - 64.0) / 16.0).clamp(0.0, 1.0);
+    (0..WIDE * WIDE).map(|n| share(n % WIDE)).collect()
+}
+
+#[test]
+fn where_a_map_says_nothing_the_land_is_as_it_was() {
+    let map = map(1.0).with_shares(shares()).expect("there are as many");
+    let bytes = map.write();
+    assert_eq!(Map::read(&bytes).expect("it was written").write(), bytes);
+    assert!(Map::read(&bytes[..bytes.len() - 4]).is_none());
+
+    let own = Terrain::new(&Params::default());
+    let whole = land(1.0);
+    let mut part = Terrain::new(&Params::default());
+    part.draw(Arc::new(Map::read(&bytes).expect("it is a map")));
+    let (mut changed, mut gone) = (0, 0);
+    for n in 0..400 {
+        let z = f64::from(n % 20) / 20.0;
+        let x = f64::from(n / 20) / 20.0;
+        let [west_x, z] = at(0.45 * x, z);
+        // A city of the seed that reaches to where the map says something isn't there at all.
+        if own.city(west_x, z) != part.city(west_x, z) {
+            gone += 1;
+            continue;
+        }
+        let [was, is] = [&own, &part].map(|land| format!("{:?}", land.ground(west_x, z, 1.0)));
+        assert_eq!(was, is, "{west_x} {z}");
+        let [east_x, _] = at(0.68 + 0.3 * x, 0.0);
+        let height = part.height(east_x, z, 1.0);
+        assert_eq!(height, whole.height(east_x, z, 1.0));
+        changed += u32::from(height != own.height(east_x, z, 1.0));
+    }
+    assert!(changed + gone > 390 && gone < 200, "{changed} {gone}");
+    // Between them it is no higher than both: nature's mountains don't grow on the map's.
+    for n in 0..400 {
+        let [x, z] = at(
+            0.5 + 0.12 * f64::from(n % 20) / 20.0,
+            f64::from(n / 20) / 20.0,
+        );
+        if own.city(x, z).is_none() {
+            let [a, b, h] = [&own, &whole, &part].map(|land| land.height(x, z, 1.0));
+            assert!(
+                h < a.max(b) + 60.0 && h > a.min(b) - 60.0,
+                "{h} of {a} and {b}"
+            );
+        }
+    }
+    // It goes over without a step.
+    let mut most = 0f64;
+    for n in 0..4000 {
+        let [x, z] = at(0.45 + f64::from(n) * 0.00006, 0.3);
+        let [a, b] = [x, x + 0.25].map(|x| part.height(x, z, 1.0));
+        most = most.max((a - b).abs());
+    }
+    assert!(most < 1.5, "{most} m in a quarter of a metre");
+}
+
+#[test]
+fn odd_shares_are_refused() {
+    assert!(map(1.0).with_shares(vec![1.0; 5]).is_none());
+    assert!(map(1.0).with_shares(vec![f32::NAN; WIDE * WIDE]).is_none());
+    assert!(map(1.0).with_shares(vec![1.5; WIDE * WIDE]).is_none());
 }

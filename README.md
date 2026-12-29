@@ -483,12 +483,15 @@ high, warm and wet a place is, and if it has water, sand, red rock, swamp or a v
 border the map goes on as it is there, and goes over into the land of the seed within a kilometre, or
 as many metres as `with_edge` says. The land's own cities keep off it. Without a map nothing changes.
 
+`with_shares` says for each cell how much the map says there. At 0 the land is just as the seed has it,
+its cities too, and between 0 and 1 it is some of both.
+
 A map can have towns (`drawn::Town`): a middle, a radius, and how much is built and how high in each cell of
 a grid. Lohko's rule for cities builds them on the learned land. It can also have rivers
 (`drawn::River`): a line and half of the width. All water lies at the height of the sea, so a river in
 high land gets a deep valley.
 
-`just demo --map FILE` opens one. An app has it as a file in its `data`, and names it in `terrain.map`:
+`just demo --map FILE` opens one. In a page, `Demo.follow(bytes)` does, and again after each edit: one stays where one is. An app has it as a file in its `data`, and names it in `terrain.map`:
 `data/island.land` is `map = "island"`. Guests get it with the app's other files, before any land is
 made. A script can set it too, as when a saved world moves to a map (`on_upgrade`). It doesn't go with `terrain.overhangs`. The learned numbers are in `terrain/src/drawn/land.bin`: other
 numbers make other land, so they are not to change under a world that somebody has built in.

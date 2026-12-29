@@ -111,7 +111,7 @@ impl<T: Copy> Grid<T> {
 
 /// What a place on a map is like.
 pub struct Place {
-    /// How much the map says here: all of it, but for its edge.
+    /// How much the map says here: as much as [`Map::with_shares`] has, and less at its edge.
     pub share: f64,
     /// Metres over the sea.
     pub height: f64,
@@ -163,6 +163,8 @@ pub struct Map {
     reaches: Grid<Vec<Reach>>,
     /// In metres.
     edge: u32,
+    /// How much it says in each cell of [`CELL`]. All of it, if there are none.
+    shares: Option<Grid<f32>>,
 }
 
 /// Cells along a tile of heights that are kept.
@@ -222,7 +224,39 @@ impl Map {
                 cells: Vec::new(),
             },
             edge: EDGE,
+            shares: None,
         })
+    }
+
+    /// How much it says in each of its cells, from 0 to 1. Where that is 0 the land is as the seed
+    /// has it, and between it is some of both. `None` if there aren't as many as cells.
+    pub fn with_shares(self, shares: Vec<f32>) -> Option<Self> {
+        let Grid { wide, cells } = &self.levels[LEVELS - 1];
+        let fits = shares.len() == cells.len() && shares.iter().all(|v| (0.0..=1.0).contains(v));
+        let shares = fits.then_some(Grid {
+            wide: *wide,
+            cells: shares,
+        });
+        Some(Self {
+            shares: Some(shares?),
+            ..self
+        })
+    }
+
+    /// Does it have [`Self::with_shares`]?
+    pub(crate) fn says_parts(&self) -> bool {
+        self.shares.is_some()
+    }
+
+    /// The share of the cells at a place, going evenly from one to the next.
+    fn said(&self, inside: [f64; 2]) -> f64 {
+        let Some(shares) = &self.shares else {
+            return 1.0;
+        };
+        let [(x, u), (z, v)] = inside.map(|v| whole(v / f64::from(CELL) - 0.5));
+        let of = |i, j| f64::from(shares.near(x + i, z + j));
+        let [near, far] = [0, 1].map(|j| of(0, j) * (1.0 - u) + of(1, j) * u);
+        near * (1.0 - v) + far * v
     }
 
     /// With towns on it, instead of those it had.
@@ -319,7 +353,9 @@ impl Map {
 
     /// Read what [`Self::write`] wrote.
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        let (numbers, []) = bytes.strip_prefix(MAGIC)?.as_chunks() else {
+        let shared = bytes.starts_with(SHARED);
+        let magic = if shared { SHARED } else { MAGIC };
+        let (numbers, []) = bytes.strip_prefix(magic)?.as_chunks() else {
             return None;
         };
         let mut numbers = numbers.iter().map(|n| u32::from_le_bytes(*n));
@@ -358,19 +394,26 @@ impl Map {
             }
             rivers.push(River { radius, line });
         }
-        let rest: Vec<f32> = numbers.map(f32::from_bits).collect();
+        let mut rest: Vec<f32> = numbers.map(f32::from_bits).collect();
+        // The shares come after the cells.
+        let shares = shared.then(|| rest.split_off(rest.len() / (Cause::COUNT + 1) * Cause::COUNT));
         let (cells, []) = rest.as_chunks() else {
             return None;
         };
         let cells = cells.iter().map(|c| Cause::of(*c)).collect();
         let map = Self::new(corner, wide, cells, seed, f64::from(strength))?;
-        Some(map.with_towns(towns).with_edge(edge).with_rivers(rivers))
+        let map = map.with_towns(towns).with_edge(edge).with_rivers(rivers);
+        match shares {
+            Some(shares) => map.with_shares(shares),
+            None => Some(map),
+        }
     }
 
     /// All in numbers of four bytes, the low one first: the corner in metres, the width, the seed,
     /// the strength and the edge; how many towns there are, and for each its middle, its radius, and the
     /// low corner, cell, width and count of its plan with share and height of each cell; how
-    /// many rivers, and for each its radius and its places; then the cells of the land.
+    /// many rivers, and for each its radius and its places; then the cells of the land, and in
+    /// `lohko-land/3` the share of each.
     pub fn write(&self) -> Vec<u8> {
         let finest = &self.levels[LEVELS - 1];
         let [x, z] = self.corner.map(|v| (v * CELL) as u32);
@@ -404,7 +447,10 @@ impl Map {
         }
         let land = finest.cells.iter().flat_map(|c| c.numbers());
         numbers.extend(land.map(f32::to_bits));
-        let mut bytes = MAGIC.to_vec();
+        let shares = self.shares.iter().flat_map(|s| &s.cells);
+        numbers.extend(shares.map(|v| v.to_bits()));
+        let magic = if self.shares.is_some() { SHARED } else { MAGIC };
+        let mut bytes = magic.to_vec();
         bytes.extend(numbers.into_iter().flat_map(u32::to_le_bytes));
         bytes
     }
@@ -428,7 +474,20 @@ impl Map {
         (0..2).all(|a| {
             let inside = f64::from(place[a] - self.corner[a] * CELL);
             inside > -more && inside < sides[a] + more
-        })
+        }) && self.says_near(place, reach)
+    }
+
+    /// Does any cell within `reach` of a place say something?
+    fn says_near(&self, place: [i32; 2], reach: i32) -> bool {
+        let Some(shares) = &self.shares else {
+            return true;
+        };
+        let [xs, zs] = [0, 1].map(|a| {
+            let at = place[a] - self.corner[a] * CELL;
+            (at - reach).div_euclid(CELL) - 1..(at + reach).div_euclid(CELL) + 2
+        });
+        zs.into_iter()
+            .any(|z| xs.clone().any(|x| shares.near(x, z) > 0.0))
     }
 
     /// What it says about a place in metres, for samples `step` metres apart. None outside.
@@ -440,6 +499,10 @@ impl Map {
         let edge = f64::from(self.edge);
         let out = (out[0] * out[0] + out[1] * out[1]).sqrt() / edge;
         if out >= 1.0 {
+            return None;
+        }
+        let said = self.said(inside);
+        if said <= 0.0 {
             return None;
         }
         let share = if out > 0.0 {
@@ -454,7 +517,7 @@ impl Map {
         let level = (1..LEVELS).rev().find(|l| cell_of(*l) >= step).unwrap_or(0);
         let (height, steep) = self.height(level, x, z);
         Some(Place {
-            share,
+            share: share * said,
             height,
             steep,
             most: self.most(x, z, step),
@@ -585,6 +648,8 @@ impl Map {
 }
 
 const MAGIC: &[u8] = b"lohko-land/2\n";
+/// With how much the map says in each cell.
+const SHARED: &[u8] = b"lohko-land/3\n";
 
 fn cell_of(level: usize) -> f64 {
     f64::from(CELL << (LEVELS - 1 - level))
