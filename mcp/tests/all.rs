@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use lohko_app::{App, Brick, open_folder, write_save};
 use lohko_mcp::{rpc, world::World};
 use serde_json::{Value as Json, json};
@@ -365,6 +366,7 @@ fn old_and_new_clients_are_answered() {
         ("around", true),
         ("find", true),
         ("map", true),
+        ("look", true),
         ("build", false),
         ("undo", false),
     ];
@@ -404,4 +406,104 @@ fn land_is_found_and_told() {
         text.contains("glass: #d6f0ee, 0.25 or 0.5 or 1 m, see-through"),
         "{text}"
     );
+}
+
+/// The picture that comes with an answer, as rows of red, green and blue. None where no graphics card
+/// can be used, as on some servers. That it says so is then all there is to test.
+fn look(world: &mut World, with: Json) -> Option<(String, [u32; 2], Vec<u8>)> {
+    let answer = ask(
+        world,
+        "tools/call",
+        json!({"name": "look", "arguments": with}),
+    );
+    let content = &answer["result"]["content"];
+    let text = content[0]["text"].as_str().expect("a text").to_owned();
+    if answer["result"]["isError"] == true {
+        assert!(text.contains("No pictures can be made"), "{text}");
+        eprintln!("not tested: {text}");
+        return None;
+    }
+    assert_eq!(content[1]["mimeType"], "image/png");
+    let data = content[1]["data"].as_str().expect("a picture");
+    let data = BASE64_STANDARD.decode(data).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(data))
+        .read_info()
+        .unwrap();
+    let mut rows = vec![0; reader.output_buffer_size().unwrap()];
+    let about = reader.next_frame(&mut rows).unwrap();
+    Some((text, [about.width, about.height], rows))
+}
+
+/// The share of the picture where red is much stronger than green and blue.
+fn red(rows: &[u8]) -> f64 {
+    let all = rows.as_chunks::<3>().0;
+    let is_red = |p: &&[u8; 3]| p[0] > 60 && f64::from(p[0]) > 1.5 * f64::from(p[1].max(p[2]));
+    all.iter().filter(is_red).count() as f64 / all.len() as f64
+}
+
+#[test]
+fn a_picture_shows_what_was_built_and_what_was_taken_back() {
+    let file = File::new("look");
+    let mut world = World::open(&folder(), Some(file.0.clone())).unwrap();
+    let Some((_, size, before)) = look(&mut world, json!({"at": [0, 4, 0]})) else {
+        return;
+    };
+    assert_eq!(size, [640, 360]);
+    assert!(red(&before) < 0.01, "{}", red(&before));
+
+    let parts = cube("brick", [-3.0, 2.0, -3.0], [3.0, 8.0, 3.0]);
+    done(
+        &mut world,
+        "build",
+        json!({"name": "Tower", "parts": parts}),
+    );
+    let (text, _, after) = look(&mut world, json!({})).unwrap();
+    assert!(
+        text.contains("Looking at [0, 5, 0] from the south-east"),
+        "{text}"
+    );
+    assert!(!text.contains("in the way"), "{text}");
+    assert!(red(&after) > 0.05, "{}", red(&after));
+
+    // Each of the four sides has it.
+    let (text, size, all) = look(&mut world, json!({"four": true, "build": 1})).unwrap();
+    assert_eq!(size, [1280, 720]);
+    assert!(text.contains("Bottom right: from the west"), "{text}");
+    for (left, top) in [(0, 0), (640, 0), (0, 360), (640, 360)] {
+        let row = |y: usize| &all[(y * 1280 + left) * 3..][..640 * 3];
+        let part: Vec<u8> = (top..top + 360).flat_map(row).copied().collect();
+        assert!(red(&part) > 0.05, "{left} {top}: {}", red(&part));
+    }
+
+    // From behind a wall it is told that one doesn't see it.
+    let wall = cube("stone", [-6.0, 2.0, 10.0], [6.0, 12.0, 11.0]);
+    done(&mut world, "build", json!({"name": "Wall", "parts": wall}));
+    let with = json!({"build": 1, "from": [0, 5, 16]});
+    let (text, _, hidden) = look(&mut world, with).unwrap();
+    assert!(text.contains("Something is in the way, 5 m"), "{text}");
+    assert!(red(&hidden) < 0.01, "{}", red(&hidden));
+
+    // Another program takes all of it away.
+    let fresh = App::start(open_folder(&folder()).unwrap(), 1).unwrap();
+    write_save(&file.0, &fresh).unwrap();
+    let (text, _, gone) = look(&mut world, json!({"at": [0, 5, 0]})).unwrap();
+    assert!(text.contains("Someone else"), "{text}");
+    assert!(red(&gone) < 0.01, "{}", red(&gone));
+}
+
+#[test]
+fn one_cannot_look_in_two_ways_at_once() {
+    let mut world = World::open(&folder(), None).unwrap();
+    for (with, why) in [
+        (json!({"four": true, "side": "west"}), "`four`"),
+        (json!({"from": [0, 9, 9], "far": 5}), "`from`"),
+        (json!({"at": [0, 9, 9], "from": [0, 9, 9]}), "the eye is"),
+        (json!({"side": "left"}), "north-east"),
+        (json!({"build": 3}), "no build 3"),
+        (json!({"build": 3, "at": [0, 0]}), "not both"),
+        (json!({"at": "here"}), "[x, z]"),
+    ] {
+        let (text, well) = call(&mut world, "look", with);
+        assert!(!well && text.contains(why), "{text}");
+    }
 }

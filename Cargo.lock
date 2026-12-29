@@ -2521,7 +2521,13 @@ dependencies = [
 name = "lohko-mcp"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "glam 0.30.10",
+ "glow",
+ "glutin",
  "lohko-app",
+ "lohko-render",
+ "png",
  "serde_json",
 ]
 

@@ -6,9 +6,9 @@ use std::{
     time::SystemTime,
 };
 
-use lohko_app::{App, Brick, Fault, Layer, Package, Past, open_folder, write_save};
+use lohko_app::{App, Brick, Fault, Gaze, Layer, Package, Past, open_folder, write_save};
 
-use crate::parts::VOXELS;
+use crate::{drawer::Drawer, parts::VOXELS};
 
 /// Steps that a new world gets to make itself, and one after a change.
 const YOUNG: u32 = 900;
@@ -104,6 +104,8 @@ pub struct World {
     /// Blocks that the AI has made.
     own: HashSet<Kind>,
     kinds: HashMap<String, usize>,
+    /// Made when something is looked at for the first time.
+    drawer: Option<Drawer>,
 }
 
 fn lines(faults: Vec<Fault>) -> String {
@@ -153,6 +155,7 @@ impl World {
             seen,
             own: HashSet::new(),
             kinds: HashMap::new(),
+            drawer: None,
         };
         world.layer()?;
         Ok(world)
@@ -187,7 +190,26 @@ impl World {
         // Nodes and blocks have the same numbers as before, so builds can still be taken back.
         self.app = load(&self.package, file)?;
         self.seen = now;
+        if let Some(drawer) = &mut self.drawer {
+            drawer.clear();
+        }
         Ok(true)
+    }
+
+    /// What each eye sees, as `Drawer::draw` gives it.
+    pub fn draw(&mut self, eyes: &[Gaze], size: [usize; 2]) -> Result<Vec<Vec<u8>>, String> {
+        if self.drawer.is_none() {
+            let made = Drawer::new().map_err(|e| {
+                format!("No pictures can be made on this computer: {e}. Use `around` and `map`.")
+            })?;
+            self.drawer = Some(made);
+        }
+        let drawer = self.drawer.as_mut().expect("it was made");
+        let app = &self.app;
+        Ok(eyes
+            .iter()
+            .map(|eye| drawer.draw(app, *eye, size))
+            .collect())
     }
 
     fn keep(&mut self) -> Result<(), String> {

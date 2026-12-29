@@ -3,9 +3,25 @@
 use serde_json::{Value as Json, json};
 
 use crate::{
-    parts, sight,
+    look, parts, sight,
     world::{Built, Left, Which, World, place},
 };
+
+/// What a tool answers.
+pub struct Told {
+    pub text: String,
+    /// A PNG.
+    pub picture: Option<Vec<u8>>,
+}
+
+impl From<String> for Told {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            picture: None,
+        }
+    }
+}
 
 /// Metres from the middle of the world.
 const FAR: f64 = 30_000.0;
@@ -75,12 +91,12 @@ impl Asked<'_> {
         self.get(name).map(text).transpose()
     }
 
-    fn flag(&self, name: &str) -> Result<bool, String> {
+    pub fn flag(&self, name: &str) -> Result<bool, String> {
         let flag = |j: &Json| j.as_bool().ok_or(format!("`{name}` is true or false"));
         self.get(name).map_or(Ok(false), flag)
     }
 
-    fn build(&self, name: &str) -> Result<Option<usize>, String> {
+    pub fn build(&self, name: &str) -> Result<Option<usize>, String> {
         let whole = |j: &Json| {
             let number = j.as_u64().and_then(|n| usize::try_from(n).ok());
             number.ok_or_else(|| format!("`{name}` is the number of a build"))
@@ -204,6 +220,28 @@ pub fn list() -> Json {
             true,
         ),
         tool(
+            "look",
+            "Look",
+            "Shows a picture of a place, or of a build as a whole. Without `from` it finds a good \
+             place for the eye by itself. After each `build`, look at it, with `four` if its sides \
+             differ, and mend what is crooked, floating or badly proportioned.",
+            json!({
+                "at": {
+                    "type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3,
+                    "description": "What to look at: [x, y, z], or [x, z] on the ground. Without it, your last build, or else the middle of the world",
+                },
+                "build": {"type": "integer", "description": "Look at this build, by its number"},
+                "side": {"type": "string", "enum": look::SIDES.map(|s| s.0), "description": "On which side of it the eye is. south-east if not given"},
+                "up": {"type": "number", "minimum": -80, "maximum": 85, "description": "How high the eye is over it, in degrees. 25 if not given, or more if something is in the way"},
+                "far": {"type": "number", "minimum": 1, "maximum": 2000, "description": "Metres from the eye to it. If not given, so far that all of it is seen"},
+                "from": place("Where the eye is, to look from just there, also from inside a room"),
+                "four": {"type": "boolean", "description": "From north, east, south and west, in one picture"},
+                "large": {"type": "boolean", "description": "1280 x 720 and not 640 x 360, to judge details"},
+            }),
+            json!([]),
+            true,
+        ),
+        tool(
             "build",
             "Build",
             BUILD,
@@ -235,19 +273,32 @@ pub fn list() -> Json {
     ])
 }
 
-type Tool = fn(&mut World, &Asked) -> Result<String, String>;
+type Tool = fn(&mut World, &Asked) -> Result<Told, String>;
 
 /// None if there is no such tool.
-pub fn call(world: &mut World, name: &str, with: &Json) -> Option<Result<String, String>> {
+pub fn call(world: &mut World, name: &str, with: &Json) -> Option<Result<Told, String>> {
     let (names, tool): (&[&str], Tool) = match name {
-        "around" => (&["at", "radius"], |w, a| sight::around(w, a)),
+        "around" => (&["at", "radius"], |w, a| {
+            sight::around(w, a).map(Told::from)
+        }),
         "find" => (
             &["what", "text", "near", "within", "wide", "above", "below"],
-            |w, a| sight::find(w, a),
+            |w, a| sight::find(w, a).map(Told::from),
         ),
-        "map" => (&["at", "wide", "cut"], |w, a| sight::map(w, a)),
-        "build" => (&["name", "at", "parts", "replace", "over", "check"], build),
-        "undo" => (&["build", "all", "again"], undo),
+        "map" => (&["at", "wide", "cut"], |w, a| {
+            sight::map(w, a).map(Told::from)
+        }),
+        "look" => (
+            &["at", "build", "side", "up", "far", "from", "four", "large"],
+            look::look,
+        ),
+        "build" => (
+            &["name", "at", "parts", "replace", "over", "check"],
+            |w, a| build(w, a).map(Told::from),
+        ),
+        "undo" => (&["build", "all", "again"], |w, a| {
+            undo(w, a).map(Told::from)
+        }),
         _ => return None,
     };
     Some(knows(with, names).and_then(|()| {
@@ -256,7 +307,11 @@ pub fn call(world: &mut World, name: &str, with: &Json) -> Option<Result<String,
         let note =
             "\n\nSomeone else has saved this world since your last call. This is as it is now.";
         let add = |text: String| if other { text + note } else { text };
-        done.map(add).map_err(add)
+        done.map(|told| Told {
+            text: add(told.text),
+            ..told
+        })
+        .map_err(add)
     }))
 }
 
