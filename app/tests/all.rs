@@ -15,6 +15,7 @@ mod loader;
 mod masonry;
 mod models;
 mod outside;
+mod palette;
 mod physics;
 mod play;
 mod round;

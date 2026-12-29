@@ -28,6 +28,7 @@ mod models;
 mod outlines;
 mod outside;
 mod package;
+mod palette;
 mod paths;
 mod physics;
 mod picture;

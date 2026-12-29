@@ -347,7 +347,7 @@ fn sides(
     let mut tree = Octree::new(Symmetry::None);
     let root = grid.grow(&mut tree, [0; 3], n, own);
     let view = View {
-        palette: &materials.shades,
+        palette: &materials.looks,
         eye: Vec3::ZERO,
         max_lod: n.trailing_zeros() as u8,
         detail: 0.0,
@@ -356,14 +356,10 @@ fn sides(
         smooth: 1.0,
     };
     let mesh = contour::build(&tree, root, &view);
-    let mut vertices = merge(&mesh, n as f32, lo);
-    let mut known = HashMap::new();
+    let mut vertices = merge(&mesh, n as f32, lo, materials);
     for v in &mut vertices {
-        let [r, g, b, _] = v.color;
-        let own = known.entry([r, g, b]);
-        let (glows, mark) = *own.or_insert_with_key(|c| (materials.glows(*c), materials.mark(*c)));
-        v.color[3] = if glows { 0 } else { 255 };
-        v.normal[3] = mark;
+        let [low, high, zero, _] = v.color;
+        (v.color, v.normal[3]) = materials.look([low, high, zero]);
     }
     vertices
 }
@@ -737,7 +733,7 @@ impl Shape {
 }
 
 /// Flat faces on the grid that look the same become one.
-fn merge(mesh: &Mesh, size: f32, lo: Vec3) -> Vec<Vertex> {
+fn merge(mesh: &Mesh, size: f32, lo: Vec3, materials: &Materials) -> Vec<Vertex> {
     type Plane = (usize, bool, i32, [u8; 4]);
     let mut flat: HashMap<Plane, Vec<[i32; 2]>> = HashMap::new();
     let mut out = Vec::new();
@@ -778,7 +774,11 @@ fn merge(mesh: &Mesh, size: f32, lo: Vec3) -> Vec<Vertex> {
         i += 3;
     }
     let mut flat: Vec<_> = flat.into_iter().collect();
-    flat.sort_by_key(|(k, _)| *k);
+    // In the order of the colours, and not of the numbers that stand for them.
+    flat.sort_by_key(|((a, up, level, look), _)| {
+        let [low, high, zero, _] = *look;
+        (*a, *up, *level, materials.look([low, high, zero]).0, *look)
+    });
     for ((a, up, level, color), mut cells) in flat {
         cells.sort_by_key(|c| [c[1], c[0]]);
         let mut left: HashSet<[i32; 2]> = cells.iter().copied().collect();

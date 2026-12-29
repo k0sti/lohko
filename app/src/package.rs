@@ -26,6 +26,7 @@ use crate::{
     host::DEEPEST,
     input, land,
     outside::is_path,
+    palette,
     sounds::{self, Sounds},
     style::{self, Pixels, Style},
     together::digest,
@@ -104,7 +105,10 @@ pub struct Package {
     pub manifest: Manifest,
     pub kinds: BTreeMap<String, Kind>,
     pub actions: Vec<Action>,
+    /// Those of the app itself. The palette is there too: see `all_materials`.
     pub(crate) materials: BTreeMap<String, Material>,
+    /// Names of the app for materials of the palette.
+    pub(crate) named: BTreeMap<String, String>,
     /// The rules for details that materials name.
     pub(crate) detailed: BTreeMap<String, String>,
     /// Rules for details, from data/details.toml.
@@ -155,6 +159,7 @@ impl Package {
             kinds: BTreeMap::new(),
             actions: Vec::new(),
             materials: BTreeMap::new(),
+            named: BTreeMap::new(),
             detailed: BTreeMap::new(),
             details: BTreeMap::new(),
             blocks: Vec::new(),
@@ -182,6 +187,14 @@ impl Package {
             faults.sort();
             Err(faults)
         }
+    }
+
+    /// The materials of the palette, and those of the app. An app's own goes before one with the
+    /// same name.
+    pub(crate) fn all_materials(&self) -> BTreeMap<String, Material> {
+        let mut all = palette::all().clone();
+        all.extend(self.materials.clone());
+        all
     }
 
     /// The name of a file for faults: with its kit's id, if it is from one.
@@ -282,7 +295,7 @@ impl Package {
                     let table = reader.table();
                     if name == "materials" || name.starts_with("materials/") {
                         let table = table.unwrap_or_default();
-                        reader.materials(&table, &mut self.materials);
+                        reader.materials(&table, &mut self.materials, &mut self.named);
                         named.extend(reader.detailed(&table));
                     } else if name == "details" || name.starts_with("details/") {
                         let rows = reader.rows(&table.unwrap_or_default());
@@ -1041,11 +1054,30 @@ impl<'a> Reader<'a> {
         all
     }
 
-    fn materials(&mut self, table: &Table, all: &mut BTreeMap<String, Material>) {
+    fn materials(
+        &mut self,
+        table: &Table,
+        all: &mut BTreeMap<String, Material>,
+        named: &mut BTreeMap<String, String>,
+    ) {
         for (key, value) in table.iter() {
             let name = key.get_ref().to_string();
+            if let Some(of) = value.get_ref().as_str() {
+                if !palette::all().contains_key(of) {
+                    self.at(value, &format!("there is no `{of}` in the palette"));
+                } else if palette::all().contains_key(&name) {
+                    self.at(key, &format!("the palette has a `{name}` of its own"));
+                } else if all.contains_key(&name) || named.insert(name.clone(), of.into()).is_some()
+                {
+                    self.at(key, &format!("there are two materials called `{name}`"));
+                }
+                continue;
+            }
             let Some(inner) = value.get_ref().as_table() else {
-                self.at(value, "a material is a table");
+                self.at(
+                    value,
+                    "a material is a table, or the name of one in the palette",
+                );
                 continue;
             };
             let mut material = Material::default();
@@ -1103,12 +1135,13 @@ impl<'a> Reader<'a> {
                     (odd, _) => self.at(key, &format!("a material has no `{odd}`")),
                 }
             }
-            if all.insert(name.clone(), material).is_some() {
+            if all.insert(name.clone(), material).is_some() || named.contains_key(&name) {
                 self.at(key, &format!("there are two materials called `{name}`"));
             }
         }
-        if all.len() > Materials::MOST {
-            self.fault(None, format!("there can be {} materials", Materials::MOST));
+        let most = Materials::MOST - palette::all().len();
+        if all.len() > most {
+            self.fault(None, format!("there can be {most} materials"));
         }
     }
 

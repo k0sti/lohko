@@ -1,7 +1,7 @@
 //! What voxels are made of. Every material has four shades, and its pattern says which one a voxel
 //! gets.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use glam::Vec3;
 
@@ -94,14 +94,19 @@ const SHADES: usize = 4;
 #[derive(Debug, Default)]
 pub struct Materials {
     places: BTreeMap<String, u16>,
+    /// Other names of the same.
+    also: BTreeMap<String, u16>,
     all: Vec<Material>,
     pub(crate) shades: Vec<[u8; 3]>,
+    /// For each shade the first one that looks the same, written as a colour.
+    pub(crate) looks: Vec<[u8; 3]>,
 }
 
 impl Materials {
     /// More than [`Self::MOST`] have no place.
     pub fn new(all: BTreeMap<String, Material>) -> Self {
         let mut own = Self::default();
+        let mut first = HashMap::new();
         for (place, (name, material)) in all.into_iter().take(Self::MOST).enumerate() {
             own.places.insert(name, place as u16);
             own.all.push(material);
@@ -112,33 +117,42 @@ impl Materials {
                         .colour
                         .map(|c| (c as f32 * k).clamp(0.0, 255.0) as u8)
                 }));
+            for place in own.shades.len() - SHADES..own.shades.len() {
+                let look = (own.shades[place], material.glows, material.mark());
+                let [low, high] = (*first.entry(look).or_insert(place as u16)).to_le_bytes();
+                own.looks.push([low, high, 0]);
+            }
         }
         own
+    }
+
+    /// Gives materials other names. One that is of none here has no meaning.
+    pub fn also(mut self, names: &BTreeMap<String, String>) -> Self {
+        for (name, of) in names {
+            if let Some(place) = self.places.get(of) {
+                self.also.insert(name.clone(), *place);
+            }
+        }
+        self
     }
 
     pub const MOST: usize = u16::MAX as usize / SHADES;
 
     pub fn find(&self, name: &str) -> Option<Mat> {
-        self.places.get(name).copied().map(Mat)
-    }
-
-    /// Whether a colour is a shade of something that glows.
-    pub(crate) fn glows(&self, colour: [u8; 3]) -> bool {
-        let glowing = self.all.iter().zip(self.shades.chunks(SHADES));
-        glowing
-            .into_iter()
-            .any(|(m, shades)| m.glows && shades.contains(&colour))
+        let place = self.places.get(name).or_else(|| self.also.get(name));
+        place.copied().map(Mat)
     }
 
     pub fn get(&self, m: Mat) -> &Material {
         &self.all[usize::from(m.0)]
     }
 
-    /// What the last number of a normal says of the material of a shade.
-    pub(crate) fn mark(&self, colour: [u8; 3]) -> i8 {
-        let own = self.all.iter().zip(self.shades.chunks(SHADES));
-        let mut own = own.filter(|(m, shades)| m.clear > 0.0 && shades.contains(&colour));
-        own.next().map_or(0, |(m, _)| m.mark())
+    /// The colour of one of `looks`, with an alpha of 0 where it glows, and what the last number of
+    /// its normals says.
+    pub(crate) fn look(&self, [low, high, _]: [u8; 3]) -> ([u8; 4], i8) {
+        let shade = u16::from_le_bytes([low, high]);
+        let ([r, g, b], of) = (self.shades[usize::from(shade)], self.of_shade(shade));
+        ([r, g, b, if of.glows { 0 } else { 255 }], of.mark())
     }
 
     /// Its four shades. The alpha is 0 where it glows.

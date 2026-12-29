@@ -12,6 +12,7 @@ use crate::{
     land::{self, NATURAL},
     models::{Look, Models},
     package::Package,
+    palette,
     value::Value,
 };
 
@@ -173,6 +174,8 @@ pub(crate) struct Blocks {
     pub nodes: bool,
     /// What is made of what. Its kinds are in the order of `all`, and its numbers the same.
     catalogue: Catalogue,
+    /// Which of `all` are the cells of the palette.
+    palette: std::ops::Range<usize>,
     /// The parts that files name, until all kinds are known.
     named: Vec<Named>,
     /// Can any be broken?
@@ -226,7 +229,35 @@ impl Blocks {
                 shown.waves = shown.clear && material.waves;
             }
         }
+        own.palette(package);
         own
+    }
+
+    /// Cells of the materials of the palette, if there is room for all, and the app's names for them.
+    fn palette(&mut self, package: &Package) {
+        let own = |name: &str| package.materials.contains_key(name);
+        let all = palette::all().iter().filter(|(name, _)| !own(name));
+        let count = all.clone().count() * (1 + usize::from(LARGEST));
+        self.palette = self.all.len()..self.all.len();
+        if self.shown.len() + count > MOST_NUMBERS {
+            return;
+        }
+        for (name, material) in all {
+            let first = self.shown.len();
+            self.material(name.clone(), None);
+            for shown in &mut self.shown[first..] {
+                shown.clear = material.clear > 0.0;
+                shown.waves = shown.clear && material.waves;
+            }
+        }
+        self.palette.end = self.all.len();
+        for (name, of) in &package.named {
+            for level in 0..=LARGEST {
+                if let Some(number) = self.materials.get(&(of.clone(), level)).copied() {
+                    self.materials.insert((name.clone(), level), number);
+                }
+            }
+        }
     }
 
     /// The three that take most numbers, with one that has none yet.
@@ -966,7 +997,9 @@ impl Blocks {
         colour_of: &dyn Fn(&Look) -> Option<[u8; 3]>,
     ) -> Vec<Swatch> {
         let mut all = Vec::new();
-        for block in &self.all {
+        // The palette would bury what the app has.
+        let own = self.all.iter().enumerate();
+        for (_, block) in own.filter(|(place, _)| !self.palette.contains(place)) {
             let Some(shown) = self.shown(block.first) else {
                 continue;
             };

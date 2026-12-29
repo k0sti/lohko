@@ -1,0 +1,549 @@
+# What everything in Lohko worlds is made of. A material is a kind of matter and a colour, such as `wood-bare`
+# or `metal-red`, in five steps: `wood-bare-darkest`, `wood-bare-dark`, `wood-bare`, `wood-bare-light` and `wood-bare-lightest`.
+# Steps are the thing's own colour, and not light or shadow. They only differ in that: weight, grip and the rest are of the kind.
+#
+# A kind with `paints` also comes in each colour of [paints]. One with `glow` can shine, as `glass-glow-warm`, in
+# the colours of [lights], which have no steps.
+
+[paints]
+white = ["#8b8882", "#bebab2", "#f3efe6", "#f5f2eb", "#f6f4ef"]
+cream = ["#8a7f68", "#bcae92", "#efdfc0", "#f3e7d0", "#f6eedf"]
+grey = ["#5b5d5f", "#7e8182", "#a3a6a8", "#bec1c2", "#d9dbdc"]
+black = ["#111215", "#1b1d20", "#26282c", "#424448", "#5e6064"]
+brown = ["#462916", "#603d26", "#7a5238", "#9d7b66", "#bfa493"]
+red = ["#770d11", "#9e2323", "#c43c38", "#e1776e", "#f8aaa1"]
+wine = ["#480616", "#611324", "#7a2333", "#9c5159", "#bb7b80"]
+orange = ["#853f00", "#b45a06", "#e07a2c", "#f1a370", "#fec9a8"]
+yellow = ["#8d6f00", "#c0990f", "#f2c640", "#f7d77f", "#fce6ad"]
+green = ["#15562a", "#2b7540", "#45965a", "#7fb98a", "#b2d9b9"]
+pine = ["#0b3324", "#1a4835", "#2b5d48", "#5a826f", "#86a696"]
+teal = ["#005351", "#0a7370", "#2c9390", "#73b6b3", "#acd8d5"]
+blue = ["#104378", "#245f9f", "#3b7cc4", "#74a5dd", "#a9cbf3"]
+navy = ["#121d34", "#1f2c48", "#2c3b5b", "#4f5d7a", "#737f99"]
+violet = ["#4d2874", "#6a3e99", "#8757bd", "#aa87d7", "#cdb5ef"]
+pink = ["#863d5e", "#b35a81", "#e07ba6", "#f0a2c1", "#fec7dc"]
+
+[lights]
+white = "#f4f8ff"
+warm = "#ffd889"
+amber = "#ffac42"
+red = "#ff5548"
+pink = "#ff7fb2"
+green = "#7bee7c"
+blue = "#55bfff"
+
+[kinds.stone]
+weight = 2600
+grip = 0.8
+bounce = 0.1
+hard = 0.95
+round = 0.6
+pattern = "rock"
+spread = 0.1
+glow = true
+
+[kinds.stone.colours]
+grey = ["#4d4f54", "#6b6e75", "#8b8f96", "#aeb1b7", "#d0d2d6"]
+brown = ["#3d392f", "#555145", "#6f6a5c", "#969286", "#bcb9b0"]
+sand = ["#736956", "#9d9179", "#c9bba0", "#d9cfbb", "#e9e2d4"]
+blue = ["#4a5261", "#687284", "#8894a8", "#abb5c4", "#ced4df"]
+red = ["#672c10", "#894322", "#ac5c38", "#cb8b6f", "#e7b7a3"]
+black = ["#221e1f", "#322c2e", "#423c3e", "#645e60", "#868182"]
+coal = ["#131418", "#1e2024", "#2a2c31", "#47494e", "#65676b"]
+ore = ["#5d2112", "#7d3422", "#9c4a35", "#bd7967", "#dba697"]
+
+[kinds.soil]
+weight = 1500
+grip = 0.8
+bounce = 0
+hard = 0.3
+round = 0.8
+pattern = "rock"
+spread = 0.1
+
+[kinds.soil.colours]
+brown = ["#432b18", "#5d3f28", "#76543a", "#9a7d67", "#bca594"]
+path = ["#725834", "#9a7b50", "#c3a06f", "#d7bd98", "#ead8bf"]
+
+[kinds.mud]
+weight = 1700
+grip = 0.5
+bounce = 0
+hard = 0.15
+round = 1
+pattern = "rock"
+spread = 0.06
+
+[kinds.mud.colours]
+brown = ["#352618", "#4a3727", "#5f4a38", "#837061", "#a69689"]
+
+[kinds.gravel]
+weight = 1800
+grip = 0.7
+bounce = 0
+hard = 0.6
+round = 0.6
+pattern = "rock"
+spread = 0.12
+
+[kinds.gravel.colours]
+grey = ["#504e49", "#6f6c67", "#8f8c86", "#b1afaa", "#d3d1ce"]
+
+[kinds.grass]
+weight = 1300
+grip = 0.75
+bounce = 0
+hard = 0.25
+round = 0.9
+pattern = "rock"
+spread = 0.1
+
+[kinds.grass.colours]
+green = ["#2e521a", "#45712f", "#5f9147", "#8eb57d", "#bcd7b1"]
+fresh = ["#49752d", "#6a9f49", "#8ecb6b", "#aedc96", "#ccecbc"]
+
+[kinds.sand]
+weight = 1600
+grip = 0.6
+bounce = 0
+hard = 0.2
+round = 1
+pattern = "rock"
+spread = 0.08
+
+[kinds.sand.colours]
+yellow = ["#807145", "#ad9b67", "#dcc88d", "#e7d8ac", "#f1e7c9"]
+
+[kinds.snow]
+weight = 350
+grip = 0.4
+bounce = 0
+hard = 0.15
+round = 1
+pattern = "rock"
+spread = 0.03
+glow = true
+
+[kinds.snow.colours]
+white = ["#868a8e", "#b8bcc1", "#ecf1f7", "#eff3f7", "#f2f5f8"]
+
+[kinds.ice]
+weight = 917
+grip = 0.05
+bounce = 0.1
+hard = 0.8
+round = 0.7
+pattern = "plain"
+spread = 0.03
+clear = 0.35
+
+[kinds.ice.colours]
+blue = ["#597c87", "#7fa9b7", "#a9d8e8", "#c1e3ef", "#d6eef6"]
+
+[kinds.water]
+weight = 1000
+grip = 0
+bounce = 0
+hard = 0
+round = 1
+pattern = "plain"
+spread = 0.02
+clear = 0.72
+waves = true
+
+[kinds.water.colours]
+blue = ["#045a75", "#217c9c", "#3f9fc4", "#7dbeda", "#b0dbef"]
+
+[kinds.fire]
+weight = 1
+grip = 0
+bounce = 0
+hard = 0
+round = 1
+pattern = "plain"
+spread = 0
+glows = true
+
+[kinds.fire.colours]
+orange = ["#954a03", "#cb6705", "#ff8a2a", "#feb280", "#fed3b8"]
+yellow = ["#976505", "#cc8d23", "#ffb84a", "#ffce8c", "#ffe1bb"]
+
+[kinds.lava]
+weight = 2700
+grip = 0.8
+bounce = 0
+hard = 0.5
+round = 1
+pattern = "rock"
+spread = 0.1
+glows = true
+
+[kinds.lava.colours]
+orange = ["#953c00", "#ca5708", "#ff7420", "#fea67d", "#ffcdb6"]
+
+[kinds.asphalt]
+weight = 2300
+grip = 0.95
+bounce = 0.05
+hard = 0.9
+round = 0.1
+pattern = "rock"
+spread = 0.04
+
+[kinds.asphalt.colours]
+grey = ["#313339", "#46484f", "#5c5f67", "#84868d", "#abadb2"]
+marking = ["#87847c", "#b8b5aa", "#ece8dc", "#f0ede4", "#f4f2ec"]
+
+[kinds.concrete]
+weight = 2400
+grip = 0.85
+bounce = 0.05
+hard = 0.95
+round = 0.1
+pattern = "plate"
+spread = 0.05
+
+[kinds.concrete.colours]
+grey = ["#5e5b56", "#817d77", "#a6a29b", "#c1beb9", "#dbd9d5"]
+
+[kinds.plaster]
+weight = 1200
+grip = 0.7
+bounce = 0.05
+hard = 0.7
+round = 0.1
+pattern = "plain"
+spread = 0.02
+paints = true
+
+[kinds.brick]
+weight = 1900
+grip = 0.8
+bounce = 0.1
+hard = 0.85
+round = 0
+pattern = "brick"
+spread = 0.08
+
+[kinds.brick.colours]
+red = ["#672419", "#8a382b", "#ac5040", "#cb8172", "#e7afa3"]
+wine = ["#451525", "#5e2336", "#763448", "#985e6e", "#b98893"]
+sand = ["#736956", "#9d9179", "#c9bba0", "#d9cfbb", "#e9e2d4"]
+
+[kinds.ceramic]
+weight = 2200
+grip = 0.5
+bounce = 0.1
+hard = 0.85
+round = 0.9
+pattern = "plain"
+spread = 0.03
+paints = true
+
+[kinds.ceramic.colours]
+clay = ["#833c26", "#ae593e", "#d9785a", "#eca18a", "#fcc7b7"]
+
+[kinds.glass]
+weight = 2500
+grip = 0.4
+bounce = 0.1
+hard = 0.9
+round = 0.8
+pattern = "plain"
+spread = 0.02
+clear = 0.87
+paints = true
+glow = true
+
+[kinds.glass.colours]
+clear = ["#778a88", "#a5bcba", "#d6f0ee", "#e0f3f1", "#e8f5f4"]
+
+[kinds.wood]
+weight = 550
+grip = 0.6
+bounce = 0.2
+hard = 0.6
+round = 0.3
+pattern = "grain"
+spread = 0.08
+paints = true
+
+[kinds.wood.colours]
+bare = ["#6c471e", "#926534", "#b8854f", "#d2aa83", "#e9ceb3"]
+
+[kinds.bark]
+weight = 650
+grip = 0.8
+bounce = 0.1
+hard = 0.55
+round = 0.8
+pattern = "rock"
+spread = 0.1
+
+[kinds.bark.colours]
+brown = ["#3f291d", "#573c2d", "#6f5140", "#93796b", "#b6a195"]
+white = ["#87847f", "#b8b5ae", "#ece8e0", "#f0ede7", "#f4f2ee"]
+
+[kinds.leaves]
+weight = 60
+grip = 0.7
+bounce = 0.05
+hard = 0.1
+round = 1
+pattern = "rock"
+spread = 0.1
+
+[kinds.leaves.colours]
+green = ["#255c21", "#3d7d38", "#58a052", "#8abf85", "#b9ddb5"]
+pine = ["#003626", "#094b38", "#1d614b", "#538672", "#82aa99"]
+olive = ["#425b18", "#5e7d2f", "#7da04a", "#a3bf80", "#c8dcb1"]
+frost = ["#53706b", "#769993", "#9cc4bd", "#b8d6d1", "#d3e7e3"]
+autumn = ["#7b4a00", "#a66815", "#d08a35", "#e3ae75", "#f5cfa9"]
+pink = ["#8f4466", "#be638c", "#ee86b4", "#faaacb", "#ffcde0"]
+white = ["#8c8882", "#bfbab2", "#f4efe6", "#f5f2eb", "#f6f4ef"]
+yellow = ["#8d6f00", "#c0990f", "#f2c640", "#f7d77f", "#fce6ad"]
+red = ["#770d11", "#9e2323", "#c43c38", "#e1776e", "#f8aaa1"]
+
+[kinds.moss]
+weight = 300
+grip = 0.8
+bounce = 0
+hard = 0.1
+round = 1
+pattern = "rock"
+spread = 0.08
+
+[kinds.moss.colours]
+green = ["#38591a", "#527b30", "#6f9d4a", "#99bd80", "#c2dbb1"]
+
+[kinds.plant]
+weight = 700
+grip = 0.6
+bounce = 0.1
+hard = 0.3
+round = 1
+pattern = "plain"
+spread = 0.05
+
+[kinds.plant.colours]
+green = ["#1e582a", "#357941", "#4f9a5b", "#85bb8b", "#b6dbb9"]
+orange = ["#8b4500", "#bc6109", "#ea8330", "#f8a973", "#feceae"]
+white = ["#8b8375", "#bdb3a2", "#f1e6d2", "#f4ecdd", "#f6f1e7"]
+red = ["#840004", "#af1c17", "#d8392f", "#f17b6c", "#ffb3a8"]
+brown = ["#502e16", "#6d4326", "#8a5a3a", "#ad856b", "#cdae9b"]
+
+[kinds.hay]
+weight = 120
+grip = 0.8
+bounce = 0.05
+hard = 0.15
+round = 0.9
+pattern = "grain"
+spread = 0.1
+
+[kinds.hay.colours]
+yellow = ["#846d22", "#b39640", "#e2c263", "#ecd491", "#f5e5b8"]
+
+[kinds.rope]
+weight = 400
+grip = 0.8
+bounce = 0.05
+hard = 0.2
+round = 1
+pattern = "weave"
+spread = 0.06
+
+[kinds.rope.colours]
+tan = ["#715c3b", "#997f57", "#c2a578", "#d6c09e", "#e9dac3"]
+
+[kinds.metal]
+weight = 7800
+grip = 0.4
+bounce = 0.25
+hard = 1
+round = 0.4
+pattern = "plate"
+spread = 0.04
+paints = true
+glow = true
+
+[kinds.metal.colours]
+iron = ["#43484f", "#5e656d", "#7b838c", "#a3a9b0", "#caced3"]
+gold = ["#8b6700", "#bd8e12", "#eeb83e", "#f5cd7d", "#fce1ac"]
+copper = ["#6d3b1b", "#935630", "#b87349", "#d39e7e", "#ecc6b1"]
+
+[kinds.alloy]
+weight = 2700
+grip = 0.4
+bounce = 0.25
+hard = 0.9
+round = 0.4
+pattern = "plate"
+spread = 0.03
+paints = true
+
+[kinds.alloy.colours]
+bare = ["#6e7376", "#989da2", "#c4cacf", "#d5d9dd", "#e4e7ea"]
+
+[kinds.rubber]
+weight = 1100
+grip = 1
+bounce = 0.7
+hard = 0.35
+round = 1
+pattern = "plain"
+spread = 0.03
+paints = true
+
+[kinds.plastic]
+weight = 950
+grip = 0.45
+bounce = 0.35
+hard = 0.6
+round = 0.7
+pattern = "plain"
+spread = 0.02
+paints = true
+glow = true
+
+[kinds.cloth]
+weight = 200
+grip = 0.8
+bounce = 0.05
+hard = 0.1
+round = 1
+pattern = "weave"
+spread = 0.05
+paints = true
+
+[kinds.cloth.colours]
+sack = ["#756241", "#9e8860", "#c9b083", "#dac7a6", "#ebdec7"]
+denim = ["#1c2f49", "#2d4362", "#3f587c", "#697f9e", "#94a5be"]
+
+[kinds.leather]
+weight = 860
+grip = 0.7
+bounce = 0.2
+hard = 0.3
+round = 0.9
+pattern = "plain"
+spread = 0.05
+
+[kinds.leather.colours]
+brown = ["#382212", "#4d331f", "#63452f", "#866b59", "#a89282"]
+black = ["#1a1715", "#272320", "#35302d", "#544f4c", "#726e6c"]
+grey = ["#292d33", "#3c4047", "#50555d", "#777b82", "#9da1a7"]
+
+[kinds.paper]
+weight = 300
+grip = 0.6
+bounce = 0.05
+hard = 0.25
+round = 0.1
+pattern = "plain"
+spread = 0.05
+paints = true
+
+[kinds.paper.colours]
+card = ["#795c37", "#a48053", "#cfa674", "#e0c19b", "#efdac1"]
+
+[kinds.food]
+weight = 900
+grip = 0.6
+bounce = 0.15
+hard = 0.25
+round = 1
+pattern = "plain"
+spread = 0.05
+
+[kinds.food.colours]
+bread = ["#75470b", "#9d6523", "#c5853f", "#dbaa79", "#f0cdac"]
+cheese = ["#93761a", "#c5a23b", "#f9d162", "#fbde91", "#feeab7"]
+cream = ["#92817e", "#c5b0ae", "#fbe3e0", "#fbe9e7", "#fbefed"]
+corn = ["#928a69", "#c7bc94", "#fdf1c4", "#fcf3d2", "#fbf5df"]
+red = ["#7d0019", "#ab0026", "#d3263c", "#ee7071", "#feaaa7"]
+orange = ["#8d4a00", "#bf680b", "#f08a2c", "#fcae72", "#fed1b0"]
+white = ["#908b89", "#c4bdbc", "#fbf3f1", "#faf4f3", "#f9f5f4"]
+green = ["#1e582a", "#357941", "#4f9a5b", "#85bb8b", "#b6dbb9"]
+brown = ["#3d1e0c", "#532e19", "#6a4028", "#8d6753", "#ae8e7d"]
+
+[kinds.skin]
+weight = 1000
+grip = 0.7
+bounce = 0.05
+hard = 0.15
+round = 1
+pattern = "plain"
+spread = 0.02
+
+[kinds.skin.colours]
+1 = ["#886449", "#b68b6a", "#e6b58f", "#f0caae", "#f8dfcb"]
+2 = ["#774d2f", "#a06d48", "#c98f66", "#ddb192", "#f0d1bc"]
+3 = ["#532f19", "#71452a", "#8f5d3f", "#b18870", "#d2b2a0"]
+4 = ["#8d715b", "#be9b81", "#f0c9ab", "#f5d8c1", "#fae6d7"]
+5 = ["#3d2012", "#543120", "#6b4330", "#8e6a5a", "#af9184"]
+6 = ["#664021", "#895b37", "#ad7850", "#caa183", "#e6c8b4"]
+1-lip = ["#744335", "#9c604f", "#c47f6c", "#dba596", "#f0cabf"]
+2-lip = ["#643223", "#874938", "#a9634f", "#c89080", "#e5bcb0"]
+3-lip = ["#471f18", "#612f27", "#7a4238", "#9d6c62", "#bd958d"]
+4-lip = ["#7b493f", "#a5685c", "#cf8a7c", "#e2ada2", "#f4cec6"]
+5-lip = ["#351715", "#4a2522", "#5e3430", "#805955", "#a07e7a"]
+6-lip = ["#56291f", "#753d31", "#935446", "#b58074", "#d4aba2"]
+
+[kinds.hair]
+weight = 300
+grip = 0.6
+bounce = 0.05
+hard = 0.1
+round = 1
+pattern = "grain"
+spread = 0.04
+
+[kinds.hair.colours]
+black = ["#0d0a0a", "#161212", "#1f1b1b", "#363232", "#4e4a4a"]
+brown = ["#37200f", "#4c301c", "#61412b", "#846754", "#a58d7d"]
+fair = ["#583b1d", "#775530", "#977047", "#b99a7b", "#d9c2ac"]
+blond = ["#785c2b", "#a28146", "#cda766", "#dec192", "#eedbba"]
+red = ["#5d2102", "#7d3411", "#9c4a25", "#bd795d", "#dba690"]
+grey = ["#5d5b57", "#807d79", "#a5a29d", "#c0beba", "#dbd9d6"]
+white = ["#8e8880", "#c1bab1", "#f7efe4", "#f7f2e9", "#f8f4ee"]
+orange = ["#8a5821", "#b97c3c", "#e8a35c", "#f3be8c", "#fcd8b6"]
+
+[kinds.bone]
+weight = 1900
+grip = 0.5
+bounce = 0.15
+hard = 0.85
+round = 0.8
+pattern = "plain"
+spread = 0.03
+
+[kinds.bone.colours]
+white = ["#888273", "#b9b2a0", "#ece4d0", "#f0eadb", "#f4f0e6"]
+
+[kinds.eye]
+weight = 1000
+grip = 0.5
+bounce = 0
+hard = 0.3
+round = 1
+pattern = "plain"
+spread = 0
+
+[kinds.eye.colours]
+black = ["#090604", "#100b09", "#17120f", "#2b2522", "#3e3936"]
+brown = ["#331b09", "#472a14", "#5b3a22", "#7d5f4a", "#9d8372"]
+blue = ["#214461", "#365f82", "#4d7ba3", "#7fa2c2", "#afc8df"]
+green = ["#2d4426", "#435f3a", "#5b7a51", "#87a07f", "#b2c5ad"]
+grey = ["#3e494f", "#58656d", "#74838c", "#9da9b0", "#c6ced3"]
+
+[kinds.wax]
+weight = 900
+grip = 0.5
+bounce = 0.1
+hard = 0.3
+round = 0.9
+pattern = "plain"
+spread = 0.02
+paints = true
+glow = true

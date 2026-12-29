@@ -224,7 +224,7 @@ impl Models {
         let log = Rc::new(RefCell::new(Vec::new()));
         host::bare(vm.prelude(), &log);
         let mut models = Self {
-            materials: Rc::new(Materials::new(package.materials.clone())),
+            materials: Rc::new(Materials::new(package.all_materials()).also(&package.named)),
             files: BTreeMap::new(),
             made: RefCell::default(),
             voxels: RefCell::default(),

@@ -1,0 +1,112 @@
+//! Materials of the palette, the names that apps have for them, and saves from before.
+
+use std::collections::BTreeMap;
+
+use lohko_app::{App, Fault, Files, Id, Package};
+
+const BEFORE: &str = "stone = { colour = \"#808080\" }\nplank = { colour = \"#805020\" }\n";
+const AFTER: &str = "stone = \"stone-grey\"\nplank = \"wood-bare-dark\"\n";
+const NODE: &str = "[child.floor.cells]\nsize = 1.0\n[child.box.model]\nname = \"box\"\nmaterial = \"plank\"\naccent = \"stone\"\n[script]\nfile = \"scripts/app.koto\"\n";
+const BOX: &str = "export make = |m|\n  m.box (0, 0, 0), (8, 8, 8), m.material\n  m.box (0, 8, 0), (4, 4, 4), m.accent\n  m.box (0, 12, 0), (2, 2, 2), 'stone'\n";
+
+fn load(materials: &str, script: &str) -> Result<Package, Vec<Fault>> {
+    let files = [
+        (
+            "app.toml",
+            "api = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\npeople = [1, 4]\n",
+        ),
+        ("data/materials.toml", materials),
+        ("nodes/app.toml", NODE),
+        ("models/box.koto", BOX),
+        ("scripts/app.koto", script),
+    ];
+    let texts = files.map(|(path, text)| (path.to_string(), text.to_string()));
+    Package::load(Files::from_texts("a", texts).unwrap(), vec![])
+}
+
+fn find(app: &App, name: &str) -> Id {
+    let tree = app.tree();
+    tree.find(tree.root().unwrap(), name).unwrap()
+}
+
+/// How many of each material the floor has, at points half a metre apart.
+fn counts(app: &App) -> BTreeMap<String, usize> {
+    let floor = find(app, "floor");
+    let mut all = BTreeMap::new();
+    for x in -8..8 {
+        for y in -4..12 {
+            for z in -8..8 {
+                let at = [x, y, z].map(|a| f64::from(a) * 0.5 + 0.25);
+                if let Some(name) = app.material(floor, at) {
+                    *all.entry(name).or_default() += 1;
+                }
+            }
+        }
+    }
+    all
+}
+
+const FILL: &str = "export on_start = |me, msg|
+  floor = me.find 'floor'
+  floor.fill {box: (4, 1, 4), at: (0, 0, 0)}, 'stone'
+  floor.fill {box: (2, 1, 2), at: (0, 3, 0)}, 'plank'
+";
+
+#[test]
+fn a_save_from_before_opens_with_names_for_the_palette() {
+    let mut old = App::start(load(BEFORE, FILL).unwrap(), 7).unwrap();
+    old.step();
+    assert_eq!(old.take_log(), Vec::<String>::new());
+    let saved = old.save();
+    let mut new = App::open(load(AFTER, FILL).unwrap(), &saved).unwrap();
+    let sum = |app: &App| counts(app).values().sum::<usize>();
+    assert_eq!(sum(&new), sum(&old));
+    assert!(sum(&old) > 0);
+    new.step();
+    assert_eq!(new.take_log(), Vec::<String>::new());
+    // It is saved with the names of the palette, and opens again.
+    let again = new.save();
+    assert!(again.contains("stone-grey") && again.contains("wood-bare-dark"));
+    let last = App::open(load(AFTER, FILL).unwrap(), &again).unwrap();
+    assert_eq!(counts(&last), counts(&new));
+}
+
+#[test]
+fn any_app_can_use_the_palette() {
+    let script = FILL.replace("'plank'", "'metal-red-light'");
+    let mut app = App::start(load(AFTER, &script).unwrap(), 7).unwrap();
+    app.step();
+    assert_eq!(app.take_log(), Vec::<String>::new());
+    assert!(app.save().contains("metal-red-light"));
+}
+
+#[test]
+fn an_app_has_its_own_until_it_names_one_of_the_palette() {
+    // The same name as in the palette, with another look: the app's own goes first.
+    let own = format!("{BEFORE}stone-grey = {{ colour = \"#00ff00\" }}\n");
+    assert!(load(&own, FILL).is_ok());
+}
+
+#[test]
+fn wrong_names_are_told() {
+    for (more, expected) in [
+        (
+            "a = \"stone-pink\"",
+            "there is no `stone-pink` in the palette",
+        ),
+        (
+            "wood-red = \"stone-grey\"",
+            "the palette has a `wood-red` of its own",
+        ),
+        (
+            "a = 5",
+            "a material is a table, or the name of one in the palette",
+        ),
+        // A name can't stand for another name.
+        ("a = \"stone\"", "there is no `stone` in the palette"),
+    ] {
+        let faults = load(&format!("{AFTER}{more}\n"), FILL).unwrap_err();
+        let got = faults.iter().map(Fault::to_string).collect::<Vec<_>>();
+        assert!(got.iter().any(|f| f.contains(expected)), "{more}: {got:?}");
+    }
+}

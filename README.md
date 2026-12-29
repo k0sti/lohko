@@ -89,7 +89,10 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
 - `models/` turns a model file, `models/*.koto`, into voxels and polygons, once. A model has
   parts and sockets, which become nodes below the node that shows it. Their places count
   from where the model has them, so 0 is as made. `me.play` plays a clip of the file and
-  `me.aim` turns a part to a place. Materials are in `data/materials.toml`.
+  `me.aim` turns a part to a place. Materials are in `data/materials.toml`. The engine has a palette
+  of its own, `app/src/palette.toml`, that every app can use: `metal-red`, with the steps `-darkest`,
+  `-dark`, `-light` and `-lightest`, or `glass-glow-warm`. `stone = "stone-grey"` gives one of them a
+  name in an app, and saves keep the name of the palette.
 - Round things of a model are drawn with `m.limb from, to, radius, other, material`, a bar that is
   thicker at one end, and in `m.blend 3, || ...`, where shapes that are nearer than 3 voxels flow
   into each other: a neck into shoulders, a nose into a face. A `m.cut` in it is as soft, and
