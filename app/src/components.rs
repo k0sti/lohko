@@ -278,6 +278,12 @@ static KNOWN: &[Property] = &[
     property("car.clutch", Holds::Number(0.0, 1.0), || Some(0.into())),
     // Which gear it goes to: -1 is reverse, and 0 none.
     property("car.gear", Holds::Whole, || Some(1.into())),
+    // How well its tyres hold on the ground that is under them, where 1 is as its file says, and
+    // how much of its weight it has to roll against there, as in sand.
+    property("car.grip", Holds::Number(0.02, 3.0), || Some(1.into())),
+    property("car.rolls", Holds::Number(0.0, 1.0), || Some(0.into())),
+    // As with the computer of a car: no wheel spins or locks, and it does not turn around.
+    property("car.helps", Holds::Flag, || Some(false.into())),
     // Names of nodes below that are its wheels: front left and right, rear left and right.
     plain("car.wheels", Holds::Texts),
     // What it does now: metres a second ahead, degrees between where it looks and where it goes,

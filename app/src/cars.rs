@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use holodeck_vehicle::{CarParams, DriveMode, RawInput, Vehicle, WorldApi};
+use holodeck_vehicle::{CarParams, DriveMode, RawInput, Vehicle, WorldApi, drivetrain::Drivetrain};
 use rapier3d::{
     math::{Rotation, Vector},
     prelude::*,
@@ -21,6 +21,8 @@ const STEP: f32 = 1.0 / 60.0;
 const PARTS: u32 = 8;
 /// Nobody drives backwards from faster than this, in metres a second.
 const SLOW: f64 = 0.4;
+/// How many degrees off its way a car with `car.helps` may look before it gets less gas.
+const CALM: f32 = 6.0;
 /// Numbers of one wheel in `car.state`.
 const OF_WHEEL: usize = 5;
 
@@ -55,6 +57,10 @@ pub(crate) fn heft(sheet: &CarParams, more: f32) -> MassProperties {
 
 pub(crate) struct Car {
     vehicle: Vehicle,
+    /// How well its tyres hold on what is under them: 1 as the sheet says.
+    grip: f32,
+    /// What the sheet says that its wheels lose to a hard road.
+    rolls: f32,
     /// Which way it changes gear now, and since how many steps.
     shift: Option<(bool, u32)>,
     asked: [f64; 5],
@@ -96,8 +102,11 @@ impl Car {
             Vector::ZERO,
             0.0,
         );
+        let vehicle = new.ok()?;
         let mut car = Self {
-            vehicle: new.ok()?,
+            grip: 1.0,
+            rolls: vehicle.params.wheels.rolling_resistance,
+            vehicle,
             shift: None,
             asked: [0.0; 5],
         };
@@ -154,6 +163,110 @@ impl Car {
         Value::List(all.into_iter().map(|v| Value::Float(v.into())).collect())
     }
 
+    /// Other ground under its tyres: `car.grip` of how well they hold, and `car.rolls` more to roll
+    /// against, as a part of its weight.
+    fn stands_on(
+        &mut self,
+        tree: &Tree,
+        id: Id,
+        physics: &mut PhysicsWorld,
+        body: RigidBodyHandle,
+    ) {
+        let more = number(tree, id, "car.rolls").clamp(0.0, 1.0) as f32;
+        self.vehicle.params.wheels.rolling_resistance = self.rolls + more;
+        let grip = tree.get(id, "car.grip").and_then(Value::number);
+        let grip = grip.unwrap_or(1.0).clamp(0.02, 3.0) as f32;
+        if grip == self.grip {
+            return;
+        }
+        // The tyres of a car are worked out when it is made. So this is another one, which goes on
+        // the same.
+        let mut sheet = self.vehicle.params.clone();
+        for mu in [&mut sheet.tire.mu_x, &mut sheet.tire.mu_y] {
+            *mu *= grip / self.grip;
+        }
+        let mut api = api(physics, body);
+        let new = Vehicle::new(
+            sheet,
+            DriveMode::Full,
+            &mut api,
+            self.vehicle.entity,
+            Vector::ZERO,
+            0.0,
+        );
+        if let Ok(new) = new {
+            let old = std::mem::replace(&mut self.vehicle, new);
+            self.vehicle.wheels = old.wheels;
+            self.vehicle.drivetrain = old.drivetrain;
+            self.vehicle.input = old.input;
+            self.vehicle.tick = old.tick;
+            self.grip = grip;
+        }
+    }
+
+    /// What a good driver, or the computer of a car, makes of the pedals and the wheel: no more gas
+    /// and brakes than the tyres can take, and the front wheels never far from where the car goes.
+    fn helped(&self, mut input: RawInput, own: &RigidBody) -> RawInput {
+        let sheet = &self.vehicle.params;
+        let (tire, chassis) = (&sheet.tire, &sheet.chassis);
+        let back = own.position().rotation.inverse() * own.linvel();
+        // Ahead, and to the right.
+        let (ahead, right) = (-back.z, back.x);
+        let fast = (ahead * ahead + right * right).sqrt();
+        // How far each tyre is from its best, where 1 is the most that it holds. It is from what a
+        // save keeps, so a car goes on the same after it.
+        let along =
+            |i: usize| self.vehicle.wheels[i].tire.u_x / tire.relaxation_x_m / tire.peak_slip_ratio;
+        let less = |over: f32| (1.0 - (over - 0.8) * 1.6).clamp(0.0, 1.0);
+        let weight = chassis.mass_kg * 9.81;
+        let behind = weight * (1.0 - chassis.front_weight_fraction);
+        let radius = sheet.wheels.radius_rear_m;
+        let drive = &self.vehicle.drivetrain;
+        let ratio = Drivetrain::gear_ratio(sheet, drive.gear).abs();
+        let slides = if fast > 3.0 && ahead > 0.0 {
+            right.atan2(ahead)
+        } else {
+            0.0
+        };
+        if ratio > 0.0 {
+            // The most that the driven wheels can bring to the ground.
+            let holds = tire.mu_x * behind * radius * 0.95;
+            let revs = drive.rpm().max(0.0);
+            let motor = &sheet.engine;
+            // With less gas, the motor itself holds it back.
+            let drags = motor.friction_nm + motor.friction_per_krpm_nm * revs / 1000.0;
+            let gives = sheet.engine_torque(revs) + drags;
+            input.throttle = input.throttle.min((holds / ratio + drags) / gives);
+            let spins = along(2).abs().max(along(3).abs());
+            let calm = 1.0 - (slides.to_degrees().abs() - CALM) / CALM;
+            input.throttle *= less(spins) * calm.clamp(0.0, 1.0);
+        }
+        if input.brake > 0.0 && fast > 1.5 {
+            let front = tire.mu_x * weight * radius / sheet.brakes.max_torque_nm;
+            let locks = (0..2).map(|i| -along(i) * ahead.signum());
+            // The front ones hold most of it. Slowly, a wheel that locks does no harm.
+            let locks = locks.fold(0.0, f32::max) * (fast / 8.0).min(1.0);
+            input.brake = input.brake.min(front) * less(locks);
+        }
+        if fast > 3.0 {
+            // A bend as tight as the tyres hold.
+            let holds = tire.mu_y * 9.81 * 0.9;
+            let bend = (chassis.wheelbase_m * holds / (fast * fast)).atan();
+            let lock = sheet.steering.max_lock_deg.to_radians();
+            let best = tire.peak_slip_angle_deg.to_radians() * 0.9;
+            // Whoever slides steers to where they go.
+            let mut turned = input.steer * (bend + best).min(lock) + slides;
+            if ahead > 0.0 {
+                // And never far from where the front goes, also when the car slides.
+                let front = chassis.wheelbase_m * (1.0 - chassis.front_weight_fraction);
+                let goes = (right - own.angvel().y * front).atan2(ahead);
+                turned = turned.clamp(goes - best, goes + best);
+            }
+            input.steer = (turned / lock).clamp(-1.0, 1.0);
+        }
+        input
+    }
+
     /// Before the physics moves: what the tyres, springs and the air do to the body.
     pub fn before(
         &mut self,
@@ -196,8 +309,9 @@ impl Car {
             }
             _ => None,
         };
+        self.stands_on(tree, id, physics, body);
         let [throttle, brake, steer, handbrake, clutch] = asked.map(|v| v as f32);
-        let input = RawInput {
+        let mut input = RawInput {
             steer,
             throttle,
             brake,
@@ -206,6 +320,9 @@ impl Car {
             shift_up: changes.0,
             shift_down: changes.1,
         };
+        if matches!(tree.get(id, "car.helps"), Some(Value::Flag(true))) {
+            input = self.helped(input, &physics.bodies[body]);
+        }
         (self.vehicle).pre_step(&mut api(physics, body), input, STEP, PARTS);
     }
 
