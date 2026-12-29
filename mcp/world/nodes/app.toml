@@ -1,0 +1,23 @@
+# The land follows from its seed. The cells say what was built on it.
+[cells]
+size = 0.25
+
+[terrain]
+seed = 6
+at = [2055187, 2300312]
+clearings = [[0, 0, 40]]
+temperature = -0.22
+trees = 0.6
+bushes = 0.3
+
+[child.sun]
+node.turn = [-42, 35, 0]
+light.form = "sun"
+
+[child.sky]
+sky.form = "air"
+
+[child.eye]
+node.place = [0, 14, 34]
+node.turn = [-14, 0, 0]
+camera.far = 100000
