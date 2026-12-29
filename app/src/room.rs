@@ -219,7 +219,7 @@ impl Relay {
 
     /// For as long as one connection lasts. An error is that it broke.
     fn talk(&mut self, address: &str, lost: &mut Option<Instant>) -> Result<&'static str, Error> {
-        let (mut socket, under) = connect(address, &self.at, LARGEST)?;
+        let (mut socket, under) = connect(address, &self.at, None, LARGEST)?;
         under.set_read_timeout(Some(TURN))?;
         let begun = Instant::now();
         *lost = None;

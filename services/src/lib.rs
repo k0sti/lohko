@@ -8,6 +8,7 @@ mod crew;
 mod mind;
 mod room;
 mod settings;
+mod sign;
 mod soniox;
 mod voice;
 
@@ -25,6 +26,7 @@ use tokio::runtime::Runtime;
 pub use builder::{Building, build};
 pub use crew::Crew;
 pub use settings::Settings;
+pub use sign::{Began, Server};
 
 /// After this the engine has given up too.
 const PATIENCE: Duration = Duration::from_secs(29);

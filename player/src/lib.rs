@@ -19,6 +19,7 @@ mod native {
         error::Error,
         ffi::CString,
         fs,
+        io::{IsTerminal, Write},
         net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
         num::NonZeroU32,
         path::{Path, PathBuf},
@@ -45,7 +46,7 @@ mod native {
     };
     use lohko_pads::gamepads::Gamepads;
     use lohko_render::draw::Renderer;
-    use lohko_services::{Crew, Services, Settings};
+    use lohko_services::{Crew, Server, Services, Settings};
     use lohko_sound::Mixer;
     use winit::{
         application::ApplicationHandler,
@@ -65,13 +66,16 @@ mod native {
     const HELP: &str = "\
 lohko-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
             [--docs FOLDER] [--rooms SERVER]
-lohko-player --join INVITATION [--name NAME]
+lohko-player --join INVITATION|SERVER [--sign-in] [--name NAME] [--card TEXT]
             [--allow NAME] [--services FILE]
             [--fullscreen] [--mute] [--people COUNT] [--screenshot FILE [--after SECONDS]]
 
 Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
 and whenever the app asks. An invitation is what a host says, or the link of a room on a server.
+A server alone, as https://play.example.org, is for the world that is always open there, and with
+--sign-in you are yourself there: you sign in once in your browser, which lasts for hours. --card
+is what the app should know of you, such as the number of your look.
 --host https://play.example.org opens it through a server instead: you sign in there in your
 browser, the app stays on this machine, and friends come in from anywhere by a link. When an app
 lets others in by itself, it goes through the server of --rooms or the `server` in its app.toml, and
@@ -108,6 +112,8 @@ or field on the screen, and Escape back from there.";
         /// Is it opened to others at the start, through that server?
         opens: bool,
         name: String,
+        card: String,
+        signs: bool,
         screenshot: Option<PathBuf>,
         after: f64,
         docs: Option<PathBuf>,
@@ -136,6 +142,8 @@ or field on the screen, and Escape back from there.";
                 "--join" => all.join = Some(value()?),
                 "--rooms" => all.rooms = Some(value()?),
                 "--name" => all.name = value()?,
+                "--card" => all.card = value()?,
+                "--sign-in" => all.signs = true,
                 "--screenshot" => all.screenshot = Some(value()?.into()),
                 "--docs" => all.docs = Some(value()?.into()),
                 "--services" => all.services = Some(value()?.into()),
@@ -156,6 +164,12 @@ or field on the screen, and Escape back from there.";
         }
         if (all.folder == Path::new("")) != all.join.is_some() {
             return Err(help.into());
+        }
+        if all.signs && all.join.is_none() {
+            return Err("--sign-in is for --join".into());
+        }
+        if all.card.len() > 256 {
+            return Err("--card has at most 256 bytes".into());
         }
         Ok(all)
     }
@@ -203,11 +217,29 @@ or field on the screen, and Escape back from there.";
         let services = Services::new(Settings::load(options.services.as_deref())?)?;
         let crew;
         let mut session = if let Some(link) = &options.join {
-            let (address, code) = read_link(link)?;
-            way = Way::Line(Line::to(&address)?);
-            invitation = Some(link.clone());
+            let server = link.starts_with("https://").then(|| {
+                let end = link[8..].find('/').map_or(link.len(), |at| at + 8);
+                &link[..end]
+            });
+            let server = server.map(|at| services.server(at)).transpose()?;
+            let link = match &server {
+                Some(server) if !link.contains('#') => server.world()?,
+                _ => link.clone(),
+            };
+            let (address, code) = read_link(&link)?;
+            let signed = match &server {
+                Some(server) if options.signs => Some(sign_in(server, &address)?),
+                None if options.signs => return Err("only a server https://… signs you in".into()),
+                _ => None,
+            };
+            way = Way::Line(Line::signed(&address, signed.as_deref())?);
+            invitation = Some(link);
             crew = Crew::for_guest(services, &options.allow);
-            Session::guest(Guest::new(&code, &options.name, &secret()))
+            let mut session = Session::guest(Guest::new(&code, &options.name, &secret()));
+            if !options.card.is_empty() {
+                session.introduce(&options.name, &options.card);
+            }
+            session
         } else {
             let files = open_files(&options.folder).map_err(lines)?;
             let save = options.save.as_deref().filter(|f| f.exists());
@@ -296,6 +328,58 @@ or field on the screen, and Escape back from there.";
             std::thread::sleep(Duration::from_millis(200));
         }
         shell.error.map_or(Ok(()), Err)
+    }
+
+    /// The login of the person at a server: the one from before, or a new one by their browser.
+    fn sign_in(server: &Server, address: &str) -> Result<String, Box<dyn Error>> {
+        let place = address.split('/').nth(2).unwrap_or_default();
+        let named = place.replace(|c: char| !c.is_ascii_alphanumeric() && c != '.', "-");
+        let file = data().map(|folder| folder.join("logins").join(named));
+        let before = file.as_ref().and_then(|f| fs::read_to_string(f).ok());
+        if let Some(session) = before
+            && let Some(name) = server.whose(&session)?
+        {
+            println!("You are signed in as {name}.");
+            return Ok(session);
+        }
+        if !std::io::stdin().is_terminal() {
+            return Err("start it once in a terminal, to sign in".into());
+        }
+        let began = server.begin()?;
+        println!("Sign in with Kota in your browser:\n{}", began.page);
+        // Without a browser here, they can open the page themselves.
+        let _ = show(&began.page);
+        let (session, name) = server.finish(&began, |words| {
+            print!("{words}");
+            let mut line = String::new();
+            let read = std::io::stdout().flush();
+            let read = read.and_then(|()| std::io::stdin().read_line(&mut line));
+            match read.map_err(|e| e.to_string())? {
+                0 => Err("nobody signed in".into()),
+                _ => Ok(line),
+            }
+        })?;
+        println!("You are signed in as {name}.");
+        if let Some(file) = file
+            && let Err(why) = hide(&file, &session)
+        {
+            eprintln!("The login is not kept: {why}");
+        }
+        Ok(session)
+    }
+
+    /// Writes what only the person may read.
+    fn hide(file: &Path, text: &str) -> std::io::Result<()> {
+        fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))?;
+        let new = file.with_extension("new");
+        // One that was left there may be open to others.
+        let _ = fs::remove_file(&new);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&new)?.write_all(text.as_bytes())?;
+        fs::rename(new, file)
     }
 
     /// Of this machine, as others near it reach it. Nothing is sent to find out.
