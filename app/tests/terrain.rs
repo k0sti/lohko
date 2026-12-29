@@ -113,6 +113,25 @@ me.set 'again', me.dig {ball: 2, at: (0, y, 0)}";
 }
 
 #[test]
+fn land_can_be_as_it_was_again() {
+    // A hole and a heap, and then neither: the same material at each place as before.
+    let look =
+        "all = []\nfor y in -8..8\n  all.push '{me.cell (0.25, height(0, 0) + y / 2, 0.25)}'\n";
+    let app = done(&format!(
+        "{look}me.set 'before', all\n\
+         at = (0, height(0, 0), 0)\n\
+         me.dig {{ball: 1.5, at}}\n\
+         me.fill {{ball: 1, at: (0, at[1] + 2, 0)}}, 'sand'\n\
+         {look}me.set 'changed', all\n\
+         me.restore {{ball: 5, at}}\n\
+         {look}me.set 'after', all"
+    ));
+    let before = texts(&app, "before");
+    assert_ne!(before, texts(&app, "changed"));
+    assert_eq!(before, texts(&app, "after"));
+}
+
+#[test]
 fn a_ball_falls_into_a_hole_and_the_ground_holds_it() {
     let lines = "y = height 0, 0
 me.set 'y', y
