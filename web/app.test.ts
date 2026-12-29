@@ -296,8 +296,7 @@ try {
     check(await page.locator("#running").isVisible(), `${name} is drawn after another app`);
   }
 
-  // The garden. Its rules change what is seen.
-  await page.setInputFiles("#folder", join(apps, "garden"));
+  // The garden, which was opened last. Its rules change what is seen.
   await page.getByText("256 grass").waitFor({ timeout: 60000 });
   const green = await wait("Pour sand");
   await page.getByText("8 sand").waitFor({ timeout: 60000 });

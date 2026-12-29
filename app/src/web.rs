@@ -167,6 +167,16 @@ impl WebApp {
         }
     }
 
+    /// The files of the host, once after they have come. See `Guest::take_files`.
+    pub fn files_to_keep(&mut self) -> Option<Vec<u8>> {
+        self.0.as_guest()?.take_files()
+    }
+
+    /// Files that were kept, before there is a connection. See `Guest::remember`.
+    pub fn remember(&mut self, files: &[u8]) -> bool {
+        self.0.as_guest().is_some_and(|g| g.remember(files))
+    }
+
     /// What the host says. An error is why it doesn't let us in.
     pub fn hear(&mut self, bytes: &[u8]) -> Result<(), JsError> {
         let guest = self.0.as_guest();

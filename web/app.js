@@ -510,8 +510,33 @@ export function join(link, name) {
   app.introduce(name.trim().slice(0, 30), me.card);
   keys = app.sit("keys", "Keyboard");
   mouse = app.sit("mouse", "Mouse");
-  line = { address, code, name: name.trim().slice(0, 30) };
-  call();
+  const own = line = { address, code, name: name.trim().slice(0, 30) }, session = app;
+  $("line").textContent = "Looking for the host…";
+  kept(address).then((files) => {
+    if (line !== own || app !== session) return;
+    if (files) try { app.remember(files); } catch (error) { if (error instanceof WebAssembly.RuntimeError) return leave(), crashed(error); }
+    call();
+  });
+}
+// The files of a world stay in the browser, so that whoever comes back only waits for what has
+// changed. The host says whether they are the right ones. Not every page may keep something.
+const KEPT = "lohko-worlds", MANY = 4;
+const kept_at = (address) => new URL(`./kept-world?of=${encodeURIComponent(address)}`, location.href).href;
+async function kept(address) {
+  try {
+    const found = await (await caches.open(KEPT)).match(kept_at(address));
+    return found && new Uint8Array(await found.arrayBuffer());
+  } catch { /* It comes from the host then. */ }
+}
+async function keep(address, files) {
+  try {
+    const all = await caches.open(KEPT), at = kept_at(address);
+    // What was kept last is last.
+    await all.delete(at);
+    const old = await all.keys();
+    for (const one of old.slice(0, Math.max(0, old.length - MANY + 1))) await all.delete(one);
+    await all.put(at, new Response(files));
+  } catch { /* There may be no room. */ }
 }
 function call() {
   const own = line, session = app;
@@ -558,6 +583,8 @@ function call() {
     }
     if (!app.ready()) coming();
     if (!was && app.ready()) {
+      const files = app.files_to_keep();
+      if (files) keep(own.address, files);
       $("line").textContent = visit ? "" : "You are in the world of someone else.";
       if (!own.opened) { own.opened = true; if (beside(own)) words.enter(() => beside(own), own.code, own.name); await opened(); }
       else {
