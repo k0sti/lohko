@@ -195,6 +195,8 @@ pub(crate) struct Models {
     cubes: RefCell<BTreeMap<(Detail, Finest), Rc<Made>>>,
     log: Rc<RefCell<Vec<String>>>,
     package: Option<Rc<Package>>,
+    /// Each is made when something asks for it, as a host has made and checked them all.
+    pub waiting: bool,
 }
 
 impl Models {
@@ -220,6 +222,7 @@ impl Models {
             cubes: RefCell::default(),
             log,
             package: Some(package.clone()),
+            waiting: false,
             vm: RefCell::new(vm),
         };
         let vm = models.vm.get_mut();
@@ -271,8 +274,17 @@ impl Models {
         self.log.take()
     }
 
+    /// One that is there, or that was only waiting for someone to ask.
     pub fn known(&self, look: &Look) -> Option<Rc<Made>> {
+        if self.waiting {
+            return self.get(look).ok();
+        }
         self.made.borrow().get(look).cloned()
+    }
+
+    /// Would it take a while to get this one?
+    pub fn waits(&self, look: &Look) -> bool {
+        self.waiting && !self.made.borrow().contains_key(look)
     }
 
     /// A full block of a material with a piece for each side, as fine as is asked.
@@ -326,8 +338,8 @@ impl Models {
 
     /// Makes a model, unless it is there. An error has the file and the line.
     pub fn get(&self, look: &Look) -> Result<Rc<Made>, Fault> {
-        if let Some(made) = self.known(look) {
-            return Ok(made);
+        if let Some(made) = self.made.borrow().get(look) {
+            return Ok(made.clone());
         }
         let number = self.made.borrow().len();
         if number >= MOST {

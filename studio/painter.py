@@ -10,14 +10,17 @@ KEEP = ("Keep everything else exactly as it is: the same camera, land, light and
         "What is new is made of small cubic voxels with flat colours, in the same style as the rest of the picture.")
 WHERE = " It is exactly where the pink area is, and as large as it. Nothing pink is left."
 BACKS = {"magenta": (255, 0, 255), "bright green": (0, 255, 0), "bright blue": (0, 0, 255)}
-# A thing alone is painted as the real thing. Whoever makes cells of it cuts it by itself, and bricks in the
-# picture would be taken for its shape.
 # Of a thing alone, how much of the height or the width it fills.
 FILL = 0.8
-FROM = "Remove everything around it: no hills, no grass, no sky. Keep its form, parts, proportions and colours, but show it as the real thing that this simple model stands for. "
-ALONE = ("Photo of {words}, the real thing. {source}It stands upright on flat ground, complete, with nothing under it and nothing hanging below. "
+# For games a thing alone is made of voxels. To teach from it is painted as the real thing (`real`), since bricks
+# in the picture would be taken for its shape.
+FROM = {False: "Remove everything around it: no hills, no grass, no sky. Keep the thing itself the same. ",
+        True: "Remove everything around it: no hills, no grass, no sky. Keep its form, parts, proportions and colours, but show it as the real thing that this simple model stands for. "}
+STYLE = {False: ("Product photo of a voxel model: {words}. ", "It is made of small cubic voxels with flat colours, whole and centred"),
+         True: ("Photo of {words}, the real thing. ", "Its surfaces are what they are in the world, such as smooth planks, cloth, metal, plaster or stone. It is whole and centred")}
+ALONE = ("{first}{source}It stands upright on flat ground, complete, with nothing under it and nothing hanging below. "
          "Replace the whole background and the ground with one flat, solid {back} colour that fills the picture from edge to edge, without a shadow. "
-         "Its surfaces are what they are in the world, such as smooth planks, cloth, metal, plaster or stone. It is whole and centred, and fills most of the picture with a little empty {back} on all sides. "
+         "{style}, and fills most of the picture with a little empty {back} on all sides. "
          "It is turned so that its front corner is seen, from a little above, with a long lens.")
 _all = None
 _lock = threading.Lock()
@@ -123,7 +126,7 @@ def backdrop(thing):
     return min(BACKS, key=lambda name: like(BACKS[name]))
 
 
-def alone(words, thing, seed, back=None):
+def alone(words, thing, seed, back=None, real=False):
     """One thing by itself, whole and evenly lit, after a picture of it or from words alone. Gives the picture, the same with a clear background,
     the whole prompt, the background and the seconds."""
     import torch
@@ -132,7 +135,8 @@ def alone(words, thing, seed, back=None):
         pipeline = _pipeline()
         begun = time.time()
         name = back or (backdrop(thing) if thing else "bright blue")
-        prompt = ALONE.format(words=words.strip().rstrip("."), back=name, source=FROM if thing else "")
+        first, style = STYLE[real]
+        prompt = ALONE.format(first=first.format(words=words.strip().rstrip(".")), style=style, back=name, source=FROM[real] if thing else "")
         source = {}
         if thing:
             small = thing.convert("RGB")

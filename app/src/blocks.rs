@@ -915,6 +915,10 @@ impl Blocks {
         let mut seen = BTreeSet::new();
         for shown in &mut self.shown {
             let Some(look) = &shown.model else { continue };
+            // Only how long a clip is must be known at once.
+            if models.waiting && shown.clip.is_none() {
+                continue;
+            }
             let id = &self.all[shown.block].id;
             let row = package.blocks.iter().find(|r| r.name == *id);
             let row = row.expect("the block is from there");

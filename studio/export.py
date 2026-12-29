@@ -51,6 +51,17 @@ def rows_of(runs):
     return rows
 
 
+def read(path):
+    """The rows of a cells.csv.gz."""
+    with gzip.open(path, "rt") as file:
+        if file.readline().strip() != "x,y,z,material":
+            raise ValueError(f"{path.name}: x,y,z,material was expected in the first line")
+        rows = np.loadtxt(file, delimiter=",", dtype=np.int64, ndmin=2)
+    if not len(rows) or rows.shape[1] != 4 or abs(rows).max() > 1 << 20:
+        raise ValueError(f"{path.name}: rows of four whole numbers were expected")
+    return rows
+
+
 def enclosed(rows):
     """How many empty cells nothing from outside can reach."""
     low = rows[:, :3].min(0) - 1

@@ -510,6 +510,33 @@ impl Grid {
         }
     }
 
+    /// In few bytes: what comes next, and how often as two bytes.
+    pub fn packed(&self) -> Vec<u8> {
+        let same = self.voxels.chunk_by(|a, b| a == b);
+        let runs = same.flat_map(|run| run.chunks(u16::MAX as usize));
+        let bytes = runs.flat_map(|run| {
+            let [low, high] = (run.len() as u16).to_le_bytes();
+            [run[0], low, high]
+        });
+        bytes.collect()
+    }
+
+    /// None if these aren't the bytes of a grid that deep.
+    pub fn unpacked(depth: u8, packed: &[u8]) -> Option<Self> {
+        let (runs, []) = packed.as_chunks::<3>() else {
+            return None;
+        };
+        let count = |run: &[u8; 3]| usize::from(u16::from_le_bytes([run[1], run[2]]));
+        if runs.iter().map(count).sum::<usize>() != 1 << (3 * depth) {
+            return None;
+        }
+        let voxels = runs
+            .iter()
+            .flat_map(|r| std::iter::repeat_n(r[0], count(r)));
+        let voxels = voxels.collect();
+        Some(Self { depth, voxels })
+    }
+
     pub fn side(&self) -> usize {
         1 << self.depth
     }

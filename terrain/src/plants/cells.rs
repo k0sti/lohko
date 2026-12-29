@@ -2,7 +2,7 @@
 //! full its cells are, at each size of cell, and [`Wood`] is what the forms that reach
 //! into a chunk put there. All of it depends only on the seed and the place.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use lohko_render::chunk::MARGIN;
 
@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     city::{self, City},
-    grow::{Grid, LEAF, OTHER, PALETTE},
+    grow::{Grid, LEAF, OTHER, PALETTE, recipe::Recipe},
     landscape::{Clearing, Terrain},
     materials::{BOULDER, LEAVES, WOOD},
     params::{Biome, Param, Trait},
@@ -404,6 +404,78 @@ impl Tree {
     }
 }
 
+/// By habit and variant, with what they are grown from.
+type Grown = HashMap<(usize, usize), (Recipe, Vec<u8>)>;
+
+thread_local! {
+    /// The voxels of forms that have been grown, packed, for all lands: they only depend on
+    /// what they are grown from, and take long.
+    static GROWN: RefCell<Grown> = RefCell::default();
+}
+
+/// Species whose forms take long, those that stand in most lands first.
+const SLOW: [Species; 8] = [
+    Species::Oak,
+    Species::Birch,
+    Species::Spruce,
+    Species::Shrub,
+    Species::Acacia,
+    Species::SnowySpruce,
+    Species::Jungle,
+    Species::Pine,
+];
+
+/// How many forms are worth growing ahead of time, by number: see [`grow_ahead`].
+pub const AHEAD: usize = SLOW.len() * VARIANTS;
+
+/// The habit, variant and recipe with a number.
+fn ahead(number: usize) -> Option<(usize, usize, Recipe)> {
+    let species = SLOW.get(number / VARIANTS)?;
+    let habit = HABITS.iter().position(|h| h.species == *species)?;
+    let variant = number % VARIANTS;
+    Some((habit, variant, Forms::default().individual(habit, variant)))
+}
+
+/// The voxels of one of the usual forms, for [`grown_ahead`] of another thread.
+pub fn grow_ahead(number: usize) -> Option<Vec<u8>> {
+    let (_, _, recipe) = ahead(number)?;
+    Some(recipe.grow().grid(DEPTH).packed())
+}
+
+/// Takes what [`grow_ahead`] made, so that lands have it at once. False if it isn't a form.
+pub fn grown_ahead(number: usize, packed: Vec<u8>) -> bool {
+    let Some((habit, variant, recipe)) = ahead(number) else {
+        return false;
+    };
+    if Grid::unpacked(DEPTH, &packed).is_none() {
+        return false;
+    }
+    GROWN.with_borrow_mut(|grown| grown.insert((habit, variant), (recipe, packed)));
+    true
+}
+
+/// Is one there already?
+pub fn is_grown(number: usize) -> bool {
+    ahead(number).is_some_and(|(habit, variant, recipe)| kept(habit, variant, recipe).is_some())
+}
+
+fn kept(habit: usize, variant: usize, recipe: Recipe) -> Option<Grid> {
+    GROWN.with_borrow(|grown| {
+        let (from, packed) = grown.get(&(habit, variant))?;
+        (*from == recipe).then(|| Grid::unpacked(DEPTH, packed))?
+    })
+}
+
+fn voxels(forms: &Forms, habit: usize, variant: usize) -> Grid {
+    let recipe = forms.individual(habit, variant);
+    kept(habit, variant, recipe).unwrap_or_else(|| {
+        let grid = recipe.grow().grid(DEPTH);
+        let packed = (recipe, grid.packed());
+        GROWN.with_borrow_mut(|grown| grown.insert((habit, variant), packed));
+        grid
+    })
+}
+
 type Grove = Vec<Rc<Tree>>;
 
 /// All trees, worked out where they are needed.
@@ -435,10 +507,7 @@ impl Forest {
         let body = self.bodies.entry((species, variant)).or_insert_with(|| {
             let habit = HABITS.iter().position(|h| h.species == species);
             Rc::new(match habit {
-                Some(habit) => {
-                    let grid = forms.individual(habit, variant).grow().grid(DEPTH);
-                    Body::grown(&grid, habit)
-                }
+                Some(habit) => Body::grown(&voxels(forms, habit, variant), habit),
                 None => Body::boulder(variant),
             })
         });
@@ -793,4 +862,34 @@ pub fn top(trees: &[Rc<Tree>]) -> i32 {
         .iter()
         .map(|t| (t.bounds()[1][1] * METRE as f64) as i32 + 1);
     tops.max().unwrap_or(SEA)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forms_grown_ahead_are_those_that_are_grown_when_needed() {
+        // A birch, which a land would grow itself.
+        let number = VARIANTS + 1;
+        let (habit, variant, recipe) = ahead(number).unwrap();
+        assert!(!is_grown(number));
+        let packed = grow_ahead(number).unwrap();
+        assert!(packed.len() < 60_000, "{}", packed.len());
+        assert!(!grown_ahead(number, packed[..packed.len() - 1].to_vec()));
+        assert!(!grown_ahead(AHEAD, packed.clone()));
+        assert!(!is_grown(number));
+        assert!(grown_ahead(number, packed));
+        assert!(is_grown(number));
+        let own = recipe.grow().grid(DEPTH);
+        assert!(kept(habit, variant, recipe).unwrap() == own);
+        // Another form of the same species isn't taken for it.
+        assert!(kept(habit, variant, Forms::default().individual(habit, 0)).is_none());
+    }
+
+    #[test]
+    fn all_numbers_are_forms() {
+        assert!((0..AHEAD).all(|n| ahead(n).is_some()));
+        assert!(ahead(AHEAD).is_none());
+    }
 }

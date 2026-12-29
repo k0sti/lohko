@@ -24,11 +24,11 @@ def known(thing, at, home):
 def painted(thing, at):
     import painter
     seed = thing.get("seed", random.randrange(2**31))
-    out, clear, prompt, back, _ = painter.alone(thing["words"], None, seed, thing.get("back"))
+    out, clear, prompt, back, _ = painter.alone(thing["words"], None, seed, thing.get("back"), thing.get("real", False))
     out.save(at / "picture.png")
     clear.save(at / "cutout.png")
     return {"source": "painted from words", "maker": painter.MAKER, "metres": {"high": thing["high"], "from": "a guess of who wrote the list"},
-            "picture": {"prompt": prompt, "seed": seed, "steps": painter.STEPS, "background": back}}
+            "picture": {"prompt": prompt, "seed": seed, "steps": painter.STEPS, "background": back, "real": thing.get("real", False)}}
 
 
 def make(list, to):
