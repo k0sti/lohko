@@ -16,7 +16,6 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 from scipy.cluster.vq import kmeans2
-from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 ACROSS = 200     # most cells along a side
@@ -107,36 +106,12 @@ def few_colours(colours, weight, most):
     while len(centre) > 2:
         d = np.linalg.norm(centre[:, None] - centre[None], axis=2) + np.eye(len(centre)) * 9
         i, j = np.unravel_index(d.argmin(), d.shape)
-        if d[i, j] > .045 and len(centre) <= most:
+        if d[i, j] > .035 and len(centre) <= most:
             break
         many = np.bincount(np.linalg.norm(pick[:, None] - centre[None], axis=2).argmin(1), minlength=len(centre)) + 1
         centre[i] = (centre[i] * many[i] + centre[j] * many[j]) / (many[i] + many[j])
         centre = np.delete(centre, j, 0)
     return np.linalg.norm(x[:, None] - centre[None], axis=2).argmin(1)
-
-
-def same_in_light(kind, painted, own):
-    """Shades of the picture that are one material in more and in less light become one: Pixal3D gives the colours that
-    things have without light, though not where they end."""
-    kind = kind.copy()
-    while True:
-        kinds, many = np.unique(kind, return_counts=True)
-        if len(kinds) < 2:
-            return kind
-        a, b = (np.array([np.median(lab(c[kind == k] / 255.), axis=0) for k in kinds]) for c in (painted, own))
-        away = np.linalg.norm(b[:, None] - b[None], axis=2)
-        # Of other hues in the picture they are two after all, and also grey beside a colour, unless the grey is darker:
-        # a colour in deep shade is nearly black.
-        strong = np.linalg.norm(a[:, 1:], axis=1)
-        turn = (a[:, None, 1:] * a[None, :, 1:]).sum(2) / np.maximum(strong[:, None] * strong, 1e-9)
-        coloured = strong > .025
-        grey = ~coloured[:, None] & coloured & (a[:, None, 0] > a[None, :, 0] - .12)
-        away[(coloured[:, None] & coloured & (turn < .9)) | grey | grey.T | np.eye(len(kinds), dtype=bool)] = 9
-        i, j = np.unravel_index(away.argmin(), away.shape)
-        if away[i, j] > .05:
-            return kind
-        i, j = (i, j) if many[i] >= many[j] else (j, i)
-        kind[kind == kinds[j]] = kinds[i]
 
 
 def in_picture(points, seen, far):
@@ -157,36 +132,17 @@ def in_picture(points, seen, far):
     return shown, a[v[shown], u[shown]]
 
 
-def in_good_light(colours):
-    """The colour of a material where it is well lit, but not where it shines."""
-    light = lab(colours / 255.)[:, 0]
-    low, high = np.percentile(light, [55, 90])
-    return np.median(colours[(light >= low) & (light <= high)], axis=0)
-
-
 def as_painted(shade, colours):
-    """What a material looks like in light. Pixal3D's own colours are darker and stronger than the picture's."""
+    """What a material looks like where it is well lit, but not where it shines. Pixal3D's own colours are darker and
+    stronger than the picture's."""
     if len(colours) < 200:
         return shade
     light = lab(colours / 255.)[:, 0]
-    low, high = np.percentile(light, [60, 90])
-    new = np.median(colours[(light >= low) & (light <= high)], 0)
+    low, high = np.percentile(light, [55, 90])
+    new = np.median(colours[(light >= low) & (light <= high)], axis=0)
     # Where the two are quite different things, such as a thing before another, its own stays.
     a, b = lab(np.stack([shade, new]) / 255.)
-    return new if np.linalg.norm(a[1:] - b[1:]) < .1 and abs(a[0] - b[0]) < .25 else shade
-
-
-def like_shown(own, painted, shown):
-    """What cells that the picture doesn't show look like: as those it shows for which Pixal3D has the same colour."""
-    if shown.sum() < 50:
-        return own
-    a = lab(own / 255.)
-    some = np.random.default_rng(3).choice(np.flatnonzero(shown), min(int(shown.sum()), 20000), replace=False)
-    _, near = cKDTree(a[some]).query(a[~shown], k=25)
-    new = painted.copy()
-    # Always one of the picture's: what Pixal3D makes up behind can have any colour, such as teal on a green bush.
-    new[~shown] = np.median(painted[some][near], axis=1)
-    return new
+    return new if np.linalg.norm(a[1:] - b[1:]) < .2 and abs(a[0] - b[0]) < .3 else shade
 
 
 def smooth(material, surface, rounds=3):
@@ -204,15 +160,27 @@ def smooth(material, surface, rounds=3):
 
 def inside(shell, gap=2):
     """The shell and all in it. Shapes have small holes, and through one the outside gets everywhere."""
-    away = ndimage.distance_transform_edt(~shell)
-    part, _ = ndimage.label(away > gap)
-    air = ndimage.distance_transform_edt(part != part[0, 0, 0]) <= gap
+    # All within `gap`: a distance to everywhere would take minutes and gigabytes.
+    ball = np.sum((np.indices((2 * gap + 1,) * 3) - gap) ** 2, 0) <= gap ** 2
+    part, _ = ndimage.label(~ndimage.binary_dilation(shell, ball))
+    air = ndimage.binary_dilation(part == part[0, 0, 0], ball)
+    del part
     # Through larger holes: a place is inside if rays from it cross the shell an odd number of times, in at least 5 of 6 ways.
     odd = np.zeros(shell.shape, np.int8)
     for axis in range(3):
         s, o = np.moveaxis(shell, axis, 0), np.moveaxis(odd, axis, 0)
-        before = np.cumsum(s & ~np.concatenate([np.zeros_like(s[:1]), s[:-1]]), 0, dtype=np.int32)
-        o += (before % 2 + (before[-1:] - before) % 2).astype(np.int8)
+        # A slice at a time, and only whether the number is odd, or this needs gigabytes.
+        before, last = np.zeros(s.shape[1:], bool), np.zeros(s.shape[1:], bool)
+        whole = np.zeros(s.shape[1:], bool)
+        for k in range(len(s)):
+            whole ^= s[k] & ~last
+            last = s[k]
+        last = np.zeros(s.shape[1:], bool)
+        for k in range(len(s)):
+            before ^= s[k] & ~last
+            last = s[k]
+            o[k] += before
+            o[k] += before ^ whole
     return ~air | shell | (ndimage.uniform_filter((odd >= 5).astype(np.float32), 3) > .5)
 
 
@@ -326,37 +294,52 @@ def make(shape, high, around, above, longest=ACROSS, keep=KEEP, bent=None, seen=
     full &= np.isin(part, 1 + np.flatnonzero(count >= max(8, .04 * count.max())))
     full = flat_below(no_lump(full))
     surface = full & ~ndimage.binary_erosion(full)
-    # Colour: the mean of the points in a cell, or of the nearest cell that has points.
+    # Colour: the mean of the points nearest to a cell of the surface, or of the nearest cell that has points. What stands
+    # out by less than half a cell, as the hoop of a barrel, fills no cell but gives its colour to the one below.
     at = np.ravel_multi_index(tuple((fine // PARTS).T), size)
-    n = np.bincount(at, minlength=full.size)
-    mean = np.stack([np.bincount(at, colour[:, i], full.size) for i in range(3)], 1) / np.maximum(n, 1)[:, None]
+    outside = ~full.ravel()[at]
+    away, to = ndimage.distance_transform_edt(~surface, return_indices=True)
+    # Not what is within: behind a door is the wall.
+    near_one = outside & (away.ravel()[at] < 1.8)
+    at = np.where(near_one, np.ravel_multi_index(tuple(to), size).ravel()[at], at)
+    # What is outside covers what is in the cell.
+    weight = np.where(outside, 4., 1.)
+    n = np.bincount(at, weight, full.size)
+    mean = np.stack([np.bincount(at, colour[:, i] * weight, full.size) for i in range(3)], 1) / np.maximum(n, 1)[:, None]
     near = ndimage.distance_transform_edt(n.reshape(size) == 0, return_distances=False, return_indices=True)
     mean = mean[np.ravel_multi_index(tuple(near), size).ravel()]
-    outer = surface.ravel()
-    own = mean[outer].copy()
-    if seen is not None:
-        # The picture says best what it shows: Pixal3D's own colours run over edges.
-        there, colours = in_picture((d["cells"] + .5) / float(d["size"]) - .5, seen, FAR)
-        place = np.full(len(ok), -1)
-        place[ok] = at
-        place = place[there]
-        colours, place = colours[place >= 0], place[place >= 0]
-        n = np.bincount(place, minlength=full.size)
-        painted = np.stack([np.bincount(place, colours[:, i], full.size) for i in range(3)], 1) / np.maximum(n, 1)[:, None]
-        mean[outer] = like_shown(mean[outer], painted[outer], n[outer] >= 3)
-    skin = mean[outer]
+    # Which cells are of one material follows from Pixal3D's colours: they have no light in them, and are there on all sides.
+    skin = mean[surface.ravel()]
     kind = np.full(size, -1)
     kind[surface] = few_colours(skin, np.ones(len(skin)), MATERIALS)
-    if seen is not None:
-        kind[surface] = same_in_light(kind[surface], skin, own)
     kind = smooth(kind, surface)
     near = ndimage.distance_transform_edt(~surface, return_distances=False, return_indices=True)
     kind = np.where(full, kind[tuple(near)], -1)
     used = np.unique(kind[full])
-    shades = np.array([in_good_light(mean.reshape(*size, 3)[surface & (kind == k)]) for k in used]).round().astype(int)
+    shades = np.array([np.median(mean.reshape(*size, 3)[surface & (kind == k)], axis=0) for k in used])
     if seen is not None:
-        there = kind.ravel()[place]
-        shades = np.array([as_painted(c, colours[there == k]) for k, c in zip(used, shades)]).round().astype(int)
+        # The picture says what each looks like.
+        there, colours = in_picture((d["cells"] + .5) / float(d["size"]) - .5, seen, FAR)
+        place = np.full(len(ok), -1)
+        place[ok] = at
+        cell = place[there]
+        there = np.where(cell >= 0, kind.ravel()[cell], -1)
+        shades = np.array([as_painted(c, colours[there == k]) for k, c in zip(used, shades)])
+        # A cell that the picture plainly shows to be of another of these is of that one.
+        n = np.bincount(cell[cell >= 0], minlength=full.size)
+        look = np.stack([np.bincount(cell[cell >= 0], colours[cell >= 0, i], full.size) for i in range(3)], 1)
+        look = np.flatnonzero((n >= 3) & surface.ravel()), look
+        way = [.3, 1.5, 1.5]
+        far = np.linalg.norm((lab(look[1][look[0]] / n[look[0], None] / 255.) * way)[:, None] - (lab(shades / 255.) * way)[None], axis=2)
+        now, best = np.searchsorted(used, kind.ravel()[look[0]]), far.argmin(1)
+        wrong = (far.min(1) < .09) & (far[np.arange(len(now)), now] > far.min(1) + .1)
+        kind.ravel()[look[0][wrong]] = used[best[wrong]]
+        kind = smooth(np.where(surface, kind, -1), surface)
+        kind = np.where(full, kind[tuple(ndimage.distance_transform_edt(~surface, return_distances=False, return_indices=True))], -1)
+        still = np.isin(used, kind[full])
+        used, shades = used[still], shades[still]
+
+    shades = shades.round().astype(int)
     cells = np.argwhere(full)
     m = np.searchsorted(used, kind[full])
     cells += base
@@ -433,7 +416,8 @@ if __name__ == "__main__":
     drawn = about.get("drawn", {})
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     import shapes
-    finest, bent = 1 / 32, None if FOV == .2 else 0.  # a photo has the perspective that Pixal3D is told of
+    # Small things would have too few cells to be known by.
+    finest, bent = 1 / 64 if high < .8 else 1 / 32, None if FOV == .2 else 0.  # a photo has the perspective that Pixal3D is told of
     while True:
         r = make(shape, high, drawn.get("around", 35), drawn.get("above", 20), bent=bent,
                  seen=Image.open(shape.with_suffix(".seen.png")), finest=finest)

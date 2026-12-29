@@ -58,6 +58,10 @@ pub struct Thing {
     pub made: Rc<Made>,
     /// Its number among the pieces of the model.
     pub piece: usize,
+    /// In which cells: 0 for its own, and then those of `Piece::far`.
+    pub(crate) form: usize,
+    /// The same of what throws its shadow, which is one for all eyes.
+    pub(crate) shade: usize,
     /// From the voxels of the piece to metres in the world.
     pub pose: DMat4,
     pub power: f32,
@@ -70,6 +74,26 @@ pub struct Thing {
     pub(crate) bend: Bend,
     /// If it bends: from the voxels of the model to metres in the world, for each bone.
     pub bones: Vec<DMat4>,
+}
+
+impl Thing {
+    /// Which mesh is drawn.
+    fn key(&self) -> (usize, usize, usize) {
+        (self.made.number, self.piece, self.form)
+    }
+
+    /// What throws its shadow.
+    fn casting(&self) -> (&Rc<Made>, usize, usize) {
+        match &self.casts {
+            Some(casts) => (casts, self.piece, 0),
+            None => (&self.made, self.piece, self.shade),
+        }
+    }
+
+    /// May it be another mesh for another eye?
+    fn differs(&self) -> bool {
+        self.detail.is_some() || !self.made.model.pieces[self.piece].far.is_empty()
+    }
 }
 
 fn matrix(frame: &Frame) -> DMat4 {
@@ -146,6 +170,8 @@ impl App {
                         of: id,
                         made: made.clone(),
                         piece: number,
+                        form: 0,
+                        shade: 0,
                         pose: at * out_of_voxels() * own.as_dmat4(),
                         power: *power,
                         own: of_one,
@@ -211,8 +237,8 @@ fn seen(
 /// Draws an app, seen by a camera that goes around all that is in it.
 pub struct Picture {
     renderer: Renderer,
-    /// Where the pieces are in `library`, by the numbers of the model and the piece.
-    places: Quickly<(usize, usize), usize>,
+    /// Where the pieces are in `library`, by the numbers of the model, the piece and its form.
+    places: Quickly<(usize, usize, usize), usize>,
     /// The same of those that bend, in the renderer.
     bodies: Quickly<(usize, usize), usize>,
     library: Library,
@@ -263,6 +289,8 @@ const DETAIL: f64 = 96.0;
 const SHARP: f64 = 720.0;
 /// `camera.fine` and `camera.voxels` of an eye that is no camera.
 pub(crate) const SHARPNESS: [f64; 2] = [6.0, 64.0];
+/// Things far away are drawn in cells of up to so many pixels.
+const CELL: f64 = 2.0;
 /// Eyes that are so many metres from each other can count places from the same one.
 const TOGETHER: f64 = 500.0;
 /// Milliseconds for each picture, to make details in.
@@ -305,6 +333,25 @@ impl Eye {
     fn within(&self, [x, y]: [f64; 2]) -> bool {
         let [left, top, wide, high] = self.part;
         (left..left + wide).contains(&x) && (top..top + high).contains(&y)
+    }
+
+    /// The widest cells of a thing that it can't tell from the thing's own, on a screen so many pixels
+    /// high.
+    fn form(&self, thing: &Thing, high: i32) -> usize {
+        let piece = &thing.made.model.pieces[thing.piece];
+        if piece.far.is_empty() {
+            return 0;
+        }
+        // How wide a pixel is a metre away.
+        let high = (f64::from(high) * self.part[3]).max(1.0);
+        let pixel = 2.0 * 30f64.to_radians().tan() / (self.zoom * high);
+        let axes = [thing.pose.x_axis, thing.pose.y_axis, thing.pose.z_axis];
+        let scale = axes.map(|a| a.truncate().length());
+        let scale = scale.into_iter().fold(0.0, f64::max);
+        let middle = thing.pose.w_axis.truncate();
+        let away = middle.distance(self.at()) - f64::from(piece.reach) * scale;
+        let fits = |far: &&lohko_models::Far| f64::from(far.wide) * scale <= CELL * pixel * away;
+        piece.far.iter().take_while(fits).count()
     }
 
     /// Which way it looks, and how far from there its farthest corner is, in radians.
@@ -591,7 +638,13 @@ impl Picture {
         let mut late = more;
         // Only what may be finer differs from eye to eye.
         let sides = 0..things.len();
-        let sides: Vec<usize> = sides.filter(|i| things[*i].detail.is_some()).collect();
+        let sides: Vec<usize> = sides.filter(|i| things[*i].differs()).collect();
+        // The finest that any eye sees.
+        for i in &sides {
+            let thing = &mut things[*i];
+            let forms = self.eyes.iter().map(|eye| eye.form(thing, size.1));
+            thing.shade = forms.min().unwrap_or(0);
+        }
         let mut around: Option<DVec3> = None;
         let mut loose: Vec<Loose> = Vec::new();
         let own: Vec<(Id, i64)> = {
@@ -609,6 +662,9 @@ impl Picture {
         let first: usize = rest.iter().map(Rest::count).sum();
         for at in 0..self.eyes.len() {
             late |= self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start);
+            for i in &sides {
+                things[*i].form = self.eyes[at].form(&things[*i], size.1);
+            }
             self.learn(&things);
             let eye = &self.eyes[at];
             // Places are given from near the eye, as they are too coarse from far away.
@@ -622,7 +678,7 @@ impl Picture {
             if same.is_some() {
                 for i in &sides {
                     let thing = &things[*i];
-                    loose[first + *i].model = self.places[&(thing.made.number, thing.piece)];
+                    loose[first + *i].model = self.places[&thing.key()];
                 }
             } else {
                 loose.clear();
@@ -1044,10 +1100,9 @@ impl Picture {
     /// Pieces that were not seen before go to the graphics card.
     fn learn(&mut self, things: &[Thing]) {
         let known = self.places.len();
-        let casts = things
-            .iter()
-            .filter_map(|t| Some((t.casts.as_ref()?, t.piece)));
-        let all = things.iter().map(|t| (&t.made, t.piece)).chain(casts);
+        let casts = things.iter().map(Thing::casting);
+        let all = things.iter().map(|t| (&t.made, t.piece, t.form));
+        let all = all.chain(casts);
         self.learn_all(all, known);
     }
 
@@ -1058,29 +1113,37 @@ impl Picture {
         let new: Vec<&Plain> = new.collect();
         let all = new
             .iter()
-            .flat_map(|p| [&p.made, &p.casts].map(|made| (made, p.piece)));
+            .flat_map(|p| [&p.made, &p.casts].map(|made| (made, p.piece, 0)));
         self.learn_all(all, known);
         for plain in new {
-            let place = |made: &Made| self.places[&(made.number, plain.piece)];
+            let place = |made: &Made| self.places[&(made.number, plain.piece, 0)];
             let places = [place(&plain.made), place(&plain.casts)];
             plain.known.set((self.number, places));
         }
     }
 
-    fn learn_all<'a>(&mut self, all: impl Iterator<Item = (&'a Rc<Made>, usize)>, known: usize) {
+    fn learn_all<'a>(
+        &mut self,
+        all: impl Iterator<Item = (&'a Rc<Made>, usize, usize)>,
+        known: usize,
+    ) {
         // Many of the same come one after another.
         let mut last = None;
-        for (made, piece) in all {
-            let key = (made.number, piece);
+        for (made, piece, form) in all {
+            let key = (made.number, piece, form);
             if last.replace(key) == Some(key) {
                 continue;
             }
             let piece = &made.model.pieces[piece];
+            let vertices = match form {
+                0 => &piece.vertices,
+                _ => &piece.far[form - 1].vertices,
+            };
             self.places.entry(key).or_insert_with(|| {
                 let library = &mut self.library;
-                let (first, count) = (library.vertices.len(), piece.vertices.len());
+                let (first, count) = (library.vertices.len(), vertices.len());
                 // What is clear comes last, as the renderer wants it.
-                let sides = piece.vertices.as_chunks::<3>().0;
+                let sides = vertices.as_chunks::<3>().0;
                 for clear in [false, true] {
                     let own = sides.iter().filter(|s| (s[0].normal[3] != 0) == clear);
                     library.vertices.extend(own.flatten());
@@ -1104,12 +1167,12 @@ impl Picture {
 
     fn loose(&self, things: &[Thing], middle: DVec3, all: &mut Vec<Loose>) {
         let loose = things.iter().map(|thing| {
+            let (casts, piece, form) = thing.casting();
             let from = DMat4::from_translation(-middle) * thing.pose;
             let (size, turn, at) = from.as_mat4().to_scale_rotation_translation();
-            let casts = thing.casts.as_ref().unwrap_or(&thing.made);
             Loose {
-                model: self.places[&(thing.made.number, thing.piece)],
-                casts: self.places[&(casts.number, thing.piece)],
+                model: self.places[&thing.key()],
+                casts: self.places[&(casts.number, piece, form)],
                 middle: at.to_array(),
                 turn: turn.to_array(),
                 size: size.to_array(),
@@ -1267,6 +1330,8 @@ fn alone(made: &Rc<Made>, power: f32, seconds: f32) -> Vec<Thing> {
             of: Id(0),
             made: made.clone(),
             piece: number,
+            form: 0,
+            shade: 0,
             pose: of(piece.part)? * own,
             power,
             own: false,
@@ -1321,6 +1386,58 @@ mod tests {
             (t.piece, low, high)
         };
         things.iter().map(side).collect()
+    }
+
+    /// The form of a thing for an eye so many metres away, which sees so much of the screen's height.
+    fn form(far: f64, part: f64, scale: f64) -> usize {
+        let materials = lohko_models::Materials::new(BTreeMap::from([(
+            "a".to_owned(),
+            lohko_models::Material::default(),
+        )]));
+        let a = materials.find("a").unwrap();
+        let mut maker = lohko_models::Maker::new(Rc::new(materials));
+        maker.ball(Vec3::ZERO, 32.0, a).unwrap();
+        let made = Rc::new(Made {
+            number: 0,
+            model: maker.build().unwrap(),
+            clips: BTreeMap::new(),
+            shapes: Default::default(),
+        });
+        assert_eq!(made.model.pieces[0].far.len(), 3);
+        let mut thing = alone(&made, 1.0, 0.0).remove(0);
+        thing.pose = DMat4::from_scale(DVec3::splat(scale / VOXELS));
+        let frame = Frame {
+            at: [0.0, 0.0, far],
+            turn: DMat3::IDENTITY.to_cols_array_2d(),
+            scale: 1.0,
+        };
+        let eye = Eye {
+            node: None,
+            view: Mat4::IDENTITY,
+            zoom: 1.0,
+            sharp: SHARPNESS,
+            filter: Filter::default(),
+            without: None,
+            cut: None,
+            person: None,
+            frame,
+            part: [0.0, 0.0, 1.0, part],
+        };
+        eye.form(&thing, 1000)
+    }
+
+    #[test]
+    fn things_far_away_have_wider_cells() {
+        // A pixel is 1.15 mm wide a metre away, and a cell of 2 voxels 62.5 mm. The ball is a metre
+        // nearer than its middle.
+        assert_eq!(
+            [1.0, 28.0, 28.3, 55.0, 55.4].map(|far| form(far, 1.0, 1.0)),
+            [0, 0, 1, 1, 2]
+        );
+        assert_eq!(form(1000.0, 1.0, 1.0), 3);
+        // Half as many pixels, or half as large.
+        assert_eq!(form(28.0, 0.5, 1.0), 1);
+        assert_eq!([14.0, 14.2].map(|far| form(far, 1.0, 0.5)), [0, 1]);
     }
 
     const A: &str = "[a]\nsize = 32\nmaterial = \"a\"\n";

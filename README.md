@@ -154,6 +154,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   and fog. Up to four lights count, and the first two with `light.shadows` throw shadows. An app
   with neither has a clear day. `app/src/lights.rs` reads them, and `render/src/light.rs` draws
   what each light sees in three rings, fine near the viewer and coarse far away.
+- A model with many cells also has forms with cells 2, 4 and 8 times as wide. `models/src/mesh.rs`
+  makes them, and leaves out those that would change how the model looks from its sides. Each eye
+  draws the widest cells that are at most two pixels to it, so that thousands of models fit in view.
 - With `sky.form` air, the colours of the sky, the haze and the light follow the height of the
   sun, from blue at noon to red in the evening and stars at night. A node with `light.form` moon
   shines at night, and shows the side that the sun lights. `sky.clouds`, `sky.wind`, `sky.rain`

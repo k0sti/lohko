@@ -80,7 +80,7 @@ def to_cells(w, at, to):
     asked = at / f"{name}-asked"
     asked.mkdir()
     (asked / "about.toml").write_text(f"thing = {json.dumps(name)}\n[words]\ntext = {json.dumps(w['words'], ensure_ascii=False)}\n[metres]\nhigh = {float(w['high'])}\n")
-    code, said, wrong = run([HERE / "shape/cells.py", asked, at / f"{name}.npz", at / "made" / name], 5)
+    code, said, wrong = run([HERE / "shape/cells.py", asked, at / f"{name}.npz", at / "made" / name], 20)
     if code:
         raise RuntimeError(f"No cells were made: {wrong.strip()[-400:]}")
     made = tomllib.loads((at / "made" / name / "about.toml").read_text())
