@@ -68,7 +68,7 @@ lohko-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
             [--docs FOLDER] [--rooms SERVER]
 lohko-player --join INVITATION|SERVER [--sign-in] [--name NAME] [--card TEXT]
             [--allow NAME] [--services FILE]
-            [--fullscreen] [--mute] [--people COUNT] [--screenshot FILE [--after SECONDS]]
+            [--fullscreen] [--mute] [--pace] [--people COUNT] [--screenshot FILE [--after SECONDS]]
 
 Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
@@ -116,6 +116,8 @@ or field on the screen, and Escape back from there.";
         signs: bool,
         screenshot: Option<PathBuf>,
         after: f64,
+        /// Does it tell how evenly it draws?
+        pace: bool,
         docs: Option<PathBuf>,
         services: Option<PathBuf>,
         allow: Vec<String>,
@@ -130,6 +132,7 @@ or field on the screen, and Escape back from there.";
             match arg.as_str() {
                 "--fullscreen" => all.fullscreen = true,
                 "--mute" => all.mute = true,
+                "--pace" => all.pace = true,
                 "--save" => all.save = Some(value()?.into()),
                 "--host" => match value()? {
                     server if server.starts_with("https://") => {
@@ -312,6 +315,7 @@ or field on the screen, and Escape back from there.";
             before: Instant::now(),
             began: Instant::now(),
             moves: false,
+            pace: options.pace.then(Pace::new),
             options,
             state: None,
             desk: tool.map(|tool| Desk {
@@ -531,6 +535,7 @@ or field on the screen, and Escape back from there.";
         began: Instant,
         /// Does the picture move by itself?
         moves: bool,
+        pace: Option<Pace>,
         state: Option<State>,
         desk: Option<Desk>,
         error: Option<Box<dyn Error>>,
@@ -628,7 +633,9 @@ or field on the screen, and Escape back from there.";
             let passed = now.duration_since(self.before).as_secs_f64();
             self.before = now;
             self.behind = (self.behind + passed).min(BEHIND);
+            let mut laps = Laps::new(now);
             self.tend()?;
+            laps.lap(0);
             // While a tool is open, the world stands still, unless others are in it.
             let desk = self.desk.as_ref().filter(|d| d.open);
             let still = desk.is_some_and(|d| !d.tool.plays()) && self.young == 0;
@@ -643,7 +650,9 @@ or field on the screen, and Escape back from there.";
             while self.behind >= STEP && self.session.awake() {
                 self.session.step();
                 self.behind -= STEP;
+                laps.steps += 1;
             }
+            laps.lap(1);
             if !self.session.awake() {
                 self.behind = 0.0;
             }
@@ -652,6 +661,7 @@ or field on the screen, and Escape back from there.";
             self.enter();
             self.tend()?;
             self.tell();
+            laps.lap(2);
             let wants = self.session.app_mut().is_some_and(|app| {
                 app.take_log().iter().for_each(|line| eprintln!("{line}"));
                 // Nothing here can shake a gamepad yet.
@@ -672,6 +682,7 @@ or field on the screen, and Escape back from there.";
             };
             let eye = state.picture.eye(self.look);
             lock(&self.mixer).set(self.hearing.listen(app, eye.as_ref()));
+            laps.lap(3);
             let seconds = self.began.elapsed().as_secs_f32() % 3600.0;
             let shot = shot(&state.window, self.look, between, seconds);
             self.moves = self.session.draw(&mut state.picture, &shot);
@@ -683,8 +694,14 @@ or field on the screen, and Escape back from there.";
             if let Some(desk) = self.desk.as_mut().filter(|d| d.open) {
                 desk.tool.paint(&state.window);
             }
+            laps.lap(4);
             state.window.pre_present_notify();
             state.surface.swap_buffers(&state.context)?;
+            laps.lap(5);
+            let pending = state.picture.pending();
+            if let Some(pace) = &mut self.pace {
+                pace.note(passed, &laps, pending);
+            }
             wishes.into_iter().for_each(|wish| self.grant(wish));
             Ok(())
         }
@@ -1302,6 +1319,100 @@ or field on the screen, and Escape back from there.";
             if let Some(state) = &self.state {
                 state.window.request_redraw();
             }
+        }
+    }
+
+    /// What one picture spent its time on, in milliseconds.
+    struct Laps {
+        last: Instant,
+        each: [f64; 6],
+        steps: u32,
+    }
+
+    impl Laps {
+        const NAMES: [&str; 6] = ["line", "steps", "tasks", "sound", "draw", "show"];
+
+        fn new(last: Instant) -> Self {
+            let each = [0.0; 6];
+            Self {
+                last,
+                each,
+                steps: 0,
+            }
+        }
+
+        fn lap(&mut self, what: usize) {
+            let now = Instant::now();
+            self.each[what] += now.duration_since(self.last).as_secs_f64() * 1000.0;
+            self.last = now;
+        }
+
+        fn words(&self) -> String {
+            let each = Self::NAMES.iter().zip(self.each);
+            let each: Vec<_> = each.map(|(n, ms)| format!("{n} {ms:.1}")).collect();
+            each.join(", ")
+        }
+    }
+
+    /// How evenly pictures come. It tells of that every few seconds.
+    struct Pace {
+        since: Instant,
+        /// Seconds between pictures.
+        gaps: Vec<f64>,
+        all: Laps,
+        /// The picture that took longest.
+        worst: (f64, String),
+    }
+
+    impl Pace {
+        const EVERY: f64 = 5.0;
+
+        fn new() -> Self {
+            Self {
+                since: Instant::now(),
+                gaps: Vec::new(),
+                all: Laps::new(Instant::now()),
+                worst: (0.0, String::new()),
+            }
+        }
+
+        fn note(&mut self, passed: f64, laps: &Laps, pending: usize) {
+            self.gaps.push(passed);
+            let mut long = 0.0;
+            for (all, one) in self.all.each.iter_mut().zip(laps.each) {
+                *all += one;
+                long += one;
+            }
+            self.all.steps += laps.steps;
+            if long > self.worst.0 {
+                self.worst = (long, format!("{}, {} steps", laps.words(), laps.steps));
+            }
+            let time = self.since.elapsed().as_secs_f64();
+            if time < Self::EVERY {
+                return;
+            }
+            self.gaps.sort_by(f64::total_cmp);
+            let count = self.gaps.len();
+            let gap = |part: f64| self.gaps[((count - 1) as f64 * part) as usize] * 1000.0;
+            let late = self.gaps.iter().filter(|g| **g > 0.025).count();
+            self.all
+                .each
+                .iter_mut()
+                .for_each(|all| *all /= count as f64);
+            eprintln!(
+                "pace: {:.0} pictures a second, {late} of {count} late; ms between them: half {:.1}, \
+                 most {:.1}, longest {:.1}. Each: {}; {:.0} steps a second. Longest: {:.0}: {}. Land \
+                 to make: {pending}",
+                count as f64 / time,
+                gap(0.5),
+                gap(0.95),
+                gap(1.0),
+                self.all.words(),
+                f64::from(self.all.steps) / time,
+                self.worst.0,
+                self.worst.1,
+            );
+            *self = Self::new();
         }
     }
 
