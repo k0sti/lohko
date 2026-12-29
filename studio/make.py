@@ -34,9 +34,10 @@ def run(args, minutes, **more):
     return done.returncode, done.stdout, done.stderr
 
 
-def models(wanted, to):
+def models(wanted, to, keep=None):
     """Makes many at once, since loading takes longer than a shape. Each of `wanted` has name, picture (a file), high (metres),
-    words and maybe `by` and `made` (what `picture` told). Gives the folder of each, or what went wrong."""
+    words and maybe `by` and `made` (what `picture` told). Gives the folder of each, or what went wrong.
+    `keep` is a folder for the raw shapes, 100 to 200 MB each, to make cells of them again without the card."""
     names = [w["name"] for w in wanted]
     if bad := [n for n in names if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", n)] or len(set(names)) < len(names):
         raise ValueError(f"Names have small letters, digits and hyphens, and each only once: {bad}")
@@ -62,7 +63,12 @@ def models(wanted, to):
             except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
                 return error
             finally:
-                shape.unlink()
+                if keep:
+                    Path(keep).mkdir(parents=True, exist_ok=True)
+                    shutil.move(shape, keep)
+                    shutil.copy(shape.with_suffix(".seen.png"), keep)
+                else:
+                    shape.unlink()
         # Cells need the processor and up to 6 GB for each, not the card.
         with ThreadPoolExecutor(3) as some:
             out = dict(zip(names, some.map(finish, wanted)))

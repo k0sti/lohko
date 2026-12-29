@@ -97,7 +97,9 @@ def straight(vertices, faces, turn):
 
 def few_colours(colours, weight, most):
     """At most `most` colours; those that look alike become one, also where one is in more light."""
-    x = lab(colours / 255.) * [.6, 1, 1]
+    x = lab(colours / 255.)
+    # Less light makes a colour darker and weaker by the same share, so hue and strength count for more than light.
+    x = np.column_stack([.35 * x[:, 0], .8 * x[:, 1:] / (x[:, :1] + .1)])
     rng = np.random.default_rng(0)
     pick = x[rng.choice(len(x), min(len(x), 20000), p=weight / weight.sum())]
     # More than are wanted at first, or small parts of a colour of their own go into another.
@@ -105,12 +107,36 @@ def few_colours(colours, weight, most):
     while len(centre) > 2:
         d = np.linalg.norm(centre[:, None] - centre[None], axis=2) + np.eye(len(centre)) * 9
         i, j = np.unravel_index(d.argmin(), d.shape)
-        if d[i, j] > .05 and len(centre) <= most:
+        if d[i, j] > .045 and len(centre) <= most:
             break
         many = np.bincount(np.linalg.norm(pick[:, None] - centre[None], axis=2).argmin(1), minlength=len(centre)) + 1
         centre[i] = (centre[i] * many[i] + centre[j] * many[j]) / (many[i] + many[j])
         centre = np.delete(centre, j, 0)
     return np.linalg.norm(x[:, None] - centre[None], axis=2).argmin(1)
+
+
+def same_in_light(kind, painted, own):
+    """Shades of the picture that are one material in more and in less light become one: Pixal3D gives the colours that
+    things have without light, though not where they end."""
+    kind = kind.copy()
+    while True:
+        kinds, many = np.unique(kind, return_counts=True)
+        if len(kinds) < 2:
+            return kind
+        a, b = (np.array([np.median(lab(c[kind == k] / 255.), axis=0) for k in kinds]) for c in (painted, own))
+        away = np.linalg.norm(b[:, None] - b[None], axis=2)
+        # Of other hues in the picture they are two after all, and also grey beside a colour, unless the grey is darker:
+        # a colour in deep shade is nearly black.
+        strong = np.linalg.norm(a[:, 1:], axis=1)
+        turn = (a[:, None, 1:] * a[None, :, 1:]).sum(2) / np.maximum(strong[:, None] * strong, 1e-9)
+        coloured = strong > .025
+        grey = ~coloured[:, None] & coloured & (a[:, None, 0] > a[None, :, 0] - .12)
+        away[(coloured[:, None] & coloured & (turn < .9)) | grey | grey.T | np.eye(len(kinds), dtype=bool)] = 9
+        i, j = np.unravel_index(away.argmin(), away.shape)
+        if away[i, j] > .05:
+            return kind
+        i, j = (i, j) if many[i] >= many[j] else (j, i)
+        kind[kind == kinds[j]] = kinds[i]
 
 
 def in_picture(points, seen, far):
@@ -129,6 +155,13 @@ def in_picture(points, seen, far):
     front = ndimage.maximum_filter(front.reshape(high, wide), 5).ravel()
     shown = ok[(points[ok, 2] > front[at] - .015) & ground.ravel()[at]]
     return shown, a[v[shown], u[shown]]
+
+
+def in_good_light(colours):
+    """The colour of a material where it is well lit, but not where it shines."""
+    light = lab(colours / 255.)[:, 0]
+    low, high = np.percentile(light, [55, 90])
+    return np.median(colours[(light >= low) & (light <= high)], axis=0)
 
 
 def as_painted(shade, colours):
@@ -287,10 +320,10 @@ def make(shape, high, around, above, longest=ACROSS, keep=KEEP, bent=None, seen=
     much = shell.reshape(a, PARTS, b, PARTS, c, PARTS).sum((1, 3, 5))
     full |= (much >= THIN * PARTS ** 2) & (share >= .2) & ~thick
     full = no_specks(full)
-    # Crumbs that touch nothing are dropped.
+    # What touches nothing and is small beside the largest part is dropped.
     part, many = ndimage.label(full, np.ones((3, 3, 3)))
     count = np.bincount(part.ravel())[1:]
-    full &= np.isin(part, 1 + np.flatnonzero(count >= max(8, .002 * count.sum())))
+    full &= np.isin(part, 1 + np.flatnonzero(count >= max(8, .04 * count.max())))
     full = flat_below(no_lump(full))
     surface = full & ~ndimage.binary_erosion(full)
     # Colour: the mean of the points in a cell, or of the nearest cell that has points.
@@ -300,6 +333,7 @@ def make(shape, high, around, above, longest=ACROSS, keep=KEEP, bent=None, seen=
     near = ndimage.distance_transform_edt(n.reshape(size) == 0, return_distances=False, return_indices=True)
     mean = mean[np.ravel_multi_index(tuple(near), size).ravel()]
     outer = surface.ravel()
+    own = mean[outer].copy()
     if seen is not None:
         # The picture says best what it shows: Pixal3D's own colours run over edges.
         there, colours = in_picture((d["cells"] + .5) / float(d["size"]) - .5, seen, FAR)
@@ -313,11 +347,13 @@ def make(shape, high, around, above, longest=ACROSS, keep=KEEP, bent=None, seen=
     skin = mean[outer]
     kind = np.full(size, -1)
     kind[surface] = few_colours(skin, np.ones(len(skin)), MATERIALS)
+    if seen is not None:
+        kind[surface] = same_in_light(kind[surface], skin, own)
     kind = smooth(kind, surface)
     near = ndimage.distance_transform_edt(~surface, return_distances=False, return_indices=True)
     kind = np.where(full, kind[tuple(near)], -1)
     used = np.unique(kind[full])
-    shades = np.array([np.median(mean.reshape(*size, 3)[surface & (kind == k)], axis=0) for k in used]).round().astype(int)
+    shades = np.array([in_good_light(mean.reshape(*size, 3)[surface & (kind == k)]) for k in used]).round().astype(int)
     if seen is not None:
         there = kind.ravel()[place]
         shades = np.array([as_painted(c, colours[there == k]) for k, c in zip(used, shades)]).round().astype(int)
