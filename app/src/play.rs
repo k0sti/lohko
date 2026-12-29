@@ -1,7 +1,16 @@
 //! Plays the tests of an app, tests/*.koto. A test is a function that an app is given to, in place
 //! of people: it presses, waits and looks at the nodes.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+};
 
 use koto::{
     derive::*,
@@ -18,6 +27,9 @@ use crate::{
 const MOST: u64 = 4_000_000_000;
 /// Steps at once: ten hours.
 const LONGEST: f64 = 60.0 * 60.0 * 600.0;
+
+/// Bytes, as much as a program itself has.
+const STACK: usize = 8 << 20;
 
 /// A test, and why it failed if it did.
 pub struct Played {
@@ -292,56 +304,95 @@ impl Play {
 
 impl KotoObject for Play {}
 
-/// Plays all tests of an app, each in a new one. `each` is told of one when it has ended.
+/// Plays all tests of an app, each in a new one, some of them at the same time. `each` is told of
+/// them in their order, as soon as those before them have ended too.
 pub fn play(
     package: &Package,
     chance: u64,
     each: &mut dyn FnMut(&Played),
 ) -> Result<Vec<Played>, Vec<Fault>> {
-    let mut all = Vec::new();
+    let mut tests = Vec::new();
     let files = package.files.iter();
-    let tests = files.filter(|(path, (from, _))| {
+    let files = files.filter(|(path, (from, _))| {
         // Those of kits are played with the apps that kits bring for it.
         path.starts_with("tests/") && path.ends_with(".koto") && from.is_empty()
     });
-    for (path, _) in tests {
-        let name = path.trim_end_matches(".koto").to_owned();
-        let names = {
-            let app = App::start(package.clone(), chance)?;
-            allow(MOST);
-            let mut vm = vm(&app);
-            let exports = host::exports(&mut vm, &name);
-            let exports = exports.map_err(|e| vec![app.package().fault(path, &e)])?;
-            let exports = exports.data();
-            let keys = exports.iter().map(|(key, _)| key.to_string());
-            keys.filter(|k| k.starts_with("test_")).collect::<Vec<_>>()
-        };
-        for test in names {
-            let mut app = App::start(package.clone(), chance)?;
-            app.able(["say", "hear", "ask"]);
-            let (mut vm, package) = (vm(&app), app.package().clone());
-            let app = Play(Rc::new(RefCell::new(app)), Rc::default());
-            allow(MOST);
-            let run = |vm: &mut KotoVm| {
-                let exports = host::exports(vm, &name)?;
-                let function = exports.get(test.as_str()).unwrap_or(KValue::Null);
-                vm.call_function(function, &[KObject::from(app.clone()).into()])
-            };
-            let wrong = run(&mut vm).err().map(|e| {
-                let log = app.0.borrow_mut().take_log();
-                let log = log.iter().rev().take(10).rev();
-                let log: String = log.map(|line| format!("\n  log: {line}")).collect();
-                format!("{}{log}", package.fault(path, &e))
-            });
-            let played = Played {
-                name: format!("{name}: {test}"),
-                wrong,
-            };
-            each(&played);
-            all.push(played);
-        }
+    for (path, _) in files {
+        let app = App::start(package.clone(), chance)?;
+        allow(MOST);
+        let exports = host::exports(&mut vm(&app), path.trim_end_matches(".koto"));
+        let exports = exports.map_err(|e| vec![app.package().fault(path, &e)])?;
+        let exports = exports.data();
+        let keys = exports.iter().map(|(key, _)| key.to_string());
+        let names = keys.filter(|k| k.starts_with("test_"));
+        tests.extend(names.map(|test| (path.as_str(), test)));
     }
-    Ok(all)
+    let next = AtomicUsize::new(0);
+    let (done, ended) = mpsc::channel();
+    let work = |done: mpsc::Sender<_>| {
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some((path, test)) = tests.get(at) else {
+                return;
+            };
+            if done
+                .send((at, play_one(package, chance, path, test)))
+                .is_err()
+            {
+                return;
+            }
+        }
+    };
+    thread::scope(|scope| {
+        for _ in 0..at_once().min(tests.len()) {
+            let (work, done) = (&work, done.clone());
+            let thread = thread::Builder::new().stack_size(STACK);
+            let started = thread.spawn_scoped(scope, move || work(done));
+            started.expect("a thread can be started");
+        }
+        drop(done);
+        let mut all = Vec::new();
+        let mut early = BTreeMap::new();
+        for (at, played) in ended {
+            early.insert(at, played);
+            while let Some(played) = early.remove(&all.len()) {
+                let played = played?;
+                each(&played);
+                all.push(played);
+            }
+        }
+        Ok(all)
+    })
+}
+
+/// How many tests are played at the same time. Other programs, and other apps' tests, run too.
+fn at_once() -> usize {
+    let threads = thread::available_parallelism().map_or(1, |n| n.get());
+    (threads / 4).clamp(1, 8)
+}
+
+fn play_one(package: &Package, chance: u64, path: &str, test: &str) -> Result<Played, Vec<Fault>> {
+    let name = path.trim_end_matches(".koto");
+    let mut app = App::start(package.clone(), chance)?;
+    app.able(["say", "hear", "ask"]);
+    let (mut vm, package) = (vm(&app), app.package().clone());
+    let app = Play(Rc::new(RefCell::new(app)), Rc::default());
+    allow(MOST);
+    let run = |vm: &mut KotoVm| {
+        let exports = host::exports(vm, name)?;
+        let function = exports.get(test).unwrap_or(KValue::Null);
+        vm.call_function(function, &[KObject::from(app.clone()).into()])
+    };
+    let wrong = run(&mut vm).err().map(|e| {
+        let log = app.0.borrow_mut().take_log();
+        let log = log.iter().rev().take(10).rev();
+        let log: String = log.map(|line| format!("\n  log: {line}")).collect();
+        format!("{}{log}", package.fault(path, &e))
+    });
+    Ok(Played {
+        name: format!("{name}: {test}"),
+        wrong,
+    })
 }
 
 /// Tests see the same nodes and files as the scripts of the app, which run apart from them.
