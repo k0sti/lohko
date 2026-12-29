@@ -190,6 +190,8 @@ ${top(home)}<p>${home.ways.map((w: any) => `<a class="go" href="/${w.to}/">${saf
 <h2>${safe(home.best_title)}</h2><p>${safe(home.best_about)}</p><ul class="apps best">${best.map(card).join("\n")}</ul><p><a class="go" href="/apps/">See all apps</a></p>
 <h2>${safe(home.what)}</h2>${home.facts.map((f: any) => `<h3>${safe(f.title)}</h3><p>${safe(f.about)}</p>`).join("\n")}
 <h2>${safe(home.parts)}</h2><p>${safe(home.parts_about)}</p><ul>${home.nine.map((n: string) => { const p = pages.find((o) => o.id === n)!; return `<li><a href="/${n}/">${safe(p.title)}</a>: ${safe(p.lead)}</li>`; }).join("\n")}</ul>
+<img loading="lazy" src="/app/screen/art/materials.png" width="1280" height="486" alt="A hill of blocks in all colours.">
+<h2>${safe(home.materials)}</h2><p>${safe(home.materials_about)}</p><p><a class="go" href="/materials/">See all materials</a></p>
 <h2>${safe(home.jam)}</h2><p>${safe(home.jam_about)}</p>
 <h2>${safe(home.code)}</h2><p>${safe(home.code_about)}</p><p><a class="go" href="${home.source}">Lohko on GitHub</a></p><p>${safe(home.end)}</p>
 `;
