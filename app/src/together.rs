@@ -33,7 +33,8 @@ use crate::{
 };
 
 /// Of what the two say to each other.
-const VERSION: u32 = 9;
+/// 10: guests let sleep what stands still. Without that a world full of vehicles is too much for them.
+const VERSION: u32 = 10;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -660,7 +661,7 @@ impl Host {
                 None,
             ) => {
                 let why = if version != VERSION {
-                    "The host has another version of Lohko."
+                    "The world has another version of Lohko than this page. Reload it, or open the page of the world itself."
                 } else if self.is_shut() || invitation != self.invitation {
                     "The invitation is not right."
                 } else if long(&name) || key.len() < 16 || long(&key) {
