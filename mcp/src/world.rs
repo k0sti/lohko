@@ -1,14 +1,23 @@
 //! The world that the server runs, its save, and what the AI has built in it.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fs,
+    io::Write,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
-use lohko_app::{App, Brick, Fault, Gaze, Layer, Package, Past, open_folder, write_save};
+use lohko_app::{
+    App, Brick, Fault, Gaze, Id, Kept, Layer, Package, Past, Value, open_folder, write_save,
+};
 
-use crate::{drawer::Drawer, parts::VOXELS};
+use crate::{
+    drawer::Drawer,
+    parts::VOXELS,
+    studio::{Maker, Studio},
+    things::{self, Put},
+};
 
 /// Steps that a new world gets to make itself, and one after a change.
 const YOUNG: u32 = 900;
@@ -58,8 +67,21 @@ impl Reach {
     }
 }
 
-/// Places that something else has by now: their level and lowest corner.
-pub type Left = Vec<(u8, [i32; 3])>;
+/// What was left as it is, since somebody has changed it.
+#[derive(Default)]
+pub struct Left {
+    /// Places that something else has by now: their level and lowest corner.
+    pub blocks: Vec<(u8, [i32; 3])>,
+    /// Things, by the lowest corner of where they were.
+    pub things: Vec<[i32; 3]>,
+}
+
+impl Left {
+    fn add(&mut self, other: Self) {
+        self.blocks.extend(other.blocks);
+        self.things.extend(other.things);
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Which {
@@ -73,6 +95,7 @@ pub struct Build {
     pub name: String,
     pub bounds: Box3,
     pub count: usize,
+    pub things: usize,
     pub stands: bool,
     /// The build that this came in place of.
     replaced: Option<usize>,
@@ -80,6 +103,26 @@ pub struct Build {
     past: Past,
     /// Where it has written.
     bricks: Vec<Brick>,
+    placed: Vec<Placed>,
+}
+
+/// What a node is: its kind, the one above it, those below it and its properties.
+#[derive(PartialEq)]
+struct Node(String, Option<Id>, Vec<Id>, Vec<(String, Value)>);
+
+/// A thing of a build.
+struct Placed {
+    id: Id,
+    kind: String,
+    /// The node above it, and where it was placed.
+    up: Id,
+    how: [[f64; 3]; 2],
+    /// All of it as it was placed. If that is another now, somebody has changed it.
+    stands: Node,
+    /// Where it is, for who is told of it.
+    corner: [i32; 3],
+    /// What it was when it was taken back.
+    kept: Option<Kept>,
 }
 
 /// What came of a build.
@@ -87,6 +130,7 @@ pub struct Built {
     pub number: usize,
     /// Blocks that are new by it.
     pub count: usize,
+    pub things: usize,
     pub bounds: Box3,
     /// Blocks of others that it replaces.
     pub gone: usize,
@@ -98,6 +142,9 @@ pub struct World {
     pub app: App,
     pub builds: Vec<Build>,
     package: Package,
+    folder: PathBuf,
+    shelf: Option<PathBuf>,
+    pub maker: Option<Maker>,
     save: Option<PathBuf>,
     /// The save as this has read or written it.
     seen: Option<(SystemTime, u64)>,
@@ -135,7 +182,12 @@ fn run(app: &mut App, most: u32) {
 }
 
 impl World {
-    pub fn open(folder: &Path, save: Option<PathBuf>) -> Result<Self, String> {
+    /// Things from the shelf are written into the folder when they are placed.
+    pub fn open(
+        folder: &Path,
+        save: Option<PathBuf>,
+        shelf: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let package = open_folder(folder).map_err(lines)?;
         let old = save.as_deref().filter(|f| f.exists());
         let seen = old.and_then(stamp);
@@ -151,6 +203,9 @@ impl World {
             app,
             builds: Vec::new(),
             package,
+            folder: folder.to_owned(),
+            shelf,
+            maker: None,
             save,
             seen,
             own: HashSet::new(),
@@ -163,6 +218,23 @@ impl World {
 
     pub fn name(&self) -> &str {
         &self.package.manifest.name
+    }
+
+    /// Lets it `paint` and `make` new things for its shelf.
+    pub fn with_studio(mut self, studio: Studio) -> Result<Self, String> {
+        let shelf = self
+            .shelf()
+            .ok_or("a studio needs a shelf for what it makes")?;
+        self.maker = Some(Maker::new(studio, shelf)?);
+        Ok(self)
+    }
+
+    pub fn shelf(&self) -> Option<&Path> {
+        self.shelf.as_deref()
+    }
+
+    pub fn has_kind(&self, name: &str) -> bool {
+        self.package.kinds.contains_key(name)
     }
 
     pub fn is_kept(&self) -> bool {
@@ -187,12 +259,11 @@ impl World {
         if now.is_none() || now == self.seen {
             return Ok(false);
         }
-        // Nodes and blocks have the same numbers as before, so builds can still be taken back.
-        self.app = load(&self.package, file)?;
+        // It may have new things or blocks, whose files are in the folder.
+        let package = open_folder(&self.folder).map_err(lines)?;
+        let app = load(&package, file)?;
+        self.adopt(package, app);
         self.seen = now;
-        if let Some(drawer) = &mut self.drawer {
-            drawer.clear();
-        }
         Ok(true)
     }
 
@@ -210,6 +281,179 @@ impl World {
             .iter()
             .map(|eye| drawer.draw(app, *eye, size))
             .collect())
+    }
+
+    /// Goes on with the same world, opened anew. Nodes have the same numbers as before, but blocks may
+    /// have others, and what is kept to take builds back gets those too.
+    fn adopt(&mut self, package: Package, app: App) -> BTreeMap<u16, u16> {
+        let to = app.numbers_from(&self.app);
+        for build in &mut self.builds {
+            build.past.renumber(&to);
+            renumber(&mut build.bricks, &to);
+        }
+        (self.package, self.app) = (package, app);
+        if let Some(drawer) = &mut self.drawer {
+            drawer.clear();
+        }
+        to
+    }
+
+    /// The files that the world needs for these things and doesn't have yet.
+    fn missing(&self, things: &[Put]) -> Result<Vec<(PathBuf, String)>, String> {
+        let names: BTreeSet<&str> = things.iter().map(|t| t.name.as_str()).collect();
+        let mut all = Vec::new();
+        for name in names {
+            let other = || {
+                format!(
+                    "this world has another `{name}` already. Give the new one another name on \
+                     the shelf"
+                )
+            };
+            let mut new = Vec::new();
+            for (path, text) in things::find(self.shelf(), name)?.files()? {
+                let file = self.folder.join(path);
+                match things::read(&file) {
+                    Ok(old) if old == text => {}
+                    // What cannot be read is not ours either.
+                    _ if fs::symlink_metadata(&file).is_ok() => return Err(other()),
+                    _ => new.push((file, text)),
+                }
+            }
+            // It may also have the kind from somewhere else.
+            if !new.is_empty() && self.package.kinds.contains_key(name) {
+                return Err(other());
+            }
+            all.append(&mut new);
+        }
+        Ok(all)
+    }
+
+    /// Writes files of things into the folder of the world, and opens it with them. The blocks that
+    /// are to be built get their new numbers.
+    fn install(
+        &mut self,
+        files: Vec<(PathBuf, String)>,
+        bricks: &mut [Brick],
+    ) -> Result<(), String> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut written = Vec::new();
+        let mut write = |file: PathBuf, text: String| -> Result<(), String> {
+            let fault = |e: std::io::Error| format!("{}: {e}", file.display());
+            let up = file.parent().expect("it is in a folder");
+            fs::create_dir_all(up).map_err(fault)?;
+            // It could lead out of the world.
+            if fs::symlink_metadata(up).map_err(fault)?.is_symlink() {
+                return Err(format!("{} is a link", up.display()));
+            }
+            let mut new = fs::File::create_new(&file).map_err(fault)?;
+            written.push(file.clone());
+            new.write_all(text.as_bytes()).map_err(fault)
+        };
+        let done = files.into_iter().try_for_each(|(f, text)| write(f, text));
+        let opened = done.and_then(|()| {
+            let package = open_folder(&self.folder).map_err(lines)?;
+            let app = App::open(package.clone(), &self.app.save()).map_err(lines)?;
+            Ok((package, app))
+        });
+        match opened {
+            Ok((package, app)) => {
+                let to = self.adopt(package, app);
+                renumber(bricks, &to);
+                Ok(())
+            }
+            Err(text) => {
+                written.iter().for_each(|file| _ = fs::remove_file(file));
+                Err(format!("The world doesn't open with it: {text}"))
+            }
+        }
+    }
+
+    fn node(&self, id: Id) -> Option<Node> {
+        let tree = self.app.tree();
+        if !tree.has(id) {
+            return None;
+        }
+        let properties = tree.properties(id);
+        let properties = properties.map(|(k, v)| (k.to_owned(), v.clone()));
+        let kind = tree.kind(id).to_owned();
+        Some(Node(
+            kind,
+            tree.up(id),
+            tree.down(id).to_vec(),
+            properties.collect(),
+        ))
+    }
+
+    /// A new node of a kind, with its place and turn.
+    fn stand(&mut self, up: Id, kind: &str, [at, turn]: [[f64; 3]; 2]) -> Result<Id, String> {
+        let id = self.app.plant(up, kind, at)?;
+        if let Err(text) = self.app.set(id, "node.turn", Some(Value::from(turn))) {
+            _ = self.app.pull(id);
+            return Err(text);
+        }
+        Ok(id)
+    }
+
+    fn place(&mut self, up: Id, put: &Put) -> Result<Placed, String> {
+        let how = [put.at, [0.0, put.turn, 0.0]];
+        let id = self.stand(up, &put.name, how)?;
+        Ok(Placed {
+            id,
+            kind: put.name.clone(),
+            up,
+            how,
+            stands: self.node(id).ok_or("it went away again")?,
+            corner: put.bounds[0],
+            kept: None,
+        })
+    }
+
+    /// Puts a thing of a build back, or takes it away. False if somebody has changed it: it stays.
+    fn turn_thing(&mut self, one: &mut Placed, stand: bool) -> Result<bool, String> {
+        let now = self.node(one.id).filter(|n| n.0 == one.kind);
+        let is_same = now.as_ref() == Some(&one.stands);
+        if !stand {
+            if is_same {
+                one.kept = Some(self.app.pull(one.id)?);
+            }
+            return Ok(is_same || now.is_none());
+        }
+        // It never went, or another program has brought it back.
+        if is_same || (now.is_some() && one.kept.is_none()) {
+            one.kept = None;
+            return Ok(true);
+        }
+        let kept = one.kept.as_ref();
+        if !kept.is_some_and(|k| self.app.plant_again(k).is_ok()) {
+            // Somebody has taken it away, or something else has its number by now.
+            one.id = self.stand(one.up, &one.kind, one.how)?;
+            one.stands = self.node(one.id).ok_or("it went away again")?;
+        }
+        one.kept = None;
+        Ok(true)
+    }
+
+    /// All things of a build. If one cannot be put back, none are.
+    fn turn_things(&mut self, at: usize, stand: bool) -> Result<Vec<[i32; 3]>, String> {
+        let mut all = std::mem::take(&mut self.builds[at].placed);
+        let (mut left, mut fault) = (Vec::new(), None);
+        for i in 0..all.len() {
+            match self.turn_thing(&mut all[i], stand) {
+                Ok(true) => {}
+                Ok(false) => left.push(all[i].corner),
+                Err(text) => {
+                    for one in &mut all[..i] {
+                        _ = self.turn_thing(one, !stand);
+                    }
+                    fault = Some(text);
+                    break;
+                }
+            }
+        }
+        self.builds[at].placed = all;
+        fault.map_or(Ok(left), Err)
     }
 
     fn keep(&mut self) -> Result<(), String> {
@@ -267,11 +511,15 @@ impl World {
     pub fn build(
         &mut self,
         name: &str,
-        bricks: &[Brick],
+        (mut bricks, things): (Vec<Brick>, &[Put]),
         (replaces, over, check): (Option<usize>, bool, bool),
     ) -> Result<Built, String> {
         let layer = self.layer()?;
-        let bounds = bounds(bricks).ok_or("there is nothing in it")?;
+        let of_things = things.iter().map(|t| t.bounds).reduce(join);
+        let of_blocks = bounds(&bricks);
+        let bounds = of_blocks.into_iter().chain(of_things).reduce(join);
+        let bounds = bounds.ok_or("there is nothing in it")?;
+        let files = self.missing(things)?;
         let replaced = replaces.map(|n| self.at(n)).transpose()?;
         if let Some(at) = replaced {
             if !self.builds[at].stands {
@@ -282,8 +530,10 @@ impl World {
         }
 
         // What is in the way is found before anything is changed.
-        let before = self.near(&layer, bounds)?;
-        let reach = Reach::new(bricks, before.iter().map(|b| b.level));
+        // Things may stand among blocks, and take none away.
+        let written = of_blocks.unwrap_or([bounds[0]; 2]);
+        let before = self.near(&layer, written)?;
+        let reach = Reach::new(&bricks, before.iter().map(|b| b.level));
         let same: HashSet<&Brick> = bricks.iter().collect();
         let mut gone = Vec::new();
         for brick in &before {
@@ -310,27 +560,42 @@ impl World {
         let mut built = Built {
             number,
             count: 0,
+            things: things.len(),
             bounds,
             gone: gone.len(),
-            left: Vec::new(),
+            left: Left::default(),
         };
         if check {
             let last: HashMap<_, _> = bricks.iter().map(|b| ((b.level, b.at), b.number)).collect();
             built.count = last.values().filter(|n| **n != 0).count();
             return Ok(built);
         }
+        self.install(files, &mut bricks)?;
 
         if let Some(at) = replaced {
             built.left = self.flip(at)?;
         }
         // All of the blocks that it breaks, also where they are outside of it.
         let wide = self::bounds(&before.iter().copied().collect::<Vec<_>>());
-        let wide = wide.map_or(bounds, |b| join(b, bounds));
+        let wide = wide.map_or(written, |b| join(b, written));
         let done = self.near(&layer, wide).and_then(|before| {
-            let past = self.app.write(layer.id, bricks)?;
-            Ok((before, past))
+            let past = self.app.write(layer.id, &bricks)?;
+            let mut placed = Vec::new();
+            for thing in things {
+                match self.place(layer.id, thing) {
+                    Ok(one) => placed.push(one),
+                    Err(text) => {
+                        for one in &placed {
+                            self.app.pull(one.id)?;
+                        }
+                        self.app.take_back(&past)?;
+                        return Err(text);
+                    }
+                }
+            }
+            Ok((before, past, placed))
         });
-        let (before, past) = match done {
+        let (before, past, placed) = match done {
             Ok(done) => done,
             Err(text) => {
                 if let Some(at) = replaced {
@@ -361,10 +626,12 @@ impl World {
             name: name.to_owned(),
             bounds,
             count: built.count,
+            things: things.len(),
             stands: true,
             replaced: replaces,
             past,
-            bricks: bricks.to_vec(),
+            bricks,
+            placed,
         });
         if self.builds.len() > MOST_BUILDS {
             self.builds.remove(0);
@@ -373,13 +640,21 @@ impl World {
         Ok(built)
     }
 
-    /// Takes one build back, or makes it again, and nothing else.
+    /// Takes one build back, or makes it again, and nothing else. All of it, or nothing.
     fn flip(&mut self, at: usize) -> Result<Left, String> {
+        let taken = self.app.take_back(&self.builds[at].past)?;
+        let things = match self.turn_things(at, !self.builds[at].stands) {
+            Ok(things) => things,
+            Err(text) => {
+                self.app.take_back(&taken.past)?;
+                return Err(text);
+            }
+        };
         let build = &mut self.builds[at];
-        let taken = self.app.take_back(&build.past)?;
         build.past = taken.past;
         build.stands = !build.stands;
-        Ok(taken.left)
+        let blocks = taken.left;
+        Ok(Left { blocks, things })
     }
 
     fn older(&self, at: usize) -> Option<usize> {
@@ -388,18 +663,23 @@ impl World {
 
     /// The same, and the build that it had replaced goes the other way.
     fn turn(&mut self, at: usize) -> Result<Left, String> {
+        let stands = self.builds[at].stands;
         let older = self.older(at);
-        let mut left = Vec::new();
-        if self.builds[at].stands {
-            left.extend(self.flip(at)?);
-            if let Some(older) = older.filter(|o| !self.builds[*o].stands) {
-                left.extend(self.flip(older)?);
+        let older = older.filter(|o| self.builds[*o].stands != stands);
+        // First goes what stands.
+        let (first, second) = match older {
+            Some(older) if !stands => (older, Some(at)),
+            _ => (at, older),
+        };
+        let mut left = self.flip(first)?;
+        if let Some(second) = second {
+            match self.flip(second) {
+                Ok(more) => left.add(more),
+                Err(text) => {
+                    self.flip(first)?;
+                    return Err(text);
+                }
             }
-        } else {
-            if let Some(older) = older.filter(|o| self.builds[*o].stands) {
-                left.extend(self.flip(older)?);
-            }
-            left.extend(self.flip(at)?);
         }
         Ok(left)
     }
@@ -450,7 +730,19 @@ impl World {
             Which::Last | Which::All => {
                 // It ends, as each goes to one with a lower number here, or a higher one.
                 while let Some(at) = self.next(again) {
-                    all.push((self.builds[at].number, self.turn(at)?));
+                    match self.turn(at) {
+                        Ok(left) => all.push((self.builds[at].number, left)),
+                        Err(text) if all.is_empty() => return Err(text),
+                        // The others are done, and stay so.
+                        Err(text) => {
+                            self.keep()?;
+                            let number = self.builds[at].number;
+                            return Err(format!(
+                                "{} builds are done, but not build {number}: {text}",
+                                all.len()
+                            ));
+                        }
+                    }
                     if matches!(which, Which::Last) {
                         break;
                     }
@@ -463,6 +755,12 @@ impl World {
         }
         self.keep()?;
         Ok(all)
+    }
+}
+
+fn renumber(bricks: &mut [Brick], to: &BTreeMap<u16, u16>) {
+    for brick in bricks {
+        brick.number = to.get(&brick.number).copied().unwrap_or(0);
     }
 }
 

@@ -80,10 +80,11 @@ makes such examples of single things from a list: from models of any app, or pai
 
 ## Pictures and models without the page
 
-    just studio-picture OUT.png "A small wooden boat" [--old photo.jpg] [--seed 3]
+    just studio-picture OUT.png "A small wooden boat" [--old photo.jpg] [--seed 3] [--tries 3]
     just studio-model OUT.png 0.8 FOLDER
 
-The first paints one thing with a clear background, from words or also after another picture. The second makes a
+The first paints one thing with a clear background, from words or also after another picture. With `--tries` there
+come more of them, `OUT-2.png` and so on. The second makes a
 model of cells from such a picture, so many metres high. In Python they are `picture` and `models` of `make.py`,
 and `models` takes many at once, since loading takes longer than a shape. A fault ends the program with a code
 other than 0, and is told in one sentence.

@@ -6,6 +6,7 @@ use lohko_app::{Gaze, Layer};
 use crate::{
     drawer::{self, LARGEST},
     parts::VOXELS,
+    studio,
     tools::{Asked, Told, three},
     world::{Box3, World},
 };
@@ -165,6 +166,9 @@ impl Place<'_> {
 }
 
 pub fn look(world: &mut World, asked: &Asked) -> Result<Told, String> {
+    if let Some(told) = studio::look(world, asked)? {
+        return Ok(told);
+    }
     let layer = world.layer()?;
     let place = Place { world, layer };
     let aim = place.aim(asked)?;
@@ -246,6 +250,6 @@ pub fn look(world: &mut World, asked: &Asked) -> Result<Told, String> {
     }
     Ok(Told {
         text,
-        picture: Some(drawer::png(&rows, whole)?),
+        pictures: vec![drawer::png(&rows, whole)?],
     })
 }
