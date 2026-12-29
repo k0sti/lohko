@@ -281,6 +281,8 @@ struct Ground {
     last: f64,
     /// Until when nothing is made that is out of sight.
     rests: f64,
+    /// Is something in sight still to come that never was there?
+    opens: bool,
 }
 
 /// How many times their size away cells of land are cut in smaller ones, and from how many pixels
@@ -300,6 +302,8 @@ const MOST_VERTICES: usize = 6_000_000;
 /// Milliseconds for each picture, to make land in. A quarter of the time that a picture takes, if
 /// that is more: land would else come very slowly where pictures are slow.
 const BUDGET: [f64; 2] = [8.0, 200.0];
+/// The same until all that is in sight is there for the first time, as one waits for it then.
+const OPENING: f64 = 25.0;
 /// Land that is out of sight is made so that this is the share of the time that goes into it.
 const HIDDEN: f64 = 0.15;
 /// Radians beside the picture that count as in sight, as one turns there soon.
@@ -761,6 +765,7 @@ impl Picture {
             shift: DVec3::ZERO,
             last: f64::INFINITY,
             rests: 0.0,
+            opens: true,
         });
         let plants = self
             .plants
@@ -769,13 +774,17 @@ impl Picture {
         let budget = if self.whole {
             f64::INFINITY
         } else {
-            ((start - ground.last) / 4.0).clamp(BUDGET[0], BUDGET[1])
+            let least = if ground.opens { OPENING } else { BUDGET[0] };
+            ((start - ground.last) / 4.0).clamp(least, BUDGET[1])
         };
         ground.last = start;
         // When something out of sight was begun.
         let (rests, began) = (ground.rests, Cell::new(None));
+        let all_seen = Cell::new(false);
         let late = |seen: bool| {
             let now = lohko_terrain::now_ms();
+            // Those in sight come first, so the last that was asked for tells.
+            all_seen.set(!seen);
             if seen {
                 return now - start >= budget;
             }
@@ -821,6 +830,9 @@ impl Picture {
                 .stream
                 .update(source, eye, detail, Some(&sight), late, sink);
         });
+        if all_seen.get() || ground.stream.stats.pending == 0 {
+            ground.opens = false;
+        }
         if let Some(began) = began.get() {
             let now = lohko_terrain::now_ms();
             ground.rests = now + (now - began) * (1.0 / HIDDEN - 1.0);
