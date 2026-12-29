@@ -1315,7 +1315,7 @@ impl Guest {
                 };
                 self.digest = Some(digest_of(&own, &kits));
                 let package = Package::load(own, kits).map_err(lines)?;
-                self.app = Some(App::load(package).map_err(lines)?);
+                self.app = Some(App::load_for_guest(package).map_err(lines)?);
             }
             ToGuest::Whole(packet) => {
                 let app = self.app.as_mut().ok_or("there are no files")?;
@@ -1613,6 +1613,7 @@ impl App {
                     world.tree.set(id, &name, value);
                 }
                 // The host makes a model when a node gets another look. What has no model is not seen.
+                let looks = looks && !world.models.waiting;
                 if let Some(look) = looks.then(|| Look::of(&world.tree, id)).flatten() {
                     _ = world.models.get(&look);
                 }
