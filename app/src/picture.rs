@@ -484,9 +484,13 @@ impl Picture {
         let to = near.is_some().then_some(&mut far);
         let (mut things, more) = app.things_for(between, seconds, near.as_ref(), to);
         let is_empty = things.is_empty() && far.is_empty();
-        // While some are still to come, it isn't known for good.
-        let (middle, reach) = self.around.unwrap_or_else(|| around(&things));
-        if !more {
+        // Only needed without a view, and not known for good while some are still to come.
+        let (middle, reach) = match self.around {
+            Some(known) => known,
+            None if views.is_empty() => around(&things),
+            None => (DVec3::ZERO, 1.0),
+        };
+        if views.is_empty() && !more {
             self.around = Some((middle, reach));
         }
         let bent: Vec<Thing> = things.extract_if(.., |t| !t.bones.is_empty()).collect();

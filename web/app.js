@@ -64,14 +64,25 @@ function takes(canvas) {
 }
 
 /** The engine. After a crash it can't be used again, and a new one is made. */
-let module, WebApp, made = 0;
+let module, WebApp, code, made = 0;
+/** What comes of an address or an answer, so that a worker can have the same engine: see `ahead`. */
+async function compiled(from) {
+  if (from instanceof WebAssembly.Module) return from;
+  const answer = await (from instanceof URL ? fetch(from) : from);
+  if (!(answer instanceof Response)) return WebAssembly.compile(answer);
+  if (!answer.ok) throw new Error(`The engine: ${answer.status}`);
+  // While it comes, if it is said to be what it is.
+  const known = answer.headers.get("Content-Type")?.split(";")[0] === "application/wasm";
+  return known ? WebAssembly.compileStreaming(answer) : WebAssembly.compile(await answer.arrayBuffer());
+}
 async function engine() {
   // A page of its own around this one shows how far it is. So does the page around a frame.
   const own = !inside && !globalThis.bringEngine && waiting("Loading the engine", $("running").parentElement);
   try {
     module = await import(`./pkg/lohko_app.js?${made++}`);
     const url = new URL("./pkg/lohko_app_bg.wasm", import.meta.url);
-    await module.default({ module_or_path: given ? await brought : globalThis.bringEngine?.() ?? (own ? await bringing(own, url) : url) });
+    code = await compiled(await (given ? brought : globalThis.bringEngine?.() ?? (own ? bringing(own, url) : url)));
+    await module.default({ module_or_path: code });
   } finally {
     if (own) own.remove();
   }
@@ -82,6 +93,36 @@ async function engine() {
     picture = undefined; // Without WebGL2 there is the tree still.
   }
 }
+
+let growers;
+/**
+ * Grows the forms of trees that take long in workers, for a page whose game has a land. The land has
+ * those that have come at once, and grows the others itself when it needs them, which it also does
+ * where there can't be workers. Gives how many have come once no more do.
+ */
+export const ahead = () => growers ??= (async () => {
+  let next = 0, came = 0;
+  const all = module.trees_ahead();
+  const grower = () => new Promise((ends) => {
+    const worker = new Worker(new URL("./grower.js", import.meta.url), { type: "module" });
+    const end = () => { worker.terminate(); ends(); };
+    const more = () => {
+      while (next < all && module.has_tree(next)) next++;
+      if (next < all) worker.postMessage({ number: next++ }); else end();
+    };
+    worker.onerror = (event) => { event.preventDefault(); end(); };
+    worker.onmessage = ({ data: { number, packed } }) => {
+      // The engine may have crashed meanwhile. The one after it takes them as well.
+      try { if (packed && module.tree_grown(number, packed)) came++; more(); } catch { end(); }
+    };
+    worker.postMessage({ module: code });
+    more();
+  });
+  // The page itself and the picture need some of the computer, too.
+  const count = navigator.hardwareConcurrency > 4 ? 2 : 1;
+  await Promise.allSettled(Array.from({ length: count }, grower));
+  return came;
+})();
 
 /** Folders with app.toml or share.toml, however deep the chosen one holds them. */
 async function folders(files) {
