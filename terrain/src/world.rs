@@ -1,4 +1,4 @@
-//! The huge terrain as a source of chunks. The octree holds what is loaded.
+//! The huge terrain as a source of chunks. The octree can also keep the loaded chunks for inspection.
 
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
@@ -44,6 +44,7 @@ pub struct Land {
     pub terrain: Terrain,
     pub ground: Ground,
     root: Link,
+    keep_root: bool,
     /// The trees, if there are any.
     forest: Option<Forest>,
     /// The blocks of cities.
@@ -145,6 +146,7 @@ impl Land {
             terrain: Terrain::new(params),
             ground: Ground::default(),
             root: Link::EMPTY,
+            keep_root: true,
             forest: forms.map(Forest::new),
             builder: Builder::default(),
             finest: METRE_LOD + params.whole(Param::Subdivisions) as u8 - CHUNK_LEVELS,
@@ -154,6 +156,14 @@ impl Land {
             beds: HashMap::new(),
             woods: HashMap::new(),
         }
+    }
+
+    /// Build chunks for meshing only. Leave the root empty so the next sweep
+    /// can reclaim the nodes used to make the meshes.
+    pub fn for_meshes(mut self) -> Self {
+        self.keep_root = false;
+        self.root = Link::EMPTY;
+        self
     }
 
     /// The same with regions where no trees or buildings are.
@@ -375,6 +385,9 @@ impl Source for Land {
     }
 
     fn merged(&mut self, key: Key) {
+        if !self.keep_root {
+            return;
+        }
         let (tree, address) = (&mut self.ground.tree, address(key));
         let short = tree.truncate(tree.get(self.root, &address), CHUNK_LEVELS);
         self.root = tree.set(self.root, &address, short);
@@ -448,7 +461,9 @@ impl Land {
             changes,
         };
         let node = column.build(&mut self.ground, bottom, with);
-        self.root = self.ground.tree.set(self.root, &address(key), node);
+        if self.keep_root {
+            self.root = self.ground.tree.set(self.root, &address(key), node);
+        }
         let soil = self
             .region
             .map_or(0, |r| r.side as i32 * cell_size(r.lod) / 24);
@@ -606,6 +621,25 @@ mod tests {
             let [column, bed] = [land.column(lod, x, z), land.bed(lod, x, z)];
             assert!(Rc::ptr_eq(column.sheet(), bed.sheet()));
         }
+    }
+
+    #[test]
+    fn meshing_without_a_root_gives_the_same_surface() {
+        let params = Params::default();
+        let mut kept = Land::new(&params, None);
+        let mut scratch = Land::new(&params, None).for_meshes();
+        let lod = kept.finest();
+        let [x, z] = crate::landscape::START;
+        let y = kept.terrain.ground(x, z, metres(lod + CHUNK_LEVELS)).0;
+        let key = (lod, [x, y, z].map(|v| (v / metres(lod)) as u32));
+        let mut mesher = Mesher::default();
+        let mesh = kept.load(key, &mut mesher).mesh.unwrap();
+        assert_ne!(kept.root(), Link::EMPTY);
+        let other = scratch.load(key, &mut mesher).mesh.unwrap();
+        assert_eq!(mesh.checksum(), other.checksum());
+        assert_eq!(scratch.root(), Link::EMPTY);
+        scratch.merged(key);
+        assert_eq!(scratch.root(), Link::EMPTY);
     }
 
     #[test]
