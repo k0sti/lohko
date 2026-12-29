@@ -44,6 +44,7 @@ cargo run --release --locked -p lohko-player -- app/tests/apps/yard
 | `web/` | An app in a browser, the server with rooms, and lohko.app in `web/site` |
 | `render/`, `physics/`, `terrain/`, `sound/`, `models/` | Pictures, bodies, huge lands from a seed, sound, models |
 | `services/` | Speech, language models and voices, for apps that ask for them |
+| `mcp/` | Lets an AI such as Claude build in a world: `just mcp` |
 | `demo/` | Scenes that show the engine alone |
 | `studio/` | Paint ideas over views of a land on your own computer, and have models made of them: `just studio` |
 

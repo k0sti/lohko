@@ -2518,6 +2518,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lohko-mcp"
+version = "0.1.0"
+dependencies = [
+ "lohko-app",
+ "serde_json",
+]
+
+[[package]]
 name = "lohko-models"
 version = "0.1.0"
 dependencies = [

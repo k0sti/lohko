@@ -1,0 +1,49 @@
+# What one can build with. Voxels: 32 are a metre.
+
+[planks]
+size = [8, 16, 32]
+material = "planks"
+
+[log]
+size = [8, 16, 32]
+material = "log"
+
+[stone]
+size = [8, 16, 32]
+material = "stone"
+
+[cobble]
+size = [8, 16, 32]
+material = "cobble"
+
+[brick]
+size = [8, 16, 32]
+material = "brick"
+
+[plaster]
+size = [8, 16, 32]
+material = "plaster"
+
+[roof]
+size = [8, 16, 32]
+material = "roof"
+
+[thatch]
+size = [8, 16, 32]
+material = "thatch"
+
+[slate]
+size = [8, 16, 32]
+material = "slate"
+
+[glass]
+size = [8, 16, 32]
+material = "glass"
+
+[leaves]
+size = [8, 16, 32]
+material = "leaves"
+
+[lamp]
+size = [8, 16, 32]
+material = "lamp"
