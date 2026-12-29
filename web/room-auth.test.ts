@@ -9,7 +9,7 @@ const key = "a".repeat(64);
 function fixture(more: object = {}) {
   const calls: string[] = [];
   const api = {
-    key, challenge: "", stopped: false, broken: false, delay: Promise.resolve(),
+    key, challenge: "", lasts: 3600, stopped: false, broken: false, delay: Promise.resolve(),
     async request(url: string, init: RequestInit) {
       expect(url.startsWith(kota + "/api/apps/identity/v1/")).toBe(true);
       expect(init.redirect).toBe("error");
@@ -20,7 +20,7 @@ function fixture(more: object = {}) {
         expect(code).toBe("approved");
         expect(redirect_uri).toBe(origin + "/auth/callback");
         expect(createHash("sha256").update(code_verifier).digest("base64url")).toBe(api.challenge);
-        return Response.json({ token_type: "Bearer", access_token: "private", expires_in: 3600 });
+        return Response.json({ token_type: "Bearer", access_token: "private", expires_in: api.lasts });
       }
       expect(new Headers(init.headers).get("authorization")).toBe("Bearer private");
       if (action === "revoke") return new Response(null, {status: 204});
@@ -240,4 +240,38 @@ test("one client can't take all sign-ins, and one account not all sessions", asy
     sessions.push(new Request(origin, { headers: { cookie: result.headers.getSetCookie()[0].split(";")[0] } }));
   }
   expect(sessions.map(s => auth.sessionId(s) !== undefined)).toEqual([false, ...Array(8).fill(true)]);
+});
+
+test("a session lasts as long as Kota says, up to 12 hours", async () => {
+  for (const [given, hours] of [[3600, 1], [12 * 3600, 12], [48 * 3600, 12]]) {
+    const { get, post, start, api } = fixture();
+    api.lasts = given;
+    const { callback, claim, cookie } = await start();
+    await get(callback, { cookie });
+    const set = (await post("finish", { claim }, { origin, cookie })).headers.getSetCookie()[0];
+    expect(Math.round(Number(/Max-Age=(\d+)/.exec(set)![1]) / 360) / 10).toBe(hours);
+  }
+});
+
+test("sessions in use are checked with Kota, and end only when it says so", async () => {
+  const { auth, get, post, start, calls, api } = fixture();
+  const { callback, claim, cookie } = await start();
+  await get(callback, { cookie });
+  const done = await post("finish", { claim }, { origin, cookie });
+  const req = new Request(origin, { headers: { cookie: done.headers.getSetCookie()[0].split(";")[0] } });
+  const ref = auth.sessionId(req)!, ended: string[] = [];
+  auth.onLogout((session) => ended.push(session));
+  const before = calls.length;
+  await auth.check(new Set(["nobody's"]));
+  expect(calls.length).toBe(before);
+  await auth.check(new Set([ref]));
+  expect(calls.slice(before)).toEqual(["me"]);
+  // Kota is away for a moment, which says nothing about them.
+  api.broken = true;
+  await auth.check(new Set([ref]));
+  api.broken = false;
+  expect([ended, auth.sessionId(req)]).toEqual([[], ref]);
+  api.stopped = true;
+  await auth.check(new Set([ref]));
+  expect([ended, auth.sessionId(req)]).toEqual([[ref], undefined]);
 });

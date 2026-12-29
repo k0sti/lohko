@@ -1,0 +1,19 @@
+[package]
+name = "lohko-mcp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Lets an AI look at a world, build in it and take that back, over MCP"
+
+[dependencies]
+lohko-app = { path = "../app" }
+base64 = "0.22"
+glam = "0.30"
+png = "0.18"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+lohko-render = { path = "../render" }
+glow = "0.16"
+glutin = { version = "0.32", default-features = false, features = ["egl"] }

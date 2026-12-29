@@ -94,6 +94,8 @@ type Config = {
   /** An empty room gives its places back after this, and one where nobody ever came after that. */
   idleMs?: number;
   unclaimedMs?: number;
+  /** How often those who play are checked with Kota. */
+  checkMs?: number;
   /** Who may reserve places. Without it, nobody. */
   owners?: "any" | string[];
   /** Of all rooms together. */
@@ -118,6 +120,8 @@ type Config = {
     /** Who asks, as far as the proxy tells. */
     client?(req: Request): string;
     onLogout(callback: (session: string) => void): void;
+    /** Asks again whether these sessions still are somebody's. Those that aren't end as by a logout. */
+    check?(sessions: Set<string>): Promise<void>;
     handle(req: Request): Promise<Response | null>;
   };
   launch?: (game: Game, maxPeople: number, save?: string) => Host;
@@ -285,7 +289,7 @@ function written({ keyFile, ...how }: Omit<Soniox, "key"> & { keyFile: string })
 /** The part of the address of a large file that tells what is in it. The build of a page makes the same. */
 export const lastingHash = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 20);
 
-export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, unclaimedMs = 900_000, owners = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, hear }: Config) {
+export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, checkMs = 300_000, unclaimedMs = 900_000, owners = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, hear }: Config) {
   const hearing = typeof hear === "object" ? written(hear) : hear;
   if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
   const world = profile === "world64";
@@ -500,6 +504,12 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       for (const link of room.guests) if (link.session === session) disconnect(link, "Signed out");
     }
   });
+  // Whoever signs out of Kota, or is no longer let in there, doesn't play on for the hours of a session.
+  const checks = setInterval(() => {
+    const all = [...talkers, ...[...rooms.values()].flatMap((room) => [...room.guests])].flatMap(({ session }) => session ?? []);
+    if (all.length) auth.check?.(new Set(all)).catch(() => {});
+  }, checkMs);
+  checks.unref();
 
   // Games on the computers of their owners, by the letters that they and the page have.
   const owns = new Map<string, Own>();
@@ -1040,6 +1050,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   void openWorld();
   return { server, async stop() {
     stopped = true;
+    clearInterval(checks);
     clearTimeout(reopens);
     for (const room of rooms.values()) end(room);
     for (const host of starting) host.stop();

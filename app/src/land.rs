@@ -284,6 +284,15 @@ impl Lay {
         self.land.holds(cell)
     }
 
+    /// Metres over the sea by nature, and the kind of land.
+    pub fn nature(&self, at: [f64; 2]) -> Option<(f64, &'static str)> {
+        let origin = self.origin();
+        let [x, z] = [at[0] + origin.x, at[1] + origin.z];
+        let inside = [x, z].iter().all(|v| (0.0..WORLD_METRES).contains(v));
+        let (height, climate) = inside.then(|| self.land.terrain.ground(x, z, 1.0))?;
+        Some((height - SEA_METRES, climate.biome.key()))
+    }
+
     /// Is there water over what is solid? What someone has built at the surface of the sea keeps it
     /// away from what is below.
     pub fn water(&mut self, at: DVec3, dug: &Dug) -> Option<f64> {

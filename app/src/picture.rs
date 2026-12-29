@@ -232,6 +232,9 @@ pub struct Picture {
     told: BTreeSet<String>,
     /// Each picture waits for all of the land. Otherwise it comes in while one looks.
     pub whole: bool,
+    /// With `whole`, it doesn't wait for land that is out of sight, and none is made there. For one
+    /// picture that is all right, but who turns around then sees land come in.
+    pub in_sight: bool,
     /// The part of the detail of the land that is drawn: 1 for all of it, less where that is too
     /// much for the graphics card.
     pub ease: f64,
@@ -364,6 +367,7 @@ impl Picture {
             wind: None,
             told: BTreeSet::new(),
             whole: false,
+            in_sight: false,
             ease: 1.0,
             gaze: None,
             number: next_number(),
@@ -726,7 +730,12 @@ impl Picture {
             }
             waits
         };
-        let late: Option<&dyn Fn(bool) -> bool> = budget.is_finite().then_some(&late);
+        let hidden = |seen: bool| !seen;
+        let late: Option<&dyn Fn(bool) -> bool> = match (self.whole, self.in_sight) {
+            (false, _) => Some(&late),
+            (true, true) => Some(&hidden),
+            (true, false) => None,
+        };
         let detail = DETAIL * (high / SHARP).clamp(0.25, 1.0) * self.ease;
         let cones: Vec<_> = self.eyes.iter().map(|e| (e.at(), e.cone())).collect();
         let at = DVec3::from(world.frame(node).at);

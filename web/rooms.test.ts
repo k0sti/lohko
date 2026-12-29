@@ -115,6 +115,26 @@ test("world64 clears a queued download on logout", async () => {
   expect(received).toBe(1);
 });
 
+test("sessions that play are checked now and then, and only those", async () => {
+  const asked: string[][] = [];
+  const more: any = { checkMs: 20 }, over = new Set<string>();
+  let end!: (session: string) => void;
+  more.auth = { ...auth, onLogout(callback: typeof end) { end = callback; }, async check(all: Set<string>) { asked.push([...all]); for (const one of over) if (all.has(one)) end(one); } };
+  const { base, start } = fixture(undefined, undefined, undefined, more);
+  const { id } = await (await start("members")).json();
+  await Bun.sleep(60);
+  expect(asked).toEqual([]);
+  const socket = new WebSocket(base.replace("http", "ws") + "/rooms/" + id + "/socket", { headers: { origin, cookie: "visitor" } } as any);
+  const closed = new Promise<string>(resolve => { socket.onclose = e => resolve(e.reason); });
+  await new Promise<void>(resolve => { socket.onopen = () => socket.send(Uint8Array.of(1)); socket.onmessage = () => resolve(); });
+  await Bun.sleep(60);
+  expect(asked.length).toBeGreaterThan(0);
+  expect(new Set(asked.flat())).toEqual(new Set(["visitor"]));
+  expect(socket.readyState).toBe(WebSocket.OPEN);
+  over.add("visitor");
+  expect(await closed).toBe("Signed out");
+});
+
 async function pacedJoin(count: number, size: number, packets: number) {
   const { base, start } = fixture(undefined, size, packets, await large());
   const { id } = await (await start()).json();

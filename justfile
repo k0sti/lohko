@@ -14,6 +14,12 @@ play *ARGS:
 open *ARGS:
     cargo run --release -q -p lohko-app -- {{ARGS}}
 
+# Let Claude build in a meadow on this computer: ask it for a hut. SAVE keeps what it builds
+mcp SAVE="output/meadow.json":
+    cargo build --release -q -p lohko-mcp
+    mkdir -p "$(dirname "{{SAVE}}")"
+    claude --mcp-config "{\"mcpServers\":{\"lohko\":{\"command\":\"$PWD/target/release/lohko-mcp\",\"args\":[\"$PWD/mcp/world\",\"--save\",\"$(realpath "{{SAVE}}")\"]}}}" --allowedTools mcp__lohko
+
 # Build what the page web/app.html needs into web/pkg
 build-app PROFILE="release": packages
     cargo build --profile {{PROFILE}} -p lohko-app --lib --target wasm32-unknown-unknown
