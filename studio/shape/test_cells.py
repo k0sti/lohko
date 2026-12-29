@@ -44,6 +44,16 @@ def pretend(folder, around, above, out):
     return about
 
 
+ball = np.sum((np.indices((40, 40, 40)) - 19.5) ** 2, 0) < 18 ** 2
+under = C.flat_below(ball)
+lowest = np.flatnonzero(under.any((0, 2)))[0]
+assert under[:, lowest].sum() > 3 * ball[:, 2].sum() and under.sum() > .9 * ball.sum()
+legs = np.zeros((40, 40, 40), bool); legs[5:35, 20:24, 5:35] = legs[5:8, 1:20, 5:8] = legs[32:35, 2:20, 32:35] = True
+stands = C.flat_below(legs)
+lowest = np.flatnonzero(stands.any((0, 2)))[0]
+assert stands[6, lowest, 6] and stands[33, lowest, 33] and stands[:, lowest].sum() == 18 and abs(int(stands.sum()) - int(legs.sum())) < 40
+print("undersides are flat")
+
 for folder in map(Path, sys.argv[1:] if __name__ == "__main__" else []):
     for around, above in ((35, 20), (-41, 26)):
         with tempfile.TemporaryDirectory() as d:

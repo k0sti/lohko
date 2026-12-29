@@ -225,6 +225,29 @@ def no_lump(full):
     return full
 
 
+def flat_below(full):
+    """With a flat underside, to stand on: a rounded bottom loses its lowest layers, at most a twelfth of the height,
+    and a foot that ends a cell above the ground reaches it."""
+    many = full.sum((0, 2))
+    low, high = np.flatnonzero(many)[[0, -1]]
+    most = max(1, (high + 1 - low) // 12)
+    full = full.copy()
+    parts = lambda y: ndimage.label(full[:, y], np.ones((3, 3)))
+    # Rounded is what gets wider on all sides, layer by layer. A foot stays as it is, and a slope moves to one side.
+    floor = low
+    while floor < low + most and many[floor] < .9 * many[floor + 1] and parts(floor)[1] == parts(floor + 1)[1]:
+        a, b = (np.argwhere(full[:, y]) for y in (floor, floor + 1))
+        if (a.min(0) <= b.min(0)).any() or (a.max(0) >= b.max(0)).any():
+            break
+        floor += 1
+    full[:, :floor] = False
+    above, n = parts(floor + 1)
+    for k in range(1, n + 1):
+        if not (full[:, floor] & (above == k)).any():
+            full[:, floor] |= above == k
+    return full
+
+
 def make(shape, high, around, above, longest=ACROSS, keep=KEEP, bent=None, seen=None, finest=1 / 32):
     d = np.load(shape)
     d = dict(d)
@@ -268,7 +291,7 @@ def make(shape, high, around, above, longest=ACROSS, keep=KEEP, bent=None, seen=
     part, many = ndimage.label(full, np.ones((3, 3, 3)))
     count = np.bincount(part.ravel())[1:]
     full &= np.isin(part, 1 + np.flatnonzero(count >= max(8, .002 * count.sum())))
-    full = no_lump(full)
+    full = flat_below(no_lump(full))
     surface = full & ~ndimage.binary_erosion(full)
     # Colour: the mean of the points in a cell, or of the nearest cell that has points.
     at = np.ravel_multi_index(tuple((fine // PARTS).T), size)
