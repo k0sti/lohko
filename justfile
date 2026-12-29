@@ -14,11 +14,13 @@ play *ARGS:
 open *ARGS:
     cargo run --release -q -p lohko-app -- {{ARGS}}
 
-# Let Claude build in a meadow on this computer: ask it for a hut. SAVE keeps what it builds
-mcp SAVE="output/meadow.json":
+# Let Claude build in a meadow on this computer: ask it for a hut. WORLD is a copy of the meadow, and
+# WORLD.json keeps what it builds. SHELF has things to build with, from `just studio-model`
+mcp WORLD="output/meadow" SHELF="output/shelf":
     cargo build --release -q -p lohko-mcp
-    mkdir -p "$(dirname "{{SAVE}}")"
-    claude --mcp-config "{\"mcpServers\":{\"lohko\":{\"command\":\"$PWD/target/release/lohko-mcp\",\"args\":[\"$PWD/mcp/world\",\"--save\",\"$(realpath "{{SAVE}}")\"]}}}" --allowedTools mcp__lohko
+    mkdir -p "$(dirname "{{WORLD}}")" "{{SHELF}}"
+    [ -e "{{WORLD}}" ] || cp -r mcp/world "{{WORLD}}"
+    claude --mcp-config "{\"mcpServers\":{\"lohko\":{\"command\":\"$PWD/target/release/lohko-mcp\",\"args\":[\"$(realpath "{{WORLD}}")\",\"--save\",\"$(realpath "{{WORLD}}").json\",\"--shelf\",\"$(realpath "{{SHELF}}")\"]}}}" --allowedTools mcp__lohko
 
 # Build what the page web/app.html needs into web/pkg
 build-app PROFILE="release": packages

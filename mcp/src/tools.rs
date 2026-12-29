@@ -116,6 +116,8 @@ wall from x = 0 to x = 0.5 is of half-metre blocks. Cylinders, cones and pyramid
 Build it as a good builder would: on the ground and not floating, with clear proportions, a base, \
 a roof with eaves, several materials that go together, and doors that a person of 1.8 m gets \
 through. Blocks that others made stay, unless you set `over`.\n\n\
+Things from the shelf are finished models, such as a tree or a boat. Place them with the shape \
+`thing`, as often as you like. They are solid, and nobody can go into them.\n\n\
 To change what you have built, give all of it again with `replace`: the number of the old build.";
 
 pub fn list() -> Json {
@@ -130,7 +132,7 @@ pub fn list() -> Json {
         "description": "[x, z] in metres. Without it, your last build, or else the middle of the world.",
     });
     let shapes = [
-        "box", "ball", "cylinder", "cone", "pyramid", "line", "blocks",
+        "box", "ball", "cylinder", "cone", "pyramid", "line", "blocks", "thing",
     ];
     let part = json!({
         "type": "object",
@@ -140,19 +142,21 @@ pub fn list() -> Json {
             "to": place("The other corner, or where a line ends"),
             "at": {
                 "type": "array",
-                "items": {"type": "array", "items": {"type": "number"}},
-                "description": "For `blocks`: places, each in the block that it makes",
+                "items": {},
+                "description": "For `blocks`: a list of places, each in the block that it makes. For `thing`: one place, [x, z] to stand on the ground there, or [x, y, z] for its underside",
             },
-            "block": {"type": "string", "description": "As `find` lists them, or `empty`"},
+            "block": {"type": "string", "description": "As `find` lists them, or `empty`. All shapes but `thing` need it"},
             "size": {"type": "number", "description": "Of each block, in metres"},
             "style": {
                 "type": "string",
                 "enum": ["filled", "hollow", "walls", "edges"],
                 "description": "hollow: all sides. walls: sides without floor and ceiling. Filled if not given",
             },
+            "thing": {"type": "string", "description": "For `thing`: its name on the shelf, as `find` things lists them"},
+            "front": {"type": "string", "enum": look::SIDES.map(|s| s.0), "description": "For `thing`: where its front looks. south if not given"},
             "states": {"type": "object", "description": "For blocks that have states"},
         },
-        "required": ["shape", "block"],
+        "required": ["shape"],
         "additionalProperties": false,
     });
     let tool = |name: &str, title: &str, about: &str, with: Json, needs: Json, reads: bool| {
@@ -192,7 +196,7 @@ pub fn list() -> Json {
             "find",
             "Find",
             "Looks something up. `blocks`: what one can build with, with colours and sizes. \
-             `land`: level places to build on, best first. `things`: what isn't a block. `builds`: \
+             `land`: level places to build on, best first. `things`: what isn't a block, in the world and on the shelf, from where `build` can place it. `builds`: \
              what you have built, with numbers.",
             json!({
                 "what": {"type": "string", "enum": ["blocks", "land", "things", "builds"]},
@@ -343,8 +347,8 @@ fn build(world: &mut World, asked: &Asked) -> Result<String, String> {
     let name: String = sight::plain(name);
     let from = asked.get("at").map(three).transpose()?.unwrap_or_default();
     let layer = world.layer()?;
-    let bricks = parts::read(
-        &world.app,
+    let (bricks, things) = parts::read(
+        world,
         &layer,
         asked.get("parts").ok_or("it needs `parts`")?,
         from,
@@ -352,10 +356,11 @@ fn build(world: &mut World, asked: &Asked) -> Result<String, String> {
     let check = asked.flag("check")?;
     let how = (asked.build("replace")?, asked.flag("over")?, check);
     let ground = crate::world::bounds(&bricks).and_then(|b| sight::ground_under(world, b));
-    let done = world.build(&name, &bricks, how)?;
+    let done = world.build(&name, (&bricks, &things), how)?;
     let Built {
         number,
         count,
+        things,
         bounds: [low, high],
         gone,
         left,
@@ -364,6 +369,9 @@ fn build(world: &mut World, asked: &Asked) -> Result<String, String> {
         true => format!("Nothing was built yet. \"{name}\" would have about"),
         false => format!("Build {number}, \"{name}\", stands. It has"),
     };
+    if *things > 0 {
+        text += &format!(" {things} things and");
+    }
     text += &format!(" {count} blocks, from {} to {}.", place(*low), place(*high));
     if let Some([lowest, highest]) = ground {
         text += &format!(" The ground there is at y = {lowest} to {highest} by nature.");

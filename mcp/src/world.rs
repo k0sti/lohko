@@ -2,13 +2,20 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    fs,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
-use lohko_app::{App, Brick, Fault, Gaze, Layer, Package, Past, open_folder, write_save};
+use lohko_app::{
+    App, Brick, Fault, Gaze, Id, Kept, Layer, Package, Past, Value, open_folder, write_save,
+};
 
-use crate::{drawer::Drawer, parts::VOXELS};
+use crate::{
+    drawer::Drawer,
+    parts::VOXELS,
+    things::{self, Put},
+};
 
 /// Steps that a new world gets to make itself, and one after a change.
 const YOUNG: u32 = 900;
@@ -73,6 +80,7 @@ pub struct Build {
     pub name: String,
     pub bounds: Box3,
     pub count: usize,
+    pub things: usize,
     pub stands: bool,
     /// The build that this came in place of.
     replaced: Option<usize>,
@@ -80,6 +88,19 @@ pub struct Build {
     past: Past,
     /// Where it has written.
     bricks: Vec<Brick>,
+    placed: Vec<Placed>,
+}
+
+/// A thing of a build.
+struct Placed {
+    id: Id,
+    kind: String,
+    /// How it was placed. If that is another one now, somebody has moved it.
+    stands: [Option<Value>; 2],
+    /// Where it is, for who is told of it.
+    corner: [i32; 3],
+    /// What it was when it was taken back.
+    kept: Option<Kept>,
 }
 
 /// What came of a build.
@@ -87,6 +108,7 @@ pub struct Built {
     pub number: usize,
     /// Blocks that are new by it.
     pub count: usize,
+    pub things: usize,
     pub bounds: Box3,
     /// Blocks of others that it replaces.
     pub gone: usize,
@@ -98,6 +120,8 @@ pub struct World {
     pub app: App,
     pub builds: Vec<Build>,
     package: Package,
+    folder: PathBuf,
+    shelf: Option<PathBuf>,
     save: Option<PathBuf>,
     /// The save as this has read or written it.
     seen: Option<(SystemTime, u64)>,
@@ -135,7 +159,12 @@ fn run(app: &mut App, most: u32) {
 }
 
 impl World {
-    pub fn open(folder: &Path, save: Option<PathBuf>) -> Result<Self, String> {
+    /// Things from the shelf are written into the folder when they are placed.
+    pub fn open(
+        folder: &Path,
+        save: Option<PathBuf>,
+        shelf: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let package = open_folder(folder).map_err(lines)?;
         let old = save.as_deref().filter(|f| f.exists());
         let seen = old.and_then(stamp);
@@ -151,6 +180,8 @@ impl World {
             app,
             builds: Vec::new(),
             package,
+            folder: folder.to_owned(),
+            shelf,
             save,
             seen,
             own: HashSet::new(),
@@ -163,6 +194,10 @@ impl World {
 
     pub fn name(&self) -> &str {
         &self.package.manifest.name
+    }
+
+    pub fn shelf(&self) -> Option<&Path> {
+        self.shelf.as_deref()
     }
 
     pub fn is_kept(&self) -> bool {
@@ -210,6 +245,127 @@ impl World {
             .iter()
             .map(|eye| drawer.draw(app, *eye, size))
             .collect())
+    }
+
+    /// Has the world open with the files of these things, which are written into its folder.
+    fn install(&mut self, things: &[Put]) -> Result<(), String> {
+        let names: BTreeSet<&str> = things.iter().map(|t| t.name.as_str()).collect();
+        let mut new = Vec::new();
+        for name in names {
+            for (path, text) in things::find(self.shelf(), name)?.files()? {
+                let file = self.folder.join(path);
+                match fs::read_to_string(&file) {
+                    Ok(old) if old == text => {}
+                    Ok(_) => {
+                        return Err(format!(
+                            "this world has another `{name}` already, in {}. Give the new one \
+                             another name on the shelf",
+                            file.display()
+                        ));
+                    }
+                    Err(_) => new.push((file, text)),
+                }
+            }
+        }
+        if new.is_empty()
+            && things
+                .iter()
+                .all(|t| self.package.kinds.contains_key(&t.name))
+        {
+            return Ok(());
+        }
+        let write = || -> Result<(), String> {
+            for (file, text) in &new {
+                let up = file.parent().expect("it is in a folder");
+                let done = fs::create_dir_all(up).and_then(|()| fs::write(file, text));
+                done.map_err(|e| format!("{}: {e}", file.display()))?;
+            }
+            Ok(())
+        };
+        let opened = write().and_then(|()| {
+            let package = open_folder(&self.folder).map_err(lines)?;
+            let app = App::open(package.clone(), &self.app.save()).map_err(lines)?;
+            Ok((package, app))
+        });
+        match opened {
+            Ok((package, app)) => {
+                (self.package, self.app) = (package, app);
+                if let Some(drawer) = &mut self.drawer {
+                    drawer.clear();
+                }
+                Ok(())
+            }
+            Err(text) => {
+                new.iter().for_each(|(file, _)| _ = fs::remove_file(file));
+                Err(format!("The world doesn't open with it: {text}"))
+            }
+        }
+    }
+
+    /// A new node of a kind, with its place and turn.
+    fn stand(&mut self, up: Id, kind: &str, how: &[Option<Value>; 2]) -> Result<Id, String> {
+        let id = self.app.plant(up, kind, [0.0; 3])?;
+        for (name, value) in ["node.place", "node.turn"].into_iter().zip(how) {
+            if let Err(text) = self.app.set(id, name, value.clone()) {
+                _ = self.app.pull(id);
+                return Err(text);
+            }
+        }
+        Ok(id)
+    }
+
+    fn place(&mut self, up: Id, put: &Put) -> Result<Placed, String> {
+        let how = [put.at, [0.0, put.turn, 0.0]].map(|v| Some(Value::from(v)));
+        let id = self.stand(up, &put.name, &how)?;
+        Ok(Placed {
+            id,
+            kind: put.name.clone(),
+            stands: things::stands(self, id),
+            corner: put.bounds[0],
+            kept: None,
+        })
+    }
+
+    /// Takes the things of a build away, or puts them back. One that somebody has moved stays.
+    fn flip_things(&mut self, at: usize) -> Result<Left, String> {
+        let up = self.layer()?.id;
+        let mut left = Vec::new();
+        let mut all = std::mem::take(&mut self.builds[at].placed);
+        let mut done = Ok(());
+        for one in &mut all {
+            if let Some(kept) = one.kept.take() {
+                if self.app.plant_again(&kept).is_ok() {
+                    continue;
+                }
+                // Another program may have given its number to something else.
+                match self.stand(up, &one.kind, &one.stands) {
+                    Ok(id) => one.id = id,
+                    Err(text) => {
+                        one.kept = Some(kept);
+                        done = Err(text);
+                        break;
+                    }
+                }
+                continue;
+            }
+            let is_it = {
+                let tree = self.app.tree();
+                tree.ids().any(|id| id == one.id) && tree.kind(one.id) == one.kind
+            };
+            if !is_it || things::stands(self, one.id) != one.stands {
+                left.push((0, one.corner));
+                continue;
+            }
+            match self.app.pull(one.id) {
+                Ok(kept) => one.kept = Some(kept),
+                Err(text) => {
+                    done = Err(text);
+                    break;
+                }
+            }
+        }
+        self.builds[at].placed = all;
+        done.map(|()| left)
     }
 
     fn keep(&mut self) -> Result<(), String> {
@@ -267,11 +423,14 @@ impl World {
     pub fn build(
         &mut self,
         name: &str,
-        bricks: &[Brick],
+        (bricks, things): (&[Brick], &[Put]),
         (replaces, over, check): (Option<usize>, bool, bool),
     ) -> Result<Built, String> {
         let layer = self.layer()?;
-        let bounds = bounds(bricks).ok_or("there is nothing in it")?;
+        let of_things = things.iter().map(|t| t.bounds).reduce(join);
+        let of_blocks = bounds(bricks);
+        let bounds = of_blocks.into_iter().chain(of_things).reduce(join);
+        let bounds = bounds.ok_or("there is nothing in it")?;
         let replaced = replaces.map(|n| self.at(n)).transpose()?;
         if let Some(at) = replaced {
             if !self.builds[at].stands {
@@ -282,7 +441,9 @@ impl World {
         }
 
         // What is in the way is found before anything is changed.
-        let before = self.near(&layer, bounds)?;
+        // Things may stand among blocks, and take none away.
+        let written = of_blocks.unwrap_or([bounds[0]; 2]);
+        let before = self.near(&layer, written)?;
         let reach = Reach::new(bricks, before.iter().map(|b| b.level));
         let same: HashSet<&Brick> = bricks.iter().collect();
         let mut gone = Vec::new();
@@ -310,6 +471,7 @@ impl World {
         let mut built = Built {
             number,
             count: 0,
+            things: things.len(),
             bounds,
             gone: gone.len(),
             left: Vec::new(),
@@ -319,18 +481,32 @@ impl World {
             built.count = last.values().filter(|n| **n != 0).count();
             return Ok(built);
         }
+        self.install(things)?;
 
         if let Some(at) = replaced {
             built.left = self.flip(at)?;
         }
         // All of the blocks that it breaks, also where they are outside of it.
         let wide = self::bounds(&before.iter().copied().collect::<Vec<_>>());
-        let wide = wide.map_or(bounds, |b| join(b, bounds));
+        let wide = wide.map_or(written, |b| join(b, written));
         let done = self.near(&layer, wide).and_then(|before| {
             let past = self.app.write(layer.id, bricks)?;
-            Ok((before, past))
+            let mut placed = Vec::new();
+            for thing in things {
+                match self.place(layer.id, thing) {
+                    Ok(one) => placed.push(one),
+                    Err(text) => {
+                        for one in &placed {
+                            self.app.pull(one.id)?;
+                        }
+                        self.app.take_back(&past)?;
+                        return Err(text);
+                    }
+                }
+            }
+            Ok((before, past, placed))
         });
-        let (before, past) = match done {
+        let (before, past, placed) = match done {
             Ok(done) => done,
             Err(text) => {
                 if let Some(at) = replaced {
@@ -361,10 +537,12 @@ impl World {
             name: name.to_owned(),
             bounds,
             count: built.count,
+            things: things.len(),
             stands: true,
             replaced: replaces,
             past,
             bricks: bricks.to_vec(),
+            placed,
         });
         if self.builds.len() > MOST_BUILDS {
             self.builds.remove(0);
@@ -375,11 +553,13 @@ impl World {
 
     /// Takes one build back, or makes it again, and nothing else.
     fn flip(&mut self, at: usize) -> Result<Left, String> {
+        let mut left = self.flip_things(at)?;
         let build = &mut self.builds[at];
         let taken = self.app.take_back(&build.past)?;
         build.past = taken.past;
         build.stands = !build.stands;
-        Ok(taken.left)
+        left.extend(taken.left);
+        Ok(left)
     }
 
     fn older(&self, at: usize) -> Option<usize> {

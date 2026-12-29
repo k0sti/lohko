@@ -6,5 +6,6 @@ mod parts;
 pub mod rpc;
 mod shapes;
 mod sight;
+mod things;
 mod tools;
 pub mod world;

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use lohko_app::{App, Brick, open_folder, write_save};
+use lohko_app::{App, Brick, Value, open_folder, write_save};
 use lohko_mcp::{rpc, world::World};
 use serde_json::{Value as Json, json};
 
@@ -80,7 +80,7 @@ fn hut(walls: &str) -> Json {
 #[test]
 fn a_hut_is_built_changed_and_taken_back() {
     let file = File::new("hut");
-    let mut world = World::open(&folder(), Some(file.0.clone())).unwrap();
+    let mut world = World::open(&folder(), Some(file.0.clone()), None).unwrap();
     let spot = json!([-3, 1.5, -2]);
     let text = done(
         &mut world,
@@ -137,7 +137,7 @@ fn a_hut_is_built_changed_and_taken_back() {
 #[test]
 fn what_someone_else_does_meanwhile_is_seen_and_stays() {
     let file = File::new("other");
-    let mut world = World::open(&folder(), Some(file.0.clone())).unwrap();
+    let mut world = World::open(&folder(), Some(file.0.clone()), None).unwrap();
     let wall = json!([{"shape": "box", "from": [0, 2, 0], "to": [4, 5, 1], "block": "stone"}]);
     done(&mut world, "build", json!({"name": "Wall", "parts": wall}));
 
@@ -181,7 +181,7 @@ fn cube(block: &str, from: [f64; 3], to: [f64; 3]) -> Json {
 
 #[test]
 fn a_change_of_a_change_leaves_nothing_of_the_first() {
-    let mut world = World::open(&folder(), None).unwrap();
+    let mut world = World::open(&folder(), None, None).unwrap();
     let parts = |x: f64, block| cube(block, [x, 5.0, 0.0], [x + 1.0, 6.0, 1.0]);
     let has = |world: &World| count(&world.app).into_keys().collect::<Vec<_>>();
     done(
@@ -219,7 +219,7 @@ fn a_change_of_a_change_leaves_nothing_of_the_first() {
 
 #[test]
 fn builds_over_each_other_go_in_their_order() {
-    let mut world = World::open(&folder(), None).unwrap();
+    let mut world = World::open(&folder(), None, None).unwrap();
     let wall = cube("stone", [0.0, 5.0, 0.0], [4.0, 8.0, 1.0]);
     let lamp = cube("lamp", [1.0, 6.0, 0.0], [2.0, 7.0, 1.0]);
     let away = cube("brick", [9.0, 6.0, 0.0], [10.0, 7.0, 1.0]);
@@ -241,7 +241,7 @@ fn builds_over_each_other_go_in_their_order() {
 #[test]
 fn it_knows_its_own_blocks_from_those_of_others() {
     let file = File::new("own");
-    let mut world = World::open(&folder(), Some(file.0.clone())).unwrap();
+    let mut world = World::open(&folder(), Some(file.0.clone()), None).unwrap();
     let hole = |wide: f64| cube("empty", [0.0, 5.0, 0.0], [wide, 5.25, 0.25]);
     let own = cube("stone", [0.0, 5.0, 0.0], [1.0, 6.0, 1.0]);
     done(&mut world, "build", json!({"name": "Mine", "parts": own}));
@@ -277,7 +277,7 @@ fn it_knows_its_own_blocks_from_those_of_others() {
 
 #[test]
 fn nothing_comes_of_what_is_wrong_or_only_checked() {
-    let mut world = World::open(&folder(), None).unwrap();
+    let mut world = World::open(&folder(), None, None).unwrap();
     let good =
         json!({"shape": "ball", "from": [0, 2, 0], "to": [5, 7, 5], "block": "brick", "size": 1});
     let wrong = [
@@ -339,7 +339,7 @@ fn nothing_comes_of_what_is_wrong_or_only_checked() {
 
 #[test]
 fn old_and_new_clients_are_answered() {
-    let mut world = World::open(&folder(), None).unwrap();
+    let mut world = World::open(&folder(), None, None).unwrap();
     let old = ask(
         &mut world,
         "initialize",
@@ -385,7 +385,7 @@ fn old_and_new_clients_are_answered() {
 
 #[test]
 fn land_is_found_and_told() {
-    let mut world = World::open(&folder(), None).unwrap();
+    let mut world = World::open(&folder(), None, None).unwrap();
     let text = done(
         &mut world,
         "find",
@@ -444,7 +444,7 @@ fn red(rows: &[u8]) -> f64 {
 #[test]
 fn a_picture_shows_what_was_built_and_what_was_taken_back() {
     let file = File::new("look");
-    let mut world = World::open(&folder(), Some(file.0.clone())).unwrap();
+    let mut world = World::open(&folder(), Some(file.0.clone()), None).unwrap();
     let Some((_, size, before)) = look(&mut world, json!({"at": [0, 4, 0]})) else {
         return;
     };
@@ -507,7 +507,7 @@ fn a_picture_shows_what_was_built_and_what_was_taken_back() {
 
 #[test]
 fn one_cannot_look_in_two_ways_at_once() {
-    let mut world = World::open(&folder(), None).unwrap();
+    let mut world = World::open(&folder(), None, None).unwrap();
     for (with, why) in [
         (json!({"four": true, "side": "west"}), "`four`"),
         (json!({"from": [0, 9, 9], "far": 5}), "`from`"),
@@ -520,4 +520,271 @@ fn one_cannot_look_in_two_ways_at_once() {
         let (text, well) = call(&mut world, "look", with);
         assert!(!well && text.contains(why), "{text}");
     }
+}
+
+/// A world of its own to write into, and a shelf with one thing: 2 m wide, 3 m high and 1 m deep.
+struct Yard(PathBuf);
+
+impl Yard {
+    fn new(name: &str) -> Self {
+        let yard =
+            Self(std::env::temp_dir().join(format!("lohko-mcp-{}-{name}", std::process::id())));
+        for file in [
+            "app.toml",
+            "data/blocks.toml",
+            "data/materials.toml",
+            "nodes/app.toml",
+        ] {
+            let text = std::fs::read_to_string(folder().join(file)).unwrap();
+            yard.write(&format!("world/{file}"), &text);
+        }
+        yard.shelve("post", "#d02010");
+        yard
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let file = self.0.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    fn shelve(&self, name: &str, colour: &str) {
+        let about = "[words]\ntext = \"A red post\"\n[cells]\nmetres = 0.0625\n\
+                     low = [-16, 0, -8]\nhigh = [16, 48, 8]\n";
+        self.write(&format!("shelf/{name}/about.toml"), about);
+        self.write(&format!("shelf/{name}/node.json"), r#"{"node.scale": 2.0}"#);
+        let paint = format!("{name}-paint = {{ colour = \"{colour}\" }}\n");
+        self.write(&format!("shelf/{name}/materials.toml"), &paint);
+        // Only its front is of the colour.
+        let model = format!(
+            "export make = |m|\n  m.box (0, 0, 0), (32, 48, 16), 'stone'\n  \
+             m.box (0, 0, 7.5), (32, 48, 1), '{name}-paint'\n"
+        );
+        self.write(&format!("shelf/{name}/model.koto"), &model);
+    }
+
+    fn open(&self) -> World {
+        let shelf = Some(self.0.join("shelf"));
+        World::open(&self.0.join("world"), Some(self.0.join("save.json")), shelf).unwrap()
+    }
+
+    /// The things in the save, as another program finds them: place and turn.
+    fn posts(&self) -> Vec<(Value, Value)> {
+        let app = self.other();
+        let tree = app.tree();
+        let posts = tree.ids().filter(|id| tree.kind(*id) == "post");
+        let of = |id, name| tree.get(id, name).cloned().unwrap();
+        posts
+            .map(|id| (of(id, "node.place"), of(id, "node.turn")))
+            .collect()
+    }
+
+    fn other(&self) -> App {
+        let text = std::fs::read_to_string(self.0.join("save.json")).unwrap();
+        App::open(open_folder(&self.0.join("world")).unwrap(), &text).unwrap()
+    }
+}
+
+impl Drop for Yard {
+    fn drop(&mut self) {
+        _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn post(at: Json, front: &str) -> Json {
+    json!([{"shape": "thing", "thing": "post", "at": at, "front": front}])
+}
+
+#[test]
+fn a_thing_is_placed_turned_and_taken_back() {
+    let yard = Yard::new("thing");
+    let mut world = yard.open();
+    let text = done(&mut world, "find", json!({"what": "things"}));
+    assert!(
+        text.contains(
+            "on the shelf, to build with: `post`, 2 m wide, 3 m high, 1 m deep: \"A red post\""
+        ),
+        "{text}"
+    );
+
+    // Only to check it leaves the world as it is.
+    let parts = json!({"name": "Post", "at": [1, 5, 2], "parts": post(json!([0, 0, 0]), "east")});
+    let mut check = parts.clone();
+    check["check"] = true.into();
+    let text = done(&mut world, "build", check);
+    assert!(text.contains("1 things and 0 blocks"), "{text}");
+    assert!(!yard.0.join("world/nodes/post.toml").exists());
+
+    // Looking east it is as wide as it was deep.
+    let text = done(&mut world, "build", parts);
+    assert!(
+        text.contains("1 things and 0 blocks, from [0.5, 5, 1] to [1.5, 8, 3]"),
+        "{text}"
+    );
+    let first = vec![(Value::from([1.0, 5.0, 2.0]), Value::from([0.0, -90.0, 0.0]))];
+    assert_eq!(yard.posts(), first);
+
+    // Another place instead, with blocks. Then all of it back, and again.
+    let mut both = post(json!([4, 5, 0]), "north");
+    both.as_array_mut().unwrap().extend(
+        cube("stone", [0.0, 5.0, 0.0], [1.0, 6.0, 1.0])
+            .as_array()
+            .unwrap()
+            .clone(),
+    );
+    done(
+        &mut world,
+        "build",
+        json!({"name": "Post", "parts": both, "replace": 1}),
+    );
+    let second = vec![(Value::from([4.0, 5.0, 0.0]), Value::from([0.0, 0.0, 0.0]))];
+    assert_eq!(yard.posts(), second);
+    done(&mut world, "undo", json!({}));
+    assert_eq!(yard.posts(), first);
+    assert!(count(&yard.other()).is_empty());
+    done(&mut world, "undo", json!({}));
+    assert!(yard.posts().is_empty());
+    done(&mut world, "undo", json!({"again": true}));
+    done(&mut world, "undo", json!({"again": true}));
+    assert_eq!(yard.posts(), second);
+    assert_eq!(count(&yard.other())["stone"], 1);
+
+    // A new session knows it from the folder of the world, also without the shelf.
+    drop(world);
+    let save = Some(yard.0.join("save.json"));
+    let mut world = World::open(&yard.0.join("world"), save, None).unwrap();
+    let text = done(&mut world, "find", json!({"what": "things"}));
+    assert!(
+        text.contains("in the world: ") && text.contains("post"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_thing_stands_on_the_ground_and_is_seen() {
+    let yard = Yard::new("ground");
+    let mut world = yard.open();
+    done(
+        &mut world,
+        "build",
+        json!({"name": "Post", "parts": post(json!([3, 4]), "south")}),
+    );
+    let Value::List(at) = yard.posts().remove(0).0 else {
+        panic!("a place");
+    };
+    let y = at[1].number().unwrap();
+    // As low as the land under it, which a build in the air above is told.
+    let above = cube("stone", [2.0, 20.0, 3.5], [4.0, 21.0, 4.5]);
+    let with = json!({"name": "Above", "parts": above, "check": true});
+    let text = done(&mut world, "build", with);
+    let (_, ground) = text.split_once("The ground there is at y = ").unwrap();
+    let lowest: f64 = ground.split(' ').next().unwrap().parse().unwrap();
+    assert!((y - lowest).abs() < 0.1, "{y} {text}");
+    done(&mut world, "undo", json!({}));
+    // Its front is seen from where it looks to, and from nowhere else.
+    for front in ["south", "east", "north", "west"] {
+        let parts = post(json!([3, 4]), front);
+        done(&mut world, "build", json!({"name": "Post", "parts": parts}));
+        for side in ["south", "east", "north", "west"] {
+            let Some((_, _, picture)) = look(&mut world, json!({"side": side})) else {
+                return;
+            };
+            assert_eq!(
+                red(&picture) > 0.04,
+                side == front,
+                "{front} from the {side}: {}",
+                red(&picture)
+            );
+        }
+        done(&mut world, "undo", json!({}));
+    }
+}
+
+#[test]
+fn a_thing_that_someone_moved_stays() {
+    let yard = Yard::new("moved");
+    let mut world = yard.open();
+    done(
+        &mut world,
+        "build",
+        json!({"name": "Post", "parts": post(json!([0, 5, 0]), "south")}),
+    );
+    let mut other = yard.other();
+    let id = other
+        .tree()
+        .ids()
+        .find(|id| other.tree().kind(*id) == "post")
+        .unwrap();
+    other
+        .set(id, "node.place", Some(Value::from([2.0, 5.0, 0.0])))
+        .unwrap();
+    write_save(&yard.0.join("save.json"), &other).unwrap();
+    let text = done(&mut world, "undo", json!({}));
+    assert!(text.contains("1 places were left"), "{text}");
+    assert_eq!(yard.posts().len(), 1);
+}
+
+#[test]
+fn wrong_things_are_told_and_change_nothing() {
+    let yard = Yard::new("wrong");
+    let mut world = yard.open();
+    let spot = json!([0, 5, 0]);
+    let of = |part: Json| json!({"name": "X", "parts": [part]});
+    for (part, says) in [
+        (
+            json!({"shape": "thing", "thing": "boat", "at": spot}),
+            "part 1: there is no thing `boat`",
+        ),
+        (
+            json!({"shape": "thing", "thing": "../shelf/post", "at": spot}),
+            "part 1: there is no thing",
+        ),
+        (
+            json!({"shape": "thing", "thing": "post"}),
+            "part 1: it needs `at`",
+        ),
+        (
+            json!({"shape": "thing", "at": spot}),
+            "part 1: it needs `thing`",
+        ),
+        (
+            json!({"shape": "thing", "thing": "post", "at": spot, "front": "up"}),
+            "part 1: `front`",
+        ),
+        (
+            json!({"shape": "thing", "thing": "post", "at": spot, "block": "stone"}),
+            "part 1:",
+        ),
+        (
+            json!({"shape": "box", "from": [0, 5, 0], "to": [1, 6, 1]}),
+            "part 1:",
+        ),
+    ] {
+        let (text, well) = call(&mut world, "build", of(part));
+        assert!(!well && text.contains(says), "{text}");
+    }
+    let one = post(spot.clone(), "south")[0].clone();
+    let many = json!({"name": "X", "parts": vec![one.clone(); 201]});
+    let (text, well) = call(&mut world, "build", many);
+    assert!(!well && text.contains("at most 200 things"), "{text}");
+
+    // One whose shape is broken leaves no files behind, and the world goes on.
+    yard.write("shelf/post/model.koto", "export make = |m|\n  m.box (");
+    let (text, well) = call(&mut world, "build", of(one.clone()));
+    assert!(!well, "{text}");
+    for file in [
+        "nodes/post.toml",
+        "models/post.koto",
+        "data/materials/post.toml",
+    ] {
+        assert!(!yard.0.join("world").join(file).exists(), "{file}");
+    }
+    yard.shelve("post", "#d02010");
+    done(&mut world, "build", of(one.clone()));
+
+    // Another one of the same name doesn't change those that stand.
+    yard.shelve("post", "#1020d0");
+    let (text, well) = call(&mut world, "build", of(one));
+    assert!(!well && text.contains("another `post` already"), "{text}");
+    assert_eq!(yard.posts().len(), 1);
 }

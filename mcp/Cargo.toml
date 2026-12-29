@@ -11,6 +11,7 @@ lohko-app = { path = "../app" }
 base64 = "0.22"
 glam = "0.30"
 png = "0.18"
+toml = "0.9"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]

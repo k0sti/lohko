@@ -6,6 +6,7 @@ use lohko_app::{Brick, Layer, Met};
 
 use crate::{
     parts::{VOXELS, metres},
+    things,
     tools::Asked,
     world::{Box3, World, place},
 };
@@ -28,8 +29,13 @@ const SAMPLES: i32 = 32;
 
 /// A name of the world, on one line and not long, so that it can't pass for something else.
 pub fn plain(text: &str) -> String {
+    short(text, 60)
+}
+
+/// The same for longer texts.
+pub fn short(text: &str, most: usize) -> String {
     let text = text.chars().filter(|c| !c.is_control() && *c != '"');
-    text.take(60).collect()
+    text.take(most).collect()
 }
 
 fn round(v: f64) -> f64 {
@@ -230,6 +236,16 @@ pub fn ground_under(world: &World, [low, high]: Box3) -> Option<[f64; 2]> {
         found = Some(found.map_or([y, y], |[a, b]| [a.min(y), b.max(y)]));
     }
     found
+}
+
+/// The lowest ground under a rectangle, given by two corners, in metres. Blocks aren't ground.
+pub fn lowest(world: &World, [low, high]: [[f64; 2]; 2]) -> Result<Option<f64>, String> {
+    let eye = Eye::new(world)?;
+    let spots = (0..25).map(|i| {
+        let share = [i % 5, i / 5].map(|n| f64::from(n) / 4.0);
+        std::array::from_fn(|a| low[a] + (high[a] - low[a]) * share[a])
+    });
+    Ok(spots.filter_map(|at| eye.ground(at)).reduce(f64::min))
 }
 
 pub fn around(world: &World, asked: &Asked) -> Result<String, String> {
@@ -509,7 +525,16 @@ pub fn find(world: &World, asked: &Asked) -> Result<String, String> {
             let near = eye.spot(asked, "near")?;
             let within = asked.within("within", [8.0, 100.0, 1000.0])?;
             let all = eye.things(near, within).into_iter().map(|(_, t)| t);
-            rows.extend(all.filter(|t| has(t)));
+            rows.extend(all.filter(|t| has(t)).map(|t| format!("in the world: {t}")));
+            for thing in things::all(world.shelf()) {
+                if has(&thing.name) || has(&thing.words) {
+                    let [wide, high, deep] = thing.size().map(round);
+                    rows.push(format!(
+                        "on the shelf, to build with: `{}`, {wide} m wide, {high} m high, {deep} m deep: \"{}\"",
+                        thing.name, thing.words
+                    ));
+                }
+            }
         }
         "land" => rows = land(&eye, asked, &text)?,
         _ => return Err("`what` is blocks, land, things or builds".into()),

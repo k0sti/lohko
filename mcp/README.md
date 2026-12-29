@@ -8,29 +8,40 @@ places as words and maps of letters, and sees pictures of them.
 just mcp
 ```
 
-opens Claude Code with the meadow in `world/`. Say *"Build a small hut where the ground is level"*. What it builds
-is kept in `output/meadow.json`. To see it:
+opens Claude Code with a copy of the meadow in `world/`. Say *"Build a small hut where the ground is
+level"*. What it builds is kept in `output/meadow.json`. To see it:
 
 ```sh
-just play mcp/world --save output/meadow.json
+just play output/meadow --save output/meadow.json
 ```
+
+It can also place finished models, such as trees and boats. It finds them on a shelf, the folder
+`output/shelf`, which this fills:
+
+```sh
+just studio-model boat.png 2 output/shelf
+```
+
+A model that is placed is written into the folder of the world, as a kind of node with its shape and
+its materials. So the player and the editor have it too, and it stays there when the build is taken back.
 
 The player and the editor write the same file. Close them before the AI builds on, or one takes the
 place of the other. What they have saved, the AI sees at its next call.
 
-Any other AI that starts programs of its own can use it too: `lohko-mcp FOLDER [--save FILE]` runs the
-world of an app and speaks MCP on its standard input and output. It listens at no address.
+Any other AI that starts programs of its own can use it too: `lohko-mcp FOLDER [--save FILE]
+[--shelf FOLDER]` runs the world of an app and speaks MCP on its standard input and output. It listens at no address.
 
 | Tool | | |
 |---|---|---|
 | `around` | reads | The ground, blocks, things and its own builds near a place |
-| `find` | reads | Blocks to build with, level land, things, its own builds |
+| `find` | reads | Blocks to build with, level land, things in the world and on the shelf, its own builds |
 | `map` | reads | A place from above in letters, or a plan at one height |
 | `look` | reads | A picture of a place or a build, from a side, from four at once, or from a place that it names |
-| `build` | changes | A list of shapes in one call, also in place of an earlier build, or only to check |
+| `build` | changes | A list of shapes and things in one call, also in place of an earlier build, or only to check |
 | `undo` | changes | Its own builds, back or again. What others have changed since stays, and it is told where |
 
-- One call builds at most 100,000 blocks.
+- One call builds at most 100,000 blocks and 200 things.
+- Things are solid as they are drawn. It isn't told when one stands in another, or in blocks.
 - Blocks that it hasn't made in the session are only replaced with `over`.
 - The list of its builds ends with the program. The blocks stay in the save.
 - It writes as the world itself, past the rules of a game. So it is for worlds of one's own.

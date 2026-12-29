@@ -9,20 +9,26 @@ use std::{
 use lohko_mcp::{rpc, world::World};
 
 const HELP: &str = "\
-lohko-mcp FOLDER [--save FILE]
+lohko-mcp FOLDER [--save FILE] [--shelf FOLDER]
 
 Runs the world of an app and lets an AI look at it, build in it and take that back. It speaks MCP on
 its standard input and output, so an AI starts it: see mcp/README.md.
 
 --save goes on from that file if it is there, and writes it after each change. Without it, what was
-built is gone at the end.";
+built is gone at the end.
+
+--shelf has things to build with, as `just studio-model` makes them. Those that are placed are
+written into the folder of the app.";
 
 fn run() -> Result<(), String> {
-    let (mut folder, mut save) = (None, None);
+    let (mut folder, mut save, mut shelf) = (None, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--save" => save = Some(PathBuf::from(args.next().ok_or("--save needs a file")?)),
+            "--shelf" => {
+                shelf = Some(PathBuf::from(args.next().ok_or("--shelf needs a folder")?));
+            }
             "--help" | "-h" => {
                 println!("{HELP}");
                 return Ok(());
@@ -31,7 +37,7 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("{arg} is not known\n\n{HELP}")),
         }
     }
-    let mut world = World::open(&folder.ok_or(HELP)?, save)?;
+    let mut world = World::open(&folder.ok_or(HELP)?, save, shelf)?;
     let mut out = stdout().lock();
     for line in stdin().lock().split(b'\n') {
         let line = line.map_err(|e| e.to_string())?;

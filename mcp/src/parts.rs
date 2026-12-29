@@ -7,7 +7,9 @@ use serde_json::Value as Json;
 
 use crate::{
     shapes::{self, Form, Style, Voxel},
+    things::{self, MOST_THINGS, Put},
     tools::{knows, three},
+    world::World,
 };
 
 pub const VOXELS: f64 = 32.0;
@@ -27,16 +29,38 @@ fn sizes(levels: &[u8]) -> String {
     all.join(", ")
 }
 
-/// The blocks of all parts, in order: later ones count where they meet. Every part is right, or
-/// nothing comes of it.
-pub fn read(app: &App, layer: &Layer, parts: &Json, from: [f64; 3]) -> Result<Vec<Brick>, String> {
+/// The blocks of all parts, in order: later ones count where they meet. And the things among them.
+/// Every part is right, or nothing comes of it.
+pub fn read(
+    world: &World,
+    layer: &Layer,
+    parts: &Json,
+    from: [f64; 3],
+) -> Result<(Vec<Brick>, Vec<Put>), String> {
+    let app = &world.app;
     let parts = parts.as_array().ok_or("`parts` must be a list")?;
     if parts.is_empty() || parts.len() > MOST_PARTS {
         return Err(format!("a build has 1 to {MOST_PARTS} parts"));
     }
     let swatches = app.swatches(layer);
-    let (mut all, mut faults) = (Vec::new(), Vec::new());
+    let (mut all, mut things, mut faults) = (Vec::new(), Vec::new(), Vec::new());
     for (i, part) in parts.iter().enumerate() {
+        if part.get("shape").and_then(Json::as_str) == Some("thing") {
+            match things::part(world, part, from) {
+                Ok(_) if things.len() == MOST_THINGS => {
+                    faults.push(format!(
+                        "part {}: a build has at most {MOST_THINGS} things",
+                        i + 1
+                    ));
+                }
+                Ok(thing) => things.push(thing),
+                Err(text) => faults.push(format!("part {}: {text}", i + 1)),
+            }
+            if faults.len() == MOST_FAULTS {
+                break;
+            }
+            continue;
+        }
         let left = MOST_BLOCKS - all.len();
         match one(app, layer, &swatches, part, from, left) {
             Ok(bricks) => all.extend(bricks),
@@ -49,7 +73,7 @@ pub fn read(app: &App, layer: &Layer, parts: &Json, from: [f64; 3]) -> Result<Ve
     if !faults.is_empty() {
         return Err(format!("Nothing was built.\n{}", faults.join("\n")));
     }
-    Ok(all)
+    Ok((all, things))
 }
 
 fn value_of(json: &Json) -> Option<Value> {
