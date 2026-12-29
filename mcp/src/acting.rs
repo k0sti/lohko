@@ -404,6 +404,9 @@ impl Body {
         text += &format!("\n\nActions of the game:\n{actions}");
         if !self.has_chat() {
             text += "\n\nThis world has no chat, so `say` doesn't work.";
+        } else if self.is_quiet {
+            text += "\n\nThe chat here is only for people who are signed in: you can't write there, and \
+                     aren't told what they write.";
         }
         Ok(text)
     }
@@ -652,6 +655,12 @@ impl Body {
             return Err("this world has no chat".into());
         }
         self.pass_until(Instant::now() + Duration::from_secs(5), Body::can_talk);
+        if self.is_quiet {
+            return Err(
+                "the chat here is only for people who are signed in, and nobody would see it"
+                    .into(),
+            );
+        }
         if !self.say(&text) {
             return Err("the chat is not connected now. It is tried again all the time".into());
         }

@@ -86,6 +86,7 @@ It is told only what a player there could see.
 - `--card` is what games get as its card. In those with the kit `lohko-players`, 13000000 and above are
   spirits of trees, and 13000000 is Kodama, which it is without the option.
 - The chat is found by itself in a room of web/rooms.ts. A host of one's own with `ws://` has none.
+  In the world for everyone only those who are signed in may write and read there, so an AI can't: it is told so.
 - It doesn't know of things that aren't blocks until it walks into them. Then it goes around.
 - It can't join a game that wants a login.
 - `tests/hall` is the world of its tests.

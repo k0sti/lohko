@@ -318,3 +318,24 @@ fn it_talks_and_is_told_what_others_say() {
     assert_eq!(state, json!({"state": {"status": "🤖", "player": 1}}));
     assert_eq!(said, json!({"say": "Hello, Aino!"}));
 }
+
+#[test]
+fn it_is_told_where_only_those_who_are_signed_in_may_talk() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let chat = format!("ws://{}/chat", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        let hello = json!({"you": 1, "people": [], "quiet": true}).to_string();
+        socket.send(tungstenite::Message::text(hello)).unwrap();
+        while socket.read().is_ok() {}
+    });
+    let hall = Hall::open();
+    let mut body = hall.join_with("Kodama", Some(chat));
+    assert!(body.pass_until(Instant::now() + Duration::from_secs(10), |b| b.is_quiet));
+    let (text, well) = call(&mut body, "say", json!({"text": "Hello"}));
+    assert!(!well && text.contains("signed in"), "{text}");
+    assert!(done(&mut body, "around", json!({})).contains("signed in"));
+    body.leave();
+    drop(body);
+    server.join().unwrap();
+}

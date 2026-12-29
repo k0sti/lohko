@@ -99,6 +99,8 @@ pub struct Body {
     own_talk: i64,
     talkers: BTreeMap<i64, String>,
     told_player: i64,
+    /// The room lets it neither write nor read, as it isn't signed in.
+    pub is_quiet: bool,
     pub name: String,
     drawer: Option<Drawer>,
     next: Instant,
@@ -174,6 +176,7 @@ impl Body {
             own_talk: 0,
             talkers: BTreeMap::new(),
             told_player: 0,
+            is_quiet: false,
             name,
             drawer: None,
             next: Instant::now(),
@@ -761,6 +764,7 @@ impl Body {
         let name = |j: &Json| j.get("name").and_then(Json::as_str).map(plain);
         if let Some(own) = id(what, "you") {
             self.own_talk = own;
+            self.is_quiet = what.get("quiet") == Some(&Json::Bool(true));
             let people = what.get("people").and_then(Json::as_array);
             let known = |p: &Json| Some((id(p, "id")?, name(p)?));
             self.talkers = people.into_iter().flatten().filter_map(known).collect();
