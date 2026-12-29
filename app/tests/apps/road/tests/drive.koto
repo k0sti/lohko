@@ -124,3 +124,41 @@ export test_a_line_knows_what_is_near = |app|
   app.send app.root(), 'far', {along: 10 + a.length}
   b = app.root().get('line').place
   check (a.place[2] - b[2]).abs() < 0.01, 'around it is the same: {a.place} {b}'
+
+# Full gas, and the wheel as far as it goes: what a key does.
+export test_with_help_it_does_not_turn_around = |app|
+  car = make app
+  pedals app, {helps: true}
+  race app, car, 16, 8
+  pedals app, {throttle: 1, steer: 1}
+  worst = 0
+  for i in 0..30
+    app.wait 0.1
+    worst = worst.max car.get('car.slip').abs()
+  check worst < 15, 'it slid {worst} degrees'
+  check car.get('car.speed') > 9, 'and goes on: {car.get 'car.speed'}'
+
+export test_with_help_no_wheel_spins = |app|
+  car = make app
+  pedals app, {helps: true, grip: 0.5, gear: 1}
+  skids = 0
+  for i in 0..60
+    pedals app, {throttle: 1, clutch: ((3500 - car.get('car.revs')) / 3000).clamp(0, 1)}
+    app.wait 0.05
+    skids = skids.max car.get('car.skid')
+  check skids < 0.3, 'its tyres slide {skids}'
+  check car.get('car.speed') > 4, 'it goes {car.get 'car.speed'}'
+
+export test_other_ground_holds_it_less = |app|
+  far = []
+  for grip, rolls in ((1, 0), (0.3, 0), (0.3, 0.1))
+    car = make app
+    race app, car, 14, 8
+    start = car.place()[2]
+    # The brakes, or in the last one only what is deep.
+    pedals app, {throttle: 0, brake: (if rolls == 0 then 1 else 0), clutch: 1, grip, rolls, helps: true}
+    app.wait 12
+    far.push start - car.place()[2]
+    app.send app.root(), 'gone', {}
+  check far[1] > far[0] * 2.2, 'it stopped after {far} m'
+  check far[2] > 60 and far[2] < 130, 'and what is deep stops it by itself: {far}'

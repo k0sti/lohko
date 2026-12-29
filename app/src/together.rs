@@ -34,6 +34,8 @@ use crate::{
 
 /// Of what the two say to each other.
 /// 10: guests let sleep what stands still. Without that a world full of vehicles is too much for them.
+/// 11: the ground under a car, which a page has to know to drive ahead of the host.
+/// 12: a person can be called something else in the middle of it.
 const VERSION: u32 = 12;
 /// Steps between two packets.
 const PACE: f64 = 3.0;

@@ -64,6 +64,8 @@ wheels = ["front-left", "front-right", "rear-left", "rear-right"]
 | `car.steer` | The wheel |
 | `car.handbrake` | The handbrake |
 | `car.gear` | The gear that you want |
+| `car.grip, car.rolls` | The ground under it: how well tyres hold there, 1 as the file says, and how much of its weight it has to roll against. Snow may be 0.4 and 0.03. |
+| `car.helps` | If true, no wheel spins or locks, and it does not turn around in a bend |
 
 | The car tells | What it is |
 |---|---|
