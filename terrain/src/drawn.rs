@@ -28,6 +28,8 @@ const LEVELS: usize = 5;
 /// Over how many metres beyond its border a map goes over into what is around it, if nobody
 /// says so.
 const EDGE: u32 = 1024;
+/// The same for a map with heights of its own, which may end high in mountains.
+const OWN_EDGE: u32 = 8192;
 /// Metres from the bank of a river to where its valley ends.
 const VALLEY: f64 = 2000.0;
 /// How wide the parts are that know which rivers are near.
@@ -283,14 +285,15 @@ impl Map {
     }
 
     /// The land is as high as its cells say, each of them, and the learned function adds nothing:
-    /// for real land, or land made elsewhere. No height is off by more than `off` metres, and
+    /// for real land, or land made elsewhere. Beyond its border it goes on as in a mirror, and goes
+    /// over into what is around it within 8 km, or as [`Self::with_edge`] says after this. No height is off by more than `off` metres, and
     /// [`Self::write`] takes the fewer bytes the larger that is. `None` if a number is too large
     /// for land, or there are more than 4,194,304 cells.
     pub fn with_own_heights(self, off: f32) -> Option<Self> {
         let finest = &self.levels[LEVELS - 1];
         let step = (2.0 * PARTS[0] * off).clamp(1.0, 65_536.0) as i32;
         let own = Packed::new(finest, step)?;
-        self.with_packed(own)
+        Some(self.with_packed(own)?.with_edge(OWN_EDGE))
     }
 
     /// With the cells that are in it, instead of those it had.
@@ -342,7 +345,7 @@ impl Map {
         Self { towns, ..self }
     }
 
-    /// Beyond its border a map goes on as it is there, and goes over into the land around it within
+    /// Beyond its border a map goes on as it is there (or as in a mirror, with heights of its own), and goes over into the land around it within
     /// so many metres, not in a straight line. At least 512.
     pub fn with_edge(self, metres: u32) -> Self {
         let rivers = self.rivers.clone();
@@ -638,7 +641,12 @@ impl Map {
                 noise(x * by / edge, z * by / edge, self.seed.wrapping_add(seed))
             };
             let far: f64 = 0.5 + 0.7 * wave(2.0, 7000) + 0.3 * wave(6.0, 7001);
-            1.0 - ramp(out * (1.0 + 1.5 * far.clamp(0.0, 1.0)), 0.5, 1.0)
+            let far = far.clamp(0.0, 1.0);
+            if self.own.is_some() {
+                1.0 - ramp(out * (1.0 + 0.5 * far), 0.0, 1.0)
+            } else {
+                1.0 - ramp(out * (1.0 + 1.5 * far), 0.5, 1.0)
+            }
         } else {
             1.0
         };
@@ -653,6 +661,19 @@ impl Map {
         })
     }
 
+    /// A cell of a level, which may be beyond the border.
+    fn cell(&self, grid: &Grid<Cause>, x: i32, z: i32) -> Cause {
+        if self.own.is_none() {
+            return grid.near(x, z);
+        }
+        let mirrored = |v: i32, count: i32| {
+            let v = v.rem_euclid(2 * count);
+            v.min(2 * count - 1 - v)
+        };
+        let deep = grid.cells.len() as i32 / grid.wide;
+        grid.near(mirrored(x, grid.wide), mirrored(z, deep))
+    }
+
     /// Going evenly from cell to cell.
     fn cause(&self, inside: [f64; 2], level: usize) -> Cause {
         let grid = &self.levels[level];
@@ -662,7 +683,7 @@ impl Map {
         for [i, j] in corners {
             let part = |t: f64, k: i32| if k == 0 { 1.0 - t } else { t };
             let weight = (part(u, i) * part(v, j)) as f32;
-            for (s, n) in sum.iter_mut().zip(grid.near(x + i, z + j).numbers()) {
+            for (s, n) in sum.iter_mut().zip(self.cell(grid, x + i, z + j).numbers()) {
                 *s += weight * n;
             }
         }
@@ -713,7 +734,8 @@ impl Map {
     /// Heights of these cells of a level, and what the function wants to remember of them.
     fn make(&self, level: usize, xs: Range<i32>, zs: Range<i32>) -> (Heights, Vec<[f32; STATE]>) {
         let corner = self.corner.map(|v| v >> (LEVELS - 1 - level));
-        let cause = |x: i32, z: i32| self.levels[level].near(x - corner[0], z - corner[1]);
+        let grid = &self.levels[level];
+        let cause = |x: i32, z: i32| self.cell(grid, x - corner[0], z - corner[1]);
         if level == 0 || self.own.is_some() {
             let cells = zs
                 .clone()

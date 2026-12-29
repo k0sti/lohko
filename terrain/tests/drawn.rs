@@ -435,3 +435,19 @@ fn packed_land_that_is_not_whole_is_refused() {
     let map = Map::new(CORNER, WIDE, high, 5, 1.0).expect("it is a map");
     assert!(map.with_own_heights(4.0).is_none());
 }
+
+#[test]
+fn land_with_own_heights_goes_on_beyond_its_border_as_in_a_mirror() {
+    let map = own(0.1);
+    for far in [10.0, 700.0, 3000.0] {
+        for z in [0.2, 0.6] {
+            let [x, z] = at(1.0, z);
+            let [inside, outside] = [-far, far].map(|v| map.place(x + v, z, 1.0));
+            let (inside, outside) = (inside.expect("on the map"), outside.expect("near it"));
+            assert!((inside.height - outside.height).abs() < 0.01);
+            assert!(outside.share < inside.share);
+        }
+    }
+    let [x, z] = at(1.0, 0.5);
+    assert!(map.place(x + 8200.0, z, 1.0).is_none());
+}
