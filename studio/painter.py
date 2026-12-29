@@ -10,10 +10,13 @@ KEEP = ("Keep everything else exactly as it is: the same camera, land, light and
         "What is new is made of small cubic voxels with flat colours, in the same style as the rest of the picture.")
 WHERE = " It is exactly where the pink area is, and as large as it. Nothing pink is left."
 BACKS = {"magenta": (255, 0, 255), "bright green": (0, 255, 0), "bright blue": (0, 0, 255)}
-ALONE = ("Product photo of a voxel model: {words}. Remove everything around it: no ground, no grass, no hills, no sky, no shadow. "
-         "Replace the whole background with one flat, solid {back} colour that fills the picture from edge to edge. "
-         "Keep the thing itself the same, made of small cubic voxels with flat colours, whole and centred with empty {back} around it, "
-         "turned so that its front corner is seen, from a little above.")
+# Of a thing alone, how much of the height or the width it fills.
+FILL = 0.8
+FROM = "Remove everything around it: no hills, no grass, no sky. Keep the thing itself the same. "
+ALONE = ("Product photo of a voxel model: {words}. {source}It stands upright on flat ground, complete, with nothing under it and nothing hanging below. "
+         "Replace the whole background and the ground with one flat, solid {back} colour that fills the picture from edge to edge, without a shadow. "
+         "It is made of small cubic voxels with flat colours, whole and centred, and fills most of the picture with a little empty {back} on all sides. "
+         "It is turned so that its front corner is seen, from a little above, with a long lens.")
 _all = None
 _lock = threading.Lock()
 
@@ -91,6 +94,23 @@ def key(image):
     return Image.fromarray(np.concatenate([np.clip(pure, 0, 255), share * 255], axis=2).round().astype(np.uint8), "RGBA")
 
 
+def fit(image):
+    """Makes a thing with a clear background as large as it should be, in the middle."""
+    from PIL import Image
+    box = image.getchannel("A").point(lambda n: 255 * (n > 40)).getbbox()
+    if not box or min(box[:2]) < 3 or max(box[2:]) > image.width - 3:
+        raise RuntimeError("The painter gave no whole thing. Try again.")
+    share = max(box[2] - box[0], box[3] - box[1]) / image.width
+    if share >= FILL * 0.95:
+        return image
+    # Colours of clear pixels don't come along.
+    thing = image.crop(box).convert("RGBa")
+    thing = thing.resize([round(n * FILL / share) for n in thing.size], Image.LANCZOS).convert("RGBA")
+    out = Image.new("RGBA", image.size)
+    out.paste(thing, [(a - b) // 2 for a, b in zip(out.size, thing.size)])
+    return out
+
+
 def backdrop(thing):
     """The colour whose hue is least like that of anything in the middle of a picture."""
     import numpy as np
@@ -101,21 +121,24 @@ def backdrop(thing):
     return min(BACKS, key=lambda name: like(BACKS[name]))
 
 
-def alone(words, thing, seed):
-    """One thing by itself, whole and evenly lit. Gives the picture, the same with a clear background,
+def alone(words, thing, seed, back=None):
+    """One thing by itself, whole and evenly lit, after a picture of it or from words alone. Gives the picture, the same with a clear background,
     the whole prompt, the background and the seconds."""
     import torch
     from PIL import Image
     with _lock:
         pipeline = _pipeline()
         begun = time.time()
-        name = backdrop(thing)
-        small = thing.convert("RGB")
-        small.thumbnail((720, 720), Image.LANCZOS)
-        prompt = ALONE.format(words=words.strip().rstrip("."), back=name)
-        out = pipeline(image=small.resize([n // 16 * 16 for n in small.size]), prompt=prompt, height=1024, width=1024, num_inference_steps=STEPS,
+        name = back or (backdrop(thing) if thing else "bright blue")
+        prompt = ALONE.format(words=words.strip().rstrip("."), back=name, source=FROM if thing else "")
+        source = {}
+        if thing:
+            small = thing.convert("RGB")
+            small.thumbnail((720, 720), Image.LANCZOS)
+            source["image"] = small.resize([n // 16 * 16 for n in small.size])
+        out = pipeline(**source, prompt=prompt, height=1024, width=1024, num_inference_steps=STEPS,
                        guidance_scale=1.0, generator=torch.Generator("cpu").manual_seed(seed)).images[0]
-        return out, key(out), prompt, name, round(time.time() - begun, 1)
+        return out, fit(key(out)), prompt, name, round(time.time() - begun, 1)
 
 
 def paint(words, sources, seed, mask=None):

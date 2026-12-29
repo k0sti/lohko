@@ -202,6 +202,11 @@ studio-export FOLDER:
     cargo build --release -p lohko-app
     cd studio && uv run --locked python export.py "{{absolute_path(FOLDER)}}"
 
+# Make examples of the single things in a list, as studio/first-ten.toml, each in a folder of FOLDER
+studio-things LIST FOLDER:
+    cargo build --release -p lohko-app
+    cd studio && LD_LIBRARY_PATH="/run/opengl-driver/lib:${LD_LIBRARY_PATH:-}" uv run --locked things.py "{{absolute_path(LIST)}}" "{{absolute_path(FOLDER)}}"
+
 # Test the studio, without a graphics card or an account
 test-studio:
     cargo build --release -p lohko-app

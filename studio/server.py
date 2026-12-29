@@ -12,6 +12,10 @@ from PIL import Image, ImageDraw
 import games, painter, rounds, writer
 
 PORT = int(os.environ.get("PORT", 8090))
+# Who writes the words and picks: an agent that tries the page says so.
+WHO = os.environ.get("LOHKO_WHO", "person")
+if WHO not in ("person", "agent"):
+    sys.exit("LOHKO_WHO is person or agent")
 WEB = rounds.ENGINE / "web"
 MOST = 40 << 20
 # Files of the player that the page needs.
@@ -112,7 +116,7 @@ def paint(given):
         def add(round):
             file = f"painted-{len(round['pictures']) + 1}.png"
             out.save(rounds.folder(round["id"]) / file)
-            round["pictures"].append({"file": file, "words": words, "prompt": prompt, "from": sources, "mask": name, "seed": seed,
+            round["pictures"].append({"file": file, "by": WHO, "words": words, "prompt": prompt, "from": sources, "mask": name, "seed": seed,
                                       "steps": painter.STEPS, "maker": painter.MAKER, "seconds": seconds, "verdict": None})
         rounds.change(round["id"], add)
     return [job("paint", round["id"], words, one) for _ in range(max(1, min(8, int(given.get("count", 4)))))]
@@ -122,7 +126,7 @@ def judge(given):
     def how(round):
         for one in [*round["pictures"], *round["models"], *(a for m in round["models"] for a in m.get("alone", []))]:
             if given["what"] in (one.get("file"), one.get("name")):
-                one["verdict"] = verdict(given["verdict"])
+                one["verdict"], one["judged_by"] = verdict(given["verdict"]), WHO
     rounds.change(given["round"], how)
 
 
@@ -151,7 +155,7 @@ def model(given):
     def add(round):
         name = free_name(round, words)
         cut(painted, box).save(rounds.folder(round["id"]) / f"thing-{name}.png")
-        round["models"].append({"name": name, "words": words, "picture": source, "box": box, "stand": stand,
+        round["models"].append({"name": name, "by": WHO, "words": words, "picture": source, "box": box, "stand": stand,
                                 "cut": f"thing-{name}.png", "versions": [], "verdict": None})
         return name
     name = rounds.change(round["id"], add)
@@ -180,7 +184,7 @@ def version(id, name, content, words):
         (where / f"{file}.koto").write_text(thing["koto"])
         if thing["materials"]:
             (where / f"{file}.toml").write_text(thing["materials"])
-        own["versions"].append({"file": file, "words": words, "said": said, "maker": maker, "faults": faults, "seconds": round_(time.time() - begun), "seen": None})
+        own["versions"].append({"file": file, "by": WHO, "words": words, "said": said, "maker": maker, "faults": faults, "seconds": round_(time.time() - begun), "seen": None})
     rounds.change(id, add)
 
 

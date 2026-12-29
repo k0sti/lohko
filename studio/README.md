@@ -69,7 +69,14 @@ its own, also those that were refused. `about.toml` in it tells what it is:
   by their names only.
 - `taught` is always `undecided`: whoever teaches decides.
 
-The words count as those of the person at the studio, also if a program typed them.
+Each model also has `drawn.png`, a drawing of its cells with a clear background, from its front corner.
+
+Who wrote words and who picked is `person`. An agent that uses the page starts it with `LOHKO_WHO=agent`,
+so that its picks don't count as those of a person. In older rounds it is `not known`.
+
+    just studio-things studio/first-ten.toml FOLDER
+
+makes such examples of single things from a list: from models of any app, or painted from words.
 
 ## Limits
 
