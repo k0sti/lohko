@@ -207,6 +207,14 @@ studio-things LIST FOLDER:
     cargo build --release -p lohko-app
     cd studio && LD_LIBRARY_PATH="/run/opengl-driver/lib:${LD_LIBRARY_PATH:-}" uv run --locked things.py "{{absolute_path(LIST)}}" "{{absolute_path(FOLDER)}}"
 
+# Paint one thing by itself, with a clear background: `just studio-picture boat.png "A small boat" --old photo.jpg --seed 3`
+studio-picture OUT WORDS *MORE:
+    cd studio && LD_LIBRARY_PATH="/run/opengl-driver/lib:${LD_LIBRARY_PATH:-}" uv run --locked python make.py picture "{{absolute_path(OUT)}}" {{quote(WORDS)}} {{MORE}}
+
+# Make a model of cells from a picture with a clear background, so many METRES high, in FOLDER: see studio/README.md
+studio-model PICTURE METRES FOLDER *MORE:
+    cd studio && uv run --locked python make.py model "{{absolute_path(PICTURE)}}" {{METRES}} "{{absolute_path(FOLDER)}}" {{MORE}}
+
 # Put an example with cells into a game of ../lohko-games: see studio/README.md
 studio-take EXAMPLE GAME:
     cargo build --release -p lohko-app

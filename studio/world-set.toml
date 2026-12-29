@@ -1,0 +1,26 @@
+# Things for the world, painted in the simple style and made into models with make.py. `high` is in metres, and `seed` is
+# the picture that was picked of several. `by` says who wrote the words.
+by = "agent"
+
+[things]
+spruce = { seed = 3, high = 8.0, words = "A tall spruce tree with thick layered dark green branches and a short brown trunk" }
+birch = { seed = 3, high = 7.0, words = "A birch tree with a white trunk with a few black marks and a light green rounded crown" }
+oak = { seed = 1, high = 8.0, words = "A broad oak tree with a thick brown trunk and a wide green crown of a few large round clumps" }
+bush = { seed = 1, high = 1.2, words = "A low round garden shrub, only leaves down to the ground, one wide green dome with a few red berries, without a trunk" }
+fallen-log = { seed = 3, high = 0.8, words = "A fallen tree log lying on its side, brown bark, pale cut ends, a little green moss on top" }
+tree-stump = { seed = 1, high = 0.7, words = "A tree stump with brown bark, roots at its foot and a pale top with rings" }
+boulder = { seed = 2, high = 1.6, words = "A single large grey boulder with a few flat faces and a little green moss on top" }
+small-rocks = { seed = 3, high = 0.5, words = "A small group of four grey rocks that touch each other" }
+wooden-fence = { seed = 2, high = 1.2, words = "A short straight piece of wooden fence with three thick posts and two rails" }
+gate = { seed = 2, high = 1.5, words = "A closed wooden farm gate between two thick posts, with one diagonal brace" }
+well = { seed = 2, high = 2.6, words = "A round stone well with a small red tiled roof on two wooden posts and a bucket" }
+bench = { seed = 2, high = 0.9, words = "A wooden garden bench with a back and two armrests" }
+signpost = { seed = 2, high = 2.4, words = "A wooden signpost with two blank arrow boards that point left and right" }
+lantern = { seed = 1, high = 0.5, words = "An old black metal lantern with yellow glowing glass and a handle on top" }
+cart = { seed = 2, high = 1.5, words = "A wooden farm cart with two large spoked wheels and two shafts" }
+barrel = { seed = 3, high = 1.0, words = "An upright wooden barrel with three dark iron hoops" }
+hay-bale = { seed = 1, high = 1.2, words = "A round yellow hay bale lying on its side" }
+red-house = { seed = 2, high = 5.0, words = "A small red wooden cottage with white corners, a white door, two windows, a dark grey gable roof and a brick chimney" }
+barn = { seed = 2, high = 7.0, words = "A large red wooden barn with white trim, big double doors and a grey gambrel roof" }
+stone-bridge = { seed = 2, high = 2.5, words = "A short arched stone footbridge with low side walls, one round arch under it" }
+rowing-boat = { seed = 3, back = "bright green", high = 0.8, words = "A small wooden rowing boat with a blue hull, two benches and two oars inside" }

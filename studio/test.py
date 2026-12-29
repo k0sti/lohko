@@ -1,13 +1,13 @@
 """Quick tests, without a graphics card or an account: python -m unittest test"""
 
-import csv, gzip, json, subprocess, tempfile, tomllib, unittest
+import csv, fcntl, gzip, json, subprocess, tempfile, tomllib, unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 from PIL import Image, ImageDraw
 
-import draw, export, games, painter, rounds, shapes, writer
+import draw, export, games, make, painter, rounds, shapes, writer
 
 VIEW = {"seed": 6, "hour": 9.5, "fov": 50, "eye": {"place": [0, 40, 0], "around": 30, "tilt": -20}}
 
@@ -167,6 +167,74 @@ class Studio(unittest.TestCase):
         small.paste((9, 9, 9, 255), (0, 30, 60, 70))
         with self.assertRaises(RuntimeError):
             painter.fit(small)
+
+    def test_a_shadow_goes_and_dark_parts_stay(self):
+        image = Image.new("RGB", (200, 200), "#0d3cf0")
+        pen = ImageDraw.Draw(image)
+        pen.ellipse((40, 150, 190, 185), fill="#04134d")
+        pen.rectangle((60, 40, 140, 170), fill="#a08060")
+        pen.rectangle((60, 150, 140, 165), fill="#14192d")
+        clear = np.asarray(painter.key(image))[..., 3]
+        self.assertEqual(clear[168, 175], 0)
+        self.assertEqual(clear[158, 100], 255)
+
+    def test_the_background_leaves_no_light_and_no_line(self):
+        a = np.zeros((256, 256, 3), np.uint8)
+        a[:] = (10, 40, 250)
+        a[60:200, 60:200] = (150, 150, 150)
+        a[130:200, 60:130] = (80, 107, 134)   # grey stone in blue light
+        a[60:100, 60:200] = (60, 160, 50)
+        a[215:218, 70:180] = (30, 30, 30)     # what is left of the rim of a shadow
+        out = np.asarray(painter.key(Image.fromarray(a))).astype(int)
+        self.assertEqual(out[216, 100, 3], 0)
+        self.assertEqual(out[150, 80, 3], 255)
+        self.assertLess(np.ptp(out[150, 80, :3]), 12)
+        self.assertEqual(out[80, 100, :3].tolist(), [60, 160, 50])
+        self.assertEqual(painter.backdrop_for("A blue boat"), "magenta")
+        self.assertEqual(painter.backdrop_for("A bluebell"), "bright blue")
+
+    def test_a_picture_becomes_a_model_file(self):
+        """All but the two programs of Pixal3D, which need its weights."""
+        def run(args, minutes):
+            if args[0].name == "generate.py":
+                for picture in args[6:]:
+                    if picture.stem != "bad":
+                        picture.with_suffix(".npz").write_bytes(b"")
+                return 0, "", "it broke"
+            out = args[3]
+            out.mkdir(parents=True)
+            with gzip.open(out / "cells.csv.gz", "wt") as file:
+                file.write("x,y,z,material\n0,0,0,0\n0,1,0,1\n")
+            (out / "about.toml").write_text('''[cells]
+file = "cells.csv.gz"
+metres = 0.0625
+front = "+z"
+[[materials]]
+number = 0
+name = "shade-0"
+srgb = "#102030"
+[[materials]]
+number = 1
+name = "shade-1"
+srgb = "#405060"
+''')
+            return 0, "", ""
+        with tempfile.TemporaryDirectory() as at, patch.object(make, "run", run), patch.object(make, "HOME", Path(at)), patch.object(painter, "CARD", Path(at) / "card"):
+            at = Path(at)
+            (at / "venv/bin").mkdir(parents=True)
+            (at / "venv/bin/python").touch()
+            Image.new("RGBA", (9, 9)).save(at / "p.png")
+            ask = lambda name: {"name": name, "picture": at / "p.png", "high": 2, "words": 'A "good" post'}
+            out = make.models([ask("post"), ask("bad")], at / "out")
+            self.assertIn("it broke", str(out["bad"]))
+            self.assertIn("'post-shade-1'", (out["post"] / "model.koto").read_text())
+            self.assertEqual(sorted(tomllib.loads((out["post"] / "materials.toml").read_text())), ["post-shade-0", "post-shade-1"])
+            self.assertEqual(json.loads((out["post"] / "node.json").read_text()), {"model.name": "post", "node.scale": 2.0})
+            # The card is free again.
+            with open(at / "card") as file:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(ValueError):
+                make.models([ask("../out")], at / "out")
 
     def test_a_plain_background_becomes_clear(self):
         picture = Image.new("RGB", (128, 128), (238, 8, 246))

@@ -83,8 +83,9 @@ def put(round, model, name):
                model["stand"]["scale"], lambda game: before(model, game))
 
 
-def take(folder, name):
-    """An example with cells, as export.py writes them, whoever made it."""
+def file_of(folder):
+    """An example with cells, as export.py writes them, as a model file. Gives what about.toml says, the rows, the text and
+    the materials that it needs. In a game its node has the scale `scale_of(about)`."""
     import export, shapes
     folder = Path(folder)
     about = tomllib.loads((folder / "about.toml").read_text())
@@ -102,9 +103,19 @@ def take(folder, name):
     for m in all.values():
         what = {"colour": m["srgb"], "pattern": m.get("pattern", "plain"), "spread": m.get("spread", 0.04)}
         materials[m["name"]] = what | ({"clear": m["clear"]} if m.get("clear") else {}) | ({"glows": True} if m.get("glows") else {})
-    scale = about["cells"]["metres"] * rounds.VOXELS
+    return about, rows, koto, used(koto, materials)
+
+
+def scale_of(about):
+    return about["cells"]["metres"] * rounds.VOXELS
+
+
+def take(folder, name):
+    """Puts an example with cells into a game, whoever made it."""
+    folder = Path(folder)
+    about, rows, koto, materials = file_of(folder)
     maker = re.sub(r"\s+", " ", str(about["maker"].get("model", "not known")))
-    return add(name, about["thing"], koto, used(koto, materials), rows, about["words"]["text"], f"# From the example {folder.name}, made by {maker}.\n", scale, lambda game: None)
+    return add(name, about["thing"], koto, materials, rows, about["words"]["text"], f"# From the example {folder.name}, made by {maker}.\n", scale_of(about), lambda game: None)
 
 
 def add(name, wanted, koto, materials, rows, words, note, scale, before):

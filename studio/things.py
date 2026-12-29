@@ -21,14 +21,18 @@ def known(thing, at, home):
     return {"source": f"the model {thing['model']} of the app {app.name}", "commit": commit or None, "maker": thing["maker"], **export.of_cells(all, 1 / all["metre"], at)}
 
 
+def style(thing):
+    return "real" if thing.get("real") else thing.get("style", "simple")
+
+
 def painted(thing, at):
     import painter
     seed = thing.get("seed", random.randrange(2**31))
-    out, clear, prompt, back, _ = painter.alone(thing["words"], None, seed, thing.get("back"), thing.get("real", False))
+    out, clear, prompt, back, _ = painter.alone(thing["words"], None, seed, thing.get("back"), style(thing))
     out.save(at / "picture.png")
     clear.save(at / "cutout.png")
     return {"source": "painted from words", "maker": painter.MAKER, "metres": {"high": thing["high"], "from": "a guess of who wrote the list"},
-            "picture": {"prompt": prompt, "seed": seed, "steps": painter.STEPS, "background": back, "real": thing.get("real", False)}}
+            "picture": {"prompt": prompt, "seed": seed, "steps": painter.STEPS, "background": back, "style": style(thing)}}
 
 
 def make(list, to):
