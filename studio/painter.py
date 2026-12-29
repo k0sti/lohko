@@ -1,6 +1,7 @@
 """Paints over pictures with FLUX.2 klein 4B, on this computer."""
 
-import gc, threading, time
+import fcntl, gc, os, re, tempfile, threading, time
+from pathlib import Path
 
 MODEL = "black-forest-labs/FLUX.2-klein-4B"
 MAKER = {"model": MODEL, "licence": "Apache-2.0", "where": "this computer"}
@@ -12,18 +13,34 @@ WHERE = " It is exactly where the pink area is, and as large as it. Nothing pink
 BACKS = {"magenta": (255, 0, 255), "bright green": (0, 255, 0), "bright blue": (0, 0, 255)}
 # Of a thing alone, how much of the height or the width it fills.
 FILL = 0.8
-# For games a thing alone is made of voxels. To teach from it is painted as the real thing (`real`), since bricks
-# in the picture would be taken for its shape.
-FROM = {False: "Remove everything around it: no hills, no grass, no sky. Keep the thing itself the same. ",
-        True: "Remove everything around it: no hills, no grass, no sky. Keep its form, parts, proportions and colours, but show it as the real thing that this simple model stands for. "}
-STYLE = {False: ("Product photo of a voxel model: {words}. ", "It is made of small cubic voxels with flat colours, whole and centred"),
-         True: ("Photo of {words}, the real thing. ", "Its surfaces are what they are in the world, such as smooth planks, cloth, metal, plaster or stone. It is whole and centred")}
+# How a thing alone is painted. `simple` is for making models of it: bricks in a picture would be taken for its shape,
+# and what is as thin as a rope falls apart in cells. `real` is to teach from.
+AWAY = "Remove everything around it: no hills, no grass, no sky. "
+STYLES = {
+    "simple": ("Studio render of a simple wooden toy: {words}. ",
+               AWAY + "Keep its form, parts, proportions and colours, but make it simpler. ",
+               "It is a clean 3D model with smooth, plain surfaces, thick simple parts, crisp edges and flat matt colours, without texture, ropes, bricks, blocks or small details. Flat, even, neutral white light from all sides, as in a catalogue: no shading, no shadows, no reflections, and no light or tint from the background on it, so that each part has one plain true colour. It is whole and centred"),
+    "voxels": ("Product photo of a voxel model: {words}. ", AWAY + "Keep the thing itself the same. ",
+               "It is made of small cubic voxels with flat colours, whole and centred"),
+    "real": ("Photo of {words}, the real thing. ",
+             AWAY + "Keep its form, parts, proportions and colours, but show it as the real thing that this simple model stands for. ",
+             "Its surfaces are what they are in the world, such as smooth planks, cloth, metal, plaster or stone. It is whole and centred")}
 ALONE = ("{first}{source}It stands upright on flat ground, complete, with nothing under it and nothing hanging below. "
-         "Replace the whole background and the ground with one flat, solid {back} colour that fills the picture from edge to edge, without a shadow. "
+         "Replace the whole background and the ground with one flat, solid {back} colour that fills the picture from edge to edge, without a shadow. The background is a flat backdrop added afterwards and throws no light on the thing. "
          "{style}, and fills most of the picture with a little empty {back} on all sides. "
          "It is turned so that its front corner is seen, from a little above, with a long lens.")
-_all = None
+# Programs take turns with the card by a lock on this file. The painter has it for as long as its model is loaded, as
+# makers of shapes don't fit beside it.
+CARD = Path(tempfile.gettempdir()) / f"lohko-card-{os.getuid()}"
+_all = _card = None
 _lock = threading.Lock()
+
+
+def take_card():
+    """Waits until the card is free. Closing the file gives it back, as does the end of the program."""
+    file = open(CARD, "a")
+    fcntl.flock(file, fcntl.LOCK_EX)
+    return file
 
 
 def _read():
@@ -40,22 +57,27 @@ def _read():
 
 
 def _pipeline():
-    global _all
+    global _all, _card
     if _all is None:
         import torch
         from diffusers import Flux2KleinPipeline
         if not torch.cuda.is_available():
             raise RuntimeError("There is no graphics card that PyTorch can use. On NixOS, start it with `just studio`.")
-        at = _read()
-        _all = Flux2KleinPipeline.from_pretrained(at, dtype=torch.bfloat16)
-        # One part at a time is on the card.
-        _all.enable_model_cpu_offload()
+        card = take_card()
+        try:
+            loaded = Flux2KleinPipeline.from_pretrained(_read(), dtype=torch.bfloat16)
+            # One part at a time is on the card.
+            loaded.enable_model_cpu_offload()
+        except BaseException:
+            card.close()
+            raise
+        _all, _card = loaded, card
     return _all
 
 
 def free():
     """Gives the memory back."""
-    global _all
+    global _all, _card
     with _lock:
         if _all is None:
             return
@@ -63,6 +85,8 @@ def free():
         gc.collect()
         import torch
         torch.cuda.empty_cache()
+        _card.close()
+        _card = None
 
 
 def key(image):
@@ -85,18 +109,57 @@ def key(image):
     start = np.zeros(angle.shape, dtype=bool)
     start[[0, -1]] = start[:, [0, -1]] = True
     # From the edges on also shadows count. Within the thing only what is just like the background is a hole.
-    clear = spread(start, (angle < 10) & (bright > 0.25))
+    # A shadow on the ground is darker, up to nearly black, and may lean to a hue beside it, but keeps the full colour.
+    # Dark and grey parts of a thing only lean to that of the background.
+    top, least = pixels.max(axis=2), pixels.min(axis=2)
+    full = (top - least) / np.maximum(top, 1)
+    edges = spread(start, (angle < 10) & (bright > 0.25))
+    rows = np.flatnonzero((~edges).any(axis=1))
+    ground = np.zeros_like(edges)
+    if len(rows):
+        ground[int(rows[0] + 0.7 * (rows[-1] - rows[0])):] = True
+    clear = spread(start, edges | (ground & (angle < 18) & (full > 0.8) & (bright > 0.04)))
     holes = (angle < 8) & (bright > 0.6)
     # Of some size: 3 pixels across, as between ropes.
     whole = np.asarray(Image.fromarray(holes).convert("L").filter(ImageFilter.MinFilter(3))) > 0
     clear |= spread(whole, holes)
+    # The rim of a shadow is left as a line of its own. Loose parts that are nowhere 9 pixels thick go.
+    thick = np.asarray(Image.fromarray(~clear).convert("L").filter(ImageFilter.MinFilter(9))) > 0
+    clear = ~spread(thick, ~clear)
     # One pixel on each side of the outline is half clear, and gives the colour of the background back.
     soft = np.asarray(Image.fromarray((~clear * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1)), dtype=np.float32) / 255
     share = np.clip(soft * 2 - 1, 0, 1)[..., None]
     behind = own * np.median(long(edge))
     mixed = (share > 0) & (share < 1)
     pure = np.where(mixed, (pixels - (1 - share) * behind) / np.maximum(share, 0.3), pixels) * (share > 0)
+    pure = without_light(np.clip(pure, 0, 255), own, share[..., 0] > 0)
     return Image.fromarray(np.concatenate([np.clip(pure, 0, 255), share * 255], axis=2).round().astype(np.uint8), "RGBA")
+
+
+def without_light(pixels, own, thing):
+    """Takes away the light that the background throws on a thing: grey stone gets blue below, and brown wood mauve.
+    The background is chosen to be unlike the thing, so what has its hue gets grey, and weak colours in the shade get
+    the hue that such colours have where the thing is well lit."""
+    import numpy as np
+    grey = pixels.mean(axis=2, keepdims=True)
+    tint = pixels - grey
+    way = (own - own.mean()) / np.linalg.norm(own - own.mean())
+    other = np.cross(way, np.ones(3) / np.sqrt(3))
+    along, across = tint @ way, tint @ other
+    like = along / np.maximum(np.linalg.norm(tint, axis=2), 1e-6)
+    top = pixels.max(axis=2)
+    weak = np.clip((0.55 - (top - pixels.min(axis=2)) / np.maximum(top, 1)) / 0.15, 0, 1)
+    # Two sides of the background's hue: for blue these are reds and browns, and greens.
+    for side in (1, -1):
+        some = thing & (across * side > 15)
+        if some.sum() < 200:
+            continue
+        lit = some & (grey[..., 0] >= np.percentile(grey[..., 0][some], 50))
+        right = np.median(along[lit] / np.abs(across[lit])) * np.abs(across)
+        along = np.where((across * side > 0) & (along > right), along + weak * (right - along), along)
+    stay = 1 - np.clip((like - 0.8) / 0.12, 0, 1)
+    along, across = along * stay, across * stay
+    return grey + along[..., None] * way + across[..., None] * other
 
 
 def fit(image):
@@ -126,7 +189,12 @@ def backdrop(thing):
     return min(BACKS, key=lambda name: like(BACKS[name]))
 
 
-def alone(words, thing, seed, back=None, real=False):
+def backdrop_for(words):
+    """Blue is rare in things, and so the usual background, but not for a blue thing."""
+    return "magenta" if re.search(r"\b(blue|turquoise|teal|cyan|navy)\b", words.lower()) else "bright blue"
+
+
+def alone(words, thing, seed, back=None, style="simple"):
     """One thing by itself, whole and evenly lit, after a picture of it or from words alone. Gives the picture, the same with a clear background,
     the whole prompt, the background and the seconds."""
     import torch
@@ -134,9 +202,9 @@ def alone(words, thing, seed, back=None, real=False):
     with _lock:
         pipeline = _pipeline()
         begun = time.time()
-        name = back or (backdrop(thing) if thing else "bright blue")
-        first, style = STYLE[real]
-        prompt = ALONE.format(first=first.format(words=words.strip().rstrip(".")), style=style, back=name, source=FROM[real] if thing else "")
+        name = back or (backdrop(thing) if thing else backdrop_for(words))
+        first, source_, how = STYLES[style]
+        prompt = ALONE.format(first=first.format(words=words.strip().rstrip(".")), style=how, back=name, source=source_ if thing else "")
         source = {}
         if thing:
             small = thing.convert("RGB")

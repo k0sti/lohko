@@ -78,6 +78,33 @@ so that its picks don't count as those of a person. In older rounds it is `not k
 
 makes such examples of single things from a list: from models of any app, or painted from words.
 
+## Pictures and models without the page
+
+    just studio-picture OUT.png "A small wooden boat" [--old photo.jpg] [--seed 3]
+    just studio-model OUT.png 0.8 FOLDER
+
+The first paints one thing with a clear background, from words or also after another picture. The second makes a
+model of cells from such a picture, so many metres high. In Python they are `picture` and `models` of `make.py`,
+and `models` takes many at once, since loading takes longer than a shape. A fault ends the program with a code
+other than 0, and is told in one sentence.
+
+A model is a folder as below, with `drawn.png` and `behind.png` to judge it by, and with three files for an app:
+`model.koto` goes to `models/NAME.koto`, `materials.toml` to `data/materials/NAME.toml`, and `node.json` has what its node
+needs, as large things have larger cells.
+
+- Colours are those of the picture, also on the sides it doesn't show. The background throws coloured light on a thing,
+  which `without_light` in `painter.py` takes away again.
+- Pictures should be smooth and simple, like a wooden toy: that is the style `simple`. Bricks in a picture become
+  part of the shape, and ropes and thin sails fall apart in cells. A photo of a whole room does not work.
+- Shapes are made by [Pixal3D](https://github.com/TencentARC/Pixal3D), which is not part of the studio. `LOHKO_PIXAL3D` is
+  its folder, with `env.sh`, `venv`, `Pixal3D`, `NAF`, `models` and `naf_release.pth`. `shape/` has our programs that run
+  there: `generate.py` makes a shape on the card, with up to 13 GB, and `cells.py` makes cells of it. Another maker of shapes can take
+  its place behind `models`.
+- A picture takes 10 seconds and a shape 20 to 160, and loading one to five minutes for each of the two.
+- Only one program uses the card at a time, by a lock. The painter has it until it has been idle for 10 minutes.
+
+`world-set.toml` is a list of things for the world that were made this way.
+
 ## Things from elsewhere
 
     just studio-take EXAMPLE GAME
@@ -106,5 +133,5 @@ studio, whoever made it. The cells become boxes in a Koto file (`shapes.py`), ex
 ## How it is made
 
 `server.py` answers the page and has a queue for each AI, `rounds.py` keeps the rounds and finds where a box
-is in the world, `painter.py` paints, `writer.py` asks Claude, `games.py` puts models into games and `export.py` writes the examples and `shapes.py` makes models of cells. `place/` is the Lohko app that is shown in the
+is in the world, `painter.py` paints, `writer.py` asks Claude, `games.py` puts models into games and `export.py` writes the examples, `shapes.py` makes models of cells and `make.py` is all of it without the page. `place/` is the Lohko app that is shown in the
 player of `web/`. `just test-studio` tests what needs neither card nor account.
