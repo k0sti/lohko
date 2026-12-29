@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// Of what the two say to each other.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -130,6 +130,7 @@ struct Packet {
     /// Hung last below another, in this order.
     hung: Vec<(Id, Option<Id>)>,
     set: Vec<(Id, Values)>,
+    #[serde(with = "beside")]
     blocks: Vec<(Id, Cells)>,
     moving: Vec<(Id, Vec<(Place, Moving)>)>,
     tracks: Option<BTreeMap<Id, Track>>,
@@ -145,12 +146,51 @@ struct Packet {
     people: Option<Vec<(u32, i64)>>,
 }
 
+/// Cells by where they are from the one before, so that a large world is packed to little: most
+/// of them are beside each other.
+mod beside {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{Cells, Id};
+
+    pub fn serialize<S: Serializer>(all: &[(Id, Cells)], to: S) -> Result<S::Ok, S::Error> {
+        let from = |cells: &Cells| -> Cells {
+            let mut last = [0; 3];
+            let cell = |&(at, size, number): &([i32; 3], u8, u16)| {
+                let far = [0, 1, 2].map(|a| i32::wrapping_sub(at[a], last[a]));
+                last = at;
+                (far, size, number)
+            };
+            cells.iter().map(cell).collect()
+        };
+        let all: Vec<(Id, Cells)> = all.iter().map(|(id, cells)| (*id, from(cells))).collect();
+        all.serialize(to)
+    }
+
+    pub fn deserialize<'a, D: Deserializer<'a>>(from: D) -> Result<Vec<(Id, Cells)>, D::Error> {
+        let mut all = Vec::<(Id, Cells)>::deserialize(from)?;
+        for (_, cells) in &mut all {
+            let mut last = [0i32; 3];
+            for (at, ..) in cells {
+                *at = [0, 1, 2].map(|a| last[a].wrapping_add(at[a]));
+                last = *at;
+            }
+        }
+        Ok(all)
+    }
+}
+
 fn pack(message: &impl Serialize) -> Arc<[u8]> {
+    pack_to(message, 1)
+}
+
+/// The higher the level, the less it is and the longer it takes.
+fn pack_to(message: &impl Serialize, level: u8) -> Arc<[u8]> {
     let plain = postcard::to_stdvec(message).expect("all of it can be written");
     let mut all = Vec::with_capacity(plain.len() + 1);
     if plain.len() > SMALL {
         all.push(1);
-        all.extend(miniz_oxide::deflate::compress_to_vec(&plain, 1));
+        all.extend(miniz_oxide::deflate::compress_to_vec(&plain, level));
     } else {
         all.push(0);
         all.extend(plain);
@@ -454,7 +494,8 @@ impl Host {
         let kits: Vec<Files> = kits.into_iter().filter(|k| k.is_kit_of(uses)).collect();
         Ok(Self {
             digest: digest_of(&own, &kits),
-            files: pack(&ToGuest::Files(own, kits)),
+            // Only once, and sent often.
+            files: pack_to(&ToGuest::Files(own, kits), 6),
             invitation: invitation.to_owned(),
             links: BTreeMap::new(),
             news: News::default(),
@@ -1191,6 +1232,8 @@ pub struct Guest {
     card: String,
     key: String,
     digest: Option<u64>,
+    /// The message that the files came in, until someone takes it.
+    files: Option<Vec<u8>>,
     app: Option<App>,
     ready: bool,
     /// Is the host there now? What it has sent stays when it is not.
@@ -1227,6 +1270,7 @@ impl Guest {
             card: String::new(),
             key: key.to_owned(),
             digest: None,
+            files: None,
             app: None,
             ready: false,
             linked: false,
@@ -1309,13 +1353,8 @@ impl Guest {
         match unpack(bytes, MOST_BYTES)? {
             ToGuest::No(why) => return Err(why),
             ToGuest::Files(own, kits) => {
-                let lines = |faults: Vec<Fault>| {
-                    let lines: Vec<String> = faults.iter().map(Fault::to_string).collect();
-                    lines.join("\n")
-                };
-                self.digest = Some(digest_of(&own, &kits));
-                let package = Package::load(own, kits).map_err(lines)?;
-                self.app = Some(App::load_for_guest(package).map_err(lines)?);
+                self.load(own, kits)?;
+                self.files = Some(bytes.to_vec());
             }
             ToGuest::Whole(packet) => {
                 let app = self.app.as_mut().ok_or("there are no files")?;
@@ -1368,6 +1407,32 @@ impl Guest {
             }
         }
         Ok(())
+    }
+
+    fn load(&mut self, own: Files, kits: Vec<Files>) -> Result<(), String> {
+        let lines = |faults: Vec<Fault>| {
+            let lines: Vec<String> = faults.iter().map(Fault::to_string).collect();
+            lines.join("\n")
+        };
+        let digest = digest_of(&own, &kits);
+        let package = Package::load(own, kits).map_err(lines)?;
+        self.app = Some(App::load_for_guest(package).map_err(lines)?);
+        self.digest = Some(digest);
+        Ok(())
+    }
+
+    /// The files of the host as they came, once, to be kept for another time: see `remember`.
+    pub fn take_files(&mut self) -> Option<Vec<u8>> {
+        self.files.take()
+    }
+
+    /// Before there is a connection: files that `take_files` gave another time. If the host has
+    /// the same ones still, it doesn't send them. False if they are of no use.
+    pub fn remember(&mut self, files: &[u8]) -> bool {
+        match unpack(files, MOST_BYTES) {
+            Ok(ToGuest::Files(own, kits)) => self.load(own, kits).is_ok(),
+            _ => false,
+        }
     }
 
     /// Bytes of the files and the world that have come, and how many there are. Both are 0 until the
@@ -1684,5 +1749,29 @@ impl App {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_beside_each_other_are_packed_to_little() {
+        let floor = (0..10_000).map(|n| ([n % 100 - 50, 3, n / 100 - 50], 0, 7));
+        let ends = [([i32::MIN; 3], 0, 1), ([i32::MAX, 0, i32::MIN], 9, 2)];
+        let blocks = vec![
+            (Id(3), floor.chain(ends).collect::<Cells>()),
+            (Id(9), Vec::new()),
+            (Id(4), vec![([64, 0, -64], 6, 3)]),
+        ];
+        let packet = Packet {
+            blocks: blocks.clone(),
+            ..Packet::default()
+        };
+        let packed = pack(&packet);
+        assert!(packed.len() < 1000, "{}", packed.len());
+        let back: Packet = unpack(&packed, MOST_BYTES).unwrap();
+        assert!(back.blocks == blocks);
     }
 }

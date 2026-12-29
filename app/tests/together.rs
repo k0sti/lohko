@@ -761,6 +761,50 @@ fn a_guest_makes_models_only_when_they_are_needed() {
 }
 
 #[test]
+fn files_that_were_kept_are_not_sent_again() {
+    let mut world = open_cards();
+    let ann = world.guest("Ann");
+    let first = world.bytes;
+    let guest = world.guests[ann].session.as_guest().unwrap();
+    let files = guest.take_files().unwrap();
+    assert!(guest.take_files().is_none());
+
+    let come = |world: &mut World, files: &[u8]| {
+        let mut guest = Guest::new(CODE, "Ben", "ben-0123456789abcdef");
+        assert!(guest.remember(files));
+        assert!(guest.app().is_none());
+        let session = Session::guest(guest);
+        world.guests.push(Far {
+            link: None,
+            session,
+        });
+        let at = world.guests.len() - 1;
+        world.bytes = 0;
+        world.connect(at);
+        world.steps(4);
+        world.same();
+        world.guests[at].session.as_guest().unwrap().take_files()
+    };
+    assert!(come(&mut world, &files).is_none());
+    assert!(
+        world.bytes + files.len() / 2 < first,
+        "{} {first}",
+        world.bytes
+    );
+
+    // Those of a host that has changed since come anew.
+    let mut other = open("plaza", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        *script = script.replace("'node.for': msg.person, ", "") + "\n# New\n";
+    });
+    assert!(come(&mut other, &files).is_some_and(|new| new != files));
+
+    let mut guest = Guest::new(CODE, "Cat", "cat-0123456789abcdef");
+    assert!(!guest.remember(&files[..files.len() / 2]));
+    assert!(!guest.remember(&[]));
+}
+
+#[test]
 fn what_nobody_waits_for_is_not_written_down() {
     // The guest, and then the host itself.
     for person in [2, 1] {
