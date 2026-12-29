@@ -496,6 +496,17 @@ impl Node {
         Ok(all.into())
     }
 
+    /// Makes land in a shape as it was before anything was dug or built there.
+    #[koto_method]
+    fn restore(&self, args: &[KValue]) -> Koto<KValue> {
+        let (shape, _) = shape_and(args, None)?;
+        let mut world = self.world.borrow_mut();
+        let level = world.land_level(self.id).unwrap_or(0);
+        charge(shape.cells(level).min(1e9) as usize / CELLS_A_STEP)?;
+        world.shape(self.id, shape, Work::Restore, None)?;
+        Ok(KValue::Null)
+    }
+
     /// How many cubic metres of each block are in a shape: `{stone: 0.5, soil: 0.5}`. Land that nobody
     /// has touched isn't counted.
     #[koto_method]

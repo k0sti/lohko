@@ -369,14 +369,30 @@ impl Grid {
     /// Is anything in a box but `EMPTY`? Land asks this for each of its cells.
     pub fn has(&self, [low, high]: [Corner; 2]) -> bool {
         /// The box is within the cell, and counted from its corner.
-        fn go(cell: &Cell, here: u8, low: Corner, high: Corner) -> bool {
-            let cells = match cell {
-                Cell::One(n) => return *n != EMPTY,
-                // Not everything in it is `EMPTY`, or it would be one.
-                Cell::Many(_) if low == [0; 3] && high == [1 << here; 3] => return true,
-                Cell::Many(cells) => cells,
+        fn go(mut cell: &Cell, mut here: u8, mut low: Corner, mut high: Corner) -> bool {
+            // Most boxes are small, and stay in one part for nearly all of the way down.
+            let (cells, half) = loop {
+                let cells = match cell {
+                    Cell::One(n) => return *n != EMPTY,
+                    // Not everything in it is `EMPTY`, or it would be one.
+                    Cell::Many(_) if low == [0; 3] && high == [1 << here; 3] => return true,
+                    Cell::Many(cells) => cells,
+                };
+                let half = 1i32 << (here - 1);
+                if (0..3).any(|a| low[a] < half && high[a] > half) {
+                    break (cells, half);
+                }
+                let upper: [bool; 3] = std::array::from_fn(|a| low[a] >= half);
+                for a in 0..3 {
+                    if upper[a] {
+                        low[a] -= half;
+                        high[a] -= half;
+                    }
+                }
+                let [x, y, z] = upper.map(usize::from);
+                cell = &cells[x | y << 1 | z << 2];
+                here -= 1;
             };
-            let half = 1i32 << (here - 1);
             // The box in the lower and in the upper half along an axis: nothing if it ends where it
             // begins.
             let side = |a: usize, up: usize| match up {

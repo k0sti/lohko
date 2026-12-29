@@ -177,6 +177,8 @@ pub(crate) enum Work<'a> {
     Paint(u16, &'a States),
     /// Breaks blocks down to a level, if there is one.
     Dig(Option<u8>),
+    /// Land is again as its seed makes it.
+    Restore,
 }
 
 impl State {
@@ -773,9 +775,29 @@ impl World {
         was: Option<u16>,
     ) -> Result<BTreeMap<u16, usize>, String> {
         let blocks = self.blocks.clone();
+        if work == Work::Restore {
+            let level = self
+                .land_level(id)
+                .ok_or("only a node with land can restore it")?;
+            let bounds = shape.bounds(level)?;
+            let Some(field) = self.fields.get_mut(&id) else {
+                return Ok(BTreeMap::new());
+            };
+            let grid = &mut field.state.grid;
+            if !grid.has(bounds) {
+                return Ok(BTreeMap::new());
+            }
+            let within = |at, size| shape.within(at, size, level);
+            grid.fill(bounds, level, &within, &|_| Some(EMPTY));
+            self.touched.push((id, bounds));
+            self.tree.blocks(id, bounds);
+            self.cells_changed(id, bounds);
+            return Ok(BTreeMap::new());
+        }
         let level = match work {
             Work::Fill(n) | Work::Paint(n, _) => blocks.level(n).unwrap_or(0),
             Work::Dig(size) => size.unwrap_or(0),
+            Work::Restore => 0,
         };
         let [mut low, mut high] = shape.bounds(level)?;
         let land = self.land_level(id);
@@ -788,7 +810,7 @@ impl World {
         let to = match work {
             Work::Fill(_) => Some(level),
             Work::Dig(size) => size,
-            Work::Paint(..) => None,
+            Work::Paint(..) | Work::Restore => None,
         };
         if let Some(to) = to.filter(|_| blocks.breaking) {
             let (mut touched, mut count) = (Vec::new(), 0.0);
@@ -890,7 +912,7 @@ impl World {
                     }
                 }
                 Work::Fill(new) => state.grid.fill([low, high], level, &within, &|_| Some(new)),
-                Work::Dig(_) => {}
+                Work::Dig(_) | Work::Restore => {}
             }
         }
         if let (Some(own), false) = (land, ground.is_empty()) {
