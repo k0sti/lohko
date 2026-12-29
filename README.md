@@ -502,6 +502,11 @@ a grid. Lohko's rule for cities builds them on the learned land. It can also hav
 (`drawn::River`): a line and half of the width. All water lies at the height of the sea, so a river in
 high land gets a deep valley.
 
+`with_own_heights` makes the land as high as every cell says, for real land or land made elsewhere: the
+learned function then adds nothing. Such a map is packed (`terrain/src/packed.rs`): a cell is expected to
+be as the wider cell around it and that one's neighbours say, and only what differs is kept. 32 km by 32 km
+within 4 m takes 100 to 130 KB.
+
 `just demo --map FILE` opens one. In a page, `Demo.follow(bytes)` does, and again after each edit: one stays where one is. An app has it as a file in its `data`, and names it in `terrain.map`:
 `data/island.land` is `map = "island"`. Guests get it with the app's other files, before any land is
 made. A script can set it too, as when a saved world moves to a map (`on_upgrade`). It doesn't go with `terrain.overhangs`. The learned numbers are in `terrain/src/drawn/land.bin`: other

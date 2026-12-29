@@ -3,6 +3,9 @@
 //! 128, 64 and 32 m, how much higher or lower it is than the one that holds it. All levels use
 //! the same 2,313 numbers, which were taught with Lohko's own land.
 //!
+//! A map can also have heights of its own in cells of 32 m, of real land or made elsewhere. Then the
+//! function says nothing there ([`Map::with_own_heights`]).
+//!
 //! It only adds, multiplies and divides, so that every computer makes the same land. A cell
 //! depends on its place, the seed and the map alone, not on where one began.
 
@@ -14,6 +17,7 @@ use std::{
 
 use crate::{
     landscape::{hash, noise, ramp},
+    packed::{Reader, Whole, Writer, pack, unpack},
     plan::{Built, Drawn},
 };
 
@@ -32,7 +36,7 @@ const PART: i32 = 512;
 /// Why the land is as it is at a place. Shares are from 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cause {
-    /// Metres over the sea. Only the mean over 512 m counts.
+    /// Metres over the sea. Only the mean over 512 m counts, but for [`Map::with_own_heights`].
     pub height: f32,
     /// At sea level, as [`crate::landscape::Climate`] has it: 0.61 is 18 degrees, and 1 is
     /// 48.75 degrees.
@@ -165,6 +169,66 @@ pub struct Map {
     edge: u32,
     /// How much it says in each cell of [`CELL`]. All of it, if there are none.
     shares: Option<Grid<f32>>,
+    /// The land is as high as the cells say, and not only in the mean.
+    own: Option<Packed>,
+}
+
+/// The cells of a map in few bytes.
+#[derive(Debug)]
+struct Packed {
+    /// Between the heights that there can be, in parts of a metre.
+    step: i32,
+    bytes: Vec<u8>,
+}
+
+/// Heights are kept in so many parts of a metre, and other numbers of a [`Cause`] in so many of 1.
+const PARTS: [f32; 2] = [8.0, 256.0];
+/// Metres over or under the sea.
+const HIGHEST: f32 = 100_000.0;
+/// Cells in a packed map: 64 km by 64 km.
+const MOST_CELLS: usize = 1 << 22;
+
+impl Packed {
+    fn new(grid: &Grid<Cause>, step: i32) -> Option<Self> {
+        let numbers = || grid.cells.iter().map(|c| c.numbers());
+        let fits = numbers().all(|[height, rest @ ..]| {
+            height.abs() <= HIGHEST && rest.iter().all(|v| v.abs() <= 100.0)
+        });
+        if !fits || grid.cells.len() > MOST_CELLS {
+            return None;
+        }
+        let mut to = Writer::new();
+        for k in 0..Cause::COUNT {
+            let (parts, step) = Self::of(k, step);
+            let cells = numbers().map(|n| (n[k] * parts).round() as i32).collect();
+            let wide = grid.wide as usize;
+            pack(&Whole { wide, cells }, step, &mut to);
+        }
+        let bytes = to.done();
+        Some(Self { step, bytes })
+    }
+
+    fn cells(&self, wide: usize, deep: usize) -> Option<Vec<Cause>> {
+        let mut from = Reader::new(&self.bytes);
+        let mut all = vec![[0.0; Cause::COUNT]; wide * deep];
+        for k in 0..Cause::COUNT {
+            let (parts, step) = Self::of(k, self.step);
+            let one = unpack(wide, deep, step, &mut from)?;
+            for (numbers, v) in all.iter_mut().zip(one.cells) {
+                numbers[k] = v as f32 / parts;
+            }
+        }
+        from.ended()
+            .then(|| all.into_iter().map(Cause::of).collect())
+    }
+
+    fn of(k: usize, step: i32) -> (f32, i32) {
+        if k == 0 {
+            (PARTS[0], step)
+        } else {
+            (PARTS[1], 1)
+        }
+    }
 }
 
 /// Cells along a tile of heights that are kept.
@@ -200,22 +264,11 @@ impl Map {
         if !fits {
             return None;
         }
-        let mut grid = Grid {
-            wide: wide as i32,
-            cells,
-        };
-        let mut levels = Vec::new();
-        for _ in 1..LEVELS {
-            let next = halved(&grid);
-            levels.push(std::mem::replace(&mut grid, next));
-        }
-        levels.push(grid);
-        levels.reverse();
         Some(Self {
             corner: corner.map(|v| v / CELL),
             seed,
             strength,
-            levels: levels.try_into().ok()?,
+            levels: all_levels(wide, cells),
             made: RwLock::default(),
             towns: Vec::new(),
             rivers: Vec::new(),
@@ -225,6 +278,31 @@ impl Map {
             },
             edge: EDGE,
             shares: None,
+            own: None,
+        })
+    }
+
+    /// The land is as high as its cells say, each of them, and the learned function adds nothing:
+    /// for real land, or land made elsewhere. No height is off by more than `off` metres, and
+    /// [`Self::write`] takes the fewer bytes the larger that is. `None` if a number is too large
+    /// for land, or there are more than 4,194,304 cells.
+    pub fn with_own_heights(self, off: f32) -> Option<Self> {
+        let finest = &self.levels[LEVELS - 1];
+        let step = (2.0 * PARTS[0] * off).clamp(1.0, 65_536.0) as i32;
+        let own = Packed::new(finest, step)?;
+        self.with_packed(own)
+    }
+
+    /// With the cells that are in it, instead of those it had.
+    fn with_packed(self, own: Packed) -> Option<Self> {
+        let Grid { wide, cells } = &self.levels[LEVELS - 1];
+        let wide = *wide as usize;
+        let cells = own.cells(wide, cells.len() / wide)?;
+        Some(Self {
+            levels: all_levels(wide, cells),
+            made: RwLock::default(),
+            own: Some(own),
+            ..self
         })
     }
 
@@ -353,13 +431,15 @@ impl Map {
 
     /// Read what [`Self::write`] wrote.
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        let shared = bytes.starts_with(SHARED);
-        let magic = if shared { SHARED } else { MAGIC };
-        let (numbers, []) = bytes.strip_prefix(magic)?.as_chunks() else {
-            return None;
+        let magic = [MAGIC, SHARED, PACKED]
+            .into_iter()
+            .find(|m| bytes.starts_with(m))?;
+        let mut rest = &bytes[magic.len()..];
+        let mut next = || {
+            let (number, more) = rest.split_first_chunk()?;
+            rest = more;
+            Some(u32::from_le_bytes(*number))
         };
-        let mut numbers = numbers.iter().map(|n| u32::from_le_bytes(*n));
-        let mut next = || numbers.next();
         let place = |v: u32| i32::try_from(v).ok();
         let corner = [place(next()?)?, place(next()?)?];
         let (wide, seed, strength) = (next()? as usize, next()?, f32::from_bits(next()?));
@@ -394,14 +474,40 @@ impl Map {
             }
             rivers.push(River { radius, line });
         }
-        let mut rest: Vec<f32> = numbers.map(f32::from_bits).collect();
-        // The shares come after the cells.
-        let shares = shared.then(|| rest.split_off(rest.len() / (Cause::COUNT + 1) * Cause::COUNT));
-        let (cells, []) = rest.as_chunks() else {
-            return None;
-        };
-        let cells = cells.iter().map(|c| Cause::of(*c)).collect();
-        let map = Self::new(corner, wide, cells, seed, f64::from(strength))?;
+        let (map, shares);
+        if magic == PACKED {
+            let (deep, step, long) = (next()? as usize, next()?, next()? as usize);
+            let (land, more) = rest.split_at_checked(long)?;
+            let count = wide.checked_mul(deep).filter(|c| *c <= MOST_CELLS)?;
+            let step = place(step).filter(|s| (1..=65_536).contains(s))?;
+            let plain = vec![Cause::default(); count];
+            map =
+                Self::new(corner, wide, plain, seed, f64::from(strength))?.with_packed(Packed {
+                    step,
+                    bytes: land.to_vec(),
+                })?;
+            shares = if more.is_empty() {
+                None
+            } else {
+                let mut from = Reader::new(more);
+                let all = unpack(wide, deep, 1, &mut from).filter(|_| from.ended())?;
+                Some(all.cells.iter().map(|v| *v as f32 / PARTS[1]).collect())
+            };
+        } else {
+            let (numbers, []) = rest.as_chunks() else {
+                return None;
+            };
+            let numbers = numbers.iter().map(|n| f32::from_le_bytes(*n));
+            let mut rest: Vec<f32> = numbers.collect();
+            // The shares come after the cells.
+            let cells = rest.len() / (Cause::COUNT + 1) * Cause::COUNT;
+            shares = (magic == SHARED).then(|| rest.split_off(cells));
+            let (cells, []) = rest.as_chunks() else {
+                return None;
+            };
+            let cells = cells.iter().map(|c| Cause::of(*c)).collect();
+            map = Self::new(corner, wide, cells, seed, f64::from(strength))?;
+        }
         let map = map.with_towns(towns).with_edge(edge).with_rivers(rivers);
         match shares {
             Some(shares) => map.with_shares(shares),
@@ -414,6 +520,10 @@ impl Map {
     /// low corner, cell, width and count of its plan with share and height of each cell; how
     /// many rivers, and for each its radius and its places; then the cells of the land, and in
     /// `lohko-land/3` the share of each.
+    ///
+    /// With heights of its own it is `lohko-land/4`. After the rivers come how many rows of cells
+    /// there are, the step between heights in 1/8 m, and in how many bytes the cells are packed; then
+    /// those bytes, and the shares packed likewise, if it has them (`packed.rs`).
     pub fn write(&self) -> Vec<u8> {
         let finest = &self.levels[LEVELS - 1];
         let [x, z] = self.corner.map(|v| (v * CELL) as u32);
@@ -444,6 +554,24 @@ impl Map {
         for River { radius, line } in &self.rivers {
             numbers.extend([*radius as u32, line.len() as u32]);
             numbers.extend(line.iter().flatten().map(|v| *v as u32));
+        }
+        if let Some(Packed { step, bytes: land }) = &self.own {
+            let deep = finest.cells.len() as u32 / finest.wide as u32;
+            numbers.extend([deep, *step as u32, land.len() as u32]);
+            let mut bytes = PACKED.to_vec();
+            bytes.extend(numbers.into_iter().flat_map(u32::to_le_bytes));
+            bytes.extend(land);
+            if let Some(Grid { wide, cells }) = &self.shares {
+                let whole = cells.iter().map(|v| (v * PARTS[1]).round() as i32);
+                let whole = Whole {
+                    wide: *wide as usize,
+                    cells: whole.collect(),
+                };
+                let mut to = Writer::new();
+                pack(&whole, 1, &mut to);
+                bytes.extend(to.done());
+            }
+            return bytes;
         }
         let land = finest.cells.iter().flat_map(|c| c.numbers());
         numbers.extend(land.map(f32::to_bits));
@@ -586,7 +714,7 @@ impl Map {
     fn make(&self, level: usize, xs: Range<i32>, zs: Range<i32>) -> (Heights, Vec<[f32; STATE]>) {
         let corner = self.corner.map(|v| v >> (LEVELS - 1 - level));
         let cause = |x: i32, z: i32| self.levels[level].near(x - corner[0], z - corner[1]);
-        if level == 0 {
+        if level == 0 || self.own.is_some() {
             let cells = zs
                 .clone()
                 .flat_map(|z| xs.clone().map(move |x| cause(x, z).height));
@@ -650,9 +778,25 @@ impl Map {
 const MAGIC: &[u8] = b"lohko-land/2\n";
 /// With how much the map says in each cell.
 const SHARED: &[u8] = b"lohko-land/3\n";
+/// With heights of its own.
+const PACKED: &[u8] = b"lohko-land/4\n";
 
 fn cell_of(level: usize) -> f64 {
     f64::from(CELL << (LEVELS - 1 - level))
+}
+
+/// Cells of 512 m to those of [`CELL`], which are given.
+fn all_levels(wide: usize, cells: Vec<Cause>) -> [Grid<Cause>; LEVELS] {
+    let wide = wide as i32;
+    let mut levels = [(); LEVELS].map(|()| Grid {
+        wide,
+        cells: Vec::new(),
+    });
+    levels[LEVELS - 1].cells = cells;
+    for level in (1..LEVELS).rev() {
+        levels[level - 1] = halved(&levels[level]);
+    }
+    levels
 }
 
 fn halved(grid: &Grid<Cause>) -> Grid<Cause> {

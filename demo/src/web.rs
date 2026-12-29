@@ -210,7 +210,7 @@ impl Demo {
         self.0.steer(Vec3::new(right, up, forward), seconds)
     }
 
-    /// Let the huge scene follow a map, a file of `lohko-land/2` or `3`. The first time one comes to its
+    /// Let the huge scene follow a map, a file of `lohko-land/2` to `4`. The first time one comes to its
     /// middle, and then stays where one is.
     pub fn follow(&mut self, map: &[u8]) -> Result<(), JsValue> {
         self.0.follow(Map::read(map).ok_or("this is not a map")?);
