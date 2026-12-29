@@ -362,6 +362,54 @@ export on_changed = |me, msg|
 }
 
 #[test]
+fn one_can_be_called_something_else_in_the_middle_of_it() {
+    let mut world = open("plaza", |texts| {
+        texts.get_mut("scripts/app.koto").unwrap().push_str(
+            "
+export on_changed = |me, msg|
+  names = people.here().each(|p| '{p.name} {p.card}').to_tuple()
+  me.set 'said', '{msg.person} {msg.name} {msg.card} of {names}'
+  me.add 'times', 1
+",
+        );
+    });
+    let said = |world: &mut World| {
+        let tree = world.app().tree();
+        let said = tree.get(tree.root().unwrap(), "said");
+        said.and_then(Value::text).unwrap_or_default().to_owned()
+    };
+    let ann = world.guest("Ann");
+    // Nothing is new, so nothing is told.
+    world.guests[ann].session.introduce("Ann", "");
+    world.steps(2);
+    assert_eq!(said(&mut world), "");
+    world.guests[ann].session.introduce("Aada", "blue");
+    world.steps(2);
+    let now = said(&mut world);
+    assert!(now.contains("Aada blue of ('Aada blue')"), "{now}");
+    // It stays with the next connection, and is not told again.
+    world.cut(ann);
+    world.connect(ann);
+    world.steps(4);
+    let tree = world.app().tree();
+    let times = tree.get(tree.root().unwrap(), "times").cloned();
+    assert_eq!(times, Some(Value::Int(1)));
+    drop(tree);
+    // Whoever is at the machine that runs it is told of, too.
+    world.host.sit("keys", "Keyboard");
+    world.steps(2);
+    world.host.introduce("Ben", "red");
+    world.steps(2);
+    let now = said(&mut world);
+    assert!(now.contains("Ben red of"), "{now}");
+    let far = &mut world.guests[ann].session;
+    far.introduce(&"x".repeat(300), "");
+    let bytes = far.as_guest().unwrap().take_out();
+    let (host, app) = world.host.as_host().unwrap();
+    assert!(host.hear(app, world.links, &bytes[0]).is_err());
+}
+
+#[test]
 fn an_app_must_want_to_be_shared() {
     let files = open_files(&folder("yard")).unwrap();
     let package = Package::load(files.0.clone(), files.1.clone()).unwrap();
