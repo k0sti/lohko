@@ -1,0 +1,7 @@
+# A meadow by the sea to try building on, for the MCP server.
+api = 1
+id = "mcp-meadow"
+name = "Meadow"
+version = "0.1"
+people = [1, 1]
+modules = ["terrain"]

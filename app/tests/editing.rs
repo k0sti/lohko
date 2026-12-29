@@ -65,6 +65,137 @@ fn taking_back_leaves_later_changes() {
 }
 
 #[test]
+fn what_others_have_changed_since_stays() {
+    for name in ["garden", "masonry", "quarry"] {
+        let (mut app, layer) = open(name);
+        let id = first(&app, &layer);
+        let all = row(&app, &layer, &id, 5);
+        let before = app.blocks(layer.id);
+        let past = app.write(layer.id, &all).unwrap();
+        let after = app.blocks(layer.id);
+
+        // Nobody was there, so all of it goes, and can come again.
+        let taken = app.take_back(&past).unwrap();
+        assert_eq!((taken.left.len(), app.blocks(layer.id)), (0, before));
+        let again = app.take_back(&taken.past).unwrap();
+        assert_eq!((again.left.len(), app.blocks(layer.id)), (0, after));
+
+        // Someone takes one away and puts another kind in the place of one.
+        let swatches = app.swatches(&layer);
+        let fits = |s: &&lohko_app::Swatch| {
+            s.id != id && s.solid && !s.model && s.levels.contains(&all[0].level)
+        };
+        let other = swatches.iter().find(fits).expect("there is another");
+        let number = app.number(&layer, &other.id, all[0].level, &Default::default());
+        let theirs = Brick {
+            number: number.unwrap(),
+            ..all[1]
+        };
+        let hole = Brick {
+            number: 0,
+            ..all[3]
+        };
+        app.write(layer.id, &[theirs, hole]).unwrap();
+        let taken = app.take_back(&past).unwrap();
+        let left: Vec<_> = [all[1], all[3]].iter().map(|b| (b.level, b.at)).collect();
+        assert_eq!(taken.left, left, "{name}");
+        assert_eq!(app.brick_at(layer.id, all[1].at), Some(theirs));
+        for at in [0, 2, 3, 4] {
+            assert_eq!(app.brick_at(layer.id, all[at].at), None, "{name}");
+        }
+        // Taking that back brings only what it took.
+        app.take_back(&taken.past).unwrap();
+        assert_eq!(app.brick_at(layer.id, all[1].at), Some(theirs));
+        assert_eq!(app.brick_at(layer.id, all[3].at), None);
+        assert_eq!(app.brick_at(layer.id, all[4].at), Some(all[4]));
+    }
+}
+
+#[test]
+fn a_large_block_comes_back_whole_or_not_at_all() {
+    let (mut app, layer) = open("masonry");
+    let swatches = app.swatches(&layer);
+    let swatch = swatches
+        .iter()
+        .find(|s| s.solid && s.levels.len() > 1)
+        .unwrap();
+    let [small, .., large] = swatch.levels[..] else {
+        unreachable!("it has several")
+    };
+    let of = |level| {
+        let number = app.number(&layer, &swatch.id, level, &Default::default());
+        let at = [0, 64 << large, 0];
+        let number = number.unwrap();
+        Brick { level, at, number }
+    };
+    let (whole, piece) = (of(large), of(small));
+    app.write(layer.id, &[whole]).unwrap();
+    let past = app
+        .write(layer.id, &[Brick { number: 0, ..whole }])
+        .unwrap();
+    // Someone puts a small one into the hole.
+    app.write(layer.id, &[piece]).unwrap();
+    let taken = app.take_back(&past).unwrap();
+    assert_eq!(taken.left, [(large, whole.at)]);
+    assert_eq!(app.brick_at(layer.id, whole.at), Some(piece));
+    let end = whole.at.map(|v| v + (1 << large) - 1);
+    assert_eq!(app.brick_at(layer.id, end), None);
+    // Without it, the large one is there again.
+    app.write(layer.id, &[Brick { number: 0, ..piece }])
+        .unwrap();
+    assert_eq!(app.take_back(&past).unwrap().left, []);
+    assert_eq!(app.brick_at(layer.id, end), Some(whole));
+}
+
+#[test]
+fn a_filled_hole_stays_filled() {
+    let (mut app, layer) = open("quarry");
+    let below = [0.5, 200.0, 0.5];
+    let all = std::slice::from_ref(&layer);
+    let met = app.meet(all, below, [0.0, -1.0, 0.0], 1000.0).unwrap();
+    // A hole of 8 by 8 by 8 cells, all in the ground.
+    let level = layer.level + 3;
+    let deep = met.voxel.map(|v| (v >> level) << level);
+    let at = [deep[0], deep[1] - (2 << level), deep[2]];
+    let hole = Brick {
+        level,
+        at,
+        number: 0,
+    };
+    let past = app.write(layer.id, &[hole]).unwrap();
+    let number = app.number(&layer, "brick", layer.level, &Default::default());
+    let theirs = Brick {
+        level: layer.level,
+        at,
+        number: number.unwrap(),
+    };
+    app.write(layer.id, &[theirs]).unwrap();
+    let taken = app.take_back(&past).unwrap();
+    assert_eq!(taken.left, [(layer.level, at)]);
+    assert_eq!(app.brick_at(layer.id, at), Some(theirs));
+    let beside = [at[0] + (1 << layer.level), at[1], at[2]];
+    assert_eq!(app.brick_at(layer.id, beside), None);
+    assert!(app.filled(layer.id, beside), "the ground is there again");
+}
+
+#[test]
+fn a_block_in_another_state_is_still_the_same() {
+    let (mut app, layer) = open("garden");
+    let level = 4;
+    let lamp = |app: &App, lit: bool| {
+        let states = [("lit".to_owned(), Value::Flag(lit))].into();
+        let number = app.number(&layer, "lamp", level, &states).unwrap();
+        let at = [0, 100 << level, 0];
+        Brick { level, at, number }
+    };
+    let (dark, lit) = (lamp(&app, false), lamp(&app, true));
+    let past = app.write(layer.id, &[dark]).unwrap();
+    app.write(layer.id, &[lit]).unwrap();
+    assert_eq!(app.take_back(&past).unwrap().left, []);
+    assert_eq!(app.brick_at(layer.id, dark.at), None);
+}
+
+#[test]
 fn nothing_is_half_done() {
     let (mut app, layer) = open("garden");
     let id = first(&app, &layer);

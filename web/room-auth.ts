@@ -27,6 +27,8 @@ type Person = { key: string; name: string; picture: string };
 type Session = { asking?: Promise<Person | null>; ref: string; timeout: ReturnType<typeof setTimeout>; token: string; key: string; name: string; expires: number; native: boolean };
 
 const LOGINS = 1024, LOGINS_EACH = 8, LOGINS_NEAR = 32, SESSIONS = 8192, SESSIONS_EACH = 8;
+/** Seconds that a session lasts at most, if Kota gives as long: see ACCESS_SECS in its identity.rs. */
+const LASTS = 12 * 3600;
 const pending = "__Host-lohko-pending";
 const session = "__Host-lohko-session";
 /** Where a browser was when it went to Kota. Not a secret: it only leads back when nothing else does. */
@@ -255,7 +257,7 @@ export class RoomAuth {
     const grant = await response.json();
     if (grant?.token_type !== "Bearer" || typeof grant.access_token !== "string" ||
       !grant.access_token || !Number.isSafeInteger(grant.expires_in) || grant.expires_in <= 0) return { status: 502 };
-    const expires = before + Math.min(grant.expires_in, 3600) * 1000;
+    const expires = before + Math.min(grant.expires_in, LASTS) * 1000;
     const person = await this.profile(grant.access_token);
     if (!person || expires <= Date.now()) return { status: 401 };
     const id = random();
@@ -278,8 +280,11 @@ export class RoomAuth {
 
   private async current(req: Request) {
     const auth = this.lookup(req);
-    if (!auth) return null;
-    const { id, info } = auth;
+    return auth ? this.verify(auth.id, auth.info) : null;
+  }
+
+  /** Whose session it is, as Kota says now. It ends if it is nobody's any more. */
+  private async verify(id: string, info: Session) {
     // All who ask at once wait for the same answer.
     const asking = info.asking ??= this.profile(info.token).finally(() => { info.asking = undefined; });
     const person = await asking;
@@ -290,6 +295,13 @@ export class RoomAuth {
     }
     return person;
   }
+
+  /** Asks Kota about these sessions, whose sockets stay open for hours. One is over if Kota says so, and
+      goes on if Kota doesn't answer. */
+  check = async (refs: Set<string>) => {
+    const asked = [...this.sessions].filter(([, info]) => refs.has(info.ref));
+    await Promise.all(asked.map(([id, info]) => this.verify(id, info).catch(() => undefined)));
+  };
 
   /** Nobody if they are not signed in. Fails if Kota doesn't answer, as then nobody knows. */
   account = async (req: Request): Promise<string | null> => (await this.current(req))?.key ?? null;
