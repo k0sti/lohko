@@ -1,0 +1,11 @@
+[package]
+name = "lohko-mcp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Lets an AI look at a world, build in it and take that back, over MCP"
+
+[dependencies]
+lohko-app = { path = "../app" }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }

@@ -1,0 +1,12 @@
+planks = { colour = "#c0935c", pattern = "grain", spread = 0.1 }
+log = { colour = "#7d5a3a", pattern = "grain", spread = 0.1 }
+stone = { colour = "#84888d", pattern = "rock", spread = 0.09 }
+cobble = { colour = "#6f716f", pattern = "rock", spread = 0.16 }
+brick = { colour = "#a9503b", pattern = "brick", spread = 0.1 }
+plaster = { colour = "#e8e0cf", pattern = "rock", spread = 0.03 }
+roof = { colour = "#8f3f35", pattern = "brick", spread = 0.1 }
+thatch = { colour = "#c9ad62", pattern = "grain", spread = 0.12 }
+slate = { colour = "#454d58", pattern = "brick", spread = 0.08 }
+glass = { colour = "#d6f0ee", clear = 0.9 }
+leaves = { colour = "#4f7f3a", pattern = "rock", spread = 0.09 }
+lamp = { colour = "#ffd27a", glows = true }

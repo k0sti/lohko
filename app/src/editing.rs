@@ -96,6 +96,16 @@ pub struct Past {
     after: Grid,
 }
 
+/// What came of [`App::take_back`].
+#[derive(Clone, Debug)]
+pub struct Taken {
+    /// The change that this was, so that it can be taken back too.
+    pub past: Past,
+    /// Where something else is by now, which was left as it is: the level and the lowest corner of
+    /// each place, in voxels.
+    pub left: Vec<(u8, [i32; 3])>,
+}
+
 /// Nodes that were taken away, with their properties and blocks.
 #[derive(Clone, Debug)]
 pub struct Kept(Vec<KeptNode>);
@@ -182,6 +192,30 @@ fn chunks_of(at: Corner, level: u8, to: &mut BTreeSet<Place>) {
 
 type Place = (u8, Corner);
 
+/// Is all of a cell the same in two grids?
+fn matches(a: &Grid, b: &Grid, (level, at): Place, alike: &dyn Fn(u16, u16) -> bool) -> bool {
+    match (a.get(at, level), b.get(at, level)) {
+        (Some(a), Some(b)) => alike(a, b),
+        _ if level == 0 => false,
+        _ => (0..8).all(|i| {
+            let below = (level - 1, grid::octant(at, level - 1, i));
+            matches(a, b, below, alike)
+        }),
+    }
+}
+
+/// Makes a cell as it is in another grid.
+fn put_back(grid: &mut Grid, from: &Grid, (level, at): Place) {
+    match from.get(at, level) {
+        Some(number) => grid.set(at, level, number),
+        None if level == 0 => {}
+        None => (0..8).for_each(|i| {
+            let below = (level - 1, grid::octant(at, level - 1, i));
+            put_back(grid, from, below);
+        }),
+    }
+}
+
 impl World {
     /// Nodes, rules, the land and pictures follow what has changed in a layer.
     fn bricks_changed(&mut self, id: Id, chunks: BTreeSet<Place>) -> Result<(), String> {
@@ -254,6 +288,73 @@ impl World {
             layer: id,
             before,
             after,
+        })
+    }
+
+    /// Puts back what a change has made different, but not where something else has come since.
+    fn take_back(&mut self, past: &Past) -> Result<Taken, String> {
+        let id = past.layer;
+        self.may(id)?;
+        let blocks = self.blocks.clone();
+        let size = self.tree.get(id, "cells.size").and_then(Value::number);
+        let finest = size.and_then(level_of).unwrap_or(0);
+        let old = self.fields.entry(id).or_default().state.clone();
+        // Whole blocks, of before or of after it: half of one would be none. Where there was none,
+        // the place is as large as it is stored.
+        let mut units: BTreeSet<Place> = BTreeSet::new();
+        let mut bare: Vec<Place> = Vec::new();
+        past.before.differs(&past.after, &mut |at, level, number| {
+            let numbers = [Some(number), past.after.get(at, level)];
+            let own = numbers.into_iter().flatten();
+            match own.filter_map(|n| blocks.level(n)).max() {
+                None => bare.push((level, at)),
+                Some(own) if own >= level => _ = units.insert((own, grid::corner(at, own))),
+                Some(own) => {
+                    let bounds = [at, at.map(|v| v + (1 << level))];
+                    units.extend(grid::cells(at, level, own, bounds).map(|at| (own, at)));
+                }
+            }
+        });
+        // A block that a rule or a person has only given another state is still the same one.
+        let alike = |a: u16, b: u16| {
+            let ((one, own), (other, its)) = (blocks.written(a), blocks.written(b));
+            let same = one == other && own.get("shape") == its.get("shape");
+            a == b || (blocks.level(a).is_some() && blocks.level(a) == blocks.level(b) && same)
+        };
+        if let Some(doing) = &mut self.doing {
+            doing.cells.entry(id).or_insert_with(|| old.clone());
+        }
+        let state = &mut self.fields.get_mut(&id).expect("it was made").state;
+        let (mut left, mut chunks) = (Vec::new(), BTreeSet::new());
+        for (level, at) in units {
+            if !matches(&old.grid, &past.after, (level, at), &alike) {
+                left.push((level, at));
+                continue;
+            }
+            put_back(&mut state.grid, &past.before, (level, at));
+            chunks_of(at, level, &mut chunks);
+        }
+        while let Some((level, at)) = bare.pop() {
+            if matches(&old.grid, &past.after, (level, at), &alike) {
+                put_back(&mut state.grid, &past.before, (level, at));
+                chunks_of(at, level, &mut chunks);
+            } else if level > finest && old.grid.get(at, level).is_none() {
+                // Something has come into a part of it.
+                bare.extend((0..8).map(|i| (level - 1, grid::octant(at, level - 1, i))));
+            } else {
+                left.push((level, at));
+            }
+        }
+        left.sort_unstable();
+        let after = state.grid.clone();
+        self.bricks_changed(id, chunks)?;
+        Ok(Taken {
+            past: Past {
+                layer: id,
+                before: old.grid,
+                after,
+            },
+            left,
         })
     }
 
@@ -402,6 +503,13 @@ impl App {
         self.brick_at(layer, at).is_some() || world.is_earth(layer, at)
     }
 
+    /// How high the land is by nature at a place of a layer, in metres over the sea, and what kind of
+    /// land it is there, as `forest`. Below 0 is water. What was dug, built or grows there doesn't
+    /// count. None without land. It costs little, as nothing of the land is made for it.
+    pub fn nature(&self, layer: Id, [x, z]: [f64; 2]) -> Option<(f64, &'static str)> {
+        self.world().land(layer, |lay, _| lay.nature([x, z]))?
+    }
+
     /// Would someone who walks stand on what is at a place in the world, in metres?
     pub fn solid(&self, layers: &[Layer], at: [f64; 3]) -> bool {
         let world = self.world();
@@ -454,7 +562,13 @@ impl App {
         self.by_hand(|world| world.write(layer, bricks))
     }
 
-    /// Takes a change back, or makes it again.
+    /// Takes a change back where nobody has changed anything since. What others have built or dug
+    /// there stays, and it is told where. For a world where one isn't alone.
+    pub fn take_back(&mut self, past: &Past) -> Result<Taken, String> {
+        self.by_hand(|world| world.take_back(past))
+    }
+
+    /// Takes a change back, or makes it again, whatever is there by now.
     pub fn go(&mut self, past: &Past, back: bool) -> Result<(), String> {
         let (from, to) = match back {
             true => (&past.after, &past.before),
