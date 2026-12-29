@@ -106,6 +106,8 @@ pub struct Body {
     next: Instant,
     /// Where it looks to: degrees around and up.
     gaze: Option<[f64; 2]>,
+    /// How fast it turns: 1 is as fast as it can.
+    haste: f64,
     trip: Option<Trip>,
     pub went: Went,
     /// Steps until it may jump again, and until it lets go.
@@ -181,6 +183,7 @@ impl Body {
             drawer: None,
             next: Instant::now(),
             gaze: None,
+            haste: 1.0,
             trip: None,
             went: Went::Nowhere,
             jump: (0, 0),
@@ -379,10 +382,31 @@ impl Body {
             return;
         };
         let goal = [around(yaw - right), (pitch + up).clamp(-80.0, 80.0)];
-        self.gaze = Some(goal);
-        self.pass_until(Instant::now() + Duration::from_secs(3), |b| {
-            b.is_turned(goal)
-        });
+        // Its eyes may see what was some time ago, and then it turns too far. So it lets go, waits
+        // until all has come, and turns back more gently.
+        for haste in [1.0, 0.4, 0.15] {
+            (self.gaze, self.haste) = (Some(goal), haste);
+            let end = Instant::now() + Duration::from_secs(3);
+            self.pass_until(end, |b| b.is_turned(goal));
+            self.rest_eyes();
+            self.settle();
+            if self.is_turned(goal) {
+                break;
+            }
+        }
+        self.haste = 1.0;
+    }
+
+    /// Waits until its eyes don't move any more.
+    fn settle(&mut self) {
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            let was = self.eyes().map(|(_, turn)| turn);
+            self.pass_for(Duration::from_millis(250));
+            if self.eyes().map(|(_, turn)| turn) == was {
+                return;
+            }
+        }
     }
 
     fn is_turned(&self, [yaw, pitch]: [f64; 2]) -> bool {
@@ -468,8 +492,8 @@ impl Body {
             self.rest_eyes();
             return;
         }
-        self.feel("right-stick-x", Self::lean(-off[0] / 25.0));
-        self.feel("right-stick-y", Self::lean(off[1] / 20.0));
+        self.feel("right-stick-x", Self::lean(-off[0] / 25.0 * self.haste));
+        self.feel("right-stick-y", Self::lean(off[1] / 20.0 * self.haste));
     }
 
     fn rest_eyes(&mut self) {
@@ -696,18 +720,19 @@ impl Body {
 
     /// Its screen as a picture: rows of red, green and blue, and how large it is.
     pub fn picture(&mut self, large: bool) -> Result<(Vec<u8>, [usize; 2]), String> {
+        // Nothing is felt while it draws, and getting ready for the first picture takes seconds.
+        // Whoever held a stick would go on.
+        self.gaze = None;
+        self.feel("right-stick-x", 0.0);
+        self.feel("right-stick-y", 0.0);
+        self.walk([0.0, 0.0]);
+        let _ = self.line.tend(&mut self.session);
         if self.drawer.is_none() {
             let made = Drawer::new().map_err(|e| {
                 format!("No pictures can be made on this computer: {e}. Use `around`.")
             })?;
             self.drawer = Some(made);
         }
-        // Nothing is felt while it draws, and whoever held a stick would go on.
-        self.gaze = None;
-        self.feel("right-stick-x", 0.0);
-        self.feel("right-stick-y", 0.0);
-        self.walk([0.0, 0.0]);
-        let _ = self.line.tend(&mut self.session);
         let drawer = self.drawer.as_mut().expect("it was made");
         Ok(drawer.screen(&mut self.session, large))
     }
