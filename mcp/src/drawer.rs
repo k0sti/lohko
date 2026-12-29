@@ -19,7 +19,7 @@ mod card {
         prelude::*,
         surface::{PbufferSurface, SurfaceAttributesBuilder},
     };
-    use lohko_app::{App, Gaze, Look, Picture};
+    use lohko_app::{App, Gaze, Look, Picture, Session, Shot};
     use lohko_render::draw::Renderer;
     use std::{error::Error, num::NonZeroU32};
 
@@ -107,6 +107,49 @@ mod card {
             for _ in 0..TIMES {
                 self.picture.draw(app, size, look, 0.0, 0.0);
             }
+            self.read([wide, high])
+        }
+
+        /// What a player has on the whole screen: through their own eyes, with what is written over
+        /// it. In half the size unless it is to be `large`.
+        pub fn screen(&mut self, session: &mut Session, large: bool) -> (Vec<u8>, [usize; 2]) {
+            let [wide, high] = LARGEST;
+            self.picture.gaze = None;
+            let shot = Shot {
+                size: (wide as i32, high as i32),
+                look: Look {
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    far: 1.0,
+                },
+                between: 0.0,
+                seconds: 0.0,
+                sharp: 1.0,
+            };
+            for _ in 0..TIMES {
+                session.draw(&mut self.picture, &shot);
+            }
+            let rows = self.read(LARGEST);
+            if large {
+                return (rows, LARGEST);
+            }
+            let at = |x: usize, y: usize, c: usize| u32::from(rows[(y * wide + x) * 3 + c]);
+            let mut small = Vec::with_capacity(wide * high * 3 / 4);
+            for y in (0..high).step_by(2) {
+                for x in (0..wide).step_by(2) {
+                    for c in 0..3 {
+                        let sum =
+                            at(x, y, c) + at(x + 1, y, c) + at(x, y + 1, c) + at(x + 1, y + 1, c);
+                        small.push((sum / 4) as u8);
+                    }
+                }
+            }
+            (small, [wide / 2, high / 2])
+        }
+
+        /// The picture that was drawn: rows of red, green and blue, the highest first.
+        fn read(&self, [wide, high]: [usize; 2]) -> Vec<u8> {
+            let size = (wide as i32, high as i32);
             let mut pixels = vec![0; wide * high * 4];
             // SAFETY: the buffer has room for all pixels.
             unsafe {
@@ -136,7 +179,7 @@ mod card {
 /// EGL isn't there on a Mac.
 #[cfg(target_os = "macos")]
 mod none {
-    use lohko_app::{App, Gaze};
+    use lohko_app::{App, Gaze, Session};
 
     pub enum Drawer {}
 
@@ -146,6 +189,10 @@ mod none {
         }
 
         pub fn clear(&mut self) {
+            match *self {}
+        }
+
+        pub fn screen(&mut self, _: &mut Session, _: bool) -> (Vec<u8>, [usize; 2]) {
             match *self {}
         }
 

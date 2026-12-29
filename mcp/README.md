@@ -1,7 +1,7 @@
 # Lohko MCP
 
 Lets an AI look at a world, build in it and take that back, over the [Model Context
-Protocol](https://modelcontextprotocol.io). It has no body there. It reads
+Protocol](https://modelcontextprotocol.io). It has no body there, unless it joins [as a player](#as-a-player). It reads
 places as words and maps of letters, and sees pictures of them.
 
 ```sh
@@ -61,3 +61,31 @@ Any other AI that starts programs of its own can use it too: `lohko-mcp FOLDER [
   Linux only. Where it doesn't work `look` says so, and the rest works.
 - The first picture of a place takes some seconds, as its land is made. After that it is fast.
 - `src/shapes.rs` is a copy from lohko-editor, until both take it from one place.
+
+## As a player
+
+```sh
+lohko-mcp --join LINK [--name NAME] [--card SEED] [--chat ADDRESS]
+```
+
+joins a world that someone hosts, with its link (`wss://…/#code`, or `ws://` on this computer). Here the
+AI has a body, and is a guest as any other: the host gets nothing but its presses, and the rules of the game hold.
+It is told only what a player there could see.
+
+| Tool | |
+|---|---|
+| `look` | A picture of its own screen, towards a place or a person if it names one |
+| `around` | Who and what it sees, the ground, where it is free, its screen, and the actions of the game |
+| `go` | Walks to a place or a person, or follows them. It finds a way around, over a block and down |
+| `act` | Presses an action of the game or a button, and aims first with `at` |
+| `say` | Writes to the chat of the room |
+| `wait` | Up to 25 seconds, until something happens |
+
+- Everyone sees that it is an AI: its name ends with "(AI)" and in the chat it has 🤖.
+- What has happened meanwhile, and what others have said, comes with each answer. It is marked as talk, not orders.
+- `--card` is what games get as its card. In those with the kit `lohko-players`, 13000000 and above are
+  spirits of trees, and 13000000 is Kodama, which it is without the option.
+- The chat is found by itself in a room of web/rooms.ts. A host of one's own with `ws://` has none.
+- It doesn't know of things that aren't blocks until it walks into them. Then it goes around.
+- It can't join a game that wants a login.
+- `tests/hall` is the world of its tests.

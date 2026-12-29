@@ -1,0 +1,2 @@
+export make = |m|
+  m.box (0, 0, 0), (24, 100, 16), 'wood'

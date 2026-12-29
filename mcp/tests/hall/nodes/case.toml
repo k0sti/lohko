@@ -1,0 +1,6 @@
+# A thing that is not of blocks, and stands in the way.
+[model]
+name = "case"
+
+[body]
+kind = "fixed"

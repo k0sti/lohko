@@ -1,8 +1,11 @@
-//! Lets an AI look at a world, build in it and take that back.
+//! Lets an AI look at a world, build in it and take that back, or be a player in a shared one.
 
+mod acting;
 mod drawer;
 mod look;
 mod parts;
+mod path;
+pub mod player;
 pub mod rpc;
 mod shapes;
 mod sight;

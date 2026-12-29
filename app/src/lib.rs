@@ -82,4 +82,4 @@ pub use together::{Guest, Host};
 pub use tree::{Change, Id, Tree};
 pub use value::Value;
 #[cfg(not(target_arch = "wasm32"))]
-pub use wire::{Door, Line, read_link, secret};
+pub use wire::{Door, Line, Talk, read_link, secret};

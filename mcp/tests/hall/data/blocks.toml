@@ -1,0 +1,11 @@
+[floor]
+size = 32
+material = "stone"
+
+[brick]
+size = 32
+material = "brick"
+
+[crate]
+size = 32
+material = "wood"

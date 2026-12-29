@@ -1,0 +1,15 @@
+[box]
+size = [300, 200]
+colour = "frame"
+at = "middle"
+
+[child.title.text]
+text = "Which one?"
+
+[child.red]
+button.sends = "chosen"
+text.text = "The red one"
+
+[child.blue]
+button.sends = "chosen"
+text.text = "The blue one"

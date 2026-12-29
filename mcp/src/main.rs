@@ -4,12 +4,20 @@ use std::{
     io::{BufRead, Write, stdin, stdout},
     path::PathBuf,
     process::ExitCode,
+    sync::mpsc::{RecvTimeoutError, sync_channel},
+    time::Instant,
 };
 
-use lohko_mcp::{rpc, studio::Studio, world::World};
+use lohko_mcp::{
+    player::{Body, Join},
+    rpc,
+    studio::Studio,
+    world::World,
+};
 
 const HELP: &str = "\
 lohko-mcp FOLDER [--save FILE] [--shelf FOLDER] [--studio FOLDER]
+lohko-mcp --join LINK [--name NAME] [--card TEXT] [--chat ADDRESS]
 
 Runs the world of an app and lets an AI look at it, build in it and take that back. It speaks MCP on
 its standard input and output, so an AI starts it: see mcp/README.md.
@@ -21,10 +29,54 @@ built is gone at the end.
 written into the folder of the app.
 
 --studio is the folder `studio` of Lohko, or HOST:FOLDER for one on another computer that ssh gets
-into. With it, an AI can paint pictures and make new things of them for the shelf.";
+into. With it, an AI can paint pictures and make new things of them for the shelf.
+
+--join goes to a shared world as a player whom the AI moves. LINK is an invitation, as people get
+it: ws://ADDRESS/#CODE or https://ADDRESS/play#CODE. --name is what it is called there, Kodama if left
+out, and everyone sees that it is an AI. --card chooses its look in games that let people choose.
+--chat is where the chat of the world is, if the link doesn't tell.";
+
+/// The tree spirit of lohko-players, in models/someone.koto of lohko-games.
+const SPIRIT: &str = "13000000";
+
+/// An AI that plays. The world doesn't wait for it, so what it asks comes from another thread.
+fn play(join: &Join) -> Result<(), String> {
+    let mut body = Body::join(join)?;
+    let (tell, lines) = sync_channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        for line in stdin().lock().split(b'\n').map_while(Result::ok) {
+            if tell.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut out = stdout().lock();
+    loop {
+        let next = body.pass();
+        let line = match lines.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let line = String::from_utf8_lossy(&line);
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(answer) = rpc::answer(&mut body, &line)
+            && writeln!(out, "{answer}")
+                .and_then(|()| out.flush())
+                .is_err()
+        {
+            break;
+        }
+    }
+    body.leave();
+    Ok(())
+}
 
 fn run() -> Result<(), String> {
     let (mut folder, mut save, mut shelf, mut studio) = (None, None, None, None);
+    let (mut link, mut name, mut card, mut chat) = (None, None, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -35,6 +87,10 @@ fn run() -> Result<(), String> {
             "--studio" => {
                 studio = Some(Studio::new(&args.next().ok_or("--studio needs a folder")?)?);
             }
+            "--join" => link = Some(args.next().ok_or("--join needs a link")?),
+            "--name" => name = Some(args.next().ok_or("--name needs a name")?),
+            "--card" => card = Some(args.next().ok_or("--card needs a text")?),
+            "--chat" => chat = Some(args.next().ok_or("--chat needs an address")?),
             "--help" | "-h" => {
                 println!("{HELP}");
                 return Ok(());
@@ -42,6 +98,22 @@ fn run() -> Result<(), String> {
             _ if folder.is_none() && !arg.starts_with("--") => folder = Some(PathBuf::from(arg)),
             _ => return Err(format!("{arg} is not known\n\n{HELP}")),
         }
+    }
+    if let Some(link) = link {
+        if folder.is_some() || save.is_some() || shelf.is_some() || studio.is_some() {
+            return Err(format!(
+                "--join goes to a world that runs already\n\n{HELP}"
+            ));
+        }
+        return play(&Join {
+            link,
+            name: name.unwrap_or_else(|| "Kodama".into()),
+            card: card.unwrap_or_else(|| SPIRIT.into()),
+            chat,
+        });
+    }
+    if name.is_some() || card.is_some() || chat.is_some() {
+        return Err(format!("--name, --card and --chat need --join\n\n{HELP}"));
     }
     let mut world = World::open(&folder.ok_or(HELP)?, save, shelf)?;
     if let Some(studio) = studio {

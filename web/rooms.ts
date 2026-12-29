@@ -875,8 +875,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         }
       }
       if (req.method === "GET" && action === "chat") {
-        // Only for pages of this server.
-        if (!from) return fail(403);
+        // Pages of others were refused above. A program that isn't a page has no origin: so an AI that
+        // plays (mcp/) can talk. It needs the code all the same, and a login where a game wants one.
         let session: string | undefined;
         // Told by the way in which it closes, as a page doesn't learn why it can't open one.
         if (room.standing) session = await signedIn(req);

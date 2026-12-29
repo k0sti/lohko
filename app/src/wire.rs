@@ -311,20 +311,7 @@ pub struct Line {
 impl Line {
     /// To an address such as `ws://192.168.1.5:7777`, or `wss://` for one on the internet.
     pub fn to(address: &str) -> Result<Self, String> {
-        let (plain, port) = match (
-            address.strip_prefix("ws://"),
-            address.strip_prefix("wss://"),
-        ) {
-            (Some(plain), _) => (plain, 80),
-            (_, Some(plain)) => (plain, 443),
-            _ => return Err("an address begins with ws:// or wss://".into()),
-        };
-        let place = plain.split('/').next().unwrap_or_default().to_owned();
-        let place = if place.contains(':') {
-            place
-        } else {
-            format!("{place}:{port}")
-        };
+        let place = place_of(address)?;
         let address = address.to_owned();
         let (tell, events) = sync_channel(4096);
         thread::spawn(move || {
@@ -382,6 +369,120 @@ impl Line {
             (self.out, self.connected) = (None, false);
         }
         Ok(())
+    }
+}
+
+/// The machine and the port of an address.
+fn place_of(address: &str) -> Result<String, String> {
+    let (plain, port) = match (
+        address.strip_prefix("ws://"),
+        address.strip_prefix("wss://"),
+    ) {
+        (Some(plain), _) => (plain, 80),
+        (_, Some(plain)) => (plain, 443),
+        _ => return Err("an address begins with ws:// or wss://".into()),
+    };
+    let place = plain.split('/').next().unwrap_or_default();
+    Ok(if place.contains(':') {
+        place.to_owned()
+    } else {
+        format!("{place}:{port}")
+    })
+}
+
+/// The way to the chat of a world, which is beside the world: lines of JSON as web/chat.ts has them.
+/// It is made anew whenever it breaks.
+pub struct Talk {
+    heard: Receiver<Option<String>>,
+    out: SyncSender<String>,
+    pub connected: bool,
+}
+
+impl Talk {
+    /// `first` is what is said at the beginning of each connection.
+    pub fn to(address: &str, first: String) -> Result<Self, String> {
+        let place = place_of(address)?;
+        let address = address.to_owned();
+        let (tell, heard) = sync_channel(1024);
+        let (out, waiting) = sync_channel::<String>(64);
+        thread::spawn(move || {
+            loop {
+                // However it ended, it is tried again, until nobody listens here any more.
+                let _ = chat(&address, &place, &first, &tell, &waiting);
+                if tell.send(None).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_secs(2));
+            }
+        });
+        Ok(Self {
+            heard,
+            out,
+            connected: false,
+        })
+    }
+
+    /// What has come since this was last asked.
+    pub fn heard(&mut self) -> Vec<String> {
+        let mut all = Vec::new();
+        for line in self.heard.try_iter() {
+            self.connected = line.is_some();
+            all.extend(line);
+        }
+        all
+    }
+
+    /// False if there is no connection.
+    pub fn say(&self, line: String) -> bool {
+        self.connected && self.out.try_send(line).is_ok()
+    }
+}
+
+fn chat(
+    address: &str,
+    place: &str,
+    first: &str,
+    tell: &SyncSender<Option<String>>,
+    out: &Receiver<String>,
+) -> Result<(), Error> {
+    let (mut socket, under) = connect(address, place, LARGEST[0])?;
+    under.set_read_timeout(Some(TURN * 5))?;
+    // What was meant for the connection before.
+    out.try_iter().for_each(drop);
+    socket.send(Message::text(first))?;
+    let (mut heard, mut asked) = (Instant::now(), false);
+    loop {
+        loop {
+            match out.try_recv() {
+                Ok(line) => socket.send(Message::text(line))?,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return socket.close(None),
+            }
+        }
+        match socket.read() {
+            Ok(message) => {
+                (heard, asked) = (Instant::now(), false);
+                if let Message::Text(line) = message
+                    && tell.send(Some(line.to_string())).is_err()
+                {
+                    return socket.close(None);
+                }
+            }
+            Err(Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => return Err(error),
+        }
+        let quiet = heard.elapsed();
+        if quiet > QUIET * 3 {
+            return Ok(());
+        }
+        if quiet > QUIET && !asked {
+            asked = true;
+            socket.send(Message::Ping(Default::default()))?;
+        }
     }
 }
 

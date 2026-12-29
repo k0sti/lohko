@@ -1,0 +1,856 @@
+//! Someone in a world whom an AI moves: a guest like any other. The host gets only what it presses,
+//! so it can do what a player can, and no more. The world goes on while the AI thinks, so `pass`
+//! has to be called all the time.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    time::{Duration, Instant},
+};
+
+use lohko_app::{App, Guest, Id, Line, Point, Session, Talk, Tree, Value, read_link, secret};
+use serde_json::{Value as Json, json};
+
+use crate::{
+    drawer::Drawer,
+    path::{Ground, Shut, Stop, Three, cell},
+    sight::plain,
+};
+
+const STEP: Duration = Duration::from_micros(16_667);
+/// Points of the screen on which menus are laid out.
+pub const SCREEN: [f32; 2] = [1280.0, 720.0];
+/// Letters in a name, as the chat has them.
+const NAME: usize = 30;
+/// Letters that can be said at once.
+pub const WORDS: usize = 500;
+/// What has happened and wasn't told yet. The oldest goes first.
+const MOST_EVENTS: usize = 40;
+/// Someone who comes nearer than the first has come to it, until they are farther than the second.
+const COMES: [f64; 2] = [4.0, 8.0];
+/// Farther than this in one step, nobody walks.
+const LEAP: f64 = 6.0;
+/// Places that are looked at for a way, and for one after someone who walks themselves.
+const PLACES: usize = 9000;
+const PLACES_BEHIND: usize = 1500;
+/// So often it can be held up on a way.
+const MOST_STUCK: usize = 5;
+/// Steps after which it is seen whether it moves, and how far it has to have gone.
+const LOOKS: u32 = 45;
+const MOVES: f64 = 0.3;
+
+/// Where a world is, and as whom one goes there.
+pub struct Join {
+    pub link: String,
+    pub name: String,
+    /// What games choose a look by.
+    pub card: String,
+    /// The address of the chat, if it doesn't follow from the link.
+    pub chat: Option<String>,
+}
+
+#[derive(Clone)]
+pub enum Goal {
+    Place(Three),
+    /// A person, by number.
+    Person(i64),
+}
+
+struct Trip {
+    goal: Goal,
+    near: f64,
+    /// It goes on when it is there, and goes after them.
+    follows: bool,
+    stops: VecDeque<Stop>,
+    whole: bool,
+    /// Where the goal was when the way was made, and steps since then.
+    made_for: Three,
+    since: u32,
+    shut: Shut,
+    stuck: usize,
+    /// How near it was when a way that isn't whole was made.
+    left: f64,
+    checked: (u32, Three),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Went {
+    There,
+    /// Metres that are left.
+    OnTheWay(f64),
+    Failed(String),
+    Nowhere,
+}
+
+pub struct Someone {
+    pub number: i64,
+    pub name: String,
+    pub at: Three,
+    pub node: Id,
+}
+
+pub struct Body {
+    session: Session,
+    line: Line,
+    /// Why the host doesn't let it in.
+    refused: Option<String>,
+    pad: Option<i64>,
+    chat: Option<Talk>,
+    /// Its number in the chat, and the names of the others there.
+    own_talk: i64,
+    talkers: BTreeMap<i64, String>,
+    told_player: i64,
+    pub name: String,
+    drawer: Option<Drawer>,
+    next: Instant,
+    /// Where it looks to: degrees around and up.
+    gaze: Option<[f64; 2]>,
+    trip: Option<Trip>,
+    pub went: Went,
+    /// Steps until it may jump again, and until it lets go.
+    jump: (u32, u32),
+    events: VecDeque<String>,
+    here: Option<BTreeMap<i64, String>>,
+    close: BTreeSet<i64>,
+    was: Option<Three>,
+    linked: bool,
+}
+
+/// From -180 to 180 degrees.
+fn around(degrees: f64) -> f64 {
+    (degrees + 180.0).rem_euclid(360.0) - 180.0
+}
+
+pub fn text_of(tree: &Tree, id: Id, name: &str) -> Option<String> {
+    let text = tree.get(id, name).and_then(Value::text)?;
+    let text = plain(text.trim());
+    (!text.is_empty()).then_some(text)
+}
+
+pub fn person_of(tree: &Tree, id: Id) -> Option<i64> {
+    match tree.get(id, "input.person") {
+        Some(Value::Int(person)) => Some(*person),
+        _ => None,
+    }
+}
+
+/// Is it there for this person?
+pub fn is_for(tree: &Tree, id: Id, person: i64) -> bool {
+    let mut up = std::iter::successors(Some(id), |id| tree.up(*id));
+    up.all(|id| {
+        let others = tree
+            .get(id, "node.for")
+            .is_some_and(|p| *p != Value::Int(person));
+        !others && tree.get(id, "node.shown") != Some(&Value::Flag(false))
+    })
+}
+
+/// The chat is beside the world on a server with rooms: its address, and the code for it.
+fn chat_of(address: &str) -> Option<String> {
+    let room = address.strip_prefix("wss://")?.strip_suffix("/socket")?;
+    Some(format!("wss://{room}/chat"))
+}
+
+impl Body {
+    /// Begins to go to a world. It isn't there yet: see `ready`.
+    pub fn join(join: &Join) -> Result<Self, String> {
+        let (address, code) = read_link(&join.link)?;
+        // Everyone should see that it is an AI, whatever it is called.
+        let mark = " (AI)";
+        let own: String = plain(join.name.trim());
+        let own = own.trim_end_matches(mark).chars();
+        let name: String = own.take(NAME - mark.len()).collect::<String>() + mark;
+        let mut guest = Guest::new(&code, &name, &secret());
+        guest.introduce(&name, &join.card);
+        let line = Line::to(&address)?;
+        let chat = join.chat.clone().or_else(|| chat_of(&address));
+        let first = json!({"hello": name, "code": code}).to_string();
+        let chat = chat.map(|at| Talk::to(&at, first)).transpose()?;
+        Ok(Self {
+            session: Session::guest(guest),
+            line,
+            refused: None,
+            pad: None,
+            chat,
+            own_talk: 0,
+            talkers: BTreeMap::new(),
+            told_player: 0,
+            name,
+            drawer: None,
+            next: Instant::now(),
+            gaze: None,
+            trip: None,
+            went: Went::Nowhere,
+            jump: (0, 0),
+            events: VecDeque::new(),
+            here: None,
+            close: BTreeSet::new(),
+            was: None,
+            linked: false,
+        })
+    }
+
+    /// Lets the time go by that has gone by. Says when it wants to be called again.
+    pub fn pass(&mut self) -> Instant {
+        let now = Instant::now();
+        // After a long picture it doesn't hurry after what it has missed.
+        if now.duration_since(self.next) > Duration::from_millis(500) {
+            self.next = now;
+        }
+        while self.next <= now {
+            self.next += STEP;
+            self.step();
+        }
+        self.next
+    }
+
+    pub fn pass_for(&mut self, time: Duration) {
+        let end = Instant::now() + time;
+        self.pass_until(end, |_| false);
+    }
+
+    /// Until the end, or until something is so. Says if it is.
+    pub fn pass_until(&mut self, end: Instant, done: impl Fn(&Self) -> bool) -> bool {
+        loop {
+            let next = self.pass();
+            if done(self) {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= end {
+                return false;
+            }
+            std::thread::sleep(next.min(end).saturating_duration_since(now));
+        }
+    }
+
+    /// Waits until it is in the world. An error is why it can't be.
+    pub fn ready(&mut self, most: Duration) -> Result<(), String> {
+        let here = |b: &Self| b.refused.is_some() || b.own().is_some();
+        self.pass_until(Instant::now() + most, here);
+        if let Some(why) = &self.refused {
+            return Err(format!("The world doesn't let you in: {why}"));
+        }
+        if self.own().is_some() {
+            return Ok(());
+        }
+        Err(match (self.line.connected, self.session.app()) {
+            (false, _) => "There is no connection to the world. It is tried again all the time.",
+            (true, None) => "The world is still coming. Try again in a moment.",
+            (true, Some(_)) => {
+                "You are connected, but the game has no body for you. It may be full."
+            }
+        }
+        .into())
+    }
+
+    fn step(&mut self) {
+        if self.refused.is_none()
+            && let Err(why) = self.line.tend(&mut self.session)
+        {
+            self.refused = Some(why);
+        }
+        if self.pad.is_none() && self.session.app().is_some() {
+            self.pad = self.session.sit("gamepad", "AI");
+        }
+        self.session.step();
+        if self.linked != self.line.connected {
+            self.linked = self.line.connected;
+            if self.was.is_some() {
+                let how = if self.linked {
+                    "is back"
+                } else {
+                    "is gone, and is tried again"
+                };
+                self.happens(format!("The connection to the world {how}."));
+            }
+        }
+        self.hear();
+        if self.own().is_some() {
+            self.notice();
+            self.steer();
+        }
+    }
+
+    pub fn happens(&mut self, what: String) {
+        self.events.push_back(what);
+        if self.events.len() > MOST_EVENTS {
+            self.events.pop_front();
+        }
+    }
+
+    pub fn has_events(&self) -> bool {
+        !self.events.is_empty()
+    }
+
+    pub fn take_events(&mut self) -> Vec<String> {
+        self.events.drain(..).collect()
+    }
+
+    pub fn app(&self) -> Option<&App> {
+        self.session.app()
+    }
+
+    pub fn number(&self) -> i64 {
+        self.session.someone().unwrap_or(0)
+    }
+
+    /// Its own node and where that is.
+    pub fn own(&self) -> Option<(Id, Three)> {
+        let app = self.session.app()?;
+        let own = self.session.someone()?;
+        let tree = app.tree();
+        let id = tree.ids().find(|id| person_of(&tree, *id) == Some(own))?;
+        drop(tree);
+        Some((id, app.place(id).at))
+    }
+
+    /// Everyone but itself.
+    pub fn others(&self) -> Vec<Someone> {
+        let Some(app) = self.session.app() else {
+            return Vec::new();
+        };
+        let own = self.number();
+        let mut all: Vec<Someone> = Vec::new();
+        let tree = app.tree();
+        for id in tree.ids() {
+            let Some(number) = person_of(&tree, id).filter(|p| *p != own) else {
+                continue;
+            };
+            if all.iter().any(|o| o.number == number) {
+                continue;
+            }
+            let name = text_of(&tree, id, "called");
+            all.push(Someone {
+                number,
+                name: name.unwrap_or_else(|| format!("Player {number}")),
+                at: app.place(id).at,
+                node: id,
+            });
+        }
+        all
+    }
+
+    /// Where its eyes are, and to where they look: degrees around and up.
+    pub fn eyes(&self) -> Option<(Three, [f64; 2])> {
+        let gaze = self.app()?.first_gaze();
+        match gaze {
+            Some(gaze) => Some((gaze.at, [gaze.yaw.to_degrees(), gaze.pitch.to_degrees()])),
+            // A game may have no camera. Then it is where a head would be.
+            None => {
+                let (_, [x, y, z]) = self.own()?;
+                Some(([x, y + 1.6, z], [0.0, 0.0]))
+            }
+        }
+    }
+
+    /// The degrees around and up under which its eyes see a place.
+    fn towards(&self, to: Three) -> Option<[f64; 2]> {
+        let ([x, y, z], _) = self.eyes()?;
+        let [x, y, z] = [to[0] - x, to[1] - y, to[2] - z];
+        let up = y.atan2(x.hypot(z)).to_degrees();
+        Some([(-x).atan2(-z).to_degrees(), up])
+    }
+
+    /// Turns to a place, and says if it looks there now.
+    pub fn face(&mut self, to: Three) -> bool {
+        // The eyes may move when the head turns, so it is looked at again.
+        let end = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < end {
+            let Some(goal) = self.towards(to) else {
+                return false;
+            };
+            self.gaze = Some(goal);
+            let there = |b: &Self| b.is_turned(goal);
+            self.pass_until(Instant::now() + Duration::from_millis(300), there);
+            if self.towards(to).is_some_and(|goal| self.is_turned(goal)) {
+                self.pass_for(Duration::from_millis(60));
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Turns by so many degrees to the right and up.
+    pub fn turn(&mut self, right: f64, up: f64) {
+        let Some((_, [yaw, pitch])) = self.eyes() else {
+            return;
+        };
+        let goal = [around(yaw - right), (pitch + up).clamp(-80.0, 80.0)];
+        self.gaze = Some(goal);
+        self.pass_until(Instant::now() + Duration::from_secs(3), |b| {
+            b.is_turned(goal)
+        });
+    }
+
+    fn is_turned(&self, [yaw, pitch]: [f64; 2]) -> bool {
+        self.eyes().is_some_and(|(_, now)| {
+            around(yaw - now[0]).abs() < 1.0 && (pitch - now[1]).abs() < 1.0
+        })
+    }
+
+    // Moving ------------------------------------------------------------------------------------
+
+    fn feel(&mut self, control: &str, far: f64) {
+        if let Some(pad) = self.pad {
+            // Nobody presses exactly so far, and the host only hears of what differs.
+            self.session.feel(pad, control, (far * 50.0).round() / 50.0);
+        }
+    }
+
+    /// A stick that has to leave its middle before anything counts.
+    fn lean(far: f64) -> f64 {
+        if far.abs() < 0.004 {
+            return 0.0;
+        }
+        (0.15 + far.abs().min(1.0) * 0.85) * far.signum()
+    }
+
+    pub fn go(&mut self, goal: Goal, near: f64, follows: bool) {
+        self.trip = Some(Trip {
+            goal,
+            near,
+            follows,
+            stops: VecDeque::new(),
+            whole: false,
+            made_for: [f64::MAX; 3],
+            since: 0,
+            shut: Shut::new(),
+            stuck: 0,
+            left: f64::MAX,
+            checked: (0, [f64::MAX; 3]),
+        });
+        self.went = Went::OnTheWay(f64::MAX);
+    }
+
+    pub fn stop(&mut self) {
+        self.trip = None;
+        self.went = Went::Nowhere;
+        self.walk([0.0, 0.0]);
+    }
+
+    pub fn is_going(&self) -> bool {
+        self.trip.is_some()
+    }
+
+    fn walk(&mut self, [x, z]: [f64; 2]) {
+        let yaw = self.eyes().map_or(0.0, |(_, [yaw, _])| yaw.to_radians());
+        let (s, c) = yaw.sin_cos();
+        let (right, ahead) = (x * c - z * s, -x * s - z * c);
+        // Each axis alone has to leave its middle.
+        self.feel("left-stick-x", Self::lean(right));
+        self.feel("left-stick-y", Self::lean(ahead));
+    }
+
+    fn steer(&mut self) {
+        if self.jump.1 > 0 {
+            self.jump.1 -= 1;
+            if self.jump.1 == 0 {
+                self.session.press("jump", false);
+            }
+        }
+        self.jump.0 = self.jump.0.saturating_sub(1);
+        if let Some(trip) = self.trip.take() {
+            self.trip = self.travel(trip);
+            if self.trip.is_none() {
+                self.walk([0.0, 0.0]);
+                // Or it goes on turning.
+                self.rest_eyes();
+            }
+        }
+        let (Some(goal), Some((_, now))) = (self.gaze, self.eyes()) else {
+            return;
+        };
+        let off = [around(goal[0] - now[0]), goal[1] - now[1]];
+        if off.iter().all(|d| d.abs() < 0.6) {
+            self.rest_eyes();
+            return;
+        }
+        self.feel("right-stick-x", Self::lean(-off[0] / 25.0));
+        self.feel("right-stick-y", Self::lean(off[1] / 20.0));
+    }
+
+    fn rest_eyes(&mut self) {
+        self.gaze = None;
+        self.feel("right-stick-x", 0.0);
+        self.feel("right-stick-y", 0.0);
+    }
+
+    fn leap(&mut self) {
+        if self.jump.0 == 0 {
+            self.session.press("jump", true);
+            self.jump = (30, 6);
+        }
+    }
+
+    /// One step of a way. Gives back the trip if it isn't over.
+    fn travel(&mut self, mut trip: Trip) -> Option<Trip> {
+        let (_, at) = self.own()?;
+        let goal = match &trip.goal {
+            Goal::Place(place) => *place,
+            Goal::Person(number) => match self.others().into_iter().find(|o| o.number == *number) {
+                Some(other) => other.at,
+                None => {
+                    self.went = Went::Failed("They are not here any more.".into());
+                    self.happens("Whom you went to is not here any more.".into());
+                    return None;
+                }
+            },
+        };
+        let flat = |a: Three, b: Three| (a[0] - b[0]).hypot(a[2] - b[2]);
+        let left = flat(at, goal);
+        if left <= trip.near && (at[1] - goal[1]).abs() < 2.0 {
+            self.went = Went::There;
+            if !trip.follows {
+                return None;
+            }
+            // It stands and looks at them.
+            self.walk([0.0, 0.0]);
+            self.gaze = self.towards([goal[0], goal[1] + 1.5, goal[2]]);
+            trip.stops.clear();
+            trip.made_for = [f64::MAX; 3];
+            trip.checked = (0, at);
+            trip.stuck = 0;
+            return Some(trip);
+        }
+        self.went = Went::OnTheWay(left);
+        // Who follows leaves them some room before it begins again.
+        if trip.follows
+            && trip.stops.is_empty()
+            && left < trip.near + 0.8
+            && trip.made_for[0] == f64::MAX
+        {
+            return Some(trip);
+        }
+
+        trip.since += 1;
+        let moved = flat(goal, trip.made_for) > 1.5;
+        if trip.stops.is_empty() || (moved && trip.since > 20) {
+            let most = if trip.follows { PLACES_BEHIND } else { PLACES };
+            let way = {
+                let app = self.session.app()?;
+                Ground::new(app).way(at, goal, trip.near * 0.8, &trip.shut, most)
+            };
+            // From a place that is only nearer, it goes on only if that has helped.
+            if !way.whole && !moved && left > trip.left - 0.7 {
+                trip.stuck += 1;
+            }
+            if way.stops.is_empty() || trip.stuck > MOST_STUCK {
+                let why = format!(
+                    "No way was found there on foot. {left:.1} m are left. Something may be in the way \
+                     that you have to go around, or a menu may be open."
+                );
+                if trip.follows {
+                    self.happens(format!("You don't follow any more. {why}"));
+                }
+                self.went = Went::Failed(why);
+                return None;
+            }
+            (trip.whole, trip.stops) = (way.whole, way.stops.into());
+            (trip.made_for, trip.since, trip.left) = (goal, 0, left);
+        }
+
+        while let Some(stop) = trip.stops.front() {
+            let there = flat(at, stop.at) < 0.4 && (at[1] - stop.at[1]).abs() < 0.8;
+            // A place farther on may be nearer than the next one.
+            let past = trip.stops.get(1).is_some_and(|next| {
+                !next.jump && !stop.jump && flat(at, next.at) < flat(stop.at, next.at)
+            });
+            if !there && !past {
+                break;
+            }
+            trip.stops.pop_front();
+        }
+        let Some(stop) = trip.stops.front().copied() else {
+            // The next step makes a new way, or is there.
+            if trip.whole && left < trip.near + 0.6 {
+                let far = left.max(0.01);
+                self.walk([(goal[0] - at[0]) / far * 0.4, (goal[2] - at[2]) / far * 0.4]);
+            }
+            return Some(trip);
+        };
+        let far = flat(at, stop.at).max(0.01);
+        let by = [(stop.at[0] - at[0]) / far, (stop.at[2] - at[2]) / far];
+        // Slower where the way bends, before a jump and at its end.
+        let later = trip
+            .stops
+            .get(3)
+            .or(trip.stops.back())
+            .copied()
+            .unwrap_or(stop);
+        let ahead = flat(at, later.at).max(0.01);
+        let on = [(later.at[0] - at[0]) / ahead, (later.at[2] - at[2]) / ahead];
+        let bend = (by[0] * on[0] + by[1] * on[1]).clamp(0.35, 1.0);
+        let end = (left / 2.0).clamp(0.35, 1.0);
+        let speed = if stop.jump { 0.6 } else { bend.min(end) };
+        self.walk(by.map(|v| v * speed));
+        if stop.jump && far < 1.15 {
+            self.leap();
+        }
+        // It looks where it goes, a little down.
+        if self.trip_turns(on, ahead) {
+            self.gaze = Some([(-on[0]).atan2(-on[1]).to_degrees(), -6.0]);
+        }
+
+        trip.checked.0 += 1;
+        if trip.checked.0 >= LOOKS {
+            if flat(at, trip.checked.1) < MOVES {
+                trip.stuck += 1;
+                if trip.stuck == 1 {
+                    self.leap();
+                } else {
+                    // Something that isn't of blocks: a house, a car, a person. It is as wide as
+                    // the one who walks into it, at least.
+                    for d in [0.5, 0.9] {
+                        for side in [-0.5, 0.0, 0.5] {
+                            let x = at[0] + by[0] * d - by[1] * side;
+                            let z = at[2] + by[1] * d + by[0] * side;
+                            trip.shut.insert(cell([x, 0.0, z]));
+                        }
+                    }
+                    trip.stops.clear();
+                }
+                if trip.stuck > MOST_STUCK {
+                    let why = format!(
+                        "Something holds you up, {left:.1} m before it. Look what is there. A menu may \
+                         also be open."
+                    );
+                    if trip.follows {
+                        self.happens(format!("You don't follow any more. {why}"));
+                    }
+                    self.went = Went::Failed(why);
+                    return None;
+                }
+            } else if flat(at, trip.checked.1) > MOVES * 6.0 {
+                // It walks well again, so a long way may hold it up more often.
+                trip.stuck = trip.stuck.saturating_sub(1);
+            }
+            trip.checked = (0, at);
+        }
+        Some(trip)
+    }
+
+    fn trip_turns(&self, on: [f64; 2], ahead: f64) -> bool {
+        let goal = (-on[0]).atan2(-on[1]).to_degrees();
+        let off = self
+            .eyes()
+            .map_or(0.0, |(_, now)| around(goal - now[0]).abs());
+        ahead > 0.8 && off > 8.0
+    }
+
+    /// Presses an action of the game and lets it go.
+    pub fn press(&mut self, action: &str, time: Duration) {
+        self.session.press(action, true);
+        self.pass_for(time);
+        self.session.press(action, false);
+        self.pass_for(Duration::from_millis(80));
+    }
+
+    // The screen --------------------------------------------------------------------------------
+
+    /// What can be pressed on its screen, and the middle of it.
+    pub fn buttons(&mut self) -> Vec<(String, [f32; 2])> {
+        self.session.lay(SCREEN);
+        let all = self.session.screen().places();
+        let seen = all
+            .into_iter()
+            .filter(|(_, [_, _, w, h])| *w > 0.0 && *h > 0.0);
+        seen.map(|(words, [x, y, w, h])| (plain(&words), [x + w / 2.0, y + h / 2.0]))
+            .collect()
+    }
+
+    /// Presses a button, or goes to a field and writes in it.
+    pub fn touch(&mut self, at: [f32; 2], write: Option<&str>) {
+        self.session.point(at, Point::Down, false);
+        self.pass_for(Duration::from_millis(50));
+        self.session.point(at, Point::Up, false);
+        self.pass_for(Duration::from_millis(150));
+        if let Some(text) = write {
+            let end = text.chars().count();
+            self.session.write(text, end, end);
+            self.pass_for(Duration::from_millis(150));
+        }
+        self.pass_for(Duration::from_millis(250));
+    }
+
+    /// What is written on its screen, by the nodes that say it.
+    pub fn texts(&self) -> Vec<String> {
+        let Some(app) = self.app() else {
+            return Vec::new();
+        };
+        let (own, tree) = (self.number(), app.tree());
+        let mut all = Vec::new();
+        for id in tree.ids() {
+            // Numbers of slots and such tell nothing by themselves.
+            if let Some(text) = text_of(&tree, id, "text.text").filter(|t| t.chars().count() > 1)
+                && is_for(&tree, id, own)
+                && !all.contains(&text)
+            {
+                all.push(text);
+            }
+        }
+        all
+    }
+
+    /// Its screen as a picture: rows of red, green and blue, and how large it is.
+    pub fn picture(&mut self, large: bool) -> Result<(Vec<u8>, [usize; 2]), String> {
+        if self.drawer.is_none() {
+            let made = Drawer::new().map_err(|e| {
+                format!("No pictures can be made on this computer: {e}. Use `around`.")
+            })?;
+            self.drawer = Some(made);
+        }
+        // Nothing is felt while it draws, and whoever held a stick would go on.
+        self.gaze = None;
+        self.feel("right-stick-x", 0.0);
+        self.feel("right-stick-y", 0.0);
+        self.walk([0.0, 0.0]);
+        let _ = self.line.tend(&mut self.session);
+        let drawer = self.drawer.as_mut().expect("it was made");
+        Ok(drawer.screen(&mut self.session, large))
+    }
+
+    // Others ------------------------------------------------------------------------------------
+
+    pub fn can_talk(&self) -> bool {
+        self.chat.as_ref().is_some_and(|c| c.connected)
+    }
+
+    pub fn has_chat(&self) -> bool {
+        self.chat.is_some()
+    }
+
+    pub fn say(&self, text: &str) -> bool {
+        let line = json!({"say": text}).to_string();
+        self.chat.as_ref().is_some_and(|c| c.say(line))
+    }
+
+    /// Who is in the chat, which may be more than those who are seen.
+    pub fn talkers(&self) -> Vec<&str> {
+        let all = self.talkers.iter().filter(|(id, _)| **id != self.own_talk);
+        all.map(|(_, name)| name.as_str()).collect()
+    }
+
+    fn hear(&mut self) {
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        let lines = chat.heard();
+        let connected = chat.connected;
+        for line in lines {
+            if let Ok(what) = serde_json::from_str::<Json>(&line) {
+                self.told(&what);
+            }
+        }
+        // The others see by the sign that it is an AI, and which player it is.
+        let own = self.number();
+        if !connected {
+            self.told_player = 0;
+        } else if own > 0
+            && self.told_player != own
+            && let Some(chat) = &self.chat
+        {
+            let state = json!({"state": {"status": "🤖", "player": own}});
+            if chat.say(state.to_string()) {
+                self.told_player = own;
+            }
+        }
+    }
+
+    fn told(&mut self, what: &Json) {
+        let id = |j: &Json, name: &str| j.get(name).and_then(Json::as_i64);
+        let name = |j: &Json| j.get("name").and_then(Json::as_str).map(plain);
+        if let Some(own) = id(what, "you") {
+            self.own_talk = own;
+            let people = what.get("people").and_then(Json::as_array);
+            let known = |p: &Json| Some((id(p, "id")?, name(p)?));
+            self.talkers = people.into_iter().flatten().filter_map(known).collect();
+        } else if let Some(person) = what.get("person") {
+            if let (Some(id), Some(name)) = (id(person, "id"), name(person)) {
+                self.talkers.insert(id, name);
+            }
+        } else if let Some(left) = id(what, "left") {
+            self.talkers.remove(&left);
+        }
+        let written = what.get("said").map(|said| (said, "writes"));
+        // What a microphone hears is told again and again until it is whole.
+        let heard = what
+            .get("heard")
+            .filter(|h| h.get("done") == Some(&Json::Bool(true)));
+        let Some((said, how)) = written.or(heard.map(|heard| (heard, "says"))) else {
+            return;
+        };
+        let text = said.get("text").and_then(Json::as_str).unwrap_or("");
+        if id(said, "from") == Some(self.own_talk) || text.is_empty() {
+            return;
+        }
+        let text: String = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(2 * WORDS)
+            .collect();
+        let who = name(said).unwrap_or_default();
+        self.happens(format!("{who} {how}: {text:?}"));
+    }
+
+    /// Who comes and goes, and what happens to itself.
+    fn notice(&mut self) {
+        let Some((_, at)) = self.own() else {
+            return;
+        };
+        if let Some(was) = self.was.replace(at) {
+            let far = (0..3).map(|i| (at[i] - was[i]).powi(2)).sum::<f64>().sqrt();
+            if far > LEAP {
+                let [x, y, z] = at.map(|v| v.round());
+                self.happens(format!("You were moved, and are at [{x}, {y}, {z}] now."));
+            }
+        }
+        let others = self.others();
+        let now: BTreeMap<i64, String> =
+            others.iter().map(|o| (o.number, o.name.clone())).collect();
+        if let Some(old) = self.here.take() {
+            for (number, name) in &now {
+                if !old.contains_key(number) {
+                    self.happens(format!("{name} has come into the world."));
+                }
+            }
+            for (number, name) in &old {
+                if !now.contains_key(number) {
+                    self.happens(format!("{name} has left."));
+                    self.close.remove(number);
+                }
+            }
+        }
+        let goes_to = match self.trip.as_ref().map(|t| &t.goal) {
+            Some(Goal::Person(number)) => Some(*number),
+            _ => None,
+        };
+        for other in &others {
+            let far = (0..3)
+                .map(|i| (other.at[i] - at[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if far > COMES[1] {
+                self.close.remove(&other.number);
+            } else if far < COMES[0] && self.close.insert(other.number) {
+                // Not when it was itself who came.
+                if goes_to != Some(other.number) && self.trip.is_none() {
+                    self.happens(format!("{} has come close to you.", other.name));
+                }
+            }
+        }
+        self.here = Some(now);
+    }
+
+    /// Leaves the world, so that others don't see it stand there.
+    pub fn leave(&mut self) {
+        self.stop();
+        if let Some(pad) = self.pad.take() {
+            self.session.rise(pad);
+        }
+        let end = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < end {
+            let _ = self.line.tend(&mut self.session);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}

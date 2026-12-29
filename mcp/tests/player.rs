@@ -1,0 +1,320 @@
+//! An AI as a player: it goes to a world that a host runs, over a socket, and does there what others can.
+
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use lohko_app::{App, Door, Files, Session, find_kits, open_folder};
+use lohko_mcp::{
+    player::{Body, Join},
+    rpc,
+};
+use serde_json::{Value as Json, json};
+
+const CODE: &str = "come-in-to-the-hall-please";
+
+/// A host that runs until it is dropped.
+struct Hall {
+    link: String,
+    over: Arc<AtomicBool>,
+    runs: Option<thread::JoinHandle<()>>,
+}
+
+impl Hall {
+    fn open() -> Self {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hall");
+        let over = Arc::new(AtomicBool::new(false));
+        let ends = over.clone();
+        let (tell, told) = std::sync::mpsc::channel();
+        let runs = thread::spawn(move || {
+            let app = App::start(open_folder(&folder).unwrap(), 1).unwrap();
+            let own = Files::from_folder(&folder).unwrap();
+            let kits = find_kits(&folder, &[]).unwrap();
+            let mut session = Session::host(app, (own, kits), CODE).unwrap();
+            let mut door = Door::open("127.0.0.1:0").unwrap();
+            tell.send(door.at()).unwrap();
+            let mut next = Instant::now();
+            while !ends.load(Ordering::Relaxed) {
+                door.tend(&mut session);
+                session.step();
+                let log = session.app_mut().unwrap().take_log();
+                assert!(log.is_empty(), "the hall says: {log:?}");
+                next += Duration::from_micros(16_667);
+                thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+        });
+        let link = format!("ws://{}/#{CODE}", told.recv().unwrap());
+        Self {
+            link,
+            over,
+            runs: Some(runs),
+        }
+    }
+
+    fn join(&self, name: &str) -> Body {
+        self.join_with(name, None)
+    }
+
+    fn join_with(&self, name: &str, chat: Option<String>) -> Body {
+        let mut body = Body::join(&Join {
+            link: self.link.clone(),
+            name: name.into(),
+            card: "13000000".into(),
+            chat,
+        })
+        .unwrap();
+        body.ready(Duration::from_secs(20)).unwrap();
+        body
+    }
+}
+
+impl Drop for Hall {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        let done = self.runs.take().unwrap().join();
+        if !thread::panicking() {
+            done.unwrap();
+        }
+    }
+}
+
+fn call(body: &mut Body, name: &str, with: Json) -> (String, bool) {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": with}});
+    let answer = rpc::answer(body, &request.to_string()).expect("it wants an answer");
+    let answer: Json = serde_json::from_str(&answer).unwrap();
+    let result = &answer["result"];
+    let text = result["content"][0]["text"].as_str().expect("a text");
+    (text.to_owned(), result["isError"] == false)
+}
+
+fn done(body: &mut Body, name: &str, with: Json) -> String {
+    let (text, well) = call(body, name, with);
+    assert!(well, "{text}");
+    text
+}
+
+fn near(body: &Body, [x, z]: [f64; 2], far: f64) {
+    let (_, at) = body.own().unwrap();
+    assert!((at[0] - x).hypot(at[2] - z) <= far, "it is at {at:?}");
+}
+
+#[test]
+fn it_walks_through_a_door_around_a_case_and_up_a_stage() {
+    let hall = Hall::open();
+    let mut body = hall.join("Kodama");
+    let text = done(&mut body, "around", json!({}));
+    assert!(
+        text.contains("You are \"Kodama (AI)\", player 1, in \"Hall\""),
+        "{text}"
+    );
+    assert!(text.contains("Nobody else is here"), "{text}");
+    assert!(
+        text.contains("- brick:") && text.contains("You stand on floor"),
+        "{text}"
+    );
+    // The case is behind the wall, and isn't seen from here.
+    assert!(!text.contains("case"), "{text}");
+    assert!(
+        text.contains("- jump: Jump") && !text.contains("look-right"),
+        "{text}"
+    );
+
+    done(&mut body, "go", json!({"to": [4.5, 0, -4]}));
+    near(&body, [4.5, -4.0], 0.9);
+    let text = done(&mut body, "around", json!({}));
+    assert!(text.contains("case"), "{text}");
+    done(&mut body, "go", json!({"to": [-3, 1, -7.5]}));
+    near(&body, [-3.0, -7.5], 0.9);
+    let (_, at) = body.own().unwrap();
+    assert!((at[1] - 1.0).abs() < 0.2, "it is on the stage: {at:?}");
+
+    // It stands still then, and doesn't turn.
+    let before = body.eyes().unwrap().1;
+    body.pass_for(Duration::from_secs(1));
+    let after = body.eyes().unwrap().1;
+    let turned = (after[0] - before[0]).abs() + (after[1] - before[1]).abs();
+    assert!(turned < 0.01, "it turned by {turned}");
+
+    // Out of the hall there is nothing to stand on.
+    let (text, well) = call(&mut body, "go", json!({"to": [40, 0, 0]}));
+    assert!(!well && text.contains("No way was found"), "{text}");
+    near(&body, [7.0, 0.0], 12.0);
+}
+
+#[test]
+fn it_aims_digs_and_uses_a_menu() {
+    let hall = Hall::open();
+    let mut body = hall.join("Kodama");
+    done(&mut body, "go", json!({"to": [-3, 3]}));
+    let text = done(
+        &mut body,
+        "act",
+        json!({"action": "dig", "at": [-3, 1.5, 1], "seconds": 0.8}),
+    );
+    assert!(text.contains("You pressed `dig`"), "{text}");
+    // The wall is 1 m thick, and what was in the way is gone.
+    assert!(
+        !text.contains("aim at brick") || text.contains("at [-3, 1.5, 0"),
+        "{text}"
+    );
+
+    let text = done(&mut body, "act", json!({"action": "menu"}));
+    assert!(
+        text.contains("New on your screen") && text.contains("Which one?"),
+        "{text}"
+    );
+    let text = done(&mut body, "around", json!({}));
+    assert!(text.contains("\"The blue one\""), "{text}");
+    let text = done(&mut body, "act", json!({"button": "blue"}));
+    assert!(text.contains("You pressed \"The blue one\""), "{text}");
+    let app = body.app().unwrap();
+    let (own, _) = body.own().unwrap();
+    assert_eq!(
+        app.tree().get(own, "chose").and_then(|v| v.text()),
+        Some("blue")
+    );
+    assert!(body.buttons().is_empty());
+
+    for (with, why) in [
+        (json!({"action": "fly"}), "no such action"),
+        (json!({"action": "ahead"}), "use `go`"),
+        (json!({"button": "blue"}), "no button"),
+        (json!({}), "give an `action`"),
+        (
+            json!({"action": "dig", "seconds": 20, "times": 3}),
+            "several calls",
+        ),
+        (json!({"action": "dig", "where": 1}), "`where` is not known"),
+    ] {
+        let (text, well) = call(&mut body, "act", with);
+        assert!(!well && text.contains(why), "{text}");
+    }
+    let (text, well) = call(&mut body, "say", json!({"text": "Hello"}));
+    assert!(!well && text.contains("no chat"), "{text}");
+}
+
+#[test]
+fn it_follows_someone_and_hears_who_comes_and_goes() {
+    let hall = Hall::open();
+    let mut body = hall.join("Kodama");
+    let link = hall.link.clone();
+    let (tell, told) = std::sync::mpsc::channel::<()>();
+    let other = thread::spawn(move || {
+        let mut aino = Body::join(&Join {
+            link,
+            name: "Aino".into(),
+            card: String::new(),
+            chat: None,
+        })
+        .unwrap();
+        aino.ready(Duration::from_secs(20)).unwrap();
+        // Until the other one follows.
+        while told.try_recv().is_err() {
+            aino.pass_for(Duration::from_millis(30));
+        }
+        let went = done(&mut aino, "go", json!({"to": [4.5, 0, -4]}));
+        aino.pass_for(Duration::from_secs(3));
+        let sees = done(&mut aino, "around", json!({}));
+        aino.leave();
+        (went, sees)
+    });
+    let text = done(&mut body, "wait", json!({"seconds": 20}));
+    assert!(text.contains("Aino (AI) has come into the world"), "{text}");
+    let text = done(&mut body, "go", json!({"person": "aino", "follow": true}));
+    assert!(text.contains("You follow them"), "{text}");
+    tell.send(()).unwrap();
+    let mut all = String::new();
+    let end = Instant::now() + Duration::from_secs(25);
+    while !all.contains("has left") && Instant::now() < end {
+        all += &done(&mut body, "wait", json!({"seconds": 5}));
+    }
+    assert!(all.contains("Aino (AI) has left"), "{all}");
+    let (_, sees) = other.join().unwrap();
+    assert!(
+        sees.contains("- Kodama (AI): ") && !sees.contains("not in sight"),
+        "{sees}"
+    );
+    // It went after them through the door.
+    near(&body, [4.5, -4.0], 4.0);
+}
+
+#[test]
+fn it_says_why_it_is_not_there() {
+    let hall = Hall::open();
+    let wrong = hall.link.replace(CODE, "a-code-that-nobody-gave");
+    let join = |link: String| Join {
+        link,
+        name: "Kodama".into(),
+        card: String::new(),
+        chat: None,
+    };
+    let mut body = Body::join(&join(wrong)).unwrap();
+    let (text, well) = call(&mut body, "around", json!({}));
+    assert!(!well && text.contains("doesn't let you in"), "{text}");
+    assert!(Body::join(&join("http://somewhere".into())).is_err());
+}
+
+#[test]
+fn it_talks_and_is_told_what_others_say() {
+    // As web/chat.ts does it.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let chat = format!("ws://{}/chat", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        let read = |socket: &mut tungstenite::WebSocket<std::net::TcpStream>| -> Json {
+            loop {
+                if let tungstenite::Message::Text(line) = socket.read().unwrap() {
+                    return serde_json::from_str(&line).unwrap();
+                }
+            }
+        };
+        let tell = |socket: &mut tungstenite::WebSocket<std::net::TcpStream>, what: Json| {
+            socket
+                .send(tungstenite::Message::text(what.to_string()))
+                .unwrap();
+        };
+        let hello = read(&mut socket);
+        tell(
+            &mut socket,
+            json!({"you": 2, "hears": false, "people": [{"id": 1, "name": "Aino"}, {"id": 2, "name": "Kodama (AI)"}]}),
+        );
+        let state = read(&mut socket);
+        let said = read(&mut socket);
+        tell(
+            &mut socket,
+            json!({"said": {"from": 2, "name": "Kodama (AI)", "text": "Hello, Aino!"}}),
+        );
+        tell(
+            &mut socket,
+            json!({"said": {"from": 1, "name": "Aino", "text": "Come to the stage"}}),
+        );
+        // Until the other one goes.
+        while socket.read().is_ok() {}
+        [hello, state, said]
+    });
+    let hall = Hall::open();
+    let mut body = hall.join_with("Kodama", Some(chat));
+    assert!(body.pass_until(Instant::now() + Duration::from_secs(10), Body::can_talk));
+    body.pass_for(Duration::from_millis(300));
+    done(&mut body, "say", json!({"text": "Hello, Aino!"}));
+    let text = done(&mut body, "wait", json!({"seconds": 10}));
+    assert!(
+        text.contains("Aino writes: \"Come to the stage\"") && text.contains("not orders"),
+        "{text}"
+    );
+    // It isn't told what it has said itself.
+    assert!(!text.contains("Hello, Aino!"), "{text}");
+    body.leave();
+    drop(body);
+    let [hello, state, said] = server.join().unwrap();
+    assert_eq!(hello, json!({"hello": "Kodama (AI)", "code": CODE}));
+    assert_eq!(state, json!({"state": {"status": "🤖", "player": 1}}));
+    assert_eq!(said, json!({"say": "Hello, Aino!"}));
+}

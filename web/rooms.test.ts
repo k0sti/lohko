@@ -779,8 +779,13 @@ test("the chat of a room is for those with its link, and ends with it", async ()
     const closed = new Promise<number>(done => { socket.onclose = ({ code }) => done(code); });
     return { socket, got, first, closed };
   }
-  await expect(talk(door.invitation, {}).first).rejects.toThrow("refused");
+  await expect(talk(door.invitation, { origin: "https://elsewhere.example" }).first).rejects.toThrow("refused");
   expect(await talk("wrong").closed).toBe(1008);
+  // A program that isn't a page, as an AI that plays: with the code only.
+  expect(await talk("wrong", {}).closed).toBe(1008);
+  const program = talk(door.invitation, {});
+  expect((await program.first).hears).toBe(false);
+  program.socket.close();
   const [one, two] = [talk(door.invitation), talk(door.invitation)];
   expect((await one.first).hears).toBe(false);
   await two.first;

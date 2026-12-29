@@ -1,0 +1,34 @@
+export on_step = |me, msg|
+  yaw = me.get('look.yaw') - me.action('look-right') * 150 * msg.seconds
+  pitch = (me.get('look.pitch') - me.action('look-up') * 90 * msg.seconds).clamp -80, 80
+  me.set 'look.yaw', yaw
+  me.set 'look.pitch', pitch
+  me.set 'node.turn', (0, yaw, 0)
+  me.set 'body.spin', (0, 0, 0)
+  me.find('eye').set 'node.turn', (-pitch, 0, 0)
+  a, right, ahead = yaw.radians(), me.action('right'), me.action('ahead')
+  up = me.get('body.speed', (0, 0, 0))[1]
+  me.set 'body.speed', ((right * a.cos() - ahead * a.sin()) * 4, up, (-right * a.sin() - ahead * a.cos()) * 4)
+  if me.action('dig') > 0.5
+    me.add 'dug', msg.seconds
+    if me.get('dug') > 0.5
+      me.set 'dug', 0
+      b = pitch.radians()
+      from_eye = me.find('eye').place()
+      met = space.ray from_eye, (-a.sin() * b.cos(), -b.sin(), -a.cos() * b.cos()), 4, {without: me}
+      if met != null and met.get('middle') != null
+        me.root().send 'dig', {at: met.middle}
+  else
+    me.set 'dug', 0
+
+export on_pressed = |me, msg|
+  if msg.action == 'jump'
+    v = me.get 'body.speed'
+    if v[1].abs() < 0.3
+      me.set 'body.speed', (v[0], 6, v[2])
+  if msg.action == 'menu' and not me.find('menu')
+    me.make 'menu', {name: 'menu', 'node.for': me.get 'input.person'}
+
+export on_chosen = |me, msg|
+  me.set 'chose', msg.node.get 'node.name'
+  me.find('menu').remove()

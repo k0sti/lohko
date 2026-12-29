@@ -2530,6 +2530,7 @@ dependencies = [
  "png",
  "serde_json",
  "toml",
+ "tungstenite 0.30.0",
 ]
 
 [[package]]

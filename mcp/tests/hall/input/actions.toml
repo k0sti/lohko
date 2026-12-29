@@ -1,0 +1,27 @@
+[right]
+kind = "axis"
+pad = "left-stick-x"
+
+[ahead]
+kind = "axis"
+pad = "left-stick-y"
+
+[look-right]
+kind = "axis"
+pad = "right-stick-x"
+
+[look-up]
+kind = "axis"
+pad = "right-stick-y"
+
+[jump]
+hint = "Jump"
+pad = "south"
+
+[dig]
+hint = "Dig, for half a second"
+pad = "right-trigger"
+
+[menu]
+hint = "Open the menu"
+pad = "menu"

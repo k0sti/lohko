@@ -44,7 +44,7 @@ pub fn round(v: f64) -> f64 {
 }
 
 /// Where something is from a place, as `12 m north-east`.
-fn way([x, z]: [f64; 2]) -> String {
+pub fn way([x, z]: [f64; 2]) -> String {
     let far = x.hypot(z);
     if far < 0.5 {
         return "here".into();

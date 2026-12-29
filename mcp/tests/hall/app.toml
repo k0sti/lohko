@@ -1,0 +1,7 @@
+# A hall with a wall, a door in it, a step and a stage, for someone who is moved by an AI.
+api = 1
+id = "hall"
+name = "Hall"
+version = "0.1"
+people = [1, 4]
+shared = true

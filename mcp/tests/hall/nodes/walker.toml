@@ -1,0 +1,27 @@
+[script]
+file = "scripts/walker.koto"
+step = 60
+
+[body]
+kind = "moving"
+mass = 60
+friction = 0
+
+[shape]
+form = "capsule"
+size = [0.33, 1.05]
+
+[properties]
+called = ""
+look.yaw = 0
+look.pitch = 0
+dug = 0
+
+[child.shown]
+model.name = "walker"
+
+[child.eye]
+node.place = [0, 1.6, 0]
+camera.fov = 65
+camera.near = 0.05
+camera.without = "shown"
