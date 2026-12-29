@@ -29,6 +29,13 @@ const WAYS: [IVec3; 6] = [
     IVec3::Z,
     IVec3::NEG_Z,
 ];
+/// What is made of fewer corners is drawn the same near and far.
+const FEW: usize = 1200;
+/// How many times the cells of a piece are made twice as wide.
+const TIMES: usize = 3;
+/// How much less or more of what is behind it a piece may hide in wider cells, seen along each axis.
+/// Posts, wires and thin roofs would else be gone.
+const OFF: f32 = 0.15;
 /// Voxels along a side of what is skipped at once.
 const BLOCK: i32 = 4;
 /// Most voxels in the box around a part.
@@ -36,7 +43,7 @@ const MOST_VOXELS: i64 = 8 << 20;
 /// Most voxels that all shapes of a part are looked at in.
 const MOST_WORK: i64 = 200 << 20;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Cell {
     Empty,
     Full(u16),
@@ -44,6 +51,15 @@ enum Cell {
 }
 
 impl Cell {
+    /// All of it is there, or nearly: hard boxes lose a twentieth at most of the cells at their edges.
+    fn is_whole(&self) -> bool {
+        match self {
+            Cell::Empty => false,
+            Cell::Full(_) => true,
+            Cell::Cut { away, .. } => *away < -0.45,
+        }
+    }
+
     fn shade(&self) -> Option<u16> {
         match self {
             Cell::Empty => None,
@@ -182,20 +198,59 @@ pub(crate) fn voxels(
     Ok(grid.cells.iter().enumerate().filter_map(one).collect())
 }
 
+/// The same piece in wider cells, for who is far away.
+#[derive(Clone, Debug)]
+pub struct Far {
+    /// How wide its cells are, in voxels.
+    pub wide: f32,
+    pub vertices: Vec<Vertex>,
+}
+
 /// Adds the number of voxels that are not empty to `voxels`.
 pub(crate) fn build(
     shapes: &[Shape],
     materials: &Materials,
     voxels: &mut usize,
-) -> Result<(Vec<Vertex>, Bulk), String> {
-    let Some((grid, lo)) = fill(shapes, materials)? else {
-        return Ok((Vec::new(), Bulk::default()));
+) -> Result<(Vec<Vertex>, Vec<Far>, Bulk), String> {
+    let Some((mut grid, lo)) = fill(shapes, materials)? else {
+        return Ok((Vec::new(), Vec::new(), Bulk::default()));
     };
-    let n = (grid.size.max_element() as u32).next_power_of_two() as i32;
     let some = grid.cells.iter().filter(|c| !matches!(c, Cell::Empty));
     *voxels += some.count();
     let bulk = grid.bulk(lo.as_dvec3(), materials);
     let round: Vec<&Shape> = shapes.iter().filter(|s| s.mode == Mode::Add).collect();
+    let vertices = surface(&grid, (lo, 1.0), &round, materials);
+    let mut far: Vec<Far> = Vec::new();
+    let hides = grid.hides();
+    let mut before = vertices.len();
+    let mut wide = 1.0;
+    for _ in 0..TIMES {
+        if before < FEW {
+            break;
+        }
+        (grid, wide) = (grid.wider(), wide * 2.0);
+        let mut both = hides.iter().zip(grid.hides());
+        if both.any(|(old, new)| (new as f32 * wide * wide / *old as f32 - 1.0).abs() > OFF) {
+            break;
+        }
+        let vertices = surface(&grid, (lo, wide), &round, materials);
+        // One that is hardly simpler is not worth its room.
+        if vertices.len() * 3 <= before * 2 {
+            before = vertices.len();
+            far.push(Far { wide, vertices });
+        }
+    }
+    Ok((vertices, far, bulk))
+}
+
+/// All sides of the cells of a grid, which are so many voxels wide and begin at `lo`.
+fn surface(
+    grid: &Grid,
+    (lo, wide): (Vec3, f32),
+    round: &[&Shape],
+    materials: &Materials,
+) -> Vec<Vertex> {
+    let n = (grid.size.max_element() as u32).next_power_of_two() as i32;
     let is_clear = |m: u16| materials.of_shade(m).clear > 0.0;
     let any = grid.cells.iter().any(|c| c.shade().is_some_and(is_clear));
     // What is clear hides nothing, so it gets sides of its own.
@@ -203,17 +258,22 @@ pub(crate) fn build(
     for clear in [false, true] {
         if !clear || any {
             let own = |m: u16| is_clear(m) == clear;
-            vertices.extend(sides(&grid, &own, lo, n, materials));
+            vertices.extend(sides(grid, &own, lo / wide, n, materials));
+        }
+    }
+    if wide > 1.0 {
+        for v in &mut vertices {
+            v.position = v.position.map(|p| p * wide);
         }
     }
     if round.iter().any(|s| s.pick.is_some()) {
-        smooth(&mut vertices, &round);
+        smooth(&mut vertices, round, wide);
     }
-    Ok((vertices, bulk))
+    vertices
 }
 
 /// What flows together is shaded as the round thing that it is, and not by its small flat sides.
-fn smooth(vertices: &mut [Vertex], shapes: &[&Shape]) {
+fn smooth(vertices: &mut [Vertex], shapes: &[&Shape], wide: f32) {
     // Most corners are those of six triangles.
     let mut known: HashMap<(usize, [u32; 3]), Vec3> = HashMap::new();
     for side in vertices.as_chunks_mut::<3>().0 {
@@ -226,7 +286,7 @@ fn smooth(vertices: &mut [Vertex], shapes: &[&Shape]) {
             let near = all.min_by(|a, b| a.0.total_cmp(&b.0));
             near.map_or(0, |(_, i)| i)
         };
-        if shapes[near].pick.is_none() || away(near) > 1.0 {
+        if shapes[near].pick.is_none() || away(near) > wide {
             continue;
         }
         let flat = Vec3::from_slice(&side[0].normal.map(f32::from)[..3]);
@@ -306,6 +366,19 @@ fn sides(
         v.normal[3] = mark;
     }
     vertices
+}
+
+/// The one that is there most often, and of those the first.
+fn most(shades: impl Iterator<Item = u16>) -> Option<u16> {
+    let mut counts: Vec<(u16, u32)> = Vec::new();
+    for shade in shades {
+        match counts.iter_mut().find(|c| c.0 == shade) {
+            Some(one) => one.1 += 1,
+            None => counts.push((shade, 1)),
+        }
+    }
+    let first = counts.iter().rev().max_by_key(|c| c.1);
+    first.map(|c| c.0)
 }
 
 struct Grid {
@@ -419,6 +492,85 @@ impl Grid {
                 }
             }
         }
+    }
+
+    /// The same in cells twice as wide. Each is of what most of the surface in it is of, as a roof can
+    /// be thin and what is under it isn't seen.
+    fn wider(&self) -> Self {
+        let size = (self.size + 1) / 2;
+        let at = |p: IVec3| {
+            let inside = p.cmpge(IVec3::ZERO).all() && p.cmplt(self.size).all();
+            inside.then(|| self.cells[self.place(p.to_array())])
+        };
+        // The shade of a cell, if it is at the surface.
+        let outer = |p: IVec3| {
+            let shade = at(p)?.shade()?;
+            let open = |by: &IVec3| !at(p + *by).is_some_and(|c| c.is_whole());
+            WAYS.iter().any(open).then_some(shade)
+        };
+        let mut wider = Self {
+            cells: vec![Cell::Empty; size.as_i64vec3().element_product() as usize],
+            size,
+        };
+        for i in 0..wider.cells.len() as i32 {
+            let p = IVec3::new(i % size.x, i / size.x % size.y, i / size.x / size.y);
+            let own = || (0..8).map(|k| p * 2 + IVec3::new(k & 1, k >> 1 & 1, k >> 2));
+            let (mut full, mut slope, mut slopes) = (0.0, Vec3::ZERO, 0.0);
+            for cell in own().filter_map(at) {
+                match cell {
+                    Cell::Empty => {}
+                    _ if cell.is_whole() => full += 1.0,
+                    Cell::Full(_) => {}
+                    Cell::Cut { away, normal, .. } => {
+                        full += (0.5 - away).clamp(0.0, 1.0);
+                        (slope, slopes) = (slope + normal, slopes + 1.0);
+                    }
+                }
+            }
+            if full == 0.0 {
+                continue;
+            }
+            let any = || most(own().filter_map(|p| at(p)?.shade()));
+            let Some(m) = most(own().filter_map(outer)).or_else(any) else {
+                continue;
+            };
+            let away = 0.5 - full / 8.0;
+            wider.cells[i as usize] = match slope.try_normalize() {
+                // Where they look the same way, it is a slope.
+                Some(normal) if slope.length() > 0.8 * slopes => {
+                    let reach = normal.abs().element_sum() / 2.0 - 0.01;
+                    match away {
+                        a if a >= reach => Cell::Empty,
+                        a if a <= -reach => Cell::Full(m),
+                        away => Cell::Cut { away, normal, m },
+                    }
+                }
+                _ if away <= 0.0 => Cell::Full(m),
+                _ => Cell::Empty,
+            };
+        }
+        wider
+    }
+
+    /// How many cells one sees along x, y and z.
+    fn hides(&self) -> [usize; 3] {
+        let size = self.size.to_array();
+        let mut seen =
+            [0, 1, 2].map(|a| vec![false; (size[(a + 1) % 3] * size[(a + 2) % 3]) as usize]);
+        for (i, cell) in self.cells.iter().enumerate() {
+            // Those that are half full at least.
+            if matches!(cell, Cell::Empty) || matches!(cell, Cell::Cut { away, .. } if *away > 0.0)
+            {
+                continue;
+            }
+            let i = i as i32;
+            let p = [i % size[0], i / size[0] % size[1], i / size[0] / size[1]];
+            for (a, seen) in seen.iter_mut().enumerate() {
+                let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+                seen[(p[v] * size[u] + p[u]) as usize] = true;
+            }
+        }
+        seen.map(|own| own.into_iter().filter(|s| *s).count())
     }
 
     fn bulk(&self, lo: DVec3, materials: &Materials) -> Bulk {

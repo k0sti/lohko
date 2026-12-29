@@ -2529,6 +2529,7 @@ dependencies = [
  "lohko-render",
  "png",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

@@ -89,7 +89,7 @@ fn one(world: &mut World, request: &Json) -> Option<String> {
         }),
         "ping" => json!({}),
         "tools/list" => json!({
-            "tools": tools::list(),
+            "tools": tools::list(world.maker.is_some()),
             "ttlMs": 3_600_000,
             "cacheScope": "private",
         }),
@@ -104,7 +104,7 @@ fn one(world: &mut World, request: &Json) -> Option<String> {
                 Err(text) => (text.into(), true),
             };
             let mut content = vec![json!({"type": "text", "text": told.text})];
-            if let Some(png) = told.picture {
+            for png in told.pictures {
                 let data = BASE64_STANDARD.encode(png);
                 content.push(json!({"type": "image", "data": data, "mimeType": "image/png"}));
             }

@@ -96,6 +96,16 @@ pub struct Past {
     after: Grid,
 }
 
+impl Past {
+    /// Gives its blocks the numbers that they have in an app that was opened anew, as
+    /// [`App::numbers_from`] tells them.
+    pub fn renumber(&mut self, to: &BTreeMap<u16, u16>) {
+        for grid in [&mut self.before, &mut self.after] {
+            grid.renumber(&|n| to.get(&n).copied().unwrap_or(EMPTY));
+        }
+    }
+}
+
 /// What came of [`App::take_back`].
 #[derive(Clone, Debug)]
 pub struct Taken {
@@ -457,6 +467,19 @@ impl App {
     pub fn resized(&self, layer: &Layer, number: u16, level: u8) -> Option<u16> {
         let (id, states) = self.named(number)?;
         self.number(layer, &id, level, &states)
+    }
+
+    /// The numbers here of all blocks of another app, by their numbers there. For the same app
+    /// with other files, as a new block or material moves the numbers of others. Those that aren't
+    /// here are left out.
+    pub fn numbers_from(&self, other: &App) -> BTreeMap<u16, u16> {
+        let (here, there) = (self.world(), other.world());
+        let number = |old: u16| {
+            let level = there.blocks.level(old)?;
+            let (id, states) = there.blocks.written(old);
+            Some((old, here.blocks.read(id, level, &states)?))
+        };
+        (EMPTY + 1..=u16::MAX).filter_map(number).collect()
     }
 
     /// The id of a block, as swatches have it, and its states.

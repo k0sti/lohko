@@ -6,6 +6,7 @@ use lohko_app::{Brick, Layer, Met};
 
 use crate::{
     parts::{VOXELS, metres},
+    studio, things,
     tools::Asked,
     world::{Box3, World, place},
 };
@@ -28,11 +29,16 @@ const SAMPLES: i32 = 32;
 
 /// A name of the world, on one line and not long, so that it can't pass for something else.
 pub fn plain(text: &str) -> String {
-    let text = text.chars().filter(|c| !c.is_control() && *c != '"');
-    text.take(60).collect()
+    short(text, 60)
 }
 
-fn round(v: f64) -> f64 {
+/// The same for longer texts.
+pub fn short(text: &str, most: usize) -> String {
+    let text = text.chars().filter(|c| !c.is_control() && *c != '"');
+    text.take(most).collect()
+}
+
+pub fn round(v: f64) -> f64 {
     let v = (v * 100.0).round() / 100.0;
     if v == 0.0 { 0.0 } else { v }
 }
@@ -177,8 +183,12 @@ impl<'a> Eye<'a> {
             let [low, high] = b.bounds;
             let how = if b.stands { "" } else { ", not there now" };
             let (low, high) = (place(low), place(high));
+            let things = match b.things {
+                0 => String::new(),
+                n => format!("{n} things and "),
+            };
             format!(
-                "build {}, \"{}\": {} blocks, from {low} to {high}{how}",
+                "build {}, \"{}\": {things}{} blocks, from {low} to {high}{how}",
                 b.number, b.name, b.count
             )
         })
@@ -230,6 +240,16 @@ pub fn ground_under(world: &World, [low, high]: Box3) -> Option<[f64; 2]> {
         found = Some(found.map_or([y, y], |[a, b]| [a.min(y), b.max(y)]));
     }
     found
+}
+
+/// The lowest ground under a rectangle, given by two corners, in metres. Blocks aren't ground.
+pub fn lowest(world: &World, [low, high]: [[f64; 2]; 2]) -> Result<Option<f64>, String> {
+    let eye = Eye::new(world)?;
+    let spots = (0..25).map(|i| {
+        let share = [i % 5, i / 5].map(|n| f64::from(n) / 4.0);
+        std::array::from_fn(|a| low[a] + (high[a] - low[a]) * share[a])
+    });
+    Ok(spots.filter_map(|at| eye.ground(at)).reduce(f64::min))
 }
 
 pub fn around(world: &World, asked: &Asked) -> Result<String, String> {
@@ -504,15 +524,21 @@ pub fn find(world: &World, asked: &Asked) -> Result<String, String> {
                 rows.push(row);
             }
         }
+        "pictures" => rows.extend(studio::list(world.shelf()).into_iter().filter(|p| has(p))),
         "builds" => rows.extend(eye.builds().filter(|b| has(b))),
         "things" => {
             let near = eye.spot(asked, "near")?;
             let within = asked.within("within", [8.0, 100.0, 1000.0])?;
             let all = eye.things(near, within).into_iter().map(|(_, t)| t);
-            rows.extend(all.filter(|t| has(t)));
+            rows.extend(all.filter(|t| has(t)).map(|t| format!("in the world: {t}")));
+            for thing in things::all(world.shelf()) {
+                if has(&thing.name) || has(&thing.words) {
+                    rows.push(format!("on the shelf, to build with: {}", thing.about()));
+                }
+            }
         }
         "land" => rows = land(&eye, asked, &text)?,
-        _ => return Err("`what` is blocks, land, things or builds".into()),
+        _ => return Err("`what` is blocks, land, things, pictures or builds".into()),
     }
     if rows.is_empty() {
         return Ok(format!("Nothing like that was found among {what}."));

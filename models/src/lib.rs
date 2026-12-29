@@ -10,4 +10,4 @@ mod mesh;
 
 pub use maker::{Axis, Hold, Kept, MOST_WIDE, Maker, Model, Motion, Part, Piece};
 pub use material::{Mat, Material, Materials, Pattern};
-pub use mesh::Bulk;
+pub use mesh::{Bulk, Far};
