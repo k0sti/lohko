@@ -94,6 +94,11 @@ pub trait Nature: Send + Sync {
     /// `parent` is None for the whole world, and always if [`Self::hears_parent`] is false.
     fn sheet(&self, parent: Option<&Sheet>, square: Square) -> Sheet;
 
+    /// As in [`Self::sheet`], with neighbours from the same terrain revision.
+    fn sheet_near(&self, parent: Option<&Sheet>, square: Square, _: &Sheets) -> Sheet {
+        self.sheet(parent, square)
+    }
+
     /// Does a square need its parent? If not, parents are not worked out for it.
     fn hears_parent(&self) -> bool {
         false
@@ -116,6 +121,10 @@ impl Nature for Terrain {
     }
 
     fn sheet(&self, _: Option<&Sheet>, square: Square) -> Sheet {
+        self.sheet_near(None, square, &Sheets::new(0))
+    }
+
+    fn sheet_near(&self, _: Option<&Sheet>, square: Square, sheets: &Sheets) -> Sheet {
         let (place, step) = (square.places(), square.spacing());
         let count = (ROW * ROW) as usize;
         if self.params().is_deep() {
@@ -129,7 +138,42 @@ impl Nature for Terrain {
                 climates,
             };
         }
+        let neighbour = |axis: usize, delta| {
+            let mut key = square;
+            key.at[axis] = key.at[axis].checked_add_signed(delta)?;
+            let sheet = sheets.kept.get(&key)?;
+            let Relief::Heights(h) = &sheet.relief else {
+                return None;
+            };
+            Some((h, &sheet.climates))
+        };
+        let [west, east] = [-1, 1].map(|d| neighbour(0, d));
+        let [north, south] = [-1, 1].map(|d| neighbour(1, d));
+        let row = ROW as usize;
+        let width = CHUNK_CELLS as usize;
+        // Neighbours start one chunk apart. Both margins and the boundary coincide.
         let grounds = (0..count).map(|n| {
+            let (x, z) = (n % row, n / row);
+            if x < row - width
+                && let Some((h, c)) = west
+            {
+                return (h[n + width], c[n + width]);
+            }
+            if x >= width
+                && let Some((h, c)) = east
+            {
+                return (h[n - width], c[n - width]);
+            }
+            if z < row - width
+                && let Some((h, c)) = north
+            {
+                return (h[n + width * row], c[n + width * row]);
+            }
+            if z >= width
+                && let Some((h, c)) = south
+            {
+                return (h[n - width * row], c[n - width * row]);
+            }
             let [x, z] = place(n);
             self.ground(x, z, step)
         });
@@ -154,7 +198,7 @@ impl Nature for Terrain {
 }
 
 /// Sheets that were made, for all columns under and over the same ground, and for the squares
-/// inside them.
+/// inside them. Use a fresh cache for each revision of the generator.
 pub struct Sheets {
     kept: HashMap<Square, Rc<Sheet>>,
     most: usize,
@@ -174,7 +218,7 @@ impl Sheets {
         let parent = square.parent().filter(|_| nature.hears_parent());
         // Held here, as those that are kept may go away meanwhile.
         let parent = parent.map(|p| self.get(nature, p));
-        let sheet = Rc::new(nature.sheet(parent.as_deref(), square));
+        let sheet = Rc::new(nature.sheet_near(parent.as_deref(), square, self));
         if self.kept.len() >= self.most {
             self.kept.clear();
         }
@@ -254,6 +298,55 @@ mod tests {
             let (height, _) = terrain.ground(x, z, square.spacing());
             let of = heights[sample(corner[0], corner[1])];
             assert_eq!(of.to_bits(), height.to_bits());
+        }
+    }
+
+    #[test]
+    fn only_same_size_neighbours_supply_the_shared_strip() {
+        let terrain = Terrain::new(&Params::default());
+        let square = Square {
+            lod: 17,
+            at: [65_700; 2],
+        };
+        let row = ROW as usize;
+        let width = CHUNK_CELLS as usize;
+        for axis in 0..2 {
+            for delta in [-1, 1] {
+                let mut sheets = Sheets::new(4);
+                let mut key = square;
+                key.at[axis] = key.at[axis].checked_add_signed(delta).unwrap();
+                // Label each sample to distinguish copying from recomputing.
+                let labels = 0..row * row;
+                let labelled = Rc::new(Sheet {
+                    relief: Relief::Heights(labels.clone().map(|i| -(i as f64) - 1.).collect()),
+                    climates: labels
+                        .map(|i| Climate {
+                            above: i as f32,
+                            ..Climate::default()
+                        })
+                        .collect(),
+                });
+                sheets.kept.insert(key, labelled.clone());
+                key.at[axis] = square.at[axis].checked_add_signed(-delta).unwrap();
+                key.lod += 1;
+                sheets.kept.insert(key, labelled);
+                let sheet = sheets.get(&terrain, square);
+                let Relief::Heights(h) = &sheet.relief else {
+                    unreachable!()
+                };
+                for (i, &height) in h.iter().enumerate() {
+                    let mut at = [i % row, i / row];
+                    let other = at[axis] as i32 - delta * width as i32;
+                    if (0..ROW).contains(&other) {
+                        at[axis] = other as usize;
+                        let j = at[1] * row + at[0];
+                        assert_eq!(height, -(j as f64) - 1.);
+                        assert_eq!(sheet.climates[i].above, j as f32);
+                    } else {
+                        assert!(height >= 0.);
+                    }
+                }
+            }
         }
     }
 
