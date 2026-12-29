@@ -96,6 +96,8 @@ or field on the screen, and Escape back from there.";
     const YOUNG: u32 = 900;
     /// How long one picture waits for more of them.
     const HURRY: Duration = Duration::from_millis(20);
+    /// Milliseconds of each picture that go into making more of the land.
+    const MAKING: f64 = 4.0;
     /// How often gamepads are asked while nothing else happens.
     const ASKED: Duration = Duration::from_millis(16);
 
@@ -595,6 +597,7 @@ or field on the screen, and Escape back from there.";
             let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
             let mut picture = Picture::new(Renderer::new(gl())?);
             picture.ease = self.options.detail.unwrap_or(1.0);
+            picture.making = Some(MAKING);
             Ok(State {
                 picture,
                 gl: Arc::new(gl()),
@@ -704,7 +707,6 @@ or field on the screen, and Escape back from there.";
                 desk.tool.paint(&state.window);
             }
             laps.lap(4);
-            state.window.pre_present_notify();
             state.surface.swap_buffers(&state.context)?;
             laps.lap(5);
             let pending = state.picture.pending();
