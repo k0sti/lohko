@@ -8,3 +8,6 @@ bounce = 0.6
 
 [script]
 file = "scripts/ball.koto"
+
+[sound]
+contacts = false

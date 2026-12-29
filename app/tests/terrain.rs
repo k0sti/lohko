@@ -788,3 +788,25 @@ fn what_is_wrong_with_a_map_is_told() {
         assert!(said.contains(part), "{said}");
     }
 }
+
+#[test]
+fn an_air_sky_over_the_sea_brings_water_sounds() {
+    let changes = [
+        ("nodes/app.toml", "seed = 6", "seed = 7"),
+        (
+            "nodes/app.toml",
+            "[child.eye]",
+            "[child.sky]\nsky.form = 'air'\nsky.wind = [0, 0, 0]\n[child.ear]\near.on = true\nnode.place = [0, 1, 0]\n[child.eye]",
+        ),
+    ];
+    let mut app = with(&changes, "me.find('ear').set 'node.place', (0, 300, 0)").unwrap();
+    let mut hearing = lohko_app::Hearing::default();
+    app.step();
+    let near = hearing.listen(&mut app, None);
+    assert!(near.voices.iter().any(|(_, v)| v.volume > 0.20 && v.repeat));
+    assert_eq!(go(&mut app), "");
+    for _ in 0..180 {
+        app.step();
+    }
+    assert!(hearing.listen(&mut app, None).voices.is_empty());
+}

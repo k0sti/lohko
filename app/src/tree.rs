@@ -55,7 +55,7 @@ pub enum Change {
 }
 
 /// Properties that few nodes have, and that are looked for in each step.
-const LISTED: [&str; 10] = [
+const LISTED: [&str; 12] = [
     "body.kind",
     "input.mouse",
     "input.person",
@@ -66,6 +66,8 @@ const LISTED: [&str; 10] = [
     "node.links",
     "outline.size",
     "panel.title",
+    "sound.contacts",
+    "area.liquid",
 ];
 
 /// Which nodes have those.
