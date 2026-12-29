@@ -12,7 +12,7 @@ use lohko_render::{
 };
 
 use crate::{
-    changes::Changes,
+    changes::{Changes, Read},
     city::{Builder, City},
     inlay::Inlay,
     landscape::{Clearing, Terrain},
@@ -214,14 +214,22 @@ impl Land {
         }
         // One walks through leaves.
         let wood = column.wood(bottom, false);
+        let read = changes.and_then(|c| Read::new(c, column.place(bottom, [0; 3]), column.step));
         let with = With {
             wood: wood.as_ref(),
-            changes,
+            changes: read.as_ref().map(|r| r as &dyn Changes),
         };
         let node = column.build(&mut self.ground, bottom, with);
         let mesher = &mut Mesher::default();
         let ground = &mut self.ground;
-        let mesh = chunk_mesh(mesher, ground, node, (&column, with), bottom, (0, 0));
+        let mesh = chunk_mesh(
+            mesher,
+            ground,
+            node,
+            (&column, with, changes),
+            bottom,
+            (0, 0),
+        );
         self.ground.sweep(&mut self.root);
         Some(mesh)
     }
@@ -443,9 +451,10 @@ impl Land {
             };
         }
         let wood = column.wood(bottom, true);
+        let read = changes.and_then(|c| Read::new(c, column.place(bottom, [0; 3]), column.step));
         let with = With {
             wood: wood.as_ref(),
-            changes,
+            changes: read.as_ref().map(|r| r as &dyn Changes),
         };
         let node = column.build(&mut self.ground, bottom, with);
         self.root = self.ground.tree.set(self.root, &address(key), node);
@@ -456,7 +465,7 @@ impl Land {
             mesher,
             &mut self.ground,
             node,
-            (&column, with),
+            (&column, with, changes),
             bottom,
             (sides, soil),
         );
@@ -477,7 +486,7 @@ fn chunk_mesh(
     mesher: &mut Mesher,
     ground: &mut Ground,
     node: Link,
-    (column, with): (&Column, With),
+    (column, with, changes): (&Column, With, Option<&dyn Changes>),
     bottom: i32,
     (sides, soil): (u8, i32),
 ) -> Mesh {
@@ -515,7 +524,7 @@ fn chunk_mesh(
             .map(|v| (v * METRE as f32).floor() as i32);
         let foot = [left + foot[0], SEA + foot[1], back + foot[2]];
         let near = foot.map(|v| v - column.step);
-        with.changes.is_none_or(|c| !c.meets(near, 2 * column.step))
+        changes.is_none_or(|c| !c.meets(near, 2 * column.step))
     };
     let plants = column.plants.iter().filter(stands).filter(left_alone);
     let mut plants: Vec<Plant> = plants.copied().collect();
