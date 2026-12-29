@@ -22,8 +22,10 @@ use crate::{
 
 /// So many steps are run ahead at most. With a slower answer one waits for the host.
 const MOST: usize = 45;
-/// Loose things so near to someone, in metres, are run ahead too, and no more of them than this.
-const NEAR: f64 = 4.0;
+/// Loose things so near to someone, in metres, are run ahead too, and no more of them than `LOOSE`.
+/// Whoever is fast meets those that are farther: as far as they come in `SOON` seconds.
+const NEAR: f64 = 6.0;
+const SOON: f64 = 0.4;
 const LOOSE: usize = 8;
 
 /// What the people here did in one step.
@@ -252,7 +254,11 @@ fn wanted(world: &World, mine: &BTreeSet<i64>) -> BTreeSet<Id> {
 fn bodies_near(world: &World, nodes: &BTreeSet<Id>) -> BTreeSet<Id> {
     let tree = &world.tree;
     let at = |id: Id| DVec3::from(world.frame(id).at);
-    let people: Vec<DVec3> = nodes.iter().map(|id| at(*id)).collect();
+    let reach = |id: Id| {
+        let speed = tree.get(id, "body.speed").and_then(Value::three);
+        NEAR + DVec3::from(speed.unwrap_or_default()).length() * SOON
+    };
+    let people: Vec<(DVec3, f64)> = nodes.iter().map(|id| (at(*id), reach(*id))).collect();
     if people.is_empty() {
         return BTreeSet::new();
     }
@@ -264,9 +270,9 @@ fn bodies_near(world: &World, nodes: &BTreeSet<Id>) -> BTreeSet<Id> {
         .filter(|id| tree.get(**id, "script.file").is_none())
         .filter_map(|id| {
             let here = at(*id);
-            let far = people.iter().map(|p| p.distance(here));
-            let far = far.fold(f64::INFINITY, f64::min);
-            (far < NEAR).then_some((far, *id))
+            let far = people.iter().map(|(p, reach)| (p.distance(here), *reach));
+            let far = far.filter(|(far, reach)| far < reach).map(|(far, _)| far);
+            far.min_by(f64::total_cmp).map(|far| (far, *id))
         })
         .collect();
     all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));

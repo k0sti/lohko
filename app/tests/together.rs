@@ -2008,3 +2008,78 @@ fn a_game_runs_ahead() {
         part(&times, 1.0),
     );
 }
+
+/// Who drives is the car: its body, engine and tyres are run ahead, and taken back with the tree.
+#[test]
+fn a_car_is_driven_at_once() {
+    let sheet = include_str!("apps/road/data/cars/coupe.toml");
+    let mut wrong = false;
+    for (slow, shakes, most) in [(3, 0, 0.02), (6, 0, 0.02), (6, 3, 0.02)] {
+        let mut world = Slow::with("plaza", true, (slow, shakes), &|texts| {
+            let app = texts.get_mut("app.toml").unwrap();
+            *app = app.replacen("api = 1\n", "api = 1\nmodules = [\"cars\"]\n", 1);
+            texts.insert("data/cars/coupe.toml".into(), sheet.into());
+            *texts.get_mut("scripts/walker.koto").unwrap() = "
+export on_step = |me, msg|
+  gas = me.action 'ahead'
+  me.set 'car.throttle', gas.max 0
+  me.set 'car.steer', me.action('right') * 0.3
+  me.set 'car.clutch', if gas <= 0 then 1 else (if me.get('car.in_gear', 1) < 2 then ((4000 - me.get('car.revs', 0)) / 3600).clamp(0, 0.8) else 0)
+  me.set 'car.gear', if me.get('car.speed', 0) > 11 then 2 else 1
+".into();
+            texts.get_mut("nodes/walker.toml").unwrap().push_str(
+                "\n[body]\nkind = \"moving\"\n\n[car]\nname = \"coupe\"\n\n[child.hull]\nnode.place = [0, 0.4, 0]\nshape.form = \"box\"\nshape.size = [1.7, 0.8, 4]\n",
+            );
+            texts.get_mut("scripts/app.koto").unwrap().push_str(
+                "\n\nexport on_wide = |me, msg|\n  me.make 'plate', {'node.place': (0, 20, 0)}\n  me.find('walker1').set 'node.place', (0, 21.2, 0)\n",
+            );
+            texts.insert(
+                "nodes/plate.toml".into(),
+                "[body]\nkind = \"fixed\"\n\n[shape]\nform = \"box\"\nsize = [600, 1, 600]\n"
+                    .into(),
+            );
+        });
+        let name = "walker1";
+        let app = world.host.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, "wide", []);
+        world.steps(120);
+        let begins = world.places(name)[1];
+        let mut trail = Vec::new();
+        for (key, count) in [("KeyW", 240), ("KeyD", 60)] {
+            world.guest.feel(1, key, 1.0);
+            for _ in 0..count {
+                world.steps(1);
+                let [host, guest] = world.places(name);
+                trail.push((host, guest));
+            }
+        }
+        let far =
+            |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+        // The host is there so many steps later.
+        let mut worst: f64 = 0.0;
+        for (n, (_, guest)) in trail
+            .iter()
+            .enumerate()
+            .take(trail.len() - slow - shakes - 4)
+        {
+            let late = trail[n..].iter().skip(slow).take(shakes + 4);
+            let least = late
+                .map(|(host, _)| far(*host, *guest))
+                .fold(f64::MAX, f64::min);
+            worst = worst.max(least);
+        }
+        let went = far(begins, trail.last().unwrap().1);
+        println!("{slow} {shakes}: {worst:.4} m off, it went {went:.1} m");
+        wrong |= went < 20.0 || worst > most;
+        assert!(
+            slow < 6 || shakes == 0 || !wrong,
+            "it drives, and is where the host has it"
+        );
+        assert!(worst < 9.0, "{slow} {shakes}: {worst}");
+        for key in ["KeyW", "KeyD"] {
+            world.guest.feel(1, key, 0.0);
+        }
+        world.steps(200);
+    }
+}

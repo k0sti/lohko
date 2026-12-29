@@ -170,6 +170,8 @@ struct Stale {
     /// Only numbers of the body have changed.
     tuned: BTreeSet<Id>,
     speeds: BTreeSet<Id>,
+    /// Cars that go on from what the tree says, as after a step that was taken back.
+    cars: BTreeSet<Id>,
     /// Put somewhere else by a script.
     put: BTreeSet<Id>,
     blocks: Vec<(Id, [Corner; 2])>,
@@ -504,6 +506,7 @@ impl Sim {
             };
             match (component, property) {
                 ("body", "speed" | "spin") => _ = stale.speeds.insert(id),
+                ("car", "state") => _ = stale.cars.insert(id),
                 ("body", "kind" | "mass")
                 | ("car", "name")
                 | ("shape", _)
@@ -581,6 +584,13 @@ impl Sim {
         for id in &stale.speeds {
             if !stale.bodies.contains(id) {
                 self.hurry(world, *id);
+            }
+        }
+        for id in &stale.cars {
+            let body = self.bodies.get(id).filter(|_| !stale.bodies.contains(id));
+            if let (Some(body), true) = (body, self.cars.contains_key(id)) {
+                let car = Car::new(world, *id, &mut self.world, body.handle);
+                self.cars.extend(car.map(|car| (*id, car)));
             }
         }
         for id in joints {
@@ -750,6 +760,14 @@ impl Sim {
             return;
         }
         if std::mem::take(&mut self.fresh) {
+            // That forgets who was just woken, and they would hang where they were put. So they are
+            // woken for good before it.
+            let moving = self.bodies.values().filter(|b| b.kind == Kind::Moving);
+            let woken = moving.map(|b| b.handle);
+            let woken = woken.filter(|h| !self.world.bodies[*h].is_sleeping());
+            for handle in woken.collect::<Vec<_>>() {
+                self.world.wake_up(handle, false);
+            }
             self.world.detect_collisions(&Seams, &());
         }
         for (id, car) in &mut self.cars {
