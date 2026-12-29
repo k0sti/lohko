@@ -17,14 +17,27 @@ fn package(nodes: &str, script: &str) -> Result<Package, Vec<Fault>> {
     files.texts.insert("nodes/app.toml".into(), root);
     files.texts.insert("scripts/app.koto".into(), script.into());
     files.texts.insert("scripts/told.koto".into(), TOLD.into());
+    let matter = "data/materials/matter.toml";
+    files.texts.insert(matter.into(), MATTER.into());
     Package::load(files, vec![])
 }
+
+const MATTER: &str = "
+[springy]
+colour = '#c0433f'
+bounce = 0.8
+hard = 0.4
+[pillow]
+colour = '#e8e0d0'
+hard = 0.1
+";
 
 /// Counts what the engine tells it.
 const TOLD: &str = "
 export on_hit = |me, msg|
   me.add 'hits', 1
   me.set 'hard', msg.how_hard
+  me.set 'matter', msg.hard
   me.set 'by', msg.with
 export on_entered = |me, msg| me.add 'came', 1
 export on_left = |me, msg| me.add 'went', 1
@@ -800,6 +813,43 @@ fn the_yard_is_the_same_each_time() {
         app.save()
     };
     assert_eq!(run(), run());
+}
+
+#[test]
+fn a_material_says_how_much_it_bounces_and_how_hard_it_is() {
+    let ball = |name: &str, x: i32, more: &str| {
+        format!(
+            "[child.{name}]\nnode.place = [{x}, 3, 0]\nscript.file = 'scripts/told.koto'\n\
+             body.kind = 'moving'\nshape.form = 'ball'\nshape.size = 0.5\n{more}\n"
+        )
+    };
+    let nodes = [
+        FLOOR,
+        &ball("springy", 0, "model.material = 'springy'"),
+        &ball("pillow", 3, "model.material = 'pillow'"),
+        &ball("given", 6, "model.material = 'springy'\nbody.bounce = 0"),
+    ];
+    let mut app = world(&nodes.concat(), "");
+    let mut fell = false;
+    let mut high = [0.0f64; 3];
+    let names = ["springy", "pillow", "given"];
+    for _ in 0..150 {
+        app.step();
+        let now = names.map(|name| at(&app, name)[1]);
+        fell |= now[0] < 0.7;
+        if fell {
+            for (high, now) in high.iter_mut().zip(now) {
+                *high = high.max(now);
+            }
+        }
+    }
+    // It leaves with 0.8 of its speed, so 0.64 of the 2.5 metres.
+    near(high[0], 0.5 + 0.64 * 2.5, 0.25);
+    assert!(high[1] < 0.8 && high[2] < 0.8, "{high:?}");
+    // The softer of the two: the floor has 0.7.
+    let [springy, pillow, _] = names.map(|name| number(&app, name, "matter"));
+    near(springy, 0.4, 1e-6);
+    near(pillow, 0.1, 1e-6);
 }
 
 #[test]

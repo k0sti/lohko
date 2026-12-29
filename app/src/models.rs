@@ -116,6 +116,15 @@ pub struct Made {
 }
 
 impl Made {
+    /// `grip`, `bounce` and `hard` of all its materials together. None if it has nothing solid.
+    pub(crate) fn touch(&self) -> Option<[f32; 3]> {
+        let pieces = || self.model.pieces.iter().map(|p| &p.bulk);
+        let known = || pieces().filter(|b| b.touch != [0.0; 3]);
+        let all: f64 = known().map(|b| b.volume).sum();
+        let of = |i: usize| known().map(|b| b.touch[i] * b.volume).sum::<f64>() / all;
+        (all > 0.0).then(|| [0, 1, 2].map(|i| of(i) as f32))
+    }
+
     /// Does any of it bend?
     pub(crate) fn bends(&self) -> bool {
         self.model.pieces.iter().any(|p| p.skin.is_some())

@@ -163,6 +163,7 @@ pub(crate) struct Solid {
     /// From the body too.
     pub heft: Heft,
     pub grip: f32,
+    pub bounce: f32,
     pub lumps: Vec<Lump>,
 }
 
@@ -261,6 +262,7 @@ pub(crate) fn plain(world: &World, id: Id, form: &str, at: Frame) -> Result<Soli
         heft: heft.at(&at),
         at,
         grip: material.grip,
+        bounce: material.bounce,
         lumps: lumps(-half.as_vec3(), half.as_vec3(), volume as f32),
     })
 }
@@ -282,6 +284,7 @@ pub(crate) fn car(sheet: &CarParams, at: Frame) -> Solid {
         at,
         // Metal that slides, and no rubber.
         grip: 0.4,
+        bounce: 0.0,
         lumps: lumps(-half, half, w * h * l),
     }
 }
@@ -309,7 +312,13 @@ struct Stiff {
 }
 
 /// Every stiff piece of a part of a model. Exact if `exact`, else each a hull.
-pub(crate) fn model(made: &Made, part: usize, at: Frame, grip: f32, exact: bool) -> Vec<Solid> {
+pub(crate) fn model(
+    made: &Made,
+    part: usize,
+    at: Frame,
+    touch: [f32; 2],
+    exact: bool,
+) -> Vec<Solid> {
     let key = (part, at.scale.to_bits(), exact);
     let known = made.shapes.0.borrow().get(&key).cloned();
     let all = known.unwrap_or_else(|| {
@@ -326,7 +335,8 @@ pub(crate) fn model(made: &Made, part: usize, at: Frame, grip: f32, exact: bool)
         shape: one.shape.clone(),
         at: place,
         heft: one.heft.at(&place),
-        grip,
+        grip: touch[0],
+        bounce: touch[1],
         lumps: one.lumps.clone(),
     };
     all.iter().map(solid).collect()
@@ -556,6 +566,7 @@ pub(crate) fn blocks(
         at: place,
         heft: Heft::default(),
         grip: f32::from_bits(grip),
+        bounce: 0.0,
         lumps: Vec::new(),
     });
     let mut more: Vec<Solid> = bent.collect();
@@ -603,6 +614,7 @@ pub(crate) fn blocks(
                 heft: heft.at(&place),
                 at: place,
                 grip: f32::from_bits(grip),
+                bounce: 0.0,
                 lumps,
             }
         })
@@ -636,6 +648,7 @@ fn wedge(way: [i8; 3], (low, size): (DVec3, DVec3), grip: f32, weight: f64, at: 
         heft: heft.at(&at),
         at,
         grip,
+        bounce: 0.0,
         lumps: lumps(low.as_vec3(), (low + size).as_vec3(), volume as f32),
     }
 }

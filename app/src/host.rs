@@ -260,6 +260,18 @@ impl World {
         self.models.known(&Look::of(&self.tree, id)?)
     }
 
+    /// How hard the matter of a body is: that of its material, its model, or of the first model on it.
+    pub fn hard(&self, id: Id) -> f64 {
+        let own = |id: Id| {
+            let name = self.tree.get(id, "model.material").and_then(Value::text);
+            let named = name.map(|_| self.models.material(name).hard);
+            named.or_else(|| Some(self.made(id)?.touch()?[2]))
+        };
+        let below = || self.tree.down(id).iter().find_map(|id| own(*id));
+        let any = || self.models.material(None).hard;
+        own(id).or_else(below).unwrap_or_else(any).into()
+    }
+
     /// The nodes that are parts of a node's model, from the top.
     fn parts(&self, id: Id) -> Vec<(String, Id)> {
         let mut all: Vec<(String, Id)> = Vec::new();

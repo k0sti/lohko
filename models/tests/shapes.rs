@@ -243,3 +243,81 @@ fn blend_and_fine_are_not_within_themselves() {
     let (mut maker, _) = maker();
     assert!(maker.open(Hold::Fine(5)).is_err() && maker.open(Hold::Blend(-1.0)).is_err());
 }
+
+/// Cubes in steps, as a model that was made of cells.
+fn steps(round: f32) -> Model {
+    let clay = Material {
+        round,
+        bounce: 0.5,
+        ..Material::default()
+    };
+    let materials = Rc::new(Materials::new(BTreeMap::from([("clay".to_owned(), clay)])));
+    let clay = materials.find("clay").unwrap();
+    let mut maker = Maker::new(materials);
+    for i in 0..8 {
+        let high = 16.0 - 2.0 * i as f32;
+        let at = vec3(i as f32 * 2.0 + 1.0, 0.0, 0.0);
+        maker.cuboid(at, vec3(2.0, high, 16.0), clay).unwrap();
+    }
+    maker.build().unwrap()
+}
+
+#[test]
+fn round_materials_have_no_steps() {
+    let (sharp, half, round) = (steps(0.0), steps(0.5), steps(1.0));
+    let volume = |m: &Model| m.pieces[0].bulk.volume;
+    assert_eq!(
+        volume(&sharp),
+        16.0 * (2.0 * (16 + 14 + 12 + 10 + 8 + 6 + 4 + 2) as f64)
+    );
+    // What the corners lose, the steps get back, nearly.
+    assert!((volume(&round) / volume(&sharp) - 1.0).abs() < 0.08);
+    // How much of its surface looks along an axis: less without steps.
+    let straight = |m: &Model| {
+        let (mut along, mut all) = (0.0, 0.0);
+        for side in m.pieces[0].vertices.as_chunks::<3>().0 {
+            let [a, b, c] = side.each_ref().map(|v| Vec3::from(v.position));
+            let out = (b - a).cross(c - a);
+            all += out.length();
+            if out.abs().max_element() > out.length() * 0.999 {
+                along += out.length();
+            }
+        }
+        along / all
+    };
+    let [a, b, c] = [&sharp, &half, &round].map(straight);
+    assert!(a > 0.999 && b < a && c < 0.85, "{a} {b} {c}");
+    // Its flat sides are where they were.
+    let low = |m: &Model| {
+        m.pieces[0]
+            .vertices
+            .iter()
+            .map(|v| v.position[1])
+            .fold(9.0, f32::min)
+    };
+    for m in [&sharp, &half, &round] {
+        assert!(low(m).abs() < 0.02, "{}", low(m));
+    }
+    assert!((sharp.pieces[0].bulk.touch[1] - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn a_thin_thing_stays_though_it_is_round() {
+    let thin = |round: f32| {
+        let cloth = Material {
+            round,
+            ..Material::default()
+        };
+        let materials = Rc::new(Materials::new(BTreeMap::from([(
+            "cloth".to_owned(),
+            cloth,
+        )])));
+        let cloth = materials.find("cloth").unwrap();
+        let mut maker = Maker::new(materials);
+        maker
+            .cuboid(vec3(0.0, 0.5, 0.0), vec3(20.0, 1.0, 20.0), cloth)
+            .unwrap();
+        maker.build().unwrap().pieces[0].bulk.volume
+    };
+    assert!(thin(1.0) > thin(0.0) * 0.9);
+}

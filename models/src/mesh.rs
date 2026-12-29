@@ -13,9 +13,22 @@ use lohko_render::{
 
 use crate::{
     maker::{MOST_WIDE, Mode, Shape},
-    material::Materials,
+    material::{Mat, Materials},
 };
 
+/// How far around a cell counts for how round it is, and how many cells that is in a row.
+const REACH: i32 = 2;
+const WIDE: f32 = (2 * REACH + 1) as f32;
+/// Empty cells around all that is made round.
+const FRAME: i32 = 1;
+const WAYS: [IVec3; 6] = [
+    IVec3::X,
+    IVec3::NEG_X,
+    IVec3::Y,
+    IVec3::NEG_Y,
+    IVec3::Z,
+    IVec3::NEG_Z,
+];
 /// Voxels along a side of what is skipped at once.
 const BLOCK: i32 = 4;
 /// Most voxels in the box around a part.
@@ -50,6 +63,8 @@ pub struct Bulk {
     /// Its weight times the squares of how far it is from the centre along x, y and z, and times
     /// the products xy, yz and zx.
     pub squares: [f64; 6],
+    /// `grip`, `bounce` and `hard` of its materials, as much of each as there is of it.
+    pub touch: [f64; 3],
 }
 
 impl Bulk {
@@ -61,6 +76,7 @@ impl Bulk {
             weight: self.weight / cube,
             centre: self.centre / times,
             squares: self.squares.map(|s| s / (cube * times * times)),
+            ..self
         }
     }
 }
@@ -97,6 +113,11 @@ fn fill(shapes: &[Shape], materials: &Materials) -> Result<Option<(Grid, Vec3)>,
         cells: vec![Cell::Empty; volume(size) as usize],
         size,
     };
+    let is_round = |s: &Shape| {
+        let round = |m: &Mat| materials.get(*m).round > 0.0;
+        s.mode != Mode::Cut && (round(&s.m) || s.picks.iter().any(round))
+    };
+    let soft = shapes.iter().any(is_round);
     for (shape, (from, to)) in shapes.iter().zip(ranges) {
         // What flows together costs much to look at, and most of the box around it is empty.
         let blocks = (to - from + BLOCK - 1).max(IVec3::ZERO) / BLOCK;
@@ -130,6 +151,9 @@ fn fill(shapes: &[Shape], materials: &Materials) -> Result<Option<(Grid, Vec3)>,
                 }
             }
         }
+    }
+    if soft {
+        grid.soften(materials);
     }
     Ok(Some((grid, lo)))
 }
@@ -294,6 +318,109 @@ impl Grid {
         ((z * self.size.y + y) * self.size.x + x) as usize
     }
 
+    /// Corners and steps of materials with `round` give way. How full it is around a cell tells how
+    /// far it is from the surface there, and flat sides stay where they are.
+    fn soften(&mut self, materials: &Materials) {
+        let size = self.size;
+        let full = |cell: &Cell| match cell {
+            Cell::Empty => 0.0,
+            Cell::Full(_) => 1.0,
+            Cell::Cut { away, .. } => (0.5 - away).clamp(0.0, 1.0),
+        };
+        // Along one axis after another, in a frame of empty cells.
+        let wide = size + 2 * FRAME;
+        let index = |p: IVec3| ((p.z * wide.y + p.y) * wide.x + p.x) as usize;
+        let mut near = vec![0.0f32; wide.as_i64vec3().element_product() as usize];
+        for z in 0..size.z {
+            for y in 0..size.y {
+                for x in 0..size.x {
+                    let cell = &self.cells[self.place([x, y, z])];
+                    near[index(IVec3::new(x, y, z) + FRAME)] = full(cell);
+                }
+            }
+        }
+        let steps = [1, wide.x, wide.x * wide.y];
+        for (axis, step) in steps.into_iter().enumerate() {
+            let old = near.clone();
+            for z in 0..wide.z {
+                for y in 0..wide.y {
+                    for x in 0..wide.x {
+                        let p = IVec3::new(x, y, z);
+                        let i = index(p) as i32;
+                        let at = |by: i32| match (0..wide[axis]).contains(&(p[axis] + by)) {
+                            true => old[(i + by * step) as usize],
+                            false => 0.0,
+                        };
+                        near[i as usize] = (-REACH..=REACH).map(at).sum::<f32>() / WIDE;
+                    }
+                }
+            }
+        }
+        let old = self.cells.clone();
+        for z in 0..size.z {
+            for y in 0..size.y {
+                for x in 0..size.x {
+                    let place = self.place([x, y, z]);
+                    let p = IVec3::new(x, y, z);
+                    let beside = |by: IVec3| {
+                        let p = p + by;
+                        let inside = p.cmpge(IVec3::ZERO).all() && p.cmplt(size).all();
+                        inside.then(|| &old[self.place(p.to_array())])
+                    };
+                    let cell = &old[place];
+                    if matches!(cell, Cell::Cut { .. }) {
+                        continue;
+                    }
+                    // Only what is at the surface.
+                    let is_full = matches!(cell, Cell::Full(_));
+                    let other = |by: &IVec3| {
+                        beside(*by).is_some_and(|c| matches!(c, Cell::Full(_))) != is_full
+                    };
+                    if !WAYS.iter().any(other) {
+                        continue;
+                    }
+                    let shade = match cell {
+                        Cell::Full(m) => Some(*m),
+                        _ => WAYS.iter().find_map(|by| beside(*by)?.shade()),
+                    };
+                    let Some(m) = shade else { continue };
+                    let round = materials.of_shade(m).round;
+                    // A thin thing would be gone.
+                    let is_thin = [IVec3::X, IVec3::Y, IVec3::Z].iter().any(|a| {
+                        let some = |by: IVec3| beside(by).is_some_and(|c| c.shade().is_some());
+                        match is_full {
+                            true => !some(*a) && !some(-*a),
+                            false => some(*a) && some(-*a),
+                        }
+                    });
+                    if round <= 0.0 || is_thin {
+                        continue;
+                    }
+                    let i = index(p + FRAME);
+                    let slope = |a: usize| {
+                        (near[i + steps[a] as usize] - near[i - steps[a] as usize]) / 2.0
+                    };
+                    let slope = vec3(slope(0), slope(1), slope(2));
+                    let steep = slope.length();
+                    if steep < 0.04 {
+                        continue;
+                    }
+                    let normal = -slope / steep;
+                    // Where a plane would have to be so that it is as full around there. Less round, it
+                    // goes less far from the side that the cell has.
+                    let own = if is_full { -0.5 } else { 0.5 } * normal.abs().element_sum();
+                    let away = own + ((0.5 - near[i]) / steep - own) * round;
+                    let reach = normal.abs().element_sum() / 2.0 - 0.01;
+                    self.cells[place] = match away {
+                        a if a >= reach => Cell::Empty,
+                        a if a <= -reach => Cell::Full(m),
+                        away => Cell::Cut { away, normal, m },
+                    };
+                }
+            }
+        }
+    }
+
     fn bulk(&self, lo: DVec3, materials: &Materials) -> Bulk {
         let mut bulk = Bulk::default();
         let (mut first, mut second) = (DVec3::ZERO, [0.0; 6]);
@@ -311,6 +438,10 @@ impl Grid {
             let weight = part * f64::from(materials.of_shade(*m).weight) / CUBIC_METRE;
             bulk.volume += part;
             bulk.weight += weight;
+            let own = materials.of_shade(*m);
+            for (sum, of) in bulk.touch.iter_mut().zip([own.grip, own.bounce, own.hard]) {
+                *sum += part * f64::from(of);
+            }
             first += p * weight;
             let pairs = [
                 p.x * p.x,
@@ -324,6 +455,9 @@ impl Grid {
             for (k, sum) in second.iter_mut().enumerate() {
                 *sum += (pairs[k] + own[k]) * weight;
             }
+        }
+        if bulk.volume > 0.0 {
+            bulk.touch = bulk.touch.map(|sum| sum / bulk.volume);
         }
         if bulk.weight > 0.0 {
             let c = first / bulk.weight;
