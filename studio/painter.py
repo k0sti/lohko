@@ -10,12 +10,14 @@ KEEP = ("Keep everything else exactly as it is: the same camera, land, light and
         "What is new is made of small cubic voxels with flat colours, in the same style as the rest of the picture.")
 WHERE = " It is exactly where the pink area is, and as large as it. Nothing pink is left."
 BACKS = {"magenta": (255, 0, 255), "bright green": (0, 255, 0), "bright blue": (0, 0, 255)}
+# A thing alone is painted as the real thing. Whoever makes cells of it cuts it by itself, and bricks in the
+# picture would be taken for its shape.
 # Of a thing alone, how much of the height or the width it fills.
 FILL = 0.8
-FROM = "Remove everything around it: no hills, no grass, no sky. Keep the thing itself the same. "
-ALONE = ("Product photo of a voxel model: {words}. {source}It stands upright on flat ground, complete, with nothing under it and nothing hanging below. "
+FROM = "Remove everything around it: no hills, no grass, no sky. Keep its form, parts, proportions and colours, but show it as the real thing that this simple model stands for. "
+ALONE = ("Photo of {words}, the real thing. {source}It stands upright on flat ground, complete, with nothing under it and nothing hanging below. "
          "Replace the whole background and the ground with one flat, solid {back} colour that fills the picture from edge to edge, without a shadow. "
-         "It is made of small cubic voxels with flat colours, whole and centred, and fills most of the picture with a little empty {back} on all sides. "
+         "Its surfaces are what they are in the world, such as smooth planks, cloth, metal, plaster or stone. It is whole and centred, and fills most of the picture with a little empty {back} on all sides. "
          "It is turned so that its front corner is seen, from a little above, with a long lens.")
 _all = None
 _lock = threading.Lock()
@@ -80,10 +82,10 @@ def key(image):
     start = np.zeros(angle.shape, dtype=bool)
     start[[0, -1]] = start[:, [0, -1]] = True
     # From the edges on also shadows count. Within the thing only what is just like the background is a hole.
-    clear = spread(start, (angle < 10) & (bright > 0.12))
-    holes = (angle < 4) & (bright > 0.6)
-    # Of some size: 5 pixels across.
-    whole = np.asarray(Image.fromarray(holes).convert("L").filter(ImageFilter.MinFilter(5))) > 0
+    clear = spread(start, (angle < 10) & (bright > 0.25))
+    holes = (angle < 8) & (bright > 0.6)
+    # Of some size: 3 pixels across, as between ropes.
+    whole = np.asarray(Image.fromarray(holes).convert("L").filter(ImageFilter.MinFilter(3))) > 0
     clear |= spread(whole, holes)
     # One pixel on each side of the outline is half clear, and gives the colour of the background back.
     soft = np.asarray(Image.fromarray((~clear * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1)), dtype=np.float32) / 255

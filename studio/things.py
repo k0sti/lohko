@@ -39,7 +39,7 @@ def make(list, to):
 
         def write(at):
             about = known(thing, at, Path(list).resolve().parent) if what == "model" else painted(thing, at)
-            head = {"format": export.FORMAT, "what": what, "group": f"thing-{name}", "source": about.pop("source"), "commit": about.pop("commit", None), "engine": rounds.commit(),
+            head = {"format": export.FORMAT, "what": what, "group": f"thing-{thing.get('group', name)}", "source": about.pop("source"), "commit": about.pop("commit", None), "engine": rounds.commit(),
                     "made": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "taught": "undecided", "thing": name}
             return {**head, "words": export.said(thing["words"], given["by"]), "picked": export.verdict(None), **about}
         try:
