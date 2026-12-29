@@ -120,6 +120,11 @@ home = |me, to, wide|
     draw.text line, page.short, 20, 'shell'
     draw.text card, page.get('about') or page.lead, 15, 'metal'
   draw.space col, 26
+  draw.picture col, 'art/materials.png', inner, inner * 0.38
+  draw.heading col, own.materials, 32
+  draw.text col, own.materials_about, 17, 'metal'
+  draw.alone draw.act(col, 'open', own.catalog, 'See all materials', 'spruce')
+  draw.space col, 26
   draw.heading col, own.try, 32
   draw.text col, own.try_about, 17, 'metal'
   draw.grid col, site.plays, inner, 230, 14, |row, play, each|

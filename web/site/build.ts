@@ -119,6 +119,8 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
   for (const file of ["lohko_app.js", "lohko_app_bg.wasm"]) await cp(join(pkg, file), join(out, "pkg", file));
   for (const file of ["page.js", "page.css"]) await cp(join(own, file), join(out, file));
   await cp(app, join(out, "app"), { recursive: true });
+  // A page of its own, with a picture of every material. It is no app.
+  await cp(join(own, "materials"), join(out, "materials"), { recursive: true });
   // Packed as well as can be, once, for the server to hand out as it is. The engine takes 20 seconds.
   const engine = join(out, "pkg/lohko_app_bg.wasm");
   const small = squeeze ? brotli(engine) : undefined;
@@ -188,12 +190,14 @@ ${top(home)}<p>${home.ways.map((w: any) => `<a class="go" href="/${w.to}/">${saf
 <h2>${safe(home.best_title)}</h2><p>${safe(home.best_about)}</p><ul class="apps best">${best.map(card).join("\n")}</ul><p><a class="go" href="/apps/">See all apps</a></p>
 <h2>${safe(home.what)}</h2>${home.facts.map((f: any) => `<h3>${safe(f.title)}</h3><p>${safe(f.about)}</p>`).join("\n")}
 <h2>${safe(home.parts)}</h2><p>${safe(home.parts_about)}</p><ul>${home.nine.map((n: string) => { const p = pages.find((o) => o.id === n)!; return `<li><a href="/${n}/">${safe(p.title)}</a>: ${safe(p.lead)}</li>`; }).join("\n")}</ul>
+<img loading="lazy" src="/app/screen/art/materials.png" width="1280" height="486" alt="A hill of blocks in all colours.">
+<h2>${safe(home.materials)}</h2><p>${safe(home.materials_about)}</p><p><a class="go" href="/materials/">See all materials</a></p>
 <h2>${safe(home.jam)}</h2><p>${safe(home.jam_about)}</p>
 <h2>${safe(home.code)}</h2><p>${safe(home.code_about)}</p><p><a class="go" href="${home.source}">Lohko on GitHub</a></p><p>${safe(home.end)}</p>
 `;
   await Bun.write(join(out, "index.html"), shell("home", titles.home, home.lead, front));
   await Bun.write(join(out, "404.html"), shell("", "Lost in the mist · Lohko", "There is no page here.", `<img src="/app/screen/spirits/usva.png" width="200" height="200" alt="">\n<h1>Lost in the mist</h1>\n<p class="lead">There is no page at this address. Usva, the spirit of mist, may have it.</p>\n<a class="go" href="/">To the front page</a>\n`, false));
-  await Bun.write(join(out, "sitemap.txt"), ["", ...pages.map((p) => `${p.id}/`)].map((p) => `${ADDRESS}/${p}\n`).join(""));
+  await Bun.write(join(out, "sitemap.txt"), ["", ...pages.map((p) => `${p.id}/`), "materials/"].map((p) => `${ADDRESS}/${p}\n`).join(""));
   await Bun.write(join(out, "llms.txt"), `# Lohko\n\n${home.lead}\n\n${pages.map((p) => `- [${p.title}](${ADDRESS}/${p.id}/): ${p.lead}`).join("\n")}\n`);
   // For hosts that read this file, such as Cloudflare Pages. The app is in a frame without an
   // origin, so the engine must be allowed to all.

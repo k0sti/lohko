@@ -86,7 +86,7 @@ Lohko demo. Without options, opens a window.
   --no-plants         hide plants
   --no-walls          hide the walls between LODs
   --world FILE        open a world of Kota (IOWORLD1) instead of a scene
-  --map FILE          let the huge scene follow a map (lohko-land/2 or 3)
+  --map FILE          let the huge scene follow a map (lohko-land/2 to 4)
   --look X,Z,ABOVE,YAW,PITCH   place the camera of the huge scene or the world
   --screenshot FILE   write a PNG and exit
   --pixels FILE       write raw RGBA rows and exit
