@@ -508,12 +508,27 @@ impl Node {
     }
 
     /// How many cubic metres of each block are in a shape: `{stone: 0.5, soil: 0.5}`. Land that nobody
-    /// has touched isn't counted.
+    /// has touched is counted only with `land: true`.
     #[koto_method]
     fn blocks(&self, args: &[KValue]) -> Koto<KValue> {
-        let shape = shape(args)?;
+        let (shape, land) = shape_and(args, Some("land"))?;
         let world = self.world.borrow();
-        let found = world.volumes(self.id, shape)?;
+        let mut found = world.volumes(self.id, shape)?;
+        match land {
+            None | Some(Value::Flag(false)) => {}
+            Some(Value::Flag(true)) => {
+                if let Some(level) = world.land_level(self.id) {
+                    charge(shape.cells(level).min(1e9) as usize / CELLS_A_STEP)?;
+                    let [low, high] = around(&shape);
+                    charge(world.asks_in(self.id, low, high))?;
+                    for (number, (much, cells)) in world.untouched(self.id, shape)? {
+                        let one = found.entry(number).or_default();
+                        *one = (one.0 + much, one.1 + cells);
+                    }
+                }
+            }
+            Some(_) => return runtime_error!("`land` is true or false"),
+        }
         let mut all = BTreeMap::<&str, f64>::new();
         let mut count = 0;
         for (number, (much, blocks)) in &found {

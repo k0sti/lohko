@@ -828,7 +828,7 @@ test("one world is always open, to everybody, and knows who is signed in", async
     websocket: { message(socket, message) { socket.send(message); } } });
   cleanup.push(() => echo.stop(true));
   const opened: { save?: string; places: number; gone: PromiseWithResolvers<void> }[] = [];
-  const rooms = serveRooms({ origin, port: 0, owners: "any", games, binary: "", auth, idleMs: 20, unclaimedMs: 20, world: { game: "plaza", places: 3, save: "/save" },
+  const rooms = serveRooms({ origin, port: 0, owners: "any", talkers: [new Bun.CryptoHasher("sha256").update("a-key").digest("hex")], games, binary: "", auth, idleMs: 20, unclaimedMs: 20, world: { game: "plaza", places: 3, save: "/save" },
     launch(_game, places, save) {
       const gone = Promise.withResolvers<void>();
       opened.push({ save, places, gone });
@@ -845,9 +845,9 @@ test("one world is always open, to everybody, and knows who is signed in", async
   expect(await (await get("/places")).json()).toMatchObject({ all: 12, free: 12 });
   expect((await fetch(`${base}/rooms/${id}/stop`, { method: "POST", body: "{}", headers: { origin, cookie: "owner", "content-type": "application/json" } })).status).toBe(403);
   let first: any;
-  const come = (path: string, cookie?: string) => new Promise<string | number>((done) => {
+  const come = (path: string, cookie?: string, key?: string) => new Promise<string | number>((done) => {
     const socket = new WebSocket(way + path, { headers: { origin, ...cookie && { cookie } } } as any);
-    socket.onopen = () => socket.send(path === "/chat" ? JSON.stringify({ hello: "Ann", code: "everyone-may-come-in" }) : Uint8Array.of(1));
+    socket.onopen = () => socket.send(path === "/chat" ? JSON.stringify({ hello: "Ann", code: "everyone-may-come-in", key }) : Uint8Array.of(1));
     socket.onmessage = ({ data }) => { if (typeof data === "string") first = JSON.parse(data); done("in"); };
     socket.onclose = ({ code }) => done(code);
   });
@@ -857,8 +857,11 @@ test("one world is always open, to everybody, and knows who is signed in", async
   // Where anybody may have a room, nobody looks after the world.
 
   // Visitors are seen there, and have no part in what is said.
-  expect(await come("/chat")).toBe("in");
+  expect(await come("/chat", undefined, "a wrong key")).toBe("in");
   expect(first.quiet).toBe(true);
+  // An AI with a key talks too, and is a visitor in the game all the same.
+  expect(await come("/chat", undefined, "a-key")).toBe("in");
+  expect(first.quiet).toBe(false);
   expect(await come("/chat", "ann")).toBe("in");
   expect(first.quiet).toBe(false);
   // After a fault it opens again under the same address, and meanwhile nobody is told that it is gone.

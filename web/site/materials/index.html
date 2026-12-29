@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Lohko materials</title>
+<meta name="claude:search" content="A catalog of the materials that Lohko voxel worlds are built of: 37 kinds of matter, each in colours with five steps from dark to light. People search and filter it, open a block to see its weight, grip and hardness, and copy its name. Dark forest page with a voxel hill on top and rows of small 3D blocks. Also: material palette, swatch library, texture catalogue.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Saira+Semi+Condensed:wght@600;700&family=Saira:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:150px;scroll-behavior:smooth}
+body{color-scheme:dark;margin:0;background:#16211e;color:#e2dfd4;font:16px/1.5 Saira,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Saira Semi Condensed",Saira,sans-serif;margin:0;line-height:1.05;text-wrap:balance}
+h1{font-size:clamp(38px,6vw,64px)}h2{font-size:32px}
+button,input{font:inherit;color:inherit}button{cursor:pointer}
+:focus-visible{outline:3px solid #62f0e4;outline-offset:2px}
+.wrap{max-width:1272px;margin:auto;padding-inline:16px}
+header{position:relative;background:#16211e url(hero.webp) 55% 100%/max(100%,760px) auto no-repeat;min-height:clamp(540px,53vw,720px)}
+header::after{content:"";position:absolute;inset:auto 0 0;height:90px;background:linear-gradient(#16211e00,#16211e)}
+header .wrap{padding-block:clamp(24px,4vw,52px);position:relative;z-index:1}
+header p{max-width:31em;margin:14px 0 0;font-size:18px}
+nav{position:sticky;top:0;z-index:5;background:#16211e;border-bottom:1px solid #35463f}
+nav .wrap{padding-block:12px;display:grid;gap:10px}
+.find{display:flex;gap:12px;align-items:center}
+#search{flex:1;max-width:460px;height:46px;padding:0 16px;border:1px solid #4a5f56;border-radius:10px;background:#0f1816;font-size:16px}
+#count{color:#a9b5ab;white-space:nowrap}
+.pills{display:flex;gap:8px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:#4a5f56 transparent;padding:2px 2px 6px}
+.pills a{flex:none;display:flex;align-items:center;min-height:44px;padding:0 14px 0 5px;gap:6px;border-radius:10px;background:#22312c;color:inherit;text-decoration:none}
+.pills a:hover{background:#2f4239}
+.pills i{width:36px;height:36px;border-radius:7px}
+section{padding-block:36px 28px;border-bottom:1px solid #2a3a34;content-visibility:auto;contain-intrinsic-size:auto 700px}
+.head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:12px 40px;align-items:end;margin-bottom:20px}
+.head p{margin:6px 0 0;color:#b9c2b7;max-width:34em}
+.facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin:0}
+.facts div{display:grid;gap:4px}dt{color:#a9b5ab;font-size:14px}dd{margin:0;font-weight:600}
+.bar{height:6px;border-radius:3px;background:#2f4039;overflow:hidden}.bar i{display:block;height:100%;background:#7fa632}
+.ramps{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:18px 24px}
+.ramp h3{font:500 15px Saira,sans-serif;margin:0 0 4px}
+.steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
+.b{aspect-ratio:1;border:0;padding:0;border-radius:8px;background-color:#16211e;background-repeat:no-repeat;transition:transform .15s}
+.b:hover{transform:scale(1.16);z-index:1}
+.b.one{width:100%}
+.lights{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px;margin-top:18px}
+.lights div{text-align:center;font-size:14px}.lights h3{grid-column:1/-1;font:500 15px Saira,sans-serif}
+#none{padding:60px 0;font-size:20px}
+dialog{color:inherit;background:#1d2b26;border:1px solid #4a5f56;border-radius:18px;padding:0;width:min(760px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+#name:focus{outline:none}dialog::backdrop{background:#0a100ed9}
+.card{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr)}
+.big{aspect-ratio:1;background-color:#16211e;background-repeat:no-repeat;align-self:stretch}
+.left{background:#16211e;display:flex;flex-direction:column;justify-content:center;padding:12px}
+.info{padding:26px 24px 24px}
+.info h2{font-size:28px;overflow-wrap:anywhere;padding-right:44px}
+.info .facts{grid-template-columns:1fr 1fr;margin:18px 0}
+.hex{display:flex;align-items:center;gap:10px;margin:12px 0}.hex i{width:30px;height:30px;border-radius:7px;border:1px solid #ffffff30}
+.act{min-height:46px;padding:0 20px;border:0;border-radius:10px;background:#62f0e4;color:#0c1a18;font-weight:600}
+.x{position:absolute;right:12px;top:12px;width:44px;height:44px;border:0;border-radius:10px;background:#2f4239;font-size:22px;line-height:1}
+.same{padding:0 24px 24px}.same h3{font:500 15px Saira,sans-serif;margin-bottom:6px}
+.same .row{display:flex;flex-wrap:wrap;gap:4px}.same button{width:62px}
+footer{padding-block:36px 60px;color:#b9c2b7}footer p{max-width:44em;margin:8px 0}
+footer h2{color:#e2dfd4;font-size:26px}code{background:#0f1816;padding:1px 6px;border-radius:5px;overflow-wrap:anywhere}
+@media(min-width:1361px){header{background-position:50% 50px}}
+@media(max-width:760px){.head{grid-template-columns:minmax(0,1fr)}.card{grid-template-columns:minmax(0,1fr)}.left{align-items:center}.big{width:210px}.left .steps{width:100%;max-width:320px}.info h2{padding-right:0}}
+@media(max-width:420px){.head .facts{grid-template-columns:1fr 1fr}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.b{transition:none}}
+</style></head><body>
+<header><div class="wrap"><h1>Lohko materials</h1>
+<p>What Lohko worlds will be built of. <span id="sum"></span></p></div></header>
+<nav aria-label="Materials"><div class="wrap"><div class="find"><input id="search" type="search" placeholder="Search: red, metal, birch, glow" aria-label="Search materials" autocomplete="off"><span id="count" role="status"></span></div><div class="pills" id="pills"></div></div></nav>
+<main class="wrap" id="all"><p>Loading the materials</p></main>
+<p class="wrap" id="none" hidden>No material fits that search. Try a colour, such as teal, or a kind, such as cloth.</p>
+<footer class="wrap"><h2>How the names work</h2>
+<p>A name is a kind of matter and a colour, such as <code>metal-red</code>. The colour has five steps: <code>metal-red-darkest</code>, <code>metal-red-dark</code>, <code>metal-red</code>, <code>metal-red-light</code> and <code>metal-red-lightest</code>.</p>
+<p>The steps differ only in colour. Weight, grip, bounce and hardness belong to the kind. What shines has <code>glow</code> in its name, such as <code>glass-glow-warm</code>.</p>
+<p>The palette is new. The games will start to use it one at a time. All blocks here were drawn by the Lohko engine.</p></footer>
+<dialog id="one" aria-labelledby="name"><button class="x" id="shut" aria-label="Close">×</button><div class="card"><div class="left"><div class="big" id="big"></div><div class="steps" id="steps"></div></div><div class="info"><h2 id="name" tabindex="-1" autofocus></h2><p id="what"></p><div class="hex"><i id="dot"></i><span id="hex"></span></div><dl class="facts" id="facts"></dl><button class="act" id="copy">Copy name</button></div></div><div class="same" id="same"></div></dialog>
+<script>{
+const ABOUT={stone:'Boulders, cliffs, walls, coal and ore.',soil:'Bare ground and paths.',mud:'Wet ground where wheels sink.',gravel:'Loose small stones on yards and roads.',grass:'Meadows and lawns.',sand:'Beaches and deserts.',snow:'Snow on the ground, snowmen and igloos.',ice:'Frozen lakes. Nearly nothing holds on it.',water:'Seas, lakes and rivers. It moves in waves.',fire:'Flames. They shine.',lava:'Molten rock. It shines.',asphalt:'Roads and the lines painted on them.',concrete:'Pavements, kerbs and big buildings.',plaster:'Smooth painted walls.',brick:'Walls and chimneys, with mortar between.',ceramic:'Pots, tiles, sinks and roof tiles.',glass:'Windows, bottles and lamps.',wood:'Planks, furniture and painted boards.',bark:'Trunks and branches.',leaves:'Crowns of trees, bushes and petals.',moss:'Soft green on stones and logs.',plant:'Stems, cactuses, pumpkins and mushrooms.',hay:'Bales and dry straw.',rope:'Ropes, nets and baskets.',metal:'Iron, steel, gold and painted machines.',alloy:'Light metal for wheels and frames.',rubber:'Tyres, soles and bouncy balls.',plastic:'Toys, crates and signs.',cloth:'Clothes, sofas, carpets and tents.',leather:'Shoes, belts and saddles.',paper:'Cardboard, books and newspapers.',food:'Bread, cheese, sweets and vegetables.',skin:'Faces and hands of people.',hair:'Hair of people, and fur.',bone:'Bones, horns and shells.',eye:'Eyes of people and animals.',wax:'Candles.'};
+const $=i=>document.getElementById(i),cap=s=>s[0].toUpperCase()+s.slice(1),words=s=>cap(s.replace(/-/g,' ')),STEP=['Darkest','Dark','Middle','Light','Lightest'];
+const by=new Map();let last;
+const kg=n=>n.toLocaleString('en')+' kg/m³';
+// Where a block is in the picture of its kind.
+const at=(k,r,s)=>`background-image:url(blocks/${k.kind}.webp);background-size:500% ${k.rows.length*100}%;background-position:${s*25}% ${k.rows.length>1?r*100/(k.rows.length-1):0}%`;
+const bar=(t,v,m,say)=>`<div><dt>${t}</dt><dd>${say??v}</dd><div class="bar"><i style="width:${Math.max(1.5,Math.min(100,v/m*100))}%"></i></div></div>`;
+const facts=k=>bar('Weight',Math.sqrt(k.weight),Math.sqrt(7800),kg(k.weight))+bar('Grip',k.grip,1)+bar('Bounce',k.bounce,1)+bar('Hardness',k.hard,1);
+const block=(n,cls='')=>{const m=by.get(n);return `<button class="b ${cls}" data-m="${n}" style="${at(m.k,m.r,m.s)}" title="${n}" aria-label="${n}"></button>`};
+const draw=ks=>{
+ for(const k of ks)k.rows.forEach((r,i)=>r.steps.forEach((s,j)=>by.set(s.name,{...s,k,r:i,s:j,row:r})));
+ const colours=ks.reduce((n,k)=>n+k.rows.filter(r=>!r.glow).length,0);
+ $('sum').textContent=`There are ${ks.length} kinds of matter in ${colours} colours, each in five steps from dark to light. With those that shine, that makes ${by.size.toLocaleString('en')} materials.`;
+ $('pills').innerHTML=ks.map(k=>`<a href="#${k.kind}"><i style="${at(k,0,2*(k.rows[0].steps.length>1))}"></i>${cap(k.kind)}</a>`).join('');
+ $('all').innerHTML=ks.map(k=>{const g=k.rows.filter(r=>r.glow);return `<section id="${k.kind}"><div class="head"><div><h2>${cap(k.kind)}</h2><p>${ABOUT[k.kind]??''}</p></div><dl class="facts">${facts(k)}</dl></div><div class="ramps">${k.rows.filter(r=>!r.glow).map(r=>`<div class="ramp" data-f="${r.name.replace(/-/g,' ')}"><h3>${words(r.colour)}</h3><div class="steps">${r.steps.map(s=>block(s.name)).join('')}</div></div>`).join('')}</div>${g.length?`<div class="lights"><h3>Shines</h3>${g.map(r=>`<div class="ramp" data-f="${r.name.replace(/-/g,' ')} shine light">${block(r.name,'one')}${words(r.colour)}</div>`).join('')}</div>`:''}</section>`}).join('');
+ find();if(location.hash)document.getElementById(location.hash.slice(1))?.scrollIntoView();
+};
+const find=()=>{
+ const q=$('search').value.toLowerCase().split(/[\s-]+/).filter(Boolean);let n=0;
+ for(const s of document.querySelectorAll('section')){let some=0;const about=(ABOUT[s.id]??'').toLowerCase();
+  for(const r of s.querySelectorAll('.ramp')){const f=r.dataset.f.split(' '),ok=q.every(w=>f.some(x=>x.startsWith(w))||['darkest','dark','light','lightest'].includes(w)||about.includes(w));r.hidden=!ok;if(ok){some++;n+=r.querySelectorAll('.b').length}}
+  s.hidden=!some;const l=s.querySelector('.lights');if(l)l.hidden=![...l.querySelectorAll('.ramp')].some(r=>!r.hidden)}
+ $('count').textContent=n.toLocaleString('en')+(n===1?' material':' materials');$('none').hidden=n>0;
+};
+const open=n=>{const m=by.get(n);if(!m)return;last=n;
+ $('big').style.cssText=at(m.k,m.r,m.s);$('name').textContent=n;$('what').textContent=`${cap(m.k.kind)}, ${m.row.colour.replace(/-/g,' ')}${m.row.glow?', shines':', step: '+STEP[m.s].toLowerCase()}`;
+ $('dot').style.background=m.hex;$('hex').textContent=m.hex;$('facts').innerHTML=facts(m.k);$('copy').textContent='Copy name';
+ $('steps').innerHTML=m.row.glow?'':m.row.steps.map(s=>block(s.name)).join('');
+ const end=n.slice(m.k.kind.length),same=[...by.keys()].filter(x=>x!==n&&x.slice(by.get(x).k.kind.length)===end);
+ $('same').innerHTML=same.length?`<h3>The same colour in other kinds</h3><div class="row">${same.map(x=>block(x)).join('')}</div>`:'';
+ if(!$('one').open)$('one').showModal();$('one').scrollTop=0;
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-m]');if(b)open(b.dataset.m);if(e.target===$('one'))$('one').close()});
+$('shut').onclick=()=>$('one').close();
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(last);$('copy').textContent='Copied'}catch{$('copy').textContent='Select the name to copy it'}};
+$('search').oninput=find;
+fetch('palette.json').then(r=>r.json()).then(draw).catch(()=>{$('all').textContent='The materials did not load. Reload the page to try again.'});
+}</script></body></html>

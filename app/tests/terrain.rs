@@ -76,6 +76,22 @@ fn a_ray_finds_the_ground_everywhere() {
 }
 
 #[test]
+fn land_is_counted_if_asked_for() {
+    let lines = "y = height(0, 0).floor()
+box = {box: (1, 1, 1), at: (0.5, y - 4, 0.5)}
+all = {box: (1, 1, 1), at: (0.5, y - 4, 0.5), land: true}
+some = |found| found.values().fold 0, |sum, v| sum + v
+me.set 'untold', size(me.blocks box)
+me.set 'whole', some(me.blocks all)
+me.dig {box: (1, 0.5, 1), at: (0.5, y - 4, 0.5)}
+me.set 'half', some(me.blocks all)";
+    let app = done(lines);
+    assert_eq!(number(&app, "untold"), 0.0);
+    assert_eq!(number(&app, "whole"), 1.0);
+    assert_eq!(number(&app, "half"), 0.5);
+}
+
+#[test]
 fn digging_tells_what_was_there_and_leaves_a_hole() {
     let lines = "y = height 0, 0
 top = (0, y - 0.5, 0)

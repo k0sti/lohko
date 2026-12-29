@@ -17,7 +17,7 @@ use lohko_mcp::{
 
 const HELP: &str = "\
 lohko-mcp FOLDER [--save FILE] [--shelf FOLDER] [--studio FOLDER]
-lohko-mcp --join LINK [--name NAME] [--card TEXT] [--chat ADDRESS]
+lohko-mcp --join LINK [--name NAME] [--card TEXT] [--chat ADDRESS] [--chat-key FILE]
 
 Runs the world of an app and lets an AI look at it, build in it and take that back. It speaks MCP on
 its standard input and output, so an AI starts it: see mcp/README.md.
@@ -34,7 +34,9 @@ into. With it, an AI can paint pictures and make new things of them for the shel
 --join goes to a shared world as a player whom the AI moves. LINK is an invitation, as people get
 it: ws://ADDRESS/#CODE or https://ADDRESS/play#CODE. --name is what it is called there, Kodama if left
 out, and everyone sees that it is an AI. --card chooses its look in games that let people choose.
---chat is where the chat of the world is, if the link doesn't tell.";
+--chat is where the chat of the world is, if the link doesn't tell. --chat-key is a file with the
+host of a server and a key, as `play.example.org KEY`, with which an AI may talk there in the world for
+everyone. No other server gets it.";
 
 /// The tree spirit of lohko-players, in models/someone.koto of lohko-games.
 const SPIRIT: &str = "13000000";
@@ -74,9 +76,18 @@ fn play(join: &Join) -> Result<(), String> {
     Ok(())
 }
 
+/// The host and the key in a file.
+fn key_in(path: &str) -> Result<(String, String), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    match text.split_whitespace().collect::<Vec<_>>()[..] {
+        [host, key] => Ok((host.to_owned(), key.to_owned())),
+        _ => Err(format!("{path} should have a host and a key")),
+    }
+}
+
 fn run() -> Result<(), String> {
     let (mut folder, mut save, mut shelf, mut studio) = (None, None, None, None);
-    let (mut link, mut name, mut card, mut chat) = (None, None, None, None);
+    let (mut link, mut name, mut card, mut chat, mut key) = (None, None, None, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -91,6 +102,7 @@ fn run() -> Result<(), String> {
             "--name" => name = Some(args.next().ok_or("--name needs a name")?),
             "--card" => card = Some(args.next().ok_or("--card needs a text")?),
             "--chat" => chat = Some(args.next().ok_or("--chat needs an address")?),
+            "--chat-key" => key = Some(key_in(&args.next().ok_or("--chat-key needs a file")?)?),
             "--help" | "-h" => {
                 println!("{HELP}");
                 return Ok(());
@@ -110,10 +122,13 @@ fn run() -> Result<(), String> {
             name: name.unwrap_or_else(|| "Kodama".into()),
             card: card.unwrap_or_else(|| SPIRIT.into()),
             chat,
+            key,
         });
     }
-    if name.is_some() || card.is_some() || chat.is_some() {
-        return Err(format!("--name, --card and --chat need --join\n\n{HELP}"));
+    if name.is_some() || card.is_some() || chat.is_some() || key.is_some() {
+        return Err(format!(
+            "--name, --card, --chat and --chat-key need --join\n\n{HELP}"
+        ));
     }
     let mut world = World::open(&folder.ok_or(HELP)?, save, shelf)?;
     if let Some(studio) = studio {
