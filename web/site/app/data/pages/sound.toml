@@ -29,6 +29,65 @@ lowpass = 900                    # hertz
 echo = 0.3
 ```
 
+## Hear what bodies do
+
+Set `sound.contacts` on the root to hear the whole app. A moving crate needs no script to make a sound.
+
+```toml nodes/app.toml
+[sound]
+contacts = true
+occlusion = 0.7
+
+[child.crate]
+node.place = [2, 4, 0]
+body.kind = "moving"
+body.mass = 12
+shape.form = "box"
+shape.size = [1, 1, 1]
+sound.material = "wood"
+
+[child.floor]
+node.place = [0, -1, 0]
+shape.form = "box"
+shape.size = [10, 1, 10]
+sound.material = "stone"
+```
+
+- Leave `sound.contacts` off the root and set it to true on individual bodies to hear just their contacts. A body with `sound.contacts = false` keeps its contacts quiet. This is useful if a script already plays a sound in `on_hit`.
+- A hard hit sounds at the point of contact. The impulse and mass set its loudness and pitch. The engine varies the take and pitch, and limits bursts to eight effects per step. A resting body stays quiet. Sliding makes a scrape and entering a liquid makes a splash.
+- The model material and the block or terrain at the contact select the sound. Set `sound.material` to `wood`, `stone`, `metal`, `earth` or `soft` to choose it yourself. A soft surface cushions an impact. For a particular object, `sound.impact = "sounds/pot.ogg"` supplies its own hit.
+- Set `sound.stride = 0.8` on a moving body with contact sounds for a footstep every 0.8 metres along the ground. It replaces scraping and uses the surface underfoot. Characters moved directly by scripts can play a step from the script.
+- On the root, `sound.occlusion` from 0 to 1 makes a solid wall of blocks dull and quiet the sound behind it. The engine checks the nearest 16 positional sources within 48 metres. It leaves flat sounds alone.
+
+## Listen to the land
+
+With `sky.form = "air"`, nature sounds come on over generated terrain. In a hand-built world, set `sky.nature = 1` on the sky to hear them too. Set it to 0 for weather alone. Both `sky.nature` and the overall `sky.volume` go up to 10.
+
+Wind follows `sky.wind`. Birds give way to insects as the sun sets. The mix follows the biome, trees, height above ground, rain and shelter. Listen for water by the sea or a shaped liquid area. Go under and the outdoor sounds fade. Like rain, these layers follow the first ear or the camera.
+
+## Built-in sounds
+
+Use these names anywhere you use a sound file. They travel with the engine.
+
+| Names | What you hear |
+|---|---|
+| `@wind`, `@birds`, `@insects`, `@water`, `@fire` | Loops for a place or a whole scene |
+| `@wood`, `@metal`, `@stone`, `@earth`, `@scrape` | Short sounds with a second take for each, such as `@wood2` |
+| `@soft`, `@splash` | A muffled thud and a plunge into water |
+
+```toml In a file of nodes/
+[child.campfire]
+node.place = [2, 0, -3]
+sound.file = "@fire"
+sound.repeat = true
+sound.volume = 0.35
+sound.far = 12
+```
+
+```koto In a script
+export on_knock = |me, msg| me.play_sound '@wood'
+```
+
 ## Files
 
 | File | What it is |

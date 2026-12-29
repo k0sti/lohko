@@ -76,7 +76,8 @@ pub(super) fn floats(
     body: &Body,
     liquids: &[Liquid],
     down: DVec3,
-) -> (Vector, Vector, f32) {
+) -> (Vector, Vector, Option<(Id, Vector)>, f32) {
+    let mut surface = None;
     let own = &world.bodies[body.handle];
     let (middle, mass) = (own.center_of_mass(), own.mass());
     let (mut force, mut torque, mut wet) = (Vector::ZERO, Vector::ZERO, 0.0);
@@ -97,6 +98,7 @@ pub(super) fn floats(
             let Some((liquid, part)) = there else {
                 continue;
             };
+            surface.get_or_insert((liquid.area.id, place));
             let heavy = lump.volume * part * liquid.weight;
             let flows = vector(liquid.area.wind.unwrap_or(DVec3::ZERO));
             let speed = own.velocity_at_point(place) - flows;
@@ -110,7 +112,12 @@ pub(super) fn floats(
             wet += lump.volume * part;
         }
     }
-    (force, torque, (wet / body.volume.max(1e-9)).min(1.0))
+    (
+        force,
+        torque,
+        surface,
+        (wet / body.volume.max(1e-9)).min(1.0),
+    )
 }
 
 /// How far out of an area something must be to have left it, in metres.
@@ -185,10 +192,14 @@ impl Sim {
             let areas = self.areas.iter().rev().chain(&sea);
             let liquids: Vec<Liquid> = areas.filter_map(Liquid::of).collect();
             if !liquids.is_empty() {
-                let (f, t, w) = floats(&self.world, body, &liquids, down);
+                let (f, t, surface, w) = floats(&self.world, body, &liquids, down);
+                self.effects
+                    .liquid(world, *id, surface, own.linvel().length(), mass);
                 force += f;
                 torque += t;
                 wet = w;
+            } else {
+                self.effects.liquid(world, *id, None, 0.0, mass);
             }
             if let Some(wind) = here.iter().find_map(|a| a.wind) {
                 // Half of the weight of air, for each square metre that it blows against.

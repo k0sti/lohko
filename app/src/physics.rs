@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod areas;
+mod effects;
 mod ground;
 mod joints;
 mod later;
@@ -155,6 +156,7 @@ struct Sim {
     layers: Vec<String>,
     /// Those that touch, and whether that was told.
     touching: BTreeMap<(Id, Id), bool>,
+    effects: effects::Effects,
     /// Which bodies are in which areas.
     inside: BTreeSet<(Id, Id)>,
     /// Those whose clips moved something in the last step.
@@ -394,6 +396,8 @@ impl Physics {
         sim.motors(world);
         sim.push(world, pushes);
         let mut told = Vec::new();
+        // A guest replays predicted steps many times. Only the host sends the sounds.
+        sim.effects.begin(world, !sim.quiet && self.ahead.is_none());
         sim.areas(world, &mut told);
         sim.near(world);
         sim.drive(world);
@@ -402,6 +406,7 @@ impl Physics {
         sim.driven(world);
         sim.read_joints(world, &mut told);
         sim.hits(world, &mut told);
+        sim.effects.finish(world);
         sim.quiet = false;
         sim.new = false;
         told
@@ -430,6 +435,7 @@ impl Sim {
             held: BTreeMap::new(),
             layers: vec![String::new()],
             touching: BTreeMap::new(),
+            effects: effects::Effects::default(),
             inside: BTreeSet::new(),
             played: BTreeSet::new(),
             shifted: BTreeSet::new(),
@@ -1242,16 +1248,20 @@ impl Sim {
 
     /// Tells those that have begun to touch, once they feel it.
     fn hits(&mut self, world: &World, told: &mut Vec<Message>) {
-        let mut now: BTreeMap<(Id, Id), (f32, Option<Vector>)> = BTreeMap::new();
+        let mut now = BTreeMap::new();
         for pair in self.world.contact_pairs() {
             let of = |c: ColliderHandle| Id(self.world.colliders[c].user_data as u32);
             let (a, b) = (of(pair.collider1), of(pair.collider2));
             let key = (a.min(b), a.max(b));
             let hears = |id: &Id| self.bodies.get(id).is_some_and(|b| b.script);
-            if !pair.has_any_active_contact() || !(hears(&a) || hears(&b)) {
+            if !pair.has_any_active_contact() {
                 continue;
             }
-            let all = now.entry(key).or_default();
+            let source = self.effects.source(&world.tree, key);
+            if source.is_none() && !(hears(&a) || hears(&b)) {
+                continue;
+            }
+            let all = now.entry(key).or_insert((0.0, None, source));
             all.0 += pair.total_impulse_magnitude();
             if all.1.is_none()
                 && let Some((manifold, contact)) = pair.find_deepest_contact()
@@ -1259,25 +1269,56 @@ impl Sim {
                 let own = &self.world.colliders[pair.collider1];
                 let part = manifold.subshape_pos1().copied().unwrap_or(Pose::IDENTITY);
                 let at = (*own.position() * part).transform_point(contact.local_p1);
-                all.1 = Some(at);
+                let normal = manifold.data.normal;
+                all.1 = Some((at, if a == key.0 { normal } else { -normal }));
             }
         }
         self.touching.retain(|key, _| now.contains_key(key));
-        for (key, (impulse, at)) in now {
+        for (key, (impulse, contact, source)) in now {
             let known = self.touching.entry(key).or_insert(self.quiet);
-            if *known {
+            if *known && source.is_none() {
                 continue;
             }
             let mass = |id: &Id| {
                 let body = self.bodies.get(id).filter(|b| b.kind == Kind::Moving);
                 body.map_or(f32::MAX, |b| self.world.bodies[b.handle].mass())
             };
-            let hard = impulse / mass(&key.0).min(mass(&key.1));
-            if hard < HIT {
+            let mass = mass(&key.0).min(mass(&key.1));
+            let hard = impulse / mass;
+            if let (Some(source), Some((at, normal))) = (source, contact)
+                && impulse > 0.0
+                && mass.is_finite()
+                && mass > 0.0
+            {
+                let speed = |id: Id| {
+                    let body = &self.world.bodies[self.bodies[&id].handle];
+                    body.velocity_at_point(at)
+                };
+                let relative = speed(key.0) - speed(key.1);
+                let slip = (relative - normal * relative.dot(normal)).length();
+                self.effects.contact(
+                    world,
+                    effects::Contact {
+                        pair: key,
+                        source,
+                        at,
+                        normal,
+                        slip,
+                        mass,
+                        hard,
+                        first: !*known,
+                    },
+                );
+            }
+            if *known || hard < HIT {
                 continue;
             }
             *known = true;
-            let at = at.unwrap_or_default().to_array().map(f64::from);
+            let at = contact
+                .map(|c| c.0)
+                .unwrap_or_default()
+                .to_array()
+                .map(f64::from);
             for (to, with) in [key, (key.1, key.0)] {
                 if self.bodies.get(&to).is_some_and(|b| b.script) {
                     let ground = world.world_of(to).map(|id| world.frame(id));

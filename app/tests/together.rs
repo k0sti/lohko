@@ -2324,3 +2324,25 @@ export on_bring = |me, msg|
     let (at, far) = wrong(&mut world, "KeyA");
     assert!((at - 293.1).abs() < 0.05 && far < 0.02, "{at} {far}");
 }
+
+#[test]
+fn a_private_collision_is_sent_once_to_the_right_guest() {
+    let mut world = open("plaza", |texts| {
+        let nodes = texts.get_mut("nodes/app.toml").unwrap();
+        *nodes = nodes.replace(
+            "body.bounce = 0.8",
+            "body.bounce = 0\nsound.contacts = true\nnode.for = 1",
+        );
+    });
+    let guests = [world.guest("Ann"), world.guest("Ben")];
+    let mut hearings = [Hearing::default(), Hearing::default()];
+    let mut count = [0; 2];
+    for _ in 0..90 {
+        world.steps(1);
+        for at in guests {
+            let app = world.guests[at].session.app_mut().unwrap();
+            count[at] += hearings[at].listen(app, None).shots.len();
+        }
+    }
+    assert_eq!(count, [1, 0]);
+}

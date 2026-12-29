@@ -1,6 +1,11 @@
 [script]
 file = "scripts/app.koto"
 
+# The ball has its own scripted bounce. Other bodies use the contact sounds.
+[sound]
+contacts = true
+occlusion = 0.7
+
 [cells]
 size = 0.5
 rules = []
@@ -71,6 +76,12 @@ node.place = [3, 0.5, 3]
 shape.form = "box"
 shape.size = [3, 0.9, 3]
 area.liquid = 1000
+sound.file = "@water"
+sound.repeat = true
+sound.volume = 0.22
+sound.near = 3
+sound.far = 18
+sound.group = "world"
 script.file = "scripts/pond.koto"
 
 [child.plank]

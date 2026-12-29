@@ -1,6 +1,9 @@
 //! What sounds in an app. Its steps know which sounds play and how far they are, so that an ended
 //! sound is told on every machine in the same step. How it is heard is up to the mixer.
 
+mod bank;
+mod nature;
+
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -56,6 +59,14 @@ pub(crate) struct Sounds {
 }
 
 impl Sounds {
+    fn has(&self, file: &str) -> bool {
+        self.files.contains_key(file) || bank::known(file)
+    }
+
+    fn get(&self, file: &str) -> Option<Arc<Sound>> {
+        self.files.get(file).cloned().or_else(|| bank::get(file))
+    }
+
     pub fn group(&self, name: &str) -> Option<usize> {
         self.groups.iter().position(|(n, _)| n == name)
     }
@@ -63,7 +74,7 @@ impl Sounds {
     /// Why a property of a node can't have this value.
     pub fn check(&self, name: &str, value: &Value) -> Result<(), String> {
         match (name, value.text()) {
-            ("sound.file", Some(file)) if !self.files.contains_key(file) => {
+            ("sound.file" | "sound.impact", Some(file)) if !self.has(file) => {
                 Err(format!("there is no sound `{file}`"))
             }
             ("sound.group" | "voice.group", Some(group)) if self.group(group).is_none() => {
@@ -224,7 +235,7 @@ impl World {
             None => repeat,
         };
         let file = text(&self.tree, id, "sound.file").filter(|_| playing);
-        let Some(file) = file.filter(|f| self.sounds.files.contains_key(f)) else {
+        let Some(file) = file.filter(|f| self.sounds.has(f)) else {
             self.tracks.remove(&id);
             return;
         };
@@ -261,7 +272,7 @@ impl World {
             let group = name.rsplit_once('.').map(|(group, _)| group);
             group.is_some_and(|g| self.sounds.group(g).is_some())
         });
-        let files = &self.sounds.files;
+        let files = &self.sounds;
         let over = |t: &Track| files.get(&t.file).is_none_or(|s| t.far(now) >= s.seconds());
         let ended = self.tracks.extract_if(.., |_, t| !t.repeat && over(t));
         let ended: Vec<(Id, String)> = ended.map(|(id, t)| (id, t.file)).collect();
@@ -331,7 +342,7 @@ impl World {
     }
 
     /// The people that a node, or one above it, is only for.
-    fn whose(&self, id: Id) -> Vec<i64> {
+    pub(crate) fn whose(&self, id: Id) -> Vec<i64> {
         let all = std::iter::successors(Some(id), |id| self.tree.up(*id));
         let own = all.filter_map(|id| match self.tree.get(id, "node.for") {
             Some(Value::Int(person)) => Some(*person),
@@ -351,13 +362,14 @@ impl World {
 pub struct Hearing {
     /// Where the nodes with a sound or an ear were, in which step, and how fast.
     was: HashMap<Id, (u64, DVec3, DVec3)>,
+    nature: nature::Nature,
 }
 
 impl Hearing {
     /// All that is heard now. `eye` hears for an app that has no node with `ear`.
     pub fn listen(&mut self, app: &mut App, eye: Option<&Frame>) -> Scene {
         let here = app.here.clone();
-        let weather = app.weather(0.0);
+        let weather = app.sound_weather();
         let world = &mut *app.world_mut();
         let shots = std::mem::take(&mut world.shots);
         let (tree, now) = (&world.tree, world.now);
@@ -398,7 +410,7 @@ impl Hearing {
         let group = |name: Option<String>| name.and_then(|n| world.sounds.group(&n));
         let mut scene = Scene::default();
         for (id, track) in &world.tracks {
-            let Some(sound) = world.sounds.files.get(&track.file) else {
+            let Some(sound) = world.sounds.get(&track.file) else {
                 continue;
             };
             let flat = flag(tree, *id, "sound.flat");
@@ -411,7 +423,7 @@ impl Hearing {
             }
             let wide = tree.get(*id, "sound.cone").and_then(Value::number);
             let voice = Voice {
-                sound: sound.clone(),
+                sound,
                 repeat: track.repeat,
                 from: track.far(now),
                 volume: number(tree, *id, "sound.volume") as f32,
@@ -472,7 +484,7 @@ impl Hearing {
                 scene.voices.push((VOICES | u64::from(id.0), voice));
             }
         }
-        if let (Some(weather), Some((ear, _))) = (weather, ears.first()) {
+        if let (Some((weather, nature, night)), Some((ear, _))) = (weather, ears.first()) {
             let voice = |sound, repeat, from, volume: f32| Voice {
                 sound,
                 repeat,
@@ -487,11 +499,22 @@ impl Hearing {
                 flat: repeat,
                 group: None,
             };
-            if weather.rain > 0.0 {
+            let exposure = if weather.rain > 0.0 || nature > 0.0 {
                 let up = (ear.at, [0.0, 1.0, 0.0], ROOF);
                 let mut fields = world.fields.keys();
                 let inside = fields.any(|id| physics::through(world, *id, up).0.is_some());
-                let volume = RAINS * weather.rain as f32 * if inside { INSIDE } else { 1.0 };
+                if inside { INSIDE } else { 1.0 }
+            } else {
+                1.0
+            };
+            if nature > 0.0 && weather.volume > 0.0 {
+                self.nature
+                    .listen(world, middle, weather, nature * exposure, night, &mut scene);
+            } else {
+                self.nature = nature::Nature::default();
+            }
+            if weather.rain > 0.0 {
+                let volume = RAINS * weather.rain as f32 * exposure;
                 scene
                     .voices
                     .push((RAIN, voice(weather::rain(), true, 0.0, volume)));
@@ -507,12 +530,14 @@ impl Hearing {
                     scene.voices.push((THUNDER | u64::from(strike.seed), voice));
                 }
             }
+        } else {
+            self.nature = nature::Nature::default();
         }
         scene.shots = shots
             .into_iter()
             .filter_map(|shot| {
                 Some(Voice {
-                    sound: world.sounds.files.get(&shot.file)?.clone(),
+                    sound: world.sounds.get(&shot.file)?,
                     repeat: false,
                     from: 0.0,
                     volume: shot.volume as f32,
@@ -546,6 +571,65 @@ impl Hearing {
             group.volume *= world.louder.get(name).map_or(1.0, |v| *v as f32);
             scene.groups.push(group);
         }
+        let amount = tree
+            .root()
+            .and_then(|id| tree.get(id, "sound.occlusion"))
+            .and_then(Value::number);
+        if let Some(amount) = amount.filter(|v| *v > 0.0) {
+            occlude(world, middle, &mut scene, amount as f32);
+        }
         scene
+    }
+}
+
+/// A muffled route into each original bus. Its index stays put while a shot dies away, even if
+/// an intervening door opens. Only the nearest sources within 48 metres need a block ray.
+fn occlude(world: &World, middle: DVec3, scene: &mut Scene, amount: f32) {
+    let count = scene.groups.len();
+    for index in 0..=count {
+        scene.groups.push(Group {
+            within: (index < count).then_some(index),
+            lowpass: 20_000.0 * 0.05_f32.powf(amount),
+            ..Group::default()
+        });
+    }
+    if world.fields.is_empty() || scene.ears.is_empty() {
+        return;
+    }
+    let voices = scene
+        .voices
+        .iter_mut()
+        .map(|(_, v)| v)
+        .chain(&mut scene.shots);
+    let mut nearby = Vec::new();
+    for voice in voices.filter(|v| !v.flat && v.volume > 0.0) {
+        let distance = |ear: &Ear| ear.place.distance_squared(voice.place);
+        let ear = scene
+            .ears
+            .iter()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .unwrap();
+        let far = distance(ear).sqrt();
+        if far > 0.25 && far < voice.far.min(48.0) {
+            nearby.push((far, ear.place, voice));
+        }
+    }
+    nearby.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (far, ear, voice) in nearby.into_iter().take(16) {
+        let along = (voice.place - ear) / far;
+        // A collision on the near side of a wall should be heard clearly.
+        let ray = (
+            (middle + ear.as_dvec3()).to_array(),
+            along.as_dvec3().to_array(),
+            f64::from(far) - 0.12,
+        );
+        if world
+            .fields
+            .keys()
+            .any(|id| physics::through(world, *id, ray).0.is_some())
+        {
+            voice.volume *= 1.0 - 0.76 * amount;
+            voice.group = Some(count + voice.group.unwrap_or(count));
+        }
     }
 }

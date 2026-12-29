@@ -314,6 +314,16 @@ static KNOWN: &[Property] = &[
     property("sound.flat", Holds::Flag, || Some(false.into())),
     // In sounds/groups.toml.
     plain("sound.group", Holds::Text),
+    // On the root for the whole app, or on an individual body.
+    plain("sound.contacts", Holds::Flag),
+    plain("sound.occlusion", Holds::Number(0.0, 1.0)),
+    plain(
+        "sound.material",
+        Holds::One(&["wood", "stone", "metal", "earth", "soft"]),
+    ),
+    plain("sound.impact", Holds::Text),
+    // Metres travelled on the ground per footfall.
+    plain("sound.stride", Holds::Number(0.1, 10.0)),
     // Where the voice of a person comes from, if they are on another machine and speak.
     plain("voice.person", Holds::Whole),
     property("voice.near", Holds::Number(0.01, FAR), || Some(2.into())),
@@ -389,7 +399,9 @@ static KNOWN: &[Property] = &[
     property("sky.thunder", Holds::Number(0.0, 1.0), || Some(0.into())),
     // Northern lights, which one sees from dusk on.
     property("sky.aurora", Holds::Number(0.0, 1.0), || Some(0.into())),
-    // Of rain and thunder.
+    // Defaults to on over generated land.
+    plain("sky.nature", Holds::Number(0.0, 10.0)),
+    // Of the whole sky, including rain and thunder.
     property("sky.volume", Holds::Number(0.0, 10.0), || Some(1.into())),
     // The edges of a box around the node, in metres, drawn as thin lines over all else in the world.
     plain("outline.size", Holds::Three),

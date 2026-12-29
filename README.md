@@ -189,6 +189,13 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   behind, with distance, by speed and through groups with filters. It is the same code natively
   and in a page. `app/src/sounds.rs` knows which nodes sound, and tells in the same step
   everywhere when a sound has ended.
+- Set `sound.contacts = true` on the root or a body to hear collisions, sliding and water entry.
+  `app/src/physics/effects.rs` turns Rapier contacts into positioned sounds. `sound.stride` sets
+  metres per footfall. `sound.occlusion` on the root muffles nearby sounds behind blocks.
+  An air sky over terrain blends wind, birds, insects and water. Set `sky.nature = 1` for the
+  same mix in a hand-built world, or `0` to turn it off. See the [sound guide](web/site/app/data/pages/sound.toml)
+  for materials, the built-in clips and examples. Try **S** in Yard to drop a wooden crate,
+  or change the time and weather in `app/tests/apps/looks` to hear the land change.
 - With `shared = true` in `app.toml`, people on other machines can come in. `app/src/together.rs`
   has both sides: the host runs the app, and a guest gets the files, the whole tree, and then what
   has changed, 20 times a second. A guest sends only what its people press. `node.for` keeps a node
