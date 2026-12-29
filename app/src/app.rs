@@ -272,6 +272,16 @@ impl App {
 
     /// Runs all scripts once and lets them check the app's files.
     pub(crate) fn load(package: Package) -> Result<Self, Vec<Fault>> {
+        Self::load_of(package, false)
+    }
+
+    /// For a guest: the host runs the same files, so that their models have no faults. Each is made when
+    /// it is needed.
+    pub(crate) fn load_for_guest(package: Package) -> Result<Self, Vec<Fault>> {
+        Self::load_of(package, true)
+    }
+
+    fn load_of(package: Package, guest: bool) -> Result<Self, Vec<Fault>> {
         let package = Rc::new(package);
         let world: Shared = Rc::new(RefCell::new(World::default()));
         world.borrow_mut().set_kinds(Rc::new(package.kinds.clone()));
@@ -323,7 +333,8 @@ impl App {
                 Err(error) => faults.push(app.package.fault(&path, &error)),
             }
         }
-        let models = Models::load(&app.package, &mut faults);
+        let mut models = Models::load(&app.package, &mut faults);
+        models.waiting = guest;
         // From here on, what scripts hold is the same for all actors and in every save.
         for held in [app.vm.prelude(), app.vm.exports()] {
             fix(&held.clone().into());
@@ -333,7 +344,9 @@ impl App {
                 faults.push(Fault::new(app.package.label(path), host::ITERATOR));
             }
         }
-        app.looks(&models, &mut faults);
+        if !guest {
+            app.looks(&models, &mut faults);
+        }
         blocks.models(&app.package, &models, &mut faults);
         let rows = std::mem::take(&mut app.world.borrow_mut().rows);
         let sets = blocks::sets(&app.package, &rows, &blocks, &mut faults);
@@ -570,6 +583,16 @@ impl App {
             && world.acts.is_empty()
             && world.queue.is_empty()
             && world.later.is_empty())
+    }
+
+    /// How many bodies move by themselves now. Each of them is work in every step.
+    pub fn moving(&self) -> usize {
+        self.physics.borrow().moving()
+    }
+
+    /// How many bodies there are. A guest makes those that are far away when someone comes near.
+    pub fn bodies(&self) -> usize {
+        self.physics.borrow().bodies()
     }
 
     /// 1/60 s. Gives all that has changed in the tree.

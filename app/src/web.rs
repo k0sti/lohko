@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use js_sys::Uint8Array;
 use lohko_render::draw::Renderer;
 use lohko_sound::{Listener, Live, Mixer, Sound};
+use lohko_terrain::plants::cells;
 use serde::Deserialize;
 use serde_json::json;
 use wasm_bindgen::prelude::*;
@@ -29,6 +30,30 @@ struct Folder {
 /// The app, and what was heard and has to be written down, by number.
 #[wasm_bindgen]
 pub struct WebApp(Session, BTreeMap<u64, Vec<u8>>);
+
+/// How many forms of trees are worth growing before a land needs them, by number from zero.
+#[wasm_bindgen]
+pub fn trees_ahead() -> usize {
+    cells::AHEAD
+}
+
+/// Grows one of them, in a worker: it takes long.
+#[wasm_bindgen]
+pub fn grow_tree(number: usize) -> Option<Vec<u8>> {
+    cells::grow_ahead(number)
+}
+
+/// Whether this page has it.
+#[wasm_bindgen]
+pub fn has_tree(number: usize) -> bool {
+    cells::is_grown(number)
+}
+
+/// What a worker has grown.
+#[wasm_bindgen]
+pub fn tree_grown(number: usize, packed: Vec<u8>) -> bool {
+    cells::grown_ahead(number, packed)
+}
 
 /// The version of a text, for files that a page reads and writes.
 #[wasm_bindgen]
@@ -140,6 +165,16 @@ impl WebApp {
         if let Some(guest) = self.0.as_guest() {
             guest.connected();
         }
+    }
+
+    /// The files of the host, once after they have come. See `Guest::take_files`.
+    pub fn files_to_keep(&mut self) -> Option<Vec<u8>> {
+        self.0.as_guest()?.take_files()
+    }
+
+    /// Files that were kept, before there is a connection. See `Guest::remember`.
+    pub fn remember(&mut self, files: &[u8]) -> bool {
+        self.0.as_guest().is_some_and(|g| g.remember(files))
     }
 
     /// What the host says. An error is why it doesn't let us in.

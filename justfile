@@ -207,6 +207,11 @@ studio-things LIST FOLDER:
     cargo build --release -p lohko-app
     cd studio && LD_LIBRARY_PATH="/run/opengl-driver/lib:${LD_LIBRARY_PATH:-}" uv run --locked things.py "{{absolute_path(LIST)}}" "{{absolute_path(FOLDER)}}"
 
+# Put an example with cells into a game of ../lohko-games: see studio/README.md
+studio-take EXAMPLE GAME:
+    cargo build --release -p lohko-app
+    cd studio && uv run --locked python games.py "{{absolute_path(EXAMPLE)}}" "{{GAME}}"
+
 # Test the studio, without a graphics card or an account
 test-studio:
     cargo build --release -p lohko-app

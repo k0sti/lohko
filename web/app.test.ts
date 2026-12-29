@@ -74,6 +74,18 @@ try {
     return seen;
   }), [[true, "true"], [false, "true false"], [false, "true false"], [false, "true false"], [true, "true false"], [false, "true false false"], [true, "true false false true"]], "a tab stays as it was put until the app has answered");
   await bare.reload();
+  // An app that goes takes its open panels along, also where the page has one of its own.
+  await bare.goto(`${server.url}tabs.js`);
+  same(await bare.evaluate(async () => {
+    const { tabs } = await import(location.href), seen: unknown[] = [];
+    const all = tabs({ free: () => false, back() {}, moved() {}, turned() {} });
+    const menu = (node: number, shown: boolean) => all.app([{ node, title: "Menu", shown }]);
+    all.add({ id: "you", title: "You", element: document.createElement("p") });
+    menu(1, false); menu(1, true); seen.push(all.shown, all.is_on("app:Menu"));
+    all.app([]); seen.push(all.shown);
+    menu(2, false); seen.push(all.shown, all.is_on("app:Menu"));
+    return seen;
+  }), [true, true, false, false, false], "the next app doesn't begin with the panels of the last one");
   // In the game what is open stays, but no row of tabs without an open one, and not the menu.
   same(await bare.evaluate(async () => {
     localStorage.clear();
@@ -296,8 +308,7 @@ try {
     check(await page.locator("#running").isVisible(), `${name} is drawn after another app`);
   }
 
-  // The garden. Its rules change what is seen.
-  await page.setInputFiles("#folder", join(apps, "garden"));
+  // The garden, which was opened last. Its rules change what is seen.
   await page.getByText("256 grass").waitFor({ timeout: 60000 });
   const green = await wait("Pour sand");
   await page.getByText("8 sand").waitFor({ timeout: 60000 });

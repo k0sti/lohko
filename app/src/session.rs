@@ -657,10 +657,11 @@ impl Session {
     }
 
     /// The first person here says what they are called, and what else the app should know of them:
-    /// up to 256 bytes that only the app understands. It must be done before the first device.
+    /// up to 256 bytes that only the app understands. It is done before the first device, and
+    /// again when they change: the app then hears `changed`.
     pub fn introduce(&mut self, name: &str, card: &str) {
         match &mut self.side {
-            Side::Own(_, seats, _) => seats.introduce(name, card),
+            Side::Own(app, seats, _) => seats.change(app, name, card),
             Side::Guest(guest) => guest.introduce(name, card),
         }
     }

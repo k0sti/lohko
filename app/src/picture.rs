@@ -33,7 +33,7 @@ use crate::{
     cameras::View,
     editing::Gaze,
     host::World,
-    models::{Detail, Made, VOXELS},
+    models::{self, Detail, Made, VOXELS},
     outlines,
     place::Frame,
     screen::Screen,
@@ -105,7 +105,7 @@ impl App {
         mut far: Option<&mut Vec<Far>>,
     ) -> (Vec<Thing>, bool) {
         let world = self.world();
-        let (mut all, mut late) = (Vec::new(), false);
+        let (mut all, mut late, mut made_one) = (Vec::new(), false, false);
         let Some(root) = world.tree.root() else {
             return (all, late);
         };
@@ -125,7 +125,14 @@ impl App {
             }
             let of_one = of_one || world.tree.get(id, "input.person").is_some();
             let at = up * matrix(&self.drawn(&world, id, between));
-            let (model, part) = seen(&world, id, model);
+            // One new model at least in each picture, and then no more than there is time for.
+            let time = |near: &Near| lohko_terrain::now_ms() < near.until;
+            let may = || !made_one || eyes.is_none_or(time);
+            let Some((model, part, new)) = seen(&world, id, model, may) else {
+                late = true;
+                continue;
+            };
+            made_one |= new;
             if let Some((made, power, whose)) = &model {
                 if let Some(part) = part.filter(|_| made.bends()) {
                     limbs.insert((*whose, part), at * out_of_voxels());
@@ -178,15 +185,27 @@ fn bones(skin: &Skin, rest: DMat4, of: impl Fn(usize) -> Option<DMat4>) -> Vec<D
 /// With the node that shows it.
 type Model = Option<(Rc<Made>, f32, Id)>;
 
-/// The model that a node shows, and which part of it.
-fn seen(world: &World, id: Id, above: Model) -> (Model, Option<usize>) {
+/// The model that a node shows, which part of it, and whether it was made now. None if it must wait, as
+/// it isn't made yet and no more `may` be.
+fn seen(
+    world: &World,
+    id: Id,
+    above: Model,
+    may: impl Fn() -> bool,
+) -> Option<(Model, Option<usize>, bool)> {
     if let Some(name) = world.tree.get(id, "model.part").and_then(Value::text) {
         let part = above.as_ref().and_then(|(made, ..)| made.part(name));
-        return (above, part);
+        return Some((above, part, false));
+    }
+    let look = models::Look::of(&world.tree, id);
+    let new = look.as_ref().is_some_and(|l| world.models.waits(l));
+    if new && !may() {
+        return None;
     }
     let power = world.tree.get(id, "model.power").and_then(Value::number);
-    let made = world.made(id);
-    (made.map(|m| (m, power.unwrap_or(1.0) as f32, id)), Some(0))
+    let made = look.and_then(|l| world.models.known(&l));
+    let model = made.map(|m| (m, power.unwrap_or(1.0) as f32, id));
+    Some((model, Some(0), new))
 }
 
 /// Draws an app, seen by a camera that goes around all that is in it.
@@ -465,7 +484,15 @@ impl Picture {
         let to = near.is_some().then_some(&mut far);
         let (mut things, more) = app.things_for(between, seconds, near.as_ref(), to);
         let is_empty = things.is_empty() && far.is_empty();
-        let (middle, reach) = *self.around.get_or_insert_with(|| around(&things));
+        // Only needed without a view, and not known for good while some are still to come.
+        let (middle, reach) = match self.around {
+            Some(known) => known,
+            None if views.is_empty() => around(&things),
+            None => (DVec3::ZERO, 1.0),
+        };
+        if views.is_empty() && !more {
+            self.around = Some((middle, reach));
+        }
         let bent: Vec<Thing> = things.extract_if(.., |t| !t.bones.is_empty()).collect();
         if is_empty {
             self.around = None;

@@ -31,11 +31,13 @@ use crate::{
 mod areas;
 mod ground;
 mod joints;
+mod later;
 
 use areas::Area;
 pub(crate) use ground::over_land;
 use ground::{Ground, LAYERS, of_chunk, part};
 use joints::Joint;
+use later::Later;
 
 const STEP: f32 = 1.0 / 60.0;
 /// Metres per second squared, where no area says otherwise.
@@ -114,6 +116,9 @@ pub(crate) struct Physics {
     /// All that is solid was made for a message that may still fail: what `opened` and the weights
     /// were before.
     before: Option<(bool, BTreeMap<Id, f64>)>,
+    /// While a step is run ahead of the host: whose steps these are. What else stands still sleeps
+    /// until something touches it, or a world full of loose things is too much for a guest.
+    pub ahead: Option<BTreeSet<Id>>,
 }
 
 /// What a ray meets first.
@@ -156,6 +161,12 @@ struct Sim {
     played: BTreeSet<Id>,
     /// Something of these has moved, and its weight with it.
     shifted: BTreeSet<Id>,
+    /// Those that others move, and that stand still. See `Physics::ahead`.
+    rests: BTreeSet<Id>,
+    /// Bodies that a guest makes when someone comes near.
+    later: BTreeMap<Id, Later>,
+    /// Until then none is made before it is needed, in milliseconds.
+    pause: f64,
     quiet: bool,
     /// It has made no step yet.
     new: bool,
@@ -170,6 +181,8 @@ struct Stale {
     /// Only numbers of the body have changed.
     tuned: BTreeSet<Id>,
     speeds: BTreeSet<Id>,
+    /// Cars that go on from what the tree says, as after a step that was taken back.
+    cars: BTreeSet<Id>,
     /// Put somewhere else by a script.
     put: BTreeSet<Id>,
     blocks: Vec<(Id, [Corner; 2])>,
@@ -277,6 +290,18 @@ impl Physics {
         }
     }
 
+    /// How many bodies move by themselves now.
+    pub fn moving(&self) -> usize {
+        let sim = self.sim.iter();
+        sim.flat_map(|sim| sim.world.active_bodies())
+            .filter(|(_, b)| b.is_dynamic() && !b.is_sleeping())
+            .count()
+    }
+
+    pub fn bodies(&self) -> usize {
+        self.sim.as_ref().map_or(0, |sim| sim.bodies.len())
+    }
+
     /// The app goes on from a save.
     pub fn open(&mut self, world: &mut World) {
         self.opened = true;
@@ -309,7 +334,9 @@ impl Physics {
         if self.sim.is_none() {
             self.before = Some((self.opened, world.masses.clone()));
         }
-        self.ready(world).ray(world, ray, without)
+        let sim = self.ready(world);
+        sim.come_along(world, ray);
+        sim.ray(world, ray, without)
     }
 
     /// A message was handled, and what it has changed stays or not.
@@ -362,6 +389,8 @@ impl Physics {
             }
         };
         sim.refresh(world, stale, players);
+        sim.come_near(world, self.ahead.as_ref());
+        sim.rest(world, self.ahead.as_ref());
         sim.motors(world);
         sim.push(world, pushes);
         let mut told = Vec::new();
@@ -404,6 +433,9 @@ impl Sim {
             inside: BTreeSet::new(),
             played: BTreeSet::new(),
             shifted: BTreeSet::new(),
+            rests: BTreeSet::new(),
+            later: BTreeMap::new(),
+            pause: 0.0,
             quiet,
             new: true,
         }
@@ -504,6 +536,7 @@ impl Sim {
             };
             match (component, property) {
                 ("body", "speed" | "spin") => _ = stale.speeds.insert(id),
+                ("car", "state") => _ = stale.cars.insert(id),
                 ("body", "kind" | "mass")
                 | ("car", "name")
                 | ("shape", _)
@@ -515,7 +548,7 @@ impl Sim {
                     while let Some(id) = next.pop() {
                         stale.bodies.extend(self.held.get(&id));
                         stale.bodies.extend(holder(tree, id));
-                        if self.bodies.contains_key(&id) {
+                        if self.bodies.contains_key(&id) || self.later.contains_key(&id) {
                             stale.bodies.insert(id);
                         }
                         next.extend(tree.down(id));
@@ -554,7 +587,7 @@ impl Sim {
             joints.extend(waits.map(|(id, _)| *id));
         }
         for id in &stale.bodies {
-            self.make(world, *id);
+            self.make_or_wait(world, *id);
         }
         for (id, bounds) in &stale.blocks {
             self.dug(world, *id, *bounds);
@@ -581,6 +614,13 @@ impl Sim {
         for id in &stale.speeds {
             if !stale.bodies.contains(id) {
                 self.hurry(world, *id);
+            }
+        }
+        for id in &stale.cars {
+            let body = self.bodies.get(id).filter(|_| !stale.bodies.contains(id));
+            if let (Some(body), true) = (body, self.cars.contains_key(id)) {
+                let car = Car::new(world, *id, &mut self.world, body.handle);
+                self.cars.extend(car.map(|car| (*id, car)));
             }
         }
         for id in joints {
@@ -744,17 +784,55 @@ impl Sim {
         own.recompute_mass_properties_from_colliders(&self.world.colliders);
     }
 
+    /// Lets sleep what stands still, but for these. It has no weight meanwhile: what it stands on
+    /// may not hold it in the first step, and to take that back would wake it again and again.
+    fn rest(&mut self, world: &World, but: Option<&BTreeSet<Id>>) {
+        let before = std::mem::take(&mut self.rests);
+        let Some(but) = but else {
+            return;
+        };
+        let tree = &world.tree;
+        let zero =
+            |id: Id, name: &str| three(tree, id, name).is_none_or(|v| v.iter().all(|v| *v == 0.0));
+        for (id, body) in &self.bodies {
+            let stands = body.kind == Kind::Moving
+                && !but.iter().any(|b| tree.below(*id, *b))
+                && zero(*id, "body.speed")
+                && zero(*id, "body.spin");
+            let own = &self.world.bodies[body.handle];
+            if stands {
+                self.rests.insert(*id);
+                if !own.is_sleeping() || own.gravity_scale() != 0.0 {
+                    let own = &mut self.world.bodies[body.handle];
+                    own.set_gravity_scale(0.0, false);
+                    own.sleep();
+                }
+            } else if before.contains(id) {
+                let weight = number(tree, *id, "body.gravity").unwrap_or(1.0) as f32;
+                self.world.bodies[body.handle].set_gravity_scale(weight, true);
+            }
+        }
+    }
+
     /// What the tyres of cars do in this step.
     fn drive(&mut self, world: &World) {
         if self.cars.is_empty() {
             return;
         }
         if std::mem::take(&mut self.fresh) {
+            // That forgets who was just woken, and they would hang where they were put. So they are
+            // woken for good before it.
+            let moving = self.bodies.values().filter(|b| b.kind == Kind::Moving);
+            let woken = moving.map(|b| b.handle);
+            let woken = woken.filter(|h| !self.world.bodies[*h].is_sleeping());
+            for handle in woken.collect::<Vec<_>>() {
+                self.world.wake_up(handle, false);
+            }
             self.world.detect_collisions(&Seams, &());
         }
         for (id, car) in &mut self.cars {
             let body = &self.bodies[id];
-            if !body.lost {
+            if !body.lost && !self.rests.contains(id) {
                 car.before(world, *id, &mut self.world, body.handle);
             }
         }
@@ -764,7 +842,7 @@ impl Sim {
     fn driven(&mut self, world: &mut World) {
         for (id, car) in &mut self.cars {
             let body = &self.bodies[id];
-            if !body.lost {
+            if !body.lost && !self.rests.contains(id) {
                 car.after(world, *id, &mut self.world, body.handle);
             }
         }
@@ -947,7 +1025,11 @@ impl Sim {
     /// A node is somewhere else, by a script or by a clip. So all below it is.
     fn put(&mut self, world: &World, id: Id, by_script: bool) {
         let mut next = vec![(id, by_script)];
+        let mut later = BTreeSet::new();
         while let Some((id, carried)) = next.pop() {
+            if !self.later.is_empty() {
+                later.extend(holder(&world.tree, id));
+            }
             let mut carries = carried;
             if let Some(body) = self.bodies.get_mut(&id) {
                 let was = (body.kind == Kind::Fixed).then(|| body_box(&self.world, body.handle));
@@ -1011,6 +1093,7 @@ impl Sim {
             }
             next.extend(world.tree.down(id).iter().map(|d| (*d, carries)));
         }
+        later.into_iter().for_each(|id| self.moved_later(world, id));
     }
 
     /// Wakes what touches a box, as what it lies on may be gone.
@@ -1083,7 +1166,16 @@ impl Sim {
             if body.kind != Kind::Moving || body.lost {
                 continue;
             }
-            let awake = !self.world.bodies[body.handle].is_sleeping();
+            let own = &self.world.bodies[body.handle];
+            // To take back what is less would wake it again and again.
+            if self.rests.contains(id) {
+                let (was, now) = (pose(&world.frame(*id)), own.position());
+                let near = (was.translation - now.translation).length() < 0.001;
+                if near && was.rotation.dot(now.rotation).abs() > 0.999_999 {
+                    continue;
+                }
+            }
+            let awake = !own.is_sleeping();
             if awake || body.moved {
                 moved.push((body.depth, *id, awake));
             }

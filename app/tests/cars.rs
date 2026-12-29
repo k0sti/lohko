@@ -77,3 +77,25 @@ fn what_moved_in_a_save_goes_on_without_anyone_pressing_anything() {
     }
     assert!(app.place(car).at[1] < high - 0.5);
 }
+
+/// Making a car asks for what touches it before the step, and that must not keep others asleep.
+#[test]
+fn what_is_put_into_the_air_as_a_car_is_made_falls_at_once() {
+    let mut files = files();
+    let nodes = files.texts.get_mut("nodes/app.toml").unwrap();
+    *nodes += "\n[child.crate]\nnode.place = [9, 0, 0]\nbody.kind = 'moving'\nshape.form = 'box'\nshape.size = [1, 1, 1]\n";
+    let script = files.texts.get_mut("scripts/app.koto").unwrap();
+    *script += "\nexport on_lift = |me, msg|\n  me.find('crate').set 'node.place', (9, 5, 0)\n  me.make 'car', {name: 'car'}\n";
+    let mut app = App::start(Package::load(files, Vec::new()).unwrap(), 1).unwrap();
+    let root = app.tree().root().unwrap();
+    for _ in 0..180 {
+        app.step();
+    }
+    app.post(root, "lift", []);
+    for _ in 0..20 {
+        app.step();
+    }
+    let found = app.tree().find(root, "crate").unwrap();
+    let high = app.place(found).at[1];
+    assert!((4.0..4.8).contains(&high), "it is at {high}");
+}

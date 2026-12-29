@@ -35,11 +35,28 @@ export const onsave = (then) => { saving = then; };
 // what is in it, such as how they want to look.
 let me = { name: "", card: "" };
 try { me = { ...me, ...JSON.parse(localStorage.getItem("lohko:me") ?? "{}") }; } catch {}
-/** From the next app or world on, and on this computer also later. */
+/** At once, also in the middle of a game, and on this computer also later. */
 export function introduce(name, card) {
   me = { name: name.trim().slice(0, 30), card };
+  if (app && about_me) {
+    app.introduce(me.name, me.card);
+    if (line) line.name = me.name;
+    words.called(me.name);
+    talk();
+    wake();
+  }
   try { localStorage.setItem("lohko:me", JSON.stringify(me)); } catch {}
 }
+// The panel of the page around, about who one is: { element, name() }. It is only there in a game.
+let about_me;
+export function profile(panel) {
+  if (about_me) panels.remove("you");
+  about_me = panel;
+  if (panel) panels.add({ id: "you", title: "You", element: panel.element, changed: panel.changed });
+  words.draw();
+}
+/** What the menu of an app can do with the account on this server: `login` and `logout`. */
+export const account = async (what) => server && (await server).obey(app.person_of(keys) ?? 1, what);
 /** Tells the app of the person with the keys something, as `on_machine` with `about` 'server'. */
 export function say(value) {
   app?.tell_server(app.person_of(keys) ?? 1, JSON.stringify(value));
@@ -53,8 +70,8 @@ export function photo({ x, y, part, size }) {
   return new Promise((done) => { photos.push({ x, y, part, size, done }); draw(); });
 }
 const photos = [];
-function takes(canvas) {
-  for (const { x, y, part, size, done } of photos.splice(0)) {
+function takes(canvas, from = photos) {
+  for (const { x, y, part, size, done } of from.splice(0)) {
     const small = Object.assign(document.createElement("canvas"), { width: size, height: size }), wide = canvas.height * part;
     const pen = small.getContext("2d");
     pen.imageSmoothingQuality = "high";
@@ -64,14 +81,25 @@ function takes(canvas) {
 }
 
 /** The engine. After a crash it can't be used again, and a new one is made. */
-let module, WebApp, made = 0;
+let module, WebApp, code, made = 0;
+/** What comes of an address or an answer, so that a worker can have the same engine: see `ahead`. */
+async function compiled(from) {
+  if (from instanceof WebAssembly.Module) return from;
+  const answer = await (from instanceof URL ? fetch(from) : from);
+  if (!(answer instanceof Response)) return WebAssembly.compile(answer);
+  if (!answer.ok) throw new Error(`The engine: ${answer.status}`);
+  // While it comes, if it is said to be what it is.
+  const known = answer.headers.get("Content-Type")?.split(";")[0] === "application/wasm";
+  return known ? WebAssembly.compileStreaming(answer) : WebAssembly.compile(await answer.arrayBuffer());
+}
 async function engine() {
   // A page of its own around this one shows how far it is. So does the page around a frame.
   const own = !inside && !globalThis.bringEngine && waiting("Loading the engine", $("running").parentElement);
   try {
     module = await import(`./pkg/lohko_app.js?${made++}`);
     const url = new URL("./pkg/lohko_app_bg.wasm", import.meta.url);
-    await module.default({ module_or_path: given ? await brought : globalThis.bringEngine?.() ?? (own ? await bringing(own, url) : url) });
+    code = await compiled(await (given ? brought : globalThis.bringEngine?.() ?? (own ? bringing(own, url) : url)));
+    await module.default({ module_or_path: code });
   } finally {
     if (own) own.remove();
   }
@@ -82,6 +110,36 @@ async function engine() {
     picture = undefined; // Without WebGL2 there is the tree still.
   }
 }
+
+let growers;
+/**
+ * Grows the forms of trees that take long in workers, for a page whose game has a land. The land has
+ * those that have come at once, and grows the others itself when it needs them, which it also does
+ * where there can't be workers. Gives how many have come once no more do.
+ */
+export const ahead = () => growers ??= (async () => {
+  let next = 0, came = 0;
+  const all = module.trees_ahead();
+  const grower = () => new Promise((ends) => {
+    const worker = new Worker(new URL("./grower.js", import.meta.url), { type: "module" });
+    const end = () => { worker.terminate(); ends(); };
+    const more = () => {
+      while (next < all && module.has_tree(next)) next++;
+      if (next < all) worker.postMessage({ number: next++ }); else end();
+    };
+    worker.onerror = (event) => { event.preventDefault(); end(); };
+    worker.onmessage = ({ data: { number, packed } }) => {
+      // The engine may have crashed meanwhile. The one after it takes them as well.
+      try { if (packed && module.tree_grown(number, packed)) came++; more(); } catch { end(); }
+    };
+    worker.postMessage({ module: code });
+    more();
+  });
+  // The page itself and the picture need some of the computer, too.
+  const count = navigator.hardwareConcurrency > 4 ? 2 : 1;
+  await Promise.allSettled(Array.from({ length: count }, grower));
+  return came;
+})();
 
 /** Folders with app.toml or share.toml, however deep the chosen one holds them. */
 async function folders(files) {
@@ -145,6 +203,41 @@ export async function start(files, kits, saved) {
   app.introduce(me.name, me.card);
   await opened();
   return !!app;
+}
+
+/** A small app of the page on a canvas of its own, beside the one that runs: such as how one looks. It
+    hears `say` as that one does, and stays until `end`. */
+export async function beside_it(files, canvas) {
+  const all = await folders(files), sounds = new module.WebSounds(), own = [];
+  for (const { folder, sounds: more } of all) for (const [path, file] of more) sounds.add(folder, path, new Uint8Array(await file.arrayBuffer()));
+  let small = new WebApp(JSON.stringify(all.find((a) => !a.kit)), JSON.stringify(all.filter((a) => a.kit)), 1, sounds), glass, last = 0, time = performance.now();
+  const end = () => {
+    if (!small) return;
+    for (const it of [glass, small]) try { it?.free(); } catch {}
+    small = glass = undefined;
+    canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+  };
+  try { glass = new module.WebPicture(canvas); small.sit("keys", "Keyboard"); } catch (error) { end(); throw error; }
+  const paints = (now) => {
+    if (!small) return;
+    requestAnimationFrame(paints);
+    // Half as often as the game beside it, which needs the graphics card more.
+    if (now - last < 30 || !canvas.clientWidth) return;
+    last = now;
+    try {
+      for (time = Math.max(time, now - 200); time < now; time += STEP) small.step();
+      const sharp = Math.min(devicePixelRatio, 2), [width, height] = [canvas.clientWidth, canvas.clientHeight].map((n) => Math.round(n * sharp));
+      if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
+      glass.draw(small, sharp, 0, 0, 3, 1, 0);
+      if (own.length) takes(canvas, own);
+    } catch (error) { console.warn("Beside the game:", error); end(); }
+  };
+  requestAnimationFrame(paints);
+  return {
+    say(value) { small?.tell_server(1, JSON.stringify(value)); },
+    photo: (what) => new Promise((done) => { own.push({ ...what, done }); }),
+    end,
+  };
 }
 
 /** Shows an app that is there now. */
@@ -469,8 +562,33 @@ export function join(link, name) {
   app.introduce(name.trim().slice(0, 30), me.card);
   keys = app.sit("keys", "Keyboard");
   mouse = app.sit("mouse", "Mouse");
-  line = { address, code, name: name.trim().slice(0, 30) };
-  call();
+  const own = line = { address, code, name: name.trim().slice(0, 30) }, session = app;
+  $("line").textContent = "Looking for the host…";
+  kept(address).then((files) => {
+    if (line !== own || app !== session) return;
+    if (files) try { app.remember(files); } catch (error) { if (error instanceof WebAssembly.RuntimeError) return leave(), crashed(error); }
+    call();
+  });
+}
+// The files of a world stay in the browser, so that whoever comes back only waits for what has
+// changed. The host says whether they are the right ones. Not every page may keep something.
+const KEPT = "lohko-worlds", MANY = 4;
+const kept_at = (address) => new URL(`./kept-world?of=${encodeURIComponent(address)}`, location.href).href;
+async function kept(address) {
+  try {
+    const found = await (await caches.open(KEPT)).match(kept_at(address));
+    return found && new Uint8Array(await found.arrayBuffer());
+  } catch { /* It comes from the host then. */ }
+}
+async function keep(address, files) {
+  try {
+    const all = await caches.open(KEPT), at = kept_at(address);
+    // What was kept last is last.
+    await all.delete(at);
+    const old = await all.keys();
+    for (const one of old.slice(0, Math.max(0, old.length - MANY + 1))) await all.delete(one);
+    await all.put(at, new Response(files));
+  } catch { /* There may be no room. */ }
 }
 function call() {
   const own = line, session = app;
@@ -517,6 +635,8 @@ function call() {
     }
     if (!app.ready()) coming();
     if (!was && app.ready()) {
+      const files = app.files_to_keep();
+      if (files) keep(own.address, files);
       $("line").textContent = visit ? "" : "You are in the world of someone else.";
       if (!own.opened) { own.opened = true; if (beside(own)) words.enter(() => beside(own), own.code, own.name); await opened(); }
       else {
@@ -647,6 +767,7 @@ const words = chat({
   // The page around has a picture of one's avatar, and knows whether its game brings one to others.
   face: () => globalThis.lohkoFace?.() ?? "",
   goes: () => globalThis.lohkoGoes,
+  me: () => about_me && { name: about_me.name(), open: () => panels.turn("you", !panels.is_on("you"), true) },
 });
 /** Sends what people here have done. */
 function talk() {

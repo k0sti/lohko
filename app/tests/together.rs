@@ -362,6 +362,54 @@ export on_changed = |me, msg|
 }
 
 #[test]
+fn one_can_be_called_something_else_in_the_middle_of_it() {
+    let mut world = open("plaza", |texts| {
+        texts.get_mut("scripts/app.koto").unwrap().push_str(
+            "
+export on_changed = |me, msg|
+  names = people.here().each(|p| '{p.name} {p.card}').to_tuple()
+  me.set 'said', '{msg.person} {msg.name} {msg.card} of {names}'
+  me.add 'times', 1
+",
+        );
+    });
+    let said = |world: &mut World| {
+        let tree = world.app().tree();
+        let said = tree.get(tree.root().unwrap(), "said");
+        said.and_then(Value::text).unwrap_or_default().to_owned()
+    };
+    let ann = world.guest("Ann");
+    // Nothing is new, so nothing is told.
+    world.guests[ann].session.introduce("Ann", "");
+    world.steps(2);
+    assert_eq!(said(&mut world), "");
+    world.guests[ann].session.introduce("Aada", "blue");
+    world.steps(2);
+    let now = said(&mut world);
+    assert!(now.contains("Aada blue of ('Aada blue')"), "{now}");
+    // It stays with the next connection, and is not told again.
+    world.cut(ann);
+    world.connect(ann);
+    world.steps(4);
+    let tree = world.app().tree();
+    let times = tree.get(tree.root().unwrap(), "times").cloned();
+    assert_eq!(times, Some(Value::Int(1)));
+    drop(tree);
+    // Whoever is at the machine that runs it is told of, too.
+    world.host.sit("keys", "Keyboard");
+    world.steps(2);
+    world.host.introduce("Ben", "red");
+    world.steps(2);
+    let now = said(&mut world);
+    assert!(now.contains("Ben red of"), "{now}");
+    let far = &mut world.guests[ann].session;
+    far.introduce(&"x".repeat(300), "");
+    let bytes = far.as_guest().unwrap().take_out();
+    let (host, app) = world.host.as_host().unwrap();
+    assert!(host.hear(app, world.links, &bytes[0]).is_err());
+}
+
+#[test]
 fn an_app_must_want_to_be_shared() {
     let files = open_files(&folder("yard")).unwrap();
     let package = Package::load(files.0.clone(), files.1.clone()).unwrap();
@@ -746,6 +794,62 @@ fn a_new_look_is_seen_by_guests() {
     post(&mut world, "paint");
     assert_eq!(seen(world.app()), count);
     assert_eq!(seen(world.guests[0].session.app().unwrap()), count);
+}
+
+#[test]
+fn a_guest_makes_models_only_when_they_are_needed() {
+    let mut world = plaza();
+    world.guest("Aino");
+    world.steps(4);
+    // All that the host shows is there as soon as it is asked for, also in what guests run ahead.
+    let host = world.app().things(0.0, 0.0).len();
+    let guest = world.guests[0].session.app().unwrap();
+    assert!(host > 0);
+    assert_eq!(guest.things(0.0, 0.0).len(), host);
+}
+
+#[test]
+fn files_that_were_kept_are_not_sent_again() {
+    let mut world = open_cards();
+    let ann = world.guest("Ann");
+    let first = world.bytes;
+    let guest = world.guests[ann].session.as_guest().unwrap();
+    let files = guest.take_files().unwrap();
+    assert!(guest.take_files().is_none());
+
+    let come = |world: &mut World, files: &[u8]| {
+        let mut guest = Guest::new(CODE, "Ben", "ben-0123456789abcdef");
+        assert!(guest.remember(files));
+        assert!(guest.app().is_none());
+        let session = Session::guest(guest);
+        world.guests.push(Far {
+            link: None,
+            session,
+        });
+        let at = world.guests.len() - 1;
+        world.bytes = 0;
+        world.connect(at);
+        world.steps(4);
+        world.same();
+        world.guests[at].session.as_guest().unwrap().take_files()
+    };
+    assert!(come(&mut world, &files).is_none());
+    assert!(
+        world.bytes + files.len() / 2 < first,
+        "{} {first}",
+        world.bytes
+    );
+
+    // Those of a host that has changed since come anew.
+    let mut other = open("plaza", |texts| {
+        let script = texts.get_mut("scripts/app.koto").unwrap();
+        *script = script.replace("'node.for': msg.person, ", "") + "\n# New\n";
+    });
+    assert!(come(&mut other, &files).is_some_and(|new| new != files));
+
+    let mut guest = Guest::new(CODE, "Cat", "cat-0123456789abcdef");
+    assert!(!guest.remember(&files[..files.len() / 2]));
+    assert!(!guest.remember(&[]));
 }
 
 #[test]
@@ -2007,4 +2111,216 @@ fn a_game_runs_ahead() {
         part(&times, 0.95),
         part(&times, 1.0),
     );
+}
+
+/// Who drives is the car: its body, engine and tyres are run ahead, and taken back with the tree.
+#[test]
+fn a_car_is_driven_at_once() {
+    let sheet = include_str!("apps/road/data/cars/coupe.toml");
+    let mut wrong = false;
+    for (slow, shakes, most) in [(3, 0, 0.02), (6, 0, 0.02), (6, 3, 0.02)] {
+        let mut world = Slow::with("plaza", true, (slow, shakes), &|texts| {
+            let app = texts.get_mut("app.toml").unwrap();
+            *app = app.replacen("api = 1\n", "api = 1\nmodules = [\"cars\"]\n", 1);
+            texts.insert("data/cars/coupe.toml".into(), sheet.into());
+            *texts.get_mut("scripts/walker.koto").unwrap() = "
+export on_step = |me, msg|
+  gas = me.action 'ahead'
+  me.set 'car.throttle', gas.max 0
+  me.set 'car.steer', me.action('right') * 0.3
+  me.set 'car.clutch', if gas <= 0 then 1 else (if me.get('car.in_gear', 1) < 2 then ((4000 - me.get('car.revs', 0)) / 3600).clamp(0, 0.8) else 0)
+  me.set 'car.gear', if me.get('car.speed', 0) > 11 then 2 else 1
+".into();
+            texts.get_mut("nodes/walker.toml").unwrap().push_str(
+                "\n[body]\nkind = \"moving\"\n\n[car]\nname = \"coupe\"\n\n[child.hull]\nnode.place = [0, 0.4, 0]\nshape.form = \"box\"\nshape.size = [1.7, 0.8, 4]\n",
+            );
+            texts.get_mut("scripts/app.koto").unwrap().push_str(
+                "\n\nexport on_wide = |me, msg|\n  me.make 'plate', {'node.place': (0, 20, 0)}\n  me.find('walker1').set 'node.place', (0, 21.2, 0)\n",
+            );
+            texts.insert(
+                "nodes/plate.toml".into(),
+                "[body]\nkind = \"fixed\"\n\n[shape]\nform = \"box\"\nsize = [600, 1, 600]\n"
+                    .into(),
+            );
+        });
+        let name = "walker1";
+        let app = world.host.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, "wide", []);
+        world.steps(120);
+        let begins = world.places(name)[1];
+        let mut trail = Vec::new();
+        for (key, count) in [("KeyW", 240), ("KeyD", 60)] {
+            world.guest.feel(1, key, 1.0);
+            for _ in 0..count {
+                world.steps(1);
+                let [host, guest] = world.places(name);
+                trail.push((host, guest));
+            }
+        }
+        let far =
+            |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+        // The host is there so many steps later.
+        let mut worst: f64 = 0.0;
+        for (n, (_, guest)) in trail
+            .iter()
+            .enumerate()
+            .take(trail.len() - slow - shakes - 4)
+        {
+            let late = trail[n..].iter().skip(slow).take(shakes + 4);
+            let least = late
+                .map(|(host, _)| far(*host, *guest))
+                .fold(f64::MAX, f64::min);
+            worst = worst.max(least);
+        }
+        let went = far(begins, trail.last().unwrap().1);
+        println!("{slow} {shakes}: {worst:.4} m off, it went {went:.1} m");
+        wrong |= went < 20.0 || worst > most;
+        assert!(
+            slow < 6 || shakes == 0 || !wrong,
+            "it drives, and is where the host has it"
+        );
+        assert!(worst < 9.0, "{slow} {shakes}: {worst}");
+        for key in ["KeyW", "KeyD"] {
+            world.guest.feel(1, key, 0.0);
+        }
+        world.steps(200);
+    }
+}
+
+/// What stands still sleeps with a guest too, though it is put back after each step run ahead.
+#[test]
+fn a_guest_does_not_simulate_all_that_stands_about() {
+    let sheet = include_str!("apps/road/data/cars/coupe.toml");
+    let mut world = Slow::with("plaza", true, (4, 2), &|texts| {
+        let app = texts.get_mut("app.toml").unwrap();
+        *app = app.replacen("api = 1\n", "api = 1\nmodules = [\"cars\"]\n", 1);
+        texts.insert("data/cars/coupe.toml".into(), sheet.into());
+        *texts.get_mut("scripts/walker.koto").unwrap() = BODY.into();
+        texts.get_mut("nodes/walker.toml").unwrap().push_str(
+            "\n[body]\nkind = \"moving\"\nmass = 60\nfriction = 0\n\n[shape]\nform = \"capsule\"\nsize = [0.6, 1.8]\n",
+        );
+        texts.get_mut("scripts/app.koto").unwrap().push_str(
+            "\n\nexport on_kit = |me, msg|\n  me.make 'plate', {'node.place': (0, 20, 0)}\n  for i in 0..60\n    me.make 'crate', {'node.place': (30 + i % 10 * 3, 21, i / 10 * 3)}\n  for i in 0..20\n    me.make 'parked', {'node.place': (-5 - i % 5 * 5, 21.1, i / 5 * 8)}\n  me.find('walker1').set 'node.place', (0, 21.2, 0)\n",
+        );
+        for (name, text) in [
+            (
+                "plate",
+                "[body]\nkind = \"fixed\"\n\n[shape]\nform = \"box\"\nsize = [600, 1, 600]\n",
+            ),
+            (
+                "crate",
+                "[body]\nkind = \"moving\"\n\n[shape]\nform = \"box\"\nsize = [1, 1, 1]\n",
+            ),
+            (
+                "parked",
+                "[body]\nkind = \"moving\"\n\n[car]\nname = \"coupe\"\nhandbrake = 1\n\n[child.hull]\nnode.place = [0, 0.4, 0]\nshape.form = \"box\"\nshape.size = [1.7, 0.8, 4]\n",
+            ),
+        ] {
+            texts.insert(format!("nodes/{name}.toml"), text.into());
+        }
+    });
+    let app = world.host.app_mut().unwrap();
+    let root = app.tree().root().unwrap();
+    app.post(root, "kit", []);
+    world.steps(400);
+    world.guest.feel(1, "KeyD", 1.0);
+    world.steps(60);
+    let moving = [&world.host, &world.guest].map(|s| s.app().unwrap().moving());
+    println!("{moving:?} of 81 move");
+    assert!(moving.iter().all(|m| *m <= 3), "{moving:?}");
+}
+
+/// A guest makes what is far away solid when someone comes near it, or a ray does.
+#[test]
+fn a_guest_makes_bodies_when_they_are_needed() {
+    let mut world = Slow::with("plaza", true, (4, 0), &|texts| {
+        let look = "
+  met = space.ray (at[0], at[1] + 1, at[2]), (0, 0, -1), 500, {without: me}
+  me.set 'sees', if met then met.far else -1
+";
+        *texts.get_mut("scripts/walker.koto").unwrap() = format!("{BODY}{look}");
+        texts.get_mut("nodes/walker.toml").unwrap().push_str(
+            "\n[body]\nkind = \"moving\"\nmass = 60\nfriction = 0\n\n[shape]\nform = \"capsule\"\nsize = [0.6, 1.8]\n",
+        );
+        texts.get_mut("scripts/app.koto").unwrap().push_str(
+            "
+
+export on_kit = |me, msg|
+  me.make 'plate', {'node.place': (0, 20, 0)}
+  for i in 0..30
+    me.make 'wall', {name: 'wall{i}', 'node.place': (300, 21, i * 15)}
+  me.make 'door', {name: 'door', 'node.place': (299, 21, -9)}
+  me.make 'wall', {name: 'seen', 'node.place': (0, 21, -400)}
+  me.find('walker1').set 'node.place', (0, 21.5, 0)
+
+export on_go = |me, msg|
+  me.find('walker1').set 'node.place', (296, 21.5, 0)
+
+export on_bring = |me, msg|
+  me.find('wall29').set 'node.place', (292, 21, 0)
+",
+        );
+        for (name, text) in [
+            (
+                "plate",
+                "[body]\nkind = \"fixed\"\n\n[shape]\nform = \"box\"\nsize = [1200, 1, 1200]\n",
+            ),
+            (
+                "wall",
+                "[child.stone]\nshape.form = \"box\"\nshape.size = [1, 3, 14]\n\n[body]\nkind = \"fixed\"\n",
+            ),
+            (
+                "door",
+                "[body]\nkind = \"moving\"\n\n[shape]\nform = \"box\"\nsize = [0.2, 2, 1]\n\n[joint]\nform = \"hinge\"\nwith = \"wall0\"\n",
+            ),
+        ] {
+            texts.insert(format!("nodes/{name}.toml"), text.into());
+        }
+    });
+    let post = |world: &mut Slow, what: &str| {
+        let app = world.host.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, what, []);
+    };
+    let bodies = |world: &Slow| [&world.host, &world.guest].map(|s| s.app().unwrap().bodies());
+    let sees = |s: &Session| {
+        let app = s.app().unwrap();
+        let tree = app.tree();
+        let id = tree.find(tree.root().unwrap(), "walker1").unwrap();
+        tree.get(id, "sees").and_then(Value::number).unwrap()
+    };
+    post(&mut world, "kit");
+    world.steps(120);
+    let [host, guest] = bodies(&world);
+    println!("{host} bodies, {guest} with the guest");
+    assert!(host >= 34 && guest <= 5, "{host} {guest}");
+    for side in [&world.host, &world.guest] {
+        let far = sees(side);
+        assert!((far - 393.0).abs() < 0.1, "a ray meets what is far: {far}");
+    }
+
+    // It walks against a wall there, and then against one that has just come.
+    let wrong = |world: &mut Slow, key: &str| {
+        world.guest.feel(1, key, 1.0);
+        for _ in 0..90 {
+            world.steps(1);
+        }
+        let [_, guest] = world.places("walker1");
+        let far = world.far("walker1");
+        world.guest.feel(1, key, 0.0);
+        world.steps(60);
+        (guest[0], far)
+    };
+    post(&mut world, "go");
+    world.steps(30);
+    let (at, far) = wrong(&mut world, "KeyD");
+    assert!((at - 298.9).abs() < 0.05 && far < 0.02, "{at} {far}");
+    let [_, guest] = bodies(&world);
+    assert!(guest > 7, "the door hangs there, too: {guest}");
+    assert!(world.far("door") < 0.01, "{:?}", world.places("door"));
+    post(&mut world, "bring");
+    world.steps(30);
+    let (at, far) = wrong(&mut world, "KeyA");
+    assert!((at - 293.1).abs() < 0.05 && far < 0.02, "{at} {far}");
 }

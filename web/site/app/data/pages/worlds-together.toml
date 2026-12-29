@@ -36,7 +36,7 @@ A node with `node.near = 60` is sent only to those who are within 60 metres of i
 
 ## Moving at once
 
-With `input.ahead = true` on the node of a person, their own machine runs its script before the host has answered. So they move at once, however far the host is. The host stays right: when it says something else, the picture follows within a few frames. Only what the script does to its own node, and those below it, counts here. What it sends, makes, digs or plays comes from the host. Loose things within 4 metres, such as a ball, are run ahead too.
+With `input.ahead = true` on the node of a person, their own machine runs its script before the host has answered. So they move at once, however far the host is. The host stays right: when it says something else, the picture follows within a few frames. Only what the script does to its own node, and those below it, counts here. What it sends, makes, digs or plays comes from the host. Loose things within 6 metres, such as a ball, are run ahead too, and farther away for who is fast: as far as they come in 0.4 seconds.
 
 ## A server for the internet
 

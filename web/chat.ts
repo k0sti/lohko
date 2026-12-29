@@ -190,6 +190,11 @@ export class Chat {
       if (typeof language === "string" && /^(auto|[a-z]{2})$/.test(language)) person.language = language;
       if (!person.state.voice) this.ended(person);
       this.tell({ person: shown(person) }, person);
+    } else if ("called" in what) {
+      // Another name or avatar, in the middle of it.
+      person.name = line(what.called?.name, NAME) || person.name;
+      person.face = person.quiet ? "" : picture(what.called?.face);
+      this.tell({ person: whole(person) }, person);
     } else if ("to" in what) {
       const other = this.people.get(what.to);
       // Browsers only learn of each other when both have come to the call.
