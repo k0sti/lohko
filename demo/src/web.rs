@@ -6,7 +6,9 @@ use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
     app::{App, Mode, Settings},
-    bench, flow,
+    bench,
+    drawn::Map,
+    flow,
     grow::{
         picture::picture,
         recipe::{self, Recipe},
@@ -14,8 +16,10 @@ use crate::{
         species::SPECIES,
         wall,
     },
-    params,
+    landscape::Terrain,
+    params::{self, Params},
     scene::Scene,
+    terrain::SEA_METRES,
     testbed,
 };
 use lohko_pads::pad::Pad;
@@ -206,6 +210,21 @@ impl Demo {
         self.0.steer(Vec3::new(right, up, forward), seconds)
     }
 
+    /// Let the huge scene follow a map, a file of `lohko-land/2` or `3`. The first time one comes to its
+    /// middle, and then stays where one is.
+    pub fn follow(&mut self, map: &[u8]) -> Result<(), JsValue> {
+        self.0.follow(Map::read(map).ok_or("this is not a map")?);
+        Ok(())
+    }
+
+    /// Where one is in the huge scene, and which way one looks: x, metres above the sea, z,
+    /// yaw and pitch.
+    pub fn place(&self) -> Vec<f64> {
+        let fly = &self.0.fly;
+        let [x, y, z] = fly.position.to_array();
+        vec![x, y - SEA_METRES, z, fly.yaw.into(), fly.pitch.into()]
+    }
+
     /// Put the flying camera at a place, `above` the ground.
     pub fn look(&mut self, x: f64, z: f64, above: f64, yaw: f32, pitch: f32) {
         self.0.look(x, z, above, yaw, pitch);
@@ -340,6 +359,27 @@ impl Demo {
         };
         Ok(Some(measurement.json()))
     }
+}
+
+/// The land that Lohko makes by itself, for a map to lie on: `count` times `count` cells from the
+/// corner at `x` and `z`, over `metres`, a row for each step to larger Z. Each has its height over the
+/// sea in metres, then its temperature at sea level and its moisture as `drawn::Cause` has them, and
+/// how much of it is sand.
+#[wasm_bindgen]
+pub fn ground(x: f64, z: f64, metres: f64, count: u32) -> Vec<f32> {
+    let (land, cell) = (Terrain::new(&Params::default()), metres / f64::from(count));
+    let mut all = Vec::with_capacity(4 * (count * count) as usize);
+    for n in 0..count * count {
+        let [i, j] = [n % count, n / count].map(|v| (f64::from(v) + 0.5) * cell);
+        let climate = land.ground(x + i, z + j, cell).1;
+        all.extend([
+            climate.above,
+            climate.temperature,
+            climate.moisture,
+            climate.dunes,
+        ]);
+    }
+    all
 }
 
 /// What forms can be drawn as, their numbers and presets, as JSON.
