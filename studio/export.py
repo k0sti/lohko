@@ -6,12 +6,10 @@ from pathlib import Path
 
 import numpy as np
 
-import rounds
+import draw, rounds
 from spread import spread
 
 FORMAT = 1
-# Who says what is wanted, and who picks. Never a name.
-PERSON = "the person at the studio"
 LEAVES = ("leaf", "leaves", "foliage", "needles", "hedge")
 
 
@@ -69,21 +67,24 @@ def kind(material):
     return "leaves" if any(word in material["name"] for word in LEAVES) else "solid"
 
 
-def said(words, who=PERSON):
-    return {"text": words, "maker": who}
+def said(words, who):
+    """Who is `person` or `agent`, never a name."""
+    return {"text": words, "maker": who or "not known"}
 
 
-def verdict(value):
-    return {"verdict": value or "none", "maker": PERSON if value else None}
+def verdict(value, who=None):
+    return {"verdict": value or "none", "maker": (who or "not known") if value else None}
 
 
 def group(round):
     return round.get("group") or round["id"]
 
 
-def head(round, what, source, maker, words, judged):
+def head(round, what, source, maker, words, item, judged=True):
+    """`item` is what was judged, and has who asked for it."""
+    picked = verdict(item["verdict"], item.get("judged_by")) if judged else verdict(None)
     return {"format": FORMAT, "what": what, "group": group(round), "round": round["id"], "source": source, "made": round["made"], "engine": round["engine"],
-            "taught": "undecided", "words": words, "picked": verdict(judged), "maker": maker}
+            "taught": "undecided", "words": said(words, item.get("by")), "picked": picked, "maker": maker}
 
 
 def of_painting(round, painted, at):
@@ -93,7 +94,7 @@ def of_painting(round, painted, at):
     shutil.copy(where / "view.png", at / "view.png")
     if painted.get("mask"):
         shutil.copy(where / painted["mask"], at / "mask.png")
-    about = head(round, "painting", "painted over a view of Lohko", painted["maker"], said(painted["words"]), painted["verdict"])
+    about = head(round, "painting", "painted over a view of Lohko", painted["maker"], painted["words"], painted)
     return {**about, "picture": {k: painted.get(k) for k in ("prompt", "from", "seed", "steps")}}
 
 
@@ -102,39 +103,41 @@ def of_alone(round, model, alone, at):
     where = rounds.folder(round["id"])
     shutil.copy(where / alone["file"], at / "picture.png")
     shutil.copy(where / alone["cut"], at / "cutout.png")
-    about = head(round, "alone", "painted from a cut-out of a painting", alone["maker"], said(model["words"]), alone["verdict"])
+    about = head(round, "alone", "painted from a cut-out of a painting", alone["maker"], model["words"], {"by": model.get("by"), **alone})
     return {**about, "thing": model["name"], "metres": {"high": model["stand"]["metres"][1], "wide": model["stand"]["metres"][0], "from": "the painting and the depth of the land there"},
             "picture": {k: alone[k] for k in ("prompt", "seed", "steps", "background")}}
 
 
-def of_model(round, model, number, version, state, at):
-    where = rounds.folder(round["id"])
-    thing = rounds.thing(round, {**model, "versions": [version]})
-    all = runs_of(round["view"], thing)
+def of_cells(all, metre, at):
+    """Writes the cells of a model and a drawing of them, and gives what to say of them."""
     rows = rows_of(all["runs"])
     if not len(rows):
         raise ValueError("it has no cells")
     with gzip.GzipFile(at / "cells.csv.gz", "wb", mtime=0) as file:
         file.write(b"x,y,z,material\n")
         np.savetxt(file, rows, fmt="%d", delimiter=",")
+    draw.draw(rows, [m["colour"] for m in all["materials"]]).save(at / "drawn.png")
+    low, high = rows[:, :3].min(0), rows[:, :3].max(0) + 1
+    return {"size": {"metres": [round_(n * metre) for n in high - low], "finest_true": metre},
+            "drawn": {"file": "drawn.png", "from": "the cells", "around": draw.AROUND, "above": draw.TILT, "perspective": False},
+            "cells": {"file": "cells.csv.gz", "count": len(rows), "metres": metre, "corner": [0.0, 0.0, 0.0], "low": low.tolist(), "high": high.tolist(),
+                      "axes": "x, y up, z; right-handed", "front": "+z", "ground": 0.0, "insides": "filled as the model has them", "enclosed_empty": enclosed(rows)},
+            "materials": [{"number": i, "name": m["name"], "srgb": m["colour"], "kind": kind(m), "clear": round_(m["clear"]), "glows": m["glows"]} for i, m in enumerate(all["materials"])]}
+
+
+def of_model(round, model, number, version, state, at):
+    where = rounds.folder(round["id"])
+    thing = rounds.thing(round, {**model, "versions": [version]})
+    all = runs_of(round["view"], thing)
     (at / "model.koto").write_text(thing["koto"])
     if thing["materials"]:
         (at / "materials.toml").write_text(thing["materials"])
     for name, file in (("painting.png", model["picture"]), ("thing.png", model.get("cut")), ("seen.png", version["seen"])):
         if file and (where / file).exists():
             shutil.copy(where / file, at / name)
-    metre = model["stand"]["scale"] / all["metre"]
-    low, high = rows[:, :3].min(0), rows[:, :3].max(0) + 1
-    holes = enclosed(rows)
-    about = head(round, "model", "Koto model, written from a painting", version["maker"], said(model["words"]), model["verdict"] if state == "last" else None)
-    first = number == 1
-    return {**about, "thing": model["name"], "version": number, "state": state,
-            "asked": None if first else said(version["words"], "the studio" if version["words"] == rounds.MORE else PERSON),
-            "size": {"metres": [round_(n * metre) for n in high - low], "finest_true": metre},
-            "cells": {"file": "cells.csv.gz", "count": len(rows), "metres": metre, "corner": [0.0, 0.0, 0.0], "low": low.tolist(), "high": high.tolist(),
-                      "axes": "x, y up, z; right-handed", "front": "+z", "ground": 0.0, "insides": "filled as the model has them",
-                      "hollow": holes > 0, "enclosed_empty": holes},
-            "materials": [{"number": i, "name": m["name"], "srgb": m["colour"], "kind": kind(m), "clear": round_(m["clear"]), "glows": m["glows"]} for i, m in enumerate(all["materials"])]}
+    about = head(round, "model", "Koto model, written from a painting", version["maker"], model["words"], model, state == "last")
+    asked = None if number == 1 else said(version["words"], "the studio" if version["words"] == rounds.MORE else version.get("by"))
+    return {**about, "thing": model["name"], "version": number, "state": state, "asked": asked, **of_cells(all, model["stand"]["scale"] / all["metre"], at)}
 
 
 round_ = lambda n: round(float(n), 5)
@@ -153,30 +156,37 @@ def examples(round):
             yield f"{round['id']}-{model['name']}-v{number}", lambda at, m=model, n=number, v=version, s=state: of_model(round, m, n, v, s, at)
 
 
+def put(to, name, write):
+    """Writes one example, whole or not at all. What was there under its name is of the same thing."""
+    to.mkdir(parents=True, exist_ok=True)
+    new, old = to / f".{name}.new", to / name
+    shutil.rmtree(new, ignore_errors=True)
+    new.mkdir()
+    try:
+        about = write(new)
+        text = toml(about)
+        tomllib.loads(text)
+        (new / "about.toml").write_text(text)
+    except BaseException:
+        shutil.rmtree(new)
+        raise
+    if old.exists():
+        shutil.rmtree(old)
+    new.rename(old)
+    return about
+
+
 def export(to, ids=None, tell=print):
     """Writes all, and gives how many there are. One that can't be made is told of and left out."""
     to = Path(to)
-    to.mkdir(parents=True, exist_ok=True)
     count = 0
     for id in ids or sorted(r["id"] for r in rounds.everything()):
         for name, write in examples(rounds.load(id)):
-            new = to / f".{name}.new"
-            shutil.rmtree(new, ignore_errors=True)
-            new.mkdir()
             try:
-                about = write(new)
+                about = put(to, name, write)
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
-                shutil.rmtree(new)
                 tell(f"{name} is left out: {error}")
                 continue
-            text = toml(about)
-            tomllib.loads(text)
-            (new / "about.toml").write_text(text)
-            # What is there already under this name is of the same round, as its number tells.
-            old = to / name
-            if old.exists():
-                shutil.rmtree(old)
-            new.rename(old)
             tell(f"{name}  {about['picked']['verdict']}")
             count += 1
     return count

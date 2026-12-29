@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image, ImageDraw
 
-import export, games, painter, rounds, writer
+import draw, export, games, painter, rounds, writer
 
 VIEW = {"seed": 6, "hour": 9.5, "fov": 50, "eye": {"place": [0, 40, 0], "around": 30, "tilt": -20}}
 
@@ -74,7 +74,7 @@ class Studio(unittest.TestCase):
         stand = {"place": [0, 40, -5], "turn": 0, "scale": 2, "metres": [0.5, 0.5], "voxels": [8, 8]}
         version = {"file": "hut-v1", "words": "a \"hut\"", "said": "", "maker": maker, "faults": [], "seconds": 1, "seen": "seen-hut-v1.png"}
         round = {"id": id, "group": "20250101-000000-0000", "made": "2026-01-01T00:00:00+0000", "engine": None, "view": VIEW, "things": [],
-                 "pictures": [{"file": "painted-1.png", "words": "a hut", "prompt": "a hut.", "from": ["view.png"], "mask": None, "seed": 1, "steps": 4, "maker": maker, "seconds": 1, "verdict": "rejected"}],
+                 "pictures": [{"file": "painted-1.png", "words": "a hut", "prompt": "a hut.", "from": ["view.png"], "mask": None, "seed": 1, "steps": 4, "maker": maker, "seconds": 1, "verdict": "rejected", "judged_by": "agent"}],
                  "models": [{"name": "hut", "words": "a \"hut\"", "picture": "painted-1.png", "box": [0, 0, 1, 1], "cut": "thing-hut.png", "stand": stand, "versions": [version], "verdict": verdict}]}
         (at / id / "round.json").write_text(json.dumps(round))
         return round
@@ -91,10 +91,10 @@ class Studio(unittest.TestCase):
             with gzip.open(out / f"{round['id']}-hut-v1/cells.csv.gz", "rt") as file:
                 rows = list(csv.DictReader(file))
         self.assertEqual({painted["group"], about["group"]}, {round["group"]})
-        self.assertEqual(painted["picked"], {"verdict": "rejected", "maker": export.PERSON})
+        self.assertEqual((painted["picked"], painted["words"]["maker"]), ({"verdict": "rejected", "maker": "agent"}, "not known"))
         self.assertEqual((about["words"]["text"], about["maker"]["model"]), ('a "hut"', "someone"))
         cells = about["cells"]
-        self.assertEqual((cells["metres"], cells["count"], cells["hollow"], cells["enclosed_empty"]), (2 / 32, 6 ** 3 - 8 + 4, True, 8))
+        self.assertEqual((cells["metres"], cells["count"], cells["enclosed_empty"]), (2 / 32, 6 ** 3 - 8 + 4, 8))
         self.assertEqual((cells["low"], cells["high"]), ([-3, 0, -3], [3, 7, 3]))
         self.assertEqual({m["name"]: m["kind"] for m in about["materials"]}, {"stone": "solid", "pine-needles": "leaves"})
         top = [r for r in rows if r["y"] == "6"]
@@ -132,6 +132,23 @@ class Studio(unittest.TestCase):
             with patch.object(games, "opens", side_effect=["", "something is odd"]), self.assertRaisesRegex(ValueError, "odd"):
                 games.put(round, round["models"][0], "yard")
             self.assertEqual(state(), before)
+
+    def test_cells_are_drawn_from_the_front_corner(self):
+        rows = np.array([[x, y, z, int(z == 3)] for x in range(4) for y in range(4) for z in range(4)])
+        drawn = np.asarray(draw.draw(rows, ["#0000ff", "#ff0000"]))
+        high, wide = (np.flatnonzero((drawn[..., 3] > 128).any(axis)) for axis in (1, 0))
+        self.assertAlmostEqual(max(np.ptp(high), np.ptp(wide)) / draw.SIZE, draw.FILL, places=2)
+        red = drawn[..., 0] > 100
+        self.assertLess(np.flatnonzero(red.any(0)).mean(), 512, "the front is on the left")
+        self.assertEqual((drawn[512, 512, 3], drawn[0, 0, 3]), (255, 0))
+
+    def test_a_small_thing_is_made_larger(self):
+        small = Image.new("RGBA", (100, 100))
+        small.paste((9, 9, 9, 255), (40, 30, 60, 70))
+        self.assertEqual(painter.fit(small).getchannel("A").point(lambda n: 255 * (n > 128)).getbbox(), (30, 10, 70, 90))
+        small.paste((9, 9, 9, 255), (0, 30, 60, 70))
+        with self.assertRaises(RuntimeError):
+            painter.fit(small)
 
     def test_a_plain_background_becomes_clear(self):
         picture = Image.new("RGB", (128, 128), (238, 8, 246))

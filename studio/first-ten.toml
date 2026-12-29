@@ -1,0 +1,64 @@
+# Ten different things to try makers of polygon models with. Five have cells to measure against.
+# The painted ones were first made with a prompt that asked for voxels, and looked like toy bricks. Since then
+# things alone are painted as the real thing: sailing-ship-real is the ship again, with the same words and seed.
+# Nothing in a thing should have the colour of its `back`, as it would be cut out too.
+# `high` is in metres, `back` is the colour behind it, which light things take on a little, and `by` says who wrote the words. Paths are from this file.
+by = "agent"
+
+[things.ice-stand]
+words = "An ice-cream stand with a striped awning"
+app = "../../lohko-games/porukka"
+model = "ice-stand"
+maker = { model = "Claude", where = "Anthropic", licence = "Anthropic's terms; lohko-games states no licence" }
+[things.tree]
+words = "A round leafy tree"
+app = "../../lohko-games/porukka"
+model = "tree"
+maker = { model = "Claude", where = "Anthropic", licence = "Anthropic's terms; lohko-games states no licence" }
+[things.slide]
+words = "A children's slide with a ladder"
+app = "../../lohko-games/porukka"
+model = "slide"
+maker = { model = "Claude", where = "Anthropic", licence = "Anthropic's terms; lohko-games states no licence" }
+[things.street-lamp]
+words = "A street lamp"
+app = "../../lohko-games/porukka"
+model = "street-lamp"
+maker = { model = "Claude", where = "Anthropic", licence = "Anthropic's terms; lohko-games states no licence" }
+[things.trampoline]
+words = "A round trampoline"
+app = "../../lohko-games/porukka"
+model = "trampoline"
+maker = { model = "Claude", where = "Anthropic", licence = "Anthropic's terms; lohko-games states no licence" }
+
+[things.sailing-ship]
+words = "An old wooden sailing ship with two masts and cream sails"
+back = "bright blue"
+seed = 11
+high = 18.0
+[things.sailing-ship-real]
+group = "sailing-ship"
+words = "An old wooden sailing ship with two masts and cream sails"
+back = "magenta"
+seed = 11
+high = 18.0
+[things.dome-house]
+words = "A round white dome house, like an igloo, with round windows and a wooden door"
+back = "bright blue"
+seed = 789349963
+high = 5.0
+[things.lighthouse]
+words = "A lighthouse with red and white bands and a glass lantern room"
+back = "bright blue"
+seed = 11
+high = 20.0
+[things.market-stall]
+words = "A market stall with a striped awning and crates of fruit"
+back = "bright blue"
+seed = 11
+high = 2.6
+[things.steam-engine]
+words = "A small green steam locomotive with a brass dome"
+back = "magenta"
+seed = 11
+high = 3.6
