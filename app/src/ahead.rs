@@ -337,7 +337,12 @@ impl App {
         }
         self.ahead = false;
         let world = &mut *self.world.borrow_mut();
-        self.physics.borrow_mut().step(world, &BTreeSet::new());
+        {
+            let physics = &mut *self.physics.borrow_mut();
+            physics.ahead = Some(nodes.clone());
+            physics.step(world, &BTreeSet::new());
+            physics.ahead = None;
+        }
         world.input = input;
         world.log.truncate(lines);
         let all = world.tree.take_changes().split_off(first);

@@ -114,6 +114,9 @@ pub(crate) struct Physics {
     /// All that is solid was made for a message that may still fail: what `opened` and the weights
     /// were before.
     before: Option<(bool, BTreeMap<Id, f64>)>,
+    /// While a step is run ahead of the host: whose steps these are. What else stands still sleeps
+    /// until something touches it, or a world full of loose things is too much for a guest.
+    pub ahead: Option<BTreeSet<Id>>,
 }
 
 /// What a ray meets first.
@@ -156,6 +159,8 @@ struct Sim {
     played: BTreeSet<Id>,
     /// Something of these has moved, and its weight with it.
     shifted: BTreeSet<Id>,
+    /// Those that others move, and that stand still. See `Physics::ahead`.
+    rests: BTreeSet<Id>,
     quiet: bool,
     /// It has made no step yet.
     new: bool,
@@ -279,6 +284,14 @@ impl Physics {
         }
     }
 
+    /// How many bodies move by themselves now.
+    pub fn moving(&self) -> usize {
+        let sim = self.sim.iter();
+        sim.flat_map(|sim| sim.world.active_bodies())
+            .filter(|(_, b)| b.is_dynamic() && !b.is_sleeping())
+            .count()
+    }
+
     /// The app goes on from a save.
     pub fn open(&mut self, world: &mut World) {
         self.opened = true;
@@ -364,6 +377,7 @@ impl Physics {
             }
         };
         sim.refresh(world, stale, players);
+        sim.rest(world, self.ahead.as_ref());
         sim.motors(world);
         sim.push(world, pushes);
         let mut told = Vec::new();
@@ -406,6 +420,7 @@ impl Sim {
             inside: BTreeSet::new(),
             played: BTreeSet::new(),
             shifted: BTreeSet::new(),
+            rests: BTreeSet::new(),
             quiet,
             new: true,
         }
@@ -754,6 +769,36 @@ impl Sim {
         own.recompute_mass_properties_from_colliders(&self.world.colliders);
     }
 
+    /// Lets sleep what stands still, but for these. It has no weight meanwhile: what it stands on
+    /// may not hold it in the first step, and to take that back would wake it again and again.
+    fn rest(&mut self, world: &World, but: Option<&BTreeSet<Id>>) {
+        let before = std::mem::take(&mut self.rests);
+        let Some(but) = but else {
+            return;
+        };
+        let tree = &world.tree;
+        let zero =
+            |id: Id, name: &str| three(tree, id, name).is_none_or(|v| v.iter().all(|v| *v == 0.0));
+        for (id, body) in &self.bodies {
+            let stands = body.kind == Kind::Moving
+                && !but.iter().any(|b| tree.below(*id, *b))
+                && zero(*id, "body.speed")
+                && zero(*id, "body.spin");
+            let own = &self.world.bodies[body.handle];
+            if stands {
+                self.rests.insert(*id);
+                if !own.is_sleeping() || own.gravity_scale() != 0.0 {
+                    let own = &mut self.world.bodies[body.handle];
+                    own.set_gravity_scale(0.0, false);
+                    own.sleep();
+                }
+            } else if before.contains(id) {
+                let weight = number(tree, *id, "body.gravity").unwrap_or(1.0) as f32;
+                self.world.bodies[body.handle].set_gravity_scale(weight, true);
+            }
+        }
+    }
+
     /// What the tyres of cars do in this step.
     fn drive(&mut self, world: &World) {
         if self.cars.is_empty() {
@@ -772,7 +817,7 @@ impl Sim {
         }
         for (id, car) in &mut self.cars {
             let body = &self.bodies[id];
-            if !body.lost {
+            if !body.lost && !self.rests.contains(id) {
                 car.before(world, *id, &mut self.world, body.handle);
             }
         }
@@ -782,7 +827,7 @@ impl Sim {
     fn driven(&mut self, world: &mut World) {
         for (id, car) in &mut self.cars {
             let body = &self.bodies[id];
-            if !body.lost {
+            if !body.lost && !self.rests.contains(id) {
                 car.after(world, *id, &mut self.world, body.handle);
             }
         }
@@ -1101,7 +1146,16 @@ impl Sim {
             if body.kind != Kind::Moving || body.lost {
                 continue;
             }
-            let awake = !self.world.bodies[body.handle].is_sleeping();
+            let own = &self.world.bodies[body.handle];
+            // To take back what is less would wake it again and again.
+            if self.rests.contains(id) {
+                let (was, now) = (pose(&world.frame(*id)), own.position());
+                let near = (was.translation - now.translation).length() < 0.001;
+                if near && was.rotation.dot(now.rotation).abs() > 0.999_999 {
+                    continue;
+                }
+            }
+            let awake = !own.is_sleeping();
             if awake || body.moved {
                 moved.push((body.depth, *id, awake));
             }

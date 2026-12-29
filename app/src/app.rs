@@ -585,6 +585,11 @@ impl App {
             && world.later.is_empty())
     }
 
+    /// How many bodies move by themselves now. Each of them is work in every step.
+    pub fn moving(&self) -> usize {
+        self.physics.borrow().moving()
+    }
+
     /// 1/60 s. Gives all that has changed in the tree.
     pub fn step(&mut self) -> Vec<Change> {
         let mark = self.tree().mark();

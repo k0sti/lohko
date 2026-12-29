@@ -2139,3 +2139,46 @@ export on_step = |me, msg|
         world.steps(200);
     }
 }
+
+/// What stands still sleeps with a guest too, though it is put back after each step run ahead.
+#[test]
+fn a_guest_does_not_simulate_all_that_stands_about() {
+    let sheet = include_str!("apps/road/data/cars/coupe.toml");
+    let mut world = Slow::with("plaza", true, (4, 2), &|texts| {
+        let app = texts.get_mut("app.toml").unwrap();
+        *app = app.replacen("api = 1\n", "api = 1\nmodules = [\"cars\"]\n", 1);
+        texts.insert("data/cars/coupe.toml".into(), sheet.into());
+        *texts.get_mut("scripts/walker.koto").unwrap() = BODY.into();
+        texts.get_mut("nodes/walker.toml").unwrap().push_str(
+            "\n[body]\nkind = \"moving\"\nmass = 60\nfriction = 0\n\n[shape]\nform = \"capsule\"\nsize = [0.6, 1.8]\n",
+        );
+        texts.get_mut("scripts/app.koto").unwrap().push_str(
+            "\n\nexport on_kit = |me, msg|\n  me.make 'plate', {'node.place': (0, 20, 0)}\n  for i in 0..60\n    me.make 'crate', {'node.place': (30 + i % 10 * 3, 21, i / 10 * 3)}\n  for i in 0..20\n    me.make 'parked', {'node.place': (-5 - i % 5 * 5, 21.1, i / 5 * 8)}\n  me.find('walker1').set 'node.place', (0, 21.2, 0)\n",
+        );
+        for (name, text) in [
+            (
+                "plate",
+                "[body]\nkind = \"fixed\"\n\n[shape]\nform = \"box\"\nsize = [600, 1, 600]\n",
+            ),
+            (
+                "crate",
+                "[body]\nkind = \"moving\"\n\n[shape]\nform = \"box\"\nsize = [1, 1, 1]\n",
+            ),
+            (
+                "parked",
+                "[body]\nkind = \"moving\"\n\n[car]\nname = \"coupe\"\nhandbrake = 1\n\n[child.hull]\nnode.place = [0, 0.4, 0]\nshape.form = \"box\"\nshape.size = [1.7, 0.8, 4]\n",
+            ),
+        ] {
+            texts.insert(format!("nodes/{name}.toml"), text.into());
+        }
+    });
+    let app = world.host.app_mut().unwrap();
+    let root = app.tree().root().unwrap();
+    app.post(root, "kit", []);
+    world.steps(400);
+    world.guest.feel(1, "KeyD", 1.0);
+    world.steps(60);
+    let moving = [&world.host, &world.guest].map(|s| s.app().unwrap().moving());
+    println!("{moving:?} of 81 move");
+    assert!(moving.iter().all(|m| *m <= 3), "{moving:?}");
+}
