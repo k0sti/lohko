@@ -480,8 +480,22 @@ fn a_picture_shows_what_was_built_and_what_was_taken_back() {
     done(&mut world, "build", json!({"name": "Wall", "parts": wall}));
     let with = json!({"build": 1, "from": [0, 5, 16]});
     let (text, _, hidden) = look(&mut world, with).unwrap();
-    assert!(text.contains("Something is in the way, 5 m"), "{text}");
+    assert!(
+        text.contains("Blocks or land are in the way, 5.0 m"),
+        "{text}"
+    );
     assert!(red(&hidden) < 0.01, "{}", red(&hidden));
+
+    // Also from close by, and with the eye in the wall. Not if nothing is there.
+    for (z, is_hidden) in [(12.0, true), (10.5, true), (9.0, false)] {
+        let with = json!({"at": [0, 5, 8], "from": [0, 5, z]});
+        let (text, ..) = look(&mut world, with).unwrap();
+        assert_eq!(text.contains("in the way"), is_hidden, "{z}: {text}");
+    }
+    // What was taken back is not shown as if it stood.
+    done(&mut world, "undo", json!({"build": 2}));
+    let (text, well) = call(&mut world, "look", json!({"build": 2}));
+    assert!(!well && text.contains("doesn't stand"), "{text}");
 
     // Another program takes all of it away.
     let fresh = App::start(open_folder(&folder()).unwrap(), 1).unwrap();

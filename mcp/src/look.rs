@@ -16,8 +16,12 @@ const FOV: f64 = 0.85;
 const HEIGHTS: [f64; 4] = [25.0, 40.0, 55.0, 70.0];
 /// The eye of a person, in metres over the ground.
 const PERSON: f64 = 1.6;
-/// How far what is looked at reaches, if it is only a place.
+/// How far what is looked at reaches, if it is only a place, and how near to it something may be
+/// without hiding it.
 const PLACE: f64 = 5.0;
+const BESIDE: f64 = 1.0;
+/// Nearer to the eye than this, something fills the picture.
+const CLOSE: f64 = 0.3;
 
 /// Sides from which one looks, with where they are.
 pub const SIDES: [(&str, [f64; 2]); 8] = [
@@ -34,10 +38,12 @@ pub const SIDES: [(&str, [f64; 2]); 8] = [
 const FOUR: [usize; 4] = [0, 2, 4, 6];
 const USUAL: usize = 3;
 
-/// What is looked at: its middle and how far it reaches, in metres of the layer.
+/// What is looked at, in metres of the layer: its middle, how far it reaches, and how far from its
+/// middle something still is a part of it.
 struct Aim {
     at: DVec3,
     reach: f64,
+    own: f64,
 }
 
 fn told(at: DVec3) -> String {
@@ -47,9 +53,11 @@ fn told(at: DVec3) -> String {
 
 fn of_box([low, high]: Box3) -> Aim {
     let [low, high] = [low, high].map(|c| DVec3::from(c.map(f64::from)) / VOXELS);
+    let reach = (high - low).length() / 2.0;
     Aim {
         at: (low + high) / 2.0,
-        reach: (high - low).length() / 2.0,
+        reach,
+        own: reach,
     }
 }
 
@@ -73,6 +81,11 @@ impl Place<'_> {
             }
             let build = builds.iter().find(|b| b.number == number);
             let build = build.ok_or_else(|| format!("there is no build {number}"))?;
+            if !build.stands {
+                return Err(format!(
+                    "build {number} doesn't stand now. To see the place, give `at`"
+                ));
+            }
             return Ok(of_box(build.bounds));
         }
         let at = match asked.get("at") {
@@ -88,10 +101,14 @@ impl Place<'_> {
                 None => DVec3::new(0.0, self.ground(0.0, 0.0).unwrap_or(0.0) + 1.0, 0.0),
             },
         };
-        Ok(Aim { at, reach: PLACE })
+        Ok(Aim {
+            at,
+            reach: PLACE,
+            own: BESIDE,
+        })
     }
 
-    /// How far from the eye something hides what it looks at.
+    /// How far from the eye blocks or the land hide what it looks at. Leaves and water don't count.
     fn hidden(&self, eye: DVec3, aim: &Aim) -> Option<f64> {
         let app = &self.world.app;
         let frame = app.place(self.layer.id);
@@ -100,7 +117,7 @@ impl Place<'_> {
         let from = frame.put(eye.to_array());
         let met = app.meet(&app.layers(), from, along, far * frame.scale)?;
         let met = met.far / frame.scale;
-        (met < far - aim.reach).then_some(met)
+        (met < far - aim.own || met < CLOSE).then_some(met)
     }
 
     /// Where an eye on one side is, and if it sees what it looks at.
@@ -221,7 +238,7 @@ pub fn look(world: &mut World, asked: &Asked) -> Result<Told, String> {
         };
         text += &format!(", {:.0} m away.", eye.distance(aim.at));
         if let Some(far) = hides {
-            text += &format!(" Something is in the way, {far:.0} m from the eye.");
+            text += &format!(" Blocks or land are in the way, {far:.1} m from the eye.");
         }
     }
     if dim {

@@ -222,8 +222,9 @@ pub fn list() -> Json {
         tool(
             "look",
             "Look",
-            "Shows a picture of a place, or of a build as a whole. Without `from` it finds a good \
-             place for the eye by itself. After each `build`, look at it, with `four` if its sides \
+            "Shows a picture of a place, or of a build as a whole. Without `from` it finds a \
+             place for the eye by itself, but a tree may still be in front of it: then take \
+             another side. After each `build`, look at it, with `four` if its sides \
              differ, and mend what is crooked, floating or badly proportioned.",
             json!({
                 "at": {
@@ -232,8 +233,8 @@ pub fn list() -> Json {
                 },
                 "build": {"type": "integer", "description": "Look at this build, by its number"},
                 "side": {"type": "string", "enum": look::SIDES.map(|s| s.0), "description": "On which side of it the eye is. south-east if not given"},
-                "up": {"type": "number", "minimum": -80, "maximum": 85, "description": "How high the eye is over it, in degrees. 25 if not given, or more if something is in the way"},
-                "far": {"type": "number", "minimum": 1, "maximum": 2000, "description": "Metres from the eye to it. If not given, so far that all of it is seen"},
+                "up": {"type": "number", "minimum": -80, "maximum": 85, "description": "How high the eye is over it, in degrees. 25 if not given, or more if blocks or land are in the way"},
+                "far": {"type": "number", "minimum": 1, "maximum": 2000, "description": "Metres from the eye to it. If not given, so far that all of it is seen, up to 2000 m"},
                 "from": place("Where the eye is, to look from just there, also from inside a room"),
                 "four": {"type": "boolean", "description": "From north, east, south and west, in one picture"},
                 "large": {"type": "boolean", "description": "1280 x 720 and not 640 x 360, to judge details"},

@@ -34,7 +34,7 @@ world of an app and speaks MCP on its standard input and output. It listens at n
 - Blocks that it hasn't made in the session are only replaced with `over`.
 - The list of its builds ends with the program. The blocks stay in the save.
 - It writes as the world itself, past the rules of a game. So it is for worlds of one's own.
-- Pictures are drawn without a window, by EGL. They need a graphics card with OpenGL 3.3, and Linux or
-  Windows. Elsewhere `look` says so, and the rest works.
+- Pictures are drawn without a window, by EGL. They need a graphics card with OpenGL 3.3. This was tried on
+  Linux only. Where it doesn't work `look` says so, and the rest works.
 - The first picture of a place takes some seconds, as its land is made. After that it is fast.
 - `src/shapes.rs` is a copy from lohko-editor, until both take it from one place.

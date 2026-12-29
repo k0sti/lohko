@@ -14,7 +14,7 @@ mod card {
         api::egl::{
             context::PossiblyCurrentContext, device::Device, display::Display, surface::Surface,
         },
-        config::{ConfigSurfaceTypes, ConfigTemplateBuilder},
+        config::{Api, ConfigSurfaceTypes, ConfigTemplateBuilder},
         context::{ContextApi, ContextAttributesBuilder, Version},
         prelude::*,
         surface::{PbufferSurface, SurfaceAttributesBuilder},
@@ -55,6 +55,7 @@ mod card {
             let template = ConfigTemplateBuilder::new()
                 .with_surface_type(ConfigSurfaceTypes::PBUFFER)
                 .with_depth_size(24)
+                .with_api(Api::OPENGL)
                 .build();
             // SAFETY: the template asks for nothing of a window.
             let config = unsafe { display.find_configs(template)? }
