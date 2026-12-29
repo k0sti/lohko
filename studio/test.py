@@ -190,6 +190,8 @@ class Studio(unittest.TestCase):
         self.assertEqual(out[150, 80, 3], 255)
         self.assertLess(np.ptp(out[150, 80, :3]), 12)
         self.assertEqual(out[80, 100, :3].tolist(), [60, 160, 50])
+        self.assertIn("wood", painter.matter("A wooden cart"))
+        self.assertEqual(painter.matter("A red woodpecker"), "")
         self.assertEqual(painter.backdrop_for("A blue boat"), "magenta")
         self.assertEqual(painter.backdrop_for("A bluebell"), "bright blue")
 

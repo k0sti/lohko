@@ -19,7 +19,7 @@ AWAY = "Remove everything around it: no hills, no grass, no sky. "
 STYLES = {
     "simple": ("Studio render of a simple wooden toy: {words}. ",
                AWAY + "Keep its form, parts, proportions and colours, but make it simpler. ",
-               "It is a clean 3D model with smooth, plain surfaces, thick simple parts, crisp edges and flat matt colours, without texture, ropes, bricks, blocks or small details. Flat, even, neutral white light from all sides, as in a catalogue: no shading, no shadows, no reflections, and no light or tint from the background on it, so that each part has one plain true colour. It is whole and centred"),
+               "It is a clean 3D model with smooth, plain surfaces, thick simple parts, crisp edges and flat matt colours, without texture, ropes, bricks, blocks or small details. Flat, even light from all sides, as in a catalogue: no shading, no shadows, no reflections, and no light or tint from the background on it. It is painted in full, natural colours. {matter}It is whole and centred"),
     "voxels": ("Product photo of a voxel model: {words}. ", AWAY + "Keep the thing itself the same. ",
                "It is made of small cubic voxels with flat colours, whole and centred"),
     "real": ("Photo of {words}, the real thing. ",
@@ -113,12 +113,16 @@ def key(image):
     # Dark and grey parts of a thing only lean to that of the background.
     top, least = pixels.max(axis=2), pixels.min(axis=2)
     full = (top - least) / np.maximum(top, 1)
-    edges = spread(start, (angle < 10) & (bright > 0.25))
+    edges = spread(start, (angle < 10) & (bright > 0.45))
     rows = np.flatnonzero((~edges).any(axis=1))
     ground = np.zeros_like(edges)
     if len(rows):
         ground[int(rows[0] + 0.7 * (rows[-1] - rows[0])):] = True
-    clear = spread(start, edges | (ground & (angle < 18) & (full > 0.8) & (bright > 0.04)))
+    shade = ground & (angle < 18) & (full > 0.8) & (bright > 0.04)
+    # Nothing of the thing is below its shadow: a dark hoop near the foot of a barrel is not one.
+    rest = ~(edges | shade)
+    shade &= np.cumsum(rest[::-1], axis=0)[::-1] < 4
+    clear = spread(start, edges | shade)
     holes = (angle < 8) & (bright > 0.6)
     # Of some size: 3 pixels across, as between ropes.
     whole = np.asarray(Image.fromarray(holes).convert("L").filter(ImageFilter.MinFilter(3))) > 0
@@ -189,6 +193,16 @@ def backdrop(thing):
     return min(BACKS, key=lambda name: like(BACKS[name]))
 
 
+def matter(words):
+    """What the colours of its matter are, or wood without a colour of its own comes out white. Matter that the words
+    don't name would come into the picture."""
+    words = words.lower()
+    return "".join(says for named, says in (
+        (r"wood|wooden|timber|planks?|boards?|logs?", "Bare wood is warm brown. "),
+        (r"stones?|rocks?|boulders?", "Bare stone is grey. "),
+        (r"iron|metal|steel", "Bare metal is dark grey. ")) if re.search(rf"\b({named})\b", words))
+
+
 def backdrop_for(words):
     """Blue is rare in things, and so the usual background, but not for a blue thing."""
     return "magenta" if re.search(r"\b(blue|turquoise|teal|cyan|navy)\b", words.lower()) else "bright blue"
@@ -204,7 +218,7 @@ def alone(words, thing, seed, back=None, style="simple"):
         begun = time.time()
         name = back or (backdrop(thing) if thing else backdrop_for(words))
         first, source_, how = STYLES[style]
-        prompt = ALONE.format(first=first.format(words=words.strip().rstrip(".")), style=how, back=name, source=source_ if thing else "")
+        prompt = ALONE.format(first=first.format(words=words.strip().rstrip(".")), style=how.format(matter=matter(words)), back=name, source=source_ if thing else "")
         source = {}
         if thing:
             small = thing.convert("RGB")

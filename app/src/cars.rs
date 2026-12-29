@@ -242,11 +242,26 @@ impl Car {
             input.throttle *= less(spins) * calm.clamp(0.0, 1.0);
         }
         if input.brake > 0.0 && fast > 1.5 {
-            let front = tire.mu_x * weight * radius / sheet.brakes.max_torque_nm;
+            // Each axle holds as much as the weight on it, and that moves to the front. More than
+            // this locks its wheels, and to let go of them and brake again takes longer than a step,
+            // so it would brake only half of the time.
+            let springs = &sheet.suspension;
+            let bears = |i: usize, spring: f32| {
+                spring
+                    * (self.vehicle.wheels[i].compression + self.vehicle.wheels[i + 1].compression)
+            };
+            let (front, rear) = (
+                bears(0, springs.spring_front_n_per_m).max(0.0),
+                bears(2, springs.spring_rear_n_per_m).max(0.0),
+            );
+            let share = front / (front + rear).max(1.0);
+            let holds = tire.mu_x * weight * radius * 0.9 / sheet.brakes.max_torque_nm;
+            let bias = sheet.brakes.front_bias.clamp(0.01, 0.99);
+            let most = (share / bias).min((1.0 - share) / (1.0 - bias)) * holds;
             let locks = (0..2).map(|i| -along(i) * ahead.signum());
-            // The front ones hold most of it. Slowly, a wheel that locks does no harm.
+            // Slowly, a wheel that locks does no harm.
             let locks = locks.fold(0.0, f32::max) * (fast / 8.0).min(1.0);
-            input.brake = input.brake.min(front) * less(locks);
+            input.brake = input.brake.min(most) * less(locks);
         }
         if fast > 3.0 {
             // A bend as tight as the tyres hold.
