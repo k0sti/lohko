@@ -7,7 +7,7 @@ use glam::{DAffine3, DMat3, DVec3, Mat4, Vec3, vec3};
 use crate::{
     figure::{Figure, Skin, Wish},
     material::{Mat, Materials, noise},
-    mesh::{self, Bulk},
+    mesh::{self, Bulk, Far},
 };
 use lohko_render::mesh::Vertex;
 
@@ -192,6 +192,10 @@ pub struct Piece {
     motions: Vec<(Mat4, Motion)>,
     /// Alpha is 0 where it glows.
     pub vertices: Vec<Vertex>,
+    /// The same in wider and wider cells, if it has many triangles.
+    pub far: Vec<Far>,
+    /// How far from the pivot any of it is.
+    pub reach: f32,
     pub bulk: Bulk,
     /// If it bends: then this is all there is of it, and `vertices` is empty.
     pub skin: Option<Box<Skin>>,
@@ -790,9 +794,12 @@ impl Maker {
                 larger = group.shapes.iter().map(|s| s.larger(times)).collect();
                 &larger
             };
-            let (mut vertices, bulk) = mesh::build(shapes, &self.materials, &mut voxels)?;
+            let (mut vertices, mut far, bulk) = mesh::build(shapes, &self.materials, &mut voxels)?;
             let mut bulk = bulk.smaller(times.into());
-            for v in &mut vertices {
+            far.iter_mut().for_each(|f| f.wide /= times);
+            let mut all: Vec<_> = far.iter_mut().map(|f| &mut f.vertices).collect();
+            all.push(&mut vertices);
+            for v in all.iter_mut().flat_map(|own| own.iter_mut()) {
                 v.position = v.position.map(|p| p / times);
             }
             // Others that always are in the same places hide some of it.
@@ -802,7 +809,7 @@ impl Maker {
                 let solid = |g: &&Group| !std::ptr::eq(*g, group) && still(g) && !self.is_clear(g);
                 let solids = self.groups.iter().filter(solid);
                 let solids: Vec<_> = solids.map(|g| (&g.shapes[..], f32::from(g.fine))).collect();
-                mesh::bury(&mut vertices, &solids);
+                all.iter_mut().for_each(|own| mesh::bury(own, &solids));
             }
             let mut motions = Vec::new();
             let mut at = group;
@@ -818,7 +825,7 @@ impl Maker {
             motions.reverse();
             let pivot = self.parts[group.part].pivot.as_vec3();
             if motions.is_empty() {
-                for v in &mut vertices {
+                for v in all.iter_mut().flat_map(|own| own.iter_mut()) {
                     v.position = (Vec3::from(v.position) - pivot).to_array();
                 }
                 bulk.centre -= self.parts[group.part].pivot;
@@ -828,7 +835,9 @@ impl Maker {
             pieces.push(Piece {
                 part: group.part,
                 motions,
+                reach: reach(&vertices),
                 vertices,
+                far,
                 bulk,
                 skin: None,
             });
@@ -860,7 +869,9 @@ impl Model {
             sides.map(|vertices| Piece {
                 part: piece.part,
                 motions: piece.motions.clone(),
+                reach: reach(&vertices),
                 vertices,
+                far: Vec::new(),
                 // It is of all sides together.
                 bulk: piece.bulk,
                 skin: None,
@@ -869,6 +880,11 @@ impl Model {
         self.pieces = self.pieces.into_iter().flat_map(split).collect();
         self
     }
+}
+
+fn reach(vertices: &[Vertex]) -> f32 {
+    let far = vertices.iter().map(|v| Vec3::from(v.position).length());
+    far.fold(0.0, f32::max)
 }
 
 /// Where large faces meet small ones, their edges round to other pixels far away, and what is
@@ -919,7 +935,9 @@ impl Piece {
         Self {
             part: 0,
             motions: Vec::new(),
+            reach: reach(&vertices),
             vertices,
+            far: Vec::new(),
             bulk,
             skin: None,
         }

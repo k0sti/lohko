@@ -404,6 +404,8 @@ impl Walls {
                 of: id,
                 made: wall.made.clone(),
                 piece: wall.piece,
+                form: 0,
+                shade: 0,
                 pose,
                 power: wall.power,
                 own: false,

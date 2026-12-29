@@ -321,3 +321,75 @@ fn a_thin_thing_stays_though_it_is_round() {
     };
     assert!(thin(1.0) > thin(0.0) * 0.9);
 }
+
+/// How much one sees of some triangles from the front, in squares of voxels.
+fn front(vertices: &[lohko_render::mesh::Vertex]) -> f32 {
+    let sides = vertices.as_chunks::<3>().0.iter();
+    let area = |s: &[lohko_render::mesh::Vertex; 3]| {
+        let [a, b, c] = s.map(|v| Vec3::from(v.position));
+        ((b - a).cross(c - a).z / 2.0).max(0.0)
+    };
+    sides.map(area).sum()
+}
+
+#[test]
+fn what_is_far_away_has_wider_cells_and_fewer_triangles() {
+    let model = made(|m, s| m.ball(vec3(3.0, 40.0, -5.0), 36.0, s));
+    let piece = &model.pieces[0];
+    assert_eq!(piece.far.len(), 3);
+    assert!((piece.reach - 76.0).abs() < 1.5, "{}", piece.reach);
+    let mut before = piece.vertices.len();
+    for (i, far) in piece.far.iter().enumerate() {
+        assert_eq!(far.wide, (2 << i) as f32);
+        assert!(far.vertices.len() * 3 <= before * 2);
+        before = far.vertices.len();
+        // It is in the same place, and as large.
+        let (off, all) = (front(&far.vertices), PI * 36.0 * 36.0);
+        assert!((off / all - 1.0).abs() < 0.15, "{off} of {all}");
+        let inside = |v: &lohko_render::mesh::Vertex| {
+            (Vec3::from(v.position) - vec3(3.0, 40.0, -5.0)).length() < 36.0 + far.wide * 1.5
+        };
+        assert!(far.vertices.iter().all(inside));
+    }
+}
+
+#[test]
+fn what_is_simple_is_the_same_far_away() {
+    let model = made(|m, s| m.cuboid(Vec3::ZERO, vec3(4.0, 4.0, 4.0), s));
+    assert!(model.pieces[0].far.is_empty());
+}
+
+#[test]
+fn thin_things_are_not_gone_far_away() {
+    // Many posts, each of which fills a quarter of the wider cells that it is in.
+    let model = made(|m, s| {
+        (0..400).try_for_each(|i| {
+            let at = vec3((i % 20 * 6) as f32, 0.0, (i / 20 * 6) as f32);
+            m.cuboid(at, vec3(2.0, 9.0 + (i % 3) as f32, 2.0), s)
+        })
+    });
+    let piece = &model.pieces[0];
+    assert!(piece.vertices.len() > 1200);
+    for far in &piece.far {
+        let off = front(&far.vertices) / front(&piece.vertices);
+        assert!((off - 1.0).abs() < 0.3, "{off} in cells of {}", far.wide);
+    }
+}
+
+#[test]
+fn wider_cells_are_of_what_one_sees() {
+    let named = ["core", "skin"].map(|n| (n.to_owned(), Material::default()));
+    let [core, mut skin] = named;
+    skin.1.colour = [200, 20, 20];
+    let materials = Rc::new(Materials::new(BTreeMap::from([core, skin])));
+    let [core, skin] = ["core", "skin"].map(|n| materials.find(n).unwrap());
+    let mut maker = Maker::new(materials);
+    maker.ball(vec3(0.0, 40.0, 0.0), 30.0, skin).unwrap();
+    maker.ball(vec3(0.0, 40.0, 0.0), 28.0, core).unwrap();
+    let model = maker.build().unwrap();
+    let far = &model.pieces[0].far;
+    assert!(!far.is_empty());
+    for v in far[0].vertices.iter() {
+        assert!(v.color[0] > 2 * v.color[1], "{:?}", v.color);
+    }
+}
