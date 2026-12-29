@@ -814,7 +814,7 @@ impl Blocks {
             }
             for (key, name) in [("material", &look.1), ("ends", &look.10)] {
                 let name = name.as_ref();
-                if let Some(name) = name.filter(|m| !package.materials.contains_key(*m)) {
+                if let Some(name) = name.filter(|m| package.material(m).is_none()) {
                     keys.odd(part.keys[key].0, format!("there is no material `{name}`"));
                 }
             }
@@ -911,7 +911,7 @@ impl Blocks {
                 });
             }
             let material = shown.material.as_ref().filter(|_| shown.model.is_none());
-            let material = material.and_then(|m| package.materials.get(m));
+            let material = material.and_then(|m| package.material(m));
             shown.clear = material.is_some_and(|m| m.clear > 0.0);
             shown.waves = shown.clear && material.is_some_and(|m| m.waves);
             if shown.model.is_none() && shown.clip.is_some() {

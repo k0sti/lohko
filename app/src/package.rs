@@ -189,6 +189,12 @@ impl Package {
         }
     }
 
+    /// One of the app's own, or of the palette by its name there or here.
+    pub(crate) fn material(&self, name: &str) -> Option<&Material> {
+        let own = self.materials.get(name);
+        own.or_else(|| palette::all().get(self.named.get(name).map_or(name, String::as_str)))
+    }
+
     /// The materials of the palette, and those of the app. An app's own goes before one with the
     /// same name.
     pub(crate) fn all_materials(&self) -> BTreeMap<String, Material> {

@@ -110,3 +110,22 @@ fn wrong_names_are_told() {
         assert!(got.iter().any(|f| f.contains(expected)), "{more}: {got:?}");
     }
 }
+
+#[test]
+fn blocks_can_be_of_the_palette() {
+    let blocks = "[wall]\nsize = 32\nmaterial = \"stone\"\n[pane]\nsize = 32\nmaterial = \"glass-clear\"\n[bad]\nsize = 32\nmaterial = \"cheese\"\n";
+    let files = [
+        (
+            "app.toml",
+            "api = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\npeople = [1, 4]\n",
+        ),
+        ("data/materials.toml", AFTER),
+        ("data/blocks.toml", blocks),
+        ("nodes/app.toml", "[cells]\nsize = 1.0\n"),
+    ];
+    let texts = files.map(|(path, text)| (path.to_string(), text.to_string()));
+    let package = Package::load(Files::from_texts("a", texts).unwrap(), vec![]).unwrap();
+    let faults = App::start(package, 7).err().unwrap();
+    let texts: Vec<_> = faults.iter().map(|f| f.text.as_str()).collect();
+    assert_eq!(texts, ["bad: there is no material `cheese`"]);
+}
