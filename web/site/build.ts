@@ -119,6 +119,8 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
   for (const file of ["lohko_app.js", "lohko_app_bg.wasm"]) await cp(join(pkg, file), join(out, "pkg", file));
   for (const file of ["page.js", "page.css"]) await cp(join(own, file), join(out, file));
   await cp(app, join(out, "app"), { recursive: true });
+  // A page of its own, with a picture of every material. It is no app.
+  await cp(join(own, "materials"), join(out, "materials"), { recursive: true });
   // Packed as well as can be, once, for the server to hand out as it is. The engine takes 20 seconds.
   const engine = join(out, "pkg/lohko_app_bg.wasm");
   const small = squeeze ? brotli(engine) : undefined;
@@ -193,7 +195,7 @@ ${top(home)}<p>${home.ways.map((w: any) => `<a class="go" href="/${w.to}/">${saf
 `;
   await Bun.write(join(out, "index.html"), shell("home", titles.home, home.lead, front));
   await Bun.write(join(out, "404.html"), shell("", "Lost in the mist · Lohko", "There is no page here.", `<img src="/app/screen/spirits/usva.png" width="200" height="200" alt="">\n<h1>Lost in the mist</h1>\n<p class="lead">There is no page at this address. Usva, the spirit of mist, may have it.</p>\n<a class="go" href="/">To the front page</a>\n`, false));
-  await Bun.write(join(out, "sitemap.txt"), ["", ...pages.map((p) => `${p.id}/`)].map((p) => `${ADDRESS}/${p}\n`).join(""));
+  await Bun.write(join(out, "sitemap.txt"), ["", ...pages.map((p) => `${p.id}/`), "materials/"].map((p) => `${ADDRESS}/${p}\n`).join(""));
   await Bun.write(join(out, "llms.txt"), `# Lohko\n\n${home.lead}\n\n${pages.map((p) => `- [${p.title}](${ADDRESS}/${p.id}/): ${p.lead}`).join("\n")}\n`);
   // For hosts that read this file, such as Cloudflare Pages. The app is in a frame without an
   // origin, so the engine must be allowed to all.
