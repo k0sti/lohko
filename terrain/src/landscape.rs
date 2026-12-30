@@ -1190,12 +1190,13 @@ impl Terrain {
             climate.cover = cover;
             let some = match cover {
                 Cover::Wild => [1.0; 3],
-                Cover::Road | Cover::Line | Cover::Paving => [0.0; 3],
+                Cover::Road | Cover::Line | Cover::Track | Cover::Paving => [0.0; 3],
+                Cover::Verge => [0.0, 0.1, 1.0],
                 Cover::Yard => [0.0, 0.0, 1.0],
                 Cover::Park => [0.3, 0.4, 1.0],
             };
             climate.plants = [0, 1, 2].map(|k| climate.plants[k] * some[k]);
-            if cover != Cover::Wild {
+            if !matches!(cover, Cover::Wild | Cover::Verge) {
                 // It is neither sand nor rock, and parks are watered.
                 (climate.dunes, climate.mesa) = (0.0, 0.0);
             }

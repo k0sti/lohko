@@ -573,7 +573,7 @@ seed and the land, and few live in the cold, in dunes and up in the mountains. *
 (`terrain.cities` in an app) has less or more of them everywhere, and with 0 there are none. What stands there follows
 from it: a few houses with gardens, a village, a town with rows of houses, shops and a square with a
 clock tower, or a city with towers. Each block is built by its own number, which falls from the middle
-to an edge that is not round. Large ones are in squares of 8 km, villages in squares of 2 km, all on ground that is
+to an edge that is not round. Villages have tracks of earth and few lamps, and towns streets with pavements. Large ones are in squares of 8 km, villages in squares of 2 km, all on ground that is
 made level for them. `terrain/src/city.rs` invents each from the seed. Parks
 lie between them. Buildings are cells of the ground like trees, so one can dig into them, stand on
 their roofs and see them from far away. Houses have rooms: one walks in by the open door, and up the

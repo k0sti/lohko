@@ -43,6 +43,9 @@ const WIDE: i32 = 4;
 pub(crate) const STREET: i32 = 20;
 /// Pavements and yards are so much higher than the road, in metres.
 pub const KERB: f64 = 0.15;
+/// From the middle of a track to its side, in metres, and how far it winds.
+const TRACK: f64 = 1.7;
+const WINDS: f64 = 1.6;
 /// Nothing in a city is higher, in finest cells.
 const TALLEST: i32 = 260 * METRE;
 
@@ -96,6 +99,10 @@ pub enum Cover {
     Road,
     /// White paint on a road.
     Line,
+    /// Earth that carts and feet keep bare, in a village.
+    Track,
+    /// What nature gives beside a track, kept low.
+    Verge,
     Paving,
     /// Grass between houses.
     Yard,
@@ -117,6 +124,11 @@ type Rect = [[i32; 2]; 2];
 impl City {
     fn hash(&self, a: i32, b: i32, what: u32) -> u32 {
         hash(a, b, self.seed.wrapping_add(what.wrapping_mul(131)))
+    }
+
+    /// Is it so small that it has tracks instead of streets, and no square?
+    pub fn is_village(&self) -> bool {
+        (1..SQUARE).contains(&self.people)
     }
 
     /// How much of the ground at a place is level, 0 to 1 at the city.
@@ -207,8 +219,7 @@ impl City {
     fn on(&self, plan: &dyn Plan, block: [i32; 2]) -> Option<Use> {
         let built = plan.built(self, block)?;
         // The square is there whatever the plan has in the middle, but not in a village.
-        let has_square = self.people == 0 || self.people >= SQUARE;
-        let kind = if block == [0, 0] && has_square {
+        let kind = if block == [0, 0] && !self.is_village() {
             Kind::Square
         } else {
             built.kind
@@ -260,7 +271,9 @@ impl City {
                         let [from, to] = rect()[a];
                         (at[a] - (from + to) / 2.0).abs() < 1.5
                     });
-                    if path && step < 2.0 {
+                    if path && step < 2.0 && self.is_village() {
+                        Cover::Track
+                    } else if path && step < 2.0 {
                         Cover::Paving
                     } else {
                         Cover::Park
@@ -279,6 +292,14 @@ impl City {
         });
         if !some {
             return Cover::Wild;
+        }
+        if self.is_village() {
+            let tracks = [0, 1].map(|a| on[a] && self.is_track(a, streets[a], at[1 - a], step));
+            return if tracks == [false; 2] {
+                Cover::Verge
+            } else {
+                Cover::Track
+            };
         }
         if step >= 4.0 {
             return Cover::Road;
@@ -303,6 +324,20 @@ impl City {
         Cover::Road
     }
 
+    /// Is a place on the track of a street? `off` is how far it is from the middle of the street,
+    /// and `along` where it is on it.
+    fn is_track(&self, axis: usize, (k, off, _): (i32, f64, f64), along: f64, step: f64) -> bool {
+        let seed = self.hash(k, axis as i32, 3);
+        let winds =
+            |wave: f64, n: u32| crate::landscape::noise(along / wave, 0.5, seed.wrapping_add(n));
+        let off = (off - WINDS * winds(23.0, 0)).abs();
+        if off >= (TRACK + 0.4 * winds(5.0, 1)).max(step / 2.0) {
+            return false;
+        }
+        // Between the wheels some grass is left.
+        step >= 0.6 || off > 0.35 || winds(7.0, 2) < 0.0
+    }
+
     /// Trees beside the streets around a block, in metres from the middle of the city.
     fn trees(&self, plan: &dyn Plan, at: [i32; 2]) -> Vec<[i32; 2]> {
         let Some(kind) = self.kind(plan, at) else {
@@ -314,7 +349,7 @@ impl City {
             for side in 0..2 {
                 let k = at[1 - axis] + side as i32;
                 // Only wide pavements have room for them.
-                if k.rem_euclid(WIDE) != 0 {
+                if k.rem_euclid(WIDE) != 0 || self.is_village() {
                     continue;
                 }
                 let across = rect[1 - axis][side] + if side == 0 { -3 } else { 3 };
@@ -364,7 +399,7 @@ impl City {
             Kind::Rows => site.rows(rect, own.rows),
             Kind::Houses => site.houses(rect, own.share),
         }
-        site.lamps(rect);
+        site.lamps(rect, if self.is_village() { 44 } else { 22 });
         (site.parts, site.spots)
     }
 }
@@ -1092,8 +1127,8 @@ impl Site<'_> {
         self.put_fine([[x0, x0 + 4], [z0, z1]], [0, HIGH], hedge);
     }
 
-    /// Along the pavements.
-    fn lamps(&mut self, rect: Rect) {
+    /// Along the pavements, one every so many metres.
+    fn lamps(&mut self, rect: Rect, every: i32) {
         // One metre from the block, where the narrowest pavement is wide enough.
         for axis in 0..2 {
             for (side, across) in [rect[1 - axis][0] - 1, rect[1 - axis][1] + 1]
@@ -1103,7 +1138,8 @@ impl Site<'_> {
                 for along in (rect[axis][0] + 10..rect[axis][1] - 4).step_by(22) {
                     let mut place = [along; 2];
                     place[1 - axis] = across;
-                    if self.is_free(place.map(|v| [v, v + 1])) {
+                    let is_next = (along - rect[axis][0] - 10) % every == 0;
+                    if is_next && self.is_free(place.map(|v| [v, v + 1])) {
                         self.lamp(place.map(|v| v * METRE));
                     }
                     // Halfway to the next, looking over the street.

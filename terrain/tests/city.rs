@@ -234,13 +234,17 @@ fn some_worlds_have_no_cities() {
 
 /// A land with a town of our own.
 fn town() -> (Land, City) {
+    town_of(0)
+}
+
+fn town_of(people: u8) -> (Land, City) {
     let city = City {
         middle: [2_055_440, 2_300_440],
         level: 3,
         radius: 280,
         slope: 90,
         seed: 1,
-        people: 0,
+        people,
         drawn: None,
     };
     let mut params = Params::default();
@@ -465,5 +469,35 @@ fn things_have_room_where_a_town_has_spots_for_them() {
             let under = [spot.at[0], SEA_METRES + spot.at[1] - 0.1, spot.at[2]];
             assert_eq!(land.holds(cells(under)), Some(MASONRY), "{name}: {spot:?}");
         }
+    }
+}
+
+#[test]
+fn a_village_has_tracks_and_a_town_has_streets() {
+    let covers = |people: u8| {
+        let (land, city) = town_of(people);
+        let of = |[x, z]: [f64; 2]| land.terrain.ground(x, z, 0.25).1.cover;
+        let all: Vec<_> = places(&city, 1).map(of).collect();
+        [
+            Cover::Track,
+            Cover::Verge,
+            Cover::Yard,
+            Cover::Road,
+            Cover::Line,
+            Cover::Paving,
+        ]
+        .map(|c| all.iter().filter(|own| **own == c).count())
+    };
+    let [track, verge, yard, streets @ ..] = covers(30);
+    assert_eq!(streets, [0; 3]);
+    // One can walk along it, and it is narrower than what is beside it.
+    assert!(
+        track > 500 && verge > track && yard > verge,
+        "{track} {verge} {yard}"
+    );
+    for people in [0, 60] {
+        let [track, verge, _, road, _, paving] = covers(people);
+        assert_eq!([track, verge], [0, 0]);
+        assert!(road > 500 && paving > 500, "{people}: {road} {paving}");
     }
 }

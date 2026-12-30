@@ -1012,6 +1012,7 @@ impl Column {
             Cover::Road => return ASPHALT,
             Cover::Line => return MARKING,
             Cover::Paving => return PAVING,
+            Cover::Track => return DIRT,
             // Greener than what is around the city, if that is sand.
             Cover::Yard | Cover::Park if warmth >= 0.17 => return GRASS,
             _ => {}
