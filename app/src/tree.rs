@@ -1,7 +1,10 @@
 //! The tree of all that is in an app. Every change is written down, so that it can be taken back
 //! and others can follow.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    sync::OnceLock,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,12 +14,24 @@ use crate::value::Value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Id(pub(crate) u32);
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Node {
     kind: String,
     up: Option<Id>,
     down: Vec<Id>,
     properties: BTreeMap<String, Value>,
+    /// First child with each name, in sibling order. Built only where scripts search.
+    #[serde(skip)]
+    names: OnceLock<HashMap<String, Id>>,
+}
+
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.up == other.up
+            && self.down == other.down
+            && self.properties == other.properties
+    }
 }
 
 /// Where a node hangs: its parent, and how many are before it there.
@@ -54,9 +69,12 @@ pub enum Change {
     },
 }
 
-/// Properties that few nodes have, and that are looked for in each step.
-const LISTED: [&str; 13] = [
+/// Properties (or the whole camera component) that few nodes have, and that are looked for in each step.
+const LISTED: [&str; 16] = [
     "body.kind",
+    "camera",
+    "node.for",
+    "node.near",
     "input.mouse",
     "input.person",
     "input.split",
@@ -76,7 +94,17 @@ const LISTED: [&str; 13] = [
 struct Listed([BTreeSet<Id>; LISTED.len()]);
 
 impl Listed {
-    fn note(&mut self, id: Id, name: &str, there: bool) {
+    fn note(&mut self, id: Id, name: &str, there: bool, node: &Node) {
+        // Any camera property makes a camera. On removal the others still count.
+        let camera = |n: &str| n == "camera" || n.starts_with("camera.");
+        let name = if camera(name) {
+            if !there && node.properties.keys().any(|n| n != name && camera(n)) {
+                return;
+            }
+            "camera"
+        } else {
+            name
+        };
         if let Some(i) = LISTED.iter().position(|n| *n == name) {
             if there {
                 self.0[i].insert(id);
@@ -98,6 +126,9 @@ pub struct Tree {
     size: usize,
     #[serde(skip)]
     listed: Listed,
+    /// Names anywhere in the tree. A unique name needs only a walk up to its ancestors.
+    #[serde(skip)]
+    named: OnceLock<HashMap<String, BTreeSet<Id>>>,
 }
 
 /// Most nodes below each other.
@@ -129,6 +160,7 @@ impl Tree {
                 up,
                 down: Vec::new(),
                 properties: BTreeMap::new(),
+                names: OnceLock::new(),
             },
         );
         self.changes.push(Change::Made {
@@ -190,12 +222,14 @@ impl Tree {
 
     fn unhang(&mut self, (up, at): Spot) {
         if let Some(up) = self.nodes.get_mut(&up) {
+            up.names.take();
             up.down.remove(at);
         }
     }
 
     fn hang(&mut self, id: Id, (up, at): Spot) {
         if let Some(node) = self.nodes.get_mut(&up) {
+            node.names.take();
             node.down.insert(at, id);
         }
         if let Some(node) = self.nodes.get_mut(&id) {
@@ -250,20 +284,74 @@ impl Tree {
 
     /// The nearest below a node with a name. Of those equally near, the first.
     pub fn find(&self, id: Id, name: &str) -> Option<Id> {
-        let mut next = VecDeque::from([id]);
-        while let Some(at) = next.pop_front() {
-            for &down in self.down(at) {
-                if self.get(down, "node.name").and_then(Value::text) == Some(name) {
-                    return Some(down);
+        let mut next = VecDeque::new();
+        let mut at = id;
+        loop {
+            let node = self.nodes.get(&at)?;
+            if !node.down.is_empty() {
+                let names = node.names.get_or_init(|| {
+                    let mut names = HashMap::new();
+                    for &child in &node.down {
+                        if let Some(name) = self.get(child, "node.name").and_then(Value::text) {
+                            names.entry(name.to_owned()).or_insert(child);
+                        }
+                    }
+                    names
+                });
+                if let Some(found) = names.get(name) {
+                    return Some(*found);
                 }
-                next.push_back(down);
+                if at == id {
+                    // A missing name would otherwise visit every descendant.
+                    let all = self.named.get_or_init(|| {
+                        let mut all = HashMap::<String, BTreeSet<Id>>::new();
+                        for (&id, node) in &self.nodes {
+                            if let Some(name) =
+                                node.properties.get("node.name").and_then(Value::text)
+                            {
+                                all.entry(name.to_owned()).or_default().insert(id);
+                            }
+                        }
+                        all
+                    });
+                    let matching = all.get(name)?;
+                    if matching.len() == 1 {
+                        let only = *matching.first()?;
+                        return (only != id && self.below(only, id)).then_some(only);
+                    }
+                }
+                next.extend(node.down.iter().copied());
+            }
+            at = next.pop_front()?;
+        }
+    }
+
+    fn renamed(&mut self, id: Id, old: Option<&Value>, new: Option<&Value>) {
+        if let Some(all) = self.named.get_mut() {
+            if let Some(name) = old.and_then(Value::text)
+                && let Some(ids) = all.get_mut(name)
+            {
+                ids.remove(&id);
+                if ids.is_empty() {
+                    all.remove(name);
+                }
+            }
+            if let Some(name) = new.and_then(Value::text) {
+                all.entry(name.to_owned()).or_default().insert(id);
             }
         }
-        None
+        if let Some(up) = self.up(id).and_then(|up| self.nodes.get_mut(&up)) {
+            up.names.take();
+        }
     }
 
     pub fn get(&self, id: Id, name: &str) -> Option<&Value> {
-        self.nodes.get(&id)?.properties.get(name)
+        self.values(id)?.get(name)
+    }
+
+    /// Keep a single lookup when reading several properties from one node.
+    pub(crate) fn values(&self, id: Id) -> Option<&BTreeMap<String, Value>> {
+        self.nodes.get(&id).map(|node| &node.properties)
     }
 
     /// All nodes that have one of the properties in `LISTED`, in the order they were made.
@@ -276,7 +364,7 @@ impl Tree {
     }
 
     pub fn properties(&self, id: Id) -> impl Iterator<Item = (&str, &Value)> {
-        let properties = self.nodes.get(&id).map(|n| &n.properties);
+        let properties = self.values(id);
         properties
             .into_iter()
             .flatten()
@@ -288,16 +376,22 @@ impl Tree {
         let Some(node) = self.nodes.get_mut(&id) else {
             return;
         };
-        if node.properties.get(name) == new.as_ref() {
+        let old = node.properties.get(name);
+        if old == new.as_ref() {
             return;
         }
-        self.listed.note(id, name, new.is_some());
+        if old.is_some() != new.is_some() {
+            self.listed.note(id, name, new.is_some(), node);
+        }
         self.size += new.as_ref().map_or(0, Value::size);
         let old = match new.clone() {
             Some(value) => node.properties.insert(name.to_owned(), value),
             None => node.properties.remove(name),
         };
         self.size -= old.as_ref().map_or(0, Value::size);
+        if name == "node.name" {
+            self.renamed(id, old.as_ref(), new.as_ref());
+        }
         self.changes.push(Change::Set {
             id,
             name: name.to_owned(),
@@ -344,6 +438,7 @@ impl Tree {
             up: None,
             down: Vec::new(),
             properties: BTreeMap::new(),
+            names: OnceLock::new(),
         });
     }
 
@@ -353,6 +448,9 @@ impl Tree {
             self.unhang(spot);
         }
         self.listed.0.iter_mut().for_each(|l| _ = l.remove(&id));
+        if self.get(id, "node.name").is_some() {
+            self.named.take();
+        }
         for down in self.nodes.remove(&id).map_or(Vec::new(), |n| n.down) {
             if let Some(node) = self.nodes.get_mut(&down) {
                 node.up = None;
@@ -413,6 +511,7 @@ impl Tree {
                         up: None,
                         down: Vec::new(),
                         properties: BTreeMap::new(),
+                        names: OnceLock::new(),
                     };
                     self.nodes.insert(id, node);
                     self.hang(id, from);
@@ -424,8 +523,13 @@ impl Tree {
                     self.hang(id, from);
                 }
                 Change::Set { id, name, old, new } => {
+                    if name == "node.name" {
+                        self.renamed(id, new.as_ref(), old.as_ref());
+                    }
                     if let Some(node) = self.nodes.get_mut(&id) {
-                        self.listed.note(id, &name, old.is_some());
+                        if old.is_some() != new.is_some() {
+                            self.listed.note(id, &name, old.is_some(), node);
+                        }
                         self.size += old.as_ref().map_or(0, Value::size);
                         self.size -= new.as_ref().map_or(0, Value::size);
                         match old {
@@ -465,7 +569,7 @@ impl Tree {
         self.listed = Listed::default();
         for (id, node) in &self.nodes {
             for name in node.properties.keys() {
-                self.listed.note(*id, name, true);
+                self.listed.note(*id, name, true, node);
             }
         }
 
@@ -498,6 +602,76 @@ mod tests {
         let id = tree.make(Some(up), "thing");
         tree.set(id, "node.name", Some(name.into()));
         id
+    }
+
+    #[test]
+    fn visibility_lists_follow_edits_undo_and_loading() {
+        let mut tree = Tree::default();
+        let root = tree.make(None, "app");
+        let eye = tree.make(Some(root), "eye");
+        tree.set(eye, "camera.far", Some(40.into()));
+        tree.set(eye, "camera.on", Some(false.into()));
+        tree.set(eye, "node.near", Some(10.into()));
+        tree.set(eye, "node.for", Some(1.into()));
+        let lists = ["camera", "node.near", "node.for"];
+        let mark = tree.mark();
+        tree.set(eye, "camera.far", None);
+        assert!(tree.with("camera").contains(&eye));
+        tree.remove(eye);
+        assert!(lists.iter().all(|n| tree.with(n).is_empty()));
+        tree.undo(mark);
+        assert!(lists.iter().all(|n| tree.with(n).contains(&eye)));
+        let mut loaded: Tree =
+            serde_json::from_str(&serde_json::to_string(&tree).unwrap()).unwrap();
+        assert!(loaded.sound());
+        assert!(lists.iter().all(|n| loaded.with(n).contains(&eye)));
+        loaded.cut(eye);
+        assert!(lists.iter().all(|n| loaded.with(n).is_empty()));
+    }
+
+    #[test]
+    fn finding_follows_names_and_sibling_order_even_after_undo() {
+        let mut tree = Tree::default();
+        let root = tree.make(None, "app");
+        let a = named(&mut tree, root, "lamp");
+        assert_eq!(tree.find(root, "lamp"), Some(a));
+        let b = named(&mut tree, root, "lamp");
+        let mark = tree.mark();
+        assert_eq!(tree.find(root, "lamp"), Some(a));
+        tree.move_to(a, root);
+        assert_eq!(tree.find(root, "lamp"), Some(b));
+        tree.set(b, "node.name", Some("desk".into()));
+        assert_eq!(tree.find(root, "lamp"), Some(a));
+        tree.remove(a);
+        assert_eq!(tree.find(root, "lamp"), None);
+        tree.undo(mark);
+        assert_eq!(tree.find(root, "desk"), None);
+        assert_eq!(tree.find(root, "lamp"), Some(a));
+        tree.cut(a);
+        assert_eq!(tree.find(root, "lamp"), Some(b));
+    }
+
+    #[test]
+    fn deep_names_follow_moves_renames_and_removals() {
+        let mut tree = Tree::default();
+        let root = tree.make(None, "app");
+        let a = named(&mut tree, root, "a");
+        let b = named(&mut tree, root, "b");
+        assert_eq!(tree.find(root, "lamp"), None);
+        let lamp = named(&mut tree, a, "lamp");
+        assert_eq!(tree.find(root, "lamp"), Some(lamp));
+        assert_eq!(tree.find(a, "a"), None);
+        let at = tree.mark();
+        tree.move_to(lamp, b);
+        tree.set(lamp, "node.name", Some("desk".into()));
+        assert_eq!(tree.find(root, "lamp"), None);
+        assert_eq!(tree.find(root, "desk"), Some(lamp));
+        tree.remove(lamp);
+        assert_eq!(tree.find(root, "desk"), None);
+        tree.undo(at);
+        assert_eq!(tree.find(root, "lamp"), Some(lamp));
+        tree.cut(lamp);
+        assert_eq!(tree.find(root, "lamp"), None);
     }
 
     #[test]

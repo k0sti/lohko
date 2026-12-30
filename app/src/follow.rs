@@ -1,6 +1,7 @@
 //! Properties that follow others without a script: an action by `[links]`, or a sum by `[bind]`.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     ops::Bound,
     rc::Rc,
@@ -215,25 +216,28 @@ fn holds_node(name: &str) -> bool {
 /// A property of the node, or of the nearest above it that has one. If none has `ship.charge`, it
 /// is `charge` as found from the node that `ship` holds.
 pub(crate) fn found(tree: &Tree, id: Id, name: &str) -> Option<Value> {
-    known(tree, id, name).or_else(|| components::first(name))
+    read(tree, id, name).map(Cow::into_owned)
 }
 
-fn known(tree: &Tree, id: Id, name: &str) -> Option<Value> {
+/// Borrow what is already in the tree. Defaults have to be made here.
+pub(crate) fn read<'a>(tree: &'a Tree, id: Id, name: &str) -> Option<Cow<'a, Value>> {
     let near = |name: &str| {
         let name = if name == "name" { "node.name" } else { name };
         let mut all = std::iter::successors(Some(id), |id| tree.up(*id));
         all.find_map(|id| tree.get(id, name))
     };
     if let Some(value) = near(name) {
-        return Some(value.clone());
+        return Some(Cow::Borrowed(value));
     }
-    name.match_indices('.').find_map(|(at, _)| {
-        let Some(Value::Node(other)) = near(&name[..at]) else {
-            return None;
-        };
-        let left = &name[at + 1..];
-        tree.has(*other).then(|| found(tree, *other, left))?
-    })
+    name.match_indices('.')
+        .find_map(|(at, _)| {
+            let Some(Value::Node(other)) = near(&name[..at]) else {
+                return None;
+            };
+            let left = &name[at + 1..];
+            tree.has(*other).then(|| read(tree, *other, left))?
+        })
+        .or_else(|| components::first(name).map(Cow::Owned))
 }
 
 /// All properties that a name can lead to: `ship.charge`, `ship` and `charge`. Each with whether it
@@ -464,6 +468,22 @@ fn names(sums: &[(String, Rc<Sum>)]) -> BTreeSet<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_are_borrowed_even_through_a_node_property() {
+        let mut tree = Tree::default();
+        let top = tree.make(None, "app");
+        let list = tree.make(Some(top), "list");
+        tree.set(top, "source", Some(Value::Node(top)));
+        tree.set(top, "items", Some(Value::List(vec![1.into()])));
+        assert!(matches!(
+            read(&tree, list, "source.items"),
+            Some(Cow::Borrowed(Value::List(_)))
+        ));
+        assert_eq!(found(&tree, list, "source.node.shown"), Some(true.into()));
+        tree.set(list, "source.items", Some(3.into()));
+        assert_eq!(found(&tree, list, "source.items"), Some(3.into()));
+    }
 
     #[test]
     fn sums_are_worked_out() {

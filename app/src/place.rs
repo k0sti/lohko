@@ -29,7 +29,8 @@ pub(crate) fn turn([x, y, z]: Three) -> [Three; 3] {
 impl Frame {
     /// The node in the frame of its parent.
     pub(crate) fn own(tree: &Tree, id: Id) -> Self {
-        Self::with(|name| tree.get(id, name))
+        let values = tree.values(id);
+        Self::with(|name| values?.get(name))
     }
 
     /// The same from properties that come from anywhere.
