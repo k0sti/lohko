@@ -21,6 +21,7 @@ use crate::{
     landscape::{Clearing, Terrain},
     materials::{BOULDER, LEAVES, WOOD},
     params::{Biome, Param, Trait},
+    real::{Lone, TREES},
     terrain::{CHUNK_CELLS, CHUNK_LEVELS, METRE, SEA, SEA_METRES, cell_size},
 };
 
@@ -648,6 +649,30 @@ impl Forest {
             terrain.clearings.iter().all(away).then(|| Rc::new(tree))
         };
         places.iter().filter_map(plant).collect()
+    }
+
+    /// Trees that have places of their own.
+    pub(crate) fn lone(&mut self, terrain: &Terrain, trees: &[Lone]) -> Vec<Rc<Tree>> {
+        let one = |lone: &Lone| {
+            let [x, z] = lone.at;
+            let mut random = Random(hash((x * 8.0) as i32, (z * 8.0) as i32, 77) | 1);
+            let (species, color) = TREES[usize::from(lone.kind)];
+            let light = random.within(0.92, 1.1);
+            let half = random.within(-1.0, 1.0);
+            let turn = [1.0 - half * half, 2.0 * half].map(|v| v / (1.0 + half * half));
+            let body = self.body(species, random.below(VARIANTS));
+            let (ground, _) = terrain.ground(x, z, 0.5);
+            Rc::new(Tree {
+                species,
+                at: [x, ground, z],
+                width: lone.wide / (2.0 * body.reach),
+                tall: lone.tall / body.height,
+                body,
+                turn,
+                tint: color.map(|c| c * light),
+            })
+        };
+        trees.iter().map(one).collect()
     }
 
     /// Those that reach into a square, made for cells of a LOD. Places are in finest cells.

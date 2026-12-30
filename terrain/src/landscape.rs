@@ -15,6 +15,7 @@ use crate::{
     params::{BANDS, Biome, Param, Params, TRAITS, Trait, band},
     plan::{self, Drawn, Peopled, Plan, Round},
     props::{self, Props},
+    real::Real,
     spots::Spot,
     terrain::SEA_METRES,
 };
@@ -640,13 +641,23 @@ impl Terrain {
         map.towns.iter().filter_map(stand).collect()
     }
 
+    /// The place on Earth that all of the land is, if it is one.
+    pub(crate) fn real(&self) -> Option<&Arc<Real>> {
+        self.map.as_ref()?.real()
+    }
+
+    /// Does the seed put cities and villages there?
+    fn has_towns(&self) -> bool {
+        !self.params.is_deep() && self.real().is_none()
+    }
+
     pub fn map(&self) -> Option<&Map> {
         self.map.as_deref()
     }
 
     /// The city at a place or right beside it, in metres.
     pub fn city(&self, x: f64, z: f64) -> Option<City> {
-        if self.params.is_deep() {
+        if !self.has_towns() {
             return None;
         }
         let there = |c: &City| c.share(x, z) > 0.0;
@@ -660,7 +671,7 @@ impl Terrain {
     fn of_seed(&self, at: [f64; 2]) -> impl Iterator<Item = City> + '_ {
         let square = move |of: i32| at.map(|v| (v / f64::from(of)).floor() as i32);
         // A city is found without looking for villages.
-        let kinds = if self.params.is_deep() { 0 } else { 2 };
+        let kinds = if self.has_towns() { 2 } else { 0 };
         (0..kinds).filter_map(move |kind| match kind {
             0 => self.city_of(square(city::SPACING)),
             _ => self.village_of(square(city::VILLAGE_SPACING)),
@@ -671,7 +682,7 @@ impl Terrain {
     /// is so large that a city can't be seen in it.
     pub fn cities(&self, low: [f64; 2], high: [f64; 2]) -> Vec<City> {
         let spacing = f64::from(city::SPACING);
-        if self.params.is_deep() || high[0] - low[0] > 2.0 * spacing {
+        if !self.has_towns() || high[0] - low[0] > 2.0 * spacing {
             return Vec::new();
         }
         let squares = |spacing: f64| {
@@ -832,6 +843,9 @@ impl Terrain {
     /// How many people live at a place, 0 to 1: up to a tenth in the open country, and in towns
     /// what [`crate::plan::Peopled`] builds by.
     pub fn people(&self, x: f64, z: f64) -> f64 {
+        if self.real().is_some() {
+            return 0.0;
+        }
         let (above, climate) = self.ground(x, z, 32.0);
         let height = above - SEA_METRES;
         if height <= 0.0 || self.params[Param::Cities] <= 0.0 {
@@ -944,7 +958,7 @@ impl Terrain {
 
     /// The city whose middle is nearest to a place, more or less.
     pub fn nearest_city(&self, place: [f64; 2]) -> Option<City> {
-        if self.params.is_deep() {
+        if !self.has_towns() {
             return None;
         }
         let spacing = f64::from(city::SPACING);
@@ -1012,6 +1026,9 @@ impl Terrain {
     /// Height in metres, and climate. Waves too short for samples `step` metres
     /// apart are left out.
     pub fn ground(&self, x: f64, z: f64, step: f64) -> (f64, Climate) {
+        if let Some(real) = self.real() {
+            return real.ground(x, z, step);
+        }
         if self.bulges(step) {
             let (profile, climate) = self.profile(x, z, step);
             return (profile.surfaces().next().unwrap_or(0.0) * step, climate);
@@ -1425,6 +1442,8 @@ impl Terrain {
                 Cover::Verge => [0.0, 0.1, 1.0],
                 Cover::Yard => [0.0, 0.0, 1.0],
                 Cover::Park => [0.3, 0.4, 1.0],
+                // A real place says so itself.
+                Cover::Real(_) => [1.0; 3],
             };
             climate.plants = [0, 1, 2].map(|k| climate.plants[k] * some[k]);
             if !matches!(cover, Cover::Wild | Cover::Verge) {

@@ -109,6 +109,8 @@ pub enum Cover {
     /// Grass between houses.
     Yard,
     Park,
+    /// What was seen there: see [`crate::real`].
+    Real(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

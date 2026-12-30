@@ -19,6 +19,7 @@ use crate::{
     landscape::{hash, noise, ramp},
     packed::{Reader, Whole, Writer, pack, unpack},
     plan::{Built, Drawn},
+    real::Real,
     water::{Fresh, Lakes, REACH, Stream},
 };
 
@@ -194,6 +195,8 @@ pub struct Map {
     own: Option<Packed>,
     /// Nothing but sea is around it, and nature may have towns on it.
     alone: bool,
+    /// Land as it is somewhere on Earth, instead of all of this.
+    real: Option<Arc<Real>>,
 }
 
 /// The cells of a map in few bytes.
@@ -302,6 +305,7 @@ impl Map {
             shares: None,
             own: None,
             alone: false,
+            real: None,
         })
     }
 
@@ -502,8 +506,26 @@ impl Map {
         if step > COARSE { most.max(1.0) } else { most }
     }
 
+    /// One that is a real place, which has a format of its own.
+    fn of_real(real: Real) -> Option<Self> {
+        let nothing = vec![Cause::of([0.0; Cause::COUNT]); 256];
+        Some(Self {
+            corner: real.corner().map(|v| v / CELL),
+            real: Some(real.into()),
+            ..Self::new([0; 2], 16, nothing, 0, 0.0)?
+        })
+    }
+
+    /// The place on Earth that it is, if it is one.
+    pub fn real(&self) -> Option<&Arc<Real>> {
+        self.real.as_ref()
+    }
+
     /// Read what [`Self::write`] wrote.
     pub fn read(bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(crate::real::MAGIC) {
+            return Self::of_real(Real::read(bytes)?);
+        }
         let magic = [MAGIC, SHARED, PACKED, WATERED]
             .into_iter()
             .find(|m| bytes.starts_with(m))?;
@@ -671,6 +693,9 @@ impl Map {
     /// [`Self::read`] also takes `lohko-land/5` with nothing packed: the step is 0 then, and the cells are as in
     /// `lohko-land/2`, the lakes a number for each cell with their height or 0, and the shares likewise.
     pub fn write(&self) -> Vec<u8> {
+        if let Some(real) = &self.real {
+            return real.write();
+        }
         let finest = &self.levels[LEVELS - 1];
         let [x, z] = self.corner.map(|v| (v * CELL) as u32);
         let strength = (self.strength as f32).to_bits();
@@ -776,6 +801,9 @@ impl Map {
 
     /// In metres.
     pub fn sides(&self) -> [f64; 2] {
+        if let Some(real) = &self.real {
+            return real.sizes();
+        }
         let Grid { wide, cells } = &self.levels[LEVELS - 1];
         [*wide, cells.len() as i32 / wide].map(|v| f64::from(v * CELL))
     }

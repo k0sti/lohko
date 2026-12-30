@@ -15,6 +15,7 @@ pub mod params;
 pub mod plan;
 pub mod plants;
 mod props;
+pub mod real;
 pub mod spots;
 pub mod terrain;
 pub mod water;

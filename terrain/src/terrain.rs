@@ -30,6 +30,7 @@ use crate::{
         self, Spot,
         cells::{Forest, Tree, Wood},
     },
+    real::{self, Standing},
     water::bed,
 };
 
@@ -184,6 +185,8 @@ pub struct Column {
     trees: Vec<Rc<Tree>>,
     /// What a city has built there.
     built: Vec<Quarter>,
+    /// The buildings of a real place.
+    standing: Option<Standing>,
     canopy: i32,
     /// With water, or only what is under it.
     wet: bool,
@@ -293,6 +296,7 @@ impl Column {
             plants: Vec::new(),
             trees: Vec::new(),
             built: Vec::new(),
+            standing: None,
             canopy: (nature.inlay().iter())
                 .find_map(|i| i.top(origin, cell_size(square.lod)))
                 .unwrap_or(0),
@@ -385,6 +389,18 @@ impl Column {
     ) {
         let low = self.origin.map(|v| f64::from(v) / f64::from(METRE));
         let high = low.map(|v| v + metres(lod));
+        if let Some(real) = terrain.real() {
+            self.standing = real.standing(self.origin, self.step);
+            if let Some(standing) = &self.standing {
+                self.canopy = self.canopy.max(standing.top());
+            }
+            if let Some(forest) = forest.as_deref_mut() {
+                let step = f64::from(self.step) / f64::from(METRE);
+                let trees = forest.lone(terrain, &real.trees(low, high, step));
+                self.canopy = self.canopy.max(plants::cells::top(&trees));
+                self.trees.extend(trees);
+            }
+        }
         for city in terrain.cities(low, high) {
             // Finer chunks may show what these don't.
             self.canopy = self.canopy.max(city::highest(&city));
@@ -424,6 +440,9 @@ impl Column {
         let mut wood = Wood::new(&self.trees, corner, self.step, leaves);
         for built in &self.built {
             built.fill(&mut wood, corner, self.step, leaves);
+        }
+        if let Some(standing) = &self.standing {
+            standing.fill(&mut wood, bottom, self.step);
         }
         wood
     }
@@ -550,6 +569,18 @@ impl Column {
         let wet = climate.fresh.is_some_and(|h| climate.above < h + 0.35) && !climate.lava;
         let color = match material {
             DIRT | SAND | STONE if wet => self.shore(i, j).1.map(f32::from),
+            _ if material != WATER
+                && let Cover::Real(n) = climate.cover =>
+            {
+                let class = real::class_of(n);
+                let at = [(i, 0), (j, 1)]
+                    .map(|(c, a)| f64::from(self.origin[a] + c * self.step) / f64::from(METRE));
+                let patch = |long: f64, seed| noise(at[0] / long, at[1] / long, seed) as f32;
+                let patches = 0.6 * patch(9.0, 760) + 0.4 * patch(2.3, 761);
+                let color = class.color.map(|c| c * (1.0 + class.patchy * patches));
+                let far = ramp32(self.step as f32 / METRE as f32, 4.0, 40.0);
+                blend(color, canopy_color(climate), climate.forest() * far)
+            }
             GRASS => {
                 let slope = self.slope(self.corners(i, j));
                 let bare = ramp32(slope, 0.75, 1.3) * 0.8;
@@ -1231,6 +1262,7 @@ impl Column {
         }
         let share = |weight: f32| weight > 0.35 + 0.3 * fray;
         match climate.cover {
+            Cover::Real(n) => return real::class_of(n).material,
             Cover::Road => return ASPHALT,
             Cover::Line => return MARKING,
             Cover::Paving => return PAVING,
