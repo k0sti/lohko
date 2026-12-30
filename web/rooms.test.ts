@@ -974,3 +974,33 @@ test("the large files of a page have an address that browsers and proxies may ke
   // At its usual address it is asked for each time.
   expect((await fetch(`${base}/plaza/pkg/lohko_app_bg.wasm`)).headers.get("cache-control")).toContain("no-cache");
 });
+
+test("a game invitation alone cannot get a LiveKit token", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rooms-live-"));
+  cleanup.push(() => rmSync(dir, { recursive: true }));
+  const livekit = { address: "wss://voice.example", keyFile: join(dir, "id"), secretFile: join(dir, "secret") };
+  writeFileSync(livekit.keyFile, "fixture");
+  writeFileSync(livekit.secretFile, "fake");
+  const { start, base, door } = fixture(undefined, undefined, undefined, { livekit });
+  const { id } = await (await start()).json();
+  for (const cookie of ["", "member"]) {
+    const socket = new WebSocket(base.replace("http", "ws") + "/rooms/" + id + "/chat", { headers: { origin, cookie } } as any);
+    const got: any[] = [];
+    await new Promise<void>((resolve, reject) => {
+      socket.onerror = reject;
+      socket.onopen = () => socket.send(JSON.stringify({ hello: "Ann", code: door.invitation }));
+      socket.onmessage = ({ data }) => {
+        const message = JSON.parse(data);
+        got.push(message);
+        if (message.you) {
+          socket.send(JSON.stringify({ state: { call: true } }));
+          socket.send(JSON.stringify({ say: "done" }));
+        }
+        if (message.said) resolve();
+      };
+    });
+    socket.close();
+    expect(got[0].livekit).toBe(cookie ? "ready" : "login");
+    expect(got.filter(m => m.live)).toHaveLength(cookie ? 1 : 0);
+  }
+});

@@ -173,3 +173,42 @@ test("one can have another name and picture in the middle of it", () => {
   expect(b.own.all("person").at(-1)).toMatchObject({ id: 3, name: "Someone", face: "" });
   expect(a.own.closed).toBe("");
 });
+
+test("LiveKit grants only the signed-in caller a short microphone grant in this game", async () => {
+  const { liveKit } = await import("./livekit");
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { createHmac } = await import("node:crypto");
+  const dir = mkdtempSync("/tmp/lohko-grant-");
+  try {
+    const keyFile = dir + "/id", secretFile = dir + "/secret";
+    writeFileSync(keyFile, "fixture\n");
+    writeFileSync(secretFile, "fake\n");
+    const kit = liveKit({ address: "wss://voice.example", keyFile, secretFile });
+    const chat = new Chat({ most: 3, token: kit.room() });
+    const guest = person(chat, "Guest"), a = person(chat, "A", { signedIn: true }), b = person(chat, "B", { signedIn: true });
+    const call = { state: { call: true } };
+    guest.tell(call);
+    a.tell(call);
+    a.tell(call);
+    expect(guest.own.all("live")).toHaveLength(0);
+    expect(b.own.all("live")).toHaveLength(0);
+    expect(a.own.all("live")).toHaveLength(1);
+    function claims(token: string) {
+      const [head, body, signature] = token.split(".");
+      expect(signature).toBe(createHmac("sha256", "fake").update(head + "." + body).digest("base64url"));
+      return JSON.parse(Buffer.from(body, "base64url").toString());
+    }
+    const grant = claims(a.own.all("live")[0].token);
+    expect(grant.sub).toBe(String(a.own.got[0].you));
+    expect(grant.iss).toBe("fixture");
+    expect(grant.exp - Date.now() / 1000).toBeCloseTo(300, -1);
+    expect(grant.video.room).toStartWith("lohko-game-");
+    expect(grant.video.canPublishSources).toEqual(["microphone"]);
+    b.tell(call);
+    expect(claims(b.own.all("live")[0].token).video.room).toBe(grant.video.room);
+    expect(claims(kit.room()(1).token).video.room).not.toBe(grant.video.room);
+    a.tell({ state: {} });
+    a.tell(call);
+    expect(a.own.all("live")).toHaveLength(2);
+  } finally { rmSync(dir, { recursive: true }); }
+});

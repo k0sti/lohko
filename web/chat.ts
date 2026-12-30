@@ -19,6 +19,7 @@ export type Settings = {
   hear?: Hearing;
   /** Servers that tell a browser its address outside, such as stun:stun.example.org:3478. */
   stun?: string[];
+  token?: (id: number) => { address: string; token: string };
   most: number;
 };
 
@@ -27,7 +28,7 @@ type Speech = { early: Uint8Array[]; length: number; hears?: ReturnType<Hearing>
 /** `status` is an emoji or nothing, `away` is told by the page itself, and `player` is their number in the game. */
 type State = { call: boolean; voice: boolean; video: boolean; status: string; away: boolean; player: number };
 /** Who is `quiet` is only seen by the others: they neither write nor hear, and have no picture. */
-type Person = { id: number; name: string; quiet: boolean; face: string; wire: Wire; state: State; language: string; speech?: Speech; words: Allowance; sound: Allowance };
+type Person = { signedIn: boolean; id: number; name: string; quiet: boolean; face: string; wire: Wire; state: State; language: string; speech?: Speech; words: Allowance; sound: Allowance };
 
 /** So much in a second, and so much at once. */
 class Allowance {
@@ -118,15 +119,15 @@ export class Chat {
   get size() { return this.people.size; }
 
   /** Somebody comes in, or nothing if there are too many. */
-  enter(wire: Wire, name: unknown, { quiet = false, face }: { quiet?: boolean; face?: unknown } = {}) {
+  enter(wire: Wire, name: unknown, { quiet = false, face, signedIn = false }: { signedIn?: boolean; quiet?: boolean; face?: unknown } = {}) {
     if (this.people.size >= this.settings.most) return;
     const person: Person = {
-      id: this.next++, name: line(name, NAME) || "Player", quiet, face: quiet ? "" : picture(face), wire, language: "auto",
+      signedIn, id: this.next++, name: line(name, NAME) || "Player", quiet, face: quiet ? "" : picture(face), wire, language: "auto",
       state: { call: false, voice: false, video: false, status: "", away: false, player: 0 },
       words: new Allowance(8, 60), sound: new Allowance(RATE * 2 * 1.5, RATE * 2 * 6),
     };
     wire.send(JSON.stringify({
-      you: person.id, people: [...this.people.values()].map(whole), past: quiet ? [] : this.past, quiet,
+      livekit: this.settings.token ? signedIn ? "ready" : "login" : undefined, you: person.id, people: [...this.people.values()].map(whole), past: quiet ? [] : this.past, quiet,
       hears: this.settings.hear && !quiet ? this.settings.hear.by ?? true : false, stun: this.settings.stun ?? [],
     }));
     this.people.set(person.id, person);
@@ -182,7 +183,9 @@ export class Chat {
       if (this.past.length > KEPT) this.past.shift();
       this.talk({ said });
     } else if ("state" in what) {
-      const { voice, video, language, status, away, player } = what.state ?? {}, call = what.state?.call === true && !person.quiet;
+      const { voice, video, language, status, away, player } = what.state ?? {}, call = what.state?.call === true && !person.quiet && (!this.settings.token || person.signedIn);
+      if (call && !person.state.call && person.signedIn && this.settings.token)
+        person.wire.send(JSON.stringify({ live: this.settings.token(person.id) }));
       person.state = {
         call, voice: call && voice === true, video: call && video === true,
         status: emoji(status), away: away === true, player: Number.isInteger(player) && player > 0 && player < 1e6 ? player : 0,
