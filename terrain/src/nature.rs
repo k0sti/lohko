@@ -127,7 +127,7 @@ impl Nature for Terrain {
     fn sheet_near(&self, _: Option<&Sheet>, square: Square, sheets: &Sheets) -> Sheet {
         let (place, step) = (square.places(), square.spacing());
         let count = (ROW * ROW) as usize;
-        if self.params().is_deep() {
+        if self.params().is_deep() || self.bulges(step) {
             let lines = in_parallel(count, |n| {
                 let [x, z] = place(n);
                 self.profile(x, z, step)

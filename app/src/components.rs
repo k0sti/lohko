@@ -234,6 +234,7 @@ static KNOWN: &[Property] = &[
     // Of a map with heights of its own.
     land("terrain.rough", [0.0, 2.0], || Some(Value::Float(1.0))),
     land("terrain.boulders", [0.0, 4.0], || Some(Value::Float(1.0))),
+    land("terrain.bulge", [0.0, 4.0], || Some(Value::Float(0.0))),
     land("terrain.cities", [0.0, 100.0], || Some(Value::Float(50.0))),
     land("terrain.trees", [0.0, 4.0], || Some(Value::Float(1.0))),
     land("terrain.tree_size", [0.25, 4.0], || Some(Value::Float(1.0))),

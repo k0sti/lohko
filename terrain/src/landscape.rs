@@ -455,6 +455,23 @@ const HILLS: Waves = waves(70, 3072.0, 1.0, 0.48);
 const MESAS: Waves = waves(240, 9000.0, 281.0, 0.5);
 const POOLS: Waves = waves(250, 160.0, 20.0, 0.5);
 const GROVES: Waves = waves(220, 1400.0, 350.0, 0.5);
+/// On maps, what is too small for their cells.
+const BUMPS: Waves = waves(76, 48.0, 1.0, 0.48);
+/// And on those with their own heights.
+const HUMMOCKS: Waves = waves(700, 40.0, 0.5, 0.62);
+/// Between those and the cells of the map.
+const KNOLLS: Waves = waves(790, 192.0, 64.0, 0.6);
+/// How high they are beside hummocks.
+const KNOLL: f64 = 3.4;
+const OUTCROPS: Waves = waves(710, 28.0, 0.8, 0.55);
+
+/// How high the bumps on a map are, in metres: as those of Lohko's hills are in the same waves, and higher on
+/// slopes.
+fn rough(steep: f64) -> f64 {
+    /// 0.48, six times.
+    const SIXTH: f64 = 0.012_230_590_464;
+    (25.0 + 190.0 * ramp(steep, 0.05, 0.6)) * SIXTH
+}
 
 /// Height of the land, in metres, by the continent noise.
 const PROFILE: [(f64, f64); 7] = [
@@ -950,6 +967,10 @@ impl Terrain {
     /// Height in metres, and climate. Waves too short for samples `step` metres
     /// apart are left out.
     pub fn ground(&self, x: f64, z: f64, step: f64) -> (f64, Climate) {
+        if self.bulges(step) {
+            let (profile, climate) = self.profile(x, z, step);
+            return (profile.surfaces().next().unwrap_or(0.0) * step, climate);
+        }
         let site = self.site(x, z, step);
         let (mut height, mut climate) = self.rise(&site, Level::Flat);
         if let Some(inlay) = &self.inlay {
@@ -963,7 +984,14 @@ impl Terrain {
     /// at its top.
     pub fn profile(&self, x: f64, z: f64, step: f64) -> (Profile, Climate) {
         let site = self.site(x, z, step);
-        let vertical = site.blend.traits[Trait::Vertical as usize];
+        let vertical = if self.params.is_deep() {
+            site.blend.traits[Trait::Vertical as usize]
+        } else if site.drawn.as_ref().is_some_and(|p| p.own && p.share > 0.0) {
+            // Calm places are flat, and what is around them goes over into that.
+            self.params[Param::Bulge] * site.wild
+        } else {
+            0.0
+        };
         if vertical <= 0.0 {
             let (height, climate) = self.rise(&site, Level::Flat);
             let steps = (SEA_METRES + height) / step;
@@ -978,7 +1006,11 @@ impl Terrain {
         // Waves to begin with, and the share of a distance that is most likely free of
         // ground, or full of it, by what these waves change on the way. A thin arch
         // may be missed, but by every chunk alike.
-        let from = [f64::MAX, 4096.0, 1024.0, 256.0, 64.0, 16.0, 0.0];
+        let from = if self.params.is_deep() {
+            [f64::MAX, 4096.0, 1024.0, 256.0, 64.0, 16.0, 0.0]
+        } else {
+            [f64::MAX, 128.0, 64.0, 32.0, 16.0, 6.0, 0.0]
+        };
         let sure = from.map(|from| 1.0 / (1.0 + up * self.lean(&site, from)));
         let [low, high] = [
             Level::Lowest(0.0, f64::MAX, &memory),
@@ -1077,7 +1109,7 @@ impl Terrain {
     /// the ground.
     pub fn floor(&self, x: f64, y: f64, z: f64) -> f64 {
         const STEP: f64 = 1.0;
-        if !self.params.is_deep() {
+        if !self.params.is_deep() && !self.bulges(STEP) {
             return self.height(x, z, STEP);
         }
         let (profile, _) = self.profile(x, z, STEP);
@@ -1095,6 +1127,9 @@ impl Terrain {
     /// About how much the height changes per metre going up, at most places, by waves of at least
     /// `from`, for a noise as wide as high.
     fn lean(&self, site: &Site, from: f64) -> f64 {
+        if !self.params.is_deep() {
+            return self.lean_of_bumps(site, from);
+        }
         let step = site.step.max(from / 2.0);
         let square = |v: f64| v * v;
         let of = |w: &Waves, height: f64| {
@@ -1118,6 +1153,40 @@ impl Terrain {
         }
         // Terraces are steeper than what they are made of.
         squares.sqrt() * self.params.height() * (1.0 + 2.0 * site.mesa)
+    }
+
+    /// The same for the bumps on a map with its own heights.
+    fn lean_of_bumps(&self, site: &Site, from: f64) -> f64 {
+        let Some(place) = &site.drawn else {
+            return 0.0;
+        };
+        let step = site.step.max(from / 2.0);
+        let of = |w: &Waves, height: f64| {
+            self.sum_with(w, step, |wave, amp, _| {
+                let one = site.blend.strength(wave) * amp * height / wave;
+                one * one
+            })
+        };
+        let much = self.params[Param::Rough] * site.wild;
+        let [hummocks, outcrops] = self.shares(site, place.height, place.steep);
+        let squares = of(&BUMPS, rough(place.steep))
+            + of(&HUMMOCKS, much * hummocks)
+            + of(&KNOLLS, KNOLL * much * hummocks)
+            // Crests are twice as steep as what they are made of.
+            + of(&OUTCROPS, 2.0 * much * outcrops);
+        squares.sqrt() * (1.0 + 2.0 * f64::from(place.cause.red_rock))
+    }
+
+    /// May the ground be over air on a map with its own heights, for samples so far apart?
+    pub(crate) fn bulges(&self, step: f64) -> bool {
+        // Larger cells hardly show it.
+        const FINE: f64 = 1.0;
+        self.params[Param::Bulge] > 0.0
+            && self.params[Param::Rough] > 0.0
+            && step <= FINE
+            && self.inlay.is_none()
+            && !self.params.is_deep()
+            && self.map.as_ref().is_some_and(|m| m.has_own_heights())
     }
 
     fn site(&self, x: f64, z: f64, step: f64) -> Site {
@@ -1328,6 +1397,12 @@ impl Terrain {
         mut tell: impl FnMut(usize, f64),
     ) -> (f64, Climate) {
         let set = &self.params;
+        // Only one of the two changes going up: the land of the seed, or the bumps on that of a map.
+        let (level, bumpy) = if set.is_deep() {
+            (level, Level::Flat)
+        } else {
+            (Level::Flat, level)
+        };
         let &Site {
             x,
             z,
@@ -1411,7 +1486,7 @@ impl Terrain {
         let mut boulder = None;
         if let Some(place) = &site.drawn {
             foam = place.fresh.as_ref().map_or(0.0, |f| f.foam);
-            let (own, water) = self.follow(site, place);
+            let (own, water) = self.follow(site, place, bumpy);
             h = mix(h, own, place.share);
             // Where the map and nature share the land, nobody makes room for it.
             fresh = water.filter(|_| place.share == 1.0);
@@ -1456,17 +1531,14 @@ impl Terrain {
             own,
             ..
         }: &Place,
+        level: Level,
     ) -> (f64, Option<f64>) {
-        /// 0.48, six times.
-        const SIXTH: f64 = 0.012_230_590_464;
-        const BUMPS: Waves = waves(76, 48.0, 1.0, 0.48);
-        // As high as those of Lohko's hills are in the same waves, and higher on slopes.
-        let rough = (25.0 + 190.0 * ramp(*steep, 0.05, 0.6)) * SIXTH;
+        let rough = rough(*steep);
         let smooth = 1.0 - 0.8 * f64::from(cause.sand.max(cause.swamp));
-        let bumps = self.relief(&BUMPS, site, &site.blend, Level::Flat);
+        let bumps = self.relief(&BUMPS, site, &site.blend, level);
         let bumps = rough * bumps
             + if *own && self.params[Param::Rough] * site.wild > 0.0 {
-                self.params[Param::Rough] * site.wild * self.grit(site, *height, *steep)
+                self.params[Param::Rough] * site.wild * self.grit(site, *height, *steep, level)
             } else {
                 0.0
             };
@@ -1495,21 +1567,26 @@ impl Terrain {
 
     /// Rough ground, down to the smallest cells, in metres: hummocks in some places and hardly any in
     /// others, and outcrops with sharp edges where it is steep or high. Beaches are smooth.
-    fn grit(&self, site: &Site, height: f64, steep: f64) -> f64 {
+    fn grit(&self, site: &Site, height: f64, steep: f64, level: Level) -> f64 {
+        let hummocks = self.relief(&HUMMOCKS, site, &site.blend, level);
+        let outcrops = self.sum_with(&OUTCROPS, site.step, |wave, amp, seed| {
+            // As much over 0 as under it.
+            let crest = level.crest(site.x, site.z, [wave; 2], seed);
+            site.blend.strength(wave) * (amp * (crest - 0.6))
+        });
+        let knolls = KNOLL * self.relief(&KNOLLS, site, &site.blend, level);
+        let [much, rocks] = self.shares(site, height, steep);
+        much * (hummocks + knolls) + rocks * outcrops
+    }
+
+    /// How high hummocks and outcrops are at a place, in metres.
+    fn shares(&self, site: &Site, height: f64, steep: f64) -> [f64; 2] {
         const PATCHES: Waves = waves(94, 420.0, 100.0, 0.6);
-        const HUMMOCKS: Waves = waves(700, 40.0, 0.5, 0.62);
-        const OUTCROPS: Waves = waves(710, 28.0, 0.8, 0.55);
         let patch = ramp(self.sum(&PATCHES, site.x, site.z, 0.0), -0.35, 0.6);
         let land = mix(0.25, 1.0, ramp(height, 1.0, 14.0));
         let rock = (ramp(steep, 0.2, 0.6) + ramp(height, 500.0, 1100.0)).min(1.0);
-        let hummocks = self.relief(&HUMMOCKS, site, &site.blend, Level::Flat);
-        let outcrops = self.sum_with(&OUTCROPS, site.step, |wave, amp, seed| {
-            // As much over 0 as under it.
-            let crest = Level::Flat.crest(site.x, site.z, [wave; 2], seed);
-            site.blend.strength(wave) * (amp * (crest - 0.6))
-        });
         let rocks = mix(0.35 * patch * patch, 1.0, rock);
-        land * ((0.9 + 1.6 * patch + 1.2 * rock) * hummocks + 2.8 * rocks * outcrops)
+        [land * (0.9 + 1.6 * patch + 1.2 * rock), land * 2.8 * rocks]
     }
 
     /// Boulders that lie half in the ground, in metres: many on steep and high ground and under it, few

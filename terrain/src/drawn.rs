@@ -755,6 +755,10 @@ impl Map {
         &self.levels[LEVELS - 1].cells
     }
 
+    pub(crate) fn has_own_heights(&self) -> bool {
+        self.own.is_some()
+    }
+
     pub fn rivers(&self) -> &[River] {
         &self.rivers
     }
