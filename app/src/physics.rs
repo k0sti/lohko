@@ -20,7 +20,7 @@ use crate::{
     components,
     grid::{self, Corner},
     host::{Message, World},
-    models::VOXELS,
+    models::{Made, VOXELS},
     place::Frame,
     seams::{Seams, Sweeps},
     solids::{self, CHUNK, Heft, Lump, Solid, frame, pose, vector},
@@ -260,6 +260,22 @@ fn goes_along(tree: &Tree, id: Id) -> bool {
         at = up;
     }
     false
+}
+
+/// The node whose model this one shows, or a part of it.
+fn owner(tree: &Tree, id: Id) -> Option<Id> {
+    let mut owner = Some(id);
+    while let Some(part) = owner
+        && tree.get(part, "model.part").is_some()
+    {
+        owner = tree.up(part);
+    }
+    owner
+}
+
+/// Which part of the model it shows.
+fn part_of(tree: &Tree, id: Id, made: &Made) -> Option<usize> {
+    text(tree, id, "model.part").map_or(Some(0), |name| made.part(name))
 }
 
 /// The nearest node at or above one that has a body. Without one, a node with a shape is a body
@@ -986,20 +1002,12 @@ impl Sim {
                     self.grounds.insert(id, Ground { body, chunks, land });
                 }
                 "model" => {
-                    let part = text(tree, id, "model.part");
-                    let mut owner = Some(id);
-                    if part.is_some() {
-                        while let Some(up) = owner
-                            && tree.get(up, "model.part").is_some()
-                        {
-                            owner = tree.up(up);
-                        }
-                    }
+                    let owner = owner(tree, id);
                     let Some(made) = owner.and_then(|id| world.made(id)) else {
                         faults.push(format!("{} has no model to be solid", world.called(id)));
                         continue;
                     };
-                    let Some(part) = part.map_or(Some(0), |name| made.part(name)) else {
+                    let Some(part) = part_of(tree, id, &made) else {
                         continue;
                     };
                     let look = owner.and_then(|id| text(tree, id, "model.material"));
