@@ -310,7 +310,14 @@ impl World {
                 )
             };
             let mut new = Vec::new();
-            for (path, text) in things::find(self.shelf(), name)?.files()? {
+            let files = things::find(self.shelf(), name)?.files()?;
+            // One with materials of its own is not the one that has none.
+            let own = things::materials(name);
+            let there = fs::symlink_metadata(self.folder.join(&own)).is_ok();
+            if there && !files.contains_key(&own) {
+                return Err(other());
+            }
+            for (path, text) in files {
                 let file = self.folder.join(path);
                 match things::read(&file) {
                     Ok(old) if old == text => {}

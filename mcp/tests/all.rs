@@ -1014,6 +1014,54 @@ fn meddle(yard: &Yard, with: impl FnOnce(&mut App, Option<lohko_app::Id>)) {
 }
 
 #[test]
+fn one_builds_with_the_materials_that_all_worlds_have() {
+    let yard = Yard::new("palette");
+    // A thing of these alone has no materials of its own.
+    let model = "export make = |m| m.box (0, 0, 0), (32, 48, 16), 'metal-red'\n";
+    yard.write("shelf/post/model.koto", model);
+    std::fs::remove_file(yard.0.join("shelf/post/materials.toml")).unwrap();
+    let mut world = yard.open();
+
+    let text = done(&mut world, "find", json!({"what": "blocks"}));
+    assert!(!text.contains("- #metal-red"), "{text}");
+    for name in ["wood-brown-dark", "metal-red", "glass-glow-warm"] {
+        assert!(text.contains(&format!("`{name}`")), "{text}");
+        let with = json!({"what": "blocks", "text": name});
+        let text = done(&mut world, "find", with);
+        assert!(text.contains(&format!("- #{name}: #")), "{text}");
+    }
+
+    let cell = |x: f64, block: &str| json!({"shape": "blocks", "at": [[x, 5, 6]], "block": block});
+    let mut parts = vec![cell(2.0, "metal-red"), cell(4.0, "#wood-brown-dark")];
+    parts.push(post(json!([0, 5, 0]), "south")[0].clone());
+    done(&mut world, "build", json!({"name": "New", "parts": parts}));
+    let built: Vec<_> = count(&yard.other()).into_iter().collect();
+    assert_eq!(
+        built,
+        [("metal-red".into(), 1), ("wood-brown-dark".into(), 1)]
+    );
+    assert_eq!(yard.posts().len(), 1);
+    let own = yard.0.join("world/data/materials/post.toml");
+    assert!(!own.exists());
+
+    // One of the same name with materials of its own is another one, and so the other way round.
+    let again = || json!({"name": "Again", "parts": post(json!([9, 5, 0]), "south")});
+    yard.write(
+        "shelf/post/materials.toml",
+        "post-paint = { colour = \"#d02010\" }\n",
+    );
+    let (text, well) = call(&mut world, "build", again());
+    assert!(!well && text.contains("another `post` already"), "{text}");
+    std::fs::remove_file(yard.0.join("shelf/post/materials.toml")).unwrap();
+    yard.write(
+        "world/data/materials/post.toml",
+        "post-paint = { colour = \"#d02010\" }\n",
+    );
+    let (text, well) = call(&mut world, "build", again());
+    assert!(!well && text.contains("another `post` already"), "{text}");
+}
+
+#[test]
 fn blocks_stay_what_they_are_when_a_thing_brings_new_materials() {
     let yard = Yard::new("numbers");
     yard.shelve("apple", "#20d010");

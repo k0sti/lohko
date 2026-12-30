@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use lohko_app::{App, Brick, Layer, Swatch, Value};
+use lohko_app::{App, Brick, Layer, Value};
 use serde_json::Value as Json;
 
 use crate::{
@@ -42,7 +42,6 @@ pub fn read(
     if parts.is_empty() || parts.len() > MOST_PARTS {
         return Err(format!("a build has 1 to {MOST_PARTS} parts"));
     }
-    let swatches = app.swatches(layer);
     let (mut all, mut things, mut faults) = (Vec::new(), Vec::new(), Vec::new());
     for (i, part) in parts.iter().enumerate() {
         if part.get("shape").and_then(Json::as_str) == Some("thing") {
@@ -62,7 +61,7 @@ pub fn read(
             continue;
         }
         let left = MOST_BLOCKS - all.len();
-        match one(app, layer, &swatches, part, from, left) {
+        match one(app, layer, part, from, left) {
             Ok(bricks) => all.extend(bricks),
             Err(text) => faults.push(format!("part {}: {text}", i + 1)),
         }
@@ -89,7 +88,6 @@ fn value_of(json: &Json) -> Option<Value> {
 fn one(
     app: &App,
     layer: &Layer,
-    swatches: &[Swatch],
     part: &Json,
     origin: [f64; 3],
     most: usize,
@@ -121,9 +119,8 @@ fn one(
     };
 
     let empty = ["empty", "air"].contains(&block);
-    let swatch = swatches.iter().find(|s| s.id == block);
-    let swatch = swatch.or_else(|| swatches.iter().find(|s| s.name == block));
-    let levels: Vec<u8> = match swatch {
+    let swatch = app.swatch(layer, block).filter(|_| !empty);
+    let levels: Vec<u8> = match &swatch {
         _ if empty => (layer.level..=METRE.max(layer.level)).collect(),
         Some(swatch) => swatch.levels.clone(),
         None => return Err(format!("there is no block `{block}`. `find` lists them")),
