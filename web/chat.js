@@ -459,6 +459,8 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
       if (track) await room.speak(track);
     }).catch(() => { if (current === generation) failed(); });
   }
+  // For trying the relay out: `/play?relay=only`.
+  const relayed = new URLSearchParams(location.search).get("relay") === "only";
   async function joinLive(credentials) {
     if (!state.call) return;
     disconnect();
@@ -467,7 +469,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
       const { enter } = await import("./pkg/voice.js");
       if (current !== generation) return;
       const room = await enter({
-        ...credentials,
+        ...credentials, relayed,
         came(id, track) {
           if (current !== generation) return;
           silence(id);
@@ -481,6 +483,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
       });
       if (current !== generation) return room.leave();
       relay = room;
+      if (relayed) note("Voices go only through the relay.");
       publish();
     } catch { if (current === generation) failed(); }
   }

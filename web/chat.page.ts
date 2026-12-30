@@ -85,7 +85,8 @@ async function come(link: string, name: string) {
       return sum;
     };
   });
-  await page.goto(link);
+  // With RELAY voices go only through the relay of that LiveKit.
+  await page.goto(process.env.RELAY ? link.replace("#", "?relay=only#") : link);
   await page.locator("html[data-ready]").waitFor({ state: "attached" });
   await page.getByPlaceholder("Your name").fill(name);
   await page.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click();
