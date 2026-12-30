@@ -553,10 +553,16 @@ impl App {
     }
 
     /// How high the land is by nature at a place of a layer, in metres over the sea, and what kind of
-    /// land it is there, as `forest`. Below 0 is water. What was dug, built or grows there doesn't
+    /// land it is there, as `forest`. What was dug, built or grows there doesn't
     /// count. None without land. It costs little, as nothing of the land is made for it.
     pub fn nature(&self, layer: Id, [x, z]: [f64; 2]) -> Option<(f64, &'static str)> {
         self.world().land(layer, |lay, _| lay.nature([x, z]))?
+    }
+
+    /// How high the water of the sea, a lake or a river is by nature at a place of a layer, in metres
+    /// over the sea. None where the ground is over it.
+    pub fn water(&self, layer: Id, at: [f64; 2]) -> Option<f64> {
+        self.world().land(layer, |lay, _| lay.natural_water(at))?
     }
 
     /// Would someone who walks stand on what is at a place in the world, in metres?

@@ -68,10 +68,11 @@ struct Place<'a> {
 }
 
 impl Place<'_> {
-    /// The land by nature, or the sea over it.
+    /// The land by nature, or the water over it.
     fn ground(&self, x: f64, z: f64) -> Option<f64> {
         let land = self.world.app.nature(self.layer.id, [x, z]);
-        land.map(|(y, _)| y.max(0.0))
+        let water = self.world.app.water(self.layer.id, [x, z]);
+        land.map(|(y, _)| water.unwrap_or(y))
     }
 
     fn aim(&self, asked: &Asked) -> Result<Aim, String> {

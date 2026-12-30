@@ -1,0 +1,214 @@
+//! Lakes and rivers high over the sea.
+
+use std::sync::Arc;
+
+use glam::DVec3;
+use lohko_terrain::{
+    drawn::{Cause, Map, River},
+    landscape::Terrain,
+    params::Params,
+    terrain::SEA_METRES,
+    world::Land,
+};
+
+const CORNER: [i32; 2] = [2_051_072, 2_295_808];
+const WIDE: usize = 128;
+const SIDE: f64 = 4096.0;
+/// Metres over the sea of the lake.
+const LAKE: f32 = 230.0;
+
+/// Land that falls to the south, with a hollow in it whose rim is lowest in the south.
+fn ground(x: f32, z: f32) -> f32 {
+    let far = ((x - 0.5) * (x - 0.5) + (z - 0.35) * (z - 0.35)).sqrt();
+    340.0 - 320.0 * z + 60.0 * (x - 0.5).abs() - 70.0 * (1.0 - far / 0.14).max(0.0)
+}
+
+fn map() -> Map {
+    let at = |n: usize| [n % WIDE, n / WIDE].map(|v| (v as f32 + 0.5) / WIDE as f32);
+    let cells = (0..WIDE * WIDE).map(|n| {
+        let [x, z] = at(n);
+        Cause {
+            height: ground(x, z),
+            temperature: 0.5,
+            moisture: 0.6,
+            ..Cause::default()
+        }
+    });
+    let lakes = (0..WIDE * WIDE).map(|n| {
+        let [x, z] = at(n);
+        let near = (x - 0.5).abs() < 0.15 && (z - 0.35).abs() < 0.15;
+        // In the south the land beyond the rim is lower than the lake.
+        (near && z < 0.4 && ground(x, z) < LAKE).then_some(LAKE)
+    });
+    let line = [
+        [0.5, 0.39],
+        [0.5, 0.44],
+        [0.52, 0.6],
+        [0.45, 0.8],
+        [0.5, 0.95],
+    ];
+    let heights = [LAKE, LAKE - 14.0, 146.0, 82.0, 30.0];
+    let river = River {
+        radius: 5,
+        line: line.map(|[x, z]| place(x, z).map(|v| v as i32)).to_vec(),
+        heights: heights.to_vec(),
+    };
+    Map::new(CORNER, WIDE, cells.collect(), 5, 1.0)
+        .and_then(|m| m.with_own_heights(0.1))
+        .and_then(|m| m.with_lakes(lakes.collect()))
+        .expect("it is a map")
+        .with_rivers(vec![river])
+}
+
+fn place(x: f64, z: f64) -> [f64; 2] {
+    [0, 1].map(|a| f64::from(CORNER[a]) + [x, z][a] * SIDE)
+}
+
+fn land() -> Terrain {
+    let mut land = Terrain::new(&Params::default());
+    land.draw(Arc::new(map()));
+    land
+}
+
+/// Metres over the sea of the ground, and of the water if there is any.
+fn wet(land: &Terrain, [x, z]: [f64; 2], step: f64) -> (f64, Option<f64>) {
+    let (height, climate) = land.ground(x, z, step);
+    (height - SEA_METRES, climate.fresh.map(f64::from))
+}
+
+#[test]
+fn a_lake_lies_high_in_the_land() {
+    let land = land();
+    let (ground, water) = wet(&land, place(0.5, 0.35), 1.0);
+    assert_eq!(water, Some(f64::from(LAKE)));
+    assert!(ground < f64::from(LAKE) - 50.0, "{ground}");
+    assert_eq!(wet(&land, place(0.2, 0.7), 1.0).1, None);
+}
+
+#[test]
+fn a_river_runs_down_the_slope() {
+    let land = land();
+    let (ground, water) = wet(&land, place(0.52, 0.6), 0.5);
+    let water = water.expect("it is in the river");
+    assert!((water - 146.0).abs() < 0.2, "{water}");
+    assert!((144.0..145.5).contains(&ground), "{ground}");
+    let mut last = f64::INFINITY;
+    for n in 0..100 {
+        // Along its last part.
+        let t = f64::from(n) / 100.0;
+        let (ground, water) = wet(&land, place(0.45 + 0.05 * t, 0.8 + 0.15 * t), 0.5);
+        let water = water.expect("it is in the river");
+        assert!(
+            ground < water && water <= last,
+            "{n}: {ground} {water} {last}"
+        );
+        last = water;
+    }
+}
+
+/// Beside every place under water the ground is over it, or there is more water. Far away, where samples
+/// step over a whole bank, a few may miss it.
+#[test]
+fn water_ends_only_at_a_shore() {
+    let land = land();
+    for step in [2.0, 8.0, 32.0, 64.0] {
+        let count = (SIDE / step) as i32;
+        // A band with the lake, its outlet and some of the river.
+        let (from, to) = (count * 3 / 8, count * 5 / 8);
+        let rows = to - from + 1;
+        let all: Vec<_> = (count / 5..count * 3 / 5)
+            .flat_map(|j| (from..=to).map(move |i| [i, j]))
+            .map(|at| {
+                wet(
+                    &land,
+                    [0, 1].map(|a| f64::from(CORNER[a]) + f64::from(at[a]) * step),
+                    step,
+                )
+            })
+            .collect();
+        let (mut some, mut open) = (0, 0);
+        for (n, (ground, water)) in all.iter().enumerate() {
+            let Some(water) = water.filter(|w| w > ground) else {
+                continue;
+            };
+            some += 1;
+            let (i, deep) = (n as i32 % rows, all.len() as i32 / rows);
+            for (di, dj) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let j = n as i32 / rows + dj;
+                if !(0..rows).contains(&(i + di)) || !(0..deep).contains(&j) {
+                    continue;
+                }
+                let (ground, beside) = all[(j * rows + i + di) as usize];
+                open += u32::from(beside.is_none() && ground < water);
+            }
+        }
+        assert!(some > 40, "{some} at {step}");
+        let most = if step < 32.0 { 0 } else { some / 10 };
+        assert!(open <= most, "{open} of {some} at {step}");
+    }
+}
+
+#[test]
+fn a_map_keeps_its_water() {
+    let map = map();
+    let bytes = map.write();
+    assert!(bytes.starts_with(b"lohko-land/5\n"));
+    let read = Map::read(&bytes).expect("it was written");
+    assert_eq!(read.write(), bytes);
+    let mut again = Terrain::new(&Params::default());
+    again.draw(Arc::new(read));
+    let land = land();
+    for n in 0..400 {
+        let at = place(f64::from(n % 20) / 20.0, f64::from(n / 20) / 20.0);
+        let [a, b] = [&land, &again].map(|l| wet(l, at, 1.0));
+        assert_eq!(a, b);
+    }
+    assert!(Map::read(&bytes[..bytes.len() - 1]).is_none());
+}
+
+/// As the map editor writes it.
+#[test]
+fn a_map_with_water_need_not_be_packed() {
+    let magic = b"lohko-land/5\n";
+    let mut numbers: Vec<u32> = CORNER.map(|v| v as u32).to_vec();
+    numbers.extend([32, 5, 1f32.to_bits(), 2048, 0]);
+    // A river of two places, that falls from 60 to 40 m.
+    let [x, z] = CORNER.map(|v| v as u32);
+    numbers.extend([1, 3, 2, x + 100, z + 100, 480, x + 900, z + 500, 320]);
+    numbers.extend([32, 0, 32 * 32 * 32, 32 * 32 * 4]);
+    let land = (0..32 * 32).flat_map(|_| [50.0f32, 0.5, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    numbers.extend(land.map(f32::to_bits));
+    let lake = |n: usize| (n / 32 > 20 && n % 32 > 20) as u32 as f32 * 55.0;
+    numbers.extend((0..32 * 32).map(|n| lake(n).to_bits()));
+    let mut bytes = magic.to_vec();
+    bytes.extend(numbers.into_iter().flat_map(u32::to_le_bytes));
+    let mut land = Terrain::new(&Params::default());
+    let map = Map::read(&bytes).expect("it is a map");
+    let packed = map.write();
+    assert!(packed.len() < bytes.len() / 4);
+    assert_eq!(Map::read(&packed).expect("it was written").write(), packed);
+    land.draw(Arc::new(map));
+    let at = |v: f64| [0, 1].map(|a| f64::from(CORNER[a]) + v);
+    assert_eq!(wet(&land, at(850.0), 1.0).1, Some(55.0));
+    let (ground, river) = wet(&land, [at(500.0)[0], at(300.0)[1]], 1.0);
+    let river = river.expect("it is there");
+    assert!(
+        (river - 50.0).abs() < 0.1 && ground < river,
+        "{ground} {river}"
+    );
+    assert!(Map::read(&bytes[..bytes.len() - 3]).is_none());
+}
+
+#[test]
+fn one_can_swim_in_it() {
+    let mut land = Land::new(&Params::default(), None);
+    land.terrain.draw(Arc::new(map()));
+    let [x, z] = place(0.5, 0.35);
+    let top = SEA_METRES + f64::from(LAKE);
+    assert_eq!(land.water(DVec3::new(x, top - 1.0, z)), Some(top));
+    assert_eq!(land.water(DVec3::new(x, top + 1.0, z)), None);
+    // Deep in the rock under it is none.
+    assert_eq!(land.water(DVec3::new(x, top - 150.0, z)), None);
+    let [x, z] = place(0.2, 0.7);
+    assert_eq!(land.water(DVec3::new(x, top - 1.0, z)), None);
+}

@@ -196,9 +196,10 @@ impl Places {
         let three = |place, v: Vec3| unsafe { gl.uniform_3_f32(place, v.x, v.y, v.z) };
         unsafe {
             gl.uniform_1_f32(airy, if air.is_some() { 1.0 } else { 0.0 });
+            // Water needs it without a sky, too.
+            three(eye, viewer);
             let Some(air) = air else { return };
             let colours = air.colours();
-            three(eye, viewer);
             three(zenith, colours.zenith);
             three(horizon, colours.horizon);
             let g = colours.glow;

@@ -274,6 +274,7 @@ fn a_river_runs_where_it_was_drawn() {
     let river = River {
         radius: 12,
         line: line.to_vec(),
+        ..River::default()
     };
     let map = map(1.0).with_edge(2000).with_rivers(vec![river]);
     let bytes = map.write();

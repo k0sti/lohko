@@ -415,16 +415,36 @@ impl Lay {
         Some((height - SEA_METRES, climate.biome.key()))
     }
 
+    /// How high the water is by nature at a place, in metres over the sea, if there is any: the sea, a
+    /// lake or a river.
+    pub fn natural_water(&self, at: [f64; 2]) -> Option<f64> {
+        let origin = self.origin();
+        let [x, z] = [at[0] + origin.x, at[1] + origin.z];
+        let inside = [x, z].iter().all(|v| (0.0..WORLD_METRES).contains(v));
+        let (height, climate) = inside.then(|| self.land.terrain.ground(x, z, 1.0))?;
+        let height = height - SEA_METRES;
+        let fresh = climate.fresh.map(f64::from).filter(|top| *top > height);
+        fresh.or((height < 0.0).then_some(0.0))
+    }
+
     /// Is there water over what is solid? What someone has built at the surface of the sea keeps it
-    /// away from what is below.
+    /// away from what is below, and so it is in lakes and rivers.
     pub fn water(&mut self, at: DVec3, dug: &Dug) -> Option<f64> {
+        let [top, low] = self.water_at([at.x, at.z], dug)?;
+        (low..top).contains(&at.y).then_some(top)
+    }
+
+    /// How high the water is at a place seen from above, and how far down it goes.
+    pub fn water_at(&mut self, at: [f64; 2], dug: &Dug) -> Option<[f64; 2]> {
         let origin = self.origin();
         let [x, z] =
-            [at.x + origin.x, at.z + origin.z].map(|v| (v * f64::from(METRE)).floor() as i32);
-        if dug.at([x, SEA - 1, z], 1) == Some(Change::Taken) {
+            [at[0] + origin.x, at[1] + origin.z].map(|v| (v * f64::from(METRE)).floor() as i32);
+        let water = self.land.water_at([at[0] + origin.x, at[1] + origin.z])?;
+        let top = (water[0] * f64::from(METRE)).ceil() as i32;
+        if dug.at([x, top - 1, z], 1) == Some(Change::Taken) {
             return None;
         }
-        self.land.water(at + origin).map(|y| y - SEA_METRES)
+        Some(water.map(|y| y - SEA_METRES))
     }
 
     /// The chunks whose surface touches a box, in metres from the node.

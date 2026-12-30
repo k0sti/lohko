@@ -198,6 +198,13 @@ fn known(square: [i32; 2]) -> [i32; 2] {
     square.map(|v| v.clamp(-MARGIN, CHUNK_CELLS as i32 + MARGIN - 1))
 }
 
+/// Fresh water over a square, in metres over the sea.
+struct Fresh {
+    height: f32,
+    deep: f32,
+    corners: [f32; 4],
+}
+
 impl Column {
     pub fn new(nature: &dyn Nature, lod: u8, x: u32, z: u32) -> Self {
         let square = Square { lod, at: [x, z] };
@@ -921,6 +928,100 @@ impl Column {
         seas
     }
 
+    /// The surface of lakes and rivers in a chunk, as [`Self::seas`] has that of the sea. It goes up and
+    /// down with the water, and on under the banks.
+    pub fn fresh(&self, bottom: i32, with: With) -> Vec<Patch> {
+        let mut fresh = Vec::new();
+        if self.sheet.climates.iter().all(|c| c.fresh.is_none()) {
+            return fresh;
+        }
+        let cells = CHUNK_CELLS as i32;
+        let blocks = (0..cells)
+            .step_by(WIDEST)
+            .flat_map(|z| (0..cells).step_by(WIDEST).map(move |x| [x, z]));
+        for [left, back] in blocks {
+            let mut block = Vec::new();
+            let wide = WIDEST as i32;
+            for (z, x) in (back..back + wide).flat_map(|z| (left..left + wide).map(move |x| (z, x)))
+            {
+                let Some(water) = self.fresh_at(x, z) else {
+                    continue;
+                };
+                // In cells of the chunk.
+                let up = |h: f32| {
+                    let high = (SEA_METRES + f64::from(h)) * f64::from(METRE);
+                    (high - f64::from(bottom)) / f64::from(self.step)
+                };
+                // The chunk that its height is in has it, at every LOD. Rounded first, a coarse chunk
+                // could show what a finer one above or below it shows too while the land loads.
+                let high = up(water.height);
+                if high <= 0.0 || high > f64::from(cells) {
+                    continue;
+                }
+                let y = (high.round() as i32 - 1).clamp(0, cells - 1);
+                let changed = with
+                    .changes
+                    .and_then(|c| c.at(self.place(bottom, [x, y, z]), self.step));
+                if changed.is_some_and(|c| c != Change::Air) {
+                    continue;
+                }
+                let warm = self.sheet.climates[sample(x, z)].temperature;
+                let code = [
+                    (8.0 * water.deep.sqrt()).round().min(255.0) as u8,
+                    (warm.clamp(0.0, 1.0) * 15.0).round() as u8 * 17,
+                    0,
+                ];
+                // The patch goes around the other way than corners are counted.
+                let [a, b, c, d] = water
+                    .corners
+                    .map(|h| Moved::new([0.0, up(h) - f64::from(y + 1), 0.0]));
+                block.push(Patch::surface([x, y, z], 3, [a, c, d, b], code));
+            }
+            patch::merge(&mut block);
+            fresh.append(&mut block);
+        }
+        fresh
+    }
+
+    /// The water of a lake or river over a square, if there is any.
+    fn fresh_at(&self, i: i32, j: i32) -> Option<Fresh> {
+        let square = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| sample(i, j));
+        let known = square.map(|n| self.sheet.climates[n].fresh);
+        if known.iter().all(|h| h.is_none()) {
+            return None;
+        }
+        let (mut sum, mut deep, mut wet) = (0.0, 0.0, 0.0);
+        for (n, height) in square.into_iter().zip(known) {
+            let ground = (self.heights[n] - SEA * FINE) as f32 / (METRE * FINE) as f32;
+            if let Some(over) = height.map(|h| h - ground).filter(|d| *d > 0.0) {
+                (sum, deep, wet) = (sum + ground + over, deep + over, wet + 1.0);
+            }
+        }
+        if wet == 0.0 {
+            return None;
+        }
+        let height = sum / wet;
+        // What is on the bank may belong to other water.
+        let near = self.step as f32 / METRE as f32;
+        let corners = known.map(|h| h.filter(|h| (h - height).abs() < near).unwrap_or(height));
+        Some(Fresh {
+            height,
+            deep: deep / 4.0,
+            corners,
+        })
+    }
+
+    /// How high the water of a lake or river is at a place in finest cells, and the ground under it: in
+    /// metres over the sea.
+    pub fn fresh_over(&self, [x, z]: [i32; 2]) -> Option<[f64; 2]> {
+        let [i, j] = [x - self.origin[0], z - self.origin[1]].map(|v| v.div_euclid(self.step));
+        let water = self.fresh_at(i, j)?;
+        let ground = self.corners(i, j).iter().sum::<i32>() / 4 - SEA * FINE;
+        let ground = f64::from(ground) / f64::from(METRE * FINE);
+        let height = f64::from(water.height);
+        (ground < height).then_some([height, ground])
+    }
+
     /// Is there water anywhere in the chunk or beside it?
     pub fn has_water(&self) -> bool {
         self.materials.contains(&WATER)
@@ -1007,6 +1108,14 @@ impl Column {
             return if warmth < 0.14 { ICE } else { WATER };
         }
         let slope = self.slope(corners);
+        // The bed of a lake or river and its shore.
+        if climate.fresh.is_some_and(|h| climate.above < h + 0.35) && !climate.lava {
+            return match climate.swamp {
+                s if s > 0.4 => DIRT,
+                _ if slope > 0.9 || warmth < 0.3 => STONE,
+                _ => SAND,
+            };
+        }
         let share = |weight: f32| weight > 0.35 + 0.3 * fray;
         match climate.cover {
             Cover::Road => return ASPHALT,

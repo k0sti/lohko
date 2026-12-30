@@ -10,7 +10,7 @@ pub mod models;
 use glam::Vec2;
 
 use crate::{
-    landscape::{Climate, hash, ramp32},
+    landscape::{Climate, LAPSE, hash, ramp32},
     mesh::{Instance, Plant},
     params::{Param, Params, Trait},
     terrain::{METRE, canopy_color, grass_color},
@@ -235,6 +235,13 @@ pub fn place(
             let spot = spot(x, z);
             let mut climate = spot.climate;
             climate.above = spot.height;
+            // None grow in a lake or river, but for reeds at its edge, as at the sea.
+            if let Some(water) = climate.fresh
+                && spot.height < water + 0.5
+            {
+                climate.temperature -= water / LAPSE;
+                climate.above -= water;
+            }
             let here = climate.plants.get(kind).map_or(1.0, |p| *p as f64 / most);
             if climate.lava || rank >= here * share * 2f64.powi(32) {
                 continue;
