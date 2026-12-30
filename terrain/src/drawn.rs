@@ -1012,6 +1012,10 @@ impl<const N: usize> Layer<N> {
     fn sum(&self, heard: &[f32]) -> [f32; N] {
         let mut sum = self.more;
         for (v, parts) in heard.iter().zip(&self.parts) {
+            // About half of what a layer hears from another.
+            if *v == 0.0 {
+                continue;
+            }
             for (s, part) in sum.iter_mut().zip(parts) {
                 *s += v * part;
             }
