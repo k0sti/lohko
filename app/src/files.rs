@@ -287,8 +287,13 @@ pub fn open_folder(path: &Path) -> Result<Package, Vec<Fault>> {
 
 /// Writes a save. There is never half of one, whatever happens meanwhile.
 pub fn write_save(file: &Path, app: &crate::App) -> std::io::Result<()> {
+    write_copied(file, &app.copied())
+}
+
+/// The same of a copy.
+pub fn write_copied(file: &Path, copied: &crate::Copied) -> std::io::Result<()> {
     let new = file.with_extension("new");
-    fs::write(&new, app.save())?;
+    fs::write(&new, copied.text())?;
     fs::rename(new, file)
 }
 

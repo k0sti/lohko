@@ -1750,7 +1750,7 @@ impl App {
             }
             for (id, all) in packet.moving {
                 if let Some(field) = world.fields.get_mut(&id) {
-                    field.state.moving = std::rc::Rc::new(all.into_iter().collect());
+                    field.state.moving = std::sync::Arc::new(all.into_iter().collect());
                     world.stamp += 1;
                     field.state.stamp = world.stamp;
                 }

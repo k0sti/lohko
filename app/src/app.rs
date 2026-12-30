@@ -10,7 +10,7 @@ use koto::{
     prelude::*,
     runtime::{allow, fix, left},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::{
     blocks::{self, Blocks, States},
@@ -20,6 +20,7 @@ use crate::{
     files::Fault,
     follow::{self, Sums},
     host::{self, Doing, Message, Shared, World},
+    kept::Copied,
     models::{Look, Models, VOXELS, whole},
     package::Package,
     physics::Physics,
@@ -37,7 +38,7 @@ const STEP: u64 = 100_000;
 /// How far messages that lead to others go in one step.
 const ROUNDS: u8 = 8;
 /// The version of what `save` writes.
-const FORMAT: u32 = 1;
+pub(crate) const FORMAT: u32 = 1;
 
 pub struct App {
     package: Rc<Package>,
@@ -60,18 +61,6 @@ pub struct App {
     pub(crate) smooth: Smooth,
     /// Messages are handled ahead of the host, and count only for the tree. See ahead.rs.
     pub(crate) ahead: bool,
-}
-
-#[derive(Serialize)]
-struct Saving<'a> {
-    format: u32,
-    id: &'a str,
-    version: &'a str,
-    /// Of its models.
-    digest: u64,
-    /// What the numbers of blocks mean in it: size, id and states.
-    blocks: BTreeMap<u16, (u8, &'a str, States)>,
-    world: &'a World,
 }
 
 #[derive(Deserialize)]
@@ -522,20 +511,12 @@ impl App {
 
     /// All that the next steps depend on.
     pub fn save(&self) -> String {
-        let world = &*self.world.borrow();
-        let named = |n: u16| {
-            let (id, states) = world.blocks.written(n);
-            (n, (world.blocks.level(n).unwrap_or(0), id, states))
-        };
-        let saving = Saving {
-            format: FORMAT,
-            id: &self.package.manifest.id,
-            version: &self.package.manifest.version,
-            digest: self.package.digest,
-            blocks: world.numbers().into_iter().map(named).collect(),
-            world,
-        };
-        serde_json::to_string(&saving).expect("all of it can be written")
+        self.copied().text()
+    }
+
+    /// The same, before its text is made. That can be done on another thread.
+    pub fn copied(&self) -> Copied {
+        Copied::of(&self.package, &self.world.borrow())
     }
 
     /// Sends a message as the engine. It is handled in the next step.
