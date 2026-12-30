@@ -40,8 +40,8 @@ mod native {
     use glutin_winit::DisplayBuilder;
     use lohko_app::{
         AXES, App, Asked, Asking, BUTTONS, Clip, Door, Fault, Files, Guest, Hearing, Here, Key,
-        Line, Look, Package, Picture, Point, Session, Shot, Value, ask_room, open_files, read_link,
-        secret, write_save,
+        Line, Look, Package, Picture, Point, Session, Shot, Trees, Value, ask_room, open_files,
+        read_link, secret, write_save,
     };
     use lohko_pads::gamepads::Gamepads;
     use lohko_render::draw::Renderer;
@@ -279,6 +279,7 @@ or field on the screen, and Escape back from there.";
             young: 0,
             before: Instant::now(),
             began: Instant::now(),
+            trees: Trees::grow(),
             moves: false,
             options,
             state: None,
@@ -445,6 +446,8 @@ or field on the screen, and Escape back from there.";
         young: u32,
         before: Instant,
         began: Instant,
+        /// For the land, if there is one.
+        trees: Trees,
         /// Does the picture move by itself?
         moves: bool,
         state: Option<State>,
@@ -540,6 +543,7 @@ or field on the screen, and Escape back from there.";
 
         fn frame(&mut self) -> Result<(), Box<dyn Error>> {
             self.ask();
+            self.trees.take();
             let now = Instant::now();
             let passed = now.duration_since(self.before).as_secs_f64();
             self.before = now;

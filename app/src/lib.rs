@@ -50,6 +50,8 @@ mod style;
 mod talk;
 mod together;
 mod tree;
+#[cfg(not(target_arch = "wasm32"))]
+mod trees;
 mod value;
 mod weather;
 #[cfg(target_arch = "wasm32")]
@@ -80,6 +82,8 @@ pub use sounds::Hearing;
 pub use talk::{Sends, Turn};
 pub use together::{Guest, Host};
 pub use tree::{Change, Id, Tree};
+#[cfg(not(target_arch = "wasm32"))]
+pub use trees::Trees;
 pub use value::Value;
 #[cfg(not(target_arch = "wasm32"))]
 pub use wire::{Door, Line, Talk, read_link, secret};
