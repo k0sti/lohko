@@ -462,7 +462,7 @@ const HUMMOCKS: Waves = waves(700, 40.0, 0.5, 0.62);
 /// Between those and the cells of the map.
 const KNOLLS: Waves = waves(790, 192.0, 64.0, 0.6);
 /// How high they are beside hummocks.
-const KNOLL: f64 = 3.4;
+const KNOLL: f64 = 2.0;
 const OUTCROPS: Waves = waves(710, 28.0, 0.8, 0.55);
 
 /// How high the bumps on a map are, in metres: as those of Lohko's hills are in the same waves, and higher on
