@@ -5,6 +5,7 @@
 EXAMPLE is the studio's directory with about.toml; its true cells, where it has them, are used
 only to measure. OUT gets cells.csv.gz, about.toml and an entry in measured.json.
 """
+import fcntl
 import gzip
 import json
 import os
@@ -446,7 +447,12 @@ if __name__ == "__main__":
             r["cells"] = np.stack([-c[:, 2] - 1, c[:, 1], c[:, 0]], 1)
     write(out, about["thing"], about["words"]["text"], r)
     log = out.parent / "measured.json"
-    everything = json.loads(log.read_text()) if log.exists() else {}
-    everything[about["thing"]] = result
-    log.write_text(json.dumps(everything, indent=1) + "\n")
+    # Several things are made at once, and one writes here at a time.
+    with open(log, "a+") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        file.seek(0)
+        everything = json.loads(file.read() or "{}")
+        everything[about["thing"]] = result
+        file.truncate(0)
+        file.write(json.dumps(everything, indent=1) + "\n")
     print(about["thing"], result)
