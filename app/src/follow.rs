@@ -242,7 +242,7 @@ pub(crate) fn read<'a>(tree: &'a Tree, id: Id, name: &str) -> Option<Cow<'a, Val
 
 /// All properties that a name can lead to: `ship.charge`, `ship` and `charge`. Each with whether it
 /// can be that of another node than those from the reader up.
-fn parts(name: &str) -> impl Iterator<Item = (&str, bool)> {
+pub(crate) fn parts(name: &str) -> impl Iterator<Item = (&str, bool)> {
     let starts = std::iter::once(0).chain(name.match_indices('.').map(|(at, _)| at + 1));
     starts.flat_map(move |from| {
         let left = &name[from..];

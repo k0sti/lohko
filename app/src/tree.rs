@@ -2,7 +2,7 @@
 //! and others can follow.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::OnceLock,
 };
 
@@ -125,6 +125,9 @@ pub struct Tree {
     size: usize,
     #[serde(skip)]
     listed: Listed,
+    /// Names that the screen lists read. None until a pass leaves them unchanged.
+    #[serde(skip)]
+    pub(crate) list_inputs: Option<HashSet<String>>,
     /// Names anywhere in the tree. A unique name needs only a walk up to its ancestors.
     #[serde(skip)]
     named: OnceLock<HashMap<String, BTreeSet<Id>>>,
@@ -220,6 +223,7 @@ impl Tree {
     }
 
     fn unhang(&mut self, (up, at): Spot) {
+        self.list_inputs = None;
         if let Some(up) = self.nodes.get_mut(&up) {
             up.names.take();
             up.down.remove(at);
@@ -227,6 +231,7 @@ impl Tree {
     }
 
     fn hang(&mut self, id: Id, (up, at): Spot) {
+        self.list_inputs = None;
         if let Some(node) = self.nodes.get_mut(&up) {
             node.names.take();
             node.down.insert(at, id);
@@ -379,6 +384,13 @@ impl Tree {
         if old == new.as_ref() {
             return;
         }
+        if self
+            .list_inputs
+            .as_ref()
+            .is_some_and(|names| names.contains(name))
+        {
+            self.list_inputs = None;
+        }
         if old.is_some() != new.is_some() {
             self.listed.note(id, name, new.is_some(), node);
         }
@@ -495,6 +507,7 @@ impl Tree {
 
     /// Takes back all that was changed since a mark.
     pub fn undo(&mut self, mark: usize) {
+        self.list_inputs = None;
         for change in self.changes.split_off(mark).into_iter().rev() {
             match change {
                 Change::Made { id, up, .. } => {
