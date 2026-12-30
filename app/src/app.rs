@@ -576,6 +576,13 @@ impl App {
         self.physics.borrow().bodies()
     }
 
+    /// How many nodes have a model that is not made yet. A guest makes those that are needed.
+    pub fn waiting(&self) -> usize {
+        let world = self.world.borrow();
+        let looks = world.tree.ids().filter_map(|id| Look::of(&world.tree, id));
+        looks.filter(|look| world.models.waits(look)).count()
+    }
+
     /// 1/60 s. Gives all that has changed in the tree.
     pub fn step(&mut self) -> Vec<Change> {
         let mark = self.tree().mark();

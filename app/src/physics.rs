@@ -176,6 +176,8 @@ struct Sim {
     later: BTreeMap<Id, Later>,
     /// Until then none is made before it is needed, in milliseconds.
     pause: f64,
+    /// When land is made next before it is needed, in milliseconds.
+    looks: f64,
     quiet: bool,
     /// It has made no step yet.
     new: bool,
@@ -407,12 +409,16 @@ impl Physics {
         sim.effects.begin(world, !sim.quiet && self.ahead.is_none());
         sim.areas(world, &mut told);
         sim.near(world);
+        sim.land_ahead(world, self.ahead.as_ref());
         sim.drive(world);
         sim.world.step_with_events(&Seams, &());
         sim.write(world);
         sim.driven(world);
         sim.read_joints(world, &mut told);
-        sim.hits(world, &mut told);
+        // What a guest runs ahead tells nobody of hits: that comes from the host.
+        if self.ahead.is_none() {
+            sim.hits(world, &mut told);
+        }
         sim.effects.finish(world);
         sim.quiet = false;
         sim.new = false;
@@ -450,6 +456,7 @@ impl Sim {
             stirred: BTreeMap::new(),
             later: BTreeMap::new(),
             pause: 0.0,
+            looks: 0.0,
             quiet,
             new: true,
         }
@@ -823,8 +830,9 @@ impl Sim {
         own.recompute_mass_properties_from_colliders(&self.world.colliders);
     }
 
-    /// Lets sleep what stands still, but for these. It has no weight meanwhile: what it stands on
-    /// may not hold it in the first step, and to take that back would wake it again and again.
+    /// Lets sleep what stands still or is far away, but for these. It has no weight meanwhile: what
+    /// it stands on may not hold it in the first step, and to take that back would wake it again and
+    /// again.
     fn rest(&mut self, world: &World, but: Option<&BTreeSet<Id>>) {
         let before = std::mem::take(&mut self.rests);
         let Some(but) = but else {
@@ -833,14 +841,29 @@ impl Sim {
         let tree = &world.tree;
         let zero =
             |id: Id, name: &str| three(tree, id, name).is_none_or(|v| v.iter().all(|v| *v == 0.0));
+        // The host says where all others are. What is far from these people needs no steps here, and
+        // above all no ground under it.
+        let people = later::people(world, but);
+        let is_far = |id: Id, body: &Body| {
+            let speed = DVec3::from(three(tree, id, "body.speed").unwrap_or_default()).length();
+            let around = self.wide_box(body);
+            let far = |at: DVec3| {
+                let at = vector(at.to_array());
+                f64::from((at - at.clamp(around.mins, around.maxs)).length())
+            };
+            people.iter().all(|(at, gap)| far(*at) > gap + speed)
+        };
+        let stands = |(id, body): &(&Id, &Body)| {
+            body.kind == Kind::Moving
+                && !but.iter().any(|b| tree.below(**id, *b))
+                && (zero(**id, "body.speed") && zero(**id, "body.spin") || is_far(**id, body))
+        };
+        let all = self.bodies.iter().filter(stands).map(|(id, _)| *id);
+        self.rests = all.collect();
+        let mut woken = Vec::new();
         for (id, body) in &self.bodies {
-            let stands = body.kind == Kind::Moving
-                && !but.iter().any(|b| tree.below(*id, *b))
-                && zero(*id, "body.speed")
-                && zero(*id, "body.spin");
             let own = &self.world.bodies[body.handle];
-            if stands {
-                self.rests.insert(*id);
+            if self.rests.contains(id) {
                 if !own.is_sleeping() || own.gravity_scale() != 0.0 {
                     let own = &mut self.world.bodies[body.handle];
                     own.set_gravity_scale(0.0, false);
@@ -849,8 +872,11 @@ impl Sim {
             } else if before.contains(id) {
                 let weight = number(tree, *id, "body.gravity").unwrap_or(1.0) as f32;
                 self.world.bodies[body.handle].set_gravity_scale(weight, true);
+                woken.push(*id);
             }
         }
+        // Sleep has taken its speed.
+        woken.into_iter().for_each(|id| self.hurry(world, id));
     }
 
     /// What the tyres of cars do in this step.
