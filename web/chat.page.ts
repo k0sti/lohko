@@ -75,7 +75,7 @@ async function come(link: string, name: string) {
   await page.locator("html[data-ready]").waitFor({ state: "attached" });
   await page.getByPlaceholder("Your name").fill(name);
   await page.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click();
-  await page.getByRole("button", { name: /^Chat \(Enter/ }).waitFor();
+  await page.locator("#live .tool:not(.barred)[aria-label^='Chat']").waitFor();
   return page;
 }
 const chat = (page: Page) => page.locator("#chat");
@@ -123,6 +123,9 @@ try {
   };
   const was = JSON.stringify(await groups());
   await drag("Chat", 60, 300);
+  // All tabs are there now, and the bar above them has the names of all, so they are farther down.
+  await aino.locator("#live").getByRole("button", { name: "Sound" }).waitFor();
+  await aino.waitForTimeout(300);
   const apart = JSON.stringify(await groups());
   check(was === '[[],["Chat People Speed"]]' && apart === '[["Chat"],["People Speed"]]', "a tab can be dragged to the other side", `${was} ${apart}`);
   const at = (await aino.locator("#tabs .left .body").boundingBox())!;
@@ -139,7 +142,7 @@ try {
   await aino.locator("html[data-ready]").waitFor({ state: "attached" });
   await aino.getByPlaceholder("Your name").fill("Aino");
   await aino.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click();
-  await aino.getByRole("button", { name: /^Chat \(Enter/ }).waitFor();
+  await aino.locator("#live .tool:not(.barred)[aria-label^='Chat']").waitFor();
   await aino.keyboard.press("F2");
   check(await one("Chat").isVisible() && await one("People").isHidden(), "a key opens only its own panel, where one had put it");
   await aino.keyboard.press("F2");

@@ -691,6 +691,7 @@ function beside({ address }) {
 }
 // Since when they play beside panels, and whether the app had the mouse before those were used.
 let since = 0, mouse_was = false;
+let redrawn = false;
 /** Lets the mouse go, and gives true if the app had it. */
 function lets_go() {
   const had = locked();
@@ -714,6 +715,11 @@ const panels = tabs({
     flat();
   },
   moved: dock,
+  drawn() {
+    if (redrawn) return;
+    redrawn = true;
+    queueMicrotask(() => { redrawn = false; words.draw(); });
+  },
   turned(node, open) { app?.turn(node, open); flat(); },
 });
 let docked = "[]";
@@ -754,9 +760,9 @@ function pages(now) {
 }
 addEventListener("keydown", (e) => {
   if (!app || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
-  // In an app without panels it goes from one thing to the next, as everywhere, and an app can have
-  // a use of its own for it.
-  if (e.code === "Tab" && (panels.shown || ((panels.has_app || locked()) && !app.is_button("Tab") && !actions.some((a) => a.keys.includes("Tab"))))) {
+  // In an app without panels it goes from one thing to the next, as everywhere, unless the page around
+  // has some, and an app can have a use of its own for it.
+  if (e.code === "Tab" && (panels.shown || ((panels.has_app || locked() || about_me) && !app.is_button("Tab") && !actions.some((a) => a.keys.includes("Tab"))))) {
     if (e.shiftKey && panels.shown && e.target !== $("picture") && e.target !== writing) return;
     e.preventDefault();
     e.stopPropagation();
@@ -809,7 +815,10 @@ const words = chat({
     $("picture").focus();
     if (had && app?.grabs() && !panels.shown) lock();
   },
+  switches: () => [{ name: "Sound", on: $("loud").ariaPressed === "true", act: () => $("loud").click() },
+    ...(document.fullscreenEnabled ? [{ name: "Full screen", on: !!document.fullscreenElement, act: () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}) }] : [])],
 });
+document.addEventListener("fullscreenchange", () => words.draw());
 /** Sends what people here have done. */
 function talk() {
   if (line?.socket?.readyState === WebSocket.OPEN) for (const bytes of app.say()) line.socket.send(bytes);
@@ -948,6 +957,39 @@ const NAMES = ["south", "east", "west", "north", "left-bumper", "right-bumper", 
   "left-stick", "right-stick", "up", "down", "left", "right", "home"];
 const AXES = ["left-stick-x", "left-stick-y", "right-stick-x", "right-stick-y"];
 let asking = 0;
+// With a gamepad, a press on the left stick opens the bar of everything. While it is there the cross
+// goes from one button to the next, south presses it, and east or the stick closes it all.
+let padded = false;
+const taken_by = new Set();
+function pads_in(yes) {
+  padded = yes;
+  document.body.classList.toggle("padded", yes);
+}
+const pressable = () => ["#live button", "#tabs [role=tab], #tabs .body.own :is(button, input, select)"].flatMap((all) => [...document.querySelectorAll(all)]).filter((b) => b.offsetParent !== null && !b.disabled);
+function chooses(name) {
+  if (padded && (!panels.shown || panels.playing) && $why()?.hidden !== false) pads_in(false);
+  if (name === "left-stick" && document.getElementById("live")?.hidden === false && !actions.some((a) => a.pad === name)) {
+    if (padded && panels.whole) { pads_in(false); panels.show(false); }
+    else { if (!panels.whole) panels.everything(); pads_in(true); pressable()[0]?.focus(); }
+    return true;
+  }
+  if (!padded) return false;
+  const way = { left: -1, up: -1, right: 1, down: 1 }[name], all = pressable(), at = all.indexOf(document.activeElement);
+  if (way) all[(Math.max(at, way < 0 ? 0 : -1) + way + all.length) % all.length]?.focus();
+  else if (name === "south") {
+    const on = document.activeElement;
+    // A tab hears keys and pointers, and a click without one, as from a screen reader.
+    if (all.includes(on)) on.click();
+    // A panel that the app draws is used with the gamepad as the app has it.
+    if (panels.app_on) pads_in(false);
+  } else if (name === "east") {
+    const why = $why();
+    if (why && !why.hidden) why.querySelector("button:last-child").click();
+    else { pads_in(false); panels.show(false); }
+  }
+  return true;
+}
+const $why = () => document.querySelector("#live .why");
 function ask() {
   asking = 0;
   const there = [...navigator.getGamepads()].filter((p) => p?.connected && p.mapping === "standard");
@@ -965,7 +1007,14 @@ function ask() {
     const { device, was } = pads.get(pad.index);
     const now = [...pad.buttons.slice(0, NAMES.length).map((b, i) => [NAMES[i], b.value]),
       ...pad.axes.slice(0, 4).map((a, i) => [AXES[i], i % 2 ? -a : a])];
-    for (const [name, far] of now) if ((was[name] ?? 0) !== far) feel(device, name, was[name] = far);
+    for (const [name, far] of now) if ((was[name] ?? 0) !== far) {
+      const goes = far > 0.5 && !((was[name] ?? 0) > 0.5);
+      was[name] = far;
+      // What was pressed for the app is let go there, too.
+      if (goes && chooses(name)) taken_by.add(name);
+      if (taken_by.has(name)) { if (far < 0.3) taken_by.delete(name); }
+      else if (!padded || far < 0.3) feel(device, name, far);
+    }
   }
   if (there.length) asking = requestAnimationFrame(ask);
 }

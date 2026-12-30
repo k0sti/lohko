@@ -11,6 +11,7 @@ const SIGNS = {
   chat: '<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
   voice: '<path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/>',
   video: '<path d="M3 7h12v10H3zM15 11l6-4v10l-6-4z"/>',
+  all: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
   people: '<path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6M18 14a6.5 6.5 0 0 1 3.5 6"/>',
 };
 const sign = (name, off) => `<svg viewBox="0 0 24 24" aria-hidden="true">${SIGNS[name]}${off ? '<path d="M4 4l16 16"/>' : ""}</svg>`;
@@ -43,6 +44,11 @@ const STYLE = `
 #live .why { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; max-width: 380px; padding: 10px 12px; border-radius: 14px; background: #16211ef2; pointer-events: auto; font-size: 15px; box-shadow: 0 0 0 1px #3c4b45; }
 #live .why p { margin: 0; flex: 1 1 200px; } #live .why button { padding: 9px 14px; background: #2a3a34; font-weight: 600; } #live .why button.act { background: #7fa632; color: #10170a; }
 #live .tool.barred { opacity: .6; }
+#live .bar.whole { flex-wrap: wrap; justify-content: flex-end; border-radius: 22px; background: #16211ef2; }
+#live .tool em { font-style: normal; font-size: 14px; font-weight: 600; } #live .bar:not(.whole) .tool em { display: none; } #live .tool span:empty { display: none; }
+#live .whole .tool { background: #2a3a34; height: 38px; padding: 0 12px; } #live .whole .tool span { opacity: .7; }
+#live .more { display: contents; } #live .tool[aria-expanded="true"] { box-shadow: inset 0 0 0 2px #7fa632; }
+body.padded :is(#live, #tabs) :focus { outline: 3px solid #ffb347 !important; outline-offset: 1px; }
 #live .tool:hover, #people .row button:hover { background: #35483f; } #live .tool[aria-pressed="true"] { background: #7fa632; color: #10170a; }
 :is(#live, #people) svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 :is(#live, #people) .face { position: relative; display: block; width: 34px; height: 34px; flex: none; border-radius: 50%; }
@@ -57,14 +63,14 @@ const STYLE = `
 #people .does { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 0 10px; border-bottom: 1px solid #3c4b45; }
 #people .does button { width: 38px; height: 38px; text-align: center; font-size: 20px; } #people .does button:hover { background: #35483f; } #people .does button[aria-pressed="true"] { background: #3c4b45; box-shadow: inset 0 0 0 2px #7fa632; }
 #people .does input { flex: 1 1 90px; height: 38px; padding: 0 10px; background: #0e1614; border: 1px solid #3c4b45; cursor: text; }
-@media (max-width: 620px) { #live .tool span { display: none; } }
-#faces { position: fixed; right: 12px; top: 64px; z-index: 39; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+@media (max-width: 620px) { #live .bar { gap: 3px; } #live .tool span { display: none; } }
+#faces { position: fixed; right: 12px; top: calc(var(--under, 52px) + 12px); z-index: 39; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
 #faces figure { margin: 0; position: relative; width: clamp(110px, 14vw, 200px); }
 #faces video { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; background: #000; }
 #faces .own video { transform: scaleX(-1); }
 #faces .loud video { outline: 2px solid #8ff0b0; }
 #faces figcaption { position: absolute; left: 6px; bottom: 6px; padding: 1px 6px; border-radius: 4px; background: #10141cb8; color: #eef2f8; font: 12px/1.4 system-ui, sans-serif; }
-@media not ((hover: hover) and (pointer: fine)) { #chat { bottom: auto; top: 64px; } #chat .lines { max-height: 25vh; } }
+@media not ((hover: hover) and (pointer: fine)) { #chat { bottom: auto; top: calc(var(--under, 52px) + 12px); } #chat .lines { max-height: 25vh; } }
 `;
 
 /** `tabs` are of tabs.js. `player` is the number that one has in the game, `face` a small picture of one's avatar, if there is
@@ -72,8 +78,10 @@ const STYLE = `
     if the page has a panel about oneself: one's own picture is then a button that opens it, also without a chat.
     `way()` tells who can't talk why, and what helps, as { text, name, act }: `act` is done by a button with that name,
     if there is one. `taken(code)` tells whether the game has
-    a use of its own for a key now. `free()` lets the mouse go, and `back(had)` gives it back. */
-export function chat({ tabs, player = () => 0, face = () => "", goes = () => undefined, me = () => undefined, way = () => ({ text: "There is nobody to talk to here." }), taken = () => false, free = () => false, back = () => {} }) {
+    a use of its own for a key now. `free()` lets the mouse go, and `back(had)` gives it back.
+    The bar has a button for everything: then it shows each panel and switch by its name and key. `switches()` gives more
+    of those, as [{ name, on, act }]. */
+export function chat({ tabs, player = () => 0, face = () => "", goes = () => undefined, me = () => undefined, way = () => ({ text: "There is nobody to talk to here." }), taken = () => false, free = () => false, back = () => {}, switches = () => [] }) {
   const make = (tag, text = "", more = {}) => Object.assign(document.createElement(tag), { textContent: text }, more);
   let kept = {};
   try { kept = JSON.parse(localStorage.getItem(KEPT) ?? "{}"); } catch {}
@@ -98,6 +106,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       writes: make("button", "", { type: "button" }), language: make("select"), about: make("small"),
       bar: make("div", "", { className: "bar" }), others: make("button", "", { type: "button", className: "tool" }), all: make("div", "", { className: "bar" }), me: make("button", "", { type: "button" }),
       list: make("div", "", { id: "people" }), mine: make("div", "", { className: "row" }), does: make("div", "", { className: "does" }), rows: make("div"), hint: make("p"),
+      everything: make("button", "", { type: "button", className: "tool" }), rest: make("div", "", { className: "more" }),
       why: make("div", "", { className: "why", hidden: true }),
       emoji: make("input", "", { maxLength: 32, placeholder: "Any emoji", autocomplete: "off" }),
     };
@@ -116,7 +125,13 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     };
     parts.others.onclick = parts.all.onclick = () => list(!listed);
     parts.list.append(parts.mine, parts.does, parts.rows, parts.hint);
-    parts.bar.append(parts.call, parts.video, parts.voice, parts.toggle, parts.others, parts.all, parts.me);
+    parts.bar.append(parts.everything, parts.call, parts.video, parts.voice, parts.toggle, parts.others, parts.rest, parts.all, parts.me);
+    parts.everything.onclick = () => tabs.everything();
+    // What is below the bar goes down when it has more than one row.
+    new ResizeObserver(() => {
+      document.body.style.setProperty("--under", `${parts.bar.offsetHeight ? live.offsetTop + parts.bar.offsetTop + parts.bar.offsetHeight - 4 : 52}px`);
+      tabs.pushed();
+    }).observe(parts.bar);
     parts.me.onclick = () => me()?.open();
     parts.why.setAttribute("role", "alertdialog");
     live.append(parts.bar, parts.why);
@@ -194,7 +209,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     brief = key;
     tabs.turn("chat", yes, yes);
   }
-  const chat_tab = { id: "chat", title: "Chat", number: 2, next: "speed", changed: opened, focus: () => parts.field.focus() };
+  const chat_tab = { id: "chat", title: "Chat", number: 2, key: "Enter", next: "speed", changed: opened, focus: () => parts.field.focus() };
   /** Closed, the last lines are at the corner of the game. */
   function opened(on) {
     open = on;
@@ -234,7 +249,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.all.replaceChildren(...others.slice(0, FACES).map((p) => Object.assign(portrait(p), { title: title(p) })),
       ...(others.length > FACES ? [make("span", `+${others.length - FACES}`)] : []), ...(apart ? [] : [Object.assign(portrait(mine), { title: `You: ${title(mine)}` })]));
     if (apart) myself(mine, `You: ${title(mine)}`);
-    parts.others.innerHTML = `${sign("people")}<span>${others.length + 1} F1</span>`;
+    parts.others.innerHTML = `${sign("people")}<em>People</em><span>${others.length + 1} F1</span>`;
     parts.others.ariaLabel = `Who is here: ${others.length + 1}`;
     parts.others.ariaExpanded = listed;
     if (!listed) return;
@@ -267,9 +282,14 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     const barred = !own || own.quiet, state = own?.state ?? {};
     const tool = (part, html, name, pressed) => { if (part.ariaLabel !== name || part.html !== html) { part.innerHTML = part.html = html; part.ariaLabel = part.title = name; } part.ariaPressed = pressed; };
     for (const part of [parts.video, parts.voice, parts.toggle]) part.classList.toggle("barred", barred);
-    tool(parts.voice, `${sign("voice", !state.voice)}<span>P</span>`, state.voice ? "Microphone ON (P)" : "Microphone off (P)", !!state.voice);
-    tool(parts.video, sign("video", !state.video), state.video ? "Camera ON" : "Camera off", !!state.video);
-    tool(parts.toggle, `${sign("chat")}<span>${unread || ""} Enter</span>`, unread ? `Chat (Enter), ${unread} new` : "Chat (Enter)", null);
+    const whole = tabs.whole;
+    parts.bar.classList.toggle("whole", whole);
+    tool(parts.everything, `${sign("all")}<em>Everything</em><span>Tab</span>`, "Everything (Tab)", null);
+    parts.everything.ariaExpanded = whole;
+    rest(whole);
+    tool(parts.voice, `${sign("voice", !state.voice)}<em>${state.voice ? "Microphone on" : "Microphone"}</em><span>P</span>`, state.voice ? "Microphone ON (P)" : "Microphone off (P)", !!state.voice);
+    tool(parts.video, `${sign("video", !state.video)}<em>${state.video ? "Camera on" : "Camera"}</em>`, state.video ? "Camera ON" : "Camera off", !!state.video);
+    tool(parts.toggle, `${sign("chat")}<em>Chat</em><span>${unread || ""} Enter</span>`, unread ? `Chat (Enter), ${unread} new` : "Chat (Enter)", null);
     parts.toggle.ariaExpanded = open;
     parts.me.hidden = !mine;
     box.hidden = !own || own.quiet;
@@ -293,6 +313,26 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.language.hidden = !own.writes;
     parts.about.textContent = "In a call your voice and picture go straight to the others, whose computers then see your internet address." +
       (hears ? ` To be written down, your speech goes through the server of this game${typeof hears === "string" ? ` to ${hears}, a service that turns it into text` : ""}. The server keeps none of it.` : "");
+  }
+
+  /** The panels that have no place of their own in the bar, and the switches of the page. */
+  let resting = "";
+  function rest(whole) {
+    const more = whole ? tabs.all.filter(({ id }) => !["chat", "people", "you"].includes(id)) : [], turns = whole ? switches() : [];
+    const now = JSON.stringify([more, turns]);
+    if (now === resting) return;
+    resting = now;
+    // Who is on one of them with keys stays there.
+    const focused = parts.rest.contains(document.activeElement) && document.activeElement.dataset.of;
+    const one = (of, name, key, act, more) => {
+      const button = make("button", "", { type: "button", className: "tool", onclick: act, ariaLabel: key ? `${name} (${key})` : name, ...more });
+      button.dataset.of = of;
+      button.append(make("em", name), make("span", key));
+      return button;
+    };
+    parts.rest.replaceChildren(...more.map(({ id, title, key, on }) => one(id, title, key, () => tabs.turn(id, !tabs.is_on(id)), { ariaExpanded: on })),
+      ...turns.map(({ name, on, act }) => one(name, name, "", () => { act(); draw(); }, { ariaPressed: on })));
+    if (focused) [...parts.rest.children].find((b) => b.dataset.of === focused)?.focus();
   }
 
   /** Adds a line, or changes the one of the same speech. */
