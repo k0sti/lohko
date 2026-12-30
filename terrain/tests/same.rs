@@ -136,11 +136,11 @@ fn worlds_are_what_they_were() {
         sum(&mut Land::new(&deep, None), &OVERHANGS),
     ];
     let were = [
-        0x840c_19e2_4f20_d1db,
-        0x5085_fbd3_8d4e_b1d1,
-        0x1cc9_3057_aa95_892f,
-        0xb8ed_ded7_3da4_19db,
-        0x706f_d587_8218_89db,
+        0x54fa_19a7_c392_5dee,
+        0xa3cf_fa2d_d7f8_d061,
+        0xa32c_7cc6_8c28_cc28,
+        0xfefb_a356_e862_06ce,
+        0x6d55_e7b1_ac33_a39e,
     ];
     assert_eq!(sums, were, "{sums:#x?}");
 }

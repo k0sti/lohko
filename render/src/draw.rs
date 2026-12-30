@@ -488,7 +488,7 @@ float foam(vec2 at, float up, float steep, float foot) {
     vec2 p = at * 0.7853982;
     float across = sin(p.x * 3.0 + 1.3 * sin(p.y * 2.0)) + sin(p.y * 4.0 + 1.7 * sin(p.x * 1.0));
     float runs = sin(up * 6.2831853 + waves.w * 6.0 + 1.5 * across) + sin(up * 12.566371 + waves.w * 9.0 - 2.0 * across);
-    float white = smoothstep(0.06, 0.5, steep) * (0.45 + 0.55 * smoothstep(-0.6, 1.2, runs));
+    float white = smoothstep(0.15, 0.8, steep) * (0.45 + 0.55 * smoothstep(-0.6, 1.2, runs));
     // Where it falls, it is in threads that hang down: places from above hardly change along them.
     vec2 q = at * 0.09817477;
     float thread = sin(q.x * 37.0 + 1.5 * sin(q.y * 11.0)) + sin(q.y * 41.0 + 1.5 * sin(q.x * 13.0))

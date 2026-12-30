@@ -752,42 +752,36 @@ mod tests {
         for lod in land.finest() - 4..=land.finest() {
             let size = cell_size(lod);
             let metres = f64::from(size) / f64::from(METRE);
-            // What is seen of it from the side, in the row of squares along its middle.
-            let x = f64::from(corner[0] + 1024) + 0.1;
-            let mut spans = Vec::new();
-            let first = [x, f64::from(corner[1] + 1000)].map(|v| (v / metres) as u32);
-            let last = (f64::from(corner[1] + 1050) / metres) as u32;
-            for z in first[1]..=last {
-                let column = land.column(lod, first[0], z);
+            // From above, all of its patches cover as much as the squares with water. Here is the fall.
+            let [from, to] = [[-24.0, 1000.0], [24.0, 1050.0]].map(|[x, z]| {
+                let [x, z] = [x + f64::from(corner[0] + 1024), z + f64::from(corner[1])];
+                [x, z].map(|v| (v / metres) as u32)
+            });
+            let (mut squares, mut covered) = (0, 0.0);
+            for [x, z] in (from[1]..=to[1]).flat_map(|z| (from[0]..=to[0]).map(move |x| [x, z])) {
+                let column = land.column(lod, x, z);
+                let cells = CHUNK_CELLS as i32;
+                squares += (0..cells * cells)
+                    .filter(|n| column.fresh_at(n % cells, n / cells).is_some())
+                    .count();
                 let [low, high] = [0.0, 100.0].map(|h| ((SEA_METRES + h) / metres).floor() as i32);
                 for y in low..=high {
                     for patch in column.fresh(y * size, With::default()) {
-                        for triangle in patch.triangles() {
-                            let place = |a: usize, from: f64| {
-                                triangle.map(|p| (from + f64::from(p[a])) * metres)
+                        for [a, b, c] in patch.triangles() {
+                            let side = |p: [f32; 3]| {
+                                [0, 2]
+                                    .map(|k| f64::from(p[k] - a[k]) * f64::from(CHUNK_CELLS as u32))
                             };
-                            let across = place(0, f64::from(first[0]));
-                            if across.iter().all(|v| *v < x) || across.iter().all(|v| *v > x) {
-                                continue;
-                            }
-                            let up = place(1, f64::from(y)).map(|v| v - SEA_METRES);
-                            spans.push([
-                                up.into_iter().fold(f64::INFINITY, f64::min),
-                                up.into_iter().fold(f64::NEG_INFINITY, f64::max),
-                            ]);
+                            let ([bx, bz], [cx, cz]) = (side(b), side(c));
+                            covered += (bz * cx - bx * cz) / 2.0;
                         }
                     }
                 }
             }
-            spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
-            // Corners are rounded to 1/64 of a cell.
-            let off = metres / f64::from(CHUNK_CELLS) / 64.0;
-            let mut top = 23.0;
-            for [low, high] in spans.into_iter().filter(|s| s[1] > 23.0) {
-                assert!(low <= top + off, "{lod}: from {top} to {low}");
-                top = high.max(top);
-            }
-            assert!(top > 77.0, "{lod}: only up to {top}");
+            let share = covered / squares as f64;
+            assert!(squares > 100, "{lod}: {squares}");
+            // A fall hangs a little before its rock, which is more where cells are large.
+            assert!((0.98..1.15).contains(&share), "{lod}: {share}");
         }
     }
 }
