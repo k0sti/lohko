@@ -8,6 +8,7 @@ pub struct Effects {
     pub leaves: bool,
     pub rim: bool,
     pub grain: bool,
+    pub corners: bool,
 }
 
 impl Effects {
@@ -17,12 +18,14 @@ impl Effects {
             leaves: true,
             rim: true,
             grain: true,
+            corners: true,
         }
     }
 
     /// Leave out small details when the picture takes too long.
     pub fn eased(mut self, ease: f64) -> Self {
         self.grain &= ease >= 0.5;
+        self.corners &= ease >= 0.7;
         self
     }
 
@@ -44,6 +47,8 @@ mod tests {
     #[test]
     fn small_details() {
         let on = Effects::all();
+        assert!(on.eased(0.7).corners);
+        assert!(!on.eased(0.69).corners);
         assert!(on.eased(0.5).grain);
         assert!(!on.eased(0.49).grain);
         assert_eq!(Effects::default().eased(1.), Effects::default());

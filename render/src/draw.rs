@@ -1416,6 +1416,10 @@ impl Renderer {
         let Some(chunks) = &pass.chunks else {
             return self.draw_at(pass, part, 1.0);
         };
+        let mut filter = *filter;
+        if self.effects.corners && filter.corners == 0.0 && filter.style == Style::Plain {
+            filter.corners = 0.32;
+        }
         if filter.is_none() || width <= 0 || height <= 0 {
             return self.draw_at(pass, part, 1.0);
         }
@@ -1455,7 +1459,7 @@ impl Renderer {
             let drawn = self.draw_to(Some(target), pass, all, all, Some(1.0));
             self.tells = false;
             if let Some(Ok(filters)) = &self.filters {
-                filters.draw(&self.gl, filter, &seen, part);
+                filters.draw(&self.gl, &filter, &seen, part);
             }
             drawn
         }
