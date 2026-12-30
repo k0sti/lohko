@@ -586,6 +586,11 @@ fn chunk_mesh(
     }
     Mesh {
         plants,
+        chimneys: if drawing && size <= 32.0 {
+            column.chimneys(bottom, changes)
+        } else {
+            Vec::new()
+        },
         ..shape.into()
     }
 }

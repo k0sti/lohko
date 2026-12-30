@@ -154,12 +154,14 @@ fn pack(chunk: Loaded) -> Vec<u8> {
         mesh.indices.len(),
         mesh.lines.len(),
         mesh.patches.len(),
+        mesh.chimneys.len(),
     );
     out.extend(postcard::to_stdvec(&header).unwrap());
     out.extend_from_slice(bytemuck::cast_slice(&mesh.vertices));
     out.extend_from_slice(bytemuck::cast_slice(&mesh.indices));
     out.extend_from_slice(bytemuck::cast_slice(&mesh.lines));
     out.extend_from_slice(bytemuck::cast_slice(&mesh.patches));
+    out.extend_from_slice(bytemuck::cast_slice(&mesh.chimneys));
     for plant in mesh.plants {
         out.extend(plant.model.to_le_bytes());
         out.extend_from_slice(bytemuck::bytes_of(&plant.instance));
@@ -184,7 +186,7 @@ fn unpack(bytes: &[u8]) -> Option<Loaded> {
     if rest.is_empty() {
         return Some(Loaded { mesh: None, finer });
     }
-    let ((cells, aprons, clear, seas, v, i, l, p), mut rest) =
+    let ((cells, aprons, clear, seas, v, i, l, p, c), mut rest) =
         postcard::take_from_bytes(rest).ok()?;
     let mut mesh = Mesh {
         cells,
@@ -195,6 +197,7 @@ fn unpack(bytes: &[u8]) -> Option<Loaded> {
         indices: read(&mut rest, i)?,
         lines: read(&mut rest, l)?,
         patches: read(&mut rest, p)?,
+        chimneys: read(&mut rest, c)?,
         plants: Vec::new(),
     };
     while !rest.is_empty() {

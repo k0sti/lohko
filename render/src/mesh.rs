@@ -84,6 +84,8 @@ pub struct Mesh {
     pub seas: usize,
     /// Plants on the ground, sorted by model.
     pub plants: Vec<Plant>,
+    /// Tops of chimneys, in metres from the corner of the chunk.
+    pub chimneys: Vec<[f32; 3]>,
 }
 
 impl Mesh {

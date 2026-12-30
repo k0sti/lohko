@@ -21,6 +21,10 @@ pub enum Kind {
     Firefly,
     Dragonfly,
     Midge,
+    Spark,
+    Dust,
+    Burst,
+    Exhaust,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +37,8 @@ pub struct Group {
     pub width: f32,
     pub colour: Vec3,
     pub drift: Vec3,
+    /// For a single burst, 0 to 1 from its start to its end.
+    pub age: f32,
 }
 
 const VERTEX: &str = "
@@ -40,7 +46,7 @@ layout(location=0) in vec2 corner;
 layout(location=1) in vec4 source;
 layout(location=2) in vec4 shape;
 layout(location=3) in vec4 paint;
-layout(location=4) in vec3 drift;
+layout(location=4) in vec4 drift;
 uniform mat4 view;
 uniform vec2 lens;
 uniform vec3 scale;
@@ -76,16 +82,33 @@ void main() {
     vec3 colour = paint.rgb * light;
     float alpha, size, angle;
 
-    if (kind == 0) {
-    float age = fract(time * 0.21 + (float(i) + r.x * 0.55) / shape.x);
-    at.y += reach * age;
-    at += drift * age * age;
-    at.xz += width * (0.15 + age) * vec2(sin(phase + age * 4.0),cos(phase + age * 3.0));
-    size = width * (0.37 + age * 1.35) * (0.82 + 0.4 * r.z);
-    angle = phase + age;
-    alpha = 0.56 * smoothstep(0.0,0.12,age) * (1.0 - smoothstep(0.28,1.0,age));
-    colour *= 0.88 + 0.23 * r.w;
-
+    if (kind == 0 || kind >= 6) {
+        float speed = kind == 9 ? 0.94 : kind == 7 ? 0.78 : kind == 6 ? 0.56 : 0.21;
+        float age = fract(time * speed + float(i) * 0.618034 + fract(shape.w * 0.000173));
+        if (kind == 8) age = drift.w;
+        at.y += reach * age * (0.82 + 0.36*r.z);
+        at += drift.xyz * (kind == 7 || kind == 9 ? age : age*age);
+        float sway = kind == 8 ? 0.3 : 1.8;
+        vec2 way = vec2(sin(phase + age * sway),cos(phase + age * sway));
+        at.xz += width * (0.15 + age) * way;
+        size = width * (0.37 + age * 1.02) * (0.82 + 0.4 * r.z);
+        angle = phase + age;
+        alpha = 0.68 * smoothstep(0.0,0.12,age) * (1.0 - smoothstep(0.34,0.94,age));
+        colour *= 0.88 + 0.23 * r.w;
+        if (kind == 6) {
+            at.xz += way * (0.18 + 0.24*age);
+            at.y -= reach * age * age * 0.38;
+            size = width * (1.1 - age * 0.65);
+            colour = mix(vec3(1.0,0.94,0.28), paint.rgb, age);
+            alpha = 1.7 * (1.0-age);
+        } else if (kind == 8) {
+            at += width * vec3(way.x,r.x*2.0-1.0,way.y) * (1.0 + age);
+            colour += vec3(0.24,0.11,0.06) * (1.0-age);
+            alpha *= 1.55;
+        }
+        // Keep a puff passing the eye from covering the whole screen.
+        alpha *= smoothstep(0.8,2.4,length(at)/size);
+        size = min(size, 0.18 * length(at));
     } else {
         float t = time * (0.8 + r.z * 0.4) + phase;
         float turn = t + phase;
@@ -123,6 +146,10 @@ void main() {
         }
         at.xz += reach * fly * vec2(sin(turn+phase),cos(turn*1.51));
         alpha *= smoothstep(1.0,1.55,length(at));
+    }
+    if (alpha < 0.02) {
+        gl_Position = vec4(2.0,2.0,2.0,1.0);
+        return;
     }
     float far = length(at);
     float haze = exp(-far * fog.w);
@@ -195,7 +222,10 @@ fn nearest(groups: &[Group], pass: &Pass, ease: f32) -> Vec<Instance> {
     for g in groups {
         let at = (g.at - chunks.eye).as_vec3();
         let far = at.length();
-        let insect = g.kind != Kind::Smoke;
+        let insect = matches!(
+            g.kind,
+            Kind::Butterfly | Kind::Bee | Kind::Firefly | Kind::Dragonfly | Kind::Midge
+        );
         let limit = if insect { 30.0 } else { 160.0 };
         if insect && ease < 0.4 {
             continue;
@@ -211,7 +241,7 @@ fn nearest(groups: &[Group], pass: &Pass, ease: f32) -> Vec<Instance> {
             at.extend(g.kind as u8 as f32).to_array(),
             [count as f32, g.reach, g.width, (g.seed & 0xffffff) as f32],
             g.colour.extend(fade).to_array(),
-            g.drift.extend(0.0).to_array(),
+            g.drift.extend(g.age).to_array(),
         ];
         found.push((far, data));
     }
@@ -380,6 +410,7 @@ mod tests {
                 width: 1.0,
                 colour: Vec3::ONE,
                 drift: Vec3::ZERO,
+                age: 0.0,
             })
             .collect();
         let all = nearest(&groups, &pass, 0.7);

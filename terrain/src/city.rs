@@ -522,6 +522,7 @@ struct Wall {
 enum Look {
     Wall(Wall),
     Plain(u16, Color),
+    Chimney(Color),
     /// A roof with its ridge along this axis.
     Gable(usize, Color),
     /// One that rises from all four sides.
@@ -562,6 +563,7 @@ impl Part {
             (twice[1] - 2 * self.low[1]) * run < from_end * long(1)
         };
         match self.look {
+            Look::Chimney(color) => Some((MASONRY, color)),
             Look::Plain(material, color) => Some((material, color)),
             Look::Gable(axis, color) => {
                 under(2 - axis, long(2 - axis) / 2).then_some((ROOFING, color))
@@ -1217,7 +1219,7 @@ impl Site<'_> {
         self.put(
             [[x, x + 1], [z, z + 1]],
             [top, top + high],
-            Look::Plain(MASONRY, color),
+            Look::Chimney(color),
         );
     }
 
@@ -1402,6 +1404,18 @@ pub struct Quarter {
 const ROW: i32 = CHUNK_CELLS as i32 + 2 * MARGIN;
 
 impl Quarter {
+    /// At the mouth of each chimney, in finest cells.
+    pub(crate) fn chimneys(&self) -> impl Iterator<Item = [i32; 3]> + '_ {
+        self.parts.iter().filter_map(|p| {
+            let Look::Chimney(_) = p.look else {
+                return None;
+            };
+            let middle = |a: usize| (p.low[a] + p.high[a]) / 2;
+            let at = [middle(0), p.high[1], middle(2)];
+            Some(std::array::from_fn(|a| self.origin[a] + at[a]))
+        })
+    }
+
     /// Under a square with this corner, in finest cells, as cells that are `step` wide show
     /// it. None if there is nothing.
     pub fn new(
@@ -1581,6 +1595,7 @@ impl Part {
     fn afar(&self) -> Color {
         match self.look {
             Look::Plain(_, color)
+            | Look::Chimney(color)
             | Look::Gable(_, color)
             | Look::Mansard(color)
             | Look::Bay(_, color)
