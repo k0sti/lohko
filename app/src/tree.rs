@@ -310,7 +310,12 @@ impl Tree {
     }
 
     pub fn get(&self, id: Id, name: &str) -> Option<&Value> {
-        self.nodes.get(&id)?.properties.get(name)
+        self.values(id)?.get(name)
+    }
+
+    /// Keep a single lookup when reading several properties from one node.
+    pub(crate) fn values(&self, id: Id) -> Option<&BTreeMap<String, Value>> {
+        self.nodes.get(&id).map(|node| &node.properties)
     }
 
     /// All nodes that have one of the properties in `LISTED`, in the order they were made.
@@ -323,7 +328,7 @@ impl Tree {
     }
 
     pub fn properties(&self, id: Id) -> impl Iterator<Item = (&str, &Value)> {
-        let properties = self.nodes.get(&id).map(|n| &n.properties);
+        let properties = self.values(id);
         properties
             .into_iter()
             .flatten()

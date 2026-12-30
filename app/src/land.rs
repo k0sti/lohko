@@ -157,8 +157,9 @@ type Which = [Option<Value>; WHICH.len()];
 
 /// Is a node still as it was when its land was made?
 fn is_same(tree: &Tree, id: Id, was: &Which) -> bool {
-    let mut both = WHICH.iter().zip(was);
-    both.all(|(name, was)| tree.get(id, name) == was.as_ref())
+    let values = tree.values(id);
+    let mut both = WHICH.into_iter().zip(was);
+    both.all(|(name, was)| values.and_then(|v| v.get(name)) == was.as_ref())
 }
 
 /// The property that a setting in `terrain.settings` stands for.

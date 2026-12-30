@@ -69,15 +69,15 @@ impl Node {
     fn get(&self, args: &[KValue]) -> Koto<KValue> {
         let name = text(args, 0, "the name of a property")?;
         let world = self.world.borrow();
-        if !world.tree.has(self.id) {
+        let Some(values) = world.tree.values(self.id) else {
             return runtime_error!("the node is gone");
-        }
+        };
         let owner = components::owner(name)?;
         let name = match owner {
             Owner::Engine(property) => property.name,
             Owner::App => name,
         };
-        if let Some(value) = world.tree.get(self.id, name) {
+        if let Some(value) = values.get(name) {
             charge(value.size())?;
             return Ok(to_koto(&self.world, value));
         }
