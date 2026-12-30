@@ -892,6 +892,28 @@ me.set 'country', me.people (-900, 3, 0)";
     assert!(wrong.contains("0 to 120"), "{wrong}");
 }
 
+#[test]
+fn an_island_has_sea_around_it() {
+    let island = |lines| {
+        let changes = [("nodes/app.toml", "[terrain]", "[terrain]\nisland = 3000")];
+        with(&changes, lines)
+    };
+    let lines = "me.set 'middle', me.people (0, 0, 0)
+me.set 'sea', me.people (9000, 0, 0)
+me.set 'far', me.people (-90000, 0, 5000)";
+    let mut app = island(lines).unwrap_or_else(|f| panic!("{f:?}"));
+    app.step();
+    assert_eq!(go(&mut app), "");
+    assert!(number(&app, "middle") > 0.0);
+    assert_eq!([number(&app, "sea"), number(&app, "far")], [0.0, 0.0]);
+    let both = [(
+        "nodes/app.toml",
+        "[terrain]",
+        "[terrain]\nisland = 3000\noverhangs = 1",
+    )];
+    assert!(with(&both, "").is_err());
+}
+
 fn done_with_fault(lines: &str) -> String {
     let mut app = doing(lines);
     go(&mut app)

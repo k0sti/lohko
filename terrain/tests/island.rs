@@ -1,0 +1,87 @@
+//! Islands that are made from a number.
+
+use std::collections::BTreeMap;
+
+use lohko_terrain::{
+    island::island,
+    params::{Biome, Param, Params},
+    terrain::SEA_METRES,
+    world::Land,
+};
+
+const MIDDLE: [i32; 2] = [2_055_120, 2_300_620];
+const RADIUS: i32 = 6000;
+
+fn land(seed: u32) -> Land {
+    let mut params = Params::default();
+    params.set(Param::Seed, f64::from(seed));
+    let mut land = Land::new(&params, None);
+    let map = island(seed, MIDDLE, RADIUS).unwrap();
+    land.terrain.draw(map.into());
+    land
+}
+
+/// What is at places so many metres apart, in rows: the biome, if it is land.
+fn seen(land: &Land, reach: i32, apart: i32) -> (usize, Vec<Option<Biome>>) {
+    let side = 2 * reach / apart;
+    let of = |n: i32| {
+        let [x, z] =
+            [n % side, n / side].map(|v| f64::from(v * apart - reach) + f64::from(apart) / 2.0);
+        let (x, z) = (f64::from(MIDDLE[0]) + x, f64::from(MIDDLE[1]) + z);
+        let (height, climate) = land.terrain.ground(x, z, f64::from(apart));
+        (height > SEA_METRES).then_some(climate.biome)
+    };
+    (side as usize, (0..side * side).map(of).collect())
+}
+
+#[test]
+fn every_island_has_every_biome() {
+    let made = |seed: u32| {
+        let land = land(seed);
+        let (side, seen) = seen(&land, 10_000, 200);
+        let all = seen.iter().flatten().count();
+        let mut count = BTreeMap::<usize, usize>::new();
+        for biome in seen.iter().flatten() {
+            *count.entry(*biome as usize).or_default() += 1;
+        }
+        for biome in Biome::ALL {
+            let own = count.get(&(biome as usize)).copied().unwrap_or(0) as f64 / all as f64;
+            // Towns take land of the others, and stand where there is room.
+            let least = if biome == Biome::City { 0.0 } else { 0.015 };
+            assert!(
+                own >= least,
+                "{biome:?} has {own:.3} of the island of {seed}"
+            );
+        }
+        // It is one: nearly all of the land hangs together, though rivers cut it.
+        let start = (0..seen.len())
+            .find(|n| seen[*n].is_some() && n % side == side / 2 && n / side >= side / 2);
+        let mut known = vec![false; seen.len()];
+        let mut left = vec![start.expect("land in the middle")];
+        let mut together = 0;
+        while let Some(n) = left.pop() {
+            if known[n] || seen[n].is_none() {
+                continue;
+            }
+            known[n] = true;
+            together += 1;
+            // Around it is sea, so none is at a side.
+            left.extend(
+                [n - side, n, n + side]
+                    .iter()
+                    .flat_map(|n| [n - 1, *n, n + 1]),
+            );
+        }
+        assert!(
+            together as f64 > 0.92 * all as f64,
+            "{together} of {all} for {seed}"
+        );
+        let area = all as f64 * 0.04;
+        assert!((50.0..140.0).contains(&area), "{area} km2 for {seed}");
+    };
+    std::thread::scope(|s| {
+        for seed in 1..=16 {
+            s.spawn(move || made(seed));
+        }
+    });
+}
