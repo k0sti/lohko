@@ -113,6 +113,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   `cells` holds them: `me.put`, `me.block`, `me.fill`, `me.paint` and `me.dig`. All blocks
   look at the world as it was, and then change at once. Only those near a change are looked
   at. `app/src/grid.rs` is an octree that changes in place, which the engine's own doesn't.
+  `me.blocks {ball: 1, at}` tells how many m³ of each are in a shape, and `land: true` counts land that
+  nobody has touched too.
   A material of `data/materials.toml` can fill cells without being a block, and `me.cell` tells
   the material at a place.
 - A block can be made of smaller blocks. With `size = [1, 2, 4, 8, 16]` a kind comes in all of
@@ -193,6 +195,13 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   behind, with distance, by speed and through groups with filters. It is the same code natively
   and in a page. `app/src/sounds.rs` knows which nodes sound, and tells in the same step
   everywhere when a sound has ended.
+- Set `sound.contacts = true` on the root or a body to hear collisions, sliding and water entry.
+  `app/src/physics/effects.rs` turns Rapier contacts into positioned sounds. `sound.stride` sets
+  metres per footfall. `sound.occlusion` on the root muffles nearby sounds behind blocks.
+  An air sky over terrain blends wind, birds, insects and water. Set `sky.nature = 1` for the
+  same mix in a hand-built world, or `0` to turn it off. See the [sound guide](web/site/app/data/pages/sound.toml)
+  for materials, the built-in clips and examples. Try **S** in Yard to drop a wooden crate,
+  or change the time and weather in `app/tests/apps/looks` to hear the land change.
 - With `shared = true` in `app.toml`, people on other machines can come in. `app/src/together.rs`
   has both sides: the host runs the app, and a guest gets the files, the whole tree, and then what
   has changed, 20 times a second. A guest sends only what its people press. `node.for` keeps a node
@@ -498,6 +507,12 @@ A map can have towns (`drawn::Town`): a middle, a radius, and how much is built 
 a grid. Lohko's rule for cities builds them on the learned land. It can also have rivers
 (`drawn::River`): a line and half of the width. All water lies at the height of the sea, so a river in
 high land gets a deep valley.
+
+`with_own_heights` makes the land as high as every cell says, for real land or land made elsewhere: the
+learned function then adds nothing. Beyond its border it goes on as in a mirror, and over into the land of the seed within
+8 km. Such a map is packed (`terrain/src/packed.rs`): a cell is expected to
+be as the wider cell around it and that one's neighbours say, and only what differs is kept. 32 km by 32 km
+within 4 m takes 100 to 130 KB.
 
 `just demo --map FILE` opens one. In a page, `Demo.follow(bytes)` does, and again after each edit: one stays where one is. An app has it as a file in its `data`, and names it in `terrain.map`:
 `data/island.land` is `map = "island"`. Guests get it with the app's other files, before any land is

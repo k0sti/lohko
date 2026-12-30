@@ -370,3 +370,84 @@ fn odd_shares_are_refused() {
     assert!(map(1.0).with_shares(vec![f32::NAN; WIDE * WIDE]).is_none());
     assert!(map(1.0).with_shares(vec![1.5; WIDE * WIDE]).is_none());
 }
+
+/// Hills in every cell, which the mean over 512 m says nothing of.
+fn hilly(i: usize, j: usize) -> f32 {
+    let [x, z] = [i, j].map(|v| v as f32);
+    300.0 + 60.0 * (x * 0.7).sin() + 40.0 * (z * 0.4).cos() + 2.0 * x
+}
+
+fn own(off: f32) -> Map {
+    let one = |i, j| Cause {
+        height: hilly(i, j),
+        ..cause(i, j)
+    };
+    let cells = (0..WIDE).flat_map(|j| (0..WIDE).map(move |i| one(i, j)));
+    let map = Map::new(CORNER, WIDE, cells.collect(), 5, 1.0).expect("it is a map");
+    map.with_own_heights(off).expect("they fit")
+}
+
+#[test]
+fn land_can_be_as_high_as_every_cell_says() {
+    for off in [0.1, 4.0] {
+        let map = own(off);
+        for (i, j) in [(3, 90), (64, 64), (65, 64), (120, 7)] {
+            let [x, z] = [i, j].map(|v| (v as f64 + 0.5) * f64::from(CELL));
+            let place = map.place(f64::from(CORNER[0]) + x, f64::from(CORNER[1]) + z, 1.0);
+            let height = place.expect("it is on the map").height;
+            let far = (height - f64::from(hilly(i, j))).abs();
+            assert!(far <= f64::from(off) + 0.07, "{far} at {i}, {j}");
+        }
+    }
+}
+
+#[test]
+fn own_heights_can_be_kept_in_few_bytes() {
+    let map = own(4.0);
+    let bytes = map.write();
+    assert!(bytes.len() < WIDE * WIDE, "{}", bytes.len());
+    let read = Map::read(&bytes).expect("it was written");
+    assert_eq!(read.write(), bytes);
+    for k in 0..200 {
+        let [x, z] = at(f64::from(k) / 199.0, f64::from(k * 37 % 200) / 199.0);
+        let [a, b] = [&map, &read].map(|m| m.place(x, z, 1.0).expect("it is on the map"));
+        assert_eq!((a.height, a.cause), (b.height, b.cause));
+    }
+    let shares = map.with_shares(shares()).expect("there are as many");
+    let more = shares.write();
+    assert!(more.len() > bytes.len());
+    assert_eq!(Map::read(&more).expect("it was written").write(), more);
+}
+
+#[test]
+fn packed_land_that_is_not_whole_is_refused() {
+    let bytes = own(4.0).write();
+    for long in [13, 40, bytes.len() / 2, bytes.len() - 1] {
+        assert!(Map::read(&bytes[..long]).is_none(), "{long}");
+    }
+    let high = vec![
+        Cause {
+            height: 1e9,
+            ..Cause::default()
+        };
+        WIDE * WIDE
+    ];
+    let map = Map::new(CORNER, WIDE, high, 5, 1.0).expect("it is a map");
+    assert!(map.with_own_heights(4.0).is_none());
+}
+
+#[test]
+fn land_with_own_heights_goes_on_beyond_its_border_as_in_a_mirror() {
+    let map = own(0.1);
+    for far in [10.0, 700.0, 3000.0] {
+        for z in [0.2, 0.6] {
+            let [x, z] = at(1.0, z);
+            let [inside, outside] = [-far, far].map(|v| map.place(x + v, z, 1.0));
+            let (inside, outside) = (inside.expect("on the map"), outside.expect("near it"));
+            assert!((inside.height - outside.height).abs() < 0.01);
+            assert!(outside.share < inside.share);
+        }
+    }
+    let [x, z] = at(1.0, 0.5);
+    assert!(map.place(x + 8200.0, z, 1.0).is_none());
+}

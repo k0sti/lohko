@@ -262,3 +262,205 @@ fn rain_is_heard_and_less_so_under_a_roof() {
     assert!(inside > 0.0 && inside < 0.6 * open, "{inside} {open}");
     assert_eq!(loud("1\nsky.volume = 0", "0"), 0.0);
 }
+
+fn shots(app: &mut App, count: usize) -> Vec<lohko_sound::Voice> {
+    let mut hearing = Hearing::default();
+    let mut shots = Vec::new();
+    for _ in 0..count {
+        app.step();
+        shots.extend(hearing.listen(app, None).shots);
+        assert!(hearing.listen(app, None).shots.is_empty());
+    }
+    assert!(app.take_log().is_empty());
+    shots
+}
+
+const DROP: &str = "
+[child.ear]
+ear.on = true
+[child.floor]
+shape.form = 'box'
+shape.size = [40, 1, 40]
+node.place = [0, -1, 0]
+[child.box]
+node.place = [3, 2, 0]
+body.kind = 'moving'
+body.mass = 4
+shape.form = 'box'
+shape.size = [0.5, 0.5, 0.5]";
+
+#[test]
+fn impacts_follow_the_contact_and_rest_is_quiet() {
+    let drop = |height, mass, settings| {
+        let nodes = DROP
+            .replace("[3, 2, 0]", &format!("[3, {height}, 0]"))
+            .replace("mass = 4", &format!("mass = {mass}"));
+        shots(&mut world(&format!("{nodes}\n{settings}"), "0"), 160)
+    };
+    assert!(drop(2, 4, "").is_empty());
+    let wood = "sound.contacts = true\nsound.material = 'wood'\nsound.group = 'inner'";
+    let loud = drop(3, 4, wood);
+    assert_eq!(loud.len(), 1);
+    let voice = &loud[0];
+    assert!(voice.place.x > 2.5 && voice.place.y.abs() < 0.1);
+    assert_eq!(voice.group, Some(1));
+    assert!(voice.sound.seconds() < 0.35);
+    assert!(voice.volume > drop(1, 4, wood)[0].volume);
+    assert!(voice.pitch > drop(3, 400, wood)[0].pitch);
+    let metal = drop(3, 4, "sound.contacts = true\nsound.material = 'metal'");
+    assert!(metal[0].sound.seconds() > 1.0);
+    let custom = drop(
+        3,
+        4,
+        "sound.contacts = true\nsound.impact = 'sounds/bump.wav'",
+    );
+    assert!((custom[0].sound.seconds() - 0.25).abs() < 0.001);
+}
+
+#[test]
+fn scraping_and_steps_need_support_and_follow_distance() {
+    let run = |speed, stride: &str| {
+        let nodes = DROP
+            .replace("[3, 2, 0]", "[0, 0, 0]")
+            .replace("[child.floor]", "[child.floor]\nsound.material = 'wood'");
+        let nodes = format!(
+            "[sound]\ncontacts = true\n{nodes}\nbody.friction = 0\nbody.speed = [{speed}, 0, 0]\n{stride}"
+        );
+        shots(&mut world(&nodes, "0"), 60)
+    };
+    let stride = "sound.stride = 0.8";
+    let steps = run(4, stride);
+    assert!((4..=5).contains(&steps.len()), "{}", steps.len());
+    assert!(
+        steps
+            .iter()
+            .all(|v| v.sound.seconds() < 0.35 && v.volume > 0.2)
+    );
+    assert!(run(2, stride).len() < steps.len());
+    assert!(run(0, stride).is_empty());
+    let rub = run(4, "");
+    assert!((5..=7).contains(&rub.len()), "{}", rub.len());
+    assert!(rub.iter().all(|v| v.volume < 0.2));
+    let air = format!(
+        "{DROP}\nsound.contacts = true\n{stride}\nbody.gravity = 0\nbody.speed = [4, 0, 0]"
+    );
+    assert!(shots(&mut world(&air, "0"), 60).is_empty());
+}
+
+#[test]
+fn crossing_the_surface_splashes_once() {
+    let nodes = "[sound]\ncontacts = true
+[child.pool]
+shape.form = 'box'
+shape.size = [10, 4, 10]
+area.liquid = 1000
+[child.rock]
+node.place = [0, 6, 0]
+body.kind = 'moving'
+body.mass = 100
+shape.form = 'ball'
+shape.size = 0.2";
+    let wet = shots(&mut world(nodes, "0"), 75);
+    assert_eq!(wet.len(), 1);
+    assert!(wet[0].sound.seconds() > 2.0);
+    assert!((3.9..4.3).contains(&wet[0].place.y));
+}
+
+const AIR: &str = "
+[child.ear]
+ear.on = true
+node.place = [0, 2, 0]
+[child.sun]
+light.form = 'sun'
+node.turn = [-40, 0, 0]
+[child.sky]
+sky.form = 'air'
+sky.nature = 1";
+
+#[test]
+fn wildlife_follows_the_sun_storms_and_shelter() {
+    let listen = |nodes: &str| {
+        let mut app = world(nodes, "0");
+        app.step();
+        Hearing::default().listen(&mut app, None).voices
+    };
+    let day = listen(AIR);
+    assert_eq!(day.len(), 2);
+    let night = listen(&AIR.replace("-40", "40"));
+    assert_eq!(night.len(), 2);
+    assert!(std::sync::Arc::ptr_eq(&day[0].1.sound, &night[0].1.sound));
+    assert!(!std::sync::Arc::ptr_eq(&day[1].1.sound, &night[1].1.sound));
+    let calm = listen(&format!("{AIR}\nsky.wind = [0, 0, 0]"));
+    assert_eq!(calm.len(), 1);
+    let storm = listen(&format!("{AIR}\nsky.rain = 1"));
+    assert!(
+        !storm
+            .iter()
+            .any(|(_, v)| std::sync::Arc::ptr_eq(&v.sound, &day[1].1.sound))
+    );
+    assert!(listen(&format!("{AIR}\nsky.volume = 0")).is_empty());
+    let mut roof = world(
+        &format!("[cells]\nsize = 0.5\n{AIR}"),
+        "export on_start = |me, msg| me.fill {box: (5, 1, 5), at: (0, 4, 0)}, 'floor'",
+    );
+    roof.step();
+    let covered = Hearing::default().listen(&mut roof, None);
+    assert!(covered.voices[0].1.volume < day[0].1.volume * 0.5);
+}
+
+#[test]
+fn the_pond_is_heard_up_close_and_the_air_fades_under_water() {
+    let hear = |x, y| {
+        let pond = format!(
+            "{AIR}\n[child.pond]\narea.liquid = 1000\nshape.form = 'box'\nshape.size = [4, 1, 4]\nnode.place = [{x}, {y}, 0]"
+        );
+        let mut app = world(&pond, "0");
+        Hearing::default().listen(&mut app, None).voices
+    };
+    let dry = hear(0, 0.0);
+    let wet = hear(0, 1.5);
+    assert_eq!(hear(30, 0.0).len(), 2);
+    assert_eq!(dry.len(), 3);
+    assert!(wet[0].1.volume < dry[0].1.volume * 0.2);
+    assert!(wet[2].1.pitch < dry[2].1.pitch);
+}
+
+#[test]
+fn builtins_work_for_nodes_and_scripts_and_bad_names_are_rejected() {
+    let nodes =
+        "[child.ear]\near.on = true\n[child.fire]\nsound.file = '@fire'\nsound.repeat = true";
+    let mut app = world(
+        nodes,
+        "export on_start = |me, msg| sound.once '@wood', (2, 0, 0)",
+    );
+    app.step();
+    let scene = Hearing::default().listen(&mut app, None);
+    assert_eq!(scene.voices.len(), 1);
+    assert_eq!(scene.shots.len(), 1);
+    for key in ["file", "impact"] {
+        assert!(load(&format!("[sound]\n{key} = '@missing'"), "0", GROUPS).is_err());
+    }
+}
+
+#[test]
+fn blocks_muffle_spatial_sources_and_keep_their_group() {
+    let nodes = format!(
+        "[cells]\nsize = 0.5\n[sound]\nocclusion = 1\n{}",
+        beside(0, "sound.group = 'inner'")
+    );
+    let mut app = world(
+        &nodes,
+        "export on_wall = |me, msg| me.fill {box: (0.5, 3, 5), at: (1.5, -1, 0)}, 'floor'",
+    );
+    let mut hearing = Hearing::default();
+    let open = hearing.listen(&mut app, None);
+    tell(&mut app, "wall");
+    app.step();
+    assert!(app.take_log().is_empty());
+    let closed = hearing.listen(&mut app, None);
+    let voice = &closed.voices[0].1;
+    assert!(voice.volume < open.voices[0].1.volume * 0.3);
+    let bus = &closed.groups[voice.group.unwrap()];
+    assert_eq!(bus.within, Some(1));
+    assert!(bus.lowpass <= 1100.0);
+}

@@ -15,6 +15,8 @@
 // for everybody and without a link: /world tells of it, and / leads to the page of its game. It goes
 // on from its save after a restart, under the same address. Its app hears who is not signed in, as
 // `visitor`, and may let them do less. Only those who are signed in write and talk there; the others are seen.
+// An AI has no account. With "talkers":["<SHA-256 in hex>"] it writes and hears there too if it has the key
+// with that hash (`lohko-mcp --chat-key`), and can do no more than a visitor otherwise.
 // People of a room have a chat (chat.ts). Voices and pictures go from browser to browser, for which
 // `stun` tells them their addresses. With `hear`, Soniox writes down what they say: `keyFile` has the
 // key, of a project in the EU unless there is another `address`, and `languages` are those that are
@@ -35,7 +37,7 @@
 // Repeat with requiresLogin=true and check the visitor needs a separate Kota login.
 import { existsSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { randomBytes, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { promisify } from "node:util";
 import { brotliCompress, constants } from "node:zlib";
 import type { ServerWebSocket } from "bun";
@@ -98,6 +100,8 @@ type Config = {
   checkMs?: number;
   /** Who may reserve places. Without it, nobody. */
   owners?: "any" | string[];
+  /** Hashes of the keys with which an AI may talk in the world for everyone. */
+  talkers?: string[];
   /** Of all rooms together. */
   places?: number;
   /** Rooms that one account can have at once. */
@@ -289,7 +293,7 @@ function written({ keyFile, ...how }: Omit<Soniox, "key"> & { keyFile: string })
 /** The part of the address of a large file that tells what is in it. The build of a page makes the same. */
 export const lastingHash = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 20);
 
-export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, checkMs = 300_000, unclaimedMs = 900_000, owners = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, hear }: Config) {
+export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, checkMs = 300_000, unclaimedMs = 900_000, owners = [], talkers: allowed = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, hear }: Config) {
   const hearing = typeof hear === "object" ? written(hear) : hear;
   if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
   const world = profile === "world64";
@@ -302,6 +306,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     throw Error("places and roomsEach must be whole numbers from 1");
   if (owners !== "any" && !(Array.isArray(owners) && owners.every(k => /^[0-9a-f]{64}$/.test(k))))
     throw Error("owners must be \"any\" or keys of Kota accounts");
+  if (!Array.isArray(allowed) || !allowed.every(k => /^[0-9a-f]{64}$/.test(k))) throw Error("talkers must be SHA-256 hashes in hex");
+  const mayTalk = (key: unknown) => typeof key === "string" && key.length <= 200 && allowed.includes(createHash("sha256").update(key).digest("hex"));
   // Bytes a second to all guests together.
   const rate = world || standing ? 1_500_000 : 750_000;
   const base = new URL(origin);
@@ -999,8 +1005,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           talker.within = talker.talks.chat.enter({
             // One that can't keep up loses its connection, and comes back.
             send: text => { if (socket.sendText(text) === 0) socket.close(); }, close: why => socket.close(1001, why),
-          // In the world for everyone, visitors are only seen there.
-          }, first.hello, { quiet: !!talker.talks.standing && !talker.session, face: first.face });
+          // In the world for everyone, visitors are only seen there, but for an AI with a key.
+          }, first.hello, { quiet: !!talker.talks.standing && !talker.session && !mayTalk(first.key), face: first.face });
           if (!talker.within) socket.close(1013, "Full");
           return;
         }

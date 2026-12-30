@@ -75,6 +75,35 @@ impl App {
         self.weather_of(&world, id, between)
     }
 
+    /// The listener uses the same visible sky and first visible sun as the picture.
+    pub(crate) fn sound_weather(&self) -> Option<(Weather, f32, f32)> {
+        let world = self.world();
+        let id = self.whose_sky(&world, 0.0)?;
+        let weather = self.weather_of(&world, id, 0.0)?;
+        let nature = world
+            .tree
+            .get(id, "sky.nature")
+            .and_then(Value::number)
+            .unwrap_or_else(|| {
+                if world.first_land().is_some() {
+                    1.0
+                } else {
+                    0.0
+                }
+            });
+        let mut night = 0.0;
+        if nature > 0.0 {
+            let sun = world.tree.ids().find_map(|id| {
+                let form = world.tree.get(id, "light.form")?.text()?;
+                (form == "sun").then(|| seen(self, &world, id, 0.0))?
+            });
+            if let Some(frame) = sun {
+                night = lohko_render::air::Colours::night(-frame.ahead()[1] as f32);
+            }
+        }
+        Some((weather, nature as f32, night))
+    }
+
     fn weather_of(&self, world: &World, id: Id, between: f64) -> Option<Weather> {
         let tree = &world.tree;
         if value(tree, id, "sky.form")?.text() != Some("air") {

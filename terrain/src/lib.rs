@@ -9,6 +9,7 @@ pub mod inlay;
 pub mod landscape;
 pub mod materials;
 pub mod nature;
+mod packed;
 pub mod params;
 pub mod plan;
 pub mod plants;

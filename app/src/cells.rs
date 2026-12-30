@@ -991,6 +991,17 @@ impl World {
         Ok(found.unwrap_or_default())
     }
 
+    /// How many cubic metres of each material of untouched land are in a shape, and in how many cells.
+    pub fn untouched(&self, id: Id, shape: Shape) -> Result<BTreeMap<u16, (f64, usize)>, String> {
+        let mut all = BTreeMap::<u16, (f64, usize)>::new();
+        let wide = f64::from(1 << self.land_level(id).unwrap_or(0)) / VOXELS;
+        for (_, number) in self.ground_in(id, shape, Work::Dig(None))? {
+            let one = all.entry(number).or_default();
+            *one = (one.0 + wide.powi(3), one.1 + 1);
+        }
+        Ok(all)
+    }
+
     /// The material at a place in a node, in metres from it. None if nothing is there.
     pub fn material_at(&self, id: Id, at: [f64; 3]) -> Result<Option<String>, String> {
         if let Some((number, place)) = self.block_at(id, at)? {

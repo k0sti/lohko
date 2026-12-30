@@ -76,6 +76,22 @@ fn a_ray_finds_the_ground_everywhere() {
 }
 
 #[test]
+fn land_is_counted_if_asked_for() {
+    let lines = "y = height(0, 0).floor()
+box = {box: (1, 1, 1), at: (0.5, y - 4, 0.5)}
+all = {box: (1, 1, 1), at: (0.5, y - 4, 0.5), land: true}
+some = |found| found.values().fold 0, |sum, v| sum + v
+me.set 'untold', size(me.blocks box)
+me.set 'whole', some(me.blocks all)
+me.dig {box: (1, 0.5, 1), at: (0.5, y - 4, 0.5)}
+me.set 'half', some(me.blocks all)";
+    let app = done(lines);
+    assert_eq!(number(&app, "untold"), 0.0);
+    assert_eq!(number(&app, "whole"), 1.0);
+    assert_eq!(number(&app, "half"), 0.5);
+}
+
+#[test]
 fn digging_tells_what_was_there_and_leaves_a_hole() {
     let lines = "y = height 0, 0
 top = (0, y - 0.5, 0)
@@ -787,4 +803,26 @@ fn what_is_wrong_with_a_map_is_told() {
         let said = said(bytes, name);
         assert!(said.contains(part), "{said}");
     }
+}
+
+#[test]
+fn an_air_sky_over_the_sea_brings_water_sounds() {
+    let changes = [
+        ("nodes/app.toml", "seed = 6", "seed = 7"),
+        (
+            "nodes/app.toml",
+            "[child.eye]",
+            "[child.sky]\nsky.form = 'air'\nsky.wind = [0, 0, 0]\n[child.ear]\near.on = true\nnode.place = [0, 1, 0]\n[child.eye]",
+        ),
+    ];
+    let mut app = with(&changes, "me.find('ear').set 'node.place', (0, 300, 0)").unwrap();
+    let mut hearing = lohko_app::Hearing::default();
+    app.step();
+    let near = hearing.listen(&mut app, None);
+    assert!(near.voices.iter().any(|(_, v)| v.volume > 0.20 && v.repeat));
+    assert_eq!(go(&mut app), "");
+    for _ in 0..180 {
+        app.step();
+    }
+    assert!(hearing.listen(&mut app, None).voices.is_empty());
 }
