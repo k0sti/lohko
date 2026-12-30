@@ -33,7 +33,7 @@ mod convert;
 mod node;
 
 pub(crate) use calls::{ITERATOR, bare, exports, prelude};
-pub(crate) use convert::{from_koto, map_to_koto, to_koto};
+pub(crate) use convert::{coordinates, from_koto, map_to_koto, three, to_koto};
 
 /// So that no script fills the memory.
 const MOST_NODES: usize = 100_000;
