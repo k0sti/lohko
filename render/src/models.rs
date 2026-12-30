@@ -921,7 +921,11 @@ impl Things {
                     [(0, glow::ZERO, glow::SRC_COLOR), (1, glow::ONE, glow::ONE)]
                 {
                     gl.uniform_1_i32(program.adds.as_ref(), adds);
-                    gl.blend_func_separate(from, to, glow::ZERO, glow::ONE);
+                    if lit.effects.bloom && adds == 1 {
+                        gl.blend_func_separate(from, to, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                    } else {
+                        gl.blend_func_separate(from, to, glow::ZERO, glow::ONE);
+                    }
                     gl.draw_elements_instanced(
                         glow::TRIANGLES,
                         own.count as i32,

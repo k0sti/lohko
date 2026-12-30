@@ -229,7 +229,7 @@ out vec2 v_sun; // how much of each light with shadows falls on it
 out float v_haze;
 #if defined(PLANTS) || (defined(PATCHES) && !defined(CLEAR))
 out float v_through;
-uniform bool through;
+uniform float through;
 #endif
 #else
 out vec3 v_base; // its own colour, as far as haze doesn't hide it
@@ -237,6 +237,10 @@ out vec3 v_base; // its own colour, as far as haze doesn't hide it
 #if defined(PATCHES) || defined(THINGS)
 flat out float v_rough;
 #endif
+uniform float mist;
+uniform vec3 surface; // strength, wetness, and whether the ground has a finish
+flat out vec3 v_finish; // roughness, metal and snow
+out float v_emit;
 out float v_light; // all that falls on it, but for shadows and lamps
 out vec3 v_place;
 out vec3 v_normal;
@@ -261,6 +265,28 @@ void main() {
 #else
     v_edge = vec2(0.5);
 #endif
+    v_finish = vec3(0.9, 0.0, 0.0);
+#if defined(THINGS) || defined(BONES)
+    int code = int(color.a * 255.0 + 0.5);
+    float lamp = code == 0 ? 1.0 : 0.0;
+    bool porous = code >= 129;
+    if (code > 0 && code < 255) {
+        int f = (code - 1) & 127;
+        v_finish.xy = vec2(float(f % 21) / 20.0, float(f / 21) / 4.0);
+    }
+#elif defined(PATCHES)
+    bool porous = false;
+    if (clear) {
+        v_finish.x = 0.05;
+    } else if (surface.z > 0.0) {
+        ivec3 rgb = ivec3(color.rgb * 255.0 + 0.5) & 3;
+        int code = rgb.r + 4 * rgb.g + 16 * rgb.b;
+        porous = code >= 42 && code < 62;
+        v_finish = code == 62 ? vec3(0.95, 0.0, -1.0)
+            : code == 63 ? vec3(0.7, 0.0, 1.0)
+            : vec3(float(code % 21) / 20.0, code / 21 == 1 ? 1.0 : 0.0, 0.0);
+    }
+#endif
     v_own = 0.0;
     float lit = 0.0; // how much of its light is its own
 #ifdef PLANTS
@@ -282,8 +308,8 @@ void main() {
     float power = size.w - 4.0 * block;
     v_own = step(1.5, power);
     float out_now = power - 2.0 * v_own;
-    vec3 base = mix(tone, DARK, (1.0 - color.a) * out_now);
-    lit = (1.0 - color.a) * (1.0 - out_now);
+    vec3 base = mix(tone, DARK, lamp * out_now);
+    lit = lamp * (1.0 - out_now);
 #elif defined(BONES)
     vec4 rows[3];
     for (int k = 0; k < 3; k++) {
@@ -295,8 +321,8 @@ void main() {
     vec3 n = vec3(dot(rows[0].xyz, normal.xyz), dot(rows[1].xyz, normal.xyz), dot(rows[2].xyz, normal.xyz));
     n /= max(length(n), 1e-6);
     v_own = 1.0;
-    vec3 base = mix(color.rgb, DARK, (1.0 - color.a) * dark);
-    lit = (1.0 - color.a) * (1.0 - dark);
+    vec3 base = mix(color.rgb, DARK, lamp * dark);
+    lit = lamp * (1.0 - dark);
 #else
     vec3 world = placement.xyz + position * placement.w;
 #ifdef PATCHES
@@ -339,6 +365,15 @@ void main() {
     gl_Position.z = max(gl_Position.z, -gl_Position.w);
     return;
 #endif
+#if (defined(PATCHES) || defined(THINGS)) && !defined(CLEAR)
+    if (porous) {
+        float snow = v_finish.x == 0.7 && base.b > 0.7 && base.r > 0.7 ? 1.0 : 0.0;
+        v_finish.z = snow;
+        float wet = surface.x * surface.y * (1.0 - snow) * smoothstep(0.15, 0.8, n.y);
+        base *= 1.0 - 0.20 * wet;
+        v_finish.x = mix(v_finish.x, 0.17, wet);
+    }
+#endif
     bool glows = dot(n, n) < 0.01;
     vec3 shine = glows ? vec3(1.0) : mix(below, above, 0.5 + 0.5 * n.y);
     vec2 sun = vec2(0.0);
@@ -354,12 +389,29 @@ void main() {
 #ifdef PATCHES
     v_rough = clear || leaf ? 0.0 : 1.0;
 #elif defined(THINGS)
-    v_rough = color.a < 1.0 || glows ? 0.0 : block;
+    v_rough = lamp > 0.0 || glows ? 0.0 : block;
 #endif
     // What glows is as bright by night as by day.
     shine = max(shine, vec3(lit));
+    v_emit = lit;
     v_light = dot(shine, GREY);
     float haze = 1.0 - exp(-gl_Position.w * fog.w);
+    // Shallow banks of mist. The foot of a blade fades with the ground under it.
+#if defined(SEAS) || defined(PATCHES) || defined(PLANTS)
+#ifdef SEAS
+    float low = 1.0;
+#elif defined(PLANTS)
+    float low = 1.0 - smoothstep(0.2, 1.8, height);
+#else
+    float low = max(-v_finish.z, 0.0);
+#endif
+    if (mist * low > 0.0) {
+        vec2 p = world.xz * (6.2831853 / 1024.0);
+        float bank = 0.38 + 0.11 * sin(dot(p, vec2(23., 14.))) + 0.09 * sin(dot(p, vec2(-11., 31.)));
+        float far = smoothstep(3.0, 32.0, gl_Position.w);
+        haze += (1.0 - haze) * mist * low * bank * far;
+    }
+#endif
     base = mix(base, tint.rgb, tint.w);
     v_place = world;
     v_normal = n;
@@ -380,9 +432,11 @@ void main() {
     float green = leaf ? 1.0 : 0.0;
 #endif
     v_through = 0.0;
-    if (through && green > 0.0) {
+    if (through > 0.0 && green > 0.0) {
         float back = max(dot(normalize(world - viewer), sunward), 0.0);
-        v_through = green * back * back * back;
+        // Light from just behind the crown can pass through several leaves.
+        float disc = smoothstep(0.984, 1.0, back);
+        v_through = through * green * (0.65 * back * back * back + 2.8 * disc * disc);
     }
 #endif
 #else
@@ -402,7 +456,7 @@ flat in float v_own;
 in vec3 v_place;
 in vec3 v_normal;
 #if defined(THINGS) || defined(BONES)
-uniform bool rim;
+uniform float rim;
 #endif
 uniform float edges; // 0 hides them
 uniform vec4 cut_from; // the eye, and how high the feet are of whom it sees
@@ -416,7 +470,7 @@ uniform vec4 lamp_to[LAMPS]; // and the cosine where a cone ends
 uniform vec4 lamp_colour[LAMPS]; // and the cosine from which on it is as bright as it gets
 #if (defined(PATCHES) || defined(THINGS)) && !defined(CLEAR)
 flat in float v_rough;
-uniform bool grain;
+uniform float grain;
 // Value noise and its slope in metres fixed to the land. Four corners at each height.
 vec4 grains(vec3 at) {
     uvec3 p = uvec3(ivec3(at)) & 16383u;
@@ -430,9 +484,9 @@ vec3 texture_light(inout vec3 colour) {
     // At a slant the farther side of a pixel covers more ground.
     vec3 p = v_place * 16.0;
     float wide = max(length(dFdx(p)), length(dFdy(p)));
-    float fade = (1.0 - smoothstep(0.25, 0.5, wide))
+    float fade = grain * (1.0 - smoothstep(0.25, 0.5, wide))
                * (1.0 - smoothstep(14.0, 25.0, distance(viewer, v_place)));
-    if (!grain || v_rough < 0.5 || fade <= 0.0) return vec3(0.0);
+    if (grain <= 0.0 || v_rough < 0.5 || fade <= 0.0) return vec3(0.0);
     vec3 f = fract(p), u = f * f * (3.0 - 2.0 * f);
     vec4 lo = grains(floor(p)), hi = grains(floor(p) + vec3(0, 1, 0));
     vec4 a = mix(lo, hi, u.y);
@@ -440,11 +494,15 @@ vec3 texture_light(inout vec3 colour) {
     vec2 dy = mix(hi.xz - lo.xz, hi.yw - lo.yw, u.x);
     vec3 slope = vec3(mix(a.y - a.x, a.w - a.z, u.z), mix(dy.x, dy.y, u.z), b.y - b.x);
     slope *= 6.0 * f * (1.0 - f);
-    colour *= 1.0 + 0.072 * fade * mix(b.x, b.y, u.z);
+    colour *= 1.0 + 0.144 * fade * mix(b.x, b.y, u.z);
     vec3 n = v_normal / max(length(v_normal), 0.001);
-    return 0.075 * fade * (slope - n * dot(slope, n));
+    return 0.15 * fade * (slope - n * dot(slope, n));
 }
 #endif
+uniform vec3 surface;
+flat in vec3 v_finish;
+in float v_emit;
+uniform bool bloom;
 in float v_light;
 out vec4 fragment;
 // Is this between the eye and whom it sees, or over their head?
@@ -483,6 +541,50 @@ bool is_opened() {
     // What is cut is seldom much larger than a tree.
     return length(at - way * along) < cut_to.w * 1.7 + 5.0;
 }
+uniform vec3 light_from[LIGHTS];
+uniform vec3 light_colour[LIGHTS];
+uniform int lights;
+// Cook-Torrance with GGX, Schlick Fresnel and Smith visibility.
+vec3 eye_dir, face, f0;
+float nv, rough, metal;
+vec3 specular = vec3(0.0);
+bool glossy;
+void material(vec3 base, vec3 normal) {
+    rough = v_finish.x;
+    metal = v_finish.y;
+    glossy = surface.x > 0.0 && (rough < 0.88 || metal > 0.0)
+        && v_emit < 0.01 && dot(normal, normal) > 0.01;
+    if (!glossy) return;
+    eye_dir = normalize(viewer - v_place);
+    face = normalize(normal);
+    nv = max(dot(face, eye_dir), 0.001);
+    f0 = mix(vec3(0.04), base, metal);
+}
+vec3 fresnel(float cosine) {
+    return f0 + (1.0 - f0) * pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0);
+}
+void highlight(vec3 to, vec3 light) {
+    float nl = dot(face, to);
+    if (nl <= 0.0) return;
+    vec3 half_way = normalize(eye_dir + to);
+    float nh = clamp(dot(face, half_way), 0.0, 1.0);
+    float a = max(0.025, rough * rough);
+    float d = 1.0 + nh * nh * (a * a - 1.0);
+    float distribution = a * a / (3.14159 * d * d);
+    float k = a * 0.5;
+    float visibility = 0.25 / (mix(nl, 1.0, k) * mix(nv, 1.0, k));
+    specular += light * fresnel(dot(eye_dir, half_way)) * min(6.0, distribution * visibility * nl);
+}
+// The rougher it is, the larger a piece of sky it mirrors.
+vec3 reflection() {
+    vec3 ray = reflect(-eye_dir, face);
+    vec3 sky = airy > 0.5 ? mix(gradient(ray), mix(horizon, zenith, 0.55), rough * rough)
+        : vec3(0.62 + 0.26 * ray.y);
+    sky *= mix(0.32, 1.0, smoothstep(-0.15 - rough, 0.05 + rough, ray.y));
+    // Colours here are display values. Lift small reflections into that range.
+    vec3 shine = sky * fresnel(nv) * (1.0 - rough * rough) + specular;
+    return shine + (1.0 - rough) * 0.30 * sqrt(max(shine, vec3(0.0)));
+}
 // What comes here from the lamps.
 vec3 near_light(vec3 bump) {
     vec3 sum = vec3(0.0);
@@ -495,14 +597,19 @@ vec3 near_light(vec3 bump) {
         float left = 1.0 - dot(way, way) * lamp_at[i].w;
         if (left <= 0.0) continue;
         way /= max(length(way), 1e-4);
-        float falls = max(dot(normal, way), 0.0) * left * left;
-        falls *= smoothstep(lamp_to[i].w, lamp_colour[i].w, -dot(way, lamp_to[i].xyz));
-        sum += lamp_colour[i].rgb * falls;
+        float cone = smoothstep(lamp_to[i].w, lamp_colour[i].w, -dot(way, lamp_to[i].xyz));
+        vec3 light = lamp_colour[i].rgb * (left * left * cone);
+        if (glossy) highlight(way, light);
+        float amount = max(dot(normal, way), 0.0);
+#if defined(THINGS) || defined(BONES)
+        // Some of the light under a wide lamp comes back up from the ground.
+        if (lamp_to[i].w < 0.25) amount += 0.22 * v_own * (1.0 - amount);
+#endif
+        sum += light * amount;
     }
     return sum;
 }
 #ifdef SHADOWS
-uniform vec3 light_from[LIGHTS];
 in vec3 v_shine;
 in float v_lift;
 in vec2 v_sun;
@@ -511,7 +618,6 @@ in float v_haze;
 in float v_through;
 #endif
 uniform vec4 fog;
-uniform vec3 light_colour[LIGHTS];
 uniform int shaded;
 uniform mat4 rings[SHADED * RINGS];
 uniform float pixels[SHADED * RINGS]; // how wide they are, in metres
@@ -634,27 +740,35 @@ void main() {
         return;
     }
 #endif
+    material(base, n);
     float open = under_clouds();
     vec3 light = v_shine, spark = vec3(0.0);
     vec3 back = reflect(way, n);
     for (int i = 0; i < shaded; i++) {
         float here = comes(i) * (i == 0 ? open : 1.0);
         light += light_colour[i] * v_sun[i] * here;
-        spark += light_colour[i] * here * pow(max(dot(back, light_from[i]), 0.0), water ? 240.0 : 700.0);
+        if (glossy) highlight(light_from[i], light_colour[i] * here);
+        if (!glossy || surface.x < 1.0)
+            spark += light_colour[i] * here * pow(max(dot(back, light_from[i]), 0.0), water ? 240.0 : 700.0);
     }
     light += near_light(vec3(0.0));
+    if (glossy) {
+        for (int i = shaded; i < lights; i++) highlight(light_from[i], light_colour[i]);
+    }
     back.y = abs(back.y);
     vec3 sky = airy > 0.5 ? gradient(back) : fog.rgb;
+    vec3 shine = sky * mirrors + spark * 2.2;
+    if (glossy) shine = mix(shine, reflection(), surface.x);
 #ifdef SEAS
-    vec3 colour = base * light * (1.0 - left) * (1.0 - mirrors) * (1.0 + crest) + sky * mirrors + spark * 2.2;
+    vec3 colour = base * light * (1.0 - left) * (1.0 - mirrors) * (1.0 + crest) + shine;
     colour = mix(colour, vec3(0.86, 0.92, 0.95) * light, white);
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(way) : fog.rgb;
     float alpha = mix(1.0, 0.5 * dot(light, vec3(0.299, 0.587, 0.114)), tells);
     if (tells * airy > 0.5) alpha = min(alpha, 0.88);
-    fragment = vec4(mix(colour, behind, v_haze), alpha);
+    fragment = vec4(finish_colour(mix(colour, behind, v_haze)), bloom ? 0.0 : alpha);
 #else
-    vec3 colour = base * light * (1.0 - clear) * (1.0 + crest) + sky * mirrors + spark * 2.2;
-    fragment = vec4(colour * (1.0 - v_haze), 1.0);
+    vec3 colour = base * light * (1.0 - clear) * (1.0 + crest) + shine;
+    fragment = vec4(colour * (1.0 - v_haze), bloom ? v_emit : 1.0);
 #endif
 }
 #else
@@ -667,7 +781,7 @@ void main() {
 #ifdef SHADOWS
         dim *= v_shine;
 #endif
-        fragment = vec4(dim, 1.0);
+        fragment = vec4(finish_colour(dim), bloom ? 0.0 : 1.0);
         return;
     }
     // Lines a pixel or so wide, until cells get too small for them.
@@ -676,12 +790,13 @@ void main() {
     float line = 1.0 - smoothstep(0.5, 1.5, min(away.x, away.y));
     float seen = 1.0 - smoothstep(0.15, 0.4, max(pixel.x, pixel.y));
     vec3 color = v_color.rgb;
-    vec3 more = vec3(0.0);
+    vec3 more = vec3(0.0), through_leaf = vec3(0.0);
 #if defined(PATCHES) || defined(THINGS)
     vec3 bump = texture_light(color);
 #else
     vec3 bump = vec3(0.0);
 #endif
+    material(color, v_normal + bump);
 #ifdef SHADOWS
     for (int i = 0; i < shaded; i++) {
         vec3 falls = vec3(v_sun[i]);
@@ -689,33 +804,60 @@ void main() {
         falls = max(falls + dot(bump, light_from[i]) * min(1.0, 8.0 * v_sun[i]), vec3(0.0));
 #endif
 #if defined(PLANTS) || defined(PATCHES)
-        if (i == 0) falls += vec3(0.61, 0.49, 0.10) * v_through;
+        if (i == 0 && v_through > 0.0) {
+            float open = comes(i);
+            vec3 sun = light_colour[i] * under_clouds();
+            more += sun * falls * open;
+            through_leaf = sun * vec3(0.56, 0.43, 0.10) * v_through * mix(0.34, 1.0, open);
+            continue;
+        }
 #endif
-        if (falls.r > 0.0) more += light_colour[i] * falls * comes(i) * (i == 0 ? under_clouds() : 1.0);
+        if (falls.r > 0.0) {
+            vec3 light = light_colour[i] * comes(i) * (i == 0 ? under_clouds() : 1.0);
+            more += light * falls;
+            if (glossy) highlight(light_from[i], light);
+        }
     }
     if (lamps > 0) more += near_light(bump);
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(normalize(v_place - viewer)) : fog.rgb;
-    color *= v_shine + more;
+    // A glowing face keeps its own colour even in full light.
+    color = color * mix(v_shine + more, vec3(1.0), v_emit) + through_leaf;
 #if defined(THINGS) || defined(BONES)
-    if (rim && v_own > 0.5 && airy > 0.5 && dot(v_normal, v_normal) > 0.01) {
+    if (rim > 0.0 && v_own > 0.5 && airy > 0.5 && dot(v_normal, v_normal) > 0.01) {
         vec3 way = normalize(v_place - viewer);
         float edge = 1.0 - clamp(abs(dot(normalize(v_normal), way)), 0.0, 1.0);
-        float strength = mix(0.65, 0.035, smoothstep(0.0, 0.65, sunward.y));
+        float strength = mix(0.90, 0.045, smoothstep(0.0, 0.65, sunward.y));
         vec3 sky = gradient(way);
-        color += strength * edge * edge * edge * edge * sky / max(0.30, max(sky.r, sky.b));
+        color += rim * strength * edge * edge * (0.4 + 0.6 * edge) * sky / max(0.115, max(sky.r, sky.b));
     }
 #endif
-    color = mix(color, behind, v_haze);
+    int first = shaded;
 #else
     if (lamps > 0) more = near_light(bump);
     color += v_base * more;
+    int first = 0;
 #endif
+    if (glossy) {
+        for (int i = first; i < lights; i++) highlight(light_from[i], light_colour[i]);
+        vec3 shine = reflection();
+        if (v_finish.z > 0.5) {
+            float fleck = fract(52.9829 * fract(dot(floor(v_place * 64.0), vec3(0.0671, 0.037, 0.0058))));
+            shine += smoothstep(0.94, 1.0, fleck) * 0.18 * more * (1.0 - smoothstep(4.0, 15.0, distance(viewer, v_place)));
+        }
+        color += surface.x * (shine - metal * color);
+    }
+#ifdef SHADOWS
+    color = mix(color, behind, v_haze);
+#endif
+    if (v_emit > 0.0 && grade) color *= mix(vec3(1.0), vec3(1.15, 0.83, 0.59), v_emit * smoothstep(0.05, 0.3, color.r - color.b));
     float light = v_light + dot(more, vec3(0.299, 0.587, 0.114));
     // What is seen through keeps its own alpha. Between corners, 1 may be a little less.
     float alpha = v_color.a < 0.995 ? v_color.a : mix(1.0, 0.5 * light, tells);
     // Above this are clouds.
     if (tells * airy > 0.5) alpha = min(alpha, 0.88);
-    fragment = vec4(color * (1.0 - 0.6 * line * seen * edges), alpha);
+    // Plain pictures can use alpha for light that comes from the material itself.
+    if (bloom && v_color.a >= 0.995) alpha = v_emit;
+    fragment = vec4(finish_colour(color) * (1.0 - 0.6 * line * seen * edges), alpha);
 }
 #endif
 #endif";
@@ -750,6 +892,7 @@ pub(crate) struct Program {
     /// What isn't drawn so that someone is seen, and if the insides of it are.
     cut: [Option<glow::UniformLocation>; 4],
     edges: Option<glow::UniformLocation>,
+    bloom: Option<glow::UniformLocation>,
     tells: Option<glow::UniformLocation>,
     /// Only of patches, as the next two.
     smoothness: Option<glow::UniformLocation>,
@@ -763,6 +906,8 @@ pub(crate) struct Program {
     lamps: [Option<glow::UniformLocation>; 4],
     /// Of the clouds before the first light: how it sees them, the picture, and how much they take.
     veil: [Option<glow::UniformLocation>; 3],
+    mist: Option<glow::UniformLocation>,
+    surface: Option<glow::UniformLocation>,
     grain: Option<glow::UniformLocation>,
     rim: Option<glow::UniformLocation>,
     through: Option<glow::UniformLocation>,
@@ -790,6 +935,7 @@ impl Program {
                 log_depth: uniform("log_depth"),
                 cut: ["cut_from", "cut_to", "cut_roof", "caps"].map(uniform),
                 edges: uniform("edges"),
+                bloom: uniform("bloom"),
                 tells: uniform("tells"),
                 smoothness: uniform("smoothness"),
                 shift: uniform("shift"),
@@ -809,6 +955,8 @@ impl Program {
                 wind: uniform("wind"),
                 through: uniform("through"),
                 rim: uniform("rim"),
+                mist: uniform("mist"),
+                surface: uniform("surface"),
                 grain: uniform("grain"),
                 waves: uniform("waves"),
                 bones: ["bones", "dark"].map(uniform),
@@ -843,6 +991,7 @@ impl Program {
             gl.uniform_matrix_4_f32_slice(self.view_projection.as_ref(), false, matrix.as_ref());
             gl.uniform_4_f32(self.tint.as_ref(), 0.0, 0.0, 0.0, 0.0);
             gl.uniform_1_f32(self.log_depth.as_ref(), log_depth);
+            gl.uniform_1_i32(self.bloom.as_ref(), i32::from(lit.effects.bloom));
             gl.uniform_1_f32(self.tells.as_ref(), if lit.tells { 1.0 } else { 0.0 });
             let [from, to, roof, caps] = self.cut.each_ref().map(Option::as_ref);
             let cut = lit.cut.unwrap_or_default();
@@ -850,7 +999,8 @@ impl Program {
             gl.uniform_4_f32_slice(to, &cut.to.to_array());
             gl.uniform_3_f32_slice(roof, &cut.roof.to_array());
             gl.uniform_1_i32(caps, 0);
-            self.air.set(gl, lit.air.as_ref(), lit.viewer);
+            self.air
+                .set(gl, lit.air.as_ref(), lit.viewer, lit.effects.grade);
             let [r, g, b] = lit.colour.to_array();
             gl.uniform_4_f32(self.fog.as_ref(), r, g, b, haze);
             let [above, below, from, colours, lights, shaded] =
@@ -875,18 +1025,28 @@ impl Program {
                 0
             };
             gl.uniform_1_i32(shaded, shades as i32);
-            gl.uniform_1_i32(self.grain.as_ref(), i32::from(lit.effects.grain));
-            gl.uniform_1_i32(self.rim.as_ref(), i32::from(lit.effects.rim));
+            let detail = |on| if on { lit.detail } else { 0.0 };
+            gl.uniform_3_f32(
+                self.surface.as_ref(),
+                detail(lit.effects.surfaces),
+                lit.wet,
+                f32::from(lit.land),
+            );
+            if let Some(place) = &self.mist {
+                let dusk = lit.air.as_ref().map_or(0., |air| {
+                    (1.0 - ((air.sun.y - 0.035).abs() * 5.5)).clamp(0., 1.)
+                });
+                gl.uniform_1_f32(Some(place), detail(lit.effects.mist) * dusk);
+            }
+            gl.uniform_1_f32(self.grain.as_ref(), detail(lit.effects.grain));
+            gl.uniform_1_f32(self.rim.as_ref(), detail(lit.effects.rim));
             // After sunset the first shadow may belong to the moon.
             if let Some(place) = &self.through {
                 let sun = lit
                     .air
                     .as_ref()
                     .is_some_and(|a| a.sun.y > 0. && a.sun.dot(Vec3::from(lit.from[0])) > 0.999);
-                gl.uniform_1_i32(
-                    Some(place),
-                    i32::from(lit.effects.leaves && sun && shades > 0),
-                );
+                gl.uniform_1_f32(Some(place), detail(lit.effects.leaves && sun && shades > 0));
             }
             gl.uniform_1_i32(shadows, 1);
             gl.uniform_4_f32_slice(self.wind.as_ref(), &lit.wind);
@@ -915,6 +1075,11 @@ impl Program {
 const VEILED: f32 = 0.72;
 pub struct Renderer {
     pub effects: Effects,
+    pub ease: f32,
+    /// Ground colours carry the finish of the land.
+    pub land: bool,
+    wet: f32,
+    beams: crate::beams::Beams,
     pub wind: Option<Vec3>,
     leaf_casts: Program,
     pub groups: crate::particles::Groups,
@@ -1158,6 +1323,10 @@ impl Renderer {
             gl.bind_vertex_array(None);
             Ok(Self {
                 effects: Effects::default(),
+                ease: 1.0,
+                land: false,
+                wet: 0.0,
+                beams: crate::beams::Beams::new(&gl, header)?,
                 wind: None,
                 leaf_casts: Program::new(&gl, &format!("{header_patches}#define CASTS\n"))?,
                 groups: Default::default(),
@@ -1217,6 +1386,9 @@ impl Renderer {
     /// Plants only get the light, and like chunks throw none. Lamps light all, without shadows.
     pub fn set_sky(&mut self, sky: Sky) {
         let layers = Shadows::layers(&sky);
+        if let Some(rain) = sky.air.as_ref().and_then(|a| a.rain).filter(|r| !r.snow) {
+            self.wet = self.wet.max((rain.amount * 2.).min(1.));
+        }
         self.sky = sky;
         if self.sky.air.is_some() {
             let gl = &self.gl;
@@ -1242,6 +1414,12 @@ impl Renderer {
 
     /// What the time is, for water.
     pub fn set_seconds(&mut self, seconds: f32) {
+        let elapsed = seconds - self.seconds;
+        self.wet = if elapsed < 0.0 {
+            0.0
+        } else {
+            (self.wet - elapsed / 45.).max(0.)
+        };
         self.seconds = seconds;
         self.seas_seen.set(false);
     }
@@ -1426,10 +1604,12 @@ impl Renderer {
             return self.draw_at(pass, part, 1.0);
         };
         let mut filter = *filter;
+        let fade = ((self.ease - 0.7) * 8.0).clamp(0.0, 1.0);
         if self.effects.corners && filter.corners == 0.0 && filter.style == Style::Plain {
-            filter.corners = 0.32;
+            filter.corners = 0.64 * fade;
         }
-        if filter.is_none() || width <= 0 || height <= 0 {
+        let bloom = self.effects.bloom && filter.style == Style::Plain;
+        if (filter.is_none() && !bloom) || width <= 0 || height <= 0 {
             let drawn = self.draw_at(pass, part, 1.0);
             unsafe {
                 self.particles
@@ -1463,7 +1643,12 @@ impl Renderer {
             eye: chunks.eye,
             log_depth,
             haze,
-            air,
+            air: air && !bloom,
+            glow: fade
+                * self.sky.air.as_ref().map_or(0.55, |a| {
+                    0.95 - 0.69 * ((a.sun.y - 0.05) * 3.0).clamp(0.0, 1.0)
+                }),
+            bloom,
         };
         let all = [0, 0, width, height];
         // SAFETY: the target is as large as the part.
@@ -1471,7 +1656,13 @@ impl Renderer {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
             self.tells = true;
             self.styled = filter.style != Style::Plain;
-            let drawn = self.draw_to(Some(target), pass, all, all, Some(1.0));
+            let drawn = self.draw_to(
+                Some(target),
+                pass,
+                all,
+                all,
+                Some(if bloom { 0.0 } else { 1.0 }),
+            );
             self.tells = false;
             self.particles
                 .draw(&self.gl, pass, all, &self.sky, &self.groups);
@@ -1526,8 +1717,12 @@ impl Renderer {
                 .chunks
                 .as_ref()
                 .map_or(DVec3::ZERO, |_| chunk_base(eye));
-            lit.tells = self.tells;
             lit.effects = self.effects;
+            lit.land = self.land;
+            lit.wet = self.wet;
+            lit.detail = ((self.ease - 0.5) * 8.0).clamp(0.0, 1.0);
+            lit.effects.bloom &= self.tells && !self.styled;
+            lit.tells = self.tells && !lit.effects.bloom;
             lit.styled = self.styled;
             let [x, y, z] = base.map(|v| v.rem_euclid(light::WAVES)).to_array();
             lit.waves = [x as f32, y as f32, z as f32, self.seconds];
@@ -1594,6 +1789,11 @@ impl Renderer {
                 }
             }
             drawn.triangles += behind;
+            if lit.effects.beams && lit.lamps.count > 0 {
+                sight.log_depth = log_depth;
+                self.beams
+                    .draw(gl, &sight, ((self.ease - 0.7) * 8.).clamp(0., 1.));
+            }
             if let Some((air, backdrop)) = air
                 && let Some(rain) = &air.rain
             {
@@ -1635,7 +1835,7 @@ impl Renderer {
         let triangles = (self.loose_count > 0).then_some((at + loose, reach));
         let growing =
             (self.effects.wind || self.effects.leaves) && chunks.plants && !chunks.keys.is_empty();
-        let near = growing.then_some(((chunks.eye - base).as_vec3(), 25.));
+        let near = growing.then_some(((chunks.eye - base).as_vec3(), 16.));
         let depths = light::depths(matrix, balls.chain(triangles).chain(near));
         let mut lit = Lit::new(&self.sky, |to| light::rings(matrix, depths?, to));
         let rain = self.sky.air.as_ref().and_then(|a| a.rain);
@@ -1697,7 +1897,7 @@ impl Renderer {
                     .viewer
                     .clamp(origin, origin + side as f32)
                     .distance_squared(lit.viewer)
-                    > 24. * 24.
+                    > 15. * 15.
                 {
                     continue;
                 }
@@ -1980,7 +2180,12 @@ impl Renderer {
                 glow::SRC_ALPHA,
                 glow::ONE_MINUS_SRC_ALPHA,
                 glow::ONE,
-                glow::ONE_MINUS_SRC_ALPHA,
+                // Keep the window's mark. Clear glass is 13/63 and lit glass 27/63.
+                if lit.effects.bloom {
+                    glow::ZERO
+                } else {
+                    glow::ONE_MINUS_SRC_ALPHA
+                },
             );
             gl.depth_mask(false);
             for (buffers, placement, lod, _) in &placed {

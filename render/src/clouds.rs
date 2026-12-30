@@ -828,6 +828,7 @@ void main() {
     shine = mix(shine, 1.0 - 0.3 * exp(-(shine - 0.7) / 0.3), step(0.7, shine));
     vec3 colour = min(shine + through * dull * (1.0 - thick), vec3(1.0));
     if (v_colour.a > 0.0) colour = mix(colour, heaven(way), v_colour.a);
+    colour = finish_colour(colour);
     if (how == 0) {
         fragment = vec4(colour, 1.0);
         return;
@@ -1233,7 +1234,7 @@ impl Drawer {
         let (program, places, _) = &self.program;
         unsafe {
             gl.use_program(Some(*program));
-            places.set(gl, Some(air), lit.viewer);
+            places.set(gl, Some(air), lit.viewer, lit.effects.grade);
             let uniform = |name| gl.get_uniform_location(*program, name);
             let matrix = matrix.to_cols_array();
             gl.uniform_matrix_4_f32_slice(uniform("view_projection").as_ref(), false, &matrix);

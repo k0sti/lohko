@@ -33,6 +33,8 @@ green = "#7bee7c"
 blue = "#55bfff"
 
 [kinds.stone]
+rough = 0.85
+metal = 0
 weight = 2600
 grip = 0.8
 bounce = 0.1
@@ -53,6 +55,8 @@ coal = ["#131418", "#1e2024", "#2a2c31", "#47494e", "#65676b"]
 ore = ["#5d2112", "#7d3422", "#9c4a35", "#bd7967", "#dba697"]
 
 [kinds.soil]
+rough = 0.95
+metal = 0
 weight = 1500
 grip = 0.8
 bounce = 0
@@ -66,6 +70,8 @@ brown = ["#432b18", "#5d3f28", "#76543a", "#9a7d67", "#bca594"]
 path = ["#725834", "#9a7b50", "#c3a06f", "#d7bd98", "#ead8bf"]
 
 [kinds.mud]
+rough = 0.65
+metal = 0
 weight = 1700
 grip = 0.5
 bounce = 0
@@ -78,6 +84,8 @@ spread = 0.06
 brown = ["#352618", "#4a3727", "#5f4a38", "#837061", "#a69689"]
 
 [kinds.gravel]
+rough = 0.9
+metal = 0
 weight = 1800
 grip = 0.7
 bounce = 0
@@ -90,6 +98,8 @@ spread = 0.12
 grey = ["#504e49", "#6f6c67", "#8f8c86", "#b1afaa", "#d3d1ce"]
 
 [kinds.grass]
+rough = 0.95
+metal = 0
 weight = 1300
 grip = 0.75
 bounce = 0
@@ -103,6 +113,8 @@ green = ["#2e521a", "#45712f", "#5f9147", "#8eb57d", "#bcd7b1"]
 fresh = ["#49752d", "#6a9f49", "#8ecb6b", "#aedc96", "#ccecbc"]
 
 [kinds.sand]
+rough = 0.95
+metal = 0
 weight = 1600
 grip = 0.6
 bounce = 0
@@ -115,6 +127,8 @@ spread = 0.08
 yellow = ["#807145", "#ad9b67", "#dcc88d", "#e7d8ac", "#f1e7c9"]
 
 [kinds.snow]
+rough = 0.7
+metal = 0
 weight = 350
 grip = 0.4
 bounce = 0
@@ -128,6 +142,8 @@ glow = true
 white = ["#868a8e", "#b8bcc1", "#ecf1f7", "#eff3f7", "#f2f5f8"]
 
 [kinds.ice]
+rough = 0.1
+metal = 0
 weight = 917
 grip = 0.05
 bounce = 0.1
@@ -141,6 +157,8 @@ clear = 0.35
 blue = ["#597c87", "#7fa9b7", "#a9d8e8", "#c1e3ef", "#d6eef6"]
 
 [kinds.water]
+rough = 0.05
+metal = 0
 weight = 1000
 grip = 0
 bounce = 0
@@ -155,6 +173,8 @@ waves = true
 blue = ["#045a75", "#217c9c", "#3f9fc4", "#7dbeda", "#b0dbef"]
 
 [kinds.fire]
+rough = 0.95
+metal = 0
 weight = 1
 grip = 0
 bounce = 0
@@ -169,6 +189,8 @@ orange = ["#954a03", "#cb6705", "#ff8a2a", "#feb280", "#fed3b8"]
 yellow = ["#976505", "#cc8d23", "#ffb84a", "#ffce8c", "#ffe1bb"]
 
 [kinds.lava]
+rough = 0.6
+metal = 0
 weight = 2700
 grip = 0.8
 bounce = 0
@@ -182,6 +204,8 @@ glows = true
 orange = ["#953c00", "#ca5708", "#ff7420", "#fea67d", "#ffcdb6"]
 
 [kinds.asphalt]
+rough = 0.85
+metal = 0
 weight = 2300
 grip = 0.95
 bounce = 0.05
@@ -195,6 +219,8 @@ grey = ["#313339", "#46484f", "#5c5f67", "#84868d", "#abadb2"]
 marking = ["#87847c", "#b8b5aa", "#ece8dc", "#f0ede4", "#f4f2ec"]
 
 [kinds.concrete]
+rough = 0.8
+metal = 0
 weight = 2400
 grip = 0.85
 bounce = 0.05
@@ -207,6 +233,8 @@ spread = 0.05
 grey = ["#5e5b56", "#817d77", "#a6a29b", "#c1beb9", "#dbd9d5"]
 
 [kinds.plaster]
+rough = 0.85
+metal = 0
 weight = 1200
 grip = 0.7
 bounce = 0.05
@@ -217,6 +245,8 @@ spread = 0.02
 paints = true
 
 [kinds.brick]
+rough = 0.85
+metal = 0
 weight = 1900
 grip = 0.8
 bounce = 0.1
@@ -231,6 +261,8 @@ wine = ["#451525", "#5e2336", "#763448", "#985e6e", "#b98893"]
 sand = ["#736956", "#9d9179", "#c9bba0", "#d9cfbb", "#e9e2d4"]
 
 [kinds.ceramic]
+rough = 0.3
+metal = 0
 weight = 2200
 grip = 0.5
 bounce = 0.1
@@ -244,6 +276,8 @@ paints = true
 clay = ["#833c26", "#ae593e", "#d9785a", "#eca18a", "#fcc7b7"]
 
 [kinds.glass]
+rough = 0.05
+metal = 0
 weight = 2500
 grip = 0.4
 bounce = 0.1
@@ -259,6 +293,8 @@ glow = true
 clear = ["#778a88", "#a5bcba", "#d6f0ee", "#e0f3f1", "#e8f5f4"]
 
 [kinds.wood]
+rough = 0.65
+metal = 0
 weight = 550
 grip = 0.6
 bounce = 0.2
@@ -272,6 +308,8 @@ paints = true
 bare = ["#6c471e", "#926534", "#b8854f", "#d2aa83", "#e9ceb3"]
 
 [kinds.bark]
+rough = 0.95
+metal = 0
 weight = 650
 grip = 0.8
 bounce = 0.1
@@ -285,6 +323,8 @@ brown = ["#3f291d", "#573c2d", "#6f5140", "#93796b", "#b6a195"]
 white = ["#87847f", "#b8b5ae", "#ece8e0", "#f0ede7", "#f4f2ee"]
 
 [kinds.leaves]
+rough = 0.95
+metal = 0
 weight = 60
 grip = 0.7
 bounce = 0.05
@@ -305,6 +345,8 @@ yellow = ["#8d6f00", "#c0990f", "#f2c640", "#f7d77f", "#fce6ad"]
 red = ["#770d11", "#9e2323", "#c43c38", "#e1776e", "#f8aaa1"]
 
 [kinds.moss]
+rough = 1
+metal = 0
 weight = 300
 grip = 0.8
 bounce = 0
@@ -317,6 +359,8 @@ spread = 0.08
 green = ["#38591a", "#527b30", "#6f9d4a", "#99bd80", "#c2dbb1"]
 
 [kinds.plant]
+rough = 0.9
+metal = 0
 weight = 700
 grip = 0.6
 bounce = 0.1
@@ -333,6 +377,8 @@ red = ["#840004", "#af1c17", "#d8392f", "#f17b6c", "#ffb3a8"]
 brown = ["#502e16", "#6d4326", "#8a5a3a", "#ad856b", "#cdae9b"]
 
 [kinds.hay]
+rough = 0.95
+metal = 0
 weight = 120
 grip = 0.8
 bounce = 0.05
@@ -345,6 +391,8 @@ spread = 0.1
 yellow = ["#846d22", "#b39640", "#e2c263", "#ecd491", "#f5e5b8"]
 
 [kinds.rope]
+rough = 0.9
+metal = 0
 weight = 400
 grip = 0.8
 bounce = 0.05
@@ -357,6 +405,8 @@ spread = 0.06
 tan = ["#715c3b", "#997f57", "#c2a578", "#d6c09e", "#e9dac3"]
 
 [kinds.metal]
+rough = 0.35
+metal = 1
 weight = 7800
 grip = 0.4
 bounce = 0.25
@@ -373,6 +423,8 @@ gold = ["#8b6700", "#bd8e12", "#eeb83e", "#f5cd7d", "#fce1ac"]
 copper = ["#6d3b1b", "#935630", "#b87349", "#d39e7e", "#ecc6b1"]
 
 [kinds.alloy]
+rough = 0.25
+metal = 1
 weight = 2700
 grip = 0.4
 bounce = 0.25
@@ -386,6 +438,8 @@ paints = true
 bare = ["#6e7376", "#989da2", "#c4cacf", "#d5d9dd", "#e4e7ea"]
 
 [kinds.rubber]
+rough = 0.8
+metal = 0
 weight = 1100
 grip = 1
 bounce = 0.7
@@ -396,6 +450,8 @@ spread = 0.03
 paints = true
 
 [kinds.plastic]
+rough = 0.45
+metal = 0
 weight = 950
 grip = 0.45
 bounce = 0.35
@@ -407,6 +463,8 @@ paints = true
 glow = true
 
 [kinds.cloth]
+rough = 0.95
+metal = 0
 weight = 200
 grip = 0.8
 bounce = 0.05
@@ -421,6 +479,8 @@ sack = ["#756241", "#9e8860", "#c9b083", "#dac7a6", "#ebdec7"]
 denim = ["#1c2f49", "#2d4362", "#3f587c", "#697f9e", "#94a5be"]
 
 [kinds.leather]
+rough = 0.65
+metal = 0
 weight = 860
 grip = 0.7
 bounce = 0.2
@@ -435,6 +495,8 @@ black = ["#1a1715", "#272320", "#35302d", "#544f4c", "#726e6c"]
 grey = ["#292d33", "#3c4047", "#50555d", "#777b82", "#9da1a7"]
 
 [kinds.paper]
+rough = 0.85
+metal = 0
 weight = 300
 grip = 0.6
 bounce = 0.05
@@ -448,6 +510,8 @@ paints = true
 card = ["#795c37", "#a48053", "#cfa674", "#e0c19b", "#efdac1"]
 
 [kinds.food]
+rough = 0.65
+metal = 0
 weight = 900
 grip = 0.6
 bounce = 0.15
@@ -468,6 +532,8 @@ green = ["#1e582a", "#357941", "#4f9a5b", "#85bb8b", "#b6dbb9"]
 brown = ["#3d1e0c", "#532e19", "#6a4028", "#8d6753", "#ae8e7d"]
 
 [kinds.skin]
+rough = 0.6
+metal = 0
 weight = 1000
 grip = 0.7
 bounce = 0.05
@@ -491,6 +557,8 @@ spread = 0.02
 6-lip = ["#56291f", "#753d31", "#935446", "#b58074", "#d4aba2"]
 
 [kinds.hair]
+rough = 0.65
+metal = 0
 weight = 300
 grip = 0.6
 bounce = 0.05
@@ -510,6 +578,8 @@ white = ["#8e8880", "#c1bab1", "#f7efe4", "#f7f2e9", "#f8f4ee"]
 orange = ["#8a5821", "#b97c3c", "#e8a35c", "#f3be8c", "#fcd8b6"]
 
 [kinds.bone]
+rough = 0.55
+metal = 0
 weight = 1900
 grip = 0.5
 bounce = 0.15
@@ -522,6 +592,8 @@ spread = 0.03
 white = ["#888273", "#b9b2a0", "#ece4d0", "#f0eadb", "#f4f0e6"]
 
 [kinds.eye]
+rough = 0.15
+metal = 0
 weight = 1000
 grip = 0.5
 bounce = 0
@@ -538,6 +610,8 @@ green = ["#2d4426", "#435f3a", "#5b7a51", "#87a07f", "#b2c5ad"]
 grey = ["#3e494f", "#58656d", "#74838c", "#9da9b0", "#c6ced3"]
 
 [kinds.wax]
+rough = 0.5
+metal = 0
 weight = 900
 grip = 0.5
 bounce = 0.1

@@ -44,6 +44,8 @@ pub(crate) struct Seen {
     pub haze: f32,
     /// Is there a sky with clouds?
     pub air: bool,
+    pub bloom: bool,
+    pub glow: f32,
 }
 
 /// A triangle over all of it.
@@ -130,7 +132,43 @@ void main() {
     light = mix(clamp(1.12 - 3.2 * sum / float(TAPS), 0.0, 1.0), 1.0, smoothstep(35.0, 60.0, here.z));
 }";
 
+// Pick out marked lights, then blur along one axis at a time at a quarter of the size.
+const LIGHTS: &str = "
+out vec4 fragment;
+void main() {
+    ivec2 at = ivec2(gl_FragCoord.xy) * 4;
+    vec3 sum = vec3(0.0);
+    for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) {
+        vec4 c = texelFetch(colours, inside(at + ivec2(x, y)), 0);
+        sum += c.rgb * smoothstep(0.22, 0.50, c.a);
+    }
+    fragment = vec4(sum / 16.0, 1.0);
+}";
+
+const BLUR: &str = "
+uniform sampler2D halo;
+out vec4 fragment;
+void main() {
+    vec2 scale = 1.0 / vec2(textureSize(halo, 0));
+    vec2 last = ceil(size * 0.25) - 0.5;
+    vec3 sum = vec3(0.0);
+    for (int i = -16; i <= 16; i++) {
+        float x = float(i);
+        vec2 p = clamp(gl_FragCoord.xy + AXIS * x * 2.0, vec2(0.5), last);
+        vec3 c = texture(halo, p * scale).rgb;
+#ifdef SECOND
+        c *= c;
+#endif
+        sum += c * (0.080 * exp(-0.020 * x * x));
+    }
+    // Store the square root to keep faint light smooth in eight bits.
+    fragment = vec4(sqrt(sum), 1.0);
+}";
+
 const PICTURE: &str = "
+uniform sampler2D halo;
+uniform bool bloom;
+uniform float glow;
 uniform sampler2D corners;
 uniform float strength;
 uniform float haze;
@@ -328,7 +366,15 @@ void main() {
 #ifdef DRAWN
     fragment = vec4(styled(at, here, open), 1.0);
 #else
-    fragment = vec4(colour(at) * open, 1.0);
+    vec3 c = colour(at) * open;
+    if (bloom) {
+        vec2 p = min((vec2(at) + 0.5) * 0.25, ceil(size * 0.25) - 0.5);
+        vec3 light = texture(halo, p / vec2(textureSize(halo, 0))).rgb;
+        float peak = max(light.r, max(light.g, light.b));
+        vec3 spread = light * light * (glow / (0.14 + peak * peak));
+        c += spread * vec3(1.0, 0.77, 0.51) * (1.0 - c) * (1.0 - texelFetch(colours, at, 0).a);
+    }
+    fragment = vec4(c, 1.0);
 #endif
 }";
 
@@ -343,6 +389,7 @@ struct Target {
     textures: [glow::Texture; 2],
     corners: glow::Framebuffer,
     light: glow::Texture,
+    blur: [(glow::Framebuffer, glow::Texture); 2],
 }
 
 /// Its places, which are looked up by name once.
@@ -351,6 +398,8 @@ struct Step {
     lens: Option<glow::UniformLocation>,
     log_depth: Option<glow::UniformLocation>,
     size: Option<glow::UniformLocation>,
+    glow: Option<glow::UniformLocation>,
+    bloom: Option<glow::UniformLocation>,
     strength: Option<glow::UniformLocation>,
     haze: Option<glow::UniformLocation>,
     axes: Option<glow::UniformLocation>,
@@ -366,13 +415,15 @@ impl Step {
             let uniform = |name| gl.get_uniform_location(program, name);
             gl.use_program(Some(program));
             // Unit 1 is for the shadows.
-            for (name, unit) in [("colours", 2), ("depths", 3), ("corners", 4)] {
+            for (name, unit) in [("colours", 2), ("depths", 3), ("corners", 4), ("halo", 5)] {
                 gl.uniform_1_i32(uniform(name).as_ref(), unit);
             }
             Ok(Self {
                 lens: uniform("lens"),
                 log_depth: uniform("log_depth"),
                 size: uniform("size"),
+                bloom: uniform("bloom"),
+                glow: uniform("glow"),
                 strength: uniform("strength"),
                 haze: uniform("haze"),
                 axes: uniform("axes"),
@@ -400,6 +451,8 @@ impl Step {
             gl.uniform_4_f32(self.lens.as_ref(), wide, high, shift, scale);
             gl.uniform_1_f32(self.log_depth.as_ref(), seen.log_depth);
             gl.uniform_2_f32(self.size.as_ref(), part[2] as f32, part[3] as f32);
+            gl.uniform_1_f32(self.glow.as_ref(), seen.glow);
+            gl.uniform_1_i32(self.bloom.as_ref(), i32::from(seen.bloom));
             gl.uniform_1_f32(self.strength.as_ref(), strength);
             gl.uniform_1_f32(self.haze.as_ref(), seen.haze);
             gl.uniform_1_i32(self.air.as_ref(), i32::from(seen.air));
@@ -415,6 +468,7 @@ impl Step {
 /// All that filters need.
 pub(crate) struct Filters {
     corners: Step,
+    bloom: [Step; 3],
     /// Of each [`Style`].
     styles: [Step; 3],
     nothing: glow::VertexArray,
@@ -432,6 +486,17 @@ impl Filters {
         };
         Ok(Self {
             corners: unsafe { Step::new(gl, header, CORNERS)? },
+            bloom: unsafe {
+                [
+                    Step::new(gl, header, LIGHTS)?,
+                    Step::new(gl, &format!("{header}#define AXIS vec2(1.,0.)\n"), BLUR)?,
+                    Step::new(
+                        gl,
+                        &format!("{header}#define SECOND\n#define AXIS vec2(0.,1.)\n"),
+                        BLUR,
+                    )?,
+                ]
+            },
             styles: [style("")?, style("CARTOON")?, style("WOODCUT")?],
             nothing: unsafe { gl.create_vertex_array()? },
             target: None,
@@ -504,10 +569,23 @@ impl Filters {
                 self.corners.start(gl, seen, 1.0, [0, 0, width, height]);
             }
             bind(true);
+            gl.active_texture(glow::TEXTURE5);
+            if seen.bloom {
+                gl.viewport(0, 0, (width + 3) / 4, (height + 3) / 4);
+                for (i, step) in self.bloom.iter().enumerate() {
+                    let (frame, texture) = target.blur[i % 2];
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(frame));
+                    step.start(gl, seen, 0.0, [0, 0, width, height]);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                }
+            } else {
+                gl.bind_texture(glow::TEXTURE_2D, Some(colours));
+            }
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.viewport(left, low, width, height);
             let style = &self.styles[filter.style as usize];
             style.start(gl, seen, filter.corners.clamp(0.0, 1.0), part);
+            gl.bind_texture(glow::TEXTURE_2D, None);
             bind(false);
             gl.bind_vertex_array(None);
         }
@@ -518,38 +596,39 @@ impl Target {
     unsafe fn new(gl: &glow::Context, size: (i32, i32)) -> Result<Self, String> {
         let (width, height) = size;
         unsafe {
-            let samples = gl.get_parameter_i32(glow::MAX_SAMPLES).clamp(0, 4);
+            // Both colour and depth have to be resolved for every pixel.
+            let samples = gl.get_parameter_i32(glow::MAX_SAMPLES).clamp(0, 2);
             let frame = || gl.create_framebuffer();
             let (many, one, corners) = (frame()?, frame()?, frame()?);
             let buffers = [gl.create_renderbuffer()?, gl.create_renderbuffer()?];
-            let texture = |format: u32, of: u32, ty: u32| -> Result<glow::Texture, String> {
-                let texture = gl.create_texture()?;
-                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-                let none = glow::PixelUnpackData::Slice(None);
-                let (kind, inside) = (glow::TEXTURE_2D, format as i32);
-                let side = |n| if format == glow::R8 { (n + 1) / 2 } else { n };
-                gl.tex_image_2d(kind, 0, inside, side(width), side(height), 0, of, ty, none);
-                let sample = if format == glow::R8 {
-                    glow::LINEAR
-                } else {
-                    glow::NEAREST
+            let texture =
+                |format: u32, of: u32, ty: u32, div: i32| -> Result<glow::Texture, String> {
+                    let texture = gl.create_texture()?;
+                    gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                    let none = glow::PixelUnpackData::Slice(None);
+                    let (kind, inside) = (glow::TEXTURE_2D, format as i32);
+                    let side = |n| (n + div - 1) / div;
+                    gl.tex_image_2d(kind, 0, inside, side(width), side(height), 0, of, ty, none);
+                    let sample = if div > 1 { glow::LINEAR } else { glow::NEAREST };
+                    for (name, value) in [
+                        (glow::TEXTURE_MIN_FILTER, sample),
+                        (glow::TEXTURE_MAG_FILTER, sample),
+                        (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                        (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                    ] {
+                        gl.tex_parameter_i32(kind, name, value as i32);
+                    }
+                    gl.bind_texture(kind, None);
+                    Ok(texture)
                 };
-                for (name, value) in [
-                    (glow::TEXTURE_MIN_FILTER, sample),
-                    (glow::TEXTURE_MAG_FILTER, sample),
-                    (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                    (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-                ] {
-                    gl.tex_parameter_i32(kind, name, value as i32);
-                }
-                gl.bind_texture(kind, None);
-                Ok(texture)
-            };
-            let colours = texture(glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE)?;
+            let colours = texture(glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE, 1)?;
             let depth = glow::DEPTH_COMPONENT;
-            let depths = texture(glow::DEPTH_COMPONENT24, depth, glow::UNSIGNED_INT)?;
-            let light = texture(glow::R8, glow::RED, glow::UNSIGNED_BYTE)?;
+            let depths = texture(glow::DEPTH_COMPONENT24, depth, glow::UNSIGNED_INT, 1)?;
+            let light = texture(glow::R8, glow::RED, glow::UNSIGNED_BYTE, 2)?;
+            let small = || texture(glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE, 4);
+            let blur = [(frame()?, small()?), (frame()?, small()?)];
             let target = Self {
+                blur,
                 size,
                 many,
                 buffers,
@@ -575,11 +654,13 @@ impl Target {
                 (one, colour, colours),
                 (one, glow::DEPTH_ATTACHMENT, depths),
                 (corners, colour, light),
+                (blur[0].0, colour, blur[0].1),
+                (blur[1].0, colour, blur[1].1),
             ] {
                 gl.bind_framebuffer(to, Some(frame));
                 gl.framebuffer_texture_2d(to, place, glow::TEXTURE_2D, Some(texture), 0);
             }
-            for frame in [one, corners] {
+            for frame in [one, corners, blur[0].0, blur[1].0] {
                 gl.bind_framebuffer(to, Some(frame));
                 good &= gl.check_framebuffer_status(to) == glow::FRAMEBUFFER_COMPLETE;
             }
@@ -594,6 +675,10 @@ impl Target {
 
     unsafe fn free(self, gl: &glow::Context) {
         unsafe {
+            for (frame, texture) in self.blur {
+                gl.delete_texture(texture);
+                gl.delete_framebuffer(frame);
+            }
             for frame in [self.many, self.one, self.corners] {
                 gl.delete_framebuffer(frame);
             }

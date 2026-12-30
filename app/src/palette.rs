@@ -77,6 +77,8 @@ fn matter(how: &Table) -> Result<(Material, With), String> {
             "grip" => &mut of.grip,
             "bounce" => &mut of.bounce,
             "hard" => &mut of.hard,
+            "rough" => &mut of.rough,
+            "metal" => &mut of.metal,
             "round" => &mut of.round,
             "spread" => &mut of.spread,
             "clear" => &mut of.clear,

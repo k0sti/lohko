@@ -51,17 +51,23 @@ pub(crate) struct Look {
     pub name: String,
     pub material: Option<String>,
     pub accent: Option<String>,
+    pub finish: [Option<u8>; 2],
     /// Chance follows from it, for models that ask for some.
     pub seed: Option<i64>,
 }
 
 impl Look {
+    pub fn finish(rough: Option<&Value>, metal: Option<&Value>) -> [Option<u8>; 2] {
+        [rough, metal].map(|v| v.and_then(Value::number).map(|v| (v * 100.).round() as u8))
+    }
+
     pub fn of(tree: &Tree, id: Id) -> Option<Self> {
         let text = |name| tree.get(id, name).and_then(Value::text).map(str::to_owned);
         Some(Self {
             name: text("model.name")?,
             material: text("model.material"),
             accent: text("model.accent"),
+            finish: Self::finish(tree.get(id, "model.rough"), tree.get(id, "model.metal")),
             seed: whole(tree.get(id, "model.seed")),
         })
     }
@@ -73,6 +79,7 @@ impl Look {
             name: text("view.model")?,
             material: text("view.material"),
             accent: text("view.accent"),
+            finish: Self::finish(tree.get(id, "view.rough"), tree.get(id, "view.metal")),
             seed: whole(tree.get(id, "view.seed")),
         })
     }
@@ -477,7 +484,12 @@ impl Models {
     }
 
     fn draw(&self, look: &Look, function: KValue) -> Result<Maker, Error> {
-        let maker = Rc::new(RefCell::new(Maker::new(self.materials.clone())));
+        let mut materials = self.materials.clone();
+        if look.finish != [None; 2] {
+            let [rough, metal] = look.finish.map(|v| v.map(|x| f32::from(x) / 100.));
+            Rc::make_mut(&mut materials).finish(rough, metal);
+        }
+        let maker = Rc::new(RefCell::new(Maker::new(materials)));
         let m = calls(&maker);
         let text = |name: &Option<String>| match name {
             Some(name) => name.as_str().into(),

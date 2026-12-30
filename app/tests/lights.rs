@@ -301,3 +301,12 @@ fn an_app_hears_what_time_it_is() {
     let told = app.tree().get(root, "told").and_then(Value::number);
     assert_eq!(told, Some(1_798_754_400.0));
 }
+
+#[test]
+fn lamps_can_come_on_at_dusk() {
+    let count = |sun| {
+        let lamp = "[child.post]\nlight.form = 'lamp'\nlight.night = true";
+        sky(&air(sun, -sun, lamp)).lamps.len()
+    };
+    assert_eq!([count(50), count(3), count(-50)], [0, 1, 1]);
+}

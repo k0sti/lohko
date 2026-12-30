@@ -654,12 +654,28 @@ impl Doing {
 
 /// Which model it is, and of what.
 fn is_look(name: &str) -> bool {
-    ["model.name", "model.material", "model.accent", "model.seed"].contains(&name)
+    [
+        "model.name",
+        "model.material",
+        "model.accent",
+        "model.rough",
+        "model.metal",
+        "model.seed",
+    ]
+    .contains(&name)
 }
 
 /// The same for the model that is shown on a screen.
 fn is_view(name: &str) -> bool {
-    ["view.model", "view.material", "view.accent", "view.seed"].contains(&name)
+    [
+        "view.model",
+        "view.material",
+        "view.accent",
+        "view.rough",
+        "view.metal",
+        "view.seed",
+    ]
+    .contains(&name)
 }
 
 /// The messages to those who watch what was changed: one for each property.

@@ -317,6 +317,12 @@ fn another_model_or_material_keeps_what_it_can() {
         app.post(turret, "go", []);
         app.step();
     };
+    change(
+        &mut app,
+        "me.set 'model.rough', 0.25\n  me.set 'model.metal', 1",
+    );
+    assert_eq!(get(&app, turret, "model.rough").number(), Some(0.25));
+    assert_eq!(get(&app, turret, "model.metal").number(), Some(1.0));
     change(&mut app, "me.set 'model.accent', 'power'");
     assert_eq!(app.tree().find(turret, "muzzle"), Some(muzzle));
     assert!(app.tree().find(turret, "spark").is_some());
@@ -552,6 +558,8 @@ fn a_view_is_made_of_its_own_material() {
     let mut app = script(
         "  panel = me.make 'panel', {name: 'panel'}
   panel.set 'view.material', 'steel'
+  panel.set 'view.rough', 0.35
+  panel.set 'view.metal', 1
   panel.set 'view.accent', 'power'
   panel.set 'view.model', 'swatch'
   try
@@ -563,6 +571,8 @@ fn a_view_is_made_of_its_own_material() {
     let panel = id(&app, "panel");
     assert_eq!(get(&app, panel, "view.model"), "swatch".into());
     assert_eq!(get(&app, panel, "view.material"), "steel".into());
+    assert_eq!(get(&app, panel, "view.rough").number(), Some(0.35));
+    assert_eq!(get(&app, panel, "view.metal").number(), Some(1.0));
     let root = app.tree().root().unwrap();
     let why = get(&app, root, "why");
     assert!(
