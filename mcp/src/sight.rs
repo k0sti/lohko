@@ -88,6 +88,11 @@ impl<'a> Eye<'a> {
         self.world.app.nature(self.layer.id, at)
     }
 
+    /// How high the water is there, if there is any.
+    fn water(&self, at: [f64; 2]) -> Option<f64> {
+        self.world.app.water(self.layer.id, at)
+    }
+
     /// The highest block at a place.
     fn roof(&self, [x, z]: [f64; 2]) -> Option<Brick> {
         let [x, z] = [x, z].map(|v| (v * VOXELS).floor() as i32);
@@ -123,7 +128,8 @@ impl<'a> Eye<'a> {
     /// the kind of land, without what grows there.
     fn above(&self, at: [f64; 2], near: bool) -> Option<(f64, bool, String)> {
         let land = self.nature(at);
-        let water = |y: f64| y < 0.0 && land.is_some();
+        let top = self.water(at);
+        let water = |y: f64| top.is_some_and(|top| y < top);
         if near {
             let met = self.top(at)?;
             let y = met.at[1] / VOXELS;
@@ -140,7 +146,7 @@ impl<'a> Eye<'a> {
             return Some((y, true, self.block(brick)));
         }
         let (y, kind) = land?;
-        let kind = if y < 0.0 { "water" } else { kind };
+        let kind = if water(y) { "water" } else { kind };
         Some((y, false, kind.into()))
     }
 
@@ -603,15 +609,16 @@ fn land(eye: &Eye, asked: &Asked, text: &str) -> Result<Vec<String>, String> {
             let Some((y, kind)) = eye.nature(at) else {
                 continue;
             };
-            if y <= above.max(0.0) || y >= below || !kind.contains(text) {
+            if y <= above.max(0.0) || y >= below || !kind.contains(text) || eye.water(at).is_some()
+            {
                 continue;
             }
             let (mut low, mut high) = (y, y);
             for n in (0..9).filter(|n| *n != 4) {
                 let by = [n % 3 - 1, n / 3 - 1].map(|v| f64::from(v) * wide / 2.0);
-                let y = eye
-                    .nature([at[0] + by[0], at[1] + by[1]])
-                    .map_or(-DEEP, |n| n.0);
+                let at = [at[0] + by[0], at[1] + by[1]];
+                let dry = eye.nature(at).filter(|_| eye.water(at).is_none());
+                let y = dry.map_or(-DEEP, |n| n.0);
                 (low, high) = (low.min(y), high.max(y));
             }
             if low > 0.0 {

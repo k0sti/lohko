@@ -19,12 +19,13 @@ use crate::{
     landscape::{hash, noise, ramp},
     packed::{Reader, Whole, Writer, pack, unpack},
     plan::{Built, Drawn},
+    water::{BANK, Fresh, Lakes, Stream},
 };
 
 /// Metres across a cell of a [`Map`], and of the finest level that the function makes.
 pub const CELL: i32 = 32;
 /// The one of the map, of 512 m, and those that the function makes.
-const LEVELS: usize = 5;
+pub(crate) const LEVELS: usize = 5;
 /// Over how many metres beyond its border a map goes over into what is around it, if nobody
 /// says so.
 const EDGE: u32 = 1024;
@@ -95,12 +96,19 @@ impl Cause {
 
 /// A grid of cells, a row for each step to larger Z.
 #[derive(Debug)]
-struct Grid<T> {
-    wide: i32,
-    cells: Vec<T>,
+pub(crate) struct Grid<T> {
+    pub(crate) wide: i32,
+    pub(crate) cells: Vec<T>,
 }
 
 impl<T> Grid<T> {
+    fn none() -> Self {
+        Self {
+            wide: 1,
+            cells: Vec::new(),
+        }
+    }
+
     /// What is nearest to a place, which may be outside.
     fn at(&self, x: i32, z: i32) -> &T {
         let deep = self.cells.len() as i32 / self.wide;
@@ -110,7 +118,7 @@ impl<T> Grid<T> {
 
 impl<T: Copy> Grid<T> {
     /// What is nearest to a place, which may be outside.
-    fn near(&self, x: i32, z: i32) -> T {
+    pub(crate) fn near(&self, x: i32, z: i32) -> T {
         *self.at(x, z)
     }
 }
@@ -125,6 +133,8 @@ pub struct Place {
     pub steep: f64,
     /// The land is no higher, for a river and its valley.
     pub most: f64,
+    /// Lakes, and rivers that aren't of the sea.
+    pub fresh: Option<Fresh>,
     pub cause: Cause,
 }
 
@@ -138,14 +148,17 @@ pub struct Town {
     pub plan: Drawn,
 }
 
-/// A river on a map. It lies at the height of the sea, as all water does, so in high land it has a
-/// deep valley.
-#[derive(Clone, Debug)]
+/// A river on a map. Without heights it lies at that of the sea, so in high land it has a deep
+/// valley.
+#[derive(Clone, Debug, Default)]
 pub struct River {
     /// Half of its width, in metres.
     pub radius: i32,
     /// Places in metres from the corner of the world.
     pub line: Vec<[i32; 2]>,
+    /// Metres of its water over the sea at each of them, never up along the line, or none at all. Only
+    /// for a map with [`Map::with_own_heights`].
+    pub heights: Vec<f32>,
 }
 
 /// A straight part of a river: both ends, and half of the width.
@@ -167,6 +180,9 @@ pub struct Map {
     rivers: Vec<River>,
     /// Those near each part of the map and of its edge.
     reaches: Grid<Vec<Reach>>,
+    /// The same of those with heights.
+    streams: Grid<Vec<Stream>>,
+    lakes: Option<Lakes>,
     /// In metres.
     edge: u32,
     /// How much it says in each cell of [`CELL`]. All of it, if there are none.
@@ -276,10 +292,9 @@ impl Map {
             made: RwLock::default(),
             towns: Vec::new(),
             rivers: Vec::new(),
-            reaches: Grid {
-                wide: 1,
-                cells: Vec::new(),
-            },
+            reaches: Grid::none(),
+            streams: Grid::none(),
+            lakes: None,
             edge: EDGE,
             shares: None,
             own: None,
@@ -371,46 +386,85 @@ impl Map {
 
     /// With rivers on it, instead of those it had.
     pub fn with_rivers(self, rivers: Vec<River>) -> Self {
-        let all: Vec<Reach> = rivers
+        let (high, low): (Vec<_>, Vec<_>) = rivers.iter().partition(|r| !r.heights.is_empty());
+        let all: Vec<Reach> = low
             .iter()
             .flat_map(|r| {
                 let ends = r.line.windows(2);
                 ends.map(|e| ([e[0], e[1]].map(|p| p.map(f64::from)), f64::from(r.radius)))
             })
             .collect();
-        let mut reaches = Grid {
-            wide: 1,
-            cells: Vec::new(),
-        };
-        if !all.is_empty() {
-            let more = self.edge_parts();
-            let [wide, deep] = self.sides().map(|v| v as i32 / PART + 2 * more);
-            let half = f64::from(PART) / 2.0;
-            // From the middle of a part to its corner.
-            let corner = half * 1.42;
-            let near = |i: i32, j: i32| {
-                let at = [i, j];
-                let at =
-                    [0, 1].map(|a| f64::from(self.corner[a] * CELL + (at[a] - more) * PART) + half);
-                let far: Vec<f64> = all.iter().map(|r| beside(r, at)).collect();
-                let least = far.iter().copied().fold(VALLEY, f64::min);
-                let some = all.iter().zip(far);
-                let some = some.filter(|(_, f)| f - corner <= least + corner);
-                some.map(|(r, _)| *r).collect()
-            };
-            reaches = Grid {
-                wide,
-                cells: (0..deep)
-                    .flat_map(|j| (0..wide).map(move |i| [i, j]))
-                    .map(|[i, j]| near(i, j))
-                    .collect(),
-            };
-        }
+        let streams: Vec<Stream> = high.into_iter().flat_map(Stream::of).collect();
         Self {
+            reaches: self.by_part(&all, VALLEY, beside),
+            streams: self.by_part(&streams, BANK, |s, at| s.far(at)),
             rivers,
-            reaches,
             ..self
         }
+    }
+
+    /// With lakes, for a map with [`Self::with_own_heights`]: how high the water is in each of its
+    /// cells, in metres over the sea, or None. The land in them is to be lower. `None` if there aren't as many
+    /// as cells, or the map has no heights of its own.
+    pub fn with_lakes(self, lakes: Vec<Option<f32>>) -> Option<Self> {
+        let Grid { wide, cells } = &self.levels[LEVELS - 1];
+        let known = |h: &f32| (0.0..=HIGHEST).contains(h);
+        let fits = lakes.len() == cells.len() && lakes.iter().flatten().all(known);
+        if !fits || self.own.is_none() {
+            return None;
+        }
+        // As they are kept.
+        let round = |h: f32| (h * PARTS[0]).round() / PARTS[0];
+        let lakes = lakes.into_iter().map(|h| h.map(round)).collect();
+        let lakes = Some(Lakes::new(*wide as usize, lakes));
+        Some(Self { lakes, ..self })
+    }
+
+    /// Parts of rivers that may be the nearest to a place in each part of the map and its edge, if they are
+    /// nearer than `most`.
+    fn by_part<T: Copy>(
+        &self,
+        all: &[T],
+        most: f64,
+        beside: impl Fn(&T, [f64; 2]) -> f64,
+    ) -> Grid<Vec<T>> {
+        if all.is_empty() {
+            return Grid::none();
+        }
+        let more = self.edge_parts();
+        let [wide, deep] = self.sides().map(|v| v as i32 / PART + 2 * more);
+        let half = f64::from(PART) / 2.0;
+        // From the middle of a part to its corner.
+        let corner = half * 1.42;
+        let near = |i: i32, j: i32| {
+            let at = [i, j];
+            let at =
+                [0, 1].map(|a| f64::from(self.corner[a] * CELL + (at[a] - more) * PART) + half);
+            let far: Vec<f64> = all.iter().map(|r| beside(r, at)).collect();
+            let least = far.iter().copied().fold(most, f64::min);
+            let some = all.iter().zip(far);
+            let some = some.filter(|(_, f)| f - corner <= least + corner);
+            some.map(|(r, _)| *r).collect()
+        };
+        Grid {
+            wide,
+            cells: (0..deep)
+                .flat_map(|j| (0..wide).map(move |i| [i, j]))
+                .map(|[i, j]| near(i, j))
+                .collect(),
+        }
+    }
+
+    /// Those in the part with a place in metres.
+    fn part_at<'a, T>(&self, parts: &'a Grid<Vec<T>>, at: [f64; 2]) -> &'a [T] {
+        if parts.cells.is_empty() {
+            return &[];
+        }
+        let [x, z] = [0, 1].map(|a| {
+            let low = f64::from(self.corner[a] * CELL);
+            whole((at[a] - low) / f64::from(PART)).0 + self.edge_parts()
+        });
+        parts.at(x, z)
     }
 
     fn edge_parts(&self) -> i32 {
@@ -421,14 +475,7 @@ impl Map {
     fn most(&self, x: f64, z: f64, step: f64) -> f64 {
         /// Coarser samples would show a river as scattered ponds.
         const COARSE: f64 = 128.0;
-        if self.reaches.cells.is_empty() {
-            return f64::INFINITY;
-        }
-        let part = |v: f64, a: usize| {
-            let low = f64::from(self.corner[a] * CELL);
-            whole((v - low) / f64::from(PART)).0 + self.edge_parts()
-        };
-        let reaches = self.reaches.at(part(x, 0), part(z, 1));
+        let reaches = self.part_at(&self.reaches, [x, z]);
         let more = |r: &Reach| (0.6 * step - r.1).max(0.0);
         let near = reaches.iter().map(|r| (beside(r, [x, z]) - more(r), r.1));
         let Some((far, half)) = near.min_by(|a, b| a.0.total_cmp(&b.0)) else {
@@ -450,7 +497,7 @@ impl Map {
 
     /// Read what [`Self::write`] wrote.
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        let magic = [MAGIC, SHARED, PACKED]
+        let magic = [MAGIC, SHARED, PACKED, WATERED]
             .into_iter()
             .find(|m| bytes.starts_with(m))?;
         let mut rest = &bytes[magic.len()..];
@@ -484,33 +531,88 @@ impl Map {
         let mut rivers = Vec::new();
         for _ in 0..next()? {
             let radius = place(next()?)?;
-            let mut line = Vec::new();
+            let (mut line, mut heights) = (Vec::new(), Vec::new());
             for _ in 0..next()? {
                 line.push([place(next()?)?, place(next()?)?]);
+                if magic == WATERED {
+                    let height = Some(next()?).filter(|h| *h != OF_SEA);
+                    heights.extend(height.map(|h| h as f32 / PARTS[0]));
+                }
             }
-            if !(1..=1000).contains(&radius) || line.len() < 2 {
+            let known = heights.is_empty()
+                || heights.len() == line.len() && heights.iter().all(|h| *h <= HIGHEST);
+            if !(1..=1000).contains(&radius) || line.len() < 2 || !known {
                 return None;
             }
-            rivers.push(River { radius, line });
+            rivers.push(River {
+                radius,
+                line,
+                heights,
+            });
         }
         let (map, shares);
-        if magic == PACKED {
+        let mut lakes = None;
+        if magic == PACKED || magic == WATERED {
             let (deep, step, long) = (next()? as usize, next()?, next()? as usize);
+            let wet = if magic == WATERED {
+                next()? as usize
+            } else {
+                0
+            };
             let (land, more) = rest.split_at_checked(long)?;
+            let (wet, more) = more.split_at_checked(wet)?;
             let count = wide.checked_mul(deep).filter(|c| *c <= MOST_CELLS)?;
-            let step = place(step).filter(|s| (1..=65_536).contains(s))?;
+            let step = place(step)?;
+            if step == 0 && magic == WATERED {
+                // Of someone who can't pack.
+                let numbers = |bytes: &[u8]| {
+                    let (all, rest) = bytes.as_chunks();
+                    let all: Vec<f32> = all.iter().map(|n| f32::from_le_bytes(*n)).collect();
+                    rest.is_empty().then_some(all)
+                };
+                let cells = numbers(land)?;
+                let (cells, []) = cells.as_chunks() else {
+                    return None;
+                };
+                let cells = cells.iter().map(|c| Cause::of(*c)).collect();
+                let mut map = Self::new(corner, wide, cells, seed, f64::from(strength))?
+                    .with_own_heights(0.1)?
+                    .with_towns(towns)
+                    .with_edge(edge)
+                    .with_rivers(rivers);
+                if !wet.is_empty() {
+                    let lakes = numbers(wet)?.into_iter();
+                    map = map.with_lakes(lakes.map(|h| (h > 0.0).then_some(h)).collect())?;
+                }
+                return if more.is_empty() {
+                    Some(map)
+                } else {
+                    map.with_shares(numbers(more)?)
+                };
+            }
+            if !(1..=65_536).contains(&step) {
+                return None;
+            }
             let plain = vec![Cause::default(); count];
             map =
                 Self::new(corner, wide, plain, seed, f64::from(strength))?.with_packed(Packed {
                     step,
                     bytes: land.to_vec(),
                 })?;
+            let whole = |bytes: &[u8]| {
+                let mut from = Reader::new(bytes);
+                unpack(wide, deep, 1, &mut from).filter(|_| from.ended())
+            };
+            if !wet.is_empty() {
+                let all = whole(wet)?.cells.into_iter();
+                let height = |v: i32| (v > 0).then(|| (v - 1) as f32 / PARTS[0]);
+                lakes = Some(all.map(height).collect());
+            }
             shares = if more.is_empty() {
                 None
             } else {
-                let mut from = Reader::new(more);
-                let all = unpack(wide, deep, 1, &mut from).filter(|_| from.ended())?;
-                Some(all.cells.iter().map(|v| *v as f32 / PARTS[1]).collect())
+                let all = whole(more)?.cells;
+                Some(all.iter().map(|v| *v as f32 / PARTS[1]).collect())
             };
         } else {
             let (numbers, []) = rest.as_chunks() else {
@@ -527,7 +629,10 @@ impl Map {
             let cells = cells.iter().map(|c| Cause::of(*c)).collect();
             map = Self::new(corner, wide, cells, seed, f64::from(strength))?;
         }
-        let map = map.with_towns(towns).with_edge(edge).with_rivers(rivers);
+        let mut map = map.with_towns(towns).with_edge(edge).with_rivers(rivers);
+        if let Some(lakes) = lakes {
+            map = map.with_lakes(lakes)?;
+        }
         match shares {
             Some(shares) => map.with_shares(shares),
             None => Some(map),
@@ -543,6 +648,14 @@ impl Map {
     /// With heights of its own it is `lohko-land/4`. After the rivers come how many rows of cells
     /// there are, the step between heights in 1/8 m, and in how many bytes the cells are packed; then
     /// those bytes, and the shares packed likewise, if it has them (`packed.rs`).
+    ///
+    /// With fresh water, too, it is `lohko-land/5`. Each place of a river then has a third number: how high
+    /// its water is, in 1/8 m, or 0xFFFFFFFF for a river of the sea. After the count of the packed
+    /// bytes of the land comes that of the lakes, and those are between the land and the shares: 0 where no lake
+    /// is, or 1 more than its height in 1/8 m.
+    ///
+    /// [`Self::read`] also takes `lohko-land/5` with nothing packed: the step is 0 then, and the cells are as in
+    /// `lohko-land/2`, the lakes a number for each cell with their height or 0, and the shares likewise.
     pub fn write(&self) -> Vec<u8> {
         let finest = &self.levels[LEVELS - 1];
         let [x, z] = self.corner.map(|v| (v * CELL) as u32);
@@ -570,25 +683,46 @@ impl Map {
             numbers.extend(cells.map(f32::to_bits));
         }
         numbers.push(self.rivers.len() as u32);
-        for River { radius, line } in &self.rivers {
+        let high = self.rivers.iter().any(|r| !r.heights.is_empty());
+        let watered = self.own.is_some() && (high || self.lakes.is_some());
+        for River {
+            radius,
+            line,
+            heights,
+        } in &self.rivers
+        {
             numbers.extend([*radius as u32, line.len() as u32]);
-            numbers.extend(line.iter().flatten().map(|v| *v as u32));
+            for (n, at) in line.iter().enumerate() {
+                numbers.extend(at.map(|v| v as u32));
+                if watered {
+                    let height = heights.get(n).map(|h| (h * PARTS[0]).round() as u32);
+                    numbers.push(height.unwrap_or(OF_SEA));
+                }
+            }
         }
         if let Some(Packed { step, bytes: land }) = &self.own {
             let deep = finest.cells.len() as u32 / finest.wide as u32;
             numbers.extend([deep, *step as u32, land.len() as u32]);
-            let mut bytes = PACKED.to_vec();
+            let packed = |cells: Vec<i32>| {
+                let wide = finest.wide as usize;
+                let mut to = Writer::new();
+                pack(&Whole { wide, cells }, 1, &mut to);
+                to.done()
+            };
+            let lakes = self.lakes.as_ref().map_or(Vec::new(), |lakes| {
+                let whole = |h: &Option<f32>| h.map_or(0, |h| 1 + (h * PARTS[0]).round() as i32);
+                packed(lakes.cells.iter().map(whole).collect())
+            });
+            if watered {
+                numbers.push(lakes.len() as u32);
+            }
+            let mut bytes = if watered { WATERED } else { PACKED }.to_vec();
             bytes.extend(numbers.into_iter().flat_map(u32::to_le_bytes));
             bytes.extend(land);
-            if let Some(Grid { wide, cells }) = &self.shares {
+            bytes.extend(lakes);
+            if let Some(Grid { cells, .. }) = &self.shares {
                 let whole = cells.iter().map(|v| (v * PARTS[1]).round() as i32);
-                let whole = Whole {
-                    wide: *wide as usize,
-                    cells: whole.collect(),
-                };
-                let mut to = Writer::new();
-                pack(&whole, 1, &mut to);
-                bytes.extend(to.done());
+                bytes.extend(packed(whole.collect()));
             }
             return bytes;
         }
@@ -673,8 +807,21 @@ impl Map {
             height,
             steep,
             most: self.most(x, z, step),
+            fresh: self.fresh(inside, [x, z], (level, step)),
             cause: self.cause(inside, level),
         })
+    }
+
+    /// Fresh water, which is only within the border.
+    fn fresh(&self, inside: [f64; 2], at: [f64; 2], by: (usize, f64)) -> Option<Fresh> {
+        let sides = self.sides();
+        if self.lakes.is_none() && self.streams.cells.is_empty()
+            || (0..2).any(|a| inside[a] < 0.0 || inside[a] > sides[a])
+        {
+            return None;
+        }
+        let streams = self.part_at(&self.streams, at);
+        Some(Fresh::new(self.lakes.as_ref(), streams, (inside, at), by))
     }
 
     /// A cell of a level, which may be beyond the border.
@@ -818,8 +965,12 @@ const MAGIC: &[u8] = b"lohko-land/2\n";
 const SHARED: &[u8] = b"lohko-land/3\n";
 /// With heights of its own.
 const PACKED: &[u8] = b"lohko-land/4\n";
+/// With heights of its own and fresh water.
+const WATERED: &[u8] = b"lohko-land/5\n";
+/// Instead of a height, for a river that is of the sea.
+const OF_SEA: u32 = u32::MAX;
 
-fn cell_of(level: usize) -> f64 {
+pub(crate) fn cell_of(level: usize) -> f64 {
     f64::from(CELL << (LEVELS - 1 - level))
 }
 
@@ -863,7 +1014,7 @@ fn beside((ends, half): &Reach, at: [f64; 2]) -> f64 {
 }
 
 /// The whole number at or under one, and what is left.
-fn whole(v: f64) -> (i32, f64) {
+pub(crate) fn whole(v: f64) -> (i32, f64) {
     let under = v as i32 - i32::from(v < f64::from(v as i32));
     (under, v - f64::from(under))
 }

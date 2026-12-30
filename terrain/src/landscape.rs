@@ -20,7 +20,7 @@ use crate::{
 
 /// Metres of climb that cool as much as going from the hottest to the coldest
 /// place at sea level.
-const LAPSE: f32 = 7500.0;
+pub(crate) const LAPSE: f32 = 7500.0;
 /// At most one volcano per square of this size.
 const VOLCANO_SPACING: f64 = 196_608.0;
 const VOLCANO_RADIUS: f64 = 13_000.0;
@@ -321,6 +321,9 @@ pub struct Climate {
     pub swamp: f32,
     pub volcano: f32,
     pub lava: bool,
+    /// How high fresh water is here in metres over the sea, or would be if the ground were lower, in
+    /// a lake or river and right beside it.
+    pub fresh: Option<f32>,
     /// The one with the largest share.
     pub biome: Biome,
     /// Times the usual number of trees, of bushes and of grass.
@@ -359,7 +362,7 @@ pub fn ramp32(v: f32, from: f32, to: f32) -> f32 {
     ramp(v as f64, from as f64, to as f64) as f32
 }
 
-fn mix(a: f64, b: f64, t: f64) -> f64 {
+pub(crate) fn mix(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
@@ -1191,6 +1194,7 @@ impl Terrain {
             swamp: 0.0,
             volcano: hear(1.0 - ramp(volcano, 0.35, 0.8), |c| c.volcano) as f32,
             lava: volcano < 0.045 && own == 1.0,
+            fresh: None,
             biome: largest(&shares),
             plants: [Trait::Trees, Trait::Bushes, Trait::Grass]
                 .map(|t| blend.traits[t as usize] as f32),
@@ -1328,26 +1332,32 @@ impl Terrain {
         tell(7, h + site.crater);
         h = (h + site.crater) * set.height();
         let mut swamp = swamp;
+        let mut fresh = None;
         if let Some(place) = &site.drawn {
-            h = mix(h, self.follow(site, place), place.share);
+            let (own, water) = self.follow(site, place);
+            h = mix(h, own, place.share);
+            // Where the map and nature share the land, nobody makes room for it.
+            fresh = water.filter(|_| place.share == 1.0);
             swamp = mix(swamp, f64::from(place.cause.swamp), place.share);
         }
         if let Some((share, level)) = site.town {
             h = mix(h, level, share);
             swamp *= 1.0 - share;
+            fresh = fresh.filter(|_| share == 0.0);
         }
         tell(8, h);
 
         let climate = Climate {
             above: h as f32,
             swamp: swamp as f32,
+            fresh: fresh.map(|v| v as f32),
             ..site.climate
         };
         (h, climate)
     }
 
     /// The height that a map gives a place, with what is too small for it: bumps, and the
-    /// steps of red rock.
+    /// steps of red rock. Then how high fresh water is.
     fn follow(
         &self,
         site: &Site,
@@ -1355,10 +1365,11 @@ impl Terrain {
             height,
             steep,
             most,
+            fresh,
             cause,
             ..
         }: &Place,
-    ) -> f64 {
+    ) -> (f64, Option<f64>) {
         /// 0.48, six times.
         const SIXTH: f64 = 0.012_230_590_464;
         const BUMPS: Waves = waves(76, 48.0, 1.0, 0.48);
@@ -1373,8 +1384,13 @@ impl Terrain {
         } else {
             h
         };
+        let water = |h: f64| {
+            fresh
+                .as_ref()
+                .map_or((h, None), |f| f.shape(h, rough * bumps))
+        };
         if *most == f64::INFINITY {
-            return h;
+            return water(h);
         }
         // The sides of its valley are rough too, and go over into the land.
         let most = most + 0.5 * rough * bumps * ramp(*most, 1.0, 40.0);
@@ -1385,7 +1401,7 @@ impl Terrain {
         } else {
             0.0
         };
-        h.min(most) - less
+        water(h.min(most) - less)
     }
 
     /// Sharp crests where the noise crosses zero; valleys stay smoother.

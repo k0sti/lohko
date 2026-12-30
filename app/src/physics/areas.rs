@@ -215,16 +215,21 @@ impl Sim {
         }
     }
 
-    /// The sea of the land where a body is, as an area with water.
+    /// The sea of the land where a body is, or a lake or river, as an area with water.
     pub(super) fn sea(&self, world: &World, middle: [f64; 3]) -> Option<Area> {
         self.grounds.keys().find_map(|id| {
             let frame = world.frame(*id);
             let [x, y, z] = frame.seen(middle);
-            let top = world.land(*id, |lay, dug| lay.water([x, y.min(-0.05), z].into(), dug))??;
-            let low = [x, top - SEA_DEPTH, z];
+            let [top, low] = world.land(*id, |lay, dug| lay.water_at([x, z], dug))??;
+            // Those who are deep under a lake are not in it.
+            if y < low {
+                return None;
+            }
+            let deep = (top - low).min(SEA_DEPTH);
+            let low = [x, top - deep, z];
             Some(Area {
                 id: *id,
-                form: Some(("box".into(), vec![1e4, SEA_DEPTH, 1e4])),
+                form: Some(("box".into(), vec![1e4, deep, 1e4])),
                 frame: Frame {
                     at: frame.put(low),
                     ..frame

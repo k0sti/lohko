@@ -229,6 +229,7 @@ pub fn island(seed: u32, middle: [i32; 2], radius: i32) -> Option<Map> {
         Some(River {
             radius: 13 + (hash(what as i32, 3, seed) % 9) as i32,
             line: line.into_iter().map(place).collect(),
+            ..River::default()
         })
     });
     let map = Map::new(corner, wide as usize, cells, seed, 0.6)?;

@@ -93,10 +93,11 @@ impl Habitat {
                 .unwrap_or(1.0);
             h.birds = birds * ground * (0.3 + 0.7 * trees.min(1.0) as f32);
             h.insects = insects * ground;
-            if y.abs() < 18.0 {
-                // Check the actual water column, including changes made by the app.
+            // Check the actual water column, including changes made by the app.
+            if y > -18.0 {
                 for (dx, dz) in [(0., 0.), (7., 0.), (-7., 0.), (0., 7.), (0., -7.)] {
-                    if let Some(top) = lay.water(DVec3::new(x + dx, -0.05, z + dz), dug) {
+                    let water = lay.water_at([x + dx, z + dz], dug);
+                    if let Some([top, _]) = water.filter(|[top, _]| (y - top).abs() < 18.0) {
                         let distance = DVec3::new(dx, y - top, dz).length();
                         h.shore(distance, dx == 0.0 && dz == 0.0 && y < top);
                         if dx == 0.0 && dz == 0.0 {

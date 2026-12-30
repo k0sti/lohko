@@ -19,8 +19,8 @@ const DROP: f64 = 3.2;
 const TALL: f64 = 1.75;
 /// Half as wide as someone is.
 const SIDE: f64 = 0.3;
-/// Below this one would swim, where there is land.
-const SEA: f64 = -0.6;
+/// In water deeper than this one would swim.
+const WADE: f64 = 0.6;
 /// Goals pull more than they should, so that a way is found fast and is a little longer.
 const PULL: f64 = 1.4;
 
@@ -43,7 +43,6 @@ pub struct Way {
 pub struct Ground<'a> {
     app: &'a App,
     layers: Vec<Layer>,
-    has_land: bool,
 }
 
 /// Places of the grid where something stood in the way that isn't made of blocks.
@@ -56,11 +55,7 @@ pub fn cell([x, _, z]: Three) -> (i32, i32) {
 impl<'a> Ground<'a> {
     pub fn new(app: &'a App) -> Self {
         let layers = app.layers();
-        Self {
-            app,
-            has_land: layers.iter().any(|l| l.land),
-            layers,
-        }
+        Self { app, layers }
     }
 
     /// How far it is to the first block or ground that one can't walk through, and where that is.
@@ -94,7 +89,12 @@ impl<'a> Ground<'a> {
             .find(|up| !self.is_solid([x, y + up, z]))?;
         let (far, at) = self.meet([x, y + from, z], [0.0, -1.0, 0.0], from + DROP)?;
         let floor = at[1];
-        if far < 0.02 || (self.has_land && floor < SEA) {
+        let mut land = self.layers.iter().filter(|l| l.land);
+        let deep = |l: &Layer| {
+            let water = self.app.water(l.id, [x, z]);
+            water.is_some_and(|top| floor < top - WADE)
+        };
+        if far < 0.02 || land.any(deep) {
             return None;
         }
         let sides = [[SIDE, SIDE], [SIDE, -SIDE], [-SIDE, SIDE], [-SIDE, -SIDE]];

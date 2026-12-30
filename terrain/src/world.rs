@@ -339,14 +339,25 @@ impl Land {
 
     /// Height of the water's surface over a place in it, both in metres.
     pub fn water(&mut self, place: DVec3) -> Option<f64> {
-        let inside = |v: f64| (0.0..WORLD_METRES).contains(&v);
-        if place.y >= SEA_METRES || !inside(place.x) || !inside(place.z) {
+        let [top, low] = self.water_at([place.x, place.z])?;
+        (low..top).contains(&place.y).then_some(top)
+    }
+
+    /// How high the water is at a place seen from above, and down to where it is water, in metres. The
+    /// sea has no lower end. Lakes and rivers go on a little under their bed, for whoever digs there.
+    pub fn water_at(&mut self, place: [f64; 2]) -> Option<[f64; 2]> {
+        const DUG: f64 = 2.0;
+        if !place.iter().all(|v| (0.0..WORLD_METRES).contains(v)) {
             return None;
         }
-        let at = [place.x, place.z].map(|v| (v * METRE as f64) as i32);
+        let at = place.map(|v| (v * METRE as f64) as i32);
         let [x, z] = at.map(|v| (v / cell_size(self.finest)) as u32);
         let column = self.column(self.finest, x, z);
-        column.is_water(at).then_some(SEA_METRES)
+        if column.is_water(at) {
+            return Some([SEA_METRES, f64::NEG_INFINITY]);
+        }
+        let [top, bed] = column.fresh_over(at)?;
+        Some([SEA_METRES + top, SEA_METRES + bed - DUG])
     }
 }
 
@@ -435,6 +446,10 @@ impl Land {
         let seas = bed
             .as_ref()
             .map_or(Vec::new(), |bed| column.seas(bed, bottom, changed(changes)));
+        let mut seas = seas;
+        if self.region.is_none() {
+            seas.extend(column.fresh(bottom, changed(changes)));
+        }
         let column = bed.unwrap_or(column);
         // Anything else is buried or open air, and draws nothing unless it is cut.
         let surface = column.may_split(bottom, size, changed(changes));
@@ -680,5 +695,35 @@ mod tests {
             some += wet;
         }
         assert!(some > 0);
+    }
+
+    #[test]
+    fn a_lake_is_in_the_same_place_at_every_lod() {
+        // Or two chunks show it at once while the land loads.
+        use crate::drawn::{Cause, Map};
+        let (corner, lake) = ([2_051_072, 2_295_808], 11.5f32);
+        let cause = Cause {
+            height: 5.0,
+            temperature: 0.5,
+            moisture: 0.5,
+            ..Cause::default()
+        };
+        let map = Map::new(corner, 128, vec![cause; 128 * 128], 5, 1.0)
+            .and_then(|m| m.with_own_heights(0.1))
+            .and_then(|m| m.with_lakes(vec![Some(lake); 128 * 128]))
+            .unwrap();
+        let mut land = Land::new(&Params::default(), None);
+        land.terrain.draw(std::sync::Arc::new(map));
+        let high = (SEA_METRES + f64::from(lake)) * f64::from(METRE);
+        for lod in land.finest() - 9..=land.finest() {
+            let size = cell_size(lod);
+            let [x, z] = corner.map(|v| ((v + 2048) * METRE / size) as u32);
+            let column = land.column(lod, x, z);
+            for y in SEA / size - 1..SEA / size + 3 {
+                let there = !column.fresh(y * size, With::default()).is_empty();
+                let inside = (f64::from(y * size)..f64::from((y + 1) * size)).contains(&high);
+                assert_eq!(there, inside, "{lod} {y}");
+            }
+        }
     }
 }

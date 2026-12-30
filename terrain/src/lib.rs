@@ -16,6 +16,7 @@ pub mod plan;
 pub mod plants;
 pub mod spots;
 pub mod terrain;
+pub mod water;
 pub mod world;
 
 use lohko_render::mesh;

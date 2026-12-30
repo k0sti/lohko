@@ -469,12 +469,25 @@ vec2 slope(vec2 at, float far) {
     }
     return sum;
 }
+#ifdef SEAS
+// White water where it runs down steeply, 0 to 1. It goes by the height, so that it is whole from patch
+// to patch, and moves down.
+float foam(vec2 at, float up, float steep) {
+    vec2 p = at * 0.7853982;
+    float across = sin(p.x * 3.0 + 1.3 * sin(p.y * 2.0)) + sin(p.y * 4.0 + 1.7 * sin(p.x * 1.0));
+    float runs = sin(up * 6.2831853 + waves.w * 6.0 + 1.5 * across) + sin(up * 12.566371 + waves.w * 9.0 - 2.0 * across);
+    return smoothstep(0.06, 0.5, steep) * (0.45 + 0.55 * smoothstep(-0.6, 1.2, runs));
+}
+#endif
 void main() {
     if (is_cut()) discard;
     float clear = (abs(v_mark) * 127.0 - 1.0) / 126.0;
     vec3 way = normalize(v_place - viewer), n = normalize(v_normal);
     bool water = v_mark < 0.0;
     float crest = 0.0; // light that waves gather below them, or spread
+#ifdef SEAS
+    float white = foam(v_place.xz + waves.xz, v_place.y, length(n.xz) / max(abs(n.y), 0.05));
+#endif
     if (water && abs(n.y) > 0.5) {
         vec2 at = v_place.xz + waves.xz;
         float far = max(length(fwidth(v_place.xz)), 1e-5);
@@ -492,6 +505,7 @@ void main() {
 #ifdef SEAS
     // The way through it is longer from the side. From below there is only air behind it.
     vec3 left = v_deep < 0.0 ? vec3(0.0) : under ? vec3(0.6, 0.8, 0.85) : exp(-TAKES * v_deep / max(faces, 0.12));
+    left *= 1.0 - white;
     if (!adds) {
         fragment = vec4(left * (1.0 - mirrors) * (1.0 + crest) * (1.0 - v_haze), 1.0);
         return;
@@ -518,6 +532,7 @@ void main() {
     vec3 sky = airy > 0.5 ? gradient(back) : fog.rgb;
 #ifdef SEAS
     vec3 colour = base * light * (1.0 - left) * (1.0 - mirrors) * (1.0 + crest) + sky * mirrors + spark * 2.2;
+    colour = mix(colour, vec3(0.86, 0.92, 0.95) * light, white);
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(way) : fog.rgb;
     float alpha = mix(1.0, 0.5 * dot(light, vec3(0.299, 0.587, 0.114)), tells);
     if (tells * airy > 0.5) alpha = min(alpha, 0.88);
