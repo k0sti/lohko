@@ -822,6 +822,7 @@ impl World {
         if new {
             lands.retain(|id, _| is_land(&self.tree, *id));
             let maps = self.package.as_ref().map(|p| &p.maps);
+            self.grids.borrow_mut().retain(|_, grid| grid.layer != id);
             lands.insert(id, Lay::new(|name| self.tree.get(id, name), maps));
         }
         let lay = lands.get_mut(&id).expect("it was made");
@@ -889,6 +890,9 @@ impl World {
 
     /// Cells of a node have changed in a box, or are again what they were.
     pub fn cells_changed(&self, id: Id, bounds: [Corner; 2]) {
+        self.grids
+            .borrow_mut()
+            .retain(|_, grid| grid.layer != id || !grid.overlaps(bounds));
         if let Some(lay) = self.lands.borrow_mut().get_mut(&id) {
             lay.change(bounds);
         }
@@ -896,6 +900,7 @@ impl World {
 
     /// A message was refused: what was looked at while it was handled is not so.
     pub fn cells_restored(&self, id: Id) {
+        self.grids.borrow_mut().retain(|_, grid| grid.layer != id);
         if let Some(lay) = self.lands.borrow_mut().get_mut(&id) {
             for bounds in lay.news.clone() {
                 lay.forget(bounds);

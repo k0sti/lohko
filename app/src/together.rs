@@ -1823,7 +1823,8 @@ impl App {
                 ];
             };
             for (id, cells) in packet.blocks {
-                let has_lay = world.lands.borrow().contains_key(&id);
+                let has_lay = world.lands.borrow().contains_key(&id)
+                    || world.grids.borrow().values().any(|g| g.layer == id);
                 // Most cells are beside the one before.
                 let mut last: Option<(Corner, [Corner; 2])> = None;
                 let field = world.fields.entry(id).or_default();

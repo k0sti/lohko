@@ -39,6 +39,13 @@ pub struct World {
     pub stream: Stream,
 }
 
+/// Consecutive samples of a box usually fall in the same chunk.
+struct Sample {
+    chunk: [u32; 3],
+    column: Rc<Column>,
+    wood: Option<Rc<Wood>>,
+}
+
 /// The generator, and what it made so far.
 pub struct Land {
     pub terrain: Terrain,
@@ -60,6 +67,7 @@ pub struct Land {
     beds: HashMap<(u8, u32, u32), Rc<Column>>,
     /// What grows in chunks that were asked for a cell.
     woods: HashMap<Key, Option<Rc<Wood>>>,
+    sample: Option<Sample>,
 }
 
 impl World {
@@ -155,6 +163,7 @@ impl Land {
             columns: HashMap::new(),
             beds: HashMap::new(),
             woods: HashMap::new(),
+            sample: None,
         }
     }
 
@@ -185,19 +194,30 @@ impl Land {
         if at.iter().any(|v| !(0..cell_size(0)).contains(v)) {
             return None;
         }
-        let [x, y, z] = at.map(|v| (v / size) as u32);
-        let column = self.bed(self.finest, x, z);
+        let chunk = at.map(|v| (v / size) as u32);
+        let [x, y, z] = chunk;
         let bottom = y as i32 * size;
-        if !column.may_split(bottom, size, With::default()) && bottom > column.range().1 {
-            return None;
+        if self.sample.as_ref().is_none_or(|s| s.chunk != chunk) {
+            let column = self.bed(self.finest, x, z);
+            if !column.may_split(bottom, size, With::default()) && bottom > column.range().1 {
+                return None;
+            }
+            if self.woods.len() >= CACHED_COLUMNS {
+                self.woods.clear();
+            }
+            let wood = self
+                .woods
+                .entry((self.finest, chunk))
+                .or_insert_with(|| column.wood(bottom, true).map(Rc::new));
+            self.sample = Some(Sample {
+                chunk,
+                column,
+                wood: wood.clone(),
+            });
         }
-        if self.woods.len() >= CACHED_COLUMNS {
-            self.woods.clear();
-        }
-        let wood = self.woods.entry((self.finest, [x, y, z]));
-        let wood = wood.or_insert_with(|| column.wood(bottom, true).map(Rc::new));
-        let cell = at.map(|v| v % size / column.step);
-        column.holds(bottom, cell, wood.as_deref())
+        let sample = self.sample.as_ref()?;
+        let cell = at.map(|v| v % size / sample.column.step);
+        sample.column.holds(bottom, cell, sample.wood.as_deref())
     }
 
     /// LOD of the smallest chunks.
