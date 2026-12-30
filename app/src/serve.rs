@@ -5,7 +5,7 @@ use std::{
     path::Path,
     sync::mpsc::{Receiver, Sender, TryRecvError, channel},
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{
@@ -16,6 +16,8 @@ use crate::{
 const STEP: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// Between two saves, if nothing asks for one.
 const SAVED: Duration = Duration::from_secs(30);
+/// How often an app hears what time it is.
+const CLOCK: Duration = Duration::from_secs(60);
 
 pub struct Serve<'a> {
     pub folder: &'a Path,
@@ -116,7 +118,14 @@ impl Serve<'_> {
         // To write a large world takes longer than a step, so another thread does it.
         let mut wanted = false;
         let mut writes: Option<JoinHandle<()>> = None;
+        let mut clocked: Option<Instant> = None;
         loop {
+            // Scripts have no other way to know what time it is outside of their world.
+            let app = session.app_mut().expect("a host has the app");
+            if app.awake() && clocked.is_none_or(|at| at.elapsed() >= CLOCK) {
+                app.tell_time(SystemTime::now());
+                clocked = Some(Instant::now());
+            }
             door.tend(&mut session);
             changed |= session.step();
             tend(&mut own, &mut session);

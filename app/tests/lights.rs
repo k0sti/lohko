@@ -1,9 +1,12 @@
 //! What the specification promises of lights and the sky.
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use glam::{DVec3, Vec3};
-use lohko_app::{App, Fault, Files, Package};
+use lohko_app::{App, Fault, Files, Package, Value};
 use lohko_render::light::{Lamp, Light, Sky};
 
 fn package(nodes: &str, script: &str) -> Result<Package, Vec<Fault>> {
@@ -253,4 +256,18 @@ fn northern_lights_come_with_the_night() {
     assert!(power(-40, "\nsky.rain = 1") < 0.1, "clouds are before them");
     let without = sky(&air(-40, 40, ""));
     assert!(without.air.unwrap().aurora.is_none());
+}
+
+#[test]
+fn an_app_hears_what_time_it_is() {
+    let script = "export on_clock = |me, msg| me.set 'told', msg.seconds";
+    let script = format!("0\n{script}");
+    let nodes = "[properties]\ntold = 0\n";
+    let mut app = world(nodes, &script);
+    let at = UNIX_EPOCH + Duration::from_secs(1_798_754_400);
+    app.tell_time(at);
+    app.step();
+    let root = app.tree().root().unwrap();
+    let told = app.tree().get(root, "told").and_then(Value::number);
+    assert_eq!(told, Some(1_798_754_400.0));
 }

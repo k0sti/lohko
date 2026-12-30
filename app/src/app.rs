@@ -4,6 +4,7 @@ use std::{
     cell::{Ref, RefCell, RefMut},
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use koto::{
@@ -532,6 +533,17 @@ impl App {
         let mut message = from_engine(to, what, []);
         message.with = with.into_iter().collect();
         self.world.borrow_mut().queue.push_back(message);
+    }
+
+    /// Tells the root the time of the machine, as `on_clock` with the seconds since 1970.
+    pub fn tell_time(&mut self, now: SystemTime) {
+        let Some(root) = self.tree().root() else {
+            return;
+        };
+        let since = now
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.post(root, "clock", [("seconds".into(), since.into())]);
     }
 
     /// Goes ahead, at most so many steps, to just before one in which there is something to do.

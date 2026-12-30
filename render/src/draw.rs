@@ -233,6 +233,7 @@ void main() {
     v_edge = vec2(0.5);
 #endif
     v_own = 0.0;
+    float lit = 0.0; // how much of its light is its own
 #ifdef PLANTS
     vec3 world = foot + turned(position * shape.xyx);
     vec3 n = turned(normal.xyz);
@@ -247,7 +248,9 @@ void main() {
     vec3 n = turned(own * (min(size.x, min(size.y, size.z)) / size.xyz));
     // It has 2 more if it is someone's.
     v_own = step(1.5, size.w);
-    vec3 base = mix(tone, DARK, (1.0 - color.a) * (size.w - 2.0 * v_own));
+    float out_now = size.w - 2.0 * v_own;
+    vec3 base = mix(tone, DARK, (1.0 - color.a) * out_now);
+    lit = (1.0 - color.a) * (1.0 - out_now);
 #elif defined(BONES)
     vec4 rows[3];
     for (int k = 0; k < 3; k++) {
@@ -260,6 +263,7 @@ void main() {
     n /= max(length(n), 1e-6);
     v_own = 1.0;
     vec3 base = mix(color.rgb, DARK, (1.0 - color.a) * dark);
+    lit = (1.0 - color.a) * (1.0 - dark);
 #else
     vec3 world = placement.xyz + position * placement.w;
     vec3 n = normal.xyz;
@@ -303,6 +307,8 @@ void main() {
         if (i < shaded) sun[i] = falls;
         else shine += light_colour[i] * falls;
     }
+    // What glows is as bright by night as by day.
+    shine = max(shine, vec3(lit));
     v_light = dot(shine, GREY);
     float haze = 1.0 - exp(-gl_Position.w * fog.w);
     base = mix(base, tint.rgb, tint.w);

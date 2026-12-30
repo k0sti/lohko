@@ -55,6 +55,7 @@ Only `api`, `id`, `name` and `version` are needed.
 | `on_read, on_written, on_listed` | The answers to `docs` |
 | `on_allowed` | name, yes: a person changed what the app may use |
 | `on_upgrade` | version: a save of another version was opened, and this was its version |
+| `on_clock` | seconds: what time it is on the machine of a shared world, since 1970 in UTC. It comes once a minute while someone is there |
 
 ## What you can rely on
 
