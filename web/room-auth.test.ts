@@ -275,3 +275,27 @@ test("sessions in use are checked with Kota, and end only when it says so", asyn
   await auth.check(new Set([ref]));
   expect([ended, auth.sessionId(req)]).toEqual([[ref], undefined]);
 });
+
+test("only the popup may close itself, and each sign-in page allows exactly its own inline content", async () => {
+  const {get, start} = fixture();
+  const popup = await start(), native = await start(true);
+  for (const [kind, response] of [
+    ["expired", await get("/auth/callback?state=%3Cimg%3E")],
+    ["popup", await get(popup.callback, {cookie: popup.cookie})],
+    ["native", await get(native.callback)],
+  ] as const) {
+    const html = await response.text();
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(html).toContain('<meta name="viewport"');
+    expect(html).toContain('<a href="/">Back to the game</a>');
+    expect(html).not.toContain("<img>");
+    expect(html.includes("Never share it.")).toBe(kind === "native");
+    const style = /<style>([^<]+)<\/style>/.exec(html)![1];
+    const digest = (s: string) => "'sha256-" + createHash("sha256").update(s).digest("base64") + "'";
+    expect(html.match(/<script>.*?<\/script>/g) ?? []).toEqual(kind === "popup" ? ["<script>window.close()</script>"] : []);
+    expect(response.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src " + digest(style) +
+      (kind === "popup" ? "; script-src " + digest("window.close()") : ""));
+  }
+});
