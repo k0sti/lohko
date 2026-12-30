@@ -769,8 +769,7 @@ mod tests {
                     for patch in column.fresh(y * size, With::default()) {
                         for [a, b, c] in patch.triangles() {
                             let side = |p: [f32; 3]| {
-                                [0, 2]
-                                    .map(|k| f64::from(p[k] - a[k]) * f64::from(CHUNK_CELLS as u32))
+                                [0, 2].map(|k| f64::from(p[k] - a[k]) * f64::from(CHUNK_CELLS))
                             };
                             let ([bx, bz], [cx, cz]) = (side(b), side(c));
                             covered += (bz * cx - bx * cz) / 2.0;
