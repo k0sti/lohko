@@ -1051,3 +1051,56 @@ fn done_with_fault(lines: &str) -> String {
     let mut app = doing(lines);
     go(&mut app)
 }
+
+#[test]
+fn settings_of_the_land_can_change() {
+    // The heights of a line of places.
+    let more = "export on_look = |me, msg|
+  heights = []
+  for i in 0..24
+    met = space.ray (i * 1.5, 900, 0), (0, -1, 0), 2000
+    heights.push met.place[1]
+  me.set 'line', heights
+export on_other = |me, msg|
+  me.set 'terrain.settings', msg.value";
+    let mut app = with_script(&[], more, "1");
+    let line = |app: &mut App| -> Vec<f64> {
+        post(app, "look");
+        let Value::List(all) = get(app, "line") else {
+            panic!()
+        };
+        all.iter().map(|v| v.number().unwrap()).collect()
+    };
+    let other = |app: &mut App, name: &str, value: Value| {
+        let value = Value::Map([(name.to_owned(), value)].into());
+        app.post(root(app), "other", [("value".into(), value)]);
+        app.step();
+        app.take_log().join("\n")
+    };
+    let rough = |by: f64| Value::List(vec![Value::Float(by); 5]);
+    // How uneven it is from place to place.
+    let uneven = |line: &[f64]| -> f64 {
+        let bends = line.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs());
+        bends.sum()
+    };
+    let usual = line(&mut app);
+    let [same, high, low] = [1.0, 2.0, 0.0].map(|by| {
+        assert_eq!(other(&mut app, "spectrum", rough(by)), "");
+        line(&mut app)
+    });
+    assert_eq!(same, usual);
+    assert!(
+        uneven(&high) > 1.5 * uneven(&usual) && uneven(&low) < uneven(&usual),
+        "{high:?}\n{usual:?}\n{low:?}"
+    );
+    for (name, value) in [
+        ("spectrum", Value::List(vec![Value::Int(3)])),
+        ("hills", Value::Int(9)),
+        ("seed", Value::Int(3)),
+        ("overhangs", Value::Int(0)),
+        ("cheese", Value::Int(1)),
+    ] {
+        let log = other(&mut app, name, value);
+        assert!(log.contains("a map of settings"), "{name}: {log}");
+    }
+}
