@@ -250,6 +250,18 @@ fn it_aims_digs_and_uses_a_menu() {
 }
 
 #[test]
+fn it_hears_that_it_walks_against_something() {
+    let hall = Hall::open();
+    let mut body = hall.join("Kodama");
+    // It looks north, straight at a wall. First it goes there, and then against it.
+    done(&mut body, "move", json!({"ahead": 1, "seconds": 5}));
+    let text = done(&mut body, "move", json!({"ahead": 1, "seconds": 1.5}));
+    assert!(text.contains("Something holds you up"), "{text}");
+    let text = done(&mut body, "move", json!({"ahead": -1, "seconds": 1.5}));
+    assert!(!text.contains("Something holds you up"), "{text}");
+}
+
+#[test]
 fn it_moves_by_hand_and_pulls_while_it_holds() {
     let hall = Hall::open();
     let mut body = hall.join("Kodama");

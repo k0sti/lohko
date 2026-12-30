@@ -249,6 +249,13 @@ impl Role for Body {
     }
 }
 
+/// Whether a button is a slot of a bar, as "3" or "Load 1". Those are there also while one walks.
+fn is_slot(words: &str) -> bool {
+    words
+        .split(' ')
+        .any(|w| w.len() == 1 && ("1"..="9").contains(&w))
+}
+
 impl Body {
     fn actions(&self) -> Option<String> {
         let app = self.app()?;
@@ -607,8 +614,12 @@ impl Body {
         let state = self.state();
         match went {
             Went::Failed(why) => {
-                let open: Vec<String> =
-                    self.buttons().into_iter().map(|(words, _)| words).collect();
+                let open: Vec<String> = self
+                    .buttons()
+                    .into_iter()
+                    .map(|(words, _)| words)
+                    .filter(|words| !is_slot(words))
+                    .collect();
                 let open = match open.is_empty() {
                     true => String::new(),
                     false => format!(
@@ -722,7 +733,13 @@ impl Body {
             true => String::new(),
             false => format!(", and held `{}`", hold.join("`, `")),
         };
-        Ok(self.after(&format!("You moved {far:.1} m{held}."), &before))
+        // Who drives doesn't notice otherwise that the van stands against a rock.
+        let stands = far < 0.3 && time >= 1.0 && side.abs().max(ahead.abs()) >= 0.5;
+        let stands = match stands {
+            true => " Something holds you up: go back a little, then around it.",
+            false => "",
+        };
+        Ok(self.after(&format!("You moved {far:.1} m{held}.{stands}"), &before))
     }
 
     /// The actions behind a name to hold: that of an action, or a key.
@@ -893,4 +910,19 @@ fn key_name(key: &str) -> &str {
 fn along(yaw: f64, up: f64) -> Three {
     let ((s, c), (high, wide)) = (yaw.to_radians().sin_cos(), up.to_radians().sin_cos());
     [-s * wide, high, -c * wide]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_slot;
+
+    #[test]
+    fn a_bar_is_no_menu() {
+        for bar in ["1", "7 <0.1", "Load 2"] {
+            assert!(is_slot(bar), "{bar}");
+        }
+        for menu in ["Close", "Van", "−", "+", "The square", "Level 12"] {
+            assert!(!is_slot(menu), "{menu}");
+        }
+    }
 }
