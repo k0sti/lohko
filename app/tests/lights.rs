@@ -1,9 +1,12 @@
 //! What the specification promises of lights and the sky.
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use glam::{DVec3, Vec3};
-use lohko_app::{App, Fault, Files, Package};
+use lohko_app::{App, Fault, Files, Package, Value};
 use lohko_render::light::{Lamp, Light, Sky};
 
 fn package(nodes: &str, script: &str) -> Result<Package, Vec<Fault>> {
@@ -283,4 +286,18 @@ node.shown = false
     assert_eq!(at(2), Some(DVec3::new(3.0, 1.5, 0.0)));
     assert_eq!(at(3), None, "nobody sees that one");
     assert_eq!(at(4), None);
+}
+
+#[test]
+fn an_app_hears_what_time_it_is() {
+    let script = "export on_clock = |me, msg| me.set 'told', msg.seconds";
+    let script = format!("0\n{script}");
+    let nodes = "[properties]\ntold = 0\n";
+    let mut app = world(nodes, &script);
+    let at = UNIX_EPOCH + Duration::from_secs(1_798_754_400);
+    app.tell_time(at);
+    app.step();
+    let root = app.tree().root().unwrap();
+    let told = app.tree().get(root, "told").and_then(Value::number);
+    assert_eq!(told, Some(1_798_754_400.0));
 }
