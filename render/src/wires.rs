@@ -1,5 +1,5 @@
 //! Thin lines in the world, of the same width near and far. What is behind or inside something is
-//! seen through it, faintly and in a cooler colour.
+//! seen through it, faint and grey.
 
 use glam::Vec3;
 use glow::HasContext;
@@ -52,11 +52,13 @@ void main() {
     float wide = half_width + 0.75;
     across = corner.y * wide * gl_Position.w;
     gl_Position.xy += vec2(-way.y, way.x) * corner.y * wide * 2.0 / pixels * gl_Position.w;
+    float grey = dot(paint.rgb, vec3(0.3, 0.6, 0.1));
     tint = paint;
     if (covered > 0.5) {
-        float grey = dot(paint.rgb, vec3(0.3, 0.6, 0.1));
-        tint.rgb = mix(paint.rgb, vec3(0.5, 0.62, 0.8) * (0.35 + 0.65 * grey), 0.6);
+        tint.rgb = mix(vec3(0.72 * grey), paint.rgb, 0.1);
         tint.a *= to.w;
+    } else {
+        tint.rgb = clamp(mix(vec3(grey), paint.rgb, 1.5), 0.0, 1.0);
     }
 }";
 
