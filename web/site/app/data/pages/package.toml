@@ -66,5 +66,5 @@ Only `api`, `id`, `name` and `version` are needed.
 - Kits are read first. A file of the app with the same name replaces theirs.
 - `api` is one whole number. The engine refuses a number it doesn't know.
 - An unknown key is a fault, so a spelling mistake never passes silently.
-- A save knows the version of the app and its models. If only the models have changed, nodes get their parts anew and the log says so. If the version has, the root also gets `on_upgrade`. It stays with the person, never in the app's folder.
+- A save knows the version of the app and its models. If only the models have changed, nodes get their parts anew and the log says so. If the version has, the root also gets `on_upgrade`. `terrain.towns` and `terrain.clearings` of the root are always as the files say now, and what was built stays. A save stays with the person, never in the app's folder.
 '''

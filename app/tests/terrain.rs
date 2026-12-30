@@ -892,6 +892,72 @@ me.set 'country', me.people (-900, 3, 0)";
     assert!(wrong.contains("0 to 120"), "{wrong}");
 }
 
+#[test]
+fn a_save_gets_the_towns_that_the_files_have_now() {
+    let files = |towns: &str| {
+        let mut files = Files::from_folder(&folder("quarry")).unwrap();
+        let node = files.texts.get_mut("nodes/app.toml").unwrap();
+        *node = node.replace("[terrain]", &format!("[terrain]\n{towns}"));
+        let script = files.texts.get_mut("scripts/app.koto").unwrap();
+        script.push_str("\nexport on_go = |me, msg|\n  me.set 'town', me.people (300, 3, 0)\n");
+        Package::load(files, vec![]).unwrap()
+    };
+    let one = "towns = [[300, 0, 200, 3, 24, 50]]";
+    let mut app = App::start(files(""), 1).unwrap();
+    app.join(1);
+    app.step();
+    press(&mut app, 1, "dig");
+    app.step();
+    assert_eq!(go(&mut app), "");
+    assert!(number(&app, "town") <= 0.1);
+    let cells = |app: &App| {
+        let saved: serde_json::Value = serde_json::from_str(&app.save()).unwrap();
+        saved["world"]["fields"]["0"]["state"]["grid"].clone()
+    };
+    let mut other = App::open(files(one), &app.save()).unwrap();
+    assert!(!cells(&app).is_null() && cells(&app) == cells(&other));
+    assert_eq!(go(&mut other), "");
+    assert_eq!(number(&other, "town"), 0.5);
+    // And one that is gone from the files is gone from the land.
+    let mut again = App::open(files(""), &other.save()).unwrap();
+    go(&mut again);
+    assert!(number(&again, "town") <= 0.1);
+}
+
+#[test]
+fn an_island_has_sea_around_it() {
+    let island = |lines| {
+        let changes = [("nodes/app.toml", "[terrain]", "[terrain]\nisland = 3000")];
+        with(&changes, lines)
+    };
+    let lines = "me.set 'middle', me.people (0, 0, 0)
+me.set 'sea', me.people (9000, 0, 0)
+me.set 'far', me.people (-90000, 0, 5000)";
+    let mut app = island(lines).unwrap_or_else(|f| panic!("{f:?}"));
+    app.step();
+    assert_eq!(go(&mut app), "");
+    assert!(number(&app, "middle") > 0.0);
+    assert_eq!([number(&app, "sea"), number(&app, "far")], [0.0, 0.0]);
+    // Its middle can be elsewhere.
+    let away = [(
+        "nodes/app.toml",
+        "[terrain]",
+        "[terrain]\nisland = 3000\nisland_x = -9000",
+    )];
+    let lines = "me.set 'middle', me.people (-9000, 0, 0)
+me.set 'sea', me.people (0, 0, 0)";
+    let mut app = with(&away, lines).unwrap();
+    app.step();
+    assert_eq!(go(&mut app), "");
+    assert!(number(&app, "middle") > 0.0 && number(&app, "sea") == 0.0);
+    let both = [(
+        "nodes/app.toml",
+        "[terrain]",
+        "[terrain]\nisland = 3000\noverhangs = 1",
+    )];
+    assert!(with(&both, "").is_err());
+}
+
 fn done_with_fault(lines: &str) -> String {
     let mut app = doing(lines);
     go(&mut app)

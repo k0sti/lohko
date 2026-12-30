@@ -8,6 +8,7 @@ use lohko_render::stream::lod_size;
 use lohko_terrain::{
     changes::{Change, Changes},
     city::{self, City},
+    island::island,
     landscape::{Clearing, START},
     materials as natural,
     params::{Info, Param, Params, TABLE},
@@ -118,18 +119,35 @@ pub(crate) fn fits<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Result<(), &'
     if get("terrain.map").is_some() && deep.is_some_and(|v| v > 0.0) {
         return Err("land with `terrain.overhangs` can't follow a `terrain.map`");
     }
+    if get("terrain.island").is_some() {
+        if get("terrain.map").is_some() {
+            return Err("land is a `terrain.island` or follows a `terrain.map`, not both");
+        }
+        if deep.is_some_and(|v| v > 0.0) {
+            return Err("land with `terrain.overhangs` can't be a `terrain.island`");
+        }
+    }
     if turn != [0.0; 3] || scale != 1.0 {
         return Err("a node with `terrain` has no `node.turn` and no `node.scale`");
     }
     Ok(())
 }
 
-/// What makes one land another: its seed, which place of it is at the node, and its map.
-type Which = [Option<Value>; 3];
+/// What makes one land another: its seed, which place of it is at the node, its map, and how large
+/// an island it is and where.
+type Which = [Option<Value>; 6];
 
 fn which(tree: &Tree, id: Id) -> Which {
     let own = |name: &str| tree.get(id, name).cloned();
-    ["terrain.seed", "terrain.at", "terrain.map"].map(own)
+    [
+        "terrain.seed",
+        "terrain.at",
+        "terrain.map",
+        "terrain.island",
+        "terrain.island_x",
+        "terrain.island_z",
+    ]
+    .map(own)
 }
 
 /// The land of a node, as far as it was made.
@@ -222,6 +240,15 @@ impl Lay {
         let map = tree.get(id, "terrain.map").and_then(Value::text);
         if let Some(map) = map.and_then(|name| maps?.get(name)) {
             land.terrain.draw(map.clone());
+        }
+        if let Some(radius) = number("terrain.island") {
+            let seed = number("terrain.seed").unwrap_or_default() as u32;
+            let off = ["terrain.island_x", "terrain.island_z"];
+            let off = off.map(|name| number(name).unwrap_or_default());
+            let middle = [0, 1].map(|a| (at[a] + off[a]).round() as i32);
+            if let Some(map) = island(seed, middle, radius as i32) {
+                land.terrain.draw(map.into());
+            }
         }
         Self {
             which: which(tree, id),

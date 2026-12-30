@@ -173,6 +173,8 @@ pub struct Map {
     shares: Option<Grid<f32>>,
     /// The land is as high as the cells say, and not only in the mean.
     own: Option<Packed>,
+    /// Nothing but sea is around it, and nature may have towns on it.
+    alone: bool,
 }
 
 /// The cells of a map in few bytes.
@@ -281,6 +283,7 @@ impl Map {
             edge: EDGE,
             shares: None,
             own: None,
+            alone: false,
         })
     }
 
@@ -351,6 +354,19 @@ impl Map {
         let rivers = self.rivers.clone();
         let edge = metres.clamp(512, 1 << 17);
         Self { edge, ..self }.with_rivers(rivers)
+    }
+
+    /// With nothing but sea around it, and with the towns that nature has there: for land that was
+    /// made and not drawn. [`Self::write`] does not keep this.
+    pub fn alone(self) -> Self {
+        Self {
+            alone: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn is_alone(&self) -> bool {
+        self.alone
     }
 
     /// With rivers on it, instead of those it had.

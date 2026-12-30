@@ -144,6 +144,14 @@ impl App {
             faults.dedup();
             return Err(faults);
         }
+        // Towns and what is around them are as the files say, and no script can change them. What
+        // was built in the land stays.
+        let root = world.tree.root().expect("a sound tree has one");
+        let kind = &app.package.kinds[&app.package.manifest.root];
+        for name in ["terrain.towns", "terrain.clearings"] {
+            let new = kind.properties.get(name).cloned();
+            world.tree.set(root, name, new);
+        }
         let other = saved.version != version;
         if other || saved.digest != app.package.digest {
             // Its models may have other parts now.
