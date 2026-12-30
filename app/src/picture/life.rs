@@ -110,10 +110,10 @@ fn insects(place: Place, sun: f32, all: &mut Vec<Group>) {
             }
         } else {
             if site == Site::Flower || seed.is_multiple_of(3) {
-                add(Kind::Butterfly, 2, 1.4, 0.092, Vec3::ONE);
+                add(Kind::Butterfly, 2, 1.4, 0.055, Vec3::ONE);
             }
             if site == Site::Flower {
-                add(Kind::Bee, 3, 0.5, 0.032, Vec3::ONE);
+                add(Kind::Bee, 3, 0.5, 0.014, Vec3::ONE);
             }
         }
     } else {
@@ -203,7 +203,7 @@ impl Scene {
             let dry = self.weather.is_none_or(|w| w.rain == 0.0 && w.snow == 0.0);
             let name = get("particles.kind").and_then(Value::text);
             let (kind, count, width, height, colour) = match name {
-                Some("bees") if flies && self.sun > 0.06 => (Kind::Bee, 12, 0.035, 0.91, Vec3::ONE),
+                Some("bees") if flies && self.sun > 0.06 => (Kind::Bee, 12, 0.014, 0.91, Vec3::ONE),
                 Some("smoke" | "fire") => (Kind::Smoke, 8, 0.69, 4.6, Vec3::splat(0.71)),
                 Some("dust") if dry => (Kind::Dust, 5, 0.52, 0.79, Vec3::new(0.84, 0.69, 0.47)),
                 Some("exhaust") => (Kind::Exhaust, 5, 0.23, 0.46, Vec3::splat(0.63)),

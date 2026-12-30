@@ -145,7 +145,13 @@ void main() {
             at.y += 0.8 + 0.44*sin(turn*1.4);
         }
         at.xz += reach * fly * vec2(sin(turn+phase),cos(turn*1.51));
-        alpha *= smoothstep(1.0,1.55,length(at));
+        // Measure from the flying insect, not the flower or hive. Size is half span.
+        float distanceToEye = length(at);
+        if (kind == 1 || kind == 2) {
+            float radius = kind == 1 ? 0.06 : 0.015;
+            size = min(size, radius) * (1.0 + 0.65*smoothstep(5.0,18.0,distanceToEye));
+        }
+        alpha *= smoothstep(1.2,1.65,distanceToEye);
     }
     if (alpha < 0.02) {
         gl_Position = vec4(2.0,2.0,2.0,1.0);
