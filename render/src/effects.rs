@@ -10,6 +10,7 @@ pub struct Effects {
     pub grain: bool,
     pub corners: bool,
     pub grade: bool,
+    pub bloom: bool,
 }
 
 impl Effects {
@@ -21,6 +22,7 @@ impl Effects {
             grain: true,
             corners: true,
             grade: true,
+            bloom: true,
         }
     }
 
@@ -28,6 +30,7 @@ impl Effects {
     pub fn eased(mut self, ease: f64) -> Self {
         self.grain &= ease >= 0.5;
         self.corners &= ease >= 0.7;
+        self.bloom &= ease >= 0.7;
         self
     }
 
@@ -49,7 +52,8 @@ mod tests {
     #[test]
     fn small_details() {
         let on = Effects::all();
-        assert!(on.eased(0.7).corners);
+        assert!(on.eased(0.7).corners && on.eased(0.7).bloom);
+        assert!(!on.eased(0.69).bloom);
         assert!(!on.eased(0.69).corners);
         assert!(on.eased(0.5).grain);
         assert!(!on.eased(0.49).grain);

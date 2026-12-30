@@ -331,7 +331,12 @@ const BACK: &str = "
 in vec3 way;
 uniform float alpha;
 out vec4 fragment;
-void main() { fragment = vec4(finish_colour(heaven(normalize(way))), alpha); }";
+uniform bool bloom;
+void main() {
+    vec3 to = normalize(way);
+    float disc = dot(to, sunward) > 0.99970 && to.y > 0.0 && shine.r > 0.3 ? 1.0 : 0.0;
+    fragment = vec4(finish_colour(heaven(to)), bloom ? disc : alpha);
+}";
 
 /// Drops fall in a box around the eye, and those that leave it come in on the other side.
 const RAIN_VERTEX: &str = "
@@ -465,6 +470,10 @@ impl Backdrop {
             let rays = rays.map(|r| r.to_array());
             gl.uniform_matrix_3_f32_slice(uniform("rays").as_ref(), false, rays.as_flattened());
             gl.uniform_1_f32(uniform("alpha").as_ref(), sight.alpha);
+            gl.uniform_1_i32(
+                uniform("bloom").as_ref(),
+                i32::from(sight.lit.effects.bloom),
+            );
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
             gl.disable(glow::BLEND);

@@ -237,6 +237,7 @@ out vec3 v_base; // its own colour, as far as haze doesn't hide it
 #if defined(PATCHES) || defined(THINGS)
 flat out float v_rough;
 #endif
+out float v_emit;
 out float v_light; // all that falls on it, but for shadows and lamps
 out vec3 v_place;
 out vec3 v_normal;
@@ -358,6 +359,7 @@ void main() {
 #endif
     // What glows is as bright by night as by day.
     shine = max(shine, vec3(lit));
+    v_emit = lit;
     v_light = dot(shine, GREY);
     float haze = 1.0 - exp(-gl_Position.w * fog.w);
     base = mix(base, tint.rgb, tint.w);
@@ -445,6 +447,8 @@ vec3 texture_light(inout vec3 colour) {
     return 0.075 * fade * (slope - n * dot(slope, n));
 }
 #endif
+in float v_emit;
+uniform bool bloom;
 in float v_light;
 out vec4 fragment;
 // Is this between the eye and whom it sees, or over their head?
@@ -651,10 +655,10 @@ void main() {
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(way) : fog.rgb;
     float alpha = mix(1.0, 0.5 * dot(light, vec3(0.299, 0.587, 0.114)), tells);
     if (tells * airy > 0.5) alpha = min(alpha, 0.88);
-    fragment = vec4(finish_colour(mix(colour, behind, v_haze)), alpha);
+    fragment = vec4(finish_colour(mix(colour, behind, v_haze)), bloom ? 0.0 : alpha);
 #else
     vec3 colour = base * light * (1.0 - clear) * (1.0 + crest) + sky * mirrors + spark * 2.2;
-    fragment = vec4(colour * (1.0 - v_haze), 1.0);
+    fragment = vec4(colour * (1.0 - v_haze), bloom ? v_emit : 1.0);
 #endif
 }
 #else
@@ -667,7 +671,7 @@ void main() {
 #ifdef SHADOWS
         dim *= v_shine;
 #endif
-        fragment = vec4(finish_colour(dim), 1.0);
+        fragment = vec4(finish_colour(dim), bloom ? 0.0 : 1.0);
         return;
     }
     // Lines a pixel or so wide, until cells get too small for them.
@@ -715,6 +719,8 @@ void main() {
     float alpha = v_color.a < 0.995 ? v_color.a : mix(1.0, 0.5 * light, tells);
     // Above this are clouds.
     if (tells * airy > 0.5) alpha = min(alpha, 0.88);
+    // Plain pictures can use alpha for light that comes from the material itself.
+    if (bloom && v_color.a >= 0.995) alpha = v_emit;
     fragment = vec4(finish_colour(color) * (1.0 - 0.6 * line * seen * edges), alpha);
 }
 #endif
@@ -750,6 +756,7 @@ pub(crate) struct Program {
     /// What isn't drawn so that someone is seen, and if the insides of it are.
     cut: [Option<glow::UniformLocation>; 4],
     edges: Option<glow::UniformLocation>,
+    bloom: Option<glow::UniformLocation>,
     tells: Option<glow::UniformLocation>,
     /// Only of patches, as the next two.
     smoothness: Option<glow::UniformLocation>,
@@ -790,6 +797,7 @@ impl Program {
                 log_depth: uniform("log_depth"),
                 cut: ["cut_from", "cut_to", "cut_roof", "caps"].map(uniform),
                 edges: uniform("edges"),
+                bloom: uniform("bloom"),
                 tells: uniform("tells"),
                 smoothness: uniform("smoothness"),
                 shift: uniform("shift"),
@@ -843,6 +851,7 @@ impl Program {
             gl.uniform_matrix_4_f32_slice(self.view_projection.as_ref(), false, matrix.as_ref());
             gl.uniform_4_f32(self.tint.as_ref(), 0.0, 0.0, 0.0, 0.0);
             gl.uniform_1_f32(self.log_depth.as_ref(), log_depth);
+            gl.uniform_1_i32(self.bloom.as_ref(), i32::from(lit.effects.bloom));
             gl.uniform_1_f32(self.tells.as_ref(), if lit.tells { 1.0 } else { 0.0 });
             let [from, to, roof, caps] = self.cut.each_ref().map(Option::as_ref);
             let cut = lit.cut.unwrap_or_default();
@@ -1421,7 +1430,8 @@ impl Renderer {
         if self.effects.corners && filter.corners == 0.0 && filter.style == Style::Plain {
             filter.corners = 0.32;
         }
-        if filter.is_none() || width <= 0 || height <= 0 {
+        let bloom = self.effects.bloom && filter.style == Style::Plain;
+        if (filter.is_none() && !bloom) || width <= 0 || height <= 0 {
             return self.draw_at(pass, part, 1.0);
         }
         let gl = &self.gl;
@@ -1449,7 +1459,8 @@ impl Renderer {
             eye: chunks.eye,
             log_depth,
             haze,
-            air,
+            air: air && !bloom,
+            bloom,
         };
         let all = [0, 0, width, height];
         // SAFETY: the target is as large as the part.
@@ -1457,7 +1468,13 @@ impl Renderer {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
             self.tells = true;
             self.styled = filter.style != Style::Plain;
-            let drawn = self.draw_to(Some(target), pass, all, all, Some(1.0));
+            let drawn = self.draw_to(
+                Some(target),
+                pass,
+                all,
+                all,
+                Some(if bloom { 0.0 } else { 1.0 }),
+            );
             self.tells = false;
             if let Some(Ok(filters)) = &self.filters {
                 filters.draw(&self.gl, &filter, &seen, part);
@@ -1509,8 +1526,9 @@ impl Renderer {
                 .chunks
                 .as_ref()
                 .map_or(DVec3::ZERO, |_| chunk_base(eye));
-            lit.tells = self.tells;
             lit.effects = self.effects;
+            lit.effects.bloom &= self.tells && !self.styled;
+            lit.tells = self.tells && !lit.effects.bloom;
             lit.styled = self.styled;
             let [x, y, z] = base.map(|v| v.rem_euclid(light::WAVES)).to_array();
             lit.waves = [x as f32, y as f32, z as f32, self.seconds];
@@ -1963,7 +1981,12 @@ impl Renderer {
                 glow::SRC_ALPHA,
                 glow::ONE_MINUS_SRC_ALPHA,
                 glow::ONE,
-                glow::ONE_MINUS_SRC_ALPHA,
+                // Keep the window's mark. Clear glass is 13/63 and lit glass 27/63.
+                if lit.effects.bloom {
+                    glow::ZERO
+                } else {
+                    glow::ONE_MINUS_SRC_ALPHA
+                },
             );
             gl.depth_mask(false);
             for (buffers, placement, lod, _) in &placed {
