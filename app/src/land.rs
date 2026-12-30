@@ -1007,6 +1007,74 @@ export on_away = |me, msg|
         assert!(after - before < 50, "{before} {after}");
     }
 
+    // Run each one in its own process. PACE_WORLD points at a built app with land and a walker.
+    #[cfg(target_os = "linux")]
+    fn travel(walking: bool) {
+        let folder = std::env::var("PACE_WORLD").expect("path to an app with land");
+        let package = crate::open_folder(folder.as_ref()).unwrap();
+        let mut app = App::start(package, 1).unwrap();
+        app.join(1);
+        let warmup = if walking { 1200 } else { 180 };
+        for _ in 0..warmup {
+            app.step();
+        }
+        let land = app.world().first_land().unwrap();
+        let route = (0..=1000).chain((0..1000).rev());
+        let trips = if walking { 5 } else { 2 };
+        for i in route.cycle().take(trips * 2001) {
+            let at = app
+                .world()
+                .land(land, |lay, dug| {
+                    let x = f64::from(i) * if walking { 2.0 } else { lay.wide() };
+                    let z = 80.0;
+                    let height = lay.nature([x, z]).unwrap().0;
+                    if !walking {
+                        let from = DVec3::new(x, height + 12.0, z);
+                        let _ = lay.ray((from, -DVec3::Y, 32.0), dug);
+                    }
+                    if i % 100 == 0 {
+                        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+                        let rss = status
+                            .lines()
+                            .find(|line| line.starts_with("VmRSS"))
+                            .unwrap();
+                        eprintln!("{i} {} chunks {rss}", lay.shapes.chunks.len());
+                        assert!(lay.shapes.cost <= KEPT);
+                    }
+                    [x, height + 1.5, z]
+                })
+                .unwrap();
+            if walking {
+                {
+                    let mut world = app.world.borrow_mut();
+                    let tree = &mut world.tree;
+                    let people = tree.with("input.person");
+                    let person = *people
+                        .iter()
+                        .find(|id| tree.get(**id, "body.kind").is_some())
+                        .unwrap();
+                    tree.set(person, "node.place", Some(at.into()));
+                    tree.set(person, "body.speed", Some([0.0; 3].into()));
+                }
+                app.step();
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "measures memory with PACE_WORLD"]
+    fn travel_with_rays() {
+        travel(false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "measures memory with PACE_WORLD"]
+    fn travel_with_a_player() {
+        travel(true);
+    }
+
     #[test]
     fn travelling_drops_old_surfaces_and_keeps_each_busy_place() {
         let mut cache = Surfaces::default();
