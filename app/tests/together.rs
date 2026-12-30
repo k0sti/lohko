@@ -805,6 +805,7 @@ fn a_guest_makes_models_only_when_they_are_needed() {
     let host = world.app().things(0.0, 0.0).len();
     let guest = world.guests[0].session.app().unwrap();
     assert!(host > 0);
+    assert!(guest.has_things());
     assert_eq!(guest.things(0.0, 0.0).len(), host);
 }
 

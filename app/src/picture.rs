@@ -107,9 +107,17 @@ fn out_of_voxels() -> DMat4 {
 }
 
 impl App {
-    /// Is there anything in 3D? With blocks that were seen last time, not all has to be made.
+    /// Is there anything in 3D? Not all has to be made for it.
     pub fn has_things(&self) -> bool {
-        self.walls.any() || !self.things(0.0, 0.0).is_empty()
+        // Without any time, what isn't made yet is only told of.
+        let near = Near {
+            eyes: Vec::new(),
+            until: 0.0,
+        };
+        self.walls.any() || {
+            let (all, late) = self.things_for(0.0, 0.0, Some(&near), None);
+            late || !all.is_empty()
+        }
     }
 
     /// All that is seen, `between` this step and the next: 0 to 1, or as `Guest::between` says. The small movements of models
