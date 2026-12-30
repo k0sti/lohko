@@ -279,7 +279,12 @@ impl Profile {
 
     fn without_runs(mut self, out: impl Fn(f64, f64) -> bool) -> Self {
         let surfaces: Vec<f64> = self.surfaces().collect();
-        for w in surfaces.chunks_exact(2).filter(|w| out(w[1], w[0])) {
+        for w in surfaces
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|w| out(w[1], w[0]))
+        {
             for (k, depth) in &mut self.0 {
                 if (w[1]..=w[0]).contains(&f64::from(*k)) {
                     *depth = depth.min(-0.01);
