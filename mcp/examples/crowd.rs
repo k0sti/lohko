@@ -57,6 +57,7 @@ fn come(link: &str, n: usize) -> Result<Body, String> {
         chat: None,
         key: None,
         session: None,
+        blind: false,
     })?;
     body.ready(Duration::from_secs(60))?;
     Ok(body)
