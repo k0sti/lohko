@@ -225,9 +225,9 @@ fn the_ground_is_smooth_around_clearings_and_towns() {
     };
     let edge = f64::from(TOWN.radius + TOWN.slope);
     for (middle, edge) in [(place(0.2, 0.3), 30.0), (TOWN.middle.map(f64::from), edge)] {
-        let inside = apart(middle, 0.0, edge + 7.0);
-        let beside = apart(middle, edge + 8.0, edge + 25.0);
-        let beyond = apart(middle, edge + 100.0, edge + 160.0);
+        let inside = apart(middle, 0.0, edge + 38.0);
+        let beside = apart(middle, edge + 40.0, edge + 70.0);
+        let beyond = apart(middle, edge + 165.0, edge + 225.0);
         assert!(inside < 1e-6, "{inside}");
         assert!(beside < 0.6 * beyond && beyond > 0.8, "{beside}, {beyond}");
     }

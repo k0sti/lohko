@@ -25,7 +25,7 @@ pub(crate) const LAPSE: f32 = 7500.0;
 const VOLCANO_SPACING: f64 = 196_608.0;
 const VOLCANO_RADIUS: f64 = 13_000.0;
 /// Within so many metres around towns and clearings the ground goes over from smooth to rough.
-const CALM: [f64; 2] = [8.0, 90.0];
+const CALM: [f64; 2] = [40.0, 160.0];
 
 /// The world is scaled around this place, where the demo starts.
 pub const START: [f64; 2] = [2_055_000.0, 2_300_000.0];
