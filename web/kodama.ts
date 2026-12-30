@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 
 export type Grant = { address: string; token: string };
-export type Voices = { keyFile: string; voices: string[]; ledger: string; dailyCents: number };
+export type Voices = { address?: string; keyFile: string; voices: string[]; ledger: string; dailyCents: number };
 
 // Reserve a cent per request before network I/O, including failed attempts.
 // SQLite shares the allowance across processes, worlds and restarts.
@@ -18,11 +18,14 @@ export function budget(file: string, cents: number) {
 export const shorten = (text: string) => Array.from(text).slice(0, 200).join("");
 
 export function synthesis(settings: Voices, reserve = budget(settings.ledger, settings.dailyCents)) {
+  const endpoint = settings.address ?? process.env.SONIOX_TTS_URL ?? "https://tts-rt.eu.soniox.com/tts";
+  if (!/^https:\/\/tts-rt(\.eu)?\.soniox\.com\/tts$/.test(endpoint) &&
+      !/^http:\/\/127\.0\.0\.1:\d+\/tts$/.test(endpoint)) throw Error("Invalid speech endpoint");
   const key = readFileSync(settings.keyFile, "utf8").trim();
   if (!key || !settings.voices.length || settings.voices.some(v => !v)) throw Error("Missing speech configuration");
   return async (index: number, language: string, text: string) => {
     if (!reserve()) throw Error("budget");
-    const result = await fetch("https://tts-rt.eu.soniox.com/tts", {
+    const result = await fetch(endpoint, {
       method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
       body: JSON.stringify({ model: "tts-rt-v2", language, voice: settings.voices[index % settings.voices.length],
         text: shorten(text), audio_format: "pcm_s16le", sample_rate: 48000 }),
@@ -58,9 +61,24 @@ export async function stage(callbacks: Record<string, Function> = {}) {
       (window as any).bots = await import(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
     }, script);
     return {
-      join: (id: number, grant: Grant, listen = false) => page.evaluate(args => (window as any).bots.join(args), { id, ...grant, listen }),
+      join: (id: number, grant: Grant, listen: boolean | "world" = false) => page.evaluate(args => (window as any).bots.join(args), { id, ...grant, listen }),
       play: (id: number, pcm: Buffer) => page.evaluate(args => (window as any).bots.play(args), { id, data: pcm.toString("base64") }),
       close: () => browser.close(),
     };
   } catch (error) { await browser.close(); throw error; }
+}
+
+// A short lease shared by the two player processes. A crashed speaker
+// cannot reserve the microphone beyond the maximum synthesis + audio time.
+export function microphone(file: string) {
+  const db = new Database(file);
+  db.run("CREATE TABLE IF NOT EXISTS microphone(id INTEGER PRIMARY KEY, holder TEXT, until INTEGER)");
+  const acquire = db.query(`INSERT INTO microphone VALUES(1, ?, unixepoch()+50)
+    ON CONFLICT(id) DO UPDATE SET holder=excluded.holder, until=excluded.until WHERE until<=unixepoch()`);
+  const release = db.query("DELETE FROM microphone WHERE holder=?");
+  return () => {
+    const id = crypto.randomUUID();
+    if (!acquire.run(id).changes) return;
+    return () => release.run(id);
+  };
 }

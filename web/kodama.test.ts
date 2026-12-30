@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { budget, shorten } from "./kodama";
+import { budget, shorten, microphone } from "./kodama";
 import { Circle, same } from "./circle";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,4 +25,22 @@ test("three answers per person, silent audio never restarts it", () => {
   expect(turn.remaining).toBe(2);
   expect(same("Hyvää vuotta!", "hyvää vuotta")).toBe(true);
   expect(same("two", "three")).toBe(false);
+});
+
+import { answer } from "./answer";
+test("Kajo answers the question in its language", () => {
+  expect(answer("Kuka sinä olet?", "Kajo")).toEqual({ language: "fi", text: "Olen Kajo, metsän henki." });
+  expect(answer("What is your name?", "Kajo").text).toContain("I'm Kajo");
+  expect(answer("Can you hear me?", "Havu").text).toContain("hear you");
+});
+
+test("the two players cannot speak over one another", () => {
+  const dir = mkdtempSync(tmpdir() + "/voices-");
+  try {
+    const a = microphone(dir + "/db"), b = microphone(dir + "/db");
+    const release = a()!;
+    expect(b()).toBeUndefined();
+    release();
+    expect(b()).toBeFunction();
+  } finally { rmSync(dir, { recursive: true }); }
 });

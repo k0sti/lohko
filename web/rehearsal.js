@@ -53,7 +53,11 @@ el("mic").onclick = async () => {
 };
 setInterval(async () => {
   try {
-    const { players, status, results } = await read("state");
+    const { one, players, status, results } = await read("state");
+    if (one) {
+      el("bot2").parentElement.hidden = true;
+      el("bot1").lastChild.textContent = "Kajo · AI";
+    }
     el("status").textContent = status;
     for (const id of ["1","2"]) {
       const p = players[id], meter = meters.get(id), data = new Uint8Array(128);

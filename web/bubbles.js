@@ -151,6 +151,7 @@ export function bubbles({ sees, room, calm = () => false }) {
   }
   return {
     step,
+    position: sees,
     /** `person` is { id, name, player, own }, as it is from then on too. Without a text their bubble goes. */
     say(person, text, done = true) {
       if (!person) return;

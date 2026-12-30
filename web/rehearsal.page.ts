@@ -20,7 +20,7 @@ try {
     await page.waitForTimeout(1900);
     await page.click("#mic");
     const ended = Date.now();
-    await page.waitForFunction(() => document.getElementById("text1")!.textContent!.includes("Hello (mock)"));
+    await page.waitForFunction(() => document.getElementById("text1")!.textContent!.includes("What is your name?"));
     await page.waitForSelector("#bot1.on", { timeout: 7000 });
     console.log("Visitor received a reply after microphone off in", Date.now() - ended, "ms");
   } finally { await browser.close(); }

@@ -142,7 +142,9 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     for (const [value, name] of LANGUAGES) parts.language.append(make("option", name, { value }));
     parts.language.value = kept.language ?? "auto";
     parts.form.append(parts.field);
-    parts.more.append(parts.writes, parts.language);
+    parts.ai = make("button", "", { type: "button" });
+    parts.ai.onclick = () => { kept.ai = kept.ai === false; keep(); own?.mix(); draw(); };
+    parts.more.append(parts.writes, parts.language, parts.ai);
     box.append(parts.lines, parts.form, parts.more, parts.about);
     document.body.append(live, box, faces);
     parts.toggle.onclick = () => press("chat");
@@ -307,10 +309,13 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     const call = state.call ? "Leave the call" : calling.length ? `Join the call (${calling.length})` : "Join the call";
     tool(parts.call, call, call, null);
     parts.call.hidden = own.quiet || (!state.call && !calling.length);
-    parts.more.hidden = !open || !hears;
+    parts.more.hidden = !open;
+    parts.writes.hidden = !hears;
+    parts.ai.textContent = kept.ai === false ? "AI voices off" : "AI voices on";
+    parts.ai.ariaPressed = kept.ai !== false;
     parts.writes.textContent = own.writes ? "My speech is written here" : "My speech is not written";
     parts.writes.ariaPressed = own.writes;
-    parts.language.hidden = !own.writes;
+    parts.language.hidden = !hears || !own.writes;
     parts.about.textContent = "In a call your voice and picture go straight to the others, whose computers then see your internet address." +
       (hears ? ` To be written down, your speech goes through the server of this game${typeof hears === "string" ? ` to ${hears}, a service that turns it into text` : ""}. The server keeps none of it.` : "");
   }
@@ -431,6 +436,16 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
 
   let livekit, relay, generation = 0, published;
   const speakers = new Map();
+  me.mix = () => {
+    for (const [id, sound] of speakers) {
+      const person = people.get(id);
+      const ai = person?.status === "🤖" && person.name.endsWith(" (AI)");
+      sound.muted = !!ai && kept.ai === false;
+      const at = ai && person.player && bubbles?.position?.(person.player);
+      const distance = at?.length === 5 ? Math.hypot(at[2], at[3], at[4]) : 0;
+      sound.volume = distance ? Math.max(0, Math.min(1, (30 - distance) / 24)) : 1;
+    }
+  };
   function silence(id) {
     const sound = speakers.get(id);
     if (sound) sound.srcObject = null;
@@ -475,6 +490,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
           silence(id);
           const sound = new Audio();
           speakers.set(id, sound);
+          me.mix();
           sound.srcObject = new MediaStream([track]);
           sound.play().catch(() => note("Click on the game to hear " + (people.get(id)?.name ?? "the call") + "."));
         },
@@ -728,6 +744,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
 
   const loud = setInterval(() => {
     let changed = false;
+    me.mix();
     for (const person of state.call ? people.values() : []) {
       const level = person.voice && person.way?.getReceivers().find((r) => r.track.kind === "audio")?.getSynchronizationSources()[0]?.audioLevel || 0;
       if (person.loud !== level > 0.02) { person.loud = level > 0.02; person.tile?.classList.toggle("loud", person.loud); changed = true; }

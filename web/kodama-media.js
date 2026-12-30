@@ -20,7 +20,7 @@ export async function join({ id, address, token, listen }) {
   if (listen) room.on(RoomEvent.TrackSubscribed, (track, _, who) => {
     const from = Number(who.identity);
     // Each player listens to the other. Only one transcribes visitors.
-    if (from > 2 && id !== 1) return;
+    if (listen === true && from > 2 && id !== 1) return;
     const sink = track.attach();
     sink.muted = true;
     document.body.append(sink);

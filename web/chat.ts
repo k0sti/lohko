@@ -75,7 +75,7 @@ export function soniox({ key, languages = [], address = "wss://stt-rt.eu.soniox.
       if (over) return;
       let part: any;
       try { part = JSON.parse(data); } catch { return finish("Its answer is odd"); }
-      if (part.error_code) return finish(`${part.error_code} ${line(part.error_message, 200)}`);
+      if (part.error_code) return finish("Transcription rejected");
       let guess = "";
       for (const { text, is_final } of part.tokens ?? []) {
         // Those in brackets are marks, such as <end>.
