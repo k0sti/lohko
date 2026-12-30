@@ -324,6 +324,9 @@ pub struct Climate {
     /// How high fresh water is here in metres over the sea, or would be if the ground were lower, in
     /// a lake or river and right beside it.
     pub fresh: Option<f32>,
+    /// How much a boulder adds to the ground here, in metres. None where boulders aren't part of the
+    /// ground but lie on it, as [`crate::plants`] has them.
+    pub boulder: Option<f32>,
     /// The one with the largest share.
     pub biome: Biome,
     /// Times the usual number of trees, of bushes and of grass.
@@ -350,6 +353,31 @@ impl Climate {
         let open = 1.0 - self.dunes.max(self.mesa * 0.9).max(self.volcano);
         open * ramp32(self.warmth(), 0.22, 0.32) * wet.max(0.4 * self.swamp)
     }
+}
+
+/// How high a boulder is at a place, in metres. Each square of `cell` metres has one with a chance of `share`,
+/// whole within it, up to half as wide as the square. Samples too far apart for it show none.
+pub(crate) fn boulder([x, z]: [f64; 2], step: f64, cell: f64, share: f64, seed: u32) -> f64 {
+    let [i, j] = [x, z].map(|v| (v / cell).floor());
+    let h = hash(i as i32, j as i32, seed);
+    let part = |h: u32, bits: u32| f64::from(h >> bits & 255) / 255.0;
+    if part(h, 0) >= share {
+        return 0.0;
+    }
+    let wide = cell * (0.13 + 0.17 * part(h, 8) * part(h, 8));
+    if 2.0 * step > wide {
+        return 0.0;
+    }
+    let more = hash(i as i32, j as i32, seed.wrapping_add(1));
+    let middle = |c: f64, bits| c * cell + 1.3 * wide + (cell - 2.6 * wide) * part(h, bits);
+    let [dx, dz] = [x - middle(i, 16), z - middle(j, 24)];
+    // Longer one way than the other, with some corners.
+    let (a, b) = (part(more, 0) - 0.5, part(more, 8) - 0.5);
+    let bumps = 0.5 * noise(x / wide * 1.1, z / wide * 1.1, seed.wrapping_add(2));
+    let t = (dx * dx * (1.0 + a) + dz * dz * (1.0 - a) + 2.0 * b * dx * dz) / (wide * wide);
+    let t = t * (1.0 + bumps) * 1.2;
+    // Flat on top, and round at its sides.
+    wide * (0.25 + 0.3 * part(more, 16)) * (1.0 - t * t).max(0.0).sqrt()
 }
 
 /// Smooth step from 0 at `from` to 1 at `to`.
@@ -1195,6 +1223,7 @@ impl Terrain {
             volcano: hear(1.0 - ramp(volcano, 0.35, 0.8), |c| c.volcano) as f32,
             lava: volcano < 0.045 && own == 1.0,
             fresh: None,
+            boulder: None,
             biome: largest(&shares),
             plants: [Trait::Trees, Trait::Bushes, Trait::Grass]
                 .map(|t| blend.traits[t as usize] as f32),
@@ -1333,6 +1362,7 @@ impl Terrain {
         h = (h + site.crater) * set.height();
         let mut swamp = swamp;
         let mut fresh = None;
+        let mut boulder = None;
         if let Some(place) = &site.drawn {
             let (own, water) = self.follow(site, place);
             h = mix(h, own, place.share);
@@ -1345,12 +1375,19 @@ impl Terrain {
             swamp *= 1.0 - share;
             fresh = fresh.filter(|_| share == 0.0);
         }
+        if let Some(place) = site.drawn.as_ref().filter(|p| p.own) {
+            let dry = fresh.is_none_or(|w| h > w + 0.6) && h > 0.5 && site.town.is_none();
+            let high = if dry { self.boulders(site, place) } else { 0.0 };
+            h += high * place.share;
+            boulder = Some((high * place.share) as f32);
+        }
         tell(8, h);
 
         let climate = Climate {
             above: h as f32,
             swamp: swamp as f32,
             fresh: fresh.map(|v| v as f32),
+            boulder,
             ..site.climate
         };
         (h, climate)
@@ -1367,6 +1404,7 @@ impl Terrain {
             most,
             fresh,
             cause,
+            own,
             ..
         }: &Place,
     ) -> (f64, Option<f64>) {
@@ -1377,23 +1415,25 @@ impl Terrain {
         let rough = (25.0 + 190.0 * ramp(*steep, 0.05, 0.6)) * SIXTH;
         let smooth = 1.0 - 0.8 * f64::from(cause.sand.max(cause.swamp));
         let bumps = self.relief(&BUMPS, site, &site.blend, Level::Flat);
-        let h = height + rough * smooth * bumps * ramp(height.abs(), 0.0, 3.0);
+        let bumps = rough * bumps
+            + if *own {
+                self.grit(site, *height, *steep)
+            } else {
+                0.0
+            };
+        let h = height + smooth * bumps * ramp(height.abs(), 0.0, 3.0);
         let mesa = f64::from(cause.red_rock);
         let h = if mesa > 0.0 {
             mix(h, terraced(h), mesa)
         } else {
             h
         };
-        let water = |h: f64| {
-            fresh
-                .as_ref()
-                .map_or((h, None), |f| f.shape(h, rough * bumps))
-        };
+        let water = |h: f64| fresh.as_ref().map_or((h, None), |f| f.shape(h, bumps));
         if *most == f64::INFINITY {
             return water(h);
         }
         // The sides of its valley are rough too, and go over into the land.
-        let most = most + 0.5 * rough * bumps * ramp(*most, 1.0, 40.0);
+        let most = most + 0.5 * bumps * ramp(*most, 1.0, 40.0);
         let round = (0.5 * most).clamp(0.0, 60.0);
         let near = (round - (h - most).abs()).max(0.0);
         let less = if round > 0.0 {
@@ -1402,6 +1442,46 @@ impl Terrain {
             0.0
         };
         water(h.min(most) - less)
+    }
+
+    /// Rough ground, down to the smallest cells, in metres: hummocks in some places and hardly any in
+    /// others, and outcrops with sharp edges where it is steep or high. Beaches are smooth.
+    fn grit(&self, site: &Site, height: f64, steep: f64) -> f64 {
+        const PATCHES: Waves = waves(94, 420.0, 100.0, 0.6);
+        const HUMMOCKS: Waves = waves(700, 40.0, 0.5, 0.62);
+        const OUTCROPS: Waves = waves(710, 28.0, 0.8, 0.55);
+        let patch = ramp(self.sum(&PATCHES, site.x, site.z, 0.0), -0.35, 0.6);
+        let land = mix(0.25, 1.0, ramp(height, 1.0, 14.0));
+        let rock = (ramp(steep, 0.2, 0.6) + ramp(height, 500.0, 1100.0)).min(1.0);
+        let hummocks = self.relief(&HUMMOCKS, site, &site.blend, Level::Flat);
+        let outcrops = self.sum_with(&OUTCROPS, site.step, |wave, amp, seed| {
+            // As much over 0 as under it.
+            let crest = Level::Flat.crest(site.x, site.z, [wave; 2], seed);
+            site.blend.strength(wave) * (amp * (crest - 0.6))
+        });
+        let rocks = mix(0.35 * patch * patch, 1.0, rock);
+        land * ((0.9 + 1.6 * patch + 1.2 * rock) * hummocks + 2.8 * rocks * outcrops)
+    }
+
+    /// Boulders that lie half in the ground, in metres: many on steep and high ground and under it, few
+    /// on meadows.
+    fn boulders(&self, site: &Site, place: &Place) -> f64 {
+        const PATCHES: Waves = waves(720, 90.0, 40.0, 0.6);
+        let patch = ramp(self.sum(&PATCHES, site.x, site.z, 0.0), -0.2, 0.6);
+        // The slope is that of 32 m, so it is steep at the foot of a cliff too.
+        let rock = ramp(place.steep, 0.15, 0.6).max(0.8 * ramp(place.height, 400.0, 1000.0));
+        let bare = 1.0 - 0.9 * f64::from(place.cause.sand.max(place.cause.swamp));
+        let share = bare * (0.02 + 0.06 * patch + 0.35 * rock * (0.3 + 0.7 * patch));
+        let at = [site.x, site.z];
+        let seed = self.seed.wrapping_add(730);
+        let small = boulder(at, site.step, 5.0, share, seed);
+        small.max(boulder(
+            at,
+            site.step,
+            17.0,
+            0.6 * share,
+            seed.wrapping_add(10),
+        ))
     }
 
     /// Sharp crests where the noise crosses zero; valleys stay smoother.

@@ -5,11 +5,13 @@
 
 use crate::{
     drawn::{Grid, LEVELS, River, cell_of, whole},
-    landscape::{mix, ramp},
+    landscape::{boulder, hash, mix, noise, ramp},
 };
 
 /// Metres from the bank to where a river no longer changes the land.
-pub(crate) const BANK: f64 = 200.0;
+const BANK: f64 = 200.0;
+/// Metres from the line of a river to where it no longer matters: it leaves the line a little.
+pub(crate) const REACH: f64 = BANK + 40.0;
 /// Coarser samples show no rivers but those of the sea.
 const COARSE: f64 = 64.0;
 /// Fresh water is higher than this over the sea, in metres. Lower down is the sea.
@@ -96,35 +98,113 @@ fn even(t: f64) -> [f64; 4] {
 pub(crate) struct Stream {
     ends: [[f64; 2]; 2],
     heights: [f64; 2],
+    /// Metres down for each metre along it.
+    falls: [f64; 2],
     half: f64,
+}
+
+/// How a river lies beside a place.
+struct Beside {
+    /// Metres from its bank, less than 0 in it.
+    far: f64,
+    /// How high its line is, and how steep.
+    height: f64,
+    fall: f64,
 }
 
 impl Stream {
     /// The parts of a river that has heights.
     pub(crate) fn of(river: &River) -> impl Iterator<Item = Self> {
-        let ends = river.line.windows(2).zip(river.heights.windows(2));
-        ends.map(|(ends, heights)| Self {
-            ends: [ends[0], ends[1]].map(|p| p.map(f64::from)),
-            // As they are kept.
-            heights: [heights[0], heights[1]].map(|h| (f64::from(h) * 8.0).round() / 8.0),
+        // As they are kept.
+        let height = |n: usize| (f64::from(river.heights[n]) * 8.0).round() / 8.0;
+        let place = |n: usize| river.line[n].map(f64::from);
+        let last = river.line.len().min(river.heights.len()).max(1) - 1;
+        // Around each place on the line, so that it changes evenly.
+        let fall = move |n: usize| {
+            let (from, to) = (n.saturating_sub(1), (n + 1).min(last));
+            let long: f64 = (from..to)
+                .map(|n| {
+                    let [[ax, az], [bx, bz]] = [place(n), place(n + 1)];
+                    ((bx - ax) * (bx - ax) + (bz - az) * (bz - az)).sqrt()
+                })
+                .sum();
+            (height(from) - height(to)).max(0.0) / long.max(1.0)
+        };
+        (0..last).map(move |n| Self {
+            ends: [n, n + 1].map(place),
+            heights: [n, n + 1].map(height),
+            falls: [n, n + 1].map(fall),
             half: f64::from(river.radius),
         })
     }
 
-    /// Metres from its bank, less than 0 in it, and how high its water is there.
-    fn beside(&self, at: [f64; 2]) -> (f64, f64) {
+    fn beside(&self, at: [f64; 2]) -> Beside {
         let [ax, az] = self.ends[0];
         let [dx, dz] = [0, 1].map(|a| self.ends[1][a] - self.ends[0][a]);
         let [x, z] = [at[0] - ax, at[1] - az];
         let t = ((x * dx + z * dz) / (dx * dx + dz * dz).max(1.0)).clamp(0.0, 1.0);
         let [x, z] = [x - t * dx, z - t * dz];
-        let far = (x * x + z * z).sqrt() - self.half;
-        (far, mix(self.heights[0], self.heights[1], t))
+        Beside {
+            far: (x * x + z * z).sqrt() - self.half,
+            height: mix(self.heights[0], self.heights[1], t),
+            fall: mix(self.falls[0], self.falls[1], t),
+        }
     }
 
     pub(crate) fn far(&self, at: [f64; 2]) -> f64 {
-        self.beside(at).0
+        self.beside(at).far
     }
+}
+
+/// Waves of chance around a place, about -1 to 1. Those too short for the samples are left out.
+struct Chance {
+    at: [f64; 2],
+    step: f64,
+}
+
+impl Chance {
+    fn wave(&self, long: f64, seed: u32) -> f64 {
+        if long < 2.0 * self.step {
+            return 0.0;
+        }
+        noise(self.at[0] / long, self.at[1] / long, seed)
+    }
+
+    /// The place on the map whose river is here. No bank is as straight as a line on a map.
+    fn bent(&self) -> [f64; 2] {
+        [0, 1].map(|a| {
+            let seed = 700 + 10 * a as u32;
+            let by = 13.0 * self.wave(95.0, seed)
+                + 5.0 * self.wave(34.0, seed + 1)
+                + 1.5 * self.wave(9.0, seed + 2);
+            self.at[a] + by
+        })
+    }
+
+    /// Boulders in a bed: how high they are here, in metres.
+    fn rocks(&self) -> f64 {
+        boulder(self.at, self.step, 4.0, 0.3, 730)
+    }
+}
+
+/// The water of a river goes down in pools and falls: how high it is where its line is at `height`,
+/// never higher, and how much of a fall is here, 0 to 1. The steeper the line, the shorter the pools.
+fn stepped(height: f64, fall: f64) -> (f64, f64) {
+    /// Metres from pool to pool.
+    const DOWN: f64 = 2.5;
+    // No two falls are as high as each other.
+    let level = |n: f64| DOWN * (n + 0.6 * f64::from(hash(n as i32, 0, 740) >> 24 & 255) / 255.0);
+    let mut n = (height / DOWN).floor();
+    if height < level(n) {
+        n -= 1.0;
+    }
+    let (low, high) = (level(n), level(n + 1.0));
+    // Water steeper than this would hang in the air between cells.
+    let part = (1.3 * fall).clamp(0.12, 0.9);
+    let t = ((height - low) / (high - low) - (1.0 - part)) / part;
+    // Evenly to and fro, or the banks would jump.
+    let down = ramp(t, 0.0, 0.3) * (1.0 - ramp(t, 0.7, 1.0)) * ramp(fall, 0.004, 0.03);
+    (mix(low, high, t.clamp(0.0, 1.0)), down)
 }
 
 /// A lake beside a place.
@@ -138,9 +218,14 @@ struct Shore {
 #[derive(Clone, Copy, Debug)]
 struct Bank {
     height: f64,
+    /// How high the bank is by: that of the water at its edge, and farther away that of the line, so that the
+    /// steps of the water don't go on across the land.
+    side: f64,
     /// Metres from the bank, less than 0 in the river.
     far: f64,
     half: f64,
+    /// How much of a fall is here.
+    down: f64,
 }
 
 /// The fresh water at a place and beside it.
@@ -152,6 +237,10 @@ pub struct Fresh {
     most: f64,
     /// Between samples, in metres.
     step: f64,
+    /// How high boulders are here, if this is in a bed.
+    rocks: f64,
+    /// Metres that the banks go up for each metre from the water.
+    up: f64,
 }
 
 impl Fresh {
@@ -168,25 +257,47 @@ impl Fresh {
             river: None,
             most: f64::INFINITY,
             step,
+            rocks: 0.0,
+            up: 0.1,
         };
-        if step > COARSE {
+        if step > COARSE || streams.is_empty() {
             return fresh;
         }
+        let chance = Chance { at, step };
+        let bent = chance.bent();
+        let wider = 1.0 + 0.55 * chance.wave(61.0, 720) + 0.35 * chance.wave(19.0, 721);
+        fresh.up = 0.24 * (1.0 + 0.8 * chance.wave(27.0, 722));
         for stream in streams {
-            let (far, height) = stream.beside(at);
+            let Beside { far, height, fall } = stream.beside(bent);
+            // It opens towards the sea, and is narrow where it falls.
+            let (water, down) = stepped(height, fall);
+            let mouth = 1.0 + 1.5 * (1.0 - ramp(height, 0.0, 9.0));
+            let half = (stream.half * wider * mouth * (1.2 - 0.4 * down)).max(1.0);
+            let far = far + stream.half - half;
             // Samples would miss a narrow one.
-            let more = (0.6 * step - stream.half).max(0.0);
-            let (far, half) = (far - more, stream.half + more);
+            let more = (0.6 * step - half).max(0.0);
+            let (far, half) = (far - more, half + more);
             if far >= BANK {
                 continue;
             }
+            let side = mix(water, height, ramp(far, 0.0, 9.0));
+            let height = water;
             if far > 0.0 {
                 let up = 0.1 * far + 0.4 * far * far / (far + 60.0);
-                fresh.most = fresh.most.min(height - LEAST + up / (1.0 - far / BANK));
+                fresh.most = fresh.most.min(side - LEAST + up / (1.0 - far / BANK));
             }
             if fresh.river.is_none_or(|r| far < r.far) {
-                fresh.river = Some(Bank { height, far, half });
+                fresh.river = Some(Bank {
+                    height,
+                    side,
+                    far,
+                    half,
+                    down,
+                });
             }
+        }
+        if fresh.river.is_some_and(|r| r.far < 1.0) {
+            fresh.rocks = chance.rocks();
         }
         fresh
     }
@@ -210,6 +321,7 @@ impl Fresh {
             if let Some(river) = &mut river {
                 let high = mix(river.height, lake.height, ramp(inside, -1.0, -0.2));
                 most += high - river.height;
+                river.side += high - river.height;
                 river.height = high;
             }
         }
@@ -219,14 +331,19 @@ impl Fresh {
             let far = river.far;
             if far <= 0.0 {
                 let t = (1.0 + far / river.half).max(0.0);
-                let deep = (0.5 + 0.15 * river.half).min(8.0);
+                // Shallow where it falls, and a pool below.
+                let deep = (0.6 + 0.18 * river.half).min(8.0) * (1.0 - 0.55 * river.down);
                 let bed = river.height - LEAST - deep * (1.0 - t * t);
                 h = if inside > -0.6 { h.min(bed) } else { bed };
             } else {
                 h = h.min(most + rough * ramp(far, wide, 6.0 * wide));
-                let dam = river.height - LEAST + (0.1 * far).min(0.7);
+                let dam = river.side - LEAST + (self.up * far).min(0.7);
                 let here = 1.0 - ramp(far, wide, 3.0 * wide);
                 h = mix(h, h.max(dam), here * (1.0 - ramp(inside, -0.2, 0.2)));
+            }
+            // Boulders lie at its sides more than in the middle, and none in a lake or the sea.
+            if far < 1.0 && inside < -0.6 && river.height > 1.0 {
+                h += self.rocks * ramp(far, -1.2 * river.half, -0.2 * river.half);
             }
             if far < wide {
                 water = Some(river.height);
@@ -243,4 +360,24 @@ impl Fresh {
         // Under the sea would be the sea's own water.
         (if water.is_some() { h.max(0.05) } else { h }, water)
     }
+}
+
+/// What the bed and the banks of fresh water are made of. These are colours of the palette that all apps have,
+/// `app/src/palette.toml`, and a test there compares them.
+pub mod bed {
+    pub const MUD: [u8; 3] = [0x5f, 0x4a, 0x38];
+    pub const SAND: [u8; 3] = [0xdc, 0xc8, 0x8d];
+    pub const GRAVEL: [u8; 3] = [0x8f, 0x8c, 0x86];
+    pub const PEBBLES: [u8; 3] = [0xb1, 0xaf, 0xaa];
+    pub const STONE: [u8; 3] = [0x8b, 0x8f, 0x96];
+    pub const WET_STONE: [u8; 3] = [0x6b, 0x6e, 0x75];
+    /// With their names there.
+    pub const NAMES: [(&str, [u8; 3]); 6] = [
+        ("mud-brown", MUD),
+        ("sand-yellow", SAND),
+        ("gravel-grey", GRAVEL),
+        ("gravel-grey-light", PEBBLES),
+        ("stone-grey", STONE),
+        ("stone-grey-dark", WET_STONE),
+    ];
 }

@@ -150,3 +150,22 @@ fn blocks_can_be_of_the_palette() {
     let texts: Vec<_> = faults.iter().map(|f| f.text.as_str()).collect();
     assert_eq!(texts, ["bad: there is no material `cheese`"]);
 }
+
+/// The land has no palette of its own for the beds of its rivers and lakes.
+#[test]
+fn river_beds_have_the_colours_of_the_palette() {
+    let all: toml::Table = include_str!("../src/palette.toml").parse().unwrap();
+    for (name, [r, g, b]) in lohko_terrain::water::bed::NAMES {
+        let mut parts = name.split('-');
+        let [kind, colour] = [parts.next(), parts.next()].map(|p| p.expect("a kind and a colour"));
+        let last = parts.next().unwrap_or_default();
+        let step = ["darkest", "dark", "", "light", "lightest"]
+            .iter()
+            .position(|s| *s == last)
+            .expect("a step");
+        let is = all["kinds"][kind]["colours"][colour][step]
+            .as_str()
+            .unwrap();
+        assert_eq!(is, format!("#{r:02x}{g:02x}{b:02x}"), "{name}");
+    }
+}
