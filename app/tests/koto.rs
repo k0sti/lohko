@@ -178,3 +178,15 @@ fn what_is_very_deep_ends_nothing() {
     // And afterwards all is as before.
     assert_eq!(run("[[1]] == [[1]]").unwrap(), "true");
 }
+
+#[test]
+fn nested_calls_leave_the_callers_values_in_place() {
+    let script = "
+outer = |n|
+  keep = [n, n + 1]
+  inner = |x| (x.abs() + 1) * 2
+  total = inner(-n) + inner(n + 1)
+  keep[0] + keep[1] + total
+outer(3) + outer(5)";
+    assert_eq!(run(script).unwrap(), "62");
+}

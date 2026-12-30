@@ -270,16 +270,21 @@ impl App {
             let (Some(of), Some(kind)) = (text("list.of"), text("list.kind")) else {
                 continue;
             };
-            let kind = kind.to_owned();
-            let items = match follow::found(&world.tree, id, of) {
-                Some(Value::List(items)) => items,
-                _ => Vec::new(),
+            let value = follow::read(&world.tree, id, of);
+            let items = match value.as_deref() {
+                Some(Value::List(items)) => items.as_slice(),
+                _ => &[],
             };
-            let now = (kind, items);
-            if world.listed.get(&id) != Some(&now) {
-                changed |= fill(world, id, &now.0, &now.1);
-                world.listed.insert(id, now);
+            if world
+                .listed
+                .get(&id)
+                .is_some_and(|(was, old)| was == kind && old == items)
+            {
+                continue;
             }
+            let now = (kind.to_owned(), items.to_vec());
+            changed |= fill(world, id, &now.0, &now.1);
+            world.listed.insert(id, now);
         }
         changed
     }

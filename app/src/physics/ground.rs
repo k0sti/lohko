@@ -19,6 +19,7 @@ use super::{Body, FASTEST, Hit, Kind, Ray3, STEP, Sim, body_box, number, through
 /// Blocks of a node that become solid only where something is near.
 pub(super) struct Ground {
     pub body: Id,
+    pub added: usize,
     pub chunks: BTreeMap<Corner, Vec<ColliderHandle>>,
     /// The land, by its smallest chunks. None where nothing is solid.
     pub land: BTreeMap<[u32; 3], Option<ColliderHandle>>,
@@ -30,8 +31,8 @@ const PIECE: u128 = 1;
 /// Names of layers.
 pub(super) const LAYERS: usize = 32;
 
-/// Chunks of land that stay solid when nothing is near them any more.
-pub(super) const MOST_LAND: usize = 512;
+/// Revisit sleeping bodies only after this many new chunks, even in a crowded world.
+const TRIM_AFTER: usize = 128;
 
 pub(super) fn of_chunk(chunk: Corner) -> [Corner; 2] {
     [chunk, chunk.map(|v| v + 1)].map(|c| c.map(|v| v << CHUNK))
@@ -255,6 +256,39 @@ impl Sim {
         }
     }
 
+    fn trim_ground(&mut self, world: &World, boxes: &[Aabb]) {
+        let mut gone = Vec::new();
+        for (&id, ground) in &mut self.grounds {
+            if ground.added < TRIM_AFTER {
+                continue;
+            }
+            ground.added = 0;
+            let frame = world.frame(id);
+            if let Some(field) = world.fields.get(&id) {
+                let all = field.state.grid.bounds();
+                let near = |around| block_chunks(around, &frame, world.blocks.bulge, all);
+                let keep: BTreeSet<_> = boxes.iter().flat_map(near).collect();
+                ground.chunks.retain(|chunk, handles| {
+                    if keep.contains(chunk) {
+                        return true;
+                    }
+                    gone.append(handles);
+                    false
+                });
+            }
+            if let Some(keep) = land_chunks(world, id, &frame, boxes) {
+                ground.land.retain(|chunk, handle| {
+                    if keep.contains(chunk) {
+                        return true;
+                    }
+                    gone.extend(*handle);
+                    false
+                });
+            }
+        }
+        self.take_ground(gone);
+    }
+
     /// Makes the blocks solid that are near something that moves.
     pub(super) fn near(&mut self, world: &World) {
         if self.grounds.is_empty() {
@@ -263,16 +297,24 @@ impl Sim {
         let awake = |b: &&Body| {
             b.kind == Kind::Moving && !self.world.bodies[b.handle].is_sleeping() && !b.lost
         };
-        let boxes = self.bodies.values().filter(awake).map(|b| {
-            let speed = self.world.bodies[b.handle].linvel().length();
-            let speed = speed.min(FASTEST as f32);
-            (
-                b.handle,
-                body_box(&self.world, b.handle).loosened(0.25 + speed * STEP * 2.0),
-            )
-        });
-        let boxes: Vec<_> = boxes.collect();
-        self.near_land(world, boxes.iter().map(|(_, around)| *around).collect());
+        let bounds = |body: &Body| {
+            let speed = self.world.bodies[body.handle]
+                .linvel()
+                .length()
+                .min(FASTEST as f32);
+            body_box(&self.world, body.handle).loosened(0.25 + speed * STEP * 2.0)
+        };
+        let boxes: Vec<_> = self.bodies.values().filter(awake).map(bounds).collect();
+        if self.grounds.values().any(|g| g.added >= TRIM_AFTER) {
+            // Keep the full reach of moving bodies and the ground under sleepers.
+            let moving = self
+                .bodies
+                .values()
+                .filter(|b| b.kind == Kind::Moving && !b.lost);
+            let all: Vec<_> = moving.map(|b| bounds(b).loosened(1.0)).collect();
+            self.trim_ground(world, &all);
+        }
+        self.near_land(world, &boxes);
         let mut wanted: Vec<(Id, Corner)> = Vec::new();
         for (id, ground) in &self.grounds {
             let Some(field) = world.fields.get(id) else {
@@ -281,26 +323,8 @@ impl Sim {
             let all = field.state.grid.bounds();
             let frame = world.frame(*id);
             let mut new = BTreeSet::new();
-            for (_, around) in &boxes {
-                let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
-                for i in 0..8 {
-                    let ends = [around.mins, around.maxs].map(|p| p.to_array());
-                    let at = std::array::from_fn(|a| f64::from(ends[i >> a & 1][a]));
-                    let at = frame.seen(at).map(|v| (v * VOXELS).floor() as i32);
-                    (0..3).for_each(|a| {
-                        low[a] = low[a].min(at[a]);
-                        high[a] = high[a].max(at[a].saturating_add(1));
-                    });
-                }
-                // Those with `round` come out of their chunk a little.
-                let bulge = world.blocks.bulge;
-                low = low.map(|v| v.saturating_sub(bulge));
-                high = high.map(|v| v.saturating_add(bulge));
-                (0..3).for_each(|a| {
-                    low[a] = low[a].max(all[0][a]);
-                    high[a] = high[a].min(all[1][a]);
-                });
-                for chunk in chunks([low, high]) {
+            for around in &boxes {
+                for chunk in block_chunks(around, &frame, world.blocks.bulge, all) {
                     if !ground.chunks.contains_key(&chunk) {
                         new.insert(chunk);
                     }
@@ -321,53 +345,20 @@ impl Sim {
             let made = self.lay_ground(world, body, solids);
             if let Some(ground) = self.grounds.get_mut(&id) {
                 ground.chunks.insert(chunk, made);
+                ground.added += 1;
             }
         }
     }
 
     /// Makes the land solid near something that moves.
-    pub(super) fn near_land(&mut self, world: &World, boxes: Vec<Aabb>) {
+    fn near_land(&mut self, world: &World, boxes: &[Aabb]) {
         let ids: Vec<Id> = self.grounds.keys().copied().collect();
         for id in ids {
             let frame = world.frame(id);
-            let chunks = |boxes: &[Aabb]| -> Option<BTreeSet<[u32; 3]>> {
-                world.land(id, |lay, _| {
-                    let touched = boxes.iter().flat_map(|around| {
-                        let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
-                        for i in 0..8 {
-                            let ends = [around.mins, around.maxs].map(|p| p.to_array());
-                            let at = std::array::from_fn(|a| f64::from(ends[i >> a & 1][a]));
-                            let at = frame.seen(at);
-                            (0..3).for_each(|a| {
-                                low[a] = low[a].min(at[a]);
-                                high[a] = high[a].max(at[a]);
-                            });
-                        }
-                        lay.chunks(low, high)
-                    });
-                    touched.collect()
-                })
-            };
-            let Some(wanted) = chunks(&boxes) else {
+            let Some(wanted) = land_chunks(world, id, &frame, boxes) else {
                 continue;
             };
             let body = self.grounds[&id].body;
-            if self.grounds[&id].land.len() > MOST_LAND {
-                // Also where something sleeps.
-                let moving = self
-                    .bodies
-                    .values()
-                    .filter(|b| b.kind == Kind::Moving && !b.lost);
-                let all = moving.map(|b| body_box(&self.world, b.handle).loosened(1.0));
-                let mut keep = chunks(&all.collect::<Vec<_>>()).unwrap_or_default();
-                keep.extend(&wanted);
-                let ground = self.grounds.get_mut(&id).expect("it was there");
-                let far = |c: &[u32; 3]| !keep.contains(c);
-                let gone: Vec<_> = ground.land.keys().copied().filter(far).collect();
-                let gone = gone.iter().filter_map(|c| ground.land.remove(c).flatten());
-                let gone: Vec<_> = gone.collect();
-                self.take_ground(gone);
-            }
             let place = Frame {
                 scale: 1.0,
                 ..world.frame(body)
@@ -391,7 +382,99 @@ impl Sim {
                 let made = made.first().copied();
                 let ground = self.grounds.get_mut(&id).expect("it was there");
                 ground.land.insert(chunk, made);
+                ground.added += 1;
             }
         }
+    }
+}
+
+fn block_chunks(
+    around: &Aabb,
+    frame: &Frame,
+    bulge: i32,
+    all: [Corner; 2],
+) -> impl Iterator<Item = Corner> + use<> {
+    let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+    for i in 0..8 {
+        let ends = [around.mins, around.maxs].map(|p| p.to_array());
+        let at = std::array::from_fn(|a| f64::from(ends[i >> a & 1][a]));
+        let at = frame.seen(at).map(|v| (v * VOXELS).floor() as i32);
+        (0..3).for_each(|a| {
+            low[a] = low[a].min(at[a]);
+            high[a] = high[a].max(at[a].saturating_add(1));
+        });
+    }
+    // Those with `round` come out of their chunk a little.
+    low = low.map(|v| v.saturating_sub(bulge));
+    high = high.map(|v| v.saturating_add(bulge));
+    (0..3).for_each(|a| {
+        low[a] = low[a].max(all[0][a]);
+        high[a] = high[a].min(all[1][a]);
+    });
+    chunks([low, high])
+}
+
+fn land_chunks(world: &World, id: Id, frame: &Frame, boxes: &[Aabb]) -> Option<BTreeSet<[u32; 3]>> {
+    world.land(id, |lay, _| {
+        let touched = boxes.iter().flat_map(|around| {
+            let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
+            for i in 0..8 {
+                let ends = [around.mins, around.maxs].map(|p| p.to_array());
+                let at = std::array::from_fn(|a| f64::from(ends[i >> a & 1][a]));
+                let at = frame.seen(at);
+                (0..3).for_each(|a| {
+                    low[a] = low[a].min(at[a]);
+                    high[a] = high[a].max(at[a]);
+                });
+            }
+            lay.chunks(low, high)
+        });
+        touched.collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trimming_releases_distant_colliders_and_empty_chunks() {
+        let mut world = World::default();
+        let id = world.tree.make(None, "ground");
+        world.tree.set(id, "terrain.seed", Some(6.into()));
+        world.fields.insert(id, Default::default());
+        let mut sim = Sim::new(false);
+        let mut collider = || sim.world.insert_collider(ColliderBuilder::ball(1.0), None);
+        let near = collider();
+        let blocks = collider();
+        let land = collider();
+        let frame = world.frame(id);
+        let bounds = [Aabb::new(Vector::splat(-0.5), Vector::splat(0.5))];
+        let here = *land_chunks(&world, id, &frame, &bounds)
+            .unwrap()
+            .first()
+            .unwrap();
+        let ground = Ground {
+            body: id,
+            added: TRIM_AFTER,
+            chunks: [
+                ([0; 3], vec![near]),
+                ([20; 3], vec![blocks]),
+                ([30; 3], vec![]),
+            ]
+            .into(),
+            land: [(here, None), ([0; 3], Some(land))].into(),
+        };
+        sim.grounds.insert(id, ground);
+        sim.trim_ground(&world, &bounds);
+        let ground = &sim.grounds[&id];
+        assert_eq!(ground.chunks.len(), 1);
+        assert!(ground.chunks.contains_key(&[0; 3]));
+        assert_eq!(ground.land.len(), 1);
+        assert!(ground.land.contains_key(&here));
+        assert!(sim.world.colliders.contains(near));
+        assert!(!sim.world.colliders.contains(blocks));
+        assert!(!sim.world.colliders.contains(land));
+        assert_eq!(ground.added, 0);
     }
 }
