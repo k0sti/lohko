@@ -221,6 +221,8 @@ export function historyOfFrames() {
     if (first > 1024) { rows = rows.slice(first); first = 0; }
   }
   return {
+    get foreground() { return steps + network; },
+    get drawing() { return drawing; },
     get busy() { return steps + network + drawing > 1000 / tuning.target; },
     step(ms) { steps += ms; },
     hear(ms) { network += ms; },
@@ -260,6 +262,68 @@ export function historyOfFrames() {
       return ["ago ms|mode (motion estimated)|frame ms|largest|heap fell|" + stages.join("|"),
         ...rows.slice(first).map(r => [Math.round(now - r.at), r.session, r.ms.toFixed(1), stages[r.biggest],
           +r.drop, ...r.parts.map(v => v.toFixed(1))].join("|"))].join("\n");
+    },
+  };
+}
+
+// Learn the time per weighted terrain unit. Do not charge the entire refresh
+// interval to rendering on frames that completed before the next refresh.
+export function frameBudget() {
+  let price = 0.01, limit = 800, slow = 0, calm = 0, half = false;
+  return (interval, foreground, draw, elapsed, units, gpu) => {
+    const base = interval;
+    if (base > 17) half = false;
+    // At the minimum resident detail, a lower cap cannot buy more time.
+    slow = elapsed > base * 1.3 && elapsed < 250 && (units >= limit || !units) ? slow + elapsed : 0;
+    calm = foreground + Math.max(draw, gpu ?? 0) < base * 0.65 ? calm + elapsed : 0;
+    if (!half && base <= 17 && slow > 450) {
+      half = true;
+      calm = 0;
+    } else if (half && calm > 4000) {
+      half = false;
+      slow = 0;
+    }
+    if (half) interval *= 2;
+    const available = Math.max(0, interval * 0.8 - foreground);
+    const missed = elapsed > interval * 1.25 && elapsed < 250;
+    const cost = Math.max(draw, gpu ?? (missed ? elapsed - foreground : 0));
+    if (units > 0 && cost > 0) {
+      const sample = cost / units;
+      price += (sample - price) * (sample > price ? 0.35 : 0.04);
+    }
+    const wanted = available * 0.8 / price;
+    if (wanted < limit * 0.95) limit = Math.max(wanted, limit * 0.75);
+    else if (wanted > limit * 1.1) limit = Math.min(wanted, limit * 1.015);
+    return { interval, limit, spare: Math.max(0, Math.min(interval * 0.3, available - price * Math.min(units || limit, limit))) };
+  };
+}
+
+// Keep one asynchronous query in flight. Never wait for the GPU.
+export function gpuClock(gl) {
+  const timer = gl?.getExtension("EXT_disjoint_timer_query_webgl2");
+  if (!timer) return;
+  let query, active;
+  return {
+    read() {
+      if (!query) return;
+      const invalid = gl.getParameter(timer.GPU_DISJOINT_EXT);
+      if (!invalid && !gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) return;
+      const ms = invalid ? undefined : gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6;
+      gl.deleteQuery(query);
+      query = undefined;
+      return ms;
+    },
+    start() {
+      if (query || gl.isContextLost()) return;
+      query = gl.createQuery();
+      if (query) {
+        gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
+        active = true;
+      }
+    },
+    end() {
+      if (active) gl.endQuery(timer.TIME_ELAPSED_EXT);
+      active = false;
     },
   };
 }

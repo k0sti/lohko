@@ -378,6 +378,8 @@ pub struct Picture {
     /// part of how long the last picture took, which keeps slow ones slow for as long as some is to
     /// be made.
     pub making: Option<f64>,
+    pub draw_limit: Option<f64>,
+    pub draw_units: f64,
     /// Looks from here, and not through the cameras of the app. Its 2D tree is not drawn then.
     pub gaze: Option<Gaze>,
     /// Pixels in a point, for lines in the world.
@@ -547,6 +549,8 @@ impl Picture {
             ease: 1.0,
             effects: lohko_render::effects::Effects::all(),
             making: None,
+            draw_limit: None,
+            draw_units: 0.,
             gaze: None,
             sharp: 1.0,
             fits: HashMap::new(),
@@ -664,6 +668,7 @@ impl Picture {
         between: f64,
         seconds: f32,
     ) -> bool {
+        self.draw_units = 0.;
         let views = match self.gaze {
             Some(gaze) => gaze.view(app).into_iter().collect(),
             None => app.views(between),
@@ -674,7 +679,13 @@ impl Picture {
                 let far = v.sharp[0].max(v.sharp[1]) * zoom(v.fov as f32);
                 (v.frame.at.into(), far)
             };
-            let time = if self.whole { f64::INFINITY } else { MAKING };
+            let time = if self.whole {
+                f64::INFINITY
+            } else if self.draw_limit.is_some() {
+                self.making.unwrap_or(MAKING).min(MAKING)
+            } else {
+                MAKING
+            };
             Near {
                 eyes: views.iter().map(eye).collect(),
                 until: start + time,
@@ -685,6 +696,11 @@ impl Picture {
         let (mut things, more) = time(Part::Models, || {
             app.things_for(between, seconds, near.as_ref(), to)
         });
+        if self.draw_limit.is_some()
+            && let Some(ms) = &mut self.making
+        {
+            *ms = (*ms - (lohko_terrain::now_ms() - start)).max(0.);
+        }
         // Keep walls, the ground, and anything near any eye. Only omit
         // isolated model pieces smaller than two pixels in every view.
         if self.ease <= 0.5 && !views.is_empty() {
@@ -1043,6 +1059,7 @@ impl Picture {
         let detail = DETAIL * (high / SHARP).clamp(0.25, 1.0) * self.ease;
         let cones: Vec<_> = self.eyes.iter().map(|e| (e.at(), e.cone())).collect();
         let at = DVec3::from(world.frame(node).at);
+        ground.stream.draw_limit = self.draw_limit;
         time(Part::Land, || {
             world.land(node, |lay, dug| {
                 ground.shift = lay.origin() - at;
@@ -1085,6 +1102,7 @@ impl Picture {
                     .update(source, eye, detail, Some(&sight), late, sink);
             })
         });
+        self.draw_units = ground.stream.draw_units;
         if all_seen.get() || ground.stream.stats.pending == 0 {
             ground.opens = false;
         }
@@ -1094,10 +1112,15 @@ impl Picture {
         }
         // What the land has left of it.
         let left = match self.making {
+            Some(all) if !self.whole && self.draw_limit.is_some() => {
+                (all - (lohko_terrain::now_ms() - start)).max(0.)
+            }
             Some(all) if !self.whole => (all - (lohko_terrain::now_ms() - start)).max(1.0),
             _ => budget,
         };
-        if let Some(library) = time(Part::Models, || plants.work(left)) {
+        if left > 0.
+            && let Some(library) = time(Part::Models, || plants.work(left))
+        {
             self.renderer.set_models(library);
         }
         ground.stream.stats.pending > 0 || plants.missing() > 0

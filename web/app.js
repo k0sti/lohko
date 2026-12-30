@@ -3,7 +3,7 @@
 
 import { engine as bringing, waiting } from "./loading.js";
 import { chat } from "./chat.js";
-import { easing, meter, tuning } from "./meter.js";
+import { easing, meter, tuning, frameBudget, gpuClock } from "./meter.js";
 import { trip_bar, trips } from "./trip.js";
 import { bubbles } from "./bubbles.js";
 import { tabs } from "./tabs.js";
@@ -1302,9 +1302,11 @@ function draw() {
 }
 // Where the graphics card is too slow for all pixels of a sharp screen, there are fewer of them.
 const eased = easing(), trip = trips(), trip_shown = trip_bar();
-let painted = 0;
-function paint() {
+const plan = new URLSearchParams(location.search).get("frameBudget") === "1" && frameBudget();
+let painted = 0, due = 0, clock;
+function paint(stamp) {
   frame = 0;
+  if (plan && painted && stamp < due - 1) return draw();
   tell();
   const canvas = $("picture");
   if (single && app && !picture && app.seen()) $("about").textContent = "This browser can't show the picture: it has no WebGL 2, or it is turned off.";
@@ -1315,22 +1317,33 @@ function paint() {
     if (canvas.hidden) return;
     // Letters stay readable, also where a point has only one pixel.
     const full = Math.min(devicePixelRatio, tuning.sharp || 2), sharp = tuning.sharp ? full : Math.max(Math.min(full, 0.8), full * eased.part);
-    picture.ease(eased.detail);
+    picture.ease(plan ? 1 : eased.detail);
     const interval = 1000 / tuning.target;
     const late = painted && performance.now() - painted > interval * 1.25;
-    picture.allowance(interval * (late ? 0.12 : 0.3));
+    const times = module.picture_times();
+    if (plan) {
+      clock ??= gpuClock(canvas.getContext("webgl2")) ?? false;
+      const history = gauge.history;
+      const draw = Math.max(0, history.drawing - times[1] - times[4]);
+      const budget = plan(interval, history.foreground, draw, painted ? performance.now() - painted : 0, picture.draw_units(), clock ? clock.read() : undefined);
+      due = (painted && Math.abs(stamp - due) < 8 ? due : stamp) + budget.interval;
+      picture.draw_budget(budget.limit);
+      picture.allowance(budget.spare);
+    } else picture.allowance(interval * (late ? 0.12 : 0.3));
     const [width, height] = [canvas.clientWidth, canvas.clientHeight].map((n) => Math.max(1, Math.round(n * sharp)));
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
     const now = performance.now(), awake = app.awake();
     pages(now);
-    if (painted) eased.adjust(now - painted, tuning.target, tuning.sharp, gauge.history.busy);
-    gauge.history.begin(now, !!line, module.picture_times(), performance.memory?.usedJSHeapSize);
+    if (!plan && painted) eased.adjust(now - painted, tuning.target, tuning.sharp, gauge.history.busy);
+    gauge.history.begin(now, !!line, times, performance.memory?.usedJSHeapSize);
     gauge.frame(now);
     painted = now;
     const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
     drawn_at = between;
     const began = performance.now();
+    if (clock) clock.start();
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
+    if (clock) clock.end();
     if (!triedGround && picture.pending()) startGround(picture);
     groundWorker?.send();
     modelWorker?.send();

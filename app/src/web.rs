@@ -735,6 +735,14 @@ impl WebPicture {
         };
     }
 
+    pub fn draw_budget(&mut self, units: f64) {
+        self.0.draw_limit = Some(units);
+    }
+
+    pub fn draw_units(&self) -> f64 {
+        self.0.draw_units
+    }
+
     pub fn background(&mut self, enabled: bool) {
         self.0.chunks.reset();
         self.0.chunks.enabled = enabled;
@@ -752,7 +760,7 @@ impl WebPicture {
 
     /// Includes growing plants, which get the time left after terrain.
     pub fn allowance(&mut self, ms: f64) {
-        self.0.making = Some(ms.clamp(1.0, 8.0));
+        self.0.making = Some(ms.clamp(if self.0.draw_limit.is_some() { 0. } else { 1. }, 8.0));
     }
 
     /// As `Session::draw`, on the whole canvas, with `sharp` pixels in a point.

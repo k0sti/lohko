@@ -86,3 +86,22 @@ test("a busy page or fixed sharpness keeps its pixels", () => {
     expect(view.part).toBe(1);
   }
 });
+
+test("foreground work reserves time before a missed frame", async () => {
+  const { frameBudget } = await import("./meter.js");
+  const plan = frameBudget();
+  const first = plan(16, 1, 8, 16, 800, undefined);
+  const busy = plan(16, 14, 8, 16, 800, undefined);
+  expect(busy.limit).toBeLessThan(first.limit);
+  expect(busy.spare).toBe(0);
+  expect(plan(16, 1, 2, 16, 800, undefined).limit).toBeLessThan(first.limit);
+});
+
+test("holds 30 after sustained overload at minimum detail", async () => {
+  const { frameBudget } = await import("./meter.js");
+  const plan = frameBudget();
+  const next = () => plan(1000 / 60, 19, 3, 34, 900, undefined);
+  expect(next().interval).toBe(1000 / 60);
+  for (let i = 0; i < 15; i++) next();
+  expect(next().interval).toBe(1000 / 30);
+});

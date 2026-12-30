@@ -101,6 +101,7 @@ pub trait Sink {
 }
 
 struct Chunk {
+    triangles: usize,
     key: Key,
     ready: bool,
     /// Finer chunks could show more.
@@ -114,6 +115,7 @@ impl Chunk {
     fn new(key: Key) -> Self {
         Self {
             key,
+            triangles: 0,
             ready: false,
             can_split: false,
             missed: None,
@@ -144,6 +146,8 @@ pub struct Stream {
     /// For each of them, a bit per side where the neighbour has another LOD.
     pub borders: Vec<u8>,
     pub stats: Stats,
+    pub draw_limit: Option<f64>,
+    pub draw_units: f64,
     region: Option<Region>,
     /// Chunks that show what is not so any more.
     stale: BTreeSet<Key>,
@@ -168,6 +172,8 @@ impl Stream {
             drawn: Vec::new(),
             borders: Vec::new(),
             stats: Stats::default(),
+            draw_limit: None,
+            draw_units: 0.,
             region: None,
             stale: BTreeSet::new(),
         }
@@ -275,7 +281,7 @@ impl Stream {
                 break;
             }
         }
-        loop {
+        let mut drawn = loop {
             let mut selection = Selection::default();
             let region = self.region.as_ref();
             let view = (self.size, eye, [reach, keep], region, sight);
@@ -285,16 +291,12 @@ impl Stream {
                 sink.remove(key);
             }
             selection.merged.into_iter().for_each(|k| source.merged(k));
-            if self.drawn != selection.drawn {
-                self.borders = borders(&selection.drawn, self.region.as_ref());
-                self.drawn = selection.drawn;
-            }
             self.stats.pending = selection.wanted.len() + self.stale.len();
             let mut wanted = selection.wanted;
             wanted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
             source.request(&wanted);
             if wanted.first().is_none_or(|(hidden, ..)| late(!hidden)) {
-                return;
+                break selection.drawn;
             }
             let mut progressed = false;
             for (i, (hidden, _, key)) in wanted.into_iter().enumerate() {
@@ -307,8 +309,19 @@ impl Stream {
                 }
             }
             if !progressed {
-                return;
+                break selection.drawn;
             }
+        };
+        // Clipped parents cannot substitute for their children.
+        if let Some(limit) = self.draw_limit
+            && self.region.is_none()
+        {
+            drawn.clear();
+            self.draw_units = fill(&self.top, self.size, eye, sight, limit, &mut drawn);
+        }
+        if self.drawn != drawn {
+            self.borders = borders(&drawn, self.region.as_ref());
+            self.drawn = drawn;
         }
     }
 
@@ -322,6 +335,7 @@ impl Stream {
 
     fn load(&mut self, source: &mut impl Source, key: Key, sink: &mut impl Sink) {
         let loaded = source.load(key, &mut self.mesher);
+        let triangles = loaded.mesh.as_ref().map_or(0, Mesh::triangles);
         if let Some(mesh) = loaded.mesh
             && (mesh.triangles() > 0 || !mesh.plants.is_empty())
         {
@@ -329,6 +343,7 @@ impl Stream {
         }
         self.stats.chunks += 1;
         let chunk = self.find(key).expect("wanted chunks have parents");
+        chunk.triangles = triangles;
         chunk.ready = true;
         chunk.missed = None;
         chunk.can_split = loaded.finer;
@@ -436,6 +451,62 @@ fn select(chunk: &mut Chunk, view: View, out: &mut Selection) {
     out.drawn.push(chunk.key);
 }
 
+/// Spend a draw allowance on resident groups. Loading and eviction still
+/// follow the full view so a turn does not need to reload discarded detail.
+fn fill(
+    top: &Chunk,
+    root: f64,
+    eye: DVec3,
+    sight: Option<Sight>,
+    limit: f64,
+    drawn: &mut Vec<Key>,
+) -> f64 {
+    use std::collections::BinaryHeap;
+    let measure = |c: &Chunk| {
+        let (near, size) = distance(root, c.key, eye);
+        let middle = DVec3::from_array(c.key.1.map(|v| (v as f64 + 0.5) * size));
+        let visible = sight.is_none_or(|sees| sees(middle, size * 0.75_f64.sqrt()));
+        let span = size / (near + size);
+        // Relative weights for a draw call, geometry and projected area.
+        let cost = if visible && c.triangles > 0 {
+            1. + c.triangles as f64 / 1024. + 4. * span * span
+        } else {
+            0.
+        };
+        ((visible, span.to_bits()), cost)
+    };
+    let (rank, mut used) = measure(top);
+    let mut nodes = vec![(top, used)];
+    let mut queue = BinaryHeap::from([(rank, 0usize)]);
+    while let Some((_, index)) = queue.pop() {
+        let (parent, cost) = nodes[index];
+        if let Some(group) = &parent.children
+            && group.iter().all(|c| c.ready)
+        {
+            let measures = group.each_ref().map(measure);
+            let next = used - cost + measures.iter().map(|m| m.1).sum::<f64>();
+            // Keep the eye's path and edits that the coarse mesh missed.
+            if next <= limit
+                || next <= used
+                || parent.triangles == 0
+                || parent.missed.is_some()
+                || distance(root, parent.key, eye).0 == 0.
+            {
+                used = next;
+                for (child, (rank, units)) in group.iter().zip(measures) {
+                    queue.push((rank, nodes.len()));
+                    nodes.push((child, units));
+                }
+                continue;
+            }
+        }
+        drawn.push(parent.key);
+    }
+    // Camera motion alone should not invalidate the border cache.
+    drawn.sort_unstable();
+    used
+}
+
 /// Sides (-x, +x, -y, +y, -z, +z) where no chunk of the same size is drawn, but another.
 fn borders(drawn: &[Key], region: Option<&Region>) -> Vec<u8> {
     let known: HashSet<Key, Quick> = drawn.iter().copied().collect();
@@ -512,5 +583,36 @@ mod delayed {
         let complete = update(1);
         assert_eq!(complete.len(), 8);
         assert!(complete.iter().all(|key| key.0 == 1));
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    fn tree(key: Key) -> Chunk {
+        let mut node = Chunk::new(key);
+        node.ready = true;
+        node.triangles = 1024;
+        if key.0 < 2 {
+            node.children = Some(Box::new(std::array::from_fn(|i| {
+                tree((key.0 + 1, child(key.1, i as u8)))
+            })));
+        }
+        node
+    }
+    #[test]
+    fn buys_the_nearest_complete_group() {
+        let top = tree((0, [0; 3]));
+        let mut drawn = Vec::new();
+        let used = fill(&top, 1., DVec3::splat(-0.1), None, 45., &mut drawn);
+        assert!(used <= 45.);
+        assert_eq!(drawn.len(), 15);
+        assert!(!drawn.contains(&(1, [0; 3])));
+        for i in 0..8 {
+            assert!(drawn.contains(&(2, child([0; 3], i))));
+        }
+        drawn.clear();
+        fill(&top, 1., DVec3::splat(-0.1), None, 0., &mut drawn);
+        assert_eq!(drawn, [top.key]);
     }
 }
