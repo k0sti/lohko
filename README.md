@@ -213,7 +213,7 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   app itself whose top node has a `panel.title`: Tab shows them and frees the mouse, and gives it back while what is open stays; Escape puts them away.
   The page tells an app which it is as `on_machine` with `about` 'server' and `play` in its value. A tab
   can be dragged to a column on the left or right, above or below another one, or moved with Alt and an arrow key. Shift+Tab goes
-  through them. The page draws only the frame, and tells the app by `Screen::dock` where its panel is. In a window
+  through them, and Shift with 1 to 9 opens or closes the first nine from the left, unless the app uses Shift itself. The page draws only the frame, and tells the app by `Screen::dock` where its panel is. In a window
   of its own, and where several people share a screen, a panel is where the app has it. A page aims at 60 pictures a second, or what is
   chosen there: when they are slower, it draws fewer pixels and less detail of the land, and more again
   when there is time for it (`easing` in `web/meter.js`). Who loses the connection has 10 seconds to come back. `app/src/wire.rs`
