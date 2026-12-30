@@ -146,6 +146,7 @@ pub(crate) struct Lit {
     /// Do pictures tell in their alpha how much light falls on things?
     pub tells: bool,
     pub wind: [f32; 4],
+    pub effects: crate::effects::Effects,
     /// Is it for a filter that draws all in its own way?
     pub styled: bool,
     pub colour: Vec3,
@@ -197,6 +198,7 @@ impl Lit {
             roof: None,
             tells: false,
             wind: [0.; 4],
+            effects: Default::default(),
             styled: false,
             lamps: Lamps::default(),
             air: sky.air.clone(),

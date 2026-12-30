@@ -5,11 +5,15 @@ use glam::Vec3;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effects {
     pub wind: bool,
+    pub leaves: bool,
 }
 
 impl Effects {
     pub fn all() -> Self {
-        Self { wind: true }
+        Self {
+            wind: true,
+            leaves: true,
+        }
     }
 
     /// Direction and strength, time and the number of pixels per metre at one metre.

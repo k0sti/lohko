@@ -227,6 +227,10 @@ out vec3 v_shine; // all light that no shadow takes away
 out float v_lift; // how far over it its shadow begins, in metres
 out vec2 v_sun; // how much of each light with shadows falls on it
 out float v_haze;
+#if defined(PLANTS) || (defined(PATCHES) && !defined(CLEAR))
+out float v_through;
+uniform bool through;
+#endif
 #else
 out vec3 v_base; // its own colour, as far as haze doesn't hide it
 #endif
@@ -359,6 +363,18 @@ void main() {
 #endif
     v_sun = sun;
     v_haze = haze;
+#if defined(PLANTS) || (defined(PATCHES) && !defined(CLEAR))
+#ifdef PLANTS
+    float green = color.a * leaves.a;
+#else
+    float green = leaf ? 1.0 : 0.0;
+#endif
+    v_through = 0.0;
+    if (through && green > 0.0) {
+        float back = max(dot(normalize(world - viewer), sunward), 0.0);
+        v_through = green * back * back * back;
+    }
+#endif
 #else
     v_base = base * (1.0 - haze);
     vec3 behind = airy > 0.5 ? gradient(normalize(world - viewer)) : fog.rgb;
@@ -447,6 +463,9 @@ in vec3 v_shine;
 in float v_lift;
 in vec2 v_sun;
 in float v_haze;
+#if defined(PLANTS) || (defined(PATCHES) && !defined(CLEAR))
+in float v_through;
+#endif
 uniform vec4 fog;
 uniform vec3 light_colour[LIGHTS];
 uniform int shaded;
@@ -616,7 +635,11 @@ void main() {
     vec3 more = vec3(0.0);
 #ifdef SHADOWS
     for (int i = 0; i < shaded; i++) {
-        if (v_sun[i] > 0.0) more += light_colour[i] * v_sun[i] * comes(i) * (i == 0 ? under_clouds() : 1.0);
+        vec3 falls = vec3(v_sun[i]);
+#if defined(PLANTS) || defined(PATCHES)
+        if (i == 0) falls += vec3(0.61, 0.49, 0.10) * v_through;
+#endif
+        if (falls.r > 0.0) more += light_colour[i] * falls * comes(i) * (i == 0 ? under_clouds() : 1.0);
     }
     if (lamps > 0) more += near_light();
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(normalize(v_place - viewer)) : fog.rgb;
@@ -678,6 +701,7 @@ pub(crate) struct Program {
     lamps: [Option<glow::UniformLocation>; 4],
     /// Of the clouds before the first light: how it sees them, the picture, and how much they take.
     veil: [Option<glow::UniformLocation>; 3],
+    through: Option<glow::UniformLocation>,
     wind: Option<glow::UniformLocation>,
     waves: Option<glow::UniformLocation>,
     /// Of what bends: the bones, and how dark it is.
@@ -719,6 +743,7 @@ impl Program {
                 lamps: ["lamps", "lamp_at", "lamp_to", "lamp_colour"].map(uniform),
                 veil: ["veil", "veils", "veiled"].map(uniform),
                 wind: uniform("wind"),
+                through: uniform("through"),
                 waves: uniform("waves"),
                 bones: ["bones", "dark"].map(uniform),
                 adds: uniform("adds"),
@@ -784,6 +809,17 @@ impl Program {
                 0
             };
             gl.uniform_1_i32(shaded, shades as i32);
+            // After sunset the first shadow may belong to the moon.
+            if let Some(place) = &self.through {
+                let sun = lit
+                    .air
+                    .as_ref()
+                    .is_some_and(|a| a.sun.y > 0. && a.sun.dot(Vec3::from(lit.from[0])) > 0.999);
+                gl.uniform_1_i32(
+                    Some(place),
+                    i32::from(lit.effects.leaves && sun && shades > 0),
+                );
+            }
             gl.uniform_1_i32(shadows, 1);
             gl.uniform_4_f32_slice(self.wind.as_ref(), &lit.wind);
             gl.uniform_4_f32_slice(self.waves.as_ref(), &lit.waves);
@@ -1401,6 +1437,7 @@ impl Renderer {
                 .as_ref()
                 .map_or(DVec3::ZERO, |_| chunk_base(eye));
             lit.tells = self.tells;
+            lit.effects = self.effects;
             lit.styled = self.styled;
             let [x, y, z] = base.map(|v| v.rem_euclid(light::WAVES)).to_array();
             lit.waves = [x as f32, y as f32, z as f32, self.seconds];
@@ -1506,7 +1543,8 @@ impl Renderer {
         let balls = balls.chain(ends.map(|(at, r)| (at + still_around, r)));
         let (at, reach) = self.loose_ball;
         let triangles = (self.loose_count > 0).then_some((at + loose, reach));
-        let growing = self.effects.wind && chunks.plants && !chunks.keys.is_empty();
+        let growing =
+            (self.effects.wind || self.effects.leaves) && chunks.plants && !chunks.keys.is_empty();
         let near = growing.then_some(((chunks.eye - base).as_vec3(), 25.));
         let depths = light::depths(matrix, balls.chain(triangles).chain(near));
         let mut lit = Lit::new(&self.sky, |to| light::rings(matrix, depths?, to));

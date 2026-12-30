@@ -29,6 +29,7 @@ pub struct Library {
 /// Draws all visible plants of a model at once.
 pub(crate) struct Plants {
     program: Program,
+    shaded: Program,
     casts: Program,
     array: glow::VertexArray,
     /// Vertices and indices of the models.
@@ -56,6 +57,7 @@ impl Plants {
             gl.bind_vertex_array(None);
             Ok(Self {
                 program,
+                shaded: Program::new(gl, &format!("{header}#define SHADOWS\n"))?,
                 casts: Program::new(gl, &format!("{header}#define CASTS\n"))?,
                 array,
                 models: [vertices, indices],
@@ -120,7 +122,9 @@ impl Plants {
         }
         // SAFETY: the instance ranges lie within the uploaded data.
         unsafe {
-            let program = if space.is_some() {
+            let program = if space.is_some() && lit.effects.leaves && !lit.rings.is_empty() {
+                &self.shaded
+            } else if space.is_some() {
                 &self.program
             } else {
                 &self.casts
