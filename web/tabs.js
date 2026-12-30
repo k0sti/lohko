@@ -208,7 +208,9 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells }) {
     box.classList.toggle("playing", playing);
     const view = now(), focused = box.contains(document.activeElement) && document.activeElement.dataset.id;
     // Elements of panels keep what they have, so they are taken out before the rest is made anew.
-    const scrolls = [...bodies].map(([id, body]) => [id, body.scrollTop]);
+    // That loses how far their parts are scrolled and what one writes in, so these are put back.
+    const scrolls = [...bodies].map(([id, body]) => [id, body.scrollTop]), inside = document.activeElement;
+    const inner = [...bodies.values()].flatMap((body) => [...body.querySelectorAll("*")]).filter((e) => e.scrollTop).map((e) => [e, e.scrollTop]);
     bodies.clear();
     const part = squeeze(view);
     box.replaceChildren(mark, ...SIDES.map((side) => {
@@ -230,9 +232,11 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells }) {
       return whole;
     }));
     for (const [id, top] of scrolls) if (bodies.has(id)) bodies.get(id).scrollTop = top;
+    for (const [element, top] of inner) element.scrollTop = top;
     const left = shown && box.querySelector(".left");
     document.body.style.setProperty("--beside", left?.firstChild ? `${left.offsetWidth + 12}px` : "0px");
     if (focused) box.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus();
+    else if (inside !== document.activeElement && box.contains(inside)) inside.focus({ preventScroll: true });
     settle();
   }
 

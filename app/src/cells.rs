@@ -776,6 +776,27 @@ impl World {
         done
     }
 
+    /// Takes away all that was dug and built on the land of a node.
+    pub fn restore_all(&mut self, id: Id) -> Result<(), String> {
+        self.land_level(id)
+            .ok_or("only a node with land can restore it")?;
+        let Some(field) = self.fields.get_mut(&id) else {
+            return Ok(());
+        };
+        let before = field.state.clone();
+        let bounds = before.grid.bounds();
+        // Its nodes go with the blocks that they are for: see `follow`.
+        field.state.grid = Grid::default();
+        field.state.moving = Arc::default();
+        if let Some(doing) = &mut self.doing {
+            doing.cells.entry(id).or_insert(before);
+        }
+        self.touched.push((id, bounds));
+        self.tree.blocks(id, bounds);
+        self.cells_changed(id, bounds);
+        Ok(())
+    }
+
     fn shaped(
         &mut self,
         id: Id,

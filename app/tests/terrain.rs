@@ -148,6 +148,22 @@ fn land_can_be_as_it_was_again() {
 }
 
 #[test]
+fn all_that_was_built_can_go_at_once() {
+    let look = "all = []\nfor x, y in tops\n  for i in 0..4\n    all.push '{me.cell (x + 0.25, y + i / 2, 0.25)}'\n";
+    let app = done(&format!(
+        "tops = ((0, height(0, 0)), (20, height(20, 0)))\n\
+         {look}me.set 'before', all\n\
+         for x, y in tops\n  me.fill {{ball: 1, at: (x, y + 1, 0)}}, 'sand'\n\
+         {look}me.set 'changed', all\n\
+         me.restore()\n\
+         {look}me.set 'after', all"
+    ));
+    let before = texts(&app, "before");
+    assert_ne!(before, texts(&app, "changed"));
+    assert_eq!(before, texts(&app, "after"));
+}
+
+#[test]
 fn a_ball_falls_into_a_hole_and_the_ground_holds_it() {
     let lines = "y = height 0, 0
 me.set 'y', y
@@ -1067,4 +1083,102 @@ me.set 'sea', me.people (0, 0, 0)";
 fn done_with_fault(lines: &str) -> String {
     let mut app = doing(lines);
     go(&mut app)
+}
+
+#[test]
+fn settings_of_the_land_can_change() {
+    // The heights of a line of places.
+    let more = "export on_look = |me, msg|
+  heights = []
+  for i in 0..24
+    met = space.ray (i * 1.5, 900, 0), (0, -1, 0), 2000
+    heights.push met.place[1]
+  me.set 'line', heights
+export on_other = |me, msg|
+  me.set 'terrain.settings', msg.value";
+    let mut app = with_script(&[], more, "1");
+    let line = |app: &mut App| -> Vec<f64> {
+        post(app, "look");
+        let Value::List(all) = get(app, "line") else {
+            panic!()
+        };
+        all.iter().map(|v| v.number().unwrap()).collect()
+    };
+    let other = |app: &mut App, name: &str, value: Value| {
+        let value = Value::Map([(name.to_owned(), value)].into());
+        app.post(root(app), "other", [("value".into(), value)]);
+        app.step();
+        app.take_log().join("\n")
+    };
+    let rough = |by: f64| Value::List(vec![Value::Float(by); 5]);
+    // How uneven it is from place to place.
+    let uneven = |line: &[f64]| -> f64 {
+        let bends = line.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs());
+        bends.sum()
+    };
+    let usual = line(&mut app);
+    let [same, high, low] = [1.0, 2.0, 0.0].map(|by| {
+        assert_eq!(other(&mut app, "spectrum", rough(by)), "");
+        line(&mut app)
+    });
+    assert_eq!(same, usual);
+    assert!(
+        uneven(&high) > 1.5 * uneven(&usual) && uneven(&low) < uneven(&usual),
+        "{high:?}\n{usual:?}\n{low:?}"
+    );
+    for (name, value) in [
+        ("spectrum", Value::List(vec![Value::Int(3)])),
+        ("hills", Value::Int(9)),
+        ("seed", Value::Int(3)),
+        ("overhangs", Value::Int(0)),
+        ("cheese", Value::Int(1)),
+    ] {
+        let log = other(&mut app, name, value);
+        assert!(log.contains("a map of settings"), "{name}: {log}");
+    }
+}
+
+#[test]
+fn a_draft_shows_another_land_without_making_it() {
+    let app = doing("1");
+    let picture = |seed: i64, settings: Value| {
+        let mut draft = app
+            .draft([seed.into(), settings], [0.0, 0.0], 800.0, 64)
+            .unwrap();
+        let mut all = Vec::new();
+        loop {
+            let some = draft.next(10);
+            if some.is_empty() {
+                return all;
+            }
+            all.extend(some);
+        }
+    };
+    let seed = get(&app, "terrain.seed");
+    let Value::Int(seed) = seed else { panic!() };
+    let none = || Value::Map([].into());
+    let same = picture(seed, none());
+    assert_eq!(same.len(), 64 * 64 * 4);
+    assert_eq!(same, picture(seed, none()));
+    assert_ne!(same, picture(seed + 1, none()));
+    let flat = [("hills".to_owned(), Value::Int(0))].into();
+    assert_ne!(same, picture(seed, Value::Map(flat)));
+    assert_eq!(get(&app, "terrain.seed"), Value::Int(seed));
+    let wrong = [("hills".to_owned(), Value::Int(9))].into();
+    let refused = app.draft([1.into(), Value::Map(wrong)], [0.0; 2], 800.0, 64);
+    assert!(refused.is_err());
+}
+
+#[test]
+fn it_is_colder_higher_up() {
+    let lines = "low, high = (me.climate (0, 10, 0)), (me.climate (0, 900, 0))
+me.set 'low', low.degrees
+me.set 'high', high.degrees
+me.set 'biome', low.biome
+me.set 'moisture', low.moisture";
+    let app = done(lines);
+    let (low, high) = (number(&app, "low"), number(&app, "high"));
+    assert!(low > high + 5.0 && low < 60.0, "{low} {high}");
+    assert!((0.0..=1.0).contains(&number(&app, "moisture")));
+    assert!(get(&app, "biome").text().is_some_and(|b| !b.is_empty()));
 }

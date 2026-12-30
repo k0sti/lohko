@@ -1,6 +1,9 @@
 //! The tools of a player: what an AI is told of them, and what they do.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use lohko_app::Value;
 use serde_json::{Value as Json, json};
@@ -10,7 +13,7 @@ use crate::{
     path::{Ground, Three},
     player::{Body, Goal, Someone, WORDS, Went, is_for, person_of},
     rpc::Role,
-    sight::{plain, round, way},
+    sight::{plain, round, short, way},
     tools::{Asked, Told, knows, three, tool},
 };
 
@@ -87,11 +90,14 @@ fn list(actions: &str) -> Json {
             "Go",
             "Walks to a place or a person, around what is in the way and over steps and single blocks. It returns \
              when you are there or `seconds` are over, and you walk on while you think. With `follow` you go after \
-             a person until you `stop` or go elsewhere.",
+             a person until you `stop` or go elsewhere. It drives too: who sits at the wheel or the oars, which \
+             mostly is who got in first, goes there with the whole vehicle and those in it. A vehicle needs more \
+             room and longer to stop than you do on foot, so give it a `near` of 5 or so, and go by open ground or \
+             the road. `stop` before you get in, or you drive on to where you were walking.",
             json!({
                 "to": {
                     "type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3,
-                    "description": "[x, y, z], or [x, z] on about the height where you are",
+                    "description": "[x, y, z], or [x, z] for the ground there, however high it is",
                 },
                 "person": person("Whom to go to, by name"),
                 "follow": {"type": "boolean", "description": "Go on after this person. Returns at once"},
@@ -111,7 +117,7 @@ fn list(actions: &str) -> Json {
                 "at": place("Turn to this place first"),
                 "seconds": {"type": "number", "minimum": 0.05, "maximum": 20, "description": "How long to hold it. A short press if not given"},
                 "times": {"type": "integer", "minimum": 1, "maximum": 20, "description": "How often"},
-                "button": {"type": "string", "description": "In place of an action: words of a button on your screen, as `around` lists them"},
+                "button": {"type": "string", "description": "In place of an action: words of a button on your screen, as `around` lists them, or a key that a text on it names, such as K"},
                 "write": {"type": "string", "description": "With `button`: the text to write in that field"},
             }),
             json!([]),
@@ -213,11 +219,35 @@ impl Body {
         let app = self.app()?;
         // To walk and to look has tools of its own.
         let all = app.package().actions.iter().filter(|a| !a.axis);
+        // One land can hold many games, and says of an action when it is of one of them alone.
+        let of_one = |hint: &str| {
+            let (game, _) = hint.strip_prefix("Only in ")?.split_once(": ")?;
+            Some(plain(game))
+        };
+        let mut others: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for action in all.clone() {
+            if let Some(game) = of_one(&action.hint) {
+                others.entry(game).or_default().push(action.name.clone());
+            }
+        }
+        let others = others
+            .into_iter()
+            .map(|(game, names)| format!("- Only in {game}: {}", names.join(", ")));
         let lines: Vec<String> = all
-            .map(|a| match a.hint.is_empty() {
-                true => format!("- {}", a.name),
-                false => format!("- {}: {}", a.name, plain(&a.hint)),
+            .filter(|a| of_one(&a.hint).is_none())
+            .map(|a| {
+                // The screen says "K: take it", and means the key.
+                let keys: Vec<&str> = a.keys.iter().map(|k| key_name(k)).collect();
+                let keys = match keys.is_empty() {
+                    true => String::new(),
+                    false => format!(" (key {})", keys.join(" or ")),
+                };
+                match a.hint.is_empty() {
+                    true => format!("- {}{keys}", a.name),
+                    false => format!("- {}{keys}: {}", a.name, short(&a.hint, 200)),
+                }
             })
+            .chain(others)
             .collect();
         Some(lines.join("\n"))
     }
@@ -440,7 +470,9 @@ impl Body {
             let name = word("title").or_else(|| word("node.name"));
             let name = name
                 .or_else(|| word("model.name"))
-                .filter(|n| *n != kind && !n.is_empty());
+                .filter(|n| *n != kind && !n.is_empty())
+                // What everybody sees of it: a ride with a `ride.kind` is a van or a boat.
+                .or_else(|| word(&format!("{kind}.kind")).filter(|n| !n.is_empty()));
             let name = name.map_or(String::new(), |n| format!(" \"{n}\""));
             all.push((
                 far,
@@ -512,14 +544,10 @@ impl Body {
             (Some(_), None) if follow => return Err("`follow` needs a `person`".into()),
             (Some(json), None) => {
                 let to = match json.as_array().map(Vec::len) {
-                    Some(3) => three(json)?,
-                    _ => {
-                        let [x, z] = asked.spot("to")?.expect("it is there");
-                        let (_, own) = self.own().ok_or("you have no body")?;
-                        [x, own[1], z]
-                    }
+                    Some(3) => Goal::Place(three(json)?),
+                    _ => Goal::Spot(asked.spot("to")?.expect("it is there")),
                 };
-                (Goal::Place(to), 0.7, "there".to_owned())
+                (to, 0.7, "there".to_owned())
             }
             (None, Some(name)) => {
                 let other = self.whom(name)?;
@@ -543,7 +571,18 @@ impl Body {
         }
         let state = self.state();
         match went {
-            Went::Failed(why) => Err(format!("{why} {state}")),
+            Went::Failed(why) => {
+                let open: Vec<String> =
+                    self.buttons().into_iter().map(|(words, _)| words).collect();
+                let open = match open.is_empty() {
+                    true => String::new(),
+                    false => format!(
+                        " There are buttons on your screen, and with a menu open you may not walk: {}.",
+                        open[..open.len().min(8)].join(", ")
+                    ),
+                };
+                Err(format!("{why}{open} {state}"))
+            }
             _ if follow => Ok(format!("You follow them, also while you think. {state}")),
             Went::There => Ok(format!("You are {whom}. {state}")),
             Went::OnTheWay(left) => Ok(format!(
@@ -564,11 +603,27 @@ impl Body {
             }
             (None, Some(words)) => {
                 let write = asked.text("write")?.map(str::to_owned);
-                self.press_button(words, write.as_deref())?
+                match self.keyed(words).filter(|_| write.is_none()) {
+                    Some((key, names)) => {
+                        self.turn_to(asked)?;
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        self.press_all(
+                            &names,
+                            seconds(asked.within("seconds", [0.05, 0.1, 20.0])?),
+                        );
+                        // The host answers a little later.
+                        self.pass_for(Duration::from_millis(250));
+                        format!("You pressed the key {key}: `{}`.", names.join("`, `"))
+                    }
+                    None => self.press_button(words, write.as_deref())?,
+                }
             }
             _ => return Err("give an `action` or a `button`".into()),
         };
         let mut text = format!("{what} {}", self.state());
+        if self.is_going() {
+            text += " You are still on your way to where you last wanted to `go`.";
+        }
         let new: Vec<String> = self
             .texts()
             .into_iter()
@@ -614,6 +669,22 @@ impl Body {
             String::new()
         };
         Ok(format!("You pressed `{name}`{often}."))
+    }
+
+    /// The key that the screen speaks of, as in "K" or "K: take it", and all that it does. A button with those
+    /// words goes first.
+    fn keyed(&mut self, words: &str) -> Option<(String, Vec<String>)> {
+        let words = words.trim();
+        let low = words.to_lowercase();
+        if self.buttons().iter().any(|(w, _)| w.to_lowercase() == low) {
+            return None;
+        }
+        let key = words.split(':').next()?.trim();
+        let actions = &self.app()?.package().actions;
+        let has = |keys: &[String]| keys.iter().any(|k| key_name(k).eq_ignore_ascii_case(key));
+        let names = actions.iter().filter(|a| !a.axis && has(&a.keys));
+        let names: Vec<String> = names.map(|a| a.name.clone()).collect();
+        (!names.is_empty()).then(|| (key.to_uppercase(), names))
     }
 
     fn press_button(&mut self, words: &str, write: Option<&str>) -> Result<String, String> {
@@ -686,6 +757,12 @@ impl Body {
             false => format!("Nothing happened in {time:.0} seconds. {state}"),
         })
     }
+}
+
+/// A key as screens write it: K for KeyK, and 1 for Digit1.
+fn key_name(key: &str) -> &str {
+    let short = key.strip_prefix("Key").or(key.strip_prefix("Digit"));
+    short.filter(|k| k.len() == 1).unwrap_or(key)
 }
 
 fn along(yaw: f64, up: f64) -> Three {

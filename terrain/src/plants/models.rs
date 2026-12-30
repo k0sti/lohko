@@ -48,7 +48,7 @@ const fn habit(
     }
 }
 
-/// All species but rocks, in the order of [`Species`].
+/// All species but stones, in the order of [`Species`].
 #[rustfmt::skip]
 pub const HABITS: [Habit; 15] = [
     habit((Oak, "oak"), "tree:4539", 11.0, BARK, 0.8),
@@ -244,6 +244,48 @@ fn blades(grid: &Grid, habit: &Habit, count: usize) -> Shape {
     shape
 }
 
+/// A pebble: a ball of a few corners, each pushed in or out, that lies flat and partly in the
+/// ground. It is as wide as a hand.
+fn stone(variant: usize, detail: usize) -> Shape {
+    let around = [7, 5, 4, 3][detail];
+    let mut random = super::Random(crate::landscape::hash(variant as i32, 0, 78) | 1);
+    let wide = 0.07;
+    let flat = random.within(0.5, 0.8);
+    let long = random.within(1.0, 1.5);
+    let mut ring = |high: f32, out: f32| -> Vec<Vec3> {
+        let corner = |i: usize| {
+            let at = super::circle(i as f32 / around as f32) * out * random.within(0.8, 1.2);
+            Vec3::new(at.x * long, high * flat, at.y) * wide
+        };
+        (0..around).map(corner).collect()
+    };
+    let (foot, belly) = (ring(-0.5, 0.8), ring(0.25, 1.0));
+    let shoulder = ring(0.8, 0.55);
+    let top = Vec3::new(0.0, flat, 0.0) * wide;
+    let mut shape = Shape::default();
+    let mut triangle = |corners: [Vec3; 3]| {
+        let [a, b, c] = corners;
+        let normal = (b - a).cross(c - a).normalize_or(Vec3::Y);
+        let [x, y, z] = (normal * 127.0).to_array().map(|v| v as i8);
+        let base = shape.vertices.len() as u32;
+        shape.vertices.extend(corners.map(|p| Vertex {
+            position: p.to_array(),
+            normal: [x, y, z, 0],
+            color: paint([255.0; 3], 0.85 + 0.15 * normal.y, true),
+        }));
+        shape.indices.extend([base, base + 1, base + 2]);
+    };
+    for i in 0..around {
+        let j = (i + 1) % around;
+        for [low, high] in [[&foot, &belly], [&belly, &shoulder]] {
+            triangle([low[i], high[i], high[j]]);
+            triangle([low[i], high[j], low[j]]);
+        }
+        triangle([shoulder[i], top, shoulder[j]]);
+    }
+    shape
+}
+
 fn paint(color: [f32; 3], light: f32, tinted: bool) -> [u8; 4] {
     let [r, g, b] = color.map(|c| (c * light).clamp(0.0, 255.0) as u8);
     [r, g, b, if tinted { 255 } else { 0 }]
@@ -322,9 +364,11 @@ impl Models {
         for species in Species::ALL {
             let habit = HABITS.iter().position(|h| h.species == species);
             for variant in 0..VARIANTS {
+                let stone = (species == Pebble).then(|| [0, 1, 2, 3].map(|d| stone(variant, d)));
                 let of = |v: usize| self.made[habit? * VARIANTS + v].as_ref().map(|m| &m.1);
                 // Another one stands in for what is not made yet.
                 let made = of(variant).or_else(|| (0..VARIANTS).find_map(of));
+                let made = made.or(stone.as_ref());
                 for detail in 0..DETAILS {
                     let first = library.indices.len() as u32;
                     let base = library.vertices.len() as u32;

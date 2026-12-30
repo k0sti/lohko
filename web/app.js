@@ -5,6 +5,7 @@ import { engine as bringing, waiting } from "./loading.js";
 import { chat } from "./chat.js";
 import { easing, meter, tuning } from "./meter.js";
 import { trip_bar, trips } from "./trip.js";
+import { bubbles } from "./bubbles.js";
 import { tabs } from "./tabs.js";
 
 const $ = (id) => document.getElementById(id);
@@ -793,7 +794,23 @@ addEventListener("keydown", (e) => {
     panels.turn(id, !panels.is_on(id));
   }
 }, true);
+// Over the heads of people is what they said last.
+let drawn_at = 0;
+const above = bubbles({
+  sees: (player) => player && picture && app?.ready() && !$("picture").hidden ? picture.words_of(app, player, drawn_at) : [],
+  calm: () => calm.matches,
+  room() {
+    const beside = (side) => { const all = panels.shown && document.querySelector(`#tabs .${side}`); return all?.firstChild ? all.offsetWidth + 12 : 0; };
+    const left = beside("left") + 16, right = innerWidth - beside("right") - 16, top = 60, bottom = innerHeight - (innerHeight > 500 ? 116 : 70);
+    // The lines of the chat that are still there.
+    const lines = [...document.querySelectorAll("#chat:not(.open, [hidden]) .lines p:not(.old)")].map((line) => line.getBoundingClientRect()).filter((r) => r.width);
+    const [x, y] = [Math.min(...lines.map((r) => r.left)), Math.min(...lines.map((r) => r.top))];
+    return { area: { left, top, w: Math.max(right - left, 120), h: Math.max(bottom - top, 120) },
+      taken: lines.length ? [{ left: x, top: y, w: Math.max(...lines.map((r) => r.right)) - x, h: Math.max(...lines.map((r) => r.bottom)) - y }] : [] };
+  },
+});
 const words = chat({
+  bubbles: above,
   tabs: panels,
   player: () => keys && app?.person_of(keys),
   // The page around has a picture of one's avatar, and knows whether its game brings one to others.
@@ -1193,8 +1210,10 @@ function paint() {
     if (awake && !tuning.sharp) eased.frame(now - painted, tuning.target);
     painted = now;
     const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
+    drawn_at = between;
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
     trip_shown(trip(now, picture.eye(look.yaw, look.pitch, look.far), app.waits(), picture.pending()));
+    above.step(now);
     // The picture is only there until the browser shows it.
     if (photos.length) takes(canvas);
     const why = picture.trouble();

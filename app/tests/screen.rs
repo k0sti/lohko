@@ -642,6 +642,55 @@ fn a_grid_has_cells_of_one_size() {
             "cell {i}"
         );
     }
+    // Square ones are as large as fit: by the width, or by the height if there is less of that.
+    for (size, side) in [("[320, 0]", 100.0), ("[320, 130]", 60.0)] {
+        let square = grid.replace(
+            "size = [320, 210]",
+            &format!("size = {size}\nsquare = true"),
+        );
+        let mut menu = Menu::new(|texts| {
+            texts.insert("screen/app.toml".into(), square.clone());
+        });
+        let places = menu.session.screen().places();
+        let [x, y, w, h] = places.iter().find(|(own, _)| own == "cell xxxx").unwrap().1;
+        assert_eq!([w, h], [side, side], "{size}");
+        assert_eq!([x - first[0], y - first[1]], [side + 10.0, side + 10.0]);
+    }
+}
+
+/// What is dragged tells onto what, and a short press still chooses.
+#[test]
+fn a_button_is_dragged_onto_another() {
+    let screen = "[script]\nfile = \"scripts/app.koto\"\n[box]\nat = \"top-left\"\nform = \"grid\"\ncolumns = 3\nsize = [330, 100]\n\
+        [child.a]\nbutton.sends = \"press\"\nbutton.drops = \"move\"\nbox.size = [1, 1]\ntext.text = \"apple\"\n\
+        [child.b]\nbutton.drops = \"move\"\nbox.size = [1, 1]\ntext.text = \"basket\"\n\
+        [child.c]\nbutton.sends = \"press\"\nbox.size = [1, 1]\ntext.text = \"wall\"\n";
+    let script = "export on_move = |me, msg|\n  me.set 'heard', msg.node.get('node.name') + ' onto ' + msg.onto.get('node.name')\n\
+        export on_press = |me, msg|\n  me.set 'heard', 'pressed ' + msg.node.get('node.name')\n";
+    for touch in [false, true] {
+        let mut menu = Menu::new(|texts| {
+            texts.insert("screen/app.toml".into(), screen.into());
+            texts.insert("scripts/app.koto".into(), script.into());
+        });
+        let root = |menu: &Menu| menu.session.app().unwrap().tree().root().unwrap();
+        let heard = |menu: &Menu| menu.of_node(root(menu), "heard");
+        let [apple, basket, wall] = ["apple", "basket", "wall"].map(|words| menu.at(words));
+        let mut drag = |from, to| {
+            menu.session.point(from, Point::Down, touch);
+            menu.steps(1);
+            menu.session.point(to, Point::Move, touch);
+            menu.steps(1);
+            menu.session.point(to, Point::Up, touch);
+            menu.steps(2);
+            heard(&menu)
+        };
+        // Onto what takes nothing, and beside all.
+        assert_eq!(drag(apple, wall), None);
+        assert_eq!(drag(apple, [800.0, 500.0]), None);
+        assert_eq!(drag(wall, basket), None);
+        assert_eq!(drag(apple, basket), Some("a onto b".into()));
+        assert_eq!(drag(apple, apple), Some("pressed a".into()));
+    }
 }
 
 /// A mark is at its place on a map, however large that is, and may stand over the edge.

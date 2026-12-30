@@ -1,7 +1,12 @@
 //! The properties that the engine knows. A component is a group of them: `node.place` is one of
 //! `node`. All other properties belong to the app.
 
-use lohko_terrain::{city, landscape::START, terrain::WORLD_METRES};
+use lohko_terrain::{
+    city,
+    landscape::START,
+    params::{BANDS, BAR_TOP},
+    terrain::WORLD_METRES,
+};
 
 use crate::{land, package::colour_of, paths::points, value::Value};
 
@@ -31,6 +36,10 @@ pub(crate) enum Holds {
     /// Regions of it.
     Clearings,
     Towns,
+    /// How high waves are, from the shortest.
+    Spectrum,
+    /// Settings of a land by name.
+    Settings,
     /// From the first to the second.
     Number(f64, f64),
 }
@@ -127,6 +136,8 @@ static KNOWN: &[Property] = &[
     property("input.mouse", Holds::One(&["free", "held"]), || {
         Some("free".into())
     }),
+    // Where the words of that person stand, from the node. A page shows there what they write.
+    property("input.words", Holds::Three, || Some([0.0, 2.0, 0.0].into())),
     // What that person waits for, in words. A page shows it with a bar.
     plain("input.waits", Holds::Text),
     // The keyboard of that person is two gamepads. Without a person at or above it, each one is.
@@ -180,11 +191,11 @@ static KNOWN: &[Property] = &[
     // The land is one island around the node, made from the seed, with every biome on it. Its coast
     // is about so many metres from the middle.
     land("terrain.island", [2000.0, 12000.0], || None),
-    // Where its middle is, along x and z from the node.
-    land("terrain.island_x", [-20000.0, 20000.0], || {
+    // Where its middle is, along x and z from the node. With `terrain.at` it can change while the app runs.
+    property("terrain.island_x", Holds::Number(-20000.0, 20000.0), || {
         Some(Value::Float(0.0))
     }),
-    land("terrain.island_z", [-20000.0, 20000.0], || {
+    property("terrain.island_z", Holds::Number(-20000.0, 20000.0), || {
         Some(Value::Float(0.0))
     }),
     land("terrain.overhangs", [0.0, 4.0], || Some(Value::Float(0.0))),
@@ -229,6 +240,20 @@ static KNOWN: &[Property] = &[
     land("terrain.grass_size", [0.25, 4.0], || {
         Some(Value::Float(1.0))
     }),
+    land("terrain.pebbles", [0.0, 4.0], || Some(Value::Float(1.0))),
+    land("terrain.pebble_size", [0.25, 4.0], || {
+        Some(Value::Float(1.0))
+    }),
+    land("terrain.variety", [0.0, 2.0], || Some(Value::Float(1.0))),
+    // How high the waves of the ground are, from the shortest to the longest, each about twice as
+    // long as the one before. Those that aren't told are as usual, 1.
+    Property {
+        who: Who::Files,
+        ..property("terrain.spectrum", Holds::Spectrum, || None)
+    },
+    // Any of these by their names without `terrain.`, before what they are themselves. It can
+    // change while the app runs: then there is another land.
+    plain("terrain.settings", Holds::Settings),
     plain("body.kind", Holds::One(&["fixed", "moving", "driven"])),
     plain("body.mass", Holds::Number(1e-6, FAR)),
     plain("body.friction", Holds::Number(0.0, 10.0)),
@@ -406,6 +431,8 @@ static KNOWN: &[Property] = &[
     // Metres a second. It takes the clouds along, and rain falls with it.
     property("sky.wind", Holds::Three, || Some([5.0, 0.0, 2.0].into())),
     property("sky.rain", Holds::Number(0.0, 1.0), || Some(0.into())),
+    // Soft, and without a sound.
+    property("sky.snow", Holds::Number(0.0, 1.0), || Some(0.into())),
     property("sky.thunder", Holds::Number(0.0, 1.0), || Some(0.into())),
     // Northern lights, which one sees from dusk on.
     property("sky.aurora", Holds::Number(0.0, 1.0), || Some(0.into())),
@@ -433,6 +460,8 @@ static KNOWN: &[Property] = &[
     property("box.gap", Holds::Number(0.0, 1000.0), || Some(8.into())),
     // Of a grid: all of them are as wide.
     property("box.columns", Holds::Number(1.0, 100.0), || Some(3.into())),
+    // Of a grid: its cells are as high as they are wide.
+    property("box.square", Holds::Flag, || Some(false.into())),
     plain("box.pad", Holds::Number(0.0, 1000.0)),
     plain("box.at", Holds::One(&PLACES)),
     // In a stack: where its middle is, as shares of the width and height, for a mark on a map.
@@ -471,6 +500,8 @@ static KNOWN: &[Property] = &[
     plain("bar.colour", Holds::Text),
     property("button.ready", Holds::Flag, || Some(true.into())),
     plain("button.sends", Holds::Text),
+    // The message for when it is dragged onto another button with the same one.
+    plain("button.drops", Holds::Text),
     // The words for one that shows only a sign, for those who hear the screen.
     plain("button.says", Holds::Text),
     property("field.text", Holds::Text, || Some("".into())),
@@ -663,6 +694,14 @@ impl Property {
                     city::LARGEST,
                     city::VILLAGES[0]
                 ),
+            ),
+            Holds::Spectrum => (
+                land::spectrum(value).is_some(),
+                format!("a list of at most {BANDS} numbers, each from 0 to {BAR_TOP}"),
+            ),
+            Holds::Settings => (
+                land::settings(value).is_some(),
+                "a map of settings of the land by their names without `terrain.`, such as `{hills: 1.5}`, each as its property holds it, without `seed` and `overhangs`".into(),
             ),
             Holds::Size => (
                 sizes(value).is_some(),

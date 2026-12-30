@@ -54,12 +54,13 @@ bind."text.text" = "robot.note"
 | `sky.fog` | Metres after which fog hides about two thirds. 0 is none. |
 | `sky.form` | plain: one colour. air: the colours of the sky, the haze and the light follow the height of the sun, with stars at night, and `sky.colour` doesn't count. plain if left out. |
 | `sky.clouds, sky.wind` | In a sky with air: how much of it clouds fill, 0 to 1, 480 metres above the node, and three numbers for the wind that takes them along, in metres a second |
-| `sky.rain, sky.thunder` | In a sky with air: 0 to 1. Both bring clouds. Rain stops under roofs. |
+| `sky.rain, sky.snow, sky.thunder` | In a sky with air: 0 to 1. All bring clouds. Rain and snow stop under roofs, and of those two one sees what there is more of. |
 | `sky.aurora` | 0 to 1: northern lights, which one sees from dusk on |
 | `sky.nature` | Wind, wildlife and water in an air sky. Defaults to 1 over terrain and 0 elsewhere. |
 | `sky.volume` | How loud nature, rain and thunder are, 1 if left out |
 | `box.form, box.gap, box.pad` | column, row, stack or grid, and the room between and around |
 | `box.columns` | Of a grid: how many are beside each other, all of the same width. 3 if left out. A share as `box.size` counts from a cell. |
+| `box.square` | Of a grid: true if its cells are as high as they are wide, and as large as fit |
 | `box.at` | Where in the room it has: `top-left`, `middle` and so on |
 | `box.middle` | In a stack: where its middle is, as two shares of the width and height, 0 to 1, such as for a mark on a map. It counts instead of `box.at`. If the stack has a picture, that is as large as fits, and the shares are of the picture. It can follow another property with two numbers, by `bind`. |
 | `box.size` | Width and height: 0 as needed, up to 1 a share, more is points |
@@ -73,6 +74,7 @@ bind."text.text" = "robot.note"
 | `view.model, view.material, view.accent` | A live model |
 | `bar.part` | 0 to 1 |
 | `button.sends, button.ready` | The message that choosing it sends: `add` calls `on_add`. And can it be chosen now? |
+| `button.drops` | Dragged with the mouse or a finger onto another button with the same one, it sends this message, with `onto`: `move` calls `on_move`. What is in it follows the pointer meanwhile. Give people without a pointer another way, such as choosing one and then the other. |
 | `field.text, field.hint, field.lines` | Text that a person writes. Selecting, copying, pasting and undoing come from the engine. |
 | `list.of, list.kind` | A property with a list, and the kind of node made for each of its items. What an item has becomes properties, and `list.item` is its number. |
 | `scroll.at` | How far it is scrolled |

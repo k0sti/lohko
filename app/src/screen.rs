@@ -292,6 +292,7 @@ impl Screen {
         }
         let edits = self.people.values();
         let edits = edits.filter_map(|f| Some((f.id, &f.writing.as_ref()?.edit)));
+        let dragged = self.dragged();
         let layout = Layout {
             world: &tree,
             style: &package.style,
@@ -308,6 +309,7 @@ impl Screen {
                     .collect(),
                 under: self.under,
                 pressed: self.pressed,
+                dragged,
                 parts: app.parts(),
                 here: app.here.as_ref(),
             },
@@ -316,6 +318,7 @@ impl Screen {
             top: None,
             within: None,
             docks: &self.docks,
+            lifted: None,
         };
         self.flat = layout.all(self.room);
         let scrolls = self.flat.spots.iter().filter(|s| s.is_scroll());
@@ -1044,6 +1047,19 @@ impl Screen {
         })
     }
 
+    /// The message of a button for when it is dragged onto another.
+    fn drops(&self, id: Id) -> Option<&str> {
+        let spot = self.spot(id).filter(|s| s.ready);
+        spot.and_then(|s| s.drops.as_deref())
+    }
+
+    /// The button that is dragged now, and how far.
+    fn dragged(&self) -> Option<(Id, Vec2)> {
+        let drag = self.drag.as_ref().filter(|d| d.slipped)?;
+        let id = self.pressed.filter(|id| self.drops(*id).is_some())?;
+        Some((id, drag.last - drag.from))
+    }
+
     /// A mouse or a finger, in points. True if it was at something of the 2D tree.
     pub fn point(&mut self, person: i64, at: [f32; 2], how: Point, touch: bool) -> bool {
         let at = Pos2::from(at);
@@ -1089,9 +1105,13 @@ impl Screen {
                 self.under = under;
                 if let Some(mut drag) = self.drag.take() {
                     drag.slipped |= at.distance(drag.from) > SLIP;
+                    let drops = self.pressed.is_some_and(|id| self.drops(id).is_some());
+                    self.stale |= drops && drag.slipped;
                     if let Some(id) = drag.field {
                         self.caret(person, id, at, true);
-                    } else if let (true, true, Some(id)) = (touch, drag.slipped, drag.within) {
+                    } else if let (true, true, false, Some(id)) =
+                        (touch, drag.slipped, drops, drag.within)
+                    {
                         self.pressed = None;
                         self.scroll(person, id, drag.last.y - at.y);
                     }
@@ -1120,6 +1140,15 @@ impl Screen {
                     }
                     Some((id, true)) if touch && !slipped && drag.is_some() => {
                         self.start(person, id, at, touch);
+                    }
+                    // It was dragged onto another, or let go beside all of them.
+                    Some((onto, false))
+                        if drag.is_some_and(|d| d.slipped)
+                            && let Some(id) = pressed
+                            && self.drops(id).is_some()
+                            && self.drops(id) == self.drops(onto) =>
+                    {
+                        self.out.push((person, id, Act::Dropped(onto)));
                     }
                     _ => {}
                 }

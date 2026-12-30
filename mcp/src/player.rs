@@ -13,7 +13,7 @@ use serde_json::{Value as Json, json};
 use crate::{
     drawer::Drawer,
     path::{Ground, Shut, Stop, Three, cell},
-    sight::plain,
+    sight::{plain, short},
 };
 
 const STEP: Duration = Duration::from_micros(16_667);
@@ -48,11 +48,15 @@ pub struct Join {
     pub chat: Option<String>,
     /// The host for which it has a key to the chat, and the key.
     pub key: Option<(String, String)>,
+    /// The host where it has signed in with an account of its own, and the session there.
+    pub session: Option<(String, String)>,
 }
 
 #[derive(Clone)]
 pub enum Goal {
     Place(Three),
+    /// From west to east and from north to south, on whatever height the ground is there.
+    Spot([f64; 2]),
     /// A person, by number.
     Person(i64),
 }
@@ -128,7 +132,8 @@ fn around(degrees: f64) -> f64 {
 
 pub fn text_of(tree: &Tree, id: Id, name: &str) -> Option<String> {
     let text = tree.get(id, name).and_then(Value::text)?;
-    let text = plain(text.trim());
+    // The keys that help stand at the end of long lines.
+    let text = short(text.trim(), 200);
     (!text.is_empty()).then_some(text)
 }
 
@@ -156,6 +161,13 @@ fn chat_of(address: &str) -> Option<String> {
     Some(format!("wss://{room}/chat"))
 }
 
+/// The session for an address. No other server gets to know it, and nobody on the way.
+fn session_for<'a>(address: &str, session: Option<&'a (String, String)>) -> Option<&'a str> {
+    let (host, session) = session?;
+    let own = address.starts_with(&format!("wss://{host}/"));
+    own.then_some(session.as_str())
+}
+
 /// What is said first in a chat. No other server gets to know the key, and nobody on the way.
 fn hello(name: &str, code: &str, chat: &str, key: Option<&(String, String)>) -> Json {
     let mut first = json!({"hello": name, "code": code});
@@ -178,10 +190,17 @@ impl Body {
         let name: String = own.take(NAME - mark.len()).collect::<String>() + mark;
         let mut guest = Guest::new(&code, &name, &secret());
         guest.introduce(&name, &join.card);
-        let line = Line::to(&address)?;
+        let session = |at: &str| session_for(at, join.session.as_ref());
+        if join.session.is_some() && session(&address).is_none() {
+            return Err("the session is for another server than the link".into());
+        }
+        // A world may only let in those with an account, or an AI with a key.
+        let pass = session(&address).or_else(|| session_for(&address, join.key.as_ref()));
+        let line = Line::signed(&address, pass)?;
         let chat = join.chat.clone().or_else(|| chat_of(&address));
         let first = |at: &str| hello(&name, &code, at, join.key.as_ref()).to_string();
-        let chat = chat.map(|at| Talk::to(&at, first(&at))).transpose()?;
+        let chat = chat.map(|at| Talk::signed(&at, first(&at), session(&at)));
+        let chat = chat.transpose()?;
         Ok(Self {
             session: Session::guest(guest),
             line,
@@ -338,7 +357,7 @@ impl Body {
             if all.iter().any(|o| o.number == number) {
                 continue;
             }
-            let name = text_of(&tree, id, "called");
+            let name = text_of(&tree, id, "called").map(|name| plain(&name));
             all.push(Someone {
                 number,
                 name: name.unwrap_or_else(|| format!("Player {number}")),
@@ -527,6 +546,7 @@ impl Body {
         let (_, at) = self.own()?;
         let goal = match &trip.goal {
             Goal::Place(place) => *place,
+            Goal::Spot([x, z]) => [*x, at[1], *z],
             Goal::Person(number) => match self.others().into_iter().find(|o| o.number == *number) {
                 Some(other) => other.at,
                 None => {
@@ -575,10 +595,21 @@ impl Body {
                 trip.stuck += 1;
             }
             if way.stops.is_empty() || trip.stuck > MOST_STUCK {
-                let why = format!(
-                    "No way was found there on foot. {left:.1} m are left. Something may be in the way \
-                     that you have to go around, or a menu may be open."
-                );
+                let up = goal[1] - at[1];
+                let why = if left <= trip.near {
+                    // It is under the place or over it, and "0.1 m are left" would say nothing.
+                    let side = if up > 0.0 { "below" } else { "above" };
+                    format!(
+                        "You are at that spot, but {:.1} m {side} the height you asked for, and no way was \
+                         found to it on foot. Give `to` as [x, z] if the height doesn't matter.",
+                        up.abs()
+                    )
+                } else {
+                    format!(
+                        "No way was found there on foot. {left:.1} m are left. Something may be in the way \
+                         that you have to go around, or a menu may be open."
+                    )
+                };
                 if trip.follows {
                     self.happens(format!("You don't follow any more. {why}"));
                 }
@@ -679,9 +710,18 @@ impl Body {
 
     /// Presses an action of the game and lets it go.
     pub fn press(&mut self, action: &str, time: Duration) {
-        self.session.press(action, true);
+        self.press_all(&[action], time);
+    }
+
+    /// The same for several at once, as one key can be of several actions.
+    pub fn press_all(&mut self, actions: &[&str], time: Duration) {
+        for action in actions {
+            self.session.press(action, true);
+        }
         self.pass_for(time);
-        self.session.press(action, false);
+        for action in actions {
+            self.session.press(action, false);
+        }
         self.pass_for(Duration::from_millis(80));
     }
 
@@ -904,6 +944,11 @@ mod tests {
     #[test]
     fn only_its_own_server_gets_the_key() {
         let key = ("play.example.org".to_owned(), "secret".to_owned());
+        let at = |address| session_for(address, Some(&key));
+        assert_eq!(at("wss://play.example.org/rooms/a/socket"), Some("secret"));
+        assert_eq!(at("ws://play.example.org/rooms/a/socket"), None);
+        assert_eq!(at("wss://play.example.org.evil.net/rooms/a/socket"), None);
+        assert_eq!(at("wss://play.example.org:81/rooms/a/socket"), None);
         let told = |chat| {
             hello("Kodama", "code", chat, Some(&key))
                 .get("key")

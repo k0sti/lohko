@@ -40,7 +40,7 @@ impl Species {
     /// Is it part of the ground? The others are thinner than cells, and only stand on it.
     pub fn is_ground(self) -> bool {
         use Species::*;
-        !matches!(self, Fern | Reed | Tuft | Flower)
+        !matches!(self, Fern | Reed | Tuft | Flower | Pebble)
     }
 }
 
@@ -518,7 +518,7 @@ impl Forest {
     pub fn tallest(terrain: &Terrain) -> f64 {
         let size = terrain.params()[Param::TreeSize].max(terrain.params()[Param::BushSize]);
         let highest = HABITS.iter().fold(0.0f32, |h, habit| h.max(habit.height));
-        highest as f64 * 1.3 * 1.15 * size
+        f64::from(highest * super::highest(terrain.params())) * size
     }
 
     fn body(&mut self, species: Species, variant: usize) -> Rc<Body> {

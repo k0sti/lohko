@@ -41,6 +41,8 @@ pub(crate) struct Spot {
     /// Only this person can use it.
     pub only: Option<i64>,
     pub ready: bool,
+    /// It can be dragged onto others that have the same message for it.
+    pub drops: Option<String>,
     pub words: String,
     /// What it scrolls in, and the node at the top of its 2D tree.
     pub within: Option<Id>,
@@ -97,6 +99,8 @@ pub(crate) struct Seen<'a> {
     pub rings: Vec<Id>,
     pub under: Option<Id>,
     pub pressed: Option<Id>,
+    /// What is dragged, and how far.
+    pub dragged: Option<(Id, Vec2)>,
     /// What each person has of the screen, if several share it: left, top, width and height.
     pub parts: std::collections::BTreeMap<i64, [f64; 4]>,
     /// Who is at this machine.
@@ -118,6 +122,18 @@ pub(crate) struct Layout<'a, 'f> {
     pub within: Option<Id>,
     /// Where the page has a place for a panel. Without one it isn't seen.
     pub docks: &'a BTreeMap<Id, Option<Rect>>,
+    /// What is dragged is drawn last, over all else.
+    pub lifted: Option<Lifted>,
+}
+
+/// What a button has in it while it is dragged, with the room it had.
+pub(crate) struct Lifted {
+    id: Id,
+    own: Own,
+    room: Rect,
+    only: Option<i64>,
+    back: [u8; 3],
+    deep: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -144,6 +160,8 @@ struct Own {
     gap: f32,
     pad: Vec2,
     size: Option<[f32; 2]>,
+    /// The cells of a grid are.
+    square: bool,
     down: Vec<Id>,
 }
 
@@ -222,6 +240,17 @@ impl<'f> Layout<'_, 'f> {
             });
             self.top(id, part);
         }
+        if let Some(Lifted {
+            id,
+            own,
+            room: inner,
+            only,
+            back,
+            deep,
+        }) = self.lifted.take()
+        {
+            self.inside(id, &own, inner, (room, only, back), deep);
+        }
         self.out
     }
 
@@ -295,6 +324,7 @@ impl<'f> Layout<'_, 'f> {
             gap: self.number(id, "box.gap"),
             pad,
             size: size.map(|s| s.map(|n| n as f32)),
+            square: tree.get(id, "box.square") == Some(&Value::Flag(true)),
             down: down
                 .filter(|d| self.shown(*d) && is_flat(tree, *d) && !head(*d))
                 .collect(),
@@ -431,6 +461,11 @@ impl<'f> Layout<'_, 'f> {
             // Each has the room of a cell.
             let cells = cells(own.down.len(), columns);
             inner = ((inner - gaps_of(cells, own.gap)) / cells).max(Vec2::ZERO);
+            if own.square {
+                // As high as is needed, or as fits.
+                let high = own.size.is_some_and(|[_, high]| high > 0.0);
+                inner = Vec2::splat(if high { inner.min_elem() } else { inner.x });
+            }
         }
         let mut left = inner.x;
         let mut leaves = Vec::new();
@@ -601,6 +636,7 @@ impl<'f> Layout<'_, 'f> {
                     what,
                     only,
                     ready,
+                    drops: self.text(id, "button.drops").map(str::to_owned),
                     words,
                     within: self.within,
                     top: self.top.unwrap_or(id),
@@ -610,7 +646,20 @@ impl<'f> Layout<'_, 'f> {
             if scroll {
                 self.within = Some(id);
             }
-            self.inside(id, &own, inner, (inside, only, back), deep);
+            match self.seen.dragged {
+                Some((dragged, by)) if dragged == id => {
+                    let room = inner.translate(by);
+                    self.lifted = Some(Lifted {
+                        id,
+                        own,
+                        room,
+                        only,
+                        back,
+                        deep,
+                    });
+                }
+                _ => self.inside(id, &own, inner, (inside, only, back), deep),
+            }
             self.within = outer;
         }
         if self.seen.rings.contains(&id) {
@@ -771,7 +820,10 @@ impl<'f> Layout<'_, 'f> {
             Form::Grid(columns) => {
                 let count = cells(own.down.len(), columns);
                 let mut cell = (inner.size() - gaps_of(count, own.gap)) / count;
-                if own.size.is_none_or(|[_, high]| high == 0.0) {
+                let free = own.size.is_none_or(|[_, high]| high == 0.0);
+                if own.square {
+                    cell = Vec2::splat(if free { cell.x } else { cell.min_elem() });
+                } else if free {
                     cell.y = sizes.iter().fold(0.0, |most, s| s.y.max(most));
                 }
                 Some((columns, cell))
@@ -928,6 +980,7 @@ impl<'f> Layout<'_, 'f> {
             },
             only,
             ready: true,
+            drops: None,
             within: self.within,
             top: self.top.unwrap_or(id),
         });

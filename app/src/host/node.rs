@@ -438,6 +438,27 @@ impl Node {
         Ok(many.map_or(KValue::Null, Into::into))
     }
 
+    /// What the climate of the land is at a place: `degrees` there at noon, less the higher it is,
+    /// `moisture`, 0 to 1, and the `biome` by its key, such as `forest`. Null without land.
+    #[koto_method]
+    fn climate(&self, args: &[KValue]) -> Koto<KValue> {
+        let at = place_of(args.first())?;
+        let world = self.world.borrow();
+        charge(world.asks_in(self.id, at, at))?;
+        let found = world.land(self.id, |lay, _| lay.climate(at));
+        let Some((degrees, moisture, biome)) = found else {
+            return Ok(KValue::Null);
+        };
+        let fields = [
+            ("degrees", Value::Float(degrees)),
+            ("moisture", Value::Float(moisture)),
+            ("biome", Value::Text(biome.into())),
+        ];
+        let all = Value::Map(fields.map(|(k, v)| (k.to_owned(), v)).into());
+        drop(world);
+        Ok(to_koto(&self.world, &all))
+    }
+
     /// Where things can stand in the towns of the land, within so many metres of a place, the nearest
     /// first: `me.spots at, 40`. Each is a map with `id`, `kind`, `by`, `at`, `turn`, `size`, `storey` and `room`,
     /// which all spots of one room share and which is empty outside.
@@ -550,9 +571,13 @@ impl Node {
         Ok(all.into())
     }
 
-    /// Makes land in a shape as it was before anything was dug or built there.
+    /// Makes land in a shape as it was before anything was dug or built there, or all of it without one.
     #[koto_method]
     fn restore(&self, args: &[KValue]) -> Koto<KValue> {
+        if args.is_empty() {
+            self.world.borrow_mut().restore_all(self.id)?;
+            return Ok(KValue::Null);
+        }
         let (shape, _) = shape_and(args, None)?;
         let mut world = self.world.borrow_mut();
         let level = world.land_level(self.id).unwrap_or(0);

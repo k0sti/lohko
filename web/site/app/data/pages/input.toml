@@ -37,6 +37,7 @@ A node hears a person when its `input.person` is that person. Keys have the name
 | Property | What it is |
 |---|---|
 | `input.person` | Whose actions this node gets |
+| `input.words` | Where the words of that person stand, in metres from the node: `[0, 2, 0]` if not said. On a page, what they write in the chat is in a bubble there |
 | `input.waits` | What the person waits for, in words, as a place that is still made. A page shows it with a bar. |
 | `input.mouse` | `held`: the mouse of that person has no pointer, and its movement is for scripts. `free` gives it back, as for a menu. While a person uses the 2D tree, it is free too. |
 | `input.ahead` | `true`: on this person's own machine the node's script runs before the host has answered, so that they move at once |

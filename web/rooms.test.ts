@@ -838,7 +838,7 @@ test("one world is always open, to everybody, and knows who is signed in", async
   const base = rooms.server.url.origin, get = (path: string) => fetch(base + path, { headers: { origin } });
   await Bun.sleep(60);
   const { invite, ...world } = await (await get("/world")).json();
-  expect(world).toEqual({ game: "plaza", name: "Plaza", places: 3, left: 3, here: 0 });
+  expect(world).toEqual({ game: "plaza", name: "Plaza", places: 3, left: 3, here: 0, requiresLogin: false });
   expect(opened.map(({ save, places }) => [save, places])).toEqual([["/save", 3]]);
   const id = /#([\w-]+)\./.exec(invite)![1], way = base.replace("http", "ws") + `/rooms/${id}`;
   // It takes nothing from the rooms, and nobody can close it.
@@ -871,6 +871,38 @@ test("one world is always open, to everybody, and knows who is signed in", async
   for (let i = 0; i < 100 && opened.length < 2; i++) await Bun.sleep(50);
   await Bun.sleep(20);
   expect((await (await get("/world")).json()).invite).toBe(invite);
+});
+
+test("a world that requires a login is only for those who are signed in, and an AI with a key", async () => {
+  const asked: string[] = [];
+  const echo = Bun.serve({ hostname: "127.0.0.1", port: 0,
+    fetch(req, server) { asked.push(new URL(req.url).pathname); if (!server.upgrade(req)) return new Response("No"); },
+    websocket: { message(socket, message) { socket.send(message); } } });
+  cleanup.push(() => echo.stop(true));
+  const rooms = serveRooms({ origin, port: 0, owners: "any", talkers: [new Bun.CryptoHasher("sha256").update("a-key").digest("hex")], games, binary: "", world: { game: "members", places: 3 },
+    // A key of an AI is no login.
+    auth: { ...auth, sessionId: (req: Request) => req.headers.get("cookie") ?? undefined, account: async (req: Request) => req.headers.get("cookie") },
+    launch() {
+      const gone = Promise.withResolvers<void>();
+      return { ready: Promise.resolve({ address: `ws://127.0.0.1:${echo.port}`, invitation }), players: () => [], exited: gone.promise, stop: () => gone.resolve() };
+    } });
+  cleanup.push(rooms.stop);
+  await Bun.sleep(60);
+  const base = rooms.server.url.origin, world = await (await fetch(base + "/world", { headers: { origin } })).json();
+  expect(world.requiresLogin).toBe(true);
+  const id = /#([\w-]+)\./.exec(world.invite)![1];
+  const come = (headers: Record<string, string>) => new Promise<string>((done) => {
+    const socket = new WebSocket(base.replace("http", "ws") + `/rooms/${id}/socket`, { headers } as any);
+    socket.onopen = () => socket.send(Uint8Array.of(1));
+    socket.onmessage = () => done("in");
+    socket.onclose = () => done("refused");
+  });
+  expect(await come({ origin })).toBe("refused");
+  expect(await come({ authorization: "Bearer another-key" })).toBe("refused");
+  expect(asked).toEqual([]);
+  expect(await come({ origin, cookie: "ann" })).toBe("in");
+  expect(await come({ authorization: "Bearer a-key" })).toBe("in");
+  expect(asked).toEqual(["/", "/visitor"]);
 });
 
 test("from its own pages elsewhere one can only visit the world, and never as who is signed in", async () => {

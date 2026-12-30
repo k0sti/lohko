@@ -38,6 +38,10 @@ Kinds of blocks, their sizes and states, and the rules between them have a page 
 | `terrain.towns` | Cities at places of your own, besides those of the seed: `[[x, z, radius, height of the streets over the sea, seed]]`, in whole metres from the node. The radius is 200 to 950. The land goes over to it within a third of that. Houses have rooms and stairs if `cells.size` is 0.25 or less. |
 | `terrain.clearings` | Regions where no tree or building stands and into which no crown reaches, in metres from the node: `[[x, z, radius], [x, z, half its width, half its depth]]` |
 | `terrain.hills, terrain.mountains, terrain.rivers, terrain.trees, terrain.bushes …` | The sliders of the demo, by the same names. They can't change while the app runs. |
+| `terrain.spectrum` | How high the waves of the ground are, each number from 0 to 2 with 1 as usual, from the shortest wave to the longest: the first is for waves of 1 to 2 m, times `terrain.size`, and each other for those twice as long. `[2, 2, 1.5]` makes the ground rough. |
+| `terrain.pebbles, terrain.pebble_size` | Small loose stones, most on shores and slopes. They are only to be seen. |
+| `terrain.variety` | How much trees, bushes, grass and stones differ in size, height and colour, 0 to 2. Most are near the middle, and a few far from it. |
+| `terrain.settings` | A map of such settings by their names without `terrain.`: `{hills: 1.5, spectrum: [2, 2]}`. It goes before the properties themselves, and can change while the app runs. What was built stays where it was. |
 
 ## What scripts can call
 
@@ -45,11 +49,12 @@ Kinds of blocks, their sizes and states, and the rules between them have a page 
 |---|---|
 | `me.fill shape, block, state` | Put blocks, or cells of a material, where their middle is in the shape: `{box: (4, 1, 4), at}` or `{ball: 2, at}` |
 | `me.dig shape` | Take them away, and get how many of each |
-| `me.restore shape` | Land there is again as its seed makes it: what was dug or built is gone |
+| `me.restore shape` | Land there is again as its seed makes it: what was dug or built is gone. Without a shape it is all of the land |
 | `me.blocks shape` | How many cubic metres of each block are there: `{stone: 0.5, soil: 0.5}` |
 | `me.paint shape, block, state` | Change only what is there |
 | `me.paste model, at, {turn, material, accent}` | A model as cells of its materials, with its 0 at that place, turned by 0, 90, 180 or 270 degrees. Gives how many cells. A cell is filled if at least half of it is. |
 | `me.cell at` | The material there, of a block or of the land, `water`, or null |
+| `me.climate at` | What the climate of the land is there: `degrees` at that height at noon, below 0 where the land is white, `moisture`, 0 to 1, and the `biome`, such as `forest` or `red-rock`. Null without land. |
 | `me.put at, block, state` | Put a block in the cell that holds a place, `empty` for none |
 | `me.block at` | The block there: its id as `is`, and its states |
 | `blocks.of tag` | The ids of all blocks with a tag |

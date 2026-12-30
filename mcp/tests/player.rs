@@ -69,6 +69,7 @@ impl Hall {
             chat,
             // Of another server, so this one must not get it.
             key: Some(("play.example.org".into(), "secret".into())),
+            session: None,
         })
         .unwrap();
         body.ready(Duration::from_secs(20)).unwrap();
@@ -132,7 +133,7 @@ fn it_walks_through_a_door_around_a_case_and_up_a_stage() {
     // The case is behind the wall, and isn't seen from here.
     assert!(!text.contains("case"), "{text}");
     assert!(
-        text.contains("- jump: Jump") && !text.contains("look-right"),
+        text.contains("- jump (key Space): Jump") && !text.contains("look-right"),
         "{text}"
     );
 
@@ -151,6 +152,26 @@ fn it_walks_through_a_door_around_a_case_and_up_a_stage() {
     let after = body.eyes().unwrap().1;
     let turned = (after[0] - before[0]).abs() + (after[1] - before[1]).abs();
     assert!(turned < 0.01, "it turned by {turned}");
+
+    // Over its head: it stands at the spot, and hears what is wrong.
+    let (text, well) = call(&mut body, "go", json!({"to": [at[0], 5, at[2]]}));
+    assert!(
+        !well && text.contains("4.0 m below the height you asked for"),
+        "{text}"
+    );
+
+    // Without a height the ground there will do, also from up on the stage.
+    done(&mut body, "go", json!({"to": [4.5, -4]}));
+    near(&body, [4.5, -4.0], 0.9);
+    done(&mut body, "go", json!({"to": [-3, -7.5]}));
+
+    // Who does something on the way hears that they still go, as they would in a vehicle that they get into.
+    done(&mut body, "go", json!({"to": [4.5, -4], "seconds": 0}));
+    let text = done(&mut body, "act", json!({"action": "dig"}));
+    assert!(text.contains("still on your way"), "{text}");
+    done(&mut body, "go", json!({"stop": true}));
+    let text = done(&mut body, "act", json!({"action": "dig"}));
+    assert!(!text.contains("still on your way"), "{text}");
 
     // Out of the hall there is nothing to stand on.
     let (text, well) = call(&mut body, "go", json!({"to": [40, 0, 0]}));
@@ -197,6 +218,13 @@ fn it_aims_digs_and_uses_a_menu() {
     );
     assert!(body.buttons().is_empty());
 
+    // Screens name keys, as in "M: choose". That is no button, and works too.
+    let text = done(&mut body, "act", json!({"button": "M: choose"}));
+    assert!(text.contains("You pressed the key M: `menu`"), "{text}");
+    wait_for_buttons(&mut body, true);
+    done(&mut body, "act", json!({"button": "blue"}));
+    wait_for_buttons(&mut body, false);
+
     for (with, why) in [
         (json!({"action": "fly"}), "no such action"),
         (json!({"action": "ahead"}), "use `go`"),
@@ -228,6 +256,7 @@ fn it_follows_someone_and_hears_who_comes_and_goes() {
             card: String::new(),
             chat: None,
             key: None,
+            session: None,
         })
         .unwrap();
         aino.ready(Duration::from_secs(20)).unwrap();
@@ -271,6 +300,7 @@ fn it_says_why_it_is_not_there() {
         card: String::new(),
         chat: None,
         key: None,
+        session: None,
     };
     let mut body = Body::join(&join(wrong)).unwrap();
     let (text, well) = call(&mut body, "around", json!({}));

@@ -43,6 +43,11 @@ pub struct Rain {
     /// Metres a second, with how it falls.
     pub speed: Vec3,
     pub seconds: f64,
+    /// How far it has come, in metres: with a wind that changes that isn't its speed times the
+    /// seconds.
+    pub fallen: DVec3,
+    /// Flakes instead of drops.
+    pub snow: bool,
 }
 
 /// The colours of the sky at one height of the sun.
@@ -323,7 +328,9 @@ uniform vec4 box; // its sides, and how long drops are, in seconds
 uniform mat4 roof;
 uniform int roofs; // the picture with what is above, or -1
 uniform sampler2DArrayShadow shadows;
+uniform float flakes; // 0 for drops, or the seconds by which flakes sway
 out float v_light;
+out vec2 v_at;
 vec3 dice(float n) {
     vec3 p = fract(vec3(n) * vec3(0.1031, 0.1130, 0.0973));
     p += dot(p, p.yzx + 33.33);
@@ -339,7 +346,18 @@ void main() {
     v_light = 0.006 / wide * smoothstep(0.5, 0.36, length(at.xz) / box.x) * smoothstep(0.8, 2.5, far);
     v_light = max(v_light * 1.6, 0.0);
     int corner = gl_VertexID;
+    vec2 of = vec2(corner & 1, corner >> 1) * 2.0 - 1.0;
+    v_at = vec2(0.0);
     vec3 world = at + viewer + along * float(corner >> 1) + side * wide * (float(corner & 1) - 0.5);
+    if (flakes > 0.0) {
+        float real = 0.012 + 0.016 * luck.y * luck.y;
+        wide = max(real, 1.2 * pixel * far);
+        v_light = min(1.0, 2.0 * real / wide) * smoothstep(0.5, 0.36, length(at.xz) / box.x) * smoothstep(0.4, 1.2, far);
+        v_at = of;
+        vec3 sway = 0.12 * vec3(sin(flakes * (0.8 + luck.x) + 40.0 * luck.z), 0.0, cos(flakes * (0.7 + luck.z) + 40.0 * luck.x));
+        vec3 over = normalize(cross(side, at));
+        world = at + sway + viewer + wide * (side * of.x + over * of.y);
+    }
     gl_Position = view_projection * vec4(world, 1.0);
     if (log_depth > 0.0) gl_Position.z = (log2(1.0 + max(gl_Position.w, 0.0)) * log_depth - 1.0) * gl_Position.w;
     if (roofs >= 0) {
@@ -349,9 +367,14 @@ void main() {
 }";
 const RAIN: &str = "
 in float v_light;
+in vec2 v_at;
 uniform vec3 light;
+uniform float flakes;
 out vec4 fragment;
-void main() { fragment = vec4(light, min(v_light, 0.55)); }";
+void main() {
+    float round = 1.0 - smoothstep(0.35, 1.0, length(v_at));
+    fragment = vec4(light, flakes > 0.0 ? 0.9 * v_light * round : min(v_light, 0.55));
+}";
 
 /// Sides of the box with drops, and how many there are in a downpour. The second is for those far
 /// away.
@@ -462,6 +485,10 @@ impl Backdrop {
                 rain.speed.y,
                 rain.speed.z,
             );
+            // Within a time in which nobody sees them begin anew.
+            let sways = 1.0 + rain.seconds.rem_euclid(3600.0) as f32;
+            let flakes = if rain.snow { sways } else { 0.0 };
+            gl.uniform_1_f32(uniform("flakes").as_ref(), flakes);
             gl.uniform_1_i32(uniform("shadows").as_ref(), 1);
             gl.uniform_1_i32(uniform("roofs").as_ref(), roof.map_or(-1, |r| r.1));
             if let Some((ring, _)) = roof {
@@ -484,7 +511,7 @@ impl Backdrop {
                 // In f64, as both can be large.
                 let sides = Vec3::from(sides).as_dvec3();
                 let eye = (sight.base + sight.viewer.as_dvec3()).rem_euclid(sides);
-                let fallen = (rain.speed.as_dvec3() * rain.seconds).rem_euclid(sides);
+                let fallen = rain.fallen.rem_euclid(sides);
                 let around = (eye - fallen).rem_euclid(sides).as_vec3();
                 gl.uniform_3_f32(uniform("around").as_ref(), around.x, around.y, around.z);
                 let count = (most * rain.amount.clamp(0.0, 1.0)) as i32;

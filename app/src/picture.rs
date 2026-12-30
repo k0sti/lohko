@@ -174,6 +174,26 @@ impl App {
         }
     }
 
+    /// Where the words of someone stand in the world now, if they have a node that is shown.
+    pub fn words_at(&self, person: i64, between: f64) -> Option<[f64; 3]> {
+        let world = self.world();
+        let tree = &world.tree;
+        let own = |id: &&Id| tree.get(**id, "input.person") == Some(&Value::Int(person));
+        tree.with("input.person").iter().filter(own).find_map(|id| {
+            let words = tree.get(*id, "input.words").and_then(Value::three);
+            let mut at = DVec3::from(words.unwrap_or([0.0, 2.0, 0.0]));
+            let mut next = Some(*id);
+            while let Some(id) = next {
+                if tree.get(id, "node.shown") == Some(&Value::Flag(false)) {
+                    return None;
+                }
+                at = matrix(&self.drawn(&world, id, between)).transform_point3(at);
+                next = tree.up(id);
+            }
+            Some(at.to_array())
+        })
+    }
+
     /// All that is seen, `between` this step and the next: 0 to 1, or as `Guest::between` says. The small movements of models
     /// follow `seconds`, which nothing in the app knows.
     pub fn things(&self, between: f64, seconds: f32) -> Vec<Thing> {
@@ -320,6 +340,8 @@ pub struct Picture {
     plants: Option<Plants>,
     /// How far the wind had moved the clouds, and when.
     wind: Option<(f64, DVec3)>,
+    /// The same of the rain.
+    falls: Option<(f64, DVec3)>,
     /// What doesn't work here and was told.
     told: BTreeSet<String>,
     /// Each picture waits for all of the land. Otherwise it comes in while one looks.
@@ -488,6 +510,7 @@ impl Picture {
             land: None,
             plants: None,
             wind: None,
+            falls: None,
             told: BTreeSet::new(),
             whole: false,
             in_sight: false,
@@ -557,6 +580,21 @@ impl Picture {
             along.normalize_or_zero().to_array(),
             at,
         ))
+    }
+
+    /// A place in the world as the last picture saw it: where on the screen, in shares of it, which
+    /// only counts for what is ahead, and then how far to the right, up and ahead of the eye.
+    pub fn sees(&self, place: [f64; 3]) -> Option<[f64; 5]> {
+        let eye = self.eyes.first()?;
+        let to = DVec3::from(place) - eye.at();
+        let side = |i: usize| to.dot(DVec3::from(eye.frame.turn.map(|row| row[i])));
+        let at = eye.view.project_point3(to.as_vec3()).as_dvec3();
+        let [left, top, wide, high] = eye.part;
+        let (x, y) = (
+            left + (at.x + 1.0) / 2.0 * wide,
+            top + (1.0 - at.y) / 2.0 * high,
+        );
+        Some([x, y, side(0), side(1), -side(2)])
     }
 
     /// Where the camera is, once something has been drawn.
@@ -694,6 +732,12 @@ impl Picture {
         let alive = sky.air.as_ref();
         let alive = alive
             .is_some_and(|air| air.clouds.is_some() || air.rain.is_some() || air.aurora() > 0.0);
+        if let Some(rain) = sky.air.as_mut().and_then(|a| a.rain.as_mut()) {
+            if let Some((when, fallen)) = self.falls {
+                rain.fallen = fallen + rain.speed.as_dvec3() * (rain.seconds - when);
+            }
+            self.falls = Some((rain.seconds, rain.fallen));
+        }
         if let Some(clouds) = sky.air.as_mut().and_then(|a| a.clouds.as_mut()) {
             // The wind may change, and clouds go on from where they are.
             if let Some((when, drift)) = self.wind {

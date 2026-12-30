@@ -22,6 +22,7 @@ use crate::{
     follow::{self, Sums},
     host::{self, Doing, Message, Shared, World},
     kept::Copied,
+    land::Draft,
     models::{Look, Models, VOXELS, whole},
     package::Package,
     physics::Physics,
@@ -215,6 +216,18 @@ impl App {
             .and_then(|mut w| w.write_image_data(&pixels));
         written.map_err(|e| e.to_string())?;
         Ok(file)
+    }
+
+    /// How the first land would be from above with another seed and settings. See [`Draft`].
+    pub fn draft(
+        &self,
+        [seed, settings]: [Value; 2],
+        middle: [f64; 2],
+        wide: f64,
+        side: usize,
+    ) -> Result<Draft, String> {
+        let world = self.world.borrow();
+        world.draft(seed, settings, middle, (wide, side))
     }
 
     /// The voxels of a model as JSON, with its moving parts at rest: `metre`, how many of them are a

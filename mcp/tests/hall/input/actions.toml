@@ -16,6 +16,7 @@ pad = "right-stick-y"
 
 [jump]
 hint = "Jump"
+keys = ["Space"]
 pad = "south"
 
 [dig]
@@ -24,4 +25,5 @@ pad = "right-trigger"
 
 [menu]
 hint = "Open the menu"
+keys = ["KeyM"]
 pad = "menu"
