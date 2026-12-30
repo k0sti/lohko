@@ -1,5 +1,6 @@
-//! Lets bodies slide and roll over blocks as over one floor. Rapier knows a floor of blocks as
-//! many cubes, and without this things would stumble where two of them meet.
+//! Lets bodies slide and roll over blocks and land as over one floor. Rapier knows a floor of
+//! blocks as many cubes and land as many triangles, and without this things would stumble where
+//! two of them meet.
 
 use rapier3d::{
     geometry::{ContactData, ContactManifold, ContactManifoldData},
@@ -13,8 +14,25 @@ use rapier3d::{
     prelude::*,
 };
 
-/// Drops what a ball feels of a side of a block that is inside the floor.
+/// Drops what a ball feels of a side of a block that is inside the floor, and turns what anything
+/// feels of an edge of land that does not stand out to the way that the land has there.
 pub(crate) struct Seams;
+
+/// The way out of this triangle that is nearest to `out`, when its neighbours are there too. None
+/// if that is from below.
+fn way_out(land: &TriMesh, triangle: u32, out: Vector) -> Option<Vector> {
+    let known = land.pseudo_normals_if_oriented();
+    let edges = known.and_then(|k| k.edges_pseudo_normal.get(triangle as usize));
+    let (Some(edges), Some(face)) = (edges, land.triangle(triangle).normal()) else {
+        return Some(out);
+    };
+    let ways = TrianglePseudoNormals {
+        face,
+        edges: edges.map(|e| e.try_normalize().unwrap_or(face)),
+        two_sided: false,
+    };
+    ways.project_local_normal(out)
+}
 
 impl PhysicsHooks for Seams {
     fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
@@ -26,6 +44,45 @@ impl PhysicsHooks for Seams {
         let Some(first) = manifold.points.first() else {
             return;
         };
+        let land = match (a.as_trimesh(), b.as_trimesh()) {
+            (Some(land), None) => Some((land, manifold.subshape1, manifold.local_n1, 1.0)),
+            (None, Some(land)) => Some((land, manifold.subshape2, manifold.local_n2, -1.0)),
+            _ => None,
+        };
+        if let Some((land, triangle, out, side)) = land {
+            let Some(way) = way_out(land, triangle, out) else {
+                contacts.solver_contacts.clear();
+                return;
+            };
+            if way == out {
+                return;
+            }
+            let (own, other) = if side > 0.0 {
+                (context.collider1, context.collider2)
+            } else {
+                (context.collider2, context.collider1)
+            };
+            let [own, other] = [own, other].map(|c| &context.colliders[c]);
+            // A ball is felt only where it is over the triangle. Its neighbour feels it elsewhere.
+            if other.shape().as_ball().is_some() {
+                let middle = own.position().inverse_transform_point(other.translation());
+                let down = Ray::new(middle, -way);
+                if land
+                    .triangle(triangle)
+                    .cast_local_ray(&down, Real::MAX, false)
+                    .is_none()
+                {
+                    contacts.solver_contacts.clear();
+                    return;
+                }
+            }
+            let way = own.rotation() * way * side;
+            *contacts.normal = way;
+            for contact in contacts.solver_contacts.iter_mut() {
+                contact.dist = (contact.anchor2 - contact.anchor1).dot(way);
+            }
+            return;
+        }
         let (blocks, at, out) = match (a.as_voxels(), b.as_voxels()) {
             (Some(blocks), None) => (blocks, first.local_p1, manifold.local_n1),
             (None, Some(blocks)) => (blocks, first.local_p2, manifold.local_n2),

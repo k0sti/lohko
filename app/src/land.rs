@@ -415,7 +415,7 @@ impl Lay {
             .flatten()
             .map(|p| low + DVec3::from(p.map(f64::from)) * wide)
             .collect();
-        let shape = (!points.is_empty()).then(|| solids::surface(&points));
+        let shape = (!points.is_empty()).then(|| solids::ground(&points));
         self.shapes.insert(chunk, shape.clone());
         shape
     }

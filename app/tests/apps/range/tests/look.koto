@@ -62,7 +62,8 @@ export test_the_same_after_a_save = |app|
   a = look app, (3.1, 5, 0.1), (0, -1, 0.02), 100
   app.reopen()
   b = look app, (3.1, 5, 0.1), (0, -1, 0.02), 100
-  assert_eq a.far, b.far
+  # What slept is awake for a step after it.
+  near a.far, b.far, 0.0001
 
 export test_a_wrong_ray_is_refused = |app|
   why = app.send app.root(), 'look', {start: (0, 0, 0), along: (0, 0, 0), far: 1, without: null}
