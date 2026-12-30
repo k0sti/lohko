@@ -251,6 +251,22 @@ impl Scene {
                 age,
             };
             all.push(group);
+            if kind == Kind::Burst {
+                // Both showers follow the rocket clock and the colour already on its model.
+                let accent = get("model.accent").and_then(Value::text);
+                let rgb = world.models.material(accent).colour;
+                let colour = Vec3::from(rgb.map(f32::from)) / 255.0;
+                for layer in 0..2 {
+                    all.push(Group {
+                        kind: Kind::Ember,
+                        seed: group.seed.wrapping_mul(32) + layer * 16,
+                        count: 16,
+                        reach: width * 8.0,
+                        colour,
+                        ..group
+                    });
+                }
+            }
             if dry
                 && kind == Kind::Exhaust
                 && let Some([x, y, z]) = get("particles.dust").and_then(Value::three)

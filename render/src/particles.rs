@@ -25,6 +25,7 @@ pub enum Kind {
     Dust,
     Burst,
     Exhaust,
+    Ember,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -82,7 +83,21 @@ void main() {
     vec3 colour = paint.rgb * light;
     float alpha, size, angle;
 
-    if (kind == 0 || kind >= 6) {
+    if (kind == 10) {
+        // Fast opening, then gravity. The source itself also sinks with the burst.
+        float age = drift.w;
+        float open = 1.0 - pow(max(0.0,1.0-age*2.7),3.0);
+        float fall = age * age;
+        at.xz += width * (1.2 + 3.2*r.x) * open * vec2(sin(phase), cos(phase));
+        at.y += width * ((2.5*r.z-1.6)*open - (4.1 + 1.7*r.x)*fall);
+        at += drift.xyz * fall;
+        float glitter = smoothstep(0.72,1.0,sin(age*(75.0+45.0*r.x)+phase));
+        size = width * (0.13 + 0.13*r.w + 0.11*glitter) * (1.0-0.42*age);
+        angle = 0.14*sin(phase);
+        colour = mix(paint.rgb, vec3(1.0,0.72,0.22), step(0.74,r.w));
+        colour += vec3(0.7)*glitter;
+        alpha = (1.0 + glitter)*smoothstep(0.0,0.09,age)*(1.0-smoothstep(0.42,0.84+0.16*r.w,age));
+    } else if (kind == 0 || kind >= 6) {
         float speed = kind == 9 ? 0.94 : kind == 7 ? 0.78 : kind == 6 ? 0.56 : 0.21;
         float spacing = kind == 0 ? 1.0/shape.x : 0.618034;
         float age = fract(time * speed + float(i)*spacing + fract(shape.w * 0.000173));
@@ -114,8 +129,9 @@ void main() {
             alpha = 1.7 * (1.0-age);
         } else if (kind == 8) {
             at += width * vec3(way.x,r.x*2.0-1.0,way.y) * (1.0 + age);
-            colour += vec3(0.24,0.11,0.06) * (1.0-age);
-            alpha *= 1.55;
+            float flash = 1.0 - smoothstep(0.0,0.105,age);
+            colour += vec3(1.0,0.81,0.56)*flash + vec3(0.24,0.11,0.06)*(1.0-age);
+            alpha = alpha*1.55 + 0.86*flash;
         }
         // Keep a puff passing the eye from covering the whole screen.
         alpha *= smoothstep(0.8,2.4,length(at)/size);
@@ -175,6 +191,7 @@ void main() {
     uv = corner;
     gl_Position = view * vec4(at, 1.0);
     vec2 spread = corner;
+    if (kind == 10) spread.y *= 1.0 + 1.2*drift.w;
     if (kind == 0) {
         spread.y *= 1.38;
         if (r.x < 0.5) uv.x = -uv.x;
@@ -208,6 +225,11 @@ void main() {
         vec2 p = uv + (0.21 - 0.12*q)*curl;
         a = max(0.0, 1.0 - dot(p,p)*1.1);
         a *= a * (1.0 - smoothstep(0.64,1.0,max(q.x,q.y)));
+    } else if (kind == 10) {
+        float hot = 1.0-smoothstep(0.02,0.16,dot(uv,uv));
+        float star = max(0.0,1.0-18.0*min(q.x,q.y))*a;
+        a = min(1.0,0.42*a + hot + star);
+        colour += vec3(0.42,0.36,0.23)*hot;
     } else if (kind == 1) {
         vec2 top = (vec2(q.x,uv.y) - vec2(0.44,0.30 + 0.32*q.x)) / vec2(0.53,0.49);
         vec2 low = (vec2(q.x,uv.y) - vec2(0.31,-0.32 - 0.22*q.x)) / vec2(0.37,0.49);
