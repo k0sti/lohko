@@ -250,7 +250,9 @@ world goes on running here and others come in through that server, after its own
 shares its link. [How to check and run it](web/rooms-check.md).
 
 People in a room have a chat over the game, whatever the game is (`web/chat.js`, and `web/chat.ts` on the
-server): F2 opens it and F4 is the microphone. Both the chat and the list of people are tabs. A bar on top shows who is there: the face of their avatar,
+server): Enter opens it and P is the microphone, unless the game has a use of its own for those keys, and F2 and F4
+do the same. The buttons for them are always there. Who can't use them, as a visitor or playing alone, is told why, with a button for what helps:
+the page around says what that is in `globalThis.lohkoWay(alone)`, as `{ text, name, act }`. Both the chat and the list of people are tabs. A bar on top shows who is there: the face of their avatar,
 which the page around gives as `globalThis.lohkoFace`, an emoji for what they do, and whether their microphone
 is on. F1 opens the list, where one chooses that emoji and, if the page has `globalThis.lohkoGoes`, goes to
 someone. Who does nothing for three minutes is away. Visitors of a world for everyone are in the list without

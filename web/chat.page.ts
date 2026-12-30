@@ -75,7 +75,7 @@ async function come(link: string, name: string) {
   await page.locator("html[data-ready]").waitFor({ state: "attached" });
   await page.getByPlaceholder("Your name").fill(name);
   await page.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click();
-  await page.getByRole("button", { name: /^Chat F2/ }).waitFor();
+  await page.getByRole("button", { name: /^Chat \(Enter/ }).waitFor();
   return page;
 }
 const chat = (page: Page) => page.locator("#chat");
@@ -87,8 +87,8 @@ try {
   const { invite, id, ...why } = await made.json() as any;
   if (!invite) throw new Error(`No room: ${JSON.stringify(why)}`);
   const [aino, eero] = await Promise.all([come(invite, "Aino"), come(invite, "Eero")]);
-  await aino.keyboard.press("F2");
-  check(await aino.getByLabel("Message").evaluate((e) => e === document.activeElement), "F2 opens the chat, and one can write at once");
+  await aino.keyboard.press("Enter");
+  check(await aino.getByLabel("Message").evaluate((e) => e === document.activeElement), "Enter opens the chat, and one can write at once");
   await aino.keyboard.type("Hello wasd");
   await aino.keyboard.press("Enter");
   await chat(eero).getByText("Aino: Hello wasd").waitFor();
@@ -139,12 +139,18 @@ try {
   await aino.locator("html[data-ready]").waitFor({ state: "attached" });
   await aino.getByPlaceholder("Your name").fill("Aino");
   await aino.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click();
-  await aino.getByRole("button", { name: /^Chat F2/ }).waitFor();
+  await aino.getByRole("button", { name: /^Chat \(Enter/ }).waitFor();
   await aino.keyboard.press("F2");
   check(await one("Chat").isVisible() && await one("People").isHidden(), "a key opens only its own panel, where one had put it");
   await aino.keyboard.press("F2");
 
-  await aino.keyboard.press("F4");
+  // Where one writes, it is only a letter.
+  await aino.keyboard.press("F2");
+  await aino.keyboard.press("p");
+  check(await aino.getByLabel("Message").inputValue() === "p" && await aino.getByRole("button", { name: "Microphone off (P)" }).isVisible(), "the letter of the microphone can be written");
+  await aino.getByLabel("Message").fill("");
+  await aino.keyboard.press("Escape");
+  await aino.keyboard.press("p");
   await chat(eero).getByText("Aino is in the call").waitFor();
   await chat(aino).getByText("What you say is written here by").waitFor();
   check(true, "who turns on the microphone is told where the speech goes");
@@ -161,13 +167,13 @@ try {
   await eero.getByRole("button", { name: "Camera off" }).click();
   await aino.locator("#faces figure").waitFor();
   check(await comes(aino, "video", 10), "the picture of a camera comes to the other one");
-  await eero.getByRole("button", { name: "Microphone off F4" }).click();
+  await eero.getByRole("button", { name: "Microphone off (P)" }).click();
   check(await comes(aino, "audio", 0.001), "both hear each other");
   await eero.waitForTimeout(3000);
   await shot(aino, "call");
   await shot(eero, "open");
   await aino.keyboard.press("F4");
-  await aino.getByRole("button", { name: "Microphone off F4" }).waitFor();
+  await aino.getByRole("button", { name: "Microphone off (P)" }).waitFor();
   // What was on its way still comes.
   await eero.waitForTimeout(500);
   const energy = await eero.evaluate(() => (window as any).comes("audio"));

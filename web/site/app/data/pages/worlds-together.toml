@@ -43,7 +43,7 @@ With `input.ahead = true` on the node of a person, their own machine runs its sc
 A server with rooms lets people play across the internet without opening a port. Someone who signs in there reserves places and shares a link, and whoever has the link needs no account. It can also keep one world open to everybody, all the time.
 
 - A game that runs on your own machine can go through it as well. The world stays with you.
-- Everyone in a room has a chat over the game: `F2` opens it, and `F4` is the microphone.
+- Everyone in a room has a chat over the game: `Enter` opens it, and `P` is the microphone.
 - On a page, `F3` shows how fast the game is drawn and how the network goes.
 
 The server is `web/rooms.ts` in the source, and `web/rooms-check.md` tells how to run it.

@@ -691,15 +691,17 @@ function beside({ address }) {
 }
 // Since when they play beside panels, and whether the app had the mouse before those were used.
 let since = 0, mouse_was = false;
+/** Lets the mouse go, and gives true if the app had it. */
+function lets_go() {
+  const had = locked();
+  dispatchEvent(new Event("blur"));
+  if (had) { freed = true; document.exitPointerLock(); }
+  return had;
+}
 /** All panels are in tabs, also those that the app draws. Tab shows them and frees the mouse, and
     gives the mouse back, with what is open still there. */
 const panels = tabs({
-  free() {
-    const had = locked();
-    dispatchEvent(new Event("blur"));
-    if (had) { freed = true; document.exitPointerLock(); }
-    return had;
-  },
+  free: lets_go,
   back(had) {
     $("picture").focus();
     // What the app says of the mouse can still be from before it knew.
@@ -792,6 +794,21 @@ const words = chat({
   face: () => globalThis.lohkoFace?.() ?? "",
   goes: () => globalThis.lohkoGoes,
   me: () => about_me && { name: about_me.name(), open: () => panels.turn("you", !panels.is_on("you"), true) },
+  // The page around knows how one gets to talk there. A server with rooms has accounts.
+  way() {
+    const own = globalThis.lohkoWay?.(!line);
+    if (own) return own;
+    if (!line) return { text: "You play alone, so nobody would hear you. Join a world to write and talk with others." };
+    if (!beside(line)) return { text: "This world has no chat." };
+    return { text: "Sign in to write and talk with the others.", ...(server && { name: "Sign in", act: () => account("login") }) };
+  },
+  // A key is for what has the focus in the app, for its own actions, or a button of a gamepad.
+  taken: (code) => !app?.ready() || app.busy() || panels.app_on || app.is_button(code) || actions.some((a) => a.keys.includes(code)),
+  free: lets_go,
+  back(had) {
+    $("picture").focus();
+    if (had && app?.grabs() && !panels.shown) lock();
+  },
 });
 /** Sends what people here have done. */
 function talk() {
