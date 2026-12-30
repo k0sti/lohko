@@ -2,7 +2,11 @@
 //! full its cells are, at each size of cell, and [`Wood`] is what the forms that reach
 //! into a chunk put there. All of it depends only on the seed and the place.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
 
 use lohko_render::chunk::MARGIN;
 
@@ -74,66 +78,56 @@ impl Level {
             cut,
         };
         level.woody = level.there.clone();
+        let row = wide as usize;
+        let layer = row * row;
+        // Rows of bits: where something is, and where a voxel is there for sure.
+        let (mut some, mut most) = (vec![0; layer], vec![0; layer]);
         for (n, [wood, leaves, there]) in full.iter().enumerate() {
-            let n = n as i32;
-            let at = level.index([n % side, n / side % side, n / (side * side)]);
-            level.there[at] = *there as u8;
-            level.woody[at] = (255.0 * wood / (wood + leaves).max(1.0)) as u8;
-        }
-        // Those beside the form are what it is there.
-        let beside: Vec<isize> = (0..27)
-            .map(|n: isize| {
-                let wide = wide as isize;
-                n % 3 - 1 + (n / 3 % 3 - 1) * wide + (n / 9 - 1) * wide * wide
-            })
-            .collect();
-        let own = level.woody.clone();
-        for n in 0..own.len() {
-            if level.there[n] > 0 {
+            let there = *there as u8;
+            if there == 0 {
                 continue;
             }
-            let (mut sum, mut all) = (0, 0);
-            for by in &beside {
-                let other = n.wrapping_add_signed(*by);
-                let there = level.there.get(other).map_or(0, |t| *t as u32);
-                if there > 0 {
-                    sum += there * own[other] as u32;
-                    all += there;
-                }
+            let n = n as i32;
+            let at = level.index([n % side, n / side % side, n / (side * side)]);
+            level.there[at] = there;
+            level.woody[at] = (255.0 * wood / (wood + leaves).max(1.0)) as u8;
+            let bit = 1u128 << (at % row);
+            some[at / row] |= bit;
+            if there as f32 >= cut {
+                most[at / row] |= bit;
             }
-            level.woody[n] = sum.checked_div(all).unwrap_or(0) as u8;
         }
-        // The least and most near each, one axis after another.
-        let mut range: Vec<[u8; 2]> = level.there.iter().map(|v| [*v; 2]).collect();
-        for step in [1, wide, wide * wide].map(|s| s as usize) {
-            let before = range.clone();
-            for (n, r) in range.iter_mut().enumerate() {
-                for by in (1..=NEAR as usize).map(|k| k * step) {
-                    for other in [n.checked_sub(by), Some(n + by)] {
-                        let o = other.and_then(|o| before.get(o)).unwrap_or(&[0; 2]);
-                        *r = [r[0].min(o[0]), r[1].max(o[1])];
+        let some = near_each(some, row);
+        let gaps = near_each(most.into_iter().map(|b: u128| !b).collect(), row);
+        level.sure = vec![0; level.there.len()];
+        level.span = vec![[i16::MAX, (side + NEAR + 1) as i16]; layer];
+        let own = level.woody.clone();
+        for (n, (some, gaps)) in some.into_iter().zip(gaps).enumerate() {
+            let (y, z) = ((n % row) as i16 - PAD as i16, n / row);
+            let mut left = some;
+            while left != 0 {
+                let x = left.trailing_zeros() as usize;
+                left &= left - 1;
+                let at = n * row + x;
+                level.sure[at] = if gaps >> x & 1 > 0 { 1 } else { 2 };
+                let span = &mut level.span[z * row + x];
+                *span = [span[0].min(y), y + 1];
+                if level.there[at] > 0 {
+                    continue;
+                }
+                // Those beside the form are what it is there.
+                let (mut sum, mut all) = (0, 0);
+                let corner = at - layer - row - 1;
+                for from in (0..9).map(|k| corner + k / 3 * layer + k % 3 * row) {
+                    let beside = level.there[from..from + 3].iter().zip(&own[from..from + 3]);
+                    for (there, own) in beside {
+                        sum += *there as u32 * *own as u32;
+                        all += *there as u32;
                     }
                 }
+                level.woody[at] = sum.checked_div(all).unwrap_or(0) as u8;
             }
         }
-        let sure = range.iter().map(|[least, most]| match () {
-            _ if *most == 0 => 0,
-            _ if *least as f32 >= cut => 2,
-            _ => 1,
-        });
-        level.sure = sure.collect();
-        let columns = (0..wide * wide).map(|n| {
-            let [x, z] = [n % wide, n / wide].map(|v| v - PAD);
-            let some = |y: &i32| level.sure[level.index([x, *y, z])] > 0;
-            let mut heights = (-NEAR..side + NEAR).filter(some);
-            let first = heights.next().unwrap_or(i16::MAX as i32);
-            [
-                first,
-                heights.next_back().unwrap_or(first).min(side + NEAR) + 1,
-            ]
-            .map(|v| v as i16)
-        });
-        level.span = columns.collect();
         level
     }
 
@@ -178,6 +172,25 @@ impl Level {
         let [a, b] = [across(0), across(wide * wide)];
         a + z * (b - a)
     }
+}
+
+/// Voxels of a padded cube that have one of `rows` within [`NEAR`] along each axis. Each row
+/// is the bits of its voxels, and there are `wide` rows in a layer. What is around the cube
+/// counts as its outermost voxels, which are all the same.
+fn near_each(rows: Vec<u128>, wide: usize) -> Vec<u128> {
+    const _: () = assert!((1 << DEPTH) + 2 * PAD <= u128::BITS as i32);
+    let along = |b: &u128| b | b << 1 | b << 2 | b >> 1 | b >> 2;
+    let mut now: Vec<u128> = rows.iter().map(along).collect();
+    for step in [1, wide] {
+        let before = now.clone();
+        for (n, bits) in now.iter_mut().enumerate() {
+            for by in (1..=NEAR as usize).map(|k| k * step) {
+                let below = n.checked_sub(by).map_or(0, |n| before[n]);
+                *bits |= below | before.get(n + by).unwrap_or(&0);
+            }
+        }
+    }
+    now
 }
 
 /// Twice as wide voxels of a cube of `side`. `volume` is in the new ones.
@@ -407,14 +420,19 @@ impl Tree {
 /// By habit and variant, with what they are grown from.
 type Grown = HashMap<(usize, usize), (Recipe, Vec<u8>)>;
 
+/// By species and variant, with what they are grown from if they are.
+type Shared = HashMap<(Species, usize), (Option<Recipe>, Weak<Body>)>;
+
 thread_local! {
     /// The voxels of forms that have been grown, packed, for all lands: they only depend on
     /// what they are grown from, and take long.
     static GROWN: RefCell<Grown> = RefCell::default();
+    /// Those that a land of this thread has, for its others: pictures and physics have their own.
+    static BODIES: RefCell<Shared> = RefCell::default();
 }
 
 /// Species whose forms take long, those that stand in most lands first.
-const SLOW: [Species; 8] = [
+const SLOW: [Species; 9] = [
     Species::Oak,
     Species::Birch,
     Species::Spruce,
@@ -423,6 +441,7 @@ const SLOW: [Species; 8] = [
     Species::SnowySpruce,
     Species::Jungle,
     Species::Pine,
+    Species::Palm,
 ];
 
 /// How many forms are worth growing ahead of time, by number: see [`grow_ahead`].
@@ -506,9 +525,19 @@ impl Forest {
         let forms = &self.forms;
         let body = self.bodies.entry((species, variant)).or_insert_with(|| {
             let habit = HABITS.iter().position(|h| h.species == species);
-            Rc::new(match habit {
-                Some(habit) => Body::grown(&voxels(forms, habit, variant), habit),
-                None => Body::boulder(variant),
+            let recipe = habit.map(|habit| forms.individual(habit, variant));
+            let shared = BODIES.with_borrow(|bodies| {
+                let (from, body) = bodies.get(&(species, variant))?;
+                (*from == recipe).then(|| body.upgrade())?
+            });
+            shared.unwrap_or_else(|| {
+                let body = Rc::new(match habit {
+                    Some(habit) => Body::grown(&voxels(forms, habit, variant), habit),
+                    None => Body::boulder(variant),
+                });
+                let own = (recipe, Rc::downgrade(&body));
+                BODIES.with_borrow_mut(|bodies| bodies.insert((species, variant), own));
+                body
             })
         });
         body.clone()
@@ -885,6 +914,88 @@ mod tests {
         assert!(kept(habit, variant, recipe).unwrap() == own);
         // Another form of the same species isn't taken for it.
         assert!(kept(habit, variant, Forms::default().individual(habit, 0)).is_none());
+    }
+
+    /// The shares of wood beside a form, what is sure, and the heights, worked out plainly.
+    #[test]
+    fn levels_know_what_is_near_each_voxel() {
+        let side = 8;
+        let mut random = Random(77);
+        let full: Vec<[f32; 3]> = (0..side * side * side)
+            .map(|n| match random.below(4) {
+                _ if n % side > 2 => [0.0, 200.0, 255.0],
+                0 if n % side < 2 => [255.0 * random.within(0.0, 1.0), 90.0, 140.0],
+                _ => [0.0; 3],
+            })
+            .collect();
+        let level = Level::new(side, &full, 128.0);
+        let there = |at: [i32; 3]| {
+            let inside = at.iter().all(|v| (0..side).contains(v));
+            let [wood, leaves, there] = match inside {
+                true => full[((at[2] * side + at[1]) * side + at[0]) as usize],
+                false => [0.0; 3],
+            };
+            let woody = (255.0 * wood / (wood + leaves).max(1.0)) as u32;
+            (there as u32, woody)
+        };
+        let near = |[x, y, z]: [i32; 3], far: i32| {
+            let along = move |v: i32| v - far..=v + far;
+            along(z).flat_map(move |z| {
+                along(y).flat_map(move |y| along(x).map(move |x| there([x, y, z])))
+            })
+        };
+        let all = -PAD..side + PAD;
+        for z in all.clone() {
+            for x in all.clone() {
+                let mut heights = Vec::new();
+                for y in all.clone() {
+                    let (at, n) = ([x, y, z], level.index([x, y, z]));
+                    let sure = match () {
+                        _ if near(at, NEAR).all(|(t, _)| t == 0) => 0,
+                        _ if near(at, NEAR).all(|(t, _)| t >= 128) => 2,
+                        _ => 1,
+                    };
+                    assert_eq!(level.sure[n], sure, "{at:?}");
+                    let (own, wood) = there(at);
+                    let sum: u32 = near(at, 1).map(|(t, w)| t * w).sum();
+                    let beside = sum.checked_div(near(at, 1).map(|(t, _)| t).sum());
+                    let woody = if own > 0 { wood } else { beside.unwrap_or(0) };
+                    assert_eq!(level.woody[n] as u32, woody, "{at:?}");
+                    heights.extend((sure > 0).then_some(y as f32));
+                }
+                let span = heights
+                    .first()
+                    .map(|low| [*low, heights[heights.len() - 1] + 1.0]);
+                assert_eq!(level.column([x as f32, z as f32]), span, "{x} {z}");
+            }
+        }
+        assert!([0, 1, 2].iter().all(|kind| level.sure.contains(kind)));
+    }
+
+    #[test]
+    fn lands_share_the_same_bodies_only() {
+        let usual = Forms::default();
+        let mut other = usual;
+        let [mut a, mut b] = [&usual; 2].map(Forest::new);
+        assert!(Rc::ptr_eq(
+            &a.body(Species::Rock, 0),
+            &b.body(Species::Rock, 0)
+        ));
+        assert!(Rc::ptr_eq(
+            &a.body(Species::Birch, 0),
+            &b.body(Species::Birch, 0)
+        ));
+        assert!(!Rc::ptr_eq(
+            &a.body(Species::Birch, 0),
+            &b.body(Species::Birch, 1)
+        ));
+        let form = usual.get("oak").unwrap();
+        other.set("birch", form).unwrap();
+        let mut c = Forest::new(&other);
+        assert!(!Rc::ptr_eq(
+            &a.body(Species::Birch, 0),
+            &c.body(Species::Birch, 0)
+        ));
     }
 
     #[test]

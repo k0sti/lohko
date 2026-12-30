@@ -6,10 +6,11 @@ use std::collections::BTreeSet;
 
 use glam::DVec3;
 
-use super::{Ray3, Sim, form, goes_along, holder, three};
+use super::{Ray3, Sim, form, goes_along, holder, owner, part_of, text, three};
 use crate::{
     host::World,
     models::Look,
+    place::Frame,
     solids,
     tree::{Id, Tree},
 };
@@ -118,6 +119,42 @@ fn later(world: &World, body: Id) -> Option<Later> {
     (at.is_finite() && reach.is_finite()).then_some(Later { at, reach })
 }
 
+/// Goes on with the surfaces of all models that are solid with a body, as `Sim::gather` wants them.
+/// True if they are there.
+fn solid(world: &World, body: Id, time: impl Fn() -> bool) -> bool {
+    let tree = &world.tree;
+    if matches!(text(tree, body, "body.kind"), Some("moving" | "driven")) {
+        return true;
+    }
+    let own = tree.get(body, "body.kind").is_some();
+    let place = Frame {
+        scale: 1.0,
+        ..world.frame(body)
+    };
+    let mut next = vec![body];
+    while let Some(id) = next.pop() {
+        let with = |down: &&Id| {
+            tree.get(**down, "body.kind").is_none() && (own || goes_along(tree, **down))
+        };
+        next.extend(tree.down(id).iter().filter(with));
+        if form(tree, id).unwrap_or("model") != "model"
+            || (form(tree, id).is_none() && !goes_along(tree, id))
+        {
+            continue;
+        }
+        let Some(made) = owner(tree, id).and_then(|id| world.made(id)) else {
+            continue;
+        };
+        if let Some(part) = part_of(tree, id, &made) {
+            let scale = world.frame(id).within(&place).scale;
+            if !solids::go_on(&made, (part, scale, true), &time) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Where these people are, and how far from them all has its body.
 pub(super) fn people(world: &World, all: &BTreeSet<Id>) -> Vec<(DVec3, f64)> {
     let tree = &world.tree;
@@ -187,7 +224,7 @@ impl Sim {
             // another way because of it.
             let time = || lohko_terrain::now_ms() < start + PART;
             let models = waiting(world, id);
-            if models.iter().all(|look| world.models.go_on(look, time)) {
+            if models.iter().all(|look| world.models.go_on(look, time)) && solid(world, id, time) {
                 self.make_now(world, id);
             }
             let end = lohko_terrain::now_ms();

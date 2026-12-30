@@ -299,16 +299,100 @@ type Shape = (usize, u64, bool);
 
 /// What was made solid of a model, so that many nodes with the same one share it.
 #[derive(Default)]
-pub(crate) struct Shapes(RefCell<HashMap<Shape, Rc<Vec<Stiff>>>>);
+pub(crate) struct Shapes {
+    made: RefCell<HashMap<Shape, Rc<Vec<Stiff>>>>,
+    /// Those that are being made in parts.
+    begun: RefCell<HashMap<Shape, Begun>>,
+}
 
 /// A script can turn a scale all the time, and none of these should stay then.
 const MOST_SHAPES: usize = 64;
+/// A surface of more triangles becomes several, as one of 200,000 takes a quarter of a second in a
+/// browser. The triangles stay the same.
+const AT_ONCE: usize = 8000;
 
 /// One stiff piece of a model, from the place of its part.
 struct Stiff {
     shape: SharedShape,
     heft: Heft,
     lumps: Vec<Lump>,
+}
+
+/// One whose shape isn't made yet: the corners of its triangles.
+struct Rough {
+    points: Vec<DVec3>,
+    heft: Heft,
+    lumps: Vec<Lump>,
+}
+
+struct Begun {
+    all: Vec<Stiff>,
+    /// The last one is next.
+    left: Vec<Rough>,
+}
+
+impl Begun {
+    fn new(made: &Made, part: usize, scale: f64, exact: bool) -> Self {
+        let mut left = rough(made, part, scale, exact);
+        left.reverse();
+        let all = Vec::with_capacity(left.len());
+        Self { all, left }
+    }
+
+    /// Makes one more.
+    fn next(&mut self, exact: bool) {
+        if let Some(one) = self.left.pop() {
+            let (low, high) = ends(&one.points);
+            self.all.push(Stiff {
+                shape: if exact {
+                    surface(&one.points)
+                } else {
+                    hull(&one.points, low, high)
+                },
+                heft: one.heft,
+                lumps: one.lumps,
+            });
+        }
+    }
+}
+
+/// The lowest and the highest corner around some.
+fn ends(points: &[DVec3]) -> (DVec3, DVec3) {
+    let first = points.first().copied().unwrap_or_default();
+    let low = points.iter().fold(first, |a, p| a.min(*p));
+    let high = points.iter().fold(first, |a, p| a.max(*p));
+    (low, high)
+}
+
+/// Goes on with what [`model`] would make at once, as long as there is `time`. True if it is there.
+pub(crate) fn go_on(
+    made: &Made,
+    (part, scale, exact): (usize, f64, bool),
+    time: impl Fn() -> bool,
+) -> bool {
+    let key = (part, scale.to_bits(), exact);
+    if made.shapes.made.borrow().contains_key(&key) {
+        return true;
+    }
+    let mut begun = made.shapes.begun.borrow_mut();
+    if begun.len() >= MOST_SHAPES && !begun.contains_key(&key) {
+        begun.clear();
+    }
+    let own = begun.entry(key);
+    let own = own.or_insert_with(|| Begun::new(made, part, scale, exact));
+    while !own.left.is_empty() {
+        if !time() {
+            return false;
+        }
+        own.next(exact);
+    }
+    let all = begun.remove(&key).map(|b| b.all).unwrap_or_default();
+    let mut shapes = made.shapes.made.borrow_mut();
+    if shapes.len() >= MOST_SHAPES {
+        shapes.clear();
+    }
+    shapes.insert(key, Rc::new(all));
+    true
 }
 
 /// Every stiff piece of a part of a model. Exact if `exact`, else each a hull.
@@ -319,17 +403,9 @@ pub(crate) fn model(
     touch: [f32; 2],
     exact: bool,
 ) -> Vec<Solid> {
-    let key = (part, at.scale.to_bits(), exact);
-    let known = made.shapes.0.borrow().get(&key).cloned();
-    let all = known.unwrap_or_else(|| {
-        let new = Rc::new(stiff(made, part, at.scale, exact));
-        let mut shapes = made.shapes.0.borrow_mut();
-        if shapes.len() >= MOST_SHAPES {
-            shapes.clear();
-        }
-        shapes.insert(key, new.clone());
-        new
-    });
+    go_on(made, (part, at.scale, exact), || true);
+    let all = made.shapes.made.borrow();
+    let all = all.get(&(part, at.scale.to_bits(), exact));
     let place = Frame { scale: 1.0, ..at };
     let solid = |one: &Stiff| Solid {
         shape: one.shape.clone(),
@@ -339,10 +415,10 @@ pub(crate) fn model(
         bounce: touch[1],
         lumps: one.lumps.clone(),
     };
-    all.iter().map(solid).collect()
+    all.iter().flat_map(|all| all.iter()).map(solid).collect()
 }
 
-fn stiff(made: &Made, part: usize, scale: f64, exact: bool) -> Vec<Stiff> {
+fn rough(made: &Made, part: usize, scale: f64, exact: bool) -> Vec<Rough> {
     let mut all = Vec::new();
     for piece in made.model.pieces.iter().filter(|p| p.part == part) {
         // Flames are not solid, and have no pose without power.
@@ -360,16 +436,10 @@ fn stiff(made: &Made, part: usize, scale: f64, exact: bool) -> Vec<Stiff> {
             out((p * 16.0).round() / 16.0, scale)
         };
         let points: Vec<DVec3> = piece.corners().map(|v| point(&v.position)).collect();
-        let Some(first) = points.first() else {
+        if points.is_empty() {
             continue;
-        };
-        let low = points.iter().fold(*first, |a, p| a.min(*p));
-        let high = points.iter().fold(*first, |a, p| a.max(*p));
-        let shape = if exact {
-            surface(&points)
-        } else {
-            hull(&points, low, high)
-        };
+        }
+        let (low, high) = ends(&points);
         let size = scale / VOXELS;
         let [xx, yy, zz, xy, yz, zx] = bulk.squares;
         let spread = DMat3::from_cols(
@@ -386,13 +456,48 @@ fn stiff(made: &Made, part: usize, scale: f64, exact: bool) -> Vec<Stiff> {
         };
         let centre = out(own.transform_point3(bulk.centre), scale);
         let volume = (bulk.volume * size.powi(3)) as f32;
-        all.push(Stiff {
-            shape,
-            heft: heft.moved(turn, centre),
-            lumps: lumps(low.as_vec3(), high.as_vec3(), volume),
-        });
+        let mut groups = Vec::new();
+        if exact {
+            apart(points, &mut groups);
+        } else {
+            groups.push(points);
+        }
+        // What it weighs is with the first.
+        let mut whole = Some((
+            heft.moved(turn, centre),
+            lumps(low.as_vec3(), high.as_vec3(), volume),
+        ));
+        all.extend(groups.into_iter().map(|points| {
+            let (heft, lumps) = whole.take().unwrap_or_default();
+            Rough {
+                points,
+                heft,
+                lumps,
+            }
+        }));
     }
     all
+}
+
+/// Triangles in groups of at most [`AT_ONCE`], each of those that are near each other.
+fn apart(points: Vec<DVec3>, groups: &mut Vec<Vec<DVec3>>) {
+    if points.len() <= AT_ONCE * 3 {
+        groups.push(points);
+        return;
+    }
+    let (low, high) = ends(&points);
+    let along = (high - low).max_position();
+    let middle = (low + high)[along] * 1.5;
+    let (sides, _) = points.as_chunks::<3>();
+    let first = |s: &&[DVec3; 3]| s.iter().map(|p| p[along]).sum::<f64>() < middle;
+    let (one, other): (Vec<&[DVec3; 3]>, Vec<&[DVec3; 3]>) = sides.iter().partition(first);
+    if one.is_empty() || other.is_empty() {
+        groups.push(points);
+        return;
+    }
+    let parts = [one, other].map(|s| s.into_iter().flatten().copied().collect());
+    drop(points);
+    parts.into_iter().for_each(|p| apart(p, groups));
 }
 
 /// Things roll as over one surface, as the edges between triangles are left out.
@@ -714,6 +819,30 @@ mod tests {
         let both = at(-0.5).and(at(0.5));
         assert!((both.weight - 12.0).abs() < 1e-12 && both.centre.length() < 1e-12);
         assert!((both.spread - whole.spread).abs_diff_eq(DMat3::ZERO, 1e-9));
+    }
+
+    #[test]
+    fn a_surface_apart_has_the_same_triangles() {
+        // A sheet of 200 by 200 squares.
+        let corner = |n: usize| DVec3::new((n % 201) as f64, (n % 7) as f64, (n / 201) as f64);
+        let squares = (0..200 * 200).map(|n| n / 200 * 201 + n % 200);
+        let points = squares.flat_map(|n| [n, n + 201, n + 1, n + 1, n + 201, n + 202]);
+        let points: Vec<DVec3> = points.map(corner).collect();
+        let mut groups = Vec::new();
+        apart(points.clone(), &mut groups);
+        assert!(groups.len() >= 80_000 / AT_ONCE && groups.len() < 40);
+        assert!(groups.iter().all(|g| g.len() <= AT_ONCE * 3));
+        let sorted = |points: &[DVec3]| {
+            let side = |t: &[DVec3; 3]| t.map(|p| p.to_array().map(|v| v as i32));
+            let mut all: Vec<_> = points.as_chunks().0.iter().map(side).collect();
+            all.sort();
+            all
+        };
+        assert_eq!(sorted(&groups.concat()), sorted(&points));
+        // Those in one place can't be apart.
+        let mut groups = Vec::new();
+        apart(vec![DVec3::ONE; AT_ONCE * 6], &mut groups);
+        assert_eq!(groups.len(), 1);
     }
 
     #[test]
