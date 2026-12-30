@@ -32,7 +32,10 @@ use crate::{
     },
 };
 
+// Physics needs only nearby columns. A renderer also visits all the coarser levels.
+const NEAR_COLUMNS: usize = 128;
 const CACHED_COLUMNS: usize = 1024;
+type Columns = HashMap<(u8, u32, u32), (Rc<Column>, u64)>;
 
 pub struct World {
     pub land: Land,
@@ -62,9 +65,10 @@ pub struct Land {
     region: Option<Region>,
     /// The ground of columns and beds.
     sheets: Sheets,
-    columns: HashMap<(u8, u32, u32), Rc<Column>>,
+    used: u64,
+    columns: Columns,
     /// Those with water, without it.
-    beds: HashMap<(u8, u32, u32), Rc<Column>>,
+    beds: Columns,
     /// What grows in chunks that were asked for a cell.
     woods: HashMap<Key, Option<Rc<Wood>>>,
     sample: Option<Sample>,
@@ -159,7 +163,8 @@ impl Land {
             builder: Builder::default(),
             finest: METRE_LOD + params.whole(Param::Subdivisions) as u8 - CHUNK_LEVELS,
             region: None,
-            sheets: Sheets::new(CACHED_COLUMNS),
+            sheets: Sheets::new(NEAR_COLUMNS),
+            used: 0,
             columns: HashMap::new(),
             beds: HashMap::new(),
             woods: HashMap::new(),
@@ -202,7 +207,7 @@ impl Land {
             if !column.may_split(bottom, size, With::default()) && bottom > column.range().1 {
                 return None;
             }
-            if self.woods.len() >= CACHED_COLUMNS {
+            if self.woods.len() >= self.sheets.most {
                 self.woods.clear();
             }
             let wood = self
@@ -315,46 +320,43 @@ impl Land {
     }
 
     fn column(&mut self, lod: u8, x: u32, z: u32) -> Rc<Column> {
-        if self.columns.len() >= CACHED_COLUMNS {
-            self.columns.clear();
-        }
-        let column = self.columns.entry((lod, x, z));
-        let square = Square { lod, at: [x, z] };
-        let (terrain, forest, sheets) = (&self.terrain, &mut self.forest, &mut self.sheets);
-        let builder = &mut self.builder;
-        let make = || {
-            let sheet = sheets.get(terrain, square);
-            grown(
-                Column::of(terrain, square, sheet, true),
-                forest,
-                builder,
-                terrain,
-                lod,
-            )
-        };
-        column.or_insert_with(make).clone()
+        self.cached(lod, x, z, true)
     }
 
     /// The same column without its water.
     fn bed(&mut self, lod: u8, x: u32, z: u32) -> Rc<Column> {
-        if self.beds.len() >= CACHED_COLUMNS {
-            self.beds.clear();
-        }
-        let column = self.beds.entry((lod, x, z));
-        let square = Square { lod, at: [x, z] };
-        let (terrain, forest, sheets) = (&self.terrain, &mut self.forest, &mut self.sheets);
-        let builder = &mut self.builder;
-        let make = || {
-            let sheet = sheets.get(terrain, square);
-            grown(
-                Column::of(terrain, square, sheet, false),
-                forest,
-                builder,
-                terrain,
-                lod,
-            )
+        self.cached(lod, x, z, false)
+    }
+
+    fn cached(&mut self, lod: u8, x: u32, z: u32, wet: bool) -> Rc<Column> {
+        let columns = if wet {
+            &mut self.columns
+        } else {
+            &mut self.beds
         };
-        column.or_insert_with(make).clone()
+        let key = (lod, x, z);
+        self.used += 1;
+        if let Some((column, used)) = columns.get_mut(&key) {
+            *used = self.used;
+            return column.clone();
+        }
+        // Keep the most recently used three quarters, including where people stand still.
+        if columns.len() >= self.sheets.most {
+            let mut ages: Vec<_> = columns.values().map(|(_, used)| *used).collect();
+            let (_, cutoff, _) = ages.select_nth_unstable(columns.len() / 4);
+            columns.retain(|_, (_, used)| *used >= *cutoff);
+        }
+        let square = Square { lod, at: [x, z] };
+        let sheet = self.sheets.get(&self.terrain, square);
+        let column = grown(
+            Column::of(&self.terrain, square, sheet, wet),
+            &mut self.forest,
+            &mut self.builder,
+            &self.terrain,
+            lod,
+        );
+        columns.insert(key, (column.clone(), self.used));
+        column
     }
 
     /// Height of the water's surface over a place in it, both in metres.
@@ -440,6 +442,7 @@ impl Land {
         mesher: &mut Mesher,
         changes: Option<&dyn Changes>,
     ) -> Loaded {
+        self.sheets.most = CACHED_COLUMNS;
         let (lod, coord) = key;
         let sides = match within(self.region.as_ref(), key) {
             Within::Inside(sides) if self.region.is_some() => sides,
@@ -681,6 +684,21 @@ mod tests {
             let [column, bed] = [land.column(lod, x, z), land.bed(lod, x, z)];
             assert!(Rc::ptr_eq(column.sheet(), bed.sheet()));
         }
+    }
+
+    #[test]
+    fn travelling_keeps_busy_columns_and_releases_old_ones() {
+        let mut land = Land::new(&Params::default(), None);
+        let lod = land.finest();
+        let home = land.column(lod, 0, 0);
+        let left = Rc::downgrade(&land.column(lod, 1, 0));
+        for x in 2..=NEAR_COLUMNS as u32 {
+            assert!(Rc::ptr_eq(&home, &land.column(lod, 0, 0)));
+            land.column(lod, x, 0);
+        }
+        assert!(left.upgrade().is_none());
+        assert!(Rc::ptr_eq(&home, &land.column(lod, 0, 0)));
+        assert!(land.columns.len() <= NEAR_COLUMNS);
     }
 
     #[test]
