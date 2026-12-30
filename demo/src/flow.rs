@@ -317,6 +317,11 @@ pub fn json() -> String {
 /// Not of a setting that formulas may leave out: those of what stands on the ground, and those that only
 /// a map with heights of its own has.
 pub fn is_shape(param: Param) -> bool {
-    let others = [Param::Subdivisions, Param::Rough, Param::Boulders];
+    let others = [
+        Param::Subdivisions,
+        Param::Rough,
+        Param::Boulders,
+        Param::Bulge,
+    ];
     !others.contains(&param) && (param as usize) < Param::Trees as usize
 }
