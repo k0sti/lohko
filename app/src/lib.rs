@@ -9,6 +9,8 @@ mod blocks;
 mod cameras;
 mod cars;
 mod cells;
+#[cfg(target_arch = "wasm32")]
+mod chunks;
 mod clips;
 mod components;
 mod details;

@@ -188,6 +188,11 @@ pub(crate) fn settings(value: &Value) -> Option<&BTreeMap<String, Value>> {
 /// The land of a node, as far as it was made.
 pub(crate) struct Lay {
     which: Which,
+    #[cfg(target_arch = "wasm32")]
+    inputs: (
+        BTreeMap<String, Value>,
+        Option<std::sync::Arc<lohko_terrain::drawn::Map>>,
+    ),
     pub land: Land,
     /// The node, in the finest cells of the terrain.
     origin: [i32; 3],
@@ -247,6 +252,28 @@ pub(crate) type Met = (f64, DVec3, bool);
 impl Lay {
     /// `own` gives the properties of its node.
     fn new<'a>(own: impl Fn(&str) -> Option<&'a Value>, maps: Option<&Maps>) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let inputs = {
+            let names = TABLE.iter().filter_map(property).chain(
+                WHICH
+                    .into_iter()
+                    .chain([
+                        "cells.size",
+                        "terrain.clearings",
+                        "terrain.towns",
+                        "terrain.spectrum",
+                    ])
+                    .map(String::from),
+            );
+            let values = names
+                .filter_map(|name| Some((name.clone(), own(&name)?.clone())))
+                .collect();
+            let map = own("terrain.map")
+                .and_then(Value::text)
+                .and_then(|name| maps?.get(name))
+                .cloned();
+            (values, map)
+        };
         let mut params = Params::default();
         let settings = own("terrain.settings").and_then(settings);
         // What the settings say goes before what the files do.
@@ -295,6 +322,8 @@ impl Lay {
             }
         }
         Self {
+            #[cfg(target_arch = "wasm32")]
+            inputs,
             which: WHICH.map(|name| own(name).cloned()),
             land: land.cleared(clearings).settled(towns),
             origin: [x, SEA, z],
@@ -962,5 +991,27 @@ export on_away = |me, msg|
             count += 1;
         }
         assert_eq!(count, TABLE.len() - 3);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Lay {
+    pub fn recipe(&self) -> Vec<u8> {
+        let (values, map) = &self.inputs;
+        postcard::to_stdvec(&(values, map.as_ref().map(|m| m.write()))).unwrap()
+    }
+
+    pub fn from_recipe(bytes: &[u8]) -> Option<Land> {
+        let (values, bytes): (BTreeMap<String, Value>, Option<Vec<u8>>) =
+            postcard::from_bytes(bytes).ok()?;
+        let mut maps = Maps::new();
+        if let Some(bytes) = bytes {
+            let name = values.get("terrain.map")?.text()?;
+            maps.insert(
+                name.to_owned(),
+                lohko_terrain::drawn::Map::read(&bytes)?.into(),
+            );
+        }
+        Some(Self::new(|name| values.get(name), Some(&maps)).land)
     }
 }

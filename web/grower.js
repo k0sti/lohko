@@ -1,11 +1,27 @@
 // Grows forms of trees in a worker: see `ahead` in app.js.
-import start, { grow_tree } from "./pkg/lohko_app.js?0";
+import start, { grow_tree, ChunkMaker, ModelMaker } from "./pkg/lohko_app.js?0";
 
-let started;
-onmessage = async ({ data: { module, number } }) => {
+let started, land, maker;
+onmessage = async ({ data: { module, number, recipe, job, models, model } }) => {
   if (module) { started = start({ module_or_path: module }); return; }
   // Out of here, so that the page hears of it.
   try { await started; } catch (error) { setTimeout(() => { throw error; }); return; }
+  if (models || model) {
+    try {
+      if (models) { maker = new ModelMaker(models); return; }
+      const bytes = maker.make(model) ?? new Uint8Array();
+      postMessage({ model, bytes }, [model.buffer, bytes.buffer]);
+    } catch (error) { setTimeout(() => { throw error; }); }
+    return;
+  }
+  if (recipe || job) {
+    try {
+      if (recipe) { land?.free(); land = new ChunkMaker(recipe); return; }
+      const bytes = land.make(job);
+      postMessage({ job, bytes }, [bytes.buffer]);
+    } catch (error) { setTimeout(() => { throw error; }); }
+    return;
+  }
   const packed = grow_tree(number);
   postMessage({ number, packed }, packed ? [packed.buffer] : []);
 };

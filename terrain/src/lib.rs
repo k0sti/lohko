@@ -58,7 +58,11 @@ pub mod timing {
     #[inline]
     pub fn time<T>(_part: Part, work: impl FnOnce() -> T) -> T {
         #[cfg(target_arch = "wasm32")]
-        let start = super::now_ms();
+        let Some(window) = web_sys::window() else {
+            return work();
+        };
+        #[cfg(target_arch = "wasm32")]
+        let start = window.performance().unwrap().now();
         let result = work();
         #[cfg(target_arch = "wasm32")]
         {

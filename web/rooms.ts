@@ -279,7 +279,7 @@ function rosterOf(text: string): Player[] | undefined {
   } catch {}
 }
 const pages = new Map([["/", "/rooms.html"], ["/all", "/rooms.html"], ["/play", "/app.html"]]);
-const files = new Set(["/app.js", "/server.js", "/room-ui.js", "/room-page.js", "/rooms.js",
+const files = new Set(["/app.js", "/grower.js", "/server.js", "/room-ui.js", "/room-page.js", "/rooms.js",
   "/loading.js", "/meter.js", "/tabs.js", "/bubbles.js", "/trip.js", "/chat.js", "/loading.css", "/speaker.js",
   "/pkg/voice.js", "/pkg/lohko_app.js", "/pkg/lohko_app_bg.wasm"]);
 const reply = (value: object, status = 200) =>

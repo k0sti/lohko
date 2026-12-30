@@ -107,9 +107,101 @@ async function engine() {
   WebApp = module.WebApp;
   try {
     picture = new module.WebPicture($("picture"));
+    groundWorker?.stop();
+    triedGround = false;
   } catch {
     picture = undefined; // Without WebGL2 there is the tree still.
   }
+}
+
+let groundWorker, triedGround = false;
+function startGround(view) {
+  triedGround = true;
+  if (new URLSearchParams(location.search).get("landWorker") === "0") return;
+  let worker, timer;
+  function stop() {
+    clearTimeout(timer);
+    worker?.terminate();
+    groundWorker = undefined;
+    if (picture === view) view.background(false);
+  }
+  try {
+    worker = new Worker(new URL("./grower.js", import.meta.url), { type: "module" });
+    worker.onerror = event => { event.preventDefault(); stop(); };
+    worker.onmessageerror = stop;
+    let pending = 0;
+    function watch() {
+      clearTimeout(timer);
+      if (pending) timer = setTimeout(stop, 10000);
+    }
+    worker.onmessage = ({ data: { job, bytes } }) => {
+      if (picture !== view) return stop();
+      pending--;
+      watch();
+      view.chunk_received(job, bytes);
+      draw();
+    };
+    worker.postMessage({ module: code });
+    view.background(true);
+    groundWorker = {
+      stop,
+      send() {
+        try {
+          const recipe = view.land_recipe();
+          if (recipe) worker.postMessage({ recipe }, [recipe.buffer]);
+          const keys = view.chunk_requests();
+          for (let i = 0; i < keys.length; i += 5) {
+            if (++pending === 1) watch();
+            worker.postMessage({ job: keys.slice(i, i + 5) });
+          }
+        } catch { stop(); }
+      },
+    };
+  } catch { stop(); }
+}
+
+let modelWorker;
+function startModels(session) {
+  modelWorker?.stop();
+  if (new URLSearchParams(location.search).get("modelWorker") !== "1") return;
+  let worker, timer, pending = 0;
+  function stop() {
+    clearTimeout(timer);
+    worker?.terminate();
+    modelWorker = undefined;
+    if (app === session) session.model_stop();
+  }
+  function watch() {
+    clearTimeout(timer);
+    if (pending) timer = setTimeout(stop, 10000);
+  }
+  try {
+    const models = session.model_files();
+    if (!models) return;
+    worker = new Worker(new URL("./grower.js", import.meta.url), { type: "module" });
+    worker.onerror = event => { event.preventDefault(); stop(); };
+    worker.onmessageerror = stop;
+    worker.onmessage = ({ data: { model, bytes } }) => {
+      if (app !== session) return stop();
+      pending--;
+      watch();
+      session.model_received(model, bytes);
+      draw();
+    };
+    worker.postMessage({ module: code });
+    worker.postMessage({ models }, [models.buffer]);
+    modelWorker = {
+      stop,
+      send() {
+        try {
+          for (let model; (model = session.next_model());) {
+            if (++pending === 1) watch();
+            worker.postMessage({ model }, [model.buffer]);
+          }
+        } catch { stop(); }
+      },
+    };
+  } catch { stop(); }
 }
 
 let growers;
@@ -642,9 +734,11 @@ function call() {
     waiting = [];
     if (!all.length || line !== own || app !== session) return;
     try {
+      const began = performance.now();
       // When the app itself comes anew, more is to be done for each.
       while (all.length && app.ready()) { gauge.packet(performance.now()); app.take_in(new Uint8Array(all.shift())); }
       app.settle();
+      gauge.history.hear(performance.now() - began);
     } catch (error) { return fails(error); }
     for (const data of all) if (line === own && app === session) takes_in(data);
     if (line !== own || app !== session) return;
@@ -661,6 +755,7 @@ function call() {
     } catch (error) { return fails(error); }
     if (!app.ready()) coming();
     if (!was && app.ready()) {
+      startModels(session);
       const files = app.files_to_keep();
       if (files) keep(own.address, files);
       $("line").textContent = visit ? "" : "You are in the world of someone else.";
@@ -851,7 +946,10 @@ const words = chat({
 document.addEventListener("fullscreenchange", () => words.draw());
 /** Sends what people here have done. */
 function talk() {
-  if (line?.socket?.readyState === WebSocket.OPEN) for (const bytes of app.say()) line.socket.send(bytes);
+  if (line?.socket?.readyState !== WebSocket.OPEN) return;
+  const began = performance.now();
+  for (const bytes of app.say()) line.socket.send(bytes);
+  gauge.history.hear(performance.now() - began);
 }
 export function leave() {
   words.leave();
@@ -869,6 +967,7 @@ $("join").onsubmit = async (e) => {
 };
 
 export function stop() {
+  modelWorker?.stop();
   voices(false);
   deaf();
   allowed.clear();
@@ -1231,9 +1330,12 @@ function paint() {
     drawn_at = between;
     const began = performance.now();
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
+    if (!triedGround && picture.pending()) startGround(picture);
+    groundWorker?.send();
+    modelWorker?.send();
     gauge.history.draw(performance.now() - began);
     const eye = picture.eye(look.yaw, look.pitch, look.far);
-    gauge.history.eye(eye);
+    gauge.history.eye(eye, ["KeyW", "KeyA", "KeyS", "KeyD"].some(key => held.has(key)));
     trip_shown(trip(now, eye, app.waits(), picture.pending()));
     above.step(now);
     // The picture is only there until the browser shows it.

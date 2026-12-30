@@ -29,7 +29,7 @@ struct Folder {
 
 /// The app, and what was heard and has to be written down, by number.
 #[wasm_bindgen]
-pub struct WebApp(Session, BTreeMap<u64, Vec<u8>>);
+pub struct WebApp(pub(crate) Session, BTreeMap<u64, Vec<u8>>);
 
 #[wasm_bindgen]
 pub struct WebDraft(Draft);
@@ -725,6 +725,21 @@ impl WebPicture {
     /// Which part of the detail of the land to draw from now on, up to 1.
     pub fn ease(&mut self, part: f64) {
         self.0.ease = part.clamp(0.25, 1.0);
+    }
+
+    pub fn background(&mut self, enabled: bool) {
+        self.0.chunks.reset();
+        self.0.chunks.enabled = enabled;
+    }
+
+    pub fn land_recipe(&mut self) -> Option<Vec<u8>> {
+        self.0.chunks.recipe()
+    }
+    pub fn chunk_requests(&mut self) -> Vec<u32> {
+        self.0.chunks.requests()
+    }
+    pub fn chunk_received(&mut self, job: &[u32], bytes: Vec<u8>) {
+        self.0.chunks.receive(job, bytes);
     }
 
     /// Includes growing plants, which get the time left after terrain.

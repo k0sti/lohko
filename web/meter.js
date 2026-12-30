@@ -243,12 +243,12 @@ export function historyOfFrames() {
       heap = used;
       steps = network = drawing = 0;
     },
-    eye(at) {
+    eye(at, moving = false) {
       const distance = previous && at.length && previous.length ?
         Math.hypot(at[0] - previous[0], at[1] - previous[1], at[2] - previous[2]) : 0;
       const speed = distance * 1000 / Math.max(1, rows.at(-1)?.ms ?? 1);
       session += last - arrived < 3000 || distance > 60 ? " arrival" :
-        speed > 7 ? " driving?" : speed > 0.1 ? " walking?" : " standing";
+        speed > 7 ? " driving?" : speed > 0.1 || moving ? " walking?" : " standing";
       previous = at;
     },
     reason(now) {

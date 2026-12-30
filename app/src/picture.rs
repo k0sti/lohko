@@ -337,6 +337,8 @@ fn seen(
 
 /// Draws an app, seen by a camera that goes around all that is in it.
 pub struct Picture {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) chunks: crate::chunks::Queue,
     renderer: Renderer,
     /// Where the pieces are in `library`, by the numbers of the model, the piece and its form.
     places: Quickly<Key, usize>,
@@ -513,6 +515,8 @@ impl Look {
 impl Picture {
     pub fn new(renderer: Renderer) -> Self {
         Self {
+            #[cfg(target_arch = "wasm32")]
+            chunks: Default::default(),
             renderer,
             places: Quickly::default(),
             bodies: Quickly::default(),
@@ -922,6 +926,10 @@ impl Picture {
         let (Some(node), Some(eye)) = (node, self.eyes.first()) else {
             return false;
         };
+        #[cfg(target_arch = "wasm32")]
+        if self.land.is_none() {
+            self.chunks.reset();
+        }
         let ground = self.land.get_or_insert_with(|| Ground {
             node,
             stream: Stream::new(WORLD_METRES),
@@ -975,6 +983,8 @@ impl Picture {
                 for [low, high] in lay.news() {
                     ground.stream.again(low, high);
                 }
+                #[cfg(target_arch = "wasm32")]
+                self.chunks.begin(lay);
                 let source = &mut Changed {
                     land: &mut lay.land,
                     changes: dug,
@@ -992,6 +1002,17 @@ impl Picture {
                     })
                 };
                 let sink = &mut Upload(&mut self.renderer);
+                #[cfg(target_arch = "wasm32")]
+                if self.chunks.enabled && !self.whole {
+                    let source = &mut crate::chunks::Background {
+                        local: source,
+                        queue: &mut self.chunks,
+                    };
+                    ground
+                        .stream
+                        .update(source, eye, detail, Some(&sight), late, sink);
+                    return;
+                }
                 ground
                     .stream
                     .update(source, eye, detail, Some(&sight), late, sink);
