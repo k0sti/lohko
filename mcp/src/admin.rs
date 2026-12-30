@@ -1,13 +1,16 @@
 //! What a player who looks after the world can do besides: build with shapes, place things, take them
 //! away and take that back. The host does it, and decides about each. These tools are there only
-//! when the host has said that this one is an admin.
+//! when the host has said that this one may.
 
 use std::{
     collections::HashSet,
     time::{Duration, Instant},
 };
 
-use lohko_app::{App, Block, Brick, Done, Edit, Id, MOST_EDIT_BRICKS, MOST_EDIT_THINGS, Planted};
+use lohko_app::{
+    App, Block, Brick, Done, Edit, Id, MOST_EDIT_BRICKS, MOST_EDIT_CUBES, MOST_EDIT_THINGS,
+    Planted, cubes,
+};
 use serde_json::{Value as Json, json};
 
 use crate::{
@@ -67,7 +70,7 @@ pub fn tools() -> Vec<Json> {
          windows and rooms with the block `empty`, which also digs into the ground. A shape fills the \
          space from one corner to the other, in metres, and corners are on the edges of blocks: without `size` \
          the largest blocks of up to 1 m are taken that fit them. A door that a person of 1.8 m gets \
-         through is 2 m high. At most {MOST_EDIT_BRICKS} blocks in one call: \
+         through is 2 m high. One call reaches into at most {MOST_EDIT_CUBES} cubes of 4 m, such as a house of 10 by 10 m and 6 m high, and has at most {MOST_EDIT_BRICKS} blocks: \
          many materials come only as blocks of 0.25 m, and 64 of those fill one cubic metre, so make thick parts \
          `hollow`. Blocks that you haven't made stay, \
          unless you set `over`. Look at it afterwards: go there and `look`, or take a `map` with `cut`. {ONLY}"
@@ -211,14 +214,16 @@ fn write(app: &App, layer: Id, bricks: &[Brick]) -> Result<Edit, String> {
 }
 
 impl Body {
-    /// Does the host say that it may change the world itself?
-    pub fn is_admin(&mut self) -> bool {
-        self.guest().is_admin()
+    /// Does the host let it change the world itself?
+    pub fn may_edit(&mut self) -> bool {
+        self.guest().may_edit()
     }
 
     fn scene(&mut self) -> Result<Scene<'_>, String> {
-        if !self.is_admin() {
-            return Err("only those who look after this world can do that, and you don't".into());
+        if !self.may_edit() {
+            return Err(
+                "only those who may change this world itself can do that, and you may not".into(),
+            );
         }
         let here = self.own().map(|(_, at)| at);
         let builds = self.site.builds.clone();
@@ -240,8 +245,8 @@ impl Body {
         if let Some(last) = self.site.last {
             self.pass_for(REST.saturating_sub(last.elapsed()));
         }
-        if !self.is_admin() {
-            return Err("nothing was changed: you don't look after this world any more".into());
+        if !self.may_edit() {
+            return Err("nothing was changed: you may not change this world any more".into());
         }
         let number = self.guest().edit(edit);
         let end = Instant::now() + ANSWERS;
@@ -450,6 +455,12 @@ fn plan(
             "it has {} blocks, and one call builds at most {MOST_EDIT_BRICKS}. Use larger blocks, or \
              several calls",
             bricks.len()
+        ));
+    }
+    if cubes(&bricks) > MOST_EDIT_CUBES {
+        return Err(format!(
+            "it reaches into {} cubes of 4 m, and one call into at most {MOST_EDIT_CUBES}. Build it in parts",
+            cubes(&bricks)
         ));
     }
     let whole = bounds(&bricks).ok_or("there is nothing in it")?;

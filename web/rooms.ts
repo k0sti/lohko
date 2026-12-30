@@ -15,6 +15,8 @@
 // for everybody and without a link: /world tells of it, and / leads to the page of its game. It goes
 // on from its save after a restart, under the same address. Its app hears who is not signed in, as
 // `visitor`, and may let them do less. Only those who are signed in write and talk there; the others are seen.
+// Its `owners` are admins there. They can change the world itself, past the rules of its game, only with
+// "edits":true in "world". Whoever makes a room can do that in it. It lasts as long as the connection.
 // If its game has `requiresLogin`, only those who are signed in come in.
 // An AI may have no account. With "talkers":["<SHA-256 in hex>"] it writes and hears there too if it has the key
 // with that hash (`lohko-mcp --chat-key`), comes in where a login is needed, and can do no more than a visitor otherwise.
@@ -91,7 +93,7 @@ type Config = {
   profile?: "small" | "world64";
   maxPeople?: number;
   /** The world that is always open. Its places are not among those of the rooms. */
-  world?: { game: string; places: number; save?: string };
+  world?: { game: string; places: number; save?: string; edits?: boolean };
   origin: string;
   port: number;
   /** An empty room gives its places back after this, and one where nobody ever came after that. */
@@ -709,6 +711,9 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     try { const who = await auth.account(req); return may(who) ? who! : undefined; } catch { return; }
   }
 
+  /** Can an admin change the world itself there? In the one for everyone only if the config says so. */
+  const mayEdit = (room: Room) => !room.standing || standing?.edits === true;
+
   /** The session of who is signed in, or nothing. */
   async function signedIn(req: Request) {
     if (!auth.sessionId(req)) return;
@@ -983,7 +988,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room.came = true;
         guest.data.socket = guest;
         if (room.own) return call(room.own, guest.data);
-        const host = new WebSocket(room.address + (room.standing && !guest.data.session ? "visitor" : guest.data.admin && room.admins ? "admin/" + room.admins + "/" + encodeURIComponent(guest.data.admin) : ""));
+        const host = new WebSocket(room.address + (room.standing && !guest.data.session ? "visitor" : guest.data.admin && room.admins ? `${mayEdit(room) ? "editor" : "admin"}/${room.admins}/${encodeURIComponent(guest.data.admin)}` : ""));
         host.binaryType = "arraybuffer";
         const way: Way = {
           ready: () => host.readyState === WebSocket.OPEN, waiting: () => host.bufferedAmount,

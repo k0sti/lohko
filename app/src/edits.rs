@@ -1,8 +1,8 @@
-//! Admins change the world itself over their connection: they write blocks, place things, take things
+//! Admins whom the server lets edit change the world itself over their connection: they write blocks, place things, take things
 //! away, and take that back. The host decides about each edit, and asks the app too.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
 };
 
@@ -24,12 +24,15 @@ use crate::{
 /// Of one edit.
 pub const MOST_EDIT_BRICKS: usize = 20_000;
 pub const MOST_EDIT_THINGS: usize = 50;
+/// Cubes of 4 m that the blocks of one edit touch: a house, or a hole of 24 by 24 m. What stands on the
+/// ground has to be looked at anew where that changes, and a larger edit would hold up everybody.
+pub const MOST_EDIT_CUBES: usize = 48;
 const MOST_EDIT_BLOCKS: usize = 256;
 /// Seconds between two edits of one connection, refused ones too.
 pub(crate) const REST: f64 = 1.0;
 /// Edits that can be taken back. They are only in memory, and no save has them.
 const MOST_KEPT: usize = 100;
-/// The widest cells are 4 m. Few large empty ones would take away a whole land.
+/// The widest cells are such a cube.
 const WIDEST: u8 = 7;
 const MOST_NAME: usize = 64;
 const MOST_STATES: usize = 1024;
@@ -128,7 +131,8 @@ pub(crate) struct By {
     /// by the same one only.
     pub who: String,
     pub person: i64,
-    pub admin: bool,
+    /// Does the server let them edit? Not every admin may.
+    pub may: bool,
 }
 
 /// What it takes to take an edit back.
@@ -249,9 +253,9 @@ fn box_of(app: &App, layer: Id, cells: impl Iterator<Item = (u8, [i32; 3])>) -> 
 impl Edits {
     /// Does it, or says why not. Who may is asked anew for each, also for those that take back.
     pub fn take(&mut self, app: &mut App, by: &By, edit: Edit) -> Result<Done, String> {
-        let done = match by.admin {
+        let done = match by.may {
             true => self.does(app, by, edit),
-            false => Err(("edit".into(), "only an admin can change the world".into())),
+            false => Err(("edit".into(), "you may not change the world itself".into())),
         };
         let who = plain(&by.who, 128);
         let name = app.world().people.get(&by.person).map(|p| p.name.clone());
@@ -357,19 +361,15 @@ impl Edits {
                 app.take_back(past)?.left.len()
             }
             Way::Planted(all) => {
-                let there: Vec<Id> = {
-                    let world = app.world();
-                    let tree = &world.tree;
-                    let stays =
-                        |(id, up): &&(Id, Id)| tree.up(*id) == Some(*up) && !is_someones(tree, *id);
-                    all.iter().filter(stays).map(|(id, _)| *id).collect()
-                };
+                let first = can_be_taken(app, all);
+                asks(app, by, "undo", first.iter().copied(), places(app, &first))?;
+                // Somebody may have got into one when the app was asked.
+                let there = can_be_taken(app, all);
                 let gone = {
                     let tree = app.tree();
                     all.iter().filter(|(id, _)| !tree.has(*id)).count()
                 };
                 let left = all.len() - there.len() - gone;
-                asks(app, by, "undo", there.iter().copied(), places(app, &there))?;
                 takes(app, &there)?;
                 left
             }
@@ -382,6 +382,13 @@ impl Edits {
         self.old.remove(at);
         Ok(left as u32)
     }
+}
+
+/// Those of the things that were placed that are where they were, and nobody is in.
+fn can_be_taken(app: &App, all: &[(Id, Id)]) -> Vec<Id> {
+    let tree = app.tree();
+    let stays = |(id, up): &&(Id, Id)| tree.up(*id) == Some(*up) && !is_someones(&tree, *id);
+    all.iter().filter(stays).map(|(id, _)| *id).collect()
 }
 
 /// Asks the app before anything changes. One that has no `on_edit` agrees. Places are in the world.
@@ -414,6 +421,12 @@ fn asks(
 /// Where nodes are.
 fn places(app: &App, all: &[Id]) -> Option<Box3> {
     around(all.iter().map(|id| app.place(*id).at))
+}
+
+/// How many cubes of 4 m blocks touch.
+pub fn cubes(bricks: &[Brick]) -> usize {
+    let all = bricks.iter().map(|b| b.at.map(|v| v >> WIDEST));
+    all.collect::<BTreeSet<_>>().len()
 }
 
 fn write(
@@ -471,6 +484,11 @@ fn write(
         };
         let at = grid::corner(at, level);
         all.push(Brick { level, at, number });
+    }
+    if cubes(&all) > MOST_EDIT_CUBES {
+        return Err(format!(
+            "it reaches into more than {MOST_EDIT_CUBES} cubes of 4 m: build it in parts"
+        ));
     }
     let bounds = box_of(app, layer, all.iter().map(|b| (b.level, b.at)));
     asks(app, by, "write", [layer], bounds)?;

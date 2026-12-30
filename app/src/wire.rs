@@ -40,6 +40,8 @@ const VISITORS: &str = "/visitor";
 /// And an admin, with the word that only the server and this host know after it, and then maybe the
 /// account.
 const ADMINS: &str = "/admin/";
+/// The same for one who may change the world itself too.
+const EDITORS: &str = "/editor/";
 /// Bytes in a message to a host, and to a guest.
 const LARGEST: [usize; 2] = [1 << 20, 128 << 20];
 
@@ -51,6 +53,8 @@ enum Who {
     Visitor,
     /// With their account, if it tells that.
     Admin(String),
+    /// An admin who may change the world itself too.
+    Editor(String),
 }
 
 enum Event {
@@ -209,6 +213,7 @@ impl Door {
                         match who {
                             Who::Visitor => host.visits(link),
                             Who::Admin(account) => host.admits_admin(link, &account),
+                            Who::Editor(account) => host.admits_editor(link, &account),
                             Who::Anyone => {}
                         }
                         self.out.insert(link, out);
@@ -250,8 +255,13 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events, word: Option<&str>) ->
         let path = asked.uri().path();
         if path == VISITORS {
             who = Who::Visitor;
-        } else if let Some(account) = word.and_then(|word| account_after(path, word)) {
-            who = Who::Admin(account.to_owned());
+        } else if let Some(word) = word {
+            let after = |begins| account_after(path.strip_prefix(begins)?, word);
+            if let Some(account) = after(ADMINS) {
+                who = Who::Admin(account.to_owned());
+            } else if let Some(account) = after(EDITORS) {
+                who = Who::Editor(account.to_owned());
+            }
         }
         Ok(answer)
     };
@@ -262,8 +272,8 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events, word: Option<&str>) ->
 }
 
 /// The account of an admin, or nothing if the server doesn't tell it. None if it is no admin.
-fn account_after<'a>(path: &'a str, word: &str) -> Option<&'a str> {
-    let rest = path.strip_prefix(ADMINS)?.strip_prefix(word)?;
+fn account_after<'a>(rest: &'a str, word: &str) -> Option<&'a str> {
+    let rest = rest.strip_prefix(word)?;
     if rest.is_empty() {
         return Some("");
     }
@@ -664,12 +674,16 @@ mod tests {
         assert_eq!(come(Some(WORD), &right), Who::Admin(String::new()));
         let named = format!("{right}/0123abcd");
         assert_eq!(come(Some(WORD), &named), Who::Admin("0123abcd".into()));
+        let edits = named.replace("/admin/", "/editor/");
+        assert_eq!(come(Some(WORD), &edits), Who::Editor("0123abcd".into()));
+        assert_eq!(come(None, &edits), Who::Anyone);
         assert_eq!(come(Some(WORD), "/visitor"), Who::Visitor);
         for wrong in [
             "/",
             "/admin/",
             "/admin",
             "/admin/else",
+            "/editor/else",
             &format!("{right}/"),
             &format!("{right}else"),
             &format!("{right}/0123/abcd"),

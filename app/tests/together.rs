@@ -7,8 +7,8 @@ use std::{
 
 use lohko_app::{
     Act, Answer, App, Block, Done, Door, Edit, Errand, Files, Guest, Hearing, Here, Id, Line,
-    MOST_EDIT_BRICKS, MOST_EDIT_THINGS, Package, Planted, Seats, Session, Value, Wish, open_files,
-    read_link,
+    MOST_EDIT_BRICKS, MOST_EDIT_CUBES, MOST_EDIT_THINGS, Package, Planted, Seats, Session, Value,
+    Wish, open_files, read_link,
 };
 use lohko_sound::{Live, Sound};
 
@@ -2533,7 +2533,7 @@ fn admit(world: &mut World, at: usize, account: &str) {
     world.cut(at);
     world.connect(at);
     let (host, _) = world.host.as_host().unwrap();
-    host.admits_admin(world.links, account);
+    host.admits_editor(world.links, account);
     world.steps(4);
 }
 
@@ -2588,10 +2588,10 @@ fn site(script: &str) -> (World, Id) {
 fn an_admin_changes_the_world_and_takes_that_back() {
     let (mut world, root) = site("");
     let [ann, ben] = [world.guest("Ann"), world.guest("Ben")];
-    assert!(!world.guests[ann].session.as_guest().unwrap().is_admin());
+    assert!(!world.guests[ann].session.as_guest().unwrap().may_edit());
     admit(&mut world, ann, "ann-key");
-    assert!(world.guests[ann].session.as_guest().unwrap().is_admin());
-    assert!(!world.guests[ben].session.as_guest().unwrap().is_admin());
+    assert!(world.guests[ann].session.as_guest().unwrap().may_edit());
+    assert!(!world.guests[ben].session.as_guest().unwrap().may_edit());
 
     let wrote = edit(&mut world, ann, crates(root, 0, 3)).unwrap();
     assert_eq!(block_at(&world, root, 32).as_deref(), Some("crate"));
@@ -2660,18 +2660,47 @@ fn nobody_else_changes_the_world() {
     world.steps(4);
     for at in [ann, ben] {
         let why = edit(&mut world, at, crates(root, 0, 1)).unwrap_err();
-        assert!(why.contains("only an admin"), "{why}");
+        assert!(why.contains("you may not"), "{why}");
     }
     assert_eq!(block_at(&world, root, 0), None);
 
-    // Who loses the right loses the way back too.
+    // An admin may not either, unless the server says so. Who had the right has no way back without it.
     admit(&mut world, ann, "ann-key");
-    let link = world.links;
     let wrote = edit(&mut world, ann, crates(root, 0, 1)).unwrap();
-    world.host.as_host().unwrap().0.dismiss_admin(link);
-    let why = edit(&mut world, ann, Edit::Undo(wrote.number)).unwrap_err();
-    assert!(why.contains("only an admin"), "{why}");
+    world.cut(ann);
+    world.connect(ann);
+    let link = world.links;
+    world
+        .host
+        .as_host()
+        .unwrap()
+        .0
+        .admits_admin(link, "ann-key");
+    world.steps(4);
+    assert!(!world.guests[ann].session.as_guest().unwrap().may_edit());
+    for one in [Edit::Undo(wrote.number), crates(root, 64, 1)] {
+        let why = edit(&mut world, ann, one).unwrap_err();
+        assert!(why.contains("you may not"), "{why}");
+    }
     assert!(block_at(&world, root, 0).is_some());
+}
+
+#[test]
+fn who_gets_into_a_thing_while_the_app_is_asked_stays() {
+    let (mut world, root) = site(
+        "export on_edit = |me, msg|
+  if msg.how == 'undo'
+    me.find('card').move_to msg.nodes[0]
+",
+    );
+    let ann = world.guest("Ann");
+    admit(&mut world, ann, "ann-key");
+    let planted = edit(&mut world, ann, ball(root)).unwrap();
+    let undone = edit(&mut world, ann, Edit::Undo(planted.number)).unwrap();
+    assert_eq!(undone.left, 1);
+    let app = world.host.app().unwrap();
+    let there = planted.made.iter().map(|id| app.tree().has(*id));
+    assert_eq!(there.collect::<Vec<_>>(), [true, false]);
 }
 
 #[test]
@@ -2738,6 +2767,17 @@ fn edits_have_limits() {
     let wrote = edit(&mut world, ann, floor(4, [0, 16, 0], 1)).unwrap();
     let why = edit_now(&mut world, ann, Edit::Undo(wrote.number)).unwrap_err();
     assert!(why.contains("a second"), "{why}");
+
+    // Not too wide, however few they are.
+    let row = |count: i32| Edit::Write {
+        layer: root,
+        blocks: Vec::new(),
+        bricks: (0..count).map(|n| (4, [n * 128, 1024, 0], 0)).collect(),
+    };
+    let most = MOST_EDIT_CUBES as i32;
+    edit(&mut world, ann, row(most)).unwrap();
+    let why = edit(&mut world, ann, row(most + 1)).unwrap_err();
+    assert!(why.contains("cubes"), "{why}");
 
     // As many as there can be, and then one more: who sends that is no guest of this kind.
     let many = |count: usize| Edit::Write {

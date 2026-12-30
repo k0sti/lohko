@@ -198,7 +198,7 @@ impl Role for Body {
         let actions = self.actions();
         let mut all = list(&actions.unwrap_or_else(|| "`around` lists them.".into()));
         if let Json::Array(all) = &mut all
-            && self.is_admin()
+            && self.may_edit()
         {
             all.extend(admin::tools());
         }

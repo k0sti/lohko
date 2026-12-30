@@ -53,7 +53,7 @@ export on_refused = |me, msg|
 | `on_start` | To the root: the first time, when there is no save |
 | `on_join, on_leave` | To the root: person, name, card, visitor, admin, as in `people.here()` |
 | `on_changed` | To the root: the same, when someone came back with another name or card, or has signed in |
-| `on_edit` | To the root, before an admin changes the world itself over their connection: `person`, `how` (`write` for blocks, `plant`, `pull` or `undo`), `nodes` (the layer, the node that gets the new things, or those that go) and `low` and `high`, the corners of the box in the world. `refuse` says no and why. Without a handler, the answer is yes. |
+| `on_edit` | To the root, before an admin whom the server lets do that changes the world itself over their connection: `person`, `how` (`write` for blocks, `plant`, `pull` or `undo`), `nodes` (the layer, the node that gets the new things, or those that go) and `low` and `high`, the corners of the box in the world. `refuse` says no and why. Without a handler, the answer is yes. |
 | `on_answered, on_unanswered` | text and tokens, or why: from a language model |
 | `on_step` | seconds |
 | `on_refused` | of, why: a message that this one sent was refused |

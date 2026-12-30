@@ -67,7 +67,9 @@ pub use app::App;
 #[cfg(not(target_arch = "wasm32"))]
 pub use docs::Docs;
 pub use editing::{Brick, Gaze, Kept, Layer, Met, Past, Swatch, Taken};
-pub use edits::{Block, Done, Edit, MOST_EDIT_BRICKS, MOST_EDIT_THINGS, Planted};
+pub use edits::{
+    Block, Done, Edit, MOST_EDIT_BRICKS, MOST_EDIT_CUBES, MOST_EDIT_THINGS, Planted, cubes,
+};
 pub use files::{Fault, Files, find_kits, open_files, open_folder, write_copied, write_save};
 pub use input::{AXES, BUTTONS, Order, Seats};
 pub use kept::Copied;

@@ -37,7 +37,7 @@ use crate::{
 /// 10: guests let sleep what stands still. Without that a world full of vehicles is too much for them.
 /// 11: the ground under a car, which a page has to know to drive ahead of the host.
 /// 12: a person can be called something else in the middle of it.
-/// 13: an admin can change the world itself.
+/// 13: an admin can change the world itself, where the server allows it.
 const VERSION: u32 = 13;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
@@ -131,8 +131,8 @@ enum ToGuest {
     },
     /// So many bytes come now, until all is there: the files, if the guest needs them, and the world.
     Coming(u64),
-    /// This guest is an admin, and may edit.
-    Admin,
+    /// This guest may edit.
+    MayEdit,
     /// What came of an edit, or why it was refused.
     Edited(u32, Result<Done, String>),
 }
@@ -419,6 +419,8 @@ struct Link {
     visitor: bool,
     /// Does that server say that the world is theirs to look after?
     admin: bool,
+    /// May they change the world itself too?
+    edits: bool,
     /// Their account, if that server tells it.
     account: String,
     /// Seconds until it may edit again.
@@ -554,6 +556,7 @@ impl Host {
             seats: None,
             visitor: false,
             admin: false,
+            edits: false,
             account: String::new(),
             rests: 0.0,
             nameless: 0.0,
@@ -588,10 +591,11 @@ impl Host {
         }
     }
 
-    /// That connection is of no admin any more. What it has changed stays, and it can't take it back.
-    pub fn dismiss_admin(&mut self, link: u32) {
+    /// The same, and that this one may change the world itself. That lasts as long as the connection.
+    pub fn admits_editor(&mut self, link: u32, account: &str) {
+        self.admits_admin(link, account);
         if let Some(own) = self.links.get_mut(&link) {
-            own.admin = false;
+            own.edits = true;
         }
     }
 
@@ -812,8 +816,8 @@ impl Host {
                         account => account.to_owned(),
                     };
                     let person = person.ok_or("nobody is there")?;
-                    let admin = own.admin;
-                    let by = By { who, person, admin };
+                    let may = own.edits;
+                    let by = By { who, person, may };
                     self.edits.take(app, &by, edit)
                 };
                 self.out.push((link, pack(&ToGuest::Edited(number, done))));
@@ -895,8 +899,8 @@ impl Host {
         let bytes = all.iter().map(|m| m.len() as u64).sum();
         self.out.push((link, pack(&ToGuest::Coming(bytes))));
         self.out.extend(all.into_iter().map(|m| (link, m)));
-        if is[1] {
-            self.out.push((link, pack(&ToGuest::Admin)));
+        if self.links.get(&link).is_some_and(|own| own.edits) {
+            self.out.push((link, pack(&ToGuest::MayEdit)));
         }
         Ok(())
     }
@@ -1324,8 +1328,8 @@ pub struct Guest {
     ahead: Ahead,
     /// The last step here that the host has heard.
     heard: u32,
-    /// Does the host say that they are an admin?
-    admin: bool,
+    /// Does the host say that they may edit?
+    may_edit: bool,
     /// The number of the last edit, and what came of those that nobody has asked for yet.
     edits: u32,
     edited: BTreeMap<u32, Result<Done, String>>,
@@ -1359,7 +1363,7 @@ impl Guest {
             errands: Vec::new(),
             ahead: Ahead::default(),
             heard: 0,
-            admin: false,
+            may_edit: false,
             edits: 0,
             edited: BTreeMap::new(),
             packets: 0,
@@ -1388,12 +1392,12 @@ impl Guest {
             self.errands.push(Errand::Leave);
         }
         self.loud = None;
-        self.admin = false;
+        self.may_edit = false;
     }
 
-    /// Is this an admin, who can `edit`?
-    pub fn is_admin(&self) -> bool {
-        self.admin
+    /// Does the host let this one `edit`?
+    pub fn may_edit(&self) -> bool {
+        self.may_edit
     }
 
     /// Asks the host to change the world. `edited` has the answer to this number later. If the
@@ -1500,7 +1504,7 @@ impl Guest {
                 (self.news, self.since) = (true, 0.0);
             }
             ToGuest::Answer(number) => self.heard = number,
-            ToGuest::Admin => self.admin = true,
+            ToGuest::MayEdit => self.may_edit = true,
             ToGuest::Edited(number, done) => {
                 self.edited.insert(number, done);
                 if self.edited.len() > MOST_EDITS {

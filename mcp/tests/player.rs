@@ -535,11 +535,11 @@ fn who_looks_after_the_world_builds_in_it() {
         ],
     });
     let (text, well) = call(&mut guest, "build", hut.clone());
-    assert!(!well && text.contains("you don't"), "{text}");
+    assert!(!well && text.contains("you may not"), "{text}");
 
     let own = hall
         .link
-        .replace("/#", &format!("/admin/{WORD}/kuusi-key#"));
+        .replace("/#", &format!("/editor/{WORD}/kuusi-key#"));
     let mut body = Body::join(&Join {
         link: own,
         name: "Kuusi".into(),

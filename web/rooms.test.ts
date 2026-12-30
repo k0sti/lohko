@@ -796,14 +796,14 @@ test("the chat of a room is for those with its link, and ends with it", async ()
   expect(await talk(door.invitation).first.catch(e => e.message)).toBe("refused");
 });
 
-test("a host hears who is an admin: an owner in the world for everyone, and who made a room in that", async () => {
+for (const edits of [undefined, false, true]) test(`a host hears who is an admin, and who may edit: who made a room, and an owner in the world for everyone if edits is ${edits}`, async () => {
   const asked: string[] = [], word = "a-word-that-only-they-know";
   const host = Bun.serve({ hostname: "127.0.0.1", port: 0,
     fetch(req, server) { asked.push(new URL(req.url).pathname); if (!server.upgrade(req)) return new Response("No"); },
     websocket: { message(socket, message) { socket.send(message); } } });
   cleanup.push(() => host.stop(true));
   const key = "a".repeat(64), other = "b".repeat(64);
-  const rooms = serveRooms({ origin, port: 0, owners: [key], games, binary: "", auth, world: { game: "plaza", places: 3, save: "/save" },
+  const rooms = serveRooms({ origin, port: 0, owners: [key], games, binary: "", auth, world: { game: "plaza", places: 3, save: "/save", edits },
     launch() {
       const gone = Promise.withResolvers<void>();
       return { ready: Promise.resolve({ address: `ws://127.0.0.1:${host.port}`, invitation, admins: word }), players: () => [], exited: gone.promise, stop: () => gone.resolve() };
@@ -814,11 +814,11 @@ test("a host hears who is an admin: an owner in the world for everyone, and who 
   const come = (id: string, cookie?: string) => echo(base.replace("http", "ws") + `/rooms/${id}/socket`, { origin, ...cookie && { cookie } });
   const { invite } = await (await fetch(base + "/world")).json(), world = /#([\w-]+)\./.exec(invite)![1];
   for (const cookie of [undefined, other, key]) await come(world, cookie).result;
-  expect(asked.splice(0)).toEqual(["/visitor", "/", `/admin/${word}/${key}`]);
+  expect(asked.splice(0)).toEqual(["/visitor", "/", `/${edits ? "editor" : "admin"}/${word}/${key}`]);
   const made = await fetch(base + "/rooms", { method: "POST", body: JSON.stringify({ game: "plaza" }), headers: { origin, cookie: key, "content-type": "application/json" } });
   const { id } = await made.json();
   for (const cookie of [undefined, other, key]) await come(id, cookie).result;
-  expect(asked).toEqual(["/", "/", `/admin/${word}/${key}`]);
+  expect(asked).toEqual(["/", "/", `/editor/${word}/${key}`]);
 });
 
 test("one world is always open, to everybody, and knows who is signed in", async () => {

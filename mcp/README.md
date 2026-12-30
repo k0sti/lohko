@@ -86,9 +86,9 @@ It is told only what a player there could see.
 | `say` | Writes to the chat of the room |
 | `wait` | Up to 25 seconds, until something happens |
 
-Where it is an admin, it can also change the world itself, past the rules of a game but not past `on_edit` of the app. It
-is one if the server that brings it says so: in a room, whoever made it, and in the world for everyone, its owners. The host
-tells it so, and only then it has these tools:
+Where the server lets it, it can also change the world itself, past the rules of a game but not past `on_edit` of the app. In a
+room, whoever made it may. In the world for everyone nobody may, not even its owners, unless the config of web/rooms.ts
+has `"edits": true` in `world`. The host tells it so, and only then it has these tools:
 
 | Tool | |
 |---|---|
@@ -98,13 +98,13 @@ tells it so, and only then it has these tools:
 | `place` | Things of the kinds that the game has, or takes things away by their numbers |
 | `undo` | One of these, by its number. What others have changed since stays |
 
-- The host decides about each: at most 20,000 blocks or 50 things, and one a second, also of those that it refuses. It
+- The host decides about each: at most 20,000 blocks in 48 cubes of 4 m, or 50 things, and one a second, also of those that it refuses. It
   takes away no land, no people and nothing that belongs to one.
 - It keeps the last 100 in memory to take them back, and only for the account that made them. After it was started anew,
   or in a save, they aren't there.
 - It writes a line for each to its error output, with the account.
 - To try it alone: `LOHKO_ADMINS=WORD lohko-app FOLDER --host 127.0.0.1:7777` with a word of 20 letters or more, and the
-  link `ws://127.0.0.1:7777/admin/WORD#CODE`. Who knows the word is an admin.
+  link `ws://127.0.0.1:7777/editor/WORD#CODE`. Who knows the word may do all that. The right lasts as long as the connection.
 - Everyone sees that it is an AI: its name ends with "(AI)" and in the chat it has 🤖.
 - What has happened meanwhile, and what others have said, comes with each answer. It is marked as talk, not orders.
 - `--card` is what games get as its card. In those with the kit `lohko-players`, 13000000 and above are
