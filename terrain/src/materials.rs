@@ -64,6 +64,53 @@ pub fn density(material: u16) -> f32 {
     }
 }
 
+/// Roughness and bare metal, in the same order as the colours below.
+pub const FINISH: [[f32; 2]; 24] = [
+    [0.25, 1.], // gold
+    [0.85, 0.], // stone
+    [0.95, 0.], // dirt
+    [0.95, 0.], // grass
+    [0.95, 0.], // sand
+    [0.7, 0.],  // snow
+    [0.05, 0.], // water
+    [0.1, 0.],  // ice
+    [0.85, 0.], // red rock
+    [0.8, 0.],  // basalt
+    [0.65, 0.], // lava
+    [0.95, 0.], // bark
+    [0.95, 0.], // leaves
+    [0.85, 0.], // boulder
+    [0.65, 0.], // planks
+    [0.35, 1.], // iron
+    [0.8, 0.],  // rubber
+    [0.25, 0.], // paint
+    [0.85, 0.], // asphalt
+    [0.75, 0.], // paving
+    [0.55, 0.], // markings
+    [0.85, 0.], // masonry
+    [0.05, 0.], // glass
+    [0.8, 0.],  // roofing
+];
+
+/// Two low bits of each channel carry the finish. Glass and moving water
+/// have their own packing. Inlays without a known finish stay matt.
+pub(crate) fn paint(color: [u8; 3], material: u16) -> [u8; 3] {
+    if matches!(material, GLASS | WATER) {
+        return color;
+    }
+    let [rough, metal] = FINISH.get(material as usize).copied().unwrap_or([0.9, 0.0]);
+    let wet = matches!(
+        material,
+        STONE | DIRT | REDROCK | BASALT | BOULDER | ASPHALT | PAVING | MARKING | MASONRY | ROOFING
+    );
+    let code = if material == SNOW {
+        63
+    } else {
+        (rough * 20.).round() as u8 + 21 * metal as u8 + 42 * u8::from(wet)
+    };
+    std::array::from_fn(|i| (color[i] & 252) | (code >> (2 * i) & 3))
+}
+
 /// Their colours.
 pub const PALETTE: [[u8; 3]; 24] = [
     [226, 170, 62],

@@ -151,6 +151,8 @@ static KNOWN: &[Property] = &[
     property("model.material", Holds::Text, || None),
     property("model.accent", Holds::Text, || None),
     property("model.seed", Holds::Whole, || None),
+    property("model.rough", Holds::Number(0.0, 1.0), || None),
+    property("model.metal", Holds::Number(0.0, 1.0), || None),
     property("model.power", Holds::Number(0.0, 1.0), || Some(1.into())),
     // Which part of the model above it a node is.
     Property {
@@ -504,6 +506,8 @@ static KNOWN: &[Property] = &[
     plain("picture.icon", Holds::One(&ICONS)),
     plain("view.model", Holds::Text),
     plain("view.material", Holds::Text),
+    plain("view.rough", Holds::Number(0.0, 1.0)),
+    plain("view.metal", Holds::Number(0.0, 1.0)),
     plain("view.accent", Holds::Text),
     plain("view.seed", Holds::Whole),
     property("bar.part", Holds::Number(0.0, 1.0), || Some(0.into())),

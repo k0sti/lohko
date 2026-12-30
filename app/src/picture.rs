@@ -765,6 +765,7 @@ impl Picture {
         let shift = self.land.as_ref().map_or(DVec3::ZERO, |l| l.shift);
         let here = self.eyes[0].at();
         let weather = app.weather(between);
+        self.renderer.land = has_land;
         self.renderer.ease = self.ease as f32;
         self.renderer.effects = self.effects.eased(self.ease);
         self.renderer.wind = weather.as_ref().map(|w| w.wind.as_vec3());

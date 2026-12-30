@@ -11,6 +11,7 @@ pub struct Effects {
     pub corners: bool,
     pub grade: bool,
     pub bloom: bool,
+    pub surfaces: bool,
 }
 
 impl Effects {
@@ -23,11 +24,13 @@ impl Effects {
             corners: true,
             grade: true,
             bloom: true,
+            surfaces: true,
         }
     }
 
     /// Leave out small details when the picture takes too long.
     pub fn eased(mut self, ease: f64) -> Self {
+        self.surfaces &= ease >= 0.5;
         self.wind &= ease >= 0.5;
         self.rim &= ease >= 0.5;
         self.leaves &= ease >= 0.5;

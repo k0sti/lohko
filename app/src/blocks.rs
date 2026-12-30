@@ -910,6 +910,7 @@ impl Blocks {
                 name,
                 material: shown.material.clone(),
                 accent,
+                finish: [None; 2],
                 seed: None,
             });
             let full = self.catalogue.is_full(key);

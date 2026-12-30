@@ -490,7 +490,11 @@ impl Filters {
                 [
                     Step::new(gl, header, LIGHTS)?,
                     Step::new(gl, &format!("{header}#define AXIS vec2(1.,0.)\n"), BLUR)?,
-                    Step::new(gl, &format!("{header}#define SECOND\n#define AXIS vec2(0.,1.)\n"), BLUR)?,
+                    Step::new(
+                        gl,
+                        &format!("{header}#define SECOND\n#define AXIS vec2(0.,1.)\n"),
+                        BLUR,
+                    )?,
                 ]
             },
             styles: [style("")?, style("CARTOON")?, style("WOODCUT")?],

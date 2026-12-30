@@ -624,13 +624,17 @@ impl Outside for Seams<'_> {
             material,
             WOOD | LEAVES | BOULDER | MASONRY | GLASS | ROOFING | IRON
         );
-        if let (Some(wood), true) = (self.with.wood, stands)
-            && wood.at(cell).is_some()
-        {
-            return wood.color(cell);
+        let color = if let Some(wood) = self.with.wood.filter(|w| stands && w.at(cell).is_some()) {
+            wood.color(cell)
+        } else {
+            let bottom = self.top - CHUNK_CELLS as i32 * self.column.step;
+            self.column.color_at(bottom, cell, material, self.soil)
+        };
+        if self.drawing {
+            crate::materials::paint(color, material)
+        } else {
+            color
         }
-        let bottom = self.top - CHUNK_CELLS as i32 * self.column.step;
-        self.column.color_at(bottom, cell, material, self.soil)
     }
 
     fn leaf(&self, material: u16) -> bool {

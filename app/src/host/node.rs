@@ -527,6 +527,7 @@ impl Node {
             name,
             material,
             accent,
+            finish: [None; 2],
             seed: None,
         };
         let mut world = self.world.borrow_mut();
