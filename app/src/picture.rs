@@ -44,14 +44,18 @@ use crate::{
 
 use lohko_terrain::timing::{Part, time};
 
-struct Upload<'a>(&'a mut Renderer);
+mod life;
+
+struct Upload<'a>(&'a mut Renderer, &'a mut life::Places);
 
 impl Sink for Upload<'_> {
     fn insert(&mut self, key: ChunkKey, mesh: &Mesh) {
+        self.1.insert(key, mesh);
         time(Part::Upload, || self.0.insert(key, mesh));
     }
 
     fn remove(&mut self, key: ChunkKey) {
+        self.1.remove(key);
         self.0.remove(key);
     }
 }
@@ -385,6 +389,7 @@ pub struct Picture {
 struct Ground {
     node: Id,
     stream: Stream,
+    places: life::Places,
     /// From places in the world to those of the terrain.
     shift: DVec3,
     /// When it was last looked at.
@@ -767,6 +772,14 @@ impl Picture {
         let weather = app.weather(between);
         self.renderer.effects = self.effects.eased(self.ease);
         self.renderer.wind = weather.as_ref().map(|w| w.wind.as_vec3());
+        let sun = sky.air.as_ref().map_or(1.0, |air| air.sun.y);
+        let scene = life::Scene {
+            weather,
+            sun,
+            between,
+            ease: self.ease as f32,
+            seconds,
+        };
         let flash = weather.and_then(|w| w.flash(here));
         if let Some(flash) = flash {
             let light = Vec3::new(0.80, 0.86, 1.0) * flash.power;
@@ -911,6 +924,14 @@ impl Picture {
                 chunks.size = WORLD_METRES;
                 (chunks.haze, chunks.plants, chunks.walls) = (true, true, true);
             }
+            scene.gather(
+                app,
+                self.land.as_ref(),
+                eye.at(),
+                &hidden,
+                &mut self.renderer.groups,
+            );
+            late |= !self.renderer.groups.all.is_empty();
             self.renderer.draw_filtered(&pass, part, &eye.filter);
         }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
@@ -943,6 +964,7 @@ impl Picture {
         let ground = self.land.get_or_insert_with(|| Ground {
             node,
             stream: Stream::new(WORLD_METRES),
+            places: Default::default(),
             shift: DVec3::ZERO,
             last: f64::INFINITY,
             rests: 0.0,
@@ -1011,7 +1033,7 @@ impl Picture {
                         }
                     })
                 };
-                let sink = &mut Upload(&mut self.renderer);
+                let sink = &mut Upload(&mut self.renderer, &mut ground.places);
                 #[cfg(target_arch = "wasm32")]
                 if self.chunks.enabled && !self.whole {
                     let source = &mut crate::chunks::Background {

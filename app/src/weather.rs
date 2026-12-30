@@ -30,6 +30,7 @@ const AROUND: f64 = 3000.0;
 pub(crate) struct Weather {
     /// Where the node is.
     pub at: DVec3,
+    pub insects: bool,
     pub clouds: f64,
     pub wind: DVec3,
     pub rain: f64,
@@ -265,6 +266,7 @@ mod tests {
     fn storm(seconds: f64) -> Weather {
         Weather {
             at: DVec3::ZERO,
+            insects: true,
             clouds: 0.5,
             wind: DVec3::X,
             snow: 0.0,

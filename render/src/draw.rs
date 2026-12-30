@@ -721,7 +721,7 @@ void main() {
 #endif";
 
 /// One over how far haze lets one see, and what makes depth logarithmic, or 0 for none.
-fn depth(space: Option<(f64, bool)>, fog: f32, air: bool) -> (f32, f32) {
+pub(crate) fn depth(space: Option<(f64, bool)>, fog: f32, air: bool) -> (f32, f32) {
     let haze = match space {
         Some(_) if air => 1.0 / if fog > 0.0 { fog } else { air::CLEAR },
         Some((_, true)) => 1.0 / HAZE,
@@ -917,6 +917,8 @@ pub struct Renderer {
     pub effects: Effects,
     pub wind: Option<Vec3>,
     leaf_casts: Program,
+    pub groups: crate::particles::Groups,
+    particles: crate::particles::Particles,
     gl: glow::Context,
     program: Program,
     patches: Program,
@@ -1155,6 +1157,8 @@ impl Renderer {
                 effects: Effects::default(),
                 wind: None,
                 leaf_casts: Program::new(&gl, &format!("{header_patches}#define CASTS\n"))?,
+                groups: Default::default(),
+                particles: crate::particles::Particles::new(&gl, header)?,
                 chunks: HashMap::new(),
                 gl,
                 program,
@@ -1421,7 +1425,12 @@ impl Renderer {
             filter.corners = 0.32;
         }
         if filter.is_none() || width <= 0 || height <= 0 {
-            return self.draw_at(pass, part, 1.0);
+            let drawn = self.draw_at(pass, part, 1.0);
+            unsafe {
+                self.particles
+                    .draw(&self.gl, pass, part, &self.sky, &self.groups)
+            };
+            return drawn;
         }
         let gl = &self.gl;
         // SAFETY: the context is current.
@@ -1458,6 +1467,8 @@ impl Renderer {
             self.styled = filter.style != Style::Plain;
             let drawn = self.draw_to(Some(target), pass, all, all, Some(1.0));
             self.tells = false;
+            self.particles
+                .draw(&self.gl, pass, all, &self.sky, &self.groups);
             if let Some(Ok(filters)) = &self.filters {
                 filters.draw(&self.gl, &filter, &seen, part);
             }

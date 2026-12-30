@@ -18,6 +18,7 @@ pub mod light;
 pub mod mesh;
 pub mod models;
 pub mod panel;
+pub mod particles;
 pub mod patch;
 mod simple;
 mod still;

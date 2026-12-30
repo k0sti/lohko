@@ -70,7 +70,7 @@ pub enum Change {
 }
 
 /// Properties (or the whole camera component) that few nodes have, and that are looked for in each step.
-const LISTED: [&str; 15] = [
+const LISTED: [&str; 16] = [
     "body.kind",
     "camera",
     "node.for",
@@ -84,6 +84,7 @@ const LISTED: [&str; 15] = [
     "node.links",
     "outline.size",
     "panel.title",
+    "particles.kind",
     "sound.contacts",
     "area.liquid",
 ];
