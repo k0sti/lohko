@@ -48,11 +48,15 @@ pub struct Join {
     pub chat: Option<String>,
     /// The host for which it has a key to the chat, and the key.
     pub key: Option<(String, String)>,
+    /// The host where it has signed in with an account of its own, and the session there.
+    pub session: Option<(String, String)>,
 }
 
 #[derive(Clone)]
 pub enum Goal {
     Place(Three),
+    /// From west to east and from north to south, on whatever height the ground is there.
+    Spot([f64; 2]),
     /// A person, by number.
     Person(i64),
 }
@@ -157,6 +161,13 @@ fn chat_of(address: &str) -> Option<String> {
     Some(format!("wss://{room}/chat"))
 }
 
+/// The session for an address. No other server gets to know it, and nobody on the way.
+fn session_for<'a>(address: &str, session: Option<&'a (String, String)>) -> Option<&'a str> {
+    let (host, session) = session?;
+    let own = address.starts_with(&format!("wss://{host}/"));
+    own.then_some(session.as_str())
+}
+
 /// What is said first in a chat. No other server gets to know the key, and nobody on the way.
 fn hello(name: &str, code: &str, chat: &str, key: Option<&(String, String)>) -> Json {
     let mut first = json!({"hello": name, "code": code});
@@ -179,10 +190,15 @@ impl Body {
         let name: String = own.take(NAME - mark.len()).collect::<String>() + mark;
         let mut guest = Guest::new(&code, &name, &secret());
         guest.introduce(&name, &join.card);
-        let line = Line::to(&address)?;
+        let session = |at: &str| session_for(at, join.session.as_ref());
+        if join.session.is_some() && session(&address).is_none() {
+            return Err("the session is for another server than the link".into());
+        }
+        let line = Line::signed(&address, session(&address))?;
         let chat = join.chat.clone().or_else(|| chat_of(&address));
         let first = |at: &str| hello(&name, &code, at, join.key.as_ref()).to_string();
-        let chat = chat.map(|at| Talk::to(&at, first(&at))).transpose()?;
+        let chat = chat.map(|at| Talk::signed(&at, first(&at), session(&at)));
+        let chat = chat.transpose()?;
         Ok(Self {
             session: Session::guest(guest),
             line,
@@ -528,6 +544,7 @@ impl Body {
         let (_, at) = self.own()?;
         let goal = match &trip.goal {
             Goal::Place(place) => *place,
+            Goal::Spot([x, z]) => [*x, at[1], *z],
             Goal::Person(number) => match self.others().into_iter().find(|o| o.number == *number) {
                 Some(other) => other.at,
                 None => {
@@ -925,6 +942,11 @@ mod tests {
     #[test]
     fn only_its_own_server_gets_the_key() {
         let key = ("play.example.org".to_owned(), "secret".to_owned());
+        let at = |address| session_for(address, Some(&key));
+        assert_eq!(at("wss://play.example.org/rooms/a/socket"), Some("secret"));
+        assert_eq!(at("ws://play.example.org/rooms/a/socket"), None);
+        assert_eq!(at("wss://play.example.org.evil.net/rooms/a/socket"), None);
+        assert_eq!(at("wss://play.example.org:81/rooms/a/socket"), None);
         let told = |chat| {
             hello("Kodama", "code", chat, Some(&key))
                 .get("key")

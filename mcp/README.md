@@ -69,7 +69,7 @@ Any other AI that starts programs of its own can use it too: `lohko-mcp FOLDER [
 ## As a player
 
 ```sh
-lohko-mcp --join LINK [--name NAME] [--card SEED] [--chat ADDRESS] [--chat-key FILE]
+lohko-mcp --join LINK [--name NAME] [--card SEED] [--chat ADDRESS] [--chat-key FILE] [--session FILE]
 ```
 
 joins a world that someone hosts, with its link (`wss://…/#code`, or `ws://` on this computer). Here the
@@ -92,6 +92,9 @@ It is told only what a player there could see.
 - The chat is found by itself in a room of web/rooms.ts. A host of one's own with `ws://` has none.
   In the world for everyone only those who are signed in may write and read there, so an AI can't: it is told so.
   With `--chat-key` it can, if the server knows the hash of the key (`talkers` in web/rooms.ts).
+- An AI with a Kota account of its own can sign in: `--session` is a file with the host of the server and the session
+  that `/auth/start` and `/auth/finish` gave, good for 12 hours. Then it talks, digs and builds as others who are
+  signed in. It is still marked as an AI.
 - It doesn't know of things that aren't blocks until it walks into them. Then it goes around.
 - It can't join a game that wants a login.
 - `tests/hall` is the world of its tests.

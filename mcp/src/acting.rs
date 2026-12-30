@@ -97,7 +97,7 @@ fn list(actions: &str) -> Json {
             json!({
                 "to": {
                     "type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3,
-                    "description": "[x, y, z], or [x, z] on about the height where you are",
+                    "description": "[x, y, z], or [x, z] for the ground there, however high it is",
                 },
                 "person": person("Whom to go to, by name"),
                 "follow": {"type": "boolean", "description": "Go on after this person. Returns at once"},
@@ -544,14 +544,10 @@ impl Body {
             (Some(_), None) if follow => return Err("`follow` needs a `person`".into()),
             (Some(json), None) => {
                 let to = match json.as_array().map(Vec::len) {
-                    Some(3) => three(json)?,
-                    _ => {
-                        let [x, z] = asked.spot("to")?.expect("it is there");
-                        let (_, own) = self.own().ok_or("you have no body")?;
-                        [x, own[1], z]
-                    }
+                    Some(3) => Goal::Place(three(json)?),
+                    _ => Goal::Spot(asked.spot("to")?.expect("it is there")),
                 };
-                (Goal::Place(to), 0.7, "there".to_owned())
+                (to, 0.7, "there".to_owned())
             }
             (None, Some(name)) => {
                 let other = self.whom(name)?;
@@ -575,7 +571,18 @@ impl Body {
         }
         let state = self.state();
         match went {
-            Went::Failed(why) => Err(format!("{why} {state}")),
+            Went::Failed(why) => {
+                let open: Vec<String> =
+                    self.buttons().into_iter().map(|(words, _)| words).collect();
+                let open = match open.is_empty() {
+                    true => String::new(),
+                    false => format!(
+                        " There are buttons on your screen, and with a menu open you may not walk: {}.",
+                        open[..open.len().min(8)].join(", ")
+                    ),
+                };
+                Err(format!("{why}{open} {state}"))
+            }
             _ if follow => Ok(format!("You follow them, also while you think. {state}")),
             Went::There => Ok(format!("You are {whom}. {state}")),
             Went::OnTheWay(left) => Ok(format!(

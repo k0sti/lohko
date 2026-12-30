@@ -69,6 +69,7 @@ impl Hall {
             chat,
             // Of another server, so this one must not get it.
             key: Some(("play.example.org".into(), "secret".into())),
+            session: None,
         })
         .unwrap();
         body.ready(Duration::from_secs(20)).unwrap();
@@ -158,6 +159,11 @@ fn it_walks_through_a_door_around_a_case_and_up_a_stage() {
         !well && text.contains("4.0 m below the height you asked for"),
         "{text}"
     );
+
+    // Without a height the ground there will do, also from up on the stage.
+    done(&mut body, "go", json!({"to": [4.5, -4]}));
+    near(&body, [4.5, -4.0], 0.9);
+    done(&mut body, "go", json!({"to": [-3, -7.5]}));
 
     // Who does something on the way hears that they still go, as they would in a vehicle that they get into.
     done(&mut body, "go", json!({"to": [4.5, -4], "seconds": 0}));
@@ -250,6 +256,7 @@ fn it_follows_someone_and_hears_who_comes_and_goes() {
             card: String::new(),
             chat: None,
             key: None,
+            session: None,
         })
         .unwrap();
         aino.ready(Duration::from_secs(20)).unwrap();
@@ -293,6 +300,7 @@ fn it_says_why_it_is_not_there() {
         card: String::new(),
         chat: None,
         key: None,
+        session: None,
     };
     let mut body = Body::join(&join(wrong)).unwrap();
     let (text, well) = call(&mut body, "around", json!({}));
