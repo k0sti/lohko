@@ -315,6 +315,8 @@ impl Sim {
                 let gone = gone.iter().filter_map(|c| ground.land.remove(c).flatten());
                 for handle in gone.collect::<Vec<_>>() {
                     self.world.remove_collider(handle);
+                    // A step that finds a piece gone wakes all that lies on the others.
+                    self.fresh = true;
                 }
             }
             let place = Frame {

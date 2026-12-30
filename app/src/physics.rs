@@ -153,7 +153,7 @@ struct Sim {
     grounds: BTreeMap<Id, Ground>,
     joints: BTreeMap<Id, Joint>,
     cars: BTreeMap<Id, Car>,
-    /// There is something new to stand on, that casts don't find yet.
+    /// There is something new to stand on, that casts don't find yet, or some land was dropped.
     fresh: bool,
     areas: Vec<Area>,
     /// Which body the shape of a node belongs to.
