@@ -148,6 +148,22 @@ fn land_can_be_as_it_was_again() {
 }
 
 #[test]
+fn all_that_was_built_can_go_at_once() {
+    let look = "all = []\nfor x, y in tops\n  for i in 0..4\n    all.push '{me.cell (x + 0.25, y + i / 2, 0.25)}'\n";
+    let app = done(&format!(
+        "tops = ((0, height(0, 0)), (20, height(20, 0)))\n\
+         {look}me.set 'before', all\n\
+         for x, y in tops\n  me.fill {{ball: 1, at: (x, y + 1, 0)}}, 'sand'\n\
+         {look}me.set 'changed', all\n\
+         me.restore()\n\
+         {look}me.set 'after', all"
+    ));
+    let before = texts(&app, "before");
+    assert_ne!(before, texts(&app, "changed"));
+    assert_eq!(before, texts(&app, "after"));
+}
+
+#[test]
 fn a_ball_falls_into_a_hole_and_the_ground_holds_it() {
     let lines = "y = height 0, 0
 me.set 'y', y

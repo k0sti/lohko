@@ -571,9 +571,13 @@ impl Node {
         Ok(all.into())
     }
 
-    /// Makes land in a shape as it was before anything was dug or built there.
+    /// Makes land in a shape as it was before anything was dug or built there, or all of it without one.
     #[koto_method]
     fn restore(&self, args: &[KValue]) -> Koto<KValue> {
+        if args.is_empty() {
+            self.world.borrow_mut().restore_all(self.id)?;
+            return Ok(KValue::Null);
+        }
         let (shape, _) = shape_and(args, None)?;
         let mut world = self.world.borrow_mut();
         let level = world.land_level(self.id).unwrap_or(0);
