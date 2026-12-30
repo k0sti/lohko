@@ -116,6 +116,7 @@ impl App {
             clouds: number("sky.clouds"),
             wind: wind.unwrap_or_default().into(),
             rain: number("sky.rain"),
+            snow: number("sky.snow"),
             thunder: number("sky.thunder"),
             volume: number("sky.volume"),
             aurora: number("sky.aurora"),

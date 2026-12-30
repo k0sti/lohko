@@ -239,13 +239,14 @@ impl Changes for Dug<'_> {
 pub(crate) type Met = (f64, DVec3, bool);
 
 impl Lay {
-    fn new(tree: &Tree, id: Id, maps: Option<&Maps>) -> Self {
+    /// `own` gives the properties of its node.
+    fn new<'a>(own: impl Fn(&str) -> Option<&'a Value>, maps: Option<&Maps>) -> Self {
         let mut params = Params::default();
-        let settings = tree.get(id, "terrain.settings").and_then(settings);
+        let settings = own("terrain.settings").and_then(settings);
         // What the settings say goes before what the files do.
         let get = |name: &str| {
             let set = settings.and_then(|s| s.get(name.strip_prefix("terrain.")?));
-            set.or_else(|| tree.get(id, name))
+            set.or_else(|| own(name))
         };
         let number = |name: &str| get(name).and_then(Value::number);
         for info in &TABLE {
@@ -259,24 +260,22 @@ impl Lay {
         }
         let size = number("cells.size").and_then(halvings).unwrap_or(0);
         params.set(Param::Subdivisions, size.into());
-        let at = tree.get(id, "terrain.at").and_then(place).unwrap_or(START);
+        let at = own("terrain.at").and_then(place).unwrap_or(START);
         // Whole metres, so that its cells and those of the node are the same.
         let at = at.map(f64::round);
         let [x, z] = at.map(|v| v as i32 * METRE);
-        let clearings = tree.get(id, "terrain.clearings").and_then(clearings);
+        let clearings = own("terrain.clearings").and_then(clearings);
         let mut clearings = clearings.unwrap_or_default();
         for one in &mut clearings {
             one.middle = [0, 1].map(|a| one.middle[a] + at[a]);
         }
-        let mut towns = tree
-            .get(id, "terrain.towns")
-            .and_then(towns)
-            .unwrap_or_default();
+        let towns = own("terrain.towns").and_then(towns);
+        let mut towns = towns.unwrap_or_default();
         for one in &mut towns {
             one.middle = [0, 1].map(|a| one.middle[a] + at[a] as i32);
         }
         let mut land = Land::new(&params, Some(&Forms::default())).for_meshes();
-        let map = tree.get(id, "terrain.map").and_then(Value::text);
+        let map = own("terrain.map").and_then(Value::text);
         if let Some(map) = map.and_then(|name| maps?.get(name)) {
             land.terrain.draw(map.clone());
         }
@@ -290,7 +289,7 @@ impl Lay {
             }
         }
         Self {
-            which: WHICH.map(|name| tree.get(id, name).cloned()),
+            which: WHICH.map(|name| own(name).cloned()),
             land: land.cleared(clearings).settled(towns),
             origin: [x, SEA, z],
             shapes: HashMap::new(),
@@ -303,6 +302,17 @@ impl Lay {
     /// `middle` is in metres from the node, and `wide` the metres along a side. Trees and what
     /// people have built aren't on it.
     pub fn chart(&self, middle: [f64; 2], wide: f64, side: usize) -> Vec<u8> {
+        self.chart_rows(middle, wide, side, 0..side)
+    }
+
+    /// Some rows of it.
+    fn chart_rows(
+        &self,
+        middle: [f64; 2],
+        wide: f64,
+        side: usize,
+        rows: std::ops::Range<usize>,
+    ) -> Vec<u8> {
         let cell = |lod: u8| metres(lod) / f64::from(CHUNK_CELLS);
         let pixel = wide / side as f64;
         let finest = self.land.finest();
@@ -314,9 +324,9 @@ impl Lay {
             let at = ((from + (n as f64 + 0.5) * pixel) / cell(lod)).clamp(0.0, most) as u32;
             (at / CHUNK_CELLS, (at % CHUNK_CELLS) as i32)
         };
-        let mut pixels = Vec::with_capacity(side * side * 3);
+        let mut pixels = Vec::with_capacity(side * rows.len() * 3);
         let mut columns: HashMap<[u32; 2], Column> = HashMap::new();
-        for row in 0..side {
+        for row in rows {
             let (z, j) = along(1, row);
             columns.retain(|at, _| at[1] == z);
             for (x, i) in (0..side).map(|n| along(0, n)) {
@@ -697,7 +707,67 @@ pub(crate) fn place(value: &Value) -> Option<[f64; 2]> {
     }
 }
 
+/// How the land of an app would be with another seed and settings, from above, drawn some rows at a
+/// time so that a page can go on meanwhile.
+pub struct Draft {
+    lay: Lay,
+    middle: [f64; 2],
+    wide: f64,
+    side: usize,
+    row: usize,
+}
+
+impl Draft {
+    /// Red, green, blue and 255 for each pixel of the next rows, or nothing when all are done.
+    pub fn next(&mut self, rows: usize) -> Vec<u8> {
+        let to = (self.row + rows).min(self.side);
+        let from = std::mem::replace(&mut self.row, to);
+        let all = self
+            .lay
+            .chart_rows(self.middle, self.wide, self.side, from..to);
+        let (pixels, _) = all.as_chunks::<3>();
+        pixels
+            .iter()
+            .flat_map(|&[r, g, b]| [r, g, b, 255])
+            .collect()
+    }
+}
+
 impl World {
+    /// The first land with this seed and these settings in place of its own: `middle` is in metres
+    /// from its node, and `wide` the metres along a side of `side` pixels.
+    pub(crate) fn draft(
+        &self,
+        seed: Value,
+        settings: Value,
+        middle: [f64; 2],
+        (wide, side): (f64, usize),
+    ) -> Result<Draft, String> {
+        let id = self.first_land().ok_or("the app has no land")?;
+        for (name, value) in [("terrain.seed", &seed), ("terrain.settings", &settings)] {
+            if let Owner::Engine(property) = owner(name)? {
+                property.check(value)?;
+            }
+        }
+        if !(16..=2048).contains(&side) || !(1.0..=WORLD_METRES).contains(&wide) {
+            return Err("a picture of land has 16 to 2048 pixels to a side".into());
+        }
+        let own = |name: &str| match name {
+            "terrain.seed" => Some(&seed),
+            "terrain.settings" => Some(&settings),
+            _ => self.tree.get(id, name),
+        };
+        let lay = Lay::new(own, self.package.as_ref().map(|p| &p.maps));
+        let row = 0;
+        Ok(Draft {
+            lay,
+            middle,
+            wide,
+            side,
+            row,
+        })
+    }
+
     /// Does something with the land of a node, if it has one.
     pub fn land<T>(&self, id: Id, f: impl FnOnce(&mut Lay, &Dug) -> T) -> Option<T> {
         if !is_land(&self.tree, id) {
@@ -710,7 +780,7 @@ impl World {
         if new {
             lands.retain(|id, _| is_land(&self.tree, *id));
             let maps = self.package.as_ref().map(|p| &p.maps);
-            lands.insert(id, Lay::new(&self.tree, id, maps));
+            lands.insert(id, Lay::new(|name| self.tree.get(id, name), maps));
         }
         let lay = lands.get_mut(&id).expect("it was made");
         let dug = Dug {

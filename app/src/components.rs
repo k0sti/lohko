@@ -429,6 +429,8 @@ static KNOWN: &[Property] = &[
     // Metres a second. It takes the clouds along, and rain falls with it.
     property("sky.wind", Holds::Three, || Some([5.0, 0.0, 2.0].into())),
     property("sky.rain", Holds::Number(0.0, 1.0), || Some(0.into())),
+    // Soft, and without a sound.
+    property("sky.snow", Holds::Number(0.0, 1.0), || Some(0.into())),
     property("sky.thunder", Holds::Number(0.0, 1.0), || Some(0.into())),
     // Northern lights, which one sees from dusk on.
     property("sky.aurora", Holds::Number(0.0, 1.0), || Some(0.into())),

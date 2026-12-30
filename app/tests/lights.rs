@@ -234,6 +234,10 @@ fn rain_brings_clouds_and_hides_what_is_far() {
     assert!(wet.clouds.unwrap().cover > 0.9);
     assert!(wet.rain.unwrap().speed.y < 0.0);
     assert!(rain.fog < fair.fog / 10.0);
+    let snow = sky(&air(50, -50, "sky.snow = 0.6\nsky.rain = 0.2"));
+    let flakes = snow.air.unwrap().rain.unwrap();
+    assert!(flakes.snow && !wet.rain.unwrap().snow);
+    assert!(flakes.speed.y > -3.0 && flakes.speed.y < 0.0);
     assert!(rain.lights[0].colour.x < fair.lights[0].colour.x / 2.0);
 }
 
