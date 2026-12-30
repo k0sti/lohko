@@ -463,6 +463,11 @@ impl App {
         })
     }
 
+    /// The names of all materials of the palette. `swatch` tells more of one.
+    pub fn palette() -> impl Iterator<Item = &'static str> {
+        crate::palette::all().keys().map(String::as_str)
+    }
+
     /// The number of a block in one size. States that are not named are as they begin.
     pub fn number(
         &self,

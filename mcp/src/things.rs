@@ -132,6 +132,11 @@ fn one(shelf: Option<&Path>, name: &str) -> Result<Thing, String> {
     thing(folder, name)
 }
 
+/// Where a world has the materials that came with a thing.
+pub fn materials(name: &str) -> String {
+    format!("data/materials/{name}.toml")
+}
+
 impl Thing {
     /// What the world needs of it: files by their paths, and their texts.
     pub fn files(&self) -> Result<BTreeMap<String, String>, String> {
@@ -141,17 +146,19 @@ impl Thing {
              [body]\nkind = \"fixed\"\n",
             self.scale
         );
-        Ok(BTreeMap::from([
+        let mut all = BTreeMap::from([
             (format!("nodes/{name}.toml"), kind),
             (
                 format!("models/{name}.koto"),
                 read(&self.folder.join("model.koto"))?,
             ),
-            (
-                format!("data/materials/{name}.toml"),
-                read(&self.folder.join("materials.toml"))?,
-            ),
-        ]))
+        ]);
+        // One that is made of the palette alone has no materials of its own.
+        let own = self.folder.join("materials.toml");
+        if fs::symlink_metadata(&own).is_ok() {
+            all.insert(materials(name), read(&own)?);
+        }
+        Ok(all)
     }
 
     /// Its name, size and words, for an AI.
