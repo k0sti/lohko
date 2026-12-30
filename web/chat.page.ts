@@ -93,7 +93,12 @@ async function come(link: string, name: string) {
   return page;
 }
 const chat = (page: Page) => page.locator("#chat");
-const comes = (page: Page, kind: string, more: number) => page.waitForFunction(async ([kind, more]) => await (window as any).comes(kind) > (more as number), [kind, more] as const, { timeout: 15_000 }).then(() => true, () => false);
+/** Asks again until it is so. waitForFunction takes the promise of an async function for a yes. */
+async function becomes(so: () => Promise<boolean>, ms: number) {
+  for (const end = performance.now() + ms; performance.now() < end; await Bun.sleep(50)) if (await so()) return true;
+  return false;
+}
+const comes = (page: Page, kind: string, more: number) => becomes(async () => await page.evaluate((kind) => (window as any).comes(kind), kind) > more, 15_000);
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 
 async function party(invite: string) {
@@ -127,13 +132,16 @@ async function party(invite: string) {
   const before = await fps();
   const start = performance.now();
   await Promise.all(pages.slice(1).map(page => page.keyboard.press("p")));
-  await Promise.all(pages.map(page => page.waitForFunction(async count => {
+  // How many others each of them hears.
+  const hears = (page: Page) => page.evaluate(async () => {
     const tracks = new Set();
     for (const way of (window as any).ways) if (way.connectionState === "connected")
       for (const stat of (await way.getStats()).values())
         if (stat.type === "inbound-rtp" && stat.kind === "audio" && stat.totalAudioEnergy > 0.001) tracks.add(stat.trackIdentifier);
-    return tracks.size === count;
-  }, size - 1, { timeout: 30000 })));
+    return tracks.size;
+  });
+  const all = await Promise.all(pages.map(page => becomes(async () => await hears(page) === size - 1, 30_000)));
+  check(all.every(Boolean), "everyone hears everyone", `${await Promise.all(pages.map(hears))} of ${size - 1}`);
   const delay = Math.round(performance.now() - start);
   const during = await fps();
   await Promise.all(pages.map(page => page.waitForFunction(count => {
