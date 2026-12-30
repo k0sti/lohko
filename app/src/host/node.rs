@@ -68,21 +68,29 @@ impl Node {
     #[koto_method]
     fn get(&self, args: &[KValue]) -> Koto<KValue> {
         let name = text(args, 0, "the name of a property")?;
-        let value = self.world.borrow().get(self.id, name)?;
-        if let Some(value) = value {
+        let world = self.world.borrow();
+        let Some(values) = world.tree.values(self.id) else {
+            return runtime_error!("the node is gone");
+        };
+        let owner = components::owner(name)?;
+        let name = match owner {
+            Owner::Engine(property) => property.name,
+            Owner::App => name,
+        };
+        if let Some(value) = values.get(name) {
             charge(value.size())?;
-            return Ok(to_koto(&self.world, &value));
+            return Ok(to_koto(&self.world, value));
         }
         if name == "body.mass"
-            && let Some(mass) = self.world.borrow().masses.get(&self.id)
+            && let Some(mass) = world.masses.get(&self.id)
         {
             return Ok((*mass).into());
         }
         if let Some(other) = args.get(1) {
             return Ok(other.clone());
         }
-        let first = match components::owner(name) {
-            Ok(Owner::Engine(property)) => property.first(),
+        let first = match owner {
+            Owner::Engine(property) => property.first(),
             _ => None,
         };
         Ok(first.map_or(KValue::Null, |v| to_koto(&self.world, &v)))
@@ -94,14 +102,9 @@ impl Node {
         let name = text(args, 0, "the first part of a name")?;
         let start = format!("{}.", name.trim_end_matches('.'));
         let world = self.world.borrow();
-        world.get(self.id, &format!("{start}x")).or_else(|why| {
-            // One of the engine has no property `x`, but may have others.
-            if world.tree.has(self.id) {
-                Ok(None)
-            } else {
-                Err(why)
-            }
-        })?;
+        if !world.tree.has(self.id) {
+            return runtime_error!("the node is gone");
+        }
         let all = KMap::new();
         let own = world.tree.properties(self.id);
         for (name, value) in own.filter_map(|(n, v)| Some((n.strip_prefix(&start)?, v))) {

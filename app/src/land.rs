@@ -33,8 +33,10 @@ use crate::{
 
 /// Voxels along the finest cell of the terrain.
 const STEP: i32 = VOXELS as i32 / METRE;
-/// Chunks whose surface is kept.
-const KEPT: usize = 4096;
+/// Budget in triangles for collision meshes. Even an empty chunk takes a little room.
+/// A plain surface is about 2,000 triangles, a roof with trees can be much more.
+const KEPT: usize = 320_000;
+const CHUNK_COST: usize = 64;
 /// A ray goes through so many chunks of land at most.
 const REACH: usize = 1024;
 /// Land is made ahead so far beside the way of someone, and for those who are no higher over it, in
@@ -155,8 +157,9 @@ type Which = [Option<Value>; WHICH.len()];
 
 /// Is a node still as it was when its land was made?
 fn is_same(tree: &Tree, id: Id, was: &Which) -> bool {
-    let mut both = WHICH.iter().zip(was);
-    both.all(|(name, was)| tree.get(id, name) == was.as_ref())
+    let values = tree.values(id);
+    let mut both = WHICH.into_iter().zip(was);
+    both.all(|(name, was)| values.and_then(|v| v.get(name)) == was.as_ref())
 }
 
 /// The property that a setting in `terrain.settings` stands for.
@@ -185,6 +188,67 @@ pub(crate) fn settings(value: &Value) -> Option<&BTreeMap<String, Value>> {
     all.iter().all(fits).then_some(all)
 }
 
+struct Surface {
+    shape: Option<SharedShape>,
+    used: u64,
+    cost: usize,
+}
+
+#[derive(Default)]
+struct Surfaces {
+    chunks: HashMap<[u32; 3], Surface>,
+    clock: u64,
+    cost: usize,
+}
+
+impl Surfaces {
+    fn get(&mut self, chunk: [u32; 3]) -> Option<Option<SharedShape>> {
+        let surface = self.chunks.get_mut(&chunk)?;
+        self.clock += 1;
+        surface.used = self.clock;
+        Some(surface.shape.clone())
+    }
+
+    /// Discard the least recently needed meshes in batches. A busy patch of ground stays
+    /// warm even while another person travels. Physics can still hold its own references.
+    fn insert(&mut self, chunk: [u32; 3], shape: Option<SharedShape>, triangles: usize) {
+        let cost = CHUNK_COST + triangles;
+        if cost > KEPT {
+            return;
+        }
+        if self.cost + cost > KEPT {
+            let mut oldest: Vec<_> = self.chunks.iter().map(|(key, s)| (s.used, *key)).collect();
+            oldest.sort_unstable();
+            for (_, key) in oldest {
+                self.cost -= self.chunks.remove(&key).unwrap().cost;
+                if self.cost + cost <= KEPT * 3 / 4 {
+                    break;
+                }
+            }
+        }
+        self.clock += 1;
+        self.cost += cost;
+        self.chunks.insert(
+            chunk,
+            Surface {
+                shape,
+                used: self.clock,
+                cost,
+            },
+        );
+    }
+
+    fn retain(&mut self, keep: impl Fn(&[u32; 3]) -> bool) {
+        self.chunks.retain(|key, surface| {
+            let stays = keep(key);
+            if !stays {
+                self.cost -= surface.cost;
+            }
+            stays
+        });
+    }
+}
+
 /// The land of a node, as far as it was made.
 pub(crate) struct Lay {
     which: Which,
@@ -197,7 +261,7 @@ pub(crate) struct Lay {
     /// The node, in the finest cells of the terrain.
     origin: [i32; 3],
     /// The surface of the smallest chunks, in metres from the node.
-    shapes: HashMap<[u32; 3], Option<SharedShape>>,
+    shapes: Surfaces,
     /// Boxes in voxels that were changed since a picture has asked.
     news: Vec<[Corner; 2]>,
     /// No picture has asked for it yet.
@@ -327,7 +391,7 @@ impl Lay {
             which: WHICH.map(|name| own(name).cloned()),
             land: land.cleared(clearings).settled(towns),
             origin: [x, SEA, z],
-            shapes: HashMap::new(),
+            shapes: Surfaces::default(),
             news: Vec::new(),
             fresh: true,
         }
@@ -518,11 +582,8 @@ impl Lay {
 
     /// What stops things in a chunk, in metres from the node.
     pub fn solid(&mut self, chunk: [u32; 3], dug: &Dug) -> Option<SharedShape> {
-        if let Some(shape) = self.shapes.get(&chunk) {
-            return shape.clone();
-        }
-        if self.shapes.len() >= KEPT {
-            self.shapes.clear();
+        if let Some(shape) = self.shapes.get(chunk) {
+            return shape;
         }
         let wide = self.wide();
         let low = DVec3::from(chunk.map(f64::from)) * wide - self.origin();
@@ -536,7 +597,7 @@ impl Lay {
             .map(|p| low + DVec3::from(p.map(f64::from)) * wide)
             .collect();
         let shape = (!points.is_empty()).then(|| solids::ground(&points));
-        self.shapes.insert(chunk, shape.clone());
+        self.shapes.insert(chunk, shape.clone(), points.len() / 3);
         shape
     }
 
@@ -560,7 +621,9 @@ impl Lay {
             }
             let box_at = |more: f64| [at.x + more, height + more, at.z + more];
             let chunks = self.chunks(box_at(-BESIDE), box_at(BESIDE));
-            let new = chunks.into_iter().find(|c| !self.shapes.contains_key(c));
+            let new = chunks
+                .into_iter()
+                .find(|c| !self.shapes.chunks.contains_key(c));
             if let Some(chunk) = new {
                 self.solid(chunk, dug);
                 return true;
@@ -660,7 +723,7 @@ impl Lay {
         let (origin, wide) = (self.origin(), self.wide());
         // The cells beside a chunk count for its edge.
         let more = 2.0 * wide / f64::from(CHUNK_CELLS);
-        self.shapes.retain(|chunk, _| {
+        self.shapes.retain(|chunk| {
             let from = DVec3::from(chunk.map(f64::from)) * wide - origin;
             let apart = from.cmpgt(high + more) | (from + wide).cmplt(low - more);
             apart.any()
@@ -966,11 +1029,99 @@ export on_away = |me, msg|
             app.post(root, what, []);
             (0..3).for_each(|_| drop(app.step()));
             assert_eq!(app.take_log(), Vec::<String>::new());
-            app.world.borrow().lands.borrow()[&root].shapes.len()
+            app.world.borrow().lands.borrow()[&root].shapes.chunks.len()
         };
         let before = made("go");
         let after = made("away");
         assert!(after - before < 50, "{before} {after}");
+    }
+
+    // Run each one in its own process. PACE_WORLD points at a built app with land and a walker.
+    #[cfg(target_os = "linux")]
+    fn travel(walking: bool) {
+        let folder = std::env::var("PACE_WORLD").expect("path to an app with land");
+        let package = crate::open_folder(folder.as_ref()).unwrap();
+        let mut app = App::start(package, 1).unwrap();
+        app.join(1);
+        let warmup = if walking { 1200 } else { 180 };
+        for _ in 0..warmup {
+            app.step();
+        }
+        let land = app.world().first_land().unwrap();
+        let route = (0..=1000).chain((0..1000).rev());
+        let trips = if walking { 5 } else { 2 };
+        for i in route.cycle().take(trips * 2001) {
+            let at = app
+                .world()
+                .land(land, |lay, dug| {
+                    let x = f64::from(i) * if walking { 2.0 } else { lay.wide() };
+                    let z = 80.0;
+                    let height = lay.nature([x, z]).unwrap().0;
+                    if !walking {
+                        let from = DVec3::new(x, height + 12.0, z);
+                        let _ = lay.ray((from, -DVec3::Y, 32.0), dug);
+                    }
+                    if i % 100 == 0 {
+                        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+                        let rss = status
+                            .lines()
+                            .find(|line| line.starts_with("VmRSS"))
+                            .unwrap();
+                        eprintln!("{i} {} chunks {rss}", lay.shapes.chunks.len());
+                        assert!(lay.shapes.cost <= KEPT);
+                    }
+                    [x, height + 1.5, z]
+                })
+                .unwrap();
+            if walking {
+                {
+                    let mut world = app.world.borrow_mut();
+                    let tree = &mut world.tree;
+                    let people = tree.with("input.person");
+                    let person = *people
+                        .iter()
+                        .find(|id| tree.get(**id, "body.kind").is_some())
+                        .unwrap();
+                    tree.set(person, "node.place", Some(at.into()));
+                    tree.set(person, "body.speed", Some([0.0; 3].into()));
+                }
+                app.step();
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "measures memory with PACE_WORLD"]
+    fn travel_with_rays() {
+        travel(false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "measures memory with PACE_WORLD"]
+    fn travel_with_a_player() {
+        travel(true);
+    }
+
+    #[test]
+    fn travelling_drops_old_surfaces_and_keeps_each_busy_place() {
+        let mut cache = Surfaces::default();
+        let home = [0; 3];
+        let ball = SharedShape::ball(1.0);
+        cache.insert(home, Some(ball.clone()), 2000);
+        for x in 1..1000 {
+            assert!(cache.get(home).unwrap().is_some());
+            cache.insert([x, 0, 0], Some(ball.clone()), 2000);
+            cache.insert([x, 1, 0], None, 0);
+            assert!(cache.cost <= KEPT);
+        }
+        assert!(cache.get([1, 0, 0]).is_none());
+        assert!(cache.get([999, 1, 0]).unwrap().is_none());
+        cache.retain(|key| *key == home);
+        assert_eq!(cache.cost, 2000 + CHUNK_COST);
+        cache.retain(|_| false);
+        assert_eq!(cache.cost, 0);
     }
 
     #[test]
