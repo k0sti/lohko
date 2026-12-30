@@ -20,6 +20,8 @@ Ian Hobson. It is copied because Lohko needs these changes:
 - `KotoVmSettings::sources` gives the text of modules. `import` never looks on the disk.
 - Sines, powers and the like come from `libm`, to be the same on every machine.
 - `x %= 0` gives something that is not a number, as `x % 0` does. It ended the process.
+- The interpreter reads names in place for dot access and moves a value out of a register
+  without extending the stack. The instruction match runs in the main loop.
 - Its tests are not copied.
 
 To take a newer version, copy it here and make the changes again. `app/tests/koto.rs` tells

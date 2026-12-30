@@ -190,3 +190,15 @@ outer = |n|
 outer(3) + outer(5)";
     assert_eq!(run(script).unwrap(), "62");
 }
+
+#[test]
+fn lookup_checks_each_map_before_its_base() {
+    let source = "
+base = {a: 1, b: 2}
+middle = {@base: base, b: 3}
+top = {@base: middle, c: 4}
+top.a, top.b, top.c
+";
+    assert_eq!(run(source).unwrap(), "(1, 3, 4)");
+    fails("a = {@base: {}}\na.missing", "'missing' not found");
+}
