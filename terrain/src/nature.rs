@@ -201,7 +201,7 @@ impl Nature for Terrain {
 /// inside them. Use a fresh cache for each revision of the generator.
 pub struct Sheets {
     kept: HashMap<Square, Rc<Sheet>>,
-    most: usize,
+    pub(crate) most: usize,
 }
 
 impl Sheets {

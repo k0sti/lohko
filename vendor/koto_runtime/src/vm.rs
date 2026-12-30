@@ -775,7 +775,7 @@ impl KotoVm {
                 self.frame_mut().required_registers = register_count;
                 self.min_frame_registers = self.register_base + register_count as usize;
                 self.registers
-                    .resize(self.min_frame_registers, KValue::Null);
+                    .resize_with(self.min_frame_registers, || KValue::Null);
             }
             Copy { target, source } => self.set_register(target, self.clone_register(source)),
             SetNull { register } => self.set_register(register, KValue::Null),
@@ -1266,7 +1266,7 @@ impl KotoVm {
                                     let first_index = self.register_index(start);
                                     let second_index = first_index + 1;
                                     if second_index >= self.registers.len() {
-                                        self.registers.resize(second_index + 1, KValue::Null);
+                                        self.registers.resize_with(second_index + 1, || KValue::Null);
                                     }
                                     self.registers[first_index] = first;
                                     self.registers[second_index] = second;
@@ -1515,7 +1515,7 @@ impl KotoVm {
                 let captures = if total_captures_count > 0 {
                     // Initialize the function's captures with Null
                     let mut captures = ValueVec::new();
-                    captures.resize(total_captures_count as usize, KValue::Null);
+                    captures.resize_with(total_captures_count as usize, || KValue::Null);
                     Some(KList::with_data(captures))
                 } else {
                     None
@@ -2872,7 +2872,7 @@ impl KotoVm {
             // Ensure that the calling frame still has the required number of registers
             let min_frame_registers = self.register_index(self.frame().required_registers);
             if self.registers.len() < min_frame_registers {
-                self.registers.resize(min_frame_registers, KValue::Null);
+                self.registers.resize_with(min_frame_registers, || KValue::Null);
             }
         }
         Ok(())
@@ -3542,7 +3542,7 @@ impl KotoVm {
                 // Execution will continue, so minimize the register stack by discarding registers
                 // used by this frame that are no longer needed.
                 self.registers
-                    .resize(self.min_frame_registers, KValue::Null);
+                    .resize_with(self.min_frame_registers, || KValue::Null);
 
                 if let Some(return_register) = return_register {
                     self.set_register(return_register, return_value);
@@ -3762,7 +3762,7 @@ fn apply_variadic_arguments(
             KTuple::default()
         };
         // Remove the variadic args from the register stack
-        registers.resize(varargs_start, KValue::Null);
+        registers.resize_with(varargs_start, || KValue::Null);
         // Push the variadic args back on to the stack as a tuple
         registers.push(KValue::Tuple(varargs));
     } else if call_info.arg_count > expected_arg_count {

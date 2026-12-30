@@ -11,7 +11,7 @@ use glam::DVec3;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    acts::{Act, has},
+    acts::Act,
     ahead::Ahead,
     app::{App, STEPS_A_SECOND},
     cameras,
@@ -355,18 +355,21 @@ impl Near {
         let at = |id| DVec3::from(world.frame(id).at);
         let far = |id| tree.get(id, "node.near").and_then(|v| v.number());
         let nodes: Vec<_> = tree
-            .ids()
-            .filter_map(|id| Some((id, at(id), far(id)?)))
+            .with("node.near")
+            .iter()
+            .filter_map(|&id| Some((id, at(id), far(id)?)))
             .collect();
         if nodes.is_empty() {
             return Self::default();
         }
         let mut people = Vec::new();
-        for id in tree.ids() {
+        for &id in tree.with("input.person") {
             if let Some(Value::Int(person)) = tree.get(id, "input.person") {
                 people.push((Some(*person), at(id)));
             }
-            if has(tree, id, "camera") && tree.get(id, "camera.on") != Some(&Value::Flag(false)) {
+        }
+        for &id in tree.with("camera") {
+            if tree.get(id, "camera.on") != Some(&Value::Flag(false)) {
                 people.push((cameras::person(tree, id), at(id)));
             }
         }
@@ -524,10 +527,8 @@ impl Host {
             invitation: invitation.to_owned(),
             links: BTreeMap::new(),
             news: News::default(),
-            private: world
-                .tree
-                .ids()
-                .any(|id| world.tree.properties(id).any(|(name, _)| is_private(name))),
+            private: !world.tree.with("node.for").is_empty()
+                || !world.tree.with("node.near").is_empty(),
             now: world.now,
             since: 0.0,
             fired: world.fired,
@@ -1060,9 +1061,8 @@ impl Host {
             let mut shown = news.seen.clone();
             if link.known != now {
                 // Others are at that machine now, and other nodes are for them.
-                let ids = world.tree.ids();
-                let own = ids.filter(|id| world.tree.get(*id, "node.for").is_some());
-                shown.extend(own.flat_map(|id| below(world, id)));
+                let own = world.tree.with("node.for");
+                shown.extend(own.iter().flat_map(|&id| below(world, id)));
                 link.known = now;
             }
             let far = near.far(&link.known, &link.far);

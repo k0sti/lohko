@@ -537,15 +537,6 @@ impl World {
         Ok(())
     }
 
-    fn get(&self, id: Id, name: &str) -> Result<Option<Value>, String> {
-        if !self.tree.has(id) {
-            return Err("the node is gone".into());
-        }
-        components::owner(name)?;
-        let name = if name == "name" { "node.name" } else { name };
-        Ok(self.tree.get(id, name).cloned())
-    }
-
     /// The devices, to be changed by a script.
     fn hands(&mut self) -> Result<&mut Input, String> {
         if self.doing()?.input.is_none() {

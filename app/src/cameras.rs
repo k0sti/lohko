@@ -10,7 +10,6 @@ use lohko_render::{
 
 use crate::{
     App,
-    acts::has,
     components::{self, four},
     host::World,
     lights::seen,
@@ -125,7 +124,7 @@ impl App {
         let world = self.world();
         let tree = &world.tree;
         let mut all: Vec<(Option<i64>, View, bool)> = Vec::new();
-        for id in tree.ids().filter(|id| has(tree, *id, "camera")) {
+        for &id in tree.with("camera") {
             let person = person(tree, id);
             let here = |p: i64| self.here.as_ref().is_none_or(|h| h.contains(&p));
             let on = tree.get(id, "camera.on") != Some(&Value::Flag(false));
