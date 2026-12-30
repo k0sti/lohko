@@ -890,7 +890,12 @@ impl Column {
         let low = bottom + y * self.step;
         // Close below the top there is soil, or water.
         let top = *self.corners(x, z).iter().min().unwrap() / FINE;
-        let material = if low + self.soil() >= top || low < SEA {
+        let prop = self.sheet.climates[sample(x, z)].prop;
+        let propped =
+            prop.is_some_and(|p| f64::from(low) < (f64::from(p) + SEA_METRES) * f64::from(METRE));
+        let material = if propped && low >= SEA {
+            DIRT
+        } else if low + self.soil() >= top || low < SEA {
             self.materials[sample(x, z)]
         } else {
             self.rock(x, z)
@@ -1217,6 +1222,9 @@ impl Column {
         // The bed of a lake or river and its shore.
         if climate.fresh.is_some_and(|h| climate.above < h + 0.35) && !climate.lava {
             return self.shore(i, j).0;
+        }
+        if climate.prop.is_some_and(|p| p > climate.above - 0.1) {
+            return DIRT;
         }
         if climate.boulder.is_some_and(|b| b > 0.1) {
             return self.rock(i, j);

@@ -419,3 +419,74 @@ fn it_is_seen_from_above() {
     assert!(seen(0.5, 0.35), "the lake is");
     assert!(!seen(0.1, 0.1), "the hill is not");
 }
+
+/// Bumps from noise in three dimensions.
+fn bulging(by: f64) -> Terrain {
+    let mut params = Params::default();
+    params.set(Param::Bulge, by);
+    let mut land = Terrain::new(&params);
+    land.draw(Arc::new(map()));
+    let [x, z] = place(0.2, 0.3);
+    land.clearings = vec![Clearing {
+        middle: [x, z],
+        half: [40.0; 2],
+        round: true,
+    }];
+    land
+}
+
+#[test]
+fn rocks_lean_over_but_not_in_a_clearing() {
+    let land = bulging(3.0);
+    // Columns with air under some ground.
+    let over = |[x, z]: [f64; 2], apart: f64| {
+        let columns = (0..900).filter(|n| {
+            let [i, j] = [n % 30, n / 30].map(|v| (f64::from(v) - 14.5) * apart);
+            land.profile(x + i, z + j, 0.25).0.surfaces().count() > 1
+        });
+        columns.count()
+    };
+    let (wild, calm) = (over(place(0.8, 0.6), 7.0), over(place(0.2, 0.3), 1.5));
+    assert!(wild > 20, "{wild}");
+    assert_eq!(calm, 0);
+}
+
+/// The top of what stands there, for whoever asks how high the ground is.
+#[test]
+fn the_ground_is_as_high_as_its_highest_rock() {
+    let land = bulging(1.0);
+    for n in 0..200 {
+        let [x, z] = place(0.7 + 0.001 * f64::from(n), 0.6);
+        let top = land.profile(x, z, 0.5).0.surfaces().next().unwrap() * 0.5;
+        assert!((land.ground(x, z, 0.5).0 - top).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn water_ends_at_a_shore_also_under_rocks_that_lean_over() {
+    let land = bulging(1.0);
+    // Across the river, where its line is.
+    let [x, z] = place(0.485, 0.7);
+    let all: Vec<_> = (0..120 * 120)
+        .map(|n| {
+            let at = [x + f64::from(n % 120) - 60.0, z + f64::from(n / 120) - 60.0];
+            wet(&land, at, 1.0)
+        })
+        .collect();
+    let (mut some, mut open) = (0, 0);
+    for (n, (ground, water)) in all.iter().enumerate() {
+        let Some(water) = water.filter(|w| w > ground) else {
+            continue;
+        };
+        some += 1;
+        let (i, j) = (n % 120, n / 120);
+        if !(1..119).contains(&i) || !(1..119).contains(&j) {
+            continue;
+        }
+        for beside in [n - 1, n + 1, n - 120, n + 120] {
+            open += u32::from(all[beside].1.is_none() && all[beside].0 < water);
+        }
+    }
+    assert!(some > 300, "{some}");
+    assert_eq!(open, 0, "of {some}");
+}
