@@ -312,6 +312,10 @@ void main() {
         if (i < shaded) sun[i] = falls;
         else shine += light_colour[i] * falls;
     }
+#ifdef PATCHES
+    // Warm translucent lamp glass (six bits per channel, see patch::clear).
+    if (clear && all(equal(ivec4(color * 63.0 + 0.5), ivec4(63, 51, 30, 27)))) lit = 1.0;
+#endif
     // What glows is as bright by night as by day.
     shine = max(shine, vec3(lit));
     v_light = dot(shine, GREY);

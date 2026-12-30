@@ -833,7 +833,7 @@ impl World {
         let land = self.land_level(id);
         // What is left where something goes away.
         let none = if land.is_some() { AIR } else { EMPTY };
-        let ground = self.ground_in(id, shape, work)?;
+        let ground = self.ground_in(id, shape, work, false)?;
         let state = &mut self.fields.entry(id).or_default().state;
 
         // Blocks with parts break where they are touched.
@@ -982,12 +982,24 @@ impl World {
         size.filter(|_| is_land(&self.tree, id)).and_then(level_of)
     }
 
+    /// Building asks for block volumes including land. Any positive volume
+    /// counts, even in a partly filled box, except water, which gives way.
+    pub fn occupied(&self, id: Id, place: Place) -> bool {
+        let shape = Shape::cell(place);
+        self.volumes(id, shape)
+            .is_ok_and(|v| v.keys().any(|&n| self.blocks.named(n).0 != "water"))
+            || self
+                .ground_in(id, shape, Work::Dig(None), true)
+                .is_ok_and(|cells| !cells.is_empty())
+    }
+
     /// The cells of untouched ground in a shape that are dug or painted, with their numbers.
     fn ground_in(
         &self,
         id: Id,
         shape: Shape,
         work: Work<'_>,
+        first_only: bool,
     ) -> Result<Vec<(Corner, u16)>, String> {
         let Some(level) = self.land_level(id) else {
             return Ok(Vec::new());
@@ -1014,7 +1026,12 @@ impl World {
                 }
                 let material = lay.natural(at.map(|v| v + half));
                 let number = material.and_then(|m| self.blocks.of_land(m, level));
-                all.extend(number.map(|n| (at, n)));
+                if let Some(number) = number {
+                    all.push((at, number));
+                    if first_only {
+                        break;
+                    }
+                }
             }
             all
         });
@@ -1025,7 +1042,7 @@ impl World {
     pub fn untouched(&self, id: Id, shape: Shape) -> Result<BTreeMap<u16, (f64, usize)>, String> {
         let mut all = BTreeMap::<u16, (f64, usize)>::new();
         let wide = f64::from(1 << self.land_level(id).unwrap_or(0)) / VOXELS;
-        for (_, number) in self.ground_in(id, shape, Work::Dig(None))? {
+        for (_, number) in self.ground_in(id, shape, Work::Dig(None), false)? {
             let one = all.entry(number).or_default();
             *one = (one.0 + wide.powi(3), one.1 + 1);
         }

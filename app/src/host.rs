@@ -157,6 +157,8 @@ pub(crate) struct World {
     /// Land under nodes, as far as it was made. It follows from their properties and cells.
     #[serde(skip)]
     pub lands: RefCell<BTreeMap<Id, Lay>>,
+    #[serde(skip)]
+    pub grids: RefCell<BTreeMap<Id, crate::outlines::Grid>>,
     /// The names of those in input/actions.toml.
     #[serde(skip)]
     pub actions: Rc<BTreeSet<String>>,

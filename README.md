@@ -13,8 +13,8 @@ together. Lohko means *block* in Finnish.
 
 [![Maailma](web/site/app/screen/apps/maailma.png)](https://play.atlantislabs.space/maailma/)
 
-**[Maailma](https://play.atlantislabs.space/maailma/)** is one huge land with whole games in it, open to everybody. It opens in
-the browser.
+**[Maailma](https://play.atlantislabs.space/maailma/)** is one huge land to explore on foot, by car, by boat or by air.
+Make deliveries, spot animals and build together. It’s open to everybody and runs in your browser.
 
 ## Make your own
 

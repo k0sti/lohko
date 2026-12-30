@@ -450,6 +450,9 @@ const FRAMES: [Color; 4] = [
     [60, 66, 76],
     [150, 162, 170],
 ];
+// Only these two glass finishes are translucent in the terrain mesh.
+pub(crate) const CLEAR: Color = [164, 206, 226];
+pub(crate) const LIT: Color = [255, 206, 121];
 const PANES: [Color; 4] = [
     [70, 104, 128],
     [92, 132, 148],
@@ -480,6 +483,14 @@ const DARK: Color = [54, 58, 62];
 const HEDGE: Color = [70, 116, 58];
 const BOARDS: Color = [158, 118, 82];
 
+/// What projects over the entrance on the first upper floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Front {
+    Plain,
+    Balcony,
+    Bay,
+}
+
 /// How a wall looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Style {
@@ -493,6 +504,7 @@ enum Style {
 
 #[derive(Clone, Copy, Debug)]
 struct Wall {
+    front: Front,
     style: Style,
     color: Color,
     pane: Color,
@@ -514,6 +526,10 @@ enum Look {
     Gable(usize, Color),
     /// One that rises from all four sides.
     Hip(Color),
+    /// A steep lower slope and a shallow crown.
+    Mansard(Color),
+    /// A glazed projection facing the street.
+    Bay(usize, Color),
     /// A face of a clock on each side.
     Clock(Color),
 }
@@ -553,6 +569,25 @@ impl Part {
             Look::Hip(color) => {
                 let run = long(0).min(long(2)) / 2;
                 (under(0, run) && under(2, run)).then_some((ROOFING, color))
+            }
+            Look::Mansard(color) => {
+                let (_, depth, _) = self.side(p);
+                let rise = (depth * 2 + 1).min(long(1) - (long(1) - depth).max(0) / 3);
+                (p[1] - self.low[1] < rise).then_some((ROOFING, color))
+            }
+            Look::Bay(side, color) => {
+                let (face, deep, along) = self.side(p);
+                let y = p[1] - self.low[1];
+                if !(6..20).contains(&y) {
+                    return Some((MASONRY, color));
+                }
+                if face == (side ^ 1) || deep >= step {
+                    return None;
+                }
+                if along % 8 == 0 || y == 18 {
+                    return Some((MASONRY, WHITE));
+                }
+                Some((GLASS, if step <= ROOMS_SEEN { CLEAR } else { PANES[0] }))
             }
             Look::Clock(color) => Some((MASONRY, self.clock(p, color))),
             Look::Wall(wall) => self.wall(&wall, p, step),
@@ -635,6 +670,13 @@ impl Part {
         }
         let axis = if side < 2 { 2 } else { 0 };
         let long = self.high[axis] - self.low[axis];
+        // Keep masonry across the chamfer even beside a wide shop window.
+        if wall.front == Front::Bay {
+            let corner = along.min(long - 1 - along) + deep;
+            if corner < 8 {
+                return (corner >= 5).then_some((MASONRY, wall.color));
+            }
+        }
         let bays = long / BAY;
         let along = along - (long - bays * BAY) / 2;
         let (bay, across) = (along.div_euclid(BAY), along.rem_euclid(BAY));
@@ -645,7 +687,7 @@ impl Part {
         };
         let inside = (0..bays).contains(&bay);
         // What is not in the wall's face, if cells are small enough to show it.
-        // Doors and windows of houses with rooms are open.
+        // Leave the street entrance open even under a shop sign.
         let set_back = |color: Color, material: u16| {
             (!rooms && (deep > 0 || step > 2)).then_some((material, color))
         };
@@ -657,16 +699,90 @@ impl Part {
         {
             return set_back(color, MASONRY);
         }
-        if let (Some(sign), -1) = (wall.shop, storey) {
-            return match over {
-                25..=29 if inside => Some((MASONRY, sign)),
-                4..=23 if inside && (2..22).contains(&across) => set_back(wall.pane, GLASS),
-                _ => solid,
-            };
-        }
-        // A floor that has no room for a window has none.
-        if !inside || up - over + FLOOR > high {
+        let shop = storey == -1;
+        if !inside || (!shop && up - over + FLOOR > high) {
             return solid;
+        }
+        if let Some(sign) = wall.shop
+            && shop
+            && (25..30).contains(&over)
+        {
+            return Some((MASONRY, sign));
+        }
+        if wall.rooms {
+            if up < 4 {
+                return Some((MASONRY, STONES[1]));
+            }
+            let upper = if wall.shop.is_some() { SHOP } else { FLOOR };
+            if rooms
+                && wall.front != Front::Plain
+                && wall.door.is_some_and(|d| d.0 == side)
+                && bay == bays / 2
+                && (upper + 2..upper + 20).contains(&up)
+            {
+                if wall.front == Front::Bay && (4..20).contains(&across) {
+                    return (over < 6).then_some((MASONRY, STONES[2]));
+                }
+                // A fixed sidelight beside the open half of the balcony door.
+                if wall.front == Front::Balcony && (4..21).contains(&across) {
+                    if across < 15 || deep != 1 {
+                        return None;
+                    }
+                    return Some(if across == 15 || across == 20 {
+                        (MASONRY, WHITE)
+                    } else {
+                        (GLASS, CLEAR)
+                    });
+                }
+            }
+            // The joinery repeats across the house. Curtains and light vary by room.
+            let six = wall.pane[0] < 90;
+            let (edge, sill, head) = if shop {
+                (2, 4, 24)
+            } else if wall.style == Style::Piers {
+                (5, 4, 22)
+            } else if six {
+                (5, 6, 21)
+            } else {
+                (6, 7, 19)
+            };
+            let jamb = across.min(BAY - 1 - across) - edge;
+            if jamb < 0 || !(sill..head).contains(&over) {
+                return solid;
+            }
+            if rooms {
+                if over == sill {
+                    return Some((MASONRY, STONES[2]));
+                }
+                // At a quarter metre retain one full sample on either face orientation.
+                if deep >= step.max(2) || (step == 1 && deep == 0) {
+                    return None;
+                }
+                let bar = !shop && six && (over - sill) % 5 == 0;
+                if jamb == 0 || across == BAY / 2 || over == head - 1 || bar {
+                    return Some((MASONRY, if wall.color[0] > 210 { DARK } else { WHITE }));
+                }
+            }
+            if !rooms {
+                return Some((GLASS, wall.pane));
+            }
+            let room = hash(
+                bay + 64 * side as i32,
+                storey,
+                self.low[0] as u32 ^ self.low[2] as u32,
+            ) >> 29;
+            if !shop && room == 1 && jamb <= 2 {
+                return Some((MASONRY, [196, 148, 122]));
+            }
+            let glass = if room == 0 { LIT } else { CLEAR };
+            return Some((GLASS, glass));
+        }
+        if shop {
+            return if (4..24).contains(&over) && (2..22).contains(&across) {
+                set_back(wall.pane, GLASS)
+            } else {
+                solid
+            };
         }
         // Behind some of them are curtains.
         let pane = match hash(bay + 64 * side as i32, storey, self.low[0] as u32) >> 29 {
@@ -720,6 +836,27 @@ fn wide([[x0, x1], [z0, z1]]: Rect) -> [i32; 2] {
 
 fn inset(rect: Rect, by: i32) -> Rect {
     rect.map(|[from, to]| [from + by, to - by])
+}
+
+/// A rectangle in finest cells measured along the front from the door centre
+/// and out from the wall. Even bay counts put the door off centre.
+fn frontage(rect: Rect, side: usize) -> impl Fn(i32, i32, i32, i32) -> Rect {
+    let depth = side / 2;
+    let along = 1 - depth;
+    let length = wide(rect)[along] * METRE;
+    let middle =
+        rect[along][0] * METRE + length / 2 + if (length / BAY) % 2 == 0 { BAY / 2 } else { 0 };
+    let face = rect[depth][side % 2] * METRE;
+    move |a, b, near, far| {
+        let mut out = [[0; 2]; 2];
+        out[along] = [middle + a, middle + b];
+        out[depth] = if side.is_multiple_of(2) {
+            [face - far, face - near]
+        } else {
+            [face + near, face + far]
+        };
+        out
+    }
 }
 
 impl Site<'_> {
@@ -795,6 +932,7 @@ impl Site<'_> {
             door: Some((3, DOORS[0])),
             flat: false,
             rooms: false,
+            front: Front::Plain,
         };
         let m = METRE;
         self.put(around(7), [0, m / 2], Look::Plain(MASONRY, STONES[1]));
@@ -902,6 +1040,7 @@ impl Site<'_> {
             door: None,
             flat: true,
             rooms: false,
+            front: Front::Plain,
         };
         let foot = r.within(1, 3) * FLOOR + SHOP;
         let sign = r.one(&SIGNS);
@@ -985,6 +1124,8 @@ impl Site<'_> {
             r.one(&PLASTER)
         };
         let flat = r.below(3) == 0;
+        // Keep the block's random sequence intact so the next plot stays put.
+        let detail = hash(rect[0][0], rect[1][0], r.0);
         let shop = (r.below(5) < 3).then(|| r.one(&SIGNS));
         let wall = Wall {
             style: r.one(&[Style::Holes, Style::Holes, Style::Holes, Style::Piers]),
@@ -994,10 +1135,38 @@ impl Site<'_> {
             door: Some((side, r.one(&DOORS))),
             flat,
             rooms: true,
+            front: Front::Plain,
         };
         let base = if shop.is_some() { SHOP } else { 0 };
         let top = base + r.within(least, most) * FLOOR;
         let roof = r.one(&ROOFS);
+        let mut wall = wall;
+        let upper = if shop.is_some() { SHOP } else { FLOOR };
+        let front = frontage(rect, side);
+        if top >= upper + FLOOR && self.is_free(inset(rect, -2)) {
+            if detail & 1 == 0 {
+                wall.front = Front::Balcony;
+                self.put_fine(
+                    front(-14, 14, 0, 12),
+                    [upper, upper + 2],
+                    Look::Plain(MASONRY, STONES[2]),
+                );
+                for rail in [
+                    front(-14, 14, 11, 12),
+                    front(-14, -13, 0, 11),
+                    front(13, 14, 0, 11),
+                ] {
+                    self.put_fine(rail, [upper + 2, upper + 10], Look::Plain(IRON, DARK));
+                }
+            } else {
+                wall.front = Front::Bay;
+                self.put_fine(
+                    front(-12, 12, 0, 8),
+                    [upper, upper + 22],
+                    Look::Bay(side, color),
+                );
+            }
+        }
         if flat {
             self.put(rect, [0, top + METRE], Look::Wall(wall));
             self.furnish(rect, top + METRE, &wall);
@@ -1014,8 +1183,25 @@ impl Site<'_> {
         self.put_fine(wide, [top, top + 2], Look::Plain(MASONRY, trim));
         // Slopes of 45 degrees go evenly through cells.
         let high = (wide[across][1] - wide[across][0]) / 2;
-        let slope = Look::Gable(ridge, roof);
+        let slope = match (detail >> 1) % 4 {
+            0 => Look::Mansard(roof),
+            1 => Look::Hip(roof),
+            _ => Look::Gable(ridge, roof),
+        };
         self.put_fine(wide, [top + 2, top + 2 + high], slope);
+        if matches!(slope, Look::Gable(..)) && detail & 8 != 0 {
+            let dormer = front(-12, 12, -26, -1);
+            let cheek = Wall {
+                front: Front::Plain,
+                style: Style::Holes,
+                door: None,
+                shop: None,
+                rooms: false,
+                ..wall
+            };
+            self.put_fine(dormer, [top + 2, top + 26], Look::Wall(cheek));
+            self.put_fine(dormer, [top + 26, top + 36], Look::Gable(2 - ridge, roof));
+        }
         self.chimney(rect, top, high + METRE);
     }
 
@@ -1068,6 +1254,7 @@ impl Site<'_> {
             door: Some((side, r.one(&DOORS))),
             flat: false,
             rooms: true,
+            front: Front::Plain,
         };
         let top = r.within(1, 2) * FLOOR;
         let roof = r.one(&ROOFS);
@@ -1084,6 +1271,13 @@ impl Site<'_> {
         };
         self.put_fine(eaves, [top, top + high], look);
         self.chimney(rect, top, high + METRE);
+        // The porch is inside the garden, clear of the path from the gate.
+        let front = frontage(rect, side);
+        let trim = if wall.color[0] > 210 { DARK } else { WHITE };
+        for a in [-12, 10] {
+            self.put_fine(front(a, a + 2, 10, 12), [0, 20], Look::Plain(MASONRY, trim));
+        }
+        self.put_fine(front(-14, 14, 0, 14), [20, 22], Look::Plain(ROOFING, roof));
         self.hedges(lot, side, x + long / 2);
         // Behind the house: at its wall, and in the garden.
         let (behind, end, out) = if side == 2 {
@@ -1290,7 +1484,9 @@ impl Quarter {
             let color = part.afar();
             // Half of a roof is air.
             let top = match part.look {
-                Look::Gable(..) | Look::Hip(_) => (part.low[1] + part.high[1]) / 2,
+                Look::Gable(..) | Look::Hip(_) | Look::Mansard(_) => {
+                    (part.low[1] + part.high[1]) / 2
+                }
                 _ => part.high[1],
             };
             let range = |a: usize| {
@@ -1383,6 +1579,8 @@ impl Part {
         match self.look {
             Look::Plain(_, color)
             | Look::Gable(_, color)
+            | Look::Mansard(color)
+            | Look::Bay(_, color)
             | Look::Hip(color)
             | Look::Clock(color) => color,
             Look::Wall(wall) => {
@@ -1398,6 +1596,11 @@ impl Part {
     /// Which eighths of a cell are full, and of what. `at` is where it is from `low`.
     fn cell(&self, at: [i32; 3], low: [i32; 3], step: i32) -> Option<(u8, Seen)> {
         let from = [0, 1, 2].map(|a| low[a] + at[a]);
+        // All eight samples fall in the same finest cell. Roof slopes alone
+        // use the half-cell coordinates themselves.
+        if step == 1 && !matches!(self.look, Look::Gable(..) | Look::Hip(..)) {
+            return self.at(from.map(|v| 2 * v), step).map(|seen| (255, seen));
+        }
         // Deep inside, all is alike, and nobody sees it.
         let buried =
             (0..3).all(|a| from[a] - self.low[a] >= 8 && self.high[a] - from[a] - step >= 8);
@@ -1524,6 +1727,69 @@ mod tests {
         drawn: None,
     };
 
+    #[test]
+    fn one_recessed_pane_and_an_open_door_on_every_front() {
+        for side in 0..4 {
+            for shop in [None, Some(DARK)] {
+                let wall = Wall {
+                    style: Style::Holes,
+                    color: WHITE,
+                    pane: PANES[0],
+                    shop,
+                    door: Some((side, DARK)),
+                    flat: false,
+                    rooms: true,
+                    front: Front::Plain,
+                };
+                let part = Part {
+                    low: [0; 3],
+                    high: [72, 72, 72],
+                    look: Look::Wall(wall),
+                };
+                let sample = |along, y, d| {
+                    let at = if side % 2 == 0 { d } else { 71 - d };
+                    let p = if side < 2 {
+                        [at, y, along]
+                    } else {
+                        [along, y, at]
+                    };
+                    part.wall(&wall, p, 1).map(|s| s.0)
+                };
+                assert_eq!(
+                    [0, 1, 2, 3].map(|d| sample(9, 13, d)),
+                    [None, Some(GLASS), None, None]
+                );
+                for d in 0..THICK {
+                    assert_eq!(sample(36, 12, d), None);
+                    assert_eq!(
+                        sample(9, if shop.is_some() { 4 } else { 6 }, d),
+                        Some(MASONRY)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn projections_follow_the_door_on_even_and_odd_fronts() {
+        for side in 0..4 {
+            for length in [12, 15, 16] {
+                let mut rect = [[-20, -8]; 2];
+                rect[1 - side / 2][1] = -20 + length;
+                let front = frontage(rect, side);
+                let deck = front(-14, 14, 0, 12);
+                let axis = side / 2;
+                assert_eq!(deck[axis][1 - side % 2], rect[axis][side % 2] * METRE);
+                let centre = (deck[1 - axis][0] + deck[1 - axis][1]) / 2;
+                let long = length * METRE;
+                assert_eq!(
+                    centre + 20 * METRE,
+                    (long % BAY) / 2 + (long / BAY / 2) * BAY + BAY / 2
+                );
+            }
+        }
+    }
+
     fn blocks() -> impl Iterator<Item = [i32; 2]> {
         (-14..14).flat_map(|z| (-14..14).map(move |x| [x, z]))
     }
@@ -1635,9 +1901,9 @@ mod tests {
         assert_eq!(
             sums,
             [
-                2_168_323_635_772_797_827,
-                10_624_669_880_835_674_013,
-                12_757_364_238_748_225_282
+                13_743_551_075_054_250_856,
+                11_361_436_380_839_445_399,
+                666_782_459_775_263_286
             ]
         );
     }

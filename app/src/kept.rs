@@ -107,6 +107,7 @@ impl Kept {
             touched: _,
             stamp: _,
             lands: _,
+            grids: _,
             actions: _,
         } = world;
         Self {

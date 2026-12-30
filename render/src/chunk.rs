@@ -28,6 +28,7 @@ const CORNERS: usize = CELLS as usize + 3;
 #[derive(Default)]
 pub struct Shape {
     pub surface: Vec<Patch>,
+    pub clear: Vec<Patch>,
     /// What looks up of water that moves.
     pub seas: Vec<Patch>,
     /// Per side (-x, +x, -y, +y, -z, +z), for neighbours of another LOD.
@@ -45,6 +46,7 @@ impl Shape {
     /// See [`patch::merge`].
     pub fn merge(&mut self) {
         patch::merge(&mut self.surface);
+        patch::merge(&mut self.clear);
         patch::merge(&mut self.seas);
         self.aprons.iter_mut().for_each(patch::merge);
         patch::merge(&mut self.lids);
@@ -60,11 +62,14 @@ impl From<Shape> for Mesh {
             patches.extend(apron);
         }
         patches.extend(shape.lids);
+        let clear = shape.clear.len();
+        patches.extend(shape.clear);
         let seas = shape.seas.len();
         patches.extend(shape.seas);
         Self {
             patches,
             aprons,
+            clear,
             seas,
             ..Self::default()
         }
@@ -89,6 +94,11 @@ pub struct Mesher {
 pub trait Outside {
     /// Colour of a material in a cell, from -2 to 33.
     fn color(&self, cell: [i32; 3], material: u16) -> [u8; 3];
+
+    /// Opacity of a translucent surface. It still closes the cell for collision.
+    fn opacity(&self, _material: u16, _color: [u8; 3]) -> Option<u8> {
+        None
+    }
 
     /// Is it water that moves?
     fn waves(&self, _material: u16) -> bool {
@@ -314,15 +324,14 @@ impl Mesher {
         shape
     }
 
-    /// A side of a cell, with its moved corners, its normal, its colour, and whether it is water that
-    /// moves.
+    /// A side of a cell, with its moved corners, its normal, its colour and material.
     fn patch(
         &mut self,
         tree: &Octree,
         outside: &impl Outside,
         cell: [i32; 3],
         side: usize,
-    ) -> (Patch, [Moved; 4], [f64; 3], [u8; 3], bool) {
+    ) -> (Patch, [Moved; 4], [f64; 3], [u8; 3], u16) {
         let corners: [_; 4] = std::array::from_fn(|k| patch::corner(cell, side, k));
         let moved = corners.map(|c| self.corner(c));
         let places: [_; 4] = std::array::from_fn(|k| patch::place(corners[k], moved[k]));
@@ -347,7 +356,7 @@ impl Mesher {
             moved,
             normal,
             color,
-            side == 3 && outside.waves(material),
+            material,
         )
     }
 
@@ -360,7 +369,21 @@ impl Mesher {
         apron: Option<usize>,
         shape: &mut Shape,
     ) {
-        let (patch, moved, normal, color, waves) = self.patch(tree, outside, cell, side);
+        let (patch, moved, normal, color, material) = self.patch(tree, outside, cell, side);
+        if let Some(alpha) = outside.opacity(material, color) {
+            // An opaque apron behind the glass would hide the room.
+            if apron.is_none() {
+                let [r, g, b] = color;
+                shape.clear.push(Patch::surface(
+                    cell,
+                    side,
+                    moved,
+                    patch::clear([r, g, b, alpha]),
+                ));
+            }
+            return;
+        }
+        let waves = side == 3 && outside.waves(material);
         let Some(apron) = apron else {
             let all = if waves {
                 &mut shape.seas

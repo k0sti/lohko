@@ -275,3 +275,52 @@ test("sessions in use are checked with Kota, and end only when it says so", asyn
   await auth.check(new Set([ref]));
   expect([ended, auth.sessionId(req)]).toEqual([[ref], undefined]);
 });
+
+test("only the popup may close itself, and each sign-in page allows exactly its own inline content", async () => {
+  const {get, start} = fixture();
+  const popup = await start(), native = await start(true);
+  for (const [kind, response] of [
+    ["expired", await get("/auth/callback?state=%3Cimg%3E")],
+    ["popup", await get(popup.callback, {cookie: popup.cookie})],
+    ["native", await get(native.callback)],
+  ] as const) {
+    const html = await response.text();
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(html).toContain('<meta name="viewport"');
+    expect(html).toContain('<a href="/">Back to the game</a>');
+    expect(html).not.toContain("<img>");
+    expect(html.includes("Never share it.")).toBe(kind === "native");
+    const style = /<style>([^<]+)<\/style>/.exec(html)![1];
+    const digest = (s: string) => "'sha256-" + createHash("sha256").update(s).digest("base64") + "'";
+    expect(html.match(/<script>.*?<\/script>/g) ?? []).toEqual(kind === "popup" ? ["<script>window.close()</script>"] : []);
+    expect(response.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src " + digest(style) +
+      (kind === "popup" ? "; script-src " + digest("window.close()") : ""));
+  }
+});
+
+test("an immediate Kota approval in a returning browser still goes through the popup", async () => {
+  for (const previous of ["", "__Host-lohko-session=expired; __Host-lohko-back=/plaza/"]) {
+    const {get, post, start, calls} = fixture();
+    const old = await start();
+    const before = previous ? previous + "; " + old.cookie : "";
+    expect((await get("/auth/me", {cookie: before})).status).toBe(401);
+    const begun = await post("start", {}, {origin, cookie: before});
+    const pending = begun.headers.getSetCookie()[0].split(";")[0];
+    const state = new URL((await begun.json()).url).searchParams.get("state")!;
+    const callback = "/auth/callback?" + new URLSearchParams({state, iss:kota, code:"approved"});
+    const cookie = [previous, pending].filter(Boolean).join("; ");
+    if (previous) {
+      // The old attempt is gone. The remembered game is only a way back.
+      for (const answer of [await get(old.callback, {cookie}), await get(callback, {cookie: before})]) {
+        expect([answer.status, answer.headers.get("location")]).toEqual([303, origin + "/plaza/"]);
+        expect(answer.headers.getSetCookie()).toEqual([]);
+      }
+    }
+    const answer = await get(callback, {cookie});
+    expect(answer.status).toBe(200);
+    expect(await answer.text()).toContain("Return to Lohko");
+    expect(calls).toEqual([]);
+  }
+});
