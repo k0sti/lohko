@@ -1354,6 +1354,14 @@ impl Guest {
 
     /// What the host says. After an error, there is no point in trying again.
     pub fn hear(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.take_in(bytes)?;
+        self.settle();
+        Ok(())
+    }
+
+    /// The same for one of many that have come. `settle` is due after the last one, before anything
+    /// else happens here: what is run ahead takes long, and is needed only once.
+    pub fn take_in(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.bytes += bytes.len() as u64;
         // What each part begins with isn't counted by the host.
         let mark = usize::from(bytes.first().is_some_and(|how| PARTS.contains(how)));
@@ -1430,6 +1438,13 @@ impl Guest {
             }
         }
         Ok(())
+    }
+
+    /// Runs ahead again after what was taken in.
+    pub fn settle(&mut self) {
+        if let Some(app) = &mut self.app {
+            self.ahead.catch_up(app);
+        }
     }
 
     fn load(&mut self, own: Files, kits: Vec<Files>) -> Result<(), String> {

@@ -1663,6 +1663,8 @@ struct Slow {
     guest: Session,
     slow: usize,
     shakes: usize,
+    /// Nothing comes to the guest.
+    held: bool,
     now: usize,
     there: std::collections::VecDeque<(usize, Vec<u8>)>,
     back: std::collections::VecDeque<(usize, Vec<u8>)>,
@@ -1702,6 +1704,7 @@ impl Slow {
             slow,
             shakes,
             now: 0,
+            held: false,
             there: Default::default(),
             back: Default::default(),
             chance: 7,
@@ -1733,7 +1736,7 @@ impl Slow {
                 let due = self.due(self.back.back().map(|b| b.0));
                 self.back.push_back((due, bytes.to_vec()));
             }
-            while self.back.front().is_some_and(|b| b.0 <= self.now) {
+            while !self.held && self.back.front().is_some_and(|b| b.0 <= self.now) {
                 let bytes = self.back.pop_front().unwrap().1;
                 self.guest.as_guest().unwrap().hear(&bytes).unwrap();
             }
@@ -1795,6 +1798,57 @@ fn one_moves_at_once_though_the_host_is_far() {
         if shakes == 0 {
             assert_eq!(world.places(name)[0], stopped);
         }
+    }
+}
+
+/// Packets that waited come at once. The steps after them are run again once, and all is as if each
+/// packet had come alone.
+#[test]
+fn packets_that_come_at_once_are_taken_in_together() {
+    let run = |together: bool| {
+        let mut world = Slow::with("plaza", true, (6, 0), &|texts| {
+            *texts.get_mut("scripts/walker.koto").unwrap() = BODY.into();
+            texts.get_mut("nodes/walker.toml").unwrap().push_str(
+                "\n[body]\nkind = \"moving\"\nmass = 70\n\n[shape]\nform = \"capsule\"\nsize = [0.6, 1.8]\n",
+            );
+        });
+        let name = "walker1";
+        world.guest.feel(1, "KeyD", 1.0);
+        world.steps(10);
+        let mut all = Vec::new();
+        for _ in 0..4 {
+            // For so long nothing comes.
+            world.held = true;
+            world.steps(12);
+            world.held = false;
+            let before = world.places(name)[1];
+            let count = world.back.iter().filter(|b| b.0 <= world.now).count();
+            let bunch: Vec<_> = world.back.drain(..count).map(|b| b.1).collect();
+            assert!(bunch.len() > 3, "{}", bunch.len());
+            let guest = world.guest.as_guest().unwrap();
+            if together {
+                bunch.iter().for_each(|b| guest.take_in(b).unwrap());
+                // What it ran ahead is taken back.
+                let back = place(guest.app().unwrap(), name);
+                assert!(before[0] - back[0] > 0.1, "{before:?} {back:?}");
+                guest.settle();
+            } else {
+                bunch.iter().for_each(|b| guest.hear(b).unwrap());
+            }
+            let now = world.places(name)[1];
+            assert!((now[0] - before[0]).abs() < 0.05, "{before:?} {now:?}");
+            all.push(now);
+            world.steps(3);
+            all.push(world.places(name)[1]);
+        }
+        world.guest.feel(1, "KeyD", 0.0);
+        world.steps(120);
+        assert!(world.far(name) < 0.01, "{:?}", world.places(name));
+        all
+    };
+    for (one, other) in run(true).into_iter().zip(run(false)) {
+        let far = (0..3).map(|i| (one[i] - other[i]).abs());
+        assert!(far.fold(0.0, f64::max) < 0.01, "{one:?} {other:?}");
     }
 }
 

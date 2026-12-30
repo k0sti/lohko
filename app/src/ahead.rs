@@ -52,6 +52,8 @@ pub(crate) struct Ahead {
     nodes: BTreeSet<Id>,
     /// Bodies near them that they may push. Their scripts are not run.
     loose: BTreeSet<Id>,
+    /// Where they were drawn before the packets after which no step was run again yet.
+    owed: Option<BTreeMap<Id, DVec3>>,
     mistake: f64,
 }
 
@@ -112,6 +114,7 @@ impl Ahead {
         self.nodes.clear();
         self.loose.clear();
         self.acts.clear();
+        self.owed = None;
     }
 
     /// Lets a step go by. Gives its number if the host should know where it ends.
@@ -156,6 +159,7 @@ impl Ahead {
     }
 
     /// Takes a packet in with `apply`, after which the host has heard the step with this number.
+    /// Then `catch_up` is due, once for all packets that have come.
     pub fn answered(
         &mut self,
         app: &mut App,
@@ -163,21 +167,7 @@ impl Ahead {
         mine: &BTreeSet<i64>,
         apply: impl FnOnce(&mut App) -> Result<(), String>,
     ) -> Result<(), String> {
-        // As it would be drawn at the end of the last step.
-        app.smooth.part.set(1.0);
-        let place = |app: &App, id: Id| {
-            let world = app.world();
-            let there = world.tree.has(id);
-            there.then(|| DVec3::from(app.drawn(&world, id, 0.0).at))
-        };
-        let seen = |app: &App, all: &mut dyn Iterator<Item = Id>| -> BTreeMap<Id, DVec3> {
-            all.filter_map(|id| Some((id, place(app, id)?))).collect()
-        };
-        let mut before = seen(app, &mut self.nodes.union(&self.loose).copied());
-        // It may be one of them from now on.
-        let old_loose = self.loose.clone();
-        let others = bodies_near(&app.world(), &self.nodes);
-        before.extend(seen(app, &mut others.difference(&old_loose).copied()));
+        let before = self.owed.take().unwrap_or_else(|| self.drawn(app));
         for change in std::mem::take(&mut self.done).into_iter().rev() {
             if let Change::Set { id, name, old, .. } = change {
                 app.world_mut().tree.set(id, &name, old);
@@ -216,12 +206,33 @@ impl Ahead {
             let mut own = self.nodes.union(&self.loose);
             !own.any(|own| world.tree.below(*id, *own))
         });
+        self.owed = Some(before);
+        Ok(())
+    }
+
+    /// Where those that are run ahead are drawn, and those that may be from now on.
+    fn drawn(&self, app: &App) -> BTreeMap<Id, DVec3> {
+        // As it would be drawn at the end of the last step.
+        app.smooth.part.set(1.0);
+        let mut all: BTreeSet<Id> = self.nodes.union(&self.loose).copied().collect();
+        all.extend(bodies_near(&app.world(), &self.nodes));
+        all.into_iter()
+            .filter_map(|id| Some((id, drawn_at(app, id)?)))
+            .collect()
+    }
+
+    /// Runs the steps again that the host has not heard, if packets have come.
+    pub fn catch_up(&mut self, app: &mut App) {
+        let Some(before) = self.owed.take() else {
+            return;
+        };
+        app.smooth.part.set(1.0);
         for number in 0..self.steps.len() {
             self.run(app, number);
         }
         app.smooth.nudges.clear();
         for (id, old) in before {
-            let Some(off) = place(app, id).map(|now| old - now) else {
+            let Some(off) = drawn_at(app, id).map(|now| old - now) else {
                 continue;
             };
             if off.length() < JUMP {
@@ -231,8 +242,13 @@ impl Ahead {
                 app.smooth.nudges.insert(id, off);
             }
         }
-        Ok(())
     }
+}
+
+fn drawn_at(app: &App, id: Id) -> Option<DVec3> {
+    let world = app.world();
+    let there = world.tree.has(id);
+    there.then(|| DVec3::from(app.drawn(&world, id, 0.0).at))
 }
 
 /// The nodes of these people that ask for it.
