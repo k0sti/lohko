@@ -1,5 +1,7 @@
 //! Cities of the huge world: where they are, and what of them stops things.
 
+use std::collections::BTreeMap;
+
 use lohko_render::{chunk::Mesher, stream::Source};
 use lohko_terrain::{
     changes::{Change, Changes},
@@ -12,9 +14,14 @@ use lohko_terrain::{
     world::Land,
 };
 
+/// A world of many people, and a large city there.
 fn land() -> (Land, City) {
-    let land = Land::new(&Params::default(), None);
-    let city = land.terrain.nearest_city(START).unwrap();
+    let mut params = Params::default();
+    params.set(Param::Cities, 100.0);
+    let land = Land::new(&params, None);
+    let city = land.terrain.nearest_city([2_037_000.0, 2_323_000.0]);
+    let city = city.unwrap();
+    assert!(city.radius > 700 && city.people > 80, "{city:?}");
     (land, city)
 }
 
@@ -132,9 +139,13 @@ fn a_drawn_city_stands_where_it_was_drawn() {
     let draw = |land: &mut Land, middle, radius| {
         land.terrain.draw_city(middle, radius, corner(old.middle))
     };
-    // Over the edge of its square, too large, and too small.
-    let edge = old.middle.map(|v| v.div_euclid(8192) * 8192 + 300);
-    assert_eq!(draw(&mut land, edge, 600), None);
+    // In the sea, too large, and too small.
+    let mut around = (0..900).map(|n| [n % 30, n / 30].map(|v| f64::from(v - 15) * 2048.0));
+    let sea = around
+        .find(|[x, z]| land.terrain.height(START[0] + x, START[1] + z, 32.0) < SEA_METRES - 5.0);
+    let sea = sea.expect("some of it is sea");
+    let sea = [0, 1].map(|a| (START[a] + sea[a]) as i32);
+    assert_eq!(draw(&mut land, sea, 600), None);
     assert_eq!(draw(&mut land, old.middle, 5000), None);
     assert_eq!(draw(&mut land, old.middle, 10), None);
     let city = draw(&mut land, old.middle, old.radius).unwrap();
@@ -223,12 +234,17 @@ fn some_worlds_have_no_cities() {
 
 /// A land with a town of our own.
 fn town() -> (Land, City) {
+    town_of(0)
+}
+
+fn town_of(people: u8) -> (Land, City) {
     let city = City {
         middle: [2_055_440, 2_300_440],
         level: 3,
         radius: 280,
         slope: 90,
         seed: 1,
+        people,
         drawn: None,
     };
     let mut params = Params::default();
@@ -345,4 +361,143 @@ fn one_gets_into_houses_and_up_their_stairs() {
         })
         .collect();
     assert!(floors[1] > 500 && floors[2] > 300, "{floors:?}");
+}
+
+#[test]
+fn people_live_where_the_world_has_them() {
+    let count = |cities: f64| {
+        let mut params = Params::default();
+        params.set(Param::Cities, cities);
+        let land = Land::new(&params, None);
+        // Villages are looked for only in small squares.
+        let mut found = Vec::new();
+        for i in -4..4 {
+            for j in -4..4 {
+                let low = [
+                    START[0] + f64::from(i) * 4096.0,
+                    START[1] + f64::from(j) * 4096.0,
+                ];
+                for city in land.terrain.cities(low, low.map(|v| v + 4096.0)) {
+                    if !found.contains(&city) {
+                        found.push(city);
+                    }
+                }
+            }
+        }
+        for c in &found {
+            let [x, z] = c.middle.map(f64::from);
+            assert_eq!(land.terrain.city(x, z), Some(*c));
+            let own = f64::from(c.people) / 100.0;
+            assert!((land.terrain.people(x, z) - own).abs() < 0.11);
+            // None reaches into another.
+            for other in found.iter().filter(|o| *o != c) {
+                let far = [0, 1].map(|a| f64::from(c.middle[a] - other.middle[a]));
+                let reach = c.radius + c.slope + other.radius + other.slope;
+                assert!(far[0].hypot(far[1]) > f64::from(reach));
+            }
+        }
+        found.iter().map(|c| u32::from(c.people)).sum::<u32>()
+    };
+    let [none, few, usual, many] = [0.0, 20.0, 50.0, 100.0].map(count);
+    assert_eq!(none, 0);
+    assert!(
+        0 < few && few < usual && usual < many,
+        "{few} {usual} {many}"
+    );
+}
+
+#[test]
+fn things_have_room_where_a_town_has_spots_for_them() {
+    let (mut land, city) = town();
+    let [low, high] = [-150.0, 150.0].map(|v| city.middle.map(|m| f64::from(m) + v));
+    let spots = land.terrain.spots(low, high);
+    assert_eq!(spots, land.terrain.spots(low, high));
+    let mut names: Vec<_> = spots.iter().map(|(name, _)| name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), spots.len());
+    // From a part of the town come the same, with the same names.
+    let part = land.terrain.spots(low, city.middle.map(f64::from));
+    assert!(!part.is_empty() && part.iter().all(|s| spots.contains(s)));
+    for kind in ["room", "shop", "garden", "square", "street"] {
+        assert!(spots.iter().any(|(_, s)| s.kind.name() == kind), "{kind}");
+    }
+    assert!(spots.iter().any(|(_, s)| s.storey > 1));
+    // Those of a room are close to each other on one floor, and only indoors there are rooms.
+    let block = |name: &str| name.rsplit_once('.').unwrap().0.to_owned();
+    let mut rooms = BTreeMap::<_, Vec<_>>::new();
+    for (name, spot) in &spots {
+        let indoors = matches!(spot.kind.name(), "room" | "shop");
+        assert_eq!(spot.room.is_some(), indoors, "{name}: {spot:?}");
+        if let Some(room) = spot.room {
+            rooms.entry((block(name), room)).or_default().push(spot);
+        }
+    }
+    assert!(rooms.values().any(|own| own.len() == 3));
+    for own in rooms.values() {
+        assert!(own.len() <= 3);
+        for spot in own {
+            assert_eq!((spot.storey, spot.at[1]), (own[0].storey, own[0].at[1]));
+            let off = [0, 2].map(|a| spot.at[a] - own[0].at[a]);
+            assert!(off[0].hypot(off[1]) < 12.0, "{own:?}");
+        }
+    }
+    for (name, spot) in &spots {
+        let [wide, high, deep] = spot.size;
+        assert!(
+            wide >= 0.5 && high >= 2.0 && deep >= 0.5,
+            "{name}: {spot:?}"
+        );
+        let half = if spot.turn % 180 == 0 {
+            [wide, deep]
+        } else {
+            [deep, wide]
+        };
+        // Nothing of the house is in it, up to its corners.
+        for [i, j, k] in [0, 1, 2, 3, 4, 5, 6, 7].map(|n| [n & 1, n >> 1 & 1, n >> 2]) {
+            let to = |v: i32, half: f64| (f64::from(v) - 0.5) * (half - 0.14);
+            let y = SEA_METRES + spot.at[1] + 0.1 + f64::from(j) * (high - 0.3);
+            let at = [spot.at[0] + to(i, half[0]), y, spot.at[2] + to(k, half[1])];
+            let held = land.holds(cells(at));
+            assert!(
+                !matches!(held, Some(MASONRY | GLASS)),
+                "{name}: {spot:?} at {i}{j}{k}"
+            );
+        }
+        // And a room has a floor under it.
+        if spot.storey > 0 {
+            let under = [spot.at[0], SEA_METRES + spot.at[1] - 0.1, spot.at[2]];
+            assert_eq!(land.holds(cells(under)), Some(MASONRY), "{name}: {spot:?}");
+        }
+    }
+}
+
+#[test]
+fn a_village_has_tracks_and_a_town_has_streets() {
+    let covers = |people: u8| {
+        let (land, city) = town_of(people);
+        let of = |[x, z]: [f64; 2]| land.terrain.ground(x, z, 0.25).1.cover;
+        let all: Vec<_> = places(&city, 1).map(of).collect();
+        [
+            Cover::Track,
+            Cover::Verge,
+            Cover::Yard,
+            Cover::Road,
+            Cover::Line,
+            Cover::Paving,
+        ]
+        .map(|c| all.iter().filter(|own| **own == c).count())
+    };
+    let [track, verge, yard, streets @ ..] = covers(30);
+    assert_eq!(streets, [0; 3]);
+    // One can walk along it, and it is narrower than what is beside it.
+    assert!(
+        track > 500 && verge > track && yard > verge,
+        "{track} {verge} {yard}"
+    );
+    for people in [0, 60] {
+        let [track, verge, _, road, _, paving] = covers(people);
+        assert_eq!([track, verge], [0, 0]);
+        assert!(road > 500 && paving > 500, "{people}: {road} {paving}");
+    }
 }

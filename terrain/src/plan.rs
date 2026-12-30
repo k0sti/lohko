@@ -10,6 +10,22 @@ pub struct Use {
     pub kind: Kind,
     /// Towers have at most so many floors, and at least half of them.
     pub floors: i32,
+    /// The fewest and the most floors of houses in rows.
+    pub rows: [i32; 2],
+    /// Of a hundred gardens so many have a house.
+    pub share: u32,
+}
+
+impl Use {
+    fn usual(kind: Kind, floors: i32) -> Self {
+        let (rows, share) = ([3, 6], 100);
+        Self {
+            kind,
+            floors,
+            rows,
+            share,
+        }
+    }
 }
 
 /// Answers what is built on a block, if it is one of the city.
@@ -46,7 +62,53 @@ impl Plan for Round {
         // Small cities have lower ones.
         let high = high * (0.45 + 0.55 * f64::from(city.radius) / f64::from(crate::city::LARGEST));
         let floors = (high * MOST_FLOORS) as i32;
-        Some(Use { kind, floors })
+        Some(Use::usual(kind, floors))
+    }
+}
+
+/// From this many people on, of 0 to 1, there are towers, and rows of houses.
+const TOWERS: f64 = 0.62;
+const ROWS: f64 = 0.36;
+
+/// All follows from one number for each place: how many people live there. See [`crowd`].
+pub struct Peopled;
+
+/// How many people live at a place of a city, 0 to 1. `at` is in metres from its middle. Most
+/// are in the middle, and it thins out to an edge that is not round.
+pub fn crowd(city: &City, at: [f64; 2]) -> f64 {
+    let wave = 0.6 * f64::from(city.radius) + 60.0;
+    let lobes = crate::landscape::noise(at[0] / wave, at[1] / wave, city.seed);
+    let out = at[0].hypot(at[1]) / f64::from(city.radius) * (1.0 + 0.6 * lobes);
+    f64::from(city.people) / 100.0 * (1.0 - out * out).max(0.0)
+}
+
+impl Plan for Peopled {
+    fn built(&self, city: &City, block: [i32; 2]) -> Option<Use> {
+        // With all of its streets on the level ground.
+        if block != [0, 0] && !city.has_room(block, crate::city::STREET) {
+            return None;
+        }
+        let h = city.chance(block);
+        let fray = f64::from(h >> 24) / 255.0;
+        let people = crowd(city, city.offset(block).map(f64::from));
+        if block != [0, 0] && people < 0.02 + 0.08 * fray {
+            return None;
+        }
+        let people = people + 0.1 * (fray - 0.5) * people.min(0.5) * 2.0;
+        let kind = match () {
+            _ if people > 0.2 && h % 100 < PARKS => Kind::Park,
+            _ if people > TOWERS => Kind::Towers,
+            _ if people > ROWS => Kind::Rows,
+            _ => Kind::Houses,
+        };
+        let high = ((people - TOWERS) / (1.0 - TOWERS)).clamp(0.0, 1.0);
+        let most = 2 + ((people - ROWS) / (TOWERS - ROWS) * 4.0).clamp(0.0, 4.0) as i32;
+        Some(Use {
+            kind,
+            floors: 6 + (high * (MOST_FLOORS - 6.0)) as i32,
+            rows: [(most / 2).max(2), most],
+            share: (people * 400.0).clamp(15.0, 100.0) as u32,
+        })
     }
 }
 
@@ -107,6 +169,6 @@ impl Plan for Drawn {
             _ => Kind::Houses,
         };
         let floors = (f64::from(built.high) / 3.0).clamp(3.0, MOST_FLOORS) as i32;
-        Some(Use { kind, floors })
+        Some(Use::usual(kind, floors))
     }
 }

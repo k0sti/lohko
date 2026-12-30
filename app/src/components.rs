@@ -648,9 +648,10 @@ impl Property {
             Holds::Towns => (
                 land::towns(value).is_some(),
                 format!(
-                    "a list of cities, each [x, z, radius, height of its streets, seed] in whole numbers, with a radius from {} to {}",
+                    "a list of cities, each [x, z, radius, height of its streets, seed] in whole numbers, with a radius from {} to {}, and if wanted how many people live there, 1 to 100, when the radius can be from {}",
                     city::SMALLEST,
-                    city::LARGEST
+                    city::LARGEST,
+                    city::VILLAGES[0]
                 ),
             ),
             Holds::Size => (

@@ -13,6 +13,7 @@ mod packed;
 pub mod params;
 pub mod plan;
 pub mod plants;
+pub mod spots;
 pub mod terrain;
 pub mod world;
 

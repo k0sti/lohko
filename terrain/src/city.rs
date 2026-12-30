@@ -15,6 +15,7 @@ use crate::{
     materials::{GLASS, IRON, LEAVES, MASONRY, ROOFING},
     plan::{Plan, Use},
     plants::cells::Wood,
+    spots::{self, By, Spot, Where},
     terrain::{CHUNK_CELLS, METRE, SEA},
 };
 
@@ -26,14 +27,25 @@ pub const SLOPE: i32 = 220;
 pub const LARGEST: i32 = 950;
 /// A smaller one has no room for blocks around its square.
 pub const SMALLEST: i32 = 200;
+/// Villages, and houses alone, have squares of their own. At most one is in each.
+pub const VILLAGE_SPACING: i32 = 2048;
+/// In metres.
+pub const VILLAGES: [i32; 2] = [75, 300];
+/// With fewer people in the middle there is no square with a tower.
+const SQUARE: u8 = 34;
 /// Metres between the middles of streets, along x and z.
 pub(crate) const PITCH: [i32; 2] = [88, 72];
 /// They are off by at most so much.
 const OFF: i32 = 7;
 /// Every so many streets there is a wide one.
 const WIDE: i32 = 4;
+/// No street is wider, with its pavements, in metres.
+pub(crate) const STREET: i32 = 20;
 /// Pavements and yards are so much higher than the road, in metres.
 pub const KERB: f64 = 0.15;
+/// From the middle of a track to its side, in metres, and how far it winds.
+const TRACK: f64 = 1.7;
+const WINDS: f64 = 1.6;
 /// Nothing in a city is higher, in finest cells.
 const TALLEST: i32 = 260 * METRE;
 
@@ -46,16 +58,16 @@ const LOST: i32 = 128 * METRE;
 const DEEP: i32 = 12;
 const YARD: f64 = 13.0;
 
-const FLOOR: i32 = 3 * METRE;
-const SHOP: i32 = 4 * METRE;
-const BAY: i32 = 3 * METRE;
+pub(crate) const FLOOR: i32 = 3 * METRE;
+pub(crate) const SHOP: i32 = 4 * METRE;
+pub(crate) const BAY: i32 = 3 * METRE;
 
 /// Cells up to this size show the rooms of houses, in finest cells.
 const ROOMS_SEEN: i32 = 2;
 /// The outer walls of a house with rooms.
-const THICK: i32 = 4;
+pub(crate) const THICK: i32 = 4;
 /// Where stairs begin along the back wall, and how far they reach from it.
-const STAIRS: [i32; 2] = [8, 14];
+pub(crate) const STAIRS: [i32; 2] = [8, 14];
 /// Over the stairs so much of the floor above is open, along them.
 const HEAD: i32 = 18;
 
@@ -71,7 +83,10 @@ pub struct City {
     /// The ground beside it goes over to its level within so many metres.
     pub slope: i32,
     pub seed: u32,
-    /// Which of the terrain's drawn plans it follows, or none if it is round.
+    /// How many people live in its middle, 1 to 100. What is built follows from it: see
+    /// [`crate::plan::Peopled`]. With 0 it is a round city, with towers however small it is.
+    pub people: u8,
+    /// Which of the terrain's drawn plans it follows, if any.
     pub drawn: Option<u16>,
 }
 
@@ -84,6 +99,10 @@ pub enum Cover {
     Road,
     /// White paint on a road.
     Line,
+    /// Earth that carts and feet keep bare, in a village.
+    Track,
+    /// What nature gives beside a track, kept low.
+    Verge,
     Paving,
     /// Grass between houses.
     Yard,
@@ -105,6 +124,11 @@ type Rect = [[i32; 2]; 2];
 impl City {
     fn hash(&self, a: i32, b: i32, what: u32) -> u32 {
         hash(a, b, self.seed.wrapping_add(what.wrapping_mul(131)))
+    }
+
+    /// Is it so small that it has tracks instead of streets, and no square?
+    pub fn is_village(&self) -> bool {
+        (1..SQUARE).contains(&self.people)
     }
 
     /// How much of the ground at a place is level, 0 to 1 at the city.
@@ -167,22 +191,35 @@ impl City {
         (x * x + z * z).sqrt()
     }
 
-    /// The middle of a block, in metres from the corner of the world.
+    /// The middle of a block, in metres from the middle of the city.
+    pub(crate) fn offset(&self, block: [i32; 2]) -> [i32; 2] {
+        [0, 1].map(|a| block[a] * PITCH[a])
+    }
+
+    /// The same from the corner of the world.
     pub fn place(&self, block: [i32; 2]) -> [i32; 2] {
-        [0, 1].map(|a| self.middle[a] + block[a] * PITCH[a])
+        let off = self.offset(block);
+        [0, 1].map(|a| self.middle[a] + off[a])
     }
 
     /// Is all of a block on the level ground?
     pub(crate) fn reaches(&self, block: [i32; 2]) -> bool {
-        let [x, z] = self.rect(block).map(|[from, to]| from.abs().max(to.abs()));
+        self.has_room(block, 0)
+    }
+
+    /// The same with so many metres around it.
+    pub(crate) fn has_room(&self, block: [i32; 2], around: i32) -> bool {
+        let [x, z] = self
+            .rect(block)
+            .map(|[from, to]| from.abs().max(to.abs()) + around);
         x * x + z * z <= self.radius * self.radius
     }
 
     /// What a block has, if it is one of the city.
     fn on(&self, plan: &dyn Plan, block: [i32; 2]) -> Option<Use> {
         let built = plan.built(self, block)?;
-        // The square is there whatever the plan has in the middle.
-        let kind = if block == [0, 0] {
+        // The square is there whatever the plan has in the middle, but not in a village.
+        let kind = if block == [0, 0] && !self.is_village() {
             Kind::Square
         } else {
             built.kind
@@ -192,6 +229,11 @@ impl City {
 
     fn kind(&self, plan: &dyn Plan, block: [i32; 2]) -> Option<Kind> {
         self.on(plan, block).map(|b| b.kind)
+    }
+
+    /// What the block at a place has, in metres from the middle of the city.
+    pub(crate) fn kind_at(&self, plan: &dyn Plan, at: [f64; 2]) -> Option<Kind> {
+        self.kind(plan, [self.block(0, at[0]), self.block(1, at[1])])
     }
 
     /// What covers the ground at a place in metres, seen by samples that are `step` apart.
@@ -229,7 +271,9 @@ impl City {
                         let [from, to] = rect()[a];
                         (at[a] - (from + to) / 2.0).abs() < 1.5
                     });
-                    if path && step < 2.0 {
+                    if path && step < 2.0 && self.is_village() {
+                        Cover::Track
+                    } else if path && step < 2.0 {
                         Cover::Paving
                     } else {
                         Cover::Park
@@ -248,6 +292,14 @@ impl City {
         });
         if !some {
             return Cover::Wild;
+        }
+        if self.is_village() {
+            let tracks = [0, 1].map(|a| on[a] && self.is_track(a, streets[a], at[1 - a], step));
+            return if tracks == [false; 2] {
+                Cover::Verge
+            } else {
+                Cover::Track
+            };
         }
         if step >= 4.0 {
             return Cover::Road;
@@ -272,6 +324,20 @@ impl City {
         Cover::Road
     }
 
+    /// Is a place on the track of a street? `off` is how far it is from the middle of the street,
+    /// and `along` where it is on it.
+    fn is_track(&self, axis: usize, (k, off, _): (i32, f64, f64), along: f64, step: f64) -> bool {
+        let seed = self.hash(k, axis as i32, 3);
+        let winds =
+            |wave: f64, n: u32| crate::landscape::noise(along / wave, 0.5, seed.wrapping_add(n));
+        let off = (off - WINDS * winds(23.0, 0)).abs();
+        if off >= (TRACK + 0.4 * winds(5.0, 1)).max(step / 2.0) {
+            return false;
+        }
+        // Between the wheels some grass is left.
+        step >= 0.6 || off > 0.35 || winds(7.0, 2) < 0.0
+    }
+
     /// Trees beside the streets around a block, in metres from the middle of the city.
     fn trees(&self, plan: &dyn Plan, at: [i32; 2]) -> Vec<[i32; 2]> {
         let Some(kind) = self.kind(plan, at) else {
@@ -283,7 +349,7 @@ impl City {
             for side in 0..2 {
                 let k = at[1 - axis] + side as i32;
                 // Only wide pavements have room for them.
-                if k.rem_euclid(WIDE) != 0 {
+                if k.rem_euclid(WIDE) != 0 || self.is_village() {
                     continue;
                 }
                 let across = rect[1 - axis][side] + if side == 0 { -3 } else { 3 };
@@ -305,25 +371,36 @@ impl City {
 
     /// All that stands on a block and the pavements around it.
     fn build(&self, plan: &dyn Plan, at: [i32; 2], clearings: &[Clearing]) -> Vec<Part> {
-        let Some(Use { kind, floors }) = self.on(plan, at) else {
-            return Vec::new();
+        self.site(plan, at, clearings).0
+    }
+
+    /// The same, and where things can stand among it.
+    fn site(
+        &self,
+        plan: &dyn Plan,
+        at: [i32; 2],
+        clearings: &[Clearing],
+    ) -> (Vec<Part>, Vec<Spot>) {
+        let Some(own) = self.on(plan, at) else {
+            return Default::default();
         };
         let mut site = Site {
             random: Random(self.hash(at[0], at[1], 3) | 1),
             parts: Vec::new(),
+            spots: Vec::new(),
             middle: self.middle.map(f64::from),
             clearings,
         };
         let rect = self.rect(at);
-        match kind {
+        match own.kind {
             Kind::Square => site.square(rect),
             Kind::Park => site.park(rect),
-            Kind::Towers => site.towers(rect, floors),
-            Kind::Rows => site.rows(rect),
-            Kind::Houses => site.houses(rect),
+            Kind::Towers => site.towers(rect, own.floors),
+            Kind::Rows => site.rows(rect, own.rows),
+            Kind::Houses => site.houses(rect, own.share),
         }
-        site.lamps(rect);
-        site.parts
+        site.lamps(rect, if self.is_village() { 44 } else { 22 });
+        (site.parts, site.spots)
     }
 }
 
@@ -630,6 +707,7 @@ impl Part {
 struct Site<'a> {
     random: Random,
     parts: Vec<Part>,
+    spots: Vec<Spot>,
     middle: [f64; 2],
     clearings: &'a [Clearing],
 }
@@ -669,6 +747,40 @@ impl Site<'_> {
         });
     }
 
+    /// A free place on the ground, around a point in metres.
+    fn spot(&mut self, kind: Where, by: By, [x, z]: [f64; 2], turn: i32, size: [f64; 3]) {
+        let half = [size[0], size[2]].map(|v| v / 2.0);
+        let half = if turn % 180 == 0 {
+            half
+        } else {
+            [half[1], half[0]]
+        };
+        let at = [self.middle[0] + x, self.middle[1] + z];
+        if self.clearings.iter().any(|c| c.meets_box(at, half)) {
+            return;
+        }
+        self.spots.push(Spot {
+            kind,
+            by,
+            at: [x, KERB, z],
+            turn,
+            size,
+            storey: 0,
+            room: None,
+        });
+    }
+
+    /// Those in a house that was just built.
+    fn furnish(&mut self, rect: Rect, top: i32, wall: &Wall) {
+        let [[x0, x1], [z0, z1]] = rect.map(|side| side.map(|v| v * METRE));
+        let door = wall.door.map_or(2, |d| d.0);
+        let has_shop = wall.shop.is_some();
+        let first = self.spots.iter().filter_map(|s| s.room).max();
+        let first = first.map_or(0, |n| n + 1);
+        let found = spots::rooms(first, [x0, 0, z0], [x1, top, z1], door, has_shop, wall.flat);
+        self.spots.extend(found);
+    }
+
     fn square(&mut self, rect: Rect) {
         let [x, z] = rect.map(|[from, to]| (from + to) / 2);
         let around = |by: i32| [[x - by, x + by], [z - by, z + by]];
@@ -691,6 +803,13 @@ impl Site<'_> {
         self.put(around(4), [31 * m, 38 * m], Look::Clock(stone));
         self.put(around(5), [38 * m, 39 * m], Look::Plain(MASONRY, STONES[0]));
         self.put(around(4), [39 * m, 50 * m], Look::Hip([84, 132, 118]));
+        // Between the tower and the trees, looking at the tower.
+        for (dz, turn) in [(-15, 180), (15, 0)] {
+            for dx in [-10, 0, 10] {
+                let at = [x + dx, z + dz].map(f64::from);
+                self.spot(Where::Square, By::Open, at, turn, [4.0, 6.0, 4.0]);
+            }
+        }
         // Fountains on both sides of it.
         for side in [-1, 1] {
             let x = x + 18 * side;
@@ -707,6 +826,15 @@ impl Site<'_> {
 
     fn park(&mut self, rect: Rect) {
         let [x, z] = rect.map(|[from, to]| (from + to) / 2);
+        // On the grass between the paths.
+        for (k, turn) in [(0, 180), (1, 180), (2, 0), (3, 0)] {
+            let at = [0, 1].map(|a| {
+                let [from, to] = rect[a].map(f64::from);
+                let half = if k >> a & 1 == 0 { 0.25 } else { 0.75 };
+                from + (to - from) * half
+            });
+            self.spot(Where::Park, By::Open, at, turn, [8.0, 6.0, 8.0]);
+        }
         // Benches beside the paths.
         for (along, side) in [(-14, -1), (-14, 1), (14, -1), (14, 1)] {
             let x = (x + along) * METRE;
@@ -815,12 +943,12 @@ impl Site<'_> {
     }
 
     /// Houses wall to wall along the streets, around a yard.
-    fn rows(&mut self, rect: Rect) {
+    fn rows(&mut self, rect: Rect, floors: [i32; 2]) {
         let [x, z] = rect;
         // The rows along x have the corners.
         for (side, z) in [(2, [z[0], z[0] + DEEP]), (3, [z[1] - DEEP, z[1]])] {
             for x in self.cut(x, 12, 21) {
-                self.row_house([x, z], side);
+                self.row_house([x, z], side, floors);
             }
         }
         let between = [z[0] + DEEP, z[1] - DEEP];
@@ -831,12 +959,20 @@ impl Site<'_> {
                 lots[0][1] -= 4;
             }
             for z in lots {
-                self.row_house([x, z], side);
+                self.row_house([x, z], side, floors);
             }
+        }
+        // In the yard that they share.
+        let yard = inset(rect, DEEP + 2);
+        for (side, turn) in [(0, 270), (1, 90)] {
+            let x = f64::from(yard[0][side]) + if side == 0 { 3.0 } else { -3.0 };
+            let z = f64::from(yard[1][0] + yard[1][1]) / 2.0;
+            // Beside the way in.
+            self.spot(Where::Garden, By::Open, [x, z], turn, [5.0, 5.0, 5.0]);
         }
     }
 
-    fn row_house(&mut self, rect: Rect, side: usize) {
+    fn row_house(&mut self, rect: Rect, side: usize, [least, most]: [i32; 2]) {
         if !self.is_free(rect) {
             return;
         }
@@ -858,13 +994,15 @@ impl Site<'_> {
             rooms: true,
         };
         let base = if shop.is_some() { SHOP } else { 0 };
-        let top = base + r.within(3, 6) * FLOOR;
+        let top = base + r.within(least, most) * FLOOR;
         let roof = r.one(&ROOFS);
         if flat {
             self.put(rect, [0, top + METRE], Look::Wall(wall));
+            self.furnish(rect, top + METRE, &wall);
             return;
         }
         self.put(rect, [0, top], Look::Wall(wall));
+        self.furnish(rect, top, &wall);
         let trim = WHITE.map(|c| c - 20);
         let ridge = if side < 2 { 2 } else { 0 };
         // Eaves over the street and the yard.
@@ -893,12 +1031,14 @@ impl Site<'_> {
     }
 
     /// Small houses, each in its garden, in two rows back to back.
-    fn houses(&mut self, rect: Rect) {
+    fn houses(&mut self, rect: Rect, share: u32) {
         let [_, [z0, z1]] = rect;
         let middle = (z0 + z1) / 2;
         for x in self.cut(rect[0], 17, 24) {
             for (side, z) in [(2, [z0, middle]), (3, [middle, z1])] {
-                self.house([x, z], side);
+                if share >= 100 || self.random.below(100) < share as usize {
+                    self.house([x, z], side);
+                }
             }
         }
     }
@@ -932,6 +1072,7 @@ impl Site<'_> {
         let hip = r.below(4) == 0;
         self.put(rect, [0, 2], Look::Plain(MASONRY, STONES[1]));
         self.put(rect, [0, top], Look::Wall(wall));
+        self.furnish(rect, top, &wall);
         let eaves = rect.map(|[a, b]| [a * METRE - 4, b * METRE + 4]);
         let high = (eaves[1][1] - eaves[1][0]) / 2;
         let look = if hip {
@@ -942,6 +1083,32 @@ impl Site<'_> {
         self.put_fine(eaves, [top, top + high], look);
         self.chimney(rect, top, high + METRE);
         self.hedges(lot, side, x + long / 2);
+        // Behind the house: at its wall, and in the garden.
+        let (behind, end, out) = if side == 2 {
+            (rect[1][1], lot[1][1], 1.0)
+        } else {
+            (rect[1][0], lot[1][0], -1.0)
+        };
+        let turn = spots::turn_to(side ^ 1);
+        let room = f64::from((end - behind).abs());
+        let at = [
+            f64::from(x) + f64::from(long) / 2.0,
+            f64::from(behind) + 0.8 * out,
+        ];
+        self.spot(Where::Garden, By::Wall, at, turn, [4.0, 2.0, 1.2]);
+        for x in [f64::from(x0) + 5.0, f64::from(x1) - 4.0] {
+            let deep = (room - 4.0).min(5.0);
+            if deep >= 2.0 {
+                let at = [x, f64::from(end) - (0.7 + deep / 2.0) * out];
+                self.spot(
+                    Where::Garden,
+                    By::Open,
+                    at,
+                    (turn + 180) % 360,
+                    [5.0, 5.0, deep],
+                );
+            }
+        }
     }
 
     /// Around three sides of a garden, and in front of it but for a gate.
@@ -960,16 +1127,27 @@ impl Site<'_> {
         self.put_fine([[x0, x0 + 4], [z0, z1]], [0, HIGH], hedge);
     }
 
-    /// Along the pavements.
-    fn lamps(&mut self, rect: Rect) {
+    /// Along the pavements, one every so many metres.
+    fn lamps(&mut self, rect: Rect, every: i32) {
         // One metre from the block, where the narrowest pavement is wide enough.
         for axis in 0..2 {
-            for across in [rect[1 - axis][0] - 1, rect[1 - axis][1] + 1] {
+            for (side, across) in [rect[1 - axis][0] - 1, rect[1 - axis][1] + 1]
+                .into_iter()
+                .enumerate()
+            {
                 for along in (rect[axis][0] + 10..rect[axis][1] - 4).step_by(22) {
                     let mut place = [along; 2];
                     place[1 - axis] = across;
-                    if self.is_free(place.map(|v| [v, v + 1])) {
+                    let is_next = (along - rect[axis][0] - 10) % every == 0;
+                    if is_next && self.is_free(place.map(|v| [v, v + 1])) {
                         self.lamp(place.map(|v| v * METRE));
+                    }
+                    // Halfway to the next, looking over the street.
+                    if along + 11 < rect[axis][1] - 2 {
+                        let mut at = place.map(|v| f64::from(v) + 0.5);
+                        at[axis] += 11.0;
+                        let turn = spots::turn_to(2 * (1 - axis) + side);
+                        self.spot(Where::Street, By::Open, at, turn, [1.8, 2.5, 1.0]);
                     }
                 }
             }
@@ -1274,9 +1452,50 @@ pub fn trees(city: &City, plan: &dyn Plan, low: [f64; 2], high: [f64; 2]) -> Vec
     all
 }
 
+/// Where things can stand on the blocks of a city that reach into a square, in metres from the
+/// corner of the world. With each is the number of its block along x and z, and its own number there.
+pub fn spots(
+    city: &City,
+    plan: &dyn Plan,
+    clearings: &[Clearing],
+    low: [f64; 2],
+    high: [f64; 2],
+) -> Vec<([i32; 3], Spot)> {
+    let radius = f64::from(city.radius);
+    let own = [0, 1].map(|a| [low[a], high[a]].map(|v| v - f64::from(city.middle[a])));
+    if own.iter().any(|[from, to]| *to < -radius || *from > radius) {
+        return Vec::new();
+    }
+    let blocks = [0, 1].map(|a| {
+        let [from, to] = own[a].map(|v| v.clamp(-radius, radius));
+        city.block(a, from - 12.0)..=city.block(a, to + 12.0)
+    });
+    let mut all = Vec::new();
+    for z in blocks[1].clone() {
+        for x in blocks[0].clone() {
+            let found = city.site(plan, [x, z], clearings).1;
+            for (n, mut spot) in found.into_iter().enumerate() {
+                let is_near = |a: usize| (own[a][0]..own[a][1]).contains(&spot.at[2 * a]);
+                if is_near(0) && is_near(1) {
+                    spot.at[0] += f64::from(city.middle[0]);
+                    spot.at[1] += f64::from(city.level);
+                    spot.at[2] += f64::from(city.middle[1]);
+                    all.push(([x, z, n as i32], spot));
+                }
+            }
+        }
+    }
+    all
+}
+
 /// The highest that something in a city can be, in finest cells.
 pub fn highest(city: &City) -> i32 {
-    SEA + city.level * METRE + TALLEST
+    let own = match city.people {
+        1..SQUARE => 30 * METRE,
+        SQUARE..58 => 60 * METRE,
+        _ => TALLEST,
+    };
+    SEA + city.level * METRE + own
 }
 
 #[cfg(test)]
@@ -1290,6 +1509,7 @@ mod tests {
         radius: LARGEST,
         slope: SLOPE,
         seed: 7,
+        people: 0,
         drawn: None,
     };
 
@@ -1315,6 +1535,36 @@ mod tests {
                 assert!(x * x + z * z <= CITY.radius * CITY.radius, "{block:?}");
             }
         }
+    }
+
+    #[test]
+    fn more_people_bring_larger_buildings() {
+        let count = |people: u8, radius: i32| {
+            let city = City {
+                people,
+                radius,
+                ..CITY
+            };
+            let kinds: Vec<_> = blocks()
+                .filter_map(|b| city.kind(&crate::plan::Peopled, b))
+                .collect();
+            let of = |kind: Kind| kinds.iter().filter(|k| **k == kind).count();
+            let highest = blocks()
+                .flat_map(|b| city.build(&crate::plan::Peopled, b, &[]))
+                .map(|p| p.high[1])
+                .max();
+            let own = highest.unwrap_or(0) + SEA + city.level * METRE;
+            assert!(own <= super::highest(&city), "{people}: {own}");
+            [Kind::Square, Kind::Houses, Kind::Rows, Kind::Towers].map(of)
+        };
+        // A few houses, a village, a town and a city.
+        assert_eq!(count(4, 75), [0, 1, 0, 0]);
+        let [square, houses, rows, towers] = count(25, 180);
+        assert!(square == 0 && houses > 2 && rows == 0 && towers == 0);
+        let [square, houses, rows, towers] = count(50, 300);
+        assert!(square == 1 && houses > 2 && rows > 2 && towers == 0);
+        let [square, houses, rows, towers] = count(100, LARGEST);
+        assert!(square == 1 && houses > 20 && rows > 20 && towers > 20);
     }
 
     #[test]
@@ -1429,6 +1679,7 @@ mod tests {
                 clearings: &[],
                 random: Random(seed),
                 parts: Vec::new(),
+                spots: Vec::new(),
             };
             let to = 30 + seed as i32 % 90;
             let lots = site.cut([0, to], 17, 24);

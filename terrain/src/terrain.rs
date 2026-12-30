@@ -179,7 +179,7 @@ pub struct Column {
     /// in finest cells.
     trees: Vec<Rc<Tree>>,
     /// What a city has built there.
-    built: Option<Quarter>,
+    built: Vec<Quarter>,
     canopy: i32,
     /// With water, or only what is under it.
     wet: bool,
@@ -252,7 +252,7 @@ impl Column {
             walls: (5.0 * steepness).ceil() as i32,
             plants: Vec::new(),
             trees: Vec::new(),
-            built: None,
+            built: Vec::new(),
             canopy: (nature.inlay().iter())
                 .find_map(|i| i.top(origin, cell_size(square.lod)))
                 .unwrap_or(0),
@@ -358,7 +358,7 @@ impl Column {
                 self.step,
             );
             if let Some(quarter) = quarter {
-                self.built = Some(quarter);
+                self.built.push(quarter);
             }
             // Those of large cells would only be lumps.
             if self.step <= 4 * METRE
@@ -375,7 +375,7 @@ impl Column {
         let [x, z] = self.origin;
         let corner = [x, bottom, z];
         let mut wood = Wood::new(&self.trees, corner, self.step, leaves);
-        if let Some(built) = &self.built {
+        for built in &self.built {
             built.fill(&mut wood, corner, self.step, leaves);
         }
         wood
@@ -1012,6 +1012,7 @@ impl Column {
             Cover::Road => return ASPHALT,
             Cover::Line => return MARKING,
             Cover::Paving => return PAVING,
+            Cover::Track => return DIRT,
             // Greener than what is around the city, if that is sand.
             Cover::Yard | Cover::Park if warmth >= 0.17 => return GRASS,
             _ => {}

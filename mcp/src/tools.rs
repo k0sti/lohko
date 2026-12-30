@@ -229,7 +229,7 @@ fn list(studio: bool) -> Json {
         tool(
             "find",
             "Find",
-            "Looks something up. `blocks`: what one can build with, with colours and sizes. \
+            "Looks something up. `blocks`: what one can build with, with colours and sizes. With `text`, such as `wood` or `red`, also the materials that all worlds have. \
              `land`: level places to build on, best first. `things`: what isn't a block, in the world and on the shelf, from where `build` can place it. `pictures`: \
              those that were painted, to `make` things of. `builds`: what you have built, with numbers.",
             json!({

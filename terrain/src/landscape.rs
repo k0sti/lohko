@@ -9,11 +9,12 @@ use std::{
 };
 
 use crate::{
-    city::{self, City, Cover},
+    city::{self, City, Cover, Kind},
     drawn::{Cause, Map, Place, Town},
     inlay::Inlay,
     params::{BANDS, Biome, Param, Params, TRAITS, Trait, band},
-    plan::{Drawn, Plan, Round},
+    plan::{self, Drawn, Peopled, Plan, Round},
+    spots::Spot,
     terrain::SEA_METRES,
 };
 
@@ -67,7 +68,7 @@ pub struct Terrain {
     differ: bool,
     pub inlay: Option<Arc<dyn Inlay>>,
     /// Those that were looked for, by their square.
-    cities: RwLock<HashMap<[i32; 2], Option<City>>>,
+    cities: RwLock<Settled>,
     /// The plans of towns that have their own.
     drawn: Vec<Drawn>,
     pub clearings: Vec<Clearing>,
@@ -75,6 +76,16 @@ pub struct Terrain {
     pub towns: Vec<City>,
     /// Where somebody drew what the land is like.
     map: Option<Arc<Map>>,
+}
+
+/// What was found in squares of a grid, if anything.
+type Settled = HashMap<(Settling, [i32; 2]), Option<City>>;
+
+/// What stands in the squares of a grid: cities in large ones and villages in small ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Settling {
+    City,
+    Village,
 }
 
 /// Settings where biomes meet.
@@ -533,8 +544,9 @@ impl Terrain {
         if let Some(town) = self.towns.iter().find(|c| there(c)) {
             return Some(*town);
         }
-        let square = [x, z].map(|v| (v / f64::from(city::SPACING)).floor() as i32);
-        self.city_of(square).filter(there)
+        let square = |of: i32| [x, z].map(|v| (v / f64::from(of)).floor() as i32);
+        let city = self.city_of(square(city::SPACING)).filter(there);
+        city.or_else(|| self.village_of(square(city::VILLAGE_SPACING)).filter(there))
     }
 
     /// Those that reach into a square, from its low corner to its high one, in metres. None if it
@@ -544,11 +556,16 @@ impl Terrain {
         if self.params.is_deep() || high[0] - low[0] > 2.0 * spacing {
             return Vec::new();
         }
-        let [xs, zs] = [0, 1].map(|a| {
-            let of = |v: f64| (v / spacing).floor() as i32;
-            of(low[a])..=of(high[a])
-        });
-        let squares = xs.flat_map(|x| zs.clone().map(move |z| [x, z]));
+        let squares = |spacing: f64| {
+            let [xs, zs] = [0, 1].map(|a| {
+                let of = |v: f64| (v / spacing).floor() as i32;
+                of(low[a])..=of(high[a])
+            });
+            xs.flat_map(move |x| zs.clone().map(move |z| [x, z]))
+        };
+        // In larger squares a village can't be seen.
+        let near = high[0] - low[0] <= 4100.0;
+        let villages = near.then(|| squares(f64::from(city::VILLAGE_SPACING)));
         let reaches = |c: &City| {
             let radius = f64::from(c.radius + c.slope);
             (0..2).all(|a| {
@@ -556,17 +573,41 @@ impl Terrain {
                 middle + radius > low[a] && middle - radius < high[a]
             })
         };
-        squares
+        squares(spacing)
             .filter_map(|s| self.city_of(s))
+            .chain(
+                villages
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| self.village_of(s)),
+            )
             .chain(self.towns.iter().copied())
             .filter(reaches)
             .collect()
     }
 
+    /// Where things can stand in the towns within a square, from its low corner to its high one, in
+    /// metres. Each has a name that stays the same as long as the town does.
+    pub fn spots(&self, low: [f64; 2], high: [f64; 2]) -> Vec<(String, Spot)> {
+        let mut all = Vec::new();
+        for city in self.cities(low, high) {
+            let found = city::spots(&city, self.plan(&city), &self.clearings, low, high);
+            let [cx, cz] = city.middle;
+            let named =
+                |([x, z, n], spot): ([i32; 3], Spot)| (format!("{cx}.{cz}.{x}.{z}.{n}"), spot);
+            all.extend(found.into_iter().map(named));
+        }
+        all
+    }
+
     /// What a city is built by.
     pub fn plan(&self, city: &City) -> &dyn Plan {
         let drawn = city.drawn.and_then(|n| self.drawn.get(usize::from(n)));
-        drawn.map_or(&Round, |plan| plan)
+        match drawn {
+            Some(plan) => plan,
+            None if city.people > 0 => &Peopled,
+            None => &Round,
+        }
     }
 
     /// Let a city stand around a place, in metres, built as a plan says. The ground is made
@@ -603,6 +644,7 @@ impl Terrain {
             radius,
             slope: city::SLOPE,
             seed: hash(middle[0], middle[1], self.seed.wrapping_add(404)) >> 8,
+            people: 0,
             drawn: Some(u16::try_from(self.drawn.len()).ok()?),
         };
         self.drawn.push(plan);
@@ -613,76 +655,169 @@ impl Terrain {
 
     /// The city of a square of [`city::SPACING`], if it has one.
     fn city_of(&self, square: [i32; 2]) -> Option<City> {
-        let chance = hash(square[0], square[1], self.seed.wrapping_add(400));
-        if chance % 100 >= self.params.whole(Param::Cities) as u32 {
+        self.settled(Settling::City, square)
+    }
+
+    /// The village of a square of [`city::VILLAGE_SPACING`], if it has one.
+    fn village_of(&self, square: [i32; 2]) -> Option<City> {
+        self.settled(Settling::Village, square)
+    }
+
+    fn settled(&self, size: Settling, square: [i32; 2]) -> Option<City> {
+        if self.params[Param::Cities] <= 0.0 {
             return None;
         }
-        let known = || self.cities.read().ok()?.get(&square).copied();
+        let key = (size, square);
+        let known = || self.cities.read().ok()?.get(&key).copied();
         known().unwrap_or_else(|| {
-            // There is no room for it beside a town.
-            let apart = |c: &City| {
-                self.towns.iter().all(|t| {
-                    let [x, z] = [0, 1].map(|a| f64::from(c.middle[a] - t.middle[a]));
-                    x.hypot(z) > f64::from(c.radius + c.slope + t.radius + t.slope)
-                })
+            // There is no room for it beside another.
+            let away = |c: &City, t: &City| {
+                let [x, z] = [0, 1].map(|a| f64::from(c.middle[a] - t.middle[a]));
+                x.hypot(z) > f64::from(c.radius + c.slope + t.radius + t.slope)
             };
+            let apart = |c: &City| self.towns.iter().all(|t| away(c, t));
             // Nor on a map, which says itself where towns are.
             let free = |c: &City| {
                 let reach = c.radius + c.slope;
                 self.map.as_ref().is_none_or(|m| !m.meets(c.middle, reach))
             };
-            let found = self.settle(square).filter(apart).filter(free);
+            let found = self.settle(size, square).filter(apart).filter(free);
+            let found = found.filter(|c| {
+                let large = [0, 1].map(|a| c.middle[a].div_euclid(city::SPACING));
+                let beside = || self.city_of(large).is_none_or(|l| away(c, &l));
+                size == Settling::City || beside()
+            });
             if let Ok(mut cities) = self.cities.write() {
-                cities.insert(square, found);
+                cities.insert(key, found);
             }
             found
         })
     }
 
-    /// Look for room for a city in a square: land that is not far from level.
-    fn settle(&self, square: [i32; 2]) -> Option<City> {
-        const TRIES: i32 = 12;
-        /// Metres that the ground may be off the level of the city.
-        const ROUGH: f64 = 45.0;
-        let edge = city::LARGEST + city::SLOPE + 30;
-        (0..TRIES).find_map(|n| {
+    /// How many people want to live in a part of the world, 0 to 1, whatever its land is like.
+    fn wanted(&self, [x, z]: [f64; 2]) -> f64 {
+        let more = (self.params[Param::Cities] - 50.0) / 50.0;
+        let part = |wave: f64, seed: u32| noise(x / wave, z / wave, self.seed.wrapping_add(seed));
+        (0.55 + 0.75 * part(37_000.0, 410) + 0.4 * part(9_000.0, 411) + 0.5 * more).clamp(0.0, 1.0)
+    }
+
+    /// How many of them come, by what the ground is like: few to the cold, to dunes and up
+    /// into the mountains.
+    fn comes(height: f64, climate: &Climate) -> f64 {
+        ramp(f64::from(climate.warmth()), 0.1, 0.3)
+            * (1.0 - 0.7 * f64::from(climate.dunes))
+            * (1.0 - 0.5 * f64::from(climate.swamp))
+            * (1.0 - 0.9 * ramp(height, 200.0, 900.0))
+    }
+
+    /// How many people live at a place, 0 to 1: up to a tenth in the open country, and in towns
+    /// what [`crate::plan::Peopled`] builds by.
+    pub fn people(&self, x: f64, z: f64) -> f64 {
+        let (above, climate) = self.ground(x, z, 32.0);
+        let height = above - SEA_METRES;
+        if height <= 0.0 || self.params[Param::Cities] <= 0.0 {
+            return 0.0;
+        }
+        let country = 0.1 * self.wanted([x, z]) * Self::comes(height, &climate);
+        let Some(city) = self.city(x, z) else {
+            return country;
+        };
+        let at = [0, 1].map(|a| [x, z][a] - f64::from(city.middle[a]));
+        let kind = |k: Kind| match k {
+            Kind::Towers | Kind::Square => 0.8,
+            Kind::Rows => 0.5,
+            Kind::Houses | Kind::Park => 0.25,
+        };
+        if city.people > 0 && city.drawn.is_none() {
+            return country.max(plan::crowd(&city, at));
+        }
+        city.kind_at(self.plan(&city), at).map_or(country, kind)
+    }
+
+    /// Look for room for a city or village in a square: land that is not far from level.
+    fn settle(&self, size: Settling, square: [i32; 2]) -> Option<City> {
+        let (tries, spacing, [least, largest]) = match size {
+            Settling::City => (12, city::SPACING, [300, city::LARGEST]),
+            Settling::Village => (10, city::VILLAGE_SPACING, city::VILLAGES),
+        };
+        let slope = |radius: i32| match size {
+            Settling::City => city::SLOPE,
+            Settling::Village => 30 + radius / 2,
+        };
+        let edge = largest + slope(largest) + 30;
+        let own = size as u32 * 20;
+        let chance = f64::from(hash(square[0], square[1], self.seed.wrapping_add(400 + own)) % 100);
+        (0..tries).find_map(|n| {
             let part = |what: u32| {
-                let seed = self.seed.wrapping_add(401 + what);
+                let seed = self.seed.wrapping_add(401 + own + what);
                 hash(square[0].wrapping_add(n * 7919), square[1], seed) >> 8
             };
-            // Smaller ones fit where a large one did not.
-            let most = (city::LARGEST - 400) as u32 * (TRIES - n) as u32 / TRIES as u32;
-            let radius = 400 + (part(2) % (most + 1)) as i32;
             // Large cells are to begin where the city does.
             let middle = [0, 1].map(|a| {
-                let room = (city::SPACING - 2 * edge) as u32;
-                (square[a] * city::SPACING + edge + (part(a as u32) % room) as i32) / 64 * 64
+                let room = (spacing - 2 * edge) as u32;
+                (square[a] * spacing + edge + (part(a as u32) % room) as i32) / 64 * 64
             });
-            let ground = |i: i32, j: i32| {
-                let [x, z] = [(0, i), (1, j)].map(|(a, k)| f64::from(middle[a] + k * radius / 3));
+            let wanted = self.wanted(middle.map(f64::from));
+            // Most squares end here, before anything is known of their land.
+            let there = match size {
+                Settling::City => wanted > 0.45 && chance < 30.0 + 90.0 * (wanted - 0.45),
+                Settling::Village => wanted > 0.1 && chance < 20.0 + 110.0 * wanted,
+            };
+            if !there {
+                return None;
+            }
+            let ground = |i: f64, j: f64| {
+                let [x, z] = [(0, i), (1, j)].map(|(a, k)| f64::from(middle[a]) + k);
                 self.rise(&self.site_of(x, z, 32.0, None), Level::Flat)
             };
+            let (height, climate) = ground(0.0, 0.0);
+            if height <= 2.0 || climate.volcano >= 0.2 {
+                return None;
+            }
+            // Large and small ones are beside each other, as in every land.
+            let luck = f64::from(part(2) % 1000) / 1000.0;
+            let people = wanted * Self::comes(height, &climate);
+            let people = match size {
+                Settling::City => people * (0.75 + 0.35 * luck),
+                Settling::Village => people * (0.12 + 0.6 * luck * luck),
+            };
+            let people = (people * 100.0).clamp(0.0, 100.0) as u8;
+            // Where few come, a place for a city stays empty; villages have their own.
+            let (from, to) = match size {
+                Settling::City => (35, 100),
+                Settling::Village => (3, 50),
+            };
+            if people < from {
+                return None;
+            }
+            let share = f64::from(people - from) / f64::from(to - from);
+            // Smaller ones fit where a large one did not.
+            let less = 1.0 - 0.6 * f64::from(n) / f64::from(tries);
+            let radius = least + (f64::from(largest - least) * (share * less).min(1.0)) as i32;
+            // Metres that the ground may be off the level of the city.
+            let rough = (0.05 * f64::from(radius)).clamp(13.0, 45.0);
             let places = (-3..=3).flat_map(|i| (-3..=3).map(move |j| (i, j)));
             let places = places.filter(|(i, j)| i * i + j * j <= 10);
             let mut heights = Vec::with_capacity(32);
-            let (mut least, mut most) = (f64::MAX, f64::MIN);
+            let (mut lowest, mut highest) = (f64::MAX, f64::MIN);
             for (i, j) in places {
-                let (height, climate) = ground(i, j);
-                (least, most) = (least.min(height), most.max(height));
-                // Most places end here, long before all is known.
-                if height <= 2.0 || climate.volcano >= 0.2 || most - least >= 2.0 * ROUGH {
+                let at = |k: i32| f64::from(k * radius / 3);
+                let (height, climate) = ground(at(i), at(j));
+                (lowest, highest) = (lowest.min(height), highest.max(height));
+                if height <= 2.0 || climate.volcano >= 0.2 || highest - lowest >= 2.0 * rough {
                     return None;
                 }
                 heights.push(height);
             }
             let mean = heights.iter().sum::<f64>() / heights.len() as f64;
-            let fits = most - mean < ROUGH && mean - least < ROUGH;
+            let fits = highest - mean < rough && mean - lowest < rough;
             fits.then(|| City {
                 middle,
                 level: (mean as i32).max(4),
                 radius,
-                slope: city::SLOPE,
+                slope: slope(radius),
                 seed: part(3),
+                people,
                 drawn: None,
             })
         })
@@ -1055,12 +1190,13 @@ impl Terrain {
             climate.cover = cover;
             let some = match cover {
                 Cover::Wild => [1.0; 3],
-                Cover::Road | Cover::Line | Cover::Paving => [0.0; 3],
+                Cover::Road | Cover::Line | Cover::Track | Cover::Paving => [0.0; 3],
+                Cover::Verge => [0.0, 0.1, 1.0],
                 Cover::Yard => [0.0, 0.0, 1.0],
                 Cover::Park => [0.3, 0.4, 1.0],
             };
             climate.plants = [0, 1, 2].map(|k| climate.plants[k] * some[k]);
-            if cover != Cover::Wild {
+            if !matches!(cover, Cover::Wild | Cover::Verge) {
                 // It is neither sand nor rock, and parks are watered.
                 (climate.dunes, climate.mesa) = (0.0, 0.0);
             }

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use lohko_app::{Brick, Layer, Met};
+use lohko_app::{App, Brick, Layer, Met};
 
 use crate::{
     parts::{VOXELS, metres},
@@ -480,7 +480,14 @@ pub fn find(world: &World, asked: &Asked) -> Result<String, String> {
     let mut rows = Vec::new();
     match what {
         "blocks" => {
-            let all = world.app.swatches(&eye.layer);
+            let mut all = world.app.swatches(&eye.layer);
+            // Those of the palette are too many to tell of all unasked.
+            let more = App::palette().filter(|name| !text.is_empty() && has(name));
+            for swatch in more.filter_map(|name| world.app.swatch(&eye.layer, name)) {
+                if all.iter().all(|s| s.id != swatch.id) {
+                    all.push(swatch);
+                }
+            }
             let blocks: Vec<&str> = all.iter().map(|s| s.id.as_str()).collect();
             for swatch in &all {
                 // The bare material of a block that is there is no other choice.
@@ -546,12 +553,21 @@ pub fn find(world: &World, asked: &Asked) -> Result<String, String> {
     let most = if what == "blocks" { 250 } else { MOST_ROWS };
     let more = rows.len().saturating_sub(most);
     rows.truncate(most);
-    let more = if more > 0 {
+    let mut more = if more > 0 {
         format!("\nThere are {more} more: ask with `text`.")
     } else {
         String::new()
     };
+    if what == "blocks" && text.is_empty() && has_palette(world, &eye.layer) {
+        more += "\nThere are also materials that all worlds have, such as `wood-brown-dark`, \
+                 `metal-red` or `glass-glow-warm`. Ask with `text` for a kind or a colour.";
+    }
     Ok(format!("- {}{more}", rows.join("\n- ")))
+}
+
+/// Can one build with the palette? A world with very many blocks has no room for it.
+fn has_palette(world: &World, layer: &Layer) -> bool {
+    App::palette().any(|name| world.app.swatch(layer, name).is_some())
 }
 
 fn value(value: &lohko_app::Value) -> String {

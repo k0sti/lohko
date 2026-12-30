@@ -28,7 +28,11 @@ another computer that `ssh` gets into, say where: `LOHKO_STUDIO=HOST:FOLDER just
 with the server. Pictures are kept in `output/shelf/pictures`.
 
 A model that is placed is written into the folder of the world, as a kind of node with its shape and
-its materials. So the player and the editor have it too, and it stays there when the build is taken back.
+its materials, if it has any of its own. So the player and the editor have it too, and it stays there when the
+build is taken back.
+
+Blocks can also be of the materials that all worlds have, such as `wood-brown-dark`. `find` tells of them when it
+is asked with a text, as there are many.
 
 The player and the editor write the same file. Close them before the AI builds on, or one takes the
 place of the other. What they have saved, the AI sees at its next call.
@@ -51,7 +55,7 @@ Any other AI that starts programs of its own can use it too: `lohko-mcp FOLDER [
 - One call builds at most 100,000 blocks and 200 things.
 - Things are solid as they are drawn. It isn't told when one stands in another, or in blocks, and `map`
   and `find` land don't see them.
-- An app has at most 128 text files and each thing brings three, so a world has room for about 40 different
+- An app has at most 128 text files and each thing brings two or three, so a world has room for about 40 different
   ones. Taking them back frees no room: delete their files by hand.
 - Names on the shelf begin with a small letter. Others aren't listed.
 - Blocks that it hasn't made in the session are only replaced with `over`.

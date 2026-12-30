@@ -935,3 +935,53 @@ for name, form, size, at, speed in STARTS
         );
     }
 }
+
+#[test]
+fn a_town_tells_where_things_can_stand() {
+    let lines = "found = me.spots (300, 3, 0), 60
+me.set 'ids', found.each(|s| s.id).to_list()
+me.set 'kinds', found.each(|s| s.kind).to_list()
+me.set 'first', found.first()
+me.set 'again', me.spots((300, 3, 0), 60) == found
+me.set 'none', size me.spots((-900, 3, 0), 60)
+me.set 'town', me.people (300, 3, 0)
+me.set 'country', me.people (-900, 3, 0)";
+    let changes = [
+        ("nodes/app.toml", "[script]", "[script]\nlimit = 1000000"),
+        (
+            "nodes/app.toml",
+            "[terrain]",
+            "[terrain]\ntowns = [[300, 0, 200, 3, 24, 50]]",
+        ),
+    ];
+    let mut app = with(&changes, lines).unwrap_or_else(|f| panic!("{f:?}"));
+    app.step();
+    assert_eq!(go(&mut app), "");
+    let ids = texts(&app, "ids");
+    assert!(ids.len() > 20, "{}", ids.len());
+    let kinds = texts(&app, "kinds");
+    assert!(
+        ["room", "square", "street"]
+            .iter()
+            .all(|k| kinds.iter().any(|own| own == k))
+    );
+    let Value::Map(first) = get(&app, "first") else {
+        panic!()
+    };
+    assert!(
+        ["id", "kind", "by", "at", "turn", "size", "storey", "room"]
+            .iter()
+            .all(|k| first.contains_key(*k))
+    );
+    assert_eq!(get(&app, "again"), Value::Flag(true));
+    assert_eq!(number(&app, "none"), 0.0);
+    assert_eq!(number(&app, "town"), 0.5);
+    assert!(number(&app, "country") <= 0.1);
+    let wrong = done_with_fault("me.spots (0, 0, 0), 5000");
+    assert!(wrong.contains("0 to 120"), "{wrong}");
+}
+
+fn done_with_fault(lines: &str) -> String {
+    let mut app = doing(lines);
+    go(&mut app)
+}

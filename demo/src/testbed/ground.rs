@@ -251,7 +251,8 @@ pub fn biomes() -> Outcome {
 
 /// Tells what is found in each city, so that other machines can be seen to have the same.
 pub fn cities() -> Outcome {
-    let mut land = Land::new(&world(""), None);
+    // With many people, so that the cities are large.
+    let mut land = Land::new(&world("cities=100"), None);
     let (mut roads, mut solid, mut sum) = (0, 0, 0u64);
     for square in 0..3 {
         let from = START.map(|v| v + f64::from(square) * 40_000.0);

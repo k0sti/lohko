@@ -12,6 +12,7 @@ use lohko_terrain::{
     materials as natural,
     params::{Info, Param, Params, TABLE},
     plants::models::Forms,
+    spots::Spot,
     terrain::{CHUNK_CELLS, Column, METRE, SEA, SEA_METRES, WORLD_METRES, metres},
     world::Land,
 };
@@ -264,6 +265,32 @@ impl Lay {
             }
         }
         pixels
+    }
+
+    /// How many people live at a place, in metres from the node: see [`Terrain::people`].
+    pub fn people(&self, at: [f64; 3]) -> f64 {
+        let from = self.origin();
+        self.land.terrain.people(from.x + at[0], from.z + at[2])
+    }
+
+    /// Where things can stand within so many metres of a place, the nearest first. All in metres
+    /// from the node.
+    pub fn spots(&self, at: [f64; 3], within: f64) -> Vec<(String, Spot)> {
+        let from = self.origin();
+        let middle = [from.x + at[0], from.z + at[2]];
+        let [low, high] = [-within, within].map(|v| middle.map(|m| m + v));
+        let mut found = self.land.terrain.spots(low, high);
+        let far = |s: &Spot| {
+            let off = [0, 1, 2].map(|a| s.at[a] - at[a]);
+            off.iter().map(|v| v * v).sum::<f64>()
+        };
+        for (_, spot) in &mut found {
+            spot.at[0] -= from.x;
+            spot.at[2] -= from.z;
+        }
+        found.retain(|(_, s)| far(s) <= within * within);
+        found.sort_by(|a, b| far(&a.1).total_cmp(&far(&b.1)).then_with(|| a.0.cmp(&b.0)));
+        found
     }
 
     /// Is it another one than when this was last asked?
@@ -534,7 +561,13 @@ pub(crate) fn clearings(value: &Value) -> Option<Vec<Clearing>> {
     list.iter().map(one).collect()
 }
 
-/// Cities, in whole metres from the node: `[x, z, radius, height of the streets, seed]`.
+/// So many metres around a place one can ask for spots at once.
+pub const MOST_AROUND: f64 = 120.0;
+/// The steps that a script pays for it, beside those for what is found.
+pub const SPOTS: usize = 2000;
+
+/// Cities, in whole metres from the node: `[x, z, radius, height of the streets, seed]`, and if
+/// they are to be built by it, how many people live there, 1 to 100.
 pub(crate) fn towns(value: &Value) -> Option<Vec<City>> {
     let Value::List(list) = value else {
         return None;
@@ -548,11 +581,22 @@ pub(crate) fn towns(value: &Value) -> Option<Vec<City>> {
             _ => None,
         };
         let numbers: Option<Vec<i32>> = numbers.iter().map(whole).collect();
-        let [x, z, radius, level, seed] = numbers?.try_into().ok()?;
-        let fits = (city::SMALLEST..=city::LARGEST).contains(&radius)
+        let mut numbers = numbers?;
+        if numbers.len() == 5 {
+            numbers.push(0);
+        }
+        let [x, z, radius, level, seed, people] = numbers.try_into().ok()?;
+        let least = if people > 0 {
+            city::VILLAGES[0]
+        } else {
+            city::SMALLEST
+        };
+        let fits = (least..=city::LARGEST).contains(&radius)
+            && (0..=100).contains(&people)
             && (1..=2000).contains(&level)
             && seed >= 0;
         fits.then_some(City {
+            people: people as u8,
             drawn: None,
             middle: [x, z],
             level,

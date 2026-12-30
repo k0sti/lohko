@@ -111,6 +111,10 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   at. `app/src/grid.rs` is an octree that changes in place, which the engine's own doesn't.
   `me.blocks {ball: 1, at}` tells how many m³ of each are in a shape, and `land: true` counts land that
   nobody has touched too.
+  `me.people at` tells how many people live at a place of the land, 0 to 1, and `me.spots at, 40` where things
+  can stand in the towns around it: in rooms, shops, gardens, parks, on squares and beside streets, each with a
+  name that stays the same, a place, a turn and its free width, height and depth. Those of one room share
+  its `room`, so that what is put there can belong together.
   A material of `data/materials.toml` can fill cells without being a block, and `me.cell` tells
   the material at a place.
 - A block can be made of smaller blocks. With `size = [1, 2, 4, 8, 16]` a kind comes in all of
@@ -564,18 +568,21 @@ swamp and desert, with colours that blend across borders. Some also have their
 own landforms: dunes, terraced red rock, swamp pools, and volcanoes with lava
 lakes. Rivers cut valleys to the sea.
 
-Cities stand on level land in any climate, about one in every second square of 8 km where the
-land allows it; *Cities, %* (`terrain.cities` in an app) sets how many. `terrain/src/city.rs`
-invents each from the seed. Streets lead to a square with a clock tower, with towers around it,
-then houses in rows around yards, with shops below, and at the edge houses with gardens. Parks
+How many people live at a place is one number, from 0 to 1: `Terrain::people`. It follows from the
+seed and the land, and few live in the cold, in dunes and up in the mountains. *People*
+(`terrain.cities` in an app) has less or more of them everywhere, and with 0 there are none. What stands there follows
+from it: a few houses with gardens, a village, a town with rows of houses, shops and a square with a
+clock tower, or a city with towers. Each block is built by its own number, which falls from the middle
+to an edge that is not round. Villages have tracks of earth and few lamps, and towns streets with pavements. Large ones are in squares of 8 km, villages in squares of 2 km, all on ground that is
+made level for them. `terrain/src/city.rs` invents each from the seed. Parks
 lie between them. Buildings are cells of the ground like trees, so one can dig into them, stand on
 their roofs and see them from far away. Houses have rooms: one walks in by the open door, and up the
 stairs at the back to each floor. That is only in cells of up to a quarter of a metre, and towers are solid. An app can
-put cities at places of its own with `terrain.towns`, and nothing is built in a region of
+put cities at places of its own with `terrain.towns`, with a last number, 1 to 100, for how many people live there, and nothing is built in a region of
 `terrain.clearings`. A world with overhangs has no cities.
 
 What is built on a block, and how high, is asked of a `Plan` (`terrain/src/plan.rs`). Cities of the seed
-are `Round`. `Terrain::draw_city` lets one stand at a place by a `Drawn` plan, a map of how much is built
+are `Peopled`, and towns of an app without a number of people `Round`, with towers in the middle. `Terrain::draw_city` lets one stand at a place by a `Drawn` plan, a map of how much is built
 and how high, so a city can have any shape. Towns of a map stand that way.
 
 `terrain/src/plants.rs` places 15 kinds of trees, bushes, grass and flowers, and rocks.
