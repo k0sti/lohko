@@ -24,6 +24,8 @@ pub(crate) const LAPSE: f32 = 7500.0;
 /// At most one volcano per square of this size.
 const VOLCANO_SPACING: f64 = 196_608.0;
 const VOLCANO_RADIUS: f64 = 13_000.0;
+/// Within so many metres around towns and clearings the ground goes over from smooth to rough.
+const CALM: [f64; 2] = [8.0, 90.0];
 
 /// The world is scaled around this place, where the demo starts.
 pub const START: [f64; 2] = [2_055_000.0, 2_300_000.0];
@@ -46,6 +48,16 @@ impl Clearing {
         }
         let [x, z] = [0, 1].map(|a| (off[a] - self.half[a]).max(0.0));
         x.hypot(z) < reach
+    }
+
+    /// How many metres it is to a place outside of it, 0 inside.
+    fn away(&self, [x, z]: [f64; 2]) -> f64 {
+        let off = [x - self.middle[0], z - self.middle[1]].map(f64::abs);
+        if self.round {
+            return (off[0].hypot(off[1]) - self.half[0]).max(0.0);
+        }
+        let [x, z] = [0, 1].map(|a| (off[a] - self.half[a]).max(0.0));
+        x.hypot(z)
     }
 
     /// Does a box come into it, with this middle and half of its width and depth?
@@ -215,6 +227,8 @@ struct Site {
     /// How much of the ground is that of a city, and how high that is, in metres over the sea.
     town: Option<(f64, f64)>,
     drawn: Option<Place>,
+    /// How rough a map with heights of its own is there, 0 to 1: see [`Terrain::wildness`].
+    wild: f64,
     climate: Climate,
 }
 
@@ -577,9 +591,18 @@ impl Terrain {
         if let Some(town) = self.towns.iter().find(|c| there(c)) {
             return Some(*town);
         }
-        let square = |of: i32| [x, z].map(|v| (v / f64::from(of)).floor() as i32);
-        let city = self.city_of(square(city::SPACING)).filter(there);
-        city.or_else(|| self.village_of(square(city::VILLAGE_SPACING)).filter(there))
+        self.of_seed([x, z]).find(there)
+    }
+
+    /// The city and the village that the seed has in the squares of a place, if any.
+    fn of_seed(&self, at: [f64; 2]) -> impl Iterator<Item = City> + '_ {
+        let square = move |of: i32| at.map(|v| (v / f64::from(of)).floor() as i32);
+        // A city is found without looking for villages.
+        let kinds = if self.params.is_deep() { 0 } else { 2 };
+        (0..kinds).filter_map(move |kind| match kind {
+            0 => self.city_of(square(city::SPACING)),
+            _ => self.village_of(square(city::VILLAGE_SPACING)),
+        })
     }
 
     /// Those that reach into a square, from its low corner to its high one, in metres. None if it
@@ -1101,7 +1124,26 @@ impl Terrain {
         // A picture of all the world would look for a site in each of its squares.
         const LOST: f64 = 512.0;
         let city = (step < LOST).then(|| self.city(x, z)).flatten();
-        self.site_of(x, z, step, city)
+        let mut site = self.site_of(x, z, step, city);
+        if step < LOST && site.drawn.as_ref().is_some_and(|p| p.own) {
+            site.wild = self.wildness([x, z]);
+        }
+        site
+    }
+
+    /// How rough the ground may be: not in clearings and where people of a town go, and beyond them more
+    /// and more, 0 to 1.
+    fn wildness(&self, at: [f64; 2]) -> f64 {
+        let clear = self.clearings.iter().map(|c| c.away(at));
+        let town = self.towns.iter().copied().chain(self.of_seed(at)).map(|c| {
+            let [x, z] = [0, 1].map(|a| at[a] - f64::from(c.middle[a]));
+            x.hypot(z) - f64::from(c.radius + c.slope)
+        });
+        ramp(
+            clear.chain(town).fold(f64::INFINITY, f64::min),
+            CALM[0],
+            CALM[1],
+        )
     }
 
     fn site_of(&self, x: f64, z: f64, step: f64, city: Option<City>) -> Site {
@@ -1267,6 +1309,7 @@ impl Terrain {
             boggy: ramp(moisture, 0.62, 0.7) * ramp(temperature, 0.42, 0.5),
             town: town.map(|(share, level, _)| (share, level)),
             drawn,
+            wild: 1.0,
             climate,
         }
     }
@@ -1422,8 +1465,8 @@ impl Terrain {
         let smooth = 1.0 - 0.8 * f64::from(cause.sand.max(cause.swamp));
         let bumps = self.relief(&BUMPS, site, &site.blend, Level::Flat);
         let bumps = rough * bumps
-            + if *own && self.params[Param::Rough] > 0.0 {
-                self.params[Param::Rough] * self.grit(site, *height, *steep)
+            + if *own && self.params[Param::Rough] * site.wild > 0.0 {
+                self.params[Param::Rough] * site.wild * self.grit(site, *height, *steep)
             } else {
                 0.0
             };
@@ -1477,7 +1520,7 @@ impl Terrain {
         // The slope is that of 32 m, so it is steep at the foot of a cliff too.
         let rock = ramp(place.steep, 0.15, 0.6).max(0.8 * ramp(place.height, 400.0, 1000.0));
         let bare = 1.0 - 0.9 * f64::from(place.cause.sand.max(place.cause.swamp));
-        let bare = bare * self.params[Param::Boulders];
+        let bare = bare * self.params[Param::Boulders] * site.wild;
         let share = bare * (0.02 + 0.06 * patch + 0.35 * rock * (0.3 + 0.7 * patch));
         let at = [site.x, site.z];
         let seed = self.seed.wrapping_add(730);

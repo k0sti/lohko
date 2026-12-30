@@ -5,9 +5,10 @@ use std::sync::Arc;
 use glam::DVec3;
 use lohko_render::patch::CHUNK_CELLS;
 use lohko_terrain::{
+    city::City,
     drawn::{Cause, Map, River},
-    landscape::Terrain,
-    params::Params,
+    landscape::{Clearing, Terrain},
+    params::{Param, Params},
     terrain::{Column, SEA_METRES, metres},
     world::Land,
 };
@@ -177,6 +178,61 @@ fn the_ground_can_be_smooth_and_without_boulders() {
 
 /// Beside every place under water the ground is over it, or there is more water. Far away, where samples
 /// step over a whole bank, a few may miss it.
+const TOWN: City = City {
+    middle: [CORNER[0] + 3072, CORNER[1] + 2867],
+    level: 110,
+    radius: 200,
+    slope: 100,
+    seed: 5,
+    people: 30,
+    drawn: None,
+};
+
+/// Where people walk and drive, though the land is rough.
+#[test]
+fn the_ground_is_smooth_around_clearings_and_towns() {
+    let params = |rough| {
+        let mut params = Params::default();
+        params.set(Param::Rough, rough);
+        params.set(Param::Boulders, 2.0 * rough);
+        params
+    };
+    let made = |rough: f64| {
+        let mut land = Terrain::new(&params(rough));
+        land.draw(Arc::new(map()));
+        let [x, z] = place(0.2, 0.3);
+        let round = |middle, radius| Clearing {
+            middle,
+            half: [radius; 2],
+            round: true,
+        };
+        land.clearings = vec![round([x, z], 30.0)];
+        land.towns = vec![TOWN];
+        land
+    };
+    let (rough, smooth) = (made(1.0), made(0.0));
+    // How far the two are apart in rings around a place, at most.
+    let apart = |[x, z]: [f64; 2], from: f64, to: f64| {
+        let far = (0..720).map(|n| {
+            let (turn, off) = (
+                f64::from(n) * 0.7,
+                from + (to - from) * f64::from(n % 9) / 8.0,
+            );
+            let at = [x + off * turn.sin(), z + off * turn.cos()];
+            (wet(&rough, at, 0.25).0 - wet(&smooth, at, 0.25).0).abs()
+        });
+        far.fold(0.0, f64::max)
+    };
+    let edge = f64::from(TOWN.radius + TOWN.slope);
+    for (middle, edge) in [(place(0.2, 0.3), 30.0), (TOWN.middle.map(f64::from), edge)] {
+        let inside = apart(middle, 0.0, edge + 7.0);
+        let beside = apart(middle, edge + 8.0, edge + 25.0);
+        let beyond = apart(middle, edge + 100.0, edge + 160.0);
+        assert!(inside < 1e-6, "{inside}");
+        assert!(beside < 0.6 * beyond && beyond > 0.8, "{beside}, {beyond}");
+    }
+}
+
 #[test]
 fn water_ends_only_at_a_shore() {
     let land = land();

@@ -143,7 +143,7 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   `detail` names in a material or a block. `models/src/detail.rs` makes them. Models are as before.
 - With the module `terrain`, a node with `cells` and `terrain.seed` has a land under it, 4,194 km
   wide with the sea at height 0. `terrain.at` is the place of it at the node, `terrain.clearings`
-  are regions without trees, and the other
+  are regions without trees, and smooth where a map makes the ground rough, as towns are; the other
   settings are those of the demo. The same five calls change it. Its cells keep only what was
   changed, so a save and what guests get stay small, and each machine makes the same land from the
   seed. Things fall and roll on it, float in the sea, which what is built at its surface keeps out, and `space.ray` meets it. `app/src/land.rs`
