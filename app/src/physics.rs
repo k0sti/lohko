@@ -85,6 +85,15 @@ struct Body {
 /// So many solids that a ray is far from are as much work as one step of a script.
 const PASSED_A_STEP: usize = 8;
 
+/// A solid as rays see it until the next physics step.
+struct RayPiece {
+    node: Id,
+    collider: ColliderHandle,
+    at: Pose,
+    middle: Vector,
+    reach: f32,
+}
+
 struct Piece {
     node: Id,
     collider: ColliderHandle,
@@ -150,6 +159,7 @@ struct Sim {
     /// Where joints with the world hang.
     ground: RigidBodyHandle,
     bodies: BTreeMap<Id, Body>,
+    ray_pieces: Vec<RayPiece>,
     grounds: BTreeMap<Id, Ground>,
     joints: BTreeMap<Id, Joint>,
     cars: BTreeMap<Id, Car>,
@@ -440,6 +450,7 @@ impl Physics {
                 sim
             }
         };
+        sim.ray_pieces.clear();
         sim.refresh(world, stale, players);
         sim.come_near(world, self.ahead.as_ref());
         sim.rest(world, self.ahead.as_ref());
@@ -481,6 +492,7 @@ impl Sim {
             world,
             ground,
             bodies: BTreeMap::new(),
+            ray_pieces: Vec::new(),
             grounds: BTreeMap::new(),
             joints: BTreeMap::new(),
             cars: BTreeMap::new(),
@@ -503,7 +515,28 @@ impl Sim {
         }
     }
 
-    fn ray(&self, world: &World, ray: Ray3, without: Option<Id>) -> (Option<Hit>, usize) {
+    // Bodies stand still during the scripts. Put their bounding balls in world space just
+    // once, in the same order as the bodies and their pieces, including ties.
+    fn prepare_rays(&mut self) {
+        for body in self.bodies.values().filter(|b| !b.lost) {
+            let place = self.world.bodies[body.handle].position();
+            for piece in &body.solids {
+                let collider = &self.world.colliders[piece.collider];
+                let within = collider.position_wrt_parent().copied();
+                let at = *place * within.unwrap_or(Pose::IDENTITY);
+                let (middle, reach) = piece.ball;
+                self.ray_pieces.push(RayPiece {
+                    node: piece.node,
+                    collider: piece.collider,
+                    at,
+                    middle: at * middle,
+                    reach,
+                });
+            }
+        }
+    }
+
+    fn ray(&mut self, world: &World, ray: Ray3, without: Option<Id>) -> (Option<Hit>, usize) {
         let (from, along, far) = ray;
         let mut best: Option<Hit> = None;
         let mut cost = 0;
@@ -518,43 +551,39 @@ impl Sim {
             }
         };
         let own = Ray::new(vector(from), vector(along));
-        let mut passed = 0;
-        for body in self.bodies.values().filter(|b| !b.lost) {
-            let place = self.world.bodies[body.handle].position();
-            for piece in &body.solids {
-                let (node, (middle, reach)) = (&piece.node, piece.ball);
-                passed += 1;
-                let collider = &self.world.colliders[piece.collider];
-                let within = collider.position_wrt_parent().copied();
-                let at = *place * within.unwrap_or(Pose::IDENTITY);
-                // Nearly all are far from the ray, and the box of one with many corners takes long.
-                let to = at * middle - own.origin;
-                let off = to - own.dir * to.dot(own.dir).clamp(0.0, far as f32);
-                let reach = reach + 0.01 + to.length() * 1e-5;
-                if off.length_squared() > reach * reach || left_out(*node) {
-                    continue;
-                }
-                cost += 1;
-                let shape = collider.shape();
-                if !shape
-                    .compute_aabb(&at)
-                    .intersects_local_ray(&own, far as f32)
-                {
-                    continue;
-                }
-                cost += 4;
-                if let Some(hit) = shape.cast_ray_and_get_normal(&at, &own, far as f32, true) {
-                    let face = [hit.normal.x, hit.normal.y, hit.normal.z];
-                    meet(Hit {
-                        node: *node,
-                        far: f64::from(hit.time_of_impact),
-                        face: face.map(f64::from),
-                        inside: hit.time_of_impact <= 0.0,
-                        block: None,
-                        middle: None,
-                        wide: None,
-                    });
-                }
+        if self.ray_pieces.is_empty() {
+            self.prepare_rays();
+        }
+        let passed = self.ray_pieces.len();
+        for piece in &self.ray_pieces {
+            let node = piece.node;
+            // Nearly all are far from the ray, and the box of one with many corners takes long.
+            let to = piece.middle - own.origin;
+            let off = to - own.dir * to.dot(own.dir).clamp(0.0, far as f32);
+            let reach = piece.reach + 0.01 + to.length() * 1e-5;
+            if off.length_squared() > reach * reach || left_out(node) {
+                continue;
+            }
+            cost += 1;
+            let shape = self.world.colliders[piece.collider].shape();
+            if !shape
+                .compute_aabb(&piece.at)
+                .intersects_local_ray(&own, far as f32)
+            {
+                continue;
+            }
+            cost += 4;
+            if let Some(hit) = shape.cast_ray_and_get_normal(&piece.at, &own, far as f32, true) {
+                let face = [hit.normal.x, hit.normal.y, hit.normal.z];
+                meet(Hit {
+                    node,
+                    far: f64::from(hit.time_of_impact),
+                    face: face.map(f64::from),
+                    inside: hit.time_of_impact <= 0.0,
+                    block: None,
+                    middle: None,
+                    wide: None,
+                });
             }
         }
         for id in self.grounds.keys().filter(|id| !left_out(**id)) {
@@ -756,6 +785,8 @@ impl Sim {
 
     /// Makes a body anew, or takes it away if there is none any more.
     fn make(&mut self, world: &mut World, id: Id) {
+        // A guest can bring a body into play between two rays.
+        self.ray_pieces.clear();
         let old = self.bodies.remove(&id);
         self.cars.remove(&id);
         if let Some(old) = &old {
