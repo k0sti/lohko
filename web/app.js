@@ -1215,14 +1215,17 @@ function paint() {
     if (canvas.hidden) return;
     // Letters stay readable, also where a point has only one pixel.
     const full = Math.min(devicePixelRatio, tuning.sharp || 2), sharp = tuning.sharp ? full : Math.max(Math.min(full, 0.8), full * eased.part);
-    picture.ease(tuning.sharp ? 1 : eased.part);
+    picture.ease(eased.detail);
+    const interval = 1000 / tuning.target;
+    const late = painted && performance.now() - painted > interval * 1.25;
+    picture.allowance(interval * (late ? 0.12 : 0.3));
     const [width, height] = [canvas.clientWidth, canvas.clientHeight].map((n) => Math.max(1, Math.round(n * sharp)));
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
     const now = performance.now(), awake = app.awake();
     pages(now);
+    if (painted) eased.adjust(now - painted, tuning.target, tuning.sharp, gauge.history.busy);
     gauge.history.begin(now, !!line, module.picture_times(), performance.memory?.usedJSHeapSize);
     gauge.frame(now);
-    if (awake && !tuning.sharp) eased.frame(now - painted, tuning.target);
     painted = now;
     const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
     drawn_at = between;
@@ -1239,7 +1242,7 @@ function paint() {
     if (why) console.warn(why);
     if (around) wants ||= setTimeout(want, 150);
     if (awake || app.stale() || (moves && !calm.matches)) draw();
-    else gauge.history.pause();
+    else { painted = 0; gauge.history.pause(); }
   } catch (error) {
     crashed(error);
   }

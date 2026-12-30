@@ -31,6 +31,7 @@ const PARTS = [1, 0.8, 0.65, 0.5, 0.4], EASED = "lohko:eased", WINDOW = 45, SETT
  * something else, and all is drawn. A browser starts with what was right the last time.
  */
 export function easing() {
+  let detail = 0, overdue = 0, calm = 0, count = 0;
   let step = 0, skips = SETTLES, waits = 0, times = [], least, patience = 8, quick = 0, raised = false;
   try { step = Math.max(0, PARTS.indexOf(Number(localStorage.getItem(EASED) ?? 1))); } catch {}
   const go = (to) => {
@@ -40,6 +41,38 @@ export function easing() {
   };
   return {
     get part() { return PARTS[step]; },
+    get detail() { return [1, 0.72, 0.5][detail]; },
+    // Far shapes, then tiny objects, before reducing the number of pixels.
+    // Wait for several late pictures so one pause cannot change the whole view.
+    adjust(ms, target, fixed, busy) {
+      if (!(ms > 0) || ms > 1000) return;
+      const interval = 1000 / target;
+      // Near the target keep the existing trimmed-window pixel controller.
+      // Its longer window also detects when fewer pixels do not help.
+      if (detail === 2 && !fixed && !busy && ms <= interval * 1.5) {
+        this.frame(ms, target);
+        if (step || ms > interval * SLOW) {
+          calm = overdue = count = 0;
+          return;
+        }
+      }
+      if (ms > interval * SLOW) {
+        calm = 0;
+        overdue += Math.min(ms, 150);
+        count++;
+        if (count < 3 || overdue < (ms > interval * 1.5 ? 220 : 650)) return;
+        overdue = count = 0;
+        if (detail < 2) detail++;
+        else if (!fixed && !busy && step + 1 < PARTS.length) go(step + 1);
+      } else {
+        overdue = count = 0;
+        calm = ms <= interval * QUICK ? calm + ms : 0;
+        if (calm < 8000) return;
+        calm = 0;
+        if (!fixed && step) go(step - 1);
+        else if (detail) detail--;
+      }
+    },
     /** Hears how many milliseconds after the one before a picture came, and how many a second there should be. */
     frame(ms, target = 60) {
       // Nobody looked, or something else took long.
@@ -188,6 +221,7 @@ export function historyOfFrames() {
     if (first > 1024) { rows = rows.slice(first); first = 0; }
   }
   return {
+    get busy() { return steps + network + drawing > 1000 / tuning.target; },
     step(ms) { steps += ms; },
     hear(ms) { network += ms; },
     draw(ms) { drawing += ms; },

@@ -727,6 +727,11 @@ impl WebPicture {
         self.0.ease = part.clamp(0.25, 1.0);
     }
 
+    /// Includes growing plants, which get the time left after terrain.
+    pub fn allowance(&mut self, ms: f64) {
+        self.0.making = Some(ms.clamp(1.0, 8.0));
+    }
+
     /// As `Session::draw`, on the whole canvas, with `sharp` pixels in a point.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(

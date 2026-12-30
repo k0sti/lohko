@@ -61,3 +61,28 @@ test("slow pictures keep exclusive times and expire even when idle", async () =>
   expect(h.report(125)).not.toContain("123456");
   expect(h.report(120126).split("\n")).toHaveLength(1);
 });
+
+test("heavy views lose distant detail before pixels and recover slowly", () => {
+  const view = easing();
+  for (let i=0; i<3; i++) view.adjust(100, 60, false, false);
+  expect(view.detail).toBe(0.72);
+  expect(view.part).toBe(1);
+  for (let i=0; i<3; i++) view.adjust(100, 60, false, false);
+  expect(view.detail).toBe(0.5);
+  expect(view.part).toBe(1);
+  for (let i=0; i<3; i++) view.adjust(100, 60, false, false);
+  expect(view.part).toBe(0.8);
+  for (let i=0; i<300; i++) view.adjust(16.7, 60, false, false);
+  expect(view.part).toBe(0.8);
+  for (let i=0; i<100; i++) view.adjust(16.7, 60, false, false);
+  expect(view.part).toBe(1);
+});
+
+test("a busy page or fixed sharpness keeps its pixels", () => {
+  for (const fixed of [true,false]) {
+    const view = easing();
+    for (let i=0; i<80; i++) view.adjust(80, 60, fixed, !fixed);
+    expect(view.detail).toBe(0.5);
+    expect(view.part).toBe(1);
+  }
+});

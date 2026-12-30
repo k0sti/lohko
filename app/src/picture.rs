@@ -666,6 +666,25 @@ impl Picture {
         let (mut things, more) = time(Part::Models, || {
             app.things_for(between, seconds, near.as_ref(), to)
         });
+        // Keep walls, the ground, and anything near any eye. Only omit
+        // isolated model pieces smaller than two pixels in every view.
+        if self.ease <= 0.5 && !views.is_empty() {
+            things.retain(|thing| {
+                if thing.detail.is_some() || !thing.bones.is_empty() {
+                    return true;
+                }
+                let pose = thing.pose;
+                let scale = [pose.x_axis, pose.y_axis, pose.z_axis]
+                    .map(|a| a.truncate().length())
+                    .into_iter()
+                    .fold(0., f64::max);
+                let radius = f64::from(thing.made.model.pieces[thing.piece].reach) * scale;
+                views.iter().any(|v| {
+                    let distance = pose.w_axis.truncate().distance(DVec3::from(v.frame.at));
+                    distance < 20. || radius * f64::from(size.1) * zoom(v.fov as f32) >= distance
+                })
+            });
+        }
         let is_empty = things.is_empty() && far.is_empty();
         // Only needed without a view, and not known for good while some are still to come.
         let (middle, reach) = match self.around {
@@ -773,6 +792,7 @@ impl Picture {
         if self.eyes.len() > 1 || self.eyes[0].part != [0.0, 0.0, 1.0, 1.0] {
             self.renderer.clear(colour.to_array());
         }
+        let model_height = (f64::from(size.1) * self.ease).round() as i32;
         let mut late = more;
         // Only what may be finer differs from eye to eye.
         let sides = 0..things.len();
@@ -780,7 +800,7 @@ impl Picture {
         // The finest that any eye sees.
         for i in &sides {
             let thing = &mut things[*i];
-            let forms = self.eyes.iter().map(|eye| eye.form(thing, size.1));
+            let forms = self.eyes.iter().map(|eye| eye.form(thing, model_height));
             thing.shade = forms.min().unwrap_or(0);
         }
         let mut room = Room::new(if self.whole { usize::MAX } else { CORNERS });
@@ -808,7 +828,7 @@ impl Picture {
                 self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start)
             });
             for i in &sides {
-                let form = self.eyes[at].form(&things[*i], size.1);
+                let form = self.eyes[at].form(&things[*i], model_height);
                 things[*i].form = room.form(&self.places, &things[*i], form);
             }
             late |= room.late;
