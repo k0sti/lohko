@@ -677,18 +677,19 @@ mod tests {
 
     #[test]
     fn a_host_waits_for_one_that_takes_long_to_read() {
-        const SIZE: usize = 40 << 20;
+        const SIZE: usize = 64 << 20;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let at = listener.local_addr().unwrap();
         let far = thread::spawn(move || {
             let stream = TcpStream::connect(at).unwrap();
             let (mut socket, _) = tungstenite::client(format!("ws://{at}"), stream).unwrap();
-            // Longer than the host waits for a word.
+            // Longer than the host waits for a word. More is sent than the system holds between the
+            // two, so the host is still sending, and what is left then comes at once.
+            thread::sleep(Duration::from_millis(1200));
             let mut part = vec![0; 1 << 20];
             let mut left = SIZE;
             while left > 0 {
                 left = left.saturating_sub(socket.get_mut().read(&mut part).unwrap());
-                thread::sleep(Duration::from_millis(20));
             }
             socket.send(Message::binary(vec![7])).unwrap();
             thread::sleep(Duration::from_millis(300));
@@ -708,7 +709,7 @@ mod tests {
             &under,
             &waiting,
             &say,
-            Duration::from_millis(100),
+            Duration::from_millis(300),
         )
         .unwrap();
         assert_eq!(*said.borrow(), [vec![7]]);
