@@ -28,6 +28,15 @@ pub const WORDS: usize = 500;
 const MOST_EVENTS: usize = 40;
 /// Someone who comes nearer than the first has come to it, until they are farther than the second.
 const COMES: [f64; 2] = [4.0, 8.0];
+
+/// What one hears who can come nearer at most.
+fn no_way(left: f64) -> String {
+    format!(
+        "No way was found there on foot. {left:.1} m are left. Something may be in the way that you have to go \
+         around, or a menu may be open."
+    )
+}
+
 /// Farther than this in one step, nobody walks.
 const LEAP: f64 = 6.0;
 /// Places that are looked at for a way, and for one after someone who walks themselves.
@@ -635,10 +644,7 @@ impl Body {
                         up.abs()
                     )
                 } else {
-                    format!(
-                        "No way was found there on foot. {left:.1} m are left. Something may be in the way \
-                         that you have to go around, or a menu may be open."
-                    )
+                    no_way(left)
                 };
                 if trip.follows {
                     self.happens(format!("You don't follow any more. {why}"));
@@ -711,10 +717,15 @@ impl Body {
                     trip.stops.clear();
                 }
                 if trip.stuck > MOST_STUCK {
-                    let why = format!(
-                        "Something holds you up, {left:.1} m before it. Look what is there. A menu may \
-                         also be open."
-                    );
+                    let why = if trip.whole {
+                        format!(
+                            "Something holds you up, {left:.1} m before it. Look what is there. A menu may \
+                             also be open."
+                        )
+                    } else {
+                        // It only tried to come nearer, and what holds it up there isn't why it can't arrive.
+                        no_way(left)
+                    };
                     if trip.follows {
                         self.happens(format!("You don't follow any more. {why}"));
                     }
