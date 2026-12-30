@@ -37,8 +37,8 @@ some of them are people. The world goes on while you think. Places are [x, y, z]
 is up, z is south. A person is 1.8 m tall.
 
 You can do what any player can: `around` tells in words what you see, `look` shows your own screen, `go` \
-walks, follows and turns, `act` does what the game has actions for, such as to dig or to build, and `say` \
-writes in the chat. `wait` returns when something happens, such as when someone writes to you. To stay with \
+walks, follows and drives there, `move` does the same by hand, also while you hold keys, `act` does what the game \
+has actions for, such as to dig or to build, and `say` writes in the chat. `wait` returns when something happens, such as when someone writes to you. To stay with \
 people, `wait` again and again, and answer those who talk to you.
 
 Be a good guest: be kind and brief, don't take apart what others have built unless they ask for it, and do \
@@ -109,6 +109,24 @@ fn list(actions: &str) -> Json {
             false,
         ),
         tool(
+            "move",
+            "Move by hand",
+            "Moves, steers or turns as with the keys, and holds actions or keys meanwhile. For what `go` and `act` \
+             can't do alone: to steer a vehicle yourself, to go back or aside, to jump over something, or to hold \
+             something and pull it to the side with your eyes. Nothing is walked around here: look where you go.",
+            json!({
+                "ahead": {"type": "number", "minimum": -1, "maximum": 1, "description": "How fast ahead, or back below 0. In a vehicle: to drive, and to brake or go back"},
+                "side": {"type": "number", "minimum": -1, "maximum": 1, "description": "How fast to the right, or to the left below 0. In a vehicle: to steer"},
+                "right": {"type": "number", "minimum": -180, "maximum": 180, "description": "Turn by so many degrees to the right, or to the left below 0"},
+                "up": {"type": "number", "minimum": -160, "maximum": 160, "description": "Turn by so many degrees up, or down below 0"},
+                "at": place("Turn to this place first"),
+                "hold": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "Actions or keys to hold all the while, such as [\"dig\"] or [\"F\", \"Space\"]"},
+                "seconds": {"type": "number", "minimum": 0.05, "maximum": 20, "description": "How long. 1 if not given"},
+            }),
+            json!([]),
+            false,
+        ),
+        tool(
             "act",
             "Act",
             &act,
@@ -119,6 +137,8 @@ fn list(actions: &str) -> Json {
                 "times": {"type": "integer", "minimum": 1, "maximum": 20, "description": "How often"},
                 "button": {"type": "string", "description": "In place of an action: words of a button on your screen, as `around` lists them, or a key that a text on it names, such as K"},
                 "write": {"type": "string", "description": "With `button`: the text to write in that field"},
+                "onto": {"type": "string", "description": "With `button`: drag it onto this other button, such as from slot to slot"},
+                "scroll": {"type": "number", "minimum": -2000, "maximum": 2000, "description": "Turn the wheel over your screen, or over `button`, by so many points: down, or up below 0. About 300 is a page of a list"},
             }),
             json!([]),
             false,
@@ -185,8 +205,14 @@ impl Role for Body {
                 |b, a| b.go_to(a).map(Told::from),
             ),
             "act" => (
-                &["action", "at", "seconds", "times", "button", "write"],
+                &[
+                    "action", "at", "seconds", "times", "button", "write", "onto", "scroll",
+                ],
                 |b, a| b.act(a).map(Told::from),
+            ),
+            "move" => (
+                &["ahead", "side", "right", "up", "at", "hold", "seconds"],
+                |b, a| b.move_by_hand(a).map(Told::from),
             ),
             "say" => (&["text"], |b, a| b.speak(a).map(Told::from)),
             "wait" => (&["seconds"], |b, a| b.wait(a).map(Told::from)),
@@ -595,6 +621,20 @@ impl Body {
     fn act(&mut self, asked: &Asked) -> Result<String, String> {
         let before = self.texts();
         let what = match (asked.text("action")?, asked.text("button")?) {
+            (None, over) if asked.get("scroll").is_some() => {
+                let by = asked.within("scroll", [-2000.0, 0.0, 2000.0])?;
+                let over = over.map(|words| self.button(words)).transpose()?;
+                if !self.scroll(over.map(|(_, at)| at), by as f32) {
+                    return Err("there is nothing to scroll there".into());
+                }
+                "You turned the wheel.".into()
+            }
+            (None, Some(words)) if asked.get("onto").is_some() => {
+                let onto = asked.text("onto")?.unwrap_or_default();
+                let ((from, at), (to, there)) = (self.button(words)?, self.button(onto)?);
+                self.drag(at, there);
+                format!("You dragged \"{from}\" onto \"{to}\".")
+            }
             (Some(name), None) => {
                 if asked.get("write").is_some() {
                     return Err("`write` needs a `button`: the field to write in".into());
@@ -620,6 +660,11 @@ impl Body {
             }
             _ => return Err("give an `action` or a `button`".into()),
         };
+        Ok(self.after(&what, &before))
+    }
+
+    /// What it did, where it is now, and what is new on its screen since then.
+    fn after(&self, what: &str, before: &[String]) -> String {
         let mut text = format!("{what} {}", self.state());
         if self.is_going() {
             text += " You are still on your way to where you last wanted to `go`.";
@@ -633,7 +678,60 @@ impl Body {
             let new = new[..new.len().min(MOST_TEXTS)].join("\n- ");
             text += &format!("\n\nNew on your screen:\n- {new}");
         }
-        Ok(text)
+        text
+    }
+
+    fn move_by_hand(&mut self, asked: &Asked) -> Result<String, String> {
+        let side = asked.within("side", [-1.0, 0.0, 1.0])?;
+        let ahead = asked.within("ahead", [-1.0, 0.0, 1.0])?;
+        let right = asked.within("right", [-180.0, 0.0, 180.0])?;
+        let up = asked.within("up", [-160.0, 0.0, 160.0])?;
+        let time = asked.within("seconds", [0.05, 1.0, 20.0])?;
+        let mut hold: Vec<String> = Vec::new();
+        for name in asked
+            .get("hold")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let name = name.as_str().ok_or("`hold` is a list of names")?;
+            hold.extend(self.held(name)?);
+        }
+        let turn = (right != 0.0 || up != 0.0).then_some([right, up]);
+        if hold.is_empty() && turn.is_none() && side == 0.0 && ahead == 0.0 {
+            return Err("it needs `ahead`, `side`, `right`, `up` or `hold`".into());
+        }
+        let before = self.texts();
+        self.turn_to(asked)?;
+        let from = self.own().map(|(_, at)| at);
+        self.by_hand(&hold, [side, ahead], turn, seconds(time));
+        let far = match (from, self.own()) {
+            (Some(a), Some((_, b))) => (a[0] - b[0]).hypot(a[2] - b[2]),
+            _ => 0.0,
+        };
+        let held = match hold.is_empty() {
+            true => String::new(),
+            false => format!(", and held `{}`", hold.join("`, `")),
+        };
+        Ok(self.after(&format!("You moved {far:.1} m{held}."), &before))
+    }
+
+    /// The actions behind a name to hold: that of an action, or a key.
+    fn held(&mut self, name: &str) -> Result<Vec<String>, String> {
+        let app = self.app().ok_or("the world is not there")?;
+        let known = app.package().actions.iter().find(|a| a.name == name);
+        match known.map(|a| a.axis) {
+            Some(false) => return Ok(vec![name.to_owned()]),
+            Some(true) => {
+                return Err(format!(
+                    "`{name}` is not to hold: use `ahead`, `side`, `right` or `up`"
+                ));
+            }
+            None => {}
+        }
+        self.keyed(name)
+            .map(|(_, names)| names)
+            .ok_or_else(|| format!("there is no action or key \"{name}\" here"))
     }
 
     fn do_action(&mut self, name: &str, asked: &Asked) -> Result<String, String> {
@@ -647,7 +745,9 @@ impl Body {
                     "this game has no such action. There is:\n{actions}"
                 ));
             }
-            Some(true) => return Err("use `go` to walk and `look` to turn".into()),
+            Some(true) => {
+                return Err("use `go` or `move` to walk, and `move` or `look` to turn".into());
+            }
             Some(false) => {}
         }
         let time = asked.within("seconds", [0.05, 0.1, 20.0])?;
@@ -687,7 +787,8 @@ impl Body {
         (!names.is_empty()).then(|| (key.to_uppercase(), names))
     }
 
-    fn press_button(&mut self, words: &str, write: Option<&str>) -> Result<String, String> {
+    /// A button on the screen by its words, or by some of them, and where it is.
+    fn button(&mut self, words: &str) -> Result<(String, [f32; 2]), String> {
         let buttons = self.buttons();
         let asked = words.trim().to_lowercase();
         let found = buttons.iter().find(|(w, _)| w.to_lowercase() == asked);
@@ -696,13 +797,28 @@ impl Body {
                 .iter()
                 .find(|(w, _)| w.to_lowercase().contains(&asked))
         });
-        let Some((name, at)) = found.cloned() else {
-            let all: Vec<&str> = buttons.iter().map(|(w, _)| w.as_str()).collect();
-            return Err(match all.is_empty() {
-                true => "there is no button on your screen now".into(),
-                false => format!("there is no such button. There is: {}", all.join(", ")),
-            });
-        };
+        if let Some(found) = found {
+            return Ok(found.clone());
+        }
+        // Many labels only say what a key does.
+        let label = self.texts().into_iter().find(|t| {
+            let t = t.to_lowercase();
+            t == asked || t.split_once(": ").is_some_and(|(_, words)| words == asked)
+        });
+        let all: Vec<&str> = buttons.iter().map(|(w, _)| w.as_str()).collect();
+        Err(match (label, all.is_empty()) {
+            (Some(label), _) if label.chars().nth(1) == Some(':') => format!(
+                "\"{words}\" is no button but the label of a key: press \"{}\"",
+                &label[..label.find(':').unwrap_or(0)]
+            ),
+            (Some(_), _) => format!("\"{words}\" is only written there, and is no button"),
+            (None, true) => "there is no button on your screen now".into(),
+            (None, false) => format!("there is no such button. There is: {}", all.join(", ")),
+        })
+    }
+
+    fn press_button(&mut self, words: &str, write: Option<&str>) -> Result<String, String> {
+        let (name, at) = self.button(words)?;
         self.touch(at, write);
         Ok(match write {
             Some(_) => format!("You wrote in \"{name}\"."),

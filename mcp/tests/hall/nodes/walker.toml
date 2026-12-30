@@ -16,6 +16,8 @@ called = ""
 look.yaw = 0
 look.pitch = 0
 dug = 0
+pulled = 0
+dropped = ""
 
 [child.shown]
 model.name = "walker"

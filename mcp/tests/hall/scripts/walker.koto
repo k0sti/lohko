@@ -10,6 +10,8 @@ export on_step = |me, msg|
   up = me.get('body.speed', (0, 0, 0))[1]
   me.set 'body.speed', ((right * a.cos() - ahead * a.sin()) * 4, up, (-right * a.sin() - ahead * a.cos()) * 4)
   if me.action('dig') > 0.5
+    # As one pulls at something with the eyes.
+    me.add 'pulled', me.action('look-right') * 150 * msg.seconds
     me.add 'dug', msg.seconds
     if me.get('dug') > 0.5
       me.set 'dug', 0
@@ -28,6 +30,11 @@ export on_pressed = |me, msg|
       me.set 'body.speed', (v[0], 6, v[2])
   if msg.action == 'menu' and not me.find('menu')
     me.make 'menu', {name: 'menu', 'node.for': me.get 'input.person'}
+  if msg.action == 'bag'
+    bag = me.find 'bag'
+    if bag then bag.remove() else me.make 'bag', {name: 'bag', 'node.for': me.get 'input.person'}
+
+export on_drop = |me, msg| me.set 'dropped', '{msg.node.get 'node.name'} onto {msg.onto.get 'node.name'}'
 
 export on_chosen = |me, msg|
   me.set 'chose', msg.node.get 'node.name'
