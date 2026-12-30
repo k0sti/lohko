@@ -14,6 +14,7 @@ use crate::{
     inlay::Inlay,
     params::{BANDS, Biome, Param, Params, TRAITS, Trait, band},
     plan::{self, Drawn, Peopled, Plan, Round},
+    spots::Spot,
     terrain::SEA_METRES,
 };
 
@@ -67,7 +68,7 @@ pub struct Terrain {
     differ: bool,
     pub inlay: Option<Arc<dyn Inlay>>,
     /// Those that were looked for, by their square.
-    cities: RwLock<HashMap<(Settling, [i32; 2]), Option<City>>>,
+    cities: RwLock<Settled>,
     /// The plans of towns that have their own.
     drawn: Vec<Drawn>,
     pub clearings: Vec<Clearing>,
@@ -76,6 +77,9 @@ pub struct Terrain {
     /// Where somebody drew what the land is like.
     map: Option<Arc<Map>>,
 }
+
+/// What was found in squares of a grid, if anything.
+type Settled = HashMap<(Settling, [i32; 2]), Option<City>>;
 
 /// What stands in the squares of a grid: cities in large ones and villages in small ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -580,6 +584,20 @@ impl Terrain {
             .chain(self.towns.iter().copied())
             .filter(reaches)
             .collect()
+    }
+
+    /// Where things can stand in the towns within a square, from its low corner to its high one, in
+    /// metres. Each has a name that stays the same as long as the town does.
+    pub fn spots(&self, low: [f64; 2], high: [f64; 2]) -> Vec<(String, Spot)> {
+        let mut all = Vec::new();
+        for city in self.cities(low, high) {
+            let found = city::spots(&city, self.plan(&city), &self.clearings, low, high);
+            let [cx, cz] = city.middle;
+            let named =
+                |([x, z, n], spot): ([i32; 3], Spot)| (format!("{cx}.{cz}.{x}.{z}.{n}"), spot);
+            all.extend(found.into_iter().map(named));
+        }
+        all
     }
 
     /// What a city is built by.

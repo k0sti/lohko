@@ -111,6 +111,9 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   at. `app/src/grid.rs` is an octree that changes in place, which the engine's own doesn't.
   `me.blocks {ball: 1, at}` tells how many m³ of each are in a shape, and `land: true` counts land that
   nobody has touched too.
+  `me.people at` tells how many people live at a place of the land, 0 to 1, and `me.spots at, 40` where things
+  can stand in the towns around it: in rooms, shops, gardens, parks, on squares and beside streets, each with a
+  name that stays the same, a place, a turn and its free width, height and depth.
   A material of `data/materials.toml` can fill cells without being a block, and `me.cell` tells
   the material at a place.
 - A block can be made of smaller blocks. With `size = [1, 2, 4, 8, 16]` a kind comes in all of

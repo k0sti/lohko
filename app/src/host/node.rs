@@ -16,6 +16,8 @@ use super::{
         values,
     },
 };
+use lohko_terrain::spots::Spot;
+
 use crate::{
     blocks::States,
     cells::{MOST_CELLS, Shape, TOO_MANY, Work},
@@ -423,6 +425,53 @@ impl Node {
         charge(world.asks_in(self.id, at, at))?;
         let found = world.material_at(self.id, at)?;
         Ok(found.map_or(KValue::Null, |name| name.as_str().into()))
+    }
+
+    /// How many people live at a place of the land, 0 to 1: nearly 0 in the open country, and most in
+    /// the middle of a city. Null without land.
+    #[koto_method]
+    fn people(&self, args: &[KValue]) -> Koto<KValue> {
+        let at = place_of(args.first())?;
+        let world = self.world.borrow();
+        charge(world.asks_in(self.id, at, at))?;
+        let many = world.land(self.id, |lay, _| lay.people(at));
+        Ok(many.map_or(KValue::Null, Into::into))
+    }
+
+    /// Where things can stand in the towns of the land, within so many metres of a place, the nearest
+    /// first: `me.spots at, 40`. Each is a map with `id`, `kind`, `by`, `at`, `turn`, `size` and `storey`.
+    #[koto_method]
+    fn spots(&self, args: &[KValue]) -> Koto<KValue> {
+        let at = place_of(args.first())?;
+        let within = match args.get(1) {
+            Some(KValue::Number(n)) if (0.0..=land::MOST_AROUND).contains(&f64::from(n)) => {
+                f64::from(n)
+            }
+            _ => {
+                let most = land::MOST_AROUND;
+                return runtime_error!("the second is how many metres around it, 0 to {most}");
+            }
+        };
+        let world = self.world.borrow();
+        let found = world.land(self.id, |lay, _| lay.spots(at, within));
+        let found = found.unwrap_or_default();
+        charge(land::SPOTS + 10 * found.len())?;
+        let one = |(id, spot): (String, Spot)| {
+            let list = |all: &[f64]| Value::List(all.iter().map(|v| Value::Float(*v)).collect());
+            let fields = [
+                ("id", Value::Text(id)),
+                ("kind", Value::Text(spot.kind.name().into())),
+                ("by", Value::Text(spot.by.name().into())),
+                ("at", list(&spot.at)),
+                ("turn", Value::Int(spot.turn.into())),
+                ("size", list(&spot.size)),
+                ("storey", Value::Int(spot.storey.into())),
+            ];
+            Value::Map(fields.map(|(k, v)| (k.to_owned(), v)).into())
+        };
+        let all = Value::List(found.into_iter().map(one).collect());
+        drop(world);
+        Ok(to_koto(&self.world, &all))
     }
 
     /// Fills a shape with a block, whatever was there.

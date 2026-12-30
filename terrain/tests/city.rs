@@ -399,3 +399,50 @@ fn people_live_where_the_world_has_them() {
         "{few} {usual} {many}"
     );
 }
+
+#[test]
+fn things_have_room_where_a_town_has_spots_for_them() {
+    let (mut land, city) = town();
+    let [low, high] = [-150.0, 150.0].map(|v| city.middle.map(|m| f64::from(m) + v));
+    let spots = land.terrain.spots(low, high);
+    assert_eq!(spots, land.terrain.spots(low, high));
+    let mut names: Vec<_> = spots.iter().map(|(name, _)| name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), spots.len());
+    // From a part of the town come the same, with the same names.
+    let part = land.terrain.spots(low, city.middle.map(f64::from));
+    assert!(!part.is_empty() && part.iter().all(|s| spots.contains(s)));
+    for kind in ["room", "shop", "garden", "square", "street"] {
+        assert!(spots.iter().any(|(_, s)| s.kind.name() == kind), "{kind}");
+    }
+    assert!(spots.iter().any(|(_, s)| s.storey > 1));
+    for (name, spot) in &spots {
+        let [wide, high, deep] = spot.size;
+        assert!(
+            wide >= 0.5 && high >= 2.0 && deep >= 0.5,
+            "{name}: {spot:?}"
+        );
+        let half = if spot.turn % 180 == 0 {
+            [wide, deep]
+        } else {
+            [deep, wide]
+        };
+        // Nothing of the house is in it, up to its corners.
+        for [i, j, k] in [0, 1, 2, 3, 4, 5, 6, 7].map(|n| [n & 1, n >> 1 & 1, n >> 2]) {
+            let to = |v: i32, half: f64| (f64::from(v) - 0.5) * (half - 0.14);
+            let y = SEA_METRES + spot.at[1] + 0.1 + f64::from(j) * (high - 0.3);
+            let at = [spot.at[0] + to(i, half[0]), y, spot.at[2] + to(k, half[1])];
+            let held = land.holds(cells(at));
+            assert!(
+                !matches!(held, Some(MASONRY | GLASS)),
+                "{name}: {spot:?} at {i}{j}{k}"
+            );
+        }
+        // And a room has a floor under it.
+        if spot.storey > 0 {
+            let under = [spot.at[0], SEA_METRES + spot.at[1] - 0.1, spot.at[2]];
+            assert_eq!(land.holds(cells(under)), Some(MASONRY), "{name}: {spot:?}");
+        }
+    }
+}
