@@ -619,6 +619,11 @@ impl Column {
         (material, self.color(i, j, material))
     }
 
+    /// Is a lake or river seen on a square from above?
+    pub fn is_fresh(&self, i: i32, j: i32) -> bool {
+        self.fresh_at(i, j).is_some_and(|w| w.deep > 0.0)
+    }
+
     /// The drawn surface at a point in metres from the column's corner.
     fn spot(&self, x: f32, z: f32) -> Spot {
         let [x, z] = [x, z].map(|v| v * METRE as f32 / self.step as f32);

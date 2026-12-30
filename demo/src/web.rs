@@ -7,7 +7,7 @@ use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 use crate::{
     app::{App, Mode, Settings},
     bench,
-    drawn::Map,
+    drawn::{CELL, Cause, Map},
     flow,
     grow::{
         picture::picture,
@@ -362,24 +362,68 @@ impl Demo {
 }
 
 /// The land that Lohko makes by itself, for a map to lie on: `count` times `count` cells from the
-/// corner at `x` and `z`, over `metres`, a row for each step to larger Z. Each has its height over the
-/// sea in metres, then its temperature at sea level and its moisture as `drawn::Cause` has them, and
-/// how much of it is sand.
+/// corner at `x` and `z`, over `metres`, a row for each step to larger Z. Each has eight numbers, as
+/// `drawn::Cause` has them. `changes` are settings of the land: `key=value`, with spaces between.
 #[wasm_bindgen]
-pub fn ground(x: f64, z: f64, metres: f64, count: u32) -> Vec<f32> {
-    let (land, cell) = (Terrain::new(&Params::default()), metres / f64::from(count));
-    let mut all = Vec::with_capacity(4 * (count * count) as usize);
+pub fn ground(x: f64, z: f64, metres: f64, count: u32, changes: &str) -> Result<Vec<f32>, JsValue> {
+    let mut params = Params::default();
+    for (key, value) in changes.split_whitespace().filter_map(|c| c.split_once('=')) {
+        params.set_by_key(key, value.parse().unwrap_or(f64::NAN))?;
+    }
+    let (land, cell) = (Terrain::new(&params), metres / f64::from(count));
+    let mut all = Vec::with_capacity(8 * (count * count) as usize);
     for n in 0..count * count {
         let [i, j] = [n % count, n / count].map(|v| (f64::from(v) + 0.5) * cell);
         let climate = land.ground(x + i, z + j, cell).1;
-        all.extend([
-            climate.above,
-            climate.temperature,
-            climate.moisture,
-            climate.dunes,
-        ]);
+        let cause = Cause {
+            height: climate.above,
+            temperature: climate.temperature,
+            moisture: climate.moisture,
+            water: if climate.above < 0.0 { 1.0 } else { 0.0 },
+            sand: climate.dunes,
+            red_rock: climate.mesa,
+            swamp: climate.swamp,
+            volcano: climate.volcano,
+        };
+        all.extend(cause.numbers());
     }
-    all
+    Ok(all)
+}
+
+/// An island with every kind of land, made from a number, for a map to begin with. `x` and `z` are its
+/// middle in metres from the corner of the world. First come its low corner, how many cells of 32 m
+/// it is wide, and how many rivers it has; for each river half of its width, how many places it has and
+/// those; then eight numbers for each cell, as `drawn::Cause` has them.
+#[wasm_bindgen]
+pub fn island(seed: u32, x: i32, z: i32, radius: i32) -> Result<Vec<f32>, JsValue> {
+    let map = crate::island::island(seed, [x, z], radius).ok_or("it does not fit there")?;
+    let [x, z] = map.corner().map(|v| v as f32);
+    let wide = (map.sides()[0] / f64::from(CELL)) as f32;
+    let mut all = vec![x, z, wide, map.rivers().len() as f32];
+    for river in map.rivers() {
+        all.extend([river.radius as f32, river.line.len() as f32]);
+        all.extend(river.line.iter().flatten().map(|v| *v as f32));
+    }
+    all.extend(map.cells().iter().flat_map(|c| c.numbers()));
+    Ok(all)
+}
+
+/// How high the land of an [`island`] is in each of its cells, with what the learned function adds.
+#[wasm_bindgen]
+pub fn island_heights(seed: u32, x: i32, z: i32, radius: i32) -> Result<Vec<f32>, JsValue> {
+    let map = crate::island::island(seed, [x, z], radius).ok_or("it does not fit there")?;
+    let ([wide, deep], corner) = (map.sides().map(|v| v as i32 / CELL), map.corner());
+    let at = |a: usize, n: i32| f64::from(corner[a] + n * CELL + CELL / 2);
+    let cells = (0..deep).flat_map(|z| (0..wide).map(move |x| [x, z]));
+    let step = f64::from(CELL);
+    let height = cells.map(|[x, z]| map.place(at(0, x), at(1, z), step));
+    Ok(height.map(|p| p.map_or(0.0, |p| p.height as f32)).collect())
+}
+
+/// A land file in fewer bytes, as [`Map::write`] packs it.
+#[wasm_bindgen]
+pub fn packed(map: &[u8]) -> Result<Vec<u8>, JsValue> {
+    Ok(Map::read(map).ok_or("this is not a map")?.write())
 }
 
 /// What forms can be drawn as, their numbers and presets, as JSON.

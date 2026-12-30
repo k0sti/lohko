@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use lohko_terrain::{
+    drawn::Map,
     island::island,
     params::{Biome, Param, Params},
     terrain::SEA_METRES,
@@ -99,4 +100,31 @@ fn every_island_has_every_biome() {
             s.spawn(move || made(seed));
         }
     });
+}
+
+#[test]
+fn an_island_is_the_same_from_a_file() {
+    let mut params = Params::default();
+    params.set(Param::Seed, 12.0);
+    let map = island(12, MIDDLE, RADIUS).unwrap();
+    let read = Map::read(&map.write()).unwrap();
+    let [own, filed] = [map, read].map(|map| {
+        let mut land = Land::new(&params, None);
+        land.terrain.draw(map.into());
+        land.terrain
+    });
+    let [x, z] = MIDDLE.map(f64::from);
+    // Also its towns, and the sea around it.
+    let [low, high] = [-6000.0, 6000.0].map(|v| [x + v, z + v]);
+    let towns = own.cities(low, high);
+    assert!(!towns.is_empty());
+    assert_eq!(towns, filed.cities(low, high));
+    for n in 0..900 {
+        let [i, j] = [n % 30, n / 30].map(|v| f64::from(v) * 1700.0 - 25_000.0);
+        let step = 32.0;
+        assert_eq!(
+            own.ground(x + i, z + j, step).0,
+            filed.ground(x + i, z + j, step).0
+        );
+    }
 }

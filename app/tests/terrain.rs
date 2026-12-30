@@ -817,6 +817,23 @@ fn land_follows_a_map_among_the_files() {
 }
 
 #[test]
+fn a_saved_island_can_go_on_on_a_map() {
+    let mut old = with_map(plain(), "island = 3000").unwrap_or_else(|f| panic!("{f:?}"));
+    old.step();
+    let new = with_map(plain(), "map = 'plain'").unwrap_or_else(|f| panic!("{f:?}"));
+    let app = App::open(new.package().clone(), &old.save()).unwrap_or_else(|f| panic!("{f:?}"));
+    let saved: serde_json::Value = serde_json::from_str(&app.save()).unwrap();
+    // The first node is the root.
+    let own = saved["world"]["tree"]["nodes"]["0"]["properties"].as_object();
+    let own = own.expect("the root has properties");
+    assert!(own.contains_key("terrain.seed"), "{own:?}");
+    assert!(own.keys().all(|k| !k.starts_with("terrain.island")));
+    // Where the files still have it, it stays.
+    let same = App::open(old.package().clone(), &old.save()).unwrap();
+    assert!(same.save().contains("terrain.island"));
+}
+
+#[test]
 fn what_is_wrong_with_a_map_is_told() {
     let said = |bytes, name: &str| {
         let faults = with_map(bytes, name).err().expect("it is wrong");
