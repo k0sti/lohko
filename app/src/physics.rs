@@ -329,6 +329,31 @@ impl Physics {
         self.sim.as_ref().map_or(0, |sim| sim.bodies.len())
     }
 
+    /// What is solid within some metres of a place, apart from blocks and ground: each part's node and the two corners
+    /// of the box around it.
+    pub fn solids_near(&self, at: [f64; 3], far: f64) -> Vec<(Id, [[f64; 3]; 2])> {
+        let Some(sim) = &self.sim else {
+            return Vec::new();
+        };
+        let mut near = Vec::new();
+        for body in sim.bodies.values().filter(|b| !b.lost) {
+            let place = sim.world.bodies[body.handle].position();
+            for piece in &body.solids {
+                let collider = &sim.world.colliders[piece.collider];
+                let within = collider.position_wrt_parent().copied();
+                let own = *place * within.unwrap_or(Pose::IDENTITY);
+                let bounds = collider.shape().compute_aabb(&own);
+                let [low, high] =
+                    [bounds.mins, bounds.maxs].map(|p| [p.x, p.y, p.z].map(f64::from));
+                let out = |i: usize| (low[i] - at[i]).max(at[i] - high[i]).max(0.0);
+                if out(0).hypot(out(1)).hypot(out(2)) <= far {
+                    near.push((piece.node, [low, high]));
+                }
+            }
+        }
+        near
+    }
+
     /// The app goes on from a save.
     pub fn open(&mut self, world: &mut World) {
         self.opened = true;

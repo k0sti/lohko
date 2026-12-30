@@ -15,6 +15,8 @@
 // for everybody and without a link: /world tells of it, and / leads to the page of its game. It goes
 // on from its save after a restart, under the same address. Its app hears who is not signed in, as
 // `visitor`, and may let them do less. Only those who are signed in write and talk there; the others are seen.
+// Its `owners` are admins there. They can change the world itself, past the rules of its game, only with
+// "edits":true in "world". Whoever makes a room can do that in it. It lasts as long as the connection.
 // If its game has `requiresLogin`, only those who are signed in come in.
 // An AI may have no account. With "talkers":["<SHA-256 in hex>"] it writes and hears there too if it has the key
 // with that hash (`lohko-mcp --chat-key`), comes in where a login is needed, and can do no more than a visitor otherwise.
@@ -36,6 +38,7 @@
 // A signed-out visitor on a second home network opens it. Check WSS and movement in
 // both directions, reconnect, roster, visitor denied admin, owner stop disconnects both.
 // Repeat with requiresLogin=true and check the visitor needs a separate Kota login.
+import { liveKit, type LiveKit } from "./livekit";
 import { existsSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomBytes, randomInt } from "node:crypto";
@@ -91,7 +94,7 @@ type Config = {
   profile?: "small" | "world64";
   maxPeople?: number;
   /** The world that is always open. Its places are not among those of the rooms. */
-  world?: { game: string; places: number; save?: string };
+  world?: { game: string; places: number; save?: string; edits?: boolean };
   origin: string;
   port: number;
   /** An empty room gives its places back after this, and one where nobody ever came after that. */
@@ -109,6 +112,7 @@ type Config = {
   roomsEach?: number;
   /** For the chat: servers that tell a browser its address, and what writes down speech, or where that is. */
   stun?: string[];
+  livekit?: LiveKit;
   hear?: Hearing | Omit<Soniox, "key"> & { keyFile: string };
   /** Where Kota is, for the pictures of people. */
   kota?: string;
@@ -247,7 +251,7 @@ type Room = {
 /** Such a connection. It belongs to the room once it has shown the invitation. */
 type Talker = { talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
 type Link = {
-  room: Room; session?: string; admin?: boolean; client?: string; socket?: ServerWebSocket<Link>;
+  room: Room; session?: string; /** The account of an admin. */ admin?: string; client?: string; socket?: ServerWebSocket<Link>;
   host?: Way; uploads: PayloadBudget; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
   /** Bytes that it may get now. */
   credit: number;
@@ -294,7 +298,7 @@ function written({ keyFile, ...how }: Omit<Soniox, "key"> & { keyFile: string })
 /** The part of the address of a large file that tells what is in it. The build of a page makes the same. */
 export const lastingHash = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 20);
 
-export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, checkMs = 300_000, unclaimedMs = 900_000, owners = [], talkers: allowed = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, hear }: Config) {
+export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, checkMs = 300_000, unclaimedMs = 900_000, owners = [], talkers: allowed = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, livekit, hear }: Config) {
   const hearing = typeof hear === "object" ? written(hear) : hear;
   if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
   const world = profile === "world64";
@@ -314,6 +318,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   const base = new URL(origin);
   if (origin !== base.origin || !(base.protocol === "https:" ||
       (base.protocol === "http:" && base.hostname === "127.0.0.1"))) throw Error("Use an HTTPS origin");
+  const voice = livekit && liveKit(livekit);
   const sockets = origin.replace(/^http/, "ws");
   const catalog = new Map<string, Game>();
   const ranges = new Map<string, [number, number] | undefined>();
@@ -383,7 +388,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   const pageHeaders = {
     "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
-      `connect-src 'self' ${sockets}; img-src data: blob: ${kota ? new URL(kota).origin : ""}; media-src blob:; ` +
+      `connect-src 'self' ${sockets}${voice ? " " + voice.sources : ""}; img-src data: blob: ${kota ? new URL(kota).origin : ""}; media-src blob:; ` +
       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   };
   const rooms = new Map<string, Room>();
@@ -565,7 +570,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room = {
           id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href, admins: door.admins,
           standing: true, came: true, admitting: 0, guests: new Set(), tickets: new Map(),
-          chat: new Chat({ hear: hearing, stun, most: places }), talkers: 0,
+          chat: new Chat({ token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
         };
         rooms.set(WORLD, room);
       }
@@ -654,7 +659,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       room = {
         id: key(), invitation: door.invitation, game, owner: claimed, by, places: wanted, host,
         address: own ? "" : new URL(door.address).href, admins: door.admins, own, came: false, admitting: 0, guests: new Set(), tickets: new Map(),
-        chat: new Chat({ hear: hearing, stun, most: wanted }), talkers: 0,
+        chat: new Chat({ token: voice?.room(), hear: hearing, stun, most: wanted }), talkers: 0,
       };
       rooms.set(room.id, room);
       empty(room);
@@ -701,13 +706,16 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     return true;
   }
 
-  /** Is this world theirs to look after? A room is of whoever made it, and the world for everyone of the owners. */
+  /** The account of who looks after this world, or nothing if it isn't theirs to look after. A room is of whoever made it, and the world for everyone of the owners. */
   async function looksAfter(req: Request, room: Room) {
     const may = (who?: string | null) => !!who && (room.standing ? Array.isArray(owners) && owners.includes(who) : who === room.owner);
     // Kota is only asked about those whose session says so.
-    if (!may(auth.holder(req))) return false;
-    try { return may(await auth.account(req)); } catch { return false; }
+    if (!may(auth.holder(req))) return;
+    try { const who = await auth.account(req); return may(who) ? who! : undefined; } catch { return; }
   }
+
+  /** Can an admin change the world itself there? In the one for everyone only if the config says so. */
+  const mayEdit = (room: Room) => !room.standing || standing?.edits === true;
 
   /** The session of who is signed in, or nothing. */
   async function signedIn(req: Request) {
@@ -867,7 +875,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
             }
             if (!session) return fail(401);
           }
-          const admin = !visits && await looksAfter(req, room);
+          const admin = visits ? undefined : await looksAfter(req, room);
           if (rooms.get(match![1]) !== room) return fail(404);
           // Register before upgrade so logout/stop can also revoke a pending open.
           const link: Link = { room, session, admin, client, uploads: new PayloadBudget(), waiting: [], queue: [], queued: 0, credit: 0 };
@@ -889,7 +897,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         // plays (mcp/) can talk. It needs the code all the same, and a login where a game wants one.
         let session: string | undefined;
         // Told by the way in which it closes, as a page doesn't learn why it can't open one.
-        if (room.standing) session = await signedIn(req);
+        if (room.standing || (voice && !room.game.requiresLogin)) session = await signedIn(req);
         else if (room.game.requiresLogin) {
           if (!(await auth.account(req)) || !(session = auth.sessionId(req))) return fail(401);
           if (rooms.get(match![1]) !== room) return fail(404);
@@ -983,7 +991,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room.came = true;
         guest.data.socket = guest;
         if (room.own) return call(room.own, guest.data);
-        const host = new WebSocket(room.address + (room.standing && !guest.data.session ? "visitor" : guest.data.admin && room.admins ? "admin/" + room.admins : ""));
+        const host = new WebSocket(room.address + (room.standing && !guest.data.session ? "visitor" : guest.data.admin && room.admins ? `${mayEdit(room) ? "editor" : "admin"}/${room.admins}/${encodeURIComponent(guest.data.admin)}` : ""));
         host.binaryType = "arraybuffer";
         const way: Way = {
           ready: () => host.readyState === WebSocket.OPEN, waiting: () => host.bufferedAmount,
@@ -1010,7 +1018,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
             // One that can't keep up loses its connection, and comes back.
             send: text => { if (socket.sendText(text) === 0) socket.close(); }, close: why => socket.close(1001, why),
           // In the world for everyone, visitors are only seen there, but for an AI with a key.
-          }, first.hello, { quiet: !!talker.talks.standing && !talker.session && !mayTalk(first.key), face: first.face });
+          }, first.hello, { signedIn: !!talker.session, quiet: !!talker.talks.standing && !talker.session && !mayTalk(first.key), face: first.face });
           if (!talker.within) socket.close(1013, "Full");
           return;
         }

@@ -14,7 +14,7 @@ use lohko_app::{
 
 use crate::{
     drawer::Drawer,
-    parts::VOXELS,
+    parts::{MOST_BLOCKS, VOXELS},
     studio::{Maker, Studio},
     things::{self, Put},
 };
@@ -138,6 +138,54 @@ pub struct Built {
     pub left: Left,
 }
 
+/// What one looks at and builds in: a world of one's own, or one that somebody hosts.
+pub struct Scene<'a> {
+    pub app: &'a App,
+    pub name: &'a str,
+    pub shelf: Option<&'a Path>,
+    pub builds: Vec<Sketch>,
+    /// Where whoever looks is, if they have a body.
+    pub here: Option<[f64; 2]>,
+    /// Blocks that one build can have.
+    pub most: usize,
+    /// Does somebody else run it?
+    pub is_joined: bool,
+}
+
+/// What is told of a build.
+#[derive(Clone)]
+pub struct Sketch {
+    pub number: usize,
+    pub name: String,
+    pub bounds: Box3,
+    pub count: usize,
+    pub things: usize,
+    pub stands: bool,
+}
+
+impl Scene<'_> {
+    /// Where one builds: the land, or else the first node with blocks.
+    pub fn layer(&self) -> Result<Layer, String> {
+        layer(self.app)
+    }
+}
+
+pub fn layer(app: &App) -> Result<Layer, String> {
+    let mut all = app.layers();
+    all.retain(|l| l.shown);
+    all.sort_by_key(|l| !l.land);
+    let first = all.into_iter().next();
+    first.ok_or_else(|| "this world has no blocks to build with".into())
+}
+
+/// Those of some blocks that others which are written there would replace.
+pub fn replaced(before: &[Brick], new: &[Brick]) -> Vec<Brick> {
+    let reach = Reach::new(new, before.iter().map(|b| b.level));
+    let same: HashSet<&Brick> = new.iter().collect();
+    let goes = |b: &&Brick| reach.touches((b.level, b.at)) && !same.contains(b);
+    before.iter().filter(goes).copied().collect()
+}
+
 pub struct World {
     pub app: App,
     pub builds: Vec<Build>,
@@ -241,13 +289,28 @@ impl World {
         self.save.is_some()
     }
 
-    /// Where one builds: the land, or else the first node with blocks.
     pub fn layer(&self) -> Result<Layer, String> {
-        let mut all = self.app.layers();
-        all.retain(|l| l.shown);
-        all.sort_by_key(|l| !l.land);
-        let first = all.into_iter().next();
-        first.ok_or_else(|| "this world has no blocks to build with".into())
+        layer(&self.app)
+    }
+
+    pub fn scene(&self) -> Scene<'_> {
+        let sketch = |b: &Build| Sketch {
+            number: b.number,
+            name: b.name.clone(),
+            bounds: b.bounds,
+            count: b.count,
+            things: b.things,
+            stands: b.stands,
+        };
+        Scene {
+            app: &self.app,
+            name: self.name(),
+            shelf: self.shelf(),
+            builds: self.builds.iter().map(sketch).collect(),
+            here: None,
+            most: MOST_BLOCKS,
+            is_joined: false,
+        }
     }
 
     /// Takes in what another program, such as the editor, has saved meanwhile. Says if it did.

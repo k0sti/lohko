@@ -398,6 +398,13 @@ impl Column {
                 self.step,
             );
             if let Some(quarter) = quarter {
+                // No grass comes up through floors.
+                let corner = self.origin;
+                self.plants.retain(|p| {
+                    let [x, _, z] = p.instance.position;
+                    let at = [x, z].map(|v| (v * METRE as f32).floor() as i32);
+                    !quarter.covers([corner[0] + at[0], corner[1] + at[1]])
+                });
                 self.built.push(quarter);
             }
             // Those of large cells would only be lumps.

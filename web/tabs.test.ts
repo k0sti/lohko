@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { checked, fresh, group_of, groups_of, move, numbered, place } from "./tabs.js";
+import { checked, fresh, group_of, groups_of, in_order, move, numbered, place } from "./tabs.js";
 
 const seen = (layout: any) => ["left", "right"].map((side) => groups_of(layout, side).map((g: any) => g.tabs.map((t: string) => t === g.now ? `[${t}]` : t).join(" ")));
 const columns = (layout: any) => ["left", "right"].map((side) => layout[side].map((c: any) => c.groups.map((g: any) => g.tabs.join(" ")).join(" / ")));
@@ -80,4 +80,13 @@ test("every panel has a function key, its own if nobody has that", () => {
   const panels: any[] = [{ number: 1 }, {}, { number: 7 }, { number: 7 }, { number: 6 }, {}, {}];
   numbered(panels);
   expect(panels.map((p) => p.f)).toEqual([1, 8, 7, 9, 6, 10, undefined]);
+});
+
+test("tabs are counted as they stand on the screen, from the left", () => {
+  const layout: any = three();
+  expect(in_order(layout)).toEqual(["menu", "bag", "map", "chat"]);
+  // A column of its own, on the inner side of the one at the right edge.
+  move(layout, "bag", { side: "right" });
+  expect(columns(layout)).toEqual([["menu map"], ["chat", "bag"]]);
+  expect(in_order(layout)).toEqual(["menu", "map", "bag", "chat"]);
 });

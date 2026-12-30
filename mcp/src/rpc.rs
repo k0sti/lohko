@@ -22,7 +22,7 @@ pub trait Role {
     /// What it should know before it begins.
     fn about(&self) -> String;
     /// The tools as MCP lists them.
-    fn list(&self) -> Json;
+    fn list(&mut self) -> Json;
     /// None if there is no such tool.
     fn call(&mut self, name: &str, with: &Json) -> Option<Result<Told, String>>;
 }

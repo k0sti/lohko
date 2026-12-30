@@ -1,13 +1,16 @@
 // Two people in a room of a real server write to each other, talk, show their cameras, and see what
 // they say as text. The microphones and cameras are made up by the browser: just test-rooms
 // With SONIOX_API_KEY Soniox writes it down, SPEECH=file.wav is what is said.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { soniox, type Hearing } from "./chat";
 import { serveRooms } from "./rooms";
 
+// With a local LiveKit using the test-talk fixture, run once per size.
+const size = Number(process.env.PARTY ?? 0);
+if (![0, 2, 4, 8].includes(size)) throw Error("PARTY must be 2, 4 or 8");
 let failed = 0;
 const began = performance.now();
 const check = (ok: boolean, what: string, more = "") => {
@@ -26,27 +29,38 @@ function voice() {
   bytes.set(new Uint8Array(all.buffer), 44);
   return bytes;
 }
-const speech = process.env.SPEECH ?? join(folder, "speech.wav");
-if (!process.env.SPEECH) writeFileSync(speech, voice());
+const speech = (!size && process.env.SPEECH || undefined) ?? join(folder, "speech.wav");
+if (size || !process.env.SPEECH) writeFileSync(speech, voice());
 const [key, cert] = ["key.pem", "cert.pem"].map((name) => join(folder, name));
 await Bun.$`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -addext basicConstraints=critical,CA:FALSE -keyout ${key} -out ${cert}`.quiet();
 const spare = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
 const port = spare.port!;
 await spare.stop(true);
 const origin = `https://127.0.0.1:${port}`;
-const heard: number[] = [], real = process.env.SONIOX_API_KEY;
+const heard: number[] = [], real = !size && process.env.SONIOX_API_KEY;
 const pretend: Hearing = (_, tell) => {
   heard.push(heard.length);
   return { sound() { tell("these are", false); }, end() { tell("these are the words", true); } };
 };
 // A service that people are told about.
 pretend.by = "Somebody";
+let plaza = join(import.meta.dir, "../app/tests/apps/plaza");
+const livekit = { address: "ws://127.0.0.1:7880", keyFile: join(folder, "id"), secretFile: join(folder, "secret") };
+if (size) {
+  writeFileSync(livekit.keyFile, "testkey");
+  writeFileSync(livekit.secretFile, "a-secret-only-for-tests-0123456789abcdef");
+  cpSync(plaza, join(folder, "plaza"), { recursive: true });
+  plaza = join(folder, "plaza");
+  const file = join(plaza, "app.toml");
+  writeFileSync(file, readFileSync(file, "utf8").replace("people = [1, 4]", "people = [1, 8]"));
+}
 const rooms = serveRooms({
+  ...(size ? { livekit, profile: "world64" as const, maxPeople: 8 } : {}),
   origin, port, owners: "any", idleMs: 60_000, tls: { key: await Bun.file(key).text(), cert: await Bun.file(cert).text() },
   hear: real ? soniox({ key: real, languages: ["en"] }) : pretend,
   auth: { async handle() { return null; }, name: () => "Aino", sessionId: () => "one", holder: () => "a", onLogout() {}, account: async () => "a" } as any,
   binary: process.env.LOHKO_APP ?? join(import.meta.dir, "../target/release/lohko-app"),
-  games: [{ id: "plaza", name: "Plaza", folder: join(import.meta.dir, "../app/tests/apps/plaza"), requiresLogin: false }],
+  games: [{ id: "plaza", name: "Plaza", folder: plaza, requiresLogin: false }],
 });
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM ?? Bun.which("chromium") ?? undefined,
@@ -79,13 +93,71 @@ async function come(link: string, name: string) {
   return page;
 }
 const chat = (page: Page) => page.locator("#chat");
-const comes = (page: Page, kind: string, more: number) => page.waitForFunction(async ([kind, more]) => await (window as any).comes(kind) > (more as number), [kind, more] as const, { timeout: 15_000 }).then(() => true, () => false);
+/** Asks again until it is so. waitForFunction takes the promise of an async function for a yes. */
+async function becomes(so: () => Promise<boolean>, ms: number) {
+  for (const end = performance.now() + ms; performance.now() < end; await Bun.sleep(50)) if (await so()) return true;
+  return false;
+}
+const comes = (page: Page, kind: string, more: number) => becomes(async () => await page.evaluate((kind) => (window as any).comes(kind), kind) > more, 15_000);
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
+
+async function party(invite: string) {
+  const pages = await Promise.all(Array.from({ length: size - 1 }, (_, i) => come(invite, "Guest" + i)));
+  const fps = async () => {
+    const rates = await Promise.all(pages.map(page => page.evaluate(() => new Promise<number>(resolve => {
+      const start = performance.now();
+      let frames = 0;
+      function frame() {
+        const elapsed = performance.now() - start;
+        frames++;
+        if (elapsed < 2000) requestAnimationFrame(frame);
+        else resolve(frames * 1000 / elapsed);
+      }
+      requestAnimationFrame(frame);
+    }))));
+    return (rates.reduce((a, b) => a + b) / rates.length).toFixed(1);
+  };
+  const first = pages[0];
+  await first.evaluate(() => { navigator.mediaDevices.getUserMedia = async () => { throw new DOMException("Denied", "NotAllowedError"); }; });
+  await first.keyboard.press("p");
+  await chat(first).getByText(/microphone can't be used/).waitFor();
+  await first.reload();
+  await first.locator("html[data-ready]").waitFor({ state: "attached" });
+  await first.getByPlaceholder("Your name").fill("Guest0");
+  await first.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click();
+  await first.locator("#live .tool:not(.barred)[aria-label^='Chat']").waitFor();
+  await first.keyboard.press("p");
+  await chat(first).getByText("What you say is written here by").waitFor();
+  pages.push(await come(invite, "Late"));
+  const before = await fps();
+  const start = performance.now();
+  await Promise.all(pages.slice(1).map(page => page.keyboard.press("p")));
+  // How many others each of them hears.
+  const hears = (page: Page) => page.evaluate(async () => {
+    const tracks = new Set();
+    for (const way of (window as any).ways) if (way.connectionState === "connected")
+      for (const stat of (await way.getStats()).values())
+        if (stat.type === "inbound-rtp" && stat.kind === "audio" && stat.totalAudioEnergy > 0.001) tracks.add(stat.trackIdentifier);
+    return tracks.size;
+  });
+  const all = await Promise.all(pages.map(page => becomes(async () => await hears(page) === size - 1, 30_000)));
+  check(all.every(Boolean), "everyone hears everyone", `${await Promise.all(pages.map(hears))} of ${size - 1}`);
+  const delay = Math.round(performance.now() - start);
+  const during = await fps();
+  await Promise.all(pages.map(page => page.waitForFunction(count => {
+    const names = new Set([...document.querySelectorAll("#chat .heard:not(.begun)")].map(line => line.textContent?.split(":")[0]));
+    return names.size >= count;
+  }, size)));
+  console.log({ size, paths: size * (size - 1), allAudibleMs: delay, fpsOneMic: before, fpsAll: during, mockTranscripts: size });
+}
 
 try {
   const made = await fetch(`${origin}/rooms`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ game: "plaza" }), tls: { rejectUnauthorized: false } } as any);
   const { invite, id, ...why } = await made.json() as any;
   if (!invite) throw new Error(`No room: ${JSON.stringify(why)}`);
+  if (size) await party(invite);
+  else await ordinary(invite);
+  async function ordinary(invite: string) {
   const [aino, eero] = await Promise.all([come(invite, "Aino"), come(invite, "Eero")]);
   await aino.keyboard.press("Enter");
   check(await aino.getByLabel("Message").evaluate((e) => e === document.activeElement), "Enter opens the chat, and one can write at once");
@@ -201,8 +273,9 @@ try {
   const late = await come(invite, "Iida");
   await chat(late).getByText("Aino: Hello wasd").waitFor();
   check(await chat(late).locator(".heard").count() === 0, "who comes later sees what was written before, and nothing that was said");
+  }
   await fetch(`${origin}/rooms/${id}/stop`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: "{}", tls: { rejectUnauthorized: false } } as any);
-  await chat(aino).waitFor({ state: "hidden" });
+  await browser.contexts()[0].pages()[0].locator("#chat").waitFor({ state: "hidden" });
   check(true, "the chat ends with the room");
   check(!errors.length, "no errors", errors.join("\n"));
 } finally {

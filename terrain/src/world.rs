@@ -39,6 +39,13 @@ pub struct World {
     pub stream: Stream,
 }
 
+/// Consecutive samples of a box usually fall in the same chunk.
+struct Sample {
+    chunk: [u32; 3],
+    column: Rc<Column>,
+    wood: Option<Rc<Wood>>,
+}
+
 /// The generator, and what it made so far.
 pub struct Land {
     pub terrain: Terrain,
@@ -60,6 +67,7 @@ pub struct Land {
     beds: HashMap<(u8, u32, u32), Rc<Column>>,
     /// What grows in chunks that were asked for a cell.
     woods: HashMap<Key, Option<Rc<Wood>>>,
+    sample: Option<Sample>,
 }
 
 impl World {
@@ -155,6 +163,7 @@ impl Land {
             columns: HashMap::new(),
             beds: HashMap::new(),
             woods: HashMap::new(),
+            sample: None,
         }
     }
 
@@ -185,19 +194,30 @@ impl Land {
         if at.iter().any(|v| !(0..cell_size(0)).contains(v)) {
             return None;
         }
-        let [x, y, z] = at.map(|v| (v / size) as u32);
-        let column = self.bed(self.finest, x, z);
+        let chunk = at.map(|v| (v / size) as u32);
+        let [x, y, z] = chunk;
         let bottom = y as i32 * size;
-        if !column.may_split(bottom, size, With::default()) && bottom > column.range().1 {
-            return None;
+        if self.sample.as_ref().is_none_or(|s| s.chunk != chunk) {
+            let column = self.bed(self.finest, x, z);
+            if !column.may_split(bottom, size, With::default()) && bottom > column.range().1 {
+                return None;
+            }
+            if self.woods.len() >= CACHED_COLUMNS {
+                self.woods.clear();
+            }
+            let wood = self
+                .woods
+                .entry((self.finest, chunk))
+                .or_insert_with(|| column.wood(bottom, true).map(Rc::new));
+            self.sample = Some(Sample {
+                chunk,
+                column,
+                wood: wood.clone(),
+            });
         }
-        if self.woods.len() >= CACHED_COLUMNS {
-            self.woods.clear();
-        }
-        let wood = self.woods.entry((self.finest, [x, y, z]));
-        let wood = wood.or_insert_with(|| column.wood(bottom, true).map(Rc::new));
-        let cell = at.map(|v| v % size / column.step);
-        column.holds(bottom, cell, wood.as_deref())
+        let sample = self.sample.as_ref()?;
+        let cell = at.map(|v| v % size / sample.column.step);
+        sample.column.holds(bottom, cell, sample.wood.as_deref())
     }
 
     /// LOD of the smallest chunks.
@@ -238,7 +258,7 @@ impl Land {
             node,
             (&column, with, changes),
             bottom,
-            (0, 0),
+            (0, 0, false),
         );
         self.ground.sweep(&mut self.root);
         Some(mesh)
@@ -497,7 +517,7 @@ impl Land {
             node,
             (&column, with, changes),
             bottom,
-            (sides, soil),
+            (sides, soil, true),
         );
         mesh.seas += seas.len();
         mesh.patches.extend(seas);
@@ -518,7 +538,7 @@ fn chunk_mesh(
     node: Link,
     (column, with, changes): (&Column, With, Option<&dyn Changes>),
     bottom: i32,
-    (sides, soil): (u8, i32),
+    (sides, soil, drawing): (u8, i32, bool),
 ) -> Mesh {
     mesher.clear();
     mesher.put(&ground.tree, node, [0; 3], CHUNK_CELLS as i32);
@@ -533,6 +553,7 @@ fn chunk_mesh(
         });
     }
     let seams = Seams {
+        drawing,
         soil,
         with,
         ..Seams::new(column, bottom)
@@ -574,6 +595,7 @@ pub struct Seams<'a> {
     top: i32,
     /// Of the layers in a cut through the ground, if there are any.
     soil: i32,
+    drawing: bool,
     with: With<'a>,
 }
 
@@ -584,6 +606,7 @@ impl<'a> Seams<'a> {
             column,
             top,
             soil: 0,
+            drawing: true,
             with: With::default(),
         }
     }
@@ -602,6 +625,19 @@ impl Outside for Seams<'_> {
         }
         let bottom = self.top - CHUNK_CELLS as i32 * self.column.step;
         self.column.color_at(bottom, cell, material, self.soil)
+    }
+
+    fn opacity(&self, material: u16, color: [u8; 3]) -> Option<u8> {
+        use crate::city::{CLEAR, LIT};
+        // Walking uses Mesh::surface, which excludes transparent patches.
+        if !self.drawing {
+            return None;
+        }
+        match (material, color) {
+            (GLASS, CLEAR) => Some(52),
+            (GLASS, LIT) => Some(108),
+            _ => None,
+        }
     }
 
     fn waves(&self, material: u16) -> bool {

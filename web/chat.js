@@ -429,12 +429,69 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     send({ called: { name, face } });
   };
 
+  let livekit, relay, generation = 0, published;
+  const speakers = new Map();
+  function silence(id) {
+    const sound = speakers.get(id);
+    if (sound) sound.srcObject = null;
+    speakers.delete(id);
+  }
+  function disconnect() {
+    generation++;
+    relay?.leave();
+    relay = published = undefined;
+    for (const id of speakers.keys()) silence(id);
+  }
+  function failed() {
+    const names = [...people.values()].filter(p => p.call).map(p => p.name);
+    me.call(false);
+    note("Voice disconnected" + (names.length ? " with " + names.join(", ") : "") + ". Join the call again.");
+  }
+  let sending = Promise.resolve();
+  function publish() {
+    const current = generation;
+    sending = sending.then(async () => {
+      if (!relay || current !== generation || published === local.voice) return;
+      const room = relay, track = local.voice;
+      if (published) await room.hush(published);
+      if (current !== generation) return;
+      published = track;
+      if (track) await room.speak(track);
+    }).catch(() => { if (current === generation) failed(); });
+  }
+  async function joinLive(credentials) {
+    if (!state.call) return;
+    disconnect();
+    const current = generation;
+    try {
+      const { enter } = await import("./pkg/voice.js");
+      if (current !== generation) return;
+      const room = await enter({
+        ...credentials,
+        came(id, track) {
+          if (current !== generation) return;
+          silence(id);
+          const sound = new Audio();
+          speakers.set(id, sound);
+          sound.srcObject = new MediaStream([track]);
+          sound.play().catch(() => note("Click on the game to hear " + (people.get(id)?.name ?? "the call") + "."));
+        },
+        gone(id) { if (current === generation) silence(id); },
+        over() { if (current === generation) failed(); },
+      });
+      if (current !== generation) return room.leave();
+      relay = room;
+      publish();
+    } catch { if (current === generation) failed(); }
+  }
+
   function open() {
     const own = socket = new WebSocket(address());
     own.onopen = () => { if (socket === own) send({ hello: name, code, face }); };
     own.onmessage = ({ data }) => { if (socket === own) heard(JSON.parse(data)); };
     own.onclose = () => {
       if (over || socket !== own) return;
+      disconnect();
       for (const id of [...people.keys()]) gone(id);
       draw();
       again = setTimeout(open, 2000);
@@ -450,13 +507,15 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
       me.quiet = !!what.quiet;
       me.known = true;
       if (me.quiet && state.call) me.call(false);
+      livekit = what.livekit;
       stun = what.stun;
       for (const person of what.people) people.set(person.id, person);
       if (!greeted) for (const { name, text } of what.past) put(name, text);
       greeted = true;
       me.tell();
       meet();
-    } else if (what.said) {
+    } else if (what.live) joinLive(what.live);
+    else if (what.said) {
       put(what.said.name, what.said.text, what.said.from === you ? "own" : "");
       bubbles?.say(who(what.said.from), what.said.text);
     }
@@ -483,8 +542,16 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
   // One way to each other person in the call. The one with the lower number begins it.
   function meet() {
     for (const person of people.values()) {
-      if (state.call && person.call) { if (!person.way && you < person.id) begin(person); }
+      if (state.call && person.call && (!livekit || state.video || person.video)) { if (!person.way && you < person.id) begin(person); }
       else end(person);
+      if (livekit && state.call && person.voice) {
+        person.waiting ??= setTimeout(() => {
+          if (!speakers.has(person.id)) note("No voice from " + person.name + ". Try rejoining the call.");
+        }, 12000);
+      } else {
+        clearTimeout(person.waiting);
+        person.waiting = undefined;
+      }
       picture(person);
     }
   }
@@ -497,6 +564,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     link.onicecandidate = ({ candidate }) => { if (candidate) to({ candidate }); };
     link.ontrack = ({ track }) => {
       if (track.kind === "audio") {
+        if (livekit) return;
         person.sound.srcObject = new MediaStream([track]);
         person.sound.play().catch(() => note(`Click on the game to hear ${person.name}.`));
       } else { person.stream.addTrack(track); picture(person); }
@@ -515,7 +583,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
   }
   async function begin(person) {
     const { link, to } = way(person);
-    for (const kind of ["audio", "video"]) link.addTransceiver(kind, { direction: "sendrecv" });
+    for (const kind of livekit ? ["video"] : ["audio", "video"]) link.addTransceiver(kind, { direction: "sendrecv" });
     await give(person);
     await link.setLocalDescription();
     to({ description: link.localDescription });
@@ -548,7 +616,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
   async function give(person) {
     for (const each of person.way?.getTransceivers() ?? []) {
       const kind = each.receiver.track.kind;
-      await each.sender.replaceTrack(kind === "audio" ? local.voice ?? null : local.video ?? null);
+      await each.sender.replaceTrack(kind === "audio" ? (livekit ? null : local.voice ?? null) : local.video ?? null);
       if (kind !== "video" || !local.video) continue;
       const how = each.sender.getParameters();
       if (how.encodings?.length) { how.encodings[0].maxBitrate = 500_000; await each.sender.setParameters(how).catch(() => {}); }
@@ -564,6 +632,8 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
   }
   function gone(id) {
     const person = people.get(id);
+    clearTimeout(person?.waiting);
+    silence(id);
     people.delete(id);
     if (person) { person.video = false; end(person); picture(person); }
   }
@@ -582,9 +652,10 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
   }
 
   me.call = (yes) => {
+    if (yes && livekit === "login") return note("Sign in to join the call.");
     if (state.call === yes) return;
     state.call = yes;
-    if (!yes) { drop("voice"); drop("video"); }
+    if (!yes) { disconnect(); drop("voice"); drop("video"); }
     me.tell();
     meet();
     draw();
@@ -598,6 +669,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
   /** Turns the microphone or the camera on or off. One after the other, as a browser may ask first. */
   me.turn = (kind) => busy = busy.then(async () => {
     if (over) return;
+    if (livekit === "login") return note("Sign in to join the call.");
     if (state[kind]) drop(kind);
     else {
       const what = kind === "voice" ? { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }
@@ -623,6 +695,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     }
     me.tell();
     draw();
+    if (livekit) { publish(); meet(); }
     for (const person of people.values()) await give(person).catch(() => {});
   }).catch((error) => {
     // Never on without a way to turn it off.
@@ -661,6 +734,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
 
   me.leave = () => {
     over = true;
+    disconnect();
     clearTimeout(again);
     clearInterval(loud);
     state.call = false;

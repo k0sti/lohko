@@ -69,12 +69,52 @@ export function network(address: string) {
   return [...first, ...zeros, ...last ?? []].slice(0, 4).join(":");
 }
 
-/** Words for a browser that comes back from Kota when nobody waits for it. */
-function told(status: number) {
-  return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Lohko</title>' +
-    '<p>Signing in was not finished, or took too long. <a href="/">Go to the game</a> and try again.</p>', {
-    status, headers: { ...headers, "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" },
+const style = `
+:root { color-scheme: light dark; --pond: #16211e; --bank: #1b2925; --spruce: #2f5a3c; --leaf: #c4d1c0; --amber: #ffb347;
+  --sky: #dceef8; --ground: #e6efdf; --card: white; --ink: var(--pond); --soft: #40594e; --button: var(--spruce); --label: white; --blue: #246086; }
+@media (prefers-color-scheme: dark) {
+  :root { --sky: #18364a; --ground: var(--pond); --card: var(--bank); --ink: #e9efe6; --soft: var(--leaf);
+    --button: var(--leaf); --label: var(--pond); --blue: #9bd5ff; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; min-height: 100svh; display: grid; place-items: center; padding: 16px;
+  background: radial-gradient(ellipse at top right, var(--sky), transparent 70%), var(--ground);
+  font: 1.0625rem/1.55 system-ui, sans-serif; color: var(--ink); text-align: center; }
+main { width: min(100%, 27rem); min-width: 0; overflow-wrap: anywhere; padding: clamp(24px, 6vw, 44px);
+  background: var(--card); border-radius: 24px; box-shadow: 0 16px 54px #102d2321; }
+header { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 1.25rem; font-weight: 750; }
+header::before { content: ""; width: 26px; height: 26px; border-radius: 7px;
+  background: linear-gradient(90deg, var(--amber) 50%, var(--blue) 50%) top / 100% 50% no-repeat, var(--spruce); }
+h1 { margin: 24px 0 12px; font-size: clamp(1.55rem, 6vw, 2rem); line-height: 1.16; text-wrap: balance; }
+p { margin: 0; color: var(--soft); text-wrap: pretty; }
+b { display: block; margin-top: 16px; font: bold clamp(2rem, 10vw, 3rem)/1.3 monospace;
+  letter-spacing: .12em; padding-left: .12em; color: var(--blue); user-select: all; }
+a { display: block; margin-top: 28px; padding: 13px; border-radius: 12px; text-decoration: none;
+  background: var(--button); color: var(--label); font-weight: 650; }
+a:hover { text-decoration: underline; }
+a:focus-visible { outline: 3px solid var(--blue); outline-offset: 4px; }
+`;
+const closePopup = "window.close()";
+const hash = (source: string) => "'sha256-" + createHash("sha256").update(source).digest("base64") + "'";
+
+function page(status: number, title: string, message: string, action?: "close" | { pin: string }) {
+  const heading = Bun.escapeHTML(title);
+  const policy = `default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src ${hash(style)}`;
+  return new Response(`<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${heading} · Lohko</title><style>${style}</style>
+<main><header>Lohko</header><h1>${heading}</h1>
+<p>${Bun.escapeHTML(message)}</p>
+${typeof action === "object" ? `<b>${Bun.escapeHTML(action.pin)}</b>` : ""}
+<a href="/">Back to the game</a></main>
+${action === "close" ? `<script>${closePopup}</script>` : ""}</html>`, {
+    status, headers: { ...headers, "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": action === "close" ? policy + "; script-src " + hash(closePopup) : policy },
   });
+}
+
+function told(status: number) {
+  return page(status, "Sign-in didn’t finish", "You may have run out of time. Go back to the game and try again.");
 }
 
 function failure(status: number) {
@@ -196,13 +236,9 @@ export class RoomAuth {
     // pairing URL alone must not let its sender sign in as whoever opens it.
     login.expires = Math.min(login.expires, Date.now() + 120_000);
     login.pin = login.native ? randomInt(1_000_000).toString().padStart(6, "0") : undefined;
-    const message = login.native
-      ? "Enter this code only in your own Lohko app. Never share it. <b>" + login.pin + "</b>"
-      : "Return to Lohko to finish signing in.<script>window.close()</script>";
-    return new Response("<!doctype html><title>Lohko</title><p>" + message + "</p>", {
-      headers: { ...headers, "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; frame-ancestors 'none'" },
-    });
+    return login.pin
+      ? page(200, "Your sign-in code", "Enter this code only in your own Lohko app. Never share it.", { pin: login.pin })
+      : page(200, "Return to Lohko", "Switch back to the tab where you started to finish signing in.", "close");
   }
 
   private async profile(token: string): Promise<Person | null> {

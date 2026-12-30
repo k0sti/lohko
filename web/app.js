@@ -702,7 +702,11 @@ function lets_go() {
 }
 /** All panels are in tabs, also those that the app draws. Tab shows them and frees the mouse, and
     gives the mouse back, with what is open still there. */
+/** Shift and a number is for the tabs, unless the app has a use of its own for Shift, such as to run. */
+const counts = () => !actions.some((a) => a.keys.some((key) => key.startsWith("Shift")));
+const writes = (element) => element === writing || !!element?.closest?.("input, textarea, select, [contenteditable]");
 const panels = tabs({
+  counts,
   free: lets_go,
   back(had) {
     $("picture").focus();
@@ -784,6 +788,12 @@ addEventListener("keydown", (e) => {
     e.preventDefault();
     e.stopPropagation();
     const id = panels.of_number(+e.key.slice(1));
+    if (!e.repeat) panels.turn(id, !panels.is_on(id));
+  } else if (e.shiftKey && /^Digit[1-9]$/.test(e.code) && panels.of_place(+e.code.slice(5)) && counts() && !writes(e.target)) {
+    // By its place on the keyboard, as with Shift it writes another sign on each.
+    e.preventDefault();
+    e.stopPropagation();
+    const id = panels.of_place(+e.code.slice(5));
     if (!e.repeat) panels.turn(id, !panels.is_on(id));
   } else if (!e.repeat && (e.target === $("picture") || e.target === document.body)) {
     // The key of a panel moves its tab, without waiting for what the app says.

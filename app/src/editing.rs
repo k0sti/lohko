@@ -12,6 +12,7 @@ use crate::{
     app::forget,
     cameras::View,
     cells::{Field, level_of},
+    edits::Planted,
     grid::{self, AIR, Corner, EMPTY, FAR, Grid},
     host::{Doing, World},
     land::is_land,
@@ -97,6 +98,14 @@ pub struct Past {
 }
 
 impl Past {
+    /// The layer, and the cells that are different: their level and lowest corner.
+    pub(crate) fn changed(&self) -> (Id, Vec<(u8, Corner)>) {
+        let mut all = Vec::new();
+        let mut add = |at, level, _| all.push((level, at));
+        self.after.differs(&self.before, &mut add);
+        (self.layer, all)
+    }
+
     /// Gives its blocks the numbers that they have in an app that was opened anew, as
     /// [`App::numbers_from`] tells them.
     pub fn renumber(&mut self, to: &BTreeMap<u16, u16>) {
@@ -662,6 +671,22 @@ impl App {
         let kind = kinds.get(kind).ok_or("there is no such kind")?;
         let values = BTreeMap::from([("node.place".to_owned(), Value::from(at))]);
         self.by_hand(|world| world.make_with(up, kind, values))
+    }
+
+    /// The same for many, with their turns: all of them, or none.
+    pub(crate) fn plant_all(&mut self, up: Id, all: &[Planted]) -> Result<Vec<Id>, String> {
+        let kinds = self.world().kinds.clone();
+        self.by_hand(|world| {
+            let one = |thing: &Planted| {
+                let kind = kinds.get(&thing.kind).ok_or("there is no such kind")?;
+                let values = BTreeMap::from([
+                    ("node.place".to_owned(), Value::from(thing.at)),
+                    ("node.turn".to_owned(), Value::from(thing.turn)),
+                ]);
+                world.make_with(up, kind, values)
+            };
+            all.iter().map(one).collect()
+        })
     }
 
     /// Takes a node away, with all below it.

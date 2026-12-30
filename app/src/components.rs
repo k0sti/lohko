@@ -445,6 +445,7 @@ static KNOWN: &[Property] = &[
     property("sky.volume", Holds::Number(0.0, 10.0), || Some(1.into())),
     // The edges of a box around the node, in metres, drawn as thin lines over all else in the world.
     plain("outline.size", Holds::Three),
+    plain("outline.grid", Holds::Whole),
     plain("outline.colour", Holds::Text),
     // In points.
     property("outline.width", Holds::Number(0.25, 20.0), || {

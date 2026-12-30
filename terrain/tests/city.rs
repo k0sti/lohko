@@ -308,6 +308,55 @@ fn nothing_is_built_in_a_clearing() {
     );
 }
 
+/// Gardens have grass, and the rooms beside them none.
+#[test]
+fn no_grass_grows_in_houses() {
+    let (mut land, city) = town_of(25);
+    let lod = land.finest();
+    let size = cell_size(lod);
+    let wide = f64::from(size) / METRE as f64;
+    let around = (60.0 / wide) as i32;
+    let level = SEA_METRES + f64::from(city.level);
+    let corner = [
+        f64::from(city.middle[0]),
+        level + KERB,
+        f64::from(city.middle[1]),
+    ]
+    .map(|v| (v * METRE as f64) as i32 / size);
+    let (mut outside, mut inside) = (0, Vec::new());
+    for x in -around..around {
+        for z in -around..around {
+            let index = [corner[0] + x, corner[1], corner[2] + z];
+            let key = (lod, index.map(|v| v as u32));
+            let Some(mesh) = land.load(key, &mut Mesher::default()).mesh else {
+                continue;
+            };
+            for plant in &mesh.plants {
+                let [px, _, pz] = plant.instance.position.map(f64::from);
+                let at = [
+                    f64::from(index[0]) * wide + px,
+                    f64::from(index[2]) * wide + pz,
+                ];
+                // Under a ceiling?
+                let covered = (0..12)
+                    .any(|n| built(&mut land, &city, [at[0], 2.4 + f64::from(n) / 8.0, at[1]]));
+                if covered {
+                    inside.push(at);
+                } else {
+                    outside += 1;
+                }
+            }
+        }
+    }
+    assert!(outside > 100, "{outside} in gardens");
+    assert!(
+        inside.is_empty(),
+        "{} in houses: {:?}",
+        inside.len(),
+        inside.first()
+    );
+}
+
 /// Who walks in from the street gets to every floor.
 #[test]
 fn one_gets_into_houses_and_up_their_stairs() {
@@ -500,4 +549,33 @@ fn a_village_has_tracks_and_a_town_has_streets() {
         assert_eq!([track, verge], [0, 0]);
         assert!(road > 500 && paving > 500, "{people}: {road} {paving}");
     }
+}
+
+#[test]
+fn the_same_glass_is_clear_to_the_eye_and_solid_to_the_feet() {
+    let (mut land, city) = town();
+    let lod = land.finest();
+    let mut mesher = Mesher::default();
+    for x in -120..-55 {
+        let at = cells([
+            f64::from(city.middle[0] + x),
+            SEA_METRES + f64::from(city.level) + 1.5,
+            f64::from(city.middle[1] - 24),
+        ]);
+        let key = (lod, at.map(|v| (v / cell_size(lod)) as u32));
+        if let Some(mesh) = land.load(key, &mut mesher).mesh
+            && mesh.clear > 0
+        {
+            let solid = land.near(key, false, None).unwrap();
+            assert_eq!(solid.clear, 0);
+            assert!(
+                solid
+                    .surface()
+                    .iter()
+                    .any(|p| matches!(p.color(), [164, 206, 226] | [255, 206, 121]))
+            );
+            return;
+        }
+    }
+    panic!("no clear window in the street");
 }

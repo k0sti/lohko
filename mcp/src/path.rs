@@ -11,7 +11,7 @@ use lohko_app::{App, Layer};
 pub type Three = [f64; 3];
 
 /// Metres between two places of the grid.
-const CELL: f64 = 0.5;
+pub const CELL: f64 = 0.5;
 /// How high one gets by a step, and by a jump, and how deep one goes down.
 const STEP: f64 = 0.4;
 const JUMP: f64 = 1.2;
@@ -19,6 +19,9 @@ const DROP: f64 = 3.2;
 const TALL: f64 = 1.75;
 /// Half as wide as someone is.
 const SIDE: f64 = 0.3;
+/// The same for a van with some room beside it, and how much a place can be higher than the one before.
+pub const WIDE: [f64; 2] = [1.8, 1.3];
+const RAMP: f64 = 0.25;
 /// In water deeper than this one would swim.
 const WADE: f64 = 0.6;
 /// Goals pull more than they should, so that a way is found fast and is a little longer.
@@ -43,6 +46,10 @@ pub struct Way {
 pub struct Ground<'a> {
     app: &'a App,
     layers: Vec<Layer>,
+    /// Half as wide as who goes there, and how high they get by a step. A vehicle doesn't jump.
+    side: f64,
+    step: f64,
+    jumps: bool,
 }
 
 /// Places of the grid where something stood in the way that isn't made of blocks.
@@ -55,7 +62,23 @@ pub fn cell([x, _, z]: Three) -> (i32, i32) {
 impl<'a> Ground<'a> {
     pub fn new(app: &'a App) -> Self {
         let layers = app.layers();
-        Self { app, layers }
+        Self {
+            app,
+            layers,
+            side: SIDE,
+            step: STEP,
+            jumps: true,
+        }
+    }
+
+    /// The same for who drives something wide.
+    pub fn wide(app: &'a App, side: f64) -> Self {
+        Self {
+            side,
+            step: RAMP,
+            jumps: false,
+            ..Self::new(app)
+        }
     }
 
     /// How far it is to the first block or ground that one can't walk through, and where that is.
@@ -97,13 +120,31 @@ impl<'a> Ground<'a> {
         if far < 0.02 || land.any(deep) {
             return None;
         }
-        let sides = [[SIDE, SIDE], [SIDE, -SIDE], [-SIDE, SIDE], [-SIDE, -SIDE]];
+        let s = self.side;
+        let sides = [[s, s], [s, -s], [-s, s], [-s, -s]];
+        // Between the corners of something wide a post could stand.
+        let mids = [[s, 0.0], [-s, 0.0], [0.0, s], [0.0, -s]];
+        // Wheels don't step over what feet do. The ground may rise a little to the sides.
+        let low = if self.jumps { STEP + 0.05 } else { RAMP + 0.12 };
         let free = |[a, b]: [f64; 2]| {
-            [STEP + 0.05, 1.0, TALL - 0.05]
+            [low, 1.0, TALL - 0.05]
                 .iter()
                 .all(|up| !self.is_solid([x + a, floor + up, z + b]))
         };
-        (free([0.0, 0.0]) && sides.into_iter().all(free)).then_some(floor)
+        let is_free = free([0.0, 0.0])
+            && sides.into_iter().all(free)
+            && (self.jumps || mids.into_iter().all(free));
+        // A log or a stone could lie between them, and a vehicle would stand on it.
+        let level = || {
+            let n = (s / CELL) as i32;
+            (-n..=n).all(|i| {
+                (-n..=n).all(|j| {
+                    let [a, b] = [i, j].map(|v| f64::from(v) * CELL);
+                    a.hypot(b) > s || !self.is_solid([x + a, floor + low, z + b])
+                })
+            })
+        };
+        (is_free && (self.jumps || level())).then_some(floor)
     }
 
     /// Where the ground is under someone who jumps, or stands on something that isn't of blocks.
@@ -185,8 +226,8 @@ impl<'a> Ground<'a> {
                     };
                     // Beside a block that is one higher there is no room, so a jump goes two on.
                     let next = match reach(1) {
-                        Some(to) if to[1] - at[1] <= STEP => Some((to, false)),
-                        _ if straight => reach(2)
+                        Some(to) if to[1] - at[1] <= self.step => Some((to, false)),
+                        _ if straight && self.jumps => reach(2)
                             .filter(|to| (STEP..=JUMP).contains(&(to[1] - at[1])))
                             .map(|to| (to, true)),
                         _ => None,
@@ -194,7 +235,13 @@ impl<'a> Ground<'a> {
                     let Some((to, jump)) = next else { continue };
                     let far = (to[0] - at[0]).hypot(to[2] - at[2]);
                     let up = (to[1] - at[1]).abs();
-                    let cost = cost + far + up * 0.3 + if jump { 1.0 } else { 0.0 };
+                    // The edge of a square stops a van and throws off its loads. Feet don't mind it.
+                    let edge = if self.jumps {
+                        0.0
+                    } else {
+                        (up - 0.05).max(0.0) * 60.0
+                    };
+                    let cost = cost + far + up * 0.3 + edge + if jump { 1.0 } else { 0.0 };
                     let key = key(to);
                     if all.get(&key).is_some_and(|s| s.done || s.cost <= cost) {
                         continue;

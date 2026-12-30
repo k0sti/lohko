@@ -11,8 +11,10 @@ use lohko_app::{App, Guest, Id, Line, Point, Session, Talk, Tree, Value, read_li
 use serde_json::{Value as Json, json};
 
 use crate::{
+    admin::Site,
     drawer::Drawer,
-    path::{Ground, Shut, Stop, Three, cell},
+    drive::{Wheel, through_bend},
+    path::{CELL, Ground, Shut, Stop, Three, WIDE, Way, cell},
     sight::{plain, short},
 };
 
@@ -27,6 +29,15 @@ pub const WORDS: usize = 500;
 const MOST_EVENTS: usize = 40;
 /// Someone who comes nearer than the first has come to it, until they are farther than the second.
 const COMES: [f64; 2] = [4.0, 8.0];
+
+/// What one hears who can come nearer at most.
+fn no_way(left: f64) -> String {
+    format!(
+        "No way was found there on foot. {left:.1} m are left. Something may be in the way that you have to go \
+         around, or a menu may be open."
+    )
+}
+
 /// Farther than this in one step, nobody walks.
 const LEAP: f64 = 6.0;
 /// Places that are looked at for a way, and for one after someone who walks themselves.
@@ -34,6 +45,13 @@ const PLACES: usize = 9000;
 const PLACES_BEHIND: usize = 1500;
 /// So often it can be held up on a way.
 const MOST_STUCK: usize = 5;
+/// Who leads someone waits when they are so many metres behind, and until they are this near again.
+const BEHIND: f64 = 9.0;
+const CATCHES_UP: f64 = 4.5;
+/// Metres from the middle of a vehicle to what stands beside its way.
+const CLEAR: f64 = 2.2;
+/// Metres from a place at which a vehicle is there, at least.
+const PARKS: f64 = 4.0;
 /// Steps after which it is seen whether it moves, and how far it has to have gone.
 const LOOKS: u32 = 45;
 const MOVES: f64 = 0.3;
@@ -52,7 +70,7 @@ pub struct Join {
     pub session: Option<(String, String)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Goal {
     Place(Three),
     /// From west to east and from north to south, on whatever height the ground is there.
@@ -61,11 +79,25 @@ pub enum Goal {
     Person(i64),
 }
 
+enum Rides {
+    Not,
+    /// Which way the vehicle looks, in degrees, and whether it is a boat.
+    Drives {
+        yaw: f64,
+        floats: bool,
+    },
+    /// On another seat than the driver's.
+    Along,
+}
+
 struct Trip {
     goal: Goal,
     near: f64,
     /// It goes on when it is there, and goes after them.
     follows: bool,
+    /// Whom it leads there, by number, and whether it waits for them just now.
+    leads: Option<i64>,
+    waits: bool,
     stops: VecDeque<Stop>,
     whole: bool,
     /// Where the goal was when the way was made, and steps since then.
@@ -76,6 +108,7 @@ struct Trip {
     /// How near it was when a way that isn't whole was made.
     left: f64,
     checked: (u32, Three),
+    wheel: Wheel,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +116,8 @@ pub enum Went {
     There,
     /// Metres that are left.
     OnTheWay(f64),
+    /// For whom it leads, who are so many metres behind.
+    Waits(f64),
     Failed(String),
     Nowhere,
 }
@@ -123,6 +158,7 @@ pub struct Body {
     close: BTreeSet<i64>,
     was: Option<Three>,
     linked: bool,
+    pub(crate) site: Site,
 }
 
 /// From -180 to 180 degrees.
@@ -224,6 +260,7 @@ impl Body {
             close: BTreeSet::new(),
             was: None,
             linked: false,
+            site: Site::default(),
         })
     }
 
@@ -326,6 +363,15 @@ impl Body {
 
     pub fn app(&self) -> Option<&App> {
         self.session.app()
+    }
+
+    pub(crate) fn guest(&mut self) -> &mut Guest {
+        self.session.as_guest().expect("it joined as one")
+    }
+
+    /// Is there a connection to the world now?
+    pub fn is_linked(&self) -> bool {
+        self.linked
     }
 
     pub fn number(&self) -> i64 {
@@ -464,11 +510,20 @@ impl Body {
         (0.15 + far.abs().min(1.0) * 0.85) * far.signum()
     }
 
-    pub fn go(&mut self, goal: Goal, near: f64, follows: bool) {
+    pub fn go(&mut self, goal: Goal, near: f64, follows: bool, leads: Option<i64>) {
+        // Who says it again on the way goes on, and what held them up still counts.
+        let same =
+            |trip: &&mut Trip| trip.goal == goal && trip.follows == follows && trip.leads == leads;
+        if let Some(trip) = self.trip.as_mut().filter(same) {
+            trip.near = near;
+            return;
+        }
         self.trip = Some(Trip {
             goal,
             near,
             follows,
+            leads,
+            waits: false,
             stops: VecDeque::new(),
             whole: false,
             made_for: [f64::MAX; 3],
@@ -477,6 +532,7 @@ impl Body {
             stuck: 0,
             left: f64::MAX,
             checked: (0, [f64::MAX; 3]),
+            wheel: Wheel::default(),
         });
         self.went = Went::OnTheWay(f64::MAX);
     }
@@ -558,6 +614,37 @@ impl Body {
         };
         let flat = |a: Three, b: Three| (a[0] - b[0]).hypot(a[2] - b[2]);
         let left = flat(at, goal);
+        if let Some(number) = trip.leads {
+            let Some(other) = self.others().into_iter().find(|o| o.number == number) else {
+                self.went = Went::Failed("Whom you led is not here any more.".into());
+                self.happens("Whom you led is not here any more.".into());
+                return None;
+            };
+            let behind = flat(at, other.at);
+            trip.waits = behind > if trip.waits { CATCHES_UP } else { BEHIND };
+            if trip.waits {
+                self.went = Went::Waits(behind);
+                if let Rides::Drives { yaw, .. } = self.rides() {
+                    trip.wheel.feel(at, yaw);
+                    self.pedals([0.0, trip.wheel.brake().unwrap_or(0.0)]);
+                } else {
+                    self.walk([0.0, 0.0]);
+                }
+                let [x, y, z] = other.at;
+                self.gaze = self.towards([x, y + 1.5, z]);
+                trip.checked = (0, at);
+                return Some(trip);
+            }
+        }
+        match self.rides() {
+            Rides::Drives { yaw, floats } => return self.drive(trip, at, goal, yaw, floats),
+            Rides::Along => {
+                let why = "You ride along, and someone else drives. Ask them, or get out first.";
+                self.went = Went::Failed(why.into());
+                return None;
+            }
+            Rides::Not => {}
+        }
         if left <= trip.near && (at[1] - goal[1]).abs() < 2.0 {
             self.went = Went::There;
             if !trip.follows {
@@ -623,10 +710,7 @@ impl Body {
                         up.abs()
                     )
                 } else {
-                    format!(
-                        "No way was found there on foot. {left:.1} m are left. Something may be in the way \
-                         that you have to go around, or a menu may be open."
-                    )
+                    no_way(left)
                 };
                 if trip.follows {
                     self.happens(format!("You don't follow any more. {why}"));
@@ -699,10 +783,15 @@ impl Body {
                     trip.stops.clear();
                 }
                 if trip.stuck > MOST_STUCK {
-                    let why = format!(
-                        "Something holds you up, {left:.1} m before it. Look what is there. A menu may \
-                         also be open."
-                    );
+                    let why = if trip.whole {
+                        format!(
+                            "Something holds you up, {left:.1} m before it. Look what is there. A menu may \
+                             also be open."
+                        )
+                    } else {
+                        // It only tried to come nearer, and what holds it up there isn't why it can't arrive.
+                        no_way(left)
+                    };
                     if trip.follows {
                         self.happens(format!("You don't follow any more. {why}"));
                     }
@@ -716,6 +805,197 @@ impl Body {
             trip.checked = (0, at);
         }
         Some(trip)
+    }
+
+    /// What it is in, as vehicles of the kit `lohko-rides` tell it. With a rocket pack on, one walks.
+    fn rides(&self) -> Rides {
+        let Some((app, (own, _))) = self.session.app().zip(self.own()) else {
+            return Rides::Not;
+        };
+        let tree = app.tree();
+        let kind = text_of(&tree, own, "ride.kind").unwrap_or_default();
+        if kind.is_empty() || kind == "rocket-pack" {
+            return Rides::Not;
+        }
+        let seat = tree.get(own, "ride.seat").and_then(|v| v.number());
+        if seat.unwrap_or(0.0) > 0.0 {
+            return Rides::Along;
+        }
+        drop(tree);
+        let [x, _, z] = app.place(own).way([0.0, 0.0, -1.0]);
+        Rides::Drives {
+            yaw: (-x).atan2(-z).to_degrees(),
+            floats: kind == "boat",
+        }
+    }
+
+    /// One step at the wheel. Gives back the trip if it isn't over.
+    fn drive(
+        &mut self,
+        mut trip: Trip,
+        at: Three,
+        goal: Three,
+        yaw: f64,
+        floats: bool,
+    ) -> Option<Trip> {
+        let flat = |a: Three, b: Three| (a[0] - b[0]).hypot(a[2] - b[2]);
+        let left = flat(at, goal);
+        trip.wheel.feel(at, yaw);
+        self.went = Went::OnTheWay(left);
+        if left <= trip.near.max(PARKS) && (at[1] - goal[1]).abs() < 4.0 {
+            if let Some(gas) = trip.wheel.brake() {
+                self.pedals([0.0, gas]);
+                return Some(trip);
+            }
+            self.went = Went::There;
+            self.pedals([0.0, 0.0]);
+            trip.stops.clear();
+            return trip.follows.then_some(trip);
+        }
+
+        trip.since += 1;
+        if !floats && trip.since % 20 == 1 && self.keeps_clear(&mut trip, at, goal) {
+            trip.stops.clear();
+        }
+        let moved = flat(goal, trip.made_for) > 5.0;
+        if trip.stops.is_empty() || (moved && trip.since > 60) {
+            let near = trip.near.max(PARKS) * 0.8;
+            let way = if floats {
+                let stops = vec![Stop {
+                    at: goal,
+                    jump: false,
+                }];
+                Way { stops, whole: true }
+            } else {
+                let app = self.session.app()?;
+                let from = Ground::new(app).below(at);
+                // It can always get out of where it stands.
+                let mut shut = trip.shut.clone();
+                shut.retain(|(i, j)| {
+                    let place = [f64::from(*i) * CELL, 0.0, f64::from(*j) * CELL];
+                    flat(at, place) > 2.2
+                });
+                let by = |side| Ground::wide(app, side).way(from, goal, near, &shut, PLACES);
+                let roomy = by(WIDE[0]);
+                let way = if roomy.whole { roomy } else { by(WIDE[1]) };
+                // Close beside a tree there is no room for a van, but it stands there already.
+                match way.stops.is_empty() && !way.whole {
+                    true => Ground::new(app).way(from, goal, near, &shut, PLACES),
+                    false => way,
+                }
+            };
+            if !way.whole && !moved && left > trip.left - 2.0 {
+                trip.stuck += 1;
+            }
+            if way.stops.is_empty() || trip.stuck > MOST_STUCK {
+                self.went = Went::Failed(format!(
+                    "No way was found to drive there. {left:.1} m are left. Try a place on open ground nearer to \
+                     you, back up with `move`, or get out and walk."
+                ));
+                return None;
+            }
+            (trip.whole, trip.stops) = (way.whole, way.stops.into());
+            (trip.made_for, trip.since, trip.left) = (goal, 0, left);
+        }
+
+        // What it has passed is over, and it steers for a place some way ahead.
+        let nearest = (0..trip.stops.len().min(40))
+            .min_by(|a, b| flat(at, trip.stops[*a].at).total_cmp(&flat(at, trip.stops[*b].at)))?;
+        trip.stops.drain(..nearest);
+        let ahead = 3.5 + trip.wheel.speed.max(0.0) * 0.5;
+        let to = trip.stops.iter().find(|s| flat(at, s.at) >= ahead);
+        let to = to.or(trip.stops.back())?.at;
+        let end = trip.stops.back()?.at;
+        if !floats && flat(at, end) < 3.0 || flat(at, trip.stops[0].at) > 8.0 && !floats {
+            // At the end of a part of the way, or far beside it: a new one is made in the next step.
+            trip.stops.clear();
+            return Some(trip);
+        }
+        // How it goes on from there tells how fast it may come there.
+        let beyond = |far: f64| trip.stops.iter().find(|s| flat(at, s.at) >= far);
+        let most = match (beyond(ahead + 5.0), beyond(ahead + 10.0)) {
+            (Some(b), Some(c)) if !floats => {
+                let way = |a: Three, b: Three| [b[0] - a[0], b[2] - a[2]];
+                through_bend([way(at, to), way(to, b.at)], ahead + 2.5)
+                    .min(through_bend([way(to, b.at), way(b.at, c.at)], 5.0) + 1.5)
+            }
+            _ => f64::MAX,
+        };
+        let (pedals, stands) = trip.wheel.press(at, yaw, to, [left, most]);
+        self.pedals(pedals);
+        if trip.wheel.jams > MOST_STUCK {
+            self.went = Went::Failed(format!(
+                "Something holds the vehicle up, {left:.1} m before it. Back up with `move`, or get out and look."
+            ));
+            return None;
+        }
+        if stands {
+            // Whatever it is stands before the front, and not only as wide as the van.
+            let (s, c) = yaw.to_radians().sin_cos();
+            for d in 0..=4 {
+                for a in -3..=3 {
+                    let (d, a) = (2.5 + f64::from(d) * 0.5, f64::from(a) * 0.5);
+                    let place = [at[0] - s * d + c * a, 0.0, at[2] - c * d - s * a];
+                    trip.shut.insert(cell(place));
+                }
+            }
+            trip.stops.clear();
+        }
+        let far = flat(at, to).max(0.01);
+        let on = [(to[0] - at[0]) / far, (to[2] - at[2]) / far];
+        if self.trip_turns(on, far) {
+            self.gaze = Some([(-on[0]).atan2(-on[1]).to_degrees(), -10.0]);
+        }
+        // It drives well again, so a long way may hold it up more often.
+        if flat(at, trip.checked.1) > 25.0 {
+            trip.checked.1 = at;
+            trip.wheel.jams = trip.wheel.jams.saturating_sub(1);
+        }
+        Some(trip)
+    }
+
+    /// Closes the places of what stands near a driver's way, such as other vehicles: the ground only knows its blocks.
+    /// It is true if the way leads through one of them.
+    fn keeps_clear(&self, trip: &mut Trip, at: Three, goal: Three) -> bool {
+        let Some((app, (own, _))) = self.session.app().zip(self.own()) else {
+            return false;
+        };
+        let tree = app.tree();
+        for (id, [low, high]) in app.solids_near(at, 40.0) {
+            let of_own = std::iter::successors(Some(id), |id| tree.up(*id)).any(|id| id == own);
+            // What lies on a van goes along, and nothing stops it that it can drive over or under.
+            let passes = high[1] < at[1] + 0.3 || low[1] > at[1] + 2.0;
+            if of_own || passes || tree.kind(id) == "load" {
+                continue;
+            }
+            let beside = |p: Three| {
+                let out = |i: usize| (low[i] - p[i]).max(p[i] - high[i]).max(0.0);
+                out(0).hypot(out(2))
+            };
+            // Not what one drives to. And who is near something already must get away from it.
+            let room = CLEAR.min(beside(at) - 0.5);
+            if beside(goal) < PARKS || room <= 0.0 {
+                continue;
+            }
+            let [a, b] = [(low, -room), (high, room)].map(|(p, by)| cell(p.map(|v| v + by)));
+            for i in a.0..=b.0 {
+                for j in a.1..=b.1 {
+                    let place = [f64::from(i) * CELL, 0.0, f64::from(j) * CELL];
+                    if beside(place) < room {
+                        trip.shut.insert((i, j));
+                    }
+                }
+            }
+        }
+        // Also what was seen long before the way came near it. Where it stands is open to it in any case.
+        let mut ahead = trip.stops.iter().take(60).map(|s| s.at);
+        ahead.any(|p| (p[0] - at[0]).hypot(p[2] - at[2]) > 3.0 && trip.shut.contains(&cell(p)))
+    }
+
+    /// Steering and gas, which count from the vehicle.
+    fn pedals(&mut self, [side, gas]: [f64; 2]) {
+        self.feel("left-stick-x", Self::lean(side));
+        self.feel("left-stick-y", Self::lean(gas));
     }
 
     fn trip_turns(&self, on: [f64; 2], ahead: f64) -> bool {

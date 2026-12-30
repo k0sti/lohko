@@ -106,6 +106,21 @@ try {
     return seen;
   }), [[true, false, "Menu People", "1 true"], [true, true, "People", "1 false, plays true, back true"], [true, false, "Menu People", "1 true, plays false"], [false, false, "", "1 false, plays true, back true, plays false, back false"], [true, false, "People", ""], "app:Menu"], "panels that are open stay in the game");
   await bare.reload();
+  // The first nine tabs have a number, from the left, unless the app has its own use of Shift.
+  same(await bare.evaluate(async () => {
+    localStorage.clear();
+    const { tabs } = await import(location.href);
+    let counts = true;
+    const all = tabs({ free: () => false, back() {}, moved() {}, turned() {}, counts: () => counts });
+    for (const [i, side] of ["left", "right", "left"].entries()) all.add({ id: `p${i}`, title: `P${i}`, side, number: i + 6, element: document.createElement("p") });
+    all.show(true);
+    const labels = () => [...document.querySelectorAll("#tabs [role=tab]")].map((t) => `${(t as HTMLElement).dataset.id} ${(t as HTMLElement).dataset.f} ${t.getAttribute("aria-keyshortcuts")}`);
+    const seen: unknown[] = [labels(), all.of_place(2), all.of_place(4) ?? null];
+    counts = false;
+    all.show(false), all.show(true);
+    return [...seen, labels()];
+  }), [["p0 ⇧1 Shift+1 F6", "p2 ⇧2 Shift+2 F8", "p1 ⇧3 Shift+3 F7"], "p2", null, ["p0 F6 F6", "p2 F8 F8", "p1 F7 F7"]], "tabs have numbers");
+  await bare.reload();
   // One that is beside the game leaves the mouse alone, and comes back when others close.
   same(await bare.evaluate(async () => {
     localStorage.clear();

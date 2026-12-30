@@ -1,10 +1,170 @@
 //! The edges of boxes in the world, such as the cursor of someone who builds. They are lines of the
 //! same width near and far, over all that is in the world and under the 2D tree.
 
+use std::{collections::BTreeMap, rc::Rc};
+
 use epaint::{ClippedShape, Color32, Pos2, Rect, Shape, Stroke};
 use glam::{DVec3, Mat4, Vec3};
 
-use crate::{app::App, flat::ink, place::Frame, value::Value};
+use crate::{
+    app::App, flat::ink, grid::Corner, host::World, models::VOXELS, place::Frame, tree::Id,
+    value::Value,
+};
+
+/// Integer corners relative to the low corner of the cursor. Each edge runs in
+/// a positive direction. Keep all incident face normals for the near/far test.
+struct Edge {
+    middle: DVec3,
+    half: DVec3,
+    normals: u8,
+    alpha: f32,
+}
+
+pub(crate) struct Grid {
+    pub layer: Id,
+    finest: Option<u8>,
+    samples: BTreeMap<Corner, bool>,
+    low: Corner,
+    level: u8,
+    radius: i32,
+    edges: Rc<[Edge]>,
+}
+
+impl Grid {
+    pub fn overlaps(&self, [low, high]: [Corner; 2]) -> bool {
+        // One more neighbour decides whether the outer face is exposed.
+        let margin = (self.radius + 1) << self.level;
+        (0..3).all(|a| {
+            high[a] > self.low[a] - margin && low[a] < self.low[a] + (1 << self.level) + margin
+        })
+    }
+}
+
+fn edges(radius: i32, mut occupied: impl FnMut(Corner) -> bool) -> Rc<[Edge]> {
+    let mut lines = BTreeMap::new();
+    let range = -radius..=radius;
+    for x in range.clone() {
+        for y in range.clone() {
+            for z in range.clone() {
+                let cell = [x, y, z];
+                if cell == [0; 3]
+                    || DVec3::from(cell.map(f64::from)).length() > radius as f64 + 0.5
+                    || !occupied(cell)
+                {
+                    continue;
+                }
+                for axis in 0..3 {
+                    for side in 0..2 {
+                        let mut neighbour = cell;
+                        neighbour[axis] += 2 * side - 1;
+                        if occupied(neighbour) {
+                            continue;
+                        }
+                        for along in [(axis + 1) % 3, (axis + 2) % 3] {
+                            for end in 0..2 {
+                                let mut start = cell;
+                                start[axis] += side;
+                                start[3 - axis - along] += end;
+                                *lines.entry((start, along)).or_insert(0u8) |=
+                                    1 << (2 * axis + side as usize);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    lines
+        .into_iter()
+        .filter_map(|((start, along), normals)| {
+            let half = DVec3::AXES[along] * 0.5;
+            let middle = DVec3::from(start.map(f64::from)) + half - DVec3::splat(0.5);
+            // Leave the twelve edges of the pointer to its own rounded strokes.
+            if middle.abs().max_element() <= 0.5 {
+                return None;
+            }
+            let t = (1.0 - middle.length() / (radius as f64 + 0.75)).max(0.0) as f32;
+            let alpha = 0.84 * t * t * (3.0 - 2.0 * t);
+            (alpha > 0.015).then_some(Edge {
+                middle,
+                half,
+                normals,
+                alpha,
+            })
+        })
+        .collect()
+}
+
+fn nearby(
+    world: &World,
+    id: Id,
+    frame: Frame,
+    size: DVec3,
+    radius: i32,
+) -> Option<(f64, Rc<[Edge]>)> {
+    if radius <= 0 || size.min_element() != size.max_element() {
+        return None;
+    }
+    let root = world.tree.root()?;
+    let land = if world.tree.get(root, "cells.size").is_some() {
+        root
+    } else {
+        world.first_land()?
+    };
+    // Refresh a replaced terrain before consulting its samples.
+    world.land(land, |_, _| ());
+    let finest = world.land_level(land);
+    let ground = world.frame(land);
+    if frame.turn != ground.turn {
+        return None;
+    }
+    let side = size.x * frame.scale / ground.scale;
+    let level = (3..=6).find(|l| {
+        let extra = side - f64::from(1 << l) / VOXELS;
+        extra.abs() < 1e-6 || (extra - 0.01).abs() < 1e-6
+    })?;
+    let width = 1 << level;
+    let low = ground
+        .seen(frame.at)
+        .map(|v| (v * VOXELS - f64::from(width) / 2.0).round() as i32);
+    if low
+        .iter()
+        .any(|v| v.unsigned_abs() >= crate::grid::FAR as u32)
+    {
+        return None;
+    }
+    let side = f64::from(width) / VOXELS * ground.scale / frame.scale;
+    let mut grids = world.grids.borrow_mut();
+    let old = grids
+        .get(&id)
+        .filter(|g| g.layer == land && g.level == level && g.finest == finest);
+    if let Some(grid) = old.filter(|g| g.low == low && g.radius == radius) {
+        return Some((side, grid.edges.clone()));
+    }
+    // Carry only the overlap with the previous neighbourhood across a step.
+    let mut samples = BTreeMap::new();
+    let edges = edges(radius, |offset| {
+        let at = std::array::from_fn(|a| low[a] + offset[a] * width);
+        *samples.entry(at).or_insert_with(|| {
+            old.and_then(|grid| grid.samples.get(&at).copied())
+                .unwrap_or_else(|| world.occupied(land, (level, at)))
+        })
+    });
+    grids.retain(|key, _| world.tree.has(*key));
+    grids.insert(
+        id,
+        Grid {
+            layer: land,
+            finest,
+            samples,
+            low,
+            level,
+            radius,
+            edges: edges.clone(),
+        },
+    );
+    Some((side, edges))
+}
 
 /// Pieces of a quarter of a circle.
 const PIECES: usize = 6;
@@ -18,6 +178,7 @@ pub(crate) struct Outline {
     round: f64,
     width: f32,
     colour: Color32,
+    grid: Option<(f64, Rc<[Edge]>)>,
 }
 
 /// Someone who sees them: where from, from around there to their part of the screen, and that part
@@ -56,9 +217,18 @@ impl App {
             let style = &self.package().style;
             let colour = tree.get(id, "outline.colour").and_then(Value::text);
             let colour = style.colour(colour.unwrap_or("shell")).unwrap_or_default();
+            let frame = world.frame(id);
+            let grid = nearby(
+                &world,
+                id,
+                frame,
+                half * 2.0,
+                number("outline.grid", 0.0).min(2.0) as i32,
+            );
             all.push(Outline {
                 only,
-                frame: world.frame(id),
+                frame,
+                grid,
                 half,
                 round: number("outline.round", 0.1) * 2.0 * half.min_element(),
                 width: number("outline.width", 1.5) as f32,
@@ -113,6 +283,27 @@ impl Outline {
             })
         };
         let from = DVec3::from(self.frame.seen(eye.at.to_array()));
+        if let Some((side, edges)) = &self.grid {
+            let side = *side;
+            for edge in edges.iter() {
+                let [Some(a), Some(b)] =
+                    [-1.0, 1.0].map(|s| on_screen((edge.middle + edge.half * s) * side))
+                else {
+                    continue;
+                };
+                let delta = from - edge.middle * side;
+                let near = (0..3).any(|axis| {
+                    let side = usize::from(delta[axis] > 0.0);
+                    edge.normals & (1 << (2 * axis + side)) != 0
+                });
+                let alpha = edge.alpha * if near { 1.0 } else { 0.22 };
+                let pen = Stroke::new(self.width * 0.9, self.colour.gamma_multiply(alpha));
+                out.push(ClippedShape {
+                    clip_rect: eye.part,
+                    shape: Shape::line_segment([a, b], pen),
+                });
+            }
+        }
         let (mut near, mut far) = (Vec::new(), Vec::new());
         for axis in 0..3 {
             for up in [-1.0, 1.0] {
@@ -153,6 +344,7 @@ mod tests {
     #[test]
     fn a_sharp_side_has_four_points() {
         let mut one = super::Outline {
+            grid: None,
             only: None,
             frame: crate::place::Frame::with(|_| None),
             half: glam::DVec3::ONE,
@@ -167,6 +359,202 @@ mod tests {
 
     use super::*;
     use crate::{Files, Package};
+    #[test]
+    fn bricks_need_no_terrain() {
+        let mut app = quarry();
+        let root = app.tree().root().unwrap();
+        app.world_mut().tree.set(root, "terrain.seed", None);
+        let number = app
+            .world()
+            .blocks
+            .number("crate", &Default::default(), 0)
+            .unwrap();
+        app.write(
+            root,
+            &[crate::editing::Brick {
+                level: 4,
+                at: [64, 32000, 0],
+                number,
+            }],
+        )
+        .unwrap();
+        let mut mark = app.outlines().remove(0);
+        let grid = mark.grid.take().unwrap();
+        assert_eq!(grid.1.len(), 8);
+        let id = *app.tree().with("outline.size").first().unwrap();
+        app.world_mut()
+            .tree
+            .set(id, "node.place", Some([3.0, 1001.0, 1.0].into()));
+        assert!(app.outlines()[0].grid.as_ref().unwrap().1.is_empty());
+    }
+    fn quarry() -> App {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/quarry");
+        let mut files = Files::from_folder(folder.as_ref()).unwrap();
+        files.texts.get_mut("nodes/app.toml").unwrap().push_str(
+            "
+[child.mark]
+node.for = 1
+node.place = [1, 1001, 1]
+outline.size = [2.01, 2.01, 2.01]
+outline.grid = 2
+",
+        );
+        let nodes = files.texts.get_mut("nodes/app.toml").unwrap();
+        *nodes = nodes.replace("size = 0.5", "size = 0.25");
+        let blocks = files.texts.get_mut("data/blocks.toml").unwrap();
+        blocks.push_str("\n[water]\nsize = 16\nmaterial = 'wood'\n");
+        App::start(Package::load(files, vec![]).unwrap(), 1).unwrap()
+    }
+
+    #[test]
+    fn only_exposed_edges_once() {
+        assert!(edges(2, |_| true).is_empty());
+        assert!(edges(2, |_| false).is_empty());
+        let flat = edges(2, |[_, y, _]| y < 0);
+        let mut seen = std::collections::BTreeSet::new();
+        for edge in flat.iter() {
+            assert_eq!(edge.middle.y, -0.5);
+            assert!(seen.insert((edge.middle * 2.0).as_ivec3().to_array()));
+            assert!(edge.alpha < 0.6);
+        }
+        assert!(seen.len() > 12);
+    }
+
+    #[test]
+    fn a_partial_brick_counts_and_water_does_not() {
+        let mut app = quarry();
+        let land = app.tree().root().unwrap();
+        let grid = |app: &App| app.outlines().remove(0).grid.unwrap().1;
+        let put = |app: &mut App, x: i32, name| {
+            let number = app
+                .world()
+                .blocks
+                .number(name, &Default::default(), 0)
+                .unwrap();
+            app.write(
+                land,
+                &[crate::editing::Brick {
+                    level: 4,
+                    at: [x * 32, 32000, 0],
+                    number,
+                }],
+            )
+            .unwrap()
+        };
+        let empty = grid(&app);
+        assert!(empty.is_empty());
+        put(&mut app, 100, "crate");
+        assert!(Rc::ptr_eq(&empty, &grid(&app)));
+        put(&mut app, 2, "water");
+        assert!(grid(&app).is_empty());
+        put(&mut app, 2, "crate");
+        let one = grid(&app);
+        assert_eq!(one.len(), 8);
+        assert!(Rc::ptr_eq(&one, &grid(&app)));
+        put(&mut app, 2, "empty");
+        assert!(grid(&app).is_empty());
+    }
+
+    #[test]
+    fn smooth_ground_matches_what_scripts_count_at_every_size() {
+        let app = quarry();
+        let world = app.world();
+        let land = world.tree.root().unwrap();
+        let y = world
+            .land(land, |lay, _| lay.nature([0.0; 2]).unwrap().0)
+            .unwrap();
+        for level in 3..=6 {
+            let width = 1 << level;
+            let base = (y * VOXELS).floor() as i32;
+            for step in -2..=2 {
+                let at = [0, base.div_euclid(width) * width + step * width, 0];
+                let shape =
+                    crate::cells::Shape::Box(at.map(f64::from), at.map(|v| f64::from(v + width)));
+                let inside = world.untouched(land, shape).unwrap();
+                assert_eq!(world.occupied(land, (level, at)), !inside.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_grid_follows_its_owner_and_size() {
+        let app = quarry();
+        let mark = *app.tree().with("outline.size").first().unwrap();
+        let eye = Sight {
+            person: Some(1),
+            at: DVec3::new(1.0, 1003.0, 7.0),
+            view: Mat4::perspective_rh(1.0, 2.0, 0.1, 100.0),
+            part: Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 400.0)),
+        };
+        let mut outline = app.outlines().remove(0);
+        outline.grid = Some((2.0, edges(2, |[_, y, _]| y < 0)));
+        let mut out = Vec::new();
+        outline.draw(&eye, &mut out);
+        assert!(out.len() > 10 && out.iter().all(|s| s.clip_rect == eye.part));
+        out.clear();
+        outline.draw(
+            &Sight {
+                person: Some(2),
+                ..eye
+            },
+            &mut out,
+        );
+        assert!(out.is_empty());
+        app.world_mut()
+            .tree
+            .set(mark, "outline.size", Some([0.26; 3].into()));
+        let grid = app.outlines().remove(0).grid.unwrap();
+        assert_eq!(grid.0, 0.25);
+        assert!(!Rc::ptr_eq(&grid.1, &outline.grid.unwrap().1));
+    }
+
+    #[test]
+    #[ignore = "timing on warm terrain"]
+    fn cost() {
+        let app = quarry();
+        let root = app.tree().root().unwrap();
+        let mark = *app.tree().with("outline.size").first().unwrap();
+        let y = app
+            .world()
+            .land(root, |lay, _| lay.nature([0.0; 2]).unwrap().0)
+            .unwrap();
+        for size in [0.25, 2.0] {
+            app.world_mut()
+                .tree
+                .set(mark, "outline.size", Some([size + 0.01; 3].into()));
+            let eye = Sight {
+                person: Some(1),
+                at: DVec3::new(0.0, y + 3.0, 6.0),
+                view: Mat4::perspective_rh(1.0, 2.0, 0.1, 100.0),
+                part: Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 720.0)),
+            };
+            for step in [8, 1, 0] {
+                let mut times = Vec::new();
+                for i in 0..201 {
+                    if step > 0 {
+                        let at = [
+                            size * (0.5 + (step * (i % 2)) as f64),
+                            ((y / size).floor() + 0.5) * size,
+                            size * 0.5,
+                        ];
+                        app.world_mut()
+                            .tree
+                            .set(mark, "node.place", Some(at.into()));
+                    }
+                    let start = std::time::Instant::now();
+                    let mut out = Vec::new();
+                    app.outlines()[0].draw(&eye, &mut out);
+                    std::hint::black_box(out);
+                    times.push(start.elapsed());
+                }
+                times.sort();
+                eprintln!(
+                    "{size} m step={step} median {:?} p95 {:?}",
+                    times[100], times[190]
+                );
+            }
+        }
+    }
 
     #[test]
     fn who_an_outline_is_for_sees_all_of_it() {

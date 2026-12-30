@@ -18,6 +18,7 @@ use lohko_mcp::{
 use serde_json::{Value as Json, json};
 
 const CODE: &str = "come-in-to-the-hall-please";
+const WORD: &str = "who-looks-after-the-hall";
 
 /// A host that runs until it is dropped.
 struct Hall {
@@ -37,7 +38,7 @@ impl Hall {
             let own = Files::from_folder(&folder).unwrap();
             let kits = find_kits(&folder, &[]).unwrap();
             let mut session = Session::host(app, (own, kits), CODE).unwrap();
-            let mut door = Door::open("127.0.0.1:0").unwrap();
+            let mut door = Door::open_for("127.0.0.1:0", Some(WORD)).unwrap();
             tell.send(door.at()).unwrap();
             let mut next = Instant::now();
             while !ends.load(Ordering::Relaxed) {
@@ -249,6 +250,18 @@ fn it_aims_digs_and_uses_a_menu() {
 }
 
 #[test]
+fn it_hears_that_it_walks_against_something() {
+    let hall = Hall::open();
+    let mut body = hall.join("Kodama");
+    // It looks north, straight at a wall. First it goes there, and then against it.
+    done(&mut body, "move", json!({"ahead": 1, "seconds": 5}));
+    let text = done(&mut body, "move", json!({"ahead": 1, "seconds": 1.5}));
+    assert!(text.contains("Something holds you up"), "{text}");
+    let text = done(&mut body, "move", json!({"ahead": -1, "seconds": 1.5}));
+    assert!(!text.contains("Something holds you up"), "{text}");
+}
+
+#[test]
 fn it_moves_by_hand_and_pulls_while_it_holds() {
     let hall = Hall::open();
     let mut body = hall.join("Kodama");
@@ -412,6 +425,53 @@ fn it_follows_someone_and_hears_who_comes_and_goes() {
     near(&body, [4.5, -4.0], 4.0);
 }
 
+/// On the stage, behind the wall.
+const FAR_AWAY: [f64; 2] = [-3.0, -7.5];
+
+#[test]
+fn it_leads_someone_and_waits_for_them() {
+    let hall = Hall::open();
+    let mut body = hall.join("Kodama");
+    let link = hall.link.clone();
+    let (tell, told) = std::sync::mpsc::channel::<()>();
+    let other = thread::spawn(move || {
+        let mut aino = Body::join(&Join {
+            link,
+            name: "Aino".into(),
+            card: String::new(),
+            chat: None,
+            key: None,
+            session: None,
+        })
+        .unwrap();
+        aino.ready(Duration::from_secs(20)).unwrap();
+        while told.try_recv().is_err() {
+            aino.pass_for(Duration::from_millis(30));
+        }
+        done(&mut aino, "go", json!({"person": "kodama", "follow": true}));
+        while told.try_recv().is_err() {
+            aino.pass_for(Duration::from_millis(30));
+        }
+        aino.leave();
+    });
+    done(&mut body, "wait", json!({"seconds": 20}));
+    let there = json!({"to": FAR_AWAY, "lead": "aino", "seconds": 6});
+    let text = done(&mut body, "go", there.clone());
+    assert!(text.contains("You wait for Aino (AI), who is"), "{text}");
+    let (text, well) = call(&mut body, "go", json!({"person": "aino", "lead": "aino"}));
+    assert!(!well && text.contains("needs a place"), "{text}");
+    tell.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(40);
+    let mut text = String::new();
+    while !text.contains("You are there") && Instant::now() < end {
+        text = done(&mut body, "go", there.clone());
+    }
+    assert!(text.contains("You are there"), "{text}");
+    near(&body, FAR_AWAY, 1.5);
+    tell.send(()).unwrap();
+    other.join().unwrap();
+}
+
 #[test]
 fn it_says_why_it_is_not_there() {
     let hall = Hall::open();
@@ -508,4 +568,119 @@ fn it_is_told_where_only_those_who_are_signed_in_may_talk() {
     body.leave();
     drop(body);
     server.join().unwrap();
+}
+
+fn tools(body: &mut Body) -> Vec<String> {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let answer = rpc::answer(body, &request.to_string()).unwrap();
+    let answer: Json = serde_json::from_str(&answer).unwrap();
+    let all = answer["result"]["tools"].as_array().unwrap();
+    all.iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn who_looks_after_the_world_builds_in_it() {
+    let hall = Hall::open();
+    let mut guest = hall.join("Ben");
+    assert!(!tools(&mut guest).contains(&"build".to_owned()));
+    let hut = json!({
+        "name": "Hut",
+        "at": [-4, 0, 3],
+        "parts": [
+            {"shape": "box", "style": "walls", "block": "brick", "from": [0, 0, 0], "to": [3, 2, 3]},
+            {"shape": "box", "block": "empty", "from": [1, 0, 0], "to": [2, 2, 1]},
+        ],
+    });
+    let (text, well) = call(&mut guest, "build", hut.clone());
+    assert!(!well && text.contains("you may not"), "{text}");
+
+    let own = hall
+        .link
+        .replace("/#", &format!("/editor/{WORD}/kuusi-key#"));
+    let mut body = Body::join(&Join {
+        link: own,
+        name: "Kuusi".into(),
+        card: "13000000".into(),
+        chat: None,
+        key: None,
+        session: None,
+    })
+    .unwrap();
+    assert!(tools(&mut body).contains(&"build".to_owned()));
+    let text = done(&mut body, "find", json!({"what": "blocks"}));
+    assert!(text.contains("brick"), "{text}");
+    let text = done(&mut body, "find", json!({"what": "kinds"}));
+    assert!(text.contains("- case"), "{text}");
+
+    let mut try_it = hut.clone();
+    try_it["check"] = true.into();
+    let text = done(&mut body, "build", try_it);
+    assert!(text.contains("Nothing was built yet"), "{text}");
+    let text = done(&mut body, "build", hut.clone());
+    assert!(
+        text.contains("Build 1, \"Hut\", stands. It has 14 blocks"),
+        "{text}"
+    );
+    // The other one sees it too.
+    guest.pass_for(Duration::from_millis(500));
+    let plan = done(
+        &mut body,
+        "map",
+        json!({"at": [-2.5, 4.5], "wide": 6, "cut": 0.5}),
+    );
+    assert!(plan.contains("BBB"), "{plan}");
+    let bricks = |body: &Body| {
+        let app = body.app().unwrap();
+        let layer = app.layers()[0].id;
+        let all = app.bricks(layer, [[-128, 0, 96], [-32, 64, 192]], 1000);
+        all.unwrap().len()
+    };
+    assert_eq!([bricks(&body), bricks(&guest)], [14, 14]);
+
+    // It may change its own blocks, but not those of others unasked.
+    let floor = json!({"name": "Floor", "parts": [{"shape": "box", "block": "brick", "from": [-4, -1, 3], "to": [-1, 0, 6]}]});
+    let (text, well) = call(&mut body, "build", floor.clone());
+    assert!(
+        !well && text.contains("9 blocks that you haven't made"),
+        "{text}"
+    );
+    let door = json!({"name": "Door", "parts": [{"shape": "box", "block": "empty", "from": [-4, 0, 4], "to": [-3, 2, 5]}]});
+    done(&mut body, "build", door);
+    body.pass_for(Duration::from_millis(300));
+    assert_eq!(bricks(&body), 12);
+
+    let text = done(
+        &mut body,
+        "place",
+        json!({"things": [{"kind": "case", "at": [-2, 0, 9], "front": "east"}]}),
+    );
+    let number = text.split(['[', ']']).nth(1).unwrap().to_owned();
+    body.pass_for(Duration::from_millis(300));
+    let near = json!({"what": "things", "text": "case", "near": [-2, 9]});
+    let text = done(&mut body, "find", near.clone());
+    assert!(
+        text.contains(&format!("{number} case: [-2, 0, 9]")),
+        "{text}"
+    );
+    done(
+        &mut body,
+        "place",
+        json!({"remove": [number.parse::<u32>().unwrap()]}),
+    );
+    body.pass_for(Duration::from_millis(300));
+    let text = done(&mut body, "find", near);
+    assert!(!text.contains("[-2, 0, 9]"), "{text}");
+
+    for _ in 0..3 {
+        done(&mut body, "undo", json!({}));
+    }
+    body.pass_for(Duration::from_millis(300));
+    assert_eq!(bricks(&body), 14);
+    done(&mut body, "undo", json!({"build": 1}));
+    body.pass_for(Duration::from_millis(300));
+    assert_eq!(bricks(&body), 0);
+    let (text, well) = call(&mut body, "undo", json!({}));
+    assert!(!well && text.contains("nothing of yours"), "{text}");
 }

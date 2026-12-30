@@ -37,18 +37,24 @@ const MOST_WAITING: usize = 2000;
 const MOST: usize = 300;
 /// Where a server with rooms brings those who are not signed in.
 const VISITORS: &str = "/visitor";
-/// And an admin, with the word that only the server and this host know after it.
+/// And an admin, with the word that only the server and this host know after it, and then maybe the
+/// account.
 const ADMINS: &str = "/admin/";
+/// The same for one who may change the world itself too.
+const EDITORS: &str = "/editor/";
 /// Bytes in a message to a host, and to a guest.
 const LARGEST: [usize; 2] = [1 << 20, 128 << 20];
 
 /// As whom the server that brings a connection does.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Who {
     Anyone,
     /// It doesn't know who that is.
     Visitor,
-    Admin,
+    /// With their account, if it tells that.
+    Admin(String),
+    /// An admin who may change the world itself too.
+    Editor(String),
 }
 
 enum Event {
@@ -137,9 +143,9 @@ impl Door {
         Self::open_for(at, None)
     }
 
-    /// `word` is what a server says of an admin, and nobody else knows it. Without one, nobody who
-    /// comes in is an admin.
-    pub(crate) fn open_for(at: &str, word: Option<&str>) -> io::Result<Self> {
+    /// `word` is what a server says of an admin, and nobody else knows it. It has 20 letters or more.
+    /// Without one, nobody who comes in is an admin.
+    pub fn open_for(at: &str, word: Option<&str>) -> io::Result<Self> {
         let word: Option<Arc<str>> = word.filter(|w| w.len() >= 20).map(Into::into);
         let listener = TcpListener::bind(at)?;
         let at = listener.local_addr()?;
@@ -206,7 +212,8 @@ impl Door {
                     if host.came(link) {
                         match who {
                             Who::Visitor => host.visits(link),
-                            Who::Admin => host.admits_admin(link),
+                            Who::Admin(account) => host.admits_admin(link, &account),
+                            Who::Editor(account) => host.admits_editor(link, &account),
                             Who::Anyone => {}
                         }
                         self.out.insert(link, out);
@@ -248,8 +255,13 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events, word: Option<&str>) ->
         let path = asked.uri().path();
         if path == VISITORS {
             who = Who::Visitor;
-        } else if word.is_some() && path.strip_prefix(ADMINS) == word {
-            who = Who::Admin;
+        } else if let Some(word) = word {
+            let after = |begins| account_after(path.strip_prefix(begins)?, word);
+            if let Some(account) = after(ADMINS) {
+                who = Who::Admin(account.to_owned());
+            } else if let Some(account) = after(EDITORS) {
+                who = Who::Editor(account.to_owned());
+            }
         }
         Ok(answer)
     };
@@ -257,6 +269,17 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events, word: Option<&str>) ->
         return Ok(());
     };
     let_in(socket, &under, number, tell, who)
+}
+
+/// The account of an admin, or nothing if the server doesn't tell it. None if it is no admin.
+fn account_after<'a>(rest: &'a str, word: &str) -> Option<&'a str> {
+    let rest = rest.strip_prefix(word)?;
+    if rest.is_empty() {
+        return Some("");
+    }
+    let account = rest.strip_prefix('/')?;
+    let fits = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    ((1..=128).contains(&account.len()) && account.bytes().all(fits)).then_some(account)
 }
 
 /// Brings guests to a door over connections that begin here.
@@ -648,14 +671,23 @@ mod tests {
             }
         };
         let right = format!("/admin/{WORD}");
-        assert_eq!(come(Some(WORD), &right), Who::Admin);
+        assert_eq!(come(Some(WORD), &right), Who::Admin(String::new()));
+        let named = format!("{right}/0123abcd");
+        assert_eq!(come(Some(WORD), &named), Who::Admin("0123abcd".into()));
+        let edits = named.replace("/admin/", "/editor/");
+        assert_eq!(come(Some(WORD), &edits), Who::Editor("0123abcd".into()));
+        assert_eq!(come(None, &edits), Who::Anyone);
         assert_eq!(come(Some(WORD), "/visitor"), Who::Visitor);
         for wrong in [
             "/",
             "/admin/",
             "/admin",
             "/admin/else",
+            "/editor/else",
             &format!("{right}/"),
+            &format!("{right}else"),
+            &format!("{right}/0123/abcd"),
+            &format!("{right}/%0A"),
         ] {
             assert_eq!(come(Some(WORD), wrong), Who::Anyone, "{wrong}");
         }

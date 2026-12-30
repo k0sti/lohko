@@ -9,7 +9,7 @@ use crate::{
     shapes::{self, Form, Style, Voxel},
     things::{self, MOST_THINGS, Put},
     tools::{knows, three},
-    world::World,
+    world::Scene,
 };
 
 pub const VOXELS: f64 = 32.0;
@@ -32,12 +32,12 @@ fn sizes(levels: &[u8]) -> String {
 /// The blocks of all parts, in order: later ones count where they meet. And the things among them.
 /// Every part is right, or nothing comes of it.
 pub fn read(
-    world: &World,
+    world: &Scene,
     layer: &Layer,
     parts: &Json,
     from: [f64; 3],
 ) -> Result<(Vec<Brick>, Vec<Put>), String> {
-    let app = &world.app;
+    let app = world.app;
     let parts = parts.as_array().ok_or("`parts` must be a list")?;
     if parts.is_empty() || parts.len() > MOST_PARTS {
         return Err(format!("a build has 1 to {MOST_PARTS} parts"));
@@ -60,8 +60,8 @@ pub fn read(
             }
             continue;
         }
-        let left = MOST_BLOCKS - all.len();
-        match one(app, layer, part, from, left) {
+        let left = world.most - all.len();
+        match one(app, layer, part, from, [left, world.most]) {
             Ok(bricks) => all.extend(bricks),
             Err(text) => faults.push(format!("part {}: {text}", i + 1)),
         }
@@ -90,7 +90,7 @@ fn one(
     layer: &Layer,
     part: &Json,
     origin: [f64; 3],
-    most: usize,
+    [most, of_all]: [usize; 2],
 ) -> Result<Vec<Brick>, String> {
     let text = |name: &str| part.get(name).and_then(Json::as_str);
     let shape = text("shape").ok_or("it needs a `shape`")?;
@@ -161,8 +161,7 @@ fn one(
     let size = f64::from(1u32 << level);
     // The cell that a point is in.
     let cell = |at: &[f64; 3]| at.map(|v| ((v / size).floor() as i32) << level);
-    let many =
-        || format!("a build has at most {MOST_BLOCKS} blocks. Use larger ones, or two calls");
+    let many = || format!("a build has at most {of_all} blocks. Use larger ones, or two calls");
     let cells: Vec<Voxel> = match shape {
         "blocks" => points.iter().map(cell).collect(),
         "line" => shapes::line(cell(&points[0]), cell(&points[1]), level),

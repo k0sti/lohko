@@ -9,7 +9,7 @@ use lohko_app::Value;
 use serde_json::{Value as Json, json};
 
 use crate::{
-    drawer,
+    admin, drawer,
     path::{Ground, Three},
     player::{Body, Goal, Someone, WORDS, Went, is_for, person_of},
     rpc::Role,
@@ -17,10 +17,15 @@ use crate::{
     tools::{Asked, Told, knows, three, tool},
 };
 
+/// What does what is asked for.
+pub type Tool = fn(&mut Body, &Asked) -> Result<Told, String>;
+
 /// How long a call can take, in seconds. Programs give up on those that take much longer.
 const LONGEST: f64 = 25.0;
 /// How long it waits to be in the world before it says that it isn't.
 const COMING: Duration = Duration::from_secs(20);
+/// The same before it lists what it can do. Programs wait less for that.
+const LISTS: Duration = Duration::from_secs(8);
 /// How far it sees in words, in metres.
 const SEES: f64 = 60.0;
 const MOST_PEOPLE: usize = 16;
@@ -90,7 +95,8 @@ fn list(actions: &str) -> Json {
             "Go",
             "Walks to a place or a person, around what is in the way and over steps and single blocks. It returns \
              when you are there or `seconds` are over, and you walk on while you think. With `follow` you go after \
-             a person until you `stop` or go elsewhere. It drives too: who sits at the wheel or the oars, which \
+             a person until you `stop` or go elsewhere. With `lead` you show a person the way to a place: you go \
+             ahead, and wait for them where they fall behind. It drives too: who sits at the wheel or the oars, which \
              mostly is who got in first, goes there with the whole vehicle and those in it. A vehicle needs more \
              room and longer to stop than you do on foot, so give it a `near` of 5 or so, and go by open ground or \
              the road. `stop` before you get in, or you drive on to where you were walking.",
@@ -101,6 +107,7 @@ fn list(actions: &str) -> Json {
                 },
                 "person": person("Whom to go to, by name"),
                 "follow": {"type": "boolean", "description": "Go on after this person. Returns at once"},
+                "lead": person("Whom to lead to the place `to`, by name"),
                 "near": {"type": "number", "minimum": 0.4, "maximum": 20, "description": "How near is near enough, in metres. 0.7 for a place and 2.5 for a person if not given"},
                 "stop": {"type": "boolean", "description": "Stand still"},
                 "seconds": {"type": "number", "minimum": 0, "maximum": LONGEST, "description": "How long to wait until you are there. 20 if not given"},
@@ -186,22 +193,26 @@ impl Role for Body {
         about(&self.name)
     }
 
-    fn list(&self) -> Json {
-        // Until the world is there, they are not known.
-        list(
-            &self
-                .actions()
-                .unwrap_or_else(|| "`around` lists them.".into()),
-        )
+    fn list(&mut self) -> Json {
+        // Until the world is there, the actions are not known, and not if this is an admin. If it can't
+        // come in, it is told so when it does something.
+        _ = self.ready(LISTS);
+        let actions = self.actions();
+        let mut all = list(&actions.unwrap_or_else(|| "`around` lists them.".into()));
+        if let Json::Array(all) = &mut all
+            && self.may_edit()
+        {
+            all.extend(admin::tools());
+        }
+        all
     }
 
     fn call(&mut self, name: &str, with: &Json) -> Option<Result<Told, String>> {
-        type Tool = fn(&mut Body, &Asked) -> Result<Told, String>;
         let (names, tool): (&[&str], Tool) = match name {
             "around" => (&[], |b, _| b.around().map(Told::from)),
             "look" => (&["at", "person", "right", "up", "large"], Body::look),
             "go" => (
-                &["to", "person", "follow", "near", "stop", "seconds"],
+                &["to", "person", "follow", "lead", "near", "stop", "seconds"],
                 |b, a| b.go_to(a).map(Told::from),
             ),
             "act" => (
@@ -216,7 +227,7 @@ impl Role for Body {
             ),
             "say" => (&["text"], |b, a| b.speak(a).map(Told::from)),
             "wait" => (&["seconds"], |b, a| b.wait(a).map(Told::from)),
-            _ => return None,
+            _ => admin::tool_of(name)?,
         };
         let done = knows(with, names)
             .and_then(|()| self.ready(COMING))
@@ -238,6 +249,13 @@ impl Role for Body {
             Err(text) => Err(add(text)),
         })
     }
+}
+
+/// Whether a button is a slot of a bar, as "3" or "Load 1". Those are there also while one walks.
+fn is_slot(words: &str) -> bool {
+    words
+        .split(' ')
+        .any(|w| w.len() == 1 && ("1"..="9").contains(&w))
 }
 
 impl Body {
@@ -584,11 +602,18 @@ impl Body {
                 )
             }
         };
+        let led = match asked.text("lead")? {
+            Some(_) if !matches!(goal, Goal::Place(_) | Goal::Spot(_)) => {
+                return Err("`lead` needs a place in `to`".into());
+            }
+            Some(name) => Some(self.whom(name)?),
+            None => None,
+        };
         let near = asked.within("near", [0.4, usual, 20.0])?;
         let time = asked.within("seconds", [0.0, if follow { 0.0 } else { 20.0 }, LONGEST])?;
-        self.go(goal, near, follow);
+        self.go(goal, near, follow, led.as_ref().map(|o| o.number));
         self.pass_until(Instant::now() + seconds(time.max(0.3)), |b| {
-            !matches!(b.went, Went::OnTheWay(_))
+            !matches!(b.went, Went::OnTheWay(_) | Went::Waits(_))
         });
         let went = self.went.clone();
         if went == Went::There {
@@ -598,8 +623,12 @@ impl Body {
         let state = self.state();
         match went {
             Went::Failed(why) => {
-                let open: Vec<String> =
-                    self.buttons().into_iter().map(|(words, _)| words).collect();
+                let open: Vec<String> = self
+                    .buttons()
+                    .into_iter()
+                    .map(|(words, _)| words)
+                    .filter(|words| !is_slot(words))
+                    .collect();
                 let open = match open.is_empty() {
                     true => String::new(),
                     false => format!(
@@ -612,7 +641,11 @@ impl Body {
             _ if follow => Ok(format!("You follow them, also while you think. {state}")),
             Went::There => Ok(format!("You are {whom}. {state}")),
             Went::OnTheWay(left) => Ok(format!(
-                "You are still on the way, {left:.0} m from it, and walk on. `wait`, or `go` again. {state}"
+                "You are still on the way, {left:.0} m from it, and go on. `wait`, or `go` again. {state}"
+            )),
+            Went::Waits(behind) => Ok(format!(
+                "You wait for {}, who is {behind:.0} m behind, and go on when they come. {state}",
+                led.map_or("them".into(), |o| o.name)
             )),
             Went::Nowhere => Ok(state),
         }
@@ -713,7 +746,13 @@ impl Body {
             true => String::new(),
             false => format!(", and held `{}`", hold.join("`, `")),
         };
-        Ok(self.after(&format!("You moved {far:.1} m{held}."), &before))
+        // Who drives doesn't notice otherwise that the van stands against a rock.
+        let stands = far < 0.3 && time >= 1.0 && side.abs().max(ahead.abs()) >= 0.5;
+        let stands = match stands {
+            true => " Something holds you up: go back a little, then around it.",
+            false => "",
+        };
+        Ok(self.after(&format!("You moved {far:.1} m{held}.{stands}"), &before))
     }
 
     /// The actions behind a name to hold: that of an action, or a key.
@@ -884,4 +923,19 @@ fn key_name(key: &str) -> &str {
 fn along(yaw: f64, up: f64) -> Three {
     let ((s, c), (high, wide)) = (yaw.to_radians().sin_cos(), up.to_radians().sin_cos());
     [-s * wide, high, -c * wide]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_slot;
+
+    #[test]
+    fn a_bar_is_no_menu() {
+        for bar in ["1", "7 <0.1", "Load 2"] {
+            assert!(is_slot(bar), "{bar}");
+        }
+        for menu in ["Close", "Van", "−", "+", "The square", "Level 12"] {
+            assert!(!is_slot(menu), "{menu}");
+        }
+    }
 }

@@ -3,6 +3,6 @@
 [[apps]]
 id = "maailma"
 name = "Maailma"
-about = "One huge land with whole games in it, open to everybody: an island of blocks to dig and build on, lost presents in the snow, friends who go everywhere together, and a village of domes. Walk from one to the next, or travel by the map."
+about = "Explore one huge land on foot, by car, by boat or by air. Visit towns, a construction site and a village of domes. Make deliveries, spot animals and build together as the weather changes and day turns to night."
 at = "https://play.atlantislabs.space/maailma/"
-facts = [["Kind", "World of games"], ["Players", "Up to 8 on one screen, more over the internet"], ["Played with", "Keyboard, mouse, gamepads"], ["Made of", "App files only"]]
+facts = [["Kind", "Open world"], ["Players", "Up to 8 on one screen, more over the internet"], ["Played with", "Keyboard, mouse, gamepads"], ["Made of", "App files only"]]

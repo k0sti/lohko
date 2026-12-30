@@ -166,7 +166,7 @@ impl Stream {
         let reach = (2.0 + 0.3 * drop).min(12.0);
         // The steps in it may land before its end.
         falls
-            * ramp(on, -0.8 * long, -0.6 * long)
+            * ramp(on, -0.8 * long - 3.0, -0.6 * long - 2.0)
             * (1.0 - ramp(on, 0.0, reach))
             * (1.0 - ramp(aside, 0.0, 3.0))
     }
