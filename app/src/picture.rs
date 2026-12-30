@@ -765,7 +765,7 @@ impl Picture {
         let shift = self.land.as_ref().map_or(DVec3::ZERO, |l| l.shift);
         let here = self.eyes[0].at();
         let weather = app.weather(between);
-        self.renderer.effects = self.effects;
+        self.renderer.effects = self.effects.eased(self.ease);
         self.renderer.wind = weather.as_ref().map(|w| w.wind.as_vec3());
         let flash = weather.and_then(|w| w.flash(here));
         if let Some(flash) = flash {
@@ -1393,6 +1393,7 @@ impl Picture {
                 size: size.to_array(),
                 dark: 1.0 - thing.power,
                 own: thing.own,
+                block: thing.detail.is_some(),
                 bend: thing.bend,
             }
         });

@@ -234,6 +234,9 @@ uniform bool through;
 #else
 out vec3 v_base; // its own colour, as far as haze doesn't hide it
 #endif
+#if defined(PATCHES) || defined(THINGS)
+flat out float v_rough;
+#endif
 out float v_light; // all that falls on it, but for shadows and lamps
 out vec3 v_place;
 out vec3 v_normal;
@@ -274,9 +277,11 @@ void main() {
     bend(bent, own, tone, over);
     vec3 world = placement.xyz + middle + turned(bent * size.xyz);
     vec3 n = turned(own * (min(size.x, min(size.y, size.z)) / size.xyz));
-    // It has 2 more if it is someone's.
-    v_own = step(1.5, size.w);
-    float out_now = size.w - 2.0 * v_own;
+    // 4 more for a block, 2 more if it is someone's.
+    float block = step(3.5, size.w);
+    float power = size.w - 4.0 * block;
+    v_own = step(1.5, power);
+    float out_now = power - 2.0 * v_own;
     vec3 base = mix(tone, DARK, (1.0 - color.a) * out_now);
     lit = (1.0 - color.a) * (1.0 - out_now);
 #elif defined(BONES)
@@ -346,6 +351,11 @@ void main() {
     // Warm translucent lamp glass (six bits per channel, see patch::clear).
     if (clear && all(equal(ivec4(color * 63.0 + 0.5), ivec4(63, 51, 30, 27)))) lit = 1.0;
 #endif
+#ifdef PATCHES
+    v_rough = clear || leaf ? 0.0 : 1.0;
+#elif defined(THINGS)
+    v_rough = color.a < 1.0 || glows ? 0.0 : block;
+#endif
     // What glows is as bright by night as by day.
     shine = max(shine, vec3(lit));
     v_light = dot(shine, GREY);
@@ -389,6 +399,8 @@ void main() {}
 in vec4 v_color;
 in vec2 v_edge;
 flat in float v_own;
+in vec3 v_place;
+in vec3 v_normal;
 #if defined(THINGS) || defined(BONES)
 uniform bool rim;
 #endif
@@ -402,9 +414,38 @@ uniform int lamps;
 uniform vec4 lamp_at[LAMPS]; // and 1 over the reach, squared
 uniform vec4 lamp_to[LAMPS]; // and the cosine where a cone ends
 uniform vec4 lamp_colour[LAMPS]; // and the cosine from which on it is as bright as it gets
+#if (defined(PATCHES) || defined(THINGS)) && !defined(CLEAR)
+flat in float v_rough;
+uniform bool grain;
+// Value noise and its slope in metres fixed to the land. Four corners at each height.
+vec4 grains(vec3 at) {
+    uvec3 p = uvec3(ivec3(at)) & 16383u;
+    uvec3 q = (p + 1u) & 16383u;
+    uvec4 h = uvec4(p.x, q.x, p.x, q.x) * 1597334677u
+            + uvec4(p.z, p.z, q.z, q.z) * 3812015801u + p.y * 2798796415u;
+    h = (h ^ (h >> 16)) * 2246822519u;
+    return vec4(h >> 16) / 65535.0 - 0.5;
+}
+vec3 texture_light(inout vec3 colour) {
+    // At a slant the farther side of a pixel covers more ground.
+    vec3 p = v_place * 16.0;
+    float wide = max(length(dFdx(p)), length(dFdy(p)));
+    float fade = (1.0 - smoothstep(0.25, 0.5, wide))
+               * (1.0 - smoothstep(14.0, 25.0, distance(viewer, v_place)));
+    if (!grain || v_rough < 0.5 || fade <= 0.0) return vec3(0.0);
+    vec3 f = fract(p), u = f * f * (3.0 - 2.0 * f);
+    vec4 lo = grains(floor(p)), hi = grains(floor(p) + vec3(0, 1, 0));
+    vec4 a = mix(lo, hi, u.y);
+    vec2 b = mix(a.xz, a.yw, u.x);
+    vec2 dy = mix(hi.xz - lo.xz, hi.yw - lo.yw, u.x);
+    vec3 slope = vec3(mix(a.y - a.x, a.w - a.z, u.z), mix(dy.x, dy.y, u.z), b.y - b.x);
+    slope *= 6.0 * f * (1.0 - f);
+    colour *= 1.0 + 0.072 * fade * mix(b.x, b.y, u.z);
+    vec3 n = v_normal / max(length(v_normal), 0.001);
+    return 0.075 * fade * (slope - n * dot(slope, n));
+}
+#endif
 in float v_light;
-in vec3 v_place;
-in vec3 v_normal;
 out vec4 fragment;
 // Is this between the eye and whom it sees, or over their head?
 bool is_cut() {
@@ -443,12 +484,12 @@ bool is_opened() {
     return length(at - way * along) < cut_to.w * 1.7 + 5.0;
 }
 // What comes here from the lamps.
-vec3 near_light() {
+vec3 near_light(vec3 bump) {
     vec3 sum = vec3(0.0);
     float wide = length(v_normal);
     // What glows has no direction.
     if (wide < 0.1) return sum;
-    vec3 normal = v_normal / wide;
+    vec3 normal = v_normal / wide + bump;
     for (int i = 0; i < lamps; i++) {
         vec3 way = lamp_at[i].xyz - v_place;
         float left = 1.0 - dot(way, way) * lamp_at[i].w;
@@ -601,7 +642,7 @@ void main() {
         light += light_colour[i] * v_sun[i] * here;
         spark += light_colour[i] * here * pow(max(dot(back, light_from[i]), 0.0), water ? 240.0 : 700.0);
     }
-    light += near_light();
+    light += near_light(vec3(0.0));
     back.y = abs(back.y);
     vec3 sky = airy > 0.5 ? gradient(back) : fog.rgb;
 #ifdef SEAS
@@ -636,15 +677,23 @@ void main() {
     float seen = 1.0 - smoothstep(0.15, 0.4, max(pixel.x, pixel.y));
     vec3 color = v_color.rgb;
     vec3 more = vec3(0.0);
+#if defined(PATCHES) || defined(THINGS)
+    vec3 bump = texture_light(color);
+#else
+    vec3 bump = vec3(0.0);
+#endif
 #ifdef SHADOWS
     for (int i = 0; i < shaded; i++) {
         vec3 falls = vec3(v_sun[i]);
+#if defined(PATCHES) || defined(THINGS)
+        falls = max(falls + dot(bump, light_from[i]) * min(1.0, 8.0 * v_sun[i]), vec3(0.0));
+#endif
 #if defined(PLANTS) || defined(PATCHES)
         if (i == 0) falls += vec3(0.61, 0.49, 0.10) * v_through;
 #endif
         if (falls.r > 0.0) more += light_colour[i] * falls * comes(i) * (i == 0 ? under_clouds() : 1.0);
     }
-    if (lamps > 0) more += near_light();
+    if (lamps > 0) more += near_light(bump);
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(normalize(v_place - viewer)) : fog.rgb;
     color *= v_shine + more;
 #if defined(THINGS) || defined(BONES)
@@ -658,7 +707,7 @@ void main() {
 #endif
     color = mix(color, behind, v_haze);
 #else
-    if (lamps > 0) more = near_light();
+    if (lamps > 0) more = near_light(bump);
     color += v_base * more;
 #endif
     float light = v_light + dot(more, vec3(0.299, 0.587, 0.114));
@@ -714,6 +763,7 @@ pub(crate) struct Program {
     lamps: [Option<glow::UniformLocation>; 4],
     /// Of the clouds before the first light: how it sees them, the picture, and how much they take.
     veil: [Option<glow::UniformLocation>; 3],
+    grain: Option<glow::UniformLocation>,
     rim: Option<glow::UniformLocation>,
     through: Option<glow::UniformLocation>,
     wind: Option<glow::UniformLocation>,
@@ -759,6 +809,7 @@ impl Program {
                 wind: uniform("wind"),
                 through: uniform("through"),
                 rim: uniform("rim"),
+                grain: uniform("grain"),
                 waves: uniform("waves"),
                 bones: ["bones", "dark"].map(uniform),
                 adds: uniform("adds"),
@@ -824,6 +875,7 @@ impl Program {
                 0
             };
             gl.uniform_1_i32(shaded, shades as i32);
+            gl.uniform_1_i32(self.grain.as_ref(), i32::from(lit.effects.grain));
             gl.uniform_1_i32(self.rim.as_ref(), i32::from(lit.effects.rim));
             // After sunset the first shadow may belong to the moon.
             if let Some(place) = &self.through {

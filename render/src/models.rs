@@ -310,6 +310,8 @@ pub struct Loose {
     pub dark: f32,
     /// Does someone wear or hold it, or is it their body?
     pub own: bool,
+    /// A piece of built ground.
+    pub block: bool,
     pub bend: Bend,
 }
 
@@ -318,7 +320,8 @@ impl Loose {
         let ([a, b, c], [x, y, z, w]) = (self.middle, self.turn);
         let [u, v, t] = self.size;
         // The shader takes them apart again.
-        let dark = self.dark + if self.own { 2.0 } else { 0.0 };
+        let dark =
+            self.dark + if self.own { 2.0 } else { 0.0 } + if self.block { 4.0 } else { 0.0 };
         Numbers {
             all: [a, b, c, x, y, z, w, u, v, t, dark],
             bend: self.bend,

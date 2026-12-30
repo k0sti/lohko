@@ -7,6 +7,7 @@ pub struct Effects {
     pub wind: bool,
     pub leaves: bool,
     pub rim: bool,
+    pub grain: bool,
 }
 
 impl Effects {
@@ -15,7 +16,14 @@ impl Effects {
             wind: true,
             leaves: true,
             rim: true,
+            grain: true,
         }
+    }
+
+    /// Leave out small details when the picture takes too long.
+    pub fn eased(mut self, ease: f64) -> Self {
+        self.grain &= ease >= 0.5;
+        self
     }
 
     /// Direction and strength, time and the number of pixels per metre at one metre.
@@ -32,6 +40,14 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_details() {
+        let on = Effects::all();
+        assert!(on.eased(0.5).grain);
+        assert!(!on.eased(0.49).grain);
+        assert_eq!(Effects::default().eased(1.), Effects::default());
+    }
 
     #[test]
     fn calm_and_storm() {

@@ -218,6 +218,7 @@ mod tests {
             size: [1.0; 3],
             dark: 0.0,
             own: false,
+            block: false,
             bend: Default::default(),
         };
         (0..20_000).map(one).collect()
