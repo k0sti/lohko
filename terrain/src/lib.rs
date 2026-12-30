@@ -6,6 +6,7 @@ pub mod city;
 pub mod drawn;
 pub mod grow;
 pub mod inlay;
+pub mod island;
 pub mod landscape;
 pub mod materials;
 pub mod nature;
