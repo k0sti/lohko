@@ -13,7 +13,7 @@ use koto::{
     runtime::{self, Result as Koto, allow, left},
 };
 use lohko_models::{
-    Axis, Hold, Kept, Maker, Mat, Material, Materials, Model, Motion,
+    Axis, Hold, Kept, Maker, Mat, Material, Materials, Model, Motion, Work,
     detail::{Finest, Rule, block, pillar},
     figure::{self, Wish},
 };
@@ -198,6 +198,8 @@ pub(crate) struct Models {
     /// What each file exports, by the name of the model.
     files: BTreeMap<String, KMap>,
     made: RefCell<BTreeMap<Look, Rc<Made>>>,
+    /// Those that have drawn, and whose shapes are being made in parts.
+    begun: RefCell<BTreeMap<Look, Work<Result<Model, String>>>>,
     /// Of those that were written into the world last.
     voxels: RefCell<Vec<(Look, Rc<Voxels>)>>,
     /// Sides of blocks.
@@ -227,6 +229,7 @@ impl Models {
             materials: Rc::new(Materials::new(package.all_materials()).also(&package.named)),
             files: BTreeMap::new(),
             made: RefCell::default(),
+            begun: RefCell::default(),
             voxels: RefCell::default(),
             cubes: RefCell::default(),
             log,
@@ -296,6 +299,31 @@ impl Models {
         self.waiting && !self.made.borrow().contains_key(look)
     }
 
+    /// Goes on making one that waits, by one part at least and then while there is `time`. Is there nothing
+    /// more to wait for? If it can't be made, there isn't either.
+    pub fn go_on(&self, look: &Look, time: impl Fn() -> bool) -> bool {
+        if !self.waits(look) {
+            return true;
+        }
+        let known = self.begun.borrow_mut().remove(look);
+        let mut work = match known {
+            Some(work) => work,
+            None => {
+                let begin = |maker: Maker, _: &KMap| Ok(Work::new(maker.build_in_parts()));
+                match self.with(look, begin) {
+                    Ok(work) => work,
+                    Err(_) => return true,
+                }
+            }
+        };
+        let Some(model) = work.go_on(time) else {
+            self.begun.borrow_mut().insert(look.clone(), work);
+            return false;
+        };
+        _ = self.keep(look, model);
+        true
+    }
+
     /// A full block of a material with a piece for each side, as fine as is asked.
     pub fn cube(&self, detail: &Detail, finest: Finest) -> Option<Rc<Made>> {
         let finest = if detail.clear { Finest::Block } else { finest };
@@ -350,12 +378,26 @@ impl Models {
         if let Some(made) = self.made.borrow().get(look) {
             return Ok(made.clone());
         }
+        // What others wait for is wanted now.
+        let begun = self.begun.borrow_mut().remove(look);
+        let model = match begun.and_then(|mut work| work.go_on(|| true)) {
+            Some(model) => model,
+            None => self.with(look, |maker, _| Ok(maker.build()))?,
+        };
+        self.keep(look, model)
+    }
+
+    /// Keeps a model with what its file says of it.
+    fn keep(&self, look: &Look, model: Result<Model, String>) -> Result<Rc<Made>, Fault> {
+        let fault = |text| self.fault(look, Error::Text(text));
         let number = self.made.borrow().len();
         if number >= MOST {
-            let text = format!("there are {MOST} different models already");
-            return Err(self.fault(look, Error::Text(text)));
+            return Err(fault(format!("there are {MOST} different models already")));
         }
-        let (model, clips) = self.with(look, Self::make)?;
+        let model = model.map_err(fault)?;
+        let exports = self.files.get(&look.name);
+        let clips = exports.map_or(Ok(BTreeMap::new()), |e| Self::clips(&model, e));
+        let clips = clips.map_err(fault)?;
         let made = Rc::new(Made {
             number,
             model,
@@ -464,22 +506,20 @@ impl Models {
         });
     }
 
-    fn make(maker: Maker, exports: &KMap) -> Result<(Model, BTreeMap<String, Clip>), Error> {
-        let model = maker.build().map_err(Error::Text)?;
+    fn clips(model: &Model, exports: &KMap) -> Result<BTreeMap<String, Clip>, String> {
         let mut clips = BTreeMap::new();
         if let Some(value) = exports.get("clips") {
-            let value = host::from_koto(&value).map_err(Error::Text)?;
-            let Value::Map(all) = value else {
-                return Err(Error::Text("`clips` is a map of clips".into()));
+            let Value::Map(all) = host::from_koto(&value)? else {
+                return Err("`clips` is a map of clips".into());
             };
             let parts: Vec<&str> = model.parts.iter().map(|p| p.name.as_str()).collect();
             for (name, value) in all {
-                let clip = Clip::read(&value, &parts)
-                    .map_err(|text| Error::Text(format!("clip `{name}`: {text}")))?;
+                let clip = Clip::read(&value, &parts);
+                let clip = clip.map_err(|text| format!("clip `{name}`: {text}"))?;
                 clips.insert(name, clip);
             }
         }
-        Ok((model, clips))
+        Ok(clips)
     }
 }
 

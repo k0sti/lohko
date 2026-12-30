@@ -64,8 +64,8 @@ impl Message {
     }
 }
 
-/// All that an app is while it runs. What is saved is all that later steps depend on.
-#[derive(Default, Serialize, Deserialize)]
+/// All that an app is while it runs. What is saved is all that later steps depend on: see kept.rs.
+#[derive(Default, Deserialize)]
 pub(crate) struct World {
     pub tree: Tree,
     pub queue: VecDeque<Message>,
@@ -125,7 +125,7 @@ pub(crate) struct World {
     pub pushes: Vec<Pushed>,
     /// How much the messages held that waited when this step began.
     #[serde(skip)]
-    carried: usize,
+    pub carried: usize,
     #[serde(skip)]
     pub log: Vec<String>,
     /// For tests: why messages of the engine were refused.

@@ -92,7 +92,7 @@ const STYLE = `
 #tabs { position: fixed; inset: 0; z-index: 42; pointer-events: none; color: #e2dfd4; font: 14px/1.35 system-ui, sans-serif; text-align: left; }
 #tabs[hidden], #tabs [hidden] { display: none !important; }
 #tabs, #tabs * { box-sizing: border-box; }
-#tabs .side { position: absolute; top: 64px; bottom: 12px; display: flex; gap: 10px; }
+#tabs .side { position: absolute; top: calc(var(--under, 52px) + 12px); bottom: 12px; display: flex; gap: 10px; }
 #tabs .left { left: 12px; } #tabs .right { right: 12px; flex-direction: row-reverse; }
 #tabs .column { position: relative; flex: none; display: flex; flex-direction: column; gap: 8px; max-width: calc(100vw - 24px); }
 #tabs .group { display: flex; flex-direction: column; min-height: 0; border-radius: 14px; overflow: hidden; box-shadow: 0 0 0 1px #3c4b45; }
@@ -116,9 +116,9 @@ body:has(> #tabs:not([hidden], .playing)) > #chat { display: none; }
     `leaves`, are away in the game. A panel with `mouse` is only ever beside the game, which has the
     mouse "held", or "free" for what is done in the world with it.
     `free` lets the mouse go and gives true if the game had it, and `back` gives it back. `moved` is
-    called when the panels of the app have other places. `turned(node, open)` tells the app that the
+    called when the panels of the app have other places, and `drawn` when others may be open or there. `turned(node, open)` tells the app that the
     tab of one of its panels was opened or closed. */
-export function tabs({ free, back, moved, turned, plays }) {
+export function tabs({ free, back, moved, turned, plays, drawn: tells }) {
   const make = (tag, more = {}) => Object.assign(document.createElement(tag), more);
   let layout = fresh(), shown = false, playing = false, had = false, alone = null, box, mark, narrow = innerWidth < NARROW, single, queued = 0;
   try { layout = checked(JSON.parse(localStorage.getItem(KEPT))); } catch {}
@@ -186,6 +186,7 @@ export function tabs({ free, back, moved, turned, plays }) {
     }
     moved();
     if (points) play();
+    tells?.();
   }
 
   /** From a server the answer takes a while. What the app says until then is from before it knew, so
@@ -236,7 +237,7 @@ export function tabs({ free, back, moved, turned, plays }) {
   }
 
   const keys_of = ({ title, f, key }) => {
-    const keys = [f && `F${f}`, key].filter(Boolean).join(", ");
+    const keys = [key, f && `F${f}`].filter(Boolean).join(", ");
     return keys ? `${title} (${keys})` : title;
   };
 
@@ -256,7 +257,7 @@ export function tabs({ free, back, moved, turned, plays }) {
       tab.dataset.id = id;
       tab.ariaLabel = panel.title;
       if (panel.f) tab.ariaKeyShortcuts = `F${panel.f}`;
-      if (panel.f && !narrow) tab.dataset.f = `F${panel.f}`;
+      if ((panel.key || panel.f) && !narrow) tab.dataset.f = panel.key ?? `F${panel.f}`;
       tab.ariaSelected = group.now === id;
       tab.tabIndex = group.now === id || (!open && id === group.tabs.find((t) => all.has(t))) ? 0 : -1;
       drags(tab, id, group);
@@ -485,6 +486,16 @@ export function tabs({ free, back, moved, turned, plays }) {
     plays?.(false);
   }
 
+  /** All tabs are there, whatever was open, or nothing is if they were. */
+  function everything() {
+    if (!shown) return show(true);
+    if (playing) return use(true);
+    if (!alone) return show(false);
+    alone = null;
+    rested();
+    draw();
+  }
+
   /** Opens or closes one tab. If nothing was open, only its group is there, until it closes. */
   function turn(id, yes, focus = false) {
     if (!all.has(id)) return;
@@ -514,7 +525,16 @@ export function tabs({ free, back, moved, turned, plays }) {
     of_key(key) { return [...all.values()].find((p) => p.node !== undefined && p.action === key)?.id; },
     /** Whose tab opens and closes with this function key. */
     of_number(f) { return [...all.values()].find((p) => p.f === f)?.id; },
-    is_on, show, turn, play, use,
+    is_on, show, turn, play, use, everything,
+    /** Are all tabs there to choose from, with a free mouse? */
+    get whole() { return shown && !playing && !alone; },
+    /** All panels, as { id, title, key, on }, those of the left side first. `key` is the one that is easiest to find. */
+    get all() {
+      return groups_of(layout).flatMap((g) => g.tabs).filter((id) => all.has(id)).map((id) => {
+        const { title, key, f } = all.get(id);
+        return { id, title, key: key ?? (f ? `F${f}` : ""), on: is_on(id) };
+      });
+    },
     /** An element of the page as a panel. `changed(open)` hears when it can be seen or no longer.
         `side` is where it is until someone drags it, and `next` the panel that it is before. */
     add(panel) {
@@ -576,6 +596,8 @@ export function tabs({ free, back, moved, turned, plays }) {
         return [p.node, rect?.width && rect.height ? [rect.left, rect.top, rect.width, rect.height] : null];
       });
     },
+    /** Something else of the page has pushed them to another place. */
+    pushed() { if (shown) moved(); },
     get has_app() { return [...all.values()].some((p) => p.node !== undefined); },
     /** Is a panel of the app open that has the mouse? */
     get app_on() { return [...all.values()].some((p) => p.node !== undefined && p.on && !p.mouse); },

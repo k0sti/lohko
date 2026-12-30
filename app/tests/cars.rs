@@ -99,3 +99,52 @@ fn what_is_put_into_the_air_as_a_car_is_made_falls_at_once() {
     let high = app.place(found).at[1];
     assert!((4.0..4.8).contains(&high), "it is at {high}");
 }
+
+/// Land is made solid where something moves, and what is far away is dropped when there is much of
+/// it. What sleeps on the land that stays has nothing to do with that.
+#[test]
+fn land_that_is_dropped_wakes_nothing() {
+    let mut files = files();
+    swap(
+        &mut files,
+        "app.toml",
+        "[\"cars\"]",
+        "[\"cars\", \"terrain\"]",
+    );
+    let nodes = files.texts.get_mut("nodes/app.toml").unwrap();
+    *nodes += "\n[cells]\nsize = 0.5\n[terrain]\nseed = 6\ntrees = 0\n";
+    let script = files.texts.get_mut("scripts/app.koto").unwrap();
+    *script += "
+height = |x, z|
+  met = space.ray (x, 900, z), (0, -1, 0), 2000
+  met.place[1]
+crate = {'body.kind': 'moving', 'shape.form': 'box', 'shape.size': (1, 1, 1)}
+over = |x, z, far| (x - 500, height(x - 500, z) + far, z)
+export on_lay = |me, msg|
+  me.make 'car', {name: 'car', 'node.place': over(0, 0, 2)}
+  for i in 0..5
+    lies = me.make 'crate', crate
+    lies.set 'node.place', over(i * 3, 20, 0.6)
+  me.make 'crate', crate + {name: 'goer', 'node.place': over(0, 60, 1)}
+export on_goes = |me, msg|
+  me.find('goer').set 'node.place', over(msg.x, 60, 0.6)
+";
+    files.texts.insert("nodes/crate.toml".into(), String::new());
+    let package = Package::load(files, Vec::new()).unwrap_or_else(|f| panic!("{f:?}"));
+    let mut app = App::start(package, 1).unwrap();
+    let root = app.tree().root().unwrap();
+    app.post(root, "lay", []);
+    for _ in 0..1200 {
+        app.step();
+    }
+    assert_eq!(app.take_log(), Vec::<String>::new());
+    assert_eq!(app.moving(), 0, "all sleeps at first");
+    for i in 0..900i64 {
+        app.post(root, "goes", [("x".to_owned(), (i * 12).into())]);
+        app.step();
+        // The step after, in which nothing new has to be made.
+        app.step();
+        assert!(app.moving() <= 1, "{} move at {i}", app.moving());
+    }
+    assert_eq!(app.take_log(), Vec::<String>::new());
+}

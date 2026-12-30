@@ -107,9 +107,17 @@ fn out_of_voxels() -> DMat4 {
 }
 
 impl App {
-    /// Is there anything in 3D? With blocks that were seen last time, not all has to be made.
+    /// Is there anything in 3D? Not all has to be made for it.
     pub fn has_things(&self) -> bool {
-        self.walls.any() || !self.things(0.0, 0.0).is_empty()
+        // Without any time, what isn't made yet is only told of.
+        let near = Near {
+            eyes: Vec::new(),
+            until: 0.0,
+        };
+        self.walls.any() || {
+            let (all, late) = self.things_for(0.0, 0.0, Some(&near), None);
+            late || !all.is_empty()
+        }
     }
 
     /// All that is seen, `between` this step and the next: 0 to 1, or as `Guest::between` says. The small movements of models
@@ -151,9 +159,10 @@ impl App {
             let at = up * matrix(&self.drawn(&world, id, between));
             // One new model at least in each picture, and then no more than there is time for.
             let time = |near: &Near| lohko_terrain::now_ms() < near.until;
-            let may = || !made_one || eyes.is_none_or(time);
-            let Some((model, part, new)) = seen(&world, id, model, may) else {
-                late = true;
+            let more = || eyes.is_none_or(time);
+            let Some((model, part, new)) = seen(&world, id, model, !made_one, more) else {
+                // Either there was no time left, or it took what there was.
+                (late, made_one) = (true, true);
                 continue;
             };
             made_one |= new;
@@ -212,12 +221,13 @@ fn bones(skin: &Skin, rest: DMat4, of: impl Fn(usize) -> Option<DMat4>) -> Vec<D
 type Model = Option<(Rc<Made>, f32, Id)>;
 
 /// The model that a node shows, which part of it, and whether it was made now. None if it must wait, as
-/// it isn't made yet and no more `may` be.
+/// it isn't all made yet and there is no more `time`. A part of the `first` one is made without any.
 fn seen(
     world: &World,
     id: Id,
     above: Model,
-    may: impl Fn() -> bool,
+    first: bool,
+    time: impl Fn() -> bool,
 ) -> Option<(Model, Option<usize>, bool)> {
     if let Some(name) = world.tree.get(id, "model.part").and_then(Value::text) {
         let part = above.as_ref().and_then(|(made, ..)| made.part(name));
@@ -225,7 +235,9 @@ fn seen(
     }
     let look = models::Look::of(&world.tree, id);
     let new = look.as_ref().is_some_and(|l| world.models.waits(l));
-    if new && !may() {
+    if let Some(look) = look.as_ref().filter(|_| new)
+        && !((first || time()) && world.models.go_on(look, time))
+    {
         return None;
     }
     let power = world.tree.get(id, "model.power").and_then(Value::number);

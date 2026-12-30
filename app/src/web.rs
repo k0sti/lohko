@@ -183,6 +183,22 @@ impl WebApp {
         guest.map_or(Ok(()), |g| g.hear(bytes).map_err(|why| JsError::new(&why)))
     }
 
+    /// The same for one of many that have come. After the last one `settle` is due, before anything
+    /// else is asked of the app. See `Guest::take_in`.
+    pub fn take_in(&mut self, bytes: &[u8]) -> Result<(), JsError> {
+        let guest = self.0.as_guest();
+        guest.map_or(Ok(()), |g| {
+            g.take_in(bytes).map_err(|why| JsError::new(&why))
+        })
+    }
+
+    /// Runs ahead again after what was taken in.
+    pub fn settle(&mut self) {
+        if let Some(guest) = self.0.as_guest() {
+            guest.settle();
+        }
+    }
+
     /// Messages for the host, in their order.
     pub fn say(&mut self) -> Vec<Uint8Array> {
         let all = self.0.as_guest().map_or(Vec::new(), Guest::take_out);

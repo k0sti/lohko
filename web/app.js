@@ -598,12 +598,19 @@ function call() {
   const heard = () => { clearTimeout(watch); watch = setTimeout(() => socket.close(), SILENCE); };
   socket.onopen = () => { if (line === own) { heard(); app.connected(); talk(); } };
   // Making the world of what has come keeps the page busy for a while, so that it says so first.
-  let later;
+  let later, waiting = [];
+  const gathered = new MessageChannel();
+  gathered.port1.onmessage = takes_all;
   socket.onmessage = ({ data }) => {
     if (line !== own || app !== session) return socket.close();
     heard();
     if (later) return void later.push(data);
-    if (app.ready() || new Uint8Array(data, 0, 1)[0] !== LAST) return void takes_in(data);
+    if (app.ready()) {
+      // What has come meanwhile is in the line before this message, so that all of it is taken in at once.
+      if (waiting.push(data) === 1) gathered.port2.postMessage(0);
+      return;
+    }
+    if (new Uint8Array(data, 0, 1)[0] !== LAST) return void takes_in(data);
     later = [data];
     coming(true);
     // A page that nobody sees draws nothing.
@@ -620,19 +627,34 @@ function call() {
     $("line").textContent = making ? "Making the world…" : `The world is coming: ${(got / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB`;
     dispatchEvent(new CustomEvent("lohko-coming", { detail: { got, total, making } }));
   }
+  function fails(error) {
+    if (error instanceof WebAssembly.RuntimeError) return leave(), crashed(error);
+    leave();
+    stop();
+    $("running").hidden = true;
+    if (!globalThis.lohkoRoom?.refused(error.message)) faults(error.message);
+  }
+  /** Of a world that is there already. The steps of who is here are run again once, after the last one. */
+  function takes_all() {
+    const all = waiting;
+    waiting = [];
+    if (!all.length || line !== own || app !== session) return;
+    try {
+      // When the app itself comes anew, more is to be done for each.
+      while (all.length && app.ready()) { gauge.packet(performance.now()); app.take_in(new Uint8Array(all.shift())); }
+      app.settle();
+    } catch (error) { return fails(error); }
+    for (const data of all) if (line === own && app === session) takes_in(data);
+    if (line !== own || app !== session) return;
+    talk();
+    wake();
+  }
   async function takes_in(data) {
     gauge.packet(performance.now());
     const was = app.ready();
     try {
       app.hear(new Uint8Array(data));
-    } catch (error) {
-      if (error instanceof WebAssembly.RuntimeError) return leave(), crashed(error);
-      leave();
-      stop();
-      $("running").hidden = true;
-      if (!globalThis.lohkoRoom?.refused(error.message)) faults(error.message);
-      return;
-    }
+    } catch (error) { return fails(error); }
     if (!app.ready()) coming();
     if (!was && app.ready()) {
       const files = app.files_to_keep();
@@ -649,6 +671,8 @@ function call() {
     wake();
   }
   socket.onclose = () => {
+    takes_all();
+    gathered.port1.close();
     if (line !== own) return;
     clearTimeout(watch);
     // Nobody waits for what is said now, and the host may have another room when it is back.
@@ -667,15 +691,18 @@ function beside({ address }) {
 }
 // Since when they play beside panels, and whether the app had the mouse before those were used.
 let since = 0, mouse_was = false;
+let redrawn = false;
+/** Lets the mouse go, and gives true if the app had it. */
+function lets_go() {
+  const had = locked();
+  dispatchEvent(new Event("blur"));
+  if (had) { freed = true; document.exitPointerLock(); }
+  return had;
+}
 /** All panels are in tabs, also those that the app draws. Tab shows them and frees the mouse, and
     gives the mouse back, with what is open still there. */
 const panels = tabs({
-  free() {
-    const had = locked();
-    dispatchEvent(new Event("blur"));
-    if (had) { freed = true; document.exitPointerLock(); }
-    return had;
-  },
+  free: lets_go,
   back(had) {
     $("picture").focus();
     // What the app says of the mouse can still be from before it knew.
@@ -688,6 +715,11 @@ const panels = tabs({
     flat();
   },
   moved: dock,
+  drawn() {
+    if (redrawn) return;
+    redrawn = true;
+    queueMicrotask(() => { redrawn = false; words.draw(); });
+  },
   turned(node, open) { app?.turn(node, open); flat(); },
 });
 let docked = "[]";
@@ -728,9 +760,9 @@ function pages(now) {
 }
 addEventListener("keydown", (e) => {
   if (!app || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
-  // In an app without panels it goes from one thing to the next, as everywhere, and an app can have
-  // a use of its own for it.
-  if (e.code === "Tab" && (panels.shown || ((panels.has_app || locked()) && !app.is_button("Tab") && !actions.some((a) => a.keys.includes("Tab"))))) {
+  // In an app without panels it goes from one thing to the next, as everywhere, unless the page around
+  // has some, and an app can have a use of its own for it.
+  if (e.code === "Tab" && (panels.shown || ((panels.has_app || locked() || about_me) && !app.is_button("Tab") && !actions.some((a) => a.keys.includes("Tab"))))) {
     if (e.shiftKey && panels.shown && e.target !== $("picture") && e.target !== writing) return;
     e.preventDefault();
     e.stopPropagation();
@@ -768,7 +800,25 @@ const words = chat({
   face: () => globalThis.lohkoFace?.() ?? "",
   goes: () => globalThis.lohkoGoes,
   me: () => about_me && { name: about_me.name(), open: () => panels.turn("you", !panels.is_on("you"), true) },
+  // The page around knows how one gets to talk there. A server with rooms has accounts.
+  way() {
+    const own = globalThis.lohkoWay?.(!line);
+    if (own) return own;
+    if (!line) return { text: "You play alone, so nobody would hear you. Join a world to write and talk with others." };
+    if (!beside(line)) return { text: "This world has no chat." };
+    return { text: "Sign in to write and talk with the others.", ...(server && { name: "Sign in", act: () => account("login") }) };
+  },
+  // A key is for what has the focus in the app, for its own actions, or a button of a gamepad.
+  taken: (code) => !app?.ready() || app.busy() || panels.app_on || app.is_button(code) || actions.some((a) => a.keys.includes(code)),
+  free: lets_go,
+  back(had) {
+    $("picture").focus();
+    if (had && app?.grabs() && !panels.shown) lock();
+  },
+  switches: () => [{ name: "Sound", on: $("loud").ariaPressed === "true", act: () => $("loud").click() },
+    ...(document.fullscreenEnabled ? [{ name: "Full screen", on: !!document.fullscreenElement, act: () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}) }] : [])],
 });
+document.addEventListener("fullscreenchange", () => words.draw());
 /** Sends what people here have done. */
 function talk() {
   if (line?.socket?.readyState === WebSocket.OPEN) for (const bytes of app.say()) line.socket.send(bytes);
@@ -907,6 +957,39 @@ const NAMES = ["south", "east", "west", "north", "left-bumper", "right-bumper", 
   "left-stick", "right-stick", "up", "down", "left", "right", "home"];
 const AXES = ["left-stick-x", "left-stick-y", "right-stick-x", "right-stick-y"];
 let asking = 0;
+// With a gamepad, a press on the left stick opens the bar of everything. While it is there the cross
+// goes from one button to the next, south presses it, and east or the stick closes it all.
+let padded = false;
+const taken_by = new Set();
+function pads_in(yes) {
+  padded = yes;
+  document.body.classList.toggle("padded", yes);
+}
+const pressable = () => ["#live button", "#tabs [role=tab], #tabs .body.own :is(button, input, select)"].flatMap((all) => [...document.querySelectorAll(all)]).filter((b) => b.offsetParent !== null && !b.disabled);
+function chooses(name) {
+  if (padded && (!panels.shown || panels.playing) && $why()?.hidden !== false) pads_in(false);
+  if (name === "left-stick" && document.getElementById("live")?.hidden === false && !actions.some((a) => a.pad === name)) {
+    if (padded && panels.whole) { pads_in(false); panels.show(false); }
+    else { if (!panels.whole) panels.everything(); pads_in(true); pressable()[0]?.focus(); }
+    return true;
+  }
+  if (!padded) return false;
+  const way = { left: -1, up: -1, right: 1, down: 1 }[name], all = pressable(), at = all.indexOf(document.activeElement);
+  if (way) all[(Math.max(at, way < 0 ? 0 : -1) + way + all.length) % all.length]?.focus();
+  else if (name === "south") {
+    const on = document.activeElement;
+    // A tab hears keys and pointers, and a click without one, as from a screen reader.
+    if (all.includes(on)) on.click();
+    // A panel that the app draws is used with the gamepad as the app has it.
+    if (panels.app_on) pads_in(false);
+  } else if (name === "east") {
+    const why = $why();
+    if (why && !why.hidden) why.querySelector("button:last-child").click();
+    else { pads_in(false); panels.show(false); }
+  }
+  return true;
+}
+const $why = () => document.querySelector("#live .why");
 function ask() {
   asking = 0;
   const there = [...navigator.getGamepads()].filter((p) => p?.connected && p.mapping === "standard");
@@ -924,7 +1007,14 @@ function ask() {
     const { device, was } = pads.get(pad.index);
     const now = [...pad.buttons.slice(0, NAMES.length).map((b, i) => [NAMES[i], b.value]),
       ...pad.axes.slice(0, 4).map((a, i) => [AXES[i], i % 2 ? -a : a])];
-    for (const [name, far] of now) if ((was[name] ?? 0) !== far) feel(device, name, was[name] = far);
+    for (const [name, far] of now) if ((was[name] ?? 0) !== far) {
+      const goes = far > 0.5 && !((was[name] ?? 0) > 0.5);
+      was[name] = far;
+      // What was pressed for the app is let go there, too.
+      if (goes && chooses(name)) taken_by.add(name);
+      if (taken_by.has(name)) { if (far < 0.3) taken_by.delete(name); }
+      else if (!padded || far < 0.3) feel(device, name, far);
+    }
   }
   if (there.length) asking = requestAnimationFrame(ask);
 }

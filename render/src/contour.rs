@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use glam::DVec3;
-use lohko::{Link, Octree, settle};
+use lohko::{Link, Octree, finish, pause, settle};
 
 use crate::mesh::{self, Mesh, Vertex, View, lod_color};
 
@@ -76,12 +76,18 @@ struct Cut {
 
 const OUTSIDE: usize = usize::MAX;
 
+/// Places up to so many finest cells wide are done in one go.
+const AT_ONCE: i32 = 16;
+
+/// What is drawn at a place: a link with its coordinate and LOD, and where it goes.
+type Added = (Link, [u32; 3], u8, usize);
+
 fn is_leaf(entry: u32) -> bool {
     entry >> 31 == 1
 }
 
 impl Cut {
-    fn new(tree: &Octree, root: Link, view: &View) -> Self {
+    async fn new(tree: &Octree, root: Link, view: &View<'_>) -> Self {
         fn deepest(tree: &Octree, link: Link, coord: [u32; 3], lod: u8, view: &View) -> u8 {
             match tree.children(link) {
                 Some(children) if view.splits(coord, lod) => (0..8)
@@ -97,34 +103,46 @@ impl Cut {
             leaves: Vec::new(),
             size: 1 << lod,
         };
-        cut.add(tree, root, [0; 3], 0, view, 0);
+        let mut next: Vec<Added> = vec![(root, [0; 3], 0, 0)];
+        while let Some(one) = next.pop() {
+            if cut.size >> one.2 <= AT_ONCE {
+                cut.add(tree, one, view);
+                pause().await;
+            } else if let Some(children) = cut.split(tree, one, view) {
+                next.extend(children.into_iter().rev());
+            }
+        }
         cut
     }
 
-    fn add(
+    fn add(&mut self, tree: &Octree, one: Added, view: &View) {
+        for child in self.split(tree, one, view).into_iter().flatten() {
+            self.add(tree, child, view);
+        }
+    }
+
+    /// Makes room for the eight in a place, or for its leaf.
+    fn split(
         &mut self,
         tree: &Octree,
-        link: Link,
-        coord: [u32; 3],
-        lod: u8,
+        (link, coord, lod, place): Added,
         view: &View,
-        place: usize,
-    ) {
+    ) -> Option<[Added; 8]> {
         if let Some(children) = tree.children(link)
             && view.splits(coord, lod)
         {
             let first = self.places.len();
             self.places[place] = first as u32;
             self.places.resize(first + 8, 0);
-            for (i, link) in children.into_iter().enumerate() {
-                self.add(tree, link, child(coord, i), lod + 1, view, first + i);
-            }
-            return;
+            return Some(std::array::from_fn(|i| {
+                (children[i], child(coord, i), lod + 1, first + i)
+            }));
         }
         let size = self.size >> lod;
         let min = coord.map(|c| c as i32 * size);
         self.places[place] = !(self.leaves.len() as u32);
         self.leaves.push(Leaf::new(tree, link, min, size, lod));
+        None
     }
 
     /// The leaf that holds a finest cell.
@@ -278,11 +296,25 @@ struct Contour<'a> {
     polygon: Vec<DVec3>,
 }
 
+/// Sides of cells: all within a place, all between two next to each other along an axis, or all of a place
+/// at one side of the world.
+#[derive(Clone, Copy)]
+enum Sides {
+    Inside(usize),
+    Between([usize; 2], usize),
+    Border(usize, usize),
+}
+
 /// The surface of a tree as triangles.
 pub fn build(tree: &Octree, root: Link, view: &View) -> Mesh {
+    finish(build_in_parts(tree, root, view))
+}
+
+/// The same, with a pause now and then.
+pub async fn build_in_parts(tree: &Octree, root: Link, view: &View<'_>) -> Mesh {
     let mut contour = Contour {
         tree,
-        cut: Cut::new(tree, root, view),
+        cut: Cut::new(tree, root, view).await,
         view,
         corners: HashMap::default(),
         mesh: Mesh::default(),
@@ -301,65 +333,103 @@ pub fn build(tree: &Octree, root: Link, view: &View) -> Mesh {
             }
         }
     }
-    contour.inside(0);
-    for side in 0..6 {
-        contour.border(0, side);
+    let borders = (0..6).rev().map(|side| Sides::Border(0, side));
+    let all = borders.chain([Sides::Inside(0)]);
+    let mut next: Vec<_> = all.map(|sides| (sides, contour.cut.size)).collect();
+    while let Some((sides, wide)) = next.pop() {
+        if wide <= AT_ONCE {
+            contour.draw(sides);
+            pause().await;
+            continue;
+        }
+        let from = next.len();
+        contour.split(sides, &mut |s| next.push((s, wide / 2)));
+        if next.len() == from {
+            // Large cells, which aren't many.
+            contour.draw(sides);
+        }
+        next[from..].reverse();
     }
     contour.mesh
 }
 
 impl Contour<'_> {
-    /// All sides between cells within a place. Walking down on both sides of
-    /// them at once finds every pair of neighbours without searching.
-    fn inside(&mut self, place: usize) {
-        let entry = self.cut.places[place];
-        if is_leaf(entry) {
-            return;
-        }
-        let first = entry as usize;
-        for i in 0..8 {
-            self.inside(first + i);
-        }
-        for axis in 0..3 {
-            for low in (0..8).filter(|i| i >> axis & 1 == 0) {
-                self.between(first + low, first + (low | 1 << axis), axis);
+    /// The same sides by smaller places, in order. Nothing if there are none. Walking down on both sides
+    /// of them at once finds every pair of neighbours without searching.
+    fn split(&self, sides: Sides, to: &mut dyn FnMut(Sides)) {
+        let places = &self.cut.places;
+        match sides {
+            Sides::Inside(place) => {
+                if is_leaf(places[place]) {
+                    return;
+                }
+                let first = places[place] as usize;
+                (0..8).for_each(|i| to(Sides::Inside(first + i)));
+                for axis in 0..3 {
+                    for low in (0..8).filter(|i| i >> axis & 1 == 0) {
+                        to(Sides::Between(
+                            [first + low, first + (low | 1 << axis)],
+                            axis,
+                        ));
+                    }
+                }
+            }
+            Sides::Between([low, high], axis) => {
+                let [a, b] = [places[low], places[high]];
+                if is_leaf(a) && is_leaf(b) {
+                    return;
+                }
+                for i in (0..8).filter(|i| i >> axis & 1 == 0) {
+                    let low = if is_leaf(a) {
+                        low
+                    } else {
+                        a as usize + (i | 1 << axis)
+                    };
+                    let high = if is_leaf(b) { high } else { b as usize + i };
+                    to(Sides::Between([low, high], axis));
+                }
+            }
+            Sides::Border(place, side) => {
+                if is_leaf(places[place]) {
+                    return;
+                }
+                let first = places[place] as usize;
+                for i in (0..8).filter(|i| i >> (side / 2) & 1 == side & 1) {
+                    to(Sides::Border(first + i, side));
+                }
             }
         }
     }
 
-    /// The side between two places next to each other along `axis`.
-    fn between(&mut self, low: usize, high: usize, axis: usize) {
-        let [a, b] = [low, high].map(|p| self.cut.places[p]);
-        if !is_leaf(a) || !is_leaf(b) {
-            for i in (0..8).filter(|i| i >> axis & 1 == 0) {
-                let low = if is_leaf(a) {
-                    low
-                } else {
-                    a as usize + (i | 1 << axis)
-                };
-                let high = if is_leaf(b) { high } else { b as usize + i };
-                self.between(low, high, axis);
-            }
+    fn draw(&mut self, sides: Sides) {
+        // At most the eight in a place and the twelve sides between them.
+        let mut all = [sides; 20];
+        let mut count = 0;
+        self.split(sides, &mut |s| {
+            all[count] = s;
+            count += 1;
+        });
+        if count > 0 {
+            all[..count].iter().for_each(|s| self.draw(*s));
             return;
         }
-        let [a, b] = [!a as usize, !b as usize];
-        match (self.cut.solid(a), self.cut.solid(b)) {
-            (true, false) => self.side(a, b, axis, true),
-            (false, true) => self.side(b, a, axis, false),
-            _ => {}
-        }
-    }
-
-    /// The part of the world's edge that a place reaches.
-    fn border(&mut self, place: usize, side: usize) {
-        let entry = self.cut.places[place];
-        let (axis, positive) = (side / 2, side & 1 == 1);
-        if !is_leaf(entry) {
-            for i in (0..8).filter(|i| i >> axis & 1 == side & 1) {
-                self.border(entry as usize + i, side);
+        let leaf = |place: usize| !self.cut.places[place] as usize;
+        match sides {
+            Sides::Inside(_) => {}
+            Sides::Between([low, high], axis) => {
+                let [a, b] = [leaf(low), leaf(high)];
+                match (self.cut.solid(a), self.cut.solid(b)) {
+                    (true, false) => self.side(a, b, axis, true),
+                    (false, true) => self.side(b, a, axis, false),
+                    _ => {}
+                }
             }
-        } else if self.cut.solid(!entry as usize) {
-            self.side(!entry as usize, OUTSIDE, axis, positive);
+            Sides::Border(place, side) => {
+                let leaf = leaf(place);
+                if self.cut.solid(leaf) {
+                    self.side(leaf, OUTSIDE, side / 2, side & 1 == 1);
+                }
+            }
         }
     }
 

@@ -34,6 +34,10 @@ const STEP: i32 = VOXELS as i32 / METRE;
 const KEPT: usize = 4096;
 /// A ray goes through so many chunks of land at most.
 const REACH: usize = 1024;
+/// Land is made ahead so far beside the way of someone, and for those who are no higher over it, in
+/// metres.
+const BESIDE: f64 = 3.0;
+const FLIES: f64 = 30.0;
 /// How far the surface of a chunk reaches out of it, as a share of its width.
 const BULGE: f64 = 1.0 / CHUNK_CELLS as f64;
 /// Changes that a picture has not seen yet. If there are more, they count as one.
@@ -360,6 +364,35 @@ impl Lay {
         let shape = (!points.is_empty()).then(|| solids::surface(&points));
         self.shapes.insert(chunk, shape.clone());
         shape
+    }
+
+    /// Makes the first chunk that isn't made yet of the ground along a way, in metres from the node.
+    /// False if all are there.
+    pub fn make_along(&mut self, [from, to]: [DVec3; 2], dug: &Dug) -> bool {
+        let (far, wide) = (from.distance(to), self.wide());
+        // Not for those who stand, nor all the way for what is too fast to follow.
+        if !(1.0..500.0).contains(&far) {
+            return false;
+        }
+        let count = (far / wide * 2.0).ceil();
+        for n in 0..=count as usize {
+            let at = from.lerp(to, n as f64 / count);
+            let Some((height, _)) = self.nature([at.x, at.z]) else {
+                return false;
+            };
+            // Whoever flies needs none.
+            if at.y > height + FLIES {
+                continue;
+            }
+            let box_at = |more: f64| [at.x + more, height + more, at.z + more];
+            let chunks = self.chunks(box_at(-BESIDE), box_at(BESIDE));
+            let new = chunks.into_iter().find(|c| !self.shapes.contains_key(c));
+            if let Some(chunk) = new {
+                self.solid(chunk, dug);
+                return true;
+            }
+        }
+        false
     }
 
     /// The first of the land that a ray meets, in metres from the node. Also the columns of chunks

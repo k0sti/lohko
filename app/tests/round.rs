@@ -266,3 +266,56 @@ fn how_clear_a_material_is_has_limits() {
         assert!(start(&blocks, "").is_err(), "{wrong}");
     }
 }
+
+/// A heap of loose blocks: some of the cells of its upper layers, and rays down on all of it, also
+/// just where blocks meet.
+#[test]
+fn a_ray_begins_inside_only_where_there_is_something() {
+    let blocks = "
+[ground]
+size = 8
+material = 'earth'
+round = 0.75
+";
+    let script = "
+export on_start = |me, msg|
+  me.fill {box: (4, 1, 4), at: (246, 2, 104)}, 'ground'
+
+export on_add = |me, msg| me.fill {box: (0.25, 0.25, 0.25), at: msg.at}, 'ground'
+
+export on_look = |me, msg|
+  met = space.ray msg.start, msg.along, 9, {without: me.find('ball')}
+  me.set 'met', if met == null then [] else [met.place, met.face, met.middle, met.block]
+";
+    let mut app = start(blocks, script).unwrap_or_else(|f| panic!("{f:?}"));
+    let root = app.tree().root().unwrap();
+    let mut seed = 7u32;
+    for i in 0..3 * 16 * 16 {
+        let [x, y, z] = [i % 16, i / 256, i / 16 % 16];
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        if (seed >> 16) % 8 > y * 2 + 1 {
+            let at = [244.125, 2.625, 102.125];
+            let at: [f64; 3] = std::array::from_fn(|a| at[a] + f64::from([x, y, z][a]) / 4.0);
+            app.post(root, "add", [("at".to_owned(), at.into())]);
+        }
+        if i % 16 == 15 {
+            app.step();
+        }
+    }
+    app.step();
+    assert_eq!(app.take_log(), Vec::<String>::new());
+    let (mut wrong, mut all) = (Vec::new(), 0);
+    for i in 0..60 {
+        for j in 0..60 {
+            let (x, z) = (244.3 + i as f64 * 0.05, 102.35 + j as f64 * 0.05);
+            let highs =
+                [9.5, 6.5, 5.0, 4.3].map(|y| look(&mut app, [x, y, z], [0.0, -1.0, 0.0])[0][1]);
+            all += 1;
+            if highs.iter().any(|h| *h > 3.6 || !near(*h, highs[0])) {
+                wrong.push((x, z, highs));
+            }
+        }
+    }
+    let some = &wrong[..wrong.len().min(12)];
+    assert!(wrong.is_empty(), "{} of {all}: {some:#.3?}", wrong.len());
+}

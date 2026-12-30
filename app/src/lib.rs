@@ -22,6 +22,7 @@ mod follow;
 mod grid;
 mod host;
 mod input;
+mod kept;
 mod land;
 mod lights;
 mod models;
@@ -65,8 +66,9 @@ pub use app::App;
 #[cfg(not(target_arch = "wasm32"))]
 pub use docs::Docs;
 pub use editing::{Brick, Gaze, Kept, Layer, Met, Past, Swatch, Taken};
-pub use files::{Fault, Files, find_kits, open_files, open_folder, write_save};
+pub use files::{Fault, Files, find_kits, open_files, open_folder, write_copied, write_save};
 pub use input::{AXES, BUTTONS, Order, Seats};
+pub use kept::Copied;
 pub use models::Made;
 pub use outside::{Answer, MOST_TEXT, Wish, version_of};
 pub use package::{Action, Kind, Manifest, Package};

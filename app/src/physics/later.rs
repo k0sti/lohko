@@ -9,6 +9,7 @@ use glam::DVec3;
 use super::{Ray3, Sim, form, goes_along, holder, three};
 use crate::{
     host::World,
+    models::Look,
     solids,
     tree::{Id, Tree},
 };
@@ -22,6 +23,15 @@ const GAP: f64 = 24.0;
 const SOON: f64 = 120.0;
 /// So many times as long as it took to make one, nothing else is made before it is needed.
 const PAUSE: f64 = 9.0;
+
+/// What someone comes to in so many seconds has its land made before.
+const AHEAD: f64 = 2.0;
+/// The same for land: it takes longer, and nobody can go on without it.
+const LAND_PAUSE: f64 = 3.0;
+/// For so many milliseconds a step makes models of a body that is to come.
+const PART: f64 = 4.0;
+/// If there is nothing to make, it is looked for again after so many milliseconds.
+const LOOKS: f64 = 50.0;
 
 /// A body that isn't made yet.
 #[derive(Clone, Copy)]
@@ -37,6 +47,36 @@ impl Later {
     }
 }
 
+/// Where the parts of a model are is known only when it is made. This is the node of the topmost
+/// one that isn't made yet and that a node, or something above it, is a part of.
+fn unmade(world: &World, id: Id) -> Option<Id> {
+    let tree = &world.tree;
+    let is_part = |id: &Id| tree.get(*id, "model.part").is_some();
+    let mut found = None;
+    let mut at = Some(id);
+    while let Some(part) = at {
+        at = tree.up(part);
+        if is_part(&part)
+            && let Some(owner) = at.filter(|up| !is_part(up))
+            && Look::of(tree, owner).is_some_and(|look| world.models.waits(&look))
+        {
+            found = Some(owner);
+        }
+    }
+    found
+}
+
+/// The models of a body, and of all below it, that aren't made yet.
+fn waiting(world: &World, body: Id) -> Vec<Look> {
+    let mut all = Vec::new();
+    let mut next = vec![unmade(world, body).unwrap_or(body)];
+    while let Some(id) = next.pop() {
+        next.extend(world.tree.down(id));
+        all.extend(Look::of(&world.tree, id).filter(|look| world.models.waits(look)));
+    }
+    all
+}
+
 /// Where a body is and how far it reaches, if it can wait.
 fn later(world: &World, body: Id) -> Option<Later> {
     let tree: &Tree = &world.tree;
@@ -44,7 +84,7 @@ fn later(world: &World, body: Id) -> Option<Later> {
         return None;
     }
     let own = tree.get(body, "body.kind").is_some();
-    let at = DVec3::from(world.frame(body).at);
+    let at = DVec3::from(world.frame(unmade(world, body).unwrap_or(body)).at);
     let mut reach = 0.0f64;
     let mut next = vec![body];
     while let Some(id) = next.pop() {
@@ -52,14 +92,19 @@ fn later(world: &World, body: Id) -> Option<Later> {
             tree.get(**down, "body.kind").is_none() && (own || goes_along(tree, **down))
         };
         next.extend(tree.down(id).iter().filter(free));
-        let frame = world.frame(id);
+        let form = form(tree, id);
+        if form.is_none() && !goes_along(tree, id) {
+            continue;
+        }
+        // To ask for the place of a part would make the model now.
+        let owner = unmade(world, id);
+        let frame = world.frame(owner.unwrap_or(id));
         let away = DVec3::from(frame.at).distance(at);
-        let far = match form(tree, id) {
+        let far = match form {
             // Its ground is made around those who stand on it.
             Some("cells") => return None,
-            Some("model" | "car") => MODEL * frame.scale.abs().max(1.0),
-            None if goes_along(tree, id) => MODEL * frame.scale.abs().max(1.0),
-            None => continue,
+            None | Some("model" | "car") => MODEL * frame.scale.abs().max(1.0),
+            _ if owner.is_some() => MODEL * frame.scale.abs().max(1.0),
             Some(form) => {
                 let solid = solids::plain(world, id, form, frame).ok()?;
                 let around = solid.shape.compute_aabb(&solids::pose(&solid.at));
@@ -71,6 +116,18 @@ fn later(world: &World, body: Id) -> Option<Later> {
         reach = reach.max(away + far);
     }
     (at.is_finite() && reach.is_finite()).then_some(Later { at, reach })
+}
+
+/// Where these people are, and how far from them all has its body.
+pub(super) fn people(world: &World, all: &BTreeSet<Id>) -> Vec<(DVec3, f64)> {
+    let tree = &world.tree;
+    let person = |id: &Id| {
+        let speed = three(tree, *id, "body.speed").unwrap_or_default();
+        let at = DVec3::from(world.frame(*id).at);
+        (at, GAP + DVec3::from(speed).length())
+    };
+    let there = all.iter().filter(|id| tree.has(**id));
+    there.map(person).collect()
 }
 
 impl Sim {
@@ -109,14 +166,7 @@ impl Sim {
         let Some(people) = people.filter(|_| !self.later.is_empty()) else {
             return;
         };
-        let tree = &world.tree;
-        let person = |id: &Id| {
-            let speed = three(tree, *id, "body.speed").unwrap_or_default();
-            let at = DVec3::from(world.frame(*id).at);
-            (at, GAP + DVec3::from(speed).length())
-        };
-        let there = people.iter().filter(|id| tree.has(**id));
-        let people: Vec<(DVec3, f64)> = there.map(person).collect();
+        let people = self::people(world, people);
         let far = |later: &Later| {
             let each = people.iter().map(|(at, gap)| later.from(*at) - gap);
             each.fold(f64::INFINITY, f64::min)
@@ -133,10 +183,48 @@ impl Sim {
             .into_iter()
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         if let Some((_, id)) = next.filter(|_| start >= self.pause) {
-            self.make_now(world, id);
+            // Its models first, in parts. They are only kept for when they are needed, so nothing goes
+            // another way because of it.
+            let time = || lohko_terrain::now_ms() < start + PART;
+            let models = waiting(world, id);
+            if models.iter().all(|look| world.models.go_on(look, time)) {
+                self.make_now(world, id);
+            }
             let end = lohko_terrain::now_ms();
             self.pause = end + (end - start) * PAUSE;
         }
+    }
+
+    /// Makes a piece of the land that these people are coming to, now and then. It is only kept for
+    /// when it is needed, so nothing goes another way because of it.
+    pub(super) fn land_ahead(&mut self, world: &World, people: Option<&BTreeSet<Id>>) {
+        let start = lohko_terrain::now_ms();
+        let Some(people) = people.filter(|_| !self.grounds.is_empty() && start >= self.looks)
+        else {
+            return;
+        };
+        let tree = &world.tree;
+        let mut made = false;
+        'all: for id in self.grounds.keys() {
+            let frame = world.frame(*id);
+            for person in people.iter().filter(|p| tree.has(**p)) {
+                let speed = three(tree, *person, "body.speed").unwrap_or_default();
+                let at = DVec3::from(world.frame(*person).at);
+                let there = at + DVec3::from(speed) * AHEAD;
+                let way = [at, there].map(|v| DVec3::from(frame.seen(v.to_array())));
+                if world.land(*id, |lay, dug| lay.make_along(way, dug)) == Some(true) {
+                    made = true;
+                    break 'all;
+                }
+            }
+        }
+        let end = lohko_terrain::now_ms();
+        self.looks = end
+            + if made {
+                (end - start) * LAND_PAUSE
+            } else {
+                LOOKS
+            };
     }
 
     /// Makes what a ray may meet.

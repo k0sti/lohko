@@ -1,7 +1,7 @@
 //! An octree of numbers, for the blocks of a node. It changes in place, and a copy costs nothing
 //! until one of the two changes.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,7 @@ enum Cell {
     /// The same number everywhere in it.
     One(u16),
     /// In octant order: bits 0, 1 and 2 for high x, y and z. Never eight times the same number.
-    Many(Rc<[Cell; 8]>),
+    Many(Arc<[Cell; 8]>),
 }
 
 /// The lowest corner of the cell of a level that holds a place.
@@ -99,7 +99,7 @@ impl TryFrom<Written> for Grid {
 fn joined(cells: [Cell; 8]) -> Cell {
     match &cells[0] {
         Cell::One(n) if cells.iter().all(|c| *c == Cell::One(*n)) => Cell::One(*n),
-        _ => Cell::Many(Rc::new(cells)),
+        _ => Cell::Many(Arc::new(cells)),
     }
 }
 
@@ -144,7 +144,7 @@ impl Grid {
             let old = match old {
                 Cell::One(EMPTY) => continue,
                 Cell::One(n) => [const { Cell::One(EMPTY) }; 8].map(|_| Cell::One(n)),
-                Cell::Many(cells) => Rc::unwrap_or_clone(cells),
+                Cell::Many(cells) => Arc::unwrap_or_clone(cells),
             };
             // Each of the eight goes to the corner that touches the middle.
             let mut octant = 0;
@@ -155,6 +155,56 @@ impl Grid {
                 joined(cells)
             }));
         }
+    }
+
+    /// The same as `set` for each of these in turn. Those beside each other go down together, so that
+    /// many in a good order take a fraction of the time.
+    pub fn set_all(&mut self, all: &[(Corner, u8, u16)]) {
+        let Some(&(first, ..)) = all.first() else {
+            return;
+        };
+        let (mut low, mut high) = (first, first);
+        for (at, level, _) in all {
+            for a in 0..3 {
+                low[a] = low[a].min(at[a]);
+                high[a] = high[a].max(at[a] + (1 << level));
+            }
+        }
+        self.grow(low, high);
+        let half = 1i32 << (self.level - 1);
+        fn put(cell: &mut Cell, mut all: &[(Corner, u8, u16)], here: u8, half: i32) {
+            // What was before one that fills all of this is gone.
+            if let Some(last) = all.iter().rposition(|(_, level, _)| *level == here) {
+                *cell = Cell::One(all[last].2);
+                all = &all[last + 1..];
+            }
+            if let Cell::One(n) = *cell {
+                if all.iter().all(|(.., number)| *number == n) {
+                    return;
+                }
+                *cell = Cell::Many(Arc::new(
+                    [const { Cell::One(EMPTY) }; 8].map(|_| Cell::One(n)),
+                ));
+            }
+            let Cell::Many(cells) = cell else {
+                unreachable!("it was split")
+            };
+            let below = here - 1;
+            let octant = |(at, ..): &(Corner, u8, u16)| {
+                let bit = |a: usize| ((at[a] + half) as u32 >> below & 1) << a;
+                (bit(0) | bit(1) | bit(2)) as usize
+            };
+            let own = Arc::make_mut(cells);
+            for some in all.chunk_by(|a, b| octant(a) == octant(b)) {
+                put(&mut own[octant(&some[0])], some, below, half);
+            }
+            if let one @ Cell::One(_) = own[0].clone()
+                && own.iter().all(|c| *c == one)
+            {
+                *cell = one;
+            }
+        }
+        put(&mut self.root, all, self.level, half);
     }
 
     pub fn set(&mut self, at: Corner, level: u8, number: u16) {
@@ -171,7 +221,7 @@ impl Grid {
                 if n == number {
                     return;
                 }
-                *cell = Cell::Many(Rc::new(
+                *cell = Cell::Many(Arc::new(
                     [const { Cell::One(EMPTY) }; 8].map(|_| Cell::One(n)),
                 ));
             }
@@ -180,7 +230,7 @@ impl Grid {
             };
             let below = here - 1;
             let bit = |a: usize| (at[a] >> below & 1) << a;
-            let cells = Rc::make_mut(cells);
+            let cells = Arc::make_mut(cells);
             put(
                 &mut cells[(bit(0) | bit(1) | bit(2)) as usize],
                 at,
@@ -237,8 +287,8 @@ impl Grid {
                     [const { Cell::One(EMPTY) }; 8].map(|_| Cell::One(n))
                 }
                 Cell::Many(cells) => {
-                    let empty = Rc::new([const { Cell::One(EMPTY) }; 8]);
-                    Rc::unwrap_or_clone(std::mem::replace(cells, empty))
+                    let empty = Arc::new([const { Cell::One(EMPTY) }; 8]);
+                    Arc::unwrap_or_clone(std::mem::replace(cells, empty))
                 }
             };
             for (i, cell) in cells.iter_mut().enumerate() {
@@ -316,7 +366,7 @@ impl Grid {
     pub fn changes(&self, old: &Self, f: &mut dyn FnMut(Corner, u8, u16)) {
         fn go(old: &Cell, new: &Cell, at: Corner, here: u8, f: &mut dyn FnMut(Corner, u8, u16)) {
             match (old, new) {
-                (Cell::Many(a), Cell::Many(b)) if Rc::ptr_eq(a, b) => {}
+                (Cell::Many(a), Cell::Many(b)) if Arc::ptr_eq(a, b) => {}
                 (Cell::One(a), Cell::One(b)) if a == b => {}
                 (_, Cell::One(n)) => f(at, here, *n),
                 (_, Cell::Many(cells)) => {
@@ -341,7 +391,7 @@ impl Grid {
     pub fn differs(&self, old: &Self, f: &mut dyn FnMut(Corner, u8, u16)) {
         fn go(old: &Cell, new: &Cell, at: Corner, here: u8, f: &mut dyn FnMut(Corner, u8, u16)) {
             match (old, new) {
-                (Cell::Many(a), Cell::Many(b)) if Rc::ptr_eq(a, b) => {}
+                (Cell::Many(a), Cell::Many(b)) if Arc::ptr_eq(a, b) => {}
                 (Cell::One(a), Cell::One(b)) => {
                     if a != b {
                         f(at, here, *b);
@@ -507,6 +557,35 @@ mod tests {
                 }
                 assert!(old != grid || found.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn many_at_once_are_the_same_as_one_by_one() {
+        let mut roll = rolls();
+        let (mut one, mut many) = (Grid::default(), Grid::default());
+        for round in 0..150 {
+            let wide = 4 << (round % 6);
+            let mut all = Vec::new();
+            for _ in 0..roll(200) {
+                let level = roll(4) as u8;
+                let at = corner([0; 3].map(|_| roll(2 * wide) - wide as i32), level);
+                all.push((at, level, roll(3) as u16));
+            }
+            if round % 2 == 0 {
+                all.sort_unstable();
+            }
+            for (at, level, number) in &all {
+                one.set(*at, *level, *number);
+            }
+            let before = (many.clone(), format!("{many:?}"));
+            many.set_all(&all);
+            assert_eq!(one, many, "{round}: {all:?}");
+            assert_eq!(
+                format!("{:?}", before.0),
+                before.1,
+                "a copy stays as it was"
+            );
         }
     }
 

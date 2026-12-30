@@ -1354,6 +1354,14 @@ impl Guest {
 
     /// What the host says. After an error, there is no point in trying again.
     pub fn hear(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.take_in(bytes)?;
+        self.settle();
+        Ok(())
+    }
+
+    /// The same for one of many that have come. `settle` is due after the last one, before anything
+    /// else happens here: what is run ahead takes long, and is needed only once.
+    pub fn take_in(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.bytes += bytes.len() as u64;
         // What each part begins with isn't counted by the host.
         let mark = usize::from(bytes.first().is_some_and(|how| PARTS.contains(how)));
@@ -1430,6 +1438,13 @@ impl Guest {
             }
         }
         Ok(())
+    }
+
+    /// Runs ahead again after what was taken in.
+    pub fn settle(&mut self) {
+        if let Some(app) = &mut self.app {
+            self.ahead.catch_up(app);
+        }
     }
 
     fn load(&mut self, own: Files, kits: Vec<Files>) -> Result<(), String> {
@@ -1706,36 +1721,59 @@ impl App {
                     _ = world.models.get(&look);
                 }
             }
-            let mut changed = Vec::new();
+            // Those near each other are told as one, or a new land would be a long list.
+            let mut told: BTreeMap<(Id, Corner), [Corner; 2]> = BTreeMap::new();
+            let mut lay_changed = Vec::new();
+            let mut tell = |key: (Id, Corner), [low, high]: [Corner; 2]| {
+                let bounds = told.entry(key).or_insert([low, high]);
+                *bounds = [
+                    std::array::from_fn(|a| bounds[0][a].min(low[a])),
+                    std::array::from_fn(|a| bounds[1][a].max(high[a])),
+                ];
+            };
             for (id, cells) in packet.blocks {
+                let has_lay = world.lands.borrow().contains_key(&id);
+                // Most cells are beside the one before.
+                let mut last: Option<(Corner, [Corner; 2])> = None;
                 let field = world.fields.entry(id).or_default();
-                for (at, size, number) in cells {
+                for &(at, size, _) in &cells {
                     if !crate::grid::is_cell(at, size) {
                         return Err(odd());
                     }
-                    field.state.grid.grow(at, at.map(|v| v + (1 << size)));
-                    field.state.grid.set(at, size, number);
-                    changed.push((id, [at, at.map(|v| v + (1 << size))]));
+                    let (own, high) = (at.map(|v| v >> 6), at.map(|v| v + (1 << size)));
+                    if has_lay {
+                        lay_changed.push((id, [at, high]));
+                    }
+                    match &mut last {
+                        Some((key, bounds)) if *key == own => {
+                            for a in 0..3 {
+                                bounds[0][a] = bounds[0][a].min(at[a]);
+                                bounds[1][a] = bounds[1][a].max(high[a]);
+                            }
+                        }
+                        _ => {
+                            if let Some((key, bounds)) = last.replace((own, [at, high])) {
+                                tell((id, key), bounds);
+                            }
+                        }
+                    }
+                }
+                field.state.grid.set_all(&cells);
+                if let Some((key, bounds)) = last {
+                    tell((id, key), bounds);
                 }
                 world.stamp += 1;
                 field.state.stamp = world.stamp;
             }
-            // Those near each other are told as one, or a new land would be a long list.
-            let mut told: BTreeMap<(Id, Corner), [Corner; 2]> = BTreeMap::new();
-            for (id, [low, high]) in changed {
-                world.cells_changed(id, [low, high]);
-                let bounds = told.entry((id, low.map(|v| v >> 6))).or_insert([low, high]);
-                for a in 0..3 {
-                    bounds[0][a] = bounds[0][a].min(low[a]);
-                    bounds[1][a] = bounds[1][a].max(high[a]);
-                }
+            for (id, bounds) in lay_changed {
+                world.cells_changed(id, bounds);
             }
             for ((id, _), bounds) in told {
                 world.tree.blocks(id, bounds);
             }
             for (id, all) in packet.moving {
                 if let Some(field) = world.fields.get_mut(&id) {
-                    field.state.moving = std::rc::Rc::new(all.into_iter().collect());
+                    field.state.moving = std::sync::Arc::new(all.into_iter().collect());
                     world.stamp += 1;
                     field.state.stamp = world.stamp;
                 }

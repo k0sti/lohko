@@ -210,6 +210,26 @@ me.set 'block', me.block (0, y + 5, 0)";
 }
 
 #[test]
+fn a_copy_to_save_stays_as_it_was_while_the_app_goes_on() {
+    let mut app = doing("0");
+    app.join(1);
+    app.step();
+    press(&mut app, 1, "heap");
+    let (saved, copied) = (app.save(), app.copied());
+    let (start, wait) = std::sync::mpsc::channel::<()>();
+    let text = std::thread::spawn(move || {
+        wait.recv().unwrap();
+        copied.text()
+    });
+    for action in ["dig", "pave", "drop"] {
+        press(&mut app, 1, action);
+    }
+    start.send(()).unwrap();
+    assert_eq!(text.join().unwrap(), saved);
+    assert_ne!(app.save(), saved);
+}
+
+#[test]
 fn a_save_goes_on_with_the_same_land() {
     let mut app = doing("me.set 'y', height(-3, -3)");
     app.join(1);

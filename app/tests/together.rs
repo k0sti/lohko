@@ -805,6 +805,7 @@ fn a_guest_makes_models_only_when_they_are_needed() {
     let host = world.app().things(0.0, 0.0).len();
     let guest = world.guests[0].session.app().unwrap();
     assert!(host > 0);
+    assert!(guest.has_things());
     assert_eq!(guest.things(0.0, 0.0).len(), host);
 }
 
@@ -1663,6 +1664,8 @@ struct Slow {
     guest: Session,
     slow: usize,
     shakes: usize,
+    /// Nothing comes to the guest.
+    held: bool,
     now: usize,
     there: std::collections::VecDeque<(usize, Vec<u8>)>,
     back: std::collections::VecDeque<(usize, Vec<u8>)>,
@@ -1702,6 +1705,7 @@ impl Slow {
             slow,
             shakes,
             now: 0,
+            held: false,
             there: Default::default(),
             back: Default::default(),
             chance: 7,
@@ -1733,7 +1737,7 @@ impl Slow {
                 let due = self.due(self.back.back().map(|b| b.0));
                 self.back.push_back((due, bytes.to_vec()));
             }
-            while self.back.front().is_some_and(|b| b.0 <= self.now) {
+            while !self.held && self.back.front().is_some_and(|b| b.0 <= self.now) {
                 let bytes = self.back.pop_front().unwrap().1;
                 self.guest.as_guest().unwrap().hear(&bytes).unwrap();
             }
@@ -1795,6 +1799,57 @@ fn one_moves_at_once_though_the_host_is_far() {
         if shakes == 0 {
             assert_eq!(world.places(name)[0], stopped);
         }
+    }
+}
+
+/// Packets that waited come at once. The steps after them are run again once, and all is as if each
+/// packet had come alone.
+#[test]
+fn packets_that_come_at_once_are_taken_in_together() {
+    let run = |together: bool| {
+        let mut world = Slow::with("plaza", true, (6, 0), &|texts| {
+            *texts.get_mut("scripts/walker.koto").unwrap() = BODY.into();
+            texts.get_mut("nodes/walker.toml").unwrap().push_str(
+                "\n[body]\nkind = \"moving\"\nmass = 70\n\n[shape]\nform = \"capsule\"\nsize = [0.6, 1.8]\n",
+            );
+        });
+        let name = "walker1";
+        world.guest.feel(1, "KeyD", 1.0);
+        world.steps(10);
+        let mut all = Vec::new();
+        for _ in 0..4 {
+            // For so long nothing comes.
+            world.held = true;
+            world.steps(12);
+            world.held = false;
+            let before = world.places(name)[1];
+            let count = world.back.iter().filter(|b| b.0 <= world.now).count();
+            let bunch: Vec<_> = world.back.drain(..count).map(|b| b.1).collect();
+            assert!(bunch.len() > 3, "{}", bunch.len());
+            let guest = world.guest.as_guest().unwrap();
+            if together {
+                bunch.iter().for_each(|b| guest.take_in(b).unwrap());
+                // What it ran ahead is taken back.
+                let back = place(guest.app().unwrap(), name);
+                assert!(before[0] - back[0] > 0.1, "{before:?} {back:?}");
+                guest.settle();
+            } else {
+                bunch.iter().for_each(|b| guest.hear(b).unwrap());
+            }
+            let now = world.places(name)[1];
+            assert!((now[0] - before[0]).abs() < 0.05, "{before:?} {now:?}");
+            all.push(now);
+            world.steps(3);
+            all.push(world.places(name)[1]);
+        }
+        world.guest.feel(1, "KeyD", 0.0);
+        world.steps(120);
+        assert!(world.far(name) < 0.01, "{:?}", world.places(name));
+        all
+    };
+    for (one, other) in run(true).into_iter().zip(run(false)) {
+        let far = (0..3).map(|i| (one[i] - other[i]).abs());
+        assert!(far.fold(0.0, f64::max) < 0.01, "{one:?} {other:?}");
     }
 }
 
@@ -2229,6 +2284,119 @@ fn a_guest_does_not_simulate_all_that_stands_about() {
     let moving = [&world.host, &world.guest].map(|s| s.app().unwrap().moving());
     println!("{moving:?} of 81 move");
     assert!(moving.iter().all(|m| *m <= 3), "{moving:?}");
+}
+
+/// A walker with a body on a wide plate, and then what `kit` makes with these nodes.
+fn plate(kit: &str, nodes: &[(&str, &str)]) -> Slow {
+    let mut world = Slow::with("plaza", true, (4, 0), &|texts| {
+        *texts.get_mut("scripts/walker.koto").unwrap() = BODY.into();
+        texts.get_mut("nodes/walker.toml").unwrap().push_str(
+            "\n[body]\nkind = \"moving\"\nmass = 60\nfriction = 0\n\n[shape]\nform = \"capsule\"\nsize = [0.6, 1.8]\n",
+        );
+        let app = texts.get_mut("scripts/app.koto").unwrap();
+        *app += "\n\nexport on_kit = |me, msg|\n  me.make 'plate', {'node.place': (0, 20, 0)}\n  me.find('walker1').set 'node.place', (0, 21.5, 0)\n";
+        *app += kit;
+        let plate = "[body]\nkind = \"fixed\"\n\n[shape]\nform = \"box\"\nsize = [100, 1, 100]\n";
+        texts.insert("nodes/plate.toml".into(), plate.into());
+        for (name, text) in nodes {
+            texts.insert((*name).into(), (*text).into());
+        }
+    });
+    let app = world.host.app_mut().unwrap();
+    let root = app.tree().root().unwrap();
+    app.post(root, "kit", []);
+    world.steps(60);
+    world
+}
+
+/// What moves far away is where the host has it. To simulate it here too would only make ground
+/// under it.
+#[test]
+fn a_guest_does_not_simulate_what_moves_far_away() {
+    let ball = "[body]\nkind = \"moving\"\n\n[shape]\nform = \"ball\"\nsize = 0.5\n";
+    let kit = "
+  for i in 0..20
+    me.make 'round', {name: 'round{i}', 'node.place': (i % 5 * 2 + 3, 22, i / 5 * 2)}
+
+export on_away = |me, msg|
+  for i in 0..20
+    me.find('round{i}').set 'node.place', (400 + i * 3, 3000, 0)
+
+export on_back = |me, msg|
+  me.find('round0').set 'node.place', (2, 40, 0)
+";
+    let mut world = plate(kit, &[("nodes/round.toml", ball)]);
+    world.steps(300);
+    let post = |world: &mut Slow, what: &str| {
+        let app = world.host.app_mut().unwrap();
+        let root = app.tree().root().unwrap();
+        app.post(root, what, []);
+    };
+    let moving = |world: &Slow| [&world.host, &world.guest].map(|s| s.app().unwrap().moving());
+    post(&mut world, "away");
+    world.steps(30);
+    let [host, guest] = moving(&world);
+    assert!(
+        host >= 20 && guest <= 1,
+        "{host} move, {guest} with the guest"
+    );
+    // They fall there as the host says.
+    let [_, high] = world.places("round3");
+    assert!(high[1] < 2999.5, "{high:?}");
+
+    // One that comes is simulated again, and falls on.
+    post(&mut world, "back");
+    world.steps(40);
+    let [_, guest] = moving(&world);
+    assert!((1..=3).contains(&guest), "{guest}");
+    world.steps(200);
+    let [there, here] = world.places("round0");
+    assert!(
+        (there[1] - 21.5).abs() < 0.1 && world.far("round0") < 0.1,
+        "{there:?} {here:?}"
+    );
+}
+
+/// To know when a body is needed must not make its model.
+#[test]
+fn a_guest_makes_no_models_of_what_waits() {
+    let tower = "
+export make = |m|
+  m.rod 'y', (0, 8, 0), 14, 16, m.accent
+  m.part 'top', (0, 16, 0), || m.box (0, 20, 0), (8, 8, 8), m.accent
+";
+    let node = "[model]\nname = \"tower\"\naccent = \"stone\"\n\n[body]\nkind = \"fixed\"\n\n[shape]\nform = \"model\"\n\n[part.top]\nnode.turn = [0, 45, 0]\n";
+    let kit = "
+  for i in 0..12
+    me.make 'tower', {name: 'tower{i}', 'node.place': (300 + i * 20, 21, 0), 'model.seed': i}
+
+export on_go = |me, msg|
+  me.make 'plate', {'node.place': (300, 20, 0)}
+  me.find('walker1').set 'node.place', (297, 21.5, 0)
+";
+    let files = [("models/tower.koto", tower), ("nodes/tower.toml", node)];
+    let mut world = plate(kit, &files);
+    let before = world.guest.app().unwrap().waiting();
+    assert!(before >= 12, "{before} wait");
+
+    let app = world.host.app_mut().unwrap();
+    let root = app.tree().root().unwrap();
+    app.post(root, "go", []);
+    world.steps(20);
+    let after = world.guest.app().unwrap().waiting();
+    assert!(
+        after < before && after >= 8,
+        "only what is near has its model: {after} wait"
+    );
+    // It walks against the first one, and would be past 299.5 if nothing was there.
+    world.guest.feel(1, "KeyD", 1.0);
+    world.steps(40);
+    let [there, here] = world.places("walker1");
+    assert!(
+        (298.8..299.2).contains(&here[0]),
+        "it stops there: {here:?}"
+    );
+    assert!((there[0] - here[0]).abs() < 0.05, "{there:?} {here:?}");
 }
 
 /// A guest makes what is far away solid when someone comes near it, or a ray does.

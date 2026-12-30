@@ -364,7 +364,7 @@ impl Line {
                     guest.connected();
                     (self.out, self.connected) = (Some(out), true);
                 }
-                Event::Said(bytes) => guest.hear(&bytes)?,
+                Event::Said(bytes) => guest.take_in(&bytes)?,
                 Event::Refused(why) => return Err(why.into()),
                 Event::Left => {
                     guest.lost();
@@ -372,6 +372,7 @@ impl Line {
                 }
             }
         }
+        guest.settle();
         let out = guest.take_out();
         if let Some(line) = &self.out
             && !out.into_iter().all(|bytes| line.try_send(bytes).is_ok())

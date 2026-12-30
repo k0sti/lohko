@@ -1043,3 +1043,117 @@ shape.size = 0.5
     steps(&mut app, 120);
     assert!(at(&app, "ghost")[1] < -1.0);
 }
+
+/// Two boxes on each other, far from the middle of the floor.
+const PILE: &str = "
+[child.under]
+node.place = [10, 0, 0]
+shape.form = 'box'
+shape.size = [1, 1, 1]
+[child.pile]
+node.place = [10, 1, 0]
+body.kind = 'moving'
+shape.form = 'box'
+shape.size = [1, 1, 1]
+[child.top]
+node.place = [10, 2, 0]
+body.kind = 'moving'
+shape.form = 'box'
+shape.size = [1, 1, 1]
+";
+
+/// Such a world at rest, then its script, and how many bodies move in the step after it.
+fn woken_by(nodes: &str, script: &str) -> (App, usize) {
+    let mut app = world(&format!("{FLOOR}{PILE}{nodes}"), script);
+    calm(&mut app);
+    assert_eq!(app.moving(), 0, "all sleeps at first");
+    go(&mut app);
+    app.step();
+    let moving = app.moving();
+    (app, moving)
+}
+
+#[test]
+fn a_new_thing_wakes_only_what_it_touches() {
+    let ball = "'node.place': (-10, 5, 0), 'shape.form': 'ball', 'shape.size': 0.5";
+    let (mut app, moving) = woken_by("", &format!("me.make 'crate', {{{ball}}}"));
+    assert_eq!(moving, 1, "what is far away sleeps on");
+    calm(&mut app);
+    // The sizes of a thing that stands far away are no matter of the pile either.
+    let far = "
+[child.far]
+node.place = [-10, 0, 0]
+shape.form = 'box'
+shape.size = [1, 1, 1]
+";
+    let (_, moving) = woken_by(far, "me.find('far').set 'shape.size', (2, 2, 2)");
+    assert_eq!(moving, 0);
+}
+
+/// A land that comes is thousands of changes at once. What sleeps far from it costs little then.
+#[test]
+fn many_blocks_that_change_look_at_what_sleeps_once() {
+    let took = |balls: usize| {
+        let mut nodes = format!("limit = 1_000_000\n[cells]\nsize = 0.5\nrules = []\n{FLOOR}");
+        for i in 0..balls {
+            let (x, z) = (i % 10, i / 10);
+            nodes += &format!(
+                "[child.ball{i}]\nnode.place = [{x}, 0.5, {z}]\nbody.kind = 'moving'\n\
+                 model.name = 'ball'\nmodel.material = 'stone'\n"
+            );
+        }
+        let script = "for i in 0..3000\n  \
+                      me.put (100 + i % 50 * 2, (i / 50).floor(), 100.5), 'floor'";
+        let mut app = world(&nodes, script);
+        calm(&mut app);
+        assert_eq!(app.moving(), 0);
+        let start = std::time::Instant::now();
+        go(&mut app);
+        app.step();
+        let took = start.elapsed().as_secs_f64();
+        assert_eq!(app.take_log(), Vec::<String>::new());
+        assert_eq!(app.moving(), 0, "nothing of it is near them");
+        assert_eq!(app.shown()["blocks"]["floor"], 3000);
+        took
+    };
+    let least = |balls| (0..3).map(|_| took(balls)).fold(f64::MAX, f64::min);
+    let (without, with) = (least(0), least(100));
+    assert!(with < without * 4.0, "{with} s, and {without} s without");
+}
+
+#[test]
+fn what_lies_on_a_thing_that_changes_wakes() {
+    for script in [
+        "me.find('under').set 'shape.size', (1, 0.5, 1)",
+        "me.find('under').set 'shape.form', 'none'",
+        "me.find('under').remove()",
+    ] {
+        let (mut app, moving) = woken_by("", script);
+        assert_eq!(moving, 2, "{script}");
+        calm(&mut app);
+        assert!(
+            at(&app, "pile")[1] < 0.6,
+            "{script}: {:?}",
+            at(&app, "pile")
+        );
+    }
+}
+
+#[test]
+fn an_area_that_comes_or_changes_wakes_all() {
+    let wind = "
+[child.wind]
+area.wind = [0, 0, 0]
+";
+    let (_, moving) = woken_by(wind, "me.find('wind').set 'area.wind', (30, 0, 0)");
+    assert_eq!(moving, 2);
+    let (_, moving) = woken_by(wind, "me.find('wind').set 'area.gravity', (0, 5, 0)");
+    assert_eq!(moving, 2);
+    let still = "
+[child.still]
+area.on = false
+area.gravity = [0, 5, 0]
+";
+    let (_, moving) = woken_by(still, "me.find('still').set 'area.on', true");
+    assert_eq!(moving, 2);
+}

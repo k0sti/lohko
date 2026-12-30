@@ -8,6 +8,7 @@ mod maker;
 mod material;
 mod mesh;
 
+pub use lohko::Work;
 pub use maker::{Axis, Hold, Kept, MOST_WIDE, Maker, Model, Motion, Part, Piece};
 pub use material::{Mat, Material, Materials, Pattern};
 pub use mesh::{Bulk, Far};

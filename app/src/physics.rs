@@ -153,7 +153,7 @@ struct Sim {
     grounds: BTreeMap<Id, Ground>,
     joints: BTreeMap<Id, Joint>,
     cars: BTreeMap<Id, Car>,
-    /// There is something new to stand on, that casts don't find yet.
+    /// There is something new to stand on, that casts don't find yet, or some land was dropped.
     fresh: bool,
     areas: Vec<Area>,
     /// Which body the shape of a node belongs to.
@@ -170,10 +170,14 @@ struct Sim {
     shifted: BTreeSet<Id>,
     /// Those that others move, and that stand still. See `Physics::ahead`.
     rests: BTreeSet<Id>,
+    /// Boxes in which something has changed, by its node, with one around them all.
+    stirred: BTreeMap<Id, (Aabb, Vec<Aabb>)>,
     /// Bodies that a guest makes when someone comes near.
     later: BTreeMap<Id, Later>,
     /// Until then none is made before it is needed, in milliseconds.
     pause: f64,
+    /// When land is made next before it is needed, in milliseconds.
+    looks: f64,
     quiet: bool,
     /// It has made no step yet.
     new: bool,
@@ -405,12 +409,16 @@ impl Physics {
         sim.effects.begin(world, !sim.quiet && self.ahead.is_none());
         sim.areas(world, &mut told);
         sim.near(world);
+        sim.land_ahead(world, self.ahead.as_ref());
         sim.drive(world);
         sim.world.step_with_events(&Seams, &());
         sim.write(world);
         sim.driven(world);
         sim.read_joints(world, &mut told);
-        sim.hits(world, &mut told);
+        // What a guest runs ahead tells nobody of hits: that comes from the host.
+        if self.ahead.is_none() {
+            sim.hits(world, &mut told);
+        }
         sim.effects.finish(world);
         sim.quiet = false;
         sim.new = false;
@@ -445,8 +453,10 @@ impl Sim {
             played: BTreeSet::new(),
             shifted: BTreeSet::new(),
             rests: BTreeSet::new(),
+            stirred: BTreeMap::new(),
             later: BTreeMap::new(),
             pause: 0.0,
+            looks: 0.0,
             quiet,
             new: true,
         }
@@ -605,10 +615,15 @@ impl Sim {
             joints.extend(waits.map(|(id, _)| *id));
         }
         for id in &stale.bodies {
+            // What it held may lie on nothing now, or have another thing in it.
+            self.wake_by(*id);
             self.make_or_wait(world, *id);
+            self.wake_by(*id);
         }
-        for (id, bounds) in &stale.blocks {
-            self.dug(world, *id, *bounds);
+        // A land that comes is thousands of boxes of one node.
+        let of_one = |a: &(Id, _), b: &(Id, _)| a.0 == b.0;
+        for boxes in stale.blocks.chunk_by(of_one) {
+            self.dug(world, boxes[0].0, boxes);
         }
         let put: Vec<(Id, bool)> = stale.put.iter().map(|id| (*id, true)).collect();
         let played = players.union(&self.played).map(|id| (*id, false));
@@ -658,16 +673,25 @@ impl Sim {
                 wind: three(tree, id, "area.wind").map(DVec3::from),
                 liquid: number(tree, id, "area.liquid"),
             };
-            self.areas = ids.map(area).collect();
-            let there = |id: &Id| self.areas.iter().any(|a| a.id == *id);
-            self.inside.retain(|(area, _)| there(area));
-            self.world.wake_up_all(true);
+            let areas: Vec<Area> = ids.map(area).collect();
+            // Every new thing with a shape comes here, and most are no areas. To wake all for each
+            // would keep whole worlds awake.
+            if areas != self.areas || !stale.lands.is_empty() {
+                self.areas = areas;
+                let there = |id: &Id| self.areas.iter().any(|a| a.id == *id);
+                self.inside.retain(|(area, _)| there(area));
+                self.world.wake_up_all(true);
+            }
         }
         for id in &stale.lands {
             self.lift(world, *id, None);
         }
-        for (id, bounds) in &stale.blocks {
-            self.lift(world, *id, Some(*bounds));
+        for boxes in stale.blocks.chunk_by(of_one) {
+            if world.land_level(boxes[0].0).is_some() {
+                for (id, bounds) in boxes {
+                    self.lift(world, *id, Some(*bounds));
+                }
+            }
         }
         // Those that are driven come to where they are now.
         for (id, body) in &self.bodies {
@@ -686,6 +710,7 @@ impl Sim {
                 own.set_next_kinematic_position(to);
             }
         }
+        self.wake_stirred();
     }
 
     /// Makes a body anew, or takes it away if there is none any more.
@@ -805,8 +830,9 @@ impl Sim {
         own.recompute_mass_properties_from_colliders(&self.world.colliders);
     }
 
-    /// Lets sleep what stands still, but for these. It has no weight meanwhile: what it stands on
-    /// may not hold it in the first step, and to take that back would wake it again and again.
+    /// Lets sleep what stands still or is far away, but for these. It has no weight meanwhile: what
+    /// it stands on may not hold it in the first step, and to take that back would wake it again and
+    /// again.
     fn rest(&mut self, world: &World, but: Option<&BTreeSet<Id>>) {
         let before = std::mem::take(&mut self.rests);
         let Some(but) = but else {
@@ -815,14 +841,29 @@ impl Sim {
         let tree = &world.tree;
         let zero =
             |id: Id, name: &str| three(tree, id, name).is_none_or(|v| v.iter().all(|v| *v == 0.0));
+        // The host says where all others are. What is far from these people needs no steps here, and
+        // above all no ground under it.
+        let people = later::people(world, but);
+        let is_far = |id: Id, body: &Body| {
+            let speed = DVec3::from(three(tree, id, "body.speed").unwrap_or_default()).length();
+            let around = self.wide_box(body);
+            let far = |at: DVec3| {
+                let at = vector(at.to_array());
+                f64::from((at - at.clamp(around.mins, around.maxs)).length())
+            };
+            people.iter().all(|(at, gap)| far(*at) > gap + speed)
+        };
+        let stands = |(id, body): &(&Id, &Body)| {
+            body.kind == Kind::Moving
+                && !but.iter().any(|b| tree.below(**id, *b))
+                && (zero(**id, "body.speed") && zero(**id, "body.spin") || is_far(**id, body))
+        };
+        let all = self.bodies.iter().filter(stands).map(|(id, _)| *id);
+        self.rests = all.collect();
+        let mut woken = Vec::new();
         for (id, body) in &self.bodies {
-            let stands = body.kind == Kind::Moving
-                && !but.iter().any(|b| tree.below(*id, *b))
-                && zero(*id, "body.speed")
-                && zero(*id, "body.spin");
             let own = &self.world.bodies[body.handle];
-            if stands {
-                self.rests.insert(*id);
+            if self.rests.contains(id) {
                 if !own.is_sleeping() || own.gravity_scale() != 0.0 {
                     let own = &mut self.world.bodies[body.handle];
                     own.set_gravity_scale(0.0, false);
@@ -831,8 +872,11 @@ impl Sim {
             } else if before.contains(id) {
                 let weight = number(tree, *id, "body.gravity").unwrap_or(1.0) as f32;
                 self.world.bodies[body.handle].set_gravity_scale(weight, true);
+                woken.push(*id);
             }
         }
+        // Sleep has taken its speed.
+        woken.into_iter().for_each(|id| self.hurry(world, id));
     }
 
     /// What the tyres of cars do in this step.
@@ -1084,8 +1128,8 @@ impl Sim {
                 }
                 if let Some(was) = was {
                     let handle = body.handle;
-                    self.wake_near(was);
-                    self.wake_near(body_box(&self.world, handle));
+                    self.wake_near(id, was);
+                    self.wake_near(id, body_box(&self.world, handle));
                 }
             } else if let Some(of) = self.held.get(&id) {
                 let body = self.bodies.get_mut(of).expect("it holds this");
@@ -1112,8 +1156,8 @@ impl Sim {
                         self.shifted.insert(*of);
                     }
                     let around = body_box(&self.world, body.handle);
-                    self.wake_near(was);
-                    self.wake_near(around);
+                    self.wake_near(id, was);
+                    self.wake_near(id, around);
                 }
                 if let Some(ground) = self.grounds.get_mut(&id) {
                     let all = std::mem::take(&mut ground.chunks).into_values().flatten();
@@ -1128,15 +1172,63 @@ impl Sim {
         later.into_iter().for_each(|id| self.moved_later(world, id));
     }
 
-    /// Wakes what touches a box, as what it lies on may be gone.
-    fn wake_near(&mut self, around: Aabb) {
+    /// Notes that what touches a body is to be woken. Before the first step nothing sleeps yet.
+    fn wake_by(&mut self, id: Id) {
+        if self.new {
+            return;
+        }
+        if let Some(body) = self.bodies.get(&id).filter(|b| !b.lost) {
+            self.wake_near(id, body_box(&self.world, body.handle));
+        }
+    }
+
+    /// Notes that what touches a box of a node is to be woken, as what it lies on may be gone.
+    fn wake_near(&mut self, id: Id, around: Aabb) {
         let around = around.loosened(0.1);
-        let sleeps =
-            |b: &&Body| b.kind == Kind::Moving && self.world.bodies[b.handle].is_sleeping();
+        let (all, each) = self
+            .stirred
+            .entry(id)
+            .or_insert_with(|| (Aabb::new_invalid(), Vec::new()));
+        all.merge(&around);
+        each.push(around);
+    }
+
+    /// Wakes what touches the boxes that `wake_near` has noted. A new land is thousands of them, so
+    /// each body that sleeps is looked at once.
+    fn wake_stirred(&mut self) {
+        let stirred = std::mem::take(&mut self.stirred);
+        if stirred.is_empty() {
+            return;
+        }
+        let touches = |around: &Aabb| {
+            let near = stirred.values().filter(|(all, _)| all.intersects(around));
+            near.flat_map(|(_, each)| each)
+                .any(|one| one.intersects(around))
+        };
+        // The box of one with many corners takes long, and nearly all are far away.
+        let sleeps = |b: &&Body| {
+            b.kind == Kind::Moving
+                && self.world.bodies[b.handle].is_sleeping()
+                && touches(&self.wide_box(b))
+                && touches(&body_box(&self.world, b.handle))
+        };
         let near = self.bodies.values().filter(sleeps).map(|b| b.handle);
-        let near = near.filter(|h| body_box(&self.world, *h).intersects(&around));
         let near: Vec<_> = near.collect();
         near.into_iter().for_each(|h| self.world.wake_up(h, true));
+    }
+
+    /// A box that `body_box` is in, from the balls around the pieces.
+    fn wide_box(&self, body: &Body) -> Aabb {
+        let place = *self.world.bodies[body.handle].position();
+        let mut all = Aabb::new(place.translation, place.translation);
+        for piece in &body.solids {
+            let (middle, reach) = piece.ball;
+            let on = self.world.colliders[piece.collider].position_wrt_parent();
+            let at = place * on.copied().unwrap_or(Pose::IDENTITY) * middle;
+            let reach = Vector::splat(reach + 0.01 + at.length() * 1e-5);
+            all.merge(&Aabb::new(at - reach, at + reach));
+        }
+        all
     }
 
     /// New colliders of a body get what `tune` has given to the others.

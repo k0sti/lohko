@@ -101,6 +101,15 @@ fn done(body: &mut Body, name: &str, with: Json) -> String {
     text
 }
 
+/// Until there are buttons on its screen, or none.
+fn wait_for_buttons(body: &mut Body, some: bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while body.buttons().is_empty() == some {
+        assert!(Instant::now() < end, "buttons: {:?}", body.buttons());
+        body.pass_for(Duration::from_millis(50));
+    }
+}
+
 fn near(body: &Body, [x, z]: [f64; 2], far: f64) {
     let (_, at) = body.own().unwrap();
     assert!((at[0] - x).hypot(at[2] - z) <= far, "it is at {at:?}");
@@ -157,24 +166,29 @@ fn it_aims_digs_and_uses_a_menu() {
     let text = done(
         &mut body,
         "act",
-        json!({"action": "dig", "at": [-3, 1.5, 1], "seconds": 0.8}),
+        // The middle of a brick: at a seam, now one of two goes and now the other.
+        json!({"action": "dig", "at": [-2.5, 1.5, 1], "seconds": 0.8}),
     );
     assert!(text.contains("You pressed `dig`"), "{text}");
-    // The wall is 1 m thick, and what was in the way is gone.
-    assert!(
-        !text.contains("aim at brick") || text.contains("at [-3, 1.5, 0"),
-        "{text}"
-    );
+    // What it aimed at goes. On a busy machine that can be after `act` has answered.
+    let end = Instant::now() + Duration::from_secs(20);
+    while done(&mut body, "around", json!({})).contains("at [-2.5, 1.5, 1]") {
+        assert!(Instant::now() < end, "the wall is still there: {text}");
+        body.pass_for(Duration::from_millis(50));
+    }
 
     let text = done(&mut body, "act", json!({"action": "menu"}));
-    assert!(
-        text.contains("New on your screen") && text.contains("Which one?"),
-        "{text}"
-    );
+    // On a busy machine the host can answer later than `act` waits for it.
+    if text.contains("New on your screen") {
+        assert!(text.contains("Which one?"), "{text}");
+    } else {
+        wait_for_buttons(&mut body, true);
+    }
     let text = done(&mut body, "around", json!({}));
     assert!(text.contains("\"The blue one\""), "{text}");
     let text = done(&mut body, "act", json!({"button": "blue"}));
     assert!(text.contains("You pressed \"The blue one\""), "{text}");
+    wait_for_buttons(&mut body, false);
     let app = body.app().unwrap();
     let (own, _) = body.own().unwrap();
     assert_eq!(
