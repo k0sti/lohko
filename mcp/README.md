@@ -99,3 +99,13 @@ It is told only what a player there could see.
 - It doesn't know of things that aren't blocks until it walks into them. Then it goes around.
 - It can't join a game that wants a login.
 - `tests/hall` is the world of its tests.
+
+## A crowd
+
+```sh
+LOHKO_HOST=target/release/lohko-host cargo run --release -p lohko-mcp --example crowd -- FOLDER 2,16,20,24
+```
+
+starts a host for the world in FOLDER, on this computer alone, and lets that many players in who walk, jump and press
+keys. No AI is asked. It tells how much the host works, and after how long others see someone jump. A game that others
+have a part in, such as Maailma, has to be put together first, with `page/world.ts` of the games.
