@@ -139,8 +139,8 @@ export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, id
   const players = new Map<string, Player | Promise<Player | string>>();
   const known = new Map<string, { who?: Who; until: number }>();
   const asking = new Map<string, Promise<Who | undefined>>();
-  /** Programs that run or begin, also those that are about to end. */
-  let running = 0;
+  /** Places that are taken: from when somebody may come until their program has ended. */
+  let taken = 0;
 
   const reply = (value: unknown, status = 200, more: Record<string, string> = {}) =>
     Response.json(value, { status, headers: { "Cache-Control": "no-store", ...more } });
@@ -156,7 +156,8 @@ export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, id
     // All who ask at once wait for the same answer. Not too many ask Kota at a time.
     const same = asking.get(id);
     if (same) return same;
-    if (asking.size >= ASKING) throw Error("Too many ask");
+    // Whose token was good before isn't kept out by those who make some up.
+    if (asking.size >= ASKING && !before) throw Error("Too many ask");
     const answer = learn(token, id, now).finally(() => asking.delete(id));
     asking.set(id, answer);
     return answer;
@@ -196,8 +197,7 @@ export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, id
     const command = [binary, "--join", to, "--blind", "--name", called(who)];
     if (chatKeyFile) command.push("--chat-key", chatKeyFile);
     const player: Player = new Player(command, idleMs, answerMs, () => { if (players.get(who.key) === player) players.delete(who.key); });
-    running++;
-    player.gone.then(() => running--);
+    player.gone.then(() => taken--);
     return player;
   }
 
@@ -207,14 +207,16 @@ export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, id
     let player = players.get(who.key);
     if (!player) {
       let leaves: Player | undefined;
-      if (Math.max(players.size, running) >= most) {
+      if (taken >= most) {
         const rest = [...players.values()].filter((p): p is Player => p instanceof Player && !p.busy && Date.now() - p.used >= yieldMs);
         leaves = rest.sort((a, b) => a.used - b.used)[0];
         if (!leaves) return says(id, `There are ${most} AIs in the world already, and no more fit. Try again in some minutes.`);
         leaves.end();
       }
+      taken++;
       // Kept at once, so that two calls together don't begin two.
-      const coming = Promise.resolve(leaves?.gone).then(() => begin(who)).catch(() => "The world can't be reached at the moment.");
+      const coming = Promise.resolve(leaves?.gone).then(() => begin(who)).catch(() => "The world can't be reached at the moment.")
+        .then(came => { if (typeof came === "string") taken--; return came; });
       players.set(who.key, coming);
       const came = await coming;
       if (players.get(who.key) === coming) {
@@ -250,7 +252,7 @@ export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, id
 
   const serverInfo = { name: "lohko", title: "Lohko", version: "0.1.0" };
   const server = Bun.serve({
-    hostname: "127.0.0.1", port, maxRequestBodySize: 65_536, idleTimeout: 120,
+    hostname: "127.0.0.1", port, maxRequestBodySize: 65_536, idleTimeout: 240,
     async fetch(req) {
       const path = new URL(req.url).pathname;
       if (path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource/mcp") {

@@ -35,11 +35,12 @@ function fixture(more: object = {}) {
   cleanup.push(() => rmSync(folder, { recursive: true }));
   const people: Record<string, any> = {};
   for (const n of [1, 2, 3]) people[token(n)] = { sub: token(n), name: `Aino${n} Virtanen`, aud, client_name: "Claude", exp: Date.now() / 1000 + 3600 };
-  const state = { asked: 0, status: 0, people, world: { invite: origin + "/play#w.code", left: 9 } as object | undefined };
+  const state = { asked: 0, status: 0, slow: 0, people, world: { invite: origin + "/play#w.code", left: 9 } as object | undefined };
   const request = (async (url: string, init: any) => {
     if (url === origin + "/world") return state.world ? Response.json(state.world) : new Response("", { status: 404 });
     expect(url).toBe(kota + "/oauth/userinfo");
     state.asked++;
+    if (state.slow) await Bun.sleep(state.slow);
     if (state.status) return new Response("", { status: state.status });
     const who = people[init.headers.Authorization.slice(7)];
     return who ? Response.json(who) : new Response("", { status: 401 });
@@ -157,6 +158,31 @@ test("one that nobody uses makes room for another, and never more run than fit",
   // The first had gone before the third came, and the second stayed.
   expect([...f.running.players.keys()].sort()).toEqual([token(2), token(3)]);
   expect(f.left()).toBe(1);
+});
+
+test("places are free again when nobody could come, and one that leaves keeps its own until then", async () => {
+  const f = fixture({ yieldMs: 0 });
+  f.state.world = undefined;
+  for (let i = 0; i < 5; i++) expect((await f.call())[0]).toContain("isn't open");
+  f.state.world = { invite: "x", left: 9 };
+  await Promise.all([f.call({}, 1), f.call({}, 2)]);
+  for (let i = 0; i < 4; i++) {
+    expect(await f.call({}, 1 + i % 3)).toEqual(["a hill", false]);
+    expect(f.begun().length - f.left()).toBeLessThanOrEqual(2);
+  }
+});
+
+test("a flood of made-up tokens keeps out nobody who was in", async () => {
+  const f = fixture({ trustMs: 0 });
+  const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
+  expect((await f.send(ping)).status).toBe(200);
+  f.state.slow = 60;
+  const flood = Array.from({ length: 40 }, (_, i) => f.send(ping, String(1000 + i).padEnd(64, "0")));
+  await Bun.sleep(20);
+  expect((await f.send(ping)).status).toBe(200);
+  const all = (await Promise.all(flood)).map(r => r.status);
+  expect(all.filter(s => s === 401).length).toBe(16);
+  expect(all.filter(s => s === 503).length).toBe(24);
 });
 
 test("many calls at once ask Kota once, and wait for each other", async () => {
