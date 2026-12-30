@@ -381,6 +381,8 @@ pub struct Picture {
     pub gaze: Option<Gaze>,
     /// Pixels in a point, for lines in the world.
     pub sharp: f32,
+    /// The frames of the models on the screen.
+    fits: HashMap<usize, (DVec3, DVec3)>,
     /// Another one when `places` begins anew.
     number: u64,
     kept: Kept,
@@ -545,6 +547,7 @@ impl Picture {
             making: None,
             gaze: None,
             sharp: 1.0,
+            fits: HashMap::new(),
             number: next_number(),
             kept: Kept::default(),
         }
@@ -1197,7 +1200,14 @@ impl Picture {
             let mut things = alone(&made, view.power, seconds);
             moves |= view.power > 0.0 && made.model.pieces.iter().any(|p| p.moves());
             drop(world);
-            let (middle, reach) = self::around(&things);
+            let look = Look {
+                yaw: 0.6,
+                pitch: 0.4,
+                far: 1.0,
+            };
+            // Whoever has a model that moves has it in the same frame all the time.
+            let fits = || fit(&things, look);
+            let (middle, half) = *self.fits.entry(made.number).or_insert_with(fits);
             let bent: Vec<Thing> = things.extract_if(.., |t| !t.bones.is_empty()).collect();
             let none = BTreeSet::new();
             let bodies = Self::posed(&mut self.bodies, &mut self.renderer, &bent, middle, &none);
@@ -1209,20 +1219,23 @@ impl Picture {
             let [r, g, b] = view.back.map(|c| f32::from(c) / 255.0);
             let mut sky = Sky {
                 colour: Vec3::new(r, g, b),
+                // Brighter than a day, as they are small and before something dark.
+                above: Vec3::splat(0.85),
+                below: Vec3::splat(0.55),
                 ..Sky::default()
             };
-            sky.lights.iter_mut().for_each(|l| l.shadows = false);
+            for light in &mut sky.lights {
+                (light.shadows, light.colour) = (false, Vec3::splat(0.75));
+            }
             self.renderer.set_sky(sky);
-            let look = Look {
-                yaw: 0.6,
-                pitch: 0.4,
-                far: 3.6,
-            };
             let to = look.from();
-            let away = reach * f64::from(look.far);
-            let (near, far) = ((away * 0.1) as f32, (away * 4.0) as f32);
             let aspect = view.rect.width() / view.rect.height().max(1.0);
-            let matrix = Mat4::perspective_rh_gl(0.6, aspect, near, far)
+            let high = half.y.max(half.x / f64::from(aspect)) * 1.06;
+            // Depth is more than enough for what may stick out towards the eye.
+            let away = (high / 0.3_f64.tan()).max(half.z * 1.5);
+            let (near, far) = ((away - half.z * 1.2) as f32, (away + half.z * 4.0) as f32);
+            let fov = 2.0 * (high / away).atan() as f32;
+            let matrix = Mat4::perspective_rh_gl(fov, aspect, near.max(far * 0.01), far)
                 * Mat4::look_to_rh(Vec3::ZERO, -to.as_vec3(), Vec3::Y);
             // The renderer counts from the foot of the screen.
             let up = |[x, y, w, h]: [i32; 4]| [x, size.1 - y - h, w, h];
@@ -1602,6 +1615,29 @@ fn around(things: &[Thing]) -> (DVec3, f64) {
         return (DVec3::ZERO, 1.0);
     }
     ((lo + hi) / 2.0, ((hi - lo).length() / 2.0).max(0.05))
+}
+
+/// The middle of things as someone sees them who looks from there, and how far they go from it to
+/// the right, up and towards the eye.
+fn fit(things: &[Thing], look: Look) -> (DVec3, DVec3) {
+    let to = look.from();
+    let right = DVec3::new(f64::from(look.yaw).cos(), 0.0, -f64::from(look.yaw).sin());
+    let turned = glam::DMat3::from_cols(right, to.cross(right), to);
+    let (mut lo, mut hi) = (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN));
+    for thing in things {
+        for corner in thing.made.model.pieces[thing.piece].corners() {
+            let at = Vec3::from(corner.position).as_dvec3();
+            let at = turned.transpose() * thing.pose.transform_point3(at);
+            (lo, hi) = (lo.min(at), hi.max(at));
+        }
+    }
+    if lo.x > hi.x {
+        return (DVec3::ZERO, DVec3::ONE);
+    }
+    (
+        turned * ((lo + hi) / 2.0),
+        ((hi - lo) / 2.0).max(DVec3::splat(0.02)),
+    )
 }
 
 #[cfg(test)]
