@@ -68,6 +68,8 @@ pub struct Join {
     pub key: Option<(String, String)>,
     /// The host where it has signed in with an account of its own, and the session there.
     pub session: Option<(String, String)>,
+    /// It gets no pictures: drawing takes a graphics card, and much memory.
+    pub blind: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -143,6 +145,7 @@ pub struct Body {
     /// The room lets it neither write nor read, as it isn't signed in.
     pub is_quiet: bool,
     pub name: String,
+    pub(crate) blind: bool,
     drawer: Option<Drawer>,
     next: Instant,
     /// Where it looks to: degrees around and up.
@@ -248,6 +251,7 @@ impl Body {
             told_player: 0,
             is_quiet: false,
             name,
+            blind: join.blind,
             drawer: None,
             next: Instant::now(),
             gaze: None,

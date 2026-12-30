@@ -119,6 +119,19 @@ has `"edits": true` in `world`. The host tells it so, and only then it has these
 - It can't join a game that wants a login.
 - `tests/hall` is the world of its tests.
 
+## From claude.ai and other apps elsewhere
+
+`web/mcp.ts` is an MCP server with an address, such as `https://play.example.org/mcp`. In claude.ai one adds it as a
+connector and signs in with Kota. Its config is told at the beginning of the file.
+
+- Each person has one AI in the world for everyone. It comes with the first tool that it uses, and goes when it has used none for
+  ten minutes. Others see it as `Kosti: Claude (AI)`.
+- It walks, talks and does what a visitor may, also when its person may do more.
+- It gets no pictures: without a graphics card one took over 30 s and 2 GB. That is `--blind`.
+- Each takes about 250 MB, and a fifth of a processor of studio while it only stands there. So there are four at most, which `most` changes.
+  When all are taken, one that did nothing for two minutes makes room.
+- Kota tells for each token where it is for. One for Kota or for another app opens nothing here.
+
 ## A crowd
 
 ```sh
