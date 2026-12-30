@@ -1375,7 +1375,8 @@ impl Terrain {
             swamp *= 1.0 - share;
             fresh = fresh.filter(|_| share == 0.0);
         }
-        if let Some(place) = site.drawn.as_ref().filter(|p| p.own) {
+        let stony = set[Param::Boulders] > 0.0;
+        if let Some(place) = site.drawn.as_ref().filter(|p| p.own && stony) {
             let dry = fresh.is_none_or(|w| h > w + 0.6) && h > 0.5 && site.town.is_none();
             let high = if dry { self.boulders(site, place) } else { 0.0 };
             h += high * place.share;
@@ -1416,8 +1417,8 @@ impl Terrain {
         let smooth = 1.0 - 0.8 * f64::from(cause.sand.max(cause.swamp));
         let bumps = self.relief(&BUMPS, site, &site.blend, Level::Flat);
         let bumps = rough * bumps
-            + if *own {
-                self.grit(site, *height, *steep)
+            + if *own && self.params[Param::Rough] > 0.0 {
+                self.params[Param::Rough] * self.grit(site, *height, *steep)
             } else {
                 0.0
             };
@@ -1471,6 +1472,7 @@ impl Terrain {
         // The slope is that of 32 m, so it is steep at the foot of a cliff too.
         let rock = ramp(place.steep, 0.15, 0.6).max(0.8 * ramp(place.height, 400.0, 1000.0));
         let bare = 1.0 - 0.9 * f64::from(place.cause.sand.max(place.cause.swamp));
+        let bare = bare * self.params[Param::Boulders];
         let share = bare * (0.02 + 0.06 * patch + 0.35 * rock * (0.3 + 0.7 * patch));
         let at = [site.x, site.z];
         let seed = self.seed.wrapping_add(730);

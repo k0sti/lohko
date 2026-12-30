@@ -143,6 +143,38 @@ fn the_ground_is_rough_close_up() {
     assert!((0.3..3.0).contains(&large), "{large}");
 }
 
+/// An app can have it smooth, as where people drive.
+#[test]
+fn the_ground_can_be_smooth_and_without_boulders() {
+    let mut smooth = Params::default();
+    smooth.set_by_key("rough", 0.0).unwrap();
+    smooth.set_by_key("boulders", 0.0).unwrap();
+    let mut smooth = Terrain::new(&smooth);
+    smooth.draw(Arc::new(map()));
+    let rough = land();
+    // How much the ground bends within a metre.
+    let bend = |land: &Terrain| {
+        (0..400)
+            .map(|n| {
+                let [x, z] = place(
+                    0.1 + 0.01 * f64::from(n % 20),
+                    0.5 + 0.01 * f64::from(n / 20),
+                );
+                assert!(land.ground(x, z, 0.25).1.boulder.is_some() == std::ptr::eq(land, &rough));
+                let [a, b, c] = [-1.0, 0.0, 1.0].map(|d| wet(land, [x + d, z], 0.25).0);
+                (0.5 * (a + c) - b).abs()
+            })
+            .sum::<f64>()
+            / 400.0
+    };
+    assert!(
+        bend(&smooth) < 0.2 * bend(&rough),
+        "{} {}",
+        bend(&smooth),
+        bend(&rough)
+    );
+}
+
 /// Beside every place under water the ground is over it, or there is more water. Far away, where samples
 /// step over a whole bank, a few may miss it.
 #[test]
