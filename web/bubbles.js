@@ -44,7 +44,7 @@ export function arrange(all, area, taken = []) {
       if (t.top + t.h / 2 > (top + bottom) / 2) low = Math.min(low, t.top - GAP); else high = Math.max(high, t.top + t.h + GAP);
     }
     const fit = stack.filter((one) => { if (sum + one.h > low - high) return false; sum += one.h + GAP; return true; });
-    fit.sort((a, b) => a.y - b.y || a.since - b.since);
+    fit.sort((a, b) => Math.round(a.y / 12) - Math.round(b.y / 12) || a.since - b.since);
     let next = high;
     for (const one of fit) { one.top = Math.max(next, one.y - one.h / 2); next = one.top + one.h + GAP; }
     next = low;

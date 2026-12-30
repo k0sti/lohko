@@ -796,7 +796,7 @@ addEventListener("keydown", (e) => {
 }, true);
 // Over the heads of people is what they said last.
 let drawn_at = 0;
-const speech = bubbles({
+const above = bubbles({
   sees: (player) => player && picture && app?.ready() && !$("picture").hidden ? picture.words_of(app, player, drawn_at) : [],
   calm: () => calm.matches,
   room() {
@@ -810,7 +810,7 @@ const speech = bubbles({
   },
 });
 const words = chat({
-  speech,
+  bubbles: above,
   tabs: panels,
   player: () => keys && app?.person_of(keys),
   // The page around has a picture of one's avatar, and knows whether its game brings one to others.
@@ -1213,7 +1213,7 @@ function paint() {
     drawn_at = between;
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
     trip_shown(trip(now, picture.eye(look.yaw, look.pitch, look.far), app.waits(), picture.pending()));
-    speech.step(now);
+    above.step(now);
     // The picture is only there until the browser shows it.
     if (photos.length) takes(canvas);
     const why = picture.trouble();

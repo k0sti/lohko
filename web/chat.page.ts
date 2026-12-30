@@ -93,6 +93,10 @@ try {
   await aino.keyboard.press("Enter");
   await chat(eero).getByText("Aino: Hello wasd").waitFor();
   check(true, "the other one sees it");
+  const bubble = eero.locator("#bubbles div:not(.away)");
+  await bubble.filter({ hasText: "Hello wasd" }).waitFor();
+  const { x, y, width, height } = (await bubble.boundingBox())!, view = eero.viewportSize()!;
+  check(await bubble.count() === 1 && (await bubble.innerText()).startsWith("Aino") && x >= 0 && y >= 0 && x + width <= view.width && y + height <= view.height, "it is in a bubble where the one who said it is");
   await shot(eero, "closed");
   check(await aino.getByLabel("Message").isHidden(), "and the game goes on after one message");
   await aino.keyboard.press("F2");
