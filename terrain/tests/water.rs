@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use glam::DVec3;
+use lohko_render::patch::CHUNK_CELLS;
 use lohko_terrain::{
     drawn::{Cause, Map, River},
     landscape::Terrain,
     params::Params,
-    terrain::SEA_METRES,
+    terrain::{Column, SEA_METRES, metres},
     world::Land,
 };
 
@@ -211,4 +212,20 @@ fn one_can_swim_in_it() {
     assert_eq!(land.water(DVec3::new(x, top - 150.0, z)), None);
     let [x, z] = place(0.2, 0.7);
     assert_eq!(land.water(DVec3::new(x, top - 1.0, z)), None);
+}
+
+#[test]
+fn it_is_seen_from_above() {
+    let mut land = Land::new(&Params::default(), None);
+    land.terrain.draw(Arc::new(map()));
+    let lod = land.finest() - 6;
+    let wide = metres(lod);
+    let seen = |x: f64, z: f64| {
+        let at = place(x, z).map(|v| v / wide);
+        let column = Column::new(&land.terrain, lod, at[0] as u32, at[1] as u32);
+        let [i, j] = at.map(|v| (v.fract() * CHUNK_CELLS as f64) as i32);
+        column.is_fresh(i, j)
+    };
+    assert!(seen(0.5, 0.35), "the lake is");
+    assert!(!seen(0.1, 0.1), "the hill is not");
 }

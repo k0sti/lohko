@@ -152,6 +152,12 @@ impl App {
             let new = kind.properties.get(name).cloned();
             world.tree.set(root, name, new);
         }
+        // Nor does an island stay that they no longer have, or no script could move the world to a map.
+        if !kind.properties.contains_key("terrain.island") {
+            for name in ["terrain.island", "terrain.island_x", "terrain.island_z"] {
+                world.tree.set(root, name, None);
+            }
+        }
         let other = saved.version != version;
         if other || saved.digest != app.package.digest {
             // Its models may have other parts now.

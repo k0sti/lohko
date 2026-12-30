@@ -103,6 +103,9 @@ pub(crate) fn is_land(tree: &Tree, id: Id) -> bool {
     tree.get(id, "terrain.seed").is_some()
 }
 
+/// Lakes and rivers on a map, which has the sea in a like colour near its shores.
+const FRESH: [u8; 3] = [54, 142, 156];
+
 /// What a column of chunks costs that a message asks about, in steps of its script. All that it
 /// asks about count, also those that are there already, so that every machine stops at the same.
 const COLUMN: usize = 100;
@@ -284,6 +287,10 @@ impl Lay {
                 let column = columns
                     .entry([x, z])
                     .or_insert_with(|| Column::new(&self.land.terrain, lod, x, z));
+                if column.is_fresh(i, j) {
+                    pixels.extend(FRESH);
+                    continue;
+                }
                 // The sun is in the north-west, as on maps.
                 let climb = column.surface(i + 1, j + 1) - column.surface(i, j);
                 let light = 1.0 + (climb as f32 / column.step as f32 * -0.5).clamp(-0.4, 0.3);

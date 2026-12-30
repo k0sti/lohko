@@ -56,7 +56,8 @@ pub struct Cause {
 impl Cause {
     const COUNT: usize = 8;
 
-    fn numbers(self) -> [f32; Self::COUNT] {
+    /// As they are written: all in their order here.
+    pub fn numbers(self) -> [f32; Self::COUNT] {
         [
             self.height,
             self.temperature,
@@ -372,12 +373,16 @@ impl Map {
     }
 
     /// With nothing but sea around it, and with the towns that nature has there: for land that was
-    /// made and not drawn. [`Self::write`] does not keep this.
+    /// made and not drawn.
     pub fn alone(self) -> Self {
         Self {
             alone: true,
             ..self
         }
+    }
+
+    fn alone_if(self, alone: bool) -> Self {
+        Self { alone, ..self }
     }
 
     pub(crate) fn is_alone(&self) -> bool {
@@ -510,6 +515,7 @@ impl Map {
         let corner = [place(next()?)?, place(next()?)?];
         let (wide, seed, strength) = (next()? as usize, next()?, f32::from_bits(next()?));
         let edge = next()?;
+        let (alone, edge) = (edge & ALONE != 0, edge & !ALONE);
         let mut towns = Vec::new();
         for _ in 0..next()? {
             let middle = [place(next()?)?, place(next()?)?];
@@ -577,6 +583,7 @@ impl Map {
                 let cells = cells.iter().map(|c| Cause::of(*c)).collect();
                 let mut map = Self::new(corner, wide, cells, seed, f64::from(strength))?
                     .with_own_heights(0.1)?
+                    .alone_if(alone)
                     .with_towns(towns)
                     .with_edge(edge)
                     .with_rivers(rivers);
@@ -629,7 +636,11 @@ impl Map {
             let cells = cells.iter().map(|c| Cause::of(*c)).collect();
             map = Self::new(corner, wide, cells, seed, f64::from(strength))?;
         }
-        let mut map = map.with_towns(towns).with_edge(edge).with_rivers(rivers);
+        let mut map = map
+            .alone_if(alone)
+            .with_towns(towns)
+            .with_edge(edge)
+            .with_rivers(rivers);
         if let Some(lakes) = lakes {
             map = map.with_lakes(lakes)?;
         }
@@ -640,7 +651,8 @@ impl Map {
     }
 
     /// All in numbers of four bytes, the low one first: the corner in metres, the width, the seed,
-    /// the strength and the edge; how many towns there are, and for each its middle, its radius, and the
+    /// the strength and the edge, whose highest bit is set if nothing but sea is around it
+    /// ([`Self::alone`]); how many towns there are, and for each its middle, its radius, and the
     /// low corner, cell, width and count of its plan with share and height of each cell; how
     /// many rivers, and for each its radius and its places; then the cells of the land, and in
     /// `lohko-land/3` the share of each.
@@ -667,7 +679,7 @@ impl Map {
             finest.wide as u32,
             self.seed,
             strength,
-            self.edge,
+            self.edge | if self.alone { ALONE } else { 0 },
             count,
         ];
         for Town {
@@ -734,6 +746,20 @@ impl Map {
         let mut bytes = magic.to_vec();
         bytes.extend(numbers.into_iter().flat_map(u32::to_le_bytes));
         bytes
+    }
+
+    /// Its cells of [`CELL`], a row for each step to larger Z.
+    pub fn cells(&self) -> &[Cause] {
+        &self.levels[LEVELS - 1].cells
+    }
+
+    pub fn rivers(&self) -> &[River] {
+        &self.rivers
+    }
+
+    /// Its low corner, in metres from that of the world.
+    pub fn corner(&self) -> [i32; 2] {
+        self.corner.map(|v| v * CELL)
     }
 
     /// Its middle, in metres.
@@ -967,6 +993,8 @@ const SHARED: &[u8] = b"lohko-land/3\n";
 const PACKED: &[u8] = b"lohko-land/4\n";
 /// With heights of its own and fresh water.
 const WATERED: &[u8] = b"lohko-land/5\n";
+/// Set in the edge of a map that is [`Map::alone`]. No edge is so wide.
+const ALONE: u32 = 1 << 31;
 /// Instead of a height, for a river that is of the sea.
 const OF_SEA: u32 = u32::MAX;
 
