@@ -207,11 +207,12 @@ impl Chance {
     }
 }
 
+/// Metres down from pool to pool.
+const DOWN: f64 = 2.5;
+
 /// The water of a river goes down in pools and falls: how high it is where its line is at `height`,
 /// never higher, how much of a fall is here, 0 to 1, and how white it is where one has landed. The steeper the line, the shorter the pools.
 fn stepped(height: f64, fall: f64) -> (f64, f64, f64) {
-    /// Metres from pool to pool.
-    const DOWN: f64 = 2.5;
     /// Metres on which it is white after a fall.
     const REST: f64 = 3.0;
     // No two falls are as high as each other.
@@ -300,7 +301,12 @@ impl Fresh {
             large = large.max(stream.foam(bent));
             let Beside { far, height, fall } = stream.beside(bent);
             // It opens towards the sea, and is narrow where it falls.
+            // Samples that miss some of the pools would show teeth, so from afar the water is as its line.
+            let pools = 1.0 - ramp(step * fall, 0.25 * DOWN, 0.5 * DOWN);
+            // And a steep stream rushes down over stones more than it stands in pools, or it would be a staircase.
+            let pools = pools * (1.0 - 0.7 * ramp(fall, 0.08, 0.25));
             let (water, down, foam) = stepped(height, fall);
+            let (water, down, foam) = (mix(height, water, pools), down * pools, foam * pools);
             let mouth = 1.0 + 1.5 * (1.0 - ramp(height, 0.0, 9.0));
             let half = (stream.half * wider * mouth * (1.2 - 0.4 * down)).max(1.0);
             let far = far + stream.half - half;
