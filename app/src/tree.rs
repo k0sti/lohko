@@ -125,6 +125,9 @@ pub struct Tree {
     size: usize,
     #[serde(skip)]
     listed: Listed,
+    /// Names anywhere in the tree. A unique name needs only a walk up to its ancestors.
+    #[serde(skip)]
+    named: OnceLock<HashMap<String, BTreeSet<Id>>>,
 }
 
 /// Most nodes below each other.
@@ -297,13 +300,45 @@ impl Tree {
                 if let Some(found) = names.get(name) {
                     return Some(*found);
                 }
+                if at == id {
+                    // A missing name would otherwise visit every descendant.
+                    let all = self.named.get_or_init(|| {
+                        let mut all = HashMap::<String, BTreeSet<Id>>::new();
+                        for (&id, node) in &self.nodes {
+                            if let Some(name) =
+                                node.properties.get("node.name").and_then(Value::text)
+                            {
+                                all.entry(name.to_owned()).or_default().insert(id);
+                            }
+                        }
+                        all
+                    });
+                    let matching = all.get(name)?;
+                    if matching.len() == 1 {
+                        let only = *matching.first()?;
+                        return (only != id && self.below(only, id)).then_some(only);
+                    }
+                }
                 next.extend(node.down.iter().copied());
             }
             at = next.pop_front()?;
         }
     }
 
-    fn renamed(&mut self, id: Id) {
+    fn renamed(&mut self, id: Id, old: Option<&Value>, new: Option<&Value>) {
+        if let Some(all) = self.named.get_mut() {
+            if let Some(name) = old.and_then(Value::text)
+                && let Some(ids) = all.get_mut(name)
+            {
+                ids.remove(&id);
+                if ids.is_empty() {
+                    all.remove(name);
+                }
+            }
+            if let Some(name) = new.and_then(Value::text) {
+                all.entry(name.to_owned()).or_default().insert(id);
+            }
+        }
         if let Some(up) = self.up(id).and_then(|up| self.nodes.get_mut(&up)) {
             up.names.take();
         }
@@ -354,7 +389,7 @@ impl Tree {
         };
         self.size -= old.as_ref().map_or(0, Value::size);
         if name == "node.name" {
-            self.renamed(id);
+            self.renamed(id, old.as_ref(), new.as_ref());
         }
         self.changes.push(Change::Set {
             id,
@@ -412,6 +447,9 @@ impl Tree {
             self.unhang(spot);
         }
         self.listed.0.iter_mut().for_each(|l| _ = l.remove(&id));
+        if self.get(id, "node.name").is_some() {
+            self.named.take();
+        }
         for down in self.nodes.remove(&id).map_or(Vec::new(), |n| n.down) {
             if let Some(node) = self.nodes.get_mut(&down) {
                 node.up = None;
@@ -485,7 +523,7 @@ impl Tree {
                 }
                 Change::Set { id, name, old, new } => {
                     if name == "node.name" {
-                        self.renamed(id);
+                        self.renamed(id, new.as_ref(), old.as_ref());
                     }
                     if let Some(node) = self.nodes.get_mut(&id) {
                         if old.is_some() != new.is_some() {
@@ -610,6 +648,29 @@ mod tests {
         assert_eq!(tree.find(root, "lamp"), Some(a));
         tree.cut(a);
         assert_eq!(tree.find(root, "lamp"), Some(b));
+    }
+
+    #[test]
+    fn deep_names_follow_moves_renames_and_removals() {
+        let mut tree = Tree::default();
+        let root = tree.make(None, "app");
+        let a = named(&mut tree, root, "a");
+        let b = named(&mut tree, root, "b");
+        assert_eq!(tree.find(root, "lamp"), None);
+        let lamp = named(&mut tree, a, "lamp");
+        assert_eq!(tree.find(root, "lamp"), Some(lamp));
+        assert_eq!(tree.find(a, "a"), None);
+        let at = tree.mark();
+        tree.move_to(lamp, b);
+        tree.set(lamp, "node.name", Some("desk".into()));
+        assert_eq!(tree.find(root, "lamp"), None);
+        assert_eq!(tree.find(root, "desk"), Some(lamp));
+        tree.remove(lamp);
+        assert_eq!(tree.find(root, "desk"), None);
+        tree.undo(at);
+        assert_eq!(tree.find(root, "lamp"), Some(lamp));
+        tree.cut(lamp);
+        assert_eq!(tree.find(root, "lamp"), None);
     }
 
     #[test]
