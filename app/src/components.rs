@@ -1,6 +1,11 @@
 //! The properties that the engine knows. A component is a group of them: `node.place` is one of
 //! `node`. All other properties belong to the app.
 
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
+
 use lohko_terrain::{
     city,
     landscape::START,
@@ -564,8 +569,18 @@ pub(crate) enum Owner {
     App,
 }
 
+// Scripts ask about these on every get and set, including names of their own.
+static PROPERTIES: LazyLock<HashMap<&str, &Property>> =
+    LazyLock::new(|| KNOWN.iter().map(|p| (p.name, p)).collect());
+
 pub(crate) fn is_component(name: &str) -> bool {
-    KNOWN.iter().any(|p| p.name.split('.').next() == Some(name))
+    static COMPONENTS: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+        KNOWN
+            .iter()
+            .filter_map(|p| p.name.split('.').next())
+            .collect()
+    });
+    COMPONENTS.contains(name)
 }
 
 pub(crate) fn no_component(name: &str) -> String {
@@ -613,7 +628,7 @@ pub(crate) fn holds_two(name: &str) -> bool {
 /// Whose a property is. `name` is short for `node.name`.
 pub(crate) fn owner(name: &str) -> Result<Owner, String> {
     let name = if name == "name" { "node.name" } else { name };
-    if let Some(property) = KNOWN.iter().find(|p| p.name == name) {
+    if let Some(property) = PROPERTIES.get(name) {
         return Ok(Owner::Engine(property));
     }
     match name.split_once('.') {
@@ -627,7 +642,7 @@ pub(crate) fn owner(name: &str) -> Result<Owner, String> {
 
 /// What a property of the engine is when nobody has said.
 pub(crate) fn first(name: &str) -> Option<Value> {
-    KNOWN.iter().find(|p| p.name == name)?.first()
+    PROPERTIES.get(name)?.first()
 }
 
 impl Property {
@@ -758,4 +773,23 @@ pub(crate) fn sizes(value: &Value) -> Option<Vec<f64>> {
     };
     let fits = (1..=3).contains(&all.len()) && all.iter().all(|n| (1e-3..=1e5).contains(n));
     fits.then_some(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_engine_names_are_indexed() {
+        for p in KNOWN {
+            let Owner::Engine(found) = owner(p.name).unwrap() else {
+                panic!("{}", p.name)
+            };
+            assert!(std::ptr::eq(p, found));
+            let (component, _) = p.name.split_once('.').unwrap();
+            assert!(owner(&format!("{component}.unknown")).is_err());
+        }
+        assert!(matches!(owner("custom.unknown"), Ok(Owner::App)));
+        assert!(matches!(owner("name"), Ok(Owner::Engine(p)) if p.name == "node.name"));
+    }
 }
