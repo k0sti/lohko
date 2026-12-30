@@ -427,6 +427,10 @@ pub(crate) struct Filters {
 }
 
 impl Filters {
+    pub(crate) fn depths(&self) -> Option<glow::Texture> {
+        self.target.as_ref().map(|t| t.textures[1])
+    }
+
     pub unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
         let style = |name: &str| unsafe {
             let more = match name {

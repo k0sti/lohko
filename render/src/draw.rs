@@ -610,7 +610,7 @@ void main() {
 #endif";
 
 /// One over how far haze lets one see, and what makes depth logarithmic, or 0 for none.
-fn depth(space: Option<(f64, bool)>, fog: f32, air: bool) -> (f32, f32) {
+pub(crate) fn depth(space: Option<(f64, bool)>, fog: f32, air: bool) -> (f32, f32) {
     let haze = match space {
         Some(_) if air => 1.0 / if fog > 0.0 { fog } else { air::CLEAR },
         Some((_, true)) => 1.0 / HAZE,
@@ -781,6 +781,8 @@ impl Program {
 /// How much a thick cloud takes of the light that it is before.
 const VEILED: f32 = 0.72;
 pub struct Renderer {
+    pub groups: crate::particles::Groups,
+    particles: crate::particles::Particles,
     gl: glow::Context,
     program: Program,
     patches: Program,
@@ -997,6 +999,8 @@ impl Renderer {
             let triangles_loose = vertex_array(&gl)?;
             gl.bind_vertex_array(None);
             Ok(Self {
+                groups: Default::default(),
+                particles: crate::particles::Particles::new(&gl, header)?,
                 chunks: HashMap::new(),
                 gl,
                 program,
@@ -1259,7 +1263,12 @@ impl Renderer {
             return self.draw_at(pass, part, 1.0);
         };
         if filter.is_none() || width <= 0 || height <= 0 {
-            return self.draw_at(pass, part, 1.0);
+            let drawn = self.draw_at(pass, part, 1.0);
+            unsafe {
+                self.particles
+                    .draw(&self.gl, pass, part, &self.sky, &self.groups, None)
+            };
+            return drawn;
         }
         let gl = &self.gl;
         // SAFETY: the context is current.
@@ -1298,6 +1307,14 @@ impl Renderer {
             self.tells = false;
             if let Some(Ok(filters)) = &self.filters {
                 filters.draw(&self.gl, filter, &seen, part);
+                self.particles.draw(
+                    &self.gl,
+                    pass,
+                    part,
+                    &self.sky,
+                    &self.groups,
+                    filters.depths(),
+                );
             }
             drawn
         }
