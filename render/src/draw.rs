@@ -7,6 +7,7 @@ use glow::HasContext;
 
 use crate::{
     air::{self, Backdrop, GLSL, Places, Sight},
+    effects::Effects,
     figures::{Bending, Figures, Posed},
     filter::{Filter, Filters, Seen, Style},
     light::{self, Ball, LAMPS, LIGHTS, Lamps, Lit, RINGS, SHADED, Shadows, Sky},
@@ -28,6 +29,9 @@ pub const EXACT: f64 = 1024.0;
 const VERTEX: &str = "
 #ifdef PATCHES
 layout(location = 0) in uvec4 words;
+layout(location = 1) in float foliage; // 16 and the bits of the corners that sway
+bool leaf = false;
+bool free_tip = false;
 uniform float smoothness; // of corners, 0 to 1
 uniform ivec3 shift; // of the cells, for aprons
 uniform bool clear; // see-through patches
@@ -100,6 +104,8 @@ void unpack(out vec3 position, out vec3 normal, out vec4 color, out vec2 edge_uv
         vec3 p2 = moved(corner(cell, side, 2, ONE), c), p3 = moved(corner(cell, side, 3, ONE), d);
         int first = flag ? 1 : 0;
         int at = (first + k) & 3;
+        leaf = foliage >= 16.0 && !clear && all(equal(shift, ivec3(0)));
+        free_tip = leaf && (int(foliage) & (1 << at)) != 0;
         position = pick(at, p0, p1, p2, p3);
         edge_uv = vec2(at == 1 || at == 2, at >= 2);
         int turn = gl_VertexID < 3 ? 1 : 2;
@@ -190,6 +196,21 @@ uniform vec4 bones[BONES * 3]; // the rows of their matrices
 uniform float dark; // how dark what glows is
 const vec3 DARK = vec3(0.227, 0.251, 0.314);
 #endif
+#if defined(PLANTS) || defined(PATCHES)
+uniform vec4 wind; // direction and strength, time, pixels at one metre
+vec2 sway(vec3 at, float reach, bool tree) {
+    float pixels = wind.w * reach * length(wind.xy) / max(distance(at, viewer), 0.01);
+    if (pixels <= 0.5) return vec2(0.0);
+    // Whole waves in 1024 metres, so a change of origin doesn't change their phase.
+    vec2 p = at.xz * (6.2831853 / 1024.0);
+    float gust = sin(dot(p, vec2(37., 23.)) - wind.z * 1.4)
+               + sin(dot(p, vec2(-19., 41.)) - wind.z * 0.8);
+    float phase = tree ? dot(p, vec2(108., -73.)) : dot(p, vec2(971., 1573.));
+    float wave = sin(wind.z * (tree ? 1.1 : 3.9) + phase);
+    return wind.xy * reach * smoothstep(0.5, 1.4, pixels)
+        * (0.66 + 0.17 * gust) * (0.32 + 0.68 * wave);
+}
+#endif
 uniform mat4 view_projection;
 uniform vec4 placement; // origin and scale
 uniform vec4 tint; // colour and strength
@@ -206,8 +227,15 @@ out vec3 v_shine; // all light that no shadow takes away
 out float v_lift; // how far over it its shadow begins, in metres
 out vec2 v_sun; // how much of each light with shadows falls on it
 out float v_haze;
+#if defined(PLANTS) || (defined(PATCHES) && !defined(CLEAR))
+out float v_through;
+uniform bool through;
+#endif
 #else
 out vec3 v_base; // its own colour, as far as haze doesn't hide it
+#endif
+#if defined(PATCHES) || defined(THINGS)
+flat out float v_rough;
 #endif
 out float v_light; // all that falls on it, but for shadows and lamps
 out vec3 v_place;
@@ -237,6 +265,8 @@ void main() {
     float lit = 0.0; // how much of its light is its own
 #ifdef PLANTS
     vec3 world = foot + turned(position * shape.xyx);
+    float height = max(world.y - foot.y, 0.0);
+    world.xz += sway(foot, min(0.18 * height, 0.19) * leaves.a, false);
     vec3 n = turned(normal.xyz);
     vec3 base = color.rgb * mix(vec3(1.0), leaves.rgb, color.a);
 #elif defined(THINGS)
@@ -247,9 +277,11 @@ void main() {
     bend(bent, own, tone, over);
     vec3 world = placement.xyz + middle + turned(bent * size.xyz);
     vec3 n = turned(own * (min(size.x, min(size.y, size.z)) / size.xyz));
-    // It has 2 more if it is someone's.
-    v_own = step(1.5, size.w);
-    float out_now = size.w - 2.0 * v_own;
+    // 4 more for a block, 2 more if it is someone's.
+    float block = step(3.5, size.w);
+    float power = size.w - 4.0 * block;
+    v_own = step(1.5, power);
+    float out_now = power - 2.0 * v_own;
     vec3 base = mix(tone, DARK, (1.0 - color.a) * out_now);
     lit = (1.0 - color.a) * (1.0 - out_now);
 #elif defined(BONES)
@@ -267,6 +299,9 @@ void main() {
     lit = (1.0 - color.a) * (1.0 - dark);
 #else
     vec3 world = placement.xyz + position * placement.w;
+#ifdef PATCHES
+    if (free_tip) world.xz += sway(world, 0.052, true);
+#endif
     vec3 n = normal.xyz;
     vec3 base = color.rgb;
 #endif
@@ -316,6 +351,11 @@ void main() {
     // Warm translucent lamp glass (six bits per channel, see patch::clear).
     if (clear && all(equal(ivec4(color * 63.0 + 0.5), ivec4(63, 51, 30, 27)))) lit = 1.0;
 #endif
+#ifdef PATCHES
+    v_rough = clear || leaf ? 0.0 : 1.0;
+#elif defined(THINGS)
+    v_rough = color.a < 1.0 || glows ? 0.0 : block;
+#endif
     // What glows is as bright by night as by day.
     shine = max(shine, vec3(lit));
     v_light = dot(shine, GREY);
@@ -333,6 +373,18 @@ void main() {
 #endif
     v_sun = sun;
     v_haze = haze;
+#if defined(PLANTS) || (defined(PATCHES) && !defined(CLEAR))
+#ifdef PLANTS
+    float green = color.a * leaves.a;
+#else
+    float green = leaf ? 1.0 : 0.0;
+#endif
+    v_through = 0.0;
+    if (through && green > 0.0) {
+        float back = max(dot(normalize(world - viewer), sunward), 0.0);
+        v_through = green * back * back * back;
+    }
+#endif
 #else
     v_base = base * (1.0 - haze);
     vec3 behind = airy > 0.5 ? gradient(normalize(world - viewer)) : fog.rgb;
@@ -347,6 +399,11 @@ void main() {}
 in vec4 v_color;
 in vec2 v_edge;
 flat in float v_own;
+in vec3 v_place;
+in vec3 v_normal;
+#if defined(THINGS) || defined(BONES)
+uniform bool rim;
+#endif
 uniform float edges; // 0 hides them
 uniform vec4 cut_from; // the eye, and how high the feet are of whom it sees
 uniform vec4 cut_to; // their middle, and how wide the way to them is open, or 0
@@ -357,9 +414,38 @@ uniform int lamps;
 uniform vec4 lamp_at[LAMPS]; // and 1 over the reach, squared
 uniform vec4 lamp_to[LAMPS]; // and the cosine where a cone ends
 uniform vec4 lamp_colour[LAMPS]; // and the cosine from which on it is as bright as it gets
+#if (defined(PATCHES) || defined(THINGS)) && !defined(CLEAR)
+flat in float v_rough;
+uniform bool grain;
+// Value noise and its slope in metres fixed to the land. Four corners at each height.
+vec4 grains(vec3 at) {
+    uvec3 p = uvec3(ivec3(at)) & 16383u;
+    uvec3 q = (p + 1u) & 16383u;
+    uvec4 h = uvec4(p.x, q.x, p.x, q.x) * 1597334677u
+            + uvec4(p.z, p.z, q.z, q.z) * 3812015801u + p.y * 2798796415u;
+    h = (h ^ (h >> 16)) * 2246822519u;
+    return vec4(h >> 16) / 65535.0 - 0.5;
+}
+vec3 texture_light(inout vec3 colour) {
+    // At a slant the farther side of a pixel covers more ground.
+    vec3 p = v_place * 16.0;
+    float wide = max(length(dFdx(p)), length(dFdy(p)));
+    float fade = (1.0 - smoothstep(0.25, 0.5, wide))
+               * (1.0 - smoothstep(14.0, 25.0, distance(viewer, v_place)));
+    if (!grain || v_rough < 0.5 || fade <= 0.0) return vec3(0.0);
+    vec3 f = fract(p), u = f * f * (3.0 - 2.0 * f);
+    vec4 lo = grains(floor(p)), hi = grains(floor(p) + vec3(0, 1, 0));
+    vec4 a = mix(lo, hi, u.y);
+    vec2 b = mix(a.xz, a.yw, u.x);
+    vec2 dy = mix(hi.xz - lo.xz, hi.yw - lo.yw, u.x);
+    vec3 slope = vec3(mix(a.y - a.x, a.w - a.z, u.z), mix(dy.x, dy.y, u.z), b.y - b.x);
+    slope *= 6.0 * f * (1.0 - f);
+    colour *= 1.0 + 0.072 * fade * mix(b.x, b.y, u.z);
+    vec3 n = v_normal / max(length(v_normal), 0.001);
+    return 0.075 * fade * (slope - n * dot(slope, n));
+}
+#endif
 in float v_light;
-in vec3 v_place;
-in vec3 v_normal;
 out vec4 fragment;
 // Is this between the eye and whom it sees, or over their head?
 bool is_cut() {
@@ -398,12 +484,12 @@ bool is_opened() {
     return length(at - way * along) < cut_to.w * 1.7 + 5.0;
 }
 // What comes here from the lamps.
-vec3 near_light() {
+vec3 near_light(vec3 bump) {
     vec3 sum = vec3(0.0);
     float wide = length(v_normal);
     // What glows has no direction.
     if (wide < 0.1) return sum;
-    vec3 normal = v_normal / wide;
+    vec3 normal = v_normal / wide + bump;
     for (int i = 0; i < lamps; i++) {
         vec3 way = lamp_at[i].xyz - v_place;
         float left = 1.0 - dot(way, way) * lamp_at[i].w;
@@ -421,6 +507,9 @@ in vec3 v_shine;
 in float v_lift;
 in vec2 v_sun;
 in float v_haze;
+#if defined(PLANTS) || (defined(PATCHES) && !defined(CLEAR))
+in float v_through;
+#endif
 uniform vec4 fog;
 uniform vec3 light_colour[LIGHTS];
 uniform int shaded;
@@ -553,7 +642,7 @@ void main() {
         light += light_colour[i] * v_sun[i] * here;
         spark += light_colour[i] * here * pow(max(dot(back, light_from[i]), 0.0), water ? 240.0 : 700.0);
     }
-    light += near_light();
+    light += near_light(vec3(0.0));
     back.y = abs(back.y);
     vec3 sky = airy > 0.5 ? gradient(back) : fog.rgb;
 #ifdef SEAS
@@ -588,15 +677,37 @@ void main() {
     float seen = 1.0 - smoothstep(0.15, 0.4, max(pixel.x, pixel.y));
     vec3 color = v_color.rgb;
     vec3 more = vec3(0.0);
+#if defined(PATCHES) || defined(THINGS)
+    vec3 bump = texture_light(color);
+#else
+    vec3 bump = vec3(0.0);
+#endif
 #ifdef SHADOWS
     for (int i = 0; i < shaded; i++) {
-        if (v_sun[i] > 0.0) more += light_colour[i] * v_sun[i] * comes(i) * (i == 0 ? under_clouds() : 1.0);
+        vec3 falls = vec3(v_sun[i]);
+#if defined(PATCHES) || defined(THINGS)
+        falls = max(falls + dot(bump, light_from[i]) * min(1.0, 8.0 * v_sun[i]), vec3(0.0));
+#endif
+#if defined(PLANTS) || defined(PATCHES)
+        if (i == 0) falls += vec3(0.61, 0.49, 0.10) * v_through;
+#endif
+        if (falls.r > 0.0) more += light_colour[i] * falls * comes(i) * (i == 0 ? under_clouds() : 1.0);
     }
-    if (lamps > 0) more += near_light();
+    if (lamps > 0) more += near_light(bump);
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(normalize(v_place - viewer)) : fog.rgb;
-    color = mix(color * (v_shine + more), behind, v_haze);
+    color *= v_shine + more;
+#if defined(THINGS) || defined(BONES)
+    if (rim && v_own > 0.5 && airy > 0.5 && dot(v_normal, v_normal) > 0.01) {
+        vec3 way = normalize(v_place - viewer);
+        float edge = 1.0 - clamp(abs(dot(normalize(v_normal), way)), 0.0, 1.0);
+        float strength = mix(0.65, 0.035, smoothstep(0.0, 0.65, sunward.y));
+        vec3 sky = gradient(way);
+        color += strength * edge * edge * edge * edge * sky / max(0.30, max(sky.r, sky.b));
+    }
+#endif
+    color = mix(color, behind, v_haze);
 #else
-    if (lamps > 0) more = near_light();
+    if (lamps > 0) more = near_light(bump);
     color += v_base * more;
 #endif
     float light = v_light + dot(more, vec3(0.299, 0.587, 0.114));
@@ -652,6 +763,10 @@ pub(crate) struct Program {
     lamps: [Option<glow::UniformLocation>; 4],
     /// Of the clouds before the first light: how it sees them, the picture, and how much they take.
     veil: [Option<glow::UniformLocation>; 3],
+    grain: Option<glow::UniformLocation>,
+    rim: Option<glow::UniformLocation>,
+    through: Option<glow::UniformLocation>,
+    wind: Option<glow::UniformLocation>,
     waves: Option<glow::UniformLocation>,
     /// Of what bends: the bones, and how dark it is.
     pub(crate) bones: [Option<glow::UniformLocation>; 2],
@@ -691,6 +806,10 @@ impl Program {
                 shadows: ["rings", "pixels", "shadows"].map(uniform),
                 lamps: ["lamps", "lamp_at", "lamp_to", "lamp_colour"].map(uniform),
                 veil: ["veil", "veils", "veiled"].map(uniform),
+                wind: uniform("wind"),
+                through: uniform("through"),
+                rim: uniform("rim"),
+                grain: uniform("grain"),
                 waves: uniform("waves"),
                 bones: ["bones", "dark"].map(uniform),
                 adds: uniform("adds"),
@@ -756,7 +875,21 @@ impl Program {
                 0
             };
             gl.uniform_1_i32(shaded, shades as i32);
+            gl.uniform_1_i32(self.grain.as_ref(), i32::from(lit.effects.grain));
+            gl.uniform_1_i32(self.rim.as_ref(), i32::from(lit.effects.rim));
+            // After sunset the first shadow may belong to the moon.
+            if let Some(place) = &self.through {
+                let sun = lit
+                    .air
+                    .as_ref()
+                    .is_some_and(|a| a.sun.y > 0. && a.sun.dot(Vec3::from(lit.from[0])) > 0.999);
+                gl.uniform_1_i32(
+                    Some(place),
+                    i32::from(lit.effects.leaves && sun && shades > 0),
+                );
+            }
             gl.uniform_1_i32(shadows, 1);
+            gl.uniform_4_f32_slice(self.wind.as_ref(), &lit.wind);
             gl.uniform_4_f32_slice(self.waves.as_ref(), &lit.waves);
             let [veil, veils, veiled] = self.veil.each_ref().map(Option::as_ref);
             gl.uniform_1_i32(veils, 2);
@@ -781,6 +914,9 @@ impl Program {
 /// How much a thick cloud takes of the light that it is before.
 const VEILED: f32 = 0.72;
 pub struct Renderer {
+    pub effects: Effects,
+    pub wind: Option<Vec3>,
+    leaf_casts: Program,
     gl: glow::Context,
     program: Program,
     patches: Program,
@@ -832,6 +968,7 @@ pub(crate) struct ChunkBuffers {
     /// With the number on the surface, in each apron, in the lids, of
     /// see-through ones and of water that moves, one after another.
     patches: Option<(glow::VertexArray, glow::Buffer, [i32; 10])>,
+    leaves: i32,
     pub(crate) plants: Vec<Plant>,
     /// Largest scale of a plant. With the size of the models it tells how far plants
     /// may stick out of the chunk; models may come later or change.
@@ -844,6 +981,7 @@ impl ChunkBuffers {
     unsafe fn new(gl: &glow::Context, mesh: &Mesh) -> Result<Self, String> {
         let mut chunk = Self {
             patches: None,
+            leaves: mesh.leaves.len() as i32,
             plants: mesh.plants.clone(),
             bytes: size_of_val(&mesh.patches[..]),
             largest: mesh.plants.iter().fold(0.0, |r: f32, p| {
@@ -856,11 +994,28 @@ impl ChunkBuffers {
                 let buffer = gl.create_buffer()?;
                 gl.bind_vertex_array(Some(array));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-                gl.buffer_data_u8_slice(
-                    glow::ARRAY_BUFFER,
-                    bytemuck::cast_slice(&mesh.patches),
-                    glow::STATIC_DRAW,
-                );
+                let patches = bytemuck::cast_slice(&mesh.patches);
+                if mesh.leaves.is_empty() {
+                    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, patches, glow::STATIC_DRAW);
+                } else {
+                    // One byte after the patches for each of them. Aprons don't sway.
+                    let mut data = Vec::with_capacity(patches.len() + mesh.patches.len());
+                    data.extend_from_slice(patches);
+                    data.extend(mesh.leaves.iter().map(|mask| 16 | mask));
+                    data.resize(patches.len() + mesh.patches.len(), 0);
+                    chunk.bytes = data.len();
+                    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &data, glow::STATIC_DRAW);
+                    gl.vertex_attrib_pointer_f32(
+                        1,
+                        1,
+                        glow::UNSIGNED_BYTE,
+                        false,
+                        1,
+                        patches.len() as i32,
+                    );
+                    gl.enable_vertex_attrib_array(1);
+                    gl.vertex_attrib_divisor(1, 1);
+                }
                 patches_from(gl, 0);
                 gl.enable_vertex_attrib_array(0);
                 gl.vertex_attrib_divisor(0, 1);
@@ -997,6 +1152,9 @@ impl Renderer {
             let triangles_loose = vertex_array(&gl)?;
             gl.bind_vertex_array(None);
             Ok(Self {
+                effects: Effects::default(),
+                wind: None,
+                leaf_casts: Program::new(&gl, &format!("{header_patches}#define CASTS\n"))?,
                 chunks: HashMap::new(),
                 gl,
                 program,
@@ -1258,6 +1416,10 @@ impl Renderer {
         let Some(chunks) = &pass.chunks else {
             return self.draw_at(pass, part, 1.0);
         };
+        let mut filter = *filter;
+        if self.effects.corners && filter.corners == 0.0 && filter.style == Style::Plain {
+            filter.corners = 0.32;
+        }
         if filter.is_none() || width <= 0 || height <= 0 {
             return self.draw_at(pass, part, 1.0);
         }
@@ -1297,7 +1459,7 @@ impl Renderer {
             let drawn = self.draw_to(Some(target), pass, all, all, Some(1.0));
             self.tells = false;
             if let Some(Ok(filters)) = &self.filters {
-                filters.draw(&self.gl, filter, &seen, part);
+                filters.draw(&self.gl, &filter, &seen, part);
             }
             drawn
         }
@@ -1336,7 +1498,10 @@ impl Renderer {
                 }
                 None => pass.view_projection,
             };
-            let mut lit = self.shade(matrix, pass.chunks.as_ref(), target);
+            let pixels = height as f32 * 0.5 * matrix.row(1).truncate().length();
+            let wind = self.effects.breeze(self.wind, self.seconds, pixels);
+            let mut lit = self.shade(matrix, pass.chunks.as_ref(), target, wind);
+            lit.wind = wind;
             // Without chunks, all places count from the middle of the world.
             let eye = pass.chunks.as_ref().map_or(DVec3::ZERO, |c| c.eye);
             let base = pass
@@ -1344,6 +1509,7 @@ impl Renderer {
                 .as_ref()
                 .map_or(DVec3::ZERO, |_| chunk_base(eye));
             lit.tells = self.tells;
+            lit.effects = self.effects;
             lit.styled = self.styled;
             let [x, y, z] = base.map(|v| v.rem_euclid(light::WAVES)).to_array();
             lit.waves = [x as f32, y as f32, z as f32, self.seconds];
@@ -1429,6 +1595,7 @@ impl Renderer {
         matrix: Mat4,
         chunks: Option<&Chunks>,
         target: Option<glow::Framebuffer>,
+        wind: [f32; 4],
     ) -> Lit {
         let gl = &self.gl;
         let shadows = self.shadows.as_ref().zip(chunks);
@@ -1448,10 +1615,15 @@ impl Renderer {
         let balls = balls.chain(ends.map(|(at, r)| (at + still_around, r)));
         let (at, reach) = self.loose_ball;
         let triangles = (self.loose_count > 0).then_some((at + loose, reach));
-        let depths = light::depths(matrix, balls.chain(triangles));
+        let growing =
+            (self.effects.wind || self.effects.leaves) && chunks.plants && !chunks.keys.is_empty();
+        let near = growing.then_some(((chunks.eye - base).as_vec3(), 25.));
+        let depths = light::depths(matrix, balls.chain(triangles).chain(near));
         let mut lit = Lit::new(&self.sky, |to| light::rings(matrix, depths?, to));
         let rain = self.sky.air.as_ref().and_then(|a| a.rain);
         let eye = (chunks.eye - base).as_vec3();
+        lit.wind = wind;
+        lit.viewer = eye;
         lit.roof = rain.map(|r| light::roof(eye, r.speed));
         if lit.rings.is_empty() && lit.roof.is_none() {
             return lit;
@@ -1460,6 +1632,16 @@ impl Renderer {
         unsafe {
             shadows.draw(gl, lit.rings.iter().chain(&lit.roof), target, |ring| {
                 let matrix = ring.matrix;
+                // Only the nearest ring resolves individual blades and leaves.
+                if growing
+                    && lit
+                        .rings
+                        .iter()
+                        .step_by(RINGS)
+                        .any(|r| std::ptr::eq(r, ring))
+                {
+                    self.cast_plants(chunks, matrix, &lit);
+                }
                 self.things.draw_casts(gl, ring, things, &lit);
                 self.figures.draw(gl, matrix, None, bent, &lit);
                 if shows_still {
@@ -1475,6 +1657,52 @@ impl Renderer {
             });
         }
         lit
+    }
+
+    unsafe fn cast_plants(&self, chunks: &Chunks, matrix: Mat4, lit: &Lit) {
+        let gl = &self.gl;
+        let base = chunk_base(chunks.eye);
+        let mut near = Vec::new();
+        let program = &self.leaf_casts;
+        unsafe {
+            program.start(gl, matrix, None, lit);
+            gl.uniform_1_f32(program.smoothness.as_ref(), chunks.smooth);
+            gl.disable(glow::CULL_FACE);
+            for key @ (lod, coord) in chunks.keys {
+                let side = lod_size(chunks.size, *lod);
+                if side > 32. {
+                    continue;
+                }
+                let origin = DVec3::from_array(coord.map(|c| c as f64 * side)) - base;
+                let origin = origin.as_vec3();
+                if lit
+                    .viewer
+                    .clamp(origin, origin + side as f32)
+                    .distance_squared(lit.viewer)
+                    > 24. * 24.
+                {
+                    continue;
+                }
+                let Some(chunk) = self.chunks.get(key) else {
+                    continue;
+                };
+                if chunk.leaves > 0
+                    && let Some((array, _, _)) = chunk.patches
+                {
+                    gl.bind_vertex_array(Some(array));
+                    gl.uniform_4_f32_slice(
+                        program.placement.as_ref(),
+                        &origin.extend(side as f32).to_array(),
+                    );
+                    gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, chunk.leaves);
+                }
+                if !chunk.plants.is_empty() {
+                    near.push((chunk, origin));
+                }
+            }
+            self.plants.draw(gl, matrix, None, &near, lit);
+            gl.enable(glow::CULL_FACE);
+        }
     }
 
     unsafe fn draw_chunks(&self, matrix: Mat4, chunks: &Chunks, lit: &Lit) -> Drawn {
@@ -1583,7 +1811,7 @@ impl Renderer {
         if chunks.plants {
             let plants = unsafe {
                 self.plants
-                    .draw(gl, matrix, (chunks.size, chunks.haze), &visible, lit)
+                    .draw(gl, matrix, Some((chunks.size, chunks.haze)), &visible, lit)
             };
             drawn.triangles += plants.triangles;
             drawn.plants = plants.plants;

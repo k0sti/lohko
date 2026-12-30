@@ -727,6 +727,14 @@ impl WebPicture {
         self.0.ease = part.clamp(0.25, 1.0);
     }
 
+    pub fn effects(&mut self, enabled: bool) {
+        self.0.effects = if enabled {
+            lohko_render::effects::Effects::all()
+        } else {
+            Default::default()
+        };
+    }
+
     pub fn background(&mut self, enabled: bool) {
         self.0.chunks.reset();
         self.0.chunks.enabled = enabled;

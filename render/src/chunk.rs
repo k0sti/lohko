@@ -28,6 +28,7 @@ const CORNERS: usize = CELLS as usize + 3;
 #[derive(Default)]
 pub struct Shape {
     pub surface: Vec<Patch>,
+    pub leaves: Vec<u8>,
     pub clear: Vec<Patch>,
     /// What looks up of water that moves.
     pub seas: Vec<Patch>,
@@ -45,7 +46,9 @@ impl Shape {
 
     /// See [`patch::merge`].
     pub fn merge(&mut self) {
-        patch::merge(&mut self.surface);
+        if self.leaves.is_empty() {
+            patch::merge(&mut self.surface);
+        }
         patch::merge(&mut self.clear);
         patch::merge(&mut self.seas);
         self.aprons.iter_mut().for_each(patch::merge);
@@ -67,6 +70,7 @@ impl From<Shape> for Mesh {
         let seas = shape.seas.len();
         patches.extend(shape.seas);
         Self {
+            leaves: shape.leaves,
             patches,
             aprons,
             clear,
@@ -98,6 +102,10 @@ pub trait Outside {
     /// Opacity of a translucent surface. It still closes the cell for collision.
     fn opacity(&self, _material: u16, _color: [u8; 3]) -> Option<u8> {
         None
+    }
+
+    fn leaf(&self, _material: u16) -> bool {
+        false
     }
 
     /// Is it water that moves?
@@ -391,6 +399,22 @@ impl Mesher {
                 &mut shape.surface
             };
             all.push(patch);
+            if !waves && outside.leaf(material) {
+                // A corner held by wood or ground stays put on every side that shares it.
+                let free = |k| {
+                    let at = patch::corner(cell, side, k);
+                    (0..8).all(|i| {
+                        let near = [0, 1, 2].map(|a| at[a] - ((i >> a) & 1));
+                        self.leaves[self.leaf(near)]
+                            .material
+                            .is_none_or(|m| m == material)
+                    })
+                };
+                let mask = (0..4).fold(0, |bits, k| bits | (u8::from(free(k)) << k));
+                let last = all.len() - 1;
+                all.swap(shape.leaves.len(), last);
+                shape.leaves.push(mask);
+            }
             return;
         };
         // An apron of water has no waves, so it stays a little under the water of the neighbour.
@@ -460,4 +484,36 @@ impl Mesher {
         }
         self.corners[at]
     }
+}
+
+#[test]
+fn leaves_hold_to_wood() {
+    struct Branch;
+    impl Outside for Branch {
+        fn color(&self, _: [i32; 3], material: u16) -> [u8; 3] {
+            [material as u8; 3]
+        }
+        fn leaf(&self, material: u16) -> bool {
+            material == 2
+        }
+        fn lid(&self, _: [i32; 2]) -> bool {
+            false
+        }
+        fn walls(&self, _: [i32; 3]) -> i32 {
+            1
+        }
+    }
+    let mut tree = Octree::new(lohko::Symmetry::None);
+    let mut mesher = Mesher::default();
+    mesher.clear();
+    for material in [1, 2] {
+        let link = tree.solid(material);
+        mesher.put(&tree, link, [1, i32::from(material), 1], 1);
+    }
+    let mesh: Mesh = mesher.build(&tree, &Branch).into();
+    assert_eq!(mesh.leaves.len(), 5);
+    assert!(mesh.surface()[..5].iter().all(|p| p.color() == [2; 3]));
+    let mut free: Vec<_> = mesh.leaves.iter().map(|m| m.count_ones()).collect();
+    free.sort_unstable();
+    assert_eq!(free, [2, 2, 2, 2, 4]);
 }

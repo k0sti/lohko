@@ -369,6 +369,7 @@ pub struct Picture {
     /// The part of the detail of the land that is drawn: 1 for all of it, less where that is too
     /// much for the graphics card.
     pub ease: f64,
+    pub effects: lohko_render::effects::Effects,
     /// Milliseconds for each picture, to make land and what grows on it in. Without it, that is a
     /// part of how long the last picture took, which keeps slow ones slow for as long as some is to
     /// be made.
@@ -534,6 +535,7 @@ impl Picture {
             whole: false,
             in_sight: false,
             ease: 1.0,
+            effects: lohko_render::effects::Effects::all(),
             making: None,
             gaze: None,
             number: next_number(),
@@ -762,7 +764,10 @@ impl Picture {
         let waits = self.grow(app, f64::from(size.1));
         let shift = self.land.as_ref().map_or(DVec3::ZERO, |l| l.shift);
         let here = self.eyes[0].at();
-        let flash = app.weather(between).and_then(|w| w.flash(here));
+        let weather = app.weather(between);
+        self.renderer.effects = self.effects.eased(self.ease);
+        self.renderer.wind = weather.as_ref().map(|w| w.wind.as_vec3());
+        let flash = weather.and_then(|w| w.flash(here));
         if let Some(flash) = flash {
             let light = Vec3::new(0.80, 0.86, 1.0) * flash.power;
             sky.above += light * 0.30;
@@ -909,7 +914,12 @@ impl Picture {
             self.renderer.draw_filtered(&pass, part, &eye.filter);
         }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
-        waits || late || alive || self.renderer.has_waves() || things.iter().any(moves)
+        waits
+            || late
+            || alive
+            || (has_land && self.effects.wind && seconds != 0.0)
+            || self.renderer.has_waves()
+            || things.iter().any(moves)
     }
 
     /// Makes the land that the first eye sees. Whether some of it is still to come.
@@ -1383,6 +1393,7 @@ impl Picture {
                 size: size.to_array(),
                 dark: 1.0 - thing.power,
                 own: thing.own,
+                block: thing.detail.is_some(),
                 bend: thing.bend,
             }
         });

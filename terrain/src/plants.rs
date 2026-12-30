@@ -268,7 +268,7 @@ pub fn place(
                     width: size * growth,
                     height: size * random.about(HEIGHTS * variety) * (1.0 + 0.3 * (growth - 1.0)),
                     turn: [cos * sign, sin * sign],
-                    color: [r, g, b, 255],
+                    color: [r, g, b, if choice.species == Pebble { 0 } else { 255 }],
                 },
             });
         }

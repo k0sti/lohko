@@ -107,6 +107,7 @@ async function engine() {
   WebApp = module.WebApp;
   try {
     picture = new module.WebPicture($("picture"));
+    if (new URLSearchParams(location.search).get("look") === "0") picture.effects(false);
     groundWorker?.stop();
     triedGround = false;
   } catch {
