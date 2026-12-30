@@ -577,6 +577,7 @@ impl Picture {
     pub fn clear(&mut self) {
         self.places.clear();
         self.bodies.clear();
+        self.fits.clear();
         self.renderer.clear_figures();
         self.number = next_number();
         self.kept = Kept::default();
