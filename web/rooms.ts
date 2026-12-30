@@ -15,8 +15,9 @@
 // for everybody and without a link: /world tells of it, and / leads to the page of its game. It goes
 // on from its save after a restart, under the same address. Its app hears who is not signed in, as
 // `visitor`, and may let them do less. Only those who are signed in write and talk there; the others are seen.
+// If its game has `requiresLogin`, only those who are signed in come in.
 // An AI has no account. With "talkers":["<SHA-256 in hex>"] it writes and hears there too if it has the key
-// with that hash (`lohko-mcp --chat-key`), and can do no more than a visitor otherwise.
+// with that hash (`lohko-mcp --chat-key`), comes in where a login is needed, and can do no more than a visitor otherwise.
 // People of a room have a chat (chat.ts). Voices and pictures go from browser to browser, for which
 // `stun` tells them their addresses. With `hear`, Soniox writes down what they say: `keyFile` has the
 // key, of a project in the EU unless there is another `address`, and `languages` are those that are
@@ -824,7 +825,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         const room = rooms.get(WORLD);
         // Without `invite` it is being opened, and is there in a moment.
         const answer = reply({ game: everyone!.id, name: everyone!.name, places: room?.places ?? standing.places, left: room ? left(room) : 0,
-          here: room?.host.players()?.length ?? 0, invite: room && `${origin}/play#${WORLD}.${WELCOME}` });
+          here: room?.host.players()?.length ?? 0, requiresLogin: everyone!.requiresLogin, invite: room && `${origin}/play#${WORLD}.${WELCOME}` });
         answer.headers.set("Vary", "Origin");
         if (visits) answer.headers.set("Access-Control-Allow-Origin", from);
         return answer;
@@ -847,8 +848,11 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room.admitting++;
         try {
           let session: string | undefined;
-          // Everybody may come here. Who is signed in can do more.
-          if (room.standing) session = visits ? undefined : await signedIn(req);
+          // Everybody may come here, if its game needs no login. Who is signed in can do more.
+          if (room.standing) {
+            session = visits ? undefined : await signedIn(req);
+            if (!session && room.game.requiresLogin && !mayTalk(bearer)) return fail(401);
+          }
           else if (room.game.requiresLogin) {
             if (from) {
               if (bearer || !(await auth.account(req))) return fail(401);

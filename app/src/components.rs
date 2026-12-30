@@ -464,6 +464,8 @@ static KNOWN: &[Property] = &[
     plain("bar.colour", Holds::Text),
     property("button.ready", Holds::Flag, || Some(true.into())),
     plain("button.sends", Holds::Text),
+    // The message for when it is dragged onto another button with the same one.
+    plain("button.drops", Holds::Text),
     // The words for one that shows only a sign, for those who hear the screen.
     plain("button.says", Holds::Text),
     property("field.text", Holds::Text, || Some("".into())),

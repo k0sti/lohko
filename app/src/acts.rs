@@ -31,6 +31,8 @@ pub enum Act {
     Pointed([f64; 3], [f64; 3], [f64; 2], How),
     /// The tab of a panel was opened or closed.
     Panel(bool),
+    /// A button was dragged onto this one.
+    Dropped(Id),
 }
 
 impl Act {
@@ -148,6 +150,7 @@ impl App {
                 Act::Scrolled(_) => ("scroll", String::new()),
                 Act::Pointed(..) => ("camera", "pointed".into()),
                 Act::Panel(_) => ("panel", String::new()),
+                Act::Dropped(_) => ("button", String::new()),
             };
             if !needs.is_empty() && !has(&world.tree, id, needs) {
                 continue;
@@ -207,6 +210,20 @@ impl App {
                     };
                     (what, asked) = (name.clone(), true);
                     with.push(("open", open.into()));
+                }
+                Act::Dropped(onto) => {
+                    let ready =
+                        |id| world.tree.get(id, "button.ready") != Some(&Value::Flag(false));
+                    let Some(Value::Text(name)) = world.tree.get(id, "button.drops") else {
+                        continue;
+                    };
+                    let takes = is_there(&world.tree, onto, person)
+                        && world.tree.get(onto, "button.drops").and_then(Value::text) == Some(name);
+                    if !takes || !ready(id) || !ready(onto) {
+                        continue;
+                    }
+                    (what, asked) = (name.clone(), true);
+                    with.push(("onto", Value::Node(onto)));
                 }
                 Act::Focused => {}
             }

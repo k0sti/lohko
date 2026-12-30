@@ -73,6 +73,7 @@ bind."text.text" = "robot.note"
 | `view.model, view.material, view.accent` | A live model |
 | `bar.part` | 0 to 1 |
 | `button.sends, button.ready` | The message that choosing it sends: `add` calls `on_add`. And can it be chosen now? |
+| `button.drops` | Dragged with the mouse or a finger onto another button with the same one, it sends this message, with `onto`: `move` calls `on_move`. What is in it follows the pointer meanwhile. Give people without a pointer another way, such as choosing one and then the other. |
 | `field.text, field.hint, field.lines` | Text that a person writes. Selecting, copying, pasting and undoing come from the engine. |
 | `list.of, list.kind` | A property with a list, and the kind of node made for each of its items. What an item has becomes properties, and `list.item` is its number. |
 | `scroll.at` | How far it is scrolled |

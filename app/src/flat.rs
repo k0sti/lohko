@@ -41,6 +41,8 @@ pub(crate) struct Spot {
     /// Only this person can use it.
     pub only: Option<i64>,
     pub ready: bool,
+    /// It can be dragged onto others that have the same message for it.
+    pub drops: Option<String>,
     pub words: String,
     /// What it scrolls in, and the node at the top of its 2D tree.
     pub within: Option<Id>,
@@ -97,6 +99,8 @@ pub(crate) struct Seen<'a> {
     pub rings: Vec<Id>,
     pub under: Option<Id>,
     pub pressed: Option<Id>,
+    /// What is dragged, and how far.
+    pub dragged: Option<(Id, Vec2)>,
     /// What each person has of the screen, if several share it: left, top, width and height.
     pub parts: std::collections::BTreeMap<i64, [f64; 4]>,
     /// Who is at this machine.
@@ -118,6 +122,18 @@ pub(crate) struct Layout<'a, 'f> {
     pub within: Option<Id>,
     /// Where the page has a place for a panel. Without one it isn't seen.
     pub docks: &'a BTreeMap<Id, Option<Rect>>,
+    /// What is dragged is drawn last, over all else.
+    pub lifted: Option<Lifted>,
+}
+
+/// What a button has in it while it is dragged, with the room it had.
+pub(crate) struct Lifted {
+    id: Id,
+    own: Own,
+    room: Rect,
+    only: Option<i64>,
+    back: [u8; 3],
+    deep: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -221,6 +237,17 @@ impl<'f> Layout<'_, 'f> {
                 Rect::from_min_size(at, Vec2::new(wide, high) * room.size())
             });
             self.top(id, part);
+        }
+        if let Some(Lifted {
+            id,
+            own,
+            room: inner,
+            only,
+            back,
+            deep,
+        }) = self.lifted.take()
+        {
+            self.inside(id, &own, inner, (room, only, back), deep);
         }
         self.out
     }
@@ -601,6 +628,7 @@ impl<'f> Layout<'_, 'f> {
                     what,
                     only,
                     ready,
+                    drops: self.text(id, "button.drops").map(str::to_owned),
                     words,
                     within: self.within,
                     top: self.top.unwrap_or(id),
@@ -610,7 +638,20 @@ impl<'f> Layout<'_, 'f> {
             if scroll {
                 self.within = Some(id);
             }
-            self.inside(id, &own, inner, (inside, only, back), deep);
+            match self.seen.dragged {
+                Some((dragged, by)) if dragged == id => {
+                    let room = inner.translate(by);
+                    self.lifted = Some(Lifted {
+                        id,
+                        own,
+                        room,
+                        only,
+                        back,
+                        deep,
+                    });
+                }
+                _ => self.inside(id, &own, inner, (inside, only, back), deep),
+            }
             self.within = outer;
         }
         if self.seen.rings.contains(&id) {
@@ -928,6 +969,7 @@ impl<'f> Layout<'_, 'f> {
             },
             only,
             ready: true,
+            drops: None,
             within: self.within,
             top: self.top.unwrap_or(id),
         });

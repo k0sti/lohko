@@ -178,7 +178,10 @@ impl Body {
         let name: String = own.take(NAME - mark.len()).collect::<String>() + mark;
         let mut guest = Guest::new(&code, &name, &secret());
         guest.introduce(&name, &join.card);
-        let line = Line::to(&address)?;
+        // A world may only let in those with a login, or an AI with a key.
+        let own = |(host, _): &&(String, String)| address.starts_with(&format!("wss://{host}/"));
+        let key = join.key.as_ref().filter(own).map(|(_, key)| key.as_str());
+        let line = Line::signed(&address, key)?;
         let chat = join.chat.clone().or_else(|| chat_of(&address));
         let first = |at: &str| hello(&name, &code, at, join.key.as_ref()).to_string();
         let chat = chat.map(|at| Talk::to(&at, first(&at))).transpose()?;
