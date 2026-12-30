@@ -51,6 +51,8 @@ const TALLEST: i32 = 260 * METRE;
 
 /// Of cells this large, in finest cells, a whole column looks alike.
 const COARSE: i32 = 4 * METRE;
+/// Nothing grows nearer to a wall, in finest cells.
+const BESIDE: i32 = METRE / 8;
 /// From these on nothing of a city can be seen.
 const LOST: i32 = 128 * METRE;
 
@@ -1261,6 +1263,15 @@ impl Quarter {
     /// Nothing is higher, in finest cells.
     pub fn top(&self) -> i32 {
         self.top
+    }
+
+    /// Whether something stands on the ground there, or so near that a tuft would reach into it.
+    /// In finest cells. Coarse cells are full, and hide what is in them.
+    pub fn covers(&self, at: [i32; 2]) -> bool {
+        let at = [at[0] - self.origin[0], at[1] - self.origin[2]];
+        self.parts.iter().filter(|p| p.low[1] == 0).any(|p| {
+            (0..2).all(|a| at[a] >= p.low[2 * a] - BESIDE && at[a] < p.high[2 * a] + BESIDE)
+        })
     }
 
     /// How high columns of coarse cells are: as high as a third of their ground is built on.
