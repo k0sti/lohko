@@ -1,5 +1,6 @@
-//! Lets bodies slide and roll over blocks as over one floor. Rapier knows a floor of blocks as
-//! many cubes, and without this things would stumble where two of them meet.
+//! Lets bodies slide and roll over blocks and land as over one floor. Rapier knows a floor of
+//! blocks as many cubes and land as many triangles, and without this things would stumble where
+//! two of them meet.
 
 use rapier3d::{
     geometry::{ContactData, ContactManifold, ContactManifoldData},
@@ -13,8 +14,30 @@ use rapier3d::{
     prelude::*,
 };
 
-/// Drops what a ball feels of a side of a block that is inside the floor.
+/// Drops what a ball feels of a side of a block that is inside the floor, and what anything feels
+/// of an edge of land that does not stand out.
 pub(crate) struct Seams;
+
+/// How far the way out of land may be from one that its surface has there, as a cosine.
+const SAME_WAY: f32 = 0.9998;
+
+/// Can `out` be the way out of this triangle, when its neighbours are there too?
+fn is_real(land: &TriMesh, triangle: u32, out: Vector) -> bool {
+    let known = land.pseudo_normals_if_oriented();
+    let Some(edges) = known.and_then(|k| k.edges_pseudo_normal.get(triangle as usize)) else {
+        return true;
+    };
+    let Some(face) = land.triangle(triangle).normal() else {
+        return true;
+    };
+    let ways = TrianglePseudoNormals {
+        face,
+        edges: edges.map(|e| e.try_normalize().unwrap_or(face)),
+        two_sided: false,
+    };
+    let way = ways.project_local_normal(out);
+    way.is_some_and(|way| way.dot(out) > SAME_WAY)
+}
 
 impl PhysicsHooks for Seams {
     fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
@@ -26,6 +49,17 @@ impl PhysicsHooks for Seams {
         let Some(first) = manifold.points.first() else {
             return;
         };
+        let land = match (a.as_trimesh(), b.as_trimesh()) {
+            (Some(land), None) => Some((land, manifold.subshape1, manifold.local_n1)),
+            (None, Some(land)) => Some((land, manifold.subshape2, manifold.local_n2)),
+            _ => None,
+        };
+        if let Some((land, triangle, out)) = land {
+            if !is_real(land, triangle, out) {
+                contacts.solver_contacts.clear();
+            }
+            return;
+        }
         let (blocks, at, out) = match (a.as_voxels(), b.as_voxels()) {
             (Some(blocks), None) => (blocks, first.local_p1, manifold.local_n1),
             (None, Some(blocks)) => (blocks, first.local_p2, manifold.local_n2),

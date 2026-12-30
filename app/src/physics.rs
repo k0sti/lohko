@@ -915,8 +915,10 @@ impl Sim {
 
     fn insert(&mut self, body: Id, to: RigidBodyHandle, solid: Solid) -> ColliderHandle {
         // What it weighs is the matter of the whole body.
-        let round = solid.shape.as_ball().is_some();
-        let hooks = if round {
+        let shape = &solid.shape;
+        let land = shape.as_trimesh();
+        let land = land.is_some_and(|t| t.flags().contains(TriMeshFlags::ORIENTED));
+        let hooks = if land || shape.as_ball().is_some() {
             ActiveHooks::MODIFY_SOLVER_CONTACTS
         } else {
             ActiveHooks::empty()

@@ -395,10 +395,20 @@ fn stiff(made: &Made, part: usize, scale: f64, exact: bool) -> Vec<Stiff> {
     all
 }
 
-pub(crate) fn surface(points: &[DVec3]) -> SharedShape {
+/// Things roll as over one surface, as the edges between triangles are left out.
+fn surface(points: &[DVec3]) -> SharedShape {
+    triangles(points, TriMeshFlags::FIX_INTERNAL_EDGES)
+}
+
+/// The surface of land. `Seams` leaves out the edges between its triangles, as with the flag of
+/// `surface` the small feet of furniture sink into it, and it falls over.
+pub(crate) fn ground(points: &[DVec3]) -> SharedShape {
+    triangles(points, TriMeshFlags::ORIENTED)
+}
+
+fn triangles(points: &[DVec3], flags: TriMeshFlags) -> SharedShape {
     let sides = (0..points.len() as u32 / 3).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]);
-    // Without the edges between triangles, things roll as over one surface.
-    let flags = TriMeshFlags::FIX_INTERNAL_EDGES | TriMeshFlags::DELETE_DEGENERATE_TRIANGLES;
+    let flags = flags | TriMeshFlags::DELETE_DEGENERATE_TRIANGLES;
     let all: Vec<Vector> = points.iter().map(|p| vector(*p)).collect();
     let made = SharedShape::trimesh_with_flags(all.clone(), sides.clone().collect(), flags);
     // One that is not closed has no inside. Its triangles are solid all the same.
