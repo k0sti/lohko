@@ -354,25 +354,39 @@ pub(crate) fn meet(
     corners: &[DVec3; 8],
     (start, way): (DVec3, DVec3),
 ) -> Option<(f64, Option<usize>)> {
-    let mut first: Option<(f64, Option<usize>)> = None;
+    let own = corners.map(|corner| corner - start);
+    let along = own.map(|corner| corner.dot(way) / way.length_squared());
+    // On which side of an edge the ray goes by. The other way round it is exactly the opposite, so
+    // no ray slips through between two triangles, also where it goes just along their edge.
+    let past = |a: usize, b: usize| own[a].cross(own[b]).dot(way);
+    let (mut enters, mut leaves) = (None::<(f64, usize)>, f64::INFINITY);
     for side in 0..6 {
-        for [a, b, c] in triangles(corners, side) {
-            let out = (b - a).cross(c - a);
-            let goes = way.dot(out);
-            if goes.abs() < 1e-12 {
+        let [a, b, c, d] = ring(side);
+        for [a, b, c] in [[a, b, c], [a, c, d]] {
+            let by = [past(b, c), past(c, a), past(a, b)];
+            let goes: f64 = by.iter().sum();
+            let within = by.iter().all(|v| *v >= 0.0) || by.iter().all(|v| *v <= 0.0);
+            if !within || goes == 0.0 {
                 continue;
             }
-            let there = (a - start).dot(out) / goes;
-            let at = start + way * there;
-            let within = |p: DVec3, q: DVec3| (q - p).cross(at - p).dot(out) >= -1e-9;
-            let is_first = first.is_none_or(|(t, _)| there < t);
-            if there >= 0.0 && is_first && within(a, b) && within(b, c) && within(c, a) {
-                first = Some((there, (goes < 0.0).then_some(side)));
+            let there = (by[0] * along[a] + by[1] * along[b] + by[2] * along[c]) / goes;
+            if there < 0.0 {
+                continue;
+            }
+            if goes > 0.0 {
+                leaves = leaves.min(there);
+            } else if enters.is_none_or(|(first, _)| there < first) {
+                enters = Some((there, side));
             }
         }
     }
-    // The first that it met was the way out.
-    first.map(|(there, side)| (if side.is_some() { there } else { 0.0 }, side))
+    // One that only touches an edge comes in and leaves there at once.
+    let touch = 1e-6 / way.length();
+    match enters {
+        Some((there, side)) if there <= leaves + touch => Some((there, Some(side))),
+        // The first that it met was the way out.
+        _ => leaves.is_finite().then_some((0.0, None)),
+    }
 }
 
 #[cfg(test)]
