@@ -145,6 +145,7 @@ impl Scene {
     ) {
         let all = &mut groups.all;
         all.clear();
+        groups.soles.clear();
         if self.seconds == 0.0 {
             return;
         }
@@ -153,6 +154,9 @@ impl Scene {
         let time = (world.now as f64 + self.between) / STEPS_A_SECOND;
         groups.seconds = 1.0 + time.rem_euclid(86400.0) as f32;
         groups.ease = self.ease;
+        if let Some(land) = land {
+            land.tracks.gather(time, hidden, &mut groups.soles);
+        }
         let flies = self.ease >= 0.4
             && self.weather.is_some_and(|w| {
                 w.insects && w.rain == 0.0 && w.snow == 0.0 && w.wind.length() < 9.0

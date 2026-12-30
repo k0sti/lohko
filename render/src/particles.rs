@@ -42,6 +42,16 @@ pub struct Group {
     pub age: f32,
 }
 
+/// A single footprint. The two half axes lie in the plane of the ground.
+#[derive(Clone, Copy, Debug)]
+pub struct Sole {
+    pub at: DVec3,
+    pub across: Vec3,
+    pub along: Vec3,
+    pub colour: Vec3,
+    pub alpha: f32,
+}
+
 const VERTEX: &str = "
 layout(location=0) in vec2 corner;
 layout(location=1) in vec4 source;
@@ -68,12 +78,22 @@ uint mix_bits(uint v) {
 }
 
 void main() {
+    kind = int(source.w);
+    if (kind == -1) {
+        uv = corner;
+        tint = vec4(paint.rgb * light, paint.a);
+        vec3 at = source.xyz + corner.x*shape.xyz + corner.y*drift.xyz;
+        gl_Position = view * vec4(at, 1.0);
+        if (scale.z > 0.0) {
+            gl_Position.z = (log2(1.0 + max(gl_Position.w,0.0))*scale.z - 1.0)*gl_Position.w;
+        }
+        return;
+    }
     int i = gl_VertexID / 6;
     if (float(i) >= shape.x) {
         gl_Position = vec4(2.0,2.0,2.0,1.0);
         return;
     }
-    kind = int(source.w);
     uint seed = mix_bits(uint(shape.w) + uint(i));
     vec4 r = vec4(uvec4(seed,seed>>8,seed>>16,seed>>24) & 255u) / 255.0;
     float phase = r.y * 6.283185;
@@ -215,6 +235,16 @@ flat in vec2 depth;
 flat in int kind;
 out vec4 fragment;
 void main() {
+    if (kind == -1) {
+        // The ball of the foot and the heel, with a narrow break at the instep.
+        vec2 toe = (uv - vec2(0.0,0.36)) / vec2(0.94,0.63);
+        vec2 heel = (uv + vec2(0.0,0.65)) / vec2(0.79,0.35);
+        float d = min(dot(toe,toe),dot(heel,heel));
+        float a = 1.0-smoothstep(0.58,1.0,d);
+        fragment = vec4(tint.rgb,tint.a*a);
+        gl_FragDepth = gl_FragCoord.z;
+        return;
+    }
     float a = max(0.0, 1.0 - dot(uv, uv));
     a *= a;
     vec3 colour = tint.rgb;
@@ -357,6 +387,7 @@ impl Particles {
 #[derive(Default)]
 pub struct Groups {
     pub all: Vec<Group>,
+    pub soles: Vec<Sole>,
     pub seconds: f32,
     pub ease: f32,
 }
@@ -370,11 +401,28 @@ impl Particles {
         sky: &Sky,
         groups: &Groups,
     ) {
-        if groups.seconds == 0.0 || groups.all.is_empty() || part[2] <= 0 || part[3] <= 0 {
+        if groups.seconds == 0.0
+            || (groups.all.is_empty() && groups.soles.is_empty())
+            || part[2] <= 0
+            || part[3] <= 0
+        {
             return;
         }
         let instances = nearest(&groups.all, pass, groups.ease);
-        if instances.is_empty() {
+        let Some(chunks) = &pass.chunks else { return };
+        let soles: Vec<Instance> = groups
+            .soles
+            .iter()
+            .map(|sole| {
+                [
+                    (sole.at - chunks.eye).as_vec3().extend(-1.0).to_array(),
+                    sole.across.extend(0.0).to_array(),
+                    sole.colour.extend(sole.alpha).to_array(),
+                    sole.along.extend(0.0).to_array(),
+                ]
+            })
+            .collect();
+        if instances.is_empty() && soles.is_empty() {
             return;
         }
         let space = pass.chunks.as_ref().map(|c| (c.size, c.haze));
@@ -400,11 +448,6 @@ impl Particles {
             gl.uniform_3_f32(u(5), shift, scale, log);
             gl.bind_vertex_array(Some(self.array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.buffer));
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                bytemuck::cast_slice(&instances),
-                glow::STREAM_DRAW,
-            );
             gl.enable(glow::DEPTH_TEST);
             gl.depth_mask(false);
             gl.enable(glow::BLEND);
@@ -415,7 +458,17 @@ impl Particles {
                 glow::ONE,
             );
             let most = instances.iter().map(|v| v[1][0] as i32).max().unwrap_or(0);
-            gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6 * most, instances.len() as i32);
+            // The soles need just one quad each, beneath any smoke or dust.
+            for (batch, count) in [(&soles, 1), (&instances, most)] {
+                if !batch.is_empty() {
+                    gl.buffer_data_u8_slice(
+                        glow::ARRAY_BUFFER,
+                        bytemuck::cast_slice(batch),
+                        glow::STREAM_DRAW,
+                    );
+                    gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6 * count, batch.len() as i32);
+                }
+            }
             gl.disable(glow::BLEND);
             gl.bind_vertex_array(None);
             gl.depth_mask(true);
