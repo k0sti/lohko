@@ -30,6 +30,9 @@ impl Effects {
 
     /// Leave out small details when the picture takes too long.
     pub fn eased(mut self, ease: f64) -> Self {
+        self.wind &= ease >= 0.5;
+        self.rim &= ease >= 0.5;
+        self.leaves &= ease >= 0.5;
         self.grain &= ease >= 0.5;
         self.fireflies &= ease >= 0.5;
         self.corners &= ease >= 0.7;
@@ -60,7 +63,9 @@ mod tests {
         assert!(!on.eased(0.69).corners);
         assert!(on.eased(0.5).grain && on.eased(0.5).fireflies);
         assert!(!on.eased(0.49).fireflies);
-        assert!(!on.eased(0.49).grain);
+        let low = on.eased(0.49);
+        assert!(!low.grain && !low.leaves && !low.wind && !low.rim);
+        assert!(low.grade);
         assert_eq!(Effects::default().eased(1.), Effects::default());
     }
 

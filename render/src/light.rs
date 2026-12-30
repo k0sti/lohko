@@ -147,6 +147,7 @@ pub(crate) struct Lit {
     pub tells: bool,
     pub wind: [f32; 4],
     pub effects: crate::effects::Effects,
+    pub detail: f32,
     /// Is it for a filter that draws all in its own way?
     pub styled: bool,
     pub colour: Vec3,
@@ -199,6 +200,7 @@ impl Lit {
             tells: false,
             wind: [0.; 4],
             effects: Default::default(),
+            detail: 1.0,
             styled: false,
             lamps: Lamps::default(),
             air: sky.air.clone(),

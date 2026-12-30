@@ -229,7 +229,7 @@ out vec2 v_sun; // how much of each light with shadows falls on it
 out float v_haze;
 #if defined(PLANTS) || (defined(PATCHES) && !defined(CLEAR))
 out float v_through;
-uniform bool through;
+uniform float through;
 #endif
 #else
 out vec3 v_base; // its own colour, as far as haze doesn't hide it
@@ -382,9 +382,11 @@ void main() {
     float green = leaf ? 1.0 : 0.0;
 #endif
     v_through = 0.0;
-    if (through && green > 0.0) {
+    if (through > 0.0 && green > 0.0) {
         float back = max(dot(normalize(world - viewer), sunward), 0.0);
-        v_through = green * back * back * back;
+        // Light from just behind the crown can pass through several leaves.
+        float disc = smoothstep(0.984, 1.0, back);
+        v_through = through * green * (0.65 * back * back * back + 2.8 * disc * disc);
     }
 #endif
 #else
@@ -404,7 +406,7 @@ flat in float v_own;
 in vec3 v_place;
 in vec3 v_normal;
 #if defined(THINGS) || defined(BONES)
-uniform bool rim;
+uniform float rim;
 #endif
 uniform float edges; // 0 hides them
 uniform vec4 cut_from; // the eye, and how high the feet are of whom it sees
@@ -418,7 +420,7 @@ uniform vec4 lamp_to[LAMPS]; // and the cosine where a cone ends
 uniform vec4 lamp_colour[LAMPS]; // and the cosine from which on it is as bright as it gets
 #if (defined(PATCHES) || defined(THINGS)) && !defined(CLEAR)
 flat in float v_rough;
-uniform bool grain;
+uniform float grain;
 // Value noise and its slope in metres fixed to the land. Four corners at each height.
 vec4 grains(vec3 at) {
     uvec3 p = uvec3(ivec3(at)) & 16383u;
@@ -432,9 +434,9 @@ vec3 texture_light(inout vec3 colour) {
     // At a slant the farther side of a pixel covers more ground.
     vec3 p = v_place * 16.0;
     float wide = max(length(dFdx(p)), length(dFdy(p)));
-    float fade = (1.0 - smoothstep(0.25, 0.5, wide))
+    float fade = grain * (1.0 - smoothstep(0.25, 0.5, wide))
                * (1.0 - smoothstep(14.0, 25.0, distance(viewer, v_place)));
-    if (!grain || v_rough < 0.5 || fade <= 0.0) return vec3(0.0);
+    if (grain <= 0.0 || v_rough < 0.5 || fade <= 0.0) return vec3(0.0);
     vec3 f = fract(p), u = f * f * (3.0 - 2.0 * f);
     vec4 lo = grains(floor(p)), hi = grains(floor(p) + vec3(0, 1, 0));
     vec4 a = mix(lo, hi, u.y);
@@ -442,9 +444,9 @@ vec3 texture_light(inout vec3 colour) {
     vec2 dy = mix(hi.xz - lo.xz, hi.yw - lo.yw, u.x);
     vec3 slope = vec3(mix(a.y - a.x, a.w - a.z, u.z), mix(dy.x, dy.y, u.z), b.y - b.x);
     slope *= 6.0 * f * (1.0 - f);
-    colour *= 1.0 + 0.072 * fade * mix(b.x, b.y, u.z);
+    colour *= 1.0 + 0.144 * fade * mix(b.x, b.y, u.z);
     vec3 n = v_normal / max(length(v_normal), 0.001);
-    return 0.075 * fade * (slope - n * dot(slope, n));
+    return 0.15 * fade * (slope - n * dot(slope, n));
 }
 #endif
 in float v_emit;
@@ -680,7 +682,7 @@ void main() {
     float line = 1.0 - smoothstep(0.5, 1.5, min(away.x, away.y));
     float seen = 1.0 - smoothstep(0.15, 0.4, max(pixel.x, pixel.y));
     vec3 color = v_color.rgb;
-    vec3 more = vec3(0.0);
+    vec3 more = vec3(0.0), through_leaf = vec3(0.0);
 #if defined(PATCHES) || defined(THINGS)
     vec3 bump = texture_light(color);
 #else
@@ -693,21 +695,27 @@ void main() {
         falls = max(falls + dot(bump, light_from[i]) * min(1.0, 8.0 * v_sun[i]), vec3(0.0));
 #endif
 #if defined(PLANTS) || defined(PATCHES)
-        if (i == 0) falls += vec3(0.61, 0.49, 0.10) * v_through;
+        if (i == 0 && v_through > 0.0) {
+            float open = comes(i);
+            vec3 sun = light_colour[i] * under_clouds();
+            more += sun * falls * open;
+            through_leaf = sun * vec3(0.56, 0.43, 0.10) * v_through * mix(0.34, 1.0, open);
+            continue;
+        }
 #endif
         if (falls.r > 0.0) more += light_colour[i] * falls * comes(i) * (i == 0 ? under_clouds() : 1.0);
     }
     if (lamps > 0) more += near_light(bump);
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(normalize(v_place - viewer)) : fog.rgb;
     // A glowing face keeps its own colour even in full light.
-    color *= mix(v_shine + more, vec3(1.0), v_emit);
+    color = color * mix(v_shine + more, vec3(1.0), v_emit) + through_leaf;
 #if defined(THINGS) || defined(BONES)
-    if (rim && v_own > 0.5 && airy > 0.5 && dot(v_normal, v_normal) > 0.01) {
+    if (rim > 0.0 && v_own > 0.5 && airy > 0.5 && dot(v_normal, v_normal) > 0.01) {
         vec3 way = normalize(v_place - viewer);
         float edge = 1.0 - clamp(abs(dot(normalize(v_normal), way)), 0.0, 1.0);
-        float strength = mix(0.65, 0.035, smoothstep(0.0, 0.65, sunward.y));
+        float strength = mix(0.90, 0.045, smoothstep(0.0, 0.65, sunward.y));
         vec3 sky = gradient(way);
-        color += strength * edge * edge * edge * edge * sky / max(0.30, max(sky.r, sky.b));
+        color += rim * strength * edge * edge * (0.4 + 0.6 * edge) * sky / max(0.115, max(sky.r, sky.b));
     }
 #endif
     color = mix(color, behind, v_haze);
@@ -887,18 +895,16 @@ impl Program {
                 0
             };
             gl.uniform_1_i32(shaded, shades as i32);
-            gl.uniform_1_i32(self.grain.as_ref(), i32::from(lit.effects.grain));
-            gl.uniform_1_i32(self.rim.as_ref(), i32::from(lit.effects.rim));
+            let detail = |on| if on { lit.detail } else { 0.0 };
+            gl.uniform_1_f32(self.grain.as_ref(), detail(lit.effects.grain));
+            gl.uniform_1_f32(self.rim.as_ref(), detail(lit.effects.rim));
             // After sunset the first shadow may belong to the moon.
             if let Some(place) = &self.through {
                 let sun = lit
                     .air
                     .as_ref()
                     .is_some_and(|a| a.sun.y > 0. && a.sun.dot(Vec3::from(lit.from[0])) > 0.999);
-                gl.uniform_1_i32(
-                    Some(place),
-                    i32::from(lit.effects.leaves && sun && shades > 0),
-                );
+                gl.uniform_1_f32(Some(place), detail(lit.effects.leaves && sun && shades > 0));
             }
             gl.uniform_1_i32(shadows, 1);
             gl.uniform_4_f32_slice(self.wind.as_ref(), &lit.wind);
@@ -1433,7 +1439,7 @@ impl Renderer {
         let mut filter = *filter;
         let fade = ((self.ease - 0.7) * 8.0).clamp(0.0, 1.0);
         if self.effects.corners && filter.corners == 0.0 && filter.style == Style::Plain {
-            filter.corners = 0.32 * fade;
+            filter.corners = 0.64 * fade;
         }
         let bloom = self.effects.bloom && filter.style == Style::Plain;
         if (filter.is_none() && !bloom) || width <= 0 || height <= 0 {
@@ -1536,6 +1542,7 @@ impl Renderer {
                 .as_ref()
                 .map_or(DVec3::ZERO, |_| chunk_base(eye));
             lit.effects = self.effects;
+            lit.detail = ((self.ease - 0.5) * 8.0).clamp(0.0, 1.0);
             lit.effects.bloom &= self.tells && !self.styled;
             lit.tells = self.tells && !lit.effects.bloom;
             lit.styled = self.styled;
