@@ -60,6 +60,7 @@ bind."text.text" = "robot.note"
 | `sky.volume` | How loud nature, rain and thunder are, 1 if left out |
 | `box.form, box.gap, box.pad` | column, row, stack or grid, and the room between and around |
 | `box.columns` | Of a grid: how many are beside each other, all of the same width. 3 if left out. A share as `box.size` counts from a cell. |
+| `box.square` | Of a grid: true if its cells are as high as they are wide, and as large as fit |
 | `box.at` | Where in the room it has: `top-left`, `middle` and so on |
 | `box.middle` | In a stack: where its middle is, as two shares of the width and height, 0 to 1, such as for a mark on a map. It counts instead of `box.at`. If the stack has a picture, that is as large as fits, and the shares are of the picture. It can follow another property with two numbers, by `bind`. |
 | `box.size` | Width and height: 0 as needed, up to 1 a share, more is points |

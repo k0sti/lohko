@@ -426,6 +426,8 @@ static KNOWN: &[Property] = &[
     property("box.gap", Holds::Number(0.0, 1000.0), || Some(8.into())),
     // Of a grid: all of them are as wide.
     property("box.columns", Holds::Number(1.0, 100.0), || Some(3.into())),
+    // Of a grid: its cells are as high as they are wide.
+    property("box.square", Holds::Flag, || Some(false.into())),
     plain("box.pad", Holds::Number(0.0, 1000.0)),
     plain("box.at", Holds::One(&PLACES)),
     // In a stack: where its middle is, as shares of the width and height, for a mark on a map.

@@ -160,6 +160,8 @@ struct Own {
     gap: f32,
     pad: Vec2,
     size: Option<[f32; 2]>,
+    /// The cells of a grid are.
+    square: bool,
     down: Vec<Id>,
 }
 
@@ -322,6 +324,7 @@ impl<'f> Layout<'_, 'f> {
             gap: self.number(id, "box.gap"),
             pad,
             size: size.map(|s| s.map(|n| n as f32)),
+            square: tree.get(id, "box.square") == Some(&Value::Flag(true)),
             down: down
                 .filter(|d| self.shown(*d) && is_flat(tree, *d) && !head(*d))
                 .collect(),
@@ -458,6 +461,11 @@ impl<'f> Layout<'_, 'f> {
             // Each has the room of a cell.
             let cells = cells(own.down.len(), columns);
             inner = ((inner - gaps_of(cells, own.gap)) / cells).max(Vec2::ZERO);
+            if own.square {
+                // As high as is needed, or as fits.
+                let high = own.size.is_some_and(|[_, high]| high > 0.0);
+                inner = Vec2::splat(if high { inner.min_elem() } else { inner.x });
+            }
         }
         let mut left = inner.x;
         let mut leaves = Vec::new();
@@ -812,7 +820,10 @@ impl<'f> Layout<'_, 'f> {
             Form::Grid(columns) => {
                 let count = cells(own.down.len(), columns);
                 let mut cell = (inner.size() - gaps_of(count, own.gap)) / count;
-                if own.size.is_none_or(|[_, high]| high == 0.0) {
+                let free = own.size.is_none_or(|[_, high]| high == 0.0);
+                if own.square {
+                    cell = Vec2::splat(if free { cell.x } else { cell.min_elem() });
+                } else if free {
                     cell.y = sizes.iter().fold(0.0, |most, s| s.y.max(most));
                 }
                 Some((columns, cell))

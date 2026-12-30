@@ -642,6 +642,20 @@ fn a_grid_has_cells_of_one_size() {
             "cell {i}"
         );
     }
+    // Square ones are as large as fit: by the width, or by the height if there is less of that.
+    for (size, side) in [("[320, 0]", 100.0), ("[320, 130]", 60.0)] {
+        let square = grid.replace(
+            "size = [320, 210]",
+            &format!("size = {size}\nsquare = true"),
+        );
+        let mut menu = Menu::new(|texts| {
+            texts.insert("screen/app.toml".into(), square.clone());
+        });
+        let places = menu.session.screen().places();
+        let [x, y, w, h] = places.iter().find(|(own, _)| own == "cell xxxx").unwrap().1;
+        assert_eq!([w, h], [side, side], "{size}");
+        assert_eq!([x - first[0], y - first[1]], [side + 10.0, side + 10.0]);
+    }
 }
 
 /// What is dragged tells onto what, and a short press still chooses.
