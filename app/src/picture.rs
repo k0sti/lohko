@@ -96,6 +96,60 @@ impl Thing {
     }
 }
 
+/// The number of a model, a piece and its form.
+type Key = (usize, usize, usize);
+
+/// Large models go to the graphics card one after another, as many at once would hold up a picture.
+struct Room {
+    /// So many corners may still go there with this picture.
+    left: usize,
+    /// Nothing has yet.
+    first: bool,
+    /// Those that do.
+    new: BTreeSet<Key>,
+    /// Some have to wait.
+    late: bool,
+}
+
+impl Room {
+    fn new(left: usize) -> Self {
+        Self {
+            left,
+            first: true,
+            new: BTreeSet::new(),
+            late: false,
+        }
+    }
+
+    /// The form to draw where one is wanted: that one, or another until it is its turn. The coarsest
+    /// can always be drawn.
+    fn form(&mut self, places: &Quickly<Key, usize>, thing: &Thing, wanted: usize) -> usize {
+        let piece = &thing.made.model.pieces[thing.piece];
+        let coarsest = piece.far.len();
+        let key = |form| (thing.made.number, thing.piece, form);
+        let is_there =
+            |new: &BTreeSet<Key>, form| places.contains_key(&key(form)) || new.contains(&key(form));
+        if wanted == coarsest || is_there(&self.new, wanted) {
+            return wanted;
+        }
+        let corners = match wanted {
+            0 => piece.vertices.len(),
+            _ => piece.far[wanted - 1].vertices.len(),
+        };
+        if self.first || corners <= self.left {
+            self.first = false;
+            self.left = self.left.saturating_sub(corners);
+            self.new.insert(key(wanted));
+            return wanted;
+        }
+        self.late = true;
+        let others = (0..coarsest).filter(|form| is_there(&self.new, *form));
+        others
+            .min_by_key(|form| form.abs_diff(wanted))
+            .unwrap_or(coarsest)
+    }
+}
+
 fn matrix(frame: &Frame) -> DMat4 {
     let turn = DMat3::from_cols_array_2d(&frame.turn).transpose();
     DMat4::from_translation(frame.at.into()) * DMat4::from_mat3(turn * frame.scale)
@@ -250,7 +304,7 @@ fn seen(
 pub struct Picture {
     renderer: Renderer,
     /// Where the pieces are in `library`, by the numbers of the model, the piece and its form.
-    places: Quickly<(usize, usize, usize), usize>,
+    places: Quickly<Key, usize>,
     /// The same of those that bend, in the renderer.
     bodies: Quickly<(usize, usize), usize>,
     library: Library,
@@ -315,6 +369,8 @@ const TOGETHER: f64 = 500.0;
 const MAKING: f64 = 4.0;
 /// No more details are made when the graphics card has so many.
 const MOST_VERTICES: usize = 6_000_000;
+/// Corners of large models that go to the graphics card with one picture, or one model of more.
+const CORNERS: usize = 100_000;
 /// Milliseconds for each picture, to make land in. A quarter of the time that a picture takes, if
 /// that is more: land would else come very slowly where pictures are slow.
 const BUDGET: [f64; 2] = [8.0, 200.0];
@@ -666,6 +722,11 @@ impl Picture {
             let forms = self.eyes.iter().map(|eye| eye.form(thing, size.1));
             thing.shade = forms.min().unwrap_or(0);
         }
+        let mut room = Room::new(if self.whole { usize::MAX } else { CORNERS });
+        for i in &sides {
+            let thing = &mut things[*i];
+            thing.shade = room.form(&self.places, thing, thing.shade);
+        }
         let mut around: Option<DVec3> = None;
         let mut loose: Vec<Loose> = Vec::new();
         let own: Vec<(Id, i64)> = {
@@ -684,8 +745,10 @@ impl Picture {
         for at in 0..self.eyes.len() {
             late |= self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start);
             for i in &sides {
-                things[*i].form = self.eyes[at].form(&things[*i], size.1);
+                let form = self.eyes[at].form(&things[*i], size.1);
+                things[*i].form = room.form(&self.places, &things[*i], form);
             }
+            late |= room.late;
             self.learn(&things);
             let eye = &self.eyes[at];
             // Places are given from near the eye, as they are too coarse from far away.
@@ -1424,8 +1487,8 @@ mod tests {
         things.iter().map(side).collect()
     }
 
-    /// The form of a thing for an eye so many metres away, which sees so much of the screen's height.
-    fn form(far: f64, part: f64, scale: f64) -> usize {
+    /// A ball, which has three wider forms.
+    fn ball(number: usize) -> Thing {
         let materials = lohko_models::Materials::new(BTreeMap::from([(
             "a".to_owned(),
             lohko_models::Material::default(),
@@ -1434,13 +1497,39 @@ mod tests {
         let mut maker = lohko_models::Maker::new(Rc::new(materials));
         maker.ball(Vec3::ZERO, 32.0, a).unwrap();
         let made = Rc::new(Made {
-            number: 0,
+            number,
             model: maker.build().unwrap(),
             clips: BTreeMap::new(),
             shapes: Default::default(),
         });
         assert_eq!(made.model.pieces[0].far.len(), 3);
-        let mut thing = alone(&made, 1.0, 0.0).remove(0);
+        alone(&made, 1.0, 0.0).remove(0)
+    }
+
+    #[test]
+    fn large_models_come_one_after_another_and_none_is_missing() {
+        let things = [ball(0), ball(1), ball(1)];
+        let mut places: Quickly<Key, usize> = Quickly::default();
+        let mut picture = |wanted: usize, left: usize| {
+            let mut room = Room::new(left);
+            let forms = [0, 1, 2].map(|i| room.form(&places, &things[i], wanted));
+            for (thing, form) in things.iter().zip(forms) {
+                places.insert((thing.made.number, 0, form), 0);
+            }
+            (forms, room.late)
+        };
+        // The first one comes however large it is, and the others are coarse until it is their turn.
+        assert_eq!(picture(1, 10), ([1, 3, 3], true));
+        assert_eq!(picture(1, 10), ([1, 1, 1], false));
+        // While one is waited for, the form that is most like it is there.
+        assert_eq!(picture(0, 10), ([0, 1, 1], true));
+        assert_eq!(picture(0, 10), ([0, 0, 0], false));
+        assert_eq!(picture(2, usize::MAX), ([2, 2, 2], false));
+    }
+
+    /// The form of a thing for an eye so many metres away, which sees so much of the screen's height.
+    fn form(far: f64, part: f64, scale: f64) -> usize {
+        let mut thing = ball(0);
         thing.pose = DMat4::from_scale(DVec3::splat(scale / VOXELS));
         let frame = Frame {
             at: [0.0, 0.0, far],
