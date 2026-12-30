@@ -87,6 +87,16 @@ fn any_app_can_use_the_palette() {
     }
     assert_eq!(id("stone").unwrap(), "#stone-grey");
     assert_eq!(id("cheese"), None);
+    // Those that the app has names for are in the list, by these names.
+    let all = app.swatches(layer);
+    let names = |id: &str| -> Vec<_> {
+        all.iter()
+            .filter(|s| s.id == id)
+            .map(|s| s.name.as_str())
+            .collect()
+    };
+    assert_eq!(names("#stone-grey"), ["stone"]);
+    assert_eq!(names("#wood-bare-dark"), ["plank"]);
     let red = app.number(layer, "#metal-red", layer.level, &BTreeMap::new());
     assert!(red.is_some());
 }

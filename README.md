@@ -92,7 +92,8 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   `me.aim` turns a part to a place. Materials are in `data/materials.toml`. The engine has a palette
   of its own, `app/src/palette.toml`, that every app can use: `metal-red`, with the steps `-darkest`,
   `-dark`, `-light` and `-lightest`, or `glass-glow-warm`. `stone = "stone-grey"` gives one of them a
-  name in an app, and saves keep the name of the palette.
+  name in an app, and saves keep the name of the palette. An app can have 14,991 materials of its
+  own beside them.
 - Round things of a model are drawn with `m.limb from, to, radius, other, material`, a bar that is
   thicker at one end, and in `m.blend 3, || ...`, where shapes that are nearer than 3 voxels flow
   into each other: a neck into shoulders, a nose into a face. A `m.cut` in it is as soft, and

@@ -176,6 +176,8 @@ pub(crate) struct Blocks {
     catalogue: Catalogue,
     /// Which of `all` are the cells of the palette.
     palette: std::ops::Range<usize>,
+    /// What the app calls some of those.
+    called: BTreeMap<usize, String>,
     /// The parts that files name, until all kinds are known.
     named: Vec<Named>,
     /// Can any be broken?
@@ -229,25 +231,36 @@ impl Blocks {
                 shown.waves = shown.clear && material.waves;
             }
         }
-        own.palette(package);
+        own.palette(package, faults);
         own
     }
 
-    /// Cells of the materials of the palette, if there is room for all, and the app's names for them.
-    fn palette(&mut self, package: &Package) {
+    /// Cells of the materials of the palette: first those that the app has names for, and the others
+    /// if there is room for them all.
+    fn palette(&mut self, package: &Package, faults: &mut Vec<Fault>) {
         let own = |name: &str| package.materials.contains_key(name);
+        let wanted: BTreeSet<&String> = package.named.values().collect();
         let all = palette::all().iter().filter(|(name, _)| !own(name));
-        let count = all.clone().count() * (1 + usize::from(LARGEST));
+        let (first, others): (Vec<_>, Vec<_>) = all.partition(|(name, _)| wanted.contains(name));
         self.palette = self.all.len()..self.all.len();
-        if self.shown.len() + count > MOST_NUMBERS {
-            return;
-        }
-        for (name, material) in all {
-            let first = self.shown.len();
-            self.material(name.clone(), None);
-            for shown in &mut self.shown[first..] {
-                shown.clear = material.clear > 0.0;
-                shown.waves = shown.clear && material.waves;
+        for (some, needed) in [(first, true), (others, false)] {
+            if self.shown.len() + some.len() * (1 + usize::from(LARGEST)) > MOST_NUMBERS {
+                if needed {
+                    let text = format!(
+                        "there can be {MOST_NUMBERS} blocks and sizes of materials, and the names for the palette don't fit: {}",
+                        self.largest(None)
+                    );
+                    faults.push(Fault::new("data/materials", text));
+                }
+                break;
+            }
+            for (name, material) in some {
+                let first = self.shown.len();
+                self.material(name.clone(), None);
+                for shown in &mut self.shown[first..] {
+                    shown.clear = material.clear > 0.0;
+                    shown.waves = shown.clear && material.waves;
+                }
             }
         }
         self.palette.end = self.all.len();
@@ -255,6 +268,8 @@ impl Blocks {
             for level in 0..=LARGEST {
                 if let Some(number) = self.materials.get(&(of.clone(), level)).copied() {
                     self.materials.insert((name.clone(), level), number);
+                    let place = self.shown[usize::from(number) - 1].block;
+                    self.called.entry(place).or_insert_with(|| name.clone());
                 }
             }
         }
@@ -1002,10 +1017,10 @@ impl Blocks {
         // The palette would bury what the app has.
         let wanted = |place: &usize, block: &Block| match named {
             Some(name) => block.id == name || block.name() == name,
-            None => !self.palette.contains(place),
+            None => !self.palette.contains(place) || self.called.contains_key(place),
         };
         let own = self.all.iter().enumerate();
-        for (_, block) in own.filter(|(place, block)| wanted(place, block)) {
+        for (place, block) in own.filter(|(place, block)| wanted(place, block)) {
             let Some(shown) = self.shown(block.first) else {
                 continue;
             };
@@ -1034,7 +1049,11 @@ impl Blocks {
             let states = block.states.iter().filter(|(name, _)| name != "size");
             all.push(Swatch {
                 id: block.id.clone(),
-                name: block.name().to_owned(),
+                name: self
+                    .called
+                    .get(&place)
+                    .map_or(block.name(), |n| n)
+                    .to_owned(),
                 material: is_material,
                 levels,
                 colour: colour.unwrap_or(material.colour),
@@ -1612,5 +1631,71 @@ impl Plan {
 
     pub fn rules(&self, about: &About) -> impl Iterator<Item = &Rule> {
         about.rules.iter().map(|at| &self.rules[usize::from(*at)])
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+    use crate::Files;
+
+    /// With so many more materials of the app's own.
+    fn blocks(materials: &str, blocks: &str, more: usize) -> (Blocks, Vec<Fault>) {
+        let app = "api = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\npeople = [1, 4]\n";
+        let files = [
+            ("app.toml", app),
+            ("data/materials.toml", materials),
+            ("data/blocks.toml", blocks),
+            ("nodes/app.toml", "[cells]\nsize = 1.0\n"),
+        ];
+        let mut texts = files
+            .map(|(path, text)| (path.to_string(), text.to_string()))
+            .to_vec();
+        // A file has at most 64 KiB.
+        for first in (0..more).step_by(1000) {
+            let one = |i| format!("own-{i} = {{ colour = \"#808080\" }}\n");
+            let text = (first..more.min(first + 1000)).map(one).collect();
+            texts.push((format!("data/materials/{first}.toml"), text));
+        }
+        let package = Package::load(Files::from_texts("a", texts).unwrap(), vec![]).unwrap();
+        let mut faults = Vec::new();
+        (Blocks::new(&package, &mut faults), faults)
+    }
+
+    #[test]
+    fn a_block_is_clear_and_has_waves_as_what_it_is_made_of() {
+        let block = |name: &str, of: &str| format!("[{name}]\nsize = 32\nmaterial = \"{of}\"\n");
+        let some = [
+            ("pane", "window"),
+            ("bare", "glass-clear"),
+            ("pool", "sea"),
+            ("wall", "stone"),
+        ];
+        let text: String = some.map(|(name, of)| block(name, of)).concat();
+        let names = "window = \"glass-clear\"\nsea = \"water-blue\"\nstone = \"stone-grey\"\n";
+        let (all, faults) = blocks(names, &text, 0);
+        assert_eq!(faults, []);
+        let look = |name: &str| {
+            let block = all.all.iter().find(|b| b.id == name).unwrap();
+            let shown = all.shown(block.first).unwrap();
+            (shown.clear, shown.waves)
+        };
+        assert_eq!(
+            some.map(|(name, _)| look(name)),
+            [(true, false), (true, false), (true, true), (false, false)]
+        );
+    }
+
+    #[test]
+    fn names_for_the_palette_go_first_and_tell_when_there_is_no_room() {
+        let each = 1 + usize::from(LARGEST);
+        // Room for one more material and not for the whole palette.
+        let fits = MOST_NUMBERS / each - 1;
+        let (all, faults) = blocks("stone = \"stone-grey\"\n", "", fits);
+        assert_eq!(faults, []);
+        assert!(all.materials.contains_key(&("stone".into(), 0)));
+        assert!(!all.materials.contains_key(&("metal-red".into(), 0)));
+        let (_, faults) = blocks("stone = \"stone-grey\"\n", "", fits + 1);
+        assert!(faults[0].text.contains("don't fit"), "{faults:?}");
     }
 }
