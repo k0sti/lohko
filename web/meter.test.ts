@@ -46,3 +46,18 @@ test("it tries more again, but ever more seldom", () => {
   expect(parts.slice(0, 5)).toEqual([1, 0.8, 1, 0.8, 1]);
   expect(parts.length).toBeLessThan(14);
 });
+
+test("slow pictures keep exclusive times and expire even when idle", async () => {
+  const { historyOfFrames } = await import("./meter.js");
+  const h = historyOfFrames();
+  h.begin(0, true, [0,0,0,0,0], 200);
+  h.eye([123456, 0, 0]);
+  h.draw(108);
+  h.step(8);
+  h.hear(4);
+  h.begin(125, false, [3,100,10,5,6], 100);
+  expect(h.reason(125)).toContain("new land, 85 ms");
+  expect(h.report(125)).toContain("shared arrival|125.0|new land|1|5.0|3.0|4.0|85.0|10.0|5.0|6.0|2.0|5.0");
+  expect(h.report(125)).not.toContain("123456");
+  expect(h.report(120126).split("\n")).toHaveLength(1);
+});

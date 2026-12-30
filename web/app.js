@@ -509,6 +509,7 @@ $("speak").onclick = async () => {
 };
 
 async function opened() {
+  gauge.history.reset();
   const about = JSON.parse(app.about());
   document.title = `${about.name} · Lohko`;
   $("about").textContent = `${about.name}, version ${about.version}`;
@@ -654,7 +655,9 @@ function call() {
     gauge.packet(performance.now());
     const was = app.ready();
     try {
+      const began = performance.now();
       app.hear(new Uint8Array(data));
+      gauge.history.hear(performance.now() - began);
     } catch (error) { return fails(error); }
     if (!app.ready()) coming();
     if (!was && app.ready()) {
@@ -1088,6 +1091,7 @@ function run() {
   try {
     app.tune(tuning.between, tuning.ahead, tuning.loose, tuning.buffer);
     for (; next <= now && app.awake(); next += STEP) changed = app.step() || changed;
+    gauge.history.step(performance.now() - now);
     if (gauge.open) gauge.step(performance.now() - now);
     tell();
   } catch (error) {
@@ -1216,13 +1220,18 @@ function paint() {
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
     const now = performance.now(), awake = app.awake();
     pages(now);
+    gauge.history.begin(now, !!line, module.picture_times(), performance.memory?.usedJSHeapSize);
     gauge.frame(now);
     if (awake && !tuning.sharp) eased.frame(now - painted, tuning.target);
     painted = now;
     const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
     drawn_at = between;
+    const began = performance.now();
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
-    trip_shown(trip(now, picture.eye(look.yaw, look.pitch, look.far), app.waits(), picture.pending()));
+    gauge.history.draw(performance.now() - began);
+    const eye = picture.eye(look.yaw, look.pitch, look.far);
+    gauge.history.eye(eye);
+    trip_shown(trip(now, eye, app.waits(), picture.pending()));
     above.step(now);
     // The picture is only there until the browser shows it.
     if (photos.length) takes(canvas);
@@ -1230,6 +1239,7 @@ function paint() {
     if (why) console.warn(why);
     if (around) wants ||= setTimeout(want, 150);
     if (awake || app.stale() || (moves && !calm.matches)) draw();
+    else gauge.history.pause();
   } catch (error) {
     crashed(error);
   }

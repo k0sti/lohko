@@ -788,3 +788,9 @@ impl WebMixer {
         out
     }
 }
+
+/// Scripts, land (including meshes and uploads), meshes, uploads, models.
+#[wasm_bindgen]
+pub fn picture_times() -> Vec<f64> {
+    lohko_terrain::timing::take()
+}

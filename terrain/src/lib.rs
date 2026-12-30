@@ -33,3 +33,39 @@ pub fn now_ms() -> f64 {
 pub fn now_ms() -> f64 {
     web_sys::window().unwrap().performance().unwrap().now()
 }
+
+/// Exclusive page timings are computed by the browser from these nested totals.
+pub mod timing {
+    #[derive(Clone, Copy)]
+    pub enum Part {
+        Scripts,
+        Land,
+        Mesh,
+        Upload,
+        Models,
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    thread_local! {
+        static TOTALS: std::cell::Cell<[f64; 5]> = const { std::cell::Cell::new([0.; 5]) };
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn take() -> Vec<f64> {
+        TOTALS.take().to_vec()
+    }
+
+    #[inline]
+    pub fn time<T>(_part: Part, work: impl FnOnce() -> T) -> T {
+        #[cfg(target_arch = "wasm32")]
+        let start = super::now_ms();
+        let result = work();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut totals = TOTALS.get();
+            totals[_part as usize] += super::now_ms() - start;
+            TOTALS.set(totals);
+        }
+        result
+    }
+}

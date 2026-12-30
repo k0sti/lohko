@@ -17,9 +17,10 @@ use lohko_render::{
     filter::Filter,
     flat::{Corner, Flat, Layer, Pixels, Sheet},
     light::Sky,
+    mesh::Mesh,
     models::{Bend, Library, Loose},
     panel::Panel,
-    stream::Stream,
+    stream::{Key as ChunkKey, Sink, Stream},
 };
 use lohko_terrain::{
     plants::models::{Forms, Models as Plants},
@@ -40,6 +41,20 @@ use crate::{
     tree::Id,
     value::Value,
 };
+
+use lohko_terrain::timing::{Part, time};
+
+struct Upload<'a>(&'a mut Renderer);
+
+impl Sink for Upload<'_> {
+    fn insert(&mut self, key: ChunkKey, mesh: &Mesh) {
+        time(Part::Upload, || self.0.insert(key, mesh));
+    }
+
+    fn remove(&mut self, key: ChunkKey) {
+        self.0.remove(key);
+    }
+}
 
 mod kept;
 mod walls;
@@ -648,7 +663,9 @@ impl Picture {
         });
         let mut far = Vec::new();
         let to = near.is_some().then_some(&mut far);
-        let (mut things, more) = app.things_for(between, seconds, near.as_ref(), to);
+        let (mut things, more) = time(Part::Models, || {
+            app.things_for(between, seconds, near.as_ref(), to)
+        });
         let is_empty = things.is_empty() && far.is_empty();
         // Only needed without a view, and not known for good while some are still to come.
         let (middle, reach) = match self.around {
@@ -787,13 +804,15 @@ impl Picture {
         let rest = self.keep(&far, &apart, shift);
         let first: usize = rest.iter().map(Rest::count).sum();
         for at in 0..self.eyes.len() {
-            late |= self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start);
+            late |= time(Part::Models, || {
+                self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start)
+            });
             for i in &sides {
                 let form = self.eyes[at].form(&things[*i], size.1);
                 things[*i].form = room.form(&self.places, &things[*i], form);
             }
             late |= room.late;
-            self.learn(&things);
+            time(Part::Models, || self.learn(&things));
             let eye = &self.eyes[at];
             // Places are given from near the eye, as they are too coarse from far away.
             let from = match eye.node {
@@ -930,31 +949,33 @@ impl Picture {
         let detail = DETAIL * (high / SHARP).clamp(0.25, 1.0) * self.ease;
         let cones: Vec<_> = self.eyes.iter().map(|e| (e.at(), e.cone())).collect();
         let at = DVec3::from(world.frame(node).at);
-        world.land(node, |lay, dug| {
-            ground.shift = lay.origin() - at;
-            for [low, high] in lay.news() {
-                ground.stream.again(low, high);
-            }
-            let source = &mut Changed {
-                land: &mut lay.land,
-                changes: dug,
-            };
-            let eye = eye.at() + ground.shift;
-            let shift = ground.shift;
-            let sight = |middle: DVec3, reach: f64| {
-                cones.iter().any(|(at, (way, wide))| {
-                    let to = middle - shift - *at;
-                    let far = to.length();
-                    far <= reach || {
-                        let beside = way.angle_between(to) - (reach / far).asin();
-                        beside <= wide + BESIDE
-                    }
-                })
-            };
-            let sink = &mut self.renderer;
-            ground
-                .stream
-                .update(source, eye, detail, Some(&sight), late, sink);
+        time(Part::Land, || {
+            world.land(node, |lay, dug| {
+                ground.shift = lay.origin() - at;
+                for [low, high] in lay.news() {
+                    ground.stream.again(low, high);
+                }
+                let source = &mut Changed {
+                    land: &mut lay.land,
+                    changes: dug,
+                };
+                let eye = eye.at() + ground.shift;
+                let shift = ground.shift;
+                let sight = |middle: DVec3, reach: f64| {
+                    cones.iter().any(|(at, (way, wide))| {
+                        let to = middle - shift - *at;
+                        let far = to.length();
+                        far <= reach || {
+                            let beside = way.angle_between(to) - (reach / far).asin();
+                            beside <= wide + BESIDE
+                        }
+                    })
+                };
+                let sink = &mut Upload(&mut self.renderer);
+                ground
+                    .stream
+                    .update(source, eye, detail, Some(&sight), late, sink);
+            })
         });
         if all_seen.get() || ground.stream.stats.pending == 0 {
             ground.opens = false;
@@ -968,7 +989,7 @@ impl Picture {
             Some(all) if !self.whole => (all - (lohko_terrain::now_ms() - start)).max(1.0),
             _ => budget,
         };
-        if let Some(library) = plants.work(left) {
+        if let Some(library) = time(Part::Models, || plants.work(left)) {
             self.renderer.set_models(library);
         }
         ground.stream.stats.pending > 0 || plants.missing() > 0
