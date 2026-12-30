@@ -45,6 +45,7 @@ pub(crate) struct Seen {
     /// Is there a sky with clouds?
     pub air: bool,
     pub bloom: bool,
+    pub glow: f32,
 }
 
 /// A triangle over all of it.
@@ -151,17 +152,23 @@ void main() {
     vec2 scale = 1.0 / vec2(textureSize(halo, 0));
     vec2 last = ceil(size * 0.25) - 0.5;
     vec3 sum = vec3(0.0);
-    for (int i = -5; i <= 5; i++) {
+    for (int i = -16; i <= 16; i++) {
         float x = float(i);
-        vec2 p = clamp(gl_FragCoord.xy + AXIS * x * 1.85, vec2(0.5), last);
-        sum += texture(halo, p * scale).rgb * (0.164 * exp(-0.08 * x * x));
+        vec2 p = clamp(gl_FragCoord.xy + AXIS * x * 2.0, vec2(0.5), last);
+        vec3 c = texture(halo, p * scale).rgb;
+#ifdef SECOND
+        c *= c;
+#endif
+        sum += c * (0.080 * exp(-0.020 * x * x));
     }
-    fragment = vec4(sum, 1.0);
+    // Store the square root to keep faint light smooth in eight bits.
+    fragment = vec4(sqrt(sum), 1.0);
 }";
 
 const PICTURE: &str = "
 uniform sampler2D halo;
 uniform bool bloom;
+uniform float glow;
 uniform sampler2D corners;
 uniform float strength;
 uniform float haze;
@@ -362,7 +369,10 @@ void main() {
     vec3 c = colour(at) * open;
     if (bloom) {
         vec2 p = min((vec2(at) + 0.5) * 0.25, ceil(size * 0.25) - 0.5);
-        c += texture(halo, p / vec2(textureSize(halo, 0))).rgb * (1.0 - c) * 0.50;
+        vec3 light = texture(halo, p / vec2(textureSize(halo, 0))).rgb;
+        float peak = max(light.r, max(light.g, light.b));
+        vec3 spread = light * light * (glow / (0.14 + peak * peak));
+        c += spread * vec3(1.0, 0.77, 0.51) * (1.0 - c) * (1.0 - texelFetch(colours, at, 0).a);
     }
     fragment = vec4(c, 1.0);
 #endif
@@ -388,6 +398,7 @@ struct Step {
     lens: Option<glow::UniformLocation>,
     log_depth: Option<glow::UniformLocation>,
     size: Option<glow::UniformLocation>,
+    glow: Option<glow::UniformLocation>,
     bloom: Option<glow::UniformLocation>,
     strength: Option<glow::UniformLocation>,
     haze: Option<glow::UniformLocation>,
@@ -412,6 +423,7 @@ impl Step {
                 log_depth: uniform("log_depth"),
                 size: uniform("size"),
                 bloom: uniform("bloom"),
+                glow: uniform("glow"),
                 strength: uniform("strength"),
                 haze: uniform("haze"),
                 axes: uniform("axes"),
@@ -439,6 +451,7 @@ impl Step {
             gl.uniform_4_f32(self.lens.as_ref(), wide, high, shift, scale);
             gl.uniform_1_f32(self.log_depth.as_ref(), seen.log_depth);
             gl.uniform_2_f32(self.size.as_ref(), part[2] as f32, part[3] as f32);
+            gl.uniform_1_f32(self.glow.as_ref(), seen.glow);
             gl.uniform_1_i32(self.bloom.as_ref(), i32::from(seen.bloom));
             gl.uniform_1_f32(self.strength.as_ref(), strength);
             gl.uniform_1_f32(self.haze.as_ref(), seen.haze);
@@ -477,7 +490,7 @@ impl Filters {
                 [
                     Step::new(gl, header, LIGHTS)?,
                     Step::new(gl, &format!("{header}#define AXIS vec2(1.,0.)\n"), BLUR)?,
-                    Step::new(gl, &format!("{header}#define AXIS vec2(0.,1.)\n"), BLUR)?,
+                    Step::new(gl, &format!("{header}#define SECOND\n#define AXIS vec2(0.,1.)\n"), BLUR)?,
                 ]
             },
             styles: [style("")?, style("CARTOON")?, style("WOODCUT")?],

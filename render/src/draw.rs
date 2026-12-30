@@ -699,7 +699,8 @@ void main() {
     }
     if (lamps > 0) more += near_light(bump);
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(normalize(v_place - viewer)) : fog.rgb;
-    color *= v_shine + more;
+    // A glowing face keeps its own colour even in full light.
+    color *= mix(v_shine + more, vec3(1.0), v_emit);
 #if defined(THINGS) || defined(BONES)
     if (rim && v_own > 0.5 && airy > 0.5 && dot(v_normal, v_normal) > 0.01) {
         vec3 way = normalize(v_place - viewer);
@@ -714,6 +715,7 @@ void main() {
     if (lamps > 0) more = near_light(bump);
     color += v_base * more;
 #endif
+    if (v_emit > 0.0 && grade) color *= mix(vec3(1.0), vec3(1.15, 0.83, 0.59), v_emit * smoothstep(0.05, 0.3, color.r - color.b));
     float light = v_light + dot(more, vec3(0.299, 0.587, 0.114));
     // What is seen through keeps its own alpha. Between corners, 1 may be a little less.
     float alpha = v_color.a < 0.995 ? v_color.a : mix(1.0, 0.5 * light, tells);
@@ -925,6 +927,7 @@ impl Program {
 const VEILED: f32 = 0.72;
 pub struct Renderer {
     pub effects: Effects,
+    pub ease: f32,
     pub wind: Option<Vec3>,
     leaf_casts: Program,
     gl: glow::Context,
@@ -1163,6 +1166,7 @@ impl Renderer {
             gl.bind_vertex_array(None);
             Ok(Self {
                 effects: Effects::default(),
+                ease: 1.0,
                 wind: None,
                 leaf_casts: Program::new(&gl, &format!("{header_patches}#define CASTS\n"))?,
                 chunks: HashMap::new(),
@@ -1427,8 +1431,9 @@ impl Renderer {
             return self.draw_at(pass, part, 1.0);
         };
         let mut filter = *filter;
+        let fade = ((self.ease - 0.7) * 8.0).clamp(0.0, 1.0);
         if self.effects.corners && filter.corners == 0.0 && filter.style == Style::Plain {
-            filter.corners = 0.32;
+            filter.corners = 0.32 * fade;
         }
         let bloom = self.effects.bloom && filter.style == Style::Plain;
         if (filter.is_none() && !bloom) || width <= 0 || height <= 0 {
@@ -1460,6 +1465,10 @@ impl Renderer {
             log_depth,
             haze,
             air: air && !bloom,
+            glow: fade
+                * self.sky.air.as_ref().map_or(0.55, |a| {
+                    0.95 - 0.69 * ((a.sun.y - 0.05) * 3.0).clamp(0.0, 1.0)
+                }),
             bloom,
         };
         let all = [0, 0, width, height];
