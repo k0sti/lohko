@@ -285,16 +285,22 @@ fn sizes(all: &[f32]) -> Done {
     Ok(())
 }
 
-impl Maker {
-    pub fn new(materials: Rc<Materials>) -> Self {
-        let whole = Part {
+impl Part {
+    fn root() -> Self {
+        Self {
             name: String::new(),
             up: 0,
             place: DVec3::ZERO,
             turn: DMat3::IDENTITY,
             socket: false,
             pivot: DVec3::ZERO,
-        };
+        }
+    }
+}
+
+impl Maker {
+    pub fn new(materials: Rc<Materials>) -> Self {
+        let whole = Part::root();
         let group = Group {
             up: 0,
             frame: DAffine3::IDENTITY,
@@ -865,6 +871,15 @@ impl Maker {
 }
 
 impl Model {
+    /// A rigid model with only the root part, as returned by a mesh worker.
+    pub fn rigid(pieces: Vec<Piece>, voxels: usize) -> Self {
+        Self {
+            parts: vec![Part::root()],
+            pieces,
+            voxels,
+        }
+    }
+
     /// Each piece as six, by where its faces look: -x, +x, -y, +y, -z and +z. For boxes that are
     /// drawn in great numbers, as each of the six gets a plain face just below its own.
     pub fn sides(mut self) -> Self {
@@ -945,7 +960,7 @@ fn back(vertices: &mut Vec<Vertex>, axis: usize, up: bool) {
 
 impl Piece {
     /// One of the model itself that doesn't move.
-    pub(crate) fn still(vertices: Vec<Vertex>, bulk: Bulk) -> Self {
+    pub fn still(vertices: Vec<Vertex>, bulk: Bulk) -> Self {
         Self {
             part: 0,
             motions: Vec::new(),

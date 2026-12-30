@@ -29,6 +29,9 @@ use crate::{
     value::Value,
 };
 
+#[cfg(target_arch = "wasm32")]
+mod background;
+
 /// Most instructions for one model.
 const MODEL: u64 = 200_000_000;
 /// Most different ones in an app.
@@ -41,7 +44,9 @@ pub(crate) type Voxels = BTreeMap<[i32; 3], String>;
 pub(crate) const VOXELS: f64 = 32.0;
 
 /// Which model, of what.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub(crate) struct Look {
     pub name: String,
     pub material: Option<String>,
@@ -193,6 +198,8 @@ fn cut(model: &mut Model, wide: f32, way: [i8; 3]) {
 /// All models of an app.
 #[derive(Default)]
 pub(crate) struct Models {
+    #[cfg(target_arch = "wasm32")]
+    jobs: RefCell<background::Jobs>,
     materials: Rc<Materials>,
     vm: RefCell<KotoVm>,
     /// What each file exports, by the name of the model.
@@ -226,6 +233,8 @@ impl Models {
         let log = Rc::new(RefCell::new(Vec::new()));
         host::bare(vm.prelude(), &log);
         let mut models = Self {
+            #[cfg(target_arch = "wasm32")]
+            jobs: RefCell::default(),
             materials: Rc::new(Materials::new(package.all_materials()).also(&package.named)),
             files: BTreeMap::new(),
             made: RefCell::default(),
@@ -304,6 +313,10 @@ impl Models {
     pub fn go_on(&self, look: &Look, time: impl Fn() -> bool) -> bool {
         if !self.waits(look) {
             return true;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self.jobs.borrow_mut().schedule(look) {
+            return false;
         }
         let known = self.begun.borrow_mut().remove(look);
         let mut work = match known {

@@ -80,6 +80,16 @@ pub trait Source {
     /// one it is in. `mesher` is any, to be cleared first.
     fn load(&mut self, key: Key, mesher: &mut Mesher) -> Loaded;
 
+    /// Offer the first missing children in priority order, even when
+    /// the upload allowance has run out.
+    fn request(&mut self, _: &[(bool, f64, Key)]) {}
+
+    /// For new children only. A source may schedule background work and
+    /// return false until it can supply the mesh. Replacements stay synchronous.
+    fn ready(&mut self, _: Key) -> bool {
+        true
+    }
+
     /// The chunks inside this one were dropped.
     fn merged(&mut self, _: Key) {}
 }
@@ -282,14 +292,22 @@ impl Stream {
             self.stats.pending = selection.wanted.len() + self.stale.len();
             let mut wanted = selection.wanted;
             wanted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            source.request(&wanted);
             if wanted.first().is_none_or(|(hidden, ..)| late(!hidden)) {
                 return;
             }
+            let mut progressed = false;
             for (i, (hidden, _, key)) in wanted.into_iter().enumerate() {
                 if i > 0 && late(!hidden) {
                     break;
                 }
-                self.load(source, key, sink);
+                if source.ready(key) {
+                    self.load(source, key, sink);
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                return;
             }
         }
     }
@@ -448,4 +466,51 @@ fn remove(chunk: &Chunk, out: &mut Selection) {
         .iter()
         .flat_map(|c| c.iter())
         .for_each(|c| remove(c, out));
+}
+
+#[cfg(test)]
+mod delayed {
+    use super::*;
+
+    struct Chunks(usize);
+    impl Source for Chunks {
+        fn ready(&mut self, _: Key) -> bool {
+            if self.0 == 0 {
+                return false;
+            }
+            self.0 -= 1;
+            true
+        }
+        fn load(&mut self, key: Key, _: &mut Mesher) -> Loaded {
+            Loaded {
+                mesh: None,
+                finer: key.0 == 0,
+            }
+        }
+    }
+    struct Nothing;
+    impl Sink for Nothing {
+        fn insert(&mut self, _: Key, _: &Mesh) {}
+        fn remove(&mut self, _: Key) {}
+    }
+    #[test]
+    fn seven_children_keep_the_parent_visible() {
+        let mut stream = Stream::new(1.);
+        let mut update = |n| {
+            stream.update(
+                &mut Chunks(n),
+                DVec3::splat(0.5),
+                64.,
+                None,
+                None,
+                &mut Nothing,
+            );
+            stream.drawn.clone()
+        };
+        assert_eq!(update(7), vec![(0, [0; 3])]);
+        assert_eq!(update(0), vec![(0, [0; 3])]);
+        let complete = update(1);
+        assert_eq!(complete.len(), 8);
+        assert!(complete.iter().all(|key| key.0 == 1));
+    }
 }

@@ -634,17 +634,19 @@ impl App {
         self.world.borrow_mut().focus.clear();
         self.gather();
         self.settle(mark, 0);
-        let mut spent = 0;
-        while spent < STEP {
-            let mut world = self.world.borrow_mut();
-            // Those that wait are in the order of their rounds.
-            if world.queue.front().is_none_or(|m| m.round >= ROUNDS) {
-                break;
+        lohko_terrain::timing::time(lohko_terrain::timing::Part::Scripts, || {
+            let mut spent = 0;
+            while spent < STEP {
+                let mut world = self.world.borrow_mut();
+                // Those that wait are in the order of their rounds.
+                if world.queue.front().is_none_or(|m| m.round >= ROUNDS) {
+                    break;
+                }
+                let message = world.queue.pop_front().expect("it was seen");
+                drop(world);
+                spent += self.handle(message);
             }
-            let message = world.queue.pop_front().expect("it was seen");
-            drop(world);
-            spent += self.handle(message);
-        }
+        });
         // Now rules change the blocks, and then bodies move. What that tells comes in the next step.
         let mark = self.tree().mark();
         {

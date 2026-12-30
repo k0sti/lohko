@@ -17,9 +17,10 @@ use lohko_render::{
     filter::Filter,
     flat::{Corner, Flat, Layer, Pixels, Sheet},
     light::Sky,
+    mesh::Mesh,
     models::{Bend, Library, Loose},
     panel::Panel,
-    stream::Stream,
+    stream::{Key as ChunkKey, Sink, Stream},
 };
 use lohko_terrain::{
     plants::models::{Forms, Models as Plants},
@@ -40,6 +41,20 @@ use crate::{
     tree::Id,
     value::Value,
 };
+
+use lohko_terrain::timing::{Part, time};
+
+struct Upload<'a>(&'a mut Renderer);
+
+impl Sink for Upload<'_> {
+    fn insert(&mut self, key: ChunkKey, mesh: &Mesh) {
+        time(Part::Upload, || self.0.insert(key, mesh));
+    }
+
+    fn remove(&mut self, key: ChunkKey) {
+        self.0.remove(key);
+    }
+}
 
 mod kept;
 mod walls;
@@ -322,6 +337,8 @@ fn seen(
 
 /// Draws an app, seen by a camera that goes around all that is in it.
 pub struct Picture {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) chunks: crate::chunks::Queue,
     renderer: Renderer,
     /// Where the pieces are in `library`, by the numbers of the model, the piece and its form.
     places: Quickly<Key, usize>,
@@ -498,6 +515,8 @@ impl Look {
 impl Picture {
     pub fn new(renderer: Renderer) -> Self {
         Self {
+            #[cfg(target_arch = "wasm32")]
+            chunks: Default::default(),
             renderer,
             places: Quickly::default(),
             bodies: Quickly::default(),
@@ -648,7 +667,28 @@ impl Picture {
         });
         let mut far = Vec::new();
         let to = near.is_some().then_some(&mut far);
-        let (mut things, more) = app.things_for(between, seconds, near.as_ref(), to);
+        let (mut things, more) = time(Part::Models, || {
+            app.things_for(between, seconds, near.as_ref(), to)
+        });
+        // Keep walls, the ground, and anything near any eye. Only omit
+        // isolated model pieces smaller than two pixels in every view.
+        if self.ease <= 0.5 && !views.is_empty() {
+            things.retain(|thing| {
+                if thing.detail.is_some() || !thing.bones.is_empty() {
+                    return true;
+                }
+                let pose = thing.pose;
+                let scale = [pose.x_axis, pose.y_axis, pose.z_axis]
+                    .map(|a| a.truncate().length())
+                    .into_iter()
+                    .fold(0., f64::max);
+                let radius = f64::from(thing.made.model.pieces[thing.piece].reach) * scale;
+                views.iter().any(|v| {
+                    let distance = pose.w_axis.truncate().distance(DVec3::from(v.frame.at));
+                    distance < 20. || radius * f64::from(size.1) * zoom(v.fov as f32) >= distance
+                })
+            });
+        }
         let is_empty = things.is_empty() && far.is_empty();
         // Only needed without a view, and not known for good while some are still to come.
         let (middle, reach) = match self.around {
@@ -756,6 +796,7 @@ impl Picture {
         if self.eyes.len() > 1 || self.eyes[0].part != [0.0, 0.0, 1.0, 1.0] {
             self.renderer.clear(colour.to_array());
         }
+        let model_height = (f64::from(size.1) * self.ease).round() as i32;
         let mut late = more;
         // Only what may be finer differs from eye to eye.
         let sides = 0..things.len();
@@ -763,7 +804,7 @@ impl Picture {
         // The finest that any eye sees.
         for i in &sides {
             let thing = &mut things[*i];
-            let forms = self.eyes.iter().map(|eye| eye.form(thing, size.1));
+            let forms = self.eyes.iter().map(|eye| eye.form(thing, model_height));
             thing.shade = forms.min().unwrap_or(0);
         }
         let mut room = Room::new(if self.whole { usize::MAX } else { CORNERS });
@@ -787,13 +828,15 @@ impl Picture {
         let rest = self.keep(&far, &apart, shift);
         let first: usize = rest.iter().map(Rest::count).sum();
         for at in 0..self.eyes.len() {
-            late |= self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start);
+            late |= time(Part::Models, || {
+                self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start)
+            });
             for i in &sides {
-                let form = self.eyes[at].form(&things[*i], size.1);
+                let form = self.eyes[at].form(&things[*i], model_height);
                 things[*i].form = room.form(&self.places, &things[*i], form);
             }
             late |= room.late;
-            self.learn(&things);
+            time(Part::Models, || self.learn(&things));
             let eye = &self.eyes[at];
             // Places are given from near the eye, as they are too coarse from far away.
             let from = match eye.node {
@@ -883,6 +926,10 @@ impl Picture {
         let (Some(node), Some(eye)) = (node, self.eyes.first()) else {
             return false;
         };
+        #[cfg(target_arch = "wasm32")]
+        if self.land.is_none() {
+            self.chunks.reset();
+        }
         let ground = self.land.get_or_insert_with(|| Ground {
             node,
             stream: Stream::new(WORLD_METRES),
@@ -930,31 +977,46 @@ impl Picture {
         let detail = DETAIL * (high / SHARP).clamp(0.25, 1.0) * self.ease;
         let cones: Vec<_> = self.eyes.iter().map(|e| (e.at(), e.cone())).collect();
         let at = DVec3::from(world.frame(node).at);
-        world.land(node, |lay, dug| {
-            ground.shift = lay.origin() - at;
-            for [low, high] in lay.news() {
-                ground.stream.again(low, high);
-            }
-            let source = &mut Changed {
-                land: &mut lay.land,
-                changes: dug,
-            };
-            let eye = eye.at() + ground.shift;
-            let shift = ground.shift;
-            let sight = |middle: DVec3, reach: f64| {
-                cones.iter().any(|(at, (way, wide))| {
-                    let to = middle - shift - *at;
-                    let far = to.length();
-                    far <= reach || {
-                        let beside = way.angle_between(to) - (reach / far).asin();
-                        beside <= wide + BESIDE
-                    }
-                })
-            };
-            let sink = &mut self.renderer;
-            ground
-                .stream
-                .update(source, eye, detail, Some(&sight), late, sink);
+        time(Part::Land, || {
+            world.land(node, |lay, dug| {
+                ground.shift = lay.origin() - at;
+                for [low, high] in lay.news() {
+                    ground.stream.again(low, high);
+                }
+                #[cfg(target_arch = "wasm32")]
+                self.chunks.begin(lay);
+                let source = &mut Changed {
+                    land: &mut lay.land,
+                    changes: dug,
+                };
+                let eye = eye.at() + ground.shift;
+                let shift = ground.shift;
+                let sight = |middle: DVec3, reach: f64| {
+                    cones.iter().any(|(at, (way, wide))| {
+                        let to = middle - shift - *at;
+                        let far = to.length();
+                        far <= reach || {
+                            let beside = way.angle_between(to) - (reach / far).asin();
+                            beside <= wide + BESIDE
+                        }
+                    })
+                };
+                let sink = &mut Upload(&mut self.renderer);
+                #[cfg(target_arch = "wasm32")]
+                if self.chunks.enabled && !self.whole {
+                    let source = &mut crate::chunks::Background {
+                        local: source,
+                        queue: &mut self.chunks,
+                    };
+                    ground
+                        .stream
+                        .update(source, eye, detail, Some(&sight), late, sink);
+                    return;
+                }
+                ground
+                    .stream
+                    .update(source, eye, detail, Some(&sight), late, sink);
+            })
         });
         if all_seen.get() || ground.stream.stats.pending == 0 {
             ground.opens = false;
@@ -968,7 +1030,7 @@ impl Picture {
             Some(all) if !self.whole => (all - (lohko_terrain::now_ms() - start)).max(1.0),
             _ => budget,
         };
-        if let Some(library) = plants.work(left) {
+        if let Some(library) = time(Part::Models, || plants.work(left)) {
             self.renderer.set_models(library);
         }
         ground.stream.stats.pending > 0 || plants.missing() > 0

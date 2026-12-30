@@ -758,8 +758,11 @@ impl Part {
                 if deep >= step.max(2) || (step == 1 && deep == 0) {
                     return None;
                 }
-                let bar = !shop && six && (over - sill) % 5 == 0;
-                if jamb == 0 || across == BAY / 2 || over == head - 1 || bar {
+                // Keep bars a sample wide. Otherwise the glass wins ties in
+                // Part::cell and a six-pane window becomes a single pane.
+                let at_bar = |y| over / step == y / step;
+                let bar = !shop && six && (at_bar(sill + 5) || at_bar(sill + 10));
+                if jamb < step || across / step == BAY / 2 / step || at_bar(head - 1) || bar {
                     return Some((MASONRY, if wall.color[0] > 210 { DARK } else { WHITE }));
                 }
             }
@@ -1759,6 +1762,23 @@ mod tests {
                     [0, 1, 2, 3].map(|d| sample(9, 13, d)),
                     [None, Some(GLASS), None, None]
                 );
+                // At the usual quarter-metre resolution both the glass and
+                // the central frame must survive the eight-sample vote.
+                let material = |along, y| {
+                    let at = if side % 2 == 0 { 0 } else { 70 };
+                    let p = if side < 2 {
+                        [at, y, along]
+                    } else {
+                        [along, y, at]
+                    };
+                    part.cell(p, [0; 3], 2).map(|(_, seen)| seen.0)
+                };
+                assert_eq!(material(12, 12), Some(MASONRY));
+                assert_eq!(material(10, 12), Some(GLASS));
+                if shop.is_none() {
+                    assert_eq!(material(10, 10), Some(MASONRY));
+                    assert_eq!(material(10, 16), Some(MASONRY));
+                }
                 for d in 0..THICK {
                     assert_eq!(sample(36, 12, d), None);
                     assert_eq!(

@@ -29,7 +29,7 @@ struct Folder {
 
 /// The app, and what was heard and has to be written down, by number.
 #[wasm_bindgen]
-pub struct WebApp(Session, BTreeMap<u64, Vec<u8>>);
+pub struct WebApp(pub(crate) Session, BTreeMap<u64, Vec<u8>>);
 
 #[wasm_bindgen]
 pub struct WebDraft(Draft);
@@ -727,6 +727,26 @@ impl WebPicture {
         self.0.ease = part.clamp(0.25, 1.0);
     }
 
+    pub fn background(&mut self, enabled: bool) {
+        self.0.chunks.reset();
+        self.0.chunks.enabled = enabled;
+    }
+
+    pub fn land_recipe(&mut self) -> Option<Vec<u8>> {
+        self.0.chunks.recipe()
+    }
+    pub fn chunk_requests(&mut self) -> Vec<u32> {
+        self.0.chunks.requests()
+    }
+    pub fn chunk_received(&mut self, job: &[u32], bytes: Vec<u8>) {
+        self.0.chunks.receive(job, bytes);
+    }
+
+    /// Includes growing plants, which get the time left after terrain.
+    pub fn allowance(&mut self, ms: f64) {
+        self.0.making = Some(ms.clamp(1.0, 8.0));
+    }
+
     /// As `Session::draw`, on the whole canvas, with `sharp` pixels in a point.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
@@ -787,4 +807,10 @@ impl WebMixer {
         self.1.fill(&mut out);
         out
     }
+}
+
+/// Scripts, land (including meshes and uploads), meshes, uploads, models.
+#[wasm_bindgen]
+pub fn picture_times() -> Vec<f64> {
+    lohko_terrain::timing::take()
 }

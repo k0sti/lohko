@@ -511,14 +511,16 @@ impl Land {
         let soil = self
             .region
             .map_or(0, |r| r.side as i32 * cell_size(r.lod) / 24);
-        let mut mesh = chunk_mesh(
-            mesher,
-            &mut self.ground,
-            node,
-            (&column, with, changes),
-            bottom,
-            (sides, soil, true),
-        );
+        let mut mesh = crate::timing::time(crate::timing::Part::Mesh, || {
+            chunk_mesh(
+                mesher,
+                &mut self.ground,
+                node,
+                (&column, with, changes),
+                bottom,
+                (sides, soil, true),
+            )
+        });
         mesh.seas += seas.len();
         mesh.patches.extend(seas);
         self.ground.sweep(&mut self.root);

@@ -31,6 +31,7 @@ const PARTS = [1, 0.8, 0.65, 0.5, 0.4], EASED = "lohko:eased", WINDOW = 45, SETT
  * something else, and all is drawn. A browser starts with what was right the last time.
  */
 export function easing() {
+  let detail = 0, overdue = 0, calm = 0, count = 0;
   let step = 0, skips = SETTLES, waits = 0, times = [], least, patience = 8, quick = 0, raised = false;
   try { step = Math.max(0, PARTS.indexOf(Number(localStorage.getItem(EASED) ?? 1))); } catch {}
   const go = (to) => {
@@ -40,6 +41,38 @@ export function easing() {
   };
   return {
     get part() { return PARTS[step]; },
+    get detail() { return [1, 0.72, 0.5][detail]; },
+    // Far shapes, then tiny objects, before reducing the number of pixels.
+    // Wait for several late pictures so one pause cannot change the whole view.
+    adjust(ms, target, fixed, busy) {
+      if (!(ms > 0) || ms > 1000) return;
+      const interval = 1000 / target;
+      // Near the target keep the existing trimmed-window pixel controller.
+      // Its longer window also detects when fewer pixels do not help.
+      if (detail === 2 && !fixed && !busy && ms <= interval * 1.5) {
+        this.frame(ms, target);
+        if (step || ms > interval * SLOW) {
+          calm = overdue = count = 0;
+          return;
+        }
+      }
+      if (ms > interval * SLOW) {
+        calm = 0;
+        overdue += Math.min(ms, 150);
+        count++;
+        if (count < 3 || overdue < (ms > interval * 1.5 ? 220 : 650)) return;
+        overdue = count = 0;
+        if (detail < 2) detail++;
+        else if (!fixed && !busy && step + 1 < PARTS.length) go(step + 1);
+      } else {
+        overdue = count = 0;
+        calm = ms <= interval * QUICK ? calm + ms : 0;
+        if (calm < 8000) return;
+        calm = 0;
+        if (!fixed && step) go(step - 1);
+        else if (detail) detail--;
+      }
+    },
     /** Hears how many milliseconds after the one before a picture came, and how many a second there should be. */
     frame(ms, target = 60) {
       // Nobody looked, or something else took long.
@@ -85,6 +118,17 @@ export function meter(change, tabs) {
   const text = (tag, words) => Object.assign(document.createElement(tag), { textContent: words });
   const sums = line("");
   sums.setAttribute("role", "status");
+  const history = historyOfFrames(), reason = line("");
+  const copy = text("button", "Copy last two minutes");
+  copy.type = "button";
+  copy.onclick = async () => {
+    const report = history.report(performance.now());
+    try {
+      await navigator.clipboard.writeText(report);
+      copy.textContent = "Copied timings";
+    } catch { window.prompt("Copy the timings", report); }
+  };
+  line(copy);
   const drawn = {};
   for (const [name, [title]] of Object.entries(GRAPHS)) {
     const canvas = Object.assign(document.createElement("canvas"), { width: 540, height: 64 }), value = text("span", "");
@@ -124,6 +168,7 @@ export function meter(change, tabs) {
   const middle = (own, part) => own.length ? [...own].sort((a, b) => a - b)[Math.floor((own.length - 1) * part)] : 0;
   function show(now) {
     if (now - lastShown < 250) return;
+    reason.textContent = history.reason(now);
     const seconds = (now - lastShown) / 1000;
     lastShown = now;
     const net = latest?.();
@@ -149,6 +194,7 @@ export function meter(change, tabs) {
     }
   }
   return {
+    history,
     get open() { return !box.hidden; },
     /** There is something to measure, or nothing. */
     here(yes) {
@@ -161,5 +207,59 @@ export function meter(change, tabs) {
     frame(now) { if (lastFrame) add("frame", now - lastFrame); lastFrame = now; if (!box.hidden) show(now); },
     step(ms) { add("step", ms); },
     packet(now) { if (lastPacket) add("packet", now - lastPacket); lastPacket = now; },
+  };
+}
+
+// Start-to-start intervals. Browser scheduling and GPU waits cannot be separated
+// here. A falling heap is a clue only, never a measurement of collection time.
+const stages = ["world steps", "scripts", "network", "new land", "meshes", "uploads", "models", "drawing", "other or waiting"];
+export function historyOfFrames() {
+  let rows = [], first = 0, last, heap, slow, session, arrived, previous;
+  let steps = 0, network = 0, drawing = 0;
+  function trim(now) {
+    while (first < rows.length && rows[first].at < now - 120000) first++;
+    if (first > 1024) { rows = rows.slice(first); first = 0; }
+  }
+  return {
+    get busy() { return steps + network + drawing > 1000 / tuning.target; },
+    step(ms) { steps += ms; },
+    hear(ms) { network += ms; },
+    draw(ms) { drawing += ms; },
+    pause() { last = previous = undefined; },
+    reset() { last = previous = slow = undefined; steps = network = drawing = 0; },
+    begin(now, shared, [scripts, land, mesh, upload, models], used) {
+      trim(now);
+      if (last !== undefined) {
+        const ms = now - last;
+        const parts = [Math.max(0, steps - scripts), scripts, network, Math.max(0, land - mesh - upload),
+          mesh, upload, models, Math.max(0, drawing - land - models), Math.max(0, ms - steps - network - drawing)];
+        const biggest = parts.indexOf(Math.max(...parts));
+        const row = { at: now, ms, session, parts, biggest, drop: used < heap };
+        rows.push(row);
+        if (ms > 33) slow = row;
+      } else arrived = now;
+      last = now;
+      session = shared ? "shared" : "solo";
+      heap = used;
+      steps = network = drawing = 0;
+    },
+    eye(at, moving = false) {
+      const distance = previous && at.length && previous.length ?
+        Math.hypot(at[0] - previous[0], at[1] - previous[1], at[2] - previous[2]) : 0;
+      const speed = distance * 1000 / Math.max(1, rows.at(-1)?.ms ?? 1);
+      session += last - arrived < 3000 || distance > 60 ? " arrival" :
+        speed > 7 ? " driving?" : speed > 0.1 || moving ? " walking?" : " standing";
+      previous = at;
+    },
+    reason(now) {
+      return slow && now - slow.at <= 120000 ?
+        `Last slow picture: ${stages[slow.biggest]}, ${Math.round(slow.parts[slow.biggest])} ms of ${Math.round(slow.ms)} ms` : "";
+    },
+    report(now) {
+      trim(now);
+      return ["ago ms|mode (motion estimated)|frame ms|largest|heap fell|" + stages.join("|"),
+        ...rows.slice(first).map(r => [Math.round(now - r.at), r.session, r.ms.toFixed(1), stages[r.biggest],
+          +r.drop, ...r.parts.map(v => v.toFixed(1))].join("|"))].join("\n");
+    },
   };
 }
