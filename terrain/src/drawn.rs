@@ -19,7 +19,7 @@ use crate::{
     landscape::{hash, noise, ramp},
     packed::{Reader, Whole, Writer, pack, unpack},
     plan::{Built, Drawn},
-    water::{BANK, Fresh, Lakes, Stream},
+    water::{Fresh, Lakes, REACH, Stream},
 };
 
 /// Metres across a cell of a [`Map`], and of the finest level that the function makes.
@@ -136,6 +136,8 @@ pub struct Place {
     /// Lakes, and rivers that aren't of the sea.
     pub fresh: Option<Fresh>,
     pub cause: Cause,
+    /// The map has heights of its own, and nothing smaller than they are.
+    pub own: bool,
 }
 
 /// A town on a map.
@@ -397,7 +399,7 @@ impl Map {
         let streams: Vec<Stream> = high.into_iter().flat_map(Stream::of).collect();
         Self {
             reaches: self.by_part(&all, VALLEY, beside),
-            streams: self.by_part(&streams, BANK, |s, at| s.far(at)),
+            streams: self.by_part(&streams, REACH, |s, at| s.far(at)),
             rivers,
             ..self
         }
@@ -809,6 +811,7 @@ impl Map {
             most: self.most(x, z, step),
             fresh: self.fresh(inside, [x, z], (level, step)),
             cause: self.cause(inside, level),
+            own: self.own.is_some(),
         })
     }
 
