@@ -922,7 +922,7 @@ fn no_road_is_too_short_and_no_place_too_far() {
 #[test]
 fn rays_share_body_positions_only_until_the_next_step() {
     let nodes = "
-[child.wall]
+[child.frame.child.middle.child.wall]
 node.place = [0, 0, -5]
 shape.form = 'box'
 shape.size = [2, 2, 1]
@@ -933,7 +933,7 @@ shape.size = [2, 2, 1]
 wall = me.find 'wall'
 look = || space.ray (0, 0, 0), (0, 0, -1), 50
 wall.set 'first', look().far
-wall.set 'node.place', (0, 0, -12)
+me.find('frame').set 'node.place', (0, 0, -7)
 wall.set 'second', look().far",
     );
     go(&mut app);

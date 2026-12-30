@@ -160,6 +160,8 @@ struct Sim {
     ground: RigidBodyHandle,
     bodies: BTreeMap<Id, Body>,
     ray_pieces: Vec<RayPiece>,
+    /// Nodes with bodies or parts below them, so moving a model skips its decorations.
+    branches: Option<BTreeSet<Id>>,
     grounds: BTreeMap<Id, Ground>,
     joints: BTreeMap<Id, Joint>,
     cars: BTreeMap<Id, Car>,
@@ -493,6 +495,7 @@ impl Sim {
             ground,
             bodies: BTreeMap::new(),
             ray_pieces: Vec::new(),
+            branches: None,
             grounds: BTreeMap::new(),
             joints: BTreeMap::new(),
             cars: BTreeMap::new(),
@@ -787,6 +790,8 @@ impl Sim {
     fn make(&mut self, world: &mut World, id: Id) {
         // A guest can bring a body into play between two rays.
         self.ray_pieces.clear();
+        // This is also where we rebuild bodies when a subtree changes parent.
+        self.branches = None;
         let old = self.bodies.remove(&id);
         self.cars.remove(&id);
         if let Some(old) = &old {
@@ -1181,6 +1186,20 @@ impl Sim {
 
     /// A node is somewhere else, by a script or by a clip. So all below it is.
     fn put(&mut self, world: &World, id: Id, by_script: bool) {
+        // Bodies waiting for a model can still have parts anywhere below this node.
+        if self.later.is_empty() && self.branches.is_none() {
+            let mut branches = BTreeSet::new();
+            for node in self.bodies.keys().chain(self.held.keys()) {
+                let mut up = world.tree.up(*node);
+                while let Some(parent) = up {
+                    if !branches.insert(parent) {
+                        break;
+                    }
+                    up = world.tree.up(parent);
+                }
+            }
+            self.branches = Some(branches);
+        }
         let mut next = vec![(id, by_script)];
         let mut later = BTreeSet::new();
         while let Some((id, carried)) = next.pop() {
@@ -1254,7 +1273,9 @@ impl Sim {
             if moved {
                 self.clear_ground(id);
             }
-            next.extend(world.tree.down(id).iter().map(|d| (*d, carries)));
+            if !self.later.is_empty() || self.branches.as_ref().is_some_and(|b| b.contains(&id)) {
+                next.extend(world.tree.down(id).iter().map(|d| (*d, carries)));
+            }
         }
         later.into_iter().for_each(|id| self.moved_later(world, id));
     }
