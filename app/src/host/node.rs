@@ -439,7 +439,8 @@ impl Node {
     }
 
     /// Where things can stand in the towns of the land, within so many metres of a place, the nearest
-    /// first: `me.spots at, 40`. Each is a map with `id`, `kind`, `by`, `at`, `turn`, `size` and `storey`.
+    /// first: `me.spots at, 40`. Each is a map with `id`, `kind`, `by`, `at`, `turn`, `size`, `storey` and `room`,
+    /// which all spots of one room share and which is empty outside.
     #[koto_method]
     fn spots(&self, args: &[KValue]) -> Koto<KValue> {
         let at = place_of(args.first())?;
@@ -458,7 +459,11 @@ impl Node {
         charge(land::SPOTS + 10 * found.len())?;
         let one = |(id, spot): (String, Spot)| {
             let list = |all: &[f64]| Value::List(all.iter().map(|v| Value::Float(*v)).collect());
+            // As the name of a spot, with the number of the room and not of the spot.
+            let block = id.rsplit_once('.').map_or("", |(block, _)| block);
+            let room = spot.room.map(|n| format!("{block}.r{n}"));
             let fields = [
+                ("room", Value::Text(room.unwrap_or_default())),
                 ("id", Value::Text(id)),
                 ("kind", Value::Text(spot.kind.name().into())),
                 ("by", Value::Text(spot.by.name().into())),

@@ -1,5 +1,7 @@
 //! Cities of the huge world: where they are, and what of them stops things.
 
+use std::collections::BTreeMap;
+
 use lohko_render::{chunk::Mesher, stream::Source};
 use lohko_terrain::{
     changes::{Change, Changes},
@@ -417,6 +419,25 @@ fn things_have_room_where_a_town_has_spots_for_them() {
         assert!(spots.iter().any(|(_, s)| s.kind.name() == kind), "{kind}");
     }
     assert!(spots.iter().any(|(_, s)| s.storey > 1));
+    // Those of a room are close to each other on one floor, and only indoors there are rooms.
+    let block = |name: &str| name.rsplit_once('.').unwrap().0.to_owned();
+    let mut rooms = BTreeMap::<_, Vec<_>>::new();
+    for (name, spot) in &spots {
+        let indoors = matches!(spot.kind.name(), "room" | "shop");
+        assert_eq!(spot.room.is_some(), indoors, "{name}: {spot:?}");
+        if let Some(room) = spot.room {
+            rooms.entry((block(name), room)).or_default().push(spot);
+        }
+    }
+    assert!(rooms.values().any(|own| own.len() == 3));
+    for own in rooms.values() {
+        assert!(own.len() <= 3);
+        for spot in own {
+            assert_eq!((spot.storey, spot.at[1]), (own[0].storey, own[0].at[1]));
+            let off = [0, 2].map(|a| spot.at[a] - own[0].at[a]);
+            assert!(off[0].hypot(off[1]) < 12.0, "{own:?}");
+        }
+    }
     for (name, spot) in &spots {
         let [wide, high, deep] = spot.size;
         assert!(

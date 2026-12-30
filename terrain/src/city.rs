@@ -731,6 +731,7 @@ impl Site<'_> {
             turn,
             size,
             storey: 0,
+            room: None,
         });
     }
 
@@ -739,7 +740,9 @@ impl Site<'_> {
         let [[x0, x1], [z0, z1]] = rect.map(|side| side.map(|v| v * METRE));
         let door = wall.door.map_or(2, |d| d.0);
         let has_shop = wall.shop.is_some();
-        let found = spots::rooms([x0, 0, z0], [x1, top, z1], door, has_shop, wall.flat);
+        let first = self.spots.iter().filter_map(|s| s.room).max();
+        let first = first.map_or(0, |n| n + 1);
+        let found = spots::rooms(first, [x0, 0, z0], [x1, top, z1], door, has_shop, wall.flat);
         self.spots.extend(found);
     }
 

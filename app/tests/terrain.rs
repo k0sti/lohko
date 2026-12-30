@@ -880,7 +880,7 @@ me.set 'country', me.people (-900, 3, 0)";
         panic!()
     };
     assert!(
-        ["id", "kind", "by", "at", "turn", "size", "storey"]
+        ["id", "kind", "by", "at", "turn", "size", "storey", "room"]
             .iter()
             .all(|k| first.contains_key(*k))
     );

@@ -65,6 +65,8 @@ pub struct Spot {
     pub size: [f64; 3],
     /// 0 is at the ground.
     pub storey: i32,
+    /// Which room of its block it is in, if it is indoors.
+    pub room: Option<i32>,
 }
 
 /// The direction to a side: -x, +x, -z or +z.
@@ -79,8 +81,10 @@ fn metres(cells: i32) -> f64 {
 /// From a wall things are so far, in finest cells.
 const GAP: i32 = 1;
 
-/// Those in a house with rooms, a box in finest cells, with its door on a side.
+/// Those in a house with rooms, a box in finest cells, with its door on a side. Its rooms are
+/// numbered from `first`.
 pub(crate) fn rooms(
+    first: i32,
     low: [i32; 3],
     high: [i32; 3],
     door: usize,
@@ -113,9 +117,9 @@ pub(crate) fn rooms(
         };
         // Boards are two cells thick, but there are none under a shop.
         let from = floor + if is_shop { 0 } else { 2 };
-        let room = if is_shop { SHOP } else { FLOOR };
+        let ceiling = floor + if is_shop { SHOP } else { FLOOR };
         // `a` goes along the front and `b` from the back to it.
-        let mut put = |by: By, a: [i32; 2], b: [i32; 2], front: usize| {
+        let mut put = |by: By, a: [i32; 2], b: [i32; 2], front: usize, end: i32| {
             let sizes = [a[1] - a[0], b[1] - b[0]];
             if sizes.iter().any(|v| *v < METRE / 2) {
                 return;
@@ -136,8 +140,9 @@ pub(crate) fn rooms(
                 by,
                 at: [place(0), metres(low[1] + from), place(2)],
                 turn: turn_to(front),
-                size: [wide, room - 2 - from + floor, deep].map(metres),
+                size: [wide, ceiling - 2 - from, deep].map(metres),
                 storey,
+                room: Some(first + 2 * storey + end),
             });
         };
         // Sides of the house along the front, and to its back.
@@ -155,7 +160,7 @@ pub(crate) fn rooms(
             } else {
                 [room[1] - DEEP, room[1]]
             };
-            put(By::Wall, a, [near, far - DEEP], front);
+            put(By::Wall, a, [near, far - DEEP], front, end as i32);
             // In the middle of what is left, with a way around it.
             let a = if end == 0 {
                 [a[1] + 5, room[1] - 5]
@@ -163,14 +168,14 @@ pub(crate) fn rooms(
                 // The door to the street opens there.
                 [room[0] + 5, a[0] - 5]
             };
-            put(By::Open, a, [near + 3, far - DEEP - 5], to_back);
+            put(By::Open, a, [near + 3, far - DEEP - 5], to_back, end as i32);
             // Under the windows of the front, but not before the door.
             let a = if end == 0 {
                 room
             } else {
                 [room[0] + BAY, room[1]]
             };
-            put(By::Window, a, [far - DEEP + 2, far], to_back);
+            put(By::Window, a, [far - DEEP + 2, far], to_back, end as i32);
         }
     }
     spots
