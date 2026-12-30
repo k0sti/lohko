@@ -446,7 +446,17 @@ static KNOWN: &[Property] = &[
     // Northern lights, which one sees from dusk on.
     property("sky.aurora", Holds::Number(0.0, 1.0), || Some(0.into())),
     plain("sky.insects", Holds::Flag),
-    plain("particles.kind", Holds::One(&["bees"])),
+    plain("sky.chimneys", Holds::Flag),
+    plain(
+        "particles.kind",
+        Holds::One(&["bees", "smoke", "fire", "exhaust", "dust", "burst"]),
+    ),
+    plain("particles.count", Holds::Number(0.0, 16.0)),
+    plain("particles.colour", Holds::Colour),
+    plain("particles.width", Holds::Number(0.01, 12.0)),
+    plain("particles.height", Holds::Number(0.01, 50.0)),
+    plain("particles.dust", Holds::Three),
+    plain("particles.age", Holds::Number(0.0, 1.0)),
     plain("particles.at", Holds::Three),
     // Defaults to on over generated land.
     plain("sky.nature", Holds::Number(0.0, 10.0)),

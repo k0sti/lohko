@@ -21,6 +21,11 @@ pub enum Kind {
     Firefly,
     Dragonfly,
     Midge,
+    Spark,
+    Dust,
+    Burst,
+    Exhaust,
+    Ember,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +38,18 @@ pub struct Group {
     pub width: f32,
     pub colour: Vec3,
     pub drift: Vec3,
+    /// For a single burst, 0 to 1 from its start to its end.
+    pub age: f32,
+}
+
+/// A single footprint. The two half axes lie in the plane of the ground.
+#[derive(Clone, Copy, Debug)]
+pub struct Sole {
+    pub at: DVec3,
+    pub across: Vec3,
+    pub along: Vec3,
+    pub colour: Vec3,
+    pub alpha: f32,
 }
 
 const VERTEX: &str = "
@@ -40,7 +57,7 @@ layout(location=0) in vec2 corner;
 layout(location=1) in vec4 source;
 layout(location=2) in vec4 shape;
 layout(location=3) in vec4 paint;
-layout(location=4) in vec3 drift;
+layout(location=4) in vec4 drift;
 uniform mat4 view;
 uniform vec2 lens;
 uniform vec3 scale;
@@ -61,12 +78,22 @@ uint mix_bits(uint v) {
 }
 
 void main() {
+    kind = int(source.w);
+    if (kind == -1) {
+        uv = corner;
+        tint = vec4(paint.rgb * light, paint.a);
+        vec3 at = source.xyz + corner.x*shape.xyz + corner.y*drift.xyz;
+        gl_Position = view * vec4(at, 1.0);
+        if (scale.z > 0.0) {
+            gl_Position.z = (log2(1.0 + max(gl_Position.w,0.0))*scale.z - 1.0)*gl_Position.w;
+        }
+        return;
+    }
     int i = gl_VertexID / 6;
     if (float(i) >= shape.x) {
         gl_Position = vec4(2.0,2.0,2.0,1.0);
         return;
     }
-    kind = int(source.w);
     uint seed = mix_bits(uint(shape.w) + uint(i));
     vec4 r = vec4(uvec4(seed,seed>>8,seed>>16,seed>>24) & 255u) / 255.0;
     float phase = r.y * 6.283185;
@@ -76,16 +103,59 @@ void main() {
     vec3 colour = paint.rgb * light;
     float alpha, size, angle;
 
-    if (kind == 0) {
-    float age = fract(time * 0.21 + (float(i) + r.x * 0.55) / shape.x);
-    at.y += reach * age;
-    at += drift * age * age;
-    at.xz += width * (0.15 + age) * vec2(sin(phase + age * 4.0),cos(phase + age * 3.0));
-    size = width * (0.37 + age * 1.35) * (0.82 + 0.4 * r.z);
-    angle = phase + age;
-    alpha = 0.56 * smoothstep(0.0,0.12,age) * (1.0 - smoothstep(0.28,1.0,age));
-    colour *= 0.88 + 0.23 * r.w;
-
+    if (kind == 10) {
+        // Fast opening, then gravity. The source itself also sinks with the burst.
+        float age = drift.w;
+        float open = 1.0 - pow(max(0.0,1.0-age*2.7),3.0);
+        float fall = age * age;
+        at.xz += width * (1.2 + 3.2*r.x) * open * vec2(sin(phase), cos(phase));
+        at.y += width * ((2.5*r.z-1.6)*open - (4.1 + 1.7*r.x)*fall);
+        at += drift.xyz * fall;
+        float glitter = smoothstep(0.72,1.0,sin(age*(75.0+45.0*r.x)+phase));
+        size = width * (0.13 + 0.13*r.w + 0.11*glitter) * (1.0-0.42*age);
+        angle = 0.14*sin(phase);
+        colour = mix(paint.rgb, vec3(1.0,0.72,0.22), step(0.74,r.w));
+        colour += vec3(0.7)*glitter;
+        alpha = (1.0 + glitter)*smoothstep(0.0,0.09,age)*(1.0-smoothstep(0.42,0.84+0.16*r.w,age));
+    } else if (kind == 0 || kind >= 6) {
+        float speed = kind == 9 ? 0.94 : kind == 7 ? 0.78 : kind == 6 ? 0.56 : 0.21;
+        float spacing = kind == 0 ? 1.0/shape.x : 0.618034;
+        float age = fract(time * speed + float(i)*spacing + fract(shape.w * 0.000173));
+        if (kind == 8) age = drift.w;
+        at.y += reach * age * (0.82 + 0.36*r.z);
+        at += drift.xyz * (kind == 7 || kind == 9 ? age : age*age);
+        float sway = kind == 8 ? 0.3 : 1.8;
+        vec2 way = vec2(sin(phase + age * sway),cos(phase + age * sway));
+        at.xz += width * (0.15 + age) * way;
+        size = width * (0.37 + age * 1.02) * (0.82 + 0.4 * r.z);
+        angle = phase + age;
+        alpha = 0.68 * smoothstep(0.0,0.12,age) * (1.0 - smoothstep(0.34,0.94,age));
+        colour *= 0.88 + 0.23 * r.w;
+        if (kind == 0) {
+            // Even spacing in time. Keep the stream together until it has risen
+            // clear of the mouth, then let the wind separate the wisps.
+            float rise = age * (0.50 + 0.50*age);
+            at = source.xyz + drift.xyz * age*age;
+            at.y += reach * rise;
+            at.xz += width * (0.035 + rise*0.46) * way;
+            size = width * (0.43 + 0.74*age) * (0.91 + 0.18*r.z);
+            angle = 0.42*sin(phase + age*4.0);
+            alpha = 0.74 * smoothstep(0.0,0.06,age) * max(0.0,1.0-age*1.1);
+        } else if (kind == 6) {
+            at.xz += way * (0.18 + 0.24*age);
+            at.y -= reach * age * age * 0.38;
+            size = width * (1.1 - age * 0.65);
+            colour = mix(vec3(1.0,0.94,0.28), paint.rgb, age);
+            alpha = 1.7 * (1.0-age);
+        } else if (kind == 8) {
+            at += width * vec3(way.x,r.x*2.0-1.0,way.y) * (1.0 + age);
+            float flash = 1.0 - smoothstep(0.0,0.105,age);
+            colour += vec3(1.0,0.81,0.56)*flash + vec3(0.24,0.11,0.06)*(1.0-age);
+            alpha = alpha*1.55 + 0.86*flash;
+        }
+        // Keep a puff passing the eye from covering the whole screen.
+        alpha *= smoothstep(0.8,2.4,length(at)/size);
+        size = min(size, 0.18 * length(at));
     } else {
         float t = time * (0.8 + r.z * 0.4) + phase;
         float turn = t + phase;
@@ -122,7 +192,17 @@ void main() {
             at.y += 0.8 + 0.44*sin(turn*1.4);
         }
         at.xz += reach * fly * vec2(sin(turn+phase),cos(turn*1.51));
-        alpha *= smoothstep(1.0,1.55,length(at));
+        // Measure from the flying insect, not the flower or hive. Size is half span.
+        float distanceToEye = length(at);
+        if (kind == 1 || kind == 2) {
+            float radius = kind == 1 ? 0.06 : 0.015;
+            size = min(size, radius) * (1.0 + 0.65*smoothstep(5.0,18.0,distanceToEye));
+        }
+        alpha *= smoothstep(1.2,1.65,distanceToEye);
+    }
+    if (alpha < 0.02) {
+        gl_Position = vec4(2.0,2.0,2.0,1.0);
+        return;
     }
     float far = length(at);
     float haze = exp(-far * fog.w);
@@ -131,6 +211,11 @@ void main() {
     uv = corner;
     gl_Position = view * vec4(at, 1.0);
     vec2 spread = corner;
+    if (kind == 10) spread.y *= 1.0 + 1.2*drift.w;
+    if (kind == 0) {
+        spread.y *= 1.38;
+        if (r.x < 0.5) uv.x = -uv.x;
+    }
     if (kind == 1 || kind == 4) {
         float beat = abs(sin(phase + time * (kind == 1 ? 17.0 : 53.0)));
         spread.x *= 0.24 + 0.76 * beat;
@@ -150,11 +235,32 @@ flat in vec2 depth;
 flat in int kind;
 out vec4 fragment;
 void main() {
+    if (kind == -1) {
+        // The ball of the foot and the heel, with a narrow break at the instep.
+        vec2 toe = (uv - vec2(0.0,0.36)) / vec2(0.94,0.63);
+        vec2 heel = (uv + vec2(0.0,0.65)) / vec2(0.79,0.35);
+        float d = min(dot(toe,toe),dot(heel,heel));
+        float a = 1.0-smoothstep(0.58,1.0,d);
+        fragment = vec4(tint.rgb,tint.a*a);
+        gl_FragDepth = gl_FragCoord.z;
+        return;
+    }
     float a = max(0.0, 1.0 - dot(uv, uv));
     a *= a;
     vec3 colour = tint.rgb;
     vec2 q = abs(uv);
-    if (kind == 1) {
+    if (kind == 0 || kind == 8 || kind == 9) {
+        // Curl the centreline and fray the edges, fading out before the quad ends.
+        vec2 curl = sin(uv.yx*7.0 + uv*2.0);
+        vec2 p = uv + (0.21 - 0.12*q)*curl;
+        a = max(0.0, 1.0 - dot(p,p)*1.1);
+        a *= a * (1.0 - smoothstep(0.64,1.0,max(q.x,q.y)));
+    } else if (kind == 10) {
+        float hot = 1.0-smoothstep(0.02,0.16,dot(uv,uv));
+        float star = max(0.0,1.0-18.0*min(q.x,q.y))*a;
+        a = min(1.0,0.42*a + hot + star);
+        colour += vec3(0.42,0.36,0.23)*hot;
+    } else if (kind == 1) {
         vec2 top = (vec2(q.x,uv.y) - vec2(0.44,0.30 + 0.32*q.x)) / vec2(0.53,0.49);
         vec2 low = (vec2(q.x,uv.y) - vec2(0.31,-0.32 - 0.22*q.x)) / vec2(0.37,0.49);
         float d = min(dot(top,top),dot(low,low));
@@ -195,7 +301,10 @@ fn nearest(groups: &[Group], pass: &Pass, ease: f32) -> Vec<Instance> {
     for g in groups {
         let at = (g.at - chunks.eye).as_vec3();
         let far = at.length();
-        let insect = g.kind != Kind::Smoke;
+        let insect = matches!(
+            g.kind,
+            Kind::Butterfly | Kind::Bee | Kind::Firefly | Kind::Dragonfly | Kind::Midge
+        );
         let limit = if insect { 30.0 } else { 160.0 };
         if insect && ease < 0.4 {
             continue;
@@ -211,7 +320,7 @@ fn nearest(groups: &[Group], pass: &Pass, ease: f32) -> Vec<Instance> {
             at.extend(g.kind as u8 as f32).to_array(),
             [count as f32, g.reach, g.width, (g.seed & 0xffffff) as f32],
             g.colour.extend(fade).to_array(),
-            g.drift.extend(0.0).to_array(),
+            g.drift.extend(g.age).to_array(),
         ];
         found.push((far, data));
     }
@@ -278,6 +387,7 @@ impl Particles {
 #[derive(Default)]
 pub struct Groups {
     pub all: Vec<Group>,
+    pub soles: Vec<Sole>,
     pub seconds: f32,
     pub ease: f32,
 }
@@ -291,11 +401,28 @@ impl Particles {
         sky: &Sky,
         groups: &Groups,
     ) {
-        if groups.seconds == 0.0 || groups.all.is_empty() || part[2] <= 0 || part[3] <= 0 {
+        if groups.seconds == 0.0
+            || (groups.all.is_empty() && groups.soles.is_empty())
+            || part[2] <= 0
+            || part[3] <= 0
+        {
             return;
         }
         let instances = nearest(&groups.all, pass, groups.ease);
-        if instances.is_empty() {
+        let Some(chunks) = &pass.chunks else { return };
+        let soles: Vec<Instance> = groups
+            .soles
+            .iter()
+            .map(|sole| {
+                [
+                    (sole.at - chunks.eye).as_vec3().extend(-1.0).to_array(),
+                    sole.across.extend(0.0).to_array(),
+                    sole.colour.extend(sole.alpha).to_array(),
+                    sole.along.extend(0.0).to_array(),
+                ]
+            })
+            .collect();
+        if instances.is_empty() && soles.is_empty() {
             return;
         }
         let space = pass.chunks.as_ref().map(|c| (c.size, c.haze));
@@ -321,11 +448,6 @@ impl Particles {
             gl.uniform_3_f32(u(5), shift, scale, log);
             gl.bind_vertex_array(Some(self.array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.buffer));
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                bytemuck::cast_slice(&instances),
-                glow::STREAM_DRAW,
-            );
             gl.enable(glow::DEPTH_TEST);
             gl.depth_mask(false);
             gl.enable(glow::BLEND);
@@ -336,7 +458,17 @@ impl Particles {
                 glow::ONE,
             );
             let most = instances.iter().map(|v| v[1][0] as i32).max().unwrap_or(0);
-            gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6 * most, instances.len() as i32);
+            // The soles need just one quad each, beneath any smoke or dust.
+            for (batch, count) in [(&soles, 1), (&instances, most)] {
+                if !batch.is_empty() {
+                    gl.buffer_data_u8_slice(
+                        glow::ARRAY_BUFFER,
+                        bytemuck::cast_slice(batch),
+                        glow::STREAM_DRAW,
+                    );
+                    gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6 * count, batch.len() as i32);
+                }
+            }
             gl.disable(glow::BLEND);
             gl.bind_vertex_array(None);
             gl.depth_mask(true);
@@ -380,6 +512,7 @@ mod tests {
                 width: 1.0,
                 colour: Vec3::ONE,
                 drift: Vec3::ZERO,
+                age: 0.0,
             })
             .collect();
         let all = nearest(&groups, &pass, 0.7);
