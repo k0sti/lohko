@@ -629,6 +629,10 @@ impl Outside for Seams<'_> {
         self.column.color_at(bottom, cell, material, self.soil)
     }
 
+    fn leaf(&self, material: u16) -> bool {
+        self.drawing && material == LEAVES && self.column.step <= 2 * METRE
+    }
+
     fn opacity(&self, material: u16, color: [u8; 3]) -> Option<u8> {
         use crate::city::{CLEAR, LIT};
         // Walking uses Mesh::surface, which excludes transparent patches.

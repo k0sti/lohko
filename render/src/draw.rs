@@ -7,6 +7,7 @@ use glow::HasContext;
 
 use crate::{
     air::{self, Backdrop, GLSL, Places, Sight},
+    effects::Effects,
     figures::{Bending, Figures, Posed},
     filter::{Filter, Filters, Seen, Style},
     light::{self, Ball, LAMPS, LIGHTS, Lamps, Lit, RINGS, SHADED, Shadows, Sky},
@@ -28,6 +29,9 @@ pub const EXACT: f64 = 1024.0;
 const VERTEX: &str = "
 #ifdef PATCHES
 layout(location = 0) in uvec4 words;
+layout(location = 1) in float foliage; // 16 and the bits of the corners that sway
+bool leaf = false;
+bool free_tip = false;
 uniform float smoothness; // of corners, 0 to 1
 uniform ivec3 shift; // of the cells, for aprons
 uniform bool clear; // see-through patches
@@ -100,6 +104,8 @@ void unpack(out vec3 position, out vec3 normal, out vec4 color, out vec2 edge_uv
         vec3 p2 = moved(corner(cell, side, 2, ONE), c), p3 = moved(corner(cell, side, 3, ONE), d);
         int first = flag ? 1 : 0;
         int at = (first + k) & 3;
+        leaf = foliage >= 16.0 && !clear && all(equal(shift, ivec3(0)));
+        free_tip = leaf && (int(foliage) & (1 << at)) != 0;
         position = pick(at, p0, p1, p2, p3);
         edge_uv = vec2(at == 1 || at == 2, at >= 2);
         int turn = gl_VertexID < 3 ? 1 : 2;
@@ -190,6 +196,21 @@ uniform vec4 bones[BONES * 3]; // the rows of their matrices
 uniform float dark; // how dark what glows is
 const vec3 DARK = vec3(0.227, 0.251, 0.314);
 #endif
+#if defined(PLANTS) || defined(PATCHES)
+uniform vec4 wind; // direction and strength, time, pixels at one metre
+vec2 sway(vec3 at, float reach, bool tree) {
+    float pixels = wind.w * reach * length(wind.xy) / max(distance(at, viewer), 0.01);
+    if (pixels <= 0.5) return vec2(0.0);
+    // Whole waves in 1024 metres, so a change of origin doesn't change their phase.
+    vec2 p = at.xz * (6.2831853 / 1024.0);
+    float gust = sin(dot(p, vec2(37., 23.)) - wind.z * 1.4)
+               + sin(dot(p, vec2(-19., 41.)) - wind.z * 0.8);
+    float phase = tree ? dot(p, vec2(108., -73.)) : dot(p, vec2(971., 1573.));
+    float wave = sin(wind.z * (tree ? 1.1 : 3.9) + phase);
+    return wind.xy * reach * smoothstep(0.5, 1.4, pixels)
+        * (0.66 + 0.17 * gust) * (0.32 + 0.68 * wave);
+}
+#endif
 uniform mat4 view_projection;
 uniform vec4 placement; // origin and scale
 uniform vec4 tint; // colour and strength
@@ -237,6 +258,8 @@ void main() {
     float lit = 0.0; // how much of its light is its own
 #ifdef PLANTS
     vec3 world = foot + turned(position * shape.xyx);
+    float height = max(world.y - foot.y, 0.0);
+    world.xz += sway(foot, min(0.18 * height, 0.19) * leaves.a, false);
     vec3 n = turned(normal.xyz);
     vec3 base = color.rgb * mix(vec3(1.0), leaves.rgb, color.a);
 #elif defined(THINGS)
@@ -267,6 +290,9 @@ void main() {
     lit = (1.0 - color.a) * (1.0 - dark);
 #else
     vec3 world = placement.xyz + position * placement.w;
+#ifdef PATCHES
+    if (free_tip) world.xz += sway(world, 0.052, true);
+#endif
     vec3 n = normal.xyz;
     vec3 base = color.rgb;
 #endif
@@ -652,6 +678,7 @@ pub(crate) struct Program {
     lamps: [Option<glow::UniformLocation>; 4],
     /// Of the clouds before the first light: how it sees them, the picture, and how much they take.
     veil: [Option<glow::UniformLocation>; 3],
+    wind: Option<glow::UniformLocation>,
     waves: Option<glow::UniformLocation>,
     /// Of what bends: the bones, and how dark it is.
     pub(crate) bones: [Option<glow::UniformLocation>; 2],
@@ -691,6 +718,7 @@ impl Program {
                 shadows: ["rings", "pixels", "shadows"].map(uniform),
                 lamps: ["lamps", "lamp_at", "lamp_to", "lamp_colour"].map(uniform),
                 veil: ["veil", "veils", "veiled"].map(uniform),
+                wind: uniform("wind"),
                 waves: uniform("waves"),
                 bones: ["bones", "dark"].map(uniform),
                 adds: uniform("adds"),
@@ -757,6 +785,7 @@ impl Program {
             };
             gl.uniform_1_i32(shaded, shades as i32);
             gl.uniform_1_i32(shadows, 1);
+            gl.uniform_4_f32_slice(self.wind.as_ref(), &lit.wind);
             gl.uniform_4_f32_slice(self.waves.as_ref(), &lit.waves);
             let [veil, veils, veiled] = self.veil.each_ref().map(Option::as_ref);
             gl.uniform_1_i32(veils, 2);
@@ -781,6 +810,9 @@ impl Program {
 /// How much a thick cloud takes of the light that it is before.
 const VEILED: f32 = 0.72;
 pub struct Renderer {
+    pub effects: Effects,
+    pub wind: Option<Vec3>,
+    leaf_casts: Program,
     gl: glow::Context,
     program: Program,
     patches: Program,
@@ -832,6 +864,7 @@ pub(crate) struct ChunkBuffers {
     /// With the number on the surface, in each apron, in the lids, of
     /// see-through ones and of water that moves, one after another.
     patches: Option<(glow::VertexArray, glow::Buffer, [i32; 10])>,
+    leaves: i32,
     pub(crate) plants: Vec<Plant>,
     /// Largest scale of a plant. With the size of the models it tells how far plants
     /// may stick out of the chunk; models may come later or change.
@@ -844,6 +877,7 @@ impl ChunkBuffers {
     unsafe fn new(gl: &glow::Context, mesh: &Mesh) -> Result<Self, String> {
         let mut chunk = Self {
             patches: None,
+            leaves: mesh.leaves.len() as i32,
             plants: mesh.plants.clone(),
             bytes: size_of_val(&mesh.patches[..]),
             largest: mesh.plants.iter().fold(0.0, |r: f32, p| {
@@ -856,11 +890,28 @@ impl ChunkBuffers {
                 let buffer = gl.create_buffer()?;
                 gl.bind_vertex_array(Some(array));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-                gl.buffer_data_u8_slice(
-                    glow::ARRAY_BUFFER,
-                    bytemuck::cast_slice(&mesh.patches),
-                    glow::STATIC_DRAW,
-                );
+                let patches = bytemuck::cast_slice(&mesh.patches);
+                if mesh.leaves.is_empty() {
+                    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, patches, glow::STATIC_DRAW);
+                } else {
+                    // One byte after the patches for each of them. Aprons don't sway.
+                    let mut data = Vec::with_capacity(patches.len() + mesh.patches.len());
+                    data.extend_from_slice(patches);
+                    data.extend(mesh.leaves.iter().map(|mask| 16 | mask));
+                    data.resize(patches.len() + mesh.patches.len(), 0);
+                    chunk.bytes = data.len();
+                    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &data, glow::STATIC_DRAW);
+                    gl.vertex_attrib_pointer_f32(
+                        1,
+                        1,
+                        glow::UNSIGNED_BYTE,
+                        false,
+                        1,
+                        patches.len() as i32,
+                    );
+                    gl.enable_vertex_attrib_array(1);
+                    gl.vertex_attrib_divisor(1, 1);
+                }
                 patches_from(gl, 0);
                 gl.enable_vertex_attrib_array(0);
                 gl.vertex_attrib_divisor(0, 1);
@@ -997,6 +1048,9 @@ impl Renderer {
             let triangles_loose = vertex_array(&gl)?;
             gl.bind_vertex_array(None);
             Ok(Self {
+                effects: Effects::default(),
+                wind: None,
+                leaf_casts: Program::new(&gl, &format!("{header_patches}#define CASTS\n"))?,
                 chunks: HashMap::new(),
                 gl,
                 program,
@@ -1336,7 +1390,10 @@ impl Renderer {
                 }
                 None => pass.view_projection,
             };
-            let mut lit = self.shade(matrix, pass.chunks.as_ref(), target);
+            let pixels = height as f32 * 0.5 * matrix.row(1).truncate().length();
+            let wind = self.effects.breeze(self.wind, self.seconds, pixels);
+            let mut lit = self.shade(matrix, pass.chunks.as_ref(), target, wind);
+            lit.wind = wind;
             // Without chunks, all places count from the middle of the world.
             let eye = pass.chunks.as_ref().map_or(DVec3::ZERO, |c| c.eye);
             let base = pass
@@ -1429,6 +1486,7 @@ impl Renderer {
         matrix: Mat4,
         chunks: Option<&Chunks>,
         target: Option<glow::Framebuffer>,
+        wind: [f32; 4],
     ) -> Lit {
         let gl = &self.gl;
         let shadows = self.shadows.as_ref().zip(chunks);
@@ -1448,10 +1506,14 @@ impl Renderer {
         let balls = balls.chain(ends.map(|(at, r)| (at + still_around, r)));
         let (at, reach) = self.loose_ball;
         let triangles = (self.loose_count > 0).then_some((at + loose, reach));
-        let depths = light::depths(matrix, balls.chain(triangles));
+        let growing = self.effects.wind && chunks.plants && !chunks.keys.is_empty();
+        let near = growing.then_some(((chunks.eye - base).as_vec3(), 25.));
+        let depths = light::depths(matrix, balls.chain(triangles).chain(near));
         let mut lit = Lit::new(&self.sky, |to| light::rings(matrix, depths?, to));
         let rain = self.sky.air.as_ref().and_then(|a| a.rain);
         let eye = (chunks.eye - base).as_vec3();
+        lit.wind = wind;
+        lit.viewer = eye;
         lit.roof = rain.map(|r| light::roof(eye, r.speed));
         if lit.rings.is_empty() && lit.roof.is_none() {
             return lit;
@@ -1460,6 +1522,16 @@ impl Renderer {
         unsafe {
             shadows.draw(gl, lit.rings.iter().chain(&lit.roof), target, |ring| {
                 let matrix = ring.matrix;
+                // Only the nearest ring resolves individual blades and leaves.
+                if growing
+                    && lit
+                        .rings
+                        .iter()
+                        .step_by(RINGS)
+                        .any(|r| std::ptr::eq(r, ring))
+                {
+                    self.cast_plants(chunks, matrix, &lit);
+                }
                 self.things.draw_casts(gl, ring, things, &lit);
                 self.figures.draw(gl, matrix, None, bent, &lit);
                 if shows_still {
@@ -1475,6 +1547,52 @@ impl Renderer {
             });
         }
         lit
+    }
+
+    unsafe fn cast_plants(&self, chunks: &Chunks, matrix: Mat4, lit: &Lit) {
+        let gl = &self.gl;
+        let base = chunk_base(chunks.eye);
+        let mut near = Vec::new();
+        let program = &self.leaf_casts;
+        unsafe {
+            program.start(gl, matrix, None, lit);
+            gl.uniform_1_f32(program.smoothness.as_ref(), chunks.smooth);
+            gl.disable(glow::CULL_FACE);
+            for key @ (lod, coord) in chunks.keys {
+                let side = lod_size(chunks.size, *lod);
+                if side > 32. {
+                    continue;
+                }
+                let origin = DVec3::from_array(coord.map(|c| c as f64 * side)) - base;
+                let origin = origin.as_vec3();
+                if lit
+                    .viewer
+                    .clamp(origin, origin + side as f32)
+                    .distance_squared(lit.viewer)
+                    > 24. * 24.
+                {
+                    continue;
+                }
+                let Some(chunk) = self.chunks.get(key) else {
+                    continue;
+                };
+                if chunk.leaves > 0
+                    && let Some((array, _, _)) = chunk.patches
+                {
+                    gl.bind_vertex_array(Some(array));
+                    gl.uniform_4_f32_slice(
+                        program.placement.as_ref(),
+                        &origin.extend(side as f32).to_array(),
+                    );
+                    gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, chunk.leaves);
+                }
+                if !chunk.plants.is_empty() {
+                    near.push((chunk, origin));
+                }
+            }
+            self.plants.draw(gl, matrix, None, &near, lit);
+            gl.enable(glow::CULL_FACE);
+        }
     }
 
     unsafe fn draw_chunks(&self, matrix: Mat4, chunks: &Chunks, lit: &Lit) -> Drawn {
@@ -1583,7 +1701,7 @@ impl Renderer {
         if chunks.plants {
             let plants = unsafe {
                 self.plants
-                    .draw(gl, matrix, (chunks.size, chunks.haze), &visible, lit)
+                    .draw(gl, matrix, Some((chunks.size, chunks.haze)), &visible, lit)
             };
             drawn.triangles += plants.triangles;
             drawn.plants = plants.plants;

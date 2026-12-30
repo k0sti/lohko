@@ -29,6 +29,7 @@ pub struct Library {
 /// Draws all visible plants of a model at once.
 pub(crate) struct Plants {
     program: Program,
+    casts: Program,
     array: glow::VertexArray,
     /// Vertices and indices of the models.
     models: [glow::Buffer; 2],
@@ -55,6 +56,7 @@ impl Plants {
             gl.bind_vertex_array(None);
             Ok(Self {
                 program,
+                casts: Program::new(gl, &format!("{header}#define CASTS\n"))?,
                 array,
                 models: [vertices, indices],
                 instances: gl.create_buffer()?,
@@ -80,7 +82,7 @@ impl Plants {
         &self,
         gl: &glow::Context,
         matrix: Mat4,
-        space: (f64, bool),
+        space: Option<(f64, bool)>,
         chunks: &[(&ChunkBuffers, Vec3)],
         lit: &Lit,
     ) -> Drawn {
@@ -118,7 +120,12 @@ impl Plants {
         }
         // SAFETY: the instance ranges lie within the uploaded data.
         unsafe {
-            self.program.start(gl, matrix, Some(space), lit);
+            let program = if space.is_some() {
+                &self.program
+            } else {
+                &self.casts
+            };
+            program.start(gl, matrix, space, lit);
             // Leaves and blades show both sides.
             gl.disable(glow::CULL_FACE);
             gl.bind_vertex_array(Some(self.array));
