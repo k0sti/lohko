@@ -598,12 +598,19 @@ function call() {
   const heard = () => { clearTimeout(watch); watch = setTimeout(() => socket.close(), SILENCE); };
   socket.onopen = () => { if (line === own) { heard(); app.connected(); talk(); } };
   // Making the world of what has come keeps the page busy for a while, so that it says so first.
-  let later;
+  let later, waiting = [];
+  const gathered = new MessageChannel();
+  gathered.port1.onmessage = takes_all;
   socket.onmessage = ({ data }) => {
     if (line !== own || app !== session) return socket.close();
     heard();
     if (later) return void later.push(data);
-    if (app.ready() || new Uint8Array(data, 0, 1)[0] !== LAST) return void takes_in(data);
+    if (app.ready()) {
+      // What has come meanwhile is in the line before this message, so that all of it is taken in at once.
+      if (waiting.push(data) === 1) gathered.port2.postMessage(0);
+      return;
+    }
+    if (new Uint8Array(data, 0, 1)[0] !== LAST) return void takes_in(data);
     later = [data];
     coming(true);
     // A page that nobody sees draws nothing.
@@ -620,19 +627,34 @@ function call() {
     $("line").textContent = making ? "Making the world…" : `The world is coming: ${(got / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB`;
     dispatchEvent(new CustomEvent("lohko-coming", { detail: { got, total, making } }));
   }
+  function fails(error) {
+    if (error instanceof WebAssembly.RuntimeError) return leave(), crashed(error);
+    leave();
+    stop();
+    $("running").hidden = true;
+    if (!globalThis.lohkoRoom?.refused(error.message)) faults(error.message);
+  }
+  /** Of a world that is there already. The steps of who is here are run again once, after the last one. */
+  function takes_all() {
+    const all = waiting;
+    waiting = [];
+    if (!all.length || line !== own || app !== session) return;
+    try {
+      // When the app itself comes anew, more is to be done for each.
+      while (all.length && app.ready()) { gauge.packet(performance.now()); app.take_in(new Uint8Array(all.shift())); }
+      app.settle();
+    } catch (error) { return fails(error); }
+    for (const data of all) if (line === own && app === session) takes_in(data);
+    if (line !== own || app !== session) return;
+    talk();
+    wake();
+  }
   async function takes_in(data) {
     gauge.packet(performance.now());
     const was = app.ready();
     try {
       app.hear(new Uint8Array(data));
-    } catch (error) {
-      if (error instanceof WebAssembly.RuntimeError) return leave(), crashed(error);
-      leave();
-      stop();
-      $("running").hidden = true;
-      if (!globalThis.lohkoRoom?.refused(error.message)) faults(error.message);
-      return;
-    }
+    } catch (error) { return fails(error); }
     if (!app.ready()) coming();
     if (!was && app.ready()) {
       const files = app.files_to_keep();
@@ -649,6 +671,8 @@ function call() {
     wake();
   }
   socket.onclose = () => {
+    takes_all();
+    gathered.port1.close();
     if (line !== own) return;
     clearTimeout(watch);
     // Nobody waits for what is said now, and the host may have another room when it is back.
