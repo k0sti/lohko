@@ -72,8 +72,8 @@ const tests: Record<string, () => Promise<void>> = {
     await there.waitForURL(site.home.source);
   },
   async "the apps have cards, which open them"() {
-    const page = await open("apps/", { width: 1280, height: 1600 }), { apps } = Bun.TOML.parse(await Bun.file(join(out, "app/data/apps.toml")).text()) as any;
-    await page.context().route("https://*.vibery.games/**", (r) => r.fulfill({ body: "there" }));
+    const page = await open("play/", { width: 1280, height: 1600 }), { apps } = Bun.TOML.parse(await Bun.file(join(out, "app/data/apps.toml")).text()) as any;
+    await page.context().route("https://play.atlantislabs.space/**", (r) => r.fulfill({ body: "there" }));
     const [there] = await Promise.all([page.context().waitForEvent("page", { timeout: 8000 }), click(page, `Open ${apps[0].name}`)]);
     await there.waitForURL(apps[0].at);
     if (process.env.PICTURES) for (const [name, size] of [["apps", { width: 1280, height: 1600 }], ["apps-small", { width: 390, height: 1400 }], ["apps-bar", { width: 940, height: 700 }]] as const) {
@@ -82,7 +82,7 @@ const tests: Record<string, () => Promise<void>> = {
       await page.screenshot({ path: join(process.env.PICTURES, `${name}.png`) });
     }
     const text = await (await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1280, height: 1600 } })).newPage();
-    await text.goto(`${home}apps/`);
+    await text.goto(`${home}play/`);
     check(await text.locator(".apps li").count() === apps.length, "not all apps are in the plain text");
     check(await text.locator(".apps .go").first().getAttribute("href") === apps[0].at, "the plain text has another address");
     if (process.env.PICTURES) await text.screenshot({ path: join(process.env.PICTURES, "apps-text.png") });
@@ -118,20 +118,6 @@ const tests: Record<string, () => Promise<void>> = {
     const code = pieces(pages.find((p) => p.id === "messages")!.text).find((p) => p.kind === "code")!.text!;
     check((await page.evaluate(() => navigator.clipboard.readText())).trim() === code.trim(), "something else was copied");
   },
-  async "an example is played, and closed"() {
-    const page = await open("blocks/");
-    await page.evaluate(() => (document.querySelector("#stage iframe") as HTMLElement).focus());
-    for (let i = 0; i < 12; i++) await page.keyboard.press("PageDown");
-    await click(page, "See walls break");
-    await page.keyboard.press("Space");
-    await page.waitForSelector("#world kbd", { timeout: 15_000 });
-    check((await page.$$("#world iframe")).length === 1, "it was opened twice");
-    check((await page.textContent("#world h2")) === "Masonry", "another example");
-    check(await (await (await page.$("#world iframe"))!.contentFrame())!.$("html[data-ready], canvas"), "nothing is drawn");
-    await page.click("#world button");
-    check(!(await page.$("#world iframe")), "it is still there");
-    await find(page, "See walls break");
-  },
   async "a bar shows how much has come, and the engine comes once"() {
     const context = await browser.newContext({ viewport: { width: 390, height: 800 } }), page = await context.newPage();
     let engines = 0;
@@ -156,15 +142,7 @@ const tests: Record<string, () => Promise<void>> = {
     check(values.every((v, i) => !i || v >= values[i - 1]), "the bar goes back");
     check(seen.some(([, words]) => /^\d\.\d of \d\.\d MB$/.test(words)), `it tells ${seen[5]}`);
     check(values.at(-1)! > 0.999, `it ends at ${values.at(-1)}`);
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(`${home}play/`);
-    await page.waitForSelector("html.ready", { timeout: 15_000, state: "attached" });
-    engines = 0;
-    await click(page, "Play Garden");
-    await page.waitForSelector("#world .wait:not([hidden]) progress");
-    await page.waitForSelector("#world kbd", { timeout: 15_000 });
-    check(!(await page.isVisible("#world .wait")), "the bar of the example is still there");
-    check(!engines, "an example gets the engine again");
+    check(engines === 1, `the engine came ${engines} times`);
   },
   async "the window can change, and a small one has a list of pages"() {
     const page = await open("world/", { width: 390, height: 800 });

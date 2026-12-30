@@ -57,5 +57,4 @@ In a small world, one more person takes about 9 KB to come in, then about 3.5 KB
 - What has no `node.near` goes to everyone, also what is far from them.
 - Voices and cameras go straight from browser to browser. Some networks have no way to each other, and there is no relay for them yet. Text works everywhere.
 
-!play plaza | Walk about in Plaza
 '''

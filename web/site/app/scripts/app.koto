@@ -100,7 +100,6 @@ home = |me, to, wide|
   draw.heading col, own.best_title, 32
   draw.text col, own.best_about, 17, 'metal'
   draw.best col, site.best, inner
-  draw.alone draw.go(col, 'apps', 'See all apps', 'spruce')
   draw.space col, 26
   draw.heading col, own.what, 32
   draw.grid col, own.facts, inner, 300, 14, |row, fact, each|
@@ -124,14 +123,6 @@ home = |me, to, wide|
   draw.heading col, own.materials, 32
   draw.text col, own.materials_about, 17, 'metal'
   draw.alone draw.act(col, 'open', own.catalog, 'See all materials', 'spruce')
-  draw.space col, 26
-  draw.heading col, own.try, 32
-  draw.text col, own.try_about, 17, 'metal'
-  draw.grid col, site.plays, inner, 230, 14, |row, play, each|
-    card = row.make 'card', {'box.size': (each, 0), 'box.at': 'top'}
-    draw.text card, play.title, 19, 'shell'
-    draw.text card, play.about, 15, 'metal'
-    draw.act card, 'play', play.id, 'Play', 'spruce'
   draw.space col, 26
   draw.picture col, 'art/print.png', inner, inner * 0.35
   draw.heading col, own.jam, 32

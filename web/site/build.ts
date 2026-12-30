@@ -187,7 +187,7 @@ ${app ? `<div id="stage">${wait("Opening Lohko", ` id="wait"`, `<a href="?text">
   // The same picture as in app.koto, so that it is on its way before the app asks for it.
   const front = `<picture><source media="(max-width: 699px)" srcset="/app/screen/art/hero-tall.png"><img src="/app/screen/art/hero.png" width="1600" height="720" alt="A mossy boulder by a forest pond. On one side it opens into a grid of light and bright cubes."></picture>
 ${top(home)}<p>${home.ways.map((w: any) => `<a class="go" href="/${w.to}/">${safe(w.title)}</a>`).join("\n")}</p>
-<h2>${safe(home.best_title)}</h2><p>${safe(home.best_about)}</p><ul class="apps best">${best.map(card).join("\n")}</ul><p><a class="go" href="/apps/">See all apps</a></p>
+<h2>${safe(home.best_title)}</h2><p>${safe(home.best_about)}</p><ul class="apps best">${best.map(card).join("\n")}</ul>
 <h2>${safe(home.what)}</h2>${home.facts.map((f: any) => `<h3>${safe(f.title)}</h3><p>${safe(f.about)}</p>`).join("\n")}
 <h2>${safe(home.parts)}</h2><p>${safe(home.parts_about)}</p><ul>${home.nine.map((n: string) => { const p = pages.find((o) => o.id === n)!; return `<li><a href="/${n}/">${safe(p.title)}</a>: ${safe(p.lead)}</li>`; }).join("\n")}</ul>
 <img loading="lazy" src="/app/screen/art/materials.png" width="1280" height="486" alt="A hill of blocks in all colours.">
