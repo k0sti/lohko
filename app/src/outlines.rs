@@ -73,12 +73,14 @@ impl Outline {
     /// The edge of a side, whose corners are round.
     fn ring(&self, axis: usize, up: f64) -> Vec<DVec3> {
         let [b, c] = [1, 2].map(|i| (axis + i) % 3);
-        let mut all = Vec::with_capacity(4 * (PIECES + 1));
+        // A sharp corner is one point: blueprints have many boxes, and each point of a line costs.
+        let pieces = if self.round > 0.0 { PIECES } else { 0 };
+        let mut all = Vec::with_capacity(4 * (pieces + 1));
         for (i, (x, y)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
             .into_iter()
             .enumerate()
         {
-            for piece in 0..=PIECES {
+            for piece in 0..=pieces {
                 let turn = (i as f64 + piece as f64 / PIECES as f64) * std::f64::consts::FRAC_PI_2;
                 let mut at = DVec3::ZERO;
                 at[axis] = up * self.half[axis];
@@ -147,6 +149,21 @@ impl Outline {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_sharp_side_has_four_points() {
+        let mut one = super::Outline {
+            only: None,
+            frame: crate::place::Frame::with(|_| None),
+            half: glam::DVec3::ONE,
+            round: 0.0,
+            width: 1.0,
+            colour: Default::default(),
+        };
+        assert_eq!(one.ring(0, 1.0).len(), 4);
+        one.round = 0.1;
+        assert_eq!(one.ring(0, 1.0).len(), 4 * (super::PIECES + 1));
+    }
 
     use super::*;
     use crate::{Files, Package};

@@ -38,7 +38,7 @@ clearings = [[0, 0, 40], [90, 20, 15, 10]]   # x, z and radius, or x, z, half th
 towns = [[320, -180, 280, 3, 24]]            # x, z, radius, height of the streets, seed
 ```
 
-The other settings are `hills`, `mountains`, `rivers`, `trees`, `bushes`, `overhangs`, `size`, `shift`, `height`, `land`, `temperature`, `moisture`, `volcanoes`, `volcano_height`, `volcano_size`, `cities`, `river_size`, `dunes`, `red_rock`, `red_rock_size`, `swamps`, `swamp_size`, `tree_size`, `bush_size`, `grass` and `grass_size`. They can't change while the app runs.
+The other settings are `hills`, `mountains`, `rivers`, `trees`, `bushes`, `overhangs`, `size`, `shift`, `height`, `land`, `temperature`, `moisture`, `volcanoes`, `volcano_height`, `volcano_size`, `cities`, `river_size`, `dunes`, `red_rock`, `red_rock_size`, `swamps`, `swamp_size`, `rough` and `boulders` (both for a `map` with heights of its own), `tree_size`, `bush_size`, `grass` and `grass_size`. They can't change while the app runs.
 
 > An app opens with all of these set, but only hills, trees, bushes, clearings and towns have been checked for what they do to the land.
 

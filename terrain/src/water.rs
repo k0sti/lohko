@@ -151,6 +151,26 @@ impl Stream {
         }
     }
 
+    /// How white the water is that a high fall lands in, 0 to 1: the higher it is, the further.
+    fn foam(&self, at: [f64; 2]) -> f64 {
+        let along = [0, 1].map(|a| self.ends[1][a] - self.ends[0][a]);
+        let long = (along[0] * along[0] + along[1] * along[1]).sqrt().max(1.0);
+        let drop = self.heights[0] - self.heights[1];
+        let falls = ramp(drop / long, 0.8, 1.5) * ramp(drop, 2.0, 5.0);
+        if falls == 0.0 {
+            return 0.0;
+        }
+        let [x, z] = [0, 1].map(|a| at[a] - self.ends[1][a]);
+        let on = (x * along[0] + z * along[1]) / long;
+        let aside = (x * along[1] - z * along[0]).abs() / long - self.half;
+        let reach = (2.0 + 0.3 * drop).min(12.0);
+        // The steps in it may land before its end.
+        falls
+            * ramp(on, -0.8 * long - 3.0, -0.6 * long - 2.0)
+            * (1.0 - ramp(on, 0.0, reach))
+            * (1.0 - ramp(aside, 0.0, 3.0))
+    }
+
     pub(crate) fn far(&self, at: [f64; 2]) -> f64 {
         self.beside(at).far
     }
@@ -188,10 +208,12 @@ impl Chance {
 }
 
 /// The water of a river goes down in pools and falls: how high it is where its line is at `height`,
-/// never higher, and how much of a fall is here, 0 to 1. The steeper the line, the shorter the pools.
-fn stepped(height: f64, fall: f64) -> (f64, f64) {
+/// never higher, how much of a fall is here, 0 to 1, and how white it is where one has landed. The steeper the line, the shorter the pools.
+fn stepped(height: f64, fall: f64) -> (f64, f64, f64) {
     /// Metres from pool to pool.
     const DOWN: f64 = 2.5;
+    /// Metres on which it is white after a fall.
+    const REST: f64 = 3.0;
     // No two falls are as high as each other.
     let level = |n: f64| DOWN * (n + 0.6 * f64::from(hash(n as i32, 0, 740) >> 24 & 255) / 255.0);
     let mut n = (height / DOWN).floor();
@@ -204,7 +226,9 @@ fn stepped(height: f64, fall: f64) -> (f64, f64) {
     let t = ((height - low) / (high - low) - (1.0 - part)) / part;
     // Evenly to and fro, or the banks would jump.
     let down = ramp(t, 0.0, 0.3) * (1.0 - ramp(t, 0.7, 1.0)) * ramp(fall, 0.004, 0.03);
-    (mix(low, high, t.clamp(0.0, 1.0)), down)
+    let on = -t * part * (high - low) / fall.max(1e-3);
+    let foam = ramp(fall / part, 0.4, 0.75) * ramp(on, -0.5, 0.0) * (1.0 - ramp(on, 0.0, REST));
+    (mix(low, high, t.clamp(0.0, 1.0)), down, foam)
 }
 
 /// A lake beside a place.
@@ -235,6 +259,8 @@ pub struct Fresh {
     river: Option<Bank>,
     /// The land is no higher, for the valleys of all rivers near.
     most: f64,
+    /// How white the water is at the foot of a fall, 0 to 1.
+    pub(crate) foam: f64,
     /// Between samples, in metres.
     step: f64,
     /// How high boulders are here, if this is in a bed.
@@ -256,6 +282,7 @@ impl Fresh {
             lake,
             river: None,
             most: f64::INFINITY,
+            foam: 0.0,
             step,
             rocks: 0.0,
             up: 0.1,
@@ -267,10 +294,13 @@ impl Fresh {
         let bent = chance.bent();
         let wider = 1.0 + 0.55 * chance.wave(61.0, 720) + 0.35 * chance.wave(19.0, 721);
         fresh.up = 0.24 * (1.0 + 0.8 * chance.wave(27.0, 722));
+        // Of falls between two places of a line, and of the steps in it.
+        let (mut large, mut small) = (0.0_f64, 0.0);
         for stream in streams {
+            large = large.max(stream.foam(bent));
             let Beside { far, height, fall } = stream.beside(bent);
             // It opens towards the sea, and is narrow where it falls.
-            let (water, down) = stepped(height, fall);
+            let (water, down, foam) = stepped(height, fall);
             let mouth = 1.0 + 1.5 * (1.0 - ramp(height, 0.0, 9.0));
             let half = (stream.half * wider * mouth * (1.2 - 0.4 * down)).max(1.0);
             let far = far + stream.half - half;
@@ -294,8 +324,10 @@ impl Fresh {
                     half,
                     down,
                 });
+                small = foam;
             }
         }
+        fresh.foam = large.max(small);
         if fresh.river.is_some_and(|r| r.far < 1.0) {
             fresh.rocks = chance.rocks();
         }

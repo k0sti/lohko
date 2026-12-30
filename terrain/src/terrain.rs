@@ -20,7 +20,7 @@ use crate::{
     changes::{Change, Changes},
     city::{self, Builder, Cover, Quarter},
     inlay::{self, Inlay},
-    landscape::{Climate, Profile, Terrain, hash, noise, ramp32},
+    landscape::{Climate, Profile, Terrain, hash, noise, ramp, ramp32},
     materials::{
         ASPHALT, BASALT, DIRT, GRASS, ICE, LAVA, LEAVES, MARKING, PALETTE, PAVING, REDROCK, SAND,
         SNOW, STONE, WATER,
@@ -51,6 +51,9 @@ pub const FINE: i32 = 8;
 const POOL: i32 = FINE * METRE / 8;
 /// Cells along the largest patches of its surface.
 const WIDEST: usize = 4;
+
+/// Most patches along one side of a square of falling water: corners move in steps of 1/64.
+const STEEPEST: i32 = 63;
 
 /// Finest cells per side of a cell at `lod`.
 pub fn cell_size(lod: u8) -> i32 {
@@ -200,10 +203,39 @@ fn known(square: [i32; 2]) -> [i32; 2] {
 }
 
 /// Fresh water over a square, in metres over the sea.
-struct Fresh {
+pub(crate) struct Fresh {
     height: f32,
     deep: f32,
     corners: [f32; 4],
+}
+
+/// The parts of a square of water with corners (x, z) = 00, 10, 01, 11 so high, each moved by `ahead`, in
+/// cells. Corners of a patch reach only one cell up or down, so where water falls it has several, along
+/// the way down. None is higher than a cell.
+fn falling([a, b, c, d]: [f64; 4], ahead: [[f64; 2]; 4]) -> Vec<[[f64; 3]; 4]> {
+    let across = (b - a).abs().max((d - c).abs());
+    let along = (c - a).abs().max((d - b).abs());
+    let parts = |by: f64, other: f64| {
+        let most = if other > 0.25 { 0.5 } else { 0.75 };
+        ((by / most).ceil() as i32).clamp(1, STEEPEST)
+    };
+    let (wide, long) = if across + along <= 1.0 {
+        (1, 1)
+    } else {
+        (parts(across, along), parts(along, across))
+    };
+    let corner = |i: i32, j: i32| {
+        let [u, v] = [(i, wide), (j, long)].map(|(n, of)| f64::from(n) / f64::from(of));
+        let even = |[a, b, c, d]: [f64; 4]| {
+            (a * (1.0 - u) + b * u) * (1.0 - v) + (c * (1.0 - u) + d * u) * v
+        };
+        let by = [0, 1].map(|k| even(ahead.map(|p| p[k])));
+        [u + by[0], even([a, b, c, d]), v + by[1]]
+    };
+    (0..long)
+        .flat_map(|j| (0..wide).map(move |i| [i, j]))
+        .map(|[i, j]| [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[k, l]| corner(i + k, j + l)))
+        .collect()
 }
 
 impl Column {
@@ -587,6 +619,11 @@ impl Column {
         (material, self.color(i, j, material))
     }
 
+    /// Is a lake or river seen on a square from above?
+    pub fn is_fresh(&self, i: i32, j: i32) -> bool {
+        self.fresh_at(i, j).is_some_and(|w| w.deep > 0.0)
+    }
+
     /// The drawn surface at a point in metres from the column's corner.
     fn spot(&self, x: f32, z: f32) -> Spot {
         let [x, z] = [x, z].map(|v| v * METRE as f32 / self.step as f32);
@@ -897,7 +934,7 @@ impl Column {
 
     /// The surface of the water in a chunk, from this column and its bed. It goes on a little
     /// under the shore, so that no gap is left there. Instead of a colour each has how deep
-    /// the water is and how warm: see `SEAS` in the shaders of `render`.
+    /// the water is, how warm and how white: see `SEAS` in the shaders of `render`.
     pub fn seas(&self, bed: &Column, bottom: i32, with: With) -> Vec<Patch> {
         let y = (SEA - bottom) / self.step - 1;
         let cells = CHUNK_CELLS as i32;
@@ -937,7 +974,7 @@ impl Column {
                 let warm = self.sheet.climates[sample(x, z)].temperature;
                 let code = [
                     (8.0 * deep.sqrt()).round().min(255.0) as u8,
-                    (warm.clamp(0.0, 1.0) * 15.0).round() as u8 * 17,
+                    (warm.clamp(0.0, 1.0) * 15.0).round() as u8 * 16,
                     0,
                 ];
                 block.push(Patch::surface(
@@ -977,30 +1014,46 @@ impl Column {
                     let high = (SEA_METRES + f64::from(h)) * f64::from(METRE);
                     (high - f64::from(bottom)) / f64::from(self.step)
                 };
-                // The chunk that its height is in has it, at every LOD. Rounded first, a coarse chunk
-                // could show what a finer one above or below it shows too while the land loads.
-                let high = up(water.height);
-                if high <= 0.0 || high > f64::from(cells) {
-                    continue;
-                }
-                let y = (high.round() as i32 - 1).clamp(0, cells - 1);
-                let changed = with
-                    .changes
-                    .and_then(|c| c.at(self.place(bottom, [x, y, z]), self.step));
-                if changed.is_some_and(|c| c != Change::Air) {
-                    continue;
-                }
-                let warm = self.sheet.climates[sample(x, z)].temperature;
+                let climate = &self.sheet.climates[sample(x, z)];
+                let (warm, foam) = (climate.temperature, climate.foam);
                 let code = [
                     (8.0 * water.deep.sqrt()).round().min(255.0) as u8,
-                    (warm.clamp(0.0, 1.0) * 15.0).round() as u8 * 17,
+                    (warm.clamp(0.0, 1.0) * 15.0).round() as u8 * 16
+                        + (foam.clamp(0.0, 1.0) * 15.0).round() as u8,
                     0,
                 ];
-                // The patch goes around the other way than corners are counted.
-                let [a, b, c, d] = water
-                    .corners
-                    .map(|h| Moved::new([0.0, up(h) - f64::from(y + 1), 0.0]));
-                block.push(Patch::surface([x, y, z], 3, [a, c, d, b], code));
+                let ahead =
+                    [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].map(|(i, j)| self.ahead(i, j));
+                for square in falling(water.corners.map(up), ahead) {
+                    // The chunk that its lowest corner is in has it, at every LOD. Rounded first, a coarse
+                    // chunk could show what a finer one above or below it shows too while the land loads.
+                    let low = square.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+                    if low <= 0.0 || low > f64::from(cells) {
+                        continue;
+                    }
+                    let y = low.ceil() as i32 - 1;
+                    let changed = with
+                        .changes
+                        .and_then(|c| c.at(self.place(bottom, [x, y, z]), self.step));
+                    if changed.is_some_and(|c| c != Change::Air) {
+                        continue;
+                    }
+                    // Water that hangs before the rock may be nearest to another cell.
+                    let mean = |a: usize| square.iter().map(|p| p[a]).sum::<f64>() / 4.0 - 0.5;
+                    let nearest = |v: i32, by: f64| (v + by.round() as i32).clamp(0, cells - 1);
+                    let cell = [nearest(x, mean(0)), y, nearest(z, mean(2))];
+                    // The patch goes around the other way than corners are counted.
+                    let moved = [0, 2, 3, 1].map(|k: usize| {
+                        let [u, high, v] = square[k];
+                        let own = [cell[0] - x + (k as i32 & 1), cell[2] - z + (k as i32 >> 1)];
+                        Moved::new([
+                            u - f64::from(own[0]),
+                            high - f64::from(y + 1),
+                            v - f64::from(own[1]),
+                        ])
+                    });
+                    block.push(Patch::surface(cell, 3, moved, code));
+                }
             }
             patch::merge(&mut block);
             fresh.append(&mut block);
@@ -1008,8 +1061,28 @@ impl Column {
         fresh
     }
 
+    /// How far falling water hangs before its corner, in cells along x and z, or the rock, whose cells are
+    /// as large, would show through it.
+    fn ahead(&self, i: i32, j: i32) -> [f64; 2] {
+        let high = |i, j| self.sheet.climates[sample(i, j)].fresh.map(f64::from);
+        let Some(here) = high(i, j) else {
+            return [0.0; 2];
+        };
+        let by = |a: Option<f64>, b: Option<f64>| {
+            let run = 2.0 * f64::from(self.step) / f64::from(METRE);
+            (a.unwrap_or(here) - b.unwrap_or(here)) / run
+        };
+        let down = [
+            by(high(i - 1, j), high(i + 1, j)),
+            by(high(i, j - 1), high(i, j + 1)),
+        ];
+        let steep = (down[0] * down[0] + down[1] * down[1]).sqrt();
+        let far = 0.8 * ramp(steep, 0.8, 3.0);
+        down.map(|v| v * far / steep.max(1.0))
+    }
+
     /// The water of a lake or river over a square, if there is any.
-    fn fresh_at(&self, i: i32, j: i32) -> Option<Fresh> {
+    pub(crate) fn fresh_at(&self, i: i32, j: i32) -> Option<Fresh> {
         let square = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| sample(i, j));
         let known = square.map(|n| self.sheet.climates[n].fresh);
         if known.iter().all(|h| h.is_none()) {
@@ -1026,9 +1099,8 @@ impl Column {
             return None;
         }
         let height = sum / wet;
-        // What is on the bank may belong to other water.
-        let near = self.step as f32 / METRE as f32;
-        let corners = known.map(|h| h.filter(|h| (h - height).abs() < near).unwrap_or(height));
+        // Squares beside each other agree on their corners, also where the water falls.
+        let corners = known.map(|h| h.unwrap_or(height));
         Some(Fresh {
             height,
             deep: deep / 4.0,
@@ -1216,4 +1288,44 @@ pub fn canopy_color(climate: &Climate) -> [f32; 3] {
         ],
         climate,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn falling_water_is_whole_and_in_parts_that_a_patch_can_be() {
+        for corners in [
+            [0.3, 0.3, 0.3, 0.3],
+            [9.0, 8.5, 1.0, 0.2],
+            [4.0, 0.0, 20.0, 3.0],
+            [30.0, 30.0, 0.0, 0.0],
+        ] {
+            let parts = falling(corners, [[0.0; 2]; 4]);
+            assert_eq!(parts.len() == 1, corners[0] == 0.3);
+            for part in &parts {
+                let high = part.map(|p| p[1]);
+                let most = high.into_iter().fold(f64::NEG_INFINITY, f64::max);
+                let least = high.into_iter().fold(f64::INFINITY, f64::min);
+                assert!(most - least <= 1.0 + 1e-9, "{corners:?}: {part:?}");
+            }
+            // Along each side they are on the straight line that the next square has there, too.
+            let [a, b, c, d] = corners;
+            for [x, y, z] in parts.into_iter().flatten() {
+                let sides = [
+                    (x, 0.0, z, a, c),
+                    (x, 1.0, z, b, d),
+                    (z, 0.0, x, a, b),
+                    (z, 1.0, x, c, d),
+                ];
+                for (at, side, along, from, to) in sides {
+                    if at == side {
+                        let line = from * (1.0 - along) + to * along;
+                        assert!((y - line).abs() < 1e-9, "{corners:?}: {y} for {line}");
+                    }
+                }
+            }
+        }
+    }
 }

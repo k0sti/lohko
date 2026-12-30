@@ -27,6 +27,8 @@ pub enum Param {
     RedRockSize,
     Swamps,
     SwampSize,
+    Rough,
+    Boulders,
     Cities,
     Trees,
     TreeSize,
@@ -188,6 +190,7 @@ const LANDFORMS: &str = "Landforms";
 const DESERT: &str = "Desert";
 const RED_ROCK: &str = "Red rock";
 const SWAMP: &str = "Swamp";
+const OWN_HEIGHTS: &str = "Maps with heights";
 const CITY: &str = "City";
 const OBJECTS: &str = "Objects";
 
@@ -215,6 +218,8 @@ pub const TABLE: [Info; COUNT] = [
     info((RedRockSize, "red-rock-size"), RED_ROCK, ("Area size", "Width of an area of them."), [-2.0, 2.0, 0.5, 0.0]),
     info((Swamps, "swamps"), SWAMP, ("Pools", "How far wet lowland is levelled to pools; 0 is not at all."), [0.0, 1.0, 0.1, 1.0]),
     info((SwampSize, "swamp-size"), SWAMP, ("Pool size", "Width of the largest pools."), [-2.0, 2.0, 0.5, 0.0]),
+    info((Rough, "rough"), OWN_HEIGHTS, ("Rough ground", "Height of hummocks and outcrops between the cells of a map with heights of its own; 0 is none."), [0.0, 2.0, 0.1, 1.0]),
+    info((Boulders, "boulders"), OWN_HEIGHTS, ("Boulders", "Times the usual number in the ground there. At 0 rocks lie on it instead, as on other land."), [0.0, 4.0, 0.1, 1.0]),
     info((Cities, "cities"), CITY, ("People", "How many people live in the world: from lone houses and villages to cities with towers. 0 is nobody. None in a world with overhangs."), [0.0, 100.0, 5.0, 50.0]),
     info((Trees, "trees"), OBJECTS, ("Tree density", "Times the usual number."), [0.0, 4.0, 0.1, 1.0]),
     info((TreeSize, "tree-size"), OBJECTS, ("Tree size", "Times the usual size."), [0.25, 4.0, 0.05, 1.0]),

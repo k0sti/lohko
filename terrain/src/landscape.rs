@@ -324,6 +324,8 @@ pub struct Climate {
     /// How high fresh water is here in metres over the sea, or would be if the ground were lower, in
     /// a lake or river and right beside it.
     pub fresh: Option<f32>,
+    /// How white its water is at the foot of a fall, 0 to 1.
+    pub foam: f32,
     /// How much a boulder adds to the ground here, in metres. None where boulders aren't part of the
     /// ground but lie on it, as [`crate::plants`] has them.
     pub boulder: Option<f32>,
@@ -1223,6 +1225,7 @@ impl Terrain {
             volcano: hear(1.0 - ramp(volcano, 0.35, 0.8), |c| c.volcano) as f32,
             lava: volcano < 0.045 && own == 1.0,
             fresh: None,
+            foam: 0.0,
             boulder: None,
             biome: largest(&shares),
             plants: [Trait::Trees, Trait::Bushes, Trait::Grass]
@@ -1361,9 +1364,10 @@ impl Terrain {
         tell(7, h + site.crater);
         h = (h + site.crater) * set.height();
         let mut swamp = swamp;
-        let mut fresh = None;
+        let (mut fresh, mut foam) = (None, 0.0);
         let mut boulder = None;
         if let Some(place) = &site.drawn {
+            foam = place.fresh.as_ref().map_or(0.0, |f| f.foam);
             let (own, water) = self.follow(site, place);
             h = mix(h, own, place.share);
             // Where the map and nature share the land, nobody makes room for it.
@@ -1375,7 +1379,8 @@ impl Terrain {
             swamp *= 1.0 - share;
             fresh = fresh.filter(|_| share == 0.0);
         }
-        if let Some(place) = site.drawn.as_ref().filter(|p| p.own) {
+        let stony = set[Param::Boulders] > 0.0;
+        if let Some(place) = site.drawn.as_ref().filter(|p| p.own && stony) {
             let dry = fresh.is_none_or(|w| h > w + 0.6) && h > 0.5 && site.town.is_none();
             let high = if dry { self.boulders(site, place) } else { 0.0 };
             h += high * place.share;
@@ -1387,6 +1392,7 @@ impl Terrain {
             above: h as f32,
             swamp: swamp as f32,
             fresh: fresh.map(|v| v as f32),
+            foam: fresh.map_or(0.0, |_| foam as f32),
             boulder,
             ..site.climate
         };
@@ -1416,8 +1422,8 @@ impl Terrain {
         let smooth = 1.0 - 0.8 * f64::from(cause.sand.max(cause.swamp));
         let bumps = self.relief(&BUMPS, site, &site.blend, Level::Flat);
         let bumps = rough * bumps
-            + if *own {
-                self.grit(site, *height, *steep)
+            + if *own && self.params[Param::Rough] > 0.0 {
+                self.params[Param::Rough] * self.grit(site, *height, *steep)
             } else {
                 0.0
             };
@@ -1471,6 +1477,7 @@ impl Terrain {
         // The slope is that of 32 m, so it is steep at the foot of a cliff too.
         let rock = ramp(place.steep, 0.15, 0.6).max(0.8 * ramp(place.height, 400.0, 1000.0));
         let bare = 1.0 - 0.9 * f64::from(place.cause.sand.max(place.cause.swamp));
+        let bare = bare * self.params[Param::Boulders];
         let share = bare * (0.02 + 0.06 * patch + 0.35 * rock * (0.3 + 0.7 * patch));
         let at = [site.x, site.z];
         let seed = self.seed.wrapping_add(730);

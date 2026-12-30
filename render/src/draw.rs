@@ -220,6 +220,7 @@ flat out float v_mark; // how clear it is, less than 0 for water
 #endif
 #ifdef SEAS
 flat out float v_deep; // how deep the water is in metres, or less than 0 if one sees nothing in it
+flat out float v_foot; // how white it is at the foot of a fall
 #endif
 // Patches and meshes share edges.
 invariant gl_Position;
@@ -275,10 +276,14 @@ void main() {
 #ifdef SEAS
     // Water that one sees through has no blue: how deep and how warm it is are there instead.
     v_deep = -1.0;
+    v_foot = 0.0;
     if (color.b == 0.0) {
         v_deep = color.r * 255.0 / 8.0;
         v_deep *= v_deep;
-        vec3 shallow = vec3(0.247, 0.55 + 0.1 * color.g, 0.769);
+        // Two numbers of 0 to 15.
+        float both = floor(color.g * 255.0 + 0.5), warm = floor(both / 16.0);
+        v_foot = (both - 16.0 * warm) / 15.0;
+        vec3 shallow = vec3(0.247, 0.55 + 0.1 * warm / 15.0, 0.769);
         base = mix(shallow, vec3(0.12, 0.30, 0.50), smoothstep(2.0, 50.0, v_deep));
     }
 #endif
@@ -451,6 +456,7 @@ in vec3 v_base;
 flat in float v_mark;
 #ifdef SEAS
 flat in float v_deep;
+flat in float v_foot;
 // How much of each colour a metre of water takes away.
 const vec3 TAKES = vec3(0.50, 0.22, 0.17);
 #endif
@@ -478,11 +484,21 @@ vec2 slope(vec2 at, float far) {
 #ifdef SEAS
 // White water where it runs down steeply, 0 to 1. It goes by the height, so that it is whole from patch
 // to patch, and moves down.
-float foam(vec2 at, float up, float steep) {
+float foam(vec2 at, float up, float steep, float foot) {
     vec2 p = at * 0.7853982;
     float across = sin(p.x * 3.0 + 1.3 * sin(p.y * 2.0)) + sin(p.y * 4.0 + 1.7 * sin(p.x * 1.0));
     float runs = sin(up * 6.2831853 + waves.w * 6.0 + 1.5 * across) + sin(up * 12.566371 + waves.w * 9.0 - 2.0 * across);
-    return smoothstep(0.15, 0.8, steep) * (0.45 + 0.55 * smoothstep(-0.6, 1.2, runs));
+    float white = smoothstep(0.15, 0.8, steep) * (0.45 + 0.55 * smoothstep(-0.6, 1.2, runs));
+    // Where it falls, it is in threads that hang down: places from above hardly change along them.
+    vec2 q = at * 0.09817477;
+    float thread = sin(q.x * 37.0 + 1.5 * sin(q.y * 11.0)) + sin(q.y * 41.0 + 1.5 * sin(q.x * 13.0))
+        + 0.7 * sin(q.x * 83.0 - q.y * 71.0) + 0.5 * sin(q.x * 131.0 + q.y * 149.0);
+    float drops = sin(up * 1.5707963 + waves.w * 7.0 + 1.7 * thread) + 0.6 * sin(up * 3.9269908 + waves.w * 13.0 - 2.3 * thread);
+    float falls = 0.5 + 0.5 * smoothstep(-1.6, 1.8, thread + 0.6 * drops);
+    white = mix(white, falls, smoothstep(0.7, 1.6, steep));
+    // It boils where it lands.
+    float boils = sin(q.x * 59.0 + 2.0 * sin(q.y * 31.0 + waves.w * 2.1)) + sin(q.y * 67.0 + 2.0 * sin(q.x * 29.0 - waves.w * 2.7));
+    return max(white, smoothstep(0.0, 0.7, foot + 0.18 * boils * step(0.01, foot)) * 0.92);
 }
 #endif
 void main() {
@@ -492,7 +508,7 @@ void main() {
     bool water = v_mark < 0.0;
     float crest = 0.0; // light that waves gather below them, or spread
 #ifdef SEAS
-    float white = foam(v_place.xz + waves.xz, v_place.y, length(n.xz) / max(abs(n.y), 0.05));
+    float white = foam(v_place.xz + waves.xz, v_place.y + waves.y, length(n.xz) / max(abs(n.y), 0.05), v_foot);
 #endif
     if (water && abs(n.y) > 0.5) {
         vec2 at = v_place.xz + waves.xz;

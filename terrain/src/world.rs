@@ -726,4 +726,61 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_fall_has_no_gaps_at_any_lod() {
+        use crate::drawn::{Cause, Map, River};
+        let corner = [2_051_072, 2_295_808];
+        let causes = (0..64 * 64).map(|n| Cause {
+            height: if n / 64 < 32 { 90.0 } else { 20.0 },
+            temperature: 0.5,
+            moisture: 0.5,
+            ..Cause::default()
+        });
+        let at = |z: i32| [corner[0] + 1024, corner[1] + z];
+        let river = River {
+            radius: 9,
+            line: vec![at(900), at(1020), at(1030), at(1200)],
+            heights: vec![80.0, 78.0, 22.0, 20.0],
+        };
+        let map = Map::new(corner, 64, causes.collect(), 5, 1.0)
+            .and_then(|m| m.with_own_heights(0.1))
+            .unwrap()
+            .with_rivers(vec![river]);
+        let mut land = Land::new(&Params::default(), None);
+        land.terrain.draw(std::sync::Arc::new(map));
+        for lod in land.finest() - 4..=land.finest() {
+            let size = cell_size(lod);
+            let metres = f64::from(size) / f64::from(METRE);
+            // From above, all of its patches cover as much as the squares with water. Here is the fall.
+            let [from, to] = [[-24.0, 1000.0], [24.0, 1050.0]].map(|[x, z]| {
+                let [x, z] = [x + f64::from(corner[0] + 1024), z + f64::from(corner[1])];
+                [x, z].map(|v| (v / metres) as u32)
+            });
+            let (mut squares, mut covered) = (0, 0.0);
+            for [x, z] in (from[1]..=to[1]).flat_map(|z| (from[0]..=to[0]).map(move |x| [x, z])) {
+                let column = land.column(lod, x, z);
+                let cells = CHUNK_CELLS as i32;
+                squares += (0..cells * cells)
+                    .filter(|n| column.fresh_at(n % cells, n / cells).is_some())
+                    .count();
+                let [low, high] = [0.0, 100.0].map(|h| ((SEA_METRES + h) / metres).floor() as i32);
+                for y in low..=high {
+                    for patch in column.fresh(y * size, With::default()) {
+                        for [a, b, c] in patch.triangles() {
+                            let side = |p: [f32; 3]| {
+                                [0, 2].map(|k| f64::from(p[k] - a[k]) * f64::from(CHUNK_CELLS))
+                            };
+                            let ([bx, bz], [cx, cz]) = (side(b), side(c));
+                            covered += (bz * cx - bx * cz) / 2.0;
+                        }
+                    }
+                }
+            }
+            let share = covered / squares as f64;
+            assert!(squares > 100, "{lod}: {squares}");
+            // A fall hangs a little before its rock, which is more where cells are large.
+            assert!((0.98..1.15).contains(&share), "{lod}: {share}");
+        }
+    }
 }

@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use glam::DVec3;
+use lohko_render::patch::CHUNK_CELLS;
 use lohko_terrain::{
     drawn::{Cause, Map, River},
     landscape::Terrain,
     params::Params,
-    terrain::SEA_METRES,
+    terrain::{Column, SEA_METRES, metres},
     world::Land,
 };
 
@@ -142,6 +143,38 @@ fn the_ground_is_rough_close_up() {
     assert!((0.3..3.0).contains(&large), "{large}");
 }
 
+/// An app can have it smooth, as where people drive.
+#[test]
+fn the_ground_can_be_smooth_and_without_boulders() {
+    let mut smooth = Params::default();
+    smooth.set_by_key("rough", 0.0).unwrap();
+    smooth.set_by_key("boulders", 0.0).unwrap();
+    let mut smooth = Terrain::new(&smooth);
+    smooth.draw(Arc::new(map()));
+    let rough = land();
+    // How much the ground bends within a metre.
+    let bend = |land: &Terrain| {
+        (0..400)
+            .map(|n| {
+                let [x, z] = place(
+                    0.1 + 0.01 * f64::from(n % 20),
+                    0.5 + 0.01 * f64::from(n / 20),
+                );
+                assert!(land.ground(x, z, 0.25).1.boulder.is_some() == std::ptr::eq(land, &rough));
+                let [a, b, c] = [-1.0, 0.0, 1.0].map(|d| wet(land, [x + d, z], 0.25).0);
+                (0.5 * (a + c) - b).abs()
+            })
+            .sum::<f64>()
+            / 400.0
+    };
+    assert!(
+        bend(&smooth) < 0.2 * bend(&rough),
+        "{} {}",
+        bend(&smooth),
+        bend(&rough)
+    );
+}
+
 /// Beside every place under water the ground is over it, or there is more water. Far away, where samples
 /// step over a whole bank, a few may miss it.
 #[test]
@@ -243,4 +276,20 @@ fn one_can_swim_in_it() {
     assert_eq!(land.water(DVec3::new(x, top - 150.0, z)), None);
     let [x, z] = place(0.2, 0.7);
     assert_eq!(land.water(DVec3::new(x, top - 1.0, z)), None);
+}
+
+#[test]
+fn it_is_seen_from_above() {
+    let mut land = Land::new(&Params::default(), None);
+    land.terrain.draw(Arc::new(map()));
+    let lod = land.finest() - 6;
+    let wide = metres(lod);
+    let seen = |x: f64, z: f64| {
+        let at = place(x, z).map(|v| v / wide);
+        let column = Column::new(&land.terrain, lod, at[0] as u32, at[1] as u32);
+        let [i, j] = at.map(|v| (v.fract() * CHUNK_CELLS as f64) as i32);
+        column.is_fresh(i, j)
+    };
+    assert!(seen(0.5, 0.35), "the lake is");
+    assert!(!seen(0.1, 0.1), "the hill is not");
 }
