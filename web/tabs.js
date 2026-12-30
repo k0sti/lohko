@@ -13,6 +13,10 @@ export const fresh = () => ({ left: [], right: [] });
 /** The groups of a side, or of both. */
 export const groups_of = (layout, side) => (side ? [side] : SIDES).flatMap((one) => layout[one].flatMap((column) => column.groups));
 
+/** All tabs as they stand on the screen, from left to right and down: Shift with a number is for the first nine. On the
+    right the column at the edge of the screen comes first in the layout. */
+export const in_order = (layout) => [...layout.left, ...layout.right.toReversed()].flatMap((column) => column.groups.flatMap((g) => g.tabs));
+
 /** A layout from storage, without what doesn't fit. Before, each side was only one column. */
 export function checked(kept) {
   const all = fresh(), seen = new Set();
@@ -112,13 +116,13 @@ body:has(> #tabs:not([hidden], .playing)) > #chat { display: none; }
 `;
 
 /** Panels are used, with a free mouse, or they stay beside a game that is played: `play` and `use` go
-    from one to the other, and `plays` hears which it is. Tabs without an open panel, and panels that
+    from one to the other, and `plays` hears which it is. `counts` says if Shift and a number is for tabs here. Tabs without an open panel, and panels that
     `leaves`, are away in the game. A panel with `mouse` is only ever beside the game, which has the
     mouse "held", or "free" for what is done in the world with it.
     `free` lets the mouse go and gives true if the game had it, and `back` gives it back. `moved` is
     called when the panels of the app have other places, and `drawn` when others may be open or there. `turned(node, open)` tells the app that the
     tab of one of its panels was opened or closed. */
-export function tabs({ free, back, moved, turned, plays, drawn: tells }) {
+export function tabs({ free, back, moved, turned, plays, drawn: tells, counts = () => true }) {
   const make = (tag, more = {}) => Object.assign(document.createElement(tag), more);
   let layout = fresh(), shown = false, playing = false, had = false, alone = null, box, mark, narrow = innerWidth < NARROW, single, queued = 0;
   try { layout = checked(JSON.parse(localStorage.getItem(KEPT))); } catch {}
@@ -240,8 +244,13 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells }) {
     settle();
   }
 
-  const keys_of = ({ title, f, key }) => {
-    const keys = [key, f && `F${f}`].filter(Boolean).join(", ");
+  /** The number of a tab, with Shift, or 0. */
+  const place_of = (id) => {
+    const at = counts() ? in_order(layout).filter((one) => all.has(one)).indexOf(id) + 1 : 0;
+    return at <= 9 ? at : 0;
+  };
+  const keys_of = ({ id, title, f, key }) => {
+    const at = place_of(id), keys = [at && `Shift+${at}`, key, f && `F${f}`].filter(Boolean).join(", ");
     return keys ? `${title} (${keys})` : title;
   };
 
@@ -260,8 +269,9 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells }) {
       tab.setAttribute("role", "tab");
       tab.dataset.id = id;
       tab.ariaLabel = panel.title;
-      if (panel.f) tab.ariaKeyShortcuts = `F${panel.f}`;
-      if ((panel.key || panel.f) && !narrow) tab.dataset.f = panel.key ?? `F${panel.f}`;
+      const at = place_of(id), keys = [at && `Shift+${at}`, panel.f && `F${panel.f}`].filter(Boolean);
+      if (keys.length) tab.ariaKeyShortcuts = keys.join(" ");
+      if ((at || panel.key || panel.f) && !narrow) tab.dataset.f = at ? `⇧${at}` : panel.key ?? `F${panel.f}`;
       tab.ariaSelected = group.now === id;
       tab.tabIndex = group.now === id || (!open && id === group.tabs.find((t) => all.has(t))) ? 0 : -1;
       drags(tab, id, group);
@@ -529,6 +539,8 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells }) {
     of_key(key) { return [...all.values()].find((p) => p.node !== undefined && p.action === key)?.id; },
     /** Whose tab opens and closes with this function key. */
     of_number(f) { return [...all.values()].find((p) => p.f === f)?.id; },
+    /** Whose tab opens and closes with Shift and this number. */
+    of_place(n) { return in_order(layout).filter((id) => all.has(id))[n - 1]; },
     is_on, show, turn, play, use, everything,
     /** Are all tabs there to choose from, with a free mouse? */
     get whole() { return shown && !playing && !alone; },
