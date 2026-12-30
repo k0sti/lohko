@@ -577,6 +577,7 @@ impl Picture {
     pub fn clear(&mut self) {
         self.places.clear();
         self.bodies.clear();
+        self.fits.clear();
         self.renderer.clear_figures();
         self.number = next_number();
         self.kept = Kept::default();
@@ -1231,8 +1232,8 @@ impl Picture {
             let to = look.from();
             let aspect = view.rect.width() / view.rect.height().max(1.0);
             let high = half.y.max(half.x / f64::from(aspect)) * 1.06;
-            // Depth is more than enough for what may stick out towards the eye.
-            let away = (high / 0.3_f64.tan()).max(half.z * 1.5);
+            // From far away, or an end that is nearer would look larger and go over the edge.
+            let away = high.max(half.z) * 20.0;
             let (near, far) = ((away - half.z * 1.2) as f32, (away + half.z * 4.0) as f32);
             let fov = 2.0 * (high / away).atan() as f32;
             let matrix = Mat4::perspective_rh_gl(fov, aspect, near.max(far * 0.01), far)
