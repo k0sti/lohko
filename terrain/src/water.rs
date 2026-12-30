@@ -15,7 +15,9 @@ pub(crate) const REACH: f64 = BANK + 40.0;
 /// Coarser samples show no rivers but those of the sea.
 const COARSE: f64 = 64.0;
 /// Fresh water is higher than this over the sea, in metres. Lower down is the sea.
-const LEAST: f64 = 0.3;
+const LEAST: f64 = 0.1;
+/// Metres that the ground is under the water at least, at the edge of a river.
+const UNDER: f64 = 0.3;
 
 /// The surface of the lakes of a map.
 #[derive(Debug)]
@@ -305,6 +307,8 @@ impl Fresh {
             let pools = 1.0 - ramp(step * fall, 0.25 * DOWN, 0.5 * DOWN);
             // And a steep stream rushes down over stones more than it stands in pools, or it would be a staircase.
             let pools = pools * (1.0 - 0.7 * ramp(fall, 0.08, 0.25));
+            // Near the sea it stands as high as that, so the last pool would end in a wall.
+            let pools = pools * ramp(height, 2.0, 7.0);
             let (water, down, foam) = stepped(height, fall);
             let (water, down, foam) = (mix(height, water, pools), down * pools, foam * pools);
             let mouth = 1.0 + 1.5 * (1.0 - ramp(height, 0.0, 9.0));
@@ -320,7 +324,7 @@ impl Fresh {
             let height = water;
             if far > 0.0 {
                 let up = 0.1 * far + 0.4 * far * far / (far + 60.0);
-                fresh.most = fresh.most.min(side - LEAST + up / (1.0 - far / BANK));
+                fresh.most = fresh.most.min(side - UNDER + up / (1.0 - far / BANK));
             }
             if fresh.river.is_none_or(|r| far < r.far) {
                 fresh.river = Some(Bank {
@@ -363,7 +367,15 @@ impl Fresh {
                 river.height = high;
             }
         }
+        // Where the land is under the sea, so is the river.
+        if let Some(river) = &mut river {
+            let share = ramp(h, -0.5, 1.5);
+            river.height = mix(river.height.min(0.0), river.height, share);
+            river.side = mix(river.side.min(0.0), river.side, share);
+        }
         if let Some(river) = &river {
+            // Its bed ends as high as the sea, and goes on under it.
+            let out = river.height - LEAST;
             // So wide its banks are over the water for sure.
             let wide = 8.0 + 2.0 * self.step;
             let far = river.far;
@@ -371,12 +383,18 @@ impl Fresh {
                 let t = (1.0 + far / river.half).max(0.0);
                 // Shallow where it falls, and a pool below.
                 let deep = (0.6 + 0.18 * river.half).min(8.0) * (1.0 - 0.55 * river.down);
-                let bed = river.height - LEAST - deep * (1.0 - t * t);
-                h = if inside > -0.6 { h.min(bed) } else { bed };
+                let deep = deep * ramp(out.abs(), 0.0, 3.0);
+                let bed = river.height - UNDER * ramp(out, 0.0, 1.0) - deep * (1.0 - t * t);
+                h = if inside > -0.6 || out <= 0.0 {
+                    h.min(bed)
+                } else {
+                    bed
+                };
             } else {
                 h = h.min(most + rough * ramp(far, wide, 6.0 * wide));
-                let dam = river.side - LEAST + (self.up * far).min(0.7);
-                let here = 1.0 - ramp(far, wide, 3.0 * wide);
+                let dam = river.side - UNDER + (self.up * far).min(0.7);
+                // The sea needs no banks, and they would be a bar in it.
+                let here = (1.0 - ramp(far, wide, 3.0 * wide)) * ramp(river.height, 0.0, LEAST);
                 h = mix(h, h.max(dam), here * (1.0 - ramp(inside, -0.2, 0.2)));
             }
             // Boulders lie at its sides more than in the middle, and none in a lake or the sea.

@@ -233,6 +233,76 @@ fn the_ground_is_smooth_around_clearings_and_towns() {
     }
 }
 
+/// Land that goes down into the sea in the south, with a river that ends where the sea begins.
+fn coast() -> Terrain {
+    let ground = |z: f32| 60.0 * (0.6 - z);
+    let cells = (0..WIDE * WIDE).map(|n| Cause {
+        height: ground(((n / WIDE) as f32 + 0.5) / WIDE as f32),
+        temperature: 0.5,
+        moisture: 0.6,
+        ..Cause::default()
+    });
+    let ends = [0.3, 0.4, 0.5, 0.57, 0.61];
+    let river = River {
+        radius: 6,
+        line: ends.map(|z| place(0.5, z).map(|v| v as i32)).to_vec(),
+        heights: ends.map(|z| ground(z as f32).max(0.0)).to_vec(),
+    };
+    let map = Map::new(CORNER, WIDE, cells.collect(), 5, 1.0)
+        .and_then(|m| m.with_own_heights(0.1))
+        .expect("it is a map")
+        .with_rivers(vec![river]);
+    let mut land = Terrain::new(&Params::default());
+    land.draw(Arc::new(map));
+    land
+}
+
+/// No bank goes on around a river that has come to the sea.
+#[test]
+fn a_river_leaves_no_bar_in_the_sea() {
+    let land = coast();
+    let bars = (0..200 * 60).filter(|n| {
+        let [x, z] = place(0.5, 0.607);
+        let at = [x + f64::from(n % 200) - 100.0, z + f64::from(n / 200)];
+        wet(&land, at, 1.0).0 > 0.0
+    });
+    assert_eq!(bars.count(), 0);
+}
+
+/// Neither its water nor its bed ends in a wall there.
+#[test]
+fn a_river_goes_evenly_into_the_sea() {
+    let land = coast();
+    let [x, z] = place(0.5, 0.56);
+    for aside in [-6.0, 0.0, 6.0] {
+        let along = (0..260).map(|n| wet(&land, [x + aside, z + f64::from(n)], 1.0));
+        let along: Vec<_> = along.collect();
+        assert!(
+            along[0].1.is_some_and(|w| w > along[0].0),
+            "it is in the river"
+        );
+        assert!(
+            along[259].1.is_none() && along[259].0 < 0.0,
+            "and in the sea"
+        );
+        for (n, two) in along.windows(2).enumerate() {
+            let [a, b] = [two[0], two[1]];
+            // Where no fresh water is, that of the sea is.
+            let [up, down] = [a, b].map(|(_, w)| w.unwrap_or(0.0));
+            assert!(
+                (up - down).abs() < 0.35,
+                "{aside}, {n}: water {up} to {down}"
+            );
+            assert!(
+                (a.0 - b.0).abs() < 0.7,
+                "{aside}, {n}: bed {} to {}",
+                a.0,
+                b.0
+            );
+        }
+    }
+}
+
 #[test]
 fn water_ends_only_at_a_shore() {
     let land = land();
