@@ -588,7 +588,25 @@ impl Body {
             let most = if trip.follows { PLACES_BEHIND } else { PLACES };
             let way = {
                 let app = self.session.app()?;
-                Ground::new(app).way(at, goal, trip.near * 0.8, &trip.shut, most)
+                let ground = Ground::new(app);
+                let mut way = ground.way(ground.below(at), goal, trip.near * 0.8, &trip.shut, most);
+                // Between leaves, or half in a block, there is no place to step to. A person pushes on, and to the
+                // sides, and mostly gets out.
+                if way.stops.is_empty() && !way.whole && left > trip.near && trip.stuck < MOST_STUCK
+                {
+                    let turn = [0.0_f64, 1.0, -1.0, 2.0, 3.1][trip.stuck % 5];
+                    let (s, c) = turn.sin_cos();
+                    let on = [(goal[0] - at[0]) / left, (goal[2] - at[2]) / left];
+                    way.stops.push(Stop {
+                        at: [
+                            at[0] + on[0] * c - on[1] * s,
+                            at[1],
+                            at[2] + on[0] * s + on[1] * c,
+                        ],
+                        jump: trip.stuck > 0,
+                    });
+                }
+                way
             };
             // From a place that is only nearer, it goes on only if that has helped.
             if !way.whole && !moved && left > trip.left - 0.7 {

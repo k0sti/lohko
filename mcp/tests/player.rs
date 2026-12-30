@@ -160,6 +160,11 @@ fn it_walks_through_a_door_around_a_case_and_up_a_stage() {
         "{text}"
     );
 
+    // Also who is still in the air from a jump finds a way.
+    body.press("jump", Duration::from_millis(250));
+    let text = done(&mut body, "go", json!({"to": [-3, -7.5], "near": 0.5}));
+    assert!(text.contains("You are there"), "{text}");
+
     // Without a height the ground there will do, also from up on the stage.
     done(&mut body, "go", json!({"to": [4.5, -4]}));
     near(&body, [4.5, -4.0], 0.9);

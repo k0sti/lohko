@@ -106,6 +106,12 @@ impl<'a> Ground<'a> {
         (free([0.0, 0.0]) && sides.into_iter().all(free)).then_some(floor)
     }
 
+    /// Where the ground is under someone who jumps, or stands on something that isn't of blocks.
+    pub fn below(&self, [x, y, z]: Three) -> Three {
+        let met = self.meet([x, y + STEP, z], [0.0, -1.0, 0.0], 8.0);
+        met.map_or([x, y, z], |(_, at)| [x, at[1].min(y), z])
+    }
+
     /// The way from one place to within `near` metres of another. `most` places are looked at.
     pub fn way(&self, from: Three, to: Three, near: f64, shut: &Shut, most: usize) -> Way {
         struct Seen {
