@@ -249,6 +249,123 @@ fn it_aims_digs_and_uses_a_menu() {
 }
 
 #[test]
+fn it_moves_by_hand_and_pulls_while_it_holds() {
+    let hall = Hall::open();
+    let mut body = hall.join("Kodama");
+    let number = |body: &Body, name: &str| {
+        let (own, _) = body.own().unwrap();
+        body.app()
+            .unwrap()
+            .tree()
+            .get(own, name)
+            .and_then(|v| v.number())
+            .unwrap()
+    };
+    let (_, from) = body.own().unwrap();
+    let text = done(&mut body, "move", json!({"ahead": 1, "seconds": 0.8}));
+    let (_, to) = body.own().unwrap();
+    // It looks north at first.
+    assert!(
+        from[2] - to[2] > 1.5 && (from[0] - to[0]).abs() < 0.5,
+        "{text} {to:?}"
+    );
+    done(
+        &mut body,
+        "move",
+        json!({"ahead": -1, "side": 1, "seconds": 0.6}),
+    );
+    let (_, back) = body.own().unwrap();
+    assert!(
+        back[2] - to[2] > 0.8 && back[0] - to[0] > 0.8,
+        "{to:?} {back:?}"
+    );
+    // It stands still after that.
+    body.pass_for(Duration::from_millis(500));
+    near(&body, [back[0], back[2]], 0.3);
+
+    assert_eq!(number(&body, "pulled"), 0.0);
+    let yaw = body.eyes().unwrap().1[0];
+    let text = done(
+        &mut body,
+        "move",
+        json!({"right": 40, "hold": ["dig"], "seconds": 0.5}),
+    );
+    assert!(text.contains("held `dig`"), "{text}");
+    let turned = yaw - body.eyes().unwrap().1[0];
+    assert!((turned - 40.0).abs() < 6.0, "it turned by {turned}");
+    let pulled = number(&body, "pulled");
+    assert!(
+        (pulled - turned).abs() < 4.0,
+        "it pulled by {pulled} of {turned}"
+    );
+    // It lets go of all.
+    let dug = number(&body, "dug");
+    assert_eq!(dug, 0.0);
+
+    for (with, why) in [
+        (json!({}), "it needs"),
+        (json!({"hold": ["fly"]}), "no action or key"),
+        (json!({"hold": ["ahead"]}), "not to hold"),
+        (json!({"ahead": 2}), "ahead"),
+    ] {
+        let (text, well) = call(&mut body, "move", with);
+        assert!(!well && text.contains(why), "{text}");
+    }
+}
+
+#[test]
+fn it_drags_scrolls_and_reads_the_keys_of_labels() {
+    let hall = Hall::open();
+    let mut body = hall.join("Kodama");
+    done(&mut body, "act", json!({"button": "E"}));
+    wait_for_buttons(&mut body, true);
+    let text = done(&mut body, "around", json!({}));
+    assert!(text.contains("- E: Shut the bag"), "{text}");
+    assert!(
+        text.contains("\"Planks\", \"empty\", \"First of the list\""),
+        "{text}"
+    );
+    assert!(!text.contains("\"Last of the list\""), "{text}");
+
+    done(
+        &mut body,
+        "act",
+        json!({"button": "Planks", "onto": "empty"}),
+    );
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (own, _) = body.own().unwrap();
+        let app = body.app().unwrap();
+        let tree = app.tree();
+        let dropped = tree
+            .get(own, "dropped")
+            .and_then(|v| v.text())
+            .unwrap_or_default();
+        if dropped == "one onto two" {
+            break;
+        }
+        assert!(Instant::now() < end, "dropped: {dropped}");
+        drop(tree);
+        body.pass_for(Duration::from_millis(50));
+    }
+
+    let text = done(&mut body, "act", json!({"scroll": 600}));
+    assert!(text.contains("You turned the wheel"), "{text}");
+    let text = done(&mut body, "around", json!({}));
+    assert!(text.contains("\"Last of the list\""), "{text}");
+
+    let (text, well) = call(&mut body, "act", json!({"button": "Shut the bag"}));
+    assert!(
+        !well && text.contains("the label of a key: press \"E\""),
+        "{text}"
+    );
+    done(&mut body, "act", json!({"button": "E: Shut the bag"}));
+    wait_for_buttons(&mut body, false);
+    let (text, well) = call(&mut body, "act", json!({"scroll": 100}));
+    assert!(!well && text.contains("nothing to scroll"), "{text}");
+}
+
+#[test]
 fn it_follows_someone_and_hears_who_comes_and_goes() {
     let hall = Hall::open();
     let mut body = hall.join("Kodama");

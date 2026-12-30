@@ -27,3 +27,7 @@ pad = "right-trigger"
 hint = "Open the menu"
 keys = ["KeyM"]
 pad = "menu"
+
+[bag]
+hint = "Open the bag, or shut it"
+keys = ["KeyE"]

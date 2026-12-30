@@ -81,7 +81,8 @@ It is told only what a player there could see.
 | `look` | A picture of its own screen, towards a place or a person if it names one |
 | `around` | Who and what it sees, the ground, where it is free, its screen, and the actions of the game |
 | `go` | Walks to a place or a person, or follows them. It finds a way around, over a block and down |
-| `act` | Presses an action of the game or a button, and aims first with `at` |
+| `move` | Moves, steers and turns by hand, and holds actions or keys meanwhile, as to pull at something |
+| `act` | Presses an action of the game, a key or a button, and aims first with `at`. Drags a button `onto` another, and scrolls |
 | `say` | Writes to the chat of the room |
 | `wait` | Up to 25 seconds, until something happens |
 

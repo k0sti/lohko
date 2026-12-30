@@ -1,0 +1,41 @@
+# Two slots that can be dragged onto each other, a list that is longer than its box, and what a key does.
+[box]
+size = [300, 300]
+colour = "frame"
+at = "middle"
+form = "column"
+
+[child.one]
+button.sends = "chosen_slot"
+button.drops = "drop"
+box.size = [200, 40]
+text.text = "Planks"
+
+[child.two]
+button.sends = "chosen_slot"
+button.drops = "drop"
+box.size = [200, 40]
+
+[child.sign]
+box.form = "stack"
+box.size = [200, 40]
+[child.sign.child.key.text]
+text = "E"
+[child.sign.child.title.text]
+text = "Shut the bag"
+
+[child.list]
+box.form = "column"
+box.size = [200, 60]
+scroll = {}
+[child.list.child.a]
+button.sends = "chosen_slot"
+box.size = [180, 50]
+text.text = "First of the list"
+[child.list.child.b]
+box.size = [180, 300]
+text.text = "Long"
+[child.list.child.c]
+button.sends = "chosen_slot"
+box.size = [180, 50]
+text.text = "Last of the list"

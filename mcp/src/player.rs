@@ -743,6 +743,49 @@ impl Body {
         self.pass_for(Duration::from_millis(80));
     }
 
+    /// Moves by hand, as with the keys: so far ahead and to the right, from -1 to 1, while it holds actions and
+    /// turns to a goal. What it holds goes down first and comes up last, as one who pulls at something does it.
+    pub fn by_hand(
+        &mut self,
+        hold: &[String],
+        [right, ahead]: [f64; 2],
+        turn: Option<[f64; 2]>,
+        time: Duration,
+    ) {
+        self.stop();
+        self.rest_eyes();
+        let end = Instant::now() + time;
+        for action in hold {
+            self.session.press(action, true);
+        }
+        if let (Some([right, up]), Some((_, [yaw, pitch]))) = (turn, self.eyes()) {
+            if !hold.is_empty() {
+                self.pass_for(Duration::from_millis(150));
+            }
+            (self.gaze, self.haste) = (
+                Some([around(yaw - right), (pitch + up).clamp(-80.0, 80.0)]),
+                0.4,
+            );
+        }
+        self.feel("left-stick-x", Self::lean(right));
+        self.feel("left-stick-y", Self::lean(ahead));
+        self.pass_until(end, |_| false);
+        // A turn may take longer than was asked for.
+        let late = Instant::now() + Duration::from_secs(4);
+        self.pass_until(late, |b| b.gaze.is_none());
+        self.rest_eyes();
+        self.haste = 1.0;
+        self.walk([0.0, 0.0]);
+        if turn.is_some() && !hold.is_empty() {
+            self.pass_for(Duration::from_millis(150));
+        }
+        for action in hold {
+            self.session.press(action, false);
+        }
+        // The host answers a little later.
+        self.pass_for(Duration::from_millis(300));
+    }
+
     // The screen --------------------------------------------------------------------------------
 
     /// What can be pressed on its screen, and the middle of it.
@@ -752,8 +795,52 @@ impl Body {
         let seen = all
             .into_iter()
             .filter(|(_, [_, _, w, h])| *w > 0.0 && *h > 0.0);
-        seen.map(|(words, [x, y, w, h])| (plain(&words), [x + w / 2.0, y + h / 2.0]))
-            .collect()
+        let mut all: Vec<(String, [f32; 2])> = Vec::new();
+        for (words, [x, y, w, h]) in seen {
+            // Slots can be empty or alike, and each has to have a name of its own.
+            let words = Some(plain(&words)).filter(|w| !w.is_empty());
+            let words = words.unwrap_or_else(|| "empty".into());
+            let mut name = words.clone();
+            let mut n = 1;
+            while all.iter().any(|(known, _)| *known == name) {
+                n += 1;
+                name = format!("{words} ({n})");
+            }
+            all.push((name, [x + w / 2.0, y + h / 2.0]));
+        }
+        all
+    }
+
+    /// Drags a button onto another, such as from one slot to the next.
+    pub fn drag(&mut self, from: [f32; 2], onto: [f32; 2]) {
+        self.session.point(from, Point::Down, false);
+        self.pass_for(Duration::from_millis(50));
+        for part in [0.3, 0.7, 1.0] {
+            let at = std::array::from_fn(|i| from[i] + (onto[i] - from[i]) * part);
+            self.session.point(at, Point::Move, false);
+            self.pass_for(Duration::from_millis(30));
+        }
+        self.session.point(onto, Point::Up, false);
+        self.pass_for(Duration::from_millis(400));
+    }
+
+    /// Turns the wheel over a place, or anywhere on the screen where that does something.
+    pub fn scroll(&mut self, over: Option<[f32; 2]>, by: f32) -> bool {
+        let mut places: Vec<[f32; 2]> = match over {
+            Some(at) => vec![at],
+            None => self.buttons().into_iter().map(|(_, at)| at).collect(),
+        };
+        places.extend(over.is_none().then_some([SCREEN[0] / 2.0, SCREEN[1] / 2.0]));
+        // A panel takes the wheel also where it has nothing to scroll. All its texts are told anyway, so only what
+        // can be pressed counts.
+        let before = self.session.screen().places();
+        let done = places.into_iter().any(|at| {
+            self.session.wheel(at, by);
+            self.session.lay(SCREEN);
+            self.session.screen().places() != before
+        });
+        self.pass_for(Duration::from_millis(250));
+        done
     }
 
     /// Presses a button, or goes to a field and writes in it.
@@ -777,12 +864,25 @@ impl Body {
         };
         let (own, tree) = (self.number(), app.tree());
         let mut all = Vec::new();
+        let letter = |text: &String| text.chars().count() == 1;
         for id in tree.ids() {
+            // A slot may show a thing as a model, and not in words.
+            let text = text_of(&tree, id, "text.text").or_else(|| text_of(&tree, id, "view.model"));
             // Numbers of slots and such tell nothing by themselves.
-            if let Some(text) = text_of(&tree, id, "text.text").filter(|t| t.chars().count() > 1)
-                && is_for(&tree, id, own)
-                && !all.contains(&text)
-            {
+            let Some(text) = text.filter(|t| !letter(t)) else {
+                continue;
+            };
+            if !is_for(&tree, id, own) {
+                continue;
+            }
+            // But the key that a label belongs to stands beside it.
+            let beside = tree.up(id).map_or(&[][..], |up| tree.down(up));
+            let key = beside.iter().filter(|other| **other != id);
+            let key = key
+                .filter_map(|other| text_of(&tree, *other, "text.text"))
+                .find(|t| letter(t));
+            let text = key.map_or(text.clone(), |key| format!("{key}: {text}"));
+            if !all.contains(&text) {
                 all.push(text);
             }
         }
