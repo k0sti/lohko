@@ -122,6 +122,22 @@ impl Stream {
         (far, mix(self.heights[0], self.heights[1], t))
     }
 
+    /// How white the water is that a fall lands in, 0 to 1: the higher and steeper it is, the further.
+    fn foam(&self, at: [f64; 2]) -> f64 {
+        let along = [0, 1].map(|a| self.ends[1][a] - self.ends[0][a]);
+        let long = (along[0] * along[0] + along[1] * along[1]).sqrt().max(1.0);
+        let drop = self.heights[0] - self.heights[1];
+        let falls = ramp(drop / long, 0.6, 1.2) * ramp(drop, 1.0, 4.0);
+        if falls == 0.0 {
+            return 0.0;
+        }
+        let [x, z] = [0, 1].map(|a| at[a] - self.ends[1][a]);
+        let on = (x * along[0] + z * along[1]) / long;
+        let aside = (x * along[1] - z * along[0]).abs() / long - self.half;
+        let reach = (2.0 + 0.3 * drop).min(12.0);
+        falls * ramp(on, -2.0, 0.0) * (1.0 - ramp(on, 0.0, reach)) * (1.0 - ramp(aside, 0.0, 3.0))
+    }
+
     pub(crate) fn far(&self, at: [f64; 2]) -> f64 {
         self.beside(at).0
     }
@@ -150,6 +166,8 @@ pub struct Fresh {
     river: Option<Bank>,
     /// The land is no higher, for the valleys of all rivers near.
     most: f64,
+    /// How white the water is at the foot of a fall, 0 to 1.
+    pub(crate) foam: f64,
     /// Between samples, in metres.
     step: f64,
 }
@@ -167,6 +185,7 @@ impl Fresh {
             lake,
             river: None,
             most: f64::INFINITY,
+            foam: 0.0,
             step,
         };
         if step > COARSE {
@@ -174,6 +193,7 @@ impl Fresh {
         }
         for stream in streams {
             let (far, height) = stream.beside(at);
+            fresh.foam = fresh.foam.max(stream.foam(at));
             // Samples would miss a narrow one.
             let more = (0.6 * step - stream.half).max(0.0);
             let (far, half) = (far - more, stream.half + more);

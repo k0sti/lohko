@@ -324,6 +324,8 @@ pub struct Climate {
     /// How high fresh water is here in metres over the sea, or would be if the ground were lower, in
     /// a lake or river and right beside it.
     pub fresh: Option<f32>,
+    /// How white its water is at the foot of a fall, 0 to 1.
+    pub foam: f32,
     /// The one with the largest share.
     pub biome: Biome,
     /// Times the usual number of trees, of bushes and of grass.
@@ -1195,6 +1197,7 @@ impl Terrain {
             volcano: hear(1.0 - ramp(volcano, 0.35, 0.8), |c| c.volcano) as f32,
             lava: volcano < 0.045 && own == 1.0,
             fresh: None,
+            foam: 0.0,
             biome: largest(&shares),
             plants: [Trait::Trees, Trait::Bushes, Trait::Grass]
                 .map(|t| blend.traits[t as usize] as f32),
@@ -1332,8 +1335,9 @@ impl Terrain {
         tell(7, h + site.crater);
         h = (h + site.crater) * set.height();
         let mut swamp = swamp;
-        let mut fresh = None;
+        let (mut fresh, mut foam) = (None, 0.0);
         if let Some(place) = &site.drawn {
+            foam = place.fresh.as_ref().map_or(0.0, |f| f.foam);
             let (own, water) = self.follow(site, place);
             h = mix(h, own, place.share);
             // Where the map and nature share the land, nobody makes room for it.
@@ -1351,6 +1355,7 @@ impl Terrain {
             above: h as f32,
             swamp: swamp as f32,
             fresh: fresh.map(|v| v as f32),
+            foam: fresh.map_or(0.0, |_| foam as f32),
             ..site.climate
         };
         (h, climate)

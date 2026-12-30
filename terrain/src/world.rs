@@ -726,4 +726,68 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_fall_has_no_gaps_at_any_lod() {
+        use crate::drawn::{Cause, Map, River};
+        let corner = [2_051_072, 2_295_808];
+        let causes = (0..64 * 64).map(|n| Cause {
+            height: if n / 64 < 32 { 90.0 } else { 20.0 },
+            temperature: 0.5,
+            moisture: 0.5,
+            ..Cause::default()
+        });
+        let at = |z: i32| [corner[0] + 1024, corner[1] + z];
+        let river = River {
+            radius: 9,
+            line: vec![at(900), at(1020), at(1030), at(1200)],
+            heights: vec![80.0, 78.0, 22.0, 20.0],
+        };
+        let map = Map::new(corner, 64, causes.collect(), 5, 1.0)
+            .and_then(|m| m.with_own_heights(0.1))
+            .unwrap()
+            .with_rivers(vec![river]);
+        let mut land = Land::new(&Params::default(), None);
+        land.terrain.draw(std::sync::Arc::new(map));
+        for lod in land.finest() - 4..=land.finest() {
+            let size = cell_size(lod);
+            let metres = f64::from(size) / f64::from(METRE);
+            // What is seen of it from the side, in the row of squares along its middle.
+            let x = f64::from(corner[0] + 1024) + 0.1;
+            let mut spans = Vec::new();
+            let first = [x, f64::from(corner[1] + 1000)].map(|v| (v / metres) as u32);
+            let last = (f64::from(corner[1] + 1050) / metres) as u32;
+            for z in first[1]..=last {
+                let column = land.column(lod, first[0], z);
+                let [low, high] = [0.0, 100.0].map(|h| ((SEA_METRES + h) / metres).floor() as i32);
+                for y in low..=high {
+                    for patch in column.fresh(y * size, With::default()) {
+                        for triangle in patch.triangles() {
+                            let place = |a: usize, from: f64| {
+                                triangle.map(|p| (from + f64::from(p[a])) * metres)
+                            };
+                            let across = place(0, f64::from(first[0]));
+                            if across.iter().all(|v| *v < x) || across.iter().all(|v| *v > x) {
+                                continue;
+                            }
+                            let up = place(1, f64::from(y)).map(|v| v - SEA_METRES);
+                            spans.push([
+                                up.into_iter().fold(f64::INFINITY, f64::min),
+                                up.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                            ]);
+                        }
+                    }
+                }
+            }
+            spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            // Corners are rounded to 1/64 of a cell.
+            let off = metres / f64::from(CHUNK_CELLS) / 64.0;
+            let mut top = 23.0;
+            for [low, high] in spans.into_iter().filter(|s| s[1] > 23.0) {
+                assert!(low <= top + off, "{lod}: from {top} to {low}");
+                top = high.max(top);
+            }
+            assert!(top > 77.0, "{lod}: only up to {top}");
+        }
+    }
 }
