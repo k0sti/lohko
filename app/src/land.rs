@@ -202,10 +202,13 @@ struct Surfaces {
 }
 
 impl Surfaces {
-    fn get(&mut self, chunk: [u32; 3]) -> Option<Option<SharedShape>> {
+    fn get(&mut self, chunk: [u32; 3], body: bool) -> Option<Option<SharedShape>> {
         let surface = self.chunks.get_mut(&chunk)?;
         self.clock += 1;
         surface.used = self.clock;
+        if body && let Some(shape) = &mut surface.shape {
+            solids::orient(shape);
+        }
         Some(surface.shape.clone())
     }
 
@@ -582,7 +585,11 @@ impl Lay {
 
     /// What stops things in a chunk, in metres from the node.
     pub fn solid(&mut self, chunk: [u32; 3], dug: &Dug) -> Option<SharedShape> {
-        if let Some(shape) = self.shapes.get(chunk) {
+        self.surface(chunk, dug, true)
+    }
+
+    fn surface(&mut self, chunk: [u32; 3], dug: &Dug, body: bool) -> Option<SharedShape> {
+        if let Some(shape) = self.shapes.get(chunk, body) {
             return shape;
         }
         let wide = self.wide();
@@ -596,7 +603,7 @@ impl Lay {
             .flatten()
             .map(|p| low + DVec3::from(p.map(f64::from)) * wide)
             .collect();
-        let shape = (!points.is_empty()).then(|| solids::ground(&points));
+        let shape = (!points.is_empty()).then(|| solids::ground(&points, body));
         self.shapes.insert(chunk, shape.clone(), points.len() / 3);
         shape
     }
@@ -679,7 +686,7 @@ impl Lay {
                 }
                 let at = at.map(|c| c as u32);
                 columns.insert([at[0], at[2]]);
-                let Some(shape) = self.solid(at, dug) else {
+                let Some(shape) = self.surface(at, dug, false) else {
                     continue;
                 };
                 let hit = rays
@@ -1105,19 +1112,48 @@ export on_away = |me, msg|
     }
 
     #[test]
+    fn ground_first_seen_by_a_ray_is_the_same_when_a_body_arrives() {
+        let points = [
+            DVec3::ZERO,
+            DVec3::Z,
+            DVec3::X,
+            DVec3::X,
+            DVec3::Z,
+            DVec3::X + DVec3::Z,
+        ];
+        let key = [1, 2, 3];
+        let mut cache = Surfaces::default();
+        cache.insert(key, Some(solids::ground(&points, false)), 2);
+        let ray = Ray::new([0.25, 1.0, 0.25].into(), [0.0, -1.0, 0.0].into());
+        let hit = |s: &SharedShape| {
+            let hit = s.cast_local_ray_and_get_normal(&ray, 2.0, false).unwrap();
+            (hit.time_of_impact, hit.normal, hit.feature)
+        };
+        let light = cache.get(key, false).unwrap().unwrap();
+        assert!(light.as_trimesh().unwrap().pseudo_normals().is_none());
+        let full = cache.get(key, true).unwrap().unwrap();
+        let direct = solids::ground(&points, true);
+        let mesh = full.as_trimesh().unwrap();
+        assert!(mesh.pseudo_normals().is_some());
+        assert_eq!(mesh.flags(), direct.as_trimesh().unwrap().flags());
+        assert_eq!(hit(&light), hit(&direct));
+        assert_eq!(hit(&full), hit(&direct));
+    }
+
+    #[test]
     fn travelling_drops_old_surfaces_and_keeps_each_busy_place() {
         let mut cache = Surfaces::default();
         let home = [0; 3];
         let ball = SharedShape::ball(1.0);
         cache.insert(home, Some(ball.clone()), 2000);
         for x in 1..1000 {
-            assert!(cache.get(home).unwrap().is_some());
+            assert!(cache.get(home, true).unwrap().is_some());
             cache.insert([x, 0, 0], Some(ball.clone()), 2000);
             cache.insert([x, 1, 0], None, 0);
             assert!(cache.cost <= KEPT);
         }
-        assert!(cache.get([1, 0, 0]).is_none());
-        assert!(cache.get([999, 1, 0]).unwrap().is_none());
+        assert!(cache.get([1, 0, 0], false).is_none());
+        assert!(cache.get([999, 1, 0], false).unwrap().is_none());
         cache.retain(|key| *key == home);
         assert_eq!(cache.cost, 2000 + CHUNK_COST);
         cache.retain(|_| false);
