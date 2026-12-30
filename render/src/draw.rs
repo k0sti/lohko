@@ -1266,7 +1266,7 @@ impl Renderer {
             let drawn = self.draw_at(pass, part, 1.0);
             unsafe {
                 self.particles
-                    .draw(&self.gl, pass, part, &self.sky, &self.groups, None)
+                    .draw(&self.gl, pass, part, &self.sky, &self.groups)
             };
             return drawn;
         }
@@ -1305,16 +1305,10 @@ impl Renderer {
             self.styled = filter.style != Style::Plain;
             let drawn = self.draw_to(Some(target), pass, all, all, Some(1.0));
             self.tells = false;
+            self.particles
+                .draw(&self.gl, pass, all, &self.sky, &self.groups);
             if let Some(Ok(filters)) = &self.filters {
                 filters.draw(&self.gl, filter, &seen, part);
-                self.particles.draw(
-                    &self.gl,
-                    pass,
-                    part,
-                    &self.sky,
-                    &self.groups,
-                    filters.depths(),
-                );
             }
             drawn
         }

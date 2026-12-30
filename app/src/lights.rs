@@ -113,6 +113,7 @@ impl App {
         let wind = value(tree, id, "sky.wind").and_then(|v| v.three());
         Some(Weather {
             at: seen(self, world, id, between)?.at.into(),
+            insects: tree.get(id, "sky.insects") == Some(&Value::Flag(true)),
             clouds: number("sky.clouds"),
             wind: wind.unwrap_or_default().into(),
             rain: number("sky.rain"),

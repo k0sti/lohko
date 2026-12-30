@@ -16,6 +16,11 @@ const EACH: u8 = 16;
 #[repr(u8)]
 pub enum Kind {
     Smoke,
+    Butterfly,
+    Bee,
+    Firefly,
+    Dragonfly,
+    Midge,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +43,7 @@ layout(location=3) in vec4 paint;
 layout(location=4) in vec3 drift;
 uniform mat4 view;
 uniform vec2 lens;
+uniform vec3 scale;
 uniform float time;
 uniform vec3 light;
 uniform vec4 fog;
@@ -70,6 +76,7 @@ void main() {
     vec3 colour = paint.rgb * light;
     float alpha, size, angle;
 
+    if (kind == 0) {
     float age = fract(time * 0.21 + (float(i) + r.x * 0.55) / shape.x);
     at.y += reach * age;
     at += drift * age * age;
@@ -79,21 +86,64 @@ void main() {
     alpha = 0.56 * smoothstep(0.0,0.12,age) * (1.0 - smoothstep(0.28,1.0,age));
     colour *= 0.88 + 0.23 * r.w;
 
+    } else {
+        float t = time * (0.8 + r.z * 0.4) + phase;
+        float turn = t + phase;
+        float fly = 1.0;
+        angle = 0.25 * sin(turn);
+        size = width * (0.8 + 0.4 * r.w);
+        alpha = 1.0;
+        if (kind == 1) {
+            // A loop starts and ends on the same flower.
+            fly = smoothstep(-0.74,0.12,sin(0.68*t));
+            at.y += fly * (0.74 + 0.28*sin(t*2.7) + 0.14*cos(t*5.1));
+            turn = t * 1.25;
+            angle = 0.48*sin(turn) + 0.18*cos(t*3.1);
+            vec3 wing = r.x < 0.24 ? vec3(1.0,0.49,0.09) :
+                        r.x < 0.53 ? vec3(1.0,0.96,0.59) :
+                        r.x < 0.76 ? vec3(0.38,0.82,1.0) : vec3(1.0,0.52,0.71);
+            colour *= wing;
+        } else if (kind == 2) {
+            turn = 3.6*t;
+            fly = 0.45 + 0.35*sin(2.2*t) + 0.18*cos(t*7.0);
+            at.y += 0.17 + 0.14*sin(4.0*t) + 0.055*cos(12.0*t);
+        } else if (kind == 3) {
+            turn = 0.48*t;
+            at.y += 0.5 + 0.8*r.x + 0.34*sin(t*1.35);
+            float pulse = smoothstep(-0.65,0.88,sin(2.05*t+phase));
+            alpha = 0.08 + 0.92*pulse;
+            size *= 0.66 + 0.34*pulse;
+            colour = paint.rgb;
+        } else if (kind == 4) {
+            turn = t + 0.58*sin(1.7*t);
+            at.y += 0.44 + 0.22*sin(1.8*t);
+        } else {
+            turn = 3.0*t;
+            at.y += 0.8 + 0.44*sin(turn*1.4);
+        }
+        at.xz += reach * fly * vec2(sin(turn+phase),cos(turn*1.51));
+        alpha *= smoothstep(1.0,1.55,length(at));
+    }
     float far = length(at);
     float haze = exp(-far * fog.w);
     tint = vec4(mix(fog.rgb, colour, haze), alpha * paint.w);
     float c = cos(angle), s = sin(angle);
     uv = corner;
     gl_Position = view * vec4(at, 1.0);
-    gl_Position.xy += lens * (mat2(c,s,-s,c) * corner) * size;
-    depth = vec2(gl_Position.w, 1.0 / max(0.03, size));
+    vec2 spread = corner;
+    if (kind == 1 || kind == 4) {
+        float beat = abs(sin(phase + time * (kind == 1 ? 17.0 : 53.0)));
+        spread.x *= 0.24 + 0.76 * beat;
+        spread.y *= 0.64 + 0.15 * (1.0-beat);
+    }
+    gl_Position.xy += lens * (mat2(c,s,-s,c) * spread) * size;
+    vec2 metres = gl_Position.w + vec2(0.0, size);
+    depth = scale.z > 0.0 ? log2(1.0 + max(vec2(0.0),metres)) * (0.5 * scale.z)
+                          : 0.5 + 0.5 * (scale.x + scale.y / metres);
     gl_Position.z = 0.0;
 }";
 
 const FRAGMENT: &str = "
-uniform sampler2D land;
-uniform vec2 origin;
-uniform vec3 scale;
 in vec2 uv;
 flat in vec4 tint;
 flat in vec2 depth;
@@ -102,10 +152,36 @@ out vec4 fragment;
 void main() {
     float a = max(0.0, 1.0 - dot(uv, uv));
     a *= a;
-    float z = texelFetch(land, ivec2(gl_FragCoord.xy - origin), 0).r;
-    float metres = scale.z > 0.0 ? exp2(z * scale.z) - 1.0 : scale.y / (2.0*z - 1.0 - scale.x);
-    float soft = clamp((metres - depth.x) * depth.y, 0.0, 1.0);
-    fragment = vec4(tint.rgb, tint.a * a * soft);
+    vec3 colour = tint.rgb;
+    vec2 q = abs(uv);
+    if (kind == 1) {
+        vec2 top = (vec2(q.x,uv.y) - vec2(0.44,0.30 + 0.32*q.x)) / vec2(0.53,0.49);
+        vec2 low = (vec2(q.x,uv.y) - vec2(0.31,-0.32 - 0.22*q.x)) / vec2(0.37,0.49);
+        float d = min(dot(top,top),dot(low,low));
+        a = 1.0 - smoothstep(0.74,1.0,d);
+        float body = 1.0-smoothstep(0.06,0.12,q.x+0.12*q.y*q.y);
+        a = max(a,body);
+        colour *= 1.0 - 0.83 * max(smoothstep(0.53,0.79,d),body);
+        colour += vec3(0.63) * (1.0-smoothstep(0.045,0.095,length(vec2(q.x,uv.y)-vec2(0.69,0.59))));
+    } else if (kind == 2) {
+        vec2 wing = (vec2(q.x,uv.y) - vec2(0.34,0.49)) * vec2(2.9,2.4);
+        float body = 1.0-smoothstep(0.55,0.88,dot(uv,uv*vec2(1.0,3.8)));
+        a = max(body,0.68*(1.0-smoothstep(0.4,1.0,dot(wing,wing))));
+        colour *= mix(vec3(1.0),vec3(1.0,0.63,0.04) * (0.19+0.81*step(0.0,cos(uv.x*10.0))),body);
+    } else if (kind == 3) {
+        float d = dot(uv,uv);
+        a = 0.33*a*a + 0.85*(1.0-smoothstep(0.003,0.045,d));
+        colour += vec3(0.42,0.32,0.55) * (1.0-smoothstep(0.0,0.04,d));
+    } else if (kind == 4) {
+        float body = 1.0-smoothstep(0.055,0.14,q.x);
+        a = max(body,0.62*(1.0-smoothstep(0.09,0.23,abs(q.y-0.31*q.x)))) * (1.0-smoothstep(0.79,1.0,max(q.x,q.y)));
+        colour *= mix(vec3(1.0),vec3(0.06,0.68,0.77),body);
+    }
+    // One depth sample per pixel through the puff. Where land cuts into it
+    // fewer samples pass, without resolving the whole multisampled picture.
+    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    gl_FragDepth = mix(depth.x,depth.y,grain);
+    fragment = vec4(colour, tint.a * a);
 }";
 
 type Instance = [[f32; 4]; 4];
@@ -119,13 +195,18 @@ fn nearest(groups: &[Group], pass: &Pass, ease: f32) -> Vec<Instance> {
     for g in groups {
         let at = (g.at - chunks.eye).as_vec3();
         let far = at.length();
+        let insect = g.kind != Kind::Smoke;
+        let limit = if insect { 30.0 } else { 160.0 };
+        if insect && ease < 0.4 {
+            continue;
+        }
         let radius = g.reach + g.width * 3.0 + g.drift.length();
-        if g.count == 0 || far > 160.0 || planes.iter().any(|p| p.dot(at.extend(1.0)) < -radius) {
+        if g.count == 0 || far > limit || planes.iter().any(|p| p.dot(at.extend(1.0)) < -radius) {
             continue;
         }
         let count = g.count.min(EACH);
         let count = if ease < 0.7 { count.div_ceil(2) } else { count };
-        let fade = ((160.0 - far) / 35.0).clamp(0.0, 1.0);
+        let fade = ((limit - far) / (limit * 0.25)).clamp(0.0, 1.0);
         let data = [
             at.extend(g.kind as u8 as f32).to_array(),
             [count as f32, g.reach, g.width, (g.seed & 0xffffff) as f32],
@@ -145,19 +226,16 @@ fn nearest(groups: &[Group], pass: &Pass, ease: f32) -> Vec<Instance> {
 
 pub struct Particles {
     program: glow::Program,
-    uniforms: [Option<glow::UniformLocation>; 7],
+    uniforms: [Option<glow::UniformLocation>; 6],
     array: glow::VertexArray,
     buffer: glow::Buffer,
-    copy: glow::Framebuffer,
-    depths: glow::Texture,
-    size: [i32; 2],
 }
 
 impl Particles {
     pub(crate) unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
         unsafe {
             let program = shader(gl, header, VERTEX, FRAGMENT)?;
-            let uniforms = ["view", "lens", "time", "light", "fog", "origin", "scale"]
+            let uniforms = ["view", "lens", "time", "light", "fog", "scale"]
                 .map(|name| gl.get_uniform_location(program, name));
             let array = gl.create_vertex_array()?;
             gl.bind_vertex_array(Some(array));
@@ -191,74 +269,7 @@ impl Particles {
                 uniforms,
                 array,
                 buffer,
-                copy: gl.create_framebuffer()?,
-                depths: gl.create_texture()?,
-                size: [0, 0],
             })
-        }
-    }
-
-    // A view with a filter already has this copy.
-    unsafe fn copy(&mut self, gl: &glow::Context, [x, y, w, h]: [i32; 4]) -> glow::Texture {
-        unsafe {
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.copy));
-            if self.size != [w, h] {
-                self.size = [w, h];
-                let t = glow::TEXTURE_2D;
-                gl.bind_texture(t, Some(self.depths));
-                // Browsers back the canvas with packed depth and stencil, even
-                // when only depth was requested. A blit needs the same format.
-                let (format, attachment, channels, ty) = if gl.version().is_embedded {
-                    (
-                        glow::DEPTH24_STENCIL8,
-                        glow::DEPTH_STENCIL_ATTACHMENT,
-                        glow::DEPTH_STENCIL,
-                        glow::UNSIGNED_INT_24_8,
-                    )
-                } else {
-                    (
-                        glow::DEPTH_COMPONENT24,
-                        glow::DEPTH_ATTACHMENT,
-                        glow::DEPTH_COMPONENT,
-                        glow::UNSIGNED_INT,
-                    )
-                };
-                gl.tex_image_2d(
-                    t,
-                    0,
-                    format as i32,
-                    w,
-                    h,
-                    0,
-                    channels,
-                    ty,
-                    glow::PixelUnpackData::Slice(None),
-                );
-                gl.tex_parameter_i32(t, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
-                gl.tex_parameter_i32(t, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
-                gl.framebuffer_texture_2d(
-                    glow::DRAW_FRAMEBUFFER,
-                    attachment,
-                    t,
-                    Some(self.depths),
-                    0,
-                );
-                gl.draw_buffers(&[glow::NONE]);
-            }
-            gl.blit_framebuffer(
-                x,
-                y,
-                x + w,
-                y + h,
-                0,
-                0,
-                w,
-                h,
-                glow::DEPTH_BUFFER_BIT,
-                glow::NEAREST,
-            );
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
-            self.depths
         }
     }
 }
@@ -279,7 +290,6 @@ impl Particles {
         part: [i32; 4],
         sky: &Sky,
         groups: &Groups,
-        resolved: Option<glow::Texture>,
     ) {
         if groups.seconds == 0.0 || groups.all.is_empty() || part[2] <= 0 || part[3] <= 0 {
             return;
@@ -301,9 +311,6 @@ impl Particles {
             .fold(ambient, |sum, l| sum + 0.8 * l.colour)
             .min(Vec3::splat(1.2));
         unsafe {
-            gl.active_texture(glow::TEXTURE0);
-            let depths = resolved.unwrap_or_else(|| self.copy(gl, part));
-            gl.bind_texture(glow::TEXTURE_2D, Some(depths));
             let u = |i: usize| self.uniforms[i].as_ref();
             gl.use_program(Some(self.program));
             gl.uniform_matrix_4_f32_slice(u(0), false, &matrix.to_cols_array());
@@ -311,8 +318,7 @@ impl Particles {
             gl.uniform_1_f32(u(2), groups.seconds);
             gl.uniform_3_f32_slice(u(3), &light.to_array());
             gl.uniform_4_f32_slice(u(4), &sky.colour.extend(haze).to_array());
-            gl.uniform_2_f32(u(5), part[0] as f32, part[1] as f32);
-            gl.uniform_3_f32(u(6), shift, scale, if log > 0.0 { 2.0 / log } else { 0.0 });
+            gl.uniform_3_f32(u(5), shift, scale, log);
             gl.bind_vertex_array(Some(self.array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.buffer));
             gl.buffer_data_u8_slice(
@@ -320,7 +326,8 @@ impl Particles {
                 bytemuck::cast_slice(&instances),
                 glow::STREAM_DRAW,
             );
-            gl.disable(glow::DEPTH_TEST);
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_mask(false);
             gl.enable(glow::BLEND);
             gl.blend_func_separate(
                 glow::SRC_ALPHA,
@@ -332,7 +339,7 @@ impl Particles {
             gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6 * most, instances.len() as i32);
             gl.disable(glow::BLEND);
             gl.bind_vertex_array(None);
-            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.depth_mask(true);
         }
     }
 }
