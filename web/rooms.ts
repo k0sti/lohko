@@ -16,7 +16,7 @@
 // on from its save after a restart, under the same address. Its app hears who is not signed in, as
 // `visitor`, and may let them do less. Only those who are signed in write and talk there; the others are seen.
 // If its game has `requiresLogin`, only those who are signed in come in.
-// An AI has no account. With "talkers":["<SHA-256 in hex>"] it writes and hears there too if it has the key
+// An AI may have no account. With "talkers":["<SHA-256 in hex>"] it writes and hears there too if it has the key
 // with that hash (`lohko-mcp --chat-key`), comes in where a login is needed, and can do no more than a visitor otherwise.
 // People of a room have a chat (chat.ts). Voices and pictures go from browser to browser, for which
 // `stun` tells them their addresses. With `hear`, Soniox writes down what they say: `keyFile` has the

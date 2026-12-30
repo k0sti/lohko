@@ -413,14 +413,30 @@ pub struct Talk {
 impl Talk {
     /// `first` is what is said at the beginning of each connection.
     pub fn to(address: &str, first: String) -> Result<Self, String> {
+        Self::signed(address, first, None)
+    }
+
+    /// The same, for someone who has signed in at that server.
+    pub fn signed(address: &str, first: String, session: Option<&str>) -> Result<Self, String> {
         let place = place_of(address)?;
+        if session.is_some() && !address.starts_with("wss://") {
+            return Err("a login only goes over wss://".into());
+        }
+        let session = session.map(str::to_owned);
         let address = address.to_owned();
         let (tell, heard) = sync_channel(1024);
         let (out, waiting) = sync_channel::<String>(64);
         thread::spawn(move || {
             loop {
                 // However it ended, it is tried again, until nobody listens here any more.
-                let _ = chat(&address, &place, &first, &tell, &waiting);
+                let _ = chat(
+                    &address,
+                    &place,
+                    &first,
+                    session.as_deref(),
+                    &tell,
+                    &waiting,
+                );
                 if tell.send(None).is_err() {
                     return;
                 }
@@ -454,10 +470,11 @@ fn chat(
     address: &str,
     place: &str,
     first: &str,
+    session: Option<&str>,
     tell: &SyncSender<Option<String>>,
     out: &Receiver<String>,
 ) -> Result<(), Error> {
-    let (mut socket, under) = connect(address, place, None, LARGEST[0])?;
+    let (mut socket, under) = connect(address, place, session, LARGEST[0])?;
     under.set_read_timeout(Some(TURN * 5))?;
     // What was meant for the connection before.
     out.try_iter().for_each(drop);

@@ -590,7 +590,10 @@ impl Picture {
         let side = |i: usize| to.dot(DVec3::from(eye.frame.turn.map(|row| row[i])));
         let at = eye.view.project_point3(to.as_vec3()).as_dvec3();
         let [left, top, wide, high] = eye.part;
-        let (x, y) = (left + (at.x + 1.0) / 2.0 * wide, top + (1.0 - at.y) / 2.0 * high);
+        let (x, y) = (
+            left + (at.x + 1.0) / 2.0 * wide,
+            top + (1.0 - at.y) / 2.0 * high,
+        );
         Some([x, y, side(0), side(1), -side(2)])
     }
 

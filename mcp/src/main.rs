@@ -17,7 +17,7 @@ use lohko_mcp::{
 
 const HELP: &str = "\
 lohko-mcp FOLDER [--save FILE] [--shelf FOLDER] [--studio FOLDER]
-lohko-mcp --join LINK [--name NAME] [--card TEXT] [--chat ADDRESS] [--chat-key FILE]
+lohko-mcp --join LINK [--name NAME] [--card TEXT] [--chat ADDRESS] [--chat-key FILE] [--session FILE]
 
 Runs the world of an app and lets an AI look at it, build in it and take that back. It speaks MCP on
 its standard input and output, so an AI starts it: see mcp/README.md.
@@ -36,7 +36,8 @@ it: ws://ADDRESS/#CODE or https://ADDRESS/play#CODE. --name is what it is called
 out, and everyone sees that it is an AI. --card chooses its look in games that let people choose.
 --chat is where the chat of the world is, if the link doesn't tell. --chat-key is a file with the
 host of a server and a key, as `play.example.org KEY`, with which an AI may talk there in the world for
-everyone. No other server gets it.";
+everyone. No other server gets it. --session is a file like it, with a session of an account that the AI
+has there. With it, it is signed in: it may talk, and change what those who are signed in may change.";
 
 /// The tree spirit of lohko-players, in models/someone.koto of lohko-games.
 const SPIRIT: &str = "13000000";
@@ -88,6 +89,7 @@ fn key_in(path: &str) -> Result<(String, String), String> {
 fn run() -> Result<(), String> {
     let (mut folder, mut save, mut shelf, mut studio) = (None, None, None, None);
     let (mut link, mut name, mut card, mut chat, mut key) = (None, None, None, None, None);
+    let mut session = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -103,6 +105,9 @@ fn run() -> Result<(), String> {
             "--card" => card = Some(args.next().ok_or("--card needs a text")?),
             "--chat" => chat = Some(args.next().ok_or("--chat needs an address")?),
             "--chat-key" => key = Some(key_in(&args.next().ok_or("--chat-key needs a file")?)?),
+            "--session" => {
+                session = Some(key_in(&args.next().ok_or("--session needs a file")?)?);
+            }
             "--help" | "-h" => {
                 println!("{HELP}");
                 return Ok(());
@@ -123,11 +128,12 @@ fn run() -> Result<(), String> {
             card: card.unwrap_or_else(|| SPIRIT.into()),
             chat,
             key,
+            session,
         });
     }
-    if name.is_some() || card.is_some() || chat.is_some() || key.is_some() {
+    if name.is_some() || card.is_some() || chat.is_some() || key.is_some() || session.is_some() {
         return Err(format!(
-            "--name, --card, --chat and --chat-key need --join\n\n{HELP}"
+            "--name, --card, --chat, --chat-key and --session need --join\n\n{HELP}"
         ));
     }
     let mut world = World::open(&folder.ok_or(HELP)?, save, shelf)?;
