@@ -32,8 +32,9 @@ use crate::{
     },
 };
 
-// Physics needs only nearby columns. A renderer also visits all the coarser levels.
-const NEAR_COLUMNS: usize = 128;
+// Allow a scan of a 20 by 20 area at several heights without regenerating each column.
+// A renderer also visits all the coarser levels.
+const NEAR_COLUMNS: usize = 512;
 const CACHED_COLUMNS: usize = 1024;
 type Columns = HashMap<(u8, u32, u32), (Rc<Column>, u64)>;
 
