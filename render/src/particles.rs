@@ -84,7 +84,8 @@ void main() {
 
     if (kind == 0 || kind >= 6) {
         float speed = kind == 9 ? 0.94 : kind == 7 ? 0.78 : kind == 6 ? 0.56 : 0.21;
-        float age = fract(time * speed + float(i) * 0.618034 + fract(shape.w * 0.000173));
+        float spacing = kind == 0 ? 1.0/shape.x : 0.618034;
+        float age = fract(time * speed + float(i)*spacing + fract(shape.w * 0.000173));
         if (kind == 8) age = drift.w;
         at.y += reach * age * (0.82 + 0.36*r.z);
         at += drift.xyz * (kind == 7 || kind == 9 ? age : age*age);
@@ -95,7 +96,17 @@ void main() {
         angle = phase + age;
         alpha = 0.68 * smoothstep(0.0,0.12,age) * (1.0 - smoothstep(0.34,0.94,age));
         colour *= 0.88 + 0.23 * r.w;
-        if (kind == 6) {
+        if (kind == 0) {
+            // Even spacing in time. Keep the stream together until it has risen
+            // clear of the mouth, then let the wind separate the wisps.
+            float rise = age * (0.50 + 0.50*age);
+            at = source.xyz + drift.xyz * age*age;
+            at.y += reach * rise;
+            at.xz += width * (0.035 + rise*0.46) * way;
+            size = width * (0.43 + 0.74*age) * (0.91 + 0.18*r.z);
+            angle = 0.42*sin(phase + age*4.0);
+            alpha = 0.74 * smoothstep(0.0,0.06,age) * max(0.0,1.0-age*1.1);
+        } else if (kind == 6) {
             at.xz += way * (0.18 + 0.24*age);
             at.y -= reach * age * age * 0.38;
             size = width * (1.1 - age * 0.65);
@@ -164,6 +175,10 @@ void main() {
     uv = corner;
     gl_Position = view * vec4(at, 1.0);
     vec2 spread = corner;
+    if (kind == 0) {
+        spread.y *= 1.38;
+        if (r.x < 0.5) uv.x = -uv.x;
+    }
     if (kind == 1 || kind == 4) {
         float beat = abs(sin(phase + time * (kind == 1 ? 17.0 : 53.0)));
         spread.x *= 0.24 + 0.76 * beat;
@@ -187,7 +202,13 @@ void main() {
     a *= a;
     vec3 colour = tint.rgb;
     vec2 q = abs(uv);
-    if (kind == 1) {
+    if (kind == 0 || kind == 8 || kind == 9) {
+        // Curl the centreline and fray the edges, fading out before the quad ends.
+        vec2 curl = sin(uv.yx*7.0 + uv*2.0);
+        vec2 p = uv + (0.21 - 0.12*q)*curl;
+        a = max(0.0, 1.0 - dot(p,p)*1.1);
+        a *= a * (1.0 - smoothstep(0.64,1.0,max(q.x,q.y)));
+    } else if (kind == 1) {
         vec2 top = (vec2(q.x,uv.y) - vec2(0.44,0.30 + 0.32*q.x)) / vec2(0.53,0.49);
         vec2 low = (vec2(q.x,uv.y) - vec2(0.31,-0.32 - 0.22*q.x)) / vec2(0.37,0.49);
         float d = min(dot(top,top),dot(low,low));

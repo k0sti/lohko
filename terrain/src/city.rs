@@ -1918,13 +1918,20 @@ mod tests {
                     sum = (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
                 }
             };
+            let mut chimneys = 0;
             for block in blocks() {
-                add(format!(
-                    "{:?}{:?}",
-                    city.build(&Round, block, &[]),
-                    city.trees(&Round, block)
-                ));
+                let mut parts = city.build(&Round, block, &[]);
+                // Keep comparing the same masonry, including its colour and
+                // position, now that the picture can identify chimneys.
+                for part in &mut parts {
+                    if let Look::Chimney(color) = part.look {
+                        chimneys += 1;
+                        part.look = Look::Plain(MASONRY, color);
+                    }
+                }
+                add(format!("{parts:?}{:?}", city.trees(&Round, block)));
             }
+            assert!(chimneys > 0);
             for (i, j) in (-150..150).flat_map(|i| (-150..150).map(move |j| (i, j))) {
                 let [x, z] = [(0, i), (1, j)].map(|(a, k)| f64::from(CITY.middle[a] + k * 7));
                 add([0.25, 2.0, 4.0]

@@ -172,7 +172,7 @@ impl Scene {
                                     at: place.at,
                                     kind: Kind::Smoke,
                                     seed: place.seed,
-                                    count: 9,
+                                    count: 11,
                                     reach: 7.0,
                                     width: 0.95,
                                     colour: Vec3::splat(0.84),
@@ -204,7 +204,7 @@ impl Scene {
             let name = get("particles.kind").and_then(Value::text);
             let (kind, count, width, height, colour) = match name {
                 Some("bees") if flies && self.sun > 0.06 => (Kind::Bee, 12, 0.014, 0.91, Vec3::ONE),
-                Some("smoke" | "fire") => (Kind::Smoke, 8, 0.69, 4.6, Vec3::splat(0.71)),
+                Some("smoke" | "fire") => (Kind::Smoke, 10, 0.69, 4.6, Vec3::splat(0.71)),
                 Some("dust") if dry => (Kind::Dust, 5, 0.52, 0.79, Vec3::new(0.84, 0.69, 0.47)),
                 Some("exhaust") => (Kind::Exhaust, 5, 0.23, 0.46, Vec3::splat(0.63)),
                 Some("burst") => (Kind::Burst, 12, 5.0, 6.0, Vec3::splat(0.9)),
