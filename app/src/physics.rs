@@ -1060,7 +1060,15 @@ impl Sim {
                 "cells" => {
                     let chunks = BTreeMap::new();
                     let land = BTreeMap::new();
-                    self.grounds.insert(id, Ground { body, chunks, land });
+                    self.grounds.insert(
+                        id,
+                        Ground {
+                            body,
+                            chunks,
+                            land,
+                            added: 0,
+                        },
+                    );
                 }
                 "model" => {
                     let owner = owner(tree, id);
