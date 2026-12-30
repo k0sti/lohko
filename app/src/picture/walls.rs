@@ -280,6 +280,10 @@ impl Seen {
     }
 }
 
+/// So many sides of the blocks of a node are drawn one by one, with their details. That takes time in
+/// each picture, and all others are kept by the graphics card.
+const MOST_NEAR: usize = 10_000;
+
 impl Walls {
     pub(super) fn any(&self) -> bool {
         self.0.borrow().values().any(|seen| seen.count > 0)
@@ -337,27 +341,48 @@ impl Walls {
             ready,
             ..
         } = seen;
-        let is_near = |chunk: &Voxel| {
-            let Some(eyes) = eyes else { return true };
+        // How near a chunk is to an eye, as a share of how far that one sees details.
+        let nearness = |chunk: &Voxel| {
+            let Some(eyes) = eyes else { return Some(0.0) };
             let middle = DVec3::from(chunk.map(|v| f64::from(v) / VOXELS + half));
             let middle = at.transform_point3(middle);
-            let mut eyes = eyes.eyes.iter();
-            eyes.any(|(eye, far)| eye.distance(middle) < far + reach)
+            let eyes = eyes.eyes.iter();
+            let shares = eyes.filter_map(|(eye, far)| {
+                let away = eye.distance(middle);
+                (away < far + reach).then(|| away / (far + reach))
+            });
+            shares.min_by(f64::total_cmp)
         };
-        near.retain(|chunk, _| is_near(chunk));
-        let mut n = 0;
-        for chunk in chunks.keys().filter(|c| is_near(c)) {
-            if near.contains_key(chunk) {
+        let mut close: Vec<(f64, Voxel)> = chunks
+            .keys()
+            .filter_map(|c| Some((nearness(c)?, *c)))
+            .collect();
+        close.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let (mut n, mut sides, mut last) = (0, 0, 0);
+        for (_, chunk) in &close {
+            // Where there is so much, only the nearest have details.
+            if eyes.is_some() && sides >= MOST_NEAR {
+                break;
+            }
+            last += 1;
+            if let Some(own) = near.get(chunk) {
+                sides += own.len();
                 continue;
             }
             // One at least, or those of a node would never come when others take all the time.
             n += 1;
             if n > 1 && eyes.is_some_and(|e| lohko_terrain::now_ms() > e.until) {
                 late = true;
+                // Those behind it that are there already stay.
+                last = close.len();
                 break;
             }
-            near.insert(*chunk, still(world, state, *chunk, looks));
+            let own = still(world, state, *chunk, looks);
+            sides += own.len();
+            near.insert(*chunk, own);
         }
+        let stays: BTreeSet<Voxel> = close[..last].iter().map(|(_, c)| *c).collect();
+        near.retain(|chunk, _| stays.contains(chunk));
         let mut walls: Vec<&Wall> = Vec::new();
         if let Some(far) = far {
             let (flat, more) = ready.get_or_insert_with(|| {

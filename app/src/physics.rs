@@ -82,9 +82,14 @@ struct Body {
     lost: bool,
 }
 
+/// So many solids that a ray is far from are as much work as one step of a script.
+const PASSED_A_STEP: usize = 8;
+
 struct Piece {
     node: Id,
     collider: ColliderHandle,
+    /// A ball around it, as the collider has its places: its middle, and how far it reaches.
+    ball: (Vector, f32),
     lumps: Vec<Lump>,
     /// Where it is from the body, and what it weighs from there.
     at: Frame,
@@ -462,16 +467,23 @@ impl Sim {
             }
         };
         let own = Ray::new(vector(from), vector(along));
+        let mut passed = 0;
         for body in self.bodies.values().filter(|b| !b.lost) {
             let place = self.world.bodies[body.handle].position();
-            for Piece { node, collider, .. } in &body.solids {
-                if left_out(*node) {
+            for piece in &body.solids {
+                let (node, (middle, reach)) = (&piece.node, piece.ball);
+                passed += 1;
+                let collider = &self.world.colliders[piece.collider];
+                let within = collider.position_wrt_parent().copied();
+                let at = *place * within.unwrap_or(Pose::IDENTITY);
+                // Nearly all are far from the ray, and the box of one with many corners takes long.
+                let to = at * middle - own.origin;
+                let off = to - own.dir * to.dot(own.dir).clamp(0.0, far as f32);
+                let reach = reach + 0.01 + to.length() * 1e-5;
+                if off.length_squared() > reach * reach || left_out(*node) {
                     continue;
                 }
                 cost += 1;
-                let collider = &self.world.colliders[*collider];
-                let within = collider.position_wrt_parent().copied();
-                let at = *place * within.unwrap_or(Pose::IDENTITY);
                 let shape = collider.shape();
                 if !shape
                     .compute_aabb(&at)
@@ -502,7 +514,7 @@ impl Sim {
             cost += steps;
             hit.into_iter().for_each(&mut meet);
         }
-        (best, cost)
+        (best, cost + passed / PASSED_A_STEP)
     }
 
     fn look_at_all(&self, world: &World, stale: &mut Stale) {
@@ -738,9 +750,12 @@ impl Sim {
             let (lumps, at) = (solid.lumps.clone(), solid.at);
             let heft = solid.heft.from(&at);
             let collider = self.insert(id, handle, solid);
+            let ball = self.world.colliders[collider].shape();
+            let ball = ball.compute_local_bounding_sphere();
             solids.push(Piece {
                 node,
                 collider,
+                ball: (ball.center, ball.radius),
                 lumps,
                 at,
                 heft,
