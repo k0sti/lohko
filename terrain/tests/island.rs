@@ -34,6 +34,10 @@ fn seen(land: &Land, reach: i32, apart: i32) -> (usize, Vec<Option<Biome>>) {
     (side as usize, (0..side * side).map(of).collect())
 }
 
+fn seen_wide(land: &Land) -> (usize, Vec<Option<Biome>>) {
+    seen(land, 60_000, 400)
+}
+
 #[test]
 fn every_island_has_every_biome() {
     let made = |seed: u32| {
@@ -75,6 +79,17 @@ fn every_island_has_every_biome() {
         assert!(
             together as f64 > 0.92 * all as f64,
             "{together} of {all} for {seed}"
+        );
+        // And no other land is near it.
+        let (side, wide) = seen_wide(&land);
+        let out = |n: usize| {
+            [n % side, n / side]
+                .iter()
+                .any(|v| (*v as f64 - side as f64 / 2.0).abs() > 25.0)
+        };
+        assert!(
+            (0..wide.len()).all(|n| wide[n].is_none() || !out(n)),
+            "more land by {seed}"
         );
         let area = all as f64 * 0.04;
         assert!((50.0..140.0).contains(&area), "{area} km2 for {seed}");

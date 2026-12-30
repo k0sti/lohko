@@ -1115,6 +1115,9 @@ impl Terrain {
         let red = ramp(single(230, 98_304.0 * rock, 98_304.0 * rock), 0.0, 0.2)
             * ramp(temperature, 0.5, 0.58)
             * (1.0 - ramp(moisture, 0.42, 0.52));
+        // Around an island is only sea, and red rock would stand out of it.
+        let alone = self.map.as_ref().is_some_and(|m| m.is_alone());
+        let red = if alone { 0.0 } else { red };
         let red = hear(red, |c| c.red_rock);
         let boggy = ramp(moisture, 0.62, 0.7) * ramp(temperature, 0.42, 0.5);
         // Rivers add to it below, but not to what decides the biome.
@@ -1132,7 +1135,6 @@ impl Terrain {
         });
         let natural = profile(continent + 0.12 + set[Param::Land]);
         // So deep that no hill of the ground comes out of the sea.
-        let alone = self.map.as_ref().is_some_and(|m| m.is_alone());
         let natural = if alone { natural.min(-200.0) } else { natural };
         let base = drawn
             .as_ref()
