@@ -615,6 +615,12 @@ impl App {
         self.physics.borrow().bodies()
     }
 
+    /// What is solid within some metres of a place, apart from blocks and ground: each part's node and the two corners
+    /// of the box around it.
+    pub fn solids_near(&self, at: [f64; 3], far: f64) -> Vec<(Id, [[f64; 3]; 2])> {
+        self.physics.borrow().solids_near(at, far)
+    }
+
     /// How many nodes have a model that is not made yet. A guest makes those that are needed.
     pub fn waiting(&self) -> usize {
         let world = self.world.borrow();

@@ -95,7 +95,8 @@ fn list(actions: &str) -> Json {
             "Go",
             "Walks to a place or a person, around what is in the way and over steps and single blocks. It returns \
              when you are there or `seconds` are over, and you walk on while you think. With `follow` you go after \
-             a person until you `stop` or go elsewhere. It drives too: who sits at the wheel or the oars, which \
+             a person until you `stop` or go elsewhere. With `lead` you show a person the way to a place: you go \
+             ahead, and wait for them where they fall behind. It drives too: who sits at the wheel or the oars, which \
              mostly is who got in first, goes there with the whole vehicle and those in it. A vehicle needs more \
              room and longer to stop than you do on foot, so give it a `near` of 5 or so, and go by open ground or \
              the road. `stop` before you get in, or you drive on to where you were walking.",
@@ -106,6 +107,7 @@ fn list(actions: &str) -> Json {
                 },
                 "person": person("Whom to go to, by name"),
                 "follow": {"type": "boolean", "description": "Go on after this person. Returns at once"},
+                "lead": person("Whom to lead to the place `to`, by name"),
                 "near": {"type": "number", "minimum": 0.4, "maximum": 20, "description": "How near is near enough, in metres. 0.7 for a place and 2.5 for a person if not given"},
                 "stop": {"type": "boolean", "description": "Stand still"},
                 "seconds": {"type": "number", "minimum": 0, "maximum": LONGEST, "description": "How long to wait until you are there. 20 if not given"},
@@ -210,7 +212,7 @@ impl Role for Body {
             "around" => (&[], |b, _| b.around().map(Told::from)),
             "look" => (&["at", "person", "right", "up", "large"], Body::look),
             "go" => (
-                &["to", "person", "follow", "near", "stop", "seconds"],
+                &["to", "person", "follow", "lead", "near", "stop", "seconds"],
                 |b, a| b.go_to(a).map(Told::from),
             ),
             "act" => (
@@ -600,11 +602,18 @@ impl Body {
                 )
             }
         };
+        let led = match asked.text("lead")? {
+            Some(_) if !matches!(goal, Goal::Place(_) | Goal::Spot(_)) => {
+                return Err("`lead` needs a place in `to`".into());
+            }
+            Some(name) => Some(self.whom(name)?),
+            None => None,
+        };
         let near = asked.within("near", [0.4, usual, 20.0])?;
         let time = asked.within("seconds", [0.0, if follow { 0.0 } else { 20.0 }, LONGEST])?;
-        self.go(goal, near, follow);
+        self.go(goal, near, follow, led.as_ref().map(|o| o.number));
         self.pass_until(Instant::now() + seconds(time.max(0.3)), |b| {
-            !matches!(b.went, Went::OnTheWay(_))
+            !matches!(b.went, Went::OnTheWay(_) | Went::Waits(_))
         });
         let went = self.went.clone();
         if went == Went::There {
@@ -632,7 +641,11 @@ impl Body {
             _ if follow => Ok(format!("You follow them, also while you think. {state}")),
             Went::There => Ok(format!("You are {whom}. {state}")),
             Went::OnTheWay(left) => Ok(format!(
-                "You are still on the way, {left:.0} m from it, and walk on. `wait`, or `go` again. {state}"
+                "You are still on the way, {left:.0} m from it, and go on. `wait`, or `go` again. {state}"
+            )),
+            Went::Waits(behind) => Ok(format!(
+                "You wait for {}, who is {behind:.0} m behind, and go on when they come. {state}",
+                led.map_or("them".into(), |o| o.name)
             )),
             Went::Nowhere => Ok(state),
         }

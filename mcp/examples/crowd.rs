@@ -90,7 +90,7 @@ fn play(body: &mut Body, dice: &mut Dice, over: &AtomicBool) -> usize {
         let (x, z) = (far(25.0), far(25.0));
         match dice.below(5) {
             0 | 1 => {
-                body.go(Goal::Spot([home[0] + x, home[2] + z]), 1.0, false);
+                body.go(Goal::Spot([home[0] + x, home[2] + z]), 1.0, false, None);
                 body.pass_until(Instant::now() + Duration::from_secs(4), |b| {
                     !b.is_going() || over.load(Ordering::Relaxed)
                 });
