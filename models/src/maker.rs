@@ -1,6 +1,6 @@
 //! Takes shapes one after another. Each says how far a place is from its surface.
 
-use std::{collections::BTreeMap, rc::Rc};
+use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
 use glam::{DAffine3, DMat3, DVec3, Mat4, Vec3, vec3};
 
@@ -47,8 +47,9 @@ pub enum Motion {
     Blink(f32, f32),
 }
 
-type Field = Rc<dyn Fn(Vec3) -> f32>;
-type Pick = Rc<dyn Fn(Vec3) -> Mat>;
+/// Several cores may ask it at once.
+type Field = Arc<dyn Fn(Vec3) -> f32 + Send + Sync>;
+type Pick = Arc<dyn Fn(Vec3) -> Mat + Send + Sync>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Mode {
@@ -67,7 +68,7 @@ pub(crate) struct Shape {
     /// Of several that flow together: which material is where. It is shaded as a round thing.
     pub pick: Option<Pick>,
     /// All that `pick` can say.
-    pub picks: Rc<[Mat]>,
+    pub picks: Arc<[Mat]>,
 }
 
 impl Shape {
@@ -84,9 +85,9 @@ impl Shape {
         let field = self.field;
         let pick = self
             .pick
-            .map(|pick| -> Pick { Rc::new(move |p| pick(back.transform_point3(p))) });
+            .map(|pick| -> Pick { Arc::new(move |p| pick(back.transform_point3(p))) });
         Self {
-            field: Rc::new(move |p| field(back.transform_point3(p))),
+            field: Arc::new(move |p| field(back.transform_point3(p))),
             lo,
             hi,
             pick,
@@ -98,10 +99,10 @@ impl Shape {
     fn larger(&self, times: f32) -> Self {
         let (field, pick) = (self.field.clone(), self.pick.clone());
         Self {
-            field: Rc::new(move |p| field(p / times) * times),
+            field: Arc::new(move |p| field(p / times) * times),
             lo: self.lo * times,
             hi: self.hi * times,
-            pick: pick.map(|pick| -> Pick { Rc::new(move |p| pick(p / times)) }),
+            pick: pick.map(|pick| -> Pick { Arc::new(move |p| pick(p / times)) }),
             picks: self.picks.clone(),
             ..*self
         }
@@ -117,7 +118,7 @@ impl Shape {
         let lo = adds().fold(Vec3::splat(1e9), |a, s| a.min(s.lo)) - more;
         let hi = adds().fold(Vec3::splat(-1e9), |a, s| a.max(s.hi)) + more;
         let picks = shapes.iter().map(|s| s.m).collect();
-        let shapes: Rc<[Self]> = shapes.into();
+        let shapes: Arc<[Self]> = shapes.into();
         let own = shapes.clone();
         let least = move |a: f32, b: f32| {
             let near = (soft - (a - b).abs()).max(0.0);
@@ -144,12 +145,12 @@ impl Shape {
             found
         };
         Some(Self {
-            field: Rc::new(field),
+            field: Arc::new(field),
             lo,
             hi,
             m,
             mode: Mode::Add,
-            pick: Some(Rc::new(pick)),
+            pick: Some(Arc::new(pick)),
             picks,
         })
     }
@@ -326,7 +327,7 @@ impl Maker {
         middle: Vec3,
         half: Vec3,
         m: Mat,
-        field: impl Fn(Vec3) -> f32 + 'static,
+        field: impl Fn(Vec3) -> f32 + Send + Sync + 'static,
     ) -> Done {
         numbers(&middle.to_array())?;
         numbers(&half.to_array())?;
@@ -343,10 +344,10 @@ impl Maker {
             (lo, hi) = (lo.min(p), hi.max(p));
         }
         let field: Field = if plain {
-            Rc::new(move |p| field(p - middle))
+            Arc::new(move |p| field(p - middle))
         } else {
             let back = Mat4::from(self.now.turn.inverse().as_affine3a());
-            Rc::new(move |p| field(back.transform_point3(p) - middle))
+            Arc::new(move |p| field(back.transform_point3(p) - middle))
         };
         self.groups[self.now.group].shapes.push(Shape {
             field,
@@ -355,7 +356,7 @@ impl Maker {
             m,
             mode: self.now.mode,
             pick: None,
-            picks: Rc::new([]),
+            picks: Arc::new([]),
         });
         Ok(())
     }

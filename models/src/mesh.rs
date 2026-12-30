@@ -2,7 +2,12 @@
 //! the grid give full ones, whose edges stay hard. Bevels and curves give cut ones, which Lohko's
 //! mesher turns into slopes.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    panic::resume_unwind,
+    sync::{Mutex, OnceLock},
+    thread,
+};
 
 use glam::{DVec3, IVec3, Vec3, vec3};
 use lohko::{Link, Octree, Symmetry};
@@ -100,6 +105,30 @@ impl Bulk {
 /// How many voxels are a cubic metre.
 const CUBIC_METRE: f64 = 32.0 * 32.0 * 32.0;
 
+/// Voxels to look at, below which other cores would cost more than they help.
+const FEW_WORK: i64 = 30_000;
+
+/// How many can work at the same time. In a browser it is one.
+fn cores() -> usize {
+    if cfg!(target_family = "wasm") {
+        return 1;
+    }
+    static ALL: OnceLock<usize> = OnceLock::new();
+    *ALL.get_or_init(|| thread::available_parallelism().map_or(1, |n| n.get().min(8)))
+}
+
+/// Both of these, at the same time if they are much work and there are cores for it.
+fn both<A: Send, B>(much: bool, a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    if !much || cores() < 2 {
+        return (a(), b());
+    }
+    thread::scope(|scope| {
+        let a = scope.spawn(a);
+        let b = b();
+        (a.join().unwrap_or_else(|why| resume_unwind(why)), b)
+    })
+}
+
 /// The voxels that shapes fill, and where the first one is. None if nothing adds any.
 fn fill(shapes: &[Shape], materials: &Materials) -> Result<Option<(Grid, Vec3)>, String> {
     let adds = || shapes.iter().filter(|s| s.mode == Mode::Add);
@@ -122,7 +151,8 @@ fn fill(shapes: &[Shape], materials: &Materials) -> Result<Option<(Grid, Vec3)>,
     });
     let ranges: Vec<_> = ranges.collect();
     let work = ranges.iter().map(|(a, b)| volume((b - a).max(IVec3::ZERO)));
-    if work.sum::<i64>() > MOST_WORK {
+    let work: i64 = work.sum();
+    if work > MOST_WORK {
         return Err("a part has too many large shapes".into());
     }
     let mut grid = Grid {
@@ -134,39 +164,70 @@ fn fill(shapes: &[Shape], materials: &Materials) -> Result<Option<(Grid, Vec3)>,
         s.mode != Mode::Cut && (round(&s.m) || s.picks.iter().any(round))
     };
     let soft = shapes.iter().any(is_round);
-    for (shape, (from, to)) in shapes.iter().zip(ranges) {
-        // What flows together costs much to look at, and most of the box around it is empty.
+    // Which of the blocks around what flows together are near it. It costs much to look at, and most
+    // of the box around it is empty.
+    let near = |shape: &Shape, (from, to): (IVec3, IVec3)| {
         let blocks = (to - from + BLOCK - 1).max(IVec3::ZERO) / BLOCK;
-        let block = |p: IVec3| {
-            let i = (p - from) / BLOCK;
-            ((i.z * blocks.y + i.y) * blocks.x + i.x) as usize
+        let one = |i: i32| {
+            let i = IVec3::new(
+                i % blocks.x,
+                i / blocks.x % blocks.y,
+                i / blocks.x / blocks.y,
+            );
+            let middle = lo + (from + i * BLOCK).as_vec3() + BLOCK as f32 / 2.0;
+            // Twice as far as the corners are, as stretched balls only guess how far they are.
+            (shape.field)(middle) < BLOCK as f32 * 1.8 + 1.0
         };
-        let mut seen = Vec::new();
-        if shape.pick.is_some() {
-            for i in 0..blocks.element_product() {
-                let i = IVec3::new(
-                    i % blocks.x,
-                    i / blocks.x % blocks.y,
-                    i / blocks.x / blocks.y,
-                );
-                let middle = lo + (from + i * BLOCK).as_vec3() + BLOCK as f32 / 2.0;
-                // Twice as far as the corners are, as stretched balls only guess how far they are.
-                seen.push((shape.field)(middle) < BLOCK as f32 * 1.8 + 1.0);
-            }
-        }
-        for z in from.z..to.z {
-            for y in from.y..to.y {
-                for x in from.x..to.x {
-                    if !seen.is_empty() && !seen[block(IVec3::new(x, y, z))] {
-                        continue;
+        let count = shape.pick.is_some().then(|| blocks.element_product());
+        let seen: Vec<bool> = (0..count.unwrap_or(0)).map(one).collect();
+        (blocks, seen)
+    };
+    let known: Vec<_> = shapes
+        .iter()
+        .zip(&ranges)
+        .map(|(s, r)| near(s, *r))
+        .collect();
+    // The layers from `first` on. None knows of another, so they can be filled at the same time.
+    let layer = (size.x * size.y) as usize;
+    let some = |first: i32, cells: &mut [Cell]| {
+        let last = first + (cells.len() / layer) as i32;
+        for ((shape, (from, to)), (blocks, seen)) in shapes.iter().zip(&ranges).zip(&known) {
+            for z in from.z.max(first)..to.z.min(last) {
+                for y in from.y..to.y {
+                    for x in from.x..to.x {
+                        let i = (IVec3::new(x, y, z) - from) / BLOCK;
+                        let block = ((i.z * blocks.y + i.y) * blocks.x + i.x) as usize;
+                        if !seen.is_empty() && !seen[block] {
+                            continue;
+                        }
+                        let p = lo + vec3(x as f32, y as f32, z as f32) + 0.5;
+                        let place = (((z - first) * size.y + y) * size.x + x) as usize;
+                        cells[place] = shape.over(cells[place], p, materials);
                     }
-                    let p = lo + vec3(x as f32, y as f32, z as f32) + 0.5;
-                    let place = grid.place([x, y, z]);
-                    let cell = &mut grid.cells[place];
-                    *cell = shape.over(*cell, p, materials);
                 }
             }
         }
+    };
+    match cores().min(size.z as usize) {
+        many if many > 1 && work > FEW_WORK => {
+            // More parts than cores, as some layers have more in them than others.
+            let high = (size.z as usize).div_ceil(many * 4);
+            let parts = grid.cells.chunks_mut(layer * high).enumerate();
+            let parts = Mutex::new(parts);
+            let next = || parts.lock().expect("no other has failed").next();
+            let work = || {
+                while let Some((number, cells)) = next() {
+                    some((number * high) as i32, cells);
+                }
+            };
+            thread::scope(|scope| {
+                for _ in 1..many {
+                    scope.spawn(work);
+                }
+                work();
+            });
+        }
+        _ => some(0, &mut grid.cells),
     }
     if soft {
         grid.soften(materials);
@@ -219,21 +280,34 @@ pub(crate) fn build(
     *voxels += some.count();
     let bulk = grid.bulk(lo.as_dvec3(), materials);
     let round: Vec<&Shape> = shapes.iter().filter(|s| s.mode == Mode::Add).collect();
-    let vertices = surface(&grid, (lo, 1.0), &round, materials);
-    let mut far: Vec<Far> = Vec::new();
+    // What it is in wider cells, until it no longer is the same thing. The first of them is made
+    // beside the finest, before it is known whether that has enough triangles.
     let hides = grid.hides();
+    let wider = |grid: &Grid, wide: f32| {
+        let next = grid.wider();
+        let mut both = hides.iter().zip(next.hides());
+        let off = both.any(|(old, new)| (new as f32 * wide * wide / *old as f32 - 1.0).abs() > OFF);
+        (!off).then(|| {
+            let vertices = surface(&next, (lo, wide), &round, materials);
+            (next, vertices)
+        })
+    };
+    let much = grid.cells.len() as i64 > FEW_WORK;
+    let first = || (much && cores() > 1).then(|| wider(&grid, 2.0));
+    let finest = || surface(&grid, (lo, 1.0), &round, materials);
+    let (mut ready, vertices) = both(much, first, finest);
+    let mut far: Vec<Far> = Vec::new();
     let mut before = vertices.len();
     let mut wide = 1.0;
     for _ in 0..TIMES {
         if before < FEW {
             break;
         }
-        (grid, wide) = (grid.wider(), wide * 2.0);
-        let mut both = hides.iter().zip(grid.hides());
-        if both.any(|(old, new)| (new as f32 * wide * wide / *old as f32 - 1.0).abs() > OFF) {
+        wide *= 2.0;
+        let Some((next, vertices)) = ready.take().unwrap_or_else(|| wider(&grid, wide)) else {
             break;
-        }
-        let vertices = surface(&grid, (lo, wide), &round, materials);
+        };
+        grid = next;
         // One that is hardly simpler is not worth its room.
         if vertices.len() * 3 <= before * 2 {
             before = vertices.len();
