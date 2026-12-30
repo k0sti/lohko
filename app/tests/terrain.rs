@@ -1135,3 +1135,17 @@ fn a_draft_shows_another_land_without_making_it() {
     let refused = app.draft([1.into(), Value::Map(wrong)], [0.0; 2], 800.0, 64);
     assert!(refused.is_err());
 }
+
+#[test]
+fn it_is_colder_higher_up() {
+    let lines = "low, high = (me.climate (0, 10, 0)), (me.climate (0, 900, 0))
+me.set 'low', low.degrees
+me.set 'high', high.degrees
+me.set 'biome', low.biome
+me.set 'moisture', low.moisture";
+    let app = done(lines);
+    let (low, high) = (number(&app, "low"), number(&app, "high"));
+    assert!(low > high + 5.0 && low < 60.0, "{low} {high}");
+    assert!((0.0..=1.0).contains(&number(&app, "moisture")));
+    assert!(get(&app, "biome").text().is_some_and(|b| !b.is_empty()));
+}

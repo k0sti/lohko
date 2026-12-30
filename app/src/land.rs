@@ -104,6 +104,9 @@ pub(crate) fn is_land(tree: &Tree, id: Id) -> bool {
     tree.get(id, "terrain.seed").is_some()
 }
 
+/// The warmth of a climate at which water freezes: colder land is white.
+const FREEZES: f64 = 0.3;
+
 /// What a column of chunks costs that a message asks about, in steps of its script. All that it
 /// asks about count, also those that are there already, so that every machine stops at the same.
 const COLUMN: usize = 100;
@@ -347,6 +350,18 @@ impl Lay {
     pub fn people(&self, at: [f64; 3]) -> f64 {
         let from = self.origin();
         self.land.terrain.people(from.x + at[0], from.z + at[2])
+    }
+
+    /// Degrees at a place, how moist it is there, and its biome.
+    pub fn climate(&self, at: [f64; 3]) -> (f64, f64, &'static str) {
+        let from = self.origin();
+        let (_, mut climate) = self
+            .land
+            .terrain
+            .ground(from.x + at[0], from.z + at[2], 32.0);
+        climate.above = at[1] as f32;
+        let degrees = 60.0 * (f64::from(climate.warmth()) - FREEZES);
+        (degrees, climate.moisture.into(), climate.biome.key())
     }
 
     /// Where things can stand within so many metres of a place, the nearest first. All in metres
