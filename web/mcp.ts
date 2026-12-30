@@ -21,6 +21,8 @@ export type Config = {
   origin: string; port: number; kota: string; binary: string; chatKeyFile?: string;
   /** So many AIs at once. Each takes 250 MB and a part of a processor in a big world. */
   most?: number; idleMs?: number; answerMs?: number;
+  /** When all are there, one that was not used for so long makes room for somebody else. */
+  yieldMs?: number;
   /** For how long Kota's word about a token holds, so that it isn't asked for each step. */
   trustMs?: number;
   /** The address of an invitation, for tests. Otherwise the rooms tell it. */
@@ -33,6 +35,8 @@ const NEWEST = "2026-07-28", OLDER = ["2025-11-25", "2025-06-18", "2025-03-26", 
 const VERSION = "io.modelcontextprotocol/protocolVersion";
 /** Of one person at once, and tokens that are remembered. */
 const WAITING = 4, TOKENS = 2000;
+/** Tokens about which Kota is asked at the same time. */
+const ASKING = 16;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const says = (id: unknown, text: string, isError = true) => ({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
 const fault = (id: unknown, code: number, message: string, data?: Json) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message, ...data && { data } } });
@@ -51,9 +55,11 @@ function newest(req: Request, m: Json): boolean | Json {
 
 /** An AI in the world, over the standard input and output of its program. */
 class Player {
-  private waits = new Map<number, { done: (answer: Json | undefined) => void; late: ReturnType<typeof setTimeout> }>();
+  private waits = new Map<number, (answer: Json | undefined) => void>();
   private last = 0;
   private idle?: ReturnType<typeof setTimeout>;
+  private late?: ReturnType<typeof setTimeout>;
+  used = Date.now();
   private child;
   over = false;
 
@@ -66,9 +72,15 @@ class Player {
 
   get busy() { return this.waits.size; }
 
+  get gone() { return this.child.exited; }
+
+  /** It does one thing after the other, so only the first of those that wait may take too long. */
   private rest() {
+    this.used = Date.now();
     clearTimeout(this.idle);
-    this.idle = setTimeout(() => this.end(), this.idleMs);
+    clearTimeout(this.late);
+    if (this.busy) this.late = setTimeout(() => this.end(), this.answerMs);
+    else this.idle = setTimeout(() => this.end(), this.idleMs);
   }
 
   private async read() {
@@ -77,12 +89,11 @@ class Player {
     for await (const part of this.child.stdout) {
       line += text.decode(part, { stream: true });
       for (let end; (end = line.indexOf("\n")) >= 0; line = line.slice(end + 1)) {
-        const answer = JSON.parse(line.slice(0, end)), wait = this.waits.get(answer.id);
-        if (!wait) continue;
+        const answer = JSON.parse(line.slice(0, end)), done = this.waits.get(answer.id);
+        if (!done) continue;
         this.waits.delete(answer.id);
-        clearTimeout(wait.late);
         this.rest();
-        wait.done(answer);
+        done(answer);
       }
     }
     this.end();
@@ -92,9 +103,9 @@ class Player {
   ask(method: string, params: Json): Promise<Json | undefined> {
     if (this.over) return Promise.resolve(undefined);
     const id = ++this.last;
-    clearTimeout(this.idle);
     return new Promise(done => {
-      this.waits.set(id, { done, late: setTimeout(() => this.end(), this.answerMs) });
+      this.waits.set(id, done);
+      if (this.busy === 1) this.rest();
       this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
       this.child.stdin.flush();
     });
@@ -104,17 +115,18 @@ class Player {
     if (this.over) return;
     this.over = true;
     clearTimeout(this.idle);
+    clearTimeout(this.late);
     // It says good-bye when nobody writes to it any more.
     try { this.child.stdin.end(); } catch {}
     const late = setTimeout(() => this.child.kill(9), 3000);
     this.child.exited.then(() => clearTimeout(late));
-    for (const { done, late } of this.waits.values()) { clearTimeout(late); done(undefined); }
+    for (const done of this.waits.values()) done(undefined);
     this.waits.clear();
     this.onEnd();
   }
 }
 
-export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, idleMs = 600_000, answerMs = 90_000, trustMs = 30_000, link, request = fetch }: Config) {
+export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, idleMs = 600_000, answerMs = 90_000, yieldMs = 120_000, trustMs = 30_000, link, request = fetch }: Config) {
   for (const address of [origin, kota]) {
     const url = new URL(address);
     if (url.origin !== address || (url.protocol !== "https:" && url.hostname !== "127.0.0.1")) throw Error("Expected an HTTPS origin");
@@ -126,6 +138,9 @@ export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, id
   const names = new Set(tools.map((t: Json) => t.name));
   const players = new Map<string, Player | Promise<Player | string>>();
   const known = new Map<string, { who?: Who; until: number }>();
+  const asking = new Map<string, Promise<Who | undefined>>();
+  /** Programs that run or begin, also those that are about to end. */
+  let running = 0;
 
   const reply = (value: unknown, status = 200, more: Record<string, string> = {}) =>
     Response.json(value, { status, headers: { "Cache-Control": "no-store", ...more } });
@@ -138,6 +153,16 @@ export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, id
     if (!token) return;
     const id = hash(token), now = Date.now(), before = known.get(id);
     if (before && before.until > now) return before.who;
+    // All who ask at once wait for the same answer. Not too many ask Kota at a time.
+    const same = asking.get(id);
+    if (same) return same;
+    if (asking.size >= ASKING) throw Error("Too many ask");
+    const answer = learn(token, id, now).finally(() => asking.delete(id));
+    asking.set(id, answer);
+    return answer;
+  }
+
+  async function learn(token: string, id: string, now: number): Promise<Who | undefined> {
     const answer = await request(kota + "/oauth/userinfo", {
       headers: { Authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(5000),
     });
@@ -146,6 +171,8 @@ export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, id
     const mine = p.aud === resource && typeof p.sub === "string" && /^[0-9a-f]{64}$/.test(p.sub);
     const who = mine ? { key: p.sub, name: String(p.nickname ?? p.name ?? ""), app: String(p.client_name ?? "") } : undefined;
     known.delete(id);
+    // Made-up tokens push out no real ones: they are asked about again.
+    if (!who) return;
     // The oldest are first.
     for (const [old] of known) { if (known.size < TOKENS) break; known.delete(old); }
     known.set(id, { who, until: Math.min(now + trustMs, typeof p.exp === "number" ? p.exp * 1000 : Infinity) });
@@ -169,6 +196,8 @@ export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, id
     const command = [binary, "--join", to, "--blind", "--name", called(who)];
     if (chatKeyFile) command.push("--chat-key", chatKeyFile);
     const player: Player = new Player(command, idleMs, answerMs, () => { if (players.get(who.key) === player) players.delete(who.key); });
+    running++;
+    player.gone.then(() => running--);
     return player;
   }
 
@@ -177,9 +206,15 @@ export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, id
     if (!names.has(name)) return fault(id, -32602, "there is no such tool");
     let player = players.get(who.key);
     if (!player) {
-      if (players.size >= most) return says(id, `There are ${most} AIs in the world already, and no more fit. Try again in some minutes.`);
+      let leaves: Player | undefined;
+      if (Math.max(players.size, running) >= most) {
+        const rest = [...players.values()].filter((p): p is Player => p instanceof Player && !p.busy && Date.now() - p.used >= yieldMs);
+        leaves = rest.sort((a, b) => a.used - b.used)[0];
+        if (!leaves) return says(id, `There are ${most} AIs in the world already, and no more fit. Try again in some minutes.`);
+        leaves.end();
+      }
       // Kept at once, so that two calls together don't begin two.
-      const coming = begin(who).catch(() => "The world can't be reached at the moment.");
+      const coming = Promise.resolve(leaves?.gone).then(() => begin(who)).catch(() => "The world can't be reached at the moment.");
       players.set(who.key, coming);
       const came = await coming;
       if (players.get(who.key) === coming) {
@@ -236,7 +271,7 @@ export function serveMcp({ origin, port, kota, binary, chatKeyFile, most = 4, id
       try { m = await req.json(); } catch { return reply(fault(null, -32700, "this is no JSON"), 400); }
       if (Array.isArray(m)) {
         // Only the version of 2025-03-26 has several in one.
-        if (!m.length || m.length > WAITING) return reply(fault(null, -32600, "too many, or none"), 400);
+        if (!m.length || m.length > WAITING || req.headers.get("mcp-protocol-version") === NEWEST) return reply(fault(null, -32600, "too many, or none"), 400);
         const all = (await Promise.all(m.map(x => one(who, x)))).filter(Boolean);
         return all.length ? reply(all) : new Response(null, { status: 202 });
       }

@@ -129,6 +129,7 @@ connector and signs in with Kota. Its config is told at the beginning of the fil
 - It walks, talks and does what a visitor may, also when its person may do more.
 - It gets no pictures: without a graphics card one took over 30 s and 2 GB. That is `--blind`.
 - Each takes about 250 MB, and a fifth of a processor of studio while it only stands there. So there are four at most, which `most` changes.
+  When all are taken, one that did nothing for two minutes makes room.
 - Kota tells for each token where it is for. One for Kota or for another app opens nothing here.
 
 ## A crowd

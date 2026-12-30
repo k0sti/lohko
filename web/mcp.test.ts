@@ -147,6 +147,26 @@ test("a player ends when it isn't used, and comes back when it is", async () => 
   expect(f.begun().length).toBe(2);
 });
 
+test("one that nobody uses makes room for another, and never more run than fit", async () => {
+  const f = fixture({ yieldMs: 120 });
+  await Promise.all([f.call({}, 1), f.call({}, 2)]);
+  expect((await f.call({}, 3))[0]).toContain("no more fit");
+  await Bun.sleep(150);
+  await f.call({}, 2);
+  expect(await f.call({}, 3)).toEqual(["a hill", false]);
+  // The first had gone before the third came, and the second stayed.
+  expect([...f.running.players.keys()].sort()).toEqual([token(2), token(3)]);
+  expect(f.left()).toBe(1);
+});
+
+test("many calls at once ask Kota once, and wait for each other", async () => {
+  const f = fixture({ answerMs: 250 });
+  // Each takes less than what one may take, and all together more.
+  const all = await Promise.all([100, 200, 300, 400].map(after => f.call({ after })));
+  expect(all.every(([text, wrong]) => text === "a hill" && !wrong)).toBe(true);
+  expect(f.state.asked).toBe(1);
+});
+
 test("one that dies or hangs is told, and makes room", async () => {
   const f = fixture({ answerMs: 150 });
   for (const how of [{ dies: true }, { never: true }]) {
