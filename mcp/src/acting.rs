@@ -90,7 +90,10 @@ fn list(actions: &str) -> Json {
             "Go",
             "Walks to a place or a person, around what is in the way and over steps and single blocks. It returns \
              when you are there or `seconds` are over, and you walk on while you think. With `follow` you go after \
-             a person until you `stop` or go elsewhere.",
+             a person until you `stop` or go elsewhere. It drives too: who sits at the wheel or the oars, which \
+             mostly is who got in first, goes there with the whole vehicle and those in it. A vehicle needs more \
+             room and longer to stop than you do on foot, so give it a `near` of 5 or so, and go by open ground or \
+             the road. `stop` before you get in, or you drive on to where you were walking.",
             json!({
                 "to": {
                     "type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3,
@@ -467,7 +470,9 @@ impl Body {
             let name = word("title").or_else(|| word("node.name"));
             let name = name
                 .or_else(|| word("model.name"))
-                .filter(|n| *n != kind && !n.is_empty());
+                .filter(|n| *n != kind && !n.is_empty())
+                // What everybody sees of it: a ride with a `ride.kind` is a van or a boat.
+                .or_else(|| word(&format!("{kind}.kind")).filter(|n| !n.is_empty()));
             let name = name.map_or(String::new(), |n| format!(" \"{n}\""));
             all.push((
                 far,
@@ -609,6 +614,9 @@ impl Body {
             _ => return Err("give an `action` or a `button`".into()),
         };
         let mut text = format!("{what} {}", self.state());
+        if self.is_going() {
+            text += " You are still on your way to where you last wanted to `go`.";
+        }
         let new: Vec<String> = self
             .texts()
             .into_iter()

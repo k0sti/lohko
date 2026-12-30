@@ -159,6 +159,14 @@ fn it_walks_through_a_door_around_a_case_and_up_a_stage() {
         "{text}"
     );
 
+    // Who does something on the way hears that they still go, as they would in a vehicle that they get into.
+    done(&mut body, "go", json!({"to": [4.5, -4], "seconds": 0}));
+    let text = done(&mut body, "act", json!({"action": "dig"}));
+    assert!(text.contains("still on your way"), "{text}");
+    done(&mut body, "go", json!({"stop": true}));
+    let text = done(&mut body, "act", json!({"action": "dig"}));
+    assert!(!text.contains("still on your way"), "{text}");
+
     // Out of the hall there is nothing to stand on.
     let (text, well) = call(&mut body, "go", json!({"to": [40, 0, 0]}));
     assert!(!well && text.contains("No way was found"), "{text}");
