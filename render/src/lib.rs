@@ -13,6 +13,7 @@ pub mod draw;
 pub mod effects;
 pub mod figures;
 pub mod filter;
+mod fireflies;
 pub mod flat;
 pub mod light;
 pub mod mesh;

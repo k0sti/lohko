@@ -30,6 +30,7 @@ pub struct Library {
 pub(crate) struct Plants {
     program: Program,
     shaded: Program,
+    flies: crate::fireflies::Fireflies,
     casts: Program,
     array: glow::VertexArray,
     /// Vertices and indices of the models.
@@ -57,6 +58,7 @@ impl Plants {
             gl.bind_vertex_array(None);
             Ok(Self {
                 program,
+                flies: crate::fireflies::Fireflies::new(gl, header)?,
                 shaded: Program::new(gl, &format!("{header}#define SHADOWS\n"))?,
                 casts: Program::new(gl, &format!("{header}#define CASTS\n"))?,
                 array,
@@ -73,6 +75,13 @@ impl Plants {
         unsafe { upload(gl, self.array, self.models, &library) };
         self.ranges = library.ranges;
         self.tallest = library.tallest;
+    }
+
+    pub unsafe fn fireflies(&self, gl: &glow::Context, sight: &crate::air::Sight, count: usize) {
+        unsafe {
+            self.flies
+                .draw(gl, sight, count, self.array, self.instances);
+        }
     }
 
     pub fn tallest(&self) -> f32 {
