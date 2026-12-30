@@ -78,7 +78,7 @@ fn what_moved_in_a_save_goes_on_without_anyone_pressing_anything() {
     assert!(app.place(car).at[1] < high - 0.5);
 }
 
-/// Making a car asks for what touches it before the step, and that must not keep others asleep.
+/// What is made in a step must not keep others asleep.
 #[test]
 fn what_is_put_into_the_air_as_a_car_is_made_falls_at_once() {
     let mut files = files();
@@ -134,7 +134,8 @@ export on_goes = |me, msg|
     let mut app = App::start(package, 1).unwrap();
     let root = app.tree().root().unwrap();
     app.post(root, "lay", []);
-    for _ in 0..1200 {
+    // Some slide down a slope first.
+    for _ in 0..1800 {
         app.step();
     }
     assert_eq!(app.take_log(), Vec::<String>::new());
@@ -147,4 +148,42 @@ export on_goes = |me, msg|
         assert!(app.moving() <= 1, "{} move at {i}", app.moving());
     }
     assert_eq!(app.take_log(), Vec::<String>::new());
+}
+
+/// Where cars are, what is made on something else is held by it also when that has fallen asleep.
+#[test]
+fn what_is_made_on_a_table_stays_on_it() {
+    let mut files = files();
+    let script = files.texts.get_mut("scripts/app.koto").unwrap();
+    *script += "
+thing = {'body.kind': 'moving', 'shape.form': 'box'}
+export on_lay = |me, msg|
+  me.make 'car', {name: 'car', 'node.place': (0, 2, 0)}
+export on_table = |me, msg|
+  me.make 'crate', thing + {name: 'table', 'node.place': (20, 0.52, 0), 'shape.size': (2, 1, 2)}
+  me.make 'crate', thing + {name: 'lamp', 'node.place': (20, 1.265, 0), 'shape.size': (0.5, 0.5, 0.5)}
+export on_push = |me, msg|
+  me.find('lamp').set 'body.speed', (0.5, 0, 0)
+";
+    files.texts.insert("nodes/crate.toml".into(), String::new());
+    let package = Package::load(files, Vec::new()).unwrap_or_else(|f| panic!("{f:?}"));
+    let mut app = App::start(package, 1).unwrap();
+    let root = app.tree().root().unwrap();
+    app.post(root, "lay", []);
+    app.step();
+    app.post(root, "table", []);
+    for _ in 0..600 {
+        app.step();
+    }
+    assert_eq!(app.take_log(), Vec::<String>::new());
+    assert_eq!(app.moving(), 0, "all sleeps");
+    let lamp = app.tree().find(root, "lamp").unwrap();
+    let was = app.place(lamp).at;
+    app.post(root, "push", []);
+    for _ in 0..120 {
+        app.step();
+    }
+    let now = app.place(lamp).at;
+    assert!((now[1] - was[1]).abs() < 0.02, "{was:?} {now:?}");
+    assert!(now[0] > was[0], "{was:?} {now:?}");
 }

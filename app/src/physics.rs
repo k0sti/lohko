@@ -153,8 +153,8 @@ struct Sim {
     grounds: BTreeMap<Id, Ground>,
     joints: BTreeMap<Id, Joint>,
     cars: BTreeMap<Id, Car>,
-    /// There is something new to stand on, that casts don't find yet, or some land was dropped.
-    fresh: bool,
+    /// What is new to stand on, that casts don't find yet.
+    fresh: Vec<ColliderHandle>,
     areas: Vec<Area>,
     /// Which body the shape of a node belongs to.
     held: BTreeMap<Id, Id>,
@@ -443,7 +443,7 @@ impl Sim {
             grounds: BTreeMap::new(),
             joints: BTreeMap::new(),
             cars: BTreeMap::new(),
-            fresh: false,
+            fresh: Vec::new(),
             areas: Vec::new(),
             held: BTreeMap::new(),
             layers: vec![String::new()],
@@ -720,6 +720,7 @@ impl Sim {
         if let Some(old) = &old {
             self.world.remove_body(old.handle);
             self.held.retain(|_, body| *body != id);
+            self.clear_ground(id);
             self.grounds.retain(|_, g| g.body != id);
             world.masses.remove(&id);
         }
@@ -881,19 +882,20 @@ impl Sim {
 
     /// What the tyres of cars do in this step.
     fn drive(&mut self, world: &World) {
+        let fresh = std::mem::take(&mut self.fresh);
         if self.cars.is_empty() {
             return;
         }
-        if std::mem::take(&mut self.fresh) {
-            // That forgets who was just woken, and they would hang where they were put. So they are
-            // woken for good before it.
-            let moving = self.bodies.values().filter(|b| b.kind == Kind::Moving);
-            let woken = moving.map(|b| b.handle);
-            let woken = woken.filter(|h| !self.world.bodies[*h].is_sleeping());
-            for handle in woken.collect::<Vec<_>>() {
-                self.world.wake_up(handle, false);
-            }
-            self.world.detect_collisions(&Seams, &());
+        // Wheels feel the ground with rays, which find only what was there in the step before. It
+        // is only shown to them: new bodies that touch before their first step are never known to
+        // hold each other, and what lies on one that sleeps would fall through it.
+        for handle in fresh {
+            let Some(collider) = self.world.colliders.get(handle) else {
+                continue;
+            };
+            let around = collider.compute_aabb();
+            let how = &self.world.integration_parameters;
+            self.world.broad_phase.set_aabb(how, handle, around);
         }
         for (id, car) in &mut self.cars {
             let body = &self.bodies[id];
@@ -915,8 +917,10 @@ impl Sim {
 
     fn insert(&mut self, body: Id, to: RigidBodyHandle, solid: Solid) -> ColliderHandle {
         // What it weighs is the matter of the whole body.
-        let round = solid.shape.as_ball().is_some();
-        let hooks = if round {
+        let shape = &solid.shape;
+        let land = shape.as_trimesh();
+        let land = land.is_some_and(|t| t.flags().contains(TriMeshFlags::ORIENTED));
+        let hooks = if land || shape.as_ball().is_some() {
             ActiveHooks::MODIFY_SOLVER_CONTACTS
         } else {
             ActiveHooks::empty()
@@ -930,8 +934,9 @@ impl Sim {
             .friction_combine_rule(CoefficientCombineRule::GeometricMean)
             .restitution_combine_rule(CoefficientCombineRule::Max)
             .user_data(u128::from(body.0));
-        self.fresh = true;
-        self.world.insert_collider(collider, Some(to))
+        let handle = self.world.insert_collider(collider, Some(to));
+        self.fresh.push(handle);
+        handle
     }
 
     /// All that is solid of a body.
@@ -1067,7 +1072,11 @@ impl Sim {
         let groups = InteractionGroups::new(layer, meets, InteractionTestMode::And);
         let friction = number(tree, id, "body.friction").map(|n| n as f32);
         let bounce = number(tree, id, "body.bounce").map(|n| n as f32);
-        let all = self.world.bodies[handle].colliders().to_vec();
+        let mut all = self.world.bodies[handle].colliders().to_vec();
+        for ground in self.grounds.values().filter(|g| g.body == id) {
+            all.extend(ground.chunks.values().flatten());
+            all.extend(ground.land.values().flatten());
+        }
         for collider in all {
             let collider = &mut self.world.colliders[collider];
             collider.set_collision_groups(groups);
@@ -1107,6 +1116,8 @@ impl Sim {
                 later.extend(holder(&world.tree, id));
             }
             let mut carries = carried;
+            // The ground of a body that is put elsewhere is made there anew.
+            let mut moved = false;
             if let Some(body) = self.bodies.get_mut(&id) {
                 let was = (body.kind == Kind::Fixed).then(|| body_box(&self.world, body.handle));
                 let own = &mut self.world.bodies[body.handle];
@@ -1119,8 +1130,10 @@ impl Sim {
                         let lost = !near_enough(&to);
                         if !lost && *own.position() != to {
                             own.set_position(to, true);
+                            moved = true;
                         }
                         if lost != body.lost {
+                            moved = true;
                             own.set_enabled(!lost);
                             body.lost = lost;
                         }
@@ -1162,10 +1175,12 @@ impl Sim {
                 if let Some(ground) = self.grounds.get_mut(&id) {
                     let all = std::mem::take(&mut ground.chunks).into_values().flatten();
                     let land = std::mem::take(&mut ground.land).into_values().flatten();
-                    for handle in all.chain(land) {
-                        self.world.remove_collider(handle);
-                    }
+                    let all: Vec<_> = all.chain(land).collect();
+                    self.take_ground(all);
                 }
+            }
+            if moved {
+                self.clear_ground(id);
             }
             next.extend(world.tree.down(id).iter().map(|d| (*d, carries)));
         }

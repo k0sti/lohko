@@ -34,6 +34,9 @@ pub enum Param {
     BushSize,
     Grass,
     GrassSize,
+    Pebbles,
+    PebbleSize,
+    Variety,
     ObjectRange,
     ObjectDetail,
 }
@@ -219,6 +222,9 @@ pub const TABLE: [Info; COUNT] = [
     info((BushSize, "bush-size"), OBJECTS, ("Bush and rock size", "Times the usual size."), [0.25, 4.0, 0.05, 1.0]),
     info((Grass, "grass"), OBJECTS, ("Grass density", "Times the usual number, flowers included."), [0.0, 4.0, 0.1, 1.0]),
     info((GrassSize, "grass-size"), OBJECTS, ("Grass size", "Times the usual size."), [0.25, 4.0, 0.05, 1.0]),
+    info((Pebbles, "pebbles"), OBJECTS, ("Pebbles", "Times the usual number of small stones, most on shores and slopes."), [0.0, 4.0, 0.1, 1.0]),
+    info((PebbleSize, "pebble-size"), OBJECTS, ("Pebble size", "Times the usual size."), [0.25, 4.0, 0.05, 1.0]),
+    info((Variety, "variety"), OBJECTS, ("Variety", "How much objects of a kind differ in size, height and colour. At 0 all are alike; most are near the middle."), [0.0, 2.0, 0.05, 1.0]),
     info((ObjectRange, "object-range"), OBJECTS, ("View distance", "Each step doubles or halves how far objects show."), [-3.0, 2.0, 1.0, 0.0]),
     info((ObjectDetail, "object-detail"), OBJECTS, ("Polygons", "Steps to finer or coarser models of grass, flowers, ferns and reeds; there are four."), [-3.0, 3.0, 1.0, 0.0]),
 ];

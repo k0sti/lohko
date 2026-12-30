@@ -309,7 +309,7 @@ impl Column {
         }
         column.ranges = ranges;
         let size = cell_size(square.lod);
-        column.plants = plants::place(nature.params(), origin, size, step, 0..3, |x, z| {
+        column.plants = plants::place(nature.params(), origin, size, step, 0..4, |x, z| {
             column.spot(x, z)
         });
         column

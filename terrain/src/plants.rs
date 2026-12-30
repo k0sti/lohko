@@ -34,12 +34,13 @@ pub enum Species {
     Reed,
     Tuft,
     Flower,
+    Pebble,
 }
 
 use Species::*;
 
 impl Species {
-    pub const ALL: [Species; 16] = [
+    pub const ALL: [Species; 17] = [
         Oak,
         Birch,
         Spruce,
@@ -56,6 +57,7 @@ impl Species {
         Reed,
         Tuft,
         Flower,
+        Pebble,
     ];
 }
 
@@ -94,7 +96,7 @@ struct Layer {
     choose: fn(&Climate, f32, &mut Random) -> Option<Choice>,
 }
 
-const LAYERS: [Layer; 3] = [
+const LAYERS: [Layer; 4] = [
     Layer {
         seed: 400,
         tile: 8 * METRE,
@@ -142,6 +144,21 @@ const LAYERS: [Layer; 3] = [
         size: Param::GrassSize,
         choose: grass,
     },
+    Layer {
+        seed: 460,
+        tile: METRE,
+        side: 16,
+        last: METRE,
+        growth: 1.3,
+        details: |step| match step {
+            0 | 1 => 0,
+            2 => 1,
+            _ => 2,
+        },
+        density: Param::Pebbles,
+        size: Param::PebbleSize,
+        choose: pebble,
+    },
 ];
 
 /// Ground under a point: surface height in metres over the sea, slope, and
@@ -153,8 +170,8 @@ pub struct Spot {
 }
 
 /// Plants of a chunk column with `size` finest cells per side, sampled every
-/// `step`: of trees (0), bushes (1) and grass (2). Heights stay relative to the sea. `spot` takes positions in metres
-/// within the column.
+/// `step`: of trees (0), bushes (1), grass (2) and pebbles (3). Heights stay relative to
+/// the sea. `spot` takes positions in metres within the column.
 pub fn place(
     params: &Params,
     origin: [i32; 2],
@@ -164,12 +181,13 @@ pub fn place(
     spot: impl Fn(f32, f32) -> Spot,
 ) -> Vec<Plant> {
     let mut plants = Vec::new();
+    let variety = params[Param::Variety] as f32;
     let nearer = 2f64.powi(-params.whole(Param::ObjectRange));
     let kinds = [Trait::Trees, Trait::Bushes, Trait::Grass];
     for kind in layers {
         let layer = &LAYERS[kind];
         // As in the biome with the most; fewer in others, below.
-        let most = params.most(kinds[kind]);
+        let most = kinds.get(kind).map_or(1.0, |k| params.most(*k));
         let density = params[layer.density] * most;
         if step as f64 * nearer > layer.last as f64 || density == 0.0 {
             continue;
@@ -217,25 +235,30 @@ pub fn place(
             let spot = spot(x, z);
             let mut climate = spot.climate;
             climate.above = spot.height;
-            let here = climate.plants[kind] as f64 / most;
+            let here = climate.plants.get(kind).map_or(1.0, |p| *p as f64 / most);
             if climate.lava || rank >= here * share * 2f64.powi(32) {
                 continue;
             }
             let Some(choice) = (layer.choose)(&climate, spot.slope, &mut random) else {
                 continue;
             };
-            let size = choice.size * params[layer.size] as f32 * random.within(0.75, 1.3);
-            let light = random.within(0.82, 1.15);
+            // Most are near the middle, and the few far from it differ much.
+            let usual = SIZES * if kind == 3 { 2.0 } else { 1.0 };
+            let size = choice.size * params[layer.size] as f32 * random.about(usual * variety);
+            let light = random.about(LIGHTS * variety);
             let half = random.within(-1.0, 1.0);
             let [cos, sin] = [1.0 - half * half, 2.0 * half].map(|v| v / (1.0 + half * half));
             let sign = if random.chance(0.5) { 1.0 } else { -1.0 };
-            let [r, g, b] = choice.color.map(|c| (c * light).min(255.0) as u8);
+            let color = choice
+                .color
+                .map(|c| c * light * random.about(0.5 * LIGHTS * variety));
+            let [r, g, b] = color.map(|c| c.min(255.0) as u8);
             plants.push(Plant {
                 model: model_index(choice.species, random.below(VARIANTS), detail),
                 instance: Instance {
                     position: [x, spot.height, z],
                     width: size * growth,
-                    height: size * random.within(0.9, 1.15) * (1.0 + 0.3 * (growth - 1.0)),
+                    height: size * random.about(HEIGHTS * variety) * (1.0 + 0.3 * (growth - 1.0)),
                     turn: [cos * sign, sin * sign],
                     color: [r, g, b, 255],
                 },
@@ -410,6 +433,33 @@ fn grass(c: &Climate, slope: f32, random: &mut Random) -> Option<Choice> {
     choice(Tuft, 0.8 + 0.7 * tall, scaled(grass_color(c), 1.05))
 }
 
+/// Small stones that lie loose: on shores, on slopes and where the ground is bare.
+fn pebble(c: &Climate, slope: f32, random: &mut Random) -> Option<Choice> {
+    if c.above < -1.5 || slope > 1.3 || c.swamp > 0.6 {
+        return None;
+    }
+    let shore = 1.0 - ramp32(c.above, 0.5, 3.5);
+    let bare = (1.0 - ramp32(c.warmth(), 0.15, 0.3)).max(1.0 - ramp32(c.moisture, 0.15, 0.35));
+    // They lie together here and there.
+    let heap = ramp32(c.groves, -0.1, 0.4);
+    let share = 0.02
+        + 0.05 * heap
+        + 0.3 * shore * (0.2 + heap)
+        + 0.2 * ramp32(slope, 0.4, 1.0)
+        + 0.08 * bare
+        + 0.2 * c.volcano.max(c.mesa);
+    if !random.chance(share * (1.0 - 0.9 * c.dunes)) {
+        return None;
+    }
+    let color = match () {
+        _ if c.mesa > 0.5 => [178.0, 100.0, 62.0],
+        _ if c.volcano > 0.5 => [70.0, 64.0, 66.0],
+        _ if random.chance(0.3) => [150.0, 142.0, 130.0],
+        _ => [128.0, 128.0, 128.0],
+    };
+    choice(Pebble, 1.0, color)
+}
+
 /// Point on the unit circle, about `t` of the way around, without
 /// trigonometry: runtimes may round that differently.
 pub(crate) fn circle(t: f32) -> Vec2 {
@@ -424,6 +474,27 @@ pub(crate) fn circle(t: f32) -> Vec2 {
     }
 }
 
+/// How far from the usual two of three plants are in their size, light and height.
+const SIZES: f32 = 0.22;
+const LIGHTS: f32 = 0.09;
+const HEIGHTS: f32 = 0.06;
+
+/// Nothing is more deviations from the middle than this.
+const FARTHEST: f32 = 2.5;
+
+/// Times the usual, for one that is so many deviations from it. Squared, so that some are much
+/// larger and none is less than nothing.
+fn times(spread: f32, deviations: f32) -> f32 {
+    let root = (1.0 + 0.5 * spread * deviations).max(0.2);
+    root * root
+}
+
+/// Times the usual height, at the most.
+pub(crate) fn highest(params: &Params) -> f32 {
+    let variety = params[Param::Variety] as f32;
+    times(SIZES * variety, FARTHEST) * times(HEIGHTS * variety, FARTHEST)
+}
+
 struct Random(u32);
 
 impl Random {
@@ -434,6 +505,16 @@ impl Random {
 
     fn within(&mut self, from: f32, to: f32) -> f32 {
         from + (to - from) * (self.next() >> 8) as f32 / (1 << 24) as f32
+    }
+
+    /// About 1, as things in nature are: normally distributed. `spread` is how far from 1 two of
+    /// three stay.
+    fn about(&mut self, spread: f32) -> f32 {
+        // The sum of a few even ones is nearly normal, and the same in every runtime.
+        let sum = (0..4).fold(0.0, |s, _| s + self.within(-1.0, 1.0));
+        // Four have a deviation of 2 / sqrt(3).
+        let deviations = (sum * 0.866_025_4).clamp(-FARTHEST, FARTHEST);
+        times(spread, deviations)
     }
 
     fn chance(&mut self, p: f32) -> bool {

@@ -847,6 +847,95 @@ fn an_air_sky_over_the_sea_brings_water_sounds() {
     assert!(hearing.listen(&mut app, None).voices.is_empty());
 }
 
+/// A street of a town, which is level at 5 m.
+const STREET: (&str, &str, &str) = (
+    "nodes/app.toml",
+    "seed = 6",
+    "seed = 6\ntowns = [[0, 0, 280, 5, 24]]",
+);
+
+#[test]
+fn furniture_stands_on_the_land_and_what_slides_does_not_stumble() {
+    for cells in [0.5, 0.25] {
+        stand_and_slide(cells);
+    }
+}
+
+fn stand_and_slide(cells: f64) {
+    // Four short legs under a tall box, as a dresser has them.
+    let lines = "all = []
+for i in 0..12
+  x = i * 1.37 - 8
+  body = me.make 'thing', {name: 'thing{i}', 'node.place': (x, 5.02, -40.3 + i * 0.21), 'node.turn': (0, i * 17, 0)}
+for name, form, size, at, speed in STARTS
+  me.make 'mover', {name, 'node.place': at, 'shape.form': form, 'shape.size': size, 'body.speed': speed, 'body.turn_drag': if name == 'walker' then 1000 else 0.1}"
+        .replace(
+            "STARTS",
+            "(('ball', 'ball', 0.25, (-20, 5.25, -44), (6, 0, 0)), ('box', 'box', (0.6, 0.6, 0.6), (-20, 5.3, -46), (6, 0, 0)), ('walker', 'capsule', (0.3, 1.2), (-20, 5.25, -48), (6, 0, 0)))",
+        );
+    let mut files = Files::from_folder(&folder("quarry")).unwrap();
+    let text = files.texts.get_mut(STREET.0).unwrap();
+    *text = text.replace(STREET.1, STREET.2);
+    assert!(text.contains("size = 0.5") && text.contains(STREET.2));
+    *text = text.replace("size = 0.5", &format!("size = {cells}"));
+    for (path, text) in [
+        (
+            "nodes/thing.toml",
+            "[body]\nkind = 'moving'\nmass = 40\n[shape]\nform = 'model'\n[model]\nname = 'dresser'\n",
+        ),
+        (
+            "models/dresser.koto",
+            "export make = |m|\n  m.bevel (0, 2, 0), (40, 25, 16), 1, 'wood'\n  for x, z in ((-16, -5), (16, -5), (-16, 5), (16, 5))\n    m.box (x, 0, z), (3, 2, 3), 'wood'\n",
+        ),
+        (
+            "nodes/mover.toml",
+            "[body]\nkind = 'moving'\nmass = 5\nfriction = 0\n",
+        ),
+    ] {
+        files.texts.insert(path.into(), text.replace('\'', "\""));
+    }
+    let script = files.texts.get_mut("scripts/app.koto").unwrap();
+    script.push_str(&format!(
+        "\nexport on_go = |me, msg|\n  {}\n",
+        lines.replace('\n', "\n  ")
+    ));
+    let mut app =
+        App::start(Package::load(files, vec![]).unwrap(), 1).unwrap_or_else(|f| panic!("{f:?}"));
+    app.step();
+    assert_eq!(go(&mut app), "");
+    let three = |app: &App, name: &str, what: &str| {
+        let tree = app.tree();
+        let id = tree.find(root(app), name).unwrap();
+        tree.get(id, what).unwrap().three().unwrap()
+    };
+    let starts = ["ball", "box", "walker"].map(|n| (n, three(&app, n, "node.place")));
+    for step in 1..=160 {
+        app.step();
+        for (name, from) in starts {
+            let now = three(&app, name, "node.place");
+            let gone = [0, 1, 2].map(|a| now[a] - from[a]);
+            let far = f64::from(step) * 0.1;
+            // They come down a little at first.
+            let straight = (gone[0] - far).abs() < 0.02 && gone[2].abs() < 0.02;
+            let level = (-0.32..0.02).contains(&gone[1]);
+            assert!(
+                straight && level,
+                "{name} is at {gone:?} after {step} steps, cells {cells}"
+            );
+        }
+    }
+    for i in 0..12 {
+        let name = format!("thing{i}");
+        let at = three(&app, &name, "node.place");
+        let turn = three(&app, &name, "node.turn");
+        let stands = (at[1] - 5.0).abs() < 0.01 && turn[0].abs() < 0.5 && turn[2].abs() < 0.5;
+        assert!(
+            stands,
+            "{name} is at {at:?}, turned {turn:?}, cells {cells}"
+        );
+    }
+}
+
 #[test]
 fn a_town_tells_where_things_can_stand() {
     let lines = "found = me.spots (300, 3, 0), 60
@@ -938,6 +1027,18 @@ me.set 'far', me.people (-90000, 0, 5000)";
     assert_eq!(go(&mut app), "");
     assert!(number(&app, "middle") > 0.0);
     assert_eq!([number(&app, "sea"), number(&app, "far")], [0.0, 0.0]);
+    // Its middle can be elsewhere.
+    let away = [(
+        "nodes/app.toml",
+        "[terrain]",
+        "[terrain]\nisland = 3000\nisland_x = -9000",
+    )];
+    let lines = "me.set 'middle', me.people (-9000, 0, 0)
+me.set 'sea', me.people (0, 0, 0)";
+    let mut app = with(&away, lines).unwrap();
+    app.step();
+    assert_eq!(go(&mut app), "");
+    assert!(number(&app, "middle") > 0.0 && number(&app, "sea") == 0.0);
     let both = [(
         "nodes/app.toml",
         "[terrain]",
@@ -949,4 +1050,57 @@ me.set 'far', me.people (-90000, 0, 5000)";
 fn done_with_fault(lines: &str) -> String {
     let mut app = doing(lines);
     go(&mut app)
+}
+
+#[test]
+fn settings_of_the_land_can_change() {
+    // The heights of a line of places.
+    let more = "export on_look = |me, msg|
+  heights = []
+  for i in 0..24
+    met = space.ray (i * 1.5, 900, 0), (0, -1, 0), 2000
+    heights.push met.place[1]
+  me.set 'line', heights
+export on_other = |me, msg|
+  me.set 'terrain.settings', msg.value";
+    let mut app = with_script(&[], more, "1");
+    let line = |app: &mut App| -> Vec<f64> {
+        post(app, "look");
+        let Value::List(all) = get(app, "line") else {
+            panic!()
+        };
+        all.iter().map(|v| v.number().unwrap()).collect()
+    };
+    let other = |app: &mut App, name: &str, value: Value| {
+        let value = Value::Map([(name.to_owned(), value)].into());
+        app.post(root(app), "other", [("value".into(), value)]);
+        app.step();
+        app.take_log().join("\n")
+    };
+    let rough = |by: f64| Value::List(vec![Value::Float(by); 5]);
+    // How uneven it is from place to place.
+    let uneven = |line: &[f64]| -> f64 {
+        let bends = line.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs());
+        bends.sum()
+    };
+    let usual = line(&mut app);
+    let [same, high, low] = [1.0, 2.0, 0.0].map(|by| {
+        assert_eq!(other(&mut app, "spectrum", rough(by)), "");
+        line(&mut app)
+    });
+    assert_eq!(same, usual);
+    assert!(
+        uneven(&high) > 1.5 * uneven(&usual) && uneven(&low) < uneven(&usual),
+        "{high:?}\n{usual:?}\n{low:?}"
+    );
+    for (name, value) in [
+        ("spectrum", Value::List(vec![Value::Int(3)])),
+        ("hills", Value::Int(9)),
+        ("seed", Value::Int(3)),
+        ("overhangs", Value::Int(0)),
+        ("cheese", Value::Int(1)),
+    ] {
+        let log = other(&mut app, name, value);
+        assert!(log.contains("a map of settings"), "{name}: {log}");
+    }
 }

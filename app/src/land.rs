@@ -1,7 +1,7 @@
 //! Land under an app, from a seed. The cells of its node say only what was changed about it, so
 //! all of a huge world fits in a save, and guests make the same land for themselves.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use glam::DVec3;
 use lohko_render::stream::lod_size;
@@ -11,7 +11,7 @@ use lohko_terrain::{
     island::island,
     landscape::{Clearing, START},
     materials as natural,
-    params::{Info, Param, Params, TABLE},
+    params::{BANDS, BAR_TOP, Info, Param, Params, TABLE},
     plants::models::Forms,
     spots::Spot,
     terrain::{CHUNK_CELLS, Column, METRE, SEA, SEA_METRES, WORLD_METRES, metres},
@@ -21,6 +21,7 @@ use rapier3d::prelude::{FeatureId, Ray, SharedShape};
 
 use crate::{
     blocks::Blocks,
+    components::{Owner, Property, owner},
     grid::{AIR, Corner, EMPTY, FAR, Grid},
     host::World,
     models::VOXELS,
@@ -134,18 +135,48 @@ pub(crate) fn fits<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Result<(), &'
 }
 
 /// What makes one land another: its seed, which place of it is at the node, its map, and how large
-/// an island it is.
-type Which = [Option<Value>; 4];
+/// an island it is and where, and the settings that can change.
+const WHICH: [&str; 7] = [
+    "terrain.seed",
+    "terrain.at",
+    "terrain.map",
+    "terrain.island",
+    "terrain.island_x",
+    "terrain.island_z",
+    "terrain.settings",
+];
+type Which = [Option<Value>; WHICH.len()];
 
-fn which(tree: &Tree, id: Id) -> Which {
-    let own = |name: &str| tree.get(id, name).cloned();
-    [
-        "terrain.seed",
-        "terrain.at",
-        "terrain.map",
-        "terrain.island",
-    ]
-    .map(own)
+/// Is a node still as it was when its land was made?
+fn is_same(tree: &Tree, id: Id, was: &Which) -> bool {
+    let mut both = WHICH.iter().zip(was);
+    both.all(|(name, was)| tree.get(id, name) == was.as_ref())
+}
+
+/// The property that a setting in `terrain.settings` stands for.
+fn setting(name: &str) -> Option<&'static Property> {
+    // The seed is a property that can change by itself. Overhangs decide what else land can have.
+    if ["seed", "overhangs"].contains(&name) {
+        return None;
+    }
+    let full = format!("terrain.{name}");
+    let known = |info: &Info| property(info).is_some_and(|p| p == full);
+    if name != "spectrum" && !TABLE.iter().any(known) {
+        return None;
+    }
+    match owner(&full) {
+        Ok(Owner::Engine(property)) => Some(property),
+        _ => None,
+    }
+}
+
+/// Settings of the land by their names without `terrain.`, if they are.
+pub(crate) fn settings(value: &Value) -> Option<&BTreeMap<String, Value>> {
+    let Value::Map(all) = value else { return None };
+    let fits = |(name, value): (&String, &Value)| {
+        setting(name).is_some_and(|property| property.check(value).is_ok())
+    };
+    all.iter().all(fits).then_some(all)
 }
 
 /// The land of a node, as far as it was made.
@@ -210,11 +241,21 @@ pub(crate) type Met = (f64, DVec3, bool);
 impl Lay {
     fn new(tree: &Tree, id: Id, maps: Option<&Maps>) -> Self {
         let mut params = Params::default();
-        let number = |name: &str| tree.get(id, name).and_then(Value::number);
+        let settings = tree.get(id, "terrain.settings").and_then(settings);
+        // What the settings say goes before what the files do.
+        let get = |name: &str| {
+            let set = settings.and_then(|s| s.get(name.strip_prefix("terrain.")?));
+            set.or_else(|| tree.get(id, name))
+        };
+        let number = |name: &str| get(name).and_then(Value::number);
         for info in &TABLE {
             if let Some(value) = property(info).and_then(|name| number(&name)) {
                 params.set(info.param, value);
             }
+        }
+        let bars = get("terrain.spectrum").and_then(spectrum);
+        for (band, height) in bars.unwrap_or_default().into_iter().enumerate() {
+            params.set_bar(None, band, height);
         }
         let size = number("cells.size").and_then(halvings).unwrap_or(0);
         params.set(Param::Subdivisions, size.into());
@@ -241,13 +282,15 @@ impl Lay {
         }
         if let Some(radius) = number("terrain.island") {
             let seed = number("terrain.seed").unwrap_or_default() as u32;
-            let middle = at.map(|v| v as i32);
+            let off = ["terrain.island_x", "terrain.island_z"];
+            let off = off.map(|name| number(name).unwrap_or_default());
+            let middle = [0, 1].map(|a| (at[a] + off[a]).round() as i32);
             if let Some(map) = island(seed, middle, radius as i32) {
                 land.terrain.draw(map.into());
             }
         }
         Self {
-            which: which(tree, id),
+            which: WHICH.map(|name| tree.get(id, name).cloned()),
             land: land.cleared(clearings).settled(towns),
             origin: [x, SEA, z],
             shapes: HashMap::new(),
@@ -411,7 +454,7 @@ impl Lay {
             .flatten()
             .map(|p| low + DVec3::from(p.map(f64::from)) * wide)
             .collect();
-        let shape = (!points.is_empty()).then(|| solids::surface(&points));
+        let shape = (!points.is_empty()).then(|| solids::ground(&points));
         self.shapes.insert(chunk, shape.clone());
         shape
     }
@@ -591,6 +634,16 @@ pub const SPOTS: usize = 2000;
 
 /// Cities, in whole metres from the node: `[x, z, radius, height of the streets, seed]`, and if
 /// they are to be built by it, how many people live there, 1 to 100.
+/// How high the waves of the ground are, from the shortest.
+pub(crate) fn spectrum(value: &Value) -> Option<Vec<f64>> {
+    let Value::List(list) = value else {
+        return None;
+    };
+    let height = |v: &Value| v.number().filter(|n| (0.0..=BAR_TOP).contains(n));
+    let heights: Vec<f64> = list.iter().map(height).collect::<Option<_>>()?;
+    (heights.len() <= BANDS).then_some(heights)
+}
+
 pub(crate) fn towns(value: &Value) -> Option<Vec<City>> {
     let Value::List(list) = value else {
         return None;
@@ -653,7 +706,7 @@ impl World {
         let mut lands = self.lands.borrow_mut();
         let new = lands
             .get(&id)
-            .is_none_or(|lay| lay.which != which(&self.tree, id));
+            .is_none_or(|lay| !is_same(&self.tree, id, &lay.which));
         if new {
             lands.retain(|id, _| is_land(&self.tree, *id));
             let maps = self.package.as_ref().map(|p| &p.maps);

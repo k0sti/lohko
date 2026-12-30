@@ -1,7 +1,12 @@
 //! The properties that the engine knows. A component is a group of them: `node.place` is one of
 //! `node`. All other properties belong to the app.
 
-use lohko_terrain::{city, landscape::START, terrain::WORLD_METRES};
+use lohko_terrain::{
+    city,
+    landscape::START,
+    params::{BANDS, BAR_TOP},
+    terrain::WORLD_METRES,
+};
 
 use crate::{land, package::colour_of, paths::points, value::Value};
 
@@ -31,6 +36,10 @@ pub(crate) enum Holds {
     /// Regions of it.
     Clearings,
     Towns,
+    /// How high waves are, from the shortest.
+    Spectrum,
+    /// Settings of a land by name.
+    Settings,
     /// From the first to the second.
     Number(f64, f64),
 }
@@ -180,6 +189,13 @@ static KNOWN: &[Property] = &[
     // The land is one island around the node, made from the seed, with every biome on it. Its coast
     // is about so many metres from the middle.
     land("terrain.island", [2000.0, 12000.0], || None),
+    // Where its middle is, along x and z from the node.
+    land("terrain.island_x", [-20000.0, 20000.0], || {
+        Some(Value::Float(0.0))
+    }),
+    land("terrain.island_z", [-20000.0, 20000.0], || {
+        Some(Value::Float(0.0))
+    }),
     land("terrain.overhangs", [0.0, 4.0], || Some(Value::Float(0.0))),
     land("terrain.size", [0.1, 4.0], || Some(Value::Float(0.25))),
     land("terrain.shift", [-3.0, 3.0], || Some(Value::Float(0.0))),
@@ -222,6 +238,20 @@ static KNOWN: &[Property] = &[
     land("terrain.grass_size", [0.25, 4.0], || {
         Some(Value::Float(1.0))
     }),
+    land("terrain.pebbles", [0.0, 4.0], || Some(Value::Float(1.0))),
+    land("terrain.pebble_size", [0.25, 4.0], || {
+        Some(Value::Float(1.0))
+    }),
+    land("terrain.variety", [0.0, 2.0], || Some(Value::Float(1.0))),
+    // How high the waves of the ground are, from the shortest to the longest, each about twice as
+    // long as the one before. Those that aren't told are as usual, 1.
+    Property {
+        who: Who::Files,
+        ..property("terrain.spectrum", Holds::Spectrum, || None)
+    },
+    // Any of these by their names without `terrain.`, before what they are themselves. It can
+    // change while the app runs: then there is another land.
+    plain("terrain.settings", Holds::Settings),
     plain("body.kind", Holds::One(&["fixed", "moving", "driven"])),
     plain("body.mass", Holds::Number(1e-6, FAR)),
     plain("body.friction", Holds::Number(0.0, 10.0)),
@@ -660,6 +690,14 @@ impl Property {
                     city::LARGEST,
                     city::VILLAGES[0]
                 ),
+            ),
+            Holds::Spectrum => (
+                land::spectrum(value).is_some(),
+                format!("a list of at most {BANDS} numbers, each from 0 to {BAR_TOP}"),
+            ),
+            Holds::Settings => (
+                land::settings(value).is_some(),
+                "a map of settings of the land by their names without `terrain.`, such as `{hills: 1.5}`, each as its property holds it, without `seed` and `overhangs`".into(),
             ),
             Holds::Size => (
                 sizes(value).is_some(),
