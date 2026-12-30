@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
 };
@@ -174,6 +174,8 @@ impl Seen {
         self.stamp = state.stamp;
         let blocks = &world.blocks;
         let (stale, chunks) = (&mut self.stale, &self.chunks);
+        // A new land has a great many small cells in each chunk.
+        let (mut last, mut known) = (None, HashSet::new());
         state.grid.changes(&self.grid, &mut |at, size, number| {
             // Sides of what is beside it may come or go, and the light on smooth ones comes from
             // one block farther.
@@ -181,6 +183,10 @@ impl Seen {
             let end = at.map(|v| v + (1 << size));
             let low = at.map(|v| (v - edge) >> CHUNK);
             let high = end.map(|v| (v + edge - 1) >> CHUNK);
+            let own = (low, high);
+            if size <= CHUNK && (last.replace(own) == Some(own) || !known.insert(own)) {
+                return;
+            }
             // Nothing is seen inside a large one that is full or empty, but something may have been.
             let is_plain = blocks.shown(number).is_none() || blocks.is_dense(number);
             let inside = |chunk: Voxel| {
