@@ -450,6 +450,9 @@ const FRAMES: [Color; 4] = [
     [60, 66, 76],
     [150, 162, 170],
 ];
+// Only these two glass finishes are translucent in the terrain mesh.
+pub(crate) const CLEAR: Color = [164, 206, 226];
+pub(crate) const LIT: Color = [255, 206, 121];
 const PANES: [Color; 4] = [
     [70, 104, 128],
     [92, 132, 148],
@@ -645,7 +648,7 @@ impl Part {
         };
         let inside = (0..bays).contains(&bay);
         // What is not in the wall's face, if cells are small enough to show it.
-        // Doors and windows of houses with rooms are open.
+        // Leave the street entrance open even under a shop sign.
         let set_back = |color: Color, material: u16| {
             (!rooms && (deep > 0 || step > 2)).then_some((material, color))
         };
@@ -657,16 +660,68 @@ impl Part {
         {
             return set_back(color, MASONRY);
         }
-        if let (Some(sign), -1) = (wall.shop, storey) {
-            return match over {
-                25..=29 if inside => Some((MASONRY, sign)),
-                4..=23 if inside && (2..22).contains(&across) => set_back(wall.pane, GLASS),
-                _ => solid,
-            };
-        }
-        // A floor that has no room for a window has none.
-        if !inside || up - over + FLOOR > high {
+        let shop = storey == -1;
+        if !inside || (!shop && up - over + FLOOR > high) {
             return solid;
+        }
+        if let Some(sign) = wall.shop
+            && shop
+            && (25..30).contains(&over)
+        {
+            return Some((MASONRY, sign));
+        }
+        if wall.rooms {
+            // The joinery repeats across the house. Curtains and light vary by room.
+            let six = wall.pane[0] < 90;
+            let (edge, sill, head) = if shop {
+                (2, 4, 24)
+            } else if wall.style == Style::Piers {
+                (5, 4, 22)
+            } else if six {
+                (5, 6, 21)
+            } else {
+                (6, 7, 19)
+            };
+            let jamb = across.min(BAY - 1 - across) - edge;
+            if jamb < 0 || !(sill..head).contains(&over) {
+                return solid;
+            }
+            if rooms {
+                if over == sill {
+                    return Some((MASONRY, STONES[2]));
+                }
+                // At a quarter metre retain one full sample on either face orientation.
+                if deep >= step.max(2) || (step == 1 && deep == 0) {
+                    return None;
+                }
+                let bar = !shop && six && (over - sill) % 5 == 0;
+                if jamb == 0 || across == BAY / 2 || over == head - 1 || bar {
+                    return Some((MASONRY, if wall.color[0] > 210 { DARK } else { WHITE }));
+                }
+            }
+            let room = hash(
+                bay + 64 * side as i32,
+                storey,
+                self.low[0] as u32 ^ self.low[2] as u32,
+            ) >> 29;
+            if rooms && !shop && room == 1 && jamb <= 2 {
+                return Some((MASONRY, [196, 148, 122]));
+            }
+            let glass = if room == 0 && step <= 4 {
+                LIT
+            } else if rooms {
+                CLEAR
+            } else {
+                wall.pane
+            };
+            return Some((GLASS, glass));
+        }
+        if shop {
+            return if (4..24).contains(&over) && (2..22).contains(&across) {
+                set_back(wall.pane, GLASS)
+            } else {
+                solid
+            };
         }
         // Behind some of them are curtains.
         let pane = match hash(bay + 64 * side as i32, storey, self.low[0] as u32) >> 29 {
@@ -1398,6 +1453,11 @@ impl Part {
     /// Which eighths of a cell are full, and of what. `at` is where it is from `low`.
     fn cell(&self, at: [i32; 3], low: [i32; 3], step: i32) -> Option<(u8, Seen)> {
         let from = [0, 1, 2].map(|a| low[a] + at[a]);
+        // All eight samples fall in the same finest cell. Roof slopes alone
+        // use the half-cell coordinates themselves.
+        if step == 1 && !matches!(self.look, Look::Gable(..) | Look::Hip(..)) {
+            return self.at(from.map(|v| 2 * v), step).map(|seen| (255, seen));
+        }
         // Deep inside, all is alike, and nobody sees it.
         let buried =
             (0..3).all(|a| from[a] - self.low[a] >= 8 && self.high[a] - from[a] - step >= 8);
@@ -1523,6 +1583,48 @@ mod tests {
         people: 0,
         drawn: None,
     };
+
+    #[test]
+    fn one_recessed_pane_and_an_open_door_on_every_front() {
+        for side in 0..4 {
+            for shop in [None, Some(DARK)] {
+                let wall = Wall {
+                    style: Style::Holes,
+                    color: WHITE,
+                    pane: PANES[0],
+                    shop,
+                    door: Some((side, DARK)),
+                    flat: false,
+                    rooms: true,
+                };
+                let part = Part {
+                    low: [0; 3],
+                    high: [72, 72, 72],
+                    look: Look::Wall(wall),
+                };
+                let sample = |along, y, d| {
+                    let at = if side % 2 == 0 { d } else { 71 - d };
+                    let p = if side < 2 {
+                        [at, y, along]
+                    } else {
+                        [along, y, at]
+                    };
+                    part.wall(&wall, p, 1).map(|s| s.0)
+                };
+                assert_eq!(
+                    [0, 1, 2, 3].map(|d| sample(9, 13, d)),
+                    [None, Some(GLASS), None, None]
+                );
+                for d in 0..THICK {
+                    assert_eq!(sample(36, 12, d), None);
+                    assert_eq!(
+                        sample(9, if shop.is_some() { 4 } else { 6 }, d),
+                        Some(MASONRY)
+                    );
+                }
+            }
+        }
+    }
 
     fn blocks() -> impl Iterator<Item = [i32; 2]> {
         (-14..14).flat_map(|z| (-14..14).map(move |x| [x, z]))

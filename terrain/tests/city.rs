@@ -550,3 +550,32 @@ fn a_village_has_tracks_and_a_town_has_streets() {
         assert!(road > 500 && paving > 500, "{people}: {road} {paving}");
     }
 }
+
+#[test]
+fn the_same_glass_is_clear_to_the_eye_and_solid_to_the_feet() {
+    let (mut land, city) = town();
+    let lod = land.finest();
+    let mut mesher = Mesher::default();
+    for x in -120..-55 {
+        let at = cells([
+            f64::from(city.middle[0] + x),
+            SEA_METRES + f64::from(city.level) + 1.5,
+            f64::from(city.middle[1] - 24),
+        ]);
+        let key = (lod, at.map(|v| (v / cell_size(lod)) as u32));
+        if let Some(mesh) = land.load(key, &mut mesher).mesh
+            && mesh.clear > 0
+        {
+            let solid = land.near(key, false, None).unwrap();
+            assert_eq!(solid.clear, 0);
+            assert!(
+                solid
+                    .surface()
+                    .iter()
+                    .any(|p| matches!(p.color(), [164, 206, 226] | [255, 206, 121]))
+            );
+            return;
+        }
+    }
+    panic!("no clear window in the street");
+}

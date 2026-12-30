@@ -258,7 +258,7 @@ impl Land {
             node,
             (&column, with, changes),
             bottom,
-            (0, 0),
+            (0, 0, false),
         );
         self.ground.sweep(&mut self.root);
         Some(mesh)
@@ -517,7 +517,7 @@ impl Land {
             node,
             (&column, with, changes),
             bottom,
-            (sides, soil),
+            (sides, soil, true),
         );
         mesh.seas += seas.len();
         mesh.patches.extend(seas);
@@ -538,7 +538,7 @@ fn chunk_mesh(
     node: Link,
     (column, with, changes): (&Column, With, Option<&dyn Changes>),
     bottom: i32,
-    (sides, soil): (u8, i32),
+    (sides, soil, drawing): (u8, i32, bool),
 ) -> Mesh {
     mesher.clear();
     mesher.put(&ground.tree, node, [0; 3], CHUNK_CELLS as i32);
@@ -553,6 +553,7 @@ fn chunk_mesh(
         });
     }
     let seams = Seams {
+        drawing,
         soil,
         with,
         ..Seams::new(column, bottom)
@@ -594,6 +595,7 @@ pub struct Seams<'a> {
     top: i32,
     /// Of the layers in a cut through the ground, if there are any.
     soil: i32,
+    drawing: bool,
     with: With<'a>,
 }
 
@@ -604,6 +606,7 @@ impl<'a> Seams<'a> {
             column,
             top,
             soil: 0,
+            drawing: true,
             with: With::default(),
         }
     }
@@ -622,6 +625,19 @@ impl Outside for Seams<'_> {
         }
         let bottom = self.top - CHUNK_CELLS as i32 * self.column.step;
         self.column.color_at(bottom, cell, material, self.soil)
+    }
+
+    fn opacity(&self, material: u16, color: [u8; 3]) -> Option<u8> {
+        use crate::city::{CLEAR, LIT};
+        // Walking uses Mesh::surface, which excludes transparent patches.
+        if !self.drawing {
+            return None;
+        }
+        match (material, color) {
+            (GLASS, CLEAR) => Some(52),
+            (GLASS, LIT) => Some(108),
+            _ => None,
+        }
     }
 
     fn waves(&self, material: u16) -> bool {
