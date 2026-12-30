@@ -14,6 +14,7 @@ use crate::{
     inlay::Inlay,
     params::{BANDS, Biome, Param, Params, TRAITS, Trait, band},
     plan::{self, Drawn, Peopled, Plan, Round},
+    props::{self, Props},
     spots::Spot,
     terrain::SEA_METRES,
 };
@@ -81,6 +82,8 @@ pub struct Terrain {
     pub inlay: Option<Arc<dyn Inlay>>,
     /// Those that were looked for, by their square.
     cities: RwLock<Settled>,
+    /// What holds up rocks that would float.
+    props: Props,
     /// The plans of towns that have their own.
     drawn: Vec<Drawn>,
     pub clearings: Vec<Clearing>,
@@ -253,6 +256,39 @@ impl Profile {
         }
     }
 
+    /// The same with ground wherever it is lower than so many steps.
+    fn or_under(self, high: f64) -> Self {
+        let near = high.floor() as i32;
+        let mut at: Vec<i32> = self.0.iter().map(|p| p.0).collect();
+        at.extend(near - 4..=near + 5);
+        at.sort_unstable_by(|a, b| b.cmp(a));
+        at.dedup();
+        let deep = |k: i32| self.depth(k).max((high - f64::from(k)) as f32);
+        Self(at.into_iter().map(|k| (k, deep(k))).collect())
+    }
+
+    /// The same without ground over air that has fewer steps.
+    fn without_slivers(self, least: f64) -> Self {
+        self.without_runs(|low, high| high - low < least)
+    }
+
+    /// The same without ground over air that is all between two heights.
+    fn without(self, from: f64, to: f64) -> Self {
+        self.without_runs(|low, high| low >= from && high <= to)
+    }
+
+    fn without_runs(mut self, out: impl Fn(f64, f64) -> bool) -> Self {
+        let surfaces: Vec<f64> = self.surfaces().collect();
+        for w in surfaces.chunks_exact(2).filter(|w| out(w[1], w[0])) {
+            for (k, depth) in &mut self.0 {
+                if (w[1]..=w[0]).contains(&f64::from(*k)) {
+                    *depth = depth.min(-0.01);
+                }
+            }
+        }
+        self
+    }
+
     /// Where ground and air meet, in steps from the bottom of the world, from the
     /// top down. The first is a top, the next a ceiling and so on.
     pub fn surfaces(&self) -> impl Iterator<Item = f64> + '_ {
@@ -343,6 +379,8 @@ pub struct Climate {
     /// How much a boulder adds to the ground here, in metres. None where boulders aren't part of the
     /// ground but lie on it, as [`crate::plants`] has them.
     pub boulder: Option<f32>,
+    /// How high dirt is here that holds up a rock, in metres over the sea.
+    pub prop: Option<f32>,
     /// The one with the largest share.
     pub biome: Biome,
     /// Times the usual number of trees, of bushes and of grass.
@@ -514,6 +552,7 @@ impl Terrain {
             differ: params.has_biomes(),
             inlay: None,
             cities: RwLock::default(),
+            props: Props::default(),
             drawn: Vec::new(),
             clearings: Vec::new(),
             towns: Vec::new(),
@@ -591,6 +630,7 @@ impl Terrain {
     pub fn draw(&mut self, map: Arc<Map>) -> Vec<City> {
         self.map = (!self.params.is_deep()).then(|| Arc::clone(&map));
         self.cities = RwLock::default();
+        self.props = Props::default();
         let stand = |t: &Town| self.draw_city(t.middle, t.radius, t.plan.clone());
         map.towns.iter().filter_map(stand).collect()
     }
@@ -983,6 +1023,13 @@ impl Terrain {
     /// The ground on a vertical line with samples `step` metres apart, and the climate
     /// at its top.
     pub fn profile(&self, x: f64, z: f64, step: f64) -> (Profile, Climate) {
+        self.profile_with(x, z, step, self.bulges(step))
+    }
+
+    /// With dirt under rocks that would float, or without it.
+    fn profile_with(&self, x: f64, z: f64, step: f64, props: bool) -> (Profile, Climate) {
+        /// Metres. Thinner ground over air is left out: it would be crumbs, or the edge of a ledge.
+        const SLIVER: f64 = 0.4;
         let site = self.site(x, z, step);
         let vertical = if self.params.is_deep() {
             site.blend.traits[Trait::Vertical as usize]
@@ -1061,10 +1108,31 @@ impl Terrain {
             }
         };
         let points: Vec<_> = (0..=last).filter(|&i| kept(i)).map(|i| points[i]).collect();
-        let profile = Profile(points);
+        let mut profile = Profile(points);
+        if !self.params.is_deep() {
+            profile = profile.without_slivers(SLIVER / step);
+        }
+        let mut prop = None;
+        if props && step <= props::STEP {
+            let column = |[x, z]: [f64; 2]| {
+                let (profile, _) = self.profile_with(x, z, props::STEP, false);
+                profile.surfaces().map(|s| s * props::STEP).collect()
+            };
+            // The lowest surface is the ground that everything stands on.
+            let ground = profile.surfaces().last().unwrap_or(0.0) * step;
+            let mend = self.props.mend([x, z], ground, &column);
+            for [low, high] in mend.without {
+                profile = profile.without(low / step, high / step);
+            }
+            prop = mend.dirt;
+            if let Some(high) = prop {
+                profile = profile.or_under(high / step);
+            }
+        }
         let top = profile.surfaces().next().unwrap_or(0.0) * step - SEA_METRES;
         let (_, mut climate) = self.rise(&site, Level::At(top * up, &memory));
         climate.above = top as f32;
+        climate.prop = prop.map(|h| (h - SEA_METRES) as f32);
         (profile, climate)
     }
 
@@ -1338,6 +1406,7 @@ impl Terrain {
             fresh: None,
             foam: 0.0,
             boulder: None,
+            prop: None,
             biome: largest(&shares),
             plants: [Trait::Trees, Trait::Bushes, Trait::Grass]
                 .map(|t| blend.traits[t as usize] as f32),

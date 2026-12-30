@@ -235,7 +235,7 @@ pub fn alone(nature: &dyn Nature, square: Square) -> Sheet {
 }
 
 /// The results for 0 to `count`, on several threads where there are any.
-fn in_parallel<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
+pub(crate) fn in_parallel<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let threads = if cfg!(target_arch = "wasm32") {
         1
     } else {
