@@ -96,14 +96,12 @@ fn edges(radius: i32, mut occupied: impl FnMut(Corner) -> bool) -> Rc<[Edge]> {
         .collect()
 }
 
-fn nearby(
-    world: &World,
-    id: Id,
-    frame: Frame,
-    size: DVec3,
-    radius: i32,
-) -> Option<(f64, Rc<[Edge]>)> {
-    if radius <= 0 || size.min_element() != size.max_element() {
+/// How large the cells around a cursor are, their edges, and where the middle of its own cell is.
+type Near = (f64, Rc<[Edge]>, DVec3);
+
+/// What is marked may be only a part of a cell: then its longest side is that of the cell.
+fn nearby(world: &World, id: Id, frame: Frame, size: DVec3, radius: i32) -> Option<Near> {
+    if radius <= 0 {
         return None;
     }
     let root = world.tree.root()?;
@@ -119,7 +117,7 @@ fn nearby(
     if frame.turn != ground.turn {
         return None;
     }
-    let side = size.x * frame.scale / ground.scale;
+    let side = size.max_element() * frame.scale / ground.scale;
     let level = (3..=6).find(|l| {
         let extra = side - f64::from(1 << l) / VOXELS;
         extra.abs() < 1e-6 || (extra - 0.01).abs() < 1e-6
@@ -127,7 +125,7 @@ fn nearby(
     let width = 1 << level;
     let low = ground
         .seen(frame.at)
-        .map(|v| (v * VOXELS - f64::from(width) / 2.0).round() as i32);
+        .map(|v| (v * VOXELS / f64::from(width)).floor() as i32 * width);
     if low
         .iter()
         .any(|v| v.unsigned_abs() >= crate::grid::FAR as u32)
@@ -135,12 +133,14 @@ fn nearby(
         return None;
     }
     let side = f64::from(width) / VOXELS * ground.scale / frame.scale;
+    let middle = low.map(|v| (f64::from(v) + f64::from(width) / 2.0) / VOXELS);
+    let middle = DVec3::from(frame.seen(ground.put(middle)));
     let mut grids = world.grids.borrow_mut();
     let old = grids
         .get(&id)
         .filter(|g| g.layer == land && g.level == level && g.finest == finest);
     if let Some(grid) = old.filter(|g| g.low == low && g.radius == radius) {
-        return Some((side, grid.edges.clone()));
+        return Some((side, grid.edges.clone(), middle));
     }
     // Carry only the overlap with the previous neighbourhood across a step.
     let mut samples = BTreeMap::new();
@@ -164,7 +164,7 @@ fn nearby(
             edges: edges.clone(),
         },
     );
-    Some((side, edges))
+    Some((side, edges, middle))
 }
 
 /// How much of a line is left where the world covers it.
@@ -182,7 +182,7 @@ pub(crate) struct Outline {
     round: f64,
     width: f32,
     colour: Color32,
-    grid: Option<(f64, Rc<[Edge]>)>,
+    grid: Option<Near>,
 }
 
 impl App {
@@ -278,11 +278,12 @@ impl Outline {
         };
         let ink = |alpha: f32| [r, g, b, a * alpha];
         let from = DVec3::from(self.frame.seen(eye.to_array()));
-        if let Some((side, edges)) = &self.grid {
+        if let Some((side, edges, middle)) = &self.grid {
             let side = *side;
             for edge in edges.iter() {
-                let ends = [-1.0, 1.0].map(|s| place((edge.middle + edge.half * s) * side));
-                let delta = from - edge.middle * side;
+                let ends =
+                    [-1.0, 1.0].map(|s| place((edge.middle + edge.half * s) * side + *middle));
+                let delta = from - *middle - edge.middle * side;
                 let near = (0..3).any(|axis| {
                     let side = usize::from(delta[axis] > 0.0);
                     edge.normals & (1 << (2 * axis + side)) != 0
@@ -456,7 +457,7 @@ outline.grid = 2
         let mark = *app.tree().with("outline.size").first().unwrap();
         let eye = DVec3::new(1.0, 1003.0, 7.0);
         let mut outline = app.outlines().remove(0);
-        outline.grid = Some((2.0, edges(2, |[_, y, _]| y < 0)));
+        outline.grid = Some((2.0, edges(2, |[_, y, _]| y < 0), DVec3::ZERO));
         let mut out = Vec::new();
         outline.draw(Some(1), eye, 2.0, &mut out);
         assert!(out.len() > 10 && out.iter().all(|w| w.width > outline.width));
