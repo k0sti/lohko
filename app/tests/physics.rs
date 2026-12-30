@@ -1090,6 +1090,37 @@ shape.size = [1, 1, 1]
     assert_eq!(moving, 0);
 }
 
+/// A land that comes is thousands of changes at once. What sleeps far from it costs little then.
+#[test]
+fn many_blocks_that_change_look_at_what_sleeps_once() {
+    let took = |balls: usize| {
+        let mut nodes = format!("limit = 1_000_000\n[cells]\nsize = 0.5\nrules = []\n{FLOOR}");
+        for i in 0..balls {
+            let (x, z) = (i % 10, i / 10);
+            nodes += &format!(
+                "[child.ball{i}]\nnode.place = [{x}, 0.5, {z}]\nbody.kind = 'moving'\n\
+                 model.name = 'ball'\nmodel.material = 'stone'\n"
+            );
+        }
+        let script = "for i in 0..3000\n  \
+                      me.put (100 + i % 50 * 2, (i / 50).floor(), 100.5), 'floor'";
+        let mut app = world(&nodes, script);
+        calm(&mut app);
+        assert_eq!(app.moving(), 0);
+        let start = std::time::Instant::now();
+        go(&mut app);
+        app.step();
+        let took = start.elapsed().as_secs_f64();
+        assert_eq!(app.take_log(), Vec::<String>::new());
+        assert_eq!(app.moving(), 0, "nothing of it is near them");
+        assert_eq!(app.shown()["blocks"]["floor"], 3000);
+        took
+    };
+    let least = |balls| (0..3).map(|_| took(balls)).fold(f64::MAX, f64::min);
+    let (without, with) = (least(0), least(100));
+    assert!(with < without * 4.0, "{with} s, and {without} s without");
+}
+
 #[test]
 fn what_lies_on_a_thing_that_changes_wakes() {
     for script in [

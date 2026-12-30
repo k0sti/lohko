@@ -137,7 +137,7 @@ impl Sim {
             let at = std::array::from_fn(|a| corners[i >> a & 1][a]);
             around.take_point(vector(frame.put(at)));
         }
-        self.wake_near(around);
+        self.wake_near(id, around);
     }
 
     /// Puts bodies on the ground whose middle is in it now, as land has only a surface: they would

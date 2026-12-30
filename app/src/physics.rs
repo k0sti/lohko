@@ -170,6 +170,8 @@ struct Sim {
     shifted: BTreeSet<Id>,
     /// Those that others move, and that stand still. See `Physics::ahead`.
     rests: BTreeSet<Id>,
+    /// Boxes in which something has changed, by its node, with one around them all.
+    stirred: BTreeMap<Id, (Aabb, Vec<Aabb>)>,
     /// Bodies that a guest makes when someone comes near.
     later: BTreeMap<Id, Later>,
     /// Until then none is made before it is needed, in milliseconds.
@@ -445,6 +447,7 @@ impl Sim {
             played: BTreeSet::new(),
             shifted: BTreeSet::new(),
             rests: BTreeSet::new(),
+            stirred: BTreeMap::new(),
             later: BTreeMap::new(),
             pause: 0.0,
             quiet,
@@ -694,6 +697,7 @@ impl Sim {
                 own.set_next_kinematic_position(to);
             }
         }
+        self.wake_stirred();
     }
 
     /// Makes a body anew, or takes it away if there is none any more.
@@ -1092,8 +1096,8 @@ impl Sim {
                 }
                 if let Some(was) = was {
                     let handle = body.handle;
-                    self.wake_near(was);
-                    self.wake_near(body_box(&self.world, handle));
+                    self.wake_near(id, was);
+                    self.wake_near(id, body_box(&self.world, handle));
                 }
             } else if let Some(of) = self.held.get(&id) {
                 let body = self.bodies.get_mut(of).expect("it holds this");
@@ -1120,8 +1124,8 @@ impl Sim {
                         self.shifted.insert(*of);
                     }
                     let around = body_box(&self.world, body.handle);
-                    self.wake_near(was);
-                    self.wake_near(around);
+                    self.wake_near(id, was);
+                    self.wake_near(id, around);
                 }
                 if let Some(ground) = self.grounds.get_mut(&id) {
                     let all = std::mem::take(&mut ground.chunks).into_values().flatten();
@@ -1136,25 +1140,63 @@ impl Sim {
         later.into_iter().for_each(|id| self.moved_later(world, id));
     }
 
-    /// Wakes what touches a body. Before the first step nothing sleeps yet.
+    /// Notes that what touches a body is to be woken. Before the first step nothing sleeps yet.
     fn wake_by(&mut self, id: Id) {
         if self.new {
             return;
         }
         if let Some(body) = self.bodies.get(&id).filter(|b| !b.lost) {
-            self.wake_near(body_box(&self.world, body.handle));
+            self.wake_near(id, body_box(&self.world, body.handle));
         }
     }
 
-    /// Wakes what touches a box, as what it lies on may be gone.
-    fn wake_near(&mut self, around: Aabb) {
+    /// Notes that what touches a box of a node is to be woken, as what it lies on may be gone.
+    fn wake_near(&mut self, id: Id, around: Aabb) {
         let around = around.loosened(0.1);
-        let sleeps =
-            |b: &&Body| b.kind == Kind::Moving && self.world.bodies[b.handle].is_sleeping();
+        let (all, each) = self
+            .stirred
+            .entry(id)
+            .or_insert_with(|| (Aabb::new_invalid(), Vec::new()));
+        all.merge(&around);
+        each.push(around);
+    }
+
+    /// Wakes what touches the boxes that `wake_near` has noted. A new land is thousands of them, so
+    /// each body that sleeps is looked at once.
+    fn wake_stirred(&mut self) {
+        let stirred = std::mem::take(&mut self.stirred);
+        if stirred.is_empty() {
+            return;
+        }
+        let touches = |around: &Aabb| {
+            let near = stirred.values().filter(|(all, _)| all.intersects(around));
+            near.flat_map(|(_, each)| each)
+                .any(|one| one.intersects(around))
+        };
+        // The box of one with many corners takes long, and nearly all are far away.
+        let sleeps = |b: &&Body| {
+            b.kind == Kind::Moving
+                && self.world.bodies[b.handle].is_sleeping()
+                && touches(&self.wide_box(b))
+                && touches(&body_box(&self.world, b.handle))
+        };
         let near = self.bodies.values().filter(sleeps).map(|b| b.handle);
-        let near = near.filter(|h| body_box(&self.world, *h).intersects(&around));
         let near: Vec<_> = near.collect();
         near.into_iter().for_each(|h| self.world.wake_up(h, true));
+    }
+
+    /// A box that `body_box` is in, from the balls around the pieces.
+    fn wide_box(&self, body: &Body) -> Aabb {
+        let place = *self.world.bodies[body.handle].position();
+        let mut all = Aabb::new(place.translation, place.translation);
+        for piece in &body.solids {
+            let (middle, reach) = piece.ball;
+            let on = self.world.colliders[piece.collider].position_wrt_parent();
+            let at = place * on.copied().unwrap_or(Pose::IDENTITY) * middle;
+            let reach = Vector::splat(reach + 0.01 + at.length() * 1e-5);
+            all.merge(&Aabb::new(at - reach, at + reach));
+        }
+        all
     }
 
     /// New colliders of a body get what `tune` has given to the others.
