@@ -11,14 +11,10 @@ together. Lohko means *block* in Finnish.
 
 ## Play
 
-| | |
-|---|---|
-| [![Maailma](web/site/app/screen/apps/maailma.png)](https://maailma.vibery.games/) | [![Palikka](web/site/app/screen/apps/palikka.png)](https://palikka-cvha.vibery.games/) |
-| **[Maailma](https://maailma.vibery.games/)**: one huge land with whole games in it, open to everybody | **[Palikka](https://palikka-cvha.vibery.games/)**: dig, craft and build on an island of blocks |
-| [![Joulumaa](web/site/app/screen/apps/joulumaa.png)](https://joulumaa-together-wfwd.vibery.games/) | [![Porukka](web/site/app/screen/apps/porukka.png)](https://porukka.vibery.games/) |
-| **[Joulumaa](https://joulumaa-together-wfwd.vibery.games/)**: find the lost presents and light the big tree | **[Porukka](https://porukka.vibery.games/)**: a sleepover with friends who go everywhere together |
+[![Maailma](web/site/app/screen/apps/maailma.png)](https://play.atlantislabs.space/maailma/)
 
-They open in the browser. [See all apps](https://lohko.app/apps/).
+**[Maailma](https://play.atlantislabs.space/maailma/)** is one huge land with whole games in it, open to everybody. It opens in
+the browser.
 
 ## Make your own
 

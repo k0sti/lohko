@@ -109,7 +109,7 @@ app_card = |to, app, wide|
   space own, 4
   alone act(own, 'open', app.at, 'Open {app.name}', 'spruce')
 
-# The first large, with its picture beside the words where there is room, and the others in a row below.
+# The first large, with its picture beside the words where there is room, and any others in a row below.
 export best = |to, apps, wide|
   first = apps[0]
   if wide < 700
@@ -123,7 +123,8 @@ export best = |to, apps, wide|
     words own, first.about, {size: 18, colour: 'metal'}
     space own, 4
     alone act(own, 'open', first.at, 'Open {first.name}', 'spruce')
-  grid to, apps[1..], wide, 300, 14, |row, app, each| app_card row, app, each
+  if (size apps) > 1
+    grid to, apps[1..], wide, 300, 14, |row, app, each| app_card row, app, each
 
 export piece = |to, it, wide|
   match it.kind

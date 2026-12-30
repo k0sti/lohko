@@ -142,5 +142,4 @@ deep = 2                                     # cut away, in units of 0.78 cm
 
 Details are only drawn. Bodies and saves don't know of them.
 
-!play masonry | See walls break
 '''

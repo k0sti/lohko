@@ -1,91 +1,16 @@
-title = "Play the examples"
+title = "Play Maailma"
 short = "Play"
-lead = "Small worlds that come with the engine. They run right here. Click a world first, so that it hears your keys."
+lead = "One huge land, open to everybody. It runs in your browser, with nothing to install."
 spirit = "ametisti"
 text = '''
-Drag to look around, and use the wheel to come closer. Each world lists its keys when it opens.
+!apps all
 
-## Garden
-Blocks that change by what is next to them. Grass spreads to bare soil and dies under a stone, sand falls, a wire lights a lamp and a gate opens.
+You can look around and play at once, or play alone. Those who sign in with Kota can also build, write and talk with the others.
 
-| Key | What it does |
-|---|---|
-| `S` | Pour sand |
-| `T` | Put a stone on the grass |
-| `W` | Wire on or off |
-| `G` | Open or close the gate |
+## Yours next
 
-!play garden | Play Garden
+Want to make something with Lohko yourself? The guide begins with a lamp that lights, in six small files.
 
-## Masonry
-Walls are made of bricks, and bricks of smaller pieces. Moss grows on the stones.
-
-| Key | What it does |
-|---|---|
-| `Space` | Break a hole in the wall |
-| `B` | Break the ground below the wall |
-| `P` | Put bricks of all sizes on the ground |
-
-!play masonry | Play Masonry
-
-## Looks
-
-One small place with a hut, drawn in each of the styles that a camera can have. Press 1 for plain, 2 for a cartoon and 3 for a woodcut. 4 turns dark corners on or off, and 5 lets you walk there.
-
-!play looks | Play Looks
-
-## Yard
-Things that fall, swing, float and blow away, with sounds that come from where they are.
-
-| Key | What it does |
-|---|---|
-| `S` | Drop a crate and a ball |
-| `K` | Kick the ball at the door |
-| `L` | Lift up or down |
-| `H` | Take the floor under the crates away |
-| `T` | Turn the turret |
-| `N` | Day or night |
-| `B` | Ring the bell at the door |
-
-!play yard | Play Yard
-
-## Turret
-A model whose parts are nodes. A script turns two of them to a target, and a clip plays the recoil.
-
-| Key | What it does |
-|---|---|
-| `A` | Aim at the battery |
-| `Space` | Fire |
-| `P` | Power on or off |
-
-!play turret | Play Turret
-
-## Road
-A car with an engine, gears, springs and four tyres that slip.
-
-| Key | What it does |
-|---|---|
-| `Space` | A car that starts and turns |
-
-!play road | Play Road
-
-## Plaza
-A world for up to four people. Here you are alone, but the same files let friends in from other machines.
-
-| Key | What it does |
-|---|---|
-| `W A S D` | Walk |
-| `Space` | Put a crate |
-| `B` | Ring the bell |
-| `C` | Show your card to all, or take it back |
-
-!play plaza | Play Plaza
-
-## Larger games
-
-People have made whole games with the engine. Maailma is the largest: one land with several games in it, open to everybody.
-
-!open https://maailma.vibery.games/ | Open Maailma
-
-!go apps | See the apps
+!go first-app | Make your first app
+!go on-a-page | Put an app on a page
 '''
