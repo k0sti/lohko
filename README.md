@@ -584,7 +584,7 @@ put cities at places of its own with `terrain.towns`, with a last number, 1 to 1
 `terrain.island = 6000` makes the land one island around the node, with only sea around it. The seed makes
 it, as everything else: each seed gives another coast, but always every biome, with the cold about in the
 north, a wet and a dry side, mountains, a volcano and rivers. Its coast is about so many metres from the
-middle, 2,000 to 12,000. People settle on it as on other land. See `terrain/src/island.rs`.
+middle, 2,000 to 12,000, and `terrain.island_x` and `island_z` say where the middle is from the node. People settle on it as on other land. See `terrain/src/island.rs`.
 
 What is built on a block, and how high, is asked of a `Plan` (`terrain/src/plan.rs`). Cities of the seed
 are `Peopled`, and towns of an app without a number of people `Round`, with towers in the middle. `Terrain::draw_city` lets one stand at a place by a `Drawn` plan, a map of how much is built

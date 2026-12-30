@@ -906,6 +906,18 @@ me.set 'far', me.people (-90000, 0, 5000)";
     assert_eq!(go(&mut app), "");
     assert!(number(&app, "middle") > 0.0);
     assert_eq!([number(&app, "sea"), number(&app, "far")], [0.0, 0.0]);
+    // Its middle can be elsewhere.
+    let away = [(
+        "nodes/app.toml",
+        "[terrain]",
+        "[terrain]\nisland = 3000\nisland_x = -9000",
+    )];
+    let lines = "me.set 'middle', me.people (-9000, 0, 0)
+me.set 'sea', me.people (0, 0, 0)";
+    let mut app = with(&away, lines).unwrap();
+    app.step();
+    assert_eq!(go(&mut app), "");
+    assert!(number(&app, "middle") > 0.0 && number(&app, "sea") == 0.0);
     let both = [(
         "nodes/app.toml",
         "[terrain]",
