@@ -177,6 +177,9 @@ static KNOWN: &[Property] = &[
     // A file data/NAME.land that says what the land is like where it reaches. It is laid over the
     // land of the seed by its own place, not from the node.
     plain("terrain.map", Holds::Text),
+    // The land is one island around the node, made from the seed, with every biome on it. Its coast
+    // is about so many metres from the middle.
+    land("terrain.island", [2000.0, 12000.0], || None),
     land("terrain.overhangs", [0.0, 4.0], || Some(Value::Float(0.0))),
     land("terrain.size", [0.1, 4.0], || Some(Value::Float(0.25))),
     land("terrain.shift", [-3.0, 3.0], || Some(Value::Float(0.0))),
