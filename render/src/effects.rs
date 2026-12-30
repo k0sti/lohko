@@ -6,6 +6,7 @@ use glam::Vec3;
 pub struct Effects {
     pub wind: bool,
     pub leaves: bool,
+    pub rim: bool,
 }
 
 impl Effects {
@@ -13,6 +14,7 @@ impl Effects {
         Self {
             wind: true,
             leaves: true,
+            rim: true,
         }
     }
 

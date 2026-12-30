@@ -389,6 +389,9 @@ void main() {}
 in vec4 v_color;
 in vec2 v_edge;
 flat in float v_own;
+#if defined(THINGS) || defined(BONES)
+uniform bool rim;
+#endif
 uniform float edges; // 0 hides them
 uniform vec4 cut_from; // the eye, and how high the feet are of whom it sees
 uniform vec4 cut_to; // their middle, and how wide the way to them is open, or 0
@@ -643,7 +646,17 @@ void main() {
     }
     if (lamps > 0) more += near_light();
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(normalize(v_place - viewer)) : fog.rgb;
-    color = mix(color * (v_shine + more), behind, v_haze);
+    color *= v_shine + more;
+#if defined(THINGS) || defined(BONES)
+    if (rim && v_own > 0.5 && airy > 0.5 && dot(v_normal, v_normal) > 0.01) {
+        vec3 way = normalize(v_place - viewer);
+        float edge = 1.0 - clamp(abs(dot(normalize(v_normal), way)), 0.0, 1.0);
+        float strength = mix(0.65, 0.035, smoothstep(0.0, 0.65, sunward.y));
+        vec3 sky = gradient(way);
+        color += strength * edge * edge * edge * edge * sky / max(0.30, max(sky.r, sky.b));
+    }
+#endif
+    color = mix(color, behind, v_haze);
 #else
     if (lamps > 0) more = near_light();
     color += v_base * more;
@@ -701,6 +714,7 @@ pub(crate) struct Program {
     lamps: [Option<glow::UniformLocation>; 4],
     /// Of the clouds before the first light: how it sees them, the picture, and how much they take.
     veil: [Option<glow::UniformLocation>; 3],
+    rim: Option<glow::UniformLocation>,
     through: Option<glow::UniformLocation>,
     wind: Option<glow::UniformLocation>,
     waves: Option<glow::UniformLocation>,
@@ -744,6 +758,7 @@ impl Program {
                 veil: ["veil", "veils", "veiled"].map(uniform),
                 wind: uniform("wind"),
                 through: uniform("through"),
+                rim: uniform("rim"),
                 waves: uniform("waves"),
                 bones: ["bones", "dark"].map(uniform),
                 adds: uniform("adds"),
@@ -809,6 +824,7 @@ impl Program {
                 0
             };
             gl.uniform_1_i32(shaded, shades as i32);
+            gl.uniform_1_i32(self.rim.as_ref(), i32::from(lit.effects.rim));
             // After sunset the first shadow may belong to the moon.
             if let Some(place) = &self.through {
                 let sun = lit
