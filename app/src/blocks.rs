@@ -1,7 +1,11 @@
 //! Kinds of blocks, and the rules by which they change, from the files of an app. Every block has
 //! a number for each of its states, and what a rule asks for is a set of numbers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use lohko_catalogue::{Catalogue, FULL, Kind, Part, SHAPES};
 
@@ -179,7 +183,12 @@ pub(crate) struct Blocks {
     pub breaking: bool,
     /// Up to how many voxels those with `round` come out of their cells.
     pub bulge: i32,
+    /// What saves call them. Made when one is first asked for, as all are there by then.
+    names: OnceCell<Arc<Names>>,
 }
+
+/// By their numbers: size, id and states.
+pub(crate) type Names = BTreeMap<u16, (u8, String, States)>;
 
 /// The parts of a block in one of its states.
 #[derive(Clone, Debug)]
@@ -299,6 +308,18 @@ impl Blocks {
             Some(block) => (&block.id, block.states_of(number)),
             None => ("empty", States::new()),
         }
+    }
+
+    pub fn names(&self) -> Arc<Names> {
+        let all = || {
+            let all = (1..=u16::MAX).map_while(|n| Some((n, self.level(n)?)));
+            let named = all.map(|(n, level)| {
+                let (id, states) = self.written(n);
+                (n, (level, id.to_owned(), states))
+            });
+            Arc::new(named.collect())
+        };
+        self.names.get_or_init(all).clone()
     }
 
     pub fn read(&self, id: &str, level: u8, states: &States) -> Option<u16> {

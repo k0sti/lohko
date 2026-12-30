@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
+    sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
@@ -46,9 +47,9 @@ pub(crate) struct Moving {
 pub(crate) struct State {
     pub grid: Grid,
     #[serde(with = "pairs")]
-    nodes: Rc<BTreeMap<Place, Id>>,
+    nodes: Arc<BTreeMap<Place, Id>>,
     #[serde(with = "pairs")]
-    pub moving: Rc<BTreeMap<Place, Moving>>,
+    pub moving: Arc<BTreeMap<Place, Moving>>,
     /// Another one after each change, for those who keep a picture of it.
     #[serde(skip)]
     pub stamp: u64,
@@ -60,7 +61,7 @@ mod pairs {
     use serde::{Deserializer, Serializer};
 
     pub fn serialize<S: Serializer, T: Serialize>(
-        map: &Rc<BTreeMap<Place, T>>,
+        map: &Arc<BTreeMap<Place, T>>,
         to: S,
     ) -> Result<S::Ok, S::Error> {
         to.collect_seq(map.iter())
@@ -68,9 +69,9 @@ mod pairs {
 
     pub fn deserialize<'a, D: Deserializer<'a>, T: Deserialize<'a>>(
         from: D,
-    ) -> Result<Rc<BTreeMap<Place, T>>, D::Error> {
+    ) -> Result<Arc<BTreeMap<Place, T>>, D::Error> {
         let all = Vec::<(Place, T)>::deserialize(from)?;
-        Ok(Rc::new(all.into_iter().collect()))
+        Ok(Arc::new(all.into_iter().collect()))
     }
 }
 
@@ -92,6 +93,14 @@ pub(crate) struct Field {
 pub(crate) enum Shape {
     Box([f64; 3], [f64; 3]),
     Ball([f64; 3], f64),
+}
+
+impl Field {
+    /// Adds the numbers that it has.
+    pub fn numbers(&self, to: &mut BTreeSet<u16>) {
+        let grid = &self.state.grid;
+        grid.each(grid.bounds(), 0, &mut |_, _, n| _ = to.insert(n));
+    }
 }
 
 impl Shape {
@@ -1081,7 +1090,7 @@ impl World {
         } else if !state.moving.is_empty() {
             let gone = inside(&state.moving, bounds);
             if !gone.is_empty() {
-                let moving = Rc::make_mut(&mut state.moving);
+                let moving = Arc::make_mut(&mut state.moving);
                 gone.iter().for_each(|place| _ = moving.remove(place));
             }
         }
@@ -1100,7 +1109,7 @@ impl World {
             }
         }
         if !gone.is_empty() {
-            let nodes = Rc::make_mut(&mut state.nodes);
+            let nodes = Arc::make_mut(&mut state.nodes);
             for (place, node) in gone {
                 nodes.remove(&place);
                 self.tree.remove(node);
@@ -1119,7 +1128,7 @@ impl World {
             let at = floor(place);
             self.tree.set(node, "node.place", Some(at.into()));
             let state = &mut self.fields.get_mut(&id).expect("it was there").state;
-            Rc::make_mut(&mut state.nodes).insert(place, node);
+            Arc::make_mut(&mut state.nodes).insert(place, node);
         }
         Ok(())
     }
@@ -1177,7 +1186,7 @@ impl World {
         if over.is_empty() {
             return;
         }
-        let moving = Rc::make_mut(&mut state.moving);
+        let moving = Arc::make_mut(&mut state.moving);
         over.iter().for_each(|place| _ = moving.remove(place));
         self.stamp += 1;
         state.stamp = self.stamp;
@@ -1314,18 +1323,6 @@ impl World {
         });
     }
 
-    /// The numbers that a save must name.
-    pub fn numbers(&self) -> BTreeSet<u16> {
-        let mut all = BTreeSet::new();
-        for field in self.fields.values() {
-            let grid = &field.state.grid;
-            grid.each(grid.bounds(), 0, &mut |_, _, n| _ = all.insert(n));
-        }
-        all.remove(&EMPTY);
-        all.remove(&AIR);
-        all
-    }
-
     /// After loading: gives blocks the numbers that they have now. False if the save is broken.
     pub fn renumber(&mut self, to: &BTreeMap<u16, u16>) -> bool {
         let mut fields = self.fields.iter();
@@ -1435,7 +1432,7 @@ fn turn(
     }) else {
         return;
     };
-    let moving = Rc::make_mut(&mut state.moving);
+    let moving = Arc::make_mut(&mut state.moving);
     let steps = (seconds * 60.0) as i64;
     // One that turns around on its way goes on from there.
     let since = match moving.get(&place) {

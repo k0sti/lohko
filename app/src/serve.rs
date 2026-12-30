@@ -4,13 +4,13 @@ use std::{
     io::Read,
     path::Path,
     sync::mpsc::{Receiver, Sender, TryRecvError, channel},
-    thread,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use crate::{
     App, Asked, Asking, Door, Fault, Package, Session, ask_room, open_files, read_link, secret,
-    write_save,
+    write_copied, write_save,
 };
 
 const STEP: Duration = Duration::from_nanos(1_000_000_000 / 60);
@@ -42,6 +42,13 @@ fn until_alone() -> Receiver<()> {
         while std::io::stdin().read(&mut some).is_ok_and(|n| n > 0) {}
     });
     over
+}
+
+/// Waits until a save is written.
+fn finish(writes: &mut Option<JoinHandle<()>>) {
+    if writes.take().is_some_and(|w| w.join().is_err()) {
+        eprintln!("a save was not written");
+    }
 }
 
 fn lines(faults: Vec<Fault>) -> String {
@@ -106,6 +113,9 @@ impl Serve<'_> {
         let mut told = None;
         let mut next = Instant::now();
         let (mut saved, mut changed) = (Instant::now(), false);
+        // To write a large world takes longer than a step, so another thread does it.
+        let mut wanted = false;
+        let mut writes: Option<JoinHandle<()>> = None;
         loop {
             door.tend(&mut session);
             changed |= session.step();
@@ -122,6 +132,7 @@ impl Serve<'_> {
                     Ok(Asked::Invite(link, _)) => println!("The invitation is {link} now"),
                     Ok(Asked::Failed(why)) => {
                         if let Some(file) = self.save {
+                            finish(&mut writes);
                             write_save(file, app)
                                 .map_err(|e| format!("{}: {e}", file.display()))?;
                         }
@@ -138,14 +149,24 @@ impl Serve<'_> {
                 }
             }
             let now = Instant::now();
-            let due = app.wants_save() || (changed && (alone || now - saved > SAVED));
-            if let Some(file) = self.save.filter(|_| due) {
-                if let Err(error) = write_save(file, app) {
-                    eprintln!("{}: {error}", file.display());
-                }
-                (saved, changed) = (now, false);
+            wanted |= app.wants_save();
+            let due = wanted || (changed && (alone || now - saved > SAVED));
+            if alone {
+                finish(&mut writes);
+            }
+            let busy = writes.as_ref().is_some_and(|w| !w.is_finished());
+            if let Some(file) = self.save.filter(|_| due && !busy) {
+                finish(&mut writes);
+                let (file, copied) = (file.to_owned(), app.copied());
+                writes = Some(thread::spawn(move || {
+                    if let Err(error) = write_copied(&file, &copied) {
+                        eprintln!("{}: {error}", file.display());
+                    }
+                }));
+                (saved, changed, wanted) = (now, false, false);
             }
             if alone {
+                finish(&mut writes);
                 return Ok(());
             }
             // One that is late by much doesn't try to catch up with all of it.

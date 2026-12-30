@@ -4,6 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
+    sync::Arc,
 };
 
 use glam::{DMat4, DVec3, Vec3};
@@ -149,7 +150,7 @@ pub(super) struct Seen {
     /// What it was made for. The grid shares with the one that is there now what is the same.
     stamp: u64,
     grid: Grid,
-    moving: Rc<BTreeMap<Place, Moving>>,
+    moving: Arc<BTreeMap<Place, Moving>>,
     /// Those with something to see, by their lowest corner. Sides that look alike are together.
     chunks: BTreeMap<Voxel, Vec<Wall>>,
     count: usize,
@@ -207,7 +208,7 @@ impl Seen {
                 }
             }
         });
-        if !Rc::ptr_eq(&self.moving, &state.moving) {
+        if !Arc::ptr_eq(&self.moving, &state.moving) {
             let one = |a: &BTreeMap<Place, Moving>, b: &BTreeMap<Place, Moving>| {
                 let new = a.keys().filter(|k| !b.contains_key(*k));
                 new.map(|(_, at)| grid::corner(*at, CHUNK))

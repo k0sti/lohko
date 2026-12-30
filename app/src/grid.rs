@@ -1,7 +1,7 @@
 //! An octree of numbers, for the blocks of a node. It changes in place, and a copy costs nothing
 //! until one of the two changes.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,7 @@ enum Cell {
     /// The same number everywhere in it.
     One(u16),
     /// In octant order: bits 0, 1 and 2 for high x, y and z. Never eight times the same number.
-    Many(Rc<[Cell; 8]>),
+    Many(Arc<[Cell; 8]>),
 }
 
 /// The lowest corner of the cell of a level that holds a place.
@@ -99,7 +99,7 @@ impl TryFrom<Written> for Grid {
 fn joined(cells: [Cell; 8]) -> Cell {
     match &cells[0] {
         Cell::One(n) if cells.iter().all(|c| *c == Cell::One(*n)) => Cell::One(*n),
-        _ => Cell::Many(Rc::new(cells)),
+        _ => Cell::Many(Arc::new(cells)),
     }
 }
 
@@ -144,7 +144,7 @@ impl Grid {
             let old = match old {
                 Cell::One(EMPTY) => continue,
                 Cell::One(n) => [const { Cell::One(EMPTY) }; 8].map(|_| Cell::One(n)),
-                Cell::Many(cells) => Rc::unwrap_or_clone(cells),
+                Cell::Many(cells) => Arc::unwrap_or_clone(cells),
             };
             // Each of the eight goes to the corner that touches the middle.
             let mut octant = 0;
@@ -171,7 +171,7 @@ impl Grid {
                 if n == number {
                     return;
                 }
-                *cell = Cell::Many(Rc::new(
+                *cell = Cell::Many(Arc::new(
                     [const { Cell::One(EMPTY) }; 8].map(|_| Cell::One(n)),
                 ));
             }
@@ -180,7 +180,7 @@ impl Grid {
             };
             let below = here - 1;
             let bit = |a: usize| (at[a] >> below & 1) << a;
-            let cells = Rc::make_mut(cells);
+            let cells = Arc::make_mut(cells);
             put(
                 &mut cells[(bit(0) | bit(1) | bit(2)) as usize],
                 at,
@@ -237,8 +237,8 @@ impl Grid {
                     [const { Cell::One(EMPTY) }; 8].map(|_| Cell::One(n))
                 }
                 Cell::Many(cells) => {
-                    let empty = Rc::new([const { Cell::One(EMPTY) }; 8]);
-                    Rc::unwrap_or_clone(std::mem::replace(cells, empty))
+                    let empty = Arc::new([const { Cell::One(EMPTY) }; 8]);
+                    Arc::unwrap_or_clone(std::mem::replace(cells, empty))
                 }
             };
             for (i, cell) in cells.iter_mut().enumerate() {
@@ -316,7 +316,7 @@ impl Grid {
     pub fn changes(&self, old: &Self, f: &mut dyn FnMut(Corner, u8, u16)) {
         fn go(old: &Cell, new: &Cell, at: Corner, here: u8, f: &mut dyn FnMut(Corner, u8, u16)) {
             match (old, new) {
-                (Cell::Many(a), Cell::Many(b)) if Rc::ptr_eq(a, b) => {}
+                (Cell::Many(a), Cell::Many(b)) if Arc::ptr_eq(a, b) => {}
                 (Cell::One(a), Cell::One(b)) if a == b => {}
                 (_, Cell::One(n)) => f(at, here, *n),
                 (_, Cell::Many(cells)) => {
@@ -341,7 +341,7 @@ impl Grid {
     pub fn differs(&self, old: &Self, f: &mut dyn FnMut(Corner, u8, u16)) {
         fn go(old: &Cell, new: &Cell, at: Corner, here: u8, f: &mut dyn FnMut(Corner, u8, u16)) {
             match (old, new) {
-                (Cell::Many(a), Cell::Many(b)) if Rc::ptr_eq(a, b) => {}
+                (Cell::Many(a), Cell::Many(b)) if Arc::ptr_eq(a, b) => {}
                 (Cell::One(a), Cell::One(b)) => {
                     if a != b {
                         f(at, here, *b);
