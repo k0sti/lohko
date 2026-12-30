@@ -299,3 +299,28 @@ test("only the popup may close itself, and each sign-in page allows exactly its 
       (kind === "popup" ? "; script-src " + digest("window.close()") : ""));
   }
 });
+
+test("an immediate Kota approval in a returning browser still goes through the popup", async () => {
+  for (const previous of ["", "__Host-lohko-session=expired; __Host-lohko-back=/plaza/"]) {
+    const {get, post, start, calls} = fixture();
+    const old = await start();
+    const before = previous ? previous + "; " + old.cookie : "";
+    expect((await get("/auth/me", {cookie: before})).status).toBe(401);
+    const begun = await post("start", {}, {origin, cookie: before});
+    const pending = begun.headers.getSetCookie()[0].split(";")[0];
+    const state = new URL((await begun.json()).url).searchParams.get("state")!;
+    const callback = "/auth/callback?" + new URLSearchParams({state, iss:kota, code:"approved"});
+    const cookie = [previous, pending].filter(Boolean).join("; ");
+    if (previous) {
+      // The old attempt is gone. The remembered game is only a way back.
+      for (const answer of [await get(old.callback, {cookie}), await get(callback, {cookie: before})]) {
+        expect([answer.status, answer.headers.get("location")]).toEqual([303, origin + "/plaza/"]);
+        expect(answer.headers.getSetCookie()).toEqual([]);
+      }
+    }
+    const answer = await get(callback, {cookie});
+    expect(answer.status).toBe(200);
+    expect(await answer.text()).toContain("Return to Lohko");
+    expect(calls).toEqual([]);
+  }
+});
