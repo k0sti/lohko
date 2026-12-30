@@ -243,7 +243,8 @@ pub fn place(
                 climate.above -= water;
             }
             let here = climate.plants.get(kind).map_or(1.0, |p| *p as f64 / most);
-            if climate.lava || rank >= here * share * 2f64.powi(32) {
+            let stone = climate.boulder.is_some_and(|b| b > 0.1);
+            if climate.lava || stone || rank >= here * share * 2f64.powi(32) {
                 continue;
             }
             let Some(choice) = (layer.choose)(&climate, spot.slope, &mut random) else {
@@ -378,7 +379,8 @@ fn undergrowth(c: &Climate, slope: f32, random: &mut Random) -> Option<Choice> {
     };
     let stony = 0.015 + 0.12 * c.volcano + 0.05 * c.mesa + 0.08 * ramp32(slope, 0.6, 1.0);
     if roll < stony * (1.0 - 0.9 * c.dunes) {
-        return rock(1.0);
+        // Not where they are part of the ground.
+        return c.boulder.is_none().then(|| rock(1.0)).flatten();
     }
     if slope > 1.2 || warmth < 0.19 || c.volcano > 0.6 {
         return None;

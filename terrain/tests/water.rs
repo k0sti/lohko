@@ -86,25 +86,61 @@ fn a_lake_lies_high_in_the_land() {
     assert_eq!(wet(&land, place(0.2, 0.7), 1.0).1, None);
 }
 
+/// How high the river is that has its line here. It leaves the line by some metres, as no river is straight.
+fn river_near(land: &Terrain, [x, z]: [f64; 2]) -> Option<f64> {
+    let mut near: Vec<[i32; 2]> = (-24..=24)
+        .flat_map(|j| (-24..=24).map(move |i| [i, j]))
+        .collect();
+    near.sort_by_key(|[i, j]| i * i + j * j);
+    near.into_iter().find_map(|[i, j]| {
+        let (ground, water) = wet(land, [x + f64::from(i), z + f64::from(j)], 0.5);
+        water.filter(|w| *w > ground + 0.3)
+    })
+}
+
+/// It goes down in pools and falls: never over its line, and at most a pool lower.
 #[test]
 fn a_river_runs_down_the_slope() {
     let land = land();
-    let (ground, water) = wet(&land, place(0.52, 0.6), 0.5);
-    let water = water.expect("it is in the river");
-    assert!((water - 146.0).abs() < 0.2, "{water}");
-    assert!((144.0..145.5).contains(&ground), "{ground}");
+    let mut pools = 0;
     let mut last = f64::INFINITY;
     for n in 0..100 {
         // Along its last part.
         let t = f64::from(n) / 100.0;
-        let (ground, water) = wet(&land, place(0.45 + 0.05 * t, 0.8 + 0.15 * t), 0.5);
-        let water = water.expect("it is in the river");
+        let water = river_near(&land, place(0.45 + 0.05 * t, 0.8 + 0.15 * t));
+        let water = water.expect("the river is there");
+        let line = 82.0 - 52.0 * t;
+        // The nearest water may be some way up or down the river.
         assert!(
-            ground < water && water <= last,
-            "{n}: {ground} {water} {last}"
+            (line - 6.5..line + 2.5).contains(&water),
+            "{n}: {water} by {line}"
         );
+        assert!(water <= last + 2.5, "{n}: {water} after {last}");
+        pools += i32::from((water - last).abs() < 0.01);
         last = water;
     }
+    assert!(pools > 20, "{pools} places as high as the one before");
+}
+
+/// Between the cells of a map, which are 32 m wide, the ground is not smooth.
+#[test]
+fn the_ground_is_rough_close_up() {
+    let land = land();
+    let bend = |step: f64| {
+        let all = (0..400).map(|n| {
+            let [x, z] = place(
+                0.1 + 0.01 * f64::from(n % 20),
+                0.5 + 0.01 * f64::from(n / 20),
+            );
+            let [a, b, c] = [-step, 0.0, step].map(|d| wet(&land, [x + d, z], 0.25).0);
+            (0.5 * (a + c) - b).abs()
+        });
+        all.sum::<f64>() / 400.0
+    };
+    // Between hardly to be seen and too rough to walk.
+    let [small, large] = [bend(1.0), bend(8.0)];
+    assert!((0.05..0.5).contains(&small), "{small}");
+    assert!((0.3..3.0).contains(&large), "{large}");
 }
 
 /// Beside every place under water the ground is over it, or there is more water. Far away, where samples
@@ -191,12 +227,8 @@ fn a_map_with_water_need_not_be_packed() {
     land.draw(Arc::new(map));
     let at = |v: f64| [0, 1].map(|a| f64::from(CORNER[a]) + v);
     assert_eq!(wet(&land, at(850.0), 1.0).1, Some(55.0));
-    let (ground, river) = wet(&land, [at(500.0)[0], at(300.0)[1]], 1.0);
-    let river = river.expect("it is there");
-    assert!(
-        (river - 50.0).abs() < 0.1 && ground < river,
-        "{ground} {river}"
-    );
+    let river = river_near(&land, [at(500.0)[0], at(300.0)[1]]).expect("it is there");
+    assert!((45.0..51.0).contains(&river), "{river}");
     assert!(Map::read(&bytes[..bytes.len() - 3]).is_none());
 }
 

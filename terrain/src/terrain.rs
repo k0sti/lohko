@@ -20,7 +20,7 @@ use crate::{
     changes::{Change, Changes},
     city::{self, Builder, Cover, Quarter},
     inlay::{self, Inlay},
-    landscape::{Climate, Profile, Terrain, hash, ramp32},
+    landscape::{Climate, Profile, Terrain, hash, noise, ramp32},
     materials::{
         ASPHALT, BASALT, DIRT, GRASS, ICE, LAVA, LEAVES, MARKING, PALETTE, PAVING, REDROCK, SAND,
         SNOW, STONE, WATER,
@@ -30,6 +30,7 @@ use crate::{
         self, Spot,
         cells::{Forest, Tree, Wood},
     },
+    water::bed,
 };
 
 /// LOD of the finest cells possible, three levels below one metre.
@@ -477,13 +478,37 @@ impl Column {
         length.max(1)
     }
 
+    /// What the bed of a lake or river and its shore is made of, and its colour: mud in swamps, stone where it is
+    /// steep, and else gravel and sand in patches.
+    fn shore(&self, i: i32, j: i32) -> (u16, [u8; 3]) {
+        let climate = &self.sheet.climates[sample(i, j)];
+        let slope = self.slope(self.corners(i, j));
+        let at = [(i, 0), (j, 1)]
+            .map(|(c, axis)| f64::from(self.origin[axis] + c * self.step) / f64::from(METRE));
+        let patch = |long: f64, seed| noise(at[0] / long, at[1] / long, seed) as f32;
+        let patches = patch(7.0, 750) + 0.6 * patch(2.1, 751);
+        // Sand comes to rest low down, where it is warm.
+        let sand =
+            0.9 * ramp32(climate.warmth(), 0.3, 0.5) * (1.0 - ramp32(climate.above, 10.0, 160.0));
+        match climate.swamp {
+            s if s > 0.4 => (DIRT, bed::MUD),
+            _ if slope > 1.1 => (STONE, bed::WET_STONE),
+            _ if slope > 0.7 => (STONE, bed::STONE),
+            _ if patches < sand - 0.45 => (SAND, bed::SAND),
+            _ if patches > 0.35 => (STONE, bed::PEBBLES),
+            _ => (STONE, bed::GRAVEL),
+        }
+    }
+
     /// Colour of the surface square at `i`, `j`. A little grain helps to tell
     /// cells apart.
     pub fn color(&self, i: i32, j: i32, material: u16) -> [u8; 3] {
         let at = sample(i, j);
         let climate = &self.sheet.climates[at];
         let color = PALETTE[material as usize].map(f32::from);
+        let wet = climate.fresh.is_some_and(|h| climate.above < h + 0.35) && !climate.lava;
         let color = match material {
+            DIRT | SAND | STONE if wet => self.shore(i, j).1.map(f32::from),
             GRASS => {
                 let slope = self.slope(self.corners(i, j));
                 let bare = ramp32(slope, 0.75, 1.3) * 0.8;
@@ -1115,11 +1140,10 @@ impl Column {
         let slope = self.slope(corners);
         // The bed of a lake or river and its shore.
         if climate.fresh.is_some_and(|h| climate.above < h + 0.35) && !climate.lava {
-            return match climate.swamp {
-                s if s > 0.4 => DIRT,
-                _ if slope > 0.9 || warmth < 0.3 => STONE,
-                _ => SAND,
-            };
+            return self.shore(i, j).0;
+        }
+        if climate.boulder.is_some_and(|b| b > 0.1) {
+            return self.rock(i, j);
         }
         let share = |weight: f32| weight > 0.35 + 0.3 * fray;
         match climate.cover {
