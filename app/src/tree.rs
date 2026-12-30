@@ -54,9 +54,12 @@ pub enum Change {
     },
 }
 
-/// Properties that few nodes have, and that are looked for in each step.
-const LISTED: [&str; 12] = [
+/// Properties (or the whole camera component) that few nodes have, and that are looked for in each step.
+const LISTED: [&str; 15] = [
     "body.kind",
+    "camera",
+    "node.for",
+    "node.near",
     "input.mouse",
     "input.person",
     "input.split",
@@ -75,7 +78,17 @@ const LISTED: [&str; 12] = [
 struct Listed([BTreeSet<Id>; LISTED.len()]);
 
 impl Listed {
-    fn note(&mut self, id: Id, name: &str, there: bool) {
+    fn note(&mut self, id: Id, name: &str, there: bool, node: &Node) {
+        // Any camera property makes a camera. On removal the others still count.
+        let camera = |n: &str| n == "camera" || n.starts_with("camera.");
+        let name = if camera(name) {
+            if !there && node.properties.keys().any(|n| n != name && camera(n)) {
+                return;
+            }
+            "camera"
+        } else {
+            name
+        };
         if let Some(i) = LISTED.iter().position(|n| *n == name) {
             if there {
                 self.0[i].insert(id);
@@ -287,10 +300,13 @@ impl Tree {
         let Some(node) = self.nodes.get_mut(&id) else {
             return;
         };
-        if node.properties.get(name) == new.as_ref() {
+        let old = node.properties.get(name);
+        if old == new.as_ref() {
             return;
         }
-        self.listed.note(id, name, new.is_some());
+        if old.is_some() != new.is_some() {
+            self.listed.note(id, name, new.is_some(), node);
+        }
         self.size += new.as_ref().map_or(0, Value::size);
         let old = match new.clone() {
             Some(value) => node.properties.insert(name.to_owned(), value),
@@ -424,7 +440,9 @@ impl Tree {
                 }
                 Change::Set { id, name, old, new } => {
                     if let Some(node) = self.nodes.get_mut(&id) {
-                        self.listed.note(id, &name, old.is_some());
+                        if old.is_some() != new.is_some() {
+                            self.listed.note(id, &name, old.is_some(), node);
+                        }
                         self.size += old.as_ref().map_or(0, Value::size);
                         self.size -= new.as_ref().map_or(0, Value::size);
                         match old {
@@ -464,7 +482,7 @@ impl Tree {
         self.listed = Listed::default();
         for (id, node) in &self.nodes {
             for name in node.properties.keys() {
-                self.listed.note(*id, name, true);
+                self.listed.note(*id, name, true, node);
             }
         }
 
@@ -497,6 +515,31 @@ mod tests {
         let id = tree.make(Some(up), "thing");
         tree.set(id, "node.name", Some(name.into()));
         id
+    }
+
+    #[test]
+    fn visibility_lists_follow_edits_undo_and_loading() {
+        let mut tree = Tree::default();
+        let root = tree.make(None, "app");
+        let eye = tree.make(Some(root), "eye");
+        tree.set(eye, "camera.far", Some(40.into()));
+        tree.set(eye, "camera.on", Some(false.into()));
+        tree.set(eye, "node.near", Some(10.into()));
+        tree.set(eye, "node.for", Some(1.into()));
+        let lists = ["camera", "node.near", "node.for"];
+        let mark = tree.mark();
+        tree.set(eye, "camera.far", None);
+        assert!(tree.with("camera").contains(&eye));
+        tree.remove(eye);
+        assert!(lists.iter().all(|n| tree.with(n).is_empty()));
+        tree.undo(mark);
+        assert!(lists.iter().all(|n| tree.with(n).contains(&eye)));
+        let mut loaded: Tree =
+            serde_json::from_str(&serde_json::to_string(&tree).unwrap()).unwrap();
+        assert!(loaded.sound());
+        assert!(lists.iter().all(|n| loaded.with(n).contains(&eye)));
+        loaded.cut(eye);
+        assert!(lists.iter().all(|n| loaded.with(n).is_empty()));
     }
 
     #[test]
