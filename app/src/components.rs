@@ -415,6 +415,7 @@ static KNOWN: &[Property] = &[
     property("light.strength", Holds::Number(0.0, 10.0), || {
         Some(1.into())
     }),
+    property("light.night", Holds::Flag, || Some(false.into())),
     property("light.shadows", Holds::Flag, || Some(true.into())),
     // Of lamps and cones: metres after which nothing is left of the light.
     property("light.reach", Holds::Number(0.01, 1000.0), || {

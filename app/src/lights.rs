@@ -147,19 +147,34 @@ impl App {
             let colour = colour(tree, id, "light.colour") * strength;
             (strength > 0.0).then_some((frame, colour))
         };
-        let lamps = lamps.into_iter().filter_map(|id| {
-            let (frame, colour) = shines(id)?;
-            let ahead = || DVec3::from(frame.ahead()).as_vec3();
-            Some(Lamp {
-                at: frame.at.into(),
-                colour,
-                reach: number(tree, id, "light.reach"),
-                cone: (form(id) == Some("cone")).then(|| (ahead(), number(tree, id, "light.cone"))),
-            })
-        });
-        sky.lamps = lamps.collect();
+        let lamps = |night: f32| {
+            lamps
+                .iter()
+                .copied()
+                .filter_map(|id| {
+                    let scale = if tree.get(id, "light.night") == Some(&Value::Flag(true)) {
+                        if night <= 0.0 {
+                            return None;
+                        }
+                        night
+                    } else {
+                        1.0
+                    };
+                    let (frame, colour) = shines(id)?;
+                    let ahead = || DVec3::from(frame.ahead()).as_vec3();
+                    Some(Lamp {
+                        at: frame.at.into(),
+                        colour: colour * scale,
+                        reach: number(tree, id, "light.reach"),
+                        cone: (form(id) == Some("cone"))
+                            .then(|| (ahead(), number(tree, id, "light.cone"))),
+                    })
+                })
+                .collect()
+        };
         let around = self.whose_sky(&world, between);
         if suns.is_empty() && around.is_none() {
+            sky.lamps = lamps(0.0);
             sky.lights.iter_mut().for_each(|l| l.shadows = true);
             return sky;
         }
@@ -187,6 +202,11 @@ impl App {
             sky.colour = air.colours().horizon;
             sky.air = Some(air);
         }
+        let night = sky
+            .air
+            .as_ref()
+            .map_or(0.0, |air| ((0.23 - air.sun.y) / 0.18).clamp(0.0, 1.0));
+        sky.lamps = lamps(night * night * (3.0 - 2.0 * night));
         let shine = suns.into_iter().filter_map(|id| {
             let (frame, colour) = shines(id)?;
             let colour = colour * left[usize::from(form(id) == Some("moon"))];
