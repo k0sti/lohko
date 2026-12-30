@@ -425,6 +425,53 @@ fn it_follows_someone_and_hears_who_comes_and_goes() {
     near(&body, [4.5, -4.0], 4.0);
 }
 
+/// On the stage, behind the wall.
+const FAR_AWAY: [f64; 2] = [-3.0, -7.5];
+
+#[test]
+fn it_leads_someone_and_waits_for_them() {
+    let hall = Hall::open();
+    let mut body = hall.join("Kodama");
+    let link = hall.link.clone();
+    let (tell, told) = std::sync::mpsc::channel::<()>();
+    let other = thread::spawn(move || {
+        let mut aino = Body::join(&Join {
+            link,
+            name: "Aino".into(),
+            card: String::new(),
+            chat: None,
+            key: None,
+            session: None,
+        })
+        .unwrap();
+        aino.ready(Duration::from_secs(20)).unwrap();
+        while told.try_recv().is_err() {
+            aino.pass_for(Duration::from_millis(30));
+        }
+        done(&mut aino, "go", json!({"person": "kodama", "follow": true}));
+        while told.try_recv().is_err() {
+            aino.pass_for(Duration::from_millis(30));
+        }
+        aino.leave();
+    });
+    done(&mut body, "wait", json!({"seconds": 20}));
+    let there = json!({"to": FAR_AWAY, "lead": "aino", "seconds": 6});
+    let text = done(&mut body, "go", there.clone());
+    assert!(text.contains("You wait for Aino (AI), who is"), "{text}");
+    let (text, well) = call(&mut body, "go", json!({"person": "aino", "lead": "aino"}));
+    assert!(!well && text.contains("needs a place"), "{text}");
+    tell.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(40);
+    let mut text = String::new();
+    while !text.contains("You are there") && Instant::now() < end {
+        text = done(&mut body, "go", there.clone());
+    }
+    assert!(text.contains("You are there"), "{text}");
+    near(&body, FAR_AWAY, 1.5);
+    tell.send(()).unwrap();
+    other.join().unwrap();
+}
+
 #[test]
 fn it_says_why_it_is_not_there() {
     let hall = Hall::open();
