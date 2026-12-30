@@ -132,7 +132,7 @@ fn it_walks_through_a_door_around_a_case_and_up_a_stage() {
     // The case is behind the wall, and isn't seen from here.
     assert!(!text.contains("case"), "{text}");
     assert!(
-        text.contains("- jump: Jump") && !text.contains("look-right"),
+        text.contains("- jump (key Space): Jump") && !text.contains("look-right"),
         "{text}"
     );
 
@@ -151,6 +151,13 @@ fn it_walks_through_a_door_around_a_case_and_up_a_stage() {
     let after = body.eyes().unwrap().1;
     let turned = (after[0] - before[0]).abs() + (after[1] - before[1]).abs();
     assert!(turned < 0.01, "it turned by {turned}");
+
+    // Over its head: it stands at the spot, and hears what is wrong.
+    let (text, well) = call(&mut body, "go", json!({"to": [at[0], 5, at[2]]}));
+    assert!(
+        !well && text.contains("4.0 m below the height you asked for"),
+        "{text}"
+    );
 
     // Out of the hall there is nothing to stand on.
     let (text, well) = call(&mut body, "go", json!({"to": [40, 0, 0]}));
@@ -196,6 +203,13 @@ fn it_aims_digs_and_uses_a_menu() {
         Some("blue")
     );
     assert!(body.buttons().is_empty());
+
+    // Screens name keys, as in "M: choose". That is no button, and works too.
+    let text = done(&mut body, "act", json!({"button": "M: choose"}));
+    assert!(text.contains("You pressed the key M: `menu`"), "{text}");
+    wait_for_buttons(&mut body, true);
+    done(&mut body, "act", json!({"button": "blue"}));
+    wait_for_buttons(&mut body, false);
 
     for (with, why) in [
         (json!({"action": "fly"}), "no such action"),

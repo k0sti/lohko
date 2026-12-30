@@ -1,6 +1,9 @@
 //! The tools of a player: what an AI is told of them, and what they do.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use lohko_app::Value;
 use serde_json::{Value as Json, json};
@@ -10,7 +13,7 @@ use crate::{
     path::{Ground, Three},
     player::{Body, Goal, Someone, WORDS, Went, is_for, person_of},
     rpc::Role,
-    sight::{plain, round, way},
+    sight::{plain, round, short, way},
     tools::{Asked, Told, knows, three, tool},
 };
 
@@ -111,7 +114,7 @@ fn list(actions: &str) -> Json {
                 "at": place("Turn to this place first"),
                 "seconds": {"type": "number", "minimum": 0.05, "maximum": 20, "description": "How long to hold it. A short press if not given"},
                 "times": {"type": "integer", "minimum": 1, "maximum": 20, "description": "How often"},
-                "button": {"type": "string", "description": "In place of an action: words of a button on your screen, as `around` lists them"},
+                "button": {"type": "string", "description": "In place of an action: words of a button on your screen, as `around` lists them, or a key that a text on it names, such as K"},
                 "write": {"type": "string", "description": "With `button`: the text to write in that field"},
             }),
             json!([]),
@@ -213,11 +216,35 @@ impl Body {
         let app = self.app()?;
         // To walk and to look has tools of its own.
         let all = app.package().actions.iter().filter(|a| !a.axis);
+        // One land can hold many games, and says of an action when it is of one of them alone.
+        let of_one = |hint: &str| {
+            let (game, _) = hint.strip_prefix("Only in ")?.split_once(": ")?;
+            Some(plain(game))
+        };
+        let mut others: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for action in all.clone() {
+            if let Some(game) = of_one(&action.hint) {
+                others.entry(game).or_default().push(action.name.clone());
+            }
+        }
+        let others = others
+            .into_iter()
+            .map(|(game, names)| format!("- Only in {game}: {}", names.join(", ")));
         let lines: Vec<String> = all
-            .map(|a| match a.hint.is_empty() {
-                true => format!("- {}", a.name),
-                false => format!("- {}: {}", a.name, plain(&a.hint)),
+            .filter(|a| of_one(&a.hint).is_none())
+            .map(|a| {
+                // The screen says "K: take it", and means the key.
+                let keys: Vec<&str> = a.keys.iter().map(|k| key_name(k)).collect();
+                let keys = match keys.is_empty() {
+                    true => String::new(),
+                    false => format!(" (key {})", keys.join(" or ")),
+                };
+                match a.hint.is_empty() {
+                    true => format!("- {}{keys}", a.name),
+                    false => format!("- {}{keys}: {}", a.name, short(&a.hint, 200)),
+                }
             })
+            .chain(others)
             .collect();
         Some(lines.join("\n"))
     }
@@ -564,7 +591,20 @@ impl Body {
             }
             (None, Some(words)) => {
                 let write = asked.text("write")?.map(str::to_owned);
-                self.press_button(words, write.as_deref())?
+                match self.keyed(words).filter(|_| write.is_none()) {
+                    Some((key, names)) => {
+                        self.turn_to(asked)?;
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        self.press_all(
+                            &names,
+                            seconds(asked.within("seconds", [0.05, 0.1, 20.0])?),
+                        );
+                        // The host answers a little later.
+                        self.pass_for(Duration::from_millis(250));
+                        format!("You pressed the key {key}: `{}`.", names.join("`, `"))
+                    }
+                    None => self.press_button(words, write.as_deref())?,
+                }
             }
             _ => return Err("give an `action` or a `button`".into()),
         };
@@ -614,6 +654,22 @@ impl Body {
             String::new()
         };
         Ok(format!("You pressed `{name}`{often}."))
+    }
+
+    /// The key that the screen speaks of, as in "K" or "K: take it", and all that it does. A button with those
+    /// words goes first.
+    fn keyed(&mut self, words: &str) -> Option<(String, Vec<String>)> {
+        let words = words.trim();
+        let low = words.to_lowercase();
+        if self.buttons().iter().any(|(w, _)| w.to_lowercase() == low) {
+            return None;
+        }
+        let key = words.split(':').next()?.trim();
+        let actions = &self.app()?.package().actions;
+        let has = |keys: &[String]| keys.iter().any(|k| key_name(k).eq_ignore_ascii_case(key));
+        let names = actions.iter().filter(|a| !a.axis && has(&a.keys));
+        let names: Vec<String> = names.map(|a| a.name.clone()).collect();
+        (!names.is_empty()).then(|| (key.to_uppercase(), names))
     }
 
     fn press_button(&mut self, words: &str, write: Option<&str>) -> Result<String, String> {
@@ -686,6 +742,12 @@ impl Body {
             false => format!("Nothing happened in {time:.0} seconds. {state}"),
         })
     }
+}
+
+/// A key as screens write it: K for KeyK, and 1 for Digit1.
+fn key_name(key: &str) -> &str {
+    let short = key.strip_prefix("Key").or(key.strip_prefix("Digit"));
+    short.filter(|k| k.len() == 1).unwrap_or(key)
 }
 
 fn along(yaw: f64, up: f64) -> Three {
