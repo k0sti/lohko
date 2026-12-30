@@ -12,6 +12,8 @@ pub struct Effects {
     pub grade: bool,
     pub bloom: bool,
     pub surfaces: bool,
+    pub beams: bool,
+    pub mist: bool,
 }
 
 impl Effects {
@@ -25,11 +27,15 @@ impl Effects {
             grade: true,
             bloom: true,
             surfaces: true,
+            beams: true,
+            mist: true,
         }
     }
 
     /// Leave out small details when the picture takes too long.
     pub fn eased(mut self, ease: f64) -> Self {
+        self.beams &= ease >= 0.7;
+        self.mist &= ease >= 0.5;
         self.surfaces &= ease >= 0.5;
         self.wind &= ease >= 0.5;
         self.rim &= ease >= 0.5;
@@ -59,12 +65,12 @@ mod tests {
     fn small_details() {
         let on = Effects::all();
         assert!(on.eased(0.7).corners && on.eased(0.7).bloom);
-        assert!(!on.eased(0.69).bloom);
+        assert!(!on.eased(0.69).bloom && !on.eased(0.69).beams);
         assert!(!on.eased(0.69).corners);
         assert!(on.eased(0.5).grain);
         let low = on.eased(0.49);
         assert!(!low.grain && !low.leaves && !low.wind && !low.rim);
-        assert!(low.grade);
+        assert!(low.grade && !low.mist && !low.surfaces);
         assert_eq!(Effects::default().eased(1.), Effects::default());
     }
 

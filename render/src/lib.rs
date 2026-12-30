@@ -5,6 +5,7 @@
 //! clock, so it runs in a worker too. The caller gives the GL context.
 
 pub mod air;
+mod beams;
 pub mod camera;
 pub mod chunk;
 pub mod clouds;

@@ -237,6 +237,7 @@ out vec3 v_base; // its own colour, as far as haze doesn't hide it
 #if defined(PATCHES) || defined(THINGS)
 flat out float v_rough;
 #endif
+uniform float mist;
 uniform vec3 surface; // strength, wetness, and whether the ground has a finish
 flat out vec3 v_finish; // roughness, metal and snow
 out float v_emit;
@@ -280,8 +281,9 @@ void main() {
     } else if (surface.z > 0.0) {
         ivec3 rgb = ivec3(color.rgb * 255.0 + 0.5) & 3;
         int code = rgb.r + 4 * rgb.g + 16 * rgb.b;
-        porous = code >= 42 && code < 63;
-        v_finish = code == 63 ? vec3(0.7, 0.0, 1.0)
+        porous = code >= 42 && code < 62;
+        v_finish = code == 62 ? vec3(0.95, 0.0, -1.0)
+            : code == 63 ? vec3(0.7, 0.0, 1.0)
             : vec3(float(code % 21) / 20.0, code / 21 == 1 ? 1.0 : 0.0, 0.0);
     }
 #endif
@@ -394,6 +396,22 @@ void main() {
     v_emit = lit;
     v_light = dot(shine, GREY);
     float haze = 1.0 - exp(-gl_Position.w * fog.w);
+    // Shallow banks of mist. The foot of a blade fades with the ground under it.
+#if defined(SEAS) || defined(PATCHES) || defined(PLANTS)
+#ifdef SEAS
+    float low = 1.0;
+#elif defined(PLANTS)
+    float low = 1.0 - smoothstep(0.2, 1.8, height);
+#else
+    float low = max(-v_finish.z, 0.0);
+#endif
+    if (mist * low > 0.0) {
+        vec2 p = world.xz * (6.2831853 / 1024.0);
+        float bank = 0.38 + 0.11 * sin(dot(p, vec2(23., 14.))) + 0.09 * sin(dot(p, vec2(-11., 31.)));
+        float far = smoothstep(3.0, 32.0, gl_Position.w);
+        haze += (1.0 - haze) * mist * low * bank * far;
+    }
+#endif
     base = mix(base, tint.rgb, tint.w);
     v_place = world;
     v_normal = n;
@@ -582,7 +600,12 @@ vec3 near_light(vec3 bump) {
         float cone = smoothstep(lamp_to[i].w, lamp_colour[i].w, -dot(way, lamp_to[i].xyz));
         vec3 light = lamp_colour[i].rgb * (left * left * cone);
         if (glossy) highlight(way, light);
-        sum += light * max(dot(normal, way), 0.0);
+        float amount = max(dot(normal, way), 0.0);
+#if defined(THINGS) || defined(BONES)
+        // Some of the light under a wide lamp comes back up from the ground.
+        if (lamp_to[i].w < 0.25) amount += 0.22 * v_own * (1.0 - amount);
+#endif
+        sum += light * amount;
     }
     return sum;
 }
@@ -725,7 +748,8 @@ void main() {
         float here = comes(i) * (i == 0 ? open : 1.0);
         light += light_colour[i] * v_sun[i] * here;
         if (glossy) highlight(light_from[i], light_colour[i] * here);
-        else spark += light_colour[i] * here * pow(max(dot(back, light_from[i]), 0.0), water ? 240.0 : 700.0);
+        if (!glossy || surface.x < 1.0)
+            spark += light_colour[i] * here * pow(max(dot(back, light_from[i]), 0.0), water ? 240.0 : 700.0);
     }
     light += near_light(vec3(0.0));
     if (glossy) {
@@ -733,15 +757,17 @@ void main() {
     }
     back.y = abs(back.y);
     vec3 sky = airy > 0.5 ? gradient(back) : fog.rgb;
+    vec3 shine = sky * mirrors + spark * 2.2;
+    if (glossy) shine = mix(shine, reflection(), surface.x);
 #ifdef SEAS
-    vec3 colour = base * light * (1.0 - left) * (1.0 - mirrors) * (1.0 + crest) + (glossy ? reflection() : sky * mirrors + spark * 2.2);
+    vec3 colour = base * light * (1.0 - left) * (1.0 - mirrors) * (1.0 + crest) + shine;
     colour = mix(colour, vec3(0.86, 0.92, 0.95) * light, white);
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(way) : fog.rgb;
     float alpha = mix(1.0, 0.5 * dot(light, vec3(0.299, 0.587, 0.114)), tells);
     if (tells * airy > 0.5) alpha = min(alpha, 0.88);
     fragment = vec4(finish_colour(mix(colour, behind, v_haze)), bloom ? 0.0 : alpha);
 #else
-    vec3 colour = base * light * (1.0 - clear) * (1.0 + crest) + (glossy ? reflection() : sky * mirrors + spark * 2.2);
+    vec3 colour = base * light * (1.0 - clear) * (1.0 + crest) + shine;
     fragment = vec4(colour * (1.0 - v_haze), bloom ? v_emit : 1.0);
 #endif
 }
@@ -880,6 +906,7 @@ pub(crate) struct Program {
     lamps: [Option<glow::UniformLocation>; 4],
     /// Of the clouds before the first light: how it sees them, the picture, and how much they take.
     veil: [Option<glow::UniformLocation>; 3],
+    mist: Option<glow::UniformLocation>,
     surface: Option<glow::UniformLocation>,
     grain: Option<glow::UniformLocation>,
     rim: Option<glow::UniformLocation>,
@@ -928,6 +955,7 @@ impl Program {
                 wind: uniform("wind"),
                 through: uniform("through"),
                 rim: uniform("rim"),
+                mist: uniform("mist"),
                 surface: uniform("surface"),
                 grain: uniform("grain"),
                 waves: uniform("waves"),
@@ -1004,6 +1032,12 @@ impl Program {
                 lit.wet,
                 f32::from(lit.land),
             );
+            if let Some(place) = &self.mist {
+                let dusk = lit.air.as_ref().map_or(0., |air| {
+                    (1.0 - ((air.sun.y - 0.035).abs() * 5.5)).clamp(0., 1.)
+                });
+                gl.uniform_1_f32(Some(place), detail(lit.effects.mist) * dusk);
+            }
             gl.uniform_1_f32(self.grain.as_ref(), detail(lit.effects.grain));
             gl.uniform_1_f32(self.rim.as_ref(), detail(lit.effects.rim));
             // After sunset the first shadow may belong to the moon.
@@ -1045,6 +1079,7 @@ pub struct Renderer {
     /// Ground colours carry the finish of the land.
     pub land: bool,
     wet: f32,
+    beams: crate::beams::Beams,
     pub wind: Option<Vec3>,
     leaf_casts: Program,
     gl: glow::Context,
@@ -1286,6 +1321,7 @@ impl Renderer {
                 ease: 1.0,
                 land: false,
                 wet: 0.0,
+                beams: crate::beams::Beams::new(&gl, header)?,
                 wind: None,
                 leaf_casts: Program::new(&gl, &format!("{header_patches}#define CASTS\n"))?,
                 chunks: HashMap::new(),
@@ -1735,6 +1771,11 @@ impl Renderer {
                 }
             }
             drawn.triangles += behind;
+            if lit.effects.beams && lit.lamps.count > 0 {
+                sight.log_depth = log_depth;
+                self.beams
+                    .draw(gl, &sight, ((self.ease - 0.7) * 8.).clamp(0., 1.));
+            }
             if let Some((air, backdrop)) = air
                 && let Some(rain) = &air.rain
             {
@@ -1776,7 +1817,7 @@ impl Renderer {
         let triangles = (self.loose_count > 0).then_some((at + loose, reach));
         let growing =
             (self.effects.wind || self.effects.leaves) && chunks.plants && !chunks.keys.is_empty();
-        let near = growing.then_some(((chunks.eye - base).as_vec3(), 25.));
+        let near = growing.then_some(((chunks.eye - base).as_vec3(), 16.));
         let depths = light::depths(matrix, balls.chain(triangles).chain(near));
         let mut lit = Lit::new(&self.sky, |to| light::rings(matrix, depths?, to));
         let rain = self.sky.air.as_ref().and_then(|a| a.rain);
@@ -1838,7 +1879,7 @@ impl Renderer {
                     .viewer
                     .clamp(origin, origin + side as f32)
                     .distance_squared(lit.viewer)
-                    > 24. * 24.
+                    > 15. * 15.
                 {
                     continue;
                 }

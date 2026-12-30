@@ -103,7 +103,9 @@ pub(crate) fn paint(color: [u8; 3], material: u16) -> [u8; 3] {
         material,
         STONE | DIRT | REDROCK | BASALT | BOULDER | ASPHALT | PAVING | MARKING | MASONRY | ROOFING
     );
-    let code = if material == SNOW {
+    let code = if material == GRASS {
+        62
+    } else if material == SNOW {
         63
     } else {
         (rough * 20.).round() as u8 + 21 * metal as u8 + 42 * u8::from(wet)
