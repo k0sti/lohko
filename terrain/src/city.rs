@@ -26,12 +26,20 @@ pub const SLOPE: i32 = 220;
 pub const LARGEST: i32 = 950;
 /// A smaller one has no room for blocks around its square.
 pub const SMALLEST: i32 = 200;
+/// Villages, and houses alone, have squares of their own. At most one is in each.
+pub const VILLAGE_SPACING: i32 = 2048;
+/// In metres.
+pub const VILLAGES: [i32; 2] = [75, 300];
+/// With fewer people in the middle there is no square with a tower.
+const SQUARE: u8 = 34;
 /// Metres between the middles of streets, along x and z.
 pub(crate) const PITCH: [i32; 2] = [88, 72];
 /// They are off by at most so much.
 const OFF: i32 = 7;
 /// Every so many streets there is a wide one.
 const WIDE: i32 = 4;
+/// No street is wider, with its pavements, in metres.
+pub(crate) const STREET: i32 = 20;
 /// Pavements and yards are so much higher than the road, in metres.
 pub const KERB: f64 = 0.15;
 /// Nothing in a city is higher, in finest cells.
@@ -71,7 +79,10 @@ pub struct City {
     /// The ground beside it goes over to its level within so many metres.
     pub slope: i32,
     pub seed: u32,
-    /// Which of the terrain's drawn plans it follows, or none if it is round.
+    /// How many people live in its middle, 1 to 100. What is built follows from it: see
+    /// [`crate::plan::Peopled`]. With 0 it is a round city, with towers however small it is.
+    pub people: u8,
+    /// Which of the terrain's drawn plans it follows, if any.
     pub drawn: Option<u16>,
 }
 
@@ -167,22 +178,36 @@ impl City {
         (x * x + z * z).sqrt()
     }
 
-    /// The middle of a block, in metres from the corner of the world.
+    /// The middle of a block, in metres from the middle of the city.
+    pub(crate) fn offset(&self, block: [i32; 2]) -> [i32; 2] {
+        [0, 1].map(|a| block[a] * PITCH[a])
+    }
+
+    /// The same from the corner of the world.
     pub fn place(&self, block: [i32; 2]) -> [i32; 2] {
-        [0, 1].map(|a| self.middle[a] + block[a] * PITCH[a])
+        let off = self.offset(block);
+        [0, 1].map(|a| self.middle[a] + off[a])
     }
 
     /// Is all of a block on the level ground?
     pub(crate) fn reaches(&self, block: [i32; 2]) -> bool {
-        let [x, z] = self.rect(block).map(|[from, to]| from.abs().max(to.abs()));
+        self.has_room(block, 0)
+    }
+
+    /// The same with so many metres around it.
+    pub(crate) fn has_room(&self, block: [i32; 2], around: i32) -> bool {
+        let [x, z] = self
+            .rect(block)
+            .map(|[from, to]| from.abs().max(to.abs()) + around);
         x * x + z * z <= self.radius * self.radius
     }
 
     /// What a block has, if it is one of the city.
     fn on(&self, plan: &dyn Plan, block: [i32; 2]) -> Option<Use> {
         let built = plan.built(self, block)?;
-        // The square is there whatever the plan has in the middle.
-        let kind = if block == [0, 0] {
+        // The square is there whatever the plan has in the middle, but not in a village.
+        let has_square = self.people == 0 || self.people >= SQUARE;
+        let kind = if block == [0, 0] && has_square {
             Kind::Square
         } else {
             built.kind
@@ -192,6 +217,11 @@ impl City {
 
     fn kind(&self, plan: &dyn Plan, block: [i32; 2]) -> Option<Kind> {
         self.on(plan, block).map(|b| b.kind)
+    }
+
+    /// What the block at a place has, in metres from the middle of the city.
+    pub(crate) fn kind_at(&self, plan: &dyn Plan, at: [f64; 2]) -> Option<Kind> {
+        self.kind(plan, [self.block(0, at[0]), self.block(1, at[1])])
     }
 
     /// What covers the ground at a place in metres, seen by samples that are `step` apart.
@@ -305,7 +335,7 @@ impl City {
 
     /// All that stands on a block and the pavements around it.
     fn build(&self, plan: &dyn Plan, at: [i32; 2], clearings: &[Clearing]) -> Vec<Part> {
-        let Some(Use { kind, floors }) = self.on(plan, at) else {
+        let Some(own) = self.on(plan, at) else {
             return Vec::new();
         };
         let mut site = Site {
@@ -315,12 +345,12 @@ impl City {
             clearings,
         };
         let rect = self.rect(at);
-        match kind {
+        match own.kind {
             Kind::Square => site.square(rect),
             Kind::Park => site.park(rect),
-            Kind::Towers => site.towers(rect, floors),
-            Kind::Rows => site.rows(rect),
-            Kind::Houses => site.houses(rect),
+            Kind::Towers => site.towers(rect, own.floors),
+            Kind::Rows => site.rows(rect, own.rows),
+            Kind::Houses => site.houses(rect, own.share),
         }
         site.lamps(rect);
         site.parts
@@ -815,12 +845,12 @@ impl Site<'_> {
     }
 
     /// Houses wall to wall along the streets, around a yard.
-    fn rows(&mut self, rect: Rect) {
+    fn rows(&mut self, rect: Rect, floors: [i32; 2]) {
         let [x, z] = rect;
         // The rows along x have the corners.
         for (side, z) in [(2, [z[0], z[0] + DEEP]), (3, [z[1] - DEEP, z[1]])] {
             for x in self.cut(x, 12, 21) {
-                self.row_house([x, z], side);
+                self.row_house([x, z], side, floors);
             }
         }
         let between = [z[0] + DEEP, z[1] - DEEP];
@@ -831,12 +861,12 @@ impl Site<'_> {
                 lots[0][1] -= 4;
             }
             for z in lots {
-                self.row_house([x, z], side);
+                self.row_house([x, z], side, floors);
             }
         }
     }
 
-    fn row_house(&mut self, rect: Rect, side: usize) {
+    fn row_house(&mut self, rect: Rect, side: usize, [least, most]: [i32; 2]) {
         if !self.is_free(rect) {
             return;
         }
@@ -858,7 +888,7 @@ impl Site<'_> {
             rooms: true,
         };
         let base = if shop.is_some() { SHOP } else { 0 };
-        let top = base + r.within(3, 6) * FLOOR;
+        let top = base + r.within(least, most) * FLOOR;
         let roof = r.one(&ROOFS);
         if flat {
             self.put(rect, [0, top + METRE], Look::Wall(wall));
@@ -893,12 +923,14 @@ impl Site<'_> {
     }
 
     /// Small houses, each in its garden, in two rows back to back.
-    fn houses(&mut self, rect: Rect) {
+    fn houses(&mut self, rect: Rect, share: u32) {
         let [_, [z0, z1]] = rect;
         let middle = (z0 + z1) / 2;
         for x in self.cut(rect[0], 17, 24) {
             for (side, z) in [(2, [z0, middle]), (3, [middle, z1])] {
-                self.house([x, z], side);
+                if share >= 100 || self.random.below(100) < share as usize {
+                    self.house([x, z], side);
+                }
             }
         }
     }
@@ -1276,7 +1308,12 @@ pub fn trees(city: &City, plan: &dyn Plan, low: [f64; 2], high: [f64; 2]) -> Vec
 
 /// The highest that something in a city can be, in finest cells.
 pub fn highest(city: &City) -> i32 {
-    SEA + city.level * METRE + TALLEST
+    let own = match city.people {
+        1..SQUARE => 30 * METRE,
+        SQUARE..58 => 60 * METRE,
+        _ => TALLEST,
+    };
+    SEA + city.level * METRE + own
 }
 
 #[cfg(test)]
@@ -1290,6 +1327,7 @@ mod tests {
         radius: LARGEST,
         slope: SLOPE,
         seed: 7,
+        people: 0,
         drawn: None,
     };
 
@@ -1315,6 +1353,36 @@ mod tests {
                 assert!(x * x + z * z <= CITY.radius * CITY.radius, "{block:?}");
             }
         }
+    }
+
+    #[test]
+    fn more_people_bring_larger_buildings() {
+        let count = |people: u8, radius: i32| {
+            let city = City {
+                people,
+                radius,
+                ..CITY
+            };
+            let kinds: Vec<_> = blocks()
+                .filter_map(|b| city.kind(&crate::plan::Peopled, b))
+                .collect();
+            let of = |kind: Kind| kinds.iter().filter(|k| **k == kind).count();
+            let highest = blocks()
+                .flat_map(|b| city.build(&crate::plan::Peopled, b, &[]))
+                .map(|p| p.high[1])
+                .max();
+            let own = highest.unwrap_or(0) + SEA + city.level * METRE;
+            assert!(own <= super::highest(&city), "{people}: {own}");
+            [Kind::Square, Kind::Houses, Kind::Rows, Kind::Towers].map(of)
+        };
+        // A few houses, a village, a town and a city.
+        assert_eq!(count(4, 75), [0, 1, 0, 0]);
+        let [square, houses, rows, towers] = count(25, 180);
+        assert!(square == 0 && houses > 2 && rows == 0 && towers == 0);
+        let [square, houses, rows, towers] = count(50, 300);
+        assert!(square == 1 && houses > 2 && rows > 2 && towers == 0);
+        let [square, houses, rows, towers] = count(100, LARGEST);
+        assert!(square == 1 && houses > 20 && rows > 20 && towers > 20);
     }
 
     #[test]

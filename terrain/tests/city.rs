@@ -12,9 +12,14 @@ use lohko_terrain::{
     world::Land,
 };
 
+/// A world of many people, and a large city there.
 fn land() -> (Land, City) {
-    let land = Land::new(&Params::default(), None);
-    let city = land.terrain.nearest_city(START).unwrap();
+    let mut params = Params::default();
+    params.set(Param::Cities, 100.0);
+    let land = Land::new(&params, None);
+    let city = land.terrain.nearest_city([2_037_000.0, 2_323_000.0]);
+    let city = city.unwrap();
+    assert!(city.radius > 700 && city.people > 80, "{city:?}");
     (land, city)
 }
 
@@ -132,9 +137,13 @@ fn a_drawn_city_stands_where_it_was_drawn() {
     let draw = |land: &mut Land, middle, radius| {
         land.terrain.draw_city(middle, radius, corner(old.middle))
     };
-    // Over the edge of its square, too large, and too small.
-    let edge = old.middle.map(|v| v.div_euclid(8192) * 8192 + 300);
-    assert_eq!(draw(&mut land, edge, 600), None);
+    // In the sea, too large, and too small.
+    let mut around = (0..900).map(|n| [n % 30, n / 30].map(|v| f64::from(v - 15) * 2048.0));
+    let sea = around
+        .find(|[x, z]| land.terrain.height(START[0] + x, START[1] + z, 32.0) < SEA_METRES - 5.0);
+    let sea = sea.expect("some of it is sea");
+    let sea = [0, 1].map(|a| (START[a] + sea[a]) as i32);
+    assert_eq!(draw(&mut land, sea, 600), None);
     assert_eq!(draw(&mut land, old.middle, 5000), None);
     assert_eq!(draw(&mut land, old.middle, 10), None);
     let city = draw(&mut land, old.middle, old.radius).unwrap();
@@ -229,6 +238,7 @@ fn town() -> (Land, City) {
         radius: 280,
         slope: 90,
         seed: 1,
+        people: 0,
         drawn: None,
     };
     let mut params = Params::default();
@@ -345,4 +355,47 @@ fn one_gets_into_houses_and_up_their_stairs() {
         })
         .collect();
     assert!(floors[1] > 500 && floors[2] > 300, "{floors:?}");
+}
+
+#[test]
+fn people_live_where_the_world_has_them() {
+    let count = |cities: f64| {
+        let mut params = Params::default();
+        params.set(Param::Cities, cities);
+        let land = Land::new(&params, None);
+        // Villages are looked for only in small squares.
+        let mut found = Vec::new();
+        for i in -4..4 {
+            for j in -4..4 {
+                let low = [
+                    START[0] + f64::from(i) * 4096.0,
+                    START[1] + f64::from(j) * 4096.0,
+                ];
+                for city in land.terrain.cities(low, low.map(|v| v + 4096.0)) {
+                    if !found.contains(&city) {
+                        found.push(city);
+                    }
+                }
+            }
+        }
+        for c in &found {
+            let [x, z] = c.middle.map(f64::from);
+            assert_eq!(land.terrain.city(x, z), Some(*c));
+            let own = f64::from(c.people) / 100.0;
+            assert!((land.terrain.people(x, z) - own).abs() < 0.11);
+            // None reaches into another.
+            for other in found.iter().filter(|o| *o != c) {
+                let far = [0, 1].map(|a| f64::from(c.middle[a] - other.middle[a]));
+                let reach = c.radius + c.slope + other.radius + other.slope;
+                assert!(far[0].hypot(far[1]) > f64::from(reach));
+            }
+        }
+        found.iter().map(|c| u32::from(c.people)).sum::<u32>()
+    };
+    let [none, few, usual, many] = [0.0, 20.0, 50.0, 100.0].map(count);
+    assert_eq!(none, 0);
+    assert!(
+        0 < few && few < usual && usual < many,
+        "{few} {usual} {many}"
+    );
 }

@@ -212,7 +212,7 @@ pub const TABLE: [Info; COUNT] = [
     info((RedRockSize, "red-rock-size"), RED_ROCK, ("Area size", "Width of an area of them."), [-2.0, 2.0, 0.5, 0.0]),
     info((Swamps, "swamps"), SWAMP, ("Pools", "How far wet lowland is levelled to pools; 0 is not at all."), [0.0, 1.0, 0.1, 1.0]),
     info((SwampSize, "swamp-size"), SWAMP, ("Pool size", "Width of the largest pools."), [-2.0, 2.0, 0.5, 0.0]),
-    info((Cities, "cities"), CITY, ("Cities, %", "Share of places for a city that have one, if the land allows it. None in a world with overhangs."), [0.0, 100.0, 5.0, 50.0]),
+    info((Cities, "cities"), CITY, ("People", "How many people live in the world: from lone houses and villages to cities with towers. 0 is nobody. None in a world with overhangs."), [0.0, 100.0, 5.0, 50.0]),
     info((Trees, "trees"), OBJECTS, ("Tree density", "Times the usual number."), [0.0, 4.0, 0.1, 1.0]),
     info((TreeSize, "tree-size"), OBJECTS, ("Tree size", "Times the usual size."), [0.25, 4.0, 0.05, 1.0]),
     info((Bushes, "bushes"), OBJECTS, ("Bush and rock density", "Times the usual number."), [0.0, 4.0, 0.1, 1.0]),

@@ -534,7 +534,8 @@ pub(crate) fn clearings(value: &Value) -> Option<Vec<Clearing>> {
     list.iter().map(one).collect()
 }
 
-/// Cities, in whole metres from the node: `[x, z, radius, height of the streets, seed]`.
+/// Cities, in whole metres from the node: `[x, z, radius, height of the streets, seed]`, and if
+/// they are to be built by it, how many people live there, 1 to 100.
 pub(crate) fn towns(value: &Value) -> Option<Vec<City>> {
     let Value::List(list) = value else {
         return None;
@@ -548,11 +549,22 @@ pub(crate) fn towns(value: &Value) -> Option<Vec<City>> {
             _ => None,
         };
         let numbers: Option<Vec<i32>> = numbers.iter().map(whole).collect();
-        let [x, z, radius, level, seed] = numbers?.try_into().ok()?;
-        let fits = (city::SMALLEST..=city::LARGEST).contains(&radius)
+        let mut numbers = numbers?;
+        if numbers.len() == 5 {
+            numbers.push(0);
+        }
+        let [x, z, radius, level, seed, people] = numbers.try_into().ok()?;
+        let least = if people > 0 {
+            city::VILLAGES[0]
+        } else {
+            city::SMALLEST
+        };
+        let fits = (least..=city::LARGEST).contains(&radius)
+            && (0..=100).contains(&people)
             && (1..=2000).contains(&level)
             && seed >= 0;
         fits.then_some(City {
+            people: people as u8,
             drawn: None,
             middle: [x, z],
             level,
