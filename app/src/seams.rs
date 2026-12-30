@@ -14,29 +14,24 @@ use rapier3d::{
     prelude::*,
 };
 
-/// Drops what a ball feels of a side of a block that is inside the floor, and what anything feels
-/// of an edge of land that does not stand out.
+/// Drops what a ball feels of a side of a block that is inside the floor, and turns what anything
+/// feels of an edge of land that does not stand out to the way that the land has there.
 pub(crate) struct Seams;
 
-/// How far the way out of land may be from one that its surface has there, as a cosine.
-const SAME_WAY: f32 = 0.9998;
-
-/// Can `out` be the way out of this triangle, when its neighbours are there too?
-fn is_real(land: &TriMesh, triangle: u32, out: Vector) -> bool {
+/// The way out of this triangle that is nearest to `out`, when its neighbours are there too. None
+/// if that is from below.
+fn way_out(land: &TriMesh, triangle: u32, out: Vector) -> Option<Vector> {
     let known = land.pseudo_normals_if_oriented();
-    let Some(edges) = known.and_then(|k| k.edges_pseudo_normal.get(triangle as usize)) else {
-        return true;
-    };
-    let Some(face) = land.triangle(triangle).normal() else {
-        return true;
+    let edges = known.and_then(|k| k.edges_pseudo_normal.get(triangle as usize));
+    let (Some(edges), Some(face)) = (edges, land.triangle(triangle).normal()) else {
+        return Some(out);
     };
     let ways = TrianglePseudoNormals {
         face,
         edges: edges.map(|e| e.try_normalize().unwrap_or(face)),
         two_sided: false,
     };
-    let way = ways.project_local_normal(out);
-    way.is_some_and(|way| way.dot(out) > SAME_WAY)
+    ways.project_local_normal(out)
 }
 
 impl PhysicsHooks for Seams {
@@ -50,13 +45,41 @@ impl PhysicsHooks for Seams {
             return;
         };
         let land = match (a.as_trimesh(), b.as_trimesh()) {
-            (Some(land), None) => Some((land, manifold.subshape1, manifold.local_n1)),
-            (None, Some(land)) => Some((land, manifold.subshape2, manifold.local_n2)),
+            (Some(land), None) => Some((land, manifold.subshape1, manifold.local_n1, 1.0)),
+            (None, Some(land)) => Some((land, manifold.subshape2, manifold.local_n2, -1.0)),
             _ => None,
         };
-        if let Some((land, triangle, out)) = land {
-            if !is_real(land, triangle, out) {
+        if let Some((land, triangle, out, side)) = land {
+            let Some(way) = way_out(land, triangle, out) else {
                 contacts.solver_contacts.clear();
+                return;
+            };
+            if way == out {
+                return;
+            }
+            let (own, other) = if side > 0.0 {
+                (context.collider1, context.collider2)
+            } else {
+                (context.collider2, context.collider1)
+            };
+            let [own, other] = [own, other].map(|c| &context.colliders[c]);
+            // A ball is felt only where it is over the triangle. Its neighbour feels it elsewhere.
+            if other.shape().as_ball().is_some() {
+                let middle = own.position().inverse_transform_point(other.translation());
+                let down = Ray::new(middle, -way);
+                if land
+                    .triangle(triangle)
+                    .cast_local_ray(&down, Real::MAX, false)
+                    .is_none()
+                {
+                    contacts.solver_contacts.clear();
+                    return;
+                }
+            }
+            let way = own.rotation() * way * side;
+            *contacts.normal = way;
+            for contact in contacts.solver_contacts.iter_mut() {
+                contact.dist = (contact.anchor2 - contact.anchor1).dot(way);
             }
             return;
         }

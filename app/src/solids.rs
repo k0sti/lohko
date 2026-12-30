@@ -400,7 +400,7 @@ fn surface(points: &[DVec3]) -> SharedShape {
     triangles(points, TriMeshFlags::FIX_INTERNAL_EDGES)
 }
 
-/// The surface of land. `Seams` leaves out the edges between its triangles, as with the flag of
+/// The surface of land. `Seams` takes care of the edges between its triangles, as with the flag of
 /// `surface` the small feet of furniture sink into it, and it falls over.
 pub(crate) fn ground(points: &[DVec3]) -> SharedShape {
     triangles(points, TriMeshFlags::ORIENTED)
