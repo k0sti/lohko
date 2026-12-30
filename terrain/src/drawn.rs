@@ -1025,6 +1025,9 @@ impl<const N: usize> Layer<N> {
         }
     }
 
+    /// Browsers have done four at once since 2023, which gives the same bits. Those that don't can't
+    /// open a page with it at all.
+    #[cfg_attr(target_arch = "wasm32", target_feature(enable = "simd128"))]
     fn sum(&self, heard: &[f32]) -> [f32; N] {
         let mut sum = self.more;
         for (v, parts) in heard.iter().zip(&self.parts) {
