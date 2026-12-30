@@ -1,10 +1,11 @@
 //! The edges of boxes in the world, such as the cursor of someone who builds. They are lines of the
-//! same width near and far, over all that is in the world and under the 2D tree.
+//! same width near and far. What covers them lets them through, faintly.
 
 use std::{collections::BTreeMap, rc::Rc};
 
-use epaint::{ClippedShape, Color32, Pos2, Rect, Shape, Stroke};
-use glam::{DVec3, Mat4, Vec3};
+use epaint::Color32;
+use glam::{DVec3, Vec3};
+use lohko_render::wires::Wire;
 
 use crate::{
     app::App, flat::ink, grid::Corner, host::World, models::VOXELS, place::Frame, tree::Id,
@@ -166,6 +167,9 @@ fn nearby(
     Some((side, edges))
 }
 
+/// How much of a line is left where the world covers it.
+const THROUGH: f32 = 0.42;
+
 /// Pieces of a quarter of a circle.
 const PIECES: usize = 6;
 
@@ -179,15 +183,6 @@ pub(crate) struct Outline {
     width: f32,
     colour: Color32,
     grid: Option<(f64, Rc<[Edge]>)>,
-}
-
-/// Someone who sees them: where from, from around there to their part of the screen, and that part
-/// in points.
-pub(crate) struct Sight {
-    pub person: Option<i64>,
-    pub at: DVec3,
-    pub view: Mat4,
-    pub part: Rect,
 }
 
 impl App {
@@ -262,78 +257,57 @@ impl Outline {
         all
     }
 
-    pub fn draw(&self, eye: &Sight, out: &mut Vec<ClippedShape>) {
-        if self
-            .only
-            .is_some_and(|p| eye.person.is_some_and(|e| e != p))
-        {
+    /// What someone at `eye` sees of it, with `sharp` pixels in a point.
+    pub fn draw(&self, person: Option<i64>, eye: DVec3, sharp: f32, out: &mut Vec<Wire>) {
+        if self.only.is_some_and(|p| person.is_some_and(|e| e != p)) {
             return;
         }
-        let on_screen = |at: DVec3| {
-            let at = DVec3::from(self.frame.put(at.to_array())) - eye.at;
-            let at = eye.view * at.as_vec3().extend(1.0);
-            // Not what is behind the eye.
-            (at.w > 0.02).then(|| {
-                let at: Vec3 = at.truncate() / at.w;
-                let part = eye.part;
-                Pos2::new(
-                    part.center().x + at.x * part.width() / 2.0,
-                    part.center().y - at.y * part.height() / 2.0,
-                )
-            })
+        let place = |at: DVec3| (DVec3::from(self.frame.put(at.to_array())) - eye).as_vec3();
+        let [r, g, b, a] = self
+            .colour
+            .to_srgba_unmultiplied()
+            .map(|v| f32::from(v) / 255.0);
+        let mut line = |[from, to]: [Vec3; 2], width: f32, colour: [f32; 4], through: f32| {
+            out.push(Wire {
+                from,
+                to,
+                width: width * sharp,
+                colour,
+                through,
+            });
         };
-        let from = DVec3::from(self.frame.seen(eye.at.to_array()));
+        let ink = |alpha: f32| [r, g, b, a * alpha];
+        let from = DVec3::from(self.frame.seen(eye.to_array()));
         if let Some((side, edges)) = &self.grid {
             let side = *side;
             for edge in edges.iter() {
-                let [Some(a), Some(b)] =
-                    [-1.0, 1.0].map(|s| on_screen((edge.middle + edge.half * s) * side))
-                else {
-                    continue;
-                };
+                let ends = [-1.0, 1.0].map(|s| place((edge.middle + edge.half * s) * side));
                 let delta = from - edge.middle * side;
                 let near = (0..3).any(|axis| {
                     let side = usize::from(delta[axis] > 0.0);
                     edge.normals & (1 << (2 * axis + side)) != 0
                 });
                 let alpha = edge.alpha * if near { 1.0 } else { 0.22 };
-                let pen = Stroke::new(self.width * 0.9, self.colour.gamma_multiply(alpha));
-                out.push(ClippedShape {
-                    clip_rect: eye.part,
-                    shape: Shape::line_segment([a, b], pen),
-                });
+                line(ends, self.width * 0.9, ink(alpha), 0.5);
             }
         }
-        let (mut near, mut far) = (Vec::new(), Vec::new());
-        for axis in 0..3 {
-            for up in [-1.0, 1.0] {
-                let ring: Vec<_> = self.ring(axis, up).into_iter().map(on_screen).collect();
-                let looks = from[axis] * up > self.half[axis];
-                let to = if looks { &mut near } else { &mut far };
-                if ring.iter().all(Option::is_some) {
-                    to.push((ring.into_iter().flatten().collect::<Vec<_>>(), true));
+        // The sides that look away are faint, and a dark edge keeps the others clear on snow.
+        let dark = [0.0, 0.0, 0.0, 0.27];
+        for (looks, wide, colour, through) in [
+            (false, self.width * 0.7, ink(0.22), THROUGH),
+            (true, self.width + 1.6, dark, 0.0),
+            (true, self.width, ink(1.0), THROUGH),
+        ] {
+            for (axis, up) in (0..6).map(|i| (i / 2, [-1.0, 1.0][i % 2])) {
+                if (from[axis] * up > self.half[axis]) != looks {
                     continue;
                 }
-                let ring = [ring.clone(), vec![ring[0]]].concat();
-                let runs = ring.split(Option::is_none).filter(|run| run.len() > 1);
-                to.extend(runs.map(|run| (run.iter().flatten().copied().collect(), false)));
+                let ring: Vec<_> = self.ring(axis, up).into_iter().map(place).collect();
+                for (i, at) in ring.iter().enumerate() {
+                    line([*at, ring[(i + 1) % ring.len()]], wide, colour, through);
+                }
             }
         }
-        let mut draw = |all: &[(Vec<Pos2>, bool)], width: f32, colour: Color32| {
-            for (points, closed) in all {
-                let (points, pen) = (points.clone(), Stroke::new(width, colour));
-                let shape = match closed {
-                    true => Shape::closed_line(points, pen),
-                    false => Shape::line(points, pen),
-                };
-                let clip_rect = eye.part;
-                out.push(ClippedShape { clip_rect, shape });
-            }
-        };
-        // The sides that look away are faint, and a dark edge keeps the others clear on snow.
-        draw(&far, self.width * 0.7, self.colour.gamma_multiply(0.22));
-        draw(&near, self.width + 1.6, Color32::from_black_alpha(70));
-        draw(&near, self.width, self.colour);
     }
 }
 
@@ -480,25 +454,14 @@ outline.grid = 2
     fn a_grid_follows_its_owner_and_size() {
         let app = quarry();
         let mark = *app.tree().with("outline.size").first().unwrap();
-        let eye = Sight {
-            person: Some(1),
-            at: DVec3::new(1.0, 1003.0, 7.0),
-            view: Mat4::perspective_rh(1.0, 2.0, 0.1, 100.0),
-            part: Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 400.0)),
-        };
+        let eye = DVec3::new(1.0, 1003.0, 7.0);
         let mut outline = app.outlines().remove(0);
         outline.grid = Some((2.0, edges(2, |[_, y, _]| y < 0)));
         let mut out = Vec::new();
-        outline.draw(&eye, &mut out);
-        assert!(out.len() > 10 && out.iter().all(|s| s.clip_rect == eye.part));
+        outline.draw(Some(1), eye, 2.0, &mut out);
+        assert!(out.len() > 10 && out.iter().all(|w| w.width > outline.width));
         out.clear();
-        outline.draw(
-            &Sight {
-                person: Some(2),
-                ..eye
-            },
-            &mut out,
-        );
+        outline.draw(Some(2), eye, 2.0, &mut out);
         assert!(out.is_empty());
         app.world_mut()
             .tree
@@ -522,12 +485,7 @@ outline.grid = 2
             app.world_mut()
                 .tree
                 .set(mark, "outline.size", Some([size + 0.01; 3].into()));
-            let eye = Sight {
-                person: Some(1),
-                at: DVec3::new(0.0, y + 3.0, 6.0),
-                view: Mat4::perspective_rh(1.0, 2.0, 0.1, 100.0),
-                part: Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 720.0)),
-            };
+            let eye = DVec3::new(0.0, y + 3.0, 6.0);
             for step in [8, 1, 0] {
                 let mut times = Vec::new();
                 for i in 0..201 {
@@ -543,7 +501,7 @@ outline.grid = 2
                     }
                     let start = std::time::Instant::now();
                     let mut out = Vec::new();
-                    app.outlines()[0].draw(&eye, &mut out);
+                    app.outlines()[0].draw(Some(1), eye, 1.0, &mut out);
                     std::hint::black_box(out);
                     times.push(start.elapsed());
                 }
@@ -579,29 +537,24 @@ outline.size = [1, 1, 1]
         let app = App::start(Package::load(files, Vec::new()).unwrap(), 1).unwrap();
         let all = app.outlines();
         assert_eq!(all.len(), 1);
-        let part = Rect::from_min_max(Pos2::ZERO, Pos2::new(200.0, 100.0));
         let drawn = |person: i64, at: DVec3| {
-            let view = Mat4::perspective_rh(1.0, 2.0, 0.1, 100.0);
             let mut out = Vec::new();
-            let person = Some(person);
-            all[0].draw(
-                &Sight {
-                    person,
-                    at,
-                    view,
-                    part,
-                },
-                &mut out,
-            );
+            all[0].draw(Some(person), at, 1.0, &mut out);
             out
         };
-        // Straight ahead only the front looks here: faint are the other five, and it is drawn twice.
+        // Five sides look away, and one is drawn twice. The strong lines come last, and are of those that look here:
+        // straight ahead one, from above and beside it three.
+        let strong = |all: &[Wire]| all.iter().filter(|w| w.colour[3] > 0.5).count();
         let seen = drawn(1, DVec3::ZERO);
-        assert_eq!(seen.len(), 5 + 2);
-        let middle = seen[6].shape.visual_bounding_rect().center();
-        assert!((middle - part.center()).length() < 0.5, "{middle:?}");
-        // From above and beside it, three do.
-        assert_eq!(drawn(1, DVec3::new(2.0, 2.0, 0.0)).len(), 3 + 3 * 2);
+        let side = 4 * (PIECES + 1);
+        assert_eq!((seen.len(), strong(&seen)), (7 * side, side));
+        assert_eq!(strong(&seen[6 * side..]), side);
+        let middle = seen[6 * side..].iter().map(|w| w.from).sum::<Vec3>() / side as f32;
+        assert!(
+            (middle - Vec3::new(0.0, 0.0, -4.5)).length() < 0.01,
+            "{middle:?}"
+        );
+        assert_eq!(strong(&drawn(1, DVec3::new(2.0, 2.0, 0.0))), 3 * side);
         assert!(drawn(2, DVec3::ZERO).is_empty());
     }
 }

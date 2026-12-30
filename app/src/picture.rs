@@ -35,7 +35,6 @@ use crate::{
     editing::Gaze,
     host::World,
     models::{self, Detail, Made, VOXELS},
-    outlines,
     place::Frame,
     screen::Screen,
     tree::Id,
@@ -380,6 +379,8 @@ pub struct Picture {
     pub making: Option<f64>,
     /// Looks from here, and not through the cameras of the app. Its 2D tree is not drawn then.
     pub gaze: Option<Gaze>,
+    /// Pixels in a point, for lines in the world.
+    pub sharp: f32,
     /// Another one when `places` begins anew.
     number: u64,
     kept: Kept,
@@ -543,6 +544,7 @@ impl Picture {
             effects: lohko_render::effects::Effects::all(),
             making: None,
             gaze: None,
+            sharp: 1.0,
             number: next_number(),
             kept: Kept::default(),
         }
@@ -845,6 +847,11 @@ impl Picture {
         let apart = below(app, own.iter().map(|(id, _)| *id).chain(without));
         let rest = self.keep(&far, &apart, shift);
         let first: usize = rest.iter().map(Rest::count).sum();
+        let outlines = if self.gaze.is_none() {
+            app.outlines()
+        } else {
+            Vec::new()
+        };
         for at in 0..self.eyes.len() {
             late |= time(Part::Models, || {
                 self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start)
@@ -932,6 +939,13 @@ impl Picture {
                 &mut self.renderer.groups,
             );
             late |= !self.renderer.groups.all.is_empty();
+            self.renderer.wires.clear();
+            if eye.node.is_some() {
+                let wires = &mut self.renderer.wires;
+                outlines
+                    .iter()
+                    .for_each(|o| o.draw(eye.person, eye.at(), self.sharp, wires));
+            }
             self.renderer.draw_filtered(&pass, part, &eye.filter);
         }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
@@ -1105,24 +1119,6 @@ impl Picture {
             around.is_some() || self.land.is_some(),
             &at,
         );
-        let outlines = app.outlines();
-        if !outlines.is_empty() && self.gaze.is_none() {
-            let mut lines = Vec::new();
-            for eye in self.eyes.iter().filter(|e| e.node.is_some()) {
-                let [left, top, wide, high] = eye.part.map(|v| v as f32);
-                let sight = outlines::Sight {
-                    person: eye.person,
-                    at: eye.at(),
-                    view: eye.view,
-                    part: epaint::Rect::from_min_size(
-                        epaint::pos2(left * points[0], top * points[1]),
-                        epaint::vec2(wide * points[0], high * points[1]),
-                    ),
-                };
-                outlines.iter().for_each(|o| o.draw(&sight, &mut lines));
-            }
-            screen.under(lines);
-        }
         let drawn = screen.drawn(sharp);
         if self.flat.is_none() {
             self.flat = Flat::new(self.renderer.gl()).ok();

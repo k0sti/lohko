@@ -269,6 +269,7 @@ impl Session {
                 None => return false,
             },
         };
+        picture.sharp = shot.sharp;
         let moves = picture.draw(app, shot.size, shot.look, shot.between, shot.seconds);
         if picture.gaze.is_some() {
             return moves;

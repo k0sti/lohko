@@ -225,7 +225,7 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   fonts (`"fonts": {"text": "letters.ttf"}`), which `text.font` picks. An app without models is only this.
   A box with `box.face` has depth: `glass`, `raised` or `sunk`. `render/src/panel.rs` draws those from
   a copy of what is behind them. `picture.icon` is a sign made of lines, and `outline.size` a thin box
-  around a node of the world, over all else (`app/src/outlines.rs`).
+  around a node of the world, faint where something covers it (`app/src/outlines.rs`, `render/src/wires.rs`).
 - `node.world = true` makes a node a world of its own: scripts at and below it take it for the root, and
   places count from it. So a whole app can be a part of a larger one.
 - A node with `camera` is what someone sees the world through, `input.person` or `camera.of` says

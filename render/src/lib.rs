@@ -25,6 +25,7 @@ mod still;
 pub mod stored;
 pub mod stream;
 pub mod whole;
+pub mod wires;
 
 use glow::HasContext;
 

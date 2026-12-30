@@ -919,6 +919,9 @@ pub struct Renderer {
     leaf_casts: Program,
     pub groups: crate::particles::Groups,
     particles: crate::particles::Particles,
+    /// Over the world, for the next eye.
+    pub wires: Vec<crate::wires::Wire>,
+    wire: crate::wires::Wires,
     gl: glow::Context,
     program: Program,
     patches: Program,
@@ -1159,6 +1162,8 @@ impl Renderer {
                 leaf_casts: Program::new(&gl, &format!("{header_patches}#define CASTS\n"))?,
                 groups: Default::default(),
                 particles: crate::particles::Particles::new(&gl, header)?,
+                wires: Vec::new(),
+                wire: crate::wires::Wires::new(&gl, header)?,
                 chunks: HashMap::new(),
                 gl,
                 program,
@@ -1428,7 +1433,8 @@ impl Renderer {
             let drawn = self.draw_at(pass, part, 1.0);
             unsafe {
                 self.particles
-                    .draw(&self.gl, pass, part, &self.sky, &self.groups)
+                    .draw(&self.gl, pass, part, &self.sky, &self.groups);
+                self.wire.draw(&self.gl, pass, part, &self.sky, &self.wires)
             };
             return drawn;
         }
@@ -1469,6 +1475,7 @@ impl Renderer {
             self.tells = false;
             self.particles
                 .draw(&self.gl, pass, all, &self.sky, &self.groups);
+            self.wire.draw(&self.gl, pass, all, &self.sky, &self.wires);
             if let Some(Ok(filters)) = &self.filters {
                 filters.draw(&self.gl, &filter, &seen, part);
             }
