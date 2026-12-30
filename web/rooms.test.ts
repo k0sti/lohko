@@ -814,11 +814,11 @@ test("a host hears who is an admin: an owner in the world for everyone, and who 
   const come = (id: string, cookie?: string) => echo(base.replace("http", "ws") + `/rooms/${id}/socket`, { origin, ...cookie && { cookie } });
   const { invite } = await (await fetch(base + "/world")).json(), world = /#([\w-]+)\./.exec(invite)![1];
   for (const cookie of [undefined, other, key]) await come(world, cookie).result;
-  expect(asked.splice(0)).toEqual(["/visitor", "/", "/admin/" + word]);
+  expect(asked.splice(0)).toEqual(["/visitor", "/", `/admin/${word}/${key}`]);
   const made = await fetch(base + "/rooms", { method: "POST", body: JSON.stringify({ game: "plaza" }), headers: { origin, cookie: key, "content-type": "application/json" } });
   const { id } = await made.json();
   for (const cookie of [undefined, other, key]) await come(id, cookie).result;
-  expect(asked).toEqual(["/", "/", "/admin/" + word]);
+  expect(asked).toEqual(["/", "/", `/admin/${word}/${key}`]);
 });
 
 test("one world is always open, to everybody, and knows who is signed in", async () => {

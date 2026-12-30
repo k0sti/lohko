@@ -15,7 +15,7 @@ use crate::{
     parts::VOXELS,
     sight,
     tools::{knows, three},
-    world::{Box3, World},
+    world::{Box3, Scene},
 };
 
 /// In one call.
@@ -178,7 +178,7 @@ pub fn find(shelf: Option<&Path>, name: &str) -> Result<Thing, String> {
 }
 
 /// A part of a `build` that is a thing.
-pub fn part(world: &World, part: &Json, origin: [f64; 3]) -> Result<Put, String> {
+pub fn part(world: &Scene, part: &Json, origin: [f64; 3]) -> Result<Put, String> {
     knows(part, &["shape", "thing", "at", "front"]).map_err(|e| format!("`thing`: {e}"))?;
     let text = |key: &str| {
         part.get(key)
@@ -187,7 +187,7 @@ pub fn part(world: &World, part: &Json, origin: [f64; 3]) -> Result<Put, String>
     let name = text("thing")
         .transpose()?
         .ok_or("it needs `thing`, a name")?;
-    let thing = one(world.shelf(), name)?;
+    let thing = one(world.shelf, name)?;
     let front = text("front").transpose()?.unwrap_or("south");
     let side = SIDES.iter().find(|(n, _)| *n == front);
     let [x, z] = side

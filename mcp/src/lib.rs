@@ -1,6 +1,7 @@
 //! Lets an AI look at a world, build in it and take that back, or be a player in a shared one.
 
 mod acting;
+mod admin;
 mod drawer;
 mod look;
 mod parts;

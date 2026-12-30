@@ -115,7 +115,12 @@ fn play(body: &mut Body, dice: &mut Dice, over: &AtomicBool) -> usize {
 fn answer(two: &mut [Body; 2]) -> Option<Duration> {
     let [one, other] = two;
     let number = one.number();
-    let high = |b: &Body| b.others().iter().find(|o| o.number == number).map(|o| o.at[1]);
+    let high = |b: &Body| {
+        b.others()
+            .iter()
+            .find(|o| o.number == number)
+            .map(|o| o.at[1])
+    };
     for _ in 0..20 {
         one.pass_for(Duration::from_millis(20));
         other.pass_for(Duration::from_millis(20));
@@ -159,7 +164,9 @@ fn main() -> Result<(), String> {
     thread::spawn(move || lines.for_each(drop));
 
     let mut two = [come(&link, 1000)?, come(&link, 1001)?];
-    println!("people  in  actions/s  host: cores   MB   a jump is seen after ms (middle, worst of 9)");
+    println!(
+        "people  in  actions/s  host: cores   MB   a jump is seen after ms (middle, worst of 9)"
+    );
     for count in counts {
         let (over, inside, acts) = (
             Arc::new(AtomicBool::new(false)),
@@ -192,7 +199,8 @@ fn main() -> Result<(), String> {
             if seen.len() < 9 {
                 seen.push(answer(&mut two).map_or(9999, |d| d.as_millis()));
             }
-            two.iter_mut().for_each(|b| b.pass_for(Duration::from_millis(100)));
+            two.iter_mut()
+                .for_each(|b| b.pass_for(Duration::from_millis(100)));
         }
         let (passed, (now, memory)) = (from.elapsed().as_secs_f64(), host.works());
         let there = inside.load(Ordering::SeqCst) + 2;

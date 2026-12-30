@@ -9,7 +9,7 @@ use lohko_app::Value;
 use serde_json::{Value as Json, json};
 
 use crate::{
-    drawer,
+    admin, drawer,
     path::{Ground, Three},
     player::{Body, Goal, Someone, WORDS, Went, is_for, person_of},
     rpc::Role,
@@ -17,10 +17,15 @@ use crate::{
     tools::{Asked, Told, knows, three, tool},
 };
 
+/// What does what is asked for.
+pub type Tool = fn(&mut Body, &Asked) -> Result<Told, String>;
+
 /// How long a call can take, in seconds. Programs give up on those that take much longer.
 const LONGEST: f64 = 25.0;
 /// How long it waits to be in the world before it says that it isn't.
 const COMING: Duration = Duration::from_secs(20);
+/// The same before it lists what it can do. Programs wait less for that.
+const LISTS: Duration = Duration::from_secs(8);
 /// How far it sees in words, in metres.
 const SEES: f64 = 60.0;
 const MOST_PEOPLE: usize = 16;
@@ -186,17 +191,21 @@ impl Role for Body {
         about(&self.name)
     }
 
-    fn list(&self) -> Json {
-        // Until the world is there, they are not known.
-        list(
-            &self
-                .actions()
-                .unwrap_or_else(|| "`around` lists them.".into()),
-        )
+    fn list(&mut self) -> Json {
+        // Until the world is there, the actions are not known, and not if this is an admin. If it can't
+        // come in, it is told so when it does something.
+        _ = self.ready(LISTS);
+        let actions = self.actions();
+        let mut all = list(&actions.unwrap_or_else(|| "`around` lists them.".into()));
+        if let Json::Array(all) = &mut all
+            && self.is_admin()
+        {
+            all.extend(admin::tools());
+        }
+        all
     }
 
     fn call(&mut self, name: &str, with: &Json) -> Option<Result<Told, String>> {
-        type Tool = fn(&mut Body, &Asked) -> Result<Told, String>;
         let (names, tool): (&[&str], Tool) = match name {
             "around" => (&[], |b, _| b.around().map(Told::from)),
             "look" => (&["at", "person", "right", "up", "large"], Body::look),
@@ -216,7 +225,7 @@ impl Role for Body {
             ),
             "say" => (&["text"], |b, a| b.speak(a).map(Told::from)),
             "wait" => (&["seconds"], |b, a| b.wait(a).map(Told::from)),
-            _ => return None,
+            _ => admin::tool_of(name)?,
         };
         let done = knows(with, names)
             .and_then(|()| self.ready(COMING))

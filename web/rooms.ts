@@ -247,7 +247,7 @@ type Room = {
 /** Such a connection. It belongs to the room once it has shown the invitation. */
 type Talker = { talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
 type Link = {
-  room: Room; session?: string; admin?: boolean; client?: string; socket?: ServerWebSocket<Link>;
+  room: Room; session?: string; /** The account of an admin. */ admin?: string; client?: string; socket?: ServerWebSocket<Link>;
   host?: Way; uploads: PayloadBudget; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
   /** Bytes that it may get now. */
   credit: number;
@@ -701,12 +701,12 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     return true;
   }
 
-  /** Is this world theirs to look after? A room is of whoever made it, and the world for everyone of the owners. */
+  /** The account of who looks after this world, or nothing if it isn't theirs to look after. A room is of whoever made it, and the world for everyone of the owners. */
   async function looksAfter(req: Request, room: Room) {
     const may = (who?: string | null) => !!who && (room.standing ? Array.isArray(owners) && owners.includes(who) : who === room.owner);
     // Kota is only asked about those whose session says so.
-    if (!may(auth.holder(req))) return false;
-    try { return may(await auth.account(req)); } catch { return false; }
+    if (!may(auth.holder(req))) return;
+    try { const who = await auth.account(req); return may(who) ? who! : undefined; } catch { return; }
   }
 
   /** The session of who is signed in, or nothing. */
@@ -867,7 +867,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
             }
             if (!session) return fail(401);
           }
-          const admin = !visits && await looksAfter(req, room);
+          const admin = visits ? undefined : await looksAfter(req, room);
           if (rooms.get(match![1]) !== room) return fail(404);
           // Register before upgrade so logout/stop can also revoke a pending open.
           const link: Link = { room, session, admin, client, uploads: new PayloadBudget(), waiting: [], queue: [], queued: 0, credit: 0 };
@@ -983,7 +983,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room.came = true;
         guest.data.socket = guest;
         if (room.own) return call(room.own, guest.data);
-        const host = new WebSocket(room.address + (room.standing && !guest.data.session ? "visitor" : guest.data.admin && room.admins ? "admin/" + room.admins : ""));
+        const host = new WebSocket(room.address + (room.standing && !guest.data.session ? "visitor" : guest.data.admin && room.admins ? "admin/" + room.admins + "/" + encodeURIComponent(guest.data.admin) : ""));
         host.binaryType = "arraybuffer";
         const way: Way = {
           ready: () => host.readyState === WebSocket.OPEN, waiting: () => host.bufferedAmount,

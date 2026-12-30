@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use lohko_app::{App, Brick, Layer, Met};
+use lohko_app::{App, Brick, Id, Layer, Met};
 
 use crate::{
     parts::{VOXELS, metres},
     studio, things,
     tools::Asked,
-    world::{Box3, World, place},
+    world::{Box3, Scene, place},
 };
 
 /// How far up and down blocks can be.
@@ -64,20 +64,25 @@ pub fn way([x, z]: [f64; 2]) -> String {
     format!("{} m {way}", far.round())
 }
 
+/// By which an admin can name a thing.
+fn number_of(id: Id) -> String {
+    serde_json::to_string(&id).unwrap_or_default()
+}
+
 struct Eye<'a> {
-    world: &'a World,
+    world: &'a Scene<'a>,
     layer: Layer,
 }
 
 impl<'a> Eye<'a> {
-    fn new(world: &'a World) -> Result<Self, String> {
+    fn new(world: &'a Scene<'a>) -> Result<Self, String> {
         let layer = world.layer()?;
         Ok(Self { world, layer })
     }
 
     /// What is met first on the way down from a height, in metres of the layer.
     fn down(&self, [x, z]: [f64; 2], from: f64, far: f64) -> Option<Met> {
-        let app = &self.world.app;
+        let app = self.world.app;
         let frame = app.place(self.layer.id);
         let along = frame.way([0.0, -1.0, 0.0]);
         let layers = std::slice::from_ref(&self.layer);
@@ -181,7 +186,8 @@ impl<'a> Eye<'a> {
             let [low, high] = b.bounds;
             [0, 2].map(|a| f64::from(low[a] + high[a]) / 2.0 / VOXELS)
         });
-        Ok(asked.spot(name)?.or(middle).unwrap_or_default())
+        let usual = middle.or(self.world.here);
+        Ok(asked.spot(name)?.or(usual).unwrap_or_default())
     }
 
     fn builds(&self) -> impl Iterator<Item = String> {
@@ -202,7 +208,7 @@ impl<'a> Eye<'a> {
 
     /// Things of the world around a place, with how far they are. Not what the world itself is.
     fn things(&self, [x, z]: [f64; 2], within: f64) -> Vec<(f64, String)> {
-        let app = &self.world.app;
+        let app = self.world.app;
         let frame = app.place(self.layer.id);
         let tree = app.tree();
         let mut all = Vec::new();
@@ -223,7 +229,14 @@ impl<'a> Eye<'a> {
             let name = name.map_or(String::new(), |n| format!(" \"{}\"", plain(n)));
             let [x, y, z] = at.map(round);
             let kind = plain(tree.kind(id));
-            all.push((far, format!("{kind}{name}: [{x}, {y}, {z}], {}", way(by))));
+            let number = match self.world.is_joined {
+                true => format!("{} ", number_of(id)),
+                false => String::new(),
+            };
+            all.push((
+                far,
+                format!("{number}{kind}{name}: [{x}, {y}, {z}], {}", way(by)),
+            ));
         }
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
         all
@@ -231,7 +244,7 @@ impl<'a> Eye<'a> {
 }
 
 /// The lowest and the highest ground under a box by nature, in metres.
-pub fn ground_under(world: &World, [low, high]: Box3) -> Option<[f64; 2]> {
+pub fn ground_under(world: &Scene, [low, high]: Box3) -> Option<[f64; 2]> {
     let eye = Eye::new(world).ok()?;
     let mut found: Option<[f64; 2]> = None;
     for i in 0..25 {
@@ -249,7 +262,7 @@ pub fn ground_under(world: &World, [low, high]: Box3) -> Option<[f64; 2]> {
 }
 
 /// The lowest ground under a rectangle, given by two corners, in metres. Blocks aren't ground.
-pub fn lowest(world: &World, [low, high]: [[f64; 2]; 2]) -> Result<Option<f64>, String> {
+pub fn lowest(world: &Scene, [low, high]: [[f64; 2]; 2]) -> Result<Option<f64>, String> {
     let eye = Eye::new(world)?;
     let spots = (0..25).map(|i| {
         let share = [i % 5, i / 5].map(|n| f64::from(n) / 4.0);
@@ -258,13 +271,13 @@ pub fn lowest(world: &World, [low, high]: [[f64; 2]; 2]) -> Result<Option<f64>, 
     Ok(spots.filter_map(|at| eye.ground(at)).reduce(f64::min))
 }
 
-pub fn around(world: &World, asked: &Asked) -> Result<String, String> {
+pub fn around(world: &Scene, asked: &Asked) -> Result<String, String> {
     let eye = Eye::new(world)?;
     let [x, z] = eye.spot(asked, "at")?;
     let radius = asked.within("radius", [1.0, 16.0, 64.0])?;
     let mut text = format!(
         "\"{}\", {radius} m around x = {}, z = {}.",
-        plain(world.name()),
+        plain(world.name),
         round(x),
         round(z)
     );
@@ -367,7 +380,7 @@ pub fn around(world: &World, asked: &Asked) -> Result<String, String> {
     Ok(text)
 }
 
-pub fn map(world: &World, asked: &Asked) -> Result<String, String> {
+pub fn map(world: &Scene, asked: &Asked) -> Result<String, String> {
     let eye = Eye::new(world)?;
     let [x, z] = eye.spot(asked, "at")?;
     let wide = asked.within("wide", [4.0, 32.0, 1000.0])?;
@@ -478,7 +491,7 @@ pub fn map(world: &World, asked: &Asked) -> Result<String, String> {
     Ok(text)
 }
 
-pub fn find(world: &World, asked: &Asked) -> Result<String, String> {
+pub fn find(world: &Scene, asked: &Asked) -> Result<String, String> {
     let eye = Eye::new(world)?;
     let what = asked.text("what")?.ok_or("it needs `what`")?;
     let text = asked.text("text")?.unwrap_or("").to_lowercase();
@@ -537,20 +550,33 @@ pub fn find(world: &World, asked: &Asked) -> Result<String, String> {
                 rows.push(row);
             }
         }
-        "pictures" => rows.extend(studio::list(world.shelf()).into_iter().filter(|p| has(p))),
+        "pictures" => rows.extend(studio::list(world.shelf).into_iter().filter(|p| has(p))),
         "builds" => rows.extend(eye.builds().filter(|b| has(b))),
+        "kinds" if world.is_joined => {
+            // Menus, sounds and the like are kinds too.
+            let all = &world.app.package().kinds;
+            let is_seen = |kind: &String| {
+                let own = all.get(kind).map(|k| &k.properties);
+                own.is_some_and(|own| own.contains_key("model.name"))
+            };
+            let kinds = world.app.kinds().into_iter();
+            rows.extend(kinds.filter(|k| is_seen(k) && has(k)).map(|k| plain(&k)));
+        }
         "things" => {
             let near = eye.spot(asked, "near")?;
             let within = asked.within("within", [8.0, 100.0, 1000.0])?;
             let all = eye.things(near, within).into_iter().map(|(_, t)| t);
             rows.extend(all.filter(|t| has(t)).map(|t| format!("in the world: {t}")));
-            for thing in things::all(world.shelf()) {
+            for thing in things::all(world.shelf) {
                 if has(&thing.name) || has(&thing.words) {
                     rows.push(format!("on the shelf, to build with: {}", thing.about()));
                 }
             }
         }
         "land" => rows = land(&eye, asked, &text)?,
+        _ if world.is_joined => {
+            return Err("`what` is blocks, land, things, kinds or builds".into());
+        }
         _ => return Err("`what` is blocks, land, things, pictures or builds".into()),
     }
     if rows.is_empty() {
@@ -572,7 +598,7 @@ pub fn find(world: &World, asked: &Asked) -> Result<String, String> {
 }
 
 /// Can one build with the palette? A world with very many blocks has no room for it.
-fn has_palette(world: &World, layer: &Layer) -> bool {
+fn has_palette(world: &Scene, layer: &Layer) -> bool {
     App::palette().any(|name| world.app.swatch(layer, name).is_some())
 }
 

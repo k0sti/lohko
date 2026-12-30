@@ -11,6 +11,7 @@ use lohko_app::{App, Guest, Id, Line, Point, Session, Talk, Tree, Value, read_li
 use serde_json::{Value as Json, json};
 
 use crate::{
+    admin::Site,
     drawer::Drawer,
     path::{Ground, Shut, Stop, Three, cell},
     sight::{plain, short},
@@ -123,6 +124,7 @@ pub struct Body {
     close: BTreeSet<i64>,
     was: Option<Three>,
     linked: bool,
+    pub(crate) site: Site,
 }
 
 /// From -180 to 180 degrees.
@@ -224,6 +226,7 @@ impl Body {
             close: BTreeSet::new(),
             was: None,
             linked: false,
+            site: Site::default(),
         })
     }
 
@@ -326,6 +329,15 @@ impl Body {
 
     pub fn app(&self) -> Option<&App> {
         self.session.app()
+    }
+
+    pub(crate) fn guest(&mut self) -> &mut Guest {
+        self.session.as_guest().expect("it joined as one")
+    }
+
+    /// Is there a connection to the world now?
+    pub fn is_linked(&self) -> bool {
+        self.linked
     }
 
     pub fn number(&self) -> i64 {

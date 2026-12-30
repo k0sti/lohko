@@ -16,6 +16,7 @@ use crate::{
     app::{App, STEPS_A_SECOND},
     cameras,
     cells::{Moving, Place},
+    edits::{By, Done, Edit, Edits, REST},
     files::{Fault, Files},
     grid::Corner,
     host::World,
@@ -36,7 +37,8 @@ use crate::{
 /// 10: guests let sleep what stands still. Without that a world full of vehicles is too much for them.
 /// 11: the ground under a car, which a page has to know to drive ahead of the host.
 /// 12: a person can be called something else in the middle of it.
-const VERSION: u32 = 12;
+/// 13: an admin can change the world itself.
+const VERSION: u32 = 13;
 /// Steps between two packets.
 const PACE: f64 = 3.0;
 /// Steps after which something is said even if nothing happens.
@@ -59,6 +61,8 @@ const NAMELESS: f64 = 10.0;
 const MOST_STEPS: usize = 120;
 const MOST_IN_STEP: usize = 1000;
 const MOST_WHY: usize = 200;
+/// Edits of a guest that wait for an answer.
+const MOST_EDITS: usize = 16;
 /// What is this many times farther than `node.near` goes, so that nothing flickers at the edge.
 const LEAVES: f64 = 1.25;
 /// Bytes of what a machine tells its people's nodes.
@@ -105,6 +109,8 @@ enum ToHost {
         name: String,
         card: String,
     },
+    /// An admin changes the world. The answer has the same number.
+    Edit(u32, Edit),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,6 +131,10 @@ enum ToGuest {
     },
     /// So many bytes come now, until all is there: the files, if the guest needs them, and the world.
     Coming(u64),
+    /// This guest is an admin, and may edit.
+    Admin,
+    /// What came of an edit, or why it was refused.
+    Edited(u32, Result<Done, String>),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -409,6 +419,10 @@ struct Link {
     visitor: bool,
     /// Does that server say that the world is theirs to look after?
     admin: bool,
+    /// Their account, if that server tells it.
+    account: String,
+    /// Seconds until it may edit again.
+    rests: f64,
     /// Seconds without that.
     nameless: f64,
     /// Its number of a device, and ours.
@@ -482,6 +496,7 @@ pub struct Host {
     stamps: BTreeMap<Id, u64>,
     out: Vec<(u32, Arc<[u8]>)>,
     dropped: Vec<u32>,
+    edits: Edits,
 }
 
 impl Host {
@@ -521,6 +536,7 @@ impl Host {
             stamps: BTreeMap::new(),
             out: Vec::new(),
             dropped: Vec::new(),
+            edits: Edits::default(),
         })
     }
 
@@ -538,6 +554,8 @@ impl Host {
             seats: None,
             visitor: false,
             admin: false,
+            account: String::new(),
+            rests: 0.0,
             nameless: 0.0,
             devices: BTreeMap::new(),
             seen: BTreeSet::new(),
@@ -562,11 +580,24 @@ impl Host {
         }
     }
 
-    /// The server that brings this connection says that it is of an admin.
-    pub fn admits_admin(&mut self, link: u32) {
+    /// The server that brings this connection says that it is of an admin, and of which account if
+    /// it knows that.
+    pub fn admits_admin(&mut self, link: u32, account: &str) {
         if let Some(own) = self.links.get_mut(&link) {
-            own.admin = true;
+            (own.admin, own.account) = (true, account.to_owned());
         }
+    }
+
+    /// That connection is of no admin any more. What it has changed stays, and it can't take it back.
+    pub fn dismiss_admin(&mut self, link: u32) {
+        if let Some(own) = self.links.get_mut(&link) {
+            own.admin = false;
+        }
+    }
+
+    /// A line for each edit of an admin since this was last asked, for whoever runs the host.
+    pub fn take_edits(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.edits.told)
     }
 
     /// The connection is gone. Its people stay for a while, in case they come back.
@@ -769,6 +800,24 @@ impl Host {
                 }
                 seats.change(app, &name, &card);
             }
+            (ToHost::Edit(number, edit), seats) => {
+                let person = seats.people().next();
+                let done = if own.rests > 0.0 {
+                    Err("one edit a second, not more".to_owned())
+                } else {
+                    // Refused ones count too, as they are work as well.
+                    own.rests = REST;
+                    let who = match own.account.as_str() {
+                        "" => format!("machine {:016x}", seats.key()),
+                        account => account.to_owned(),
+                    };
+                    let person = person.ok_or("nobody is there")?;
+                    let admin = own.admin;
+                    let by = By { who, person, admin };
+                    self.edits.take(app, &by, edit)
+                };
+                self.out.push((link, pack(&ToGuest::Edited(number, done))));
+            }
             (ToHost::Loud(person, level), seats) => {
                 if !seats.people().any(|p| p == person) || !level.is_finite() {
                     return Err("it is not that person".into());
@@ -846,6 +895,9 @@ impl Host {
         let bytes = all.iter().map(|m| m.len() as u64).sum();
         self.out.push((link, pack(&ToGuest::Coming(bytes))));
         self.out.extend(all.into_iter().map(|m| (link, m)));
+        if is[1] {
+            self.out.push((link, pack(&ToGuest::Admin)));
+        }
         Ok(())
     }
 
@@ -899,6 +951,7 @@ impl Host {
         let dropped = &mut self.dropped;
         self.links.retain(|number, link| {
             link.nameless += seconds;
+            link.rests -= seconds;
             let stays = link.seats.is_some() || link.nameless < NAMELESS;
             if !stays {
                 dropped.push(*number);
@@ -1271,6 +1324,11 @@ pub struct Guest {
     ahead: Ahead,
     /// The last step here that the host has heard.
     heard: u32,
+    /// Does the host say that they are an admin?
+    admin: bool,
+    /// The number of the last edit, and what came of those that nobody has asked for yet.
+    edits: u32,
+    edited: BTreeMap<u32, Result<Done, String>>,
     packets: u32,
     bytes: u64,
 }
@@ -1301,6 +1359,9 @@ impl Guest {
             errands: Vec::new(),
             ahead: Ahead::default(),
             heard: 0,
+            admin: false,
+            edits: 0,
+            edited: BTreeMap::new(),
             packets: 0,
             bytes: 0,
         }
@@ -1327,6 +1388,25 @@ impl Guest {
             self.errands.push(Errand::Leave);
         }
         self.loud = None;
+        self.admin = false;
+    }
+
+    /// Is this an admin, who can `edit`?
+    pub fn is_admin(&self) -> bool {
+        self.admin
+    }
+
+    /// Asks the host to change the world. `edited` has the answer to this number later. If the
+    /// connection goes meanwhile, there is none.
+    pub fn edit(&mut self, edit: Edit) -> u32 {
+        self.edits += 1;
+        self.say(&ToHost::Edit(self.edits, edit));
+        self.edits
+    }
+
+    /// What came of an edit, once.
+    pub fn edited(&mut self, number: u32) -> Option<Result<Done, String>> {
+        self.edited.remove(&number)
     }
 
     /// There is a new connection, the first one or another.
@@ -1420,6 +1500,13 @@ impl Guest {
                 (self.news, self.since) = (true, 0.0);
             }
             ToGuest::Answer(number) => self.heard = number,
+            ToGuest::Admin => self.admin = true,
+            ToGuest::Edited(number, done) => {
+                self.edited.insert(number, done);
+                if self.edited.len() > MOST_EDITS {
+                    self.edited.pop_first();
+                }
+            }
             ToGuest::Coming(bytes) => self.coming = (0, bytes),
             ToGuest::Listen(number, person) => {
                 // Only who is here decides about the microphone here.

@@ -130,6 +130,11 @@ impl Serve<'_> {
             changed |= session.step();
             tend(&mut own, &mut session);
             door.tend(&mut session);
+            if let Some((host, _)) = session.as_host() {
+                host.take_edits()
+                    .iter()
+                    .for_each(|line| eprintln!("{line}"));
+            }
             let app = session.app_mut().expect("a host has the app");
             app.take_log().iter().for_each(|line| eprintln!("{line}"));
             let alone = over

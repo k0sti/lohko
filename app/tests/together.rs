@@ -6,8 +6,9 @@ use std::{
 };
 
 use lohko_app::{
-    Act, Answer, App, Door, Errand, Files, Guest, Hearing, Here, Line, Package, Seats, Session,
-    Value, Wish, open_files, read_link,
+    Act, Answer, App, Block, Done, Door, Edit, Errand, Files, Guest, Hearing, Here, Id, Line,
+    MOST_EDIT_BRICKS, MOST_EDIT_THINGS, Package, Planted, Seats, Session, Value, Wish, open_files,
+    read_link,
 };
 use lohko_sound::{Live, Sound};
 
@@ -2513,4 +2514,289 @@ fn a_private_collision_is_sent_once_to_the_right_guest() {
         }
     }
     assert_eq!(count, [1, 0]);
+}
+
+/// What came of an edit, a second after the one before it.
+fn edit(world: &mut World, at: usize, edit: Edit) -> Result<Done, String> {
+    world.steps(61);
+    edit_now(world, at, edit)
+}
+
+fn edit_now(world: &mut World, at: usize, edit: Edit) -> Result<Done, String> {
+    let number = world.guests[at].session.as_guest().unwrap().edit(edit);
+    world.steps(2);
+    let done = world.guests[at].session.as_guest().unwrap().edited(number);
+    done.expect("it was answered")
+}
+
+fn admit(world: &mut World, at: usize, account: &str) {
+    world.cut(at);
+    world.connect(at);
+    let (host, _) = world.host.as_host().unwrap();
+    host.admits_admin(world.links, account);
+    world.steps(4);
+}
+
+/// A row of crates on the floor, from a place on to the east, each half a metre wide.
+fn crates(layer: Id, from: i32, count: i32) -> Edit {
+    let block = Block {
+        id: "crate".into(),
+        states: String::new(),
+    };
+    Edit::Write {
+        layer,
+        blocks: vec![block],
+        bricks: (0..count).map(|n| (4, [from + n * 16, 16, 0], 1)).collect(),
+    }
+}
+
+fn block_at(world: &World, layer: Id, x: i32) -> Option<String> {
+    let app = world.host.app().unwrap();
+    let brick = app.brick_at(layer, [x, 16, 0])?;
+    Some(app.named(brick.number)?.0)
+}
+
+fn ball(up: Id) -> Edit {
+    let one = |x: f64| Planted {
+        kind: "ball".into(),
+        at: [x, 1.0, 2.0],
+        turn: [0.0, 90.0, 0.0],
+    };
+    Edit::Plant {
+        up,
+        things: vec![one(1.0), one(2.0)],
+    }
+}
+
+/// The plaza, with a kind of thing that one can place.
+fn site(script: &str) -> (World, Id) {
+    let world = open("plaza", |texts| {
+        let ball = "[model]\nname = \"ball\"\nmaterial = \"stone\"\n";
+        texts.insert("nodes/ball.toml".into(), ball.into());
+        let cart = "\n[child.cart]\nmodel.name = \"ball\"\nmodel.material = \"wood\"\n\n[child.cart.child.wheel]\nmodel.name = \"ball\"\nmodel.material = \"wood\"\n";
+        texts.get_mut("nodes/app.toml").unwrap().push_str(cart);
+        texts
+            .get_mut("scripts/app.koto")
+            .unwrap()
+            .push_str(&format!("\n{script}"));
+    });
+    let root = world.host.app().unwrap().tree().root().unwrap();
+    (world, root)
+}
+
+#[test]
+fn an_admin_changes_the_world_and_takes_that_back() {
+    let (mut world, root) = site("");
+    let [ann, ben] = [world.guest("Ann"), world.guest("Ben")];
+    assert!(!world.guests[ann].session.as_guest().unwrap().is_admin());
+    admit(&mut world, ann, "ann-key");
+    assert!(world.guests[ann].session.as_guest().unwrap().is_admin());
+    assert!(!world.guests[ben].session.as_guest().unwrap().is_admin());
+
+    let wrote = edit(&mut world, ann, crates(root, 0, 3)).unwrap();
+    assert_eq!(block_at(&world, root, 32).as_deref(), Some("crate"));
+    let planted = edit(&mut world, ann, ball(root)).unwrap();
+    assert_eq!(planted.made.len(), 2);
+    let gone = edit(&mut world, ann, Edit::Pull(vec![planted.made[0]])).unwrap();
+    assert!(!world.app().tree().has(planted.made[0]));
+    edit(&mut world, ann, Edit::Undo(gone.number)).unwrap();
+    let turn = world
+        .app()
+        .tree()
+        .get(planted.made[0], "node.turn")
+        .cloned();
+    assert_eq!(turn, Some([0.0, 90.0, 0.0].into()));
+
+    // Somebody else builds where a crate was: that stays, and the rest goes.
+    let other = Edit::Write {
+        layer: root,
+        blocks: vec![Block {
+            id: "floor".into(),
+            states: String::new(),
+        }],
+        bricks: vec![(4, [16, 16, 0], 1)],
+    };
+    admit(&mut world, ben, "ben-key");
+    edit(&mut world, ben, other).unwrap();
+    let why = edit(&mut world, ben, Edit::Undo(wrote.number)).unwrap_err();
+    assert!(why.contains("no such edit"), "{why}");
+    // It is known by its account, also when it comes back.
+    admit(&mut world, ann, "ann-key");
+    let undone = edit(&mut world, ann, Edit::Undo(wrote.number)).unwrap();
+    assert_eq!((undone.number, undone.left), (wrote.number, 1));
+    let row = [0, 16, 32].map(|x| block_at(&world, root, x));
+    assert_eq!(row, [None, Some("floor".into()), None]);
+    assert!(edit(&mut world, ann, Edit::Undo(wrote.number)).is_err());
+    edit(&mut world, ann, Edit::Undo(planted.number)).unwrap();
+    assert!(!world.app().tree().has(planted.made[1]));
+
+    let (host, _) = world.host.as_host().unwrap();
+    let told = host.take_edits();
+    assert_eq!(told.len(), 9, "{told:?}");
+    assert!(told[0].starts_with("edit by ann-key \"Ann\": write 3 blocks"));
+    assert!(
+        told[5].contains("ben-key \"Ben\": undo 1 refused"),
+        "{told:?}"
+    );
+    // Each sees all but the card of the other.
+    world.steps(10);
+    for at in [ann, ben] {
+        assert_eq!(
+            world.guests[at].session.app().unwrap().tree().len(),
+            world.host.app().unwrap().tree().len() - 1
+        );
+    }
+}
+
+#[test]
+fn nobody_else_changes_the_world() {
+    let (mut world, root) = site("");
+    let [ann, ben] = [world.guest("Ann"), world.guest("Ben")];
+    // One whom the server doesn't know is no more than a guest.
+    world.cut(ben);
+    world.connect(ben);
+    let link = world.links;
+    world.host.as_host().unwrap().0.visits(link);
+    world.steps(4);
+    for at in [ann, ben] {
+        let why = edit(&mut world, at, crates(root, 0, 1)).unwrap_err();
+        assert!(why.contains("only an admin"), "{why}");
+    }
+    assert_eq!(block_at(&world, root, 0), None);
+
+    // Who loses the right loses the way back too.
+    admit(&mut world, ann, "ann-key");
+    let link = world.links;
+    let wrote = edit(&mut world, ann, crates(root, 0, 1)).unwrap();
+    world.host.as_host().unwrap().0.dismiss_admin(link);
+    let why = edit(&mut world, ann, Edit::Undo(wrote.number)).unwrap_err();
+    assert!(why.contains("only an admin"), "{why}");
+    assert!(block_at(&world, root, 0).is_some());
+}
+
+#[test]
+fn edits_have_limits() {
+    let (mut world, root) = site("");
+    let ann = world.guest("Ann");
+    admit(&mut world, ann, "");
+    let floor = |level: u8, at: [i32; 3], block: u16| Edit::Write {
+        layer: root,
+        blocks: vec![Block {
+            id: "floor".into(),
+            states: String::new(),
+        }],
+        bricks: vec![(level, at, block)],
+    };
+    let thing = |kind: &str, at: [f64; 3]| Edit::Plant {
+        up: root,
+        things: vec![Planted {
+            kind: kind.into(),
+            at,
+            turn: [0.0; 3],
+        }],
+    };
+    let find = |world: &World, name: &str| {
+        let app = world.host.app().unwrap();
+        let tree = app.tree();
+        tree.find(root, name).unwrap()
+    };
+    let (walker, sun) = (find(&world, "walker1"), find(&world, "sun"));
+    let wheel = {
+        let app = world.host.app().unwrap();
+        let cart = app.tree().find(root, "cart").unwrap();
+        app.tree().find(cart, "wheel").unwrap()
+    };
+    let refused = [
+        (floor(20, [0; 3], 0), "size"),
+        (floor(255, [0; 3], 0), "size"),
+        (floor(4, [i32::MAX, 0, 0], 1), "outside"),
+        (floor(4, [i32::MIN, 0, 0], 0), "outside"),
+        (floor(4, [0; 3], 2), "no block"),
+        (floor(5, [0; 3], 1), "no block"),
+        (thing("nothing", [0.0; 3]), "no kind"),
+        (thing("app", [0.0; 3]), "no kind"),
+        (thing("ball", [f64::NAN, 0.0, 0.0]), "outside"),
+        (thing("ball", [0.0, 1e9, 0.0]), "outside"),
+        (Edit::Pull(vec![root]), "the world itself"),
+        (Edit::Pull(vec![walker]), "belongs to somebody"),
+        (Edit::Pull(vec![sun]), "not a thing"),
+        (Edit::Pull(vec![wheel]), "is a part of cart"),
+        (Edit::Pull(Vec::new()), "nothing"),
+    ];
+    let before = world.app().save();
+    for (one, words) in refused {
+        let why = edit(&mut world, ann, one).unwrap_err();
+        assert!(why.contains(words), "{why}");
+    }
+    let nodes = |save: &str| save.matches("walker").count();
+    assert_eq!(nodes(&world.app().save()), nodes(&before));
+
+    // One a second, and those that were refused count too.
+    edit(&mut world, ann, floor(4, [0, 16, 0], 9)).unwrap_err();
+    let why = edit_now(&mut world, ann, floor(4, [0, 16, 0], 1)).unwrap_err();
+    assert!(why.contains("a second"), "{why}");
+    let wrote = edit(&mut world, ann, floor(4, [0, 16, 0], 1)).unwrap();
+    let why = edit_now(&mut world, ann, Edit::Undo(wrote.number)).unwrap_err();
+    assert!(why.contains("a second"), "{why}");
+
+    // As many as there can be, and then one more: who sends that is no guest of this kind.
+    let many = |count: usize| Edit::Write {
+        layer: root,
+        blocks: vec![Block {
+            id: "floor".into(),
+            states: String::new(),
+        }],
+        bricks: vec![(4, [0, 16, 0], 1); count],
+    };
+    edit(&mut world, ann, many(MOST_EDIT_BRICKS)).unwrap();
+    let too_many = [
+        many(MOST_EDIT_BRICKS + 1),
+        Edit::Pull(vec![sun; MOST_EDIT_THINGS + 1]),
+    ];
+    for one in too_many {
+        world.steps(61);
+        let guest = world.guests[ann].session.as_guest().unwrap();
+        guest.take_out();
+        guest.edit(one);
+        let all = guest.take_out();
+        let link = world.links;
+        let (host, app) = world.host.as_host().unwrap();
+        let heard = all.iter().try_for_each(|b| host.hear(app, link, b));
+        assert!(heard.unwrap_err().contains("not a message"));
+    }
+}
+
+#[test]
+fn an_app_can_refuse_an_edit() {
+    let (mut world, root) = site(
+        "export on_edit = |me, msg|
+  if msg.how == 'write' and msg.high[0] > 2
+    refuse 'the east is for {people.here()[0].name}'
+  if msg.how == 'pull' and msg.nodes[0].get('node.turn')[1] == 90
+    refuse 'no'
+",
+    );
+    let ann = world.guest("Ann");
+    admit(&mut world, ann, "ann-key");
+    edit(&mut world, ann, crates(root, 0, 4)).unwrap();
+    let why = edit(&mut world, ann, crates(root, 0, 5)).unwrap_err();
+    assert_eq!(why, "the east is for Ann");
+    assert_eq!(block_at(&world, root, 64), None);
+    let made = edit(&mut world, ann, ball(root)).unwrap().made;
+    assert_eq!(edit(&mut world, ann, Edit::Pull(made)).unwrap_err(), "no");
+}
+
+#[test]
+fn another_version_is_told_so() {
+    let mut world = plaza();
+    let mut guest = Guest::new(CODE, "Ann", "Ann-0123456789abcdef");
+    guest.connected();
+    let mut hello = guest.take_out().remove(0).to_vec();
+    // Not packed, the first message there is, and then the version.
+    assert_eq!(hello[..2], [0, 0]);
+    hello[2] -= 1;
+    let (host, app) = world.host.as_host().unwrap();
+    host.came(1);
+    let why = host.hear(app, 1, &hello).unwrap_err();
+    assert!(why.contains("another version"), "{why}");
 }

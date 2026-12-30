@@ -26,7 +26,7 @@ impl Role for World {
         ABOUT.into()
     }
 
-    fn list(&self) -> Json {
+    fn list(&mut self) -> Json {
         list(self.maker.is_some())
     }
 
@@ -173,22 +173,18 @@ Over water, [x, z] is the ground below it: give [x, y, z] for what floats. `map`
 don't show things.\n\n\
 To change what you have built, give all of it again with `replace`: the number of the old build.";
 
-/// All, with those of a studio if there is one.
-fn list(studio: bool) -> Json {
+/// A part of a `build`.
+pub fn part() -> Json {
     let place = |text: &str| {
         json!({
             "type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
             "description": text,
         })
     };
-    let spot = json!({
-        "type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3,
-        "description": "[x, z] in metres. Without it, your last build, or else the middle of the world.",
-    });
     let shapes = [
         "box", "ball", "cylinder", "cone", "pyramid", "line", "blocks", "thing",
     ];
-    let part = json!({
+    json!({
         "type": "object",
         "properties": {
             "shape": {"type": "string", "enum": shapes},
@@ -212,7 +208,22 @@ fn list(studio: bool) -> Json {
         },
         "required": ["shape"],
         "additionalProperties": false,
+    })
+}
+
+/// All, with those of a studio if there is one.
+fn list(studio: bool) -> Json {
+    let place = |text: &str| {
+        json!({
+            "type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+            "description": text,
+        })
+    };
+    let spot = json!({
+        "type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3,
+        "description": "[x, z] in metres. Without it, your last build, or else the middle of the world.",
     });
+    let part = part();
     let mut all = vec![
         tool(
             "around",
@@ -327,14 +338,14 @@ type Tool = fn(&mut World, &Asked) -> Result<Told, String>;
 fn call(world: &mut World, name: &str, with: &Json) -> Option<Result<Told, String>> {
     let (names, tool): (&[&str], Tool) = match name {
         "around" => (&["at", "radius"], |w, a| {
-            sight::around(w, a).map(Told::from)
+            sight::around(&w.scene(), a).map(Told::from)
         }),
         "find" => (
             &["what", "text", "near", "within", "wide", "above", "below"],
-            |w, a| sight::find(w, a).map(Told::from),
+            |w, a| sight::find(&w.scene(), a).map(Told::from),
         ),
         "map" => (&["at", "wide", "cut"], |w, a| {
-            sight::map(w, a).map(Told::from)
+            sight::map(&w.scene(), a).map(Told::from)
         }),
         "look" => (
             &[
@@ -403,14 +414,14 @@ fn build(world: &mut World, asked: &Asked) -> Result<String, String> {
     let from = asked.get("at").map(three).transpose()?.unwrap_or_default();
     let layer = world.layer()?;
     let (bricks, things) = parts::read(
-        world,
+        &world.scene(),
         &layer,
         asked.get("parts").ok_or("it needs `parts`")?,
         from,
     )?;
     let check = asked.flag("check")?;
     let how = (asked.build("replace")?, asked.flag("over")?, check);
-    let ground = crate::world::bounds(&bricks).and_then(|b| sight::ground_under(world, b));
+    let ground = crate::world::bounds(&bricks).and_then(|b| sight::ground_under(&world.scene(), b));
     let done = world.build(&name, (bricks, &things), how)?;
     let Built {
         number,
