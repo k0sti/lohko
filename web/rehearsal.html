@@ -1,0 +1,22 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>New Year · Voice rehearsal</title>
+<style>
+body{max-width:780px;margin:5vh auto;padding:16px;background:#102625;color:#fff4d8;font:16px/1.5 system-ui}
+main{display:grid;grid-template-columns:1fr 1fr;background:#173634;border-radius:20px;overflow:hidden}
+article{min-width:0}figure{text-align:center;margin:0;padding:24px 0;background:repeating-linear-gradient(45deg,#305252 0 25px,#345858 26px 50px)}
+b{font-size:64px;display:block}.on{background:#527632}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;font:14px/1.6 system-ui}
+button{background:#ffe5a0;border:none;border-radius:20px;padding:12px 18px;font-weight:bold}
+input{width:100%}small{color:#c3dad2}
+</style>
+<h1>New Year · Private square</h1>
+<p id=status>Connecting…</p>
+<main>
+<article><figure id=bot1><b>🦊</b>Kettu · AI</figure><pre id=text1></pre></article>
+<article><figure id=bot2><b>🦉</b>Pöllö · AI</figure><pre id=text2></pre></article>
+</main>
+<label>Your position on the square<input id=place type=range value=50></label>
+<p><button id=join>Listen</button> <button disabled id=mic>Speak</button> <span id=connection></span></p>
+<small>Use headphones. Speaking sends audio through LiveKit for transcription. In live mode Soniox processes speech. Text appears to everyone with this link. No recordings.</small>
+<pre id=results></pre>
+<script type=module src="client.js"></script>
