@@ -24,6 +24,9 @@ pub(super) struct Ground {
     pub land: BTreeMap<[u32; 3], Option<ColliderHandle>>,
 }
 
+/// Marks the bodies of pieces of ground.
+const PIECE: u128 = 1;
+
 /// Names of layers.
 pub(super) const LAYERS: usize = 32;
 
@@ -102,6 +105,52 @@ pub(super) fn part(
 }
 
 impl Sim {
+    /// Makes one piece of the ground of a body. If that stands still, the piece is a body too: when
+    /// a body gets or loses a part, Rapier wakes all that lies on its other parts.
+    fn lay_ground(&mut self, world: &World, id: Id, solids: Vec<Solid>) -> Vec<ColliderHandle> {
+        let of = &self.bodies[&id];
+        let mut to = of.handle;
+        if of.kind == Kind::Fixed && !solids.is_empty() {
+            let piece = RigidBodyBuilder::fixed()
+                .pose(*self.world.bodies[to].position())
+                .enabled(!of.lost)
+                .user_data(PIECE);
+            to = self.world.insert_body(piece);
+        }
+        let made = solids.into_iter().map(|s| self.insert(id, to, s));
+        let made: Vec<_> = made.collect();
+        self.dress(world, id, &made);
+        made
+    }
+
+    /// Takes such pieces away.
+    pub(super) fn take_ground(&mut self, all: impl IntoIterator<Item = ColliderHandle>) {
+        for handle in all {
+            // It may have gone with another one of its piece.
+            let Some(collider) = self.world.colliders.get(handle) else {
+                continue;
+            };
+            let piece = collider.parent().filter(|b| {
+                let body = self.world.bodies.get(*b);
+                body.is_some_and(|b| b.user_data == PIECE)
+            });
+            match piece {
+                Some(body) => drop(self.world.remove_body(body)),
+                None => drop(self.world.remove_collider(handle)),
+            }
+        }
+    }
+
+    /// Takes away all ground of a body.
+    pub(super) fn clear_ground(&mut self, body: Id) {
+        let mut all = Vec::new();
+        for ground in self.grounds.values_mut().filter(|g| g.body == body) {
+            all.extend(std::mem::take(&mut ground.chunks).into_values().flatten());
+            all.extend(std::mem::take(&mut ground.land).into_values().flatten());
+        }
+        self.take_ground(all);
+    }
+
     /// Blocks of a node have changed in these boxes, all of them its own.
     pub(super) fn dug(&mut self, world: &mut World, id: Id, boxes: &[(Id, [Corner; 2])]) {
         let Some(ground) = self.grounds.get_mut(&id) else {
@@ -132,9 +181,8 @@ impl Sim {
         });
         let near = near.into_iter().flatten();
         let land = near.filter_map(|c| ground.land.remove(&c).flatten());
-        for handle in gone.into_iter().flatten().chain(land.collect::<Vec<_>>()) {
-            self.world.remove_collider(handle);
-        }
+        let land: Vec<_> = land.collect();
+        self.take_ground(gone.into_iter().flatten().chain(land));
         let frame = world.frame(id);
         for (_, bounds) in boxes {
             let corners = bounds.map(|c| c.map(|v| f64::from(v) / VOXELS));
@@ -270,10 +318,7 @@ impl Sim {
             let bounds = of_chunk(chunk);
             let with = (&*world.blocks, &*world.models);
             let solids = solids::blocks(&world.fields[&id].state, with, bounds, at, true);
-            let to = self.bodies[&body].handle;
-            let made = solids.into_iter().map(|s| self.insert(body, to, s));
-            let made: Vec<_> = made.collect();
-            self.dress(world, body, &made);
+            let made = self.lay_ground(world, body, solids);
             if let Some(ground) = self.grounds.get_mut(&id) {
                 ground.chunks.insert(chunk, made);
             }
@@ -320,11 +365,8 @@ impl Sim {
                 let far = |c: &[u32; 3]| !keep.contains(c);
                 let gone: Vec<_> = ground.land.keys().copied().filter(far).collect();
                 let gone = gone.iter().filter_map(|c| ground.land.remove(c).flatten());
-                for handle in gone.collect::<Vec<_>>() {
-                    self.world.remove_collider(handle);
-                    // A step that finds a piece gone wakes all that lies on the others.
-                    self.fresh = true;
-                }
+                let gone: Vec<_> = gone.collect();
+                self.take_ground(gone);
             }
             let place = Frame {
                 scale: 1.0,
@@ -337,18 +379,16 @@ impl Sim {
                     continue;
                 }
                 let shape = world.land(id, |lay, dug| lay.solid(chunk, dug)).flatten();
-                let made = shape.map(|shape| {
-                    let solid = Solid {
-                        shape,
-                        at,
-                        heft: Heft::default(),
-                        grip,
-                        bounce: 0.0,
-                        lumps: Vec::new(),
-                    };
-                    self.insert(body, self.bodies[&body].handle, solid)
+                let solid = shape.map(|shape| Solid {
+                    shape,
+                    at,
+                    heft: Heft::default(),
+                    grip,
+                    bounce: 0.0,
+                    lumps: Vec::new(),
                 });
-                self.dress(world, body, made.as_slice());
+                let made = self.lay_ground(world, body, solid.into_iter().collect());
+                let made = made.first().copied();
                 let ground = self.grounds.get_mut(&id).expect("it was there");
                 ground.land.insert(chunk, made);
             }

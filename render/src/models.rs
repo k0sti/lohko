@@ -371,8 +371,26 @@ unsafe fn add(gl: &glow::Context, target: u32, all: &[u8], filled: &mut usize, r
     unsafe {
         if all.len() > *room || *room == 0 {
             *room = (all.len() * 2).clamp(1 << 16, i32::MAX as usize);
+            // What is there stays on the graphics card, as to bring it again takes long. A browser
+            // doesn't copy indices to a buffer of another kind.
+            let aside = (target == glow::ARRAY_BUFFER && *filled > 0)
+                .then(|| gl.create_buffer().ok())
+                .flatten();
+            let long = *filled as i32;
+            if let Some(aside) = aside {
+                gl.bind_buffer(glow::COPY_WRITE_BUFFER, Some(aside));
+                gl.buffer_data_size(glow::COPY_WRITE_BUFFER, long, glow::STREAM_COPY);
+                gl.copy_buffer_sub_data(target, glow::COPY_WRITE_BUFFER, 0, 0, long);
+            }
             gl.buffer_data_size(target, *room as i32, glow::DYNAMIC_DRAW);
-            *filled = 0;
+            match aside {
+                Some(aside) => {
+                    gl.copy_buffer_sub_data(glow::COPY_WRITE_BUFFER, target, 0, 0, long);
+                    gl.bind_buffer(glow::COPY_WRITE_BUFFER, None);
+                    gl.delete_buffer(aside);
+                }
+                None => *filled = 0,
+            }
         }
         gl.buffer_sub_data_u8_slice(target, *filled as i32, &all[*filled..]);
         *filled = all.len();

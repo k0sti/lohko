@@ -134,8 +134,8 @@ pub(crate) fn fits<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Result<(), &'
 }
 
 /// What makes one land another: its seed, which place of it is at the node, its map, and how large
-/// an island it is.
-type Which = [Option<Value>; 4];
+/// an island it is and where.
+type Which = [Option<Value>; 6];
 
 fn which(tree: &Tree, id: Id) -> Which {
     let own = |name: &str| tree.get(id, name).cloned();
@@ -144,6 +144,8 @@ fn which(tree: &Tree, id: Id) -> Which {
         "terrain.at",
         "terrain.map",
         "terrain.island",
+        "terrain.island_x",
+        "terrain.island_z",
     ]
     .map(own)
 }
@@ -241,7 +243,9 @@ impl Lay {
         }
         if let Some(radius) = number("terrain.island") {
             let seed = number("terrain.seed").unwrap_or_default() as u32;
-            let middle = at.map(|v| v as i32);
+            let off = ["terrain.island_x", "terrain.island_z"];
+            let off = off.map(|name| number(name).unwrap_or_default());
+            let middle = [0, 1].map(|a| (at[a] + off[a]).round() as i32);
             if let Some(map) = island(seed, middle, radius as i32) {
                 land.terrain.draw(map.into());
             }
@@ -431,7 +435,7 @@ impl Lay {
             .flatten()
             .map(|p| low + DVec3::from(p.map(f64::from)) * wide)
             .collect();
-        let shape = (!points.is_empty()).then(|| solids::surface(&points));
+        let shape = (!points.is_empty()).then(|| solids::ground(&points));
         self.shapes.insert(chunk, shape.clone());
         shape
     }

@@ -180,6 +180,13 @@ static KNOWN: &[Property] = &[
     // The land is one island around the node, made from the seed, with every biome on it. Its coast
     // is about so many metres from the middle.
     land("terrain.island", [2000.0, 12000.0], || None),
+    // Where its middle is, along x and z from the node.
+    land("terrain.island_x", [-20000.0, 20000.0], || {
+        Some(Value::Float(0.0))
+    }),
+    land("terrain.island_z", [-20000.0, 20000.0], || {
+        Some(Value::Float(0.0))
+    }),
     land("terrain.overhangs", [0.0, 4.0], || Some(Value::Float(0.0))),
     land("terrain.size", [0.1, 4.0], || Some(Value::Float(0.25))),
     land("terrain.shift", [-3.0, 3.0], || Some(Value::Float(0.0))),

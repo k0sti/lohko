@@ -1157,3 +1157,53 @@ area.gravity = [0, 5, 0]
     let (_, moving) = woken_by(still, "me.find('still').set 'area.on', true");
     assert_eq!(moving, 2);
 }
+
+/// A model of many triangles has several surfaces, and nothing falls between them.
+#[test]
+fn a_large_model_is_solid_all_over() {
+    let nodes = "
+[child.dome]
+model.name = 'dome'
+model.accent = 'stone'
+body.kind = 'fixed'
+shape.form = 'model'
+";
+    let script = "
+export on_go = |me, msg|
+  dome, off, all = me.find('dome'), 0, 0
+  for i in 0..8
+    for j in 1..6
+      way, up = (i + 0.3) / 8 * 6.2831853, j / 6 * 1.5707963
+      along = way.cos() * up.cos(), up.sin(), way.sin() * up.cos()
+      start = along[0] * 9, along[1] * 9, along[2] * 9
+      met = space.ray start, (-along[0], -along[1], -along[2]), 9
+      all += 1
+      if met == null or (met.far - 6.5).abs() > 0.03
+        off += 1
+  me.set 'off', off
+  me.set 'all', all
+  for i in 0..9
+    me.make 'marble', {name: 'marble{i}', 'node.place': (i * 0.2 - 0.8, 2.8, 0.1)}
+";
+    let mut files = Files::from_folder(&folder("yard")).unwrap();
+    let mut put = |name: &str, text: String| _ = files.texts.insert(name.into(), text);
+    let whole = format!("[script]\nfile = \"scripts/app.koto\"\n{nodes}");
+    put("nodes/app.toml", whole);
+    put("scripts/app.koto", script.into());
+    let model = "export make = |m| m.ball (0, 0, 0), 80, m.accent\n";
+    put("models/dome.koto", model.into());
+    let marble = "body.kind = 'moving'\nbody.mass = 1\nshape.form = 'ball'\nshape.size = 0.2\n";
+    put("nodes/marble.toml", marble.into());
+    let package = Package::load(files, vec![]).unwrap_or_else(|f| panic!("{f:?}"));
+    let mut app = App::start(package, 1).unwrap_or_else(|f| panic!("{f:?}"));
+    let node = root(&app);
+    go(&mut app);
+    steps(&mut app, 60);
+    let count = |name| app.tree().get(node, name).and_then(Value::number);
+    assert_eq!([count("all"), count("off")], [Some(40.0), Some(0.0)]);
+    for i in 0..9 {
+        let [x, y, z] = at(&app, &format!("marble{i}"));
+        let far = (x * x + y * y + z * z).sqrt();
+        assert!(far > 2.67, "one is in it: {x} {y} {z}");
+    }
+}
