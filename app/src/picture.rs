@@ -266,6 +266,8 @@ pub struct Picture {
     plants: Option<Plants>,
     /// How far the wind had moved the clouds, and when.
     wind: Option<(f64, DVec3)>,
+    /// The same of the rain.
+    falls: Option<(f64, DVec3)>,
     /// What doesn't work here and was told.
     told: BTreeSet<String>,
     /// Each picture waits for all of the land. Otherwise it comes in while one looks.
@@ -432,6 +434,7 @@ impl Picture {
             land: None,
             plants: None,
             wind: None,
+            falls: None,
             told: BTreeSet::new(),
             whole: false,
             in_sight: false,
@@ -638,6 +641,12 @@ impl Picture {
         let alive = sky.air.as_ref();
         let alive = alive
             .is_some_and(|air| air.clouds.is_some() || air.rain.is_some() || air.aurora() > 0.0);
+        if let Some(rain) = sky.air.as_mut().and_then(|a| a.rain.as_mut()) {
+            if let Some((when, fallen)) = self.falls {
+                rain.fallen = fallen + rain.speed.as_dvec3() * (rain.seconds - when);
+            }
+            self.falls = Some((rain.seconds, rain.fallen));
+        }
         if let Some(clouds) = sky.air.as_mut().and_then(|a| a.clouds.as_mut()) {
             // The wind may change, and clouds go on from where they are.
             if let Some((when, drift)) = self.wind {

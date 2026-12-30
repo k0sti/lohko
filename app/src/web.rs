@@ -12,8 +12,8 @@ use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::{
-    Answer, App, Errand, Fault, Files, Guest, Hearing, Here, Key, Look, Package, Picture, Point,
-    Session, Shot,
+    Answer, App, Draft, Errand, Fault, Files, Guest, Hearing, Here, Key, Look, Package, Picture,
+    Point, Session, Shot, Value,
     acts::is_flat,
     package::{APP, KIT, id_of, uses_of},
     place::Frame,
@@ -30,6 +30,17 @@ struct Folder {
 /// The app, and what was heard and has to be written down, by number.
 #[wasm_bindgen]
 pub struct WebApp(Session, BTreeMap<u64, Vec<u8>>);
+
+#[wasm_bindgen]
+pub struct WebDraft(Draft);
+
+#[wasm_bindgen]
+impl WebDraft {
+    /// The next rows of pixels, as a canvas takes them. Empty when all are done.
+    pub fn next(&mut self, rows: usize) -> Vec<u8> {
+        self.0.next(rows)
+    }
+}
 
 /// How many forms of trees are worth growing before a land needs them, by number from zero.
 #[wasm_bindgen]
@@ -372,6 +383,26 @@ impl WebApp {
     /// A property of a node as JSON, for what the page itself shows in a panel.
     pub fn look(&self, node: u32, name: &str) -> Option<String> {
         Some(self.0.app()?.property(node, name)?.to_string())
+    }
+
+    /// How the land would be from above with this seed and these settings, for a page on which one
+    /// makes a world. `settings` is a value as JSON.
+    pub fn draft(
+        &self,
+        seed: f64,
+        settings: &str,
+        x: f64,
+        z: f64,
+        wide: f64,
+        side: usize,
+    ) -> Result<WebDraft, JsError> {
+        let app = self
+            .0
+            .app()
+            .ok_or_else(|| JsError::new("there is no app"))?;
+        let all = [Value::Int(seed as i64), serde_json::from_str(settings)?];
+        let draft = app.draft(all, [x, z], wide, side);
+        draft.map(WebDraft).map_err(|why| JsError::new(&why))
     }
 
     /// The tab of a panel was opened or closed.

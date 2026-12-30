@@ -54,7 +54,7 @@ bind."text.text" = "robot.note"
 | `sky.fog` | Metres after which fog hides about two thirds. 0 is none. |
 | `sky.form` | plain: one colour. air: the colours of the sky, the haze and the light follow the height of the sun, with stars at night, and `sky.colour` doesn't count. plain if left out. |
 | `sky.clouds, sky.wind` | In a sky with air: how much of it clouds fill, 0 to 1, 480 metres above the node, and three numbers for the wind that takes them along, in metres a second |
-| `sky.rain, sky.thunder` | In a sky with air: 0 to 1. Both bring clouds. Rain stops under roofs. |
+| `sky.rain, sky.snow, sky.thunder` | In a sky with air: 0 to 1. All bring clouds. Rain and snow stop under roofs, and of those two one sees what there is more of. |
 | `sky.aurora` | 0 to 1: northern lights, which one sees from dusk on |
 | `sky.nature` | Wind, wildlife and water in an air sky. Defaults to 1 over terrain and 0 elsewhere. |
 | `sky.volume` | How loud nature, rain and thunder are, 1 if left out |

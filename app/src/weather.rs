@@ -17,6 +17,7 @@ use lohko_sound::Sound;
 const HIGH: f64 = 480.0;
 /// Metres a second.
 const FALLS: f64 = 11.0;
+const FLAKES_FALL: f64 = 1.5;
 const SOUND: f64 = 343.0;
 /// Seconds in which lightning strikes once at most, and how long thunder can be on its way.
 const SPELL: f64 = 5.0;
@@ -32,6 +33,7 @@ pub(crate) struct Weather {
     pub clouds: f64,
     pub wind: DVec3,
     pub rain: f64,
+    pub snow: f64,
     pub thunder: f64,
     pub volume: f64,
     pub aurora: f64,
@@ -68,18 +70,25 @@ impl Strike {
 impl Weather {
     fn gloom(&self) -> f64 {
         let full = (self.clouds - 0.75).max(0.0) * 1.6;
-        (self.rain * 0.9).max(self.thunder * 0.75).max(full)
+        let snow = self.snow * 0.55;
+        (self.rain * 0.9)
+            .max(self.thunder * 0.75)
+            .max(full)
+            .max(snow)
     }
 
-    /// Metres after which fog hides about two thirds, if it is `fog` without rain.
+    /// Metres after which fog hides about two thirds, if it is `fog` without rain or snow.
     pub fn fog(&self, fog: f32) -> f32 {
         let fog = if fog > 0.0 { fog } else { CLEAR };
-        1.0 / (1.0 / fog + self.rain as f32 / 4000.0)
+        1.0 / (1.0 / fog + self.rain as f32 / 4000.0 + self.snow as f32 / 900.0)
     }
 
     pub fn air(&self, sun: Vec3, moon: Option<Vec3>) -> Air {
-        let cover = self.clouds.max(self.rain * 0.95).max(self.thunder * 0.8);
-        let speed = self.wind - DVec3::Y * FALLS;
+        let falls = self.rain.max(self.snow);
+        let cover = self.clouds.max(falls * 0.95).max(self.thunder * 0.8);
+        // Of both it is the one that there is more of.
+        let is_snow = self.snow > self.rain;
+        let speed = self.wind - DVec3::Y * if is_snow { FLAKES_FALL } else { FALLS };
         Air {
             sun,
             moon,
@@ -92,10 +101,12 @@ impl Weather {
                 seconds: self.seconds,
                 flash: None,
             }),
-            rain: (self.rain > 0.0).then(|| Rain {
-                amount: self.rain as f32,
+            rain: (falls > 0.0).then(|| Rain {
+                amount: falls as f32,
                 speed: speed.as_vec3(),
                 seconds: self.seconds,
+                fallen: speed * self.seconds,
+                snow: is_snow,
             }),
             aurora: (self.aurora > 0.0).then_some(Aurora {
                 power: self.aurora as f32,
@@ -256,6 +267,7 @@ mod tests {
             at: DVec3::ZERO,
             clouds: 0.5,
             wind: DVec3::X,
+            snow: 0.0,
             rain: 1.0,
             thunder: 1.0,
             volume: 1.0,

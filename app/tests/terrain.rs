@@ -1104,3 +1104,34 @@ export on_other = |me, msg|
         assert!(log.contains("a map of settings"), "{name}: {log}");
     }
 }
+
+#[test]
+fn a_draft_shows_another_land_without_making_it() {
+    let app = doing("1");
+    let picture = |seed: i64, settings: Value| {
+        let mut draft = app
+            .draft([seed.into(), settings], [0.0, 0.0], 800.0, 64)
+            .unwrap();
+        let mut all = Vec::new();
+        loop {
+            let some = draft.next(10);
+            if some.is_empty() {
+                return all;
+            }
+            all.extend(some);
+        }
+    };
+    let seed = get(&app, "terrain.seed");
+    let Value::Int(seed) = seed else { panic!() };
+    let none = || Value::Map([].into());
+    let same = picture(seed, none());
+    assert_eq!(same.len(), 64 * 64 * 4);
+    assert_eq!(same, picture(seed, none()));
+    assert_ne!(same, picture(seed + 1, none()));
+    let flat = [("hills".to_owned(), Value::Int(0))].into();
+    assert_ne!(same, picture(seed, Value::Map(flat)));
+    assert_eq!(get(&app, "terrain.seed"), Value::Int(seed));
+    let wrong = [("hills".to_owned(), Value::Int(9))].into();
+    let refused = app.draft([1.into(), Value::Map(wrong)], [0.0; 2], 800.0, 64);
+    assert!(refused.is_err());
+}
