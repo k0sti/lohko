@@ -54,6 +54,7 @@ Kinds of blocks, their sizes and states, and the rules between them have a page 
 | `me.paint shape, block, state` | Change only what is there |
 | `me.paste model, at, {turn, material, accent}` | A model as cells of its materials, with its 0 at that place, turned by 0, 90, 180 or 270 degrees. Gives how many cells. A cell is filled if at least half of it is. |
 | `me.cell at` | The material there, of a block or of the land, `water`, or null |
+| `me.ground at` | How high the land is at or under that place, or over it if the place is in the ground, to about half a metre. What was dug or built is not in it. Much faster than `space.ray` where nobody has been yet. Null without land. |
 | `me.climate at` | What the climate of the land is there: `degrees` at that height at noon, below 0 where the land is white, `moisture`, 0 to 1, and the `biome`, such as `forest` or `red-rock`. Null without land. |
 | `me.put at, block, state` | Put a block in the cell that holds a place, `empty` for none |
 | `me.block at` | The block there: its id as `is`, and its states |

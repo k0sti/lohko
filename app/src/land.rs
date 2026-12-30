@@ -452,6 +452,14 @@ impl Lay {
         self.land.terrain.people(from.x + at[0], from.z + at[2])
     }
 
+    /// How high the ground is at or under a place, or over it if that is inside the ground: that of the land
+    /// as its seed makes it, to about half a metre. Works out no more than this one place, unlike a ray.
+    pub fn ground(&self, at: [f64; 3]) -> f64 {
+        let place = self.origin() + DVec3::from(at);
+        let floor = self.land.terrain.floor(place.x, place.y, place.z);
+        floor - self.origin().y
+    }
+
     /// Degrees at a place, how moist it is there, and its biome.
     pub fn climate(&self, at: [f64; 3]) -> (f64, f64, &'static str) {
         let from = self.origin();
