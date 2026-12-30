@@ -11,7 +11,6 @@ pub struct Effects {
     pub corners: bool,
     pub grade: bool,
     pub bloom: bool,
-    pub fireflies: bool,
 }
 
 impl Effects {
@@ -24,7 +23,6 @@ impl Effects {
             corners: true,
             grade: true,
             bloom: true,
-            fireflies: true,
         }
     }
 
@@ -34,7 +32,6 @@ impl Effects {
         self.rim &= ease >= 0.5;
         self.leaves &= ease >= 0.5;
         self.grain &= ease >= 0.5;
-        self.fireflies &= ease >= 0.5;
         self.corners &= ease >= 0.7;
         self.bloom &= ease >= 0.7;
         self
@@ -61,8 +58,7 @@ mod tests {
         assert!(on.eased(0.7).corners && on.eased(0.7).bloom);
         assert!(!on.eased(0.69).bloom);
         assert!(!on.eased(0.69).corners);
-        assert!(on.eased(0.5).grain && on.eased(0.5).fireflies);
-        assert!(!on.eased(0.49).fireflies);
+        assert!(on.eased(0.5).grain);
         let low = on.eased(0.49);
         assert!(!low.grain && !low.leaves && !low.wind && !low.rim);
         assert!(low.grade);

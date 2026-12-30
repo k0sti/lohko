@@ -261,12 +261,6 @@ pub fn place(
                 .color
                 .map(|c| c * light * random.about(0.5 * LIGHTS * variety));
             let [r, g, b] = color.map(|c| c.min(255.0) as u8);
-            // The last byte tells the picture which plants can sway, and where fireflies live.
-            let mark = match choice.species {
-                Pebble => 0,
-                Tuft | Reed | Fern if climate.warmth() > 0.44 && climate.above > 0.0 => 255,
-                _ => 254,
-            };
             plants.push(Plant {
                 model: model_index(choice.species, random.below(VARIANTS), detail),
                 instance: Instance {
@@ -274,7 +268,7 @@ pub fn place(
                     width: size * growth,
                     height: size * random.about(HEIGHTS * variety) * (1.0 + 0.3 * (growth - 1.0)),
                     turn: [cos * sign, sin * sign],
-                    color: [r, g, b, mark],
+                    color: [r, g, b, if choice.species == Pebble { 0 } else { 255 }],
                 },
             });
         }

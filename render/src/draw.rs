@@ -267,7 +267,7 @@ void main() {
 #ifdef PLANTS
     vec3 world = foot + turned(position * shape.xyx);
     float height = max(world.y - foot.y, 0.0);
-    world.xz += sway(foot, min(0.18 * height, 0.19) * step(0.5, leaves.a), false);
+    world.xz += sway(foot, min(0.18 * height, 0.19) * leaves.a, false);
     vec3 n = turned(normal.xyz);
     vec3 base = color.rgb * mix(vec3(1.0), leaves.rgb, color.a);
 #elif defined(THINGS)
@@ -377,7 +377,7 @@ void main() {
     v_haze = haze;
 #if defined(PLANTS) || (defined(PATCHES) && !defined(CLEAR))
 #ifdef PLANTS
-    float green = color.a * step(0.5, leaves.a);
+    float green = color.a * leaves.a;
 #else
     float green = leaf ? 1.0 : 0.0;
 #endif
@@ -1611,16 +1611,10 @@ impl Renderer {
                 }
             }
             drawn.triangles += behind;
-            sight.log_depth = log_depth;
-            if lit.effects.fireflies
-                && drawn.plants > 0
-                && self.wind.is_none_or(|v| v.length_squared() <= 81.)
-            {
-                self.plants.fireflies(gl, &sight, drawn.plants);
-            }
             if let Some((air, backdrop)) = air
                 && let Some(rain) = &air.rain
             {
+                sight.log_depth = log_depth;
                 let roof = lit.roof.as_ref().map(|r| (r, lit.rings.len() as i32));
                 backdrop.rain(gl, (air, rain), &sight, roof);
             }
