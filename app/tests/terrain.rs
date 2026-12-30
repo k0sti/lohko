@@ -893,6 +893,38 @@ me.set 'country', me.people (-900, 3, 0)";
 }
 
 #[test]
+fn a_save_gets_the_towns_that_the_files_have_now() {
+    let files = |towns: &str| {
+        let mut files = Files::from_folder(&folder("quarry")).unwrap();
+        let node = files.texts.get_mut("nodes/app.toml").unwrap();
+        *node = node.replace("[terrain]", &format!("[terrain]\n{towns}"));
+        let script = files.texts.get_mut("scripts/app.koto").unwrap();
+        script.push_str("\nexport on_go = |me, msg|\n  me.set 'town', me.people (300, 3, 0)\n");
+        Package::load(files, vec![]).unwrap()
+    };
+    let one = "towns = [[300, 0, 200, 3, 24, 50]]";
+    let mut app = App::start(files(""), 1).unwrap();
+    app.join(1);
+    app.step();
+    press(&mut app, 1, "dig");
+    app.step();
+    assert_eq!(go(&mut app), "");
+    assert!(number(&app, "town") <= 0.1);
+    let cells = |app: &App| {
+        let saved: serde_json::Value = serde_json::from_str(&app.save()).unwrap();
+        saved["world"]["fields"]["0"]["state"]["grid"].clone()
+    };
+    let mut other = App::open(files(one), &app.save()).unwrap();
+    assert!(!cells(&app).is_null() && cells(&app) == cells(&other));
+    assert_eq!(go(&mut other), "");
+    assert_eq!(number(&other, "town"), 0.5);
+    // And one that is gone from the files is gone from the land.
+    let mut again = App::open(files(""), &other.save()).unwrap();
+    go(&mut again);
+    assert!(number(&again, "town") <= 0.1);
+}
+
+#[test]
 fn an_island_has_sea_around_it() {
     let island = |lines| {
         let changes = [("nodes/app.toml", "[terrain]", "[terrain]\nisland = 3000")];
