@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, f32::consts::PI, rc::Rc};
 
 use glam::{DVec3, Vec3, vec3};
-use lohko_models::{Axis, Hold, Maker, Mat, Material, Materials, Model, Motion};
+use lohko_models::{Axis, Hold, Maker, Mat, Material, Materials, Model, Motion, Work};
 
 fn maker() -> (Maker, Mat) {
     let steel = BTreeMap::from([("steel".to_owned(), Material::default())]);
@@ -16,6 +16,30 @@ fn made(draw: impl FnOnce(&mut Maker, Mat) -> Result<(), String>) -> Model {
     let (mut maker, steel) = maker();
     draw(&mut maker, steel).unwrap();
     maker.build().unwrap()
+}
+
+#[test]
+fn a_model_made_in_parts_is_the_same() {
+    let drawn = || {
+        let (mut maker, steel) = maker();
+        maker.ball(vec3(0.0, 40.0, 0.0), 30.0, steel).unwrap();
+        maker
+            .cuboid(vec3(50.0, 20.0, 0.0), vec3(40.0, 40.0, 60.0), steel)
+            .unwrap();
+        maker
+    };
+    let whole = drawn().build().unwrap();
+    let mut work = Work::new(drawn().build_in_parts());
+    let mut parts = 1;
+    let model = loop {
+        match work.go_on(|| false) {
+            Some(model) => break model.unwrap(),
+            None => parts += 1,
+        }
+    };
+    assert!(parts > 100, "{parts}");
+    assert_eq!(whole.voxels, model.voxels);
+    assert_eq!(format!("{:?}", whole.pieces), format!("{:?}", model.pieces));
 }
 
 #[test]

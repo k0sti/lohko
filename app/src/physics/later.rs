@@ -28,6 +28,8 @@ const PAUSE: f64 = 9.0;
 const AHEAD: f64 = 2.0;
 /// The same for land: it takes longer, and nobody can go on without it.
 const LAND_PAUSE: f64 = 3.0;
+/// For so many milliseconds a step makes models of a body that is to come.
+const PART: f64 = 4.0;
 /// If there is nothing to make, it is looked for again after so many milliseconds.
 const LOOKS: f64 = 50.0;
 
@@ -62,6 +64,17 @@ fn unmade(world: &World, id: Id) -> Option<Id> {
         }
     }
     found
+}
+
+/// The models of a body, and of all below it, that aren't made yet.
+fn waiting(world: &World, body: Id) -> Vec<Look> {
+    let mut all = Vec::new();
+    let mut next = vec![unmade(world, body).unwrap_or(body)];
+    while let Some(id) = next.pop() {
+        next.extend(world.tree.down(id));
+        all.extend(Look::of(&world.tree, id).filter(|look| world.models.waits(look)));
+    }
+    all
 }
 
 /// Where a body is and how far it reaches, if it can wait.
@@ -170,7 +183,13 @@ impl Sim {
             .into_iter()
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         if let Some((_, id)) = next.filter(|_| start >= self.pause) {
-            self.make_now(world, id);
+            // Its models first, in parts. They are only kept for when they are needed, so nothing goes
+            // another way because of it.
+            let time = || lohko_terrain::now_ms() < start + PART;
+            let models = waiting(world, id);
+            if models.iter().all(|look| world.models.go_on(look, time)) {
+                self.make_now(world, id);
+            }
             let end = lohko_terrain::now_ms();
             self.pause = end + (end - start) * PAUSE;
         }

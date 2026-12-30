@@ -505,6 +505,27 @@ impl Octree {
         self.intern(Node::Branch(children))
     }
 
+    /// A cube of cells that are all as wide, x first, with `2^n` of them a side.
+    pub fn cube(&mut self, mut all: Vec<Link>) -> Link {
+        let mut many = 1;
+        while many * many * many < all.len() {
+            many *= 2;
+        }
+        while many > 1 {
+            let half = many / 2;
+            let one = |i: usize| {
+                let at = [i % half, i / half % half, i / half / half].map(|v| v * 2);
+                self.branch(std::array::from_fn(|k| {
+                    let [x, y, z] = [0, 1, 2].map(|a| at[a] + (k >> a & 1));
+                    all[(z * many + y) * many + x]
+                }))
+            };
+            all = (0..half * half * half).map(one).collect();
+            many = half;
+        }
+        all[0]
+    }
+
     /// Lowest turned form, and every transform that gives it.
     fn canonical(&self, node: Node) -> (Node, u64, Transform) {
         let mut best = (node, 1u64, Transform::IDENTITY);

@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
 use glam::{DAffine3, DMat3, DVec3, Mat4, Vec3, vec3};
+use lohko::finish;
 
 use crate::{
     figure::{Figure, Skin, Wish},
@@ -777,7 +778,16 @@ impl Maker {
         all.any(|m| self.materials.get(*m).clear > 0.0)
     }
 
-    pub fn build(mut self) -> Result<Model, String> {
+    pub fn build(self) -> Result<Model, String> {
+        finish(self.make(false))
+    }
+
+    /// The same model, made on one core with a pause at least every few milliseconds.
+    pub async fn build_in_parts(self) -> Result<Model, String> {
+        self.make(true).await
+    }
+
+    async fn make(mut self, parts: bool) -> Result<Model, String> {
         let mut pieces = Vec::new();
         let mut voxels = 0;
         if let Some((skin, bulk)) = self.skin.take() {
@@ -795,7 +805,8 @@ impl Maker {
                 larger = group.shapes.iter().map(|s| s.larger(times)).collect();
                 &larger
             };
-            let (mut vertices, mut far, bulk) = mesh::build(shapes, &self.materials, &mut voxels)?;
+            let made = mesh::build(shapes, &self.materials, &mut voxels, parts).await?;
+            let (mut vertices, mut far, bulk) = made;
             let mut bulk = bulk.smaller(times.into());
             far.iter_mut().for_each(|f| f.wide /= times);
             let mut all: Vec<_> = far.iter_mut().map(|f| &mut f.vertices).collect();
@@ -810,7 +821,9 @@ impl Maker {
                 let solid = |g: &&Group| !std::ptr::eq(*g, group) && still(g) && !self.is_clear(g);
                 let solids = self.groups.iter().filter(solid);
                 let solids: Vec<_> = solids.map(|g| (&g.shapes[..], f32::from(g.fine))).collect();
-                all.iter_mut().for_each(|own| mesh::bury(own, &solids));
+                for own in &mut all {
+                    mesh::bury(own, &solids).await;
+                }
             }
             let mut motions = Vec::new();
             let mut at = group;

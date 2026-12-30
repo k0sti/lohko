@@ -10,7 +10,7 @@ use std::{
 };
 
 use glam::{DVec3, IVec3, Vec3, vec3};
-use lohko::{Link, Octree, Symmetry};
+use lohko::{Link, Octree, Symmetry, finish, pause};
 use lohko_render::{
     contour,
     mesh::{Mesh, Vertex, View},
@@ -43,6 +43,11 @@ const TIMES: usize = 3;
 const OFF: f32 = 0.15;
 /// Voxels along a side of what is skipped at once.
 const BLOCK: i32 = 4;
+/// Voxels along a side of what becomes cells of a tree in one go.
+const AT_ONCE: i32 = 16;
+/// So many cells, and so many triangles, are gone through between two pauses.
+const CELLS: usize = 1 << 14;
+const TRIANGLES: usize = 1 << 7;
 /// Most voxels in the box around a part.
 const MOST_VOXELS: i64 = 8 << 20;
 /// Most voxels that all shapes of a part are looked at in.
@@ -117,11 +122,8 @@ fn cores() -> usize {
     *ALL.get_or_init(|| thread::available_parallelism().map_or(1, |n| n.get().min(8)))
 }
 
-/// Both of these, at the same time if they are much work and there are cores for it.
-fn both<A: Send, B>(much: bool, a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
-    if !much || cores() < 2 {
-        return (a(), b());
-    }
+/// Both of these at the same time.
+fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
     thread::scope(|scope| {
         let a = scope.spawn(a);
         let b = b();
@@ -129,8 +131,13 @@ fn both<A: Send, B>(much: bool, a: impl FnOnce() -> A + Send, b: impl FnOnce() -
     })
 }
 
-/// The voxels that shapes fill, and where the first one is. None if nothing adds any.
-fn fill(shapes: &[Shape], materials: &Materials) -> Result<Option<(Grid, Vec3)>, String> {
+/// The voxels that shapes fill, and where the first one is. None if nothing adds any. In `parts` it stays
+/// on one core and pauses.
+async fn fill(
+    shapes: &[Shape],
+    materials: &Materials,
+    parts: bool,
+) -> Result<Option<(Grid, Vec3)>, String> {
     let adds = || shapes.iter().filter(|s| s.mode == Mode::Add);
     if adds().next().is_none() {
         return Ok(None);
@@ -156,9 +163,15 @@ fn fill(shapes: &[Shape], materials: &Materials) -> Result<Option<(Grid, Vec3)>,
         return Err("a part has too many large shapes".into());
     }
     let mut grid = Grid {
-        cells: vec![Cell::Empty; volume(size) as usize],
+        cells: Vec::with_capacity(volume(size) as usize),
         size,
     };
+    // Even empty ones take their time, if there are millions.
+    for left in (0..volume(size) as usize).step_by(CELLS) {
+        let some = CELLS.min(volume(size) as usize - left);
+        grid.cells.resize(left + some, Cell::Empty);
+        pause().await;
+    }
     let is_round = |s: &Shape| {
         let round = |m: &Mat| materials.get(*m).round > 0.0;
         s.mode != Mode::Cut && (round(&s.m) || s.picks.iter().any(round))
@@ -182,33 +195,46 @@ fn fill(shapes: &[Shape], materials: &Materials) -> Result<Option<(Grid, Vec3)>,
         let seen: Vec<bool> = (0..count.unwrap_or(0)).map(one).collect();
         (blocks, seen)
     };
-    let known: Vec<_> = shapes
-        .iter()
-        .zip(&ranges)
-        .map(|(s, r)| near(s, *r))
-        .collect();
-    // The layers from `first` on. None knows of another, so they can be filled at the same time.
+    let mut known = Vec::new();
+    for (shape, range) in shapes.iter().zip(&ranges) {
+        known.push(near(shape, *range));
+        pause().await;
+    }
+    // A shape in the layers from `first` on. None knows of another, so they can be filled at the same time.
     let layer = (size.x * size.y) as usize;
-    let some = |first: i32, cells: &mut [Cell]| {
+    let one = |number: usize, first: i32, cells: &mut [Cell]| {
         let last = first + (cells.len() / layer) as i32;
-        for ((shape, (from, to)), (blocks, seen)) in shapes.iter().zip(&ranges).zip(&known) {
-            for z in from.z.max(first)..to.z.min(last) {
-                for y in from.y..to.y {
-                    for x in from.x..to.x {
-                        let i = (IVec3::new(x, y, z) - from) / BLOCK;
-                        let block = ((i.z * blocks.y + i.y) * blocks.x + i.x) as usize;
-                        if !seen.is_empty() && !seen[block] {
-                            continue;
-                        }
-                        let p = lo + vec3(x as f32, y as f32, z as f32) + 0.5;
-                        let place = (((z - first) * size.y + y) * size.x + x) as usize;
-                        cells[place] = shape.over(cells[place], p, materials);
+        let (shape, (from, to), (blocks, seen)) =
+            (&shapes[number], &ranges[number], &known[number]);
+        for z in from.z.max(first)..to.z.min(last) {
+            for y in from.y..to.y {
+                for x in from.x..to.x {
+                    let i = (IVec3::new(x, y, z) - from) / BLOCK;
+                    let block = ((i.z * blocks.y + i.y) * blocks.x + i.x) as usize;
+                    if !seen.is_empty() && !seen[block] {
+                        continue;
                     }
+                    let p = lo + vec3(x as f32, y as f32, z as f32) + 0.5;
+                    let place = (((z - first) * size.y + y) * size.x + x) as usize;
+                    cells[place] = shape.over(cells[place], p, materials);
                 }
             }
         }
     };
+    let some = |first: i32, cells: &mut [Cell]| {
+        (0..shapes.len()).for_each(|number| one(number, first, cells));
+    };
     match cores().min(size.z as usize) {
+        _ if parts => {
+            for (z, cells) in grid.cells.chunks_mut(layer).enumerate() {
+                let z = z as i32;
+                let here = |i: &usize| (ranges[*i].0.z..ranges[*i].1.z).contains(&z);
+                for number in (0..shapes.len()).filter(here) {
+                    one(number, z, cells);
+                    pause().await;
+                }
+            }
+        }
         many if many > 1 && work > FEW_WORK => {
             // More parts than cores, as some layers have more in them than others.
             let high = (size.z as usize).div_ceil(many * 4);
@@ -230,7 +256,7 @@ fn fill(shapes: &[Shape], materials: &Materials) -> Result<Option<(Grid, Vec3)>,
         _ => some(0, &mut grid.cells),
     }
     if soft {
-        grid.soften(materials);
+        grid.soften(materials).await;
     }
     Ok(Some((grid, lo)))
 }
@@ -240,7 +266,7 @@ pub(crate) fn voxels(
     shapes: &[Shape],
     materials: &Materials,
 ) -> Result<Vec<(IVec3, String)>, String> {
-    let Some((grid, lo)) = fill(shapes, materials)? else {
+    let Some((grid, lo)) = finish(fill(shapes, materials, false))? else {
         return Ok(Vec::new());
     };
     let names = materials.names();
@@ -267,35 +293,54 @@ pub struct Far {
     pub vertices: Vec<Vertex>,
 }
 
-/// Adds the number of voxels that are not empty to `voxels`.
-pub(crate) fn build(
+/// What a grid is in cells twice as wide, `wide` voxels each, with its sides. None if it no longer is the
+/// same thing, of which one saw so many cells along x, y and z.
+async fn simpler(
+    grid: &Grid,
+    hides: [usize; 3],
+    (lo, wide): (Vec3, f32),
+    round: &[&Shape],
+    materials: &Materials,
+) -> Option<(Grid, Vec<Vertex>)> {
+    let next = grid.wider().await;
+    let mut both = hides.iter().zip(next.hides().await);
+    let off = both.any(|(old, new)| (new as f32 * wide * wide / *old as f32 - 1.0).abs() > OFF);
+    if off {
+        return None;
+    }
+    let vertices = surface(&next, (lo, wide), round, materials).await;
+    Some((next, vertices))
+}
+
+/// Adds the number of voxels that are not empty to `voxels`. In `parts` it stays on one core and pauses
+/// often, and else it is done sooner.
+pub(crate) async fn build(
     shapes: &[Shape],
     materials: &Materials,
     voxels: &mut usize,
+    parts: bool,
 ) -> Result<(Vec<Vertex>, Vec<Far>, Bulk), String> {
-    let Some((mut grid, lo)) = fill(shapes, materials)? else {
+    let Some((mut grid, lo)) = fill(shapes, materials, parts).await? else {
         return Ok((Vec::new(), Vec::new(), Bulk::default()));
     };
-    let some = grid.cells.iter().filter(|c| !matches!(c, Cell::Empty));
-    *voxels += some.count();
-    let bulk = grid.bulk(lo.as_dvec3(), materials);
+    for some in grid.cells.chunks(CELLS) {
+        *voxels += some.iter().filter(|c| !matches!(c, Cell::Empty)).count();
+        pause().await;
+    }
+    let bulk = grid.bulk(lo.as_dvec3(), materials).await;
     let round: Vec<&Shape> = shapes.iter().filter(|s| s.mode == Mode::Add).collect();
     // What it is in wider cells, until it no longer is the same thing. The first of them is made
     // beside the finest, before it is known whether that has enough triangles.
-    let hides = grid.hides();
-    let wider = |grid: &Grid, wide: f32| {
-        let next = grid.wider();
-        let mut both = hides.iter().zip(next.hides());
-        let off = both.any(|(old, new)| (new as f32 * wide * wide / *old as f32 - 1.0).abs() > OFF);
-        (!off).then(|| {
-            let vertices = surface(&next, (lo, wide), &round, materials);
-            (next, vertices)
-        })
+    let hides = grid.hides().await;
+    let (mut ready, vertices) = if !parts && cores() > 1 && grid.cells.len() as i64 > FEW_WORK {
+        let first = || finish(simpler(&grid, hides, (lo, 2.0), &round, materials));
+        let finest = || finish(surface(&grid, (lo, 1.0), &round, materials));
+        let (first, finest) = both(first, finest);
+        (Some(first), finest)
+    } else {
+        let finest = surface(&grid, (lo, 1.0), &round, materials).await;
+        (None, finest)
     };
-    let much = grid.cells.len() as i64 > FEW_WORK;
-    let first = || (much && cores() > 1).then(|| wider(&grid, 2.0));
-    let finest = || surface(&grid, (lo, 1.0), &round, materials);
-    let (mut ready, vertices) = both(much, first, finest);
     let mut far: Vec<Far> = Vec::new();
     let mut before = vertices.len();
     let mut wide = 1.0;
@@ -304,7 +349,11 @@ pub(crate) fn build(
             break;
         }
         wide *= 2.0;
-        let Some((next, vertices)) = ready.take().unwrap_or_else(|| wider(&grid, wide)) else {
+        let next = match ready.take() {
+            Some(ready) => ready,
+            None => simpler(&grid, hides, (lo, wide), &round, materials).await,
+        };
+        let Some((next, vertices)) = next else {
             break;
         };
         grid = next;
@@ -318,7 +367,7 @@ pub(crate) fn build(
 }
 
 /// All sides of the cells of a grid, which are so many voxels wide and begin at `lo`.
-fn surface(
+async fn surface(
     grid: &Grid,
     (lo, wide): (Vec3, f32),
     round: &[&Shape],
@@ -326,13 +375,17 @@ fn surface(
 ) -> Vec<Vertex> {
     let n = (grid.size.max_element() as u32).next_power_of_two() as i32;
     let is_clear = |m: u16| materials.of_shade(m).clear > 0.0;
-    let any = grid.cells.iter().any(|c| c.shade().is_some_and(is_clear));
+    let mut any = false;
+    for some in grid.cells.chunks(CELLS) {
+        any = any || some.iter().any(|c| c.shade().is_some_and(is_clear));
+        pause().await;
+    }
     // What is clear hides nothing, so it gets sides of its own.
     let mut vertices = Vec::new();
     for clear in [false, true] {
         if !clear || any {
             let own = |m: u16| is_clear(m) == clear;
-            vertices.extend(sides(grid, &own, lo / wide, n, materials));
+            vertices.extend(sides(grid, &own, lo / wide, n, materials).await);
         }
     }
     if wide > 1.0 {
@@ -341,16 +394,19 @@ fn surface(
         }
     }
     if round.iter().any(|s| s.pick.is_some()) {
-        smooth(&mut vertices, round, wide);
+        smooth(&mut vertices, round, wide).await;
     }
     vertices
 }
 
 /// What flows together is shaded as the round thing that it is, and not by its small flat sides.
-fn smooth(vertices: &mut [Vertex], shapes: &[&Shape], wide: f32) {
+async fn smooth(vertices: &mut [Vertex], shapes: &[&Shape], wide: f32) {
     // Most corners are those of six triangles.
     let mut known: HashMap<(usize, [u32; 3]), Vec3> = HashMap::new();
-    for side in vertices.as_chunks_mut::<3>().0 {
+    for (i, side) in vertices.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        if i % TRIANGLES == 0 {
+            pause().await;
+        }
         let middle = side.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 3.0;
         let away = |i: usize| (shapes[i].field)(middle).abs();
         let near = if shapes.len() == 1 {
@@ -378,7 +434,7 @@ fn smooth(vertices: &mut [Vertex], shapes: &[&Shape], wide: f32) {
 
 /// Takes away the triangles that are all inside one of these solids, deeper than a voxel of theirs.
 /// Each solid has its shapes, and how fine they are.
-pub(crate) fn bury(vertices: &mut Vec<Vertex>, solids: &[(&[Shape], f32)]) {
+pub(crate) async fn bury(vertices: &mut Vec<Vertex>, solids: &[(&[Shape], f32)]) {
     let mut known: HashMap<[u32; 3], u64> = HashMap::new();
     // Which of them a corner is deep in, as bits.
     let mut deep = |v: &Vertex| {
@@ -391,9 +447,14 @@ pub(crate) fn bury(vertices: &mut Vec<Vertex>, solids: &[(&[Shape], f32)]) {
                 all.fold(0, |bits, (i, s)| bits | u64::from(within(s)) << i)
             })
     };
-    let kept = vertices.as_chunks::<3>().0.iter();
-    let kept = kept.filter(|side| side.iter().fold(u64::MAX, |all, v| all & deep(v)) == 0);
-    *vertices = kept.flatten().copied().collect();
+    let mut kept = Vec::new();
+    for some in vertices.as_chunks::<3>().0.chunks(TRIANGLES) {
+        let seen = some.iter();
+        let seen = seen.filter(|side| side.iter().fold(u64::MAX, |all, v| all & deep(v)) == 0);
+        kept.extend(seen.flatten());
+        pause().await;
+    }
+    *vertices = kept;
 }
 
 /// How far a place is from all of these together.
@@ -411,7 +472,7 @@ fn depth(shapes: &[Shape], p: Vec3) -> f32 {
 }
 
 /// The sides of those voxels whose shades are asked for, in a cube of `n`.
-fn sides(
+async fn sides(
     grid: &Grid,
     own: &dyn Fn(u16) -> bool,
     lo: Vec3,
@@ -419,7 +480,7 @@ fn sides(
     materials: &Materials,
 ) -> Vec<Vertex> {
     let mut tree = Octree::new(Symmetry::None);
-    let root = grid.grow(&mut tree, [0; 3], n, own);
+    let root = grid.tree(&mut tree, n, own).await;
     let view = View {
         palette: &materials.shades,
         eye: Vec3::ZERO,
@@ -429,10 +490,13 @@ fn sides(
         outlines: false,
         smooth: 1.0,
     };
-    let mesh = contour::build(&tree, root, &view);
-    let mut vertices = merge(&mesh, n as f32, lo);
+    let mesh = contour::build_in_parts(&tree, root, &view).await;
+    let mut vertices = merge(&mesh, n as f32, lo).await;
     let mut known = HashMap::new();
-    for v in &mut vertices {
+    for (i, v) in vertices.iter_mut().enumerate() {
+        if i % CELLS == 0 {
+            pause().await;
+        }
         let [r, g, b, _] = v.color;
         let own = known.entry([r, g, b]);
         let (glows, mark) = *own.or_insert_with_key(|c| (materials.glows(*c), materials.mark(*c)));
@@ -467,7 +531,7 @@ impl Grid {
 
     /// Corners and steps of materials with `round` give way. How full it is around a cell tells how
     /// far it is from the surface there, and flat sides stay where they are.
-    fn soften(&mut self, materials: &Materials) {
+    async fn soften(&mut self, materials: &Materials) {
         let size = self.size;
         let full = |cell: &Cell| match cell {
             Cell::Empty => 0.0,
@@ -479,6 +543,7 @@ impl Grid {
         let index = |p: IVec3| ((p.z * wide.y + p.y) * wide.x + p.x) as usize;
         let mut near = vec![0.0f32; wide.as_i64vec3().element_product() as usize];
         for z in 0..size.z {
+            pause().await;
             for y in 0..size.y {
                 for x in 0..size.x {
                     let cell = &self.cells[self.place([x, y, z])];
@@ -490,6 +555,7 @@ impl Grid {
         for (axis, step) in steps.into_iter().enumerate() {
             let old = near.clone();
             for z in 0..wide.z {
+                pause().await;
                 for y in 0..wide.y {
                     for x in 0..wide.x {
                         let p = IVec3::new(x, y, z);
@@ -505,6 +571,7 @@ impl Grid {
         }
         let old = self.cells.clone();
         for z in 0..size.z {
+            pause().await;
             for y in 0..size.y {
                 for x in 0..size.x {
                     let place = self.place([x, y, z]);
@@ -570,7 +637,7 @@ impl Grid {
 
     /// The same in cells twice as wide. Each is of what most of the surface in it is of, as a roof can
     /// be thin and what is under it isn't seen.
-    fn wider(&self) -> Self {
+    async fn wider(&self) -> Self {
         let size = (self.size + 1) / 2;
         let at = |p: IVec3| {
             let inside = p.cmpge(IVec3::ZERO).all() && p.cmplt(self.size).all();
@@ -587,6 +654,9 @@ impl Grid {
             size,
         };
         for i in 0..wider.cells.len() as i32 {
+            if (i as usize).is_multiple_of(CELLS / 8) {
+                pause().await;
+            }
             let p = IVec3::new(i % size.x, i / size.x % size.y, i / size.x / size.y);
             let own = || (0..8).map(|k| p * 2 + IVec3::new(k & 1, k >> 1 & 1, k >> 2));
             let (mut full, mut slope, mut slopes) = (0.0, Vec3::ZERO, 0.0);
@@ -627,11 +697,14 @@ impl Grid {
     }
 
     /// How many cells one sees along x, y and z.
-    fn hides(&self) -> [usize; 3] {
+    async fn hides(&self) -> [usize; 3] {
         let size = self.size.to_array();
         let mut seen =
             [0, 1, 2].map(|a| vec![false; (size[(a + 1) % 3] * size[(a + 2) % 3]) as usize]);
         for (i, cell) in self.cells.iter().enumerate() {
+            if i % CELLS == 0 {
+                pause().await;
+            }
             // Those that are half full at least.
             if matches!(cell, Cell::Empty) || matches!(cell, Cell::Cut { away, .. } if *away > 0.0)
             {
@@ -647,10 +720,13 @@ impl Grid {
         seen.map(|own| own.into_iter().filter(|s| *s).count())
     }
 
-    fn bulk(&self, lo: DVec3, materials: &Materials) -> Bulk {
+    async fn bulk(&self, lo: DVec3, materials: &Materials) -> Bulk {
         let mut bulk = Bulk::default();
         let (mut first, mut second) = (DVec3::ZERO, [0.0; 6]);
         for (i, cell) in self.cells.iter().enumerate() {
+            if i % CELLS == 0 {
+                pause().await;
+            }
             let (part, m) = match cell {
                 Cell::Empty => continue,
                 Cell::Full(m) => (1.0, m),
@@ -699,6 +775,19 @@ impl Grid {
             bulk.centre = c + lo;
         }
         bulk
+    }
+
+    /// The cells that are asked for, in a cube of `n`.
+    async fn tree(&self, tree: &mut Octree, n: i32, own: &dyn Fn(u16) -> bool) -> Link {
+        let wide = n.min(AT_ONCE);
+        let many = n / wide;
+        let mut all = Vec::new();
+        for i in 0..many * many * many {
+            let at = [i % many, i / many % many, i / many / many].map(|v| v * wide);
+            all.push(self.grow(tree, at, wide, own));
+            pause().await;
+        }
+        tree.cube(all)
     }
 
     fn grow(&self, tree: &mut Octree, min: [i32; 3], size: i32, own: &dyn Fn(u16) -> bool) -> Link {
@@ -811,14 +900,19 @@ impl Shape {
 }
 
 /// Flat faces on the grid that look the same become one.
-fn merge(mesh: &Mesh, size: f32, lo: Vec3) -> Vec<Vertex> {
+async fn merge(mesh: &Mesh, size: f32, lo: Vec3) -> Vec<Vertex> {
     type Plane = (usize, bool, i32, [u8; 4]);
     let mut flat: HashMap<Plane, Vec<[i32; 2]>> = HashMap::new();
     let mut out = Vec::new();
     let whole = |v: f32| (v - v.round()).abs() < 2e-3;
     let place = |v: &Vertex| Vec3::from(v.position) * size;
     let mut i = 0;
+    let mut next = 0;
     while i < mesh.indices.len() {
+        if i >= next {
+            next = i + 3 * TRIANGLES * 8;
+            pause().await;
+        }
         let at = |k: usize| mesh.vertices[mesh.indices[k] as usize];
         // A quad is two triangles that share their first corner and an edge.
         let quad = i + 6 <= mesh.indices.len()
@@ -854,6 +948,7 @@ fn merge(mesh: &Mesh, size: f32, lo: Vec3) -> Vec<Vertex> {
     let mut flat: Vec<_> = flat.into_iter().collect();
     flat.sort_by_key(|(k, _)| *k);
     for ((a, up, level, color), mut cells) in flat {
+        pause().await;
         cells.sort_by_key(|c| [c[1], c[0]]);
         let mut left: HashSet<[i32; 2]> = cells.iter().copied().collect();
         for [u, w] in cells {
