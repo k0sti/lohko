@@ -15,6 +15,7 @@ use crate::{
 
 use super::{Body, GRAVITY, Kind, Piece, STEP, Sim};
 
+#[derive(PartialEq)]
 pub(super) struct Area {
     pub id: Id,
     /// Without one it is everywhere.

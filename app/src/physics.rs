@@ -605,7 +605,10 @@ impl Sim {
             joints.extend(waits.map(|(id, _)| *id));
         }
         for id in &stale.bodies {
+            // What it held may lie on nothing now, or have another thing in it.
+            self.wake_by(*id);
             self.make_or_wait(world, *id);
+            self.wake_by(*id);
         }
         for (id, bounds) in &stale.blocks {
             self.dug(world, *id, *bounds);
@@ -658,10 +661,15 @@ impl Sim {
                 wind: three(tree, id, "area.wind").map(DVec3::from),
                 liquid: number(tree, id, "area.liquid"),
             };
-            self.areas = ids.map(area).collect();
-            let there = |id: &Id| self.areas.iter().any(|a| a.id == *id);
-            self.inside.retain(|(area, _)| there(area));
-            self.world.wake_up_all(true);
+            let areas: Vec<Area> = ids.map(area).collect();
+            // Every new thing with a shape comes here, and most are no areas. To wake all for each
+            // would keep whole worlds awake.
+            if areas != self.areas || !stale.lands.is_empty() {
+                self.areas = areas;
+                let there = |id: &Id| self.areas.iter().any(|a| a.id == *id);
+                self.inside.retain(|(area, _)| there(area));
+                self.world.wake_up_all(true);
+            }
         }
         for id in &stale.lands {
             self.lift(world, *id, None);
@@ -1126,6 +1134,16 @@ impl Sim {
             next.extend(world.tree.down(id).iter().map(|d| (*d, carries)));
         }
         later.into_iter().for_each(|id| self.moved_later(world, id));
+    }
+
+    /// Wakes what touches a body. Before the first step nothing sleeps yet.
+    fn wake_by(&mut self, id: Id) {
+        if self.new {
+            return;
+        }
+        if let Some(body) = self.bodies.get(&id).filter(|b| !b.lost) {
+            self.wake_near(body_box(&self.world, body.handle));
+        }
     }
 
     /// Wakes what touches a box, as what it lies on may be gone.

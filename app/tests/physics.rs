@@ -1043,3 +1043,86 @@ shape.size = 0.5
     steps(&mut app, 120);
     assert!(at(&app, "ghost")[1] < -1.0);
 }
+
+/// Two boxes on each other, far from the middle of the floor.
+const PILE: &str = "
+[child.under]
+node.place = [10, 0, 0]
+shape.form = 'box'
+shape.size = [1, 1, 1]
+[child.pile]
+node.place = [10, 1, 0]
+body.kind = 'moving'
+shape.form = 'box'
+shape.size = [1, 1, 1]
+[child.top]
+node.place = [10, 2, 0]
+body.kind = 'moving'
+shape.form = 'box'
+shape.size = [1, 1, 1]
+";
+
+/// Such a world at rest, then its script, and how many bodies move in the step after it.
+fn woken_by(nodes: &str, script: &str) -> (App, usize) {
+    let mut app = world(&format!("{FLOOR}{PILE}{nodes}"), script);
+    calm(&mut app);
+    assert_eq!(app.moving(), 0, "all sleeps at first");
+    go(&mut app);
+    app.step();
+    let moving = app.moving();
+    (app, moving)
+}
+
+#[test]
+fn a_new_thing_wakes_only_what_it_touches() {
+    let ball = "'node.place': (-10, 5, 0), 'shape.form': 'ball', 'shape.size': 0.5";
+    let (mut app, moving) = woken_by("", &format!("me.make 'crate', {{{ball}}}"));
+    assert_eq!(moving, 1, "what is far away sleeps on");
+    calm(&mut app);
+    // The sizes of a thing that stands far away are no matter of the pile either.
+    let far = "
+[child.far]
+node.place = [-10, 0, 0]
+shape.form = 'box'
+shape.size = [1, 1, 1]
+";
+    let (_, moving) = woken_by(far, "me.find('far').set 'shape.size', (2, 2, 2)");
+    assert_eq!(moving, 0);
+}
+
+#[test]
+fn what_lies_on_a_thing_that_changes_wakes() {
+    for script in [
+        "me.find('under').set 'shape.size', (1, 0.5, 1)",
+        "me.find('under').set 'shape.form', 'none'",
+        "me.find('under').remove()",
+    ] {
+        let (mut app, moving) = woken_by("", script);
+        assert_eq!(moving, 2, "{script}");
+        calm(&mut app);
+        assert!(
+            at(&app, "pile")[1] < 0.6,
+            "{script}: {:?}",
+            at(&app, "pile")
+        );
+    }
+}
+
+#[test]
+fn an_area_that_comes_or_changes_wakes_all() {
+    let wind = "
+[child.wind]
+area.wind = [0, 0, 0]
+";
+    let (_, moving) = woken_by(wind, "me.find('wind').set 'area.wind', (30, 0, 0)");
+    assert_eq!(moving, 2);
+    let (_, moving) = woken_by(wind, "me.find('wind').set 'area.gravity', (0, 5, 0)");
+    assert_eq!(moving, 2);
+    let still = "
+[child.still]
+area.on = false
+area.gravity = [0, 5, 0]
+";
+    let (_, moving) = woken_by(still, "me.find('still').set 'area.on', true");
+    assert_eq!(moving, 2);
+}
