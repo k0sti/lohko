@@ -707,6 +707,13 @@ impl WebPicture {
         })
     }
 
+    /// As `Picture::sees`, where the words of a person stand. Empty if they are nowhere.
+    pub fn words_of(&self, app: &WebApp, person: f64, between: f64) -> Vec<f64> {
+        let at = app.0.app().and_then(|app| app.words_at(person as i64, between));
+        let seen = at.and_then(|at| self.0.sees(at));
+        seen.map_or(Vec::new(), |seen| seen.to_vec())
+    }
+
     /// As `Picture::pending`.
     pub fn pending(&self) -> usize {
         self.0.pending()

@@ -136,6 +136,8 @@ static KNOWN: &[Property] = &[
     property("input.mouse", Holds::One(&["free", "held"]), || {
         Some("free".into())
     }),
+    // Where the words of that person stand, from the node. A page shows there what they write.
+    property("input.words", Holds::Three, || Some([0.0, 2.0, 0.0].into())),
     // What that person waits for, in words. A page shows it with a bar.
     plain("input.waits", Holds::Text),
     // The keyboard of that person is two gamepads. Without a person at or above it, each one is.

@@ -258,3 +258,29 @@ fn northern_lights_come_with_the_night() {
     let without = sky(&air(-40, 40, ""));
     assert!(without.air.unwrap().aurora.is_none());
 }
+
+#[test]
+fn words_stand_over_whoever_says_them() {
+    let nodes = "
+[child.cart]
+node.place = [10, 1, 0]
+node.turn = [0, 90, 0]
+[child.cart.child.ann]
+node.place = [0, 0, 2]
+input.person = 1
+[child.ben]
+node.place = [3, 0, 0]
+input.person = 2
+input.words = [0, 1.5, 0]
+[child.cat]
+input.person = 3
+node.shown = false
+";
+    let app = world(nodes, "0");
+    let at = |person| app.words_at(person, 0.0).map(DVec3::from);
+    let ann = at(1).unwrap();
+    assert!(ann.distance(DVec3::new(12.0, 3.0, 0.0)) < 1e-5, "{ann}");
+    assert_eq!(at(2), Some(DVec3::new(3.0, 1.5, 0.0)));
+    assert_eq!(at(3), None, "nobody sees that one");
+    assert_eq!(at(4), None);
+}

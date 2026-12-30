@@ -81,7 +81,7 @@ body.padded :is(#live, #tabs) :focus { outline: 3px solid #ffb347 !important; ou
     a use of its own for a key now. `free()` lets the mouse go, and `back(had)` gives it back.
     The bar has a button for everything: then it shows each panel and switch by its name and key. `switches()` gives more
     of those, as [{ name, on, act }]. */
-export function chat({ tabs, player = () => 0, face = () => "", goes = () => undefined, me = () => undefined, way = () => ({ text: "There is nobody to talk to here." }), taken = () => false, free = () => false, back = () => {}, switches = () => [] }) {
+export function chat({ tabs, player = () => 0, face = () => "", goes = () => undefined, me = () => undefined, speech, way = () => ({ text: "There is nobody to talk to here." }), taken = () => false, free = () => false, back = () => {}, switches = () => [] }) {
   const make = (tag, text = "", more = {}) => Object.assign(document.createElement(tag), { textContent: text }, more);
   let kept = {};
   try { kept = JSON.parse(localStorage.getItem(KEPT) ?? "{}"); } catch {}
@@ -391,20 +391,21 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       speeches.clear();
       unread = 0;
       drawn = "";
-      own = connect({ address, code, name, kept, keep, faces, make, draw, put, note, player, face: face() });
+      own = connect({ address, code, name, kept, keep, faces, make, draw, put, note, player, speech, face: face() });
       draw();
     },
     leave() {
       if (!own) return;
       own.leave();
       own = undefined;
+      speech?.clear();
       tabs.remove("people");
       draw();
     },
   };
 }
 
-function connect({ address, code, name, kept, keep, faces, make, draw, put, note, player, face }) {
+function connect({ address, code, name, kept, keep, faces, make, draw, put, note, player, speech, face }) {
   const state = { call: false, voice: false, video: false, status: "", player: 0 }, people = new Map(), local = {};
   const me = { state, people, name, face, away: false, quiet: true, known: false, hears: false, get writes() { return kept.writes !== false; } };
   let socket, over = false, again = 0, you = 0, stun = [], greeted = false, ear, busy = Promise.resolve();
@@ -439,6 +440,8 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
       again = setTimeout(open, 2000);
     };
   }
+  /** Whose words those are, for a bubble. */
+  const who = (id) => id === you ? { id, own: true, get player() { return state.player; } } : people.get(id);
   function heard(what) {
     if (what.you) {
       you = what.you;
@@ -453,10 +456,14 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
       greeted = true;
       me.tell();
       meet();
-    } else if (what.said) put(what.said.name, what.said.text, what.said.from === you ? "own" : "");
+    } else if (what.said) {
+      put(what.said.name, what.said.text, what.said.from === you ? "own" : "");
+      speech?.say(who(what.said.from), what.said.text);
+    }
     else if (what.heard) {
       const { number, from, name, text, done } = what.heard;
       put(name, text, `heard${done ? "" : " begun"}${from === you ? " own" : ""}`, `${you}/${number}`);
+      speech?.say(who(from), text, done);
     } else if (what.person) {
       const old = people.get(what.person.id);
       if (!old) note(`${what.person.name} is here.`);
@@ -468,6 +475,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
       const old = people.get(what.left);
       if (old) note(`${old.name} left.`);
       gone(what.left);
+      speech?.leaves(what.left);
     } else if (what.from) signal(what.from, what.signal).catch((error) => console.warn("A call:", error));
     draw();
   }

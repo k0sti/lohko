@@ -115,7 +115,7 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
 
   await rm(out, { recursive: true, force: true });
   await mkdir(join(out, "pkg"), { recursive: true });
-  for (const file of ["app.html", "app.js", "speaker.js", "space.js", "loading.js", "meter.js", "tabs.js", "trip.js", "chat.js", "loading.css"]) await cp(join(web, file), join(out, file));
+  for (const file of ["app.html", "app.js", "speaker.js", "space.js", "loading.js", "meter.js", "tabs.js", "bubbles.js", "trip.js", "chat.js", "loading.css"]) await cp(join(web, file), join(out, file));
   for (const file of ["lohko_app.js", "lohko_app_bg.wasm"]) await cp(join(pkg, file), join(out, "pkg", file));
   for (const file of ["page.js", "page.css"]) await cp(join(own, file), join(out, file));
   await cp(app, join(out, "app"), { recursive: true });
