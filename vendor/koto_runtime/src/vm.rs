@@ -764,6 +764,7 @@ impl KotoVm {
         Ok(KValue::Null)
     }
 
+    #[inline(always)]
     fn execute_instruction(&mut self, instruction: Instruction) -> Result<ControlFlow> {
         use Instruction::*;
 
@@ -998,17 +999,21 @@ impl KotoVm {
                 register,
                 value,
                 key,
-            } => self.run_access(register, value, self.koto_string_from_constant(key))?,
+            } => {
+                let found = self.access(value, self.get_constant_str(key))?;
+                self.set_register(register, found);
+            }
             AccessString {
                 register,
                 value,
                 key,
             } => {
-                let key_string = match self.clone_register(key) {
+                let key = match self.get_register(key) {
                     KValue::Str(s) => s,
-                    other => return unexpected_type("a String", &other),
+                    other => return unexpected_type("a String", other),
                 };
-                self.run_access(register, value, key_string)?;
+                let found = self.access(value, key.as_str())?;
+                self.set_register(register, found);
             }
             TryStart {
                 arg_register,
@@ -2720,30 +2725,23 @@ impl KotoVm {
         Ok(())
     }
 
-    fn run_access(
-        &mut self,
-        result_register: u8,
-        value_register: u8,
-        key_string: KString,
-    ) -> Result<()> {
+    fn access(&self, value_register: u8, key: &str) -> Result<KValue> {
         use KValue::*;
 
-        let accessed_value = self.clone_register(value_register);
-        let key = ValueKey::from(key_string.clone());
+        let accessed_value = self.get_register(value_register);
 
         macro_rules! core_op {
             ($module:ident, $iterator_fallback:expr) => {{
-                let op = self.get_core_op(
-                    &key,
+                self.get_core_op(
+                    key,
                     &self.context.core_lib.$module,
                     $iterator_fallback,
                     stringify!($module),
-                )?;
-                self.set_register(result_register, op);
+                )
             }};
         }
 
-        match &accessed_value {
+        match accessed_value {
             List(_) => core_op!(list, true),
             Number(_) => core_op!(number, false),
             Range(_) => core_op!(range, true),
@@ -2751,88 +2749,66 @@ impl KotoVm {
             Tuple(_) => core_op!(tuple, true),
             Iterator(_) => core_op!(iterator, false),
             Map(map) => {
+                if let Some(value) = map.get(key) {
+                    return Ok(value);
+                }
+                if map.meta_map().is_none() {
+                    return core_op!(map, true);
+                }
+
                 let mut access_map = map.clone();
-                let mut access_result = None;
-                while access_result.is_none() {
-                    let maybe_value = access_map.get(&key);
-                    match maybe_value {
-                        Some(value) => access_result = Some(value),
-                        // Fallback to the map module when there's no metamap
-                        None if access_map.meta_map().is_none() => {
-                            core_op!(map, true);
-                            return Ok(());
-                        }
-                        _ => match access_map.get_meta_value(&MetaKey::Named(key_string.clone())) {
-                            Some(value) => access_result = Some(value),
-                            None => match access_map.get_meta_value(&MetaKey::Base) {
-                                Some(Map(base)) => {
-                                    // Attempt the access again with the base map
-                                    access_map = base;
-                                }
-                                Some(unexpected) => {
-                                    return unexpected_type("Map as base value", &unexpected);
-                                }
-                                None => break,
-                            },
-                        },
+                let named = MetaKey::Named(key.into());
+                loop {
+                    if let Some(value) = access_map.get_meta_value(&named) {
+                        return Ok(value);
+                    }
+                    match access_map.get_meta_value(&MetaKey::Base) {
+                        Some(Map(base)) => access_map = base,
+                        Some(unexpected) => return unexpected_type("Map as base value", &unexpected),
+                        None => break,
+                    }
+                    if let Some(value) = access_map.get(key) {
+                        return Ok(value);
+                    }
+                    if access_map.meta_map().is_none() {
+                        return core_op!(map, true);
                     }
                 }
 
-                // Iterator fallback?
-                if access_result.is_none()
-                    && (map.contains_meta_key(&UnaryOp::Iterator.into())
-                        || map.contains_meta_key(&UnaryOp::Next.into()))
+                if map.contains_meta_key(&UnaryOp::Iterator.into())
+                    || map.contains_meta_key(&UnaryOp::Next.into())
                 {
-                    access_result = Some(self.get_core_op(
-                        &key,
+                    return self.get_core_op(
+                        key,
                         &self.context.core_lib.iterator,
                         false,
                         &accessed_value.type_as_string(),
-                    )?);
-                }
-
-                let Some(value) = access_result else {
-                    return runtime_error!(
-                        "'{key}' not found in '{}'",
-                        accessed_value.type_as_string()
                     );
-                };
-
-                self.set_register(result_register, value);
+                }
+                runtime_error!("'{key}' not found in '{}'", accessed_value.type_as_string())
             }
             Object(o) => {
                 let o = o.try_borrow()?;
-
-                let mut result = None;
-                if let Some(entries) = o.entries() {
-                    result = entries.get(&key);
+                if let Some(value) = o.entries().and_then(|entries| entries.get(key)) {
+                    return Ok(value);
                 }
-
-                // Iterator fallback?
-                if result.is_none() && !matches!(o.is_iterable(), IsIterable::NotIterable) {
-                    result = Some(self.get_core_op(
-                        &key,
+                if !matches!(o.is_iterable(), IsIterable::NotIterable) {
+                    return self.get_core_op(
+                        key,
                         &self.context.core_lib.iterator,
                         false,
                         &o.type_string(),
-                    )?);
+                    );
                 }
-
-                if let Some(result) = result {
-                    self.set_register(result_register, result);
-                } else {
-                    return runtime_error!("'{key}' not found in '{}'", o.type_string());
-                }
+                runtime_error!("'{key}' not found in '{}'", o.type_string())
             }
-            unexpected => return unexpected_type("Value that supports '.' access", unexpected),
+            unexpected => unexpected_type("Value that supports '.' access", unexpected),
         }
-
-        Ok(())
     }
 
     fn get_core_op(
         &self,
-        key: &ValueKey,
+        key: &str,
         module: &KMap,
         iterator_fallback: bool,
         module_name: &str,
@@ -3624,8 +3600,7 @@ impl KotoVm {
     // Moves the register's value out of the stack, replacing it with null
     #[track_caller]
     fn remove_register(&mut self, register: u8) -> KValue {
-        self.registers.push(KValue::Null);
-        self.registers.swap_remove(self.register_index(register))
+        std::mem::replace(self.get_register_mut(register), KValue::Null)
     }
 
     #[track_caller]

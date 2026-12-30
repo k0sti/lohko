@@ -111,8 +111,8 @@ pub(super) fn node(args: &[KValue], at: usize) -> Koto<Id> {
     }
 }
 
-pub(super) fn three(value: [f64; 3]) -> KValue {
-    KValue::Tuple(value.map(KValue::from).to_vec().into())
+pub(crate) fn three(value: [f64; 3]) -> KValue {
+    KValue::Tuple(Vec::from(value.map(KValue::from)).into())
 }
 
 pub(super) fn place_or_way(args: &[KValue]) -> Koto<([f64; 3], bool)> {
@@ -123,12 +123,22 @@ pub(super) fn place_or_way(args: &[KValue]) -> Koto<([f64; 3], bool)> {
     Ok((at, way))
 }
 
+/// Read an ordinary triple without building a list. Charge for the tuple and its three entries.
+pub(crate) fn coordinates(value: &KValue) -> Koto<Option<[f64; 3]>> {
+    if let KValue::Tuple(values) = value
+        && let [KValue::Number(x), KValue::Number(y), KValue::Number(z)] = values.data()
+    {
+        let at = [*x, *y, *z].map(f64::from);
+        if at.iter().all(|n| n.is_finite()) {
+            charge(4)?;
+            return Ok(Some(at));
+        }
+    }
+    Ok(from_koto(value)?.three())
+}
+
 pub(super) fn place_of(value: Option<&KValue>) -> Koto<[f64; 3]> {
-    let three = match value {
-        Some(value) => from_koto(value)?.three(),
-        None => None,
-    };
-    match three {
+    match value.map(coordinates).transpose()?.flatten() {
         Some(at) => Ok(at),
         None => runtime_error!("a place was expected, as (1, 0, 2)"),
     }

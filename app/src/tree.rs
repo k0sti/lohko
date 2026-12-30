@@ -2,13 +2,13 @@
 //! and others can follow.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::OnceLock,
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::value::Value;
+use crate::{place::Frame, value::Value};
 
 /// A node. No number is used twice in a tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -23,6 +23,17 @@ struct Node {
     /// First child with each name, in sibling order. Built only where scripts search.
     #[serde(skip)]
     names: OnceLock<HashMap<String, Id>>,
+    /// The node in its parent, before any animation.
+    #[serde(skip)]
+    frame: OnceLock<Frame>,
+}
+
+impl Node {
+    fn forget_frame(&mut self, name: &str) {
+        if matches!(name, "node.place" | "node.turn" | "node.scale") {
+            self.frame.take();
+        }
+    }
 }
 
 impl PartialEq for Node {
@@ -126,6 +137,9 @@ pub struct Tree {
     size: usize,
     #[serde(skip)]
     listed: Listed,
+    /// Names that the screen lists read. None until a pass leaves them unchanged.
+    #[serde(skip)]
+    pub(crate) list_inputs: Option<HashSet<String>>,
     /// Names anywhere in the tree. A unique name needs only a walk up to its ancestors.
     #[serde(skip)]
     named: OnceLock<HashMap<String, BTreeSet<Id>>>,
@@ -161,6 +175,7 @@ impl Tree {
                 down: Vec::new(),
                 properties: BTreeMap::new(),
                 names: OnceLock::new(),
+                frame: OnceLock::new(),
             },
         );
         self.changes.push(Change::Made {
@@ -221,6 +236,7 @@ impl Tree {
     }
 
     fn unhang(&mut self, (up, at): Spot) {
+        self.list_inputs = None;
         if let Some(up) = self.nodes.get_mut(&up) {
             up.names.take();
             up.down.remove(at);
@@ -228,6 +244,7 @@ impl Tree {
     }
 
     fn hang(&mut self, id: Id, (up, at): Spot) {
+        self.list_inputs = None;
         if let Some(node) = self.nodes.get_mut(&up) {
             node.names.take();
             node.down.insert(at, id);
@@ -349,6 +366,15 @@ impl Tree {
         self.values(id)?.get(name)
     }
 
+    pub(crate) fn local_frame(&self, id: Id) -> Frame {
+        let Some(node) = self.nodes.get(&id) else {
+            return Frame::with(|_| None);
+        };
+        *node
+            .frame
+            .get_or_init(|| Frame::with(|name| node.properties.get(name)))
+    }
+
     /// Keep a single lookup when reading several properties from one node.
     pub(crate) fn values(&self, id: Id) -> Option<&BTreeMap<String, Value>> {
         self.nodes.get(&id).map(|node| &node.properties)
@@ -380,9 +406,17 @@ impl Tree {
         if old == new.as_ref() {
             return;
         }
+        if self
+            .list_inputs
+            .as_ref()
+            .is_some_and(|names| names.contains(name))
+        {
+            self.list_inputs = None;
+        }
         if old.is_some() != new.is_some() {
             self.listed.note(id, name, new.is_some(), node);
         }
+        node.forget_frame(name);
         self.size += new.as_ref().map_or(0, Value::size);
         let old = match new.clone() {
             Some(value) => node.properties.insert(name.to_owned(), value),
@@ -439,6 +473,7 @@ impl Tree {
             down: Vec::new(),
             properties: BTreeMap::new(),
             names: OnceLock::new(),
+            frame: OnceLock::new(),
         });
     }
 
@@ -496,6 +531,7 @@ impl Tree {
 
     /// Takes back all that was changed since a mark.
     pub fn undo(&mut self, mark: usize) {
+        self.list_inputs = None;
         for change in self.changes.split_off(mark).into_iter().rev() {
             match change {
                 Change::Made { id, up, .. } => {
@@ -512,6 +548,7 @@ impl Tree {
                         down: Vec::new(),
                         properties: BTreeMap::new(),
                         names: OnceLock::new(),
+                        frame: OnceLock::new(),
                     };
                     self.nodes.insert(id, node);
                     self.hang(id, from);
@@ -530,6 +567,7 @@ impl Tree {
                         if old.is_some() != new.is_some() {
                             self.listed.note(id, &name, old.is_some(), node);
                         }
+                        node.forget_frame(&name);
                         self.size += old.as_ref().map_or(0, Value::size);
                         self.size -= new.as_ref().map_or(0, Value::size);
                         match old {

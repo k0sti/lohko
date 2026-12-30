@@ -442,3 +442,25 @@ export on_drop = |me, msg| me.find('all').down().last().remove()
     assert_eq!(tree.get(all[0], "count"), Some(&Value::Int(2)));
     assert_eq!(first.save(), second.save());
 }
+
+#[test]
+fn a_list_follows_both_the_node_and_the_items_it_reads() {
+    let mut app = app(
+        "[child.one.properties]\nrows = [1]\n[child.two.properties]\nrows = [2,3]\n[child.all.list]\nof = 'source.rows'\nkind = 'thing'",
+        "
+export on_start = |me, msg| me.set 'source', me.find('one')
+export on_switch = |me, msg| me.set 'source', me.find('two')
+export on_more = |me, msg| me.find('two').set 'rows', (4, 5, 6)
+export on_hide = |me, msg| me.set 'source.rows', ()
+",
+        &[("nodes/thing.toml", "[text]\ntext = 'x'\n")],
+    );
+    let all = app.tree().find(root(&app), "all").unwrap();
+    for (message, count) in [("switch", 2), ("more", 3), ("hide", 0)] {
+        app.step();
+        app.step();
+        send(&mut app, message);
+        assert_eq!(log(&mut app), "");
+        assert_eq!(app.tree().down(all).len(), count);
+    }
+}
