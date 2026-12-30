@@ -651,7 +651,7 @@ void main() {
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(way) : fog.rgb;
     float alpha = mix(1.0, 0.5 * dot(light, vec3(0.299, 0.587, 0.114)), tells);
     if (tells * airy > 0.5) alpha = min(alpha, 0.88);
-    fragment = vec4(mix(colour, behind, v_haze), alpha);
+    fragment = vec4(finish_colour(mix(colour, behind, v_haze)), alpha);
 #else
     vec3 colour = base * light * (1.0 - clear) * (1.0 + crest) + sky * mirrors + spark * 2.2;
     fragment = vec4(colour * (1.0 - v_haze), 1.0);
@@ -667,7 +667,7 @@ void main() {
 #ifdef SHADOWS
         dim *= v_shine;
 #endif
-        fragment = vec4(dim, 1.0);
+        fragment = vec4(finish_colour(dim), 1.0);
         return;
     }
     // Lines a pixel or so wide, until cells get too small for them.
@@ -715,7 +715,7 @@ void main() {
     float alpha = v_color.a < 0.995 ? v_color.a : mix(1.0, 0.5 * light, tells);
     // Above this are clouds.
     if (tells * airy > 0.5) alpha = min(alpha, 0.88);
-    fragment = vec4(color * (1.0 - 0.6 * line * seen * edges), alpha);
+    fragment = vec4(finish_colour(color) * (1.0 - 0.6 * line * seen * edges), alpha);
 }
 #endif
 #endif";
@@ -850,7 +850,8 @@ impl Program {
             gl.uniform_4_f32_slice(to, &cut.to.to_array());
             gl.uniform_3_f32_slice(roof, &cut.roof.to_array());
             gl.uniform_1_i32(caps, 0);
-            self.air.set(gl, lit.air.as_ref(), lit.viewer);
+            self.air
+                .set(gl, lit.air.as_ref(), lit.viewer, lit.effects.grade);
             let [r, g, b] = lit.colour.to_array();
             gl.uniform_4_f32(self.fog.as_ref(), r, g, b, haze);
             let [above, below, from, colours, lights, shaded] =

@@ -9,6 +9,7 @@ pub struct Effects {
     pub rim: bool,
     pub grain: bool,
     pub corners: bool,
+    pub grade: bool,
 }
 
 impl Effects {
@@ -19,6 +20,7 @@ impl Effects {
             rim: true,
             grain: true,
             corners: true,
+            grade: true,
         }
     }
 

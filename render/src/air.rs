@@ -152,6 +152,17 @@ uniform vec3 zenith;
 uniform vec3 horizon;
 uniform vec4 glow; // and how strong it is
 uniform vec3 sunward;
+uniform bool grade;
+// Before the colour is stored in eight bits, with or without a filter.
+vec3 finish_colour(vec3 c) {
+    if (!grade) return c;
+    float day = smoothstep(-0.09, 0.30, sunward.y);
+    float dark = 1.0 - smoothstep(0.08, 0.50, max(c.r, max(c.g, c.b)));
+    c += day * (0.045 * (c - 0.32) + c * vec3(0.016, 0.004, -0.014));
+    c *= 1.0 + dark * (1.0 - day) * vec3(-0.035, 0.0, 0.052);
+    vec3 bright = max(c - 0.82, vec3(0.0));
+    return min(c, vec3(0.82)) + bright / (1.0 + bright / 0.18);
+}
 vec3 gradient(vec3 way) {
     float up = max(way.y, 0.0);
     vec3 colour = mix(horizon, zenith, 1.0 - exp(-3.6 * up));
@@ -182,19 +193,23 @@ impl Air {
 }
 
 /// The places of the uniforms above.
-pub(crate) struct Places([Option<glow::UniformLocation>; 6]);
+pub(crate) struct Places([Option<glow::UniformLocation>; 7]);
 
 impl Places {
     pub unsafe fn new(gl: &glow::Context, program: glow::Program) -> Self {
-        let names = ["airy", "viewer", "zenith", "horizon", "glow", "sunward"];
+        let names = [
+            "airy", "viewer", "zenith", "horizon", "glow", "sunward", "grade",
+        ];
         Self(names.map(|name| unsafe { gl.get_uniform_location(program, name) }))
     }
 
     /// `viewer` is the eye, counted as the places in the shader.
-    pub unsafe fn set(&self, gl: &glow::Context, air: Option<&Air>, viewer: Vec3) {
-        let [airy, eye, zenith, horizon, glow, sun] = self.0.each_ref().map(Option::as_ref);
+    pub unsafe fn set(&self, gl: &glow::Context, air: Option<&Air>, viewer: Vec3, grade: bool) {
+        let [airy, eye, zenith, horizon, glow, sun, grading] =
+            self.0.each_ref().map(Option::as_ref);
         let three = |place, v: Vec3| unsafe { gl.uniform_3_f32(place, v.x, v.y, v.z) };
         unsafe {
+            gl.uniform_1_i32(grading, i32::from(grade && air.is_some()));
             gl.uniform_1_f32(airy, if air.is_some() { 1.0 } else { 0.0 });
             // Water needs it without a sky, too.
             three(eye, viewer);
@@ -279,7 +294,7 @@ vec3 heaven(vec3 to) {
     }
     // Slow gradients would have steps.
     colour += (dice(vec3(gl_FragCoord.xy, 1.0)) - 0.5) / 255.0;
-    return clamp(colour, 0.0, 1.0);
+    return grade ? colour : clamp(colour, 0.0, 1.0);
 }
 ";
 
@@ -316,7 +331,7 @@ const BACK: &str = "
 in vec3 way;
 uniform float alpha;
 out vec4 fragment;
-void main() { fragment = vec4(heaven(normalize(way)), alpha); }";
+void main() { fragment = vec4(finish_colour(heaven(normalize(way))), alpha); }";
 
 /// Drops fall in a box around the eye, and those that leave it come in on the other side.
 const RAIN_VERTEX: &str = "
@@ -444,7 +459,7 @@ impl Backdrop {
         let (program, places, heaven) = &self.back;
         unsafe {
             gl.use_program(Some(*program));
-            places.set(gl, Some(air), sight.viewer);
+            places.set(gl, Some(air), sight.viewer, sight.lit.effects.grade);
             heaven.set(gl, air, sight);
             let uniform = |name| gl.get_uniform_location(*program, name);
             let rays = rays.map(|r| r.to_array());
@@ -472,7 +487,7 @@ impl Backdrop {
         let light = (sight.lit.above * 1.25 + Vec3::splat(0.08)).min(Vec3::splat(0.92));
         unsafe {
             gl.use_program(Some(*program));
-            places.set(gl, Some(air), sight.viewer);
+            places.set(gl, Some(air), sight.viewer, sight.lit.effects.grade);
             let uniform = |name| gl.get_uniform_location(*program, name);
             let matrix = sight.matrix.to_cols_array();
             gl.uniform_matrix_4_f32_slice(uniform("view_projection").as_ref(), false, &matrix);
