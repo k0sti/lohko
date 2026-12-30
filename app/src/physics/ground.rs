@@ -102,8 +102,8 @@ pub(super) fn part(
 }
 
 impl Sim {
-    /// Blocks of a node have changed.
-    pub(super) fn dug(&mut self, world: &mut World, id: Id, [low, high]: [Corner; 2]) {
+    /// Blocks of a node have changed in these boxes, all of them its own.
+    pub(super) fn dug(&mut self, world: &mut World, id: Id, boxes: &[(Id, [Corner; 2])]) {
         let Some(ground) = self.grounds.get_mut(&id) else {
             // A body that moves is all there at once.
             if let Some(body) = self.held.get(&id).copied() {
@@ -117,27 +117,34 @@ impl Sim {
         };
         let touched = |c: &Corner| {
             // Those beside it too, as blocks at an edge know what is beside them.
-            (0..3).all(|a| c[a] << CHUNK <= high[a] && (c[a] + 1) << CHUNK >= low[a])
+            boxes.iter().any(|(_, [low, high])| {
+                (0..3).all(|a| c[a] << CHUNK <= high[a] && (c[a] + 1) << CHUNK >= low[a])
+            })
         };
         let gone: Vec<Corner> = ground.chunks.keys().copied().filter(touched).collect();
         let gone: Vec<_> = gone
             .iter()
             .filter_map(|c| ground.chunks.remove(c))
             .collect();
-        let near = world.land(id, |lay, _| lay.around([low, high]));
+        let near = world.land(id, |lay, _| {
+            let each = boxes.iter().map(|(_, bounds)| lay.around(*bounds));
+            each.flatten().collect::<Vec<_>>()
+        });
         let near = near.into_iter().flatten();
         let land = near.filter_map(|c| ground.land.remove(&c).flatten());
         for handle in gone.into_iter().flatten().chain(land.collect::<Vec<_>>()) {
             self.world.remove_collider(handle);
         }
         let frame = world.frame(id);
-        let corners = [low, high].map(|c| c.map(|v| f64::from(v) / VOXELS));
-        let mut around = Aabb::new_invalid();
-        for i in 0..8 {
-            let at = std::array::from_fn(|a| corners[i >> a & 1][a]);
-            around.take_point(vector(frame.put(at)));
+        for (_, bounds) in boxes {
+            let corners = bounds.map(|c| c.map(|v| f64::from(v) / VOXELS));
+            let mut around = Aabb::new_invalid();
+            for i in 0..8 {
+                let at = std::array::from_fn(|a| corners[i >> a & 1][a]);
+                around.take_point(vector(frame.put(at)));
+            }
+            self.wake_near(id, around);
         }
-        self.wake_near(id, around);
     }
 
     /// Puts bodies on the ground whose middle is in it now, as land has only a surface: they would

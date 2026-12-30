@@ -613,8 +613,10 @@ impl Sim {
             self.make_or_wait(world, *id);
             self.wake_by(*id);
         }
-        for (id, bounds) in &stale.blocks {
-            self.dug(world, *id, *bounds);
+        // A land that comes is thousands of boxes of one node.
+        let of_one = |a: &(Id, _), b: &(Id, _)| a.0 == b.0;
+        for boxes in stale.blocks.chunk_by(of_one) {
+            self.dug(world, boxes[0].0, boxes);
         }
         let put: Vec<(Id, bool)> = stale.put.iter().map(|id| (*id, true)).collect();
         let played = players.union(&self.played).map(|id| (*id, false));
@@ -677,8 +679,12 @@ impl Sim {
         for id in &stale.lands {
             self.lift(world, *id, None);
         }
-        for (id, bounds) in &stale.blocks {
-            self.lift(world, *id, Some(*bounds));
+        for boxes in stale.blocks.chunk_by(of_one) {
+            if world.land_level(boxes[0].0).is_some() {
+                for (id, bounds) in boxes {
+                    self.lift(world, *id, Some(*bounds));
+                }
+            }
         }
         // Those that are driven come to where they are now.
         for (id, body) in &self.bodies {
