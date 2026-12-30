@@ -62,6 +62,7 @@ The keys of the app itself are written in the terminal. When you have changed a 
 | `lohko-player -- FOLDER` | Opens an app in a window |
 | `lohko-player -- FOLDER --host 0.0.0.0:7777` | The same, and lets others in |
 | `lohko-player -- --join INVITATION --name Anna` | Goes to someone's world |
+| `lohko-player -- --join https://play.example.org --sign-in --name Anna` | Goes to the world that is always open on a server, as whoever signs in there |
 | `lohko-player -- FOLDER --screenshot a.png --after 3` | Saves a picture after 3 seconds |
 | `lohko-app -- FOLDER --join 1 --press toggle` | Opens it without a picture, and writes the tree |
 | `lohko-app -- FOLDER --test` | Plays the tests of the app |

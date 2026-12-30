@@ -264,6 +264,10 @@ pub struct Picture {
     /// The part of the detail of the land that is drawn: 1 for all of it, less where that is too
     /// much for the graphics card.
     pub ease: f64,
+    /// Milliseconds for each picture, to make land and what grows on it in. Without it, that is a
+    /// part of how long the last picture took, which keeps slow ones slow for as long as some is to
+    /// be made.
+    pub making: Option<f64>,
     /// Looks from here, and not through the cameras of the app. Its 2D tree is not drawn then.
     pub gaze: Option<Gaze>,
     /// Another one when `places` begins anew.
@@ -420,6 +424,7 @@ impl Picture {
             whole: false,
             in_sight: false,
             ease: 1.0,
+            making: None,
             gaze: None,
             number: next_number(),
             kept: Kept::default(),
@@ -775,7 +780,8 @@ impl Picture {
             f64::INFINITY
         } else {
             let least = if ground.opens { OPENING } else { BUDGET[0] };
-            ((start - ground.last) / 4.0).clamp(least, BUDGET[1])
+            let share = ((start - ground.last) / 4.0).clamp(least, BUDGET[1]);
+            self.making.unwrap_or(share)
         };
         ground.last = start;
         // When something out of sight was begun.
@@ -789,7 +795,8 @@ impl Picture {
                 return now - start >= budget;
             }
             // Only one of them for each picture.
-            let waits = now < rests || now - start >= BUDGET[0] / 2.0 || began.get().is_some();
+            let half = budget.min(BUDGET[0]) / 2.0;
+            let waits = now < rests || now - start >= half || began.get().is_some();
             if !waits {
                 began.set(Some(now));
             }
@@ -837,7 +844,12 @@ impl Picture {
             let now = lohko_terrain::now_ms();
             ground.rests = now + (now - began) * (1.0 / HIDDEN - 1.0);
         }
-        if let Some(library) = plants.work(budget) {
+        // What the land has left of it.
+        let left = match self.making {
+            Some(all) if !self.whole => (all - (lohko_terrain::now_ms() - start)).max(1.0),
+            _ => budget,
+        };
+        if let Some(library) = plants.work(left) {
             self.renderer.set_models(library);
         }
         ground.stream.stats.pending > 0 || plants.missing() > 0

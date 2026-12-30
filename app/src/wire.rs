@@ -15,7 +15,9 @@ use std::{
 };
 
 use tungstenite::{
-    Connector, Error, Message, WebSocket, accept_hdr_with_config, client_tls_with_config,
+    Connector, Error, Message, WebSocket, accept_hdr_with_config,
+    client::IntoClientRequest,
+    client_tls_with_config,
     handshake::server::{Request, Response},
     protocol::WebSocketConfig,
     stream::MaybeTlsStream,
@@ -275,7 +277,7 @@ impl Bringer {
         let (tell, there, number) = (self.tell.clone(), self.there.clone(), self.last);
         thread::spawn(move || {
             // Whatever goes wrong here, only this connection ends.
-            if let Ok((socket, under)) = connect(&address, &place, LARGEST[0]) {
+            if let Ok((socket, under)) = connect(&address, &place, None, LARGEST[0]) {
                 let _ = let_in(socket, &under, number, &tell, Who::Anyone);
             }
             there.fetch_sub(1, Ordering::Relaxed);
@@ -311,13 +313,22 @@ pub struct Line {
 impl Line {
     /// To an address such as `ws://192.168.1.5:7777`, or `wss://` for one on the internet.
     pub fn to(address: &str) -> Result<Self, String> {
+        Self::signed(address, None)
+    }
+
+    /// The same, for someone who has signed in at that server: `session` is what it gave them.
+    pub fn signed(address: &str, session: Option<&str>) -> Result<Self, String> {
         let place = place_of(address)?;
+        if session.is_some() && !address.starts_with("wss://") {
+            return Err("a login only goes over wss://".into());
+        }
+        let session = session.map(str::to_owned);
         let address = address.to_owned();
         let (tell, events) = sync_channel(4096);
         thread::spawn(move || {
             let mut before = false;
             loop {
-                match call(&address, &place, &tell) {
+                match call(&address, &place, session.as_deref(), &tell) {
                     Err(Error::Http(answer)) => {
                         if let Some(why) = refusal(answer.status().as_u16(), before) {
                             let _ = tell.send((0, Event::Refused(why)));
@@ -445,7 +456,7 @@ fn chat(
     tell: &SyncSender<Option<String>>,
     out: &Receiver<String>,
 ) -> Result<(), Error> {
-    let (mut socket, under) = connect(address, place, LARGEST[0])?;
+    let (mut socket, under) = connect(address, place, None, LARGEST[0])?;
     under.set_read_timeout(Some(TURN * 5))?;
     // What was meant for the connection before.
     out.try_iter().for_each(drop);
@@ -510,10 +521,11 @@ fn trust() -> Result<Connector, Error> {
     Ok(Connector::Rustls(Arc::new(settings)))
 }
 
-/// Opens a connection. The second is what is under it.
+/// Opens a connection, with the login of the person if there is one. The second is what is under it.
 pub(crate) fn connect(
     address: &str,
     place: &str,
+    session: Option<&str>,
     largest: usize,
 ) -> Result<(WebSocket<MaybeTlsStream<TcpStream>>, TcpStream), Error> {
     let mut last = Err(Error::ConnectionClosed);
@@ -536,15 +548,21 @@ pub(crate) fn connect(
         Connector::Plain
     };
     let settings = Some(settings(largest));
-    match client_tls_with_config(address, stream, settings, Some(trust)) {
+    let mut request = address.into_client_request()?;
+    if let Some(session) = session {
+        let value = format!("Bearer {session}");
+        let value = value.parse().map_err(io::Error::other)?;
+        request.headers_mut().insert("Authorization", value);
+    }
+    match client_tls_with_config(request, stream, settings, Some(trust)) {
         Ok((socket, _)) => Ok((socket, under)),
         Err(tungstenite::HandshakeError::Failure(error)) => Err(error),
         Err(tungstenite::HandshakeError::Interrupted(_)) => Err(Error::ConnectionClosed),
     }
 }
 
-fn call(address: &str, place: &str, tell: &Events) -> Result<(), Error> {
-    let (mut socket, under) = connect(address, place, LARGEST[1])?;
+fn call(address: &str, place: &str, session: Option<&str>, tell: &Events) -> Result<(), Error> {
+    let (mut socket, under) = connect(address, place, session, LARGEST[1])?;
     let (out, waiting) = sync_channel(MOST_WAITING);
     if tell.send((0, Event::Came(out, Who::Anyone))).is_err() {
         return Ok(());
@@ -602,6 +620,7 @@ mod tests {
             let socket = connect(
                 &format!("ws://{}{path}", door.at()),
                 &door.at().to_string(),
+                None,
                 LARGEST[1],
             );
             assert!(socket.is_ok());
