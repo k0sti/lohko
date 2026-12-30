@@ -526,9 +526,11 @@ impl Column {
             .map(|(c, axis)| f64::from(self.origin[axis] + c * self.step) / f64::from(METRE));
         let patch = |long: f64, seed| noise(at[0] / long, at[1] / long, seed) as f32;
         let patches = patch(7.0, 750) + 0.6 * patch(2.1, 751);
-        // Sand comes to rest low down, where it is warm.
-        let sand =
-            0.9 * ramp32(climate.warmth(), 0.3, 0.5) * (1.0 - ramp32(climate.above, 10.0, 160.0));
+        // Sand comes to rest low down, where it is warm and the ground nearly level.
+        let sand = 0.9
+            * ramp32(climate.warmth(), 0.3, 0.5)
+            * (1.0 - ramp32(climate.above, 10.0, 160.0))
+            * (1.0 - ramp32(slope, 0.1, 0.35));
         match climate.swamp {
             s if s > 0.4 => (DIRT, bed::MUD),
             _ if slope > 1.1 => (STONE, bed::WET_STONE),
