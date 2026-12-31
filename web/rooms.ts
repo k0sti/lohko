@@ -45,6 +45,7 @@ import { createHash, randomBytes, randomInt } from "node:crypto";
 import { promisify } from "node:util";
 import { brotliCompress, constants } from "node:zlib";
 import type { ServerWebSocket } from "bun";
+import { forward as forwardLines } from "./ai-lines";
 import { Chat, soniox, type Hearing, type Soniox } from "./chat";
 
 // Both profiles require a host supporting --max-people. The matching Host
@@ -113,6 +114,7 @@ type Config = {
   /** For the chat: servers that tell a browser its address, and what writes down speech, or where that is. */
   stun?: string[];
   livekit?: LiveKit;
+  speaker?: ReturnType<typeof forwardLines>;
   hear?: Hearing | Omit<Soniox, "key"> & { keyFile: string };
   /** Where Kota is, for the pictures of people. */
   kota?: string;
@@ -249,7 +251,7 @@ type Room = {
   chat: Chat; talkers: number;
 };
 /** Such a connection. It belongs to the room once it has shown the invitation. */
-type Talker = { talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
+type Talker = { account?: string; talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
 type Link = {
   room: Room; session?: string; /** The account of an admin. */ admin?: string; client?: string; socket?: ServerWebSocket<Link>;
   host?: Way; uploads: PayloadBudget; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
@@ -298,7 +300,7 @@ function written({ keyFile, ...how }: Omit<Soniox, "key"> & { keyFile: string })
 /** The part of the address of a large file that tells what is in it. The build of a page makes the same. */
 export const lastingHash = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 20);
 
-export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, checkMs = 300_000, unclaimedMs = 900_000, owners = [], talkers: allowed = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, livekit, hear }: Config) {
+export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, checkMs = 300_000, unclaimedMs = 900_000, owners = [], talkers: allowed = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, livekit, hear, speaker }: Config) {
   const hearing = typeof hear === "object" ? written(hear) : hear;
   if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
   const world = profile === "world64";
@@ -570,7 +572,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room = {
           id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href, admins: door.admins,
           standing: true, came: true, admitting: 0, guests: new Set(), tickets: new Map(),
-          chat: new Chat({ token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
+          chat: new Chat({ speaker: speaker ?? forwardLines(), token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
         };
         rooms.set(WORLD, room);
       }
@@ -897,14 +899,18 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         // plays (mcp/) can talk. It needs the code all the same, and a login where a game wants one.
         let session: string | undefined;
         // Told by the way in which it closes, as a page doesn't learn why it can't open one.
-        if (room.standing || (voice && !room.game.requiresLogin)) session = await signedIn(req);
+        let account: string | undefined;
+        if (room.standing && !from && bearer && auth.sessionId(req)) {
+          try { account = await auth.account(req) ?? undefined; } catch { /* visitor */ }
+          if (account) session = auth.sessionId(req);
+        } else if (room.standing || (voice && !room.game.requiresLogin)) session = await signedIn(req);
         else if (room.game.requiresLogin) {
           if (!(await auth.account(req)) || !(session = auth.sessionId(req))) return fail(401);
           if (rooms.get(match![1]) !== room) return fail(404);
         }
         // Some may be on their way out while they come back.
         if (room.talkers >= 2 * room.places) return fail(503, "full");
-        return server.upgrade(req, { data: { talks: room, session } }) ? undefined : fail(400);
+        return server.upgrade(req, { data: { talks: room, session, account } }) ? undefined : fail(400);
       }
       if (req.method === "POST" && action === "join") {
         if (!room.game.requiresLogin) return reply({ requiresLogin: false });
@@ -1018,7 +1024,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
             // One that can't keep up loses its connection, and comes back.
             send: text => { if (socket.sendText(text) === 0) socket.close(); }, close: why => socket.close(1001, why),
           // In the world for everyone, visitors are only seen there, but for an AI with a key.
-          }, first.hello, { signedIn: !!talker.session, quiet: !!talker.talks.standing && !talker.session && !mayTalk(first.key), face: first.face });
+          }, first.hello, { account: talker.account, signedIn: !!talker.session, quiet: !!talker.talks.standing && !talker.session && !mayTalk(first.key), face: first.face });
           if (!talker.within) socket.close(1013, "Full");
           return;
         }

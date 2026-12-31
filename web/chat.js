@@ -165,7 +165,9 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     for (const [value, name] of LANGUAGES) parts.language.append(make("option", name, { value }));
     parts.language.value = kept.language ?? "auto";
     parts.form.append(parts.field);
-    parts.more.append(parts.writes, parts.language);
+    parts.ai = make("button", "", { type: "button" });
+    parts.ai.onclick = () => { kept.ai = kept.ai === false; keep(); own?.mix(); draw(); };
+    parts.more.append(parts.writes, parts.language, parts.ai);
     box.append(parts.lines, parts.form, parts.more, parts.about);
     document.body.append(live, box, faces);
     parts.toggle.onclick = () => press("chat");
@@ -345,11 +347,14 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     for (const part of [parts.form, parts.more, parts.about]) part.hidden = !open;
     const call = state.call ? "Leave the call" : calling.length ? `Join the call (${calling.length})` : "Join the call";
     tool(parts.call, call, call, null);
-    parts.call.hidden = own.quiet || (!state.call && !calling.length);
-    parts.more.hidden = !open || !hears;
+    parts.call.hidden = own.quiet || (!state.call && !calling.length && ![...people.values()].some(p => p.status === "🤖"));
+    parts.more.hidden = !open;
+    parts.writes.hidden = !hears;
+    parts.ai.textContent = kept.ai === false ? "AI voices off" : "AI voices on";
+    parts.ai.ariaPressed = kept.ai !== false;
     parts.writes.textContent = own.writes ? "My speech is written here" : "My speech is not written";
     parts.writes.ariaPressed = own.writes;
-    parts.language.hidden = !own.writes;
+    parts.language.hidden = !hears || !own.writes;
     parts.about.textContent = "In a call your voice and picture go straight to the others, whose computers then see your internet address." +
       (hears ? ` To be written down, your speech goes through the server of this game${typeof hears === "string" ? ` to ${hears}, a service that turns it into text` : ""}. The server keeps none of it.` : "");
   }
@@ -481,8 +486,36 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
 
   let livekit, relay, generation = 0, published;
   const speakers = new Map();
+  let scene;
+  me.mix = () => {
+    for (const [id, sound] of speakers) {
+      const person = people.get(id);
+      if (person?.status !== "🤖" || !person.name.endsWith(" (AI)")) continue;
+      const at = person.player && bubbles?.position?.(person.player);
+      const distance = at?.length === 5 ? Math.hypot(at[2], at[3], at[4]) : 0;
+      const volume = kept.ai === false ? 0 : Math.max(0, Math.min(1, (30 - distance) / 24));
+      // Keep people's existing audio elements independent of the spatial mix.
+      if (scene?.state === "running" && !sound.mix) {
+        try {
+          const source = scene.createMediaStreamSource(sound.srcObject);
+          const pan = scene.createStereoPanner(), gain = scene.createGain();
+          source.connect(pan).connect(gain).connect(scene.destination);
+          sound.mix = { source, pan, gain };
+        } catch { /* Some browsers only support element volume. */ }
+      }
+      sound.muted = !!sound.mix || !volume;
+      if (sound.mix) {
+        sound.mix.gain.gain.value = volume;
+        sound.mix.pan.pan.value = distance ? Math.max(-1, Math.min(1, at[2] / distance)) : 0;
+      } else sound.volume = volume;
+    }
+  };
   function silence(id) {
     const sound = speakers.get(id);
+    if (sound?.mix) {
+      sound.mix.source.disconnect();
+      sound.mix.gain.disconnect();
+    }
     if (sound) sound.srcObject = null;
     speakers.delete(id);
   }
@@ -526,6 +559,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
           const sound = new Audio();
           speakers.set(id, sound);
           sound.srcObject = new MediaStream([track]);
+          me.mix();
           sound.play().catch(() => note("Click on the game to hear " + (people.get(id)?.name ?? "the call") + "."));
         },
         gone(id) { if (current === generation) silence(id); },
@@ -708,6 +742,12 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     if (yes && livekit === "login") return note("Sign in to join the call.");
     if (state.call === yes) return;
     state.call = yes;
+    if (yes && livekit && typeof AudioContext !== "undefined") {
+      try {
+        scene ??= new AudioContext();
+        void scene.resume().catch(() => {});
+      } catch { /* Element volume still works. */ }
+    } else if (!yes && scene) { void scene.close(); scene = undefined; }
     if (!yes) { disconnect(); drop("voice"); drop("video"); }
     me.tell();
     meet();
@@ -743,7 +783,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
       track.onended = () => { if (local[kind] === track) me.turn(kind); };
       // Before any of it goes there.
       if (kind === "voice" && me.writes && typeof me.hears === "string" && kept.told !== me.hears) {
-        note(`What you say is written here by ${me.hears}, a service that gets your speech for it. You can turn that off in the chat.`);
+        note(`What you say is written here by ${me.hears}. Your speech goes to ${me.hears} to be turned into text. You can turn this off in chat.`);
         kept.told = me.hears;
         keep();
       }
@@ -782,6 +822,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
 
   const loud = setInterval(() => {
     let changed = false;
+    me.mix();
     for (const person of state.call ? people.values() : []) {
       const level = person.voice && person.way?.getReceivers().find((r) => r.track.kind === "audio")?.getSynchronizationSources()[0]?.audioLevel || 0;
       if (person.loud !== level > 0.02) { person.loud = level > 0.02; person.tile?.classList.toggle("loud", person.loud); changed = true; }
@@ -794,6 +835,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     disconnect();
     clearTimeout(again);
     clearInterval(loud);
+    if (scene) void scene.close();
     state.call = false;
     drop("voice");
     drop("video");
