@@ -1,3 +1,4 @@
+import type { SavedChats } from "./saved-chats";
 import type { Line } from "./ai-lines";
 // What people of one world say to each other: text and pictures, what their microphones hear as text,
 // and the letters by which their browsers find each other for calls. Calls go straight from
@@ -21,6 +22,7 @@ export type Hearing = ((language: string, tell: (text: string, done: boolean) =>
 export type Settings = {
   /** Pictures share one limit across all rooms of the server. */
   pictures?: Pictures;
+  saved?: SavedChats;
   /** Writes down what is said. Without it nobody's speech is asked for. */
   hear?: Hearing;
   /** Servers that tell a browser its address outside, such as stun:stun.example.org:3478. */
@@ -53,6 +55,18 @@ type Person = {
 type Key = string | number;
 const key = (p: Person): Key => p.history ?? p.id;
 type Said = { from: number; name: string; text: string; picture?: string };
+
+export const PICTURE = 500_000;
+/** Check the file's own mark against the type it came with. */
+export function matches(type: string, bytes: Uint8Array) {
+  const starts = (...mark: number[]) => mark.every((n, i) => bytes[i] === n);
+  switch (type) {
+    case "image/png": return starts(137, 80, 78, 71, 13, 10, 26, 10);
+    case "image/jpeg": return starts(255, 216, 255);
+    case "image/webp": return starts(82, 73, 70, 70) && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80;
+    default: return false;
+  }
+}
 
 /** Until its line comes, only the connection that put a picture here can use it. */
 export class Pictures {
@@ -236,7 +250,7 @@ export class Chat {
     const past = quiet ? [] : this.past.filter(({ said, listeners }) =>
       !said.picture && !this.settings.positions && !this.settings.overseer || listeners.has(key(person))).map(({ said }) => said);
     wire.send(JSON.stringify({
-      pictureToken: person.pictureToken,
+      pictureToken: person.pictureToken, saved: this.settings.saved && !!person.history,
       livekit: this.settings.token ? signedIn ? "ready" : "login" : undefined, you: person.id, overseer: overseer || undefined,
       people: [...this.people.values()].map(p => this.listed(p, person)), past, quiet,
       hears: this.settings.hear && !quiet ? this.settings.hear.by ?? true : false, stun: this.settings.stun ?? [],
@@ -356,6 +370,22 @@ export class Chat {
     return all;
   }
 
+  /** Use only deliveries that went through. If two pages heard it, being near takes precedence. */
+  private save(speaker: Person, said: Said, heard: { p: Person; open: boolean }[]) {
+    const saved = this.settings.saved;
+    if (!saved || !speaker.history) return;
+    const member = (p: Person) => ({ key: p.history!, name: p.name, ai: this.ai(p) });
+    const from = member(speaker), near = new Map<string, Person>(), far = new Map<string, Person>();
+    for (const { p, open } of heard) {
+      if (!p.history || p.history === from.key) continue;
+      (open ? far : near).set(p.history, p);
+    }
+    const picture = said.picture && this.settings.pictures?.get(said.picture);
+    const image = picture ? { id: said.picture!, ...picture } : undefined;
+    if (near.size) saved.append([from, ...Array.from(near.values(), member)], said.text, image);
+    for (const [key, other] of far) if (!near.has(key)) saved.append([from, member(other)], said.text, image);
+  }
+
   private remember(said: Said, listeners: Set<Key>) {
     this.past.push({ said, listeners });
     if (this.past.length > KEPT) {
@@ -391,7 +421,8 @@ export class Chat {
         said.picture = what.picture;
       }
       const message = JSON.stringify({ said }), listeners = new Set<Key>();
-      for (const { id } of this.listeners(person)) {
+      const heard = [];
+      for (const { id, open } of this.listeners(person)) {
         const p = this.people.get(id)!;
         // The overseer has no place of its own. Each conversation keeps its own count.
         if (p.overseer) {
@@ -401,8 +432,12 @@ export class Chat {
           p.answers = ai ? Math.max(answer, p.answers + 1) : 0;
           if (p !== person && p.answers === 3 && this.ai(p)) continue;
         }
-        if (p.wire.send(message) !== false) listeners.add(key(p));
+        if (p.wire.send(message) !== false) {
+          listeners.add(key(p));
+          heard.push({ p, open });
+        }
       }
+      this.save(person, said, heard);
       this.remember(said, listeners);
       if (words && ai && person.state.player && !person.state.call) this.voice(person, words);
     } else if ("state" in what) {
@@ -452,13 +487,15 @@ export class Chat {
         if (!text && !done) return;
         const said = { from: person.id, name: person.name, text }, accounts = new Set<string>();
         const message = JSON.stringify({ heard: { number, ...said, done } });
+        const heard = [];
         for (const { id, open } of speech.listeners) {
           const p = this.people.get(id);
           if (!p || open && !this.sends(person, p)) continue;
           if (open && done && text && p.history) accounts.add(p.history);
           if (done && text && !this.ai(person)) p.answers = 0;
-          p.wire.send(message);
+          if (p.wire.send(message) !== false && done && text) heard.push({ p, open });
         }
+        if (done && text) this.save(person, said, heard);
         if (accounts.size) this.remember(said, accounts);
       });
       for (const part of speech.early.splice(0)) speech.hears.sound(part);

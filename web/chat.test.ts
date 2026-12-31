@@ -1,4 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { circleId, SavedChats } from "./saved-chats";
 import { Chat, Pictures, soniox, type Hearing } from "./chat";
 import { speech } from "./chat.js";
 
@@ -556,4 +560,122 @@ test("all rooms share 60 MB, losing the oldest picture first, even with uploads 
   expect(pictures.get(next)).toBeDefined();
   other.end();
   expect(pictures.get(next)).toBeUndefined();
+});
+
+const [ann, bob, cara, dan, oak] = [..."abcde"].map(k => k.repeat(64));
+
+test("Kota's circle is the same in any order, including two pages of one account", () => {
+  expect(circleId([bob, ann, cara, ann])).toBe("b3206cc81ee4fcd2");
+});
+
+test("saved lines follow who heard them, including the first moment of a speech and separate distant pairs", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "circles-"));
+  const saved = new SavedChats({ folder, name: "HappyPlanet", timeZone: "Europe/Helsinki" });
+  const places = new Map<number, { game: string; at: number[] }>();
+  let words!: (text: string, done: boolean) => void;
+  const chat = new Chat({ most: 8, saved, positions: () => places, overseer: oak, hear(_, tell) {
+    words = tell;
+    return { sound() {}, end() {} };
+  } });
+  function sit(name: string, history: string | undefined, x: number, ai = false) {
+    const p = person(chat, name, { game: name, history, account: ai ? history : undefined, signedIn: !!history });
+    const id = p.own.got[0].you;
+    const move = (x: number) => places.set(id, { game: name, at: [x, 0, 0] });
+    move(x);
+    p.tell({ state: { player: id, call: true, voice: true, status: ai ? "🤖" : "" } });
+    return { ...p, move, id };
+  }
+  try {
+    setSystemTime(new Date("2026-07-01T22:04:00Z"));
+    const a = sit("Ann", ann, 0), b = sit("Bob", bob, 30), c = sit("Pine (AI)", cara, 1, true);
+    const d = sit("Dan", dan, 31), o = sit("Oak", oak, 0), guest = sit("Guest", undefined, 0);
+    guest.tell({ say: "no account", account: ann });
+    a.tell({ say: "near" });
+    for (const to of [d.id, o.id, b.id]) a.tell({ open: { to, on: true } });
+    b.tell({ open: { to: o.id, on: true } });
+    a.tell({ say: "also far" });
+    o.tell({ say: "answer" });
+    a.hear(sound(0.4));
+    words("unfinished", false);
+    b.move(90);
+    d.move(1);
+    a.tell({ open: { to: o.id, on: false } });
+    a.tell({ end: true });
+    words("finished", true);
+    a.tell({ called: { name: "A*" } });
+    a.tell({ say: "walked" });
+    a.tell({ open: { to: b.id, on: false } });
+    c.tell({ say: "from AI" });
+    a.tell({ open: { to: d.id, on: false } });
+    c.move(100);
+    d.move(100);
+    sit("Ann again", ann, 1);
+    a.tell({ say: "alone" });
+    await saved.flush();
+    const root = join(folder, "circle");
+    const circle = (...keys: string[]) => join(root, circleId(keys));
+    function lines(...keys: string[]) {
+      const file = join(circle(...keys), "HappyPlanet/Chat/2026-07-02.md");
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      return readFileSync(file, "utf8").split("\n");
+    }
+    const header = ["# HappyPlanet · 2026-07-02", ""];
+    expect(lines(ann, bob, cara)).toEqual([...header, "01:04 Ann: near", "01:04 Ann: also far", "01:04 Ann: finished", ""]);
+    expect(lines(ann, dan)).toEqual([...header, "01:04 Ann: also far", "01:04 Ann: finished", ""]);
+    expect(lines(ann, oak)).toEqual([...header, "01:04 Ann: also far", "01:04 Oak: answer", ""]);
+    expect(lines(bob, oak)).toEqual([...header, "01:04 Oak: answer", ""]);
+    expect(lines(ann, bob)).toEqual([...header, "01:04 A\\*: walked", ""]);
+    expect(lines(ann, cara, dan)).toEqual([...header, "01:04 A\\*: walked", "01:04 Pine \\(AI\\): from AI", ""]);
+    expect(readdirSync(root)).toHaveLength(6);
+    const dir = circle(ann, cara, dan), file = join(dir, "circle.json");
+    for (const path of [root, dir, join(dir, "HappyPlanet"), join(dir, "HappyPlanet/Chat")])
+      expect(statSync(path).mode & 0o777).toBe(0o700);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ keys: [ann, cara, dan], people: {
+      [ann]: { name: "A*", ai: false }, [cara]: { name: "Pine (AI)", ai: true }, [dan]: { name: "Dan", ai: false },
+    } });
+    expect((await saved.list(oak)).map(f => f.names).flat()).toContain("Oak (AI)");
+  } finally { setSystemTime(); chat.end(); await saved.flush(); rmSync(folder, { recursive: true }); }
+});
+
+test("picture space counts all copies on disk, also after a restart", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "pictures-"));
+  const how = { folder, name: "HappyPlanet", timeZone: "UTC" };
+  const members = [ann, bob, cara].map(key => ({ key, name: "Name", ai: false }));
+  const picture = () => ({ id: crypto.randomUUID(), type: "image/jpeg", bytes: Uint8Array.of(255, 216, 255) });
+  try {
+    const first = new SavedChats(how), one = picture();
+    first.append(members, "one", one);
+    await first.flush();
+    const dir = join(folder, "circle", circleId([ann, bob, cara]), "HappyPlanet/Chat/pictures");
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(join(dir, one.id + ".jpg")).mode & 0o777).toBe(0o600);
+    truncateSync(join(dir, one.id + ".jpg"), 200_000_000 - 3);
+    const again = new SavedChats(how), two = picture(), three = picture();
+    again.append(members.slice(0, 2), "", two);
+    again.append(members.slice(0, 2), "three", three);
+    await again.flush();
+    const [{ id, day }] = (await again.list(bob)).filter(f => f.id === circleId([ann, bob]));
+    const lines = (await again.read(ann, id + "/" + day + ".md"))!.bytes.toString();
+    expect(lines).toContain(": ![picture](pictures/" + two.id + ".jpg)");
+    expect(lines).toContain("three (a picture that wasn't kept)");
+    expect(await again.read(bob, id + "/pictures/" + three.id + ".jpg")).toBeUndefined();
+  } finally { rmSync(folder, { recursive: true }); }
+});
+
+test("a broken disk is reported once, without the words, and chat goes on", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "broken-")), errors: unknown[] = [], before = console.error;
+  try {
+    writeFileSync(join(folder, "circle"), "");
+    const saved = new SavedChats({ folder, name: "World", timeZone: "UTC" });
+    const chat = new Chat({ saved, most: 2 });
+    const a = person(chat, "Ann", { history: ann, signedIn: true }), b = person(chat, "Bob", { history: bob, signedIn: true });
+    console.error = (...args) => errors.push(args);
+    a.tell({ say: "private" });
+    a.tell({ say: "private again" });
+    expect(b.own.all("said")).toHaveLength(2);
+    await saved.flush();
+    expect(errors).toHaveLength(1);
+    expect(JSON.stringify(errors)).not.toContain("private");
+  } finally { console.error = before; rmSync(folder, { recursive: true }); }
 });

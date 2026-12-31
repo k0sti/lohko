@@ -67,6 +67,13 @@ const STYLE = `
 #chat-large img { display: block; width: 96vw; height: 96vh; object-fit: contain; }
 #chat-large button { position: absolute; top: 4px; right: 4px; min-width: 44px; min-height: 44px; border: 1px solid #3c4b45; border-radius: 8px; background: #16211ef2; color: #eef2f8; font: 600 14px system-ui; }
 #chat select { background: #ffffff1c; } #chat option { color: #111; background: #fff; }
+#chat details { overflow: auto; overflow-wrap: anywhere; }
+#chat summary { cursor: pointer; color: #b6d7fd; padding: 3px 0; }
+#chat details[open] { flex: 1; min-height: 90px; }
+#chat details[open] ~ .lines { display: none; }
+#chat details button { display: block; margin: 4px 0; white-space: normal; }
+#chat details div { white-space: pre-wrap; user-select: text; }
+#chat details img { display: block; max-width: 100%; max-height: 280px; border-radius: 6px; }
 #chat small { color: #c3cbd8; font-size: 12px; }
 #live { position: fixed; right: 12px; top: 12px; z-index: 41; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: calc(100vw - 24px); pointer-events: none; color: #e2dfd4; font: 14px/1.35 system-ui, sans-serif; text-align: left; }
 #live [hidden], #people [hidden] { display: none !important; } #live *, #people * { box-sizing: border-box; }
@@ -181,6 +188,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     live.setAttribute("role", "region");
     live.ariaLabel = "Who is here";
     parts = {
+      saved: make("details", "", { hidden: true }),
       lines: make("div", "", { className: "lines" }),
       form: make("form"), field: make("input", "", { maxLength: 500, placeholder: "Write to people nearby", autocomplete: "off" }),
       preview: make("div", "", { className: "row", hidden: true }),
@@ -250,7 +258,12 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.ai = make("button", "", { type: "button" });
     parts.ai.onclick = () => { kept.ai = kept.ai === false; keep(); own?.mix(); draw(); };
     parts.more.append(parts.writes, parts.language, parts.ai);
-    box.append(parts.lines, parts.form, parts.more, parts.about);
+    parts.saved.append(make("summary", "Saved chats"), make("div"));
+    parts.saved.ontoggle = () => {
+      if (parts.saved.open) savedChats();
+      else parts.saved.lastChild.replaceChildren();
+    };
+    box.append(parts.saved, parts.lines, parts.form, parts.more, parts.about);
     document.body.append(live, box, parts.large, parts.file);
     parts.toggle.onclick = () => press("chat");
     for (const what of ["voice", "video"]) parts[what].onclick = (e) => {
@@ -494,6 +507,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.me.hidden = !mine;
     box.hidden = !own || own.quiet;
     parts.choose.hidden = !own?.pictureToken;
+    parts.saved.hidden = !open || !own?.saved;
+    if (parts.saved.hidden) parts.saved.open = false;
     if (box.hidden) tabs.remove("chat");
     else tabs.add({ ...chat_tab, element: box });
     if (!own) {
@@ -519,7 +534,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.writes.textContent = own.writes ? "My speech is written here" : "My speech is not written";
     parts.writes.ariaPressed = own.writes;
     parts.language.hidden = !hears || !own.writes;
-    const saves = is_saved();
+    const saves = own.saved ? "Chat, pictures and transcribed speech are saved for the speaker and signed-in people and AIs who heard them nearby. " +
+      "Distant recipients and the overseer each share a separate copy with the speaker. Whoever runs the server can read all saved chats." : is_saved();
     parts.about.textContent = "In a call your voice and picture go straight to the others, whose computers then see your internet address." +
       (hears ? ` To be written down, your speech goes through the server of this game${typeof hears === "string" ? ` to ${hears}, a service that turns it into text` : ""}. ${saves ? "The sound is not kept." : "The server keeps none of it."}` : "") + (saves ? ` ${saves}` : "");
   }
@@ -545,6 +561,41 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.rest.replaceChildren(...more.map(({ id, title, key, on }) => one(id, title, key, () => tabs.turn(id, !tabs.is_on(id)), { ariaExpanded: on })),
       ...turns.map(({ name, on, act }) => one(name, name, "", () => { act(); draw(); }, { ariaPressed: on })));
     if (focused) [...parts.rest.children].find((b) => b.dataset.of === focused)?.focus();
+  }
+
+  /** Replace the view on every request. A late reply can only change its own view. */
+  async function savedChats(file, before = "") {
+    const view = make("div", "Loading…"), base = "/rooms/the-shared-world/saved";
+    parts.saved.lastChild.replaceWith(view);
+    parts.saved.scrollTop = 0;
+    try {
+      const url = file ? base + "/" + file.id + "/" + file.day + ".md" : base + (before ? "?before=" + before : "");
+      const response = await fetch(url, { cache: "no-store", redirect: "error" });
+      if (!response.ok) throw Error();
+      const label = ({ day, names }) => day + " · " + names.join(", ");
+      if (!file) {
+        const files = await response.json();
+        view.textContent = files.length ? "" : before ? "No earlier chats." : "No saved chats yet.";
+        if (before) view.append(make("button", "Newest chats", { onclick: () => savedChats() }));
+        for (const one of files) view.append(make("button", label(one), { onclick: () => savedChats(one, before) }));
+        const last = files.at(-1);
+        if (files.length === 100) view.append(make("button", "Earlier chats", { onclick: () => savedChats(null, last.day + last.id) }));
+        return;
+      }
+      const text = await response.text();
+      view.replaceChildren(make("button", "Back to list", { onclick: () => savedChats(null, before) }), make("strong", label(file)), "\n");
+      // Only a literal, server-written suffix can load a picture. Unescape the rest afterwards, as text.
+      const image = / !\[picture\]\((pictures\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:webp|jpg|png))\)$/gm;
+      const plain = words => words.replace(/\\(.)/g, "$1");
+      let start = 0;
+      for (const match of text.matchAll(image)) {
+        view.append(plain(text.slice(start, match.index)), make("img", "", {
+          src: new URL(match[1], response.url).href, loading: "lazy", alt: "Saved picture",
+        }));
+        start = match.index + match[0].length;
+      }
+      view.append(plain(text.slice(start)));
+    } catch { view.textContent = "Couldn’t open saved chats. Close and try again."; }
   }
 
   /** Fetch with the chat's own token. The address of the picture alone is no use. */
@@ -806,6 +857,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     own.onclose = () => {
       if (over || socket !== own) return;
       me.pictureToken = undefined;
+      me.saved = false;
       disconnect();
       for (const id of [...people.keys()]) gone(id);
       draw();
@@ -818,6 +870,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     if (what.you) {
       you = what.you;
       me.pictureToken = what.pictureToken;
+      me.saved = what.saved;
       me.overseer = what.overseer;
       me.hears = what.hears;
       // Who only visits is seen, and no more.

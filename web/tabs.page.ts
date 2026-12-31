@@ -13,9 +13,10 @@ try {
   page.on("pageerror", e => errors.push(e));
   // Playwright answers every request itself.
   const origin = "http://127.0.0.1:8665";
+  let saved = false;
   await page.routeWebSocket(origin.replace("http", "ws") + "/chat", socket => {
     socket.onMessage(data => {
-      if (JSON.parse(String(data)).hello) socket.send(JSON.stringify({ you: 1, people: [], past: [], stun: [] }));
+      if (JSON.parse(String(data)).hello) socket.send(JSON.stringify({ you: 1, saved, people: [], past: [], stun: [] }));
     });
   });
   await page.route("**/*", async route => {
@@ -60,6 +61,8 @@ try {
   await controls();
   await chat.tap();
   await field.fill("Moi");
+  assert(await page.getByText("Saved chats", { exact: true }).isHidden());
+  assert(await page.getByText(/Whoever runs the server/).isHidden());
   assert(await page.locator("#trip").isHidden());
   assert(await page.getByRole("tab", { selected: true }).evaluate(tab => tab.getBoundingClientRect().right <= innerWidth && tab.clientHeight >= 44));
   // An actual swipe starting on a tab must scroll the row without switching panels.
@@ -97,8 +100,35 @@ try {
   await page.locator('[title^="Microphone ON"]').waitFor();
   await page.keyboard.press("p");
   await page.locator('[title^="Microphone off"]').waitFor();
+  saved = true;
+  const base = origin + "/rooms/the-shared-world/saved", id = "b3206cc81ee4fcd2", day = "2026-07-02";
+  const picture = "pictures/" + crypto.randomUUID() + ".png", asked: string[] = [];
+  await page.route(base + "**", route => {
+    const url = route.request().url();
+    if (url === base) return route.fulfill({ json: [{ id, day, names: ["Aino", "Pine (AI)", "<b>"] }] });
+    if (url === base + "/" + id + "/" + day + ".md") return route.fulfill({ contentType: "text/plain",
+      body: "10:00 Aino: <b>hello</b> \\!\\[picture\\]\\(pictures/" + crypto.randomUUID() + ".png\\)\n" +
+        "10:01 Aino: ![picture](../another.png)\n10:02 Pine: ![picture](" + picture + ")\n" });
+    asked.push(url);
+    return route.fulfill({ contentType: "image/png", body: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDvZAAAAAElFTkSuQmCC", "base64") });
+  });
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.reload();
+  await chat.tap();
+  await page.getByText(/Whoever runs the server/).waitFor();
+  await page.getByText("Saved chats", { exact: true }).tap();
+  const entry = page.getByRole("button", { name: day + " · Aino, Pine (AI), <b>" });
+  await entry.tap();
+  const view = page.locator("#chat details");
+  await view.getByAltText("Saved picture").evaluate((img: HTMLImageElement) => img.decode());
+  assert((await view.innerText()).includes("<b>hello</b> ![picture]"));
+  assert.equal(await view.locator("b, a").count(), 0);
+  assert.deepEqual(asked, [base + "/" + id + "/" + picture]);
+  await view.getByText("Back to list").tap();
+  await entry.waitFor();
   assert.deepEqual(errors, []);
-  console.log("OK: touch controls, tabs, keyboard, rotation, reconnect and microphone");
+  console.log("OK: touch controls, tabs, keyboard, rotation, reconnect, microphone and saved chats");
 } finally {
   await browser.close();
 }
