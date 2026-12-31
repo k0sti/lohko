@@ -11,8 +11,8 @@ use glutin::{
 use glutin_winit::{DisplayBuilder, GlWindow};
 use winit::{
     application::ApplicationHandler,
-    dpi::PhysicalSize,
-    event::{ElementState, WindowEvent},
+    dpi::{PhysicalPosition, PhysicalSize},
+    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     raw_window_handle::HasWindowHandle,
@@ -36,6 +36,8 @@ struct View {
     surface: Surface<WindowSurface>,
     window: Window,
     studio: bool,
+    cursor: Option<PhysicalPosition<f64>>,
+    dragging: bool,
     start: Instant,
     next: Instant,
     drawn: u32,
@@ -86,6 +88,8 @@ impl View {
             surface,
             window,
             studio: true,
+            cursor: None,
+            dragging: false,
             start,
             next: start,
             drawn: 0,
@@ -171,12 +175,56 @@ impl ApplicationHandler for Shell {
         };
         match event {
             WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state,
+                ..
+            } => {
+                view.dragging = state == ElementState::Pressed;
+                if view.dragging {
+                    view.demo.orbit();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(last) = view.cursor.replace(position)
+                    && view.dragging
+                {
+                    let scale = view.window.scale_factor();
+                    view.demo.orbit().drag(
+                        ((position.x - last.x) / scale) as f32,
+                        ((position.y - last.y) / scale) as f32,
+                    );
+                }
+            }
+            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => {
+                view.cursor = None;
+                view.dragging = false;
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => {
+                        (p.y / (40. * view.window.scale_factor())) as f32
+                    }
+                };
+                if steps != 0. {
+                    view.demo.orbit().zoom(steps);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && !event.repeat =>
             {
                 let renderer = &mut view.demo.renderer;
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::Escape) => events.exit(),
+                    PhysicalKey::Code(KeyCode::KeyE) => {
+                        view.dragging = false;
+                        view.demo.orbit = Some(super::Orbit::side());
+                    }
+                    PhysicalKey::Code(KeyCode::KeyR) => {
+                        view.dragging = false;
+                        view.demo.orbit = None;
+                    }
                     PhysicalKey::Code(KeyCode::KeyM) => {
                         renderer.mirror = renderer.mirror.is_none().then_some(world::MIRROR)
                     }

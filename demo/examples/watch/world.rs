@@ -1,7 +1,7 @@
 //! Parametric watch in dial radii, +Z towards the glass. Sample the surfaces
-//! once. Only the hands need new transforms as time goes by.
+//! once. Only the hand poses and the glow of the engraving change.
 
-use glam::{Quat, Vec3, vec3};
+use glam::{Quat, Vec2, Vec3, vec3};
 use lohko_render::{
     draw::{Mirror, Renderer},
     light::{Light, Sky},
@@ -127,9 +127,15 @@ impl Builder {
                 (0.90, -0.355),
                 (0.97, -0.33),
                 (1., -0.30),
-                (1., -0.085),
-                (0.98, -0.064),
+                (1., -0.281),
+                (0.990, -0.271),
             ],
+            STEEL,
+        );
+        self.turn(192, &[(0.990, -0.271), (0.990, -0.114)], BLACK);
+        self.turn(
+            192,
+            &[(0.990, -0.114), (1., -0.104), (1., -0.085), (0.98, -0.064)],
             STEEL,
         );
         self.turn(
@@ -351,7 +357,90 @@ fn instance(model: usize) -> Loose {
     }
 }
 
-pub struct Watch([Loose; 3]);
+const LETTERS: usize = 48;
+
+// Quadratic pen strokes. The long stem, hooked bowls and accents are
+// independent, so each letter can be repeated around the case by instancing.
+fn engraving(b: &mut Builder) -> Vec<Loose> {
+    let letters: [usize; 8] = std::array::from_fn(|glyph| {
+        let mut stroke = |a: [f32; 2], c: [f32; 2], end: [f32; 2]| {
+            let [a, c, end] = [a, c, end].map(Vec2::from);
+            b.grid(10, 6, |u, v| {
+                let p = a.lerp(c, u);
+                let q = c.lerp(end, u);
+                let tangent = (q - p).normalize();
+                let width = 0.13 + (0.93 + 0.36 * tangent.y.abs()) * (PI * u).sin().max(0.).sqrt();
+                let edge = v * 2. - 1.;
+                let point = p.lerp(q, u) * 0.0105 + tangent.perp() * edge * width * 0.007;
+                let (y, x) = point.x.sin_cos();
+                let n = vec3(x, y, 0.);
+                // A dark lip, copper edge and luminous core in the recessed band.
+                let finish = match (v * 6.).round() as i32 {
+                    0 | 6 => [27, 16, 12, 0],
+                    1 | 5 => [191, 52, 4, 0],
+                    2 | 4 => [255, 146, 17, 0],
+                    _ => [255, 241, 141, 0],
+                };
+                (
+                    n * (0.9928 - 0.0015 * edge.abs()) + Vec3::Z * (point.y - 0.1925),
+                    n,
+                    finish,
+                )
+            });
+        };
+        if glyph == 0 {
+            stroke([-2., 0.], [0., 1.], [0., 4.]);
+            stroke([0., 4.], [0., 1.], [2., 0.]);
+            stroke([2., 0.], [0., -1.], [0., -4.]);
+            stroke([0., -4.], [0., -1.], [-2., 0.]);
+        } else {
+            // Alternating ascenders and descenders.
+            if glyph % 2 == 0 {
+                stroke([-5., -5.], [0., -4.], [-1., 4.]);
+            } else {
+                stroke([-4., -3.], [-1., -2.], [-2., 6.]);
+            }
+            match glyph % 4 {
+                0 => {
+                    stroke([-5., 1.], [1., -2.], [4., 4.]);
+                    stroke([4., 4.], [3., -4.], [0., -5.]);
+                }
+                1 => {
+                    stroke([-2., 1.], [4., 5.], [3., -1.]);
+                    stroke([3., -1.], [2., -4.], [0., -2.]);
+                }
+                2 => {
+                    stroke([-5., 2.], [2., -2.], [4., 3.]);
+                    stroke([-1., 0.], [1., -4.], [6., -2.]);
+                }
+                _ => {
+                    stroke([-2., 0.], [2., 3.], [4., 1.]);
+                    stroke([4., 1.], [-3., -6.], [6., -4.]);
+                }
+            }
+            if glyph > 4 {
+                stroke([0., 4.], [2., 6.], [5., 5.]);
+            }
+        }
+        b.end()
+    });
+    // Leave room for the crown.
+    (2..LETTERS - 1)
+        .map(|i| {
+            let angle = TAU * i as f32 / LETTERS as f32;
+            let model = letters[i % letters.len()];
+            Loose {
+                turn: Quat::from_rotation_z(angle).to_array(),
+                ..instance(model)
+            }
+        })
+        .collect()
+}
+
+pub struct Watch {
+    // Hands first, followed by one instance per letter.
+    moving: Vec<Loose>,
+}
 
 pub fn world(renderer: &mut Renderer) -> Watch {
     let mut b = Builder::default();
@@ -413,6 +502,8 @@ pub fn world(renderer: &mut Renderer) -> Watch {
         );
         hands[i] = instance(b.end());
     }
+    let mut moving = hands.to_vec();
+    moving.extend(engraving(&mut b));
     // Shallow crystal. Its centre clears the second hand.
     let first = b.models.vertices.len();
     b.grid(128, 12, |u, v| {
@@ -436,7 +527,7 @@ pub fn world(renderer: &mut Renderer) -> Watch {
         // More samples in the contact shadow than at the edges of the sheet.
         let axis = |u: f32| {
             let t = 2. * u - 1.;
-            1.8 * t + 10.2 * t.powi(9)
+            1.8 * t + 10.2 * t.powi(9) + 18. * t.powi(61)
         };
         let p = vec3(axis(u), axis(v), FLOOR);
         let distance = p.truncate().length().min(p.x.abs() + 0.5);
@@ -483,15 +574,21 @@ pub fn world(renderer: &mut Renderer) -> Watch {
     });
     renderer.effects.surfaces = true;
     renderer.effects.grain = true;
-    Watch(hands)
+    Watch { moving }
 }
 
 impl Watch {
     pub fn tick(&mut self, renderer: &mut Renderer, seconds: f32) {
         let time = 10. * 3600. + 9. * 60. + 37. + seconds;
-        for (hand, period) in self.0.iter_mut().zip([43200., 3600., 60.]) {
+        for (hand, period) in self.moving[..3].iter_mut().zip([43200., 3600., 60.]) {
             hand.turn = Quat::from_rotation_z(-TAU * (time % period) / period).to_array();
         }
-        renderer.set_loose(&self.0, Default::default(), None);
+        // Three travelling waves. Vary only the emissive strength, leaving
+        // the vertices and indices of every stroke on the GPU.
+        for (i, letter) in self.moving[3..].iter_mut().enumerate() {
+            let phase = TAU * 3. * i as f32 / LETTERS as f32 - seconds * 2.15;
+            letter.dark = 0.64 * (1. - (0.5 + 0.5 * phase.cos()).powi(3));
+        }
+        renderer.set_loose(&self.moving, Default::default(), None);
     }
 }

@@ -430,25 +430,34 @@ Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
     just watch                        # native window, 60 fps
     just watch --fps max              # or give a rate such as 120
     just watch --still watch.png 3.75 # one view at 3.75 seconds
+    just watch --side --still engraving.png 1.5
     just watch --sequence output/frames 480
     just watch --bench                # unpaced, 1280×720
-    just watch-check                  # renderer tests and an offscreen picture test
+    just watch-check                  # renderer and offscreen picture tests
 
-M switches the mirror, S switches studio lighting, Escape closes the window.
+Drag with the left mouse button to orbit from the current view. Scroll to zoom.
+E moves close to the glowing inscription. R resumes the automatic camera.
+The hands and light keep moving in every view. M switches the mirror,
+S switches studio lighting and Escape closes the window.
+
 The window asks the driver for immediate swaps. At a fixed rate it sleeps until
 the next tick. A late frame skips missed ticks, so the watch keeps time. Add
 `--frames 181` to stop after 181 swaps and print the elapsed time. The driver
 and compositor can still limit presentation.
 
 The recipes use the incremental `quick` profile. The still, sequence, benchmark
-and picture test need EGL but no display. PNGs average two by two samples.
+and picture tests need EGL but no display. PNGs average two by two samples.
+Use `--side` before `--still` or `--sequence` for the same view as E.
 The sequence writes 60 frames per second of animation. The benchmark draws
 each configuration for 12 warmup frames and 360 timed frames, waiting for the
 GPU each time. It reports the median, 95th percentile and misses against
 16.67 ms. It excludes window swaps and PNG encoding.
 
 `world()` in [the watch example](demo/examples/watch/world.rs) builds indexed
-models once. Only three hand poses change. Two renderer features are opt-in.
+models once. Eight curved letter shapes repeat around the case. Each tick
+changes the three hand poses and the brightness of each letter, so the glow
+travels across the inscription without rebuilding its geometry. Two renderer
+features are opt-in.
 
 - `Renderer::set_studio(true)` compiles and caches shaders for opaque and
   transparent models. Enable `effects.surfaces` for reflections and
