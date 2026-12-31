@@ -162,7 +162,7 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
 <meta property="og:title" content="${safe(title)}">
 <meta property="og:description" content="${safe(about)}">
 <meta property="og:image" content="${ADDRESS}/app/screen/art/hero.png">
-${app ? `<link rel="canonical" href="${ADDRESS}/${id === "home" ? "" : `${id}/`}">` : `<meta name="robots" content="noindex">`}
+${app ? `<link rel="canonical" href="${ADDRESS}/${id === "home" ? "engine" : id}/">` : `<meta name="robots" content="noindex">`}
 <link rel="icon" href="/app/screen/art/mark.png">
 <link rel="stylesheet" href="/loading.css">
 <link rel="stylesheet" href="/page.css">
@@ -195,7 +195,10 @@ ${top(home)}<p>${home.ways.map((w: any) => `<a class="go" href="/${w.to}/">${saf
 <h2>${safe(home.jam)}</h2><p>${safe(home.jam_about)}</p>
 <h2>${safe(home.code)}</h2><p>${safe(home.code_about)}</p><p><a class="go" href="${home.source}">Lohko on GitHub</a></p><p>${safe(home.end)}</p>
 `;
-  await Bun.write(join(out, "index.html"), shell("home", titles.home, home.lead, front));
+  // The front page is the world and its live stream, side by side. The pages of the engine begin at /engine/.
+  await Bun.write(join(out, "engine/index.html"), shell("home", titles.home, home.lead, front));
+  await cp(join(own, "front.html"), join(out, "index.html"));
+  await cp(join(own, "front.jpg"), join(out, "front.jpg"));
   await Bun.write(join(out, "404.html"), shell("", "Lost in the mist · Lohko", "There is no page here.", `<img src="/app/screen/spirits/usva.png" width="200" height="200" alt="">\n<h1>Lost in the mist</h1>\n<p class="lead">There is no page at this address. Usva, the spirit of mist, may have it.</p>\n<a class="go" href="/">To the front page</a>\n`, false));
   await Bun.write(join(out, "sitemap.txt"), ["", ...pages.map((p) => `${p.id}/`), "materials/"].map((p) => `${ADDRESS}/${p}\n`).join(""));
   await Bun.write(join(out, "llms.txt"), `# Lohko\n\n${home.lead}\n\n${pages.map((p) => `- [${p.title}](${ADDRESS}/${p.id}/): ${p.lead}`).join("\n")}\n`);

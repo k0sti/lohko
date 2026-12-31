@@ -943,7 +943,10 @@ test("one world is always open, to everybody, and knows who is signed in", async
   for (let i=0; i<100 && !first.refusesFilm; i++) await Bun.sleep(5);
   expect(first.refusesFilm).toBe(true);
   // Who watches the live stream must be signed in, and is in the list of people. Three windows are enough for one.
-  expect((await get("/live")).headers.get("content-type")).toContain("text/html");
+  const live = (await get("/live")).headers;
+  expect(live.get("content-type")).toContain("text/html");
+  expect([live.get("x-frame-options"), live.get("content-security-policy")!.includes("frame-ancestors 'self' https://lohko.app")]).toEqual([null, true]);
+  expect((await get("/play")).headers.get("x-frame-options")).toBe("DENY");
   const may = async (cookie?: string) => (await fetch(base + "/live/may", { headers: cookie ? { cookie } : {} })).status;
   expect([await may(), await may("ann"), await may("ann")]).toEqual([401, 204, 204]);
   expect(await come("/chat?watch")).toBe(1006);

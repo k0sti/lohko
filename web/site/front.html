@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lohko: Happy Planet, and its live stream</title>
+<meta name="description" content="Play in Happy Planet, a huge land made of blocks, or watch it live.">
+<meta name="theme-color" content="#05070c">
+<meta property="og:title" content="Happy Planet">
+<meta property="og:description" content="Play in a huge land made of blocks, or watch it live.">
+<meta property="og:image" content="https://lohko.app/front.jpg">
+<link rel="canonical" href="https://lohko.app/">
+<link rel="icon" href="/app/screen/art/mark.png">
+<style>
+  @font-face { font-family: Saira; font-weight: 400; src: url(/app/screen/fonts/saira.ttf); font-display: swap; }
+  @font-face { font-family: Saira; font-weight: 600; src: url(/app/screen/fonts/saira-semibold.ttf); font-display: swap; }
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; background: #05070c; color: #f4f1e8; font: 16px/1.45 Saira, system-ui, sans-serif; }
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
+  #world { display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; gap: 10px; padding: clamp(18px, 3vw, 44px); color: inherit; text-decoration: none;
+    background: linear-gradient(#05070c00 45%, #05070ce0), url(/front.jpg) center / cover #1d2b4a; }
+  h1 { font-size: clamp(32px, 4.5vw, 64px); line-height: 1.05; font-weight: 600; margin: 0; text-shadow: 0 2px 12px #000; }
+  #world p { margin: 0; max-width: 30em; text-shadow: 0 1px 6px #000; }
+  #world span { background: #ffd98a; color: #1c1606; font-weight: 600; font-size: 18px; padding: 10px 26px; border-radius: 6px; margin-top: 6px; }
+  #world:hover span { background: #ffe7b5; }
+  iframe { width: 100%; height: 100%; border: 0; display: block; background: #05070c; }
+  footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 22px; padding: 8px 16px calc(8px + env(safe-area-inset-bottom)); font-size: 14px; }
+  footer a { color: #b9c2cc; text-decoration: none; padding: 3px 0; } footer a:hover { text-decoration: underline; }
+  :focus-visible { outline: 2px solid #ffd98a; outline-offset: -2px; }
+  @media (max-width: 760px), (orientation: portrait) { main { grid-template: 1fr 1fr / 1fr; } }
+</style>
+<main>
+  <a id="world" href="https://happyplanet.lohko.app/"><h1>Happy Planet</h1><p>One huge land to walk, drive, sail and fly in, and to build together.</p><span>Play</span></a>
+  <iframe src="https://happyplanet.lohko.app/live" title="Live stream of Happy Planet" allow="autoplay; fullscreen"></iframe>
+</main>
+<footer><a href="/engine/">Lohko, the engine: make worlds of your own</a><a href="https://github.com/k0sti/lohko">GitHub</a></footer>
+</html>

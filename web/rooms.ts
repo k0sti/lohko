@@ -443,6 +443,9 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       `connect-src 'self' ${sockets}${voice ? " " + voice.sources : ""}; img-src data: blob: ${saved ? origin + SAVED + "/" : ""} ${kota ? new URL(kota).origin : ""}; media-src 'self' blob:; ` +
       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   };
+  // The live stream is also a panel on the front page of lohko.app. Nothing can be changed by a click there.
+  const { "X-Frame-Options": _, ...liveHeaders } = pageHeaders;
+  liveHeaders["Content-Security-Policy"] = pageHeaders["Content-Security-Policy"].replace("frame-ancestors 'none'", "frame-ancestors 'self' https://lohko.app");
   if (cameraAccount !== undefined && (!/^[a-f0-9]{64}$/.test(cameraAccount) || !standing?.save || standing.overseer === cameraAccount))
     throw Error("The camera needs a separate account and a persistent world save");
   const cameraPrivacy = cameraAccount ? new CameraPrivacy(standing!.save + ".camera.sqlite") : undefined;
@@ -829,6 +832,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         const file = Bun.file(import.meta.dir + (page ?? path));
         if (!await file.exists()) return fail(404);
         if (!page) return kept(req, import.meta.dir + path, pageHeaders);
+        if (path === "/live") return new Response(file, { headers: liveHeaders });
         if (path !== "/play") return new Response(file, { headers: pageHeaders });
         // The page of a link is the same one, with a script around it that knows about rooms.
         const text = (await file.text()).replace('src="app.js"', 'src="room-page.js"').replace('<meta charset="utf-8">', '<meta charset="utf-8">' + known);
