@@ -198,7 +198,9 @@ ${top(home)}<p>${home.ways.map((w: any) => `<a class="go" href="/${w.to}/">${saf
 <img loading="lazy" src="/app/screen/art/materials.png" width="1280" height="486" alt="A hill of blocks in all colours.">
 <h2>${safe(home.materials)}</h2><p>${safe(home.materials_about)}</p><p><a class="go" href="/materials/">See all materials</a></p>
 <h2>${safe(home.jam)}</h2><p>${safe(home.jam_about)}</p>
-<h2>${safe(home.code)}</h2><p>${safe(home.code_about)}</p><p><a class="go" href="${home.source}">Lohko on GitHub</a></p><p>${safe(home.end)}</p>
+<h2>${safe(home.code)}</h2><p>${safe(home.code_about)}</p><p><a class="go" href="${home.source}">Lohko on GitHub</a></p>
+<h2>${safe(home.kin)}</h2>${home.kin_list.map((k: any) => `<p>${safe(k.about)}</p><p><a class="go" href="${safe(k.at)}">Open ${safe(k.title)}</a></p>`).join("\n")}
+<p>${safe(home.end)}</p>
 `;
   await Bun.write(join(out, "index.html"), shell("home", titles.home, home.lead, front));
   await cp(join(own, "front.jpg"), join(out, "front.jpg"));
