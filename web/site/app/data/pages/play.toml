@@ -1,11 +1,11 @@
-title = "Play Happy Planet"
+title = "Play Lohko games"
 short = "Play"
-lead = "One huge land, open to everybody. It runs in your browser, with nothing to install."
+lead = "Explore Happy Planet or join the party in Emberdeep. Both worlds run in your browser."
 spirit = "ametisti"
 text = '''
 !apps all
 
-You can look around and play at once, or play alone. Those who sign in with Kota can also build, write and talk with the others.
+In Happy Planet you can also play alone. Sign in with Kota to build, write and talk with others. In Emberdeep, choose a name to join the shared dungeon.
 
 ## Yours next
 

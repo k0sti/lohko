@@ -6,3 +6,10 @@ name = "Happy Planet"
 about = "Explore one huge land on foot, by car, by boat or by air. Visit towns, a construction site and a village of domes. Make deliveries, spot animals and build together as the weather changes and day turns to night."
 at = "https://happyplanet.lohko.app/"
 facts = [["Kind", "Open world"], ["Players", "Up to 8 on one screen, more over the internet"], ["Played with", "Keyboard, mouse, gamepads"], ["Made of", "App files only"]]
+
+[[apps]]
+id = "emberdeep"
+name = "Emberdeep"
+about = "Delve into a dungeon together in real time. Rally friends to your side, heal the party and take turns striking the Warden. Find three golden shards to open the gate to the next floor."
+at = "https://lohko.app/emberdeep/"
+facts = [["Kind", "Cooperative dungeon crawler"], ["Players", "1–8 in one shared world"], ["Played with", "Keyboard or touch"], ["Made of", "Lohko app and a browser interface"]]
