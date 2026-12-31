@@ -73,9 +73,12 @@ const tests: Record<string, () => Promise<void>> = {
   },
   async "the apps have cards, which open them"() {
     const page = await open("play/", { width: 1280, height: 1600 }), { apps } = Bun.TOML.parse(await Bun.file(join(out, "app/data/apps.toml")).text()) as any;
-    await page.context().route("https://happyplanet.lohko.app/**", (r) => r.fulfill({ body: "there" }));
-    const [there] = await Promise.all([page.context().waitForEvent("page", { timeout: 8000 }), click(page, `Open ${apps[0].name}`)]);
-    await there.waitForURL(apps[0].at);
+    for (const app of apps) {
+      await page.context().route(app.at, (r) => r.fulfill({ body: "there" }));
+      const [there] = await Promise.all([page.context().waitForEvent("page", { timeout: 8000 }), click(page, `Open ${app.name}`)]);
+      await there.waitForURL(app.at);
+      await there.close();
+    }
     if (process.env.PICTURES) for (const [name, size] of [["apps", { width: 1280, height: 1600 }], ["apps-small", { width: 390, height: 1400 }], ["apps-bar", { width: 940, height: 700 }]] as const) {
       await page.setViewportSize(size);
       await page.waitForTimeout(1500);
@@ -84,7 +87,9 @@ const tests: Record<string, () => Promise<void>> = {
     const text = await (await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1280, height: 1600 } })).newPage();
     await text.goto(`${home}play/`);
     check(await text.locator(".apps li").count() === apps.length, "not all apps are in the plain text");
-    check(await text.locator(".apps .go").first().getAttribute("href") === apps[0].at, "the plain text has another address");
+    for (const [i, app] of apps.entries()) {
+      check(await text.locator(".apps .go").nth(i).getAttribute("href") === app.at, `the plain text has another address for ${app.name}`);
+    }
     if (process.env.PICTURES) await text.screenshot({ path: join(process.env.PICTURES, "apps-text.png") });
   },
   async "large pictures come when they are to be seen"() {
