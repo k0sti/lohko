@@ -28,6 +28,8 @@ pub(crate) const INSIDE: Vec2 = Vec2::new(10.0, 8.0);
 /// How wide something is that takes all room, if there is no end to the room.
 const WIDE: f32 = 240.0;
 const LEAST: f32 = 120.0;
+/// The least width of a cell, in a grid that has several beside each other.
+const NARROW: f32 = 32.0;
 /// Nothing is laid out deeper than this.
 const DEEPEST: usize = 64;
 
@@ -242,13 +244,14 @@ impl<'f> Layout<'_, 'f> {
         }
         if let Some(Lifted {
             id,
-            own,
+            mut own,
             room: inner,
             only,
             back,
             deep,
         }) = self.lifted.take()
         {
+            self.fit(&mut own, inner.width());
             self.inside(id, &own, inner, (room, only, back), deep);
         }
         self.out
@@ -410,12 +413,59 @@ impl<'f> Layout<'_, 'f> {
         sized.is_none_or(|[w, _]| w == 0.0) && ["field", "scroll"].iter().any(|c| has(tree, id, c))
     }
 
+    /// The least width with which it can be used. A grid can have narrow cells. 0 if it isn't known.
+    fn least(&self, id: Id, deep: usize) -> f32 {
+        let own = self.own(id);
+        let asked = own.size.map_or(0.0, |[w, _]| w);
+        if asked > 1.0 {
+            return match own.form {
+                Form::Grid(columns) if columns > 1 => {
+                    let gaps = (columns - 1) as f32 * own.gap;
+                    asked.min(columns as f32 * NARROW + gaps + own.pad.x * 2.0)
+                }
+                _ => asked,
+            };
+        }
+        if asked > 0.0 || deep > DEEPEST {
+            return 0.0;
+        }
+        let all = own.down.iter().map(|d| self.least(*d, deep + 1));
+        let least = match own.form {
+            Form::Row => all.sum::<f32>() + own.gap * own.down.len().saturating_sub(1) as f32,
+            _ => all.fold(0.0, f32::max),
+        };
+        if least > 0.0 {
+            least + own.pad.x * 2.0
+        } else {
+            0.0
+        }
+    }
+
+    /// What has no room in a row, such as on a phone, isn't there. The last goes first.
+    fn fit(&self, own: &mut Own, wide: f32) {
+        if own.form != Form::Row {
+            return;
+        }
+        while own.down.len() > 1 {
+            let least: Vec<f32> = own.down.iter().map(|d| self.least(*d, 0)).collect();
+            let gaps = own.gap * (least.len() - 1) as f32;
+            // Not for a part of a point, which adding them up may cost.
+            if least.iter().sum::<f32>() + gaps <= wide + 0.5 {
+                return;
+            }
+            match least.iter().rposition(|l| *l > 0.0) {
+                Some(i) if i > 0 => own.down.remove(i),
+                _ => return,
+            };
+        }
+    }
+
     /// How large it is in this room, if nobody asks for more.
     fn size(&mut self, id: Id, room: Vec2, deep: usize) -> Vec2 {
         if deep > DEEPEST {
             return Vec2::ZERO;
         }
-        let own = self.own(id);
+        let mut own = self.own(id);
         let sized = own.size.map(|size| {
             let share = |n: f32, all: f32| if n <= 1.0 { n * all } else { n };
             Vec2::new(share(size[0], room.x), share(size[1], room.y))
@@ -428,6 +478,7 @@ impl<'f> Layout<'_, 'f> {
         let pick = |own: f32, room: f32| if own > 0.0 { own } else { room };
         let outer = Vec2::new(pick(sized.x, room.x), pick(sized.y, room.y));
         let inner = (outer - own.pad * 2.0).max(Vec2::ZERO);
+        self.fit(&mut own, inner.x);
         let mut size = if has(&self.world.tree, id, "field") {
             let row = self.row(id);
             let lines = self.number(id, "field.lines").round().max(1.0);
@@ -487,6 +538,14 @@ impl<'f> Layout<'_, 'f> {
             leaves.push((leaf, size));
         }
         let mut sizes = vec![Vec2::ZERO; own.down.len()];
+        // What those after it need at least is kept for them.
+        let mut later = vec![0.0; own.down.len()];
+        if row {
+            for i in (1..own.down.len()).rev() {
+                let least = self.least(own.down[i], 0);
+                later[i - 1] = later[i] + if least > 0.0 { least + own.gap } else { 0.0 };
+            }
+        }
         // Those that take what is left are asked last.
         let grows: Vec<bool> = own.down.iter().map(|d| row && self.grows(*d)).collect();
         let count = grows.iter().filter(|g| **g).count() as f32;
@@ -499,7 +558,7 @@ impl<'f> Layout<'_, 'f> {
                 let wide = if last {
                     share.max(LEAST)
                 } else {
-                    left.max(0.0)
+                    (left - later[i]).max(0.0)
                 };
                 sizes[i] = self.size(*down, Vec2::new(wide, inner.y), deep + 1);
                 if row && !last {
@@ -550,7 +609,7 @@ impl<'f> Layout<'_, 'f> {
             return;
         }
         let tree = &self.world.tree;
-        let own = self.own(id);
+        let mut own = self.own(id);
         let only = match tree.get(id, "node.for") {
             Some(Value::Int(person)) => Some(*person),
             _ => only,
@@ -659,7 +718,10 @@ impl<'f> Layout<'_, 'f> {
                         deep,
                     });
                 }
-                _ => self.inside(id, &own, inner, (inside, only, back), deep),
+                _ => {
+                    self.fit(&mut own, inner.width());
+                    self.inside(id, &own, inner, (inside, only, back), deep);
+                }
             }
             self.within = outer;
         }

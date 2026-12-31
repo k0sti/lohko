@@ -271,8 +271,18 @@ the page around says what that is in `globalThis.lohkoWay(alone)`, as `{ text, n
 which the page around gives as `globalThis.lohkoFace`, an emoji for what they do, and whether their microphone
 is on. F1 opens the list, where one chooses that emoji and, if the page has `globalThis.lohkoGoes`, goes to
 someone. Who does nothing for three minutes is away. Visitors of a world for everyone are in the list without
-a picture, and neither write nor hear. Text goes through the server, which keeps the last 50
-messages in memory for who comes later. Voices and pictures of cameras go from browser to browser (WebRTC),
+a picture, and neither write nor hear. Paste a picture where you write, drop it on the open chat or choose
+one beside the field. Enter or Send sends it with or without words. The page redraws it first, without
+the camera's notes. It goes to whoever hears the words. The server keeps the last 50 lines in memory.
+An account that comes back sees only the lines it heard. All rooms share 60 MB for pictures, oldest out first.
+
+A program in the chat gets a private `pictureToken` with `you`. Use it as `Authorization: Bearer TOKEN`
+over HTTPS to get `/rooms/ROOM/pictures/ID`, where ID is `said.picture` or the `picture` of a past line.
+The token ends with that connection. A guest or an AI with only a chat key has no account to recognise
+on the next connection. To send, POST the bytes with the same header and the image type to
+`/rooms/ROOM/pictures` and use the returned `id` once in `{"say":"","picture":"ID"}` on that chat.
+
+Voices and pictures of cameras go from browser to browser (WebRTC),
 only between those who have joined the call, and nothing is sent before a person presses for it. With `stun`
 in the configuration they find each other also from different networks. There is no relay, so some networks
 have no way to each other; they are told so, and text still works. With `hear`, which

@@ -235,10 +235,17 @@ impl Body {
         }
         // A world may only let in those with an account, or an AI with a key.
         let pass = session(&address).or_else(|| session_for(&address, join.key.as_ref()));
-        let line = Line::signed(&address, pass)?;
-        let chat = join.chat.clone().or_else(|| chat_of(&address));
-        let first = |at: &str| hello(&name, &code, at, join.key.as_ref()).to_string();
-        let chat = chat.map(|at| Talk::signed(&at, first(&at), session(&at)));
+        let beside = chat_of(&address);
+        let chat = join.chat.clone().or_else(|| beside.clone());
+        let word = (chat.is_some() && chat == beside).then(secret);
+        let line = Line::with_chat(&address, pass, word.clone())?;
+        let chat = chat.map(|at| {
+            let mut first = hello(&name, &code, &at, join.key.as_ref());
+            if let Some(word) = word {
+                first["game"] = json!(word);
+            }
+            Talk::signed(&at, first.to_string(), session(&at))
+        });
         let chat = chat.transpose()?;
         Ok(Self {
             session: Session::guest(guest),
@@ -539,6 +546,22 @@ impl Body {
             wheel: Wheel::default(),
         });
         self.went = Went::OnTheWay(f64::MAX);
+    }
+
+    /// Releasing the controls alone leaves a moving car coasting.
+    pub fn park(&mut self) {
+        let mut wheel = self.trip.take().map(|t| t.wheel).unwrap_or_default();
+        let end = Instant::now() + Duration::from_secs(3);
+        while let (Some(gas), Rides::Drives { yaw, .. }) = (wheel.brake(), self.rides()) {
+            if Instant::now() >= end {
+                break;
+            }
+            self.pedals([0.0, gas]);
+            self.pass_for(STEP);
+            let Some((_, at)) = self.own() else { break };
+            wheel.feel(at, yaw);
+        }
+        self.stop();
     }
 
     pub fn stop(&mut self) {

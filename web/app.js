@@ -2,8 +2,8 @@
 // text, never as HTML.
 
 import { engine as bringing, waiting } from "./loading.js";
-import { chat } from "./chat.js";
-import { easing, meter, tuning, frameBudget, gpuClock, routeYaw, routeReport } from "./meter.js";
+import { chat, retryDelay } from "./chat.js";
+import { audioBuffer, easing, meter, tuning, frameBudget, gpuClock, routeYaw, routeReport } from "./meter.js";
 import { trip_bar, trips } from "./trip.js";
 import { bubbles } from "./bubbles.js";
 import { tabs } from "./tabs.js";
@@ -659,7 +659,7 @@ export function join(link, name) {
   app.introduce(name.trim().slice(0, 30), me.card);
   keys = app.sit("keys", "Keyboard");
   mouse = app.sit("mouse", "Mouse");
-  const own = line = { address, code, name: name.trim().slice(0, 30) }, session = app;
+  const own = line = { address, code, failures: 0, game: server ? crypto.randomUUID() : undefined, name: name.trim().slice(0, 30) }, session = app;
   $("line").textContent = "Looking for the host…";
   kept(address).then((files) => {
     if (line !== own || app !== session) return;
@@ -693,7 +693,13 @@ function call() {
   const socket = own.socket = new WebSocket(own.address);
   socket.binaryType = "arraybuffer";
   const heard = () => { clearTimeout(watch); watch = setTimeout(() => socket.close(), SILENCE); };
-  socket.onopen = () => { if (line === own) { heard(); app.connected(); talk(); } };
+  socket.onopen = () => {
+    if (line !== own) return;
+    heard();
+    if (own.game) socket.send("chat " + own.game);
+    app.connected();
+    talk();
+  };
   // Making the world of what has come keeps the page busy for a while, so that it says so first.
   let later, waiting = [], rests = 0;
   const gathered = new MessageChannel();
@@ -765,11 +771,12 @@ function call() {
     } catch (error) { return fails(error); }
     if (!app.ready()) coming();
     if (!was && app.ready()) {
+      own.failures = 0;
       startModels(session);
       const files = app.files_to_keep();
       if (files) keep(own.address, files);
       $("line").textContent = visit ? "" : "You are in the world of someone else.";
-      if (!own.opened) { own.opened = true; if (beside(own)) words.enter(() => beside(own), own.code, own.name); await opened(); }
+      if (!own.opened) { own.opened = true; if (beside(own)) words.enter(() => beside(own), own.code, own.name, own.game); await opened(); }
       else {
         // The app may have come anew, and then it knows nothing of this person's choices.
         app.able(await services);
@@ -789,7 +796,7 @@ function call() {
     room?.leave();
     deaf();
     $("line").textContent = "The connection is gone. Trying again…";
-    own.again = setTimeout(call, 1000);
+    own.again = setTimeout(call, retryDelay(own.failures++));
     if (globalThis.lohkoRoom) globalThis.lohkoRoom.lost();
     else if (server) server.then((all) => all.lost());
   };
@@ -955,8 +962,13 @@ const words = chat({
     if (had && app?.grabs() && !panels.shown) lock();
   },
   switches: () => [{ name: "Sound", on: $("loud").ariaPressed === "true", act: () => $("loud").click() },
-    ...(document.fullscreenEnabled ? [{ name: "Full screen", on: !!document.fullscreenElement, act: () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}) }] : [])],
+    ...(document.fullscreenEnabled ? [{ name: "Full screen", on: !!document.fullscreenElement, act: () => document.fullscreenElement ? document.exitFullscreen() : full() }] : [])],
 });
+/** On a touch screen the open panels hide the stick and the buttons, so they close as the whole screen is taken. */
+function full() {
+  if (matchMedia("(pointer: coarse)").matches) panels.show(false);
+  document.documentElement.requestFullscreen().catch(() => {});
+}
 document.addEventListener("fullscreenchange", () => words.draw());
 /** Sends what people here have done. */
 function talk() {
@@ -1002,7 +1014,8 @@ export function stop() {
 }
 
 // The mixer of the engine makes the samples here, a little ahead, and speaker.js plays them.
-const AHEAD = 0.07, PART = 512;
+const PART = 512;
+let aheadOfSpeaker;
 let audio, speaker, mixer, sent = 0;
 let ready;
 function sounding() {
@@ -1017,6 +1030,7 @@ function sounding() {
 async function speakers() {
   try {
     await sounding();
+    aheadOfSpeaker = audioBuffer();
     mixer = new module.WebMixer(audio.sampleRate);
     mixer.mute($("loud").ariaPressed !== "true");
   } catch (error) {
@@ -1026,7 +1040,8 @@ async function speakers() {
 }
 function pour(played) {
   if (mixer?.sounds()) {
-    for (; sent - played < audio.sampleRate * AHEAD; sent += PART) speaker.port.postMessage(mixer.fill(PART));
+    const wanted = audio.sampleRate * aheadOfSpeaker(played, audio.sampleRate);
+    for (; sent - played < wanted; sent += PART) speaker.port.postMessage(mixer.fill(PART));
   } else if (sent === played && !ears) audio.suspend();
 }
 function listen() {
@@ -1173,19 +1188,39 @@ function rumble() {
   }
 }
 
-// A stick on the glass, for actions that ask for one.
+// The game's touch buttons prevent the default press to send a key. On
+// some browsers this also prevents :active, even while the finger stays down.
+for (const event of ["pointerdown", "pointerup", "pointercancel", "pointerout"]) {
+  $("touch")?.addEventListener(event, (e) => e.target.closest("button")?.classList.toggle("held", event === "pointerdown"));
+}
+
+// Only the finger that took the stick moves it. Opening panels or switching
+// apps may take it away before we get a pointerup.
+let steering;
+function releaseStick() {
+  if (steering === undefined) return;
+  steering = undefined;
+  $("stick").firstElementChild.style.translate = "";
+  feel(glass, "touch-x", 0);
+  feel(glass, "touch-y", 0);
+}
+addEventListener("blur", releaseStick);
 function stick(e) {
-  const box = $("stick").getBoundingClientRect(), up = e.type === "pointerup" || e.type === "pointercancel";
-  if (!up && !e.buttons) return;
-  if (e.type === "pointerdown") $("stick").setPointerCapture(e.pointerId);
-  let [x, y] = up ? [0, 0] : [(e.clientX - box.left) / box.width * 2 - 1, 1 - (e.clientY - box.top) / box.height * 2];
+  if (e.type === "pointerdown" && steering === undefined) {
+    $("stick").setPointerCapture(e.pointerId);
+    steering = e.pointerId;
+  }
+  if (steering !== e.pointerId) return;
+  if (e.type !== "pointerdown" && e.type !== "pointermove") return releaseStick();
+  const box = $("stick").getBoundingClientRect();
+  let [x, y] = [(e.clientX - box.left) / box.width * 2 - 1, 1 - (e.clientY - box.top) / box.height * 2];
   const far = Math.max(1, Math.hypot(x, y));
   [x, y] = [x / far, y / far];
   $("stick").firstElementChild.style.translate = `${x * 40}px ${-y * 40}px`;
   feel(glass, "touch-x", x);
   feel(glass, "touch-y", y);
 }
-for (const event of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) $("stick").addEventListener(event, stick);
+for (const event of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"]) $("stick").addEventListener(event, stick);
 
 // Steps are taken only while there is something to do. Then the page rests.
 let next = 0;
@@ -1232,7 +1267,7 @@ const server = ROOMS === location.origin && import("./server.js").then(({ tools 
   /** The person is signed in now, and comes in anew as who they are. */
   again() {
     if (!line) return;
-    words.enter(() => beside(line), line.code, line.name);
+    words.enter(() => beside(line), line.code, line.name, line.game);
     line.socket?.close();
   },
   /** The room has another link. Who loses the connection comes back by that one. */

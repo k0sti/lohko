@@ -33,6 +33,10 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_secs(5);
 /// Messages that wait for a slow connection. After more, it is closed.
 const MOST_WAITING: usize = 2000;
+/// A busy connection can keep refilling the queue while the host reads it.
+/// Leave time for the step and for sending answers, even when many people join at once.
+const PER_TURN: usize = 256;
+const READ_TIME: Duration = Duration::from_millis(2);
 /// Connections at once.
 const MOST: usize = 300;
 /// Where a server with rooms brings those who are not signed in.
@@ -58,7 +62,7 @@ enum Who {
 }
 
 enum Event {
-    Came(SyncSender<Arc<[u8]>>, Who),
+    Came(SyncSender<Arc<[u8]>>, Who, String),
     Said(Vec<u8>),
     /// It doesn't let anybody in, and won't later.
     Refused(&'static str),
@@ -206,10 +210,11 @@ impl Door {
         let Some((host, app)) = session.as_host() else {
             return;
         };
-        for (link, event) in self.events.try_iter() {
+        let began = Instant::now();
+        for (link, event) in self.events.try_iter().take(PER_TURN) {
             match event {
-                Event::Came(out, who) => {
-                    if host.came(link) {
+                Event::Came(out, who, name) => {
+                    if host.came_from(link, name) {
                         match who {
                             Who::Visitor => host.visits(link),
                             Who::Admin(account) => host.admits_admin(link, &account),
@@ -229,6 +234,9 @@ impl Door {
                     host.left(app, link);
                     self.out.remove(&link);
                 }
+            }
+            if began.elapsed() >= READ_TIME {
+                break;
             }
         }
         for (link, bytes) in host.take_out() {
@@ -251,7 +259,16 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events, word: Option<&str>) ->
     // Whoever hides that they are signed in can only do less, so anybody may say this.
     // An admin can do more, and has to be known by the word.
     let mut who = Who::Anyone;
+    let mut name = String::new();
     let look = |asked: &Request, answer: Response| {
+        if let Some(link) = asked
+            .headers()
+            .get("lohko-link")
+            .and_then(|v| v.to_str().ok())
+            && link.len() <= 64
+        {
+            name = link.to_owned();
+        }
         let path = asked.uri().path();
         if path == VISITORS {
             who = Who::Visitor;
@@ -268,7 +285,7 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events, word: Option<&str>) ->
     let Ok(socket) = accept_hdr_with_config(stream, look, Some(settings)) else {
         return Ok(());
     };
-    let_in(socket, &under, number, tell, who)
+    let_in(socket, &under, number, tell, who, name)
 }
 
 /// The account of an admin, or nothing if the server doesn't tell it. None if it is no admin.
@@ -291,7 +308,7 @@ pub(crate) struct Bringer {
 
 impl Bringer {
     /// `address` leads to one guest.
-    pub fn bring(&mut self, address: String, place: String) {
+    pub fn bring(&mut self, address: String, place: String, name: String) {
         if self.there.load(Ordering::Relaxed) >= MOST {
             return;
         }
@@ -301,7 +318,7 @@ impl Bringer {
         thread::spawn(move || {
             // Whatever goes wrong here, only this connection ends.
             if let Ok((socket, under)) = connect(&address, &place, None, LARGEST[0]) {
-                let _ = let_in(socket, &under, number, &tell, Who::Anyone);
+                let _ = let_in(socket, &under, number, &tell, Who::Anyone, name);
             }
             there.fetch_sub(1, Ordering::Relaxed);
         });
@@ -314,9 +331,10 @@ fn let_in(
     number: u32,
     tell: &Events,
     who: Who,
+    name: String,
 ) -> Result<(), Error> {
     let (out, waiting) = sync_channel(MOST_WAITING);
-    if tell.send((number, Event::Came(out, who))).is_err() {
+    if tell.send((number, Event::Came(out, who, name))).is_err() {
         return Ok(());
     }
     let say = |bytes| tell.send((number, Event::Said(bytes))).is_ok();
@@ -341,6 +359,15 @@ impl Line {
 
     /// The same, for someone who has signed in at that server: `session` is what it gave them.
     pub fn signed(address: &str, session: Option<&str>) -> Result<Self, String> {
+        Self::with_chat(address, session, None)
+    }
+
+    /// The room server hears the same word on the game and chat connections.
+    pub fn with_chat(
+        address: &str,
+        session: Option<&str>,
+        chat: Option<String>,
+    ) -> Result<Self, String> {
         let place = place_of(address)?;
         if session.is_some() && !address.starts_with("wss://") {
             return Err("a login only goes over wss://".into());
@@ -351,7 +378,7 @@ impl Line {
         thread::spawn(move || {
             let mut before = false;
             loop {
-                match call(&address, &place, session.as_deref(), &tell) {
+                match call(&address, &place, session.as_deref(), chat.as_deref(), &tell) {
                     Err(Error::Http(answer)) => {
                         if let Some(why) = refusal(answer.status().as_u16(), before) {
                             let _ = tell.send((0, Event::Refused(why)));
@@ -383,7 +410,7 @@ impl Line {
         };
         for (_, event) in self.events.try_iter() {
             match event {
-                Event::Came(out, _) => {
+                Event::Came(out, ..) => {
                     guest.connected();
                     (self.out, self.connected) = (Some(out), true);
                 }
@@ -602,10 +629,22 @@ pub(crate) fn connect(
     }
 }
 
-fn call(address: &str, place: &str, session: Option<&str>, tell: &Events) -> Result<(), Error> {
+fn call(
+    address: &str,
+    place: &str,
+    session: Option<&str>,
+    chat: Option<&str>,
+    tell: &Events,
+) -> Result<(), Error> {
     let (mut socket, under) = connect(address, place, session, LARGEST[1])?;
+    if let Some(word) = chat {
+        socket.send(Message::text(format!("chat {word}")))?;
+    }
     let (out, waiting) = sync_channel(MOST_WAITING);
-    if tell.send((0, Event::Came(out, Who::Anyone))).is_err() {
+    if tell
+        .send((0, Event::Came(out, Who::Anyone, String::new())))
+        .is_err()
+    {
         return Ok(());
     }
     let say = |bytes| tell.send((0, Event::Said(bytes))).is_ok();
@@ -652,6 +691,34 @@ mod tests {
     use super::*;
     use std::io::Read;
 
+    #[test]
+    fn a_backlog_leaves_room_for_the_step_and_resumes_in_order() {
+        let files = crate::open_files(std::path::Path::new("tests/apps/plaza")).unwrap();
+        let package = crate::Package::load(files.0.clone(), files.1.clone()).unwrap();
+        let app = crate::App::start(package, 7).unwrap();
+        let mut session = Session::host(app, files, "test").unwrap();
+        let (mut door, sender) = Door::brought();
+        let (out, waiting) = sync_channel(1);
+        sender
+            .tell
+            .send((1, Event::Came(out, Who::Anyone)))
+            .unwrap();
+        for _ in 0..PER_TURN {
+            sender.tell.send((2, Event::Left)).unwrap();
+        }
+        sender.tell.send((1, Event::Left)).unwrap();
+        door.tend(&mut session);
+        assert!(door.out.contains_key(&1));
+        session.step();
+        for _ in 0..=PER_TURN {
+            if door.out.is_empty() {
+                break;
+            }
+            door.tend(&mut session);
+        }
+        assert_eq!(waiting.try_recv(), Err(TryRecvError::Disconnected));
+    }
+
     /// Only the server that has started a host knows the word for an admin.
     #[test]
     fn an_admin_is_known_by_the_word_alone() {
@@ -666,7 +733,7 @@ mod tests {
             );
             assert!(socket.is_ok());
             match door.events.recv_timeout(Duration::from_secs(5)).unwrap().1 {
-                Event::Came(_, who) => who,
+                Event::Came(_, who, _) => who,
                 _ => panic!("nobody came"),
             }
         };

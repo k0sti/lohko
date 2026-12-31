@@ -112,7 +112,7 @@ impl Serve<'_> {
         }
 
         let over = self.room.then(until_alone);
-        let mut told = None;
+        let mut told = crate::room::Roster::default();
         let mut next = Instant::now();
         let (mut saved, mut changed) = (Instant::now(), false);
         // To write a large world takes longer than a step, so another thread does it.
@@ -155,12 +155,10 @@ impl Serve<'_> {
                     _ => {}
                 }
             }
-            if self.room {
-                let roster = app.roster();
-                if told.as_ref() != Some(&roster) {
-                    println!("{roster}");
-                    told = Some(roster);
-                }
+            if self.room
+                && let Some(roster) = told.changed(app, Instant::now())
+            {
+                println!("{roster}");
             }
             let now = Instant::now();
             wanted |= app.wants_save();

@@ -160,6 +160,7 @@ fn list(actions: &str) -> Json {
             &act,
             json!({
                 "action": {"type": "string", "description": "The name of the action"},
+                "vehicle": {"description": "With button E, check this vehicle id from around before getting in (with at) or out"},
                 "at": place("Turn to this place first"),
                 "seconds": {"type": "number", "minimum": 0.05, "maximum": 20, "description": "How long to hold it. A short press if not given"},
                 "times": {"type": "integer", "minimum": 1, "maximum": 20, "description": "How often"},
@@ -174,7 +175,7 @@ fn list(actions: &str) -> Json {
         tool(
             "say",
             "Say",
-            "Writes in the chat of the world, where everyone there reads it. Keep it short, in the language of \
+            "Writes to people nearby in the chat of the world. Keep it short, in the language of \
              those you talk to.",
             json!({"text": {"type": "string", "maxLength": WORDS}}),
             json!(["text"]),
@@ -240,6 +241,7 @@ impl Role for Body {
             "act" => (
                 &[
                     "action", "at", "seconds", "times", "button", "write", "onto", "scroll",
+                    "vehicle",
                 ],
                 |b, a| b.act(a).map(Told::from),
             ),
@@ -437,6 +439,10 @@ impl Body {
             text += &format!("\n- {}: {line}", other.name);
         }
 
+        if let Some(vehicles) = self.vehicles(&others) {
+            text += &format!("\n\nVehicles: {vehicles}");
+        }
+
         let texts = self.texts();
         if !texts.is_empty() {
             text += "\n\nWritten on your screen:";
@@ -505,6 +511,84 @@ impl Body {
                      aren't told what they write.";
         }
         Ok(text)
+    }
+
+    /// A position in Players alone doesn't tell whether someone is in the car.
+    /// Use the same player properties as Body::rides. Decline ambiguous seats.
+    fn vehicles(&self, others: &[Someone]) -> Option<Json> {
+        let app = self.app()?;
+        let (own, here) = self.own()?;
+        let tree = app.tree();
+        let kind = |id| {
+            tree.get(id, "ride.kind")
+                .and_then(Value::text)
+                .unwrap_or("")
+        };
+        let seated = |id| !matches!(kind(id), "" | "rocket-pack");
+        let seat = |id| {
+            tree.get(id, "ride.seat")
+                .and_then(|v| v.number())
+                .unwrap_or(0.0)
+        };
+        let distance = |a: Three, b: Three| (a[0] - b[0]).hypot(a[2] - b[2]);
+        let mut loads = Vec::new();
+        let mut rides = Vec::new();
+        for id in tree.ids() {
+            match tree.kind(id) {
+                "load" => loads.push(app.place(id).at),
+                "ride" if matches!(kind(id), "car" | "van") => {
+                    let at = app.place(id).at;
+                    if distance(here, at) <= SEES + 8.0 {
+                        rides.push((id, at));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let far = |at| distance(here, at);
+        rides.sort_by(|a, b| far(a.1).total_cmp(&far(b.1)));
+        let mut cars = Vec::new();
+        for &(id, at) in &rides {
+            // A seat must belong to this particular ride. If the kit does not
+            // parent the player to it, require a single possible vehicle nearby.
+            let in_car = |node, pos| {
+                if kind(node) != kind(id) || distance(pos, at) > 4.0 {
+                    return false;
+                }
+                let mut parents = std::iter::successors(tree.up(node), |p| tree.up(*p));
+                if let Some(parent) = parents.find(|p| tree.kind(*p) == "ride") {
+                    return parent == id;
+                }
+                !rides.iter().any(|&(other, there)| {
+                    other != id && kind(other) == kind(id) && distance(pos, there) <= 4.0
+                })
+            };
+            let ours = in_car(own, here);
+            if !ours
+                && (far(at) > SEES
+                    || !is_for(&tree, id, self.number())
+                    || !self.sees([at[0], at[1] + 0.5, at[2]]))
+            {
+                continue;
+            }
+            let mut busy = seated(own) && !ours;
+            let mut passengers = Vec::new();
+            for p in others {
+                if in_car(p.node, p.at) && seat(p.node) > 0.0 {
+                    passengers.push(&p.name);
+                } else if seated(p.node) && distance(p.at, at) <= 6.0 {
+                    busy = true;
+                }
+            }
+            // Loads may be loose on the bed, hidden or omitted from "Things".
+            let loaded = loads.iter().any(|&p| distance(p, at) <= 8.0);
+            // Both the car and the van in Happy Planet have four seats.
+            cars.push(json!({"id": id, "kind": kind(id), "at": at, "seats": 4,
+                "seat": ours.then(|| seat(own)), "passengers": passengers,
+                "busy": busy, "loads": loaded}));
+        }
+        let players: Vec<_> = others.iter().map(|p| &p.name).collect();
+        Some(json!({"aboard": seated(own), "players": players, "cars": cars}))
     }
 
     fn things(&self, own: lohko_app::Id, [x, z]: [f64; 2]) -> Vec<String> {
@@ -600,7 +684,7 @@ impl Body {
         let person = asked.text("person")?;
         let follow = asked.flag("follow")?;
         if asked.flag("stop")? {
-            self.stop();
+            self.park();
             self.pass_for(Duration::from_millis(300));
             return Ok(format!("You stand still. {}", self.state()));
         }
@@ -633,10 +717,38 @@ impl Body {
         };
         let near = asked.within("near", [0.4, usual, 20.0])?;
         let time = asked.within("seconds", [0.0, if follow { 0.0 } else { 20.0 }, LONGEST])?;
+        // A driver has to hear a stop or notice someone getting out before
+        // a long go call returns. The caller decides whether to continue.
+        let aboard = |body: &Self| -> Option<Json> {
+            let view = body.vehicles(&body.others())?;
+            let car = view["cars"]
+                .as_array()?
+                .iter()
+                .find(|c| c["seat"].as_f64() == Some(0.0))?;
+            Some(json!([
+                car["id"],
+                car["passengers"],
+                car["loads"],
+                car["busy"]
+            ]))
+        };
+        let before = aboard(self);
         self.go(goal, near, follow, led.as_ref().map(|o| o.number));
-        self.pass_until(Instant::now() + seconds(time.max(0.3)), |b| {
-            !matches!(b.went, Went::OnTheWay(_) | Went::Waits(_))
-        });
+        let end = Instant::now() + seconds(time.max(0.3));
+        loop {
+            let check = if before.is_some() {
+                end.min(Instant::now() + seconds(1.0))
+            } else {
+                end
+            };
+            let done = self.pass_until(check, |b| {
+                !matches!(b.went, Went::OnTheWay(_) | Went::Waits(_))
+                    || (before.is_some() && b.has_events())
+            });
+            if done || check == end || aboard(self) != before {
+                break;
+            }
+        }
         let went = self.went.clone();
         if went == Went::There {
             // Until it stands.
@@ -701,6 +813,31 @@ impl Body {
                 match self.keyed(words).filter(|_| write.is_none()) {
                     Some((key, names)) => {
                         self.turn_to(asked)?;
+                        if let Some(id) = asked.get("vehicle") {
+                            let view = self.vehicles(&self.others()).ok_or("no vehicles")?;
+                            if key != "E" {
+                                return Err("Use E for the vehicle.".into());
+                            }
+                            if asked.get("at").is_some() {
+                                let car = &view["cars"][0];
+                                let at = three(&car["at"])?;
+                                let (_, here) = self.own().ok_or("you have no body")?;
+                                if car["id"] != *id
+                                    || view["aboard"] != false
+                                    || car["busy"] != false
+                                    || car["loads"] != false
+                                    || car["passengers"] != json!([])
+                                    || (here[0] - at[0]).hypot(here[2] - at[2]) > 2.5
+                                {
+                                    return Err("That car isn't free or close enough.".into());
+                                }
+                            } else if !view["cars"].as_array().is_some_and(|cars| {
+                                cars.iter()
+                                    .any(|car| car["id"] == *id && car["seat"].is_number())
+                            }) {
+                                return Err("You are not in that car.".into());
+                            }
+                        }
                         let names: Vec<&str> = names.iter().map(String::as_str).collect();
                         self.press_all(
                             &names,
@@ -709,6 +846,9 @@ impl Body {
                         // The host answers a little later.
                         self.pass_for(Duration::from_millis(250));
                         format!("You pressed the key {key}: `{}`.", names.join("`, `"))
+                    }
+                    None if asked.get("vehicle").is_some() => {
+                        return Err("No key for getting in.".into());
                     }
                     None => self.press_button(words, write.as_deref())?,
                 }

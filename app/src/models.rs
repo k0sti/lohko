@@ -456,6 +456,21 @@ impl Models {
             return Err(fault(format!("there are {MOST} different models already")));
         }
         let model = model.map_err(fault)?;
+        // Different seeds can give exactly the same animal. Share its shapes and its place
+        // on the graphics card, but keep counting each look towards the limit.
+        if look.seed.is_some() {
+            let mut first = look.clone();
+            first.seed = None;
+            let mut last = look.clone();
+            last.seed = Some(i64::MAX);
+            let mut made = self.made.borrow_mut();
+            let same = made.range(first..=last).find(|(_, old)| old.model == model);
+            if let Some((_, old)) = same {
+                let old = old.clone();
+                made.insert(look.clone(), old.clone());
+                return Ok(old);
+            }
+        }
         let exports = self.files.get(&look.name);
         let clips = exports.map_or(Ok(BTreeMap::new()), |e| Self::clips(&model, e));
         let clips = clips.map_err(fault)?;
@@ -958,4 +973,39 @@ fn calls(maker: &Shared) -> KMap {
         Ok(KValue::Null)
     });
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lohko_models::{Bulk, Piece};
+    use lohko_render::mesh::Vertex;
+
+    #[test]
+    fn seeds_share_only_identical_models() {
+        let models = Models::default();
+        let make = |seed, red| {
+            let look = Look {
+                name: "bird".into(),
+                seed: Some(seed),
+                ..Look::default()
+            };
+            let vertex = Vertex {
+                position: [1.0; 3],
+                normal: [0; 4],
+                color: [red, 0, 0, 255],
+            };
+            let piece = Piece::still(vec![vertex; 3], Bulk::default());
+            let made = models
+                .keep(&look, Ok(Model::rigid(vec![piece], 1)))
+                .unwrap();
+            assert!(Rc::ptr_eq(&made, &models.get(&look).unwrap()));
+            made
+        };
+        let red = make(1, 255);
+        assert!(Rc::ptr_eq(&red, &make(2, 255)));
+        let dark = make(3, 10);
+        assert_ne!(red.number, dark.number);
+        assert_eq!(models.made.borrow().len(), 3);
+    }
 }

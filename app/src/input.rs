@@ -432,8 +432,24 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn roster(&self) -> serde_json::Value {
         let world = self.world();
-        let one = |(id, p): (&i64, &Person)| serde_json::json!({"id": id, "name": p.name, "away": p.away.is_some()});
-        let all: Vec<_> = world.people.iter().map(one).collect();
+        let mut places = BTreeMap::new();
+        for &node in world.tree.with("input.person") {
+            if let Some(Value::Int(id)) = world.tree.get(node, "input.person") {
+                places
+                    .entry(*id)
+                    .or_insert_with(|| world.frame(node).at.map(|x| x.round() as i32));
+            }
+        }
+        let mut all = Vec::new();
+        for (id, p) in &world.people {
+            let mut player =
+                serde_json::json!({"id": id, "name": p.name, "away": p.away.is_some()});
+            if let Some(at) = places.get(id) {
+                player["at"] = serde_json::json!(at);
+                player["link"] = serde_json::json!(p.link);
+            }
+            all.push(player);
+        }
         serde_json::json!({ "players": all })
     }
 
@@ -521,6 +537,9 @@ pub(crate) struct Person {
     pub admin: bool,
     /// The same for all who are at one machine. 0 is the one that runs the app.
     key: u64,
+    /// The room server's name for this connection. It lasts only until they leave.
+    #[serde(skip)]
+    link: String,
     /// Since which step they are away, if they are.
     pub away: Option<u64>,
 }
@@ -589,13 +608,20 @@ pub struct Seats {
 
 impl Seats {
     /// Of another machine.
-    pub(crate) fn far(key: u64, name: &str, card: &str, [visitor, admin]: [bool; 2]) -> Self {
+    pub(crate) fn far(
+        key: u64,
+        link: String,
+        name: &str,
+        card: &str,
+        [visitor, admin]: [bool; 2],
+    ) -> Self {
         let about = Person {
             name: name.into(),
             card: card.into(),
             visitor,
             admin,
             key,
+            link,
             away: None,
         };
         Self {
@@ -689,6 +715,7 @@ impl Seats {
                     // But not who looks after the app: that is for this time.
                     changed = p.admin != about.admin;
                     p.admin = about.admin;
+                    p.link.clone_from(&about.link);
                 }
                 (*id, p.clone())
             })
@@ -770,6 +797,7 @@ impl Seats {
             let world = &mut *app.world_mut();
             if let Some(person) = world.people.get_mut(&person) {
                 person.away = Some(world.now);
+                person.link.clear();
             }
             let held = |d: &Device| d.kind == SCREEN && d.person == Some(person);
             let screens = world.input.devices.iter().filter(|(_, d)| held(d));

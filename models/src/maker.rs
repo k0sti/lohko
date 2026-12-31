@@ -187,7 +187,7 @@ pub struct Part {
 }
 
 /// A mesh that is stiff, in voxels from the pivot of its part.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Piece {
     pub part: usize,
     /// From the outside in: where each group is, and how it moves there.
@@ -205,6 +205,7 @@ pub struct Piece {
     pub skin: Option<Box<Skin>>,
 }
 
+#[derive(PartialEq)]
 pub struct Model {
     pub parts: Vec<Part>,
     pub pieces: Vec<Piece>,
