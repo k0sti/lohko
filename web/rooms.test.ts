@@ -935,7 +935,17 @@ test("one world is always open, to everybody, and knows who is signed in", async
   for (let i = 0; i < 100 && opened.length < 2; i++) await Bun.sleep(50);
   await Bun.sleep(20);
   expect((await (await get("/world")).json()).invite).toBe(invite);
-});
+  // For new files of its game it is opened again on purpose: who is there loses the connection, and may come back.
+  const there = new WebSocket(way + "/socket", { headers: { origin, cookie: "ann" } } as any), lost = Promise.withResolvers<void>();
+  there.onmessage = () => { expect(rooms.reopen()).toBe(true); };
+  there.onclose = () => lost.resolve();
+  there.onopen = () => there.send(Uint8Array.of(1));
+  await lost.promise;
+  for (let i = 0; i < 200 && opened.length < 3; i++) await Bun.sleep(50);
+  await Bun.sleep(20);
+  expect(opened.length).toBe(3);
+  expect(await come("/socket", "ann")).toBe("in");
+}, 15_000);
 
 test("a world that requires a login is only for those who are signed in, and an AI with a key", async () => {
   const asked: string[] = [];

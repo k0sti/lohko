@@ -1163,7 +1163,14 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     },
   });
   void openWorld();
-  return { server, async stop() {
+  /** The world writes its save, ends and opens again with the files that its game has now. Nobody has to sign in again,
+      and their pages come back by themselves. */
+  function reopen() {
+    const room = rooms.get(WORLD);
+    if (room) end(room);
+    return !!room;
+  }
+  return { server, reopen, async stop() {
     stopped = true;
     clearInterval(checks);
     clearTimeout(reopens);
@@ -1181,7 +1188,8 @@ if (import.meta.main) {
   const options = await Bun.file(process.argv[2]).json();
   if (!options.clientHeader) console.warn("Without clientHeader, one visitor can keep all others from signing in.");
   const { RoomAuth } = await import("./room-auth");
-  const { server, stop } = serveRooms({ ...options, auth: new RoomAuth(options) });
+  const { server, stop, reopen } = serveRooms({ ...options, auth: new RoomAuth(options) });
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => void stop().then(() => process.exit(0)));
+  process.on("SIGHUP", () => console.log(reopen() ? "The world opens again with its new files." : "The world isn't open now."));
   console.log("Lohko rooms listening on", server.url.href);
 }
