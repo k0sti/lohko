@@ -1179,19 +1179,39 @@ function rumble() {
   }
 }
 
-// A stick on the glass, for actions that ask for one.
+// The game's touch buttons prevent the default press to send a key. On
+// some browsers this also prevents :active, even while the finger stays down.
+for (const event of ["pointerdown", "pointerup", "pointercancel", "pointerout"]) {
+  $("touch")?.addEventListener(event, (e) => e.target.closest("button")?.classList.toggle("held", event === "pointerdown"));
+}
+
+// Only the finger that took the stick moves it. Opening panels or switching
+// apps may take it away before we get a pointerup.
+let steering;
+function releaseStick() {
+  if (steering === undefined) return;
+  steering = undefined;
+  $("stick").firstElementChild.style.translate = "";
+  feel(glass, "touch-x", 0);
+  feel(glass, "touch-y", 0);
+}
+addEventListener("blur", releaseStick);
 function stick(e) {
-  const box = $("stick").getBoundingClientRect(), up = e.type === "pointerup" || e.type === "pointercancel";
-  if (!up && !e.buttons) return;
-  if (e.type === "pointerdown") $("stick").setPointerCapture(e.pointerId);
-  let [x, y] = up ? [0, 0] : [(e.clientX - box.left) / box.width * 2 - 1, 1 - (e.clientY - box.top) / box.height * 2];
+  if (e.type === "pointerdown" && steering === undefined) {
+    $("stick").setPointerCapture(e.pointerId);
+    steering = e.pointerId;
+  }
+  if (steering !== e.pointerId) return;
+  if (e.type !== "pointerdown" && e.type !== "pointermove") return releaseStick();
+  const box = $("stick").getBoundingClientRect();
+  let [x, y] = [(e.clientX - box.left) / box.width * 2 - 1, 1 - (e.clientY - box.top) / box.height * 2];
   const far = Math.max(1, Math.hypot(x, y));
   [x, y] = [x / far, y / far];
   $("stick").firstElementChild.style.translate = `${x * 40}px ${-y * 40}px`;
   feel(glass, "touch-x", x);
   feel(glass, "touch-y", y);
 }
-for (const event of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) $("stick").addEventListener(event, stick);
+for (const event of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"]) $("stick").addEventListener(event, stick);
 
 // Steps are taken only while there is something to do. Then the page rests.
 let next = 0;

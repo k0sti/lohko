@@ -2,7 +2,9 @@
 // groups of tabs above each other. A tab can be dragged into another group, to any of the four sides
 // of one, or to a side of the screen, and each has a function key that opens and closes it there. A panel is an element of the page, or one that the app draws: then the
 // page only has a frame with a hole for it, and `docks` says where that is.
-const KEPT = "lohko:tabs", SIDES = ["left", "right"], NARROW = 760, LEAST = 90;
+const KEPT = "lohko:tabs", SIDES = ["left", "right"], LEAST = 90;
+// Keep one group when a phone turns sideways, including the tab one is writing in.
+const compact = () => innerWidth < 760 || matchMedia("(pointer: coarse) and (max-width: 900px)").matches;
 
 // The layout: { left: [{ wide, groups: [{ tabs, now, part }] }], right: ... }, with the column at the
 // edge of the screen first. `now` is the tab that is open, or null if the group is only its row of
@@ -116,6 +118,17 @@ body:has(> #tabs:not([hidden], .playing)) > #chat { display: none; }
 #tabs .mark { position: fixed; z-index: 3; border-radius: 10px; background: #a4d64a55; box-shadow: inset 0 0 0 2px #a4d64a; }
 #tabs .goal { position: fixed; z-index: 2; border-radius: 10px; background: #0f1816aa; box-shadow: inset 0 0 0 1px #a4d64a99; }
 #tabs .ghost { position: fixed; z-index: 4; padding: 7px 12px; border-radius: 10px; background: #3c4b45; color: #fff; font-weight: 600; box-shadow: 0 4px 14px #0008; }
+#tabs.compact [role=tab] { touch-action: pan-x; }
+#tabs .row-of-tabs, #tabs .body { overscroll-behavior: contain; }
+#tabs .body.own:focus-within { max-height: var(--visible, none); }
+body:has(> #tabs:not([hidden], .playing)) > #trip { visibility: hidden; }
+@media (pointer: coarse) {
+  #tabs [role=tab], #tabs .map-tab .act { min-width: 44px; min-height: 44px; }
+  @media (max-height: 450px) {
+    #tabs .side { top: calc(var(--under, 52px) + 6px); bottom: 4px; }
+    #tabs .row-of-tabs { padding-block: 0; }
+  }
+}
 `;
 
 /** Panels are used, with a free mouse, or they stay beside a game that is played: `play` and `use` go
@@ -127,7 +140,7 @@ body:has(> #tabs:not([hidden], .playing)) > #chat { display: none; }
     tab of one of its panels was opened or closed. */
 export function tabs({ free, back, moved, turned, plays, drawn: tells, counts = () => true }) {
   const make = (tag, more = {}) => Object.assign(document.createElement(tag), more);
-  let layout = fresh(), shown = false, playing = false, had = false, alone = null, box, mark, narrow = innerWidth < NARROW, single, queued = 0;
+  let layout = fresh(), shown = false, playing = false, had = false, alone = null, box, mark, narrow = compact(), single, queued = 0;
   try { layout = checked(JSON.parse(localStorage.getItem(KEPT))); } catch {}
   const keep = () => { try { localStorage.setItem(KEPT, JSON.stringify(layout)); } catch {} };
   // By id: { id, title, element or node, shown (by the app), asked (of the app), changed, focus }.
@@ -157,13 +170,32 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells, counts = 
     box.ariaLabel = "Panels";
     mark = make("div", { className: "mark", hidden: true });
     document.body.append(box);
+    // The phone keyboard can shrink only the visual viewport. Keep the
+    // focused field in the scrollable panel above it, without moving the game.
+    function aboveKeyboard() {
+      const field = document.activeElement;
+      const body = field?.closest("#tabs .body.own");
+      if (!body || !field.matches("input, textarea, select")) return;
+      const view = window.visualViewport;
+      const bottom = view.offsetTop + view.height;
+      if (bottom < innerHeight && view.scale === 1) {
+        body.style.setProperty("--visible", `${Math.max(48, bottom - body.getBoundingClientRect().top - 4)}px`);
+        field.scrollIntoView({ block: "nearest", inline: "nearest" });
+      } else body.style.removeProperty("--visible");
+    }
+    if (window.visualViewport) {
+      visualViewport.addEventListener("resize", aboveKeyboard);
+      visualViewport.addEventListener("scroll", aboveKeyboard);
+      box.addEventListener("focusin", aboveKeyboard);
+      box.addEventListener("focusout", (e) => e.target.closest(".body")?.style.removeProperty("--visible"));
+    }
     // What is done in here is not for the game. Some keys are for all of the page: those of tabs too.
     for (const event of ["keydown", "keyup", "pointerdown", "mousedown", "wheel"]) box.addEventListener(event, (e) => {
       if (event === "keydown" && e.key === "Escape") { e.preventDefault(); show(false); }
       e.stopPropagation();
     });
     addEventListener("resize", () => {
-      if (narrow !== innerWidth < NARROW) { narrow = !narrow; single = undefined; }
+      if (narrow !== compact()) { narrow = !narrow; single = undefined; }
       if (shown) draw();
     });
   }
@@ -213,6 +245,7 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells, counts = 
     if (!box) return;
     box.hidden = !shown;
     box.classList.toggle("playing", playing);
+    box.classList.toggle("compact", narrow);
     const view = now(), focused = box.contains(document.activeElement) && document.activeElement.dataset.id;
     // Elements of panels keep what they have, so they are taken out before the rest is made anew.
     // That loses how far their parts are scrolled and what one writes in, so these are put back.
@@ -238,6 +271,10 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells, counts = 
       }
       return whole;
     }));
+    // A tab opened from the bar may be beyond the end of the visible row.
+    if (shown) for (const tab of box.querySelectorAll('[role=tab][aria-selected=true]')) {
+      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
     for (const [id, top] of scrolls) if (bodies.has(id)) bodies.get(id).scrollTop = top;
     for (const [element, top] of inner) element.scrollTop = top;
     const left = shown && box.querySelector(".left");
