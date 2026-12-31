@@ -659,7 +659,7 @@ export function join(link, name) {
   app.introduce(name.trim().slice(0, 30), me.card);
   keys = app.sit("keys", "Keyboard");
   mouse = app.sit("mouse", "Mouse");
-  const own = line = { address, code, name: name.trim().slice(0, 30) }, session = app;
+  const own = line = { address, code, game: server ? crypto.randomUUID() : undefined, name: name.trim().slice(0, 30) }, session = app;
   $("line").textContent = "Looking for the host…";
   kept(address).then((files) => {
     if (line !== own || app !== session) return;
@@ -693,7 +693,13 @@ function call() {
   const socket = own.socket = new WebSocket(own.address);
   socket.binaryType = "arraybuffer";
   const heard = () => { clearTimeout(watch); watch = setTimeout(() => socket.close(), SILENCE); };
-  socket.onopen = () => { if (line === own) { heard(); app.connected(); talk(); } };
+  socket.onopen = () => {
+    if (line !== own) return;
+    heard();
+    if (own.game) socket.send("chat " + own.game);
+    app.connected();
+    talk();
+  };
   // Making the world of what has come keeps the page busy for a while, so that it says so first.
   let later, waiting = [], rests = 0;
   const gathered = new MessageChannel();
@@ -769,7 +775,7 @@ function call() {
       const files = app.files_to_keep();
       if (files) keep(own.address, files);
       $("line").textContent = visit ? "" : "You are in the world of someone else.";
-      if (!own.opened) { own.opened = true; if (beside(own)) words.enter(() => beside(own), own.code, own.name); await opened(); }
+      if (!own.opened) { own.opened = true; if (beside(own)) words.enter(() => beside(own), own.code, own.name, own.game); await opened(); }
       else {
         // The app may have come anew, and then it knows nothing of this person's choices.
         app.able(await services);
@@ -1232,7 +1238,7 @@ const server = ROOMS === location.origin && import("./server.js").then(({ tools 
   /** The person is signed in now, and comes in anew as who they are. */
   again() {
     if (!line) return;
-    words.enter(() => beside(line), line.code, line.name);
+    words.enter(() => beside(line), line.code, line.name, line.game);
     line.socket?.close();
   },
   /** The room has another link. Who loses the connection comes back by that one. */

@@ -117,7 +117,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     live.ariaLabel = "Who is here";
     parts = {
       lines: make("div", "", { className: "lines" }),
-      form: make("form"), field: make("input", "", { maxLength: 500, placeholder: "Write to everyone here", autocomplete: "off" }),
+      form: make("form"), field: make("input", "", { maxLength: 500, placeholder: "Write to people nearby", autocomplete: "off" }),
       toggle: make("button", "", { type: "button", className: "tool" }), voice: make("button", "", { type: "button" }), video: make("button", "", { type: "button" }),
       call: make("button", "", { type: "button" }), more: make("div", "", { className: "row" }),
       writes: make("button", "", { type: "button" }), written: make("button", "", { type: "button", className: "tool" }), language: make("select"), about: make("small"),
@@ -444,7 +444,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     /** One has another name or picture now. */
     called(name) { own?.called(name, face()); draw(); },
     /** Goes to the chat of a world. `address` gives where it is now, `code` is its invitation. */
-    enter(address, code, name) {
+    enter(address, code, name, game) {
       own?.leave();
       build();
       tabs.add(people_tab);
@@ -452,7 +452,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       speeches.clear();
       unread = 0;
       drawn = "";
-      own = connect({ address, code, name, kept, keep, make, draw, put, note, alarm, player, bubbles, face: face() });
+      own = connect({ address, code, name, game, kept, keep, make, draw, put, note, alarm, player, bubbles, face: face() });
       draw();
     },
     leave() {
@@ -475,8 +475,8 @@ const WHY = {
 /** What a page tells of its chat if that is saved, by a meta of the name chat-saved. */
 function is_saved() { return document.querySelector('meta[name="chat-saved"]')?.content ?? ""; }
 
-function connect({ address, code, name, kept, keep, make, draw, put, note, alarm, player, bubbles, face }) {
-  const state = { call: false, voice: false, video: false, status: "", player: 0 }, people = new Map(), local = {};
+function connect({ address, code, name, game, kept, keep, make, draw, put, note, alarm, player, bubbles, face }) {
+  const state = { call: false, voice: false, video: false, status: "", player: player() ?? 0 }, people = new Map(), local = {};
   const me = { state, people, name, face, away: false, quiet: true, known: false, hears: false, get writes() { return kept.writes !== false; } };
   let socket, over = false, again = 0, you = 0, stun = [], greeted = false, ear, busy = Promise.resolve();
   const send = (what) => socket?.readyState === WebSocket.OPEN && (socket.send(what instanceof Uint8Array ? what : JSON.stringify(what)), true);
@@ -602,7 +602,7 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
 
   function open() {
     const own = socket = new WebSocket(address());
-    own.onopen = () => { if (socket === own) send({ hello: name, code, face }); };
+    own.onopen = () => { if (socket === own) send({ hello: name, code, face, game }); };
     own.onmessage = ({ data }) => { if (socket === own) heard(JSON.parse(data)); };
     own.onclose = () => {
       if (over || socket !== own) return;

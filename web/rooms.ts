@@ -83,7 +83,7 @@ export class PayloadBudget {
     then at /ID/. Without it, that is games/ID beside this file, if there is one. Rooms are made in
     the menu of the game there. */
 type Game = { id: string; name: string; folder: string; requiresLogin: boolean; page?: string };
-type Player = { id: number; name: string; away?: boolean };
+type Player = { id: number; name: string; away?: boolean; at?: number[]; link?: string };
 type Door = { address: string; invitation: string; admins?: string };
 type Host = {
   ready: Promise<Door>;
@@ -151,7 +151,8 @@ function seats(game: Game, maxPeople: number): [number, number] | undefined {
 
 // --host emits its usual invite. With LOHKO_ROOM=1 it also exits on stdin EOF and
 // prints {"players":[{"id":1,"name":"A","away":false}]} at the start and whenever
-// that changes. From a host that doesn't, the roster is explicitly unavailable.
+// that changes. A player with a body also has "at" in metres and the name of the
+// connection "link". Both stay between the server and the host.
 // Only the Host knows who completed Hello and which players are reconnecting.
 function launch(binary: string, game: Game, maxPeople: number, save?: string): Host {
   const args = [binary, game.folder, "--host", "127.0.0.1:0", "--max-people", String(maxPeople)];
@@ -188,10 +189,9 @@ function launch(binary: string, game: Game, maxPeople: number, save?: string): H
             door.resolve({ address: match[1], invitation: match[2], admins });
             first = false;
           } else {
-            players = JSON.parse(line).players.map(({ id, name, away }: Player) => {
-              if (!Number.isSafeInteger(id) || typeof name !== "string") throw Error();
-              return { id, name, away: away === true };
-            });
+            const roster = rosterOf(line, 64);
+            if (!roster) throw Error("Invalid roster");
+            players = roster;
           }
         }
       }
@@ -251,8 +251,10 @@ type Room = {
   chat: Chat; talkers: number;
 };
 /** Such a connection. It belongs to the room once it has shown the invitation. */
-type Talker = { account?: string; talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
+type Talker = { account?: string; native: boolean; talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
 type Link = {
+  /** The host knows its name. Only the guest and the server know the word shared with chat. */
+  name: string; game?: string;
   room: Room; session?: string; /** The account of an admin. */ admin?: string; client?: string; socket?: ServerWebSocket<Link>;
   host?: Way; uploads: PayloadBudget; waiting: Uint8Array[]; queue: ArrayBuffer[]; queued: number;
   /** Bytes that it may get now. */
@@ -271,15 +273,35 @@ const key = () => randomBytes(18).toString("base64url");
 /** As `secret` in app/src/wire.rs. */
 const letters = () => Array.from({ length: 20 }, () => "abcdefghjkmnpqrstuvwxyz23456789"[randomInt(31)]).join("");
 /** The people of a game as it tells them itself. It isn't trusted. */
-function rosterOf(text: string): Player[] | undefined {
+function rosterOf(text: string, letters = 60): Player[] | undefined {
   try {
     const all = JSON.parse(text).players;
     if (!Array.isArray(all) || all.length > 64) return;
-    const players = all.map(({ id, name, away }) => ({ id, name, away: away === true }));
-    if (players.every(p => Number.isSafeInteger(p.id) && typeof p.name === "string"))
-      return players.map(p => ({ ...p, name: p.name.slice(0, 60) }));
+    const players: Player[] = [];
+    for (const { id, name, away, at, link } of all) {
+      if (!Number.isSafeInteger(id) || typeof name !== "string") return;
+      if (at !== undefined && !(Array.isArray(at) && at.length === 3 && at.every(Number.isSafeInteger))) return;
+      if (link !== undefined && (typeof link !== "string" || link.length > 64)) return;
+      players.push({ id, name: name.slice(0, letters), away: away === true, at, link });
+    }
+    return players;
   } catch {}
 }
+
+/** No positions means everyone hears. An empty map means nobody has proved their seat yet. */
+function positions(room: Room) {
+  const players = room.host.players();
+  if (!players?.some(p => p.at)) return;
+  const games = new Map<string, string>();
+  for (const guest of room.guests) if (guest.game) games.set(guest.name, guest.game);
+  const places = new Map<number, { game: string; at: number[] }>();
+  for (const { id, at, link, away } of players) {
+    const game = link && games.get(link);
+    if (game && at && !away) places.set(id, { game, at });
+  }
+  return places;
+}
+
 const pages = new Map([["/", "/rooms.html"], ["/all", "/rooms.html"], ["/play", "/app.html"]]);
 const files = new Set(["/app.js", "/grower.js", "/server.js", "/room-ui.js", "/room-page.js", "/rooms.js",
   "/loading.js", "/meter.js", "/tabs.js", "/bubbles.js", "/trip.js", "/chat.js", "/loading.css", "/speaker.js",
@@ -419,7 +441,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     const players = room.host.players();
     return {
       id: room.id, ...shown(room), invite: `${origin}/play#${room.id}.${room.invitation}`,
-      players: players ?? [], rosterAvailable: players !== undefined, came: room.came, ends: seconds(room.ends),
+      players: players?.map(({ id, name, away }) => ({ id, name, away })) ?? [], rosterAvailable: players !== undefined, came: room.came, ends: seconds(room.ends),
     };
   }
   const starting = new Set<Host>();
@@ -549,7 +571,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   const invites = (room: Room) => tells(room.own!, { invite: described(room).invite, places: room.places, own: true });
   /** Asks the game to bring a connection to a guest. */
   function call(own: Own, link: Link) {
-    const name = key();
+    const name = link.name;
     const late = setTimeout(() => { own.calls.delete(name); disconnect(link, "The game doesn't answer"); }, BRINGS);
     own.calls.set(name, { link, late });
     if (!tells(own, { guest: name })) { clearTimeout(late); own.calls.delete(name); disconnect(link, "The game is away"); }
@@ -576,7 +598,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room = {
           id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href, admins: door.admins,
           standing: true, came: true, admitting: 0, guests: new Set(), tickets: new Map(),
-          chat: new Chat({ speaker: speaker ?? forwardLines(), token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
+          chat: new Chat({ positions: () => positions(room!), speaker: speaker ?? forwardLines(), token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
         };
         rooms.set(WORLD, room);
       }
@@ -665,7 +687,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       room = {
         id: key(), invitation: door.invitation, game, owner: claimed, by, places: wanted, host,
         address: own ? "" : new URL(door.address).href, admins: door.admins, own, came: false, admitting: 0, guests: new Set(), tickets: new Map(),
-        chat: new Chat({ token: voice?.room(), hear: hearing, stun, most: wanted }), talkers: 0,
+        chat: new Chat({ positions: () => positions(room!), token: voice?.room(), hear: hearing, stun, most: wanted }), talkers: 0,
       };
       rooms.set(room.id, room);
       empty(room);
@@ -884,7 +906,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           const admin = visits ? undefined : await looksAfter(req, room);
           if (rooms.get(match![1]) !== room) return fail(404);
           // Register before upgrade so logout/stop can also revoke a pending open.
-          const link: Link = { room, session, admin, client, uploads: new PayloadBudget(), waiting: [], queue: [], queued: 0, credit: 0 };
+          const link: Link = { room, name: key(), session, admin, client, uploads: new PayloadBudget(), waiting: [], queue: [], queued: 0, credit: 0 };
           room.guests.add(link);
           let upgraded = false;
           try {
@@ -901,20 +923,18 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       if (req.method === "GET" && action === "chat") {
         // Pages of others were refused above. A program that isn't a page has no origin: so an AI that
         // plays (mcp/) can talk. It needs the code all the same, and a login where a game wants one.
-        let session: string | undefined;
-        // Told by the way in which it closes, as a page doesn't learn why it can't open one.
         let account: string | undefined;
-        if (room.standing && !from && bearer && auth.sessionId(req)) {
+        const session = auth.sessionId(req);
+        if (session) {
           try { account = await auth.account(req) ?? undefined; } catch { /* visitor */ }
-          if (account) session = auth.sessionId(req);
-        } else if (room.standing || (voice && !room.game.requiresLogin)) session = await signedIn(req);
-        else if (room.game.requiresLogin) {
-          if (!(await auth.account(req)) || !(session = auth.sessionId(req))) return fail(401);
-          if (rooms.get(match![1]) !== room) return fail(404);
         }
+        if (!room.standing && room.game.requiresLogin && !account) return fail(401);
+        if (rooms.get(match![1]) !== room) return fail(404);
+        // Only a native AI in the standing world may send lines to the speaker.
+        const native = !!room.standing && !from && !!bearer;
         // Some may be on their way out while they come back.
         if (room.talkers >= 2 * room.places) return fail(503, "full");
-        return server.upgrade(req, { data: { talks: room, session, account } }) ? undefined : fail(400);
+        return server.upgrade(req, { data: { talks: room, session: account ? session : undefined, account, native } }) ? undefined : fail(400);
       }
       if (req.method === "POST" && action === "join") {
         if (!room.game.requiresLogin) return reply({ requiresLogin: false });
@@ -1001,7 +1021,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room.came = true;
         guest.data.socket = guest;
         if (room.own) return call(room.own, guest.data);
-        const host = new WebSocket(room.address + (room.standing && !guest.data.session ? "visitor" : guest.data.admin && room.admins ? `${mayEdit(room) ? "editor" : "admin"}/${room.admins}/${encodeURIComponent(guest.data.admin)}` : ""));
+        const path = room.standing && !guest.data.session ? "visitor" : guest.data.admin && room.admins ? `${mayEdit(room) ? "editor" : "admin"}/${room.admins}/${encodeURIComponent(guest.data.admin)}` : "";
+        const host = new WebSocket(room.address + path, { headers: { "lohko-link": guest.data.name } });
         host.binaryType = "arraybuffer";
         const way: Way = {
           ready: () => host.readyState === WebSocket.OPEN, waiting: () => host.bufferedAmount,
@@ -1027,8 +1048,12 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           talker.within = talker.talks.chat.enter({
             // One that can't keep up loses its connection, and comes back.
             send: text => { if (socket.sendText(text) === 0) socket.close(); }, close: why => socket.close(1001, why),
-          // In the world for everyone, visitors are only seen there, but for an AI with a key.
-          }, first.hello, { account: talker.account, signedIn: !!talker.session, quiet: !!talker.talks.standing && !talker.session && !mayTalk(first.key), face: first.face });
+          }, first.hello, {
+            game: typeof first.game === "string" && first.game.length <= 64 ? first.game : undefined,
+            account: talker.native ? talker.account : undefined, history: talker.account, signedIn: !!talker.session,
+            // Visitors in the standing world are only seen, except for an AI with a key.
+            quiet: !!talker.talks.standing && !talker.session && !mayTalk(first.key), face: first.face,
+          });
           if (!talker.within) socket.close(1013, "Full");
           return;
         }
@@ -1047,7 +1072,12 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         }
         const guest = socket as ServerWebSocket<Link>;
         const { room, host, waiting } = guest.data;
-        if (!room.guests.has(guest.data) || typeof bytes === "string") return guest.close();
+        if (!room.guests.has(guest.data)) return guest.close();
+        if (typeof bytes === "string") {
+          if (guest.data.game || !/^chat [\w-]{20,64}$/.test(bytes)) return guest.close();
+          guest.data.game = bytes.slice(5);
+          return;
+        }
         if (host?.ready()) forward(guest.data, bytes);
         else if (waiting.length < 4 && waiting.reduce((n, b) => n + b.byteLength, bytes.byteLength) <= FRAME)
           waiting.push(Uint8Array.from(bytes));

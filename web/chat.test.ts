@@ -227,3 +227,114 @@ test("LiveKit grants only the signed-in caller a short microphone grant in this 
     expect(a.own.all("live")).toHaveLength(2);
   } finally { rmSync(dir, { recursive: true }); }
 });
+
+test("only those within thirty metres hear, including the edge, and a number alone is no seat", () => {
+  const places = new Map([
+    [1, { game: "a", at: [0, 0, 0] }],
+    [2, { game: "b", at: [18, 24, 0] }],
+    [3, { game: "c", at: [18, 24, 1] }],
+  ]);
+  const chat = new Chat({ most: 6, positions: () => places });
+  const a = person(chat, "A", { game: "a" }), b = person(chat, "B", { game: "b" });
+  const c = person(chat, "C", { game: "c" }), guest = person(chat, "Guest");
+  a.tell({ state: { player: 1 } });
+  b.tell({ state: { player: 2 } });
+  c.tell({ state: { player: 3 } });
+  a.tell({ say: "one" });
+  c.tell({ state: { player: 2 } });
+  a.tell({ say: "two" });
+  c.tell({ say: "pretending" });
+  guest.tell({ say: "no body" });
+  guest.tell({ state: { player: 99 } });
+  guest.tell({ say: "unknown" });
+  const lines = (p: typeof a) => p.own.all("said").map(s => s.text);
+  expect(lines(a)).toEqual(["one", "two"]);
+  expect(lines(b)).toEqual(["one", "two"]);
+  expect(lines(c)).toEqual(["pretending"]);
+  expect(lines(guest)).toEqual(["no body", "unknown"]);
+  places.get(2)!.game = "another";
+  a.tell({ say: "three" });
+  expect(lines(b)).toEqual(["one", "two"]);
+});
+
+test("who hears speech is settled at its first sound, before there are words", () => {
+  const places = new Map([
+    [1, { game: "a", at: [0, 0, 0] }],
+    [2, { game: "b", at: [1, 0, 0] }],
+    [3, { game: "c", at: [50, 0, 0] }],
+  ]);
+  let words!: (text: string, done: boolean) => void;
+  const chat = new Chat({ most: 4, positions: () => places, hear(_, tell) {
+    words = tell;
+    return { sound() {}, end() {} };
+  } });
+  const a = person(chat, "A", { game: "a" }), b = person(chat, "B", { game: "b" });
+  const c = person(chat, "C", { game: "c" }), guest = person(chat, "Guest");
+  a.tell({ state: { player: 1, call: true, voice: true } });
+  b.tell({ state: { player: 2 } });
+  c.tell({ state: { player: 3 } });
+  a.hear(sound(0.1));
+  places.get(1)!.at[0] = 50;
+  a.hear(sound(0.3));
+  words("one", false);
+  a.tell({ end: true });
+  words("one two", true);
+  expect(a.own.all("heard").map(h => h.text)).toEqual(["one", "one two"]);
+  expect(b.own.all("heard")).toEqual(a.own.all("heard"));
+  expect(c.own.all("heard")).toEqual([]);
+  a.hear(sound(0.4));
+  words("three", true);
+  expect(c.own.all("heard").map(h => h.text)).toEqual(["three"]);
+  expect(b.own.all("heard")).toHaveLength(2);
+  expect(guest.own.all("heard")).toEqual([]);
+});
+
+test("only the same signed-in account gets back the lines it heard, at most fifty", () => {
+  const places = new Map([[1, { game: "a", at: [0, 0, 0] }], [2, { game: "b", at: [31, 0, 0] }]]);
+  const chat = new Chat({ most: 5, positions: () => places });
+  const a = person(chat, "A", { game: "a" }), back = { account: "b", signedIn: true };
+  const b = person(chat, "B", { ...back, game: "b" });
+  a.tell({ state: { player: 1 } });
+  b.tell({ state: { player: 2 } });
+  for (let i = 0; i < 51; i++) {
+    places.get(2)!.at[0] = i === 1 ? 31 : 1;
+    a.tell({ say: String(i) });
+  }
+  b.leave();
+  expect(person(chat, "B", { ...back, account: "new" }).own.got[0].past).toEqual([]);
+  expect(person(chat, "B", { account: "b" }).own.got[0].past).toEqual([]);
+  expect(person(chat, "B", { ...back, quiet: true }).own.got[0].past).toEqual([]);
+  expect(person(chat, "Returned", back).own.got[0].past).toEqual(b.own.all("said").slice(1));
+});
+
+test("AI answers and the human words that start them again belong to each place", () => {
+  const places = new Map<number, { game: string; at: number[] }>();
+  const chat = new Chat({ most: 6, positions: () => places });
+  function sit(id: number, x: number, ai = true) {
+    const game = String(id);
+    places.set(id, { game, at: [x, 0, 0] });
+    const p = person(chat, game + (ai ? " (AI)" : ""), { game });
+    p.tell({ state: { player: id, status: ai ? "🤖" : "" } });
+    return { say: (say: string) => p.tell({ say }), lines: () => p.own.all("said").map(s => s.text) };
+  }
+  const a = sit(1, 0), b = sit(2, 1), here = sit(3, 2, false);
+  const c = sit(4, 100), there = sit(5, 101, false);
+  a.say("1"); c.say("a"); b.say("2"); a.say("3"); there.say("hi"); b.say("4");
+  expect(here.lines()).toEqual(["1", "2", "3"]);
+  expect(a.lines()).toEqual(here.lines());
+  expect(b.lines()).toEqual(["1", "2"]);
+  c.say("b"); c.say("c"); c.say("d"); here.say("hey"); c.say("e"); b.say("5");
+  expect(there.lines()).toEqual(["a", "hi", "b", "c", "d"]);
+  expect(here.lines()).toEqual(["1", "2", "3", "hey", "5"]);
+});
+
+test("an old host or a game without bodies lets everyone hear, without giving a newcomer the past", () => {
+  const chat = new Chat({ most: 3, positions: () => undefined });
+  const a = person(chat, "A"), b = person(chat, "B");
+  a.tell({ state: { player: 1 } });
+  b.tell({ say: "no body" });
+  a.tell({ say: "hello" });
+  expect(b.own.all("said")).toEqual(a.own.all("said"));
+  expect(b.own.all("said")).toHaveLength(2);
+  expect(person(chat, "New").own.got[0].past).toEqual([]);
+});

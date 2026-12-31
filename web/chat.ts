@@ -4,6 +4,9 @@ import type { Line } from "./ai-lines";
 // browser to browser and never through here. Everyone sees who is there, with a small picture and an
 // emoji for what they do. The page's side is chat.js. Used by rooms.ts, and by
 // any server that has a page for a world.
+
+// How far words carry, in metres.
+const NEAR = 30;
 const TEXT = 500, NAME = 30, KEPT = 50, SIGNAL = 20_000, FACE = 12_000;
 // What a microphone hears comes as 16-bit samples at this rate.
 const RATE = 16_000, LONGEST = 30 * RATE, SHORTEST = 0.3 * RATE;
@@ -22,15 +25,24 @@ export type Settings = {
   stun?: string[];
   speaker?: (line: Line) => void;
   token?: (id: number, speaker?: boolean) => { address: string; token: string };
+  /** Where each player is and which game connection has their seat. Absent in games without bodies. */
+  positions?: () => Map<number, { game: string; at: number[] }> | undefined;
   most: number;
 };
 
 /** What is said without a pause. Only `early` until there is enough for words. */
-type Speech = { early: Uint8Array[]; length: number; hears?: ReturnType<Hearing> };
+type Speech = { listeners: number[]; early: Uint8Array[]; length: number; hears?: ReturnType<Hearing> };
 /** `status` is an emoji or nothing, `away` is told by the page itself, and `player` is their number in the game. */
 type State = { call: boolean; voice: boolean; video: boolean; status: string; away: boolean; player: number };
 /** Who is `quiet` is only seen by the others: they neither write nor hear, and have no picture. */
-type Person = { account?: string; signedIn: boolean; id: number; name: string; quiet: boolean; face: string; wire: Wire; state: State; language: string; speech?: Speech; words: Allowance; sound: Allowance };
+type Person = {
+  /** The word shared with the game connection. */
+  game?: string;
+  /** The account for past lines. Only those allowed to use the AI speaker also have `account`. */
+  history?: string; account?: string; signedIn: boolean;
+  id: number; name: string; quiet: boolean; face: string; wire: Wire; state: State;
+  answers: number; language: string; speech?: Speech; words: Allowance; sound: Allowance;
+};
 
 /** So much in a second, and so much at once. */
 class Allowance {
@@ -113,11 +125,10 @@ const emoji = (status: unknown) => typeof status === "string" && status.length <
 
 export class Chat {
   private people = new Map<number, Person>();
-  private past: object[] = [];
+  private past: { said: object; accounts: Set<string> }[] = [];
   private next = 1;
   private spoken = 1;
   private world = crypto.randomUUID();
-  private answers = 0;
 
   private ai(p: Person) {
     return p.name.endsWith(" (AI)") && p.state.status === "🤖";
@@ -135,15 +146,22 @@ export class Chat {
   get size() { return this.people.size; }
 
   /** Somebody comes in, or nothing if there are too many. */
-  enter(wire: Wire, name: unknown, { quiet = false, face, account, signedIn = false }: { account?: string; signedIn?: boolean; quiet?: boolean; face?: unknown } = {}) {
+  enter(wire: Wire, name: unknown, how: {
+    game?: string; history?: string; account?: string; signedIn?: boolean; quiet?: boolean; face?: unknown;
+  } = {}) {
     if (this.people.size >= this.settings.most) return;
+    const { quiet = false, face, game, account, history = account, signedIn = false } = how;
     const person: Person = {
-      account, signedIn, id: this.next++, name: line(name, NAME) || "Player", quiet, face: quiet ? "" : picture(face), wire, language: "auto",
+      game, history: signedIn ? history : undefined, answers: 0, account, signedIn,
+      id: this.next++, name: line(name, NAME) || "Player", quiet, face: quiet ? "" : picture(face), wire, language: "auto",
       state: { call: false, voice: false, video: false, status: "", away: false, player: 0 },
       words: new Allowance(8, 60), sound: new Allowance(RATE * 2 * 1.5, RATE * 2 * 6),
     };
+    // A chat outside of rooms has always shown its last lines to newcomers.
+    const past = quiet ? [] : this.past.filter(({ accounts }) =>
+      !this.settings.positions || person.history && accounts.has(person.history)).map(({ said }) => said);
     wire.send(JSON.stringify({
-      livekit: this.settings.token ? signedIn ? "ready" : "login" : undefined, you: person.id, people: [...this.people.values()].map(whole), past: quiet ? [] : this.past, quiet,
+      livekit: this.settings.token ? signedIn ? "ready" : "login" : undefined, you: person.id, people: [...this.people.values()].map(whole), past, quiet,
       hears: this.settings.hear && !quiet ? this.settings.hear.by ?? true : false, stun: this.settings.stun ?? [],
     }));
     this.people.set(person.id, person);
@@ -164,7 +182,6 @@ export class Chat {
   end() {
     for (const person of [...this.people.values()]) { this.people.delete(person.id); this.voice(person); this.ended(person); person.wire.close("Closed"); }
     this.past = [];
-    this.answers = 0;
   }
 
   private leave(person: Person) {
@@ -179,10 +196,24 @@ export class Chat {
     for (const person of this.people.values()) if (person !== but) person.wire.send(text);
   }
 
-  /** What is said, for those who take part in it. */
-  private talk(what: object, lastAI = false) {
-    const text = JSON.stringify(what);
-    for (const person of this.people.values()) if (!person.quiet && !(lastAI && this.ai(person))) person.wire.send(text);
+  /** Check the seat each time. The number can be given to somebody else. */
+  private listeners(speaker: Person) {
+    const places = this.settings.positions?.();
+    const at = (p: Person) => {
+      if (!p.game || !p.state.player) return;
+      const place = places?.get(p.state.player);
+      if (place?.game === p.game) return place.at;
+    };
+    const from = at(speaker), all: number[] = [];
+    for (const p of this.people.values()) {
+      if (p.quiet) continue;
+      if (places && p !== speaker) {
+        const to = at(p);
+        if (!from || !to || Math.hypot(from[0] - to[0], from[1] - to[1], from[2] - to[2]) > NEAR) continue;
+      }
+      all.push(p.id);
+    }
+    return all;
   }
 
   /** False if this isn't from a page of ours. */
@@ -197,13 +228,22 @@ export class Chat {
       const words = Array.from(line(what.say, TEXT * 2)).slice(0, TEXT).join("");
       if (!words || person.quiet) return true;
       const ai = this.ai(person);
-      // The third AI line reaches people but cannot prompt the other AI again.
-      if (ai && this.answers >= 3) return true;
-      this.answers = ai ? this.answers + 1 : 0;
+      // An answer continues the speaker's run, and counts for each listener too.
+      // Even where two groups meet, the third cannot prompt another AI.
+      if (ai && person.answers >= 3) return true;
+      const answer = ai ? person.answers + 1 : 0;
       const said = { from: person.id, name: person.name, text: words };
-      this.past.push(said);
+      const message = JSON.stringify({ said }), accounts = new Set<string>();
+      for (const id of this.listeners(person)) {
+        const p = this.people.get(id)!;
+        if (ai && p.answers >= 3) continue;
+        p.answers = ai ? Math.max(answer, p.answers + 1) : 0;
+        if (p !== person && p.answers === 3 && this.ai(p)) continue;
+        p.wire.send(message);
+        if (p.history) accounts.add(p.history);
+      }
+      this.past.push({ said, accounts });
       if (this.past.length > KEPT) this.past.shift();
-      this.talk({ said }, ai && this.answers === 3);
       if (ai && person.state.player && !person.state.call) this.voice(person, words);
     } else if ("state" in what) {
       const { voice, video, language, status, away, player } = what.state ?? {}, call = what.state?.call === true && !person.quiet && (!this.settings.token || person.signedIn);
@@ -234,7 +274,7 @@ export class Chat {
   private sounds(person: Person, bytes: Uint8Array) {
     if (bytes.length % 2 || bytes.length > RATE) return false;
     if (!this.settings.hear || !person.state.voice || !person.sound.take(bytes.length)) return true;
-    const speech = person.speech ??= { early: [], length: 0 };
+    const speech = person.speech ??= { listeners: this.listeners(person), early: [], length: 0 };
     // It is only lent.
     const own = Uint8Array.from(bytes);
     speech.length += own.length;
@@ -247,8 +287,14 @@ export class Chat {
         // Whoever left isn't written down any further.
         if (!this.people.has(person.id)) return;
         const text = line(words, 2 * TEXT);
-        if (done && text && !this.ai(person)) this.answers = 0;
-        if (text || done) this.talk({ heard: { number, from: person.id, name: person.name, text, done } });
+        if (!text && !done) return;
+        const message = JSON.stringify({ heard: { number, from: person.id, name: person.name, text, done } });
+        for (const id of speech.listeners) {
+          const p = this.people.get(id);
+          if (!p) continue;
+          if (done && text && !this.ai(person)) p.answers = 0;
+          p.wire.send(message);
+        }
       });
       for (const part of speech.early.splice(0)) speech.hears.sound(part);
     }

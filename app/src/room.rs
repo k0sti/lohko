@@ -56,7 +56,7 @@ pub struct Asking {
     news: Receiver<Asked>,
     door: Option<Door>,
     people: Sender<String>,
-    told: String,
+    told: Roster,
     _here: Arc<()>,
 }
 
@@ -68,6 +68,30 @@ impl Deref for Asking {
     }
 }
 
+/// Both kinds of host look twice a second and only tell what has changed.
+#[derive(Default)]
+pub(crate) struct Roster {
+    next: Option<Instant>,
+    last: String,
+}
+
+impl Roster {
+    pub fn changed(&mut self, app: &App, now: Instant) -> Option<String> {
+        if self.next.is_some_and(|next| now < next) {
+            return None;
+        }
+        let people = app.roster().to_string();
+        // Even with long names full of escapes, stay within /pair's 62,500 bytes a second.
+        let wait = Duration::from_micros((people.len() as u64 + 1) * 16);
+        self.next = Some(now + wait.max(Duration::from_millis(500)));
+        if people == self.last {
+            return None;
+        }
+        self.last.clone_from(&people);
+        Some(people)
+    }
+}
+
 impl Asking {
     /// Where guests come in, for the first who asks. Nobody comes before there is an invitation.
     pub fn door(&mut self) -> Option<Door> {
@@ -76,9 +100,7 @@ impl Asking {
 
     /// Tells the server who is there, if that has changed. Its page shows it to the owner.
     pub fn tell(&mut self, app: &App) {
-        let people = app.roster().to_string();
-        if people != self.told {
-            self.told.clone_from(&people);
+        if let Some(people) = self.told.changed(app, Instant::now()) {
             let _ = self.people.send(people);
         }
     }
@@ -129,7 +151,7 @@ pub fn ask_room(server: &str, app: &Manifest) -> Result<Asking, String> {
         news,
         door: Some(door),
         people,
-        told: String::new(),
+        told: Roster::default(),
         _here: here,
     })
 }
@@ -250,7 +272,7 @@ impl Relay {
                         match read(&self.server, &text) {
                             Some(Line::Guest(name)) => {
                                 let address = format!("{}/{name}", self.base);
-                                self.bringer.bring(address, self.at.clone());
+                                self.bringer.bring(address, self.at.clone(), name);
                             }
                             Some(Line::Asked(news)) => {
                                 match &news {
@@ -292,6 +314,63 @@ impl Relay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roster_follows_a_body_in_whole_metres_and_a_seat_across_connections() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/apps/plaza");
+        let files = crate::open_files(folder.as_ref()).unwrap();
+        let package = crate::Package::load(files.0.clone(), files.1.clone()).unwrap();
+        let mut app = App::start(package, 1).unwrap();
+        let mut host = crate::Host::new(&mut app, files, "code").unwrap();
+        let mut guest = crate::Guest::new("code", "Ann", "0123456789abcdef");
+        let mut enter = |host: &mut crate::Host, app: &mut App, link, name: &str| {
+            assert!(host.came_from(link, name.into()));
+            guest.connected();
+            for bytes in guest.take_out() {
+                host.hear(app, link, &bytes).unwrap();
+            }
+            guest.lost();
+        };
+        enter(&mut host, &mut app, 1, "first");
+        assert!(app.roster()["players"][0].get("at").is_none());
+        app.step();
+        let mut roster = Roster::default();
+        let now = Instant::now();
+        let first = roster.changed(&app, now).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&first).unwrap(),
+            serde_json::json!({
+                "players": [{"id": 1, "name": "Ann", "away": false, "at": [-3, 0, 1], "link": "first"}]
+            })
+        );
+        let root = app.tree().root().unwrap();
+        let move_by = |x| {
+            app.world_mut()
+                .tree
+                .set(root, "node.place", Some([x, 0.0, 0.0].into()))
+        };
+        move_by(-0.4);
+        assert!(
+            roster
+                .changed(&app, now + Duration::from_millis(500))
+                .is_none()
+        );
+        move_by(-0.6);
+        assert!(
+            roster
+                .changed(&app, now + Duration::from_millis(999))
+                .is_none()
+        );
+        assert!(roster.changed(&app, now + Duration::from_secs(1)).is_some());
+        assert_eq!(
+            app.roster()["players"][0]["at"],
+            serde_json::json!([-4, 0, 1])
+        );
+        host.left(&mut app, 1);
+        assert_eq!(app.roster()["players"][0]["away"], true);
+        enter(&mut host, &mut app, 2, "second");
+        assert_eq!(app.roster()["players"][0]["link"], "second");
+    }
 
     #[test]
     fn a_server_only_leads_to_itself() {

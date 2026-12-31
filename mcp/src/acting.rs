@@ -174,7 +174,7 @@ fn list(actions: &str) -> Json {
         tool(
             "say",
             "Say",
-            "Writes in the chat of the world, where everyone there reads it. Keep it short, in the language of \
+            "Writes to people nearby in the chat of the world. Keep it short, in the language of \
              those you talk to.",
             json!({"text": {"type": "string", "maxLength": WORDS}}),
             json!(["text"]),

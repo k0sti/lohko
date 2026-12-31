@@ -27,9 +27,13 @@ const cleanup: Array<() => unknown> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
 function fixture(idleMs?: number, responseSize?: number, burst?: number, more: object = {}) {
+  const links: string[] = [];
   const echo = Bun.serve({
     hostname: "127.0.0.1", port: 0,
-    fetch(req, server) { if (!server.upgrade(req)) return new Response("No"); },
+    fetch(req, server) {
+      links.push(req.headers.get("lohko-link") ?? "");
+      if (!server.upgrade(req)) return new Response("No");
+    },
     // The real host keeps all that waits.
     websocket: { backpressureLimit: 1 << 30, message(socket, message) {
       for (let i = 0; i < (burst ?? 1); i++)
@@ -55,7 +59,7 @@ function fixture(idleMs?: number, responseSize?: number, burst?: number, more: o
     method: body ? "POST" : "GET", body: JSON.stringify(body),
   });
   const start = (game = "plaza") => call("/rooms", "owner", { game });
-  return { base, call, start, accounts, host, door, logout };
+  return { base, call, start, accounts, host, door, logout, links };
 }
 
 /** A game for as many as can be. */
@@ -565,7 +569,8 @@ test("what a game of someone says is not trusted", async () => {
     await expect(echo(ws + "/pair?own=1&" + wrong).result).rejects.toThrow("refused");
   await expect(echo(ws + "/pair/nobody").result).rejects.toThrow("refused");
   await expect(echo(ws + "/pair?own=1&game=a&name=A&least=1&most=4", { origin }).result).rejects.toThrow("refused");
-  for (const wrong of ["no", "{}", JSON.stringify({ players: [{ id: "1", name: "A" }] }), JSON.stringify({ players: Array(65).fill({ id: 1, name: "A" }) })]) {
+  for (const wrong of ["no", "{}", JSON.stringify({ players: [{ id: "1", name: "A" }] }),
+    JSON.stringify({ players: [{ id: 1, name: "A", at: [0, "0", 0] }] }), JSON.stringify({ players: Array(65).fill({ id: 1, name: "A" }) })]) {
     const game = await ownGame(base);
     const room = await (await call("/rooms", "owner", { waits: game.waits, own: true })).json();
     const closed = new Promise(done => { game.socket.onclose = done; });
@@ -794,6 +799,61 @@ test("the chat of a room is for those with its link, and ends with it", async ()
   expect((await call("/rooms/" + id + "/link", "owner", { out: true })).ok).toBe(true);
   expect(await one.closed).toBe(1001);
   expect(await talk(door.invitation).first.catch(e => e.message)).toBe("refused");
+});
+
+for (const own of [false, true]) test(`only the game connection that has the seat can hear there (own host: ${own})`, async () => {
+  const { base, call, host, start, links } = fixture();
+  const pair = own ? await ownGame(base) : undefined;
+  const room = await (await (pair ? call("/rooms", "owner", { waits: pair.waits, own: true }) : start())).json();
+  const path = "/rooms/" + room.id, at = base.replace("http", "ws") + path;
+  const code = room.invite.split(".").at(-1);
+  async function seat() {
+    const game = crypto.randomUUID(), socket = new WebSocket(at + "/socket");
+    socket.onopen = () => { socket.send("chat " + game); socket.send(Uint8Array.of(7)); };
+    await new Promise<void>((done, fail) => { socket.onmessage = () => done(); socket.onerror = fail; });
+    const link = pair ? pair.said.at(-1).guest : links.at(-1);
+    expect(link).toBeTruthy();
+    return { game, link, socket };
+  }
+  const a = await seat(), b = await seat(), c = await seat();
+  const players = [a, b, c].map(({ link }, i) => ({ id: i + 1, name: "Same", away: false, link, at: [i * 20, 0, 0] }));
+  if (pair) pair.socket.send(JSON.stringify({ players }));
+  else host.players = () => players;
+  const roster = async () => (await (await call(path, "owner")).json()).players;
+  for (let i = 0; i < 100 && (await roster()).length !== 3; i++) await Bun.sleep(5);
+  expect(await roster()).toEqual(players.map(({ id, name, away }) => ({ id, name, away })));
+  expect(JSON.stringify(await (await call("/rooms", "owner")).json())).not.toContain(a.link);
+
+  async function talk(game: string, player: number, cookie = "") {
+    const socket = new WebSocket(at + "/chat", { headers: { origin, cookie } } as any);
+    const got: any[] = [], send = (what: object) => socket.send(JSON.stringify(what));
+    socket.onopen = () => { send({ hello: "Same", code, game }); send({ state: { player } }); };
+    socket.onmessage = ({ data }) => got.push(JSON.parse(data));
+    const until = async (ready: () => boolean) => {
+      for (let i = 0; i < 200 && !ready(); i++) await Bun.sleep(5);
+      expect(ready()).toBe(true);
+    };
+    await until(() => got.length > 0);
+    const lines = () => got.filter(g => g.said).map(g => g.said.text);
+    return { got, socket, send, lines, until };
+  }
+  const one = await talk(a.game, 1), two = await talk(b.game, 2, "ann"), three = await talk(c.game, 2);
+  one.send({ say: "near" });
+  await two.until(() => two.lines().includes("near"));
+  three.send({ say: "false claim" });
+  await three.until(() => three.lines().includes("false claim"));
+  expect(three.lines()).toEqual(["false claim"]);
+  three.send({ state: { player: 3 } });
+  three.send({ say: "far" });
+  await two.until(() => two.lines().includes("far"));
+  expect(one.lines()).toEqual(["near"]);
+  expect(two.lines()).toEqual(["near", "far"]);
+  expect(JSON.stringify(two.got)).not.toContain(a.game);
+  expect(JSON.stringify(two.got)).not.toContain(a.link);
+  two.socket.close();
+  await one.until(() => one.got.some(g => g.left === two.got[0].you));
+  expect((await talk(b.game, 2, "ann")).got[0].past.map((s: any) => s.text)).toEqual(["near", "far"]);
+  expect((await talk("", 2, "new")).got[0].past).toEqual([]);
 });
 
 for (const edits of [undefined, false, true]) test(`a host hears who is an admin, and who may edit: who made a room, and an owner in the world for everyone if edits is ${edits}`, async () => {
