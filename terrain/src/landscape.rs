@@ -3,7 +3,7 @@
 //! powers), so native and wasm agree on every bit.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     collections::HashMap,
     sync::{Arc, RwLock},
 };
@@ -234,6 +234,18 @@ struct Site {
     /// How rough a map with heights of its own is there, 0 to 1: see [`Terrain::wildness`].
     wild: f64,
     climate: Climate,
+    kept: Kept,
+}
+
+/// What was worked out for a site already. All of it stays the same going up.
+#[derive(Default)]
+struct Kept {
+    /// See [`Terrain::land`], if that has no overhangs.
+    land: OnceCell<(f64, f64)>,
+    /// See [`Terrain::shares`].
+    shares: OnceCell<[f64; 2]>,
+    /// See [`Terrain::boulders`].
+    boulders: OnceCell<f64>,
 }
 
 /// The ground on a vertical line: how far it is into the ground, in steps, at some
@@ -1171,7 +1183,9 @@ impl Terrain {
             Level::Flat
         };
         let mut heights = [0.0; HEIGHTS];
-        self.rise_by_steps(&site, level, |n, h| heights[n] = h);
+        let [level, bumpy] = self.levels(level);
+        let land = self.land(&site, level, |n, h| heights[n] = h);
+        heights[HEIGHTS - 1] = self.finish(&site, land, bumpy).0;
         let size = self.params.size();
         let [dx, dz] = [&WARP_X, &WARP_Z].map(|w| self.sum(w, site.x, site.z, site.step));
         Cut {
@@ -1473,29 +1487,36 @@ impl Terrain {
             drawn,
             wild: 1.0,
             climate,
+            kept: Kept::default(),
         }
     }
 
     /// Height over the sea in metres, and climate, with the noise from some level.
     fn rise(&self, site: &Site, level: Level) -> (f64, Climate) {
-        self.rise_by_steps(site, level, |_, _| ())
+        let [level, bumpy] = self.levels(level);
+        let land = || self.land(site, level, |_, _| ());
+        let land = if self.params.is_deep() {
+            land()
+        } else {
+            *site.kept.land.get_or_init(land)
+        };
+        self.finish(site, land, bumpy)
     }
 
-    /// The same, telling the height after each step: see [`Cut::heights`].
-    #[inline(always)]
-    fn rise_by_steps(
-        &self,
-        site: &Site,
-        level: Level,
-        mut tell: impl FnMut(usize, f64),
-    ) -> (f64, Climate) {
-        let set = &self.params;
-        // Only one of the two changes going up: the land of the seed, or the bumps on that of a map.
-        let (level, bumpy) = if set.is_deep() {
-            (level, Level::Flat)
+    /// For the land of the seed, and for the bumps on that of a map: only one of them changes going up.
+    fn levels<'a>(&self, level: Level<'a>) -> [Level<'a>; 2] {
+        if self.params.is_deep() {
+            [level, Level::Flat]
         } else {
-            (Level::Flat, level)
-        };
+            [Level::Flat, level]
+        }
+    }
+
+    /// The land of the seed, without what is drawn or built on it: its height, and how much of it is swamp.
+    /// Tells the height after each step: see [`Cut::heights`].
+    #[inline(always)]
+    fn land(&self, site: &Site, level: Level, mut tell: impl FnMut(usize, f64)) -> (f64, f64) {
+        let set = &self.params;
         let &Site {
             x,
             z,
@@ -1573,8 +1594,13 @@ impl Terrain {
         }
         tell(6, h);
         tell(7, h + site.crater);
-        h = (h + site.crater) * set.height();
-        let mut swamp = swamp;
+        ((h + site.crater) * set.height(), swamp)
+    }
+
+    /// The height with what is drawn and built on the land, and the climate there.
+    #[inline(always)]
+    fn finish(&self, site: &Site, land: (f64, f64), bumpy: Level) -> (f64, Climate) {
+        let (mut h, mut swamp) = land;
         let (mut fresh, mut foam) = (None, 0.0);
         let mut boulder = None;
         if let Some(place) = &site.drawn {
@@ -1590,14 +1616,20 @@ impl Terrain {
             swamp *= 1.0 - share;
             fresh = fresh.filter(|_| share == 0.0);
         }
-        let stony = set[Param::Boulders] > 0.0;
+        let stony = self.params[Param::Boulders] > 0.0;
         if let Some(place) = site.drawn.as_ref().filter(|p| p.own && stony) {
             let dry = fresh.is_none_or(|w| h > w + 0.6) && h > 0.5 && site.town.is_none();
-            let high = if dry { self.boulders(site, place) } else { 0.0 };
+            let high = if dry {
+                *site
+                    .kept
+                    .boulders
+                    .get_or_init(|| self.boulders(site, place))
+            } else {
+                0.0
+            };
             h += high * place.share;
             boulder = Some((high * place.share) as f32);
         }
-        tell(8, h);
 
         let climate = Climate {
             above: h as f32,
@@ -1675,11 +1707,15 @@ impl Terrain {
     /// How high hummocks and outcrops are at a place, in metres.
     fn shares(&self, site: &Site, height: f64, steep: f64) -> [f64; 2] {
         const PATCHES: Waves = waves(94, 420.0, 100.0, 0.6);
+        if let Some(kept) = site.kept.shares.get() {
+            return *kept;
+        }
         let patch = ramp(self.sum(&PATCHES, site.x, site.z, 0.0), -0.35, 0.6);
         let land = mix(0.25, 1.0, ramp(height, 1.0, 14.0));
         let rock = (ramp(steep, 0.2, 0.6) + ramp(height, 500.0, 1100.0)).min(1.0);
         let rocks = mix(0.35 * patch * patch, 1.0, rock);
-        [land * (0.9 + 1.6 * patch + 1.2 * rock), land * 2.8 * rocks]
+        let shares = [land * (0.9 + 1.6 * patch + 1.2 * rock), land * 2.8 * rocks];
+        *site.kept.shares.get_or_init(|| shares)
     }
 
     /// Boulders that lie half in the ground, in metres: many on steep and high ground and under it, few
