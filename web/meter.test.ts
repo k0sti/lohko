@@ -86,3 +86,31 @@ test("a busy page or fixed sharpness keeps its pixels", () => {
     expect(view.part).toBe(1);
   }
 });
+
+test("foreground work reserves time before a missed frame", async () => {
+  const { frameBudget } = await import("./meter.js");
+  const plan = frameBudget();
+  const first = plan(16, 1, 8, 16, 800, undefined);
+  const busy = plan(16, 14, 8, 16, 800, undefined);
+  expect(busy.limit).toBeLessThan(first.limit);
+  expect(busy.spare).toBe(0);
+  expect(plan(16, 1, 2, 16, 800, undefined).limit).toBeLessThan(first.limit);
+});
+
+test("holds 30 after sustained overload at minimum detail", async () => {
+  const { frameBudget } = await import("./meter.js");
+  const plan = frameBudget();
+  const next = () => plan(1000 / 60, 19, 3, 34, 900, undefined);
+  expect(next().interval).toBe(1000 / 60);
+  for (let i = 0; i < 15; i++) next();
+  expect(next().interval).toBe(1000 / 30);
+});
+
+test("the camera returns and reports tail latency without identity", async () => {
+  const { routeYaw, routeReport } = await import("./meter.js");
+  expect([0, 2000, 6000, 10000, 11000, 12000].map(routeYaw)).toEqual([0, 0, Math.PI, 2 * Math.PI, Math.PI, 0]);
+  const report = routeReport([40, 12, 16], 60, true, 480, 320);
+  expect(report).toContain("budget on");
+  expect(report).toContain("over target 1 | over 33 ms 1");
+  expect(report).toContain("median 16.0 | p95 40.0 | p99 40.0");
+});

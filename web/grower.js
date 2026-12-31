@@ -2,7 +2,7 @@
 import start, { grow_tree, ChunkMaker, ModelMaker } from "./pkg/lohko_app.js?0";
 
 let started, land, maker;
-onmessage = async ({ data: { module, number, recipe, job, models, model } }) => {
+onmessage = async ({ data: { module, number, recipe, hardTrees, job, models, model } }) => {
   if (module) { started = start({ module_or_path: module }); return; }
   // Out of here, so that the page hears of it.
   try { await started; } catch (error) { setTimeout(() => { throw error; }); return; }
@@ -16,7 +16,7 @@ onmessage = async ({ data: { module, number, recipe, job, models, model } }) => 
   }
   if (recipe || job) {
     try {
-      if (recipe) { land?.free(); land = new ChunkMaker(recipe); return; }
+      if (recipe) { land?.free(); land = new ChunkMaker(recipe); if (hardTrees) land.hard_trees(); return; }
       const bytes = land.make(job);
       postMessage({ job, bytes }, [bytes.buffer]);
     } catch (error) { setTimeout(() => { throw error; }); }

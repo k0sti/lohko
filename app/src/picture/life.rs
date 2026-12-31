@@ -127,6 +127,7 @@ fn insects(place: Place, sun: f32, all: &mut Vec<Group>) {
 }
 
 pub(super) struct Scene {
+    pub no_insects: bool,
     pub weather: Option<Weather>,
     pub sun: f32,
     pub between: f64,
@@ -157,7 +158,8 @@ impl Scene {
         if let Some(land) = land {
             land.tracks.gather(time, hidden, &mut groups.soles);
         }
-        let flies = self.ease >= 0.4
+        let flies = !self.no_insects
+            && self.ease >= 0.4
             && self.weather.is_some_and(|w| {
                 w.insects && w.rain == 0.0 && w.snow == 0.0 && w.wind.length() < 9.0
             });
