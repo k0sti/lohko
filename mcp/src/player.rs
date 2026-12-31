@@ -548,6 +548,22 @@ impl Body {
         self.went = Went::OnTheWay(f64::MAX);
     }
 
+    /// Releasing the controls alone leaves a moving car coasting.
+    pub fn park(&mut self) {
+        let mut wheel = self.trip.take().map(|t| t.wheel).unwrap_or_default();
+        let end = Instant::now() + Duration::from_secs(3);
+        while let (Some(gas), Rides::Drives { yaw, .. }) = (wheel.brake(), self.rides()) {
+            if Instant::now() >= end {
+                break;
+            }
+            self.pedals([0.0, gas]);
+            self.pass_for(STEP);
+            let Some((_, at)) = self.own() else { break };
+            wheel.feel(at, yaw);
+        }
+        self.stop();
+    }
+
     pub fn stop(&mut self) {
         self.trip = None;
         self.went = Went::Nowhere;
