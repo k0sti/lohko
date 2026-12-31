@@ -867,7 +867,7 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
     if (!track) return;
     const audio = new AudioContext();
     // `came` is when the last sound came, to tell whether this has got stuck. A busy page takes a while to begin.
-    const own = ear = { track, speaks: false, came: performance.now() + READY, wake() { if (audio.state !== "running") void audio.resume().catch(() => {}); },
+    const own = ear = { track, ready: false, speaks: false, came: performance.now() + READY, wake() { if (audio.state !== "running") void audio.resume().catch(() => {}); },
       close() { over = true; void audio.close(); send({ end: true }); } };
     let over = false;
     audio.audioWorklet.addModule("speaker.js").then(() => {
@@ -882,8 +882,12 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
       };
       audio.createMediaStreamSource(new MediaStream([track])).connect(node);
       own.came = performance.now();
+      own.ready = true;
       void audio.resume();
-    }).catch((error) => note(`Speech can't be written down: ${error.message}`));
+    }).catch((error) => {
+      // One that is closed while it loads fails too, but another has taken its place.
+      if (!over) note(`Speech can't be written down: ${error.message}`);
+    });
   }
 
   /** A browser may leave the first one asleep, or give it nothing, such as when headphones change as the microphone
@@ -907,7 +911,7 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
     clearTimeout(settling);
     settling = setTimeout(() => {
       if (!ear) return;
-      if (ear.speaks && tries) settles(tries - 1);
+      if ((ear.speaks || !ear.ready) && tries) settles(tries - 1);
       else anew();
     }, 1000);
   }
