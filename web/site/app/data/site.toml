@@ -51,7 +51,7 @@ bar = [
 ]
 ways = [
   { to = "first-app", icon = "icons/world.png", title = "Make your first app", about = "A lamp that lights, in six small files" },
-  { to = "play", icon = "icons/input.png", title = "Play Maailma", about = "One huge land, open to everybody" },
+  { to = "play", icon = "icons/input.png", title = "Play Happy Planet", about = "One huge land, open to everybody" },
   { to = "how-it-works", icon = "icons/nodes.png", title = "Read the specification", about = "How it all works, and every name in it" },
 ]
 facts = [

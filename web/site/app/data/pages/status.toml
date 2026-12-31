@@ -17,12 +17,12 @@ As of 28 December 2026.
 | What | State |
 |---|---|
 | Several windows and browsers on one computer | Works |
-| Over the internet | Works, through a server with rooms. Maailma, on the page Play, runs on one. |
+| Over the internet | Works, through a server with rooms. Happy Planet, on the page Play, runs on one. |
 | Your own person moves at once | Works, where an app asks for it with `input.ahead` |
 | Only what is near is sent | Works for nodes with `node.near`. All else goes to everyone. |
 | Encrypted connections | Work in browsers and in the window |
 | A chat with text, voices and cameras | Works in games on a server with rooms. Some networks can't reach each other for voices and cameras. |
-| One world that is always open | Works. Maailma is one. |
+| One world that is always open | Works. Happy Planet is one. |
 
 ## Partly there
 

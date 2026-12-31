@@ -73,7 +73,7 @@ const tests: Record<string, () => Promise<void>> = {
   },
   async "the apps have cards, which open them"() {
     const page = await open("play/", { width: 1280, height: 1600 }), { apps } = Bun.TOML.parse(await Bun.file(join(out, "app/data/apps.toml")).text()) as any;
-    await page.context().route("https://play.atlantislabs.space/**", (r) => r.fulfill({ body: "there" }));
+    await page.context().route("https://happyplanet.lohko.app/**", (r) => r.fulfill({ body: "there" }));
     const [there] = await Promise.all([page.context().waitForEvent("page", { timeout: 8000 }), click(page, `Open ${apps[0].name}`)]);
     await there.waitForURL(apps[0].at);
     if (process.env.PICTURES) for (const [name, size] of [["apps", { width: 1280, height: 1600 }], ["apps-small", { width: 390, height: 1400 }], ["apps-bar", { width: 940, height: 700 }]] as const) {

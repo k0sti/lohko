@@ -2,7 +2,7 @@
 # `facts` are pairs of a name and a value.
 [[apps]]
 id = "maailma"
-name = "Maailma"
+name = "Happy Planet"
 about = "Explore one huge land on foot, by car, by boat or by air. Visit towns, a construction site and a village of domes. Make deliveries, spot animals and build together as the weather changes and day turns to night."
-at = "https://play.atlantislabs.space/maailma/"
+at = "https://happyplanet.lohko.app/"
 facts = [["Kind", "Open world"], ["Players", "Up to 8 on one screen, more over the internet"], ["Played with", "Keyboard, mouse, gamepads"], ["Made of", "App files only"]]
