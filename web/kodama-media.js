@@ -69,6 +69,12 @@ export async function play({ id, data }) {
   const src = audio.createBufferSource();
   src.buffer = buffer;
   src.connect(out);
+  const ended = new Promise(resolve => { src.onended = resolve; });
+  // Pieces of one sound follow each other without a gap. The first has a little time in hand.
+  const player = players.get(id);
+  const at = Math.max(player.next ?? 0, audio.currentTime + 0.12);
+  player.next = at + buffer.duration;
+  src.start(at);
   await audio.resume();
-  await new Promise(resolve => { src.onended = resolve; src.start(); });
+  await ended;
 }

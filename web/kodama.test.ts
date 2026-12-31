@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { budget, shorten } from "./kodama";
+import { budget, pieces, shorten, streaming, styled } from "./kodama";
 import { Circle, same } from "./circle";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +27,7 @@ test("three answers per person, silent audio never restarts it", () => {
   expect(same("two", "three")).toBe(false);
 });
 
-import { parts, publisher, language } from "./ai-speaker";
+import { parts, publisher, language, WHISPER } from "./ai-speaker";
 import { Chat } from "./chat";
 
 test("the speaker serializes whole lines, obeys the live list, and preserves every character", async () => {
@@ -92,4 +92,54 @@ test("the evening counter survives a restart and an allowance change", () => {
     expect(budget(file, 2, "party")()).toBe(true);
     expect(budget(file, 2, "party")()).toBe(false);
   } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("how to speak comes from the settings only", () => {
+  expect(styled(WHISPER, "[shouting] Hei!")).toBe("[softly] [whispering] shouting Hei!");
+  expect(styled("", "Hei!")).toBe("Hei!");
+});
+
+test("the first piece is there before the sound is whole, and no sample is torn", async () => {
+  const dir = mkdtempSync(tmpdir() + "/stream-");
+  let finish = () => {}, asked: any;
+  const rest = new Promise<void>(r => finish = r);
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    asked = await req.json();
+    return new Response(new ReadableStream({ async start(c) {
+      c.enqueue(new Uint8Array(9601).fill(1));
+      await rest;
+      c.enqueue(new Uint8Array(4001).fill(2));
+      c.close();
+    } }));
+  } });
+  try {
+    await Bun.write(dir + "/key", "made-up");
+    const say = streaming({ address: `http://127.0.0.1:${server.port}/tts`, keyFile: dir + "/key", voices: ["A"],
+      ledger: dir + "/db", dailyCents: 5, style: WHISPER });
+    const sound = say(0, "fi", "Hei");
+    const first = await sound.next();
+    expect(first.value!.length).toBe(9600);
+    finish();
+    const last = await sound.next();
+    expect(last.value!.length).toBe(4002);
+    expect((await sound.next()).done).toBe(true);
+    expect(asked.text).toBe("[softly] [whispering] Hei");
+  } finally { await server.stop(true); rmSync(dir, { recursive: true }); }
+  await expect((async () => { for await (const _ of pieces((async function* () { yield new Uint8Array(3); })())); })()).rejects.toThrow("audio");
+});
+
+test("pieces are given to the player in order, without waiting for each to end", async () => {
+  const given: string[] = [];
+  let ends: (() => void)[] = [];
+  const publish = publisher({ async join() {}, async leave() {}, play(_, b) {
+    given.push(b.toString());
+    return new Promise<void>(r => ends.push(r));
+  } } as any, () => ({ enabled: true, accounts: { a: "Kuusi" } }), async function* () {
+    yield Buffer.from("1"); yield Buffer.from("2");
+  });
+  const done = publish({ id: 2, world: "w", account: "a", text: "Hei", grant: { address: "", token: "" } });
+  await Bun.sleep(5);
+  expect(given).toEqual(["1", "2"]);
+  ends.forEach(end => end());
+  await done;
 });

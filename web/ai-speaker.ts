@@ -1,11 +1,14 @@
 // Independent publisher for the standing world. No player sessions, human
 // audio or microphone grants from browsers are used here.
 import { readFileSync } from "node:fs";
-import { budget, stage, synthesis } from "./kodama";
+import { budget, stage, streaming } from "./kodama";
 import { type Line, socketPath } from "./ai-lines";
 
-export type Settings = { enabled: boolean; accounts: Record<string, string>; eveningCents?: number };
+export type Settings = { enabled: boolean; accounts: Record<string, string>; eveningCents?: number; style?: string };
 type Media = Pick<Awaited<ReturnType<typeof stage>>, "join" | "play" | "leave">;
+
+/** How the AIs speak, unless the settings say something else. */
+export const WHISPER = "[softly] [whispering]";
 
 export function parts(text: string) {
   const chars = Array.from(text);
@@ -29,7 +32,7 @@ export function language(text: string) {
 }
 
 export function publisher(media: Media, settings: () => Settings,
-  speak: (voice: string, language: string, text: string, limit: number) => Promise<Buffer>) {
+  speak: (voice: string, language: string, text: string, limit: number, style: string) => Promise<Buffer> | AsyncIterable<Buffer>) {
   const active = new Map<number, symbol>();
   let queue = Promise.resolve(), pending = 0, world = "";
 
@@ -37,7 +40,7 @@ export function publisher(media: Media, settings: () => Settings,
     const cfg = settings();
     const voice = cfg.enabled === true && Object.hasOwn(cfg.accounts, account) && cfg.accounts[account];
     if (typeof voice !== "string" || !voice) return;
-    return { voice, limit: cfg.eveningCents ?? 300 };
+    return { voice, limit: cfg.eveningCents ?? 300, style: cfg.style ?? WHISPER };
   }
 
   return (line: Line) => {
@@ -62,9 +65,16 @@ export function publisher(media: Media, settings: () => Settings,
       for (const part of parts(text)) {
         const config = selected(account);
         if (!config || active.get(id) !== current) return;
-        const pcm = await speak(config.voice, language(text), part, config.limit);
-        if (active.get(id) !== current || selected(account)?.voice !== config.voice) return;
-        await media.play(id, pcm);
+        const sound = speak(config.voice, language(text), part, config.limit, config.style);
+        // It is heard while the rest is still made.
+        const playing: Promise<unknown>[] = [];
+        for await (const pcm of Symbol.asyncIterator in sound ? sound : [await sound]) {
+          if (active.get(id) !== current || selected(account)?.voice !== config.voice) return;
+          const piece = media.play(id, pcm);
+          piece.catch(() => {});
+          playing.push(piece);
+        }
+        await Promise.all(playing);
       }
     }).catch(() => {
       console.error("AI voice unavailable or evening allowance reached");
@@ -97,13 +107,13 @@ async function start() {
   const ledger = "/var/lib/lohko-voices/new-year.sqlite";
   const media = await stage();
   let last = 0, take: () => boolean;
-  const serve = listen(socketPath, publisher(media, settings, (voice, lang, text, limit) => {
+  const serve = listen(socketPath, publisher(media, settings, (voice, lang, text, limit, style) => {
     if (!Number.isSafeInteger(limit) || limit <= 0) throw Error("budget");
     if (last !== limit) {
       take = budget(ledger, limit, "2026-12-31");
       last = limit;
     }
-    return synthesis({ voices: [voice], keyFile: hear.keyFile, ledger, dailyCents: limit }, take)(0, lang, text);
+    return streaming({ voices: [voice], keyFile: hear.keyFile, ledger, dailyCents: limit, style }, take)(0, lang, text);
   }));
   const stop = async () => {
     await serve.stop(true);

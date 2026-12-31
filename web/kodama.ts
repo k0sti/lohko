@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 
 export type Grant = { address: string; token: string };
-export type Voices = { address?: string; keyFile: string; voices: string[]; ledger: string; dailyCents: number };
+export type Voices = { address?: string; keyFile: string; voices: string[]; ledger: string; dailyCents: number; style?: string };
 
 // Reserve a cent per request before network I/O, including failed attempts.
 // SQLite shares the allowance across processes, worlds and restarts.
@@ -17,24 +17,56 @@ export function budget(file: string, cents: number, period?: string) {
 
 export const shorten = (text: string) => Array.from(text).slice(0, 200).join("");
 
-export function synthesis(settings: Voices, reserve = budget(settings.ledger, settings.dailyCents)) {
+// Soniox reads words in brackets as how to speak: "[softly] [whispering]". Only the settings may say
+// that, so brackets in what an AI wrote are taken out.
+export const styled = (style: string | undefined, text: string) =>
+  (style ? style + " " : "") + text.replace(/[\[\]]/g, "");
+
+/** A tenth of a second at 48 kHz. Less at a time only makes work. */
+const PIECE = 9600;
+
+/** The pieces of a sound as they come, each of whole samples. */
+export async function* pieces(body: AsyncIterable<Uint8Array>) {
+  let rest = Buffer.alloc(0), all = 0;
+  for await (const part of body) {
+    all += part.length;
+    if (all > 96000 * 30) throw Error("audio");
+    rest = Buffer.concat([rest, part]);
+    if (rest.length < PIECE) continue;
+    const whole = rest.length & ~1;
+    yield rest.subarray(0, whole);
+    rest = rest.subarray(whole);
+  }
+  if (!all || rest.length % 2) throw Error("audio");
+  if (rest.length) yield rest;
+}
+
+/** The whole sound at once. */
+export function synthesis(settings: Voices, reserve?: () => boolean) {
+  const say = streaming(settings, reserve);
+  return async (index: number, language: string, text: string) => {
+    const all: Buffer[] = [];
+    for await (const piece of say(index, language, text)) all.push(piece);
+    return Buffer.concat(all);
+  };
+}
+
+export function streaming(settings: Voices, reserve = budget(settings.ledger, settings.dailyCents)) {
   const endpoint = settings.address ?? process.env.SONIOX_TTS_URL ?? "https://tts-rt.eu.soniox.com/tts";
   if (!/^https:\/\/tts-rt(\.eu)?\.soniox\.com\/tts$/.test(endpoint) &&
       !/^http:\/\/127\.0\.0\.1:\d+\/tts$/.test(endpoint)) throw Error("Invalid speech endpoint");
   const key = readFileSync(settings.keyFile, "utf8").trim();
   if (!key || !settings.voices.length || settings.voices.some(v => !v)) throw Error("Missing speech configuration");
-  return async (index: number, language: string, text: string) => {
+  return async function* (index: number, language: string, text: string) {
     if (!reserve()) throw Error("budget");
     const result = await fetch(endpoint, {
       method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
       body: JSON.stringify({ model: "tts-rt-v2", language, voice: settings.voices[index % settings.voices.length],
-        text: shorten(text), audio_format: "pcm_s16le", sample_rate: 48000 }),
-      signal: AbortSignal.timeout(12000), redirect: "error",
+        text: styled(settings.style, shorten(text)), audio_format: "pcm_s16le", sample_rate: 48000 }),
+      signal: AbortSignal.timeout(30000), redirect: "error",
     });
-    if (!result.ok) throw Error("TTS");
-    const pcm = Buffer.from(await result.arrayBuffer());
-    if (!pcm.length || pcm.length % 2 || pcm.length > 96000 * 30) throw Error("audio");
-    return pcm;
+    if (!result.ok || !result.body) throw Error("TTS");
+    yield* pieces(result.body as any);
   };
 }
 
