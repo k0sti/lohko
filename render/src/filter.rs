@@ -101,13 +101,13 @@ vec3 facing(ivec2 at, vec3 here) {
 /// How much light from all around comes to each pixel.
 const CORNERS: &str = "
 out float light;
-const int TAPS = 14;
+const int TAPS = 8;
 const float REACH = 0.6; // metres
 void main() {
-    ivec2 at = ivec2(gl_FragCoord.xy);
+    ivec2 at = ivec2(gl_FragCoord.xy) * 2;
     vec3 here = place(at);
     light = 1.0;
-    if (here.z >= NOTHING) return;
+    if (here.z >= 60.0) return;
     vec3 normal = facing(at, here);
     // Neither all of the screen for what is close, nor nothing for what is far.
     float metre = size.y * 0.5 / (lens.y * here.z);
@@ -127,7 +127,7 @@ void main() {
         sum += max(rise, 0.0) / sqrt(far + 1e-6) * near;
     }
     // On what is flat, a little comes from depths not being exact.
-    light = clamp(1.12 - 3.2 * sum / float(TAPS), 0.0, 1.0);
+    light = mix(clamp(1.12 - 3.2 * sum / float(TAPS), 0.0, 1.0), 1.0, smoothstep(35.0, 60.0, here.z));
 }";
 
 const PICTURE: &str = "
@@ -143,14 +143,9 @@ float grey(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 // Without the grain of the few places that each pixel looks at.
 float corner(ivec2 at, float here) {
     if (strength <= 0.0 || here >= NOTHING) return 1.0;
-    float sum = 0.0, all = 0.0;
-    for (int y = -2; y < 2; y++) for (int x = -2; x < 2; x++) {
-        ivec2 to = inside(at + ivec2(x, y));
-        float alike = max(1.0 - abs(away(to) - here) / (0.02 * here + 0.02), 0.001);
-        sum += texelFetch(corners, to, 0).x * alike;
-        all += alike;
-    }
-    return mix(1.0, sum / all, strength * exp(-here * haze));
+    vec2 uv = min(vec2(at) * 0.5 + 0.5, ceil(size * 0.5) - 0.5);
+    float open = texture(corners, uv / vec2(textureSize(corners, 0))).x;
+    return mix(1.0, open, strength * exp(-here * haze));
 }
 #ifdef DRAWN
 const vec3 LINE = vec3(0.06, 0.08, 0.10);
@@ -476,11 +471,19 @@ impl Filters {
             gl.disable(glow::CULL_FACE);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.many));
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(target.one));
-            for what in [glow::COLOR_BUFFER_BIT, glow::DEPTH_BUFFER_BIT] {
-                let all = [0, 0, width, height];
-                let [a, b, c, d] = all;
-                gl.blit_framebuffer(a, b, c, d, a, b, c, d, what, glow::NEAREST);
-            }
+            let both = glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT;
+            gl.blit_framebuffer(
+                0,
+                0,
+                width,
+                height,
+                0,
+                0,
+                width,
+                height,
+                both,
+                glow::NEAREST,
+            );
             let [colours, depths] = target.textures;
             let units = [(2, colours), (3, depths), (4, target.light)];
             let bind = |on: bool| {
@@ -497,7 +500,7 @@ impl Filters {
                 gl.active_texture(glow::TEXTURE4);
                 gl.bind_texture(glow::TEXTURE_2D, None);
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.corners));
-                gl.viewport(0, 0, width, height);
+                gl.viewport(0, 0, (width + 1) / 2, (height + 1) / 2);
                 self.corners.start(gl, seen, 1.0, [0, 0, width, height]);
             }
             bind(true);
@@ -524,10 +527,16 @@ impl Target {
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 let none = glow::PixelUnpackData::Slice(None);
                 let (kind, inside) = (glow::TEXTURE_2D, format as i32);
-                gl.tex_image_2d(kind, 0, inside, width, height, 0, of, ty, none);
+                let side = |n| if format == glow::R8 { (n + 1) / 2 } else { n };
+                gl.tex_image_2d(kind, 0, inside, side(width), side(height), 0, of, ty, none);
+                let sample = if format == glow::R8 {
+                    glow::LINEAR
+                } else {
+                    glow::NEAREST
+                };
                 for (name, value) in [
-                    (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
-                    (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                    (glow::TEXTURE_MIN_FILTER, sample),
+                    (glow::TEXTURE_MAG_FILTER, sample),
                     (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
                     (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
                 ] {

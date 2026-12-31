@@ -441,6 +441,17 @@ impl Node {
         Ok(many.map_or(KValue::Null, Into::into))
     }
 
+    /// How high the land is at or under a place, in metres from the node, or over it if the place is in the
+    /// ground. What was dug or built there is not in it, and it is right to about half a metre. Null without land.
+    #[koto_method]
+    fn ground(&self, args: &[KValue]) -> Koto<KValue> {
+        let at = place_of(args.first())?;
+        let world = self.world.borrow();
+        charge(world.asks_in(self.id, at, at))?;
+        let high = world.land(self.id, |lay, _| lay.ground(at));
+        Ok(high.map_or(KValue::Null, Into::into))
+    }
+
     /// What the climate of the land is at a place: `degrees` there at noon, less the higher it is,
     /// `moisture`, 0 to 1, and the `biome` by its key, such as `forest`. Null without land.
     #[koto_method]

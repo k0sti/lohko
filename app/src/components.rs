@@ -445,6 +445,9 @@ static KNOWN: &[Property] = &[
     property("sky.thunder", Holds::Number(0.0, 1.0), || Some(0.into())),
     // Northern lights, which one sees from dusk on.
     property("sky.aurora", Holds::Number(0.0, 1.0), || Some(0.into())),
+    plain("sky.insects", Holds::Flag),
+    plain("particles.kind", Holds::One(&["bees"])),
+    plain("particles.at", Holds::Three),
     // Defaults to on over generated land.
     plain("sky.nature", Holds::Number(0.0, 10.0)),
     // Of the whole sky, including rain and thunder.

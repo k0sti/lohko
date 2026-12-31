@@ -10,6 +10,7 @@ pub mod chunk;
 pub mod clouds;
 pub mod contour;
 pub mod draw;
+pub mod effects;
 pub mod figures;
 pub mod filter;
 pub mod flat;
@@ -17,12 +18,14 @@ pub mod light;
 pub mod mesh;
 pub mod models;
 pub mod panel;
+pub mod particles;
 pub mod patch;
 mod simple;
 mod still;
 pub mod stored;
 pub mod stream;
 pub mod whole;
+pub mod wires;
 
 use glow::HasContext;
 

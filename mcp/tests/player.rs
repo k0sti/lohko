@@ -71,6 +71,7 @@ impl Hall {
             // Of another server, so this one must not get it.
             key: Some(("play.example.org".into(), "secret".into())),
             session: None,
+            blind: false,
         })
         .unwrap();
         body.ready(Duration::from_secs(20)).unwrap();
@@ -392,6 +393,7 @@ fn it_follows_someone_and_hears_who_comes_and_goes() {
             chat: None,
             key: None,
             session: None,
+            blind: false,
         })
         .unwrap();
         aino.ready(Duration::from_secs(20)).unwrap();
@@ -442,6 +444,7 @@ fn it_leads_someone_and_waits_for_them() {
             chat: None,
             key: None,
             session: None,
+            blind: false,
         })
         .unwrap();
         aino.ready(Duration::from_secs(20)).unwrap();
@@ -483,6 +486,7 @@ fn it_says_why_it_is_not_there() {
         chat: None,
         key: None,
         session: None,
+        blind: false,
     };
     let mut body = Body::join(&join(wrong)).unwrap();
     let (text, well) = call(&mut body, "around", json!({}));
@@ -606,6 +610,7 @@ fn who_looks_after_the_world_builds_in_it() {
         chat: None,
         key: None,
         session: None,
+        blind: false,
     })
     .unwrap();
     assert!(tools(&mut body).contains(&"build".to_owned()));

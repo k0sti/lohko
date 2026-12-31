@@ -82,6 +82,8 @@ pub struct Mesh {
     pub clear: usize,
     /// Number of patches of water that moves, after all others.
     pub seas: usize,
+    /// The first patches are leaves. Each byte says which of the four corners may sway.
+    pub leaves: Vec<u8>,
     /// Plants on the ground, sorted by model.
     pub plants: Vec<Plant>,
 }

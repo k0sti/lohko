@@ -35,7 +35,6 @@ use crate::{
     editing::Gaze,
     host::World,
     models::{self, Detail, Made, VOXELS},
-    outlines,
     place::Frame,
     screen::Screen,
     tree::Id,
@@ -44,14 +43,18 @@ use crate::{
 
 use lohko_terrain::timing::{Part, time};
 
-struct Upload<'a>(&'a mut Renderer);
+mod life;
+
+struct Upload<'a>(&'a mut Renderer, &'a mut life::Places);
 
 impl Sink for Upload<'_> {
     fn insert(&mut self, key: ChunkKey, mesh: &Mesh) {
+        self.1.insert(key, mesh);
         time(Part::Upload, || self.0.insert(key, mesh));
     }
 
     fn remove(&mut self, key: ChunkKey) {
+        self.1.remove(key);
         self.0.remove(key);
     }
 }
@@ -369,12 +372,17 @@ pub struct Picture {
     /// The part of the detail of the land that is drawn: 1 for all of it, less where that is too
     /// much for the graphics card.
     pub ease: f64,
+    pub effects: lohko_render::effects::Effects,
     /// Milliseconds for each picture, to make land and what grows on it in. Without it, that is a
     /// part of how long the last picture took, which keeps slow ones slow for as long as some is to
     /// be made.
     pub making: Option<f64>,
     /// Looks from here, and not through the cameras of the app. Its 2D tree is not drawn then.
     pub gaze: Option<Gaze>,
+    /// Pixels in a point, for lines in the world.
+    pub sharp: f32,
+    /// The frames of the models on the screen.
+    fits: HashMap<usize, (DVec3, DVec3)>,
     /// Another one when `places` begins anew.
     number: u64,
     kept: Kept,
@@ -384,6 +392,7 @@ pub struct Picture {
 struct Ground {
     node: Id,
     stream: Stream,
+    places: life::Places,
     /// From places in the world to those of the terrain.
     shift: DVec3,
     /// When it was last looked at.
@@ -534,8 +543,11 @@ impl Picture {
             whole: false,
             in_sight: false,
             ease: 1.0,
+            effects: lohko_render::effects::Effects::all(),
             making: None,
             gaze: None,
+            sharp: 1.0,
+            fits: HashMap::new(),
             number: next_number(),
             kept: Kept::default(),
         }
@@ -565,6 +577,7 @@ impl Picture {
     pub fn clear(&mut self) {
         self.places.clear();
         self.bodies.clear();
+        self.fits.clear();
         self.renderer.clear_figures();
         self.number = next_number();
         self.kept = Kept::default();
@@ -762,7 +775,18 @@ impl Picture {
         let waits = self.grow(app, f64::from(size.1));
         let shift = self.land.as_ref().map_or(DVec3::ZERO, |l| l.shift);
         let here = self.eyes[0].at();
-        let flash = app.weather(between).and_then(|w| w.flash(here));
+        let weather = app.weather(between);
+        self.renderer.effects = self.effects.eased(self.ease);
+        self.renderer.wind = weather.as_ref().map(|w| w.wind.as_vec3());
+        let sun = sky.air.as_ref().map_or(1.0, |air| air.sun.y);
+        let scene = life::Scene {
+            weather,
+            sun,
+            between,
+            ease: self.ease as f32,
+            seconds,
+        };
+        let flash = weather.and_then(|w| w.flash(here));
         if let Some(flash) = flash {
             let light = Vec3::new(0.80, 0.86, 1.0) * flash.power;
             sky.above += light * 0.30;
@@ -827,6 +851,11 @@ impl Picture {
         let apart = below(app, own.iter().map(|(id, _)| *id).chain(without));
         let rest = self.keep(&far, &apart, shift);
         let first: usize = rest.iter().map(Rest::count).sum();
+        let outlines = if self.gaze.is_none() {
+            app.outlines()
+        } else {
+            Vec::new()
+        };
         for at in 0..self.eyes.len() {
             late |= time(Part::Models, || {
                 self.refine(&app.world(), &mut things, &sides, &self.eyes[at], start)
@@ -906,10 +935,30 @@ impl Picture {
                 chunks.size = WORLD_METRES;
                 (chunks.haze, chunks.plants, chunks.walls) = (true, true, true);
             }
+            scene.gather(
+                app,
+                self.land.as_ref(),
+                eye.at(),
+                &hidden,
+                &mut self.renderer.groups,
+            );
+            late |= !self.renderer.groups.all.is_empty();
+            self.renderer.wires.clear();
+            if eye.node.is_some() {
+                let wires = &mut self.renderer.wires;
+                outlines
+                    .iter()
+                    .for_each(|o| o.draw(eye.person, eye.at(), self.sharp, wires));
+            }
             self.renderer.draw_filtered(&pass, part, &eye.filter);
         }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
-        waits || late || alive || self.renderer.has_waves() || things.iter().any(moves)
+        waits
+            || late
+            || alive
+            || (has_land && self.effects.wind && seconds != 0.0)
+            || self.renderer.has_waves()
+            || things.iter().any(moves)
     }
 
     /// Makes the land that the first eye sees. Whether some of it is still to come.
@@ -933,6 +982,7 @@ impl Picture {
         let ground = self.land.get_or_insert_with(|| Ground {
             node,
             stream: Stream::new(WORLD_METRES),
+            places: Default::default(),
             shift: DVec3::ZERO,
             last: f64::INFINITY,
             rests: 0.0,
@@ -1001,7 +1051,7 @@ impl Picture {
                         }
                     })
                 };
-                let sink = &mut Upload(&mut self.renderer);
+                let sink = &mut Upload(&mut self.renderer, &mut ground.places);
                 #[cfg(target_arch = "wasm32")]
                 if self.chunks.enabled && !self.whole {
                     let source = &mut crate::chunks::Background {
@@ -1073,24 +1123,6 @@ impl Picture {
             around.is_some() || self.land.is_some(),
             &at,
         );
-        let outlines = app.outlines();
-        if !outlines.is_empty() && self.gaze.is_none() {
-            let mut lines = Vec::new();
-            for eye in self.eyes.iter().filter(|e| e.node.is_some()) {
-                let [left, top, wide, high] = eye.part.map(|v| v as f32);
-                let sight = outlines::Sight {
-                    person: eye.person,
-                    at: eye.at(),
-                    view: eye.view,
-                    part: epaint::Rect::from_min_size(
-                        epaint::pos2(left * points[0], top * points[1]),
-                        epaint::vec2(wide * points[0], high * points[1]),
-                    ),
-                };
-                outlines.iter().for_each(|o| o.draw(&sight, &mut lines));
-            }
-            screen.under(lines);
-        }
         let drawn = screen.drawn(sharp);
         if self.flat.is_none() {
             self.flat = Flat::new(self.renderer.gl()).ok();
@@ -1169,7 +1201,14 @@ impl Picture {
             let mut things = alone(&made, view.power, seconds);
             moves |= view.power > 0.0 && made.model.pieces.iter().any(|p| p.moves());
             drop(world);
-            let (middle, reach) = self::around(&things);
+            let look = Look {
+                yaw: 0.6,
+                pitch: 0.4,
+                far: 1.0,
+            };
+            // Whoever has a model that moves has it in the same frame all the time.
+            let fits = || fit(&things, look);
+            let (middle, half) = *self.fits.entry(made.number).or_insert_with(fits);
             let bent: Vec<Thing> = things.extract_if(.., |t| !t.bones.is_empty()).collect();
             let none = BTreeSet::new();
             let bodies = Self::posed(&mut self.bodies, &mut self.renderer, &bent, middle, &none);
@@ -1181,20 +1220,23 @@ impl Picture {
             let [r, g, b] = view.back.map(|c| f32::from(c) / 255.0);
             let mut sky = Sky {
                 colour: Vec3::new(r, g, b),
+                // Brighter than a day, as they are small and before something dark.
+                above: Vec3::splat(0.85),
+                below: Vec3::splat(0.55),
                 ..Sky::default()
             };
-            sky.lights.iter_mut().for_each(|l| l.shadows = false);
+            for light in &mut sky.lights {
+                (light.shadows, light.colour) = (false, Vec3::splat(0.75));
+            }
             self.renderer.set_sky(sky);
-            let look = Look {
-                yaw: 0.6,
-                pitch: 0.4,
-                far: 3.6,
-            };
             let to = look.from();
-            let away = reach * f64::from(look.far);
-            let (near, far) = ((away * 0.1) as f32, (away * 4.0) as f32);
             let aspect = view.rect.width() / view.rect.height().max(1.0);
-            let matrix = Mat4::perspective_rh_gl(0.6, aspect, near, far)
+            let high = half.y.max(half.x / f64::from(aspect)) * 1.06;
+            // From far away, or an end that is nearer would look larger and go over the edge.
+            let away = high.max(half.z) * 20.0;
+            let (near, far) = ((away - half.z * 1.2) as f32, (away + half.z * 4.0) as f32);
+            let fov = 2.0 * (high / away).atan() as f32;
+            let matrix = Mat4::perspective_rh_gl(fov, aspect, near.max(far * 0.01), far)
                 * Mat4::look_to_rh(Vec3::ZERO, -to.as_vec3(), Vec3::Y);
             // The renderer counts from the foot of the screen.
             let up = |[x, y, w, h]: [i32; 4]| [x, size.1 - y - h, w, h];
@@ -1383,6 +1425,7 @@ impl Picture {
                 size: size.to_array(),
                 dark: 1.0 - thing.power,
                 own: thing.own,
+                block: thing.detail.is_some(),
                 bend: thing.bend,
             }
         });
@@ -1573,6 +1616,29 @@ fn around(things: &[Thing]) -> (DVec3, f64) {
         return (DVec3::ZERO, 1.0);
     }
     ((lo + hi) / 2.0, ((hi - lo).length() / 2.0).max(0.05))
+}
+
+/// The middle of things as someone sees them who looks from there, and how far they go from it to
+/// the right, up and towards the eye.
+fn fit(things: &[Thing], look: Look) -> (DVec3, DVec3) {
+    let to = look.from();
+    let right = DVec3::new(f64::from(look.yaw).cos(), 0.0, -f64::from(look.yaw).sin());
+    let turned = glam::DMat3::from_cols(right, to.cross(right), to);
+    let (mut lo, mut hi) = (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN));
+    for thing in things {
+        for corner in thing.made.model.pieces[thing.piece].corners() {
+            let at = Vec3::from(corner.position).as_dvec3();
+            let at = turned.transpose() * thing.pose.transform_point3(at);
+            (lo, hi) = (lo.min(at), hi.max(at));
+        }
+    }
+    if lo.x > hi.x {
+        return (DVec3::ZERO, DVec3::ONE);
+    }
+    (
+        turned * ((lo + hi) / 2.0),
+        ((hi - lo) / 2.0).max(DVec3::splat(0.02)),
+    )
 }
 
 #[cfg(test)]

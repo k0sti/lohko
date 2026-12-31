@@ -1182,3 +1182,16 @@ me.set 'moisture', low.moisture";
     assert!((0.0..=1.0).contains(&number(&app, "moisture")));
     assert!(get(&app, "biome").text().is_some_and(|b| !b.is_empty()));
 }
+
+#[test]
+fn the_ground_is_known_without_a_ray() {
+    let lines = "for i in 0..12
+  x, z = i * 7.3, i * 3.1
+  met = space.ray (x, 900, z), (0, -1, 0), 2000
+  high = me.ground (x, 900, z)
+  if (high - met.place[1]).abs() > 1
+    throw '{high} is not {met.place[1]}'
+  if (me.ground((x, high - 5, z)) - high).abs() > 0.001
+    throw 'it is over what is in the ground'";
+    assert_eq!(done_with_fault(lines), "");
+}

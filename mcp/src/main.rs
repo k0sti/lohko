@@ -9,6 +9,7 @@ use std::{
 };
 
 use lohko_mcp::{
+    acting::describe as describes,
     player::{Body, Join},
     rpc,
     studio::Studio,
@@ -17,7 +18,8 @@ use lohko_mcp::{
 
 const HELP: &str = "\
 lohko-mcp FOLDER [--save FILE] [--shelf FOLDER] [--studio FOLDER]
-lohko-mcp --join LINK [--name NAME] [--card TEXT] [--chat ADDRESS] [--chat-key FILE] [--session FILE]
+lohko-mcp --join LINK [--name NAME] [--card TEXT] [--chat ADDRESS] [--chat-key FILE] [--session FILE] [--blind]
+lohko-mcp --describe [--name NAME] [--blind]
 
 Runs the world of an app and lets an AI look at it, build in it and take that back. It speaks MCP on
 its standard input and output, so an AI starts it: see mcp/README.md.
@@ -37,7 +39,10 @@ out, and everyone sees that it is an AI. --card chooses its look in games that l
 --chat is where the chat of the world is, if the link doesn't tell. --chat-key is a file with the
 host of a server and a key, as `play.example.org KEY`, with which an AI may talk there in the world for
 everyone. No other server gets it. --session is a file like it, with a session of an account that the AI
-has there. With it, it is signed in: it may talk, and change what those who are signed in may change.";
+has there. With it, it is signed in: it may talk, and change what those who are signed in may change.
+--blind is for a computer without a graphics card: there are no pictures.
+
+--describe writes what an AI is told about being a player, as JSON, and goes nowhere. web/mcp.ts asks for it.";
 
 /// The tree spirit of lohko-players, in models/someone.koto of lohko-games.
 const SPIRIT: &str = "13000000";
@@ -90,6 +95,7 @@ fn run() -> Result<(), String> {
     let (mut folder, mut save, mut shelf, mut studio) = (None, None, None, None);
     let (mut link, mut name, mut card, mut chat, mut key) = (None, None, None, None, None);
     let mut session = None;
+    let (mut blind, mut describe) = (false, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -108,6 +114,8 @@ fn run() -> Result<(), String> {
             "--session" => {
                 session = Some(key_in(&args.next().ok_or("--session needs a file")?)?);
             }
+            "--blind" => blind = true,
+            "--describe" => describe = true,
             "--help" | "-h" => {
                 println!("{HELP}");
                 return Ok(());
@@ -115,6 +123,10 @@ fn run() -> Result<(), String> {
             _ if folder.is_none() && !arg.starts_with("--") => folder = Some(PathBuf::from(arg)),
             _ => return Err(format!("{arg} is not known\n\n{HELP}")),
         }
+    }
+    if describe {
+        println!("{}", describes(name.as_deref().unwrap_or("Kodama"), blind));
+        return Ok(());
     }
     if let Some(link) = link {
         if folder.is_some() || save.is_some() || shelf.is_some() || studio.is_some() {
@@ -129,11 +141,18 @@ fn run() -> Result<(), String> {
             chat,
             key,
             session,
+            blind,
         });
     }
-    if name.is_some() || card.is_some() || chat.is_some() || key.is_some() || session.is_some() {
+    if name.is_some()
+        || card.is_some()
+        || chat.is_some()
+        || key.is_some()
+        || session.is_some()
+        || blind
+    {
         return Err(format!(
-            "--name, --card, --chat, --chat-key and --session need --join\n\n{HELP}"
+            "--name, --card, --chat, --chat-key, --session and --blind need --join\n\n{HELP}"
         ));
     }
     let mut world = World::open(&folder.ok_or(HELP)?, save, shelf)?;

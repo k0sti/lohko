@@ -715,6 +715,7 @@ impl App {
             size: [1.0; 3],
             dark: 0.0,
             own: false,
+            block: false,
             bend: Default::default(),
         });
         self.renderer
