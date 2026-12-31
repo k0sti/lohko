@@ -8,9 +8,7 @@ import { build, pieces, serve } from "./build.ts";
 
 const folder = await mkdtemp(join(tmpdir(), "lohko-site-"));
 const { out, pages, site } = await build(process.argv[2], join(folder, "site"));
-const server = serve(out, 0), origin = server.url.href;
-/** The first page of the app: the front page of the site is Happy Planet. */
-const first = `${origin}engine/`, home = origin;
+const server = serve(out, 0), home = server.url.href;
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM ?? Bun.which("chromium") ?? Bun.which("google-chrome") ?? undefined,
   args: ["--use-angle=gl-egl", "--ignore-gpu-blocklist", "--enable-gpu"],
@@ -20,6 +18,7 @@ const check = (yes: unknown, why: string) => { if (!yes) throw new Error(why); }
 
 async function open(path: string, size = { width: 1280, height: 800 }, more = {}) {
   const context = await browser.newContext({ viewport: size, permissions: ["clipboard-read"], ...more });
+  await context.route("https://happyplanet.lohko.app/**", (r) => r.fulfill({ contentType: "text/html", body: "" }));
   const page = await context.newPage();
   page.on("pageerror", (e) => wrong.push(`${path}: ${e.message}`));
   await page.goto(home + path);
@@ -42,24 +41,25 @@ async function find(page: Page, words: string, frame = "#stage iframe") {
 const click = async (page: Page, words: string) => page.mouse.click(...(await find(page, words)));
 
 const tests: Record<string, () => Promise<void>> = {
-  async "the front page has the world and its stream"() {
-    const page = await (await browser.newContext()).newPage();
-    await page.route("https://happyplanet.lohko.app/**", (r) => r.fulfill({ contentType: "text/html", body: "" }));
-    await page.goto(origin);
-    check(await page.locator("main > a").getAttribute("href") === "https://happyplanet.lohko.app/", "the way to the world is missing");
-    check(await page.locator("main > iframe").getAttribute("src") === "https://happyplanet.lohko.app/live", "the stream is missing");
-    check((await fetch(`${origin}credits/index.html`)).ok, "the credits are missing");
-    await page.click('a[href="/engine/"]');
-    await page.waitForSelector("html.ready", { timeout: 15_000, state: "attached" });
+  async "the front page has the world and its stream over it, and the others don't"() {
+    const page = await open(""), stage = () => page.evaluate(() => document.getElementById("stage")!.getBoundingClientRect().top);
+    check(await page.locator("#panels a").getAttribute("href") === "https://happyplanet.lohko.app/", "the way to the world is missing");
+    check(await page.locator("#panels iframe").getAttribute("src") === "https://happyplanet.lohko.app/live", "the stream is missing");
+    check(await stage() > 200, "the panels are over the pages");
+    await click(page, "Jam");
+    await page.waitForURL("**/jam/");
+    check(!(await page.isVisible("#panels")) && await stage() === 0 && !(await page.locator("#panels iframe").getAttribute("src")), "the panels stay");
+    await page.goBack();
+    await page.waitForSelector("#panels iframe[src]");
   },
   async "a phone gets the pictures for a phone, and a page its own"() {
-    for (const [path, size, none, some] of [["engine/", { width: 390, height: 800 }, "hero.png", "hero-tall.png"], ["look/", { width: 1280, height: 800 }, "hero-tall.png", "dusk.png"]] as const) {
+    for (const [path, size, none, some] of [["", { width: 390, height: 800 }, "hero.png", "hero-tall.png"], ["look/", { width: 1280, height: 800 }, "hero-tall.png", "dusk.png"]] as const) {
       const page = await (await browser.newContext({ viewport: size })).newPage(), came: string[] = [];
-      page.on("request", (r) => { if (r.resourceType() === "fetch" || path === "engine/") came.push(r.url().split("/").at(-1)!); });
+      page.on("request", (r) => { if (r.resourceType() === "fetch" || path === "") came.push(r.url().split("/").at(-1)!); });
       await page.goto(home + path);
       for (let i = 0; !came.includes(some); i++) { check(i < 200, `${some} doesn't come`); await page.waitForTimeout(50); }
       await page.waitForTimeout(400);
-      check(!came.includes(none) && (path === "engine/" || !came.includes("hero.png")), `${path || "home"} gets pictures that it doesn't show: ${came.filter((n) => n.endsWith(".png"))}`);
+      check(!came.includes(none) && (path === "" || !came.includes("hero.png")), `${path || "home"} gets pictures that it doesn't show: ${came.filter((n) => n.endsWith(".png"))}`);
     }
   },
   async "links change the address, and back goes back"() {
@@ -107,7 +107,7 @@ const tests: Record<string, () => Promise<void>> = {
     await page.route("**/art/hero.png", (r) => r.request().resourceType() === "image" || !broken ? r.continue() : (lost++, r.abort()));
     page.on("response", (r) => { if (r.request().resourceType() === "fetch") came.push(new URL(r.url()).pathname); });
     const waits = async (name: string) => { for (let i = 0; !came.includes(`/app/screen/${name}`); i++) { if (i > 100) throw new Error(`${name} doesn't come`); await page.waitForTimeout(50); } };
-    await page.goto(first);
+    await page.goto(home);
     await page.waitForSelector("html.ready", { timeout: 15_000, state: "attached" });
     // The same picture is behind the bar, which fades.
     await page.waitForFunction(() => getComputedStyle(document.getElementById("wait")!).visibility === "hidden");
@@ -142,7 +142,7 @@ const tests: Record<string, () => Promise<void>> = {
       const seen: [number, string][] = (window as any).seen = [];
       setInterval(() => { const bar = document.querySelector("#wait progress") as HTMLProgressElement; if (bar) seen.push([bar.value, document.querySelector("#wait small")!.textContent!]); }, 50);
     });
-    await page.goto(first, { waitUntil: "domcontentloaded" });
+    await page.goto(home, { waitUntil: "domcontentloaded" });
     const told: string[] = [];
     page.on("console", (m) => told.push(m.text()));
     await page.waitForFunction(() => (window as any).seen.at(-1)?.[0] > 0.4, undefined, { timeout: 15_000 })
@@ -166,7 +166,7 @@ const tests: Record<string, () => Promise<void>> = {
     await page.waitForURL("**/input/");
   },
   async "a finger opens a page"() {
-    const page = await open("engine/", { width: 390, height: 800 }, { hasTouch: true, isMobile: true });
+    const page = await open("", { width: 390, height: 800 }, { hasTouch: true, isMobile: true });
     await page.touchscreen.tap(...(await find(page, "Pages")));
     await page.touchscreen.tap(...(await find(page, site.groups[0].pages.map((id: string) => pages.find((p) => p.id === id)!).map((p: any) => p.short ?? p.title)[0])));
     await page.waitForURL(`**/${site.groups[0].pages[0]}/`);
@@ -186,7 +186,7 @@ const tests: Record<string, () => Promise<void>> = {
   async "all pages are there as text, and all their links work"() {
     const context = await browser.newContext({ javaScriptEnabled: false });
     const page = await context.newPage(), seen = new Set<string>();
-    for (const id of ["", "engine/", ...pages.map((p) => `${p.id}/`)]) {
+    for (const id of ["", ...pages.map((p) => `${p.id}/`)]) {
       await page.goto(home + id, { waitUntil: "domcontentloaded" });
       check(await page.isVisible("h1"), `${id} has no title`);
       for (const at of await page.$$eval("a[href], img, link[href]", (all) => all.map((a: any) => a.href || a.src))) {

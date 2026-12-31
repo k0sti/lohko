@@ -44,9 +44,25 @@ const here = () => {
   const name = location.pathname.split("/").find(Boolean) ?? "home";
   return name in titles ? name : "home";
 };
-const now = () => `${here()}\n${innerWidth}\n${innerHeight}`;
+const stage = document.getElementById("stage"), panels = document.getElementById("panels");
+let live = panels.querySelector("iframe");
+const now = () => `${here()}\n${stage.clientWidth}\n${stage.clientHeight}`;
+/** The panels are over the front page only. The stream ends where it isn't seen. */
+function over() {
+  const front = here() === "home";
+  if (front !== panels.hidden) return;
+  panels.hidden = !front;
+  root.classList.toggle("front", front);
+  // Another address in the same frame would be a step for the Back button, and a new frame is none.
+  const fresh = live.cloneNode();
+  if (front) fresh.src = fresh.dataset.src;
+  else { fresh.dataset.src ??= fresh.src; fresh.removeAttribute("src"); }
+  live.replaceWith(fresh);
+  live = fresh;
+}
 let told, waiting;
 function tell() {
+  over();
   document.title = titles[here()];
   if (!waiting || now() === told) return;
   told = now();
@@ -124,7 +140,11 @@ const docs = {
     if (path === "Page/at" && text in titles) {
       if (text !== here()) history.pushState(null, "", text === "home" ? "/" : `/${text}/`);
       document.title = titles[text];
-      told = now();
+      const before = root.classList.contains("front");
+      over();
+      // With the panels its height changes, which it hears next.
+      if (before === root.classList.contains("front")) told = now();
+      else tell();
     } else if (path === "Page/copy") await copy(text);
     else if (path === "Page/play") play(text);
     else if (path === "Page/open" && /^(https:\/\/|app\.html$)/.test(text)) open(new URL(text, engine), "_blank", "noopener");
