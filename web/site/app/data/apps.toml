@@ -9,7 +9,7 @@ facts = [["Kind", "Open world"], ["Players", "Up to 8 on one screen, more over t
 
 [[apps]]
 id = "emberdeep"
-name = "Emberdeep"
+name = "Emberdeep I"
 about = "Delve into a dungeon together in real time. Rally friends to your side, heal the party and take turns striking the Warden. Find three golden shards to open the gate to the next floor."
 at = "https://lohko.app/emberdeep/"
 facts = [["Kind", "Cooperative dungeon crawler"], ["Players", "1–8 in one shared world"], ["Played with", "Keyboard or touch"], ["Made of", "Lohko app and a browser interface"]]
