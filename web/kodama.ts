@@ -78,7 +78,7 @@ export async function bundle(name: string) {
 
 export async function stage(callbacks: Record<string, Function> = {}) {
   const { chromium } = await import("playwright-core");
-  const script = await bundle("kodama-media.js");
+  const script = await bundle("kodama-media.js"), worklet = await bundle("whisper.js");
   const profile = mkdtempSync("/tmp/lohko-voices-");
   const browser = await chromium.launch({ env: { PATH: process.env.PATH, HOME: profile, XDG_CONFIG_HOME: profile }, executablePath: Bun.which("chromium") ?? undefined,
     args: ["--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling"] }).catch(e => { rmSync(profile, { recursive: true, force: true }); throw e; });
@@ -89,14 +89,15 @@ export async function stage(callbacks: Record<string, Function> = {}) {
     const origin = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }) });
     try { await page.goto(origin.url.href); } finally { origin.stop(true); }
     for (const [name, fn] of Object.entries(callbacks)) await page.exposeFunction(name, fn as any);
-    await page.evaluate(async code => {
+    await page.evaluate(async ({ code, worklet }) => {
       (window as any).bots = await import(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
-    }, script);
+      (window as any).bots.prepare(worklet);
+    }, { code: script, worklet });
     return {
       leave: (id: number) => page.evaluate(id => (window as any).bots.leave(id), id),
       join: (id: number, grant: Grant, listen: boolean | "world" = false) => page.evaluate(args => (window as any).bots.join(args), { id, ...grant, listen }),
       hush: (id: number) => page.evaluate(id => (window as any).bots.hush(id), id),
-      play: (id: number, pcm: Buffer) => page.evaluate(args => (window as any).bots.play(args), { id, data: pcm.toString("base64") }),
+      play: (id: number, pcm: Buffer, whisper = 0) => page.evaluate(args => (window as any).bots.play(args), { id, data: pcm.toString("base64"), whisper }),
       close: () => browser.close(),
     };
   } catch (error) { await browser.close(); throw error; }

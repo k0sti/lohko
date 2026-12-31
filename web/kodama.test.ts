@@ -1,3 +1,4 @@
+import { whisper, SIZE } from "./whisper.js";
 import { test, expect } from "bun:test";
 import { budget, pieces, shorten, streaming, styled } from "./kodama";
 import { Circle, same } from "./circle";
@@ -27,7 +28,7 @@ test("three answers per person, silent audio never restarts it", () => {
   expect(same("two", "three")).toBe(false);
 });
 
-import { parts, publisher, language, WHISPER } from "./ai-speaker";
+import { parts, publisher, language } from "./ai-speaker";
 import { Chat } from "./chat";
 
 test("the speaker serializes whole lines, obeys the live list, and preserves every character", async () => {
@@ -95,7 +96,7 @@ test("the evening counter survives a restart and an allowance change", () => {
 });
 
 test("how to speak comes from the settings only", () => {
-  expect(styled(WHISPER, "[shouting] Hei!")).toBe("[softly] [whispering] shouting Hei!");
+  expect(styled("[softly] [whispering]", "[shouting] Hei!")).toBe("[softly] [whispering] shouting Hei!");
   expect(styled("", "Hei!")).toBe("Hei!");
 });
 
@@ -115,7 +116,7 @@ test("the first piece is there before the sound is whole, and no sample is torn"
   try {
     await Bun.write(dir + "/key", "made-up");
     const say = streaming({ address: `http://127.0.0.1:${server.port}/tts`, keyFile: dir + "/key", voices: ["A"],
-      ledger: dir + "/db", dailyCents: 5, style: WHISPER });
+      ledger: dir + "/db", dailyCents: 5, style: "[softly] [whispering]" });
     const sound = say(0, "fi", "Hei");
     const first = await sound.next();
     expect(first.value!.length).toBe(9600);
@@ -165,4 +166,28 @@ test("a new answer takes the place of an older one, which is not taken up again"
   await Promise.all([first, last]);
   expect(said).toEqual([parts(long)[0], "new"]);
   expect(hushed).toEqual([2, 2]);
+});
+
+test("a whisper keeps when and how loud one speaks, and has no tone", () => {
+  const rate = 48000, voice = new Float32Array(rate * 2);
+  // Like a vowel: many harmonics of 140 Hz, for a second, and then nothing.
+  for (let i = 0; i < rate; i++) for (let k = 1; k < 30; k++) voice[i] += 0.1 / k * Math.sin(2 * Math.PI * 140 * k * i / rate);
+  const run = (amount: number) => {
+    const make = whisper(rate), out = new Float32Array(voice.length);
+    for (let i = 0; i < voice.length; i += 128) make(voice.subarray(i, i + 128), out.subarray(i, i + 128), amount);
+    return out;
+  };
+  const level = (d: Float32Array) => Math.hypot(...d.subarray(20000, 40000));
+  const tone = (d: Float32Array) => {
+    const lag = Math.round(rate / 140);
+    let both = 0, all = 0;
+    for (let i = 20000; i < 40000; i++) { both += d[i] * d[i + lag]; all += d[i] ** 2; }
+    return both / all;
+  };
+  const same = run(0), soft = run(1);
+  for (let i = SIZE; i < voice.length; i += 997) expect(same[i]).toBeCloseTo(voice[i - SIZE], 5);
+  expect(tone(same)).toBeGreaterThan(0.95);
+  expect(Math.abs(tone(soft))).toBeLessThan(0.3);
+  expect(level(soft) / level(voice)).toBeWithin(0.5, 1.2);
+  expect(Math.max(...soft.subarray(rate + 2 * SIZE).map(Math.abs))).toBeLessThan(0.001);
 });

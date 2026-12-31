@@ -11,6 +11,10 @@ export async function route(track) {
 }
 
 const players = new Map();
+let worklet;
+/** The code of whisper.js, before anyone comes in. */
+export function prepare(code) { worklet = URL.createObjectURL(new Blob([code], { type: "text/javascript" })); }
+
 export async function leave(id) {
   const player = players.get(id);
   if (!player) return;
@@ -25,7 +29,13 @@ export async function join({ id, address, token, listen }) {
   const room = new Room();
   const audio = new AudioContext({ sampleRate: 48000 });
   const out = audio.createMediaStreamDestination();
-  const player = { audio, out, room };
+  let into = out;
+  if (worklet) {
+    await audio.audioWorklet.addModule(worklet);
+    into = new AudioWorkletNode(audio, "whisper", { channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1] });
+    into.connect(out);
+  }
+  const player = { audio, out, room, into };
   player.gone = new Promise(resolve => { player.left = resolve; });
   players.set(id, player);
   await audio.resume();
@@ -72,15 +82,17 @@ export function hush(id) {
   for (const src of player.sources ?? []) src.stop();
 }
 
-export async function play({ id, data }) {
-  const { audio, out, room } = players.get(id);
+/** `whisper` is from 0, the voice as it is, to 1. */
+export async function play({ id, data, whisper = 0 }) {
+  const { audio, into, room } = players.get(id);
+  into.parameters?.get("amount").setValueAtTime(whisper, audio.currentTime);
   if (room.state !== "connected") throw Error("offline");
   const samples = new Int16Array(Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer);
   const buffer = audio.createBuffer(1, samples.length, 48000);
   buffer.copyToChannel(Float32Array.from(samples, n => n / 32768), 0);
   const src = audio.createBufferSource();
   src.buffer = buffer;
-  src.connect(out);
+  src.connect(into);
   // Pieces of one sound follow each other without a gap. The first has a little time in hand.
   const player = players.get(id), sources = player.sources ??= new Set();
   const ended = new Promise(resolve => { src.onended = () => { sources.delete(src); resolve(); }; });

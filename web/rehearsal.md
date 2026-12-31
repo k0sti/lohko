@@ -31,10 +31,12 @@ or API credentials in this file.
       }
     }
 
-They speak softly, in a whisper. `"style": ""` beside `eveningCents` gives the plain voice, and another
-one is in the [words of Soniox](https://soniox.com/text-to-speech/features/emotion-and-tone), such as
-`"[softly] [warm]"`. It is read before each part, so no restart is needed. A sound is heard while the
-rest of it is still made.
+They speak a normal voice of Soniox, which `whisper.js` turns into a whisper while it is heard, 21 ms late.
+`"whisper": 70` beside `eveningCents` is how much, from 0, the voice as it is, to 100, no tone at all. That is
+also the default. `"style": "[softly]"` says how to speak in the
+[words of Soniox](https://soniox.com/text-to-speech/features/emotion-and-tone). Both are read before each
+part, so no restart is needed. A sound is heard while the rest of it is still made. The log of the unit tells
+how long each line waited and when its first sound came.
 
     sudo bash /srv/lohko/web/ai-voices.sh start
     sudo bash /srv/lohko/web/ai-voices.sh stop

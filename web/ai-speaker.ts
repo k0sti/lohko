@@ -4,14 +4,15 @@ import { readFileSync } from "node:fs";
 import { budget, stage, streaming } from "./kodama";
 import { type Line, socketPath } from "./ai-lines";
 
-export type Settings = { enabled: boolean; accounts: Record<string, string>; eveningCents?: number; style?: string };
+export type Settings = { enabled: boolean; accounts: Record<string, string>; eveningCents?: number; style?: string; whisper?: number };
 type Media = Pick<Awaited<ReturnType<typeof stage>>, "join" | "play" | "leave"> & { hush?: (id: number) => Promise<unknown> };
 
 /** What has waited longer than this to be said, in milliseconds, answers what nobody asks any more. */
 const STALE = 8000;
 
-/** How the AIs speak, unless the settings say something else. */
-export const WHISPER = "[softly] [whispering]";
+/** How much of a whisper the AIs speak in, in hundredths, unless the settings say something else. Made here
+    by whisper.js of a normal voice: the voices of Soniox hardly change when they are told to whisper. */
+export const WHISPER = 70;
 
 export function parts(text: string) {
   const chars = Array.from(text);
@@ -46,7 +47,8 @@ export function publisher(media: Media, settings: () => Settings,
     const cfg = settings();
     const voice = cfg.enabled === true && Object.hasOwn(cfg.accounts, account) && cfg.accounts[account];
     if (typeof voice !== "string" || !voice) return;
-    return { voice, limit: cfg.eveningCents ?? 300, style: cfg.style ?? WHISPER };
+    return { voice, limit: cfg.eveningCents ?? 300, style: cfg.style ?? "",
+      whisper: Math.max(0, Math.min(100, Number(cfg.whisper ?? WHISPER) || 0)) / 100 };
   }
 
   return (line: Line) => {
@@ -78,10 +80,12 @@ export function publisher(media: Media, settings: () => Settings,
         if (!config || over()) return;
         const sound = speak(config.voice, language(text), part, config.limit, config.style);
         // It is heard while the rest is still made.
-        const playing: Promise<unknown>[] = [];
+        const playing: Promise<unknown>[] = [], began = performance.now();
         for await (const pcm of Symbol.asyncIterator in sound ? sound : [await sound]) {
           if (over() || selected(account)?.voice !== config.voice) return;
-          const piece = media.play(id, pcm);
+          // Where the time goes, and nothing of what is said.
+          if (!playing.length) console.log(`AI speech: waited ${Math.round(began - asked)} ms, first sound after ${Math.round(performance.now() - began)} ms more`);
+          const piece = media.play(id, pcm, config.whisper);
           piece.catch(() => {});
           playing.push(piece);
         }
