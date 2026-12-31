@@ -687,3 +687,29 @@ test("a broken disk is reported once, without the words, and chat goes on", asyn
     expect(JSON.stringify(errors)).not.toContain("private");
   } finally { console.error = before; rmSync(folder, { recursive: true }); }
 });
+
+test("chat-key AI activities are local, transient, silent and limited to public labels", () => {
+  const places = new Map([
+    [1, { game: "a", at: [0, 0, 0] }], [2, { game: "b", at: [1, 0, 0] }],
+    [3, { game: "c", at: [90, 0, 0] }], [4, { game: "d", at: [2, 0, 0] }],
+  ]);
+  const chat = new Chat({ most: 5, positions: () => places });
+  const a = person(chat, "Guide (AI)", { keyed: true, game: "a" });
+  const b = person(chat, "B", { game: "b" }), c = person(chat, "C", { game: "c" });
+  const d = person(chat, "Other (AI)", { game: "d" });
+  a.tell({ state: { player: 1, status: "🤖" } });
+  b.tell({ state: { player: 2 } });
+  c.tell({ state: { player: 3 } });
+  d.tell({ state: { player: 4, status: "🤖" } });
+  a.tell({ say: "/status fi route" });
+  a.tell({ say: "/status arbitrary" });
+  expect(b.own.all("activity")).toEqual(["🗺️ Etsin reittiä"]);
+  expect(c.own.all("activity")).toEqual([]);
+  expect(d.own.all("activity")).toEqual([]);
+  expect(b.own.all("said")).toEqual([]);
+  a.tell({ say: "Moi!" });
+  expect(b.own.all("localVoice")).toEqual([true]);
+  expect(c.own.all("localVoice")).toEqual([]);
+  d.tell({ say: "Pretending", localVoice: true });
+  expect(b.own.all("localVoice")).toEqual([true]);
+});

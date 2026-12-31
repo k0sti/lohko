@@ -760,7 +760,36 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
   let scene;
   /** How loud a microphone must be for its sound to be written down. An AI's lines are in the chat already, so while one is
       heard here, what is left of its voice in the microphone, out of loudspeakers, is not sent. Who speaks is louder. */
-  let sounded = -Infinity;
+  let sounded = -Infinity, reading;
+  // A visiting AI with a chat key has no server voice. Use an installed voice only,
+  // in the call and in range. Never send these words to a browser's cloud service.
+  function readHere(person, text) {
+    if (!state.call || kept.ai === false || !person?.player || !text || reading) return;
+    try {
+      const synth = globalThis.speechSynthesis;
+      if (!synth || synth.speaking || synth.pending) return;
+      const at = bubbles?.position?.(person.player);
+      if (at?.length !== 5) return;
+      const volume = Math.min(1, (30 - Math.hypot(at[2], at[3], at[4])) / 24);
+      if (!(volume > 0)) return;
+      const lang = /[äö]|\b(moi|hei|olen|olet|joo|kyllä|ei|kiitos|tule|voin|torilla|nyt|ja|suoraan|terve|sinulle)\b/i.test(text) ? "fi" : "en";
+      const voice = synth.getVoices().find(v => v.localService && v.lang.toLowerCase().split(/[-_]/)[0] === lang);
+      if (!voice) return;
+      const line = new SpeechSynthesisUtterance(text);
+      Object.assign(line, { lang: voice.lang, voice, volume });
+      line.onend = line.onerror = () => {
+        if (reading?.line === line) { reading = undefined; sounded = performance.now(); }
+      };
+      reading = { line, person };
+      synth.speak(line);
+    } catch { reading = undefined; }
+  }
+  function stopReading() {
+    if (!reading) return;
+    reading = undefined;
+    sounded = performance.now();
+    try { speechSynthesis.cancel(); } catch {}
+  }
   const wave = new Float32Array(2048);
   function least() {
     for (const { mix } of speakers.values()) {
@@ -768,9 +797,13 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       mix.ear.getFloatTimeDomainData(wave);
       if (Math.hypot(...wave) / Math.sqrt(wave.length) > 0.002) sounded = performance.now();
     }
-    return performance.now() - sounded < 500 ? 0.03 : 0;
+    return reading || performance.now() - sounded < 500 ? 0.03 : 0;
   }
   me.mix = () => {
+    if (reading) {
+      const at = bubbles?.position?.(reading.person.player);
+      if (kept.ai === false || at?.length !== 5 || Math.hypot(at[2], at[3], at[4]) >= 30) stopReading();
+    }
     for (const [id, sound] of speakers) {
       const person = people.get(id);
       if (person?.status !== "🤖" || !person.name.endsWith(" (AI)")) continue;
@@ -805,6 +838,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
   }
   function disconnect() {
     generation++;
+    stopReading();
     relay?.leave();
     relay = published = undefined;
     for (const id of speakers.keys()) silence(id);
@@ -894,9 +928,11 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       me.tell();
       meet();
     } else if (what.live) joinLive(what.live);
+    else if (what.activity) bubbles?.say(who(what.from), what.activity, true, true);
     else if (what.said) {
       put(what.said.name, what.said.text, what.said.from === you ? "own" : "", undefined, what.said.picture);
       const person = who(what.said.from);
+      if (what.localVoice) readHere(person, what.said.text);
       if (person && !person.overseer && what.said.text) bubbles?.say(person, what.said.text);
     }
     else if (what.heard) {
@@ -1012,6 +1048,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     picture(person);
   }
   function gone(id) {
+    if (reading?.person.id === id) stopReading();
     const person = people.get(id);
     clearTimeout(person?.waiting);
     silence(id);

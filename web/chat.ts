@@ -8,6 +8,14 @@ import type { Line } from "./ai-lines";
 
 // How far words carry, in metres.
 const NEAR = 30;
+// An AI visiting with a chat key can show one short public activity, never a transcript.
+// Send with say, for example "/status fi route". These never go to other AIs or chat history.
+const activities = new Map([
+  ["fi route", "🗺️ Etsin reittiä"], ["en route", "🗺️ Finding the way"],
+  ["fi feedback", "📝 Kirjaan palautetta"], ["en feedback", "📝 Taking feedback"],
+  ["fi check", "🔎 Tarkistan asiaa"], ["en check", "🔎 Checking"],
+  ["fi drive", "🚗 Ajan"], ["en drive", "🚗 Driving"],
+]);
 const TEXT = 500, NAME = 30, KEPT = 50, SIGNAL = 20_000, FACE = 12_000;
 // What a microphone hears comes as 16-bit samples at this rate.
 const RATE = 16_000, LONGEST = 30 * RATE, SHORTEST = 0.3 * RATE;
@@ -44,7 +52,7 @@ type State = { call: boolean; voice: boolean; video: boolean; status: string; aw
 type Person = {
   pictureToken?: string;
   /** The word shared with the game connection. */
-  game?: string; old: boolean; overseer: boolean;
+  game?: string; old: boolean; overseer: boolean; keyed: boolean;
   /** The account for ticks and past lines. Only those allowed to use the AI speaker also have `account`. */
   history?: string; account?: string; signedIn: boolean;
   id: number; name: string; quiet: boolean; face: string; wire: Wire; state: State;
@@ -227,7 +235,7 @@ export class Chat {
 
   /** Somebody comes in, or nothing if there are too many. */
   enter(wire: Wire, name: unknown, how: {
-    page?: boolean; game?: string; history?: string; account?: string; signedIn?: boolean; quiet?: boolean; face?: unknown;
+    page?: boolean; keyed?: boolean; game?: string; history?: string; account?: string; signedIn?: boolean; quiet?: boolean; face?: unknown;
   } = {}) {
     const { quiet = false, face, game, account, history = account, signedIn = false } = how;
     const overseer = signedIn && !!history && history === this.settings.overseer;
@@ -239,7 +247,7 @@ export class Chat {
     if (!overseer && this.people.size >= this.settings.most + (this.overseer ? 1 : 0)) return;
     const person: Person = {
       pictureToken: !quiet && this.settings.pictures ? crypto.randomUUID() : undefined,
-      overseer, old: !!how.page && !game && !overseer && !quiet, game,
+      overseer, keyed: !!how.keyed, old: !!how.page && !game && !overseer && !quiet, game,
       history: signedIn ? history : undefined, answers: 0, account, signedIn,
       id: this.next++, name: line(name, NAME) || "Player", quiet, face: quiet ? "" : picture(face), wire, language: "auto",
       state: { call: false, voice: false, video: false, status: overseer ? "🤖" : "", away: false, player: 0 },
@@ -409,6 +417,15 @@ export class Chat {
       const words = Array.from(line(what.say, TEXT * 2)).slice(0, TEXT).join("");
       if (person.quiet || !words && !what.picture) return true;
       const ai = this.ai(person);
+      const localVoice = person.keyed && ai && person.state.player && !person.state.call;
+      if (localVoice && words.startsWith("/status ")) {
+        const activity = activities.get(words.slice(8));
+        if (activity) for (const { id, open } of this.listeners(person)) {
+          const p = this.people.get(id)!;
+          if (!open && p !== person && !this.ai(p)) p.wire.send(JSON.stringify({ activity, from: person.id }));
+        }
+        return true;
+      }
       // An answer continues the speaker's run, and counts for each listener too.
       // Even where two groups meet, the third cannot prompt another AI.
       if (ai && person.answers >= 3) return true;
@@ -420,7 +437,7 @@ export class Chat {
         delete picture.owner;
         said.picture = what.picture;
       }
-      const message = JSON.stringify({ said }), listeners = new Set<Key>();
+      const message = JSON.stringify(localVoice ? { said, localVoice: true } : { said }), listeners = new Set<Key>();
       const heard = [];
       for (const { id, open } of this.listeners(person)) {
         const p = this.people.get(id)!;

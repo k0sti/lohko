@@ -1100,6 +1100,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           let first: any;
           try { first = typeof bytes === "string" && JSON.parse(bytes); } catch {}
           if (first?.code !== talker.talks.invitation || rooms.get(talker.talks.id) !== talker.talks) return socket.close(1008, "Not understood");
+          const visitor = !!talker.talks.standing && !talker.session;
+          const keyed = visitor && mayTalk(first.key);
           talker.within = talker.talks.chat.enter({
             // One that can't keep up loses its connection, and comes back.
             send: text => { if (socket.sendText(text) === 0) { socket.close(); return false; } }, close: why => socket.close(1001, why),
@@ -1107,7 +1109,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
             page: talker.page, game: typeof first.game === "string" && /^[\w-]{20,64}$/.test(first.game) ? first.game : undefined,
             account: talker.native ? talker.account : undefined, history: talker.account, signedIn: !!talker.session,
             // Visitors in the standing world are only seen, except for an AI with a key.
-            quiet: !!talker.talks.standing && !talker.session && !mayTalk(first.key), face: first.face,
+            quiet: visitor && !keyed, keyed: keyed && !talker.page, face: first.face,
           });
           if (!talker.within) socket.close(1013, "Full");
           return;
