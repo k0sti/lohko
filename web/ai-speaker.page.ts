@@ -57,6 +57,12 @@ try {
   a({ say: "Hei, tervetuloa torille!" });
   b({ say: "Hello, welcome to the square!" });
   await wait(() => heard.has(2) && heard.has(3));
+  // One that leaves while it speaks doesn't hold up the next words of the others.
+  const long = Buffer.alloc(48000 * 2 * 20), cut = publish.play(3, long).catch(() => {});
+  await Bun.sleep(300);
+  await publish.leave(3);
+  const ended = await Promise.race([cut.then(() => true), Bun.sleep(3000).then(() => false)]);
+  if (!ended) throw Error("a sound that was cut off never ends");
   ok = requests.join() === "first/fi,second/en" && said.length === 3 &&
     transcript.join() === "Kuka sinä olet?,What is your name?";
   console.log("Visitor received publishers", [...heard], "Soniox calls", requests, "AI heard", transcript);

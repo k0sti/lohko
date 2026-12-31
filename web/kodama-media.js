@@ -15,6 +15,8 @@ export async function leave(id) {
   const player = players.get(id);
   if (!player) return;
   players.delete(id);
+  // What is not yet heard ends now. A sound in a closed context would never tell that it has ended.
+  player.left();
   await player.room.disconnect();
   await player.audio.close();
 }
@@ -23,7 +25,9 @@ export async function join({ id, address, token, listen }) {
   const room = new Room();
   const audio = new AudioContext({ sampleRate: 48000 });
   const out = audio.createMediaStreamDestination();
-  players.set(id, { audio, out, room });
+  const player = { audio, out, room };
+  player.gone = new Promise(resolve => { player.left = resolve; });
+  players.set(id, player);
   await audio.resume();
   if (listen) room.on(RoomEvent.TrackSubscribed, (track, _, who) => {
     const from = Number(who.identity);
@@ -75,6 +79,6 @@ export async function play({ id, data }) {
   const at = Math.max(player.next ?? 0, audio.currentTime + 0.12);
   player.next = at + buffer.duration;
   src.start(at);
-  await audio.resume();
-  await ended;
+  void audio.resume();
+  await Promise.race([ended, player.gone]);
 }
