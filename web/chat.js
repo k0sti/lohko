@@ -498,6 +498,18 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
   let livekit, relay, generation = 0, published;
   const speakers = new Map();
   let scene;
+  /** How loud a microphone must be for its sound to be written down. An AI's lines are in the chat already, so while one is
+      heard here, what is left of its voice in the microphone, out of loudspeakers, is not sent. Who speaks is louder. */
+  let sounded = -Infinity;
+  const wave = new Float32Array(2048);
+  function least() {
+    for (const { mix } of speakers.values()) {
+      if (!mix) continue;
+      mix.ear.getFloatTimeDomainData(wave);
+      if (Math.hypot(...wave) / Math.sqrt(wave.length) > 0.002) sounded = performance.now();
+    }
+    return performance.now() - sounded < 500 ? 0.03 : 0;
+  }
   me.mix = () => {
     for (const [id, sound] of speakers) {
       const person = people.get(id);
@@ -511,7 +523,8 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
           const source = scene.createMediaStreamSource(sound.srcObject);
           const pan = scene.createStereoPanner(), gain = scene.createGain();
           source.connect(pan).connect(gain).connect(scene.destination);
-          sound.mix = { source, pan, gain };
+          sound.mix = { source, pan, gain, ear: scene.createAnalyser() };
+          gain.connect(sound.mix.ear);
         } catch { /* Some browsers only support element volume. */ }
       }
       sound.muted = !!sound.mix || !volume;
@@ -824,7 +837,7 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
     audio.audioWorklet.addModule("speaker.js").then(() => {
       if (over) return;
       const node = new AudioWorkletNode(audio, "ear", { numberOfOutputs: 0 }), cut = speech(audio.sampleRate);
-      node.port.onmessage = ({ data }) => { if (ear === own) for (const what of cut(data)) send(what); };
+      node.port.onmessage = ({ data }) => { if (ear === own) for (const what of cut(data, least())) send(what); };
       audio.createMediaStreamSource(new MediaStream([track])).connect(node);
       void audio.resume();
     }).catch((error) => note(`Speech can't be written down: ${error.message}`));
@@ -858,7 +871,7 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
 }
 
 /** Cuts what a microphone gives into pieces of speech: samples for the server, and `end` after each.
-    What is only the noise of a room is never sent. */
+    What is only the noise of a room is never sent. With `least` nothing quieter than that is, as there is a sound that is not to be heard. */
 export function speech(rate) {
   let floor = 0.004, speaks = false, quiet = 0, rest = 0, sum = 0, many = 0, before = [];
   const step = rate / RATE;
@@ -871,12 +884,15 @@ export function speech(rate) {
     }
     return new Uint8Array(Int16Array.from(out).buffer);
   }
-  return (samples) => {
-    const seconds = samples.length / rate, part = lower(samples);
+  return (samples, least = 0) => {
+    const seconds = samples.length / rate;
+    let part = lower(samples);
     const level = Math.hypot(...samples) / Math.sqrt(samples.length);
-    const now = level > Math.max(0.008, floor * 3);
+    const now = level > Math.max(0.008, floor * 3, least);
+    if (least && !now) part = new Uint8Array(part.length);
     // The noise of the room is learned slowly upwards and at once downwards.
-    floor = level < floor ? level * 0.2 + floor * 0.8 : floor + (Math.min(level, 0.05) - floor) * seconds * (speaks ? 0.02 : 0.3);
+    // What is not to be heard is no noise of the room.
+    if (!least) floor = level < floor ? level * 0.2 + floor * 0.8 : floor + (Math.min(level, 0.05) - floor) * seconds * (speaks ? 0.02 : 0.3);
     if (!speaks) {
       before.push(part);
       if (before.length * seconds > 0.35) before.shift();

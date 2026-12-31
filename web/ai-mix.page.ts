@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { Chat } from "./chat";
 
 const home = mkdtempSync("/tmp/ai-mix-");
-const hearing = Object.assign(() => ({ sound() {}, end() {} }), { by: "Soniox" });
+let sent = 0;
+const hearing = Object.assign(() => ({ sound(part: Uint8Array) { if (part.some((byte) => byte)) sent++; }, end() {} }), { by: "Soniox" });
 const chat = new Chat({ most: 3, hear: hearing, token: () => ({ address: "", token: "" }) });
 const wire = { send() {}, close() {} };
 chat.enter(wire, "Kuusi (AI)")!.hear(JSON.stringify({ state: { status: "🤖", player: 4 } }));
@@ -15,7 +16,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
   fetch(req, server) {
     if (server.upgrade(req)) return;
     const path = new URL(req.url).pathname;
-    if (path === "/chat.js") return new Response(Bun.file(import.meta.dir + path));
+    if (path === "/chat.js" || path === "/speaker.js") return new Response(Bun.file(import.meta.dir + path));
     if (path === "/pkg/voice.js") return new Response(`
       export async function enter({came}) {
         const ctx = new AudioContext();
@@ -31,6 +32,11 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
       import {chat} from "/chat.js";
       const AudioElement = window.Audio;
       window.sounds = [];
+      navigator.mediaDevices.getUserMedia = async () => {
+        const ctx = new AudioContext(), out = ctx.createMediaStreamDestination(), tone = ctx.createOscillator(), quiet = ctx.createGain();
+        quiet.gain.value = 0.03; tone.connect(quiet).connect(out); tone.start();
+        return out.stream;
+      };
       window.Audio = class extends AudioElement { constructor(){super();sounds.push(this)} };
       window.distance = 2;
       const tabs = {all:[],add(t){this[t.id]=t},remove(){},pushed(){},is_on(){return false},
@@ -60,10 +66,17 @@ try {
   await page.waitForFunction("sounds[0].mix.gain.gain.value === 0.5");
   await page.getByRole("button", { name: "Microphone off (P)" }).click();
   await page.getByText(/Your speech goes to Soniox/).waitFor();
+  // The microphone gives the AI's voice as loudspeakers leave it there. It isn't sent, until the AI is still.
+  await page.waitForTimeout(3000);
+  if (sent) throw Error("the voice of an AI was sent to be written down");
+  await page.evaluate("distance=99");
+  for (let n = 0; !sent && n < 50; n++) await page.waitForTimeout(100);
+  if (!sent) throw Error("who speaks after an AI is not written down");
+  await page.evaluate("distance=18");
   await page.getByRole("button", { name: "Chat (Enter)" }).click();
   await page.getByText("AI voices on", { exact: true }).click();
   await page.waitForFunction("sounds[0].mix.gain.gain.value === 0 && !sounds[1].muted");
-  console.log("Passed: direction, distance, Soniox notice, AI mute, person still audible");
+  console.log("Passed: direction, distance, Soniox notice, AI mute, person still audible, AI not written down");
 } finally {
   await browser.close();
   await server.stop(true);

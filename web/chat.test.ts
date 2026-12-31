@@ -132,6 +132,21 @@ test("only speech is sent, at the rate of the server", () => {
   }
 });
 
+test("what is left of an AI's voice in a microphone is not sent, and who speaks meanwhile is", () => {
+  const rate = 48_000, part = (loud: number) => Float32Array.from({ length: 480 }, (_, i) => Math.sin(i / rate * 6.283 * 300) * loud);
+  const run = (cut: any, loud: number, seconds: number, least: number) => Array.from({ length: seconds * 100 }, () => cut(part(loud), least)).flat();
+  const silent = (all: any[]) => all.every((w) => w.end || w.every((byte: number) => !byte));
+  const cut = speech(rate);
+  // As loud as somebody who speaks quietly: without `least` it is sent.
+  expect(run(speech(rate), 0.03, 2, 0).length).toBeGreaterThan(0);
+  expect(run(cut, 0.03, 5, 0.03)).toEqual([]);
+  const said = run(cut, 0.2, 1, 0.03);
+  expect(said.length).toBeGreaterThan(90);
+  // One stops, and the AI is still heard: what ends the speech is only silence.
+  expect(silent(said.slice(-50))).toBe(false);
+  expect(silent(run(cut, 0.03, 3, 0.03))).toBe(true);
+});
+
 test("everyone sees who is there, what they look like and what they do", () => {
   const face = "data:image/webp;base64,AAAA", chat = new Chat({ most: 9 }), a = person(chat, "A", { face }), b = person(chat, "B");
   expect(b.own.got[0].people).toEqual([{ id: 1, name: "A", quiet: false, face, call: false, voice: false, video: false, status: "", away: false, player: 0 }]);
