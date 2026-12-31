@@ -69,6 +69,11 @@ export function liveCamera(canvas, app, picture, feed) {
     anchor??=Array.from(picture.eye(0,0,0)).slice(0,3);
     if(anchor.length!==3){anchor=null;block();return;}
     const own=places(state.places,time);
+    // Whoever stands at the edge of a place is seen from its open middle, and not through what is around it.
+    for(const o of actors)if(!o.moving && !o.driving)for(const {radius,p} of own){
+      const x=p[0]-o.p[0], z=p[2]-o.p[2], far=Math.hypot(x,z);
+      if(far>2 && far<radius*2.5){o.angle=Math.atan2(x,z);break;}
+    }
     const points=[...own.some(o=>o.id==="square") ? [] : [{id:"square",name:"tori",p:anchor}],...actors,...own];
     const request=state.request && state.request.until>Date.now()/1000 ? state.request : undefined;
     if(previous?.until!==request?.until){

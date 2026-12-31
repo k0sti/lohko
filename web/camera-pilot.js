@@ -96,7 +96,7 @@ export class Pilot {
     let angle=o.angle??0, distance=9, height=4, fov=47;
     switch(this.shot) {
       case "in": distance=14-8*t; height=6-4*t; fov=43; break;
-      case "circle": angle+=1.55*t; distance=8; height=2.8; break;
+      case "circle": angle+=this.hand*1.55*(t-0.5); distance=8; height=2.8; break;
       case "follow": angle+=way; distance=7.5-1.5*t; height=2.6; break;
       case "beside": angle+=way+this.hand*Math.PI/2; distance=8; height=1.6; break;
       case "lead": angle+=way+Math.PI+this.hand*0.35; distance=8; height=1.4; break;
