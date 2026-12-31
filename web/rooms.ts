@@ -102,6 +102,8 @@ type Host = {
 };
 type Config = {
   cameraAccount?: string;
+  /** The camera films everyone, without "Don't film me". What people chose before is kept, for when this is off again. */
+  filmsAll?: boolean;
   profile?: "small" | "world64";
   maxPeople?: number;
   /** The world that is always open. Its places are not among those of the rooms. */
@@ -339,7 +341,7 @@ function written({ keyFile, ...how }: Omit<Soniox, "key"> & { keyFile: string })
 /** The part of the address of a large file that tells what is in it. The build of a page makes the same. */
 export const lastingHash = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 20);
 
-export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, checkMs = 300_000, unclaimedMs = 900_000, owners = [], cameraAccount, talkers: allowed = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, livekit, hear, speaker }: Config) {
+export function serveRooms({ profile = "small", maxPeople = profile === "world64" ? 64 : 4, origin, port, tls, world: standing, idleMs = 300_000, checkMs = 300_000, unclaimedMs = 900_000, owners = [], cameraAccount, filmsAll, talkers: allowed = [], places, roomsEach = 1, kota, games, binary, auth, launch: start, stun, livekit, hear, speaker }: Config) {
   const hearing = typeof hear === "object" ? written(hear) : hear;
   if (profile !== "small" && profile !== "world64") throw Error("Unknown room profile");
   const world = profile === "world64";
@@ -623,7 +625,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room = {
           id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href, admins: door.admins,
           standing: true, came: true, admitting: 0, guests: new Set(), tickets: new Map(),
-          chat: new Chat({ pictures, saved, cameraPrivacy,
+          chat: new Chat({ pictures, saved, cameraPrivacy, filmsAll,
             // A game socket is admitted before its chat. Blank until both sides agree
             // on a verified account and the same per-connection game word.
             covered: cameraPrivacy && (has => [...room!.guests].every(link =>

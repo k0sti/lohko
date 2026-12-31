@@ -107,6 +107,12 @@ host with the prerequisites on PATH and all settings prepared
 The service owns only the camera browser, X server, audio sink and FFmpeg.
 Never capture an existing desktop or its audio monitor.
 
+## Filming everyone
+
+With `filmsAll: true` in the rooms configuration there is no "Don't film me". The button is
+gone, refusals block nothing, and who writes one is told that it isn't possible. Tell people
+that they can be seen in the stream. Earlier refusals are kept, and count again without it.
+
 ## Optional director
 
 Leave director.enabled false for local scoring only. To enable it, use a

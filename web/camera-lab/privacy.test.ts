@@ -179,3 +179,15 @@ test("the camera never hears calls, guest transcripts, guide speech or activitie
   for (const e of camera.events)
     expect(e.live || e.signal || e.heard || e.said || e.localVoice || e.activity).toBeFalsy();
 });
+test("a camera that films everyone offers no refusal, and says so",()=>{
+ const cameraPrivacy = new CameraPrivacy(); cameraPrivacy.set("a", true);
+ const c=fresh({cameraPrivacy, filmsAll:true, covered:()=>false}), a=guest(c,"a"), camera=cam(c);
+ join(c,"visitor",{quiet:false});
+ expect(camera.blocked()).toBe(false);
+ expect(a.events[0].refusesFilm).toBeUndefined();
+ a.say("don't film me");
+ expect(a.events.at(-1).said.text).toContain("Refusing isn't possible now");
+ a.hear(JSON.stringify({refuseFilm:true}));
+ expect(camera.blocked()).toBe(false);
+ expect(cameraPrivacy.refuses("a")).toBe(true);
+});

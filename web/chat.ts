@@ -44,6 +44,8 @@ export type Settings = {
   /** The account that speaks without a body, only with those who ask. */
   overseer?: string;
   cameraPrivacy?: CameraPrivacy;
+  /** The camera films everyone: nobody is offered "Don't film me", and who asks for it is told so. */
+  filmsAll?: boolean;
   // All game links must have a matching chat with working privacy controls.
   covered?: (has: (game: string, account: string) => boolean) => boolean;
   most: number;
@@ -225,6 +227,7 @@ export class Chat {
 
   private lens() {
     const people = [...this.people.values()];
+    if (this.settings.filmsAll) return { hidden: false, request: this.wishes.current ?? null };
     const missing = people.some(p => !p.camera && !p.overseer && (p.quiet || !p.spectatorId));
     const covered = this.settings.covered?.((game, account) => people.some(p =>
       p.controls && !p.quiet && p.game === game && p.spectatorId === account));
@@ -254,6 +257,13 @@ export class Chat {
     if (spoken && action === "show") return true;
     const privacy = action === "hide" || action === "show";
     if (!privacy && (!camera || p.quiet || !p.spectatorId)) return false;
+    if (privacy && this.settings.filmsAll) {
+      // Never let anybody believe that they aren't filmed.
+      if (action === "hide" && !p.quiet) p.wire.send(JSON.stringify({ said: { from: camera?.id ?? p.id, name: camera?.name ?? "Camera (AI)",
+        text: wish(text)?.fi ? "Kuvauksesta ei voi nyt kieltäytyä. Kun nimessäni on 🔴, kaikki täällä voivat näkyä lähetyksessä."
+          : "Refusing isn't possible now. While my name has 🔴, everyone here can be seen in the stream." } }));
+      return true;
+    }
     if (privacy && p.spectatorId) {
       this.privacy.set(p.spectatorId, action === "hide");
       for (const other of this.people.values()) if (other.spectatorId === p.spectatorId)
@@ -316,7 +326,7 @@ export class Chat {
       !said.picture && !this.settings.positions && !this.settings.overseer || listeners.has(key(person))).map(({ said }) => said);
     wire.send(JSON.stringify({
       lens: person.camera ? this.lens() : undefined,
-      refusesFilm: this.settings.cameraPrivacy && !person.camera && !overseer ? this.preference(person) : undefined,
+      refusesFilm: this.settings.cameraPrivacy && !this.settings.filmsAll && !person.camera && !overseer ? this.preference(person) : undefined,
       pictureToken: person.pictureToken, saved: this.settings.saved && !!person.history,
       livekit: this.settings.token ? signedIn ? "ready" : "login" : undefined, you: person.id, overseer: overseer || undefined,
       people: [...this.people.values()].map(p => this.listed(p, person)), past, quiet,
