@@ -160,6 +160,12 @@ if (root.classList.contains("app")) {
   try {
     await openSpace(frame, { engine, wasm: () => wasm(add), files: files("/app", add), kits: async () => [], allow: async () => ["Page"], docs });
     frame.focus();
+    // In some browsers the graphics end when a video starts, such as the live stream, and the app would stay
+    // white. This little picture loses them at the same moment, and then the pages go on as text.
+    const small = Object.assign(document.createElement("canvas"), { id: "alive", width: 1, height: 1, hidden: true });
+    document.body.append(small);
+    small.addEventListener("webglcontextlost", () => { root.classList.remove("app", "playing"); frame.remove(); });
+    small.getContext("webgl2");
   } catch (error) {
     // The same pages are here as text.
     console.error(error);

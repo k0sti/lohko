@@ -62,6 +62,13 @@ const tests: Record<string, () => Promise<void>> = {
       check(!came.includes(none) && (path === "" || !came.includes("hero.png")), `${path || "home"} gets pictures that it doesn't show: ${came.filter((n) => n.endsWith(".png"))}`);
     }
   },
+  async "without its graphics the page goes on as text, and the panels stay"() {
+    const page = await open("");
+    await page.waitForSelector("#alive", { state: "attached" });
+    await page.evaluate(() => (document.getElementById("alive") as HTMLCanvasElement).getContext("webgl2")!.getExtension("WEBGL_lose_context")!.loseContext());
+    await page.waitForSelector("article h1");
+    check(await page.isVisible("#panels iframe") && !(await page.isVisible("#stage")), "the text isn't there under the panels");
+  },
   async "links change the address, and back goes back"() {
     const page = await open("world/");
     await click(page, "Physics");
