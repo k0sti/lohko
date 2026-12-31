@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Chat, soniox, type Hearing } from "./chat";
-import { speech } from "./chat.js";
+import { retryDelay, speech } from "./chat.js";
 
 function person(chat: Chat, name: string, how = {}) {
   const got: any[] = [], own = { got, closed: "", all: (key: string) => got.filter(g => key in g).map(g => g[key]) };
@@ -226,4 +226,12 @@ test("LiveKit grants only the signed-in caller a short microphone grant in this 
     a.tell(call);
     expect(a.own.all("live")).toHaveLength(2);
   } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("retries spread out after an outage and stay within ten seconds", () => {
+  expect([0, 1, 2, 3, 4, 1000].map(n => retryDelay(n, 0.5))).toEqual([1000, 2000, 4000, 8000, 8000, 8000]);
+  expect(retryDelay(0, 0)).toBe(750);
+  expect(retryDelay(1000, 1)).toBe(10000);
+  const guests = Array.from({ length: 30 }, (_, i) => retryDelay(0, i / 30));
+  expect(new Set(guests).size).toBe(30);
 });

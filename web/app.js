@@ -2,8 +2,8 @@
 // text, never as HTML.
 
 import { engine as bringing, waiting } from "./loading.js";
-import { chat } from "./chat.js";
-import { easing, meter, tuning, frameBudget, gpuClock, routeYaw, routeReport } from "./meter.js";
+import { chat, retryDelay } from "./chat.js";
+import { audioBuffer, easing, meter, tuning, frameBudget, gpuClock, routeYaw, routeReport } from "./meter.js";
 import { trip_bar, trips } from "./trip.js";
 import { bubbles } from "./bubbles.js";
 import { tabs } from "./tabs.js";
@@ -659,7 +659,7 @@ export function join(link, name) {
   app.introduce(name.trim().slice(0, 30), me.card);
   keys = app.sit("keys", "Keyboard");
   mouse = app.sit("mouse", "Mouse");
-  const own = line = { address, code, name: name.trim().slice(0, 30) }, session = app;
+  const own = line = { address, code, failures: 0, name: name.trim().slice(0, 30) }, session = app;
   $("line").textContent = "Looking for the host…";
   kept(address).then((files) => {
     if (line !== own || app !== session) return;
@@ -765,6 +765,7 @@ function call() {
     } catch (error) { return fails(error); }
     if (!app.ready()) coming();
     if (!was && app.ready()) {
+      own.failures = 0;
       startModels(session);
       const files = app.files_to_keep();
       if (files) keep(own.address, files);
@@ -789,7 +790,7 @@ function call() {
     room?.leave();
     deaf();
     $("line").textContent = "The connection is gone. Trying again…";
-    own.again = setTimeout(call, 1000);
+    own.again = setTimeout(call, retryDelay(own.failures++));
     if (globalThis.lohkoRoom) globalThis.lohkoRoom.lost();
     else if (server) server.then((all) => all.lost());
   };
@@ -1007,7 +1008,8 @@ export function stop() {
 }
 
 // The mixer of the engine makes the samples here, a little ahead, and speaker.js plays them.
-const AHEAD = 0.07, PART = 512;
+const PART = 512;
+let aheadOfSpeaker;
 let audio, speaker, mixer, sent = 0;
 let ready;
 function sounding() {
@@ -1022,6 +1024,7 @@ function sounding() {
 async function speakers() {
   try {
     await sounding();
+    aheadOfSpeaker = audioBuffer();
     mixer = new module.WebMixer(audio.sampleRate);
     mixer.mute($("loud").ariaPressed !== "true");
   } catch (error) {
@@ -1031,7 +1034,8 @@ async function speakers() {
 }
 function pour(played) {
   if (mixer?.sounds()) {
-    for (; sent - played < audio.sampleRate * AHEAD; sent += PART) speaker.port.postMessage(mixer.fill(PART));
+    const wanted = audio.sampleRate * aheadOfSpeaker(played, audio.sampleRate);
+    for (; sent - played < wanted; sent += PART) speaker.port.postMessage(mixer.fill(PART));
   } else if (sent === played && !ears) audio.suspend();
 }
 function listen() {

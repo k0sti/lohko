@@ -23,6 +23,18 @@ const GRAPHS = {
   mistake: ["Corrected", "cm", 1, 10, 20],
 };
 
+/** Seconds to mix ahead. The speaker reports the same count twice when it runs dry.
+ * Give it more time then, and take back 5 ms for each second of smooth playback. */
+export function audioBuffer() {
+  let last, seconds = 0.07;
+  return (played, rate) => {
+    if (played && played === last) seconds = Math.min(0.16, seconds + 0.02);
+    else if (last !== undefined) seconds = Math.max(0.07, seconds - 0.005 * (played - last) / rate);
+    last = played;
+    return seconds;
+  };
+}
+
 const PARTS = [1, 0.8, 0.65, 0.5, 0.4], EASED = "lohko:eased", WINDOW = 45, SETTLES = 15, SLOW = 1.15, QUICK = 1.06;
 /**
  * Which part of the pixels along a side a picture gets, and of the detail of the land, so that it

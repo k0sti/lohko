@@ -286,7 +286,7 @@ pub(crate) fn voxels(
 }
 
 /// The same piece in wider cells, for who is far away.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Far {
     /// How wide its cells are, in voxels.
     pub wide: f32,
