@@ -18,6 +18,7 @@ const check = (yes: unknown, why: string) => { if (!yes) throw new Error(why); }
 
 async function open(path: string, size = { width: 1280, height: 800 }, more = {}) {
   const context = await browser.newContext({ viewport: size, permissions: ["clipboard-read"], ...more });
+  await context.route("https://happyplanet.lohko.app/**", (r) => r.fulfill({ contentType: "text/html", body: "" }));
   const page = await context.newPage();
   page.on("pageerror", (e) => wrong.push(`${path}: ${e.message}`));
   await page.goto(home + path);
@@ -40,6 +41,17 @@ async function find(page: Page, words: string, frame = "#stage iframe") {
 const click = async (page: Page, words: string) => page.mouse.click(...(await find(page, words)));
 
 const tests: Record<string, () => Promise<void>> = {
+  async "the front page has the world and its stream over it, and the others don't"() {
+    const page = await open(""), stage = () => page.evaluate(() => document.getElementById("stage")!.getBoundingClientRect().top);
+    check(await page.locator("#panels a").getAttribute("href") === "https://happyplanet.lohko.app/", "the way to the world is missing");
+    check(await page.locator("#panels iframe").getAttribute("src") === "https://happyplanet.lohko.app/live", "the stream is missing");
+    check(await stage() > 200, "the panels are over the pages");
+    await click(page, "Jam");
+    await page.waitForURL("**/jam/");
+    check(!(await page.isVisible("#panels")) && await stage() === 0 && !(await page.locator("#panels iframe").getAttribute("src")), "the panels stay");
+    await page.goBack();
+    await page.waitForSelector("#panels iframe[src]");
+  },
   async "a phone gets the pictures for a phone, and a page its own"() {
     for (const [path, size, none, some] of [["", { width: 390, height: 800 }, "hero.png", "hero-tall.png"], ["look/", { width: 1280, height: 800 }, "hero-tall.png", "dusk.png"]] as const) {
       const page = await (await browser.newContext({ viewport: size })).newPage(), came: string[] = [];
@@ -49,6 +61,13 @@ const tests: Record<string, () => Promise<void>> = {
       await page.waitForTimeout(400);
       check(!came.includes(none) && (path === "" || !came.includes("hero.png")), `${path || "home"} gets pictures that it doesn't show: ${came.filter((n) => n.endsWith(".png"))}`);
     }
+  },
+  async "without its graphics the page goes on as text, and the panels stay"() {
+    const page = await open("");
+    await page.waitForSelector("#alive", { state: "attached" });
+    await page.evaluate(() => (document.getElementById("alive") as HTMLCanvasElement).getContext("webgl2")!.getExtension("WEBGL_lose_context")!.loseContext());
+    await page.waitForSelector("article h1");
+    check(await page.isVisible("#panels iframe") && !(await page.isVisible("#stage")), "the text isn't there under the panels");
   },
   async "links change the address, and back goes back"() {
     const page = await open("world/");

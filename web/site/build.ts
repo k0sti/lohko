@@ -152,8 +152,12 @@ export async function build(app = join(own, "app"), out = join(repo, "dist/site"
 
   const titles = Object.fromEntries([["home", "Lohko: build worlds out of blocks of any size"], ...pages.map((p) => [p.id, `${p.title} · Lohko`])]);
   const told = JSON.stringify({ titles, plays, sizes }).replaceAll("<", "\\u003c");
+  // Over the front page: the way into the world, and its live stream. page.js shows and hides them.
+  const live = `src="https://happyplanet.lohko.app/live"`;
+  const panels = (id: string) => `<div id="panels"${id === "home" ? "" : " hidden"}><a href="https://happyplanet.lohko.app/"><strong>Happy Planet</strong><span>Play</span></a>
+<iframe ${id === "home" ? live : `data-${live}`} title="Live stream of Happy Planet" allow="autoplay; fullscreen"></iframe></div>`;
   const shell = (id: string, title: string, about: string, body: string, app = true) => `<!doctype html>
-<html lang="en">
+<html lang="en"${id === "home" ? ` class="front"` : ""}>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${safe(title)}</title>
@@ -167,6 +171,7 @@ ${app ? `<link rel="canonical" href="${ADDRESS}/${id === "home" ? "" : `${id}/`}
 <link rel="stylesheet" href="/loading.css">
 <link rel="stylesheet" href="/page.css">
 ${app ? `<script>if (!new URLSearchParams(location.search).has("text") && document.createElement("canvas").getContext("webgl2")) document.documentElement.classList.add("app")</script>` : ""}
+${app ? panels(id) : ""}
 <div id="text">
 <header><a href="/"><img src="/app/screen/art/wordmark.png" width="148" height="27" alt="Lohko"></a>${app ? `<a href="./">Open these pages as a Lohko app</a>` : ""}<a href="${site.home.source}">GitHub</a></header>
 <nav aria-label="Pages">${site.groups.map((g: any) => `<h2>${safe(g.name)}</h2>${g.pages.map((p: string) => { const page = pages.find((o) => o.id === p)!; return `<a href="/${p}/"${p === id ? ` aria-current="page"` : ""}>${safe(page.short ?? page.title)}</a>`; }).join("")}`).join("")}</nav>
@@ -193,9 +198,12 @@ ${top(home)}<p>${home.ways.map((w: any) => `<a class="go" href="/${w.to}/">${saf
 <img loading="lazy" src="/app/screen/art/materials.png" width="1280" height="486" alt="A hill of blocks in all colours.">
 <h2>${safe(home.materials)}</h2><p>${safe(home.materials_about)}</p><p><a class="go" href="/materials/">See all materials</a></p>
 <h2>${safe(home.jam)}</h2><p>${safe(home.jam_about)}</p>
-<h2>${safe(home.code)}</h2><p>${safe(home.code_about)}</p><p><a class="go" href="${home.source}">Lohko on GitHub</a></p><p>${safe(home.end)}</p>
+<h2>${safe(home.code)}</h2><p>${safe(home.code_about)}</p><p><a class="go" href="${home.source}">Lohko on GitHub</a></p>
+<h2>${safe(home.kin)}</h2>${home.kin_list.map((k: any) => `<p>${safe(k.about)}</p><p><a class="go" href="${safe(k.at)}">Open ${safe(k.title)}</a></p>`).join("\n")}
+<p>${safe(home.end)}</p>
 `;
   await Bun.write(join(out, "index.html"), shell("home", titles.home, home.lead, front));
+  await cp(join(own, "front.jpg"), join(out, "front.jpg"));
   await Bun.write(join(out, "404.html"), shell("", "Lost in the mist · Lohko", "There is no page here.", `<img src="/app/screen/spirits/usva.png" width="200" height="200" alt="">\n<h1>Lost in the mist</h1>\n<p class="lead">There is no page at this address. Usva, the spirit of mist, may have it.</p>\n<a class="go" href="/">To the front page</a>\n`, false));
   await Bun.write(join(out, "sitemap.txt"), ["", ...pages.map((p) => `${p.id}/`), "materials/"].map((p) => `${ADDRESS}/${p}\n`).join(""));
   await Bun.write(join(out, "llms.txt"), `# Lohko\n\n${home.lead}\n\n${pages.map((p) => `- [${p.title}](${ADDRESS}/${p.id}/): ${p.lead}`).join("\n")}\n`);

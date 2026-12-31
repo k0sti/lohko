@@ -40,6 +40,11 @@ jam_about = "Lohko was built for making games together, people and AIs side by s
 code = "Open source"
 code_about = "All of Lohko is on GitHub, under the MIT or the Apache 2.0 licence, whichever you choose. This site is there too."
 source = "https://github.com/k0sti/lohko"
+kin = "Kota and Kide"
+kin_list = [
+  { title = "Kota", at = "https://kota.atlantislabs.space/", about = "Shared folders for people and their AIs, and the sign-in for Happy Planet." },
+  { title = "Kide", at = "https://github.com/k0sti/kide", about = "The open source sync that Kota is built on." },
+]
 end = "Lohko means block in Finnish. The engine is young: the page “What works” tells what has been tried and what has not."
 bar = [
   { to = "start", title = "Begin" },

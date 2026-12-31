@@ -132,6 +132,12 @@ home = |me, to, wide|
   draw.heading col, own.code, 32
   draw.text col, own.code_about, 17, 'metal'
   draw.alone draw.act(col, 'open', own.source, 'Lohko on GitHub', 'spruce')
+  draw.space col, 26
+  draw.heading col, own.kin, 32
+  draw.grid col, own.kin_list, inner, 300, 14, |row, one, each|
+    card = row.make 'card', {'box.size': (each, 0), 'box.at': 'top'}
+    draw.text card, one.about, 17, 'metal'
+    draw.alone draw.act(card, 'open', one.at, 'Open {one.title}', 'spruce')
   draw.space col, 40
   draw.text col, own.end, 14, 'metal'
   draw.space col, 40
