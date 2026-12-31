@@ -13,10 +13,11 @@ export async function watch(page: Page, origin: string, places: object[] = []) {
   // An existing opt-out can already be hiding the rendered canvas.
   await page.waitForFunction(() => document.getElementById("picture")?.hidden === false, null, {timeout: 60000});
   console.log("Rendering");
-  await page.waitForFunction(async () => {
-    const path = "/app.js";
-    return (await import(path)).cameraReady();
-  });
+  // Its chat connects after the world is there. A promise in waitForFunction counts as true at once.
+  for (let n = 0; !await page.evaluate(async () => { const path = "/app.js"; return (await import(path)).cameraReady(); }); n++) {
+    if (n > 150) throw Error("No camera control channel");
+    await page.waitForTimeout(200);
+  }
   await page.evaluate(async sites => {
     const canvas = document.querySelector<HTMLCanvasElement>("#picture")!;
     await canvas.requestFullscreen();
@@ -88,6 +89,6 @@ if (import.meta.main) {
       await watch(page, origin, settings.places);
       process.exitCode = await publish(page, endpoint, file);
     }
-  } catch { console.error("Camera unavailable"); process.exitCode = 1; }
+  } catch (error: any) { console.error("Camera unavailable:", String(error?.message).split("\n")[0].slice(0, 200)); process.exitCode = 1; }
   finally { await context.close(); }
 }
