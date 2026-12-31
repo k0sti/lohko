@@ -19,7 +19,9 @@ synthetic tracks. Run `bun web/camera-lab/audio.ts` with Chromium, PulseAudio,
 FFmpeg and timeout. It sends distinct tones from two disposable browsers to
 separate private null sinks. Both tones must survive AAC on their own sink
 and stay at least 40 dB down on the other. The chat tests separately check
-that the camera cannot join calls or receive speech, activity or transcripts.
+that the camera cannot join calls or receive the ordinary chat feed.
+Run `bun web/camera-lab/bubbles.ts` with the web build and the local Plaza host.
+Set `SHOTS` to a folder for pictures of the camera and both sizes of the game page.
 
 ## Studio test only
 
@@ -50,8 +52,9 @@ Set maailmaStream.enable only with the host operator's approval.
 Set cameraAccount in the rooms configuration to the dedicated Kota
 account ID, separate from the overseer. The standing world must have a private
 writable save path. Keep the SQLite file `<world.save>.camera.sqlite` with
-the world across releases and restarts. It stores only the accounts that
-refused filming. Never replace it with an older save. If storage fails, the
+the world across releases and restarts. It keeps filming refusals and a
+separate list of accounts that opted in to video bubbles. Never replace
+it with an older save. If storage fails, the
 picture stays blocked. Resolve storage faults and reconfirm preferences
 before any restart. Deploy rooms and app.js together. Use a private, persistent
 Chromium profile with the same OS user for both commands. On a desktop
@@ -80,15 +83,31 @@ A place in the settings can also have `above` (metres over the ground there, ins
 
 ## Camera controls
 
-The rooms process needs the new chat, camera-privacy.ts and camera-wishes.js. The
-browser needs the new Wasm, app.js, chat.js, bubbles.js, camera-live.js,
-camera-pilot.js and camera-director.js. Install together before guests arrive. If that window
+The rooms process reads the settings and opens the database at startup.
+Update rooms.ts, chat.ts, camera-privacy.ts and camera-wishes.js together.
+The camera launcher (camera.ts) and browser must agree on what goes fullscreen.
+Reload the pages with matching Wasm, app.js, chat.js, tabs.js, bubbles.js,
+camera-live.js, camera-pilot.js and camera-director.js. Install together before guests arrive. If that window
 has closed, leave the camera off. Never restart the world for this.
 
-A signed-in person can write or use the existing speech-to-text feature.
+## Words in the video
+
+In **Video settings**, **Show my words in the video** starts off. It applies to
+nearby text and final microphone transcripts, even when `filmsAll` is on.
+Turning it off removes the current bubble on all cameras. A tick to send
+messages at any distance keeps that conversation out of the video. The
+overseer currently answers only by these ticks.
+
+List each signed-in Kodama's Kota key in the `world.kodamas` array in the
+rooms configuration. Only native sessions for these accounts and native
+guides with a valid chat key get automatic bubbles. They still need a
+verified game seat and a visible picture. A Kodama can repeat something
+it heard in its own words. Tell it to avoid names and quotations.
+
+With video words enabled, a signed-in person can also direct the camera.
 Try "Camera, follow Jussi", "Kamera, näytä satama", "closer", "higher",
-"stay", "find something fun". The camera receives parsed wishes and
-activity hints only. It never joins a call. Wishes last a minute.
+"stay", "find something fun". The camera receives parsed wishes and live
+bubbles. It never joins a call. Wishes last a minute.
 In **People**, press **Don't film me**. You can also type or say "Don't film me"
 or "Älä kuvaa minua". Speech takes effect after final transcription. Use the
 button for immediate control. A single refusal blacks out the picture for
@@ -104,8 +123,7 @@ a game connection without matching chat and controls. Reload old browser
 pages. Native participants need a signed-in chat paired to their game
 connection and can use the typed commands. The camera needs a control
 heartbeat every second. Losing the connection blanks the canvas, and a
-three-second gap expires the feed. Keep guest voices and chat out of the
-stream. Verify game audio isolation and the blackout at the viewer before filming.
+three-second gap expires the feed. Keep guest voices and chat history out of the stream. Verify game audio isolation and the blackout at the viewer before filming.
 
 Run under a dedicated Studio user and process group. For example, on a
 host with the prerequisites on PATH and all settings prepared

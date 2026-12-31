@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { arrange, lasts, spot, tail } from "./bubbles.js";
+import { arrange, below, lasts, spot, tail } from "./bubbles.js";
 
 const area = { left: 14, top: 60, w: 1172, h: 580 };
 let count = 0;
@@ -63,4 +63,15 @@ test("a tail goes to who speaks, and a long text is there for longer", () => {
   expect(tail({ left: 520, top: 230, w: 160, h: 50, x: 600, y: 296 })).toBe("M593 278L600 292L607 278Z");
   expect(tail({ left: 14, top: 230, w: 160, h: 50, x: 0, y: 250, side: "left" })).toBe("M16 242L3 250L16 258Z");
   expect([lasts("Hi"), lasts("a".repeat(100)), lasts("a".repeat(900))]).toEqual([5000, 10500, 13000]);
+});
+
+test("the overseer sits above the bar, moves up past phone buttons and makes room in narrow panels", () => {
+  expect(below(240, 60, area, 1200, 640, [])).toMatchObject({ left: 480, top: 580, reserve: false });
+  const phone = { left: 16, top: 60, w: 358, h: 668 };
+  const stick = { left: 20, top: 704, w: 120, h: 120 };
+  const helper = below(320, 80, phone, 390, 728, [stick]);
+  expect(helper).toMatchObject({ left: 35, top: 616, reserve: false });
+  expect(below(320, 80, { ...phone, w: 0 }, 390, 728, [])).toMatchObject({ left: 35, reserve: true });
+  const [head] = arrange([one(195, 700)], phone, [helper]);
+  expect(head.fits && apart([helper, head])).toBe(true);
 });

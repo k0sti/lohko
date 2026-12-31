@@ -40,10 +40,11 @@ export type Settings = {
   speaker?: (line: Line) => void;
   token?: (id: number, speaker?: boolean) => { address: string; token: string };
   /** Where each player is and which game connection has their seat. Absent in games without bodies. */
-  positions?: () => Map<number, { game: string; at: number[] }> | undefined;
+  positions?: () => Map<number, { game: string; at: number[]; spectatorId?: string }> | undefined;
   /** The account that speaks without a body, only with those who ask. */
   overseer?: string;
   cameraPrivacy?: CameraPrivacy;
+  kodamas?: string[];
   /** The camera films everyone: nobody is offered "Don't film me", and who asks for it is told so. */
   filmsAll?: boolean;
   // All game links must have a matching chat with working privacy controls.
@@ -52,12 +53,17 @@ export type Settings = {
 };
 
 /** What is said without a pause. Only `early` until there is enough for words. */
-type Speech = { listeners: { id: number; open: boolean }[]; early: Uint8Array[]; length: number; hears?: ReturnType<Hearing> };
+type Speech = { wordVersion?: number; before: number; listeners: { id: number; open: boolean }[]; early: Uint8Array[]; length: number; hears?: ReturnType<Hearing> };
 /** `status` is an emoji or nothing, `away` is told by the page itself, and `player` is their number in the game. */
 type State = { call: boolean; voice: boolean; video: boolean; status: string; away: boolean; player: number };
 /** Who is `quiet` is only seen by the others: they neither write nor hear, and have no picture. */
 type Person = {
   camera?: boolean; spectatorId?: string; controls?: boolean;
+  /** A change of audience or seat invalidates unfinished transcripts. */
+  wordVersion: number;
+  videoState?: boolean;
+  /** Only a camera keeps the speakers whose bubbles it may need to remove. */
+  bubbles?: Set<number>;
   /** Watches the live stream. They are only in the list of people, and take no place in the world. */
   watches?: boolean;
   pictureToken?: string;
@@ -222,43 +228,97 @@ export class Chat {
     } catch { /* Optional speech cannot interrupt the chat. */ }
   }
   private wishes = new Wishes();
+  private request?: { owner: string; before: number };
   private privacy: CameraPrivacy;
   constructor(private settings: Settings) {
     this.privacy = settings.cameraPrivacy ?? new CameraPrivacy();
   }
 
-  private lens() {
+  private hidden() {
     const people = [...this.people.values()];
-    if (this.settings.filmsAll) return { hidden: false, request: this.wishes.current ?? null };
+    if (this.settings.filmsAll) return false;
     const missing = people.some(p => !p.camera && !p.overseer && !p.watches && (p.quiet || !p.spectatorId));
     const covered = this.settings.covered?.((game, account) => people.some(p =>
       p.controls && !p.quiet && p.game === game && p.spectatorId === account));
-    const hidden = this.privacy.blocked || missing || covered === false;
-    return { hidden, request: hidden ? null : this.wishes.current ?? null };
+    return this.privacy.blocked || missing || covered === false;
   }
 
-  refreshCamera(speaker?: number) {
+  private lens(camera: Person, hidden = this.hidden()) {
+    // Don't replay an earlier direction to a camera that just joined.
+    const request = !hidden && this.request && camera.id < this.request.before ? this.wishes.current : null;
+    return { hidden, request: request ?? null };
+  }
+
+  refreshCamera() {
     const cameras = [...this.people.values()].filter(p => p.camera);
     if (!cameras.length) return;
-    const lens = this.lens();
-    const text = JSON.stringify({ lens: { ...lens, speaker: lens.hidden ? undefined : speaker } });
-    for (const camera of cameras) camera.wire.send(text);
+    const hidden = this.hidden();
+    for (const camera of cameras) {
+      if (hidden) camera.bubbles?.clear();
+      camera.wire.send(JSON.stringify({ lens: this.lens(camera, hidden) }));
+    }
   }
 
   private preference(p: Person) {
     return p.spectatorId ? this.privacy.refuses(p.spectatorId) : true;
   }
 
-  private cameraWords(p: Person, text: string, spoken = false, onlyHide = false) {
+  private wordSetting(p: Person) {
+    if (p.quiet || p.overseer || !p.signedIn || !p.spectatorId) return;
+    return this.settings.cameraPrivacy?.showsWords(p.spectatorId);
+  }
+
+  private showWords(p: Person, on: boolean) {
+    if (!p.spectatorId || this.wordSetting(p) === undefined) return;
+    this.privacy.showWords(p.spectatorId, on);
+    if (!on && this.request?.owner === p.spectatorId) this.request = undefined;
+    for (const other of this.people.values()) {
+      if (other.spectatorId !== p.spectatorId) continue;
+      const videoWords = this.wordSetting(other);
+      if (videoWords === undefined) continue;
+      other.wire.send(JSON.stringify({ videoWords }));
+      if (!videoWords) {
+        other.wordVersion++;
+        for (const camera of this.people.values()) if (camera.bubbles?.delete(other.id))
+          camera.wire.send(JSON.stringify({ clearBubble: other.id }));
+      }
+    }
+  }
+
+  // A name, a robot emoji and even a native login alone prove nothing.
+  private kodama(p: Person) {
+    return p.keyed || !!(p.signedIn && p.account && p.account === p.spectatorId && this.settings.kodamas?.includes(p.account));
+  }
+
+  // The overseer only answers those who ticked it. Keep all selected conversations off camera.
+  private publicSeat(p: Person, spoken: boolean) {
+    if (p.quiet || p.overseer || !p.videoState || !p.game || !p.state.player || this.open.has(key(p))) return false;
+    if (!this.wordSetting(p) && (spoken || !this.kodama(p))) return false;
+    const seat = this.settings.positions?.()?.get(p.state.player);
+    return seat?.game === p.game && seat.spectatorId === p.spectatorId && !this.hidden();
+  }
+
+  private bubble(p: Person, text: string, spoken = false, before = this.next) {
+    if (!text || /^[\/@]/.test(text) || !this.publicSeat(p, spoken)) return;
+    const message = JSON.stringify({ bubble: { from: p.id, player: p.state.player, text, kodama: this.kodama(p) } });
+    for (const camera of this.people.values()) if (camera.bubbles && camera.id < before) {
+      camera.bubbles.add(p.id);
+      camera.wire.send(message);
+    }
+  }
+
+  private cameraWords(p: Person, text: string, spoken = false, onlyHide = false, before = this.next) {
     if (p.camera || p.overseer) return false;
     if (!this.settings.cameraPrivacy && !p.spectatorId) return false;
     const camera = [...this.people.values()].find(x => x.camera);
     const action = wish(text)?.action;
-    if (onlyHide && action !== "hide") return false;
+    if (!action || onlyHide && action !== "hide") return false;
     // A delayed or misheard transcript must never lift a refusal.
     if (spoken && action === "show") return true;
     const privacy = action === "hide" || action === "show";
-    if (!privacy && (!camera || p.quiet || !p.spectatorId)) return false;
+    if (!privacy && (!camera || p.quiet || !p.spectatorId || this.open.has(key(p)))) return false;
+    // In a filmed world even a direction can carry private words in its target.
+    if (!privacy && this.settings.cameraPrivacy && !this.publicSeat(p, spoken)) return false;
     if (privacy && this.settings.filmsAll) {
       // Never let anybody believe that they aren't filmed.
       if (action === "hide" && !p.quiet) p.wire.send(JSON.stringify({ said: { from: camera?.id ?? p.id, name: camera?.name ?? "Camera (AI)",
@@ -271,8 +331,9 @@ export class Chat {
       for (const other of this.people.values()) if (other.spectatorId === p.spectatorId)
         other.wire.send(JSON.stringify({ refusesFilm: this.preference(other) }));
     }
-    const answer = p.spectatorId && this.wishes.take(p.spectatorId, this.ai(p), text, Date.now()/1000);
-    this.refreshCamera(privacy ? undefined : p.id);
+    const answer = p.spectatorId && this.wishes.take(p.spectatorId, this.kodama(p), text, Date.now()/1000);
+    if (answer && p.spectatorId) this.request = { owner: p.spectatorId, before };
+    if (privacy || answer) this.refreshCamera();
     if (camera && answer && !p.quiet && !(action === "show" && this.preference(p)))
       p.wire.send(JSON.stringify({ said: { from: camera.id, name: camera.name, text: answer } }));
     return privacy;
@@ -315,6 +376,7 @@ export class Chat {
     const inside = [...this.people.values()].filter(p => !p.watches).length;
     if (!overseer && !how.watches && inside >= this.settings.most + (this.overseer ? 1 : 0)) return;
     const person: Person = {
+      bubbles: how.camera ? new Set() : undefined, wordVersion: 0,
       camera: how.camera, watches: how.watches, spectatorId: how.spectatorId, controls: how.controls,
       pictureToken: !quiet && this.settings.pictures ? crypto.randomUUID() : undefined,
       overseer, keyed: !!how.keyed, old: !!how.page && !game && !overseer && !quiet, game,
@@ -328,7 +390,8 @@ export class Chat {
     const past = quiet ? [] : this.past.filter(({ said, listeners }) =>
       !said.picture && !this.settings.positions && !this.settings.overseer || listeners.has(key(person))).map(({ said }) => said);
     wire.send(JSON.stringify({
-      lens: person.camera ? this.lens() : undefined,
+      videoWords: this.wordSetting(person),
+      lens: person.camera ? this.lens(person) : undefined,
       refusesFilm: this.settings.cameraPrivacy && !this.settings.filmsAll && !person.camera && !person.watches && !overseer ? this.preference(person) : undefined,
       pictureToken: person.pictureToken, saved: this.settings.saved && !!person.history,
       livekit: this.settings.token ? signedIn ? "ready" : "login" : undefined, you: person.id, overseer: overseer || undefined,
@@ -374,6 +437,7 @@ export class Chat {
     }
     this.voice(person);
     this.ended(person);
+    for (const p of this.people.values()) p.bubbles?.delete(person.id);
     this.tell({ left: person.id });
     this.refreshCamera();
   }
@@ -411,6 +475,7 @@ export class Chat {
     if (person === other || person.quiet || other.quiet || person.overseer) return;
     const from = key(person), to = key(other), all = this.open.get(from) ?? new Set<Key>();
     if (on) {
+      for (const p of this.people.values()) if (key(p) === from) p.wordVersion++;
       all.add(to);
       this.open.set(from, all);
       this.limit(all, 64);
@@ -484,6 +549,11 @@ export class Chat {
     let what: any;
     try { what = JSON.parse(text); } catch { return false; }
     if (!what || typeof what !== "object") return false;
+    if ("videoWords" in what) {
+      if (Object.keys(what).length === 1 && typeof what.videoWords === "boolean" && (allowed || !what.videoWords))
+        this.showWords(person, what.videoWords);
+      return true;
+    }
     // The privacy button is separate from chat history. Always accept refusals.
     if (typeof what.refuseFilm === "boolean" && (allowed || what.refuseFilm)) {
       this.cameraWords(person, what.refuseFilm ? "don't film me" : "you can film me");
@@ -498,7 +568,8 @@ export class Chat {
       if (other && typeof what.open.on === "boolean") this.choose(person, other, what.open.on);
     } else if ("say" in what) {
       const words = Array.from(line(what.say, TEXT * 2)).slice(0, TEXT).join("");
-      if (words && this.cameraWords(person, words)) return true;
+      const plain = Object.keys(what).length === 1;
+      if (words && this.cameraWords(person, words, false, !plain)) return true;
       if (person.quiet || !words && !what.picture) return true;
       const ai = this.ai(person);
       const localVoice = person.keyed && ai && person.state.player && !person.state.call;
@@ -538,6 +609,7 @@ export class Chat {
           heard.push({ p, open });
         }
       }
+      if (plain) this.bubble(person, words);
       this.save(person, said, heard);
       this.remember(said, listeners);
       if (words && ai && person.state.player && !person.state.call) this.voice(person, words);
@@ -547,6 +619,10 @@ export class Chat {
       const { voice, video, language, status, away, player } = what.state ?? {}, call = what.state?.call === true && !person.quiet && (!this.settings.token || person.signedIn);
       if (call && !person.state.call && person.signedIn && this.settings.token)
         person.wire.send(JSON.stringify({ live: this.settings.token(person.id) }));
+      // Don't assume an unfamiliar client is speaking openly.
+      person.videoState = Object.keys(what).length === 1 && Object.keys(what.state ?? {}).every(k =>
+        ["call", "voice", "video", "language", "status", "away", "player"].includes(k));
+      if (!person.videoState || person.state.player !== player) person.wordVersion++;
       person.state = {
         call, voice: call && voice === true, video: call && video === true,
         status: emoji(status), away: away === true, player: Number.isInteger(player) && player > 0 && player < 1e6 ? player : 0,
@@ -575,7 +651,11 @@ export class Chat {
   private sounds(person: Person, bytes: Uint8Array) {
     if (bytes.length % 2 || bytes.length > RATE) return false;
     if (!this.settings.hear || !person.state.voice || !person.sound.take(bytes.length)) return true;
-    const speech = person.speech ??= { listeners: this.listeners(person), early: [], length: 0 };
+    // Check consent both when speech starts and when the final words arrive.
+    const speech = person.speech ??= {
+      wordVersion: this.publicSeat(person, true) ? person.wordVersion : undefined, before: this.next,
+      listeners: this.listeners(person), early: [], length: 0,
+    };
     // It is only lent.
     const own = Uint8Array.from(bytes);
     speech.length += own.length;
@@ -589,7 +669,10 @@ export class Chat {
         if (!this.people.has(person.id)) return;
         const text = line(words, 2 * TEXT);
         if (!text && !done) return;
-        if (done && text) this.cameraWords(person, text, true);
+        if (done && text) {
+          const share = speech.wordVersion === person.wordVersion;
+          if (!this.cameraWords(person, text, true, !share, speech.before) && share) this.bubble(person, text, true, speech.before);
+        }
         const said = { from: person.id, name: person.name, text }, accounts = new Set<string>();
         const message = JSON.stringify({ heard: { number, ...said, done } });
         const heard = [];

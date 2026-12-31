@@ -2,7 +2,10 @@ export let cameraFeed;
 let expiry;
 function loseCamera() {
   clearTimeout(expiry);
-  if (cameraFeed) document.getElementById("picture").style.visibility = "hidden";
+  if (cameraFeed) {
+    document.getElementById("picture").style.visibility = "hidden";
+    cameraFeed.clear();
+  }
   cameraFeed = undefined;
 }
 // The chat over a game: text, voices and pictures of those in the same world, and what they say as
@@ -38,8 +41,9 @@ function badge(name, overseer) {
   mark.dataset.symbol = symbol(name, overseer);
   return mark;
 }
-export function playerLabel(name, overseer = false) {
-  return [badge(name, overseer), display(name)];
+export function playerLabel(name, overseer = false, kodama) {
+  // A camera has the server's answer, even if somebody put (AI) in their name.
+  return [badge(kodama === undefined ? name : "", overseer || kodama), display(name)];
 }
 
 const RATE = 16000, FADES = 9000, LINES = 100, KEPT = "lohko:chat";
@@ -140,6 +144,12 @@ body.padded :is(#live, #tabs) :focus { outline: 3px solid #ffb347 !important; ou
 :is(#live, #people) .face i { position: absolute; font: 13px/1 system-ui, sans-serif; right: -4px; bottom: -3px; }
 #live .face i.activity { top: -3px; bottom: auto; }
 :is(#live, #people) .face svg { position: absolute; left: -4px; bottom: -3px; width: 15px; height: 15px; padding: 2px; border-radius: 50%; background: #7fa632; color: #10170a; stroke-width: 3; }
+#video-settings label { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; font-weight: 600; }
+#video-settings input { appearance: none; flex: none; margin: 0; width: 38px; height: 22px; background: #61716b; border-radius: 12px; cursor: inherit; }
+#video-settings input::before { content: ""; display: block; margin: 3px; width: 16px; height: 16px; border-radius: 50%; background: white; }
+#video-settings input:checked { background: #7fa632; }
+#video-settings input:checked::before { transform: translateX(16px); }
+#video-settings p { margin: 4px 0; color: #c3cbd8; }
 #people { display: grid; gap: 4px; }
 #people p { margin: 0; color: #b3b9ae; font-size: 13px; }
 #people .row { display: flex; align-items: center; gap: 12px; min-height: 46px; } #people .row div { flex: 1; min-width: 0; } #people .row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #people .row small { color: #b3b9ae; font-size: 12px; }
@@ -240,6 +250,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       call: make("button", "", { type: "button" }), more: make("div", "", { className: "row" }),
       writes: make("button", "", { type: "button" }), written: make("button", "", { type: "button", className: "tool" }), language: make("select"), about: make("small"),
       bar: make("div", "", { className: "bar" }), others: make("button", "", { type: "button", className: "tool" }), all: make("div", "", { className: "bar" }), me: make("button", "", { type: "button" }),
+      settings: make("div", "", { id: "video-settings" }),
+      words: make("input", "", { type: "checkbox", role: "switch" }),
       film: make("button", "Don't film me", { type: "button", hidden: true }),
       list: make("div", "", { id: "people" }), mine: make("div", "", { className: "row" }), does: make("div", "", { className: "does" }), rows: make("div"), hint: make("p"),
       everything: make("button", "", { type: "button", className: "tool" }), rest: make("div", "", { className: "more" }),
@@ -262,6 +274,13 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       if (one) { own?.does(one); parts.emoji.value = ""; }
     };
     parts.others.onclick = parts.all.onclick = () => list(!listed);
+    const sharing = make("label");
+    sharing.append(parts.words, " Show my words in the video");
+    parts.settings.append(sharing, make("p", "When this is on, viewers outside the game can read your nearby chat and transcribed speech. Your choice is saved for your account."));
+    parts.words.onchange = () => {
+      own?.showWords(parts.words.checked);
+      parts.words.checked = !!own?.videoWords;
+    };
     parts.film.onclick = () => own?.refuseFilm(!own.refusesFilm);
     parts.list.append(parts.mine, parts.film, parts.does, parts.rows, parts.hint);
     parts.bar.append(parts.everything, parts.call, parts.video, parts.voice, parts.written, parts.toggle, parts.others, parts.rest, parts.all, parts.me);
@@ -564,6 +583,10 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.choose.hidden = !own?.pictureToken;
     parts.saved.hidden = !open || !own?.saved;
     if (parts.saved.hidden) parts.saved.open = false;
+    if (typeof own?.videoWords === "boolean") {
+      parts.words.checked = own.videoWords;
+      tabs.add({ id: "video-settings", title: "Video settings", next: "speed", element: parts.settings, focus: () => parts.words.focus() });
+    } else tabs.remove("video-settings");
     if (box.hidden) tabs.remove("chat");
     else tabs.add({ ...chat_tab, element: box });
     if (!own) {
@@ -828,6 +851,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     draw();
   };
   me.open = (to, on) => send({ open: { to, on } });
+  me.showWords = videoWords => send({ videoWords });
   me.refuseFilm = refuseFilm => send({ refuseFilm });
   me.say = (text, picture) => send({ say: text, picture });
   me.picture = (id, body) => fetch(new URL("pictures" + (id ? "/" + id : ""), address().replace(/^ws/, "http")), {
@@ -983,6 +1007,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     own.onclose = () => {
       if (socket === own) loseCamera();
       if (over || socket !== own) return;
+      me.videoWords = undefined;
       me.pictureToken = undefined;
       me.saved = false;
       disconnect();
@@ -995,15 +1020,31 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
   const who = (id) => id === you ? { id, own: true, get player() { return state.player; } } : people.get(id);
   function heard(what) {
     if (what.lens) {
-      const sender = people.get(what.lens.speaker);
-      if (sender) sender.speaking = performance.now() + 4000;
       clearTimeout(expiry);
       expiry = setTimeout(loseCamera, 3000);
       cameraFeed = { ...what.lens, expires: performance.now() + 3000 };
       cameraFeed.roster = () => [...people.values()];
-      if (what.lens.hidden) document.getElementById("picture").style.visibility = "hidden";
+      cameraFeed.clear = () => bubbles?.clear();
+      if (what.lens.hidden !== false) {
+        document.getElementById("picture").style.visibility = "hidden";
+        cameraFeed.clear();
+      }
       if (!what.you) return;
     }
+    if (what.bubble || what.clearBubble) {
+      if (cameraFeed?.hidden !== false) return;
+      const person = people.get(what.clearBubble ?? what.bubble.from);
+      if (!person) return;
+      if (what.clearBubble) {
+        person.speaking = 0;
+        bubbles?.say(person, "");
+      } else if (person.player === what.bubble.player) {
+        person.speaking = performance.now() + 4000;
+        bubbles?.say({ ...person, kodama: what.bubble.kodama }, what.bubble.text);
+      }
+      return;
+    }
+    if (what.you || typeof what.videoWords === "boolean") me.videoWords = what.videoWords;
     if (typeof what.refusesFilm === "boolean") me.refusesFilm = what.refusesFilm;
     if (what.you) {
       me.refusesFilm = what.refusesFilm;
@@ -1032,7 +1073,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       put(what.said.name, what.said.text, what.said.from === you ? "own" : "", undefined, what.said.picture, what.said.from);
       const person = who(what.said.from);
       if (what.localVoice) readHere(person, what.said.text);
-      if (person && !person.overseer && what.said.text) bubbles?.say(person, what.said.text);
+      if (person && what.said.text) bubbles?.say(person, what.said.text);
     }
     else if (what.heard) {
       const { number, from, name, text, done } = what.heard;
@@ -1044,13 +1085,14 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       if (!old) note(`${playerText(what.person.name, what.person.overseer)} ${what.person.watches ? "watches the stream" : "is here"}.`);
       else if (old.name !== what.person.name) note(`${playerText(old.name, old.overseer)} is now ${playerText(what.person.name, what.person.overseer)}.`);
       else if (!old.call && what.person.call && !state.call) note(`${playerText(what.person.name, what.person.overseer)} is in the call. Press “Join the call” to hear them.`);
+      if (cameraFeed && old && old.player !== what.person.player) bubbles?.say(old, "");
       people.set(what.person.id, Object.assign(old ?? {}, what.person));
       meet();
     } else if (what.left) {
       const old = people.get(what.left);
       if (old && !old.watches) note(`${playerText(old.name, old.overseer)} left.`);
       gone(what.left);
-      bubbles?.leaves(what.left);
+      if (cameraFeed) bubbles?.say(old, ""); else bubbles?.leaves(what.left);
     } else if (what.from) signal(what.from, what.signal).catch((error) => console.warn("A call:", error));
     draw();
   }

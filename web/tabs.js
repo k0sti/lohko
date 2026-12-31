@@ -101,7 +101,7 @@ const STYLE = `
 #tabs { position: fixed; inset: 0; z-index: 42; pointer-events: none; color: #e2dfd4; font: 14px/1.35 system-ui, sans-serif; text-align: left; }
 #tabs[hidden], #tabs [hidden] { display: none !important; }
 #tabs, #tabs * { box-sizing: border-box; }
-#tabs .side { position: absolute; top: calc(var(--under, 52px) + 12px); bottom: 12px; display: flex; gap: 10px; }
+#tabs .side { position: absolute; top: calc(var(--under, 52px) + 12px); bottom: var(--below-panels, 12px); display: flex; gap: 10px; }
 #tabs .left { left: 12px; } #tabs .right { right: 12px; flex-direction: row-reverse; }
 #tabs .column { position: relative; flex: none; display: flex; flex-direction: column; gap: 8px; max-width: calc(100vw - 24px); }
 #tabs .group { display: flex; flex-direction: column; min-height: 0; border-radius: 14px; overflow: hidden; box-shadow: 0 0 0 1px #3c4b45; }
@@ -125,7 +125,7 @@ body:has(> #tabs:not([hidden], .playing)) > #trip { visibility: hidden; }
 @media (pointer: coarse) {
   #tabs [role=tab], #tabs .map-tab .act { min-width: 44px; min-height: 44px; }
   @media (max-height: 450px) {
-    #tabs .side { top: calc(var(--under, 52px) + 6px); bottom: 4px; }
+    #tabs .side { top: calc(var(--under, 52px) + 6px); bottom: var(--below-panels, 4px); }
     #tabs .row-of-tabs { padding-block: 0; }
   }
 }

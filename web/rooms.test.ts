@@ -1467,3 +1467,49 @@ test("the camera blanks on an unpaired game, an old page, an opt-out or a chat d
   viewer.socket.close();
   seat.close();
 }, 15_000);
+
+test("only the camera account gets video bubbles and a native login alone cannot claim a Kodama", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "camera-roles-"));
+  cleanup.push(() => rmSync(folder, { recursive: true, force: true }));
+  const camera = "c".repeat(64), pine = "b".repeat(64), ann = "a".repeat(64);
+  const { base, host, links } = fixture(undefined, undefined, undefined, { cameraAccount: camera, filmsAll: true,
+    world: { game: "plaza", places: 4, save: join(folder, "world"), kodamas: [pine] } });
+  const url = base.replace("http", "ws") + "/rooms/the-shared-world/";
+  async function connect(account: string, player: number) {
+    const headers = account ? { authorization: "Bearer " + account } : {};
+    const game = crypto.randomUUID();
+    if (player) {
+      const seat = new WebSocket(url + "socket", { headers });
+      await new Promise<void>((done, fail) => {
+        seat.onerror = fail;
+        seat.onopen = () => { seat.send("chat " + game); seat.send(Uint8Array.of(7)); };
+        seat.onmessage = () => done();
+      });
+    }
+    const socket = new WebSocket(url + "chat", { headers });
+    const got: any[] = [], send = (what: object) => socket.send(JSON.stringify(what));
+    const until = async (ready: () => boolean) => {
+      for (let i = 0; i < 200 && !ready(); i++) await Bun.sleep(5);
+      expect(ready()).toBe(true);
+    };
+    socket.onopen = () => {
+      send({ hello: "Pine (AI)", code: "everyone-may-come-in", game, camera: true, account: pine, keyed: true, videoWords: true });
+      send({ state: { player, status: "🤖" } });
+    };
+    socket.onmessage = ({ data }) => got.push(JSON.parse(data));
+    await until(() => !!got.length);
+    return { got, send, until };
+  }
+  const viewer = await connect(camera, 0), user = await connect(ann, 1), guest = await connect("", 0), tree = await connect(pine, 2);
+  host.players = () => links.map((link, i) => ({ id: i + 1, name: "Pine", at: [i, 0, 0], link }));
+  expect(viewer.got[0].lens.hidden).toBe(false);
+  expect(guest.got[0].quiet).toBe(true);
+  expect(user.got[0].videoWords).toBe(false);
+  guest.send({ videoWords: true });
+  user.send({ say: "impersonation" });
+  await user.until(() => user.got.some(m => m.said?.text === "impersonation"));
+  tree.send({ say: "open" });
+  await viewer.until(() => viewer.got.some(m => m.bubble));
+  expect(viewer.got.filter(m => m.bubble)).toEqual([{ bubble: { from: tree.got[0].you, player: 2, kodama: true, text: "open" } }]);
+  for (const p of [guest, user, tree]) expect(p.got.some(m => m.lens || m.bubble)).toBe(false);
+});

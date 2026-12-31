@@ -20,14 +20,12 @@ export async function watch(page: Page, origin: string, places: object[] = []) {
     await page.waitForTimeout(200);
   }
   await page.evaluate(async sites => {
-    const canvas = document.querySelector<HTMLCanvasElement>("#picture")!;
-    await canvas.requestFullscreen();
     const path = "/app.js";
     await (await import(path)).cameraView(sites);
   }, places);
   // Xvfb has no window manager. Account for browser decorations explicitly.
   await page.waitForTimeout(1000);
-  await page.waitForFunction(() => document.fullscreenElement?.id === "picture" &&
+  await page.waitForFunction(() => document.fullscreenElement?.id === "film" &&
     innerWidth === 1920 && innerHeight >= 1080);
 }
 
@@ -79,7 +77,7 @@ export async function publish(page: Page, endpoint: string, file: string, test =
     deadline = setTimeout(stop, 2000);
     const ready = await page.evaluate(async () => {
       const path = "/app.js";
-      return (await import(path)).cameraReady() && document.fullscreenElement?.id === "picture" &&
+      return (await import(path)).cameraReady() && document.fullscreenElement?.id === "film" &&
         !document.getElementById("running")!.hidden;
     }).catch(() => false);
     clearTimeout(deadline);

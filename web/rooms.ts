@@ -22,6 +22,7 @@
 // It hears and answers only people who tick it in the list.
 // Also in "world", "savedChat":{"folder":"/private/chats","name":"HappyPlanet","timeZone":"Europe/Helsinki"}
 // saves lines by circle. Use a private folder outside any game or page, with one server writing to it.
+// In "world", "kodamas" lists the Kota keys whose native players may speak in video bubbles.
 // Each Kodama and the overseer use their own Kota login (lohko-mcp --session). With the same bearer
 // session they can GET /rooms/the-shared-world/saved and, below it, <circle>/<day>.md and its relative pictures.
 // The list has up to 100 files, newest first. For older files add ?before=<last day><last circle>.
@@ -107,7 +108,7 @@ type Config = {
   profile?: "small" | "world64";
   maxPeople?: number;
   /** The world that is always open. Its places are not among those of the rooms. */
-  world?: { game: string; places: number; save?: string; edits?: boolean; overseer?: string; savedChat?: ChatFolder };
+  world?: { game: string; places: number; save?: string; edits?: boolean; overseer?: string; kodamas?: string[]; savedChat?: ChatFolder };
   origin: string;
   port: number;
   /** An empty room gives its places back after this, and one where nobody ever came after that. */
@@ -307,12 +308,12 @@ function rosterOf(text: string, letters = 60): Player[] | undefined {
 function positions(room: Room) {
   const players = room.host.players();
   if (!players?.some(p => p.at)) return;
-  const games = new Map<string, string>();
-  for (const guest of room.guests) if (guest.game) games.set(guest.name, guest.game);
-  const places = new Map<number, { game: string; at: number[] }>();
+  const games = new Map<string, Link>();
+  for (const guest of room.guests) if (guest.game) games.set(guest.name, guest);
+  const places = new Map<number, { game: string; at: number[]; spectatorId?: string }>();
   for (const { id, at, link, away } of players) {
-    const game = link && games.get(link);
-    if (game && at && !away) places.set(id, { game, at });
+    const guest = link && games.get(link);
+    if (guest && guest.game && at && !away) places.set(id, { game: guest.game, at, spectatorId: guest.spectatorId });
   }
   return places;
 }
@@ -358,6 +359,9 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     throw Error("owners must be \"any\" or keys of Kota accounts");
   if (standing?.overseer !== undefined && (typeof standing.overseer !== "string" || !/^[0-9a-f]{64}$/.test(standing.overseer)))
     throw Error("world.overseer must be the key of a Kota account");
+  const kodamas = standing?.kodamas ?? [];
+  if (!Array.isArray(kodamas) || !kodamas.every(k => typeof k === "string" && /^[0-9a-f]{64}$/.test(k) && k !== cameraAccount && k !== standing?.overseer))
+    throw Error("world.kodamas must list separate Kota accounts");
   if (!Array.isArray(allowed) || !allowed.every(k => /^[0-9a-f]{64}$/.test(k))) throw Error("talkers must be SHA-256 hashes in hex");
   const mayTalk = (key: unknown) => typeof key === "string" && key.length <= 200 && allowed.includes(createHash("sha256").update(key).digest("hex"));
   // Bytes a second to all guests together.
@@ -630,7 +634,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room = {
           id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href, admins: door.admins,
           standing: true, came: true, admitting: 0, guests: new Set(), tickets: new Map(),
-          chat: new Chat({ pictures, saved, cameraPrivacy, filmsAll,
+          chat: new Chat({ pictures, saved, cameraPrivacy, filmsAll, kodamas,
             // A game socket is admitted before its chat. Blank until both sides agree
             // on a verified account and the same per-connection game word.
             covered: cameraPrivacy && (has => [...room!.guests].every(link =>

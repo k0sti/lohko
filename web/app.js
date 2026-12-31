@@ -928,13 +928,18 @@ let drawn_at = 0;
 const above = bubbles({
   sees: (player) => player && picture && app?.ready() && !$("picture").hidden ? picture.words_of(app, player, drawn_at) : [],
   calm: () => calm.matches,
+  reserve(pixels) {
+    document.body.style.setProperty("--below-panels", pixels ? pixels + "px" : "");
+    panels.pushed();
+  },
   room() {
+    if (cameraFeed) return { area: { left: 36, top: 100, w: innerWidth - 72, h: innerHeight - 200 }, taken: [] };
     const beside = (side) => { const all = panels.shown && document.querySelector(`#tabs .${side}`); return all?.firstChild ? all.offsetWidth + 12 : 0; };
     const left = beside("left") + 16, right = innerWidth - beside("right") - 16, top = 60, bottom = innerHeight - (innerHeight > 500 ? 116 : 70);
     // The lines of the chat that are still there.
     const lines = [...document.querySelectorAll("#chat:not(.open, [hidden]) .lines p:not(.old)")].map((line) => line.getBoundingClientRect()).filter((r) => r.width);
     const [x, y] = [Math.min(...lines.map((r) => r.left)), Math.min(...lines.map((r) => r.top))];
-    return { area: { left, top, w: Math.max(right - left, 120), h: Math.max(bottom - top, 120) },
+    return { area: { left, top, w: Math.max(right - left, 0), h: Math.max(bottom - top, 0) },
       taken: lines.length ? [{ left: x, top: y, w: Math.max(...lines.map((r) => r.right)) - x, h: Math.max(...lines.map((r) => r.bottom)) - y }] : [] };
   },
 });
@@ -1731,6 +1736,10 @@ if (!single) document.documentElement.dataset.ready = "";
 export async function cameraView(places) {
   if (!cameraFeed) throw Error("Camera control channel unavailable");
   const {liveCamera} = await import("./camera-live.js");
+  const film = Object.assign(document.createElement("div"), { id: "film" });
+  document.body.append(film);
+  film.append($("picture"), above.layer());
+  await film.requestFullscreen();
   cameraTick = liveCamera($("picture"), app, picture, () => cameraFeed && {
     ...cameraFeed, people: cameraFeed.roster(), places
   });

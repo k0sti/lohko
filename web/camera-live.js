@@ -4,13 +4,14 @@ import {Pilot, sub, mul} from "./camera-pilot.js";
 
 export function liveCamera(canvas, app, picture, feed) {
   if (canvas.ownerDocument) {
-    // Fullscreen only the canvas. Its opaque backdrop covers the entire frame on refusal.
+    // The film contains only the game picture and the approved bubbles.
     const blackout = canvas.ownerDocument.createElement("style");
     blackout.textContent = `
       html { background: black !important; }
       body { visibility: hidden !important; background: black !important; }
-      #picture:not(:fullscreen) { visibility: hidden !important; }
-      #picture::backdrop { visibility: visible !important; background: black !important; }
+      #picture:not(:fullscreen, #film:fullscreen > #picture), #film:not(:fullscreen) { display: none !important; }
+      #film:fullscreen { background: black; }
+      #picture::backdrop, #film::backdrop { visibility: visible !important; background: black !important; }
     `;
     canvas.ownerDocument.head.append(blackout);
   }
@@ -18,7 +19,12 @@ export function liveCamera(canvas, app, picture, feed) {
   const pilot=new Pilot(), seen=new Map();
 
   let frame=0, last=performance.now(), previous, anchor, lastView;
-  const block=()=>{canvas.style.visibility="hidden";};
+  const film=canvas.closest?.("#film");
+  function visibility(value) {
+    canvas.style.visibility=value;
+    if(film) film.style.visibility=value;
+  }
+  const block=()=>visibility("hidden");
   const world={
     clear(p){
       if(!anchor) return p;
@@ -88,7 +94,7 @@ export function liveCamera(canvas, app, picture, feed) {
       pilot.best=[{...selected,shot:request?.action==="follow"?"follow":selected.shot}];
       pilot.next=time+1;
     }
-    if(request?.action==="stay" && lastView){canvas.style.visibility="visible";return;}
+    if(request?.action==="stay" && lastView){visibility("visible");return;}
     const view=pilot.frame(time,dt,points,world);
     if(!view){block();return;}
     const pos=view.position, d=sub(view.target,pos);
@@ -98,7 +104,7 @@ export function liveCamera(canvas, app, picture, feed) {
     const zoom=(lastView?.zoom||fov)+(fov-(lastView?.zoom||fov))*(1-Math.exp(-dt*1.5));
     picture.camera_pose(pos[0],pos[1]+frame,pos[2],Math.atan2(-d[0],-d[2]),Math.asin(d[1])-frame*.07,zoom);
     lastView={zoom};
-    canvas.style.visibility="visible";
+    visibility("visible");
     canvas.style.opacity=String(view.opacity);
   };
 }

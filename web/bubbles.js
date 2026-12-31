@@ -10,6 +10,11 @@ const STYLE = `
 #bubbles div { position: absolute; left: 0; top: 0; box-sizing: border-box; width: max-content; max-width: min(260px, 42vw); padding: 6px 11px 7px; border-radius: 14px; background: #f7f5ec; color: #1b2420; text-align: left; will-change: transform; transition: opacity ${FADE}ms; }
 #bubbles b { display: block; font-size: 12px; font-weight: 700; color: #a3154f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #bubbles span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; overflow-wrap: anywhere; }
+#bubbles div.overseer { max-width: min(480px, 92vw); padding: 9px 16px 11px; font-size: 16px; text-align: center; box-shadow: 0 2px 8px #0005; }
+#bubbles .overseer b { color: #155878; }
+#film #bubbles { font-size: 22px; }
+#film #bubbles div { max-width: 380px; }
+#film #bubbles b { font-size: 17px; }
 #bubbles div.activity { background: #e1f4ff; border-radius: 22px; }
 #bubbles .activity b { color: #155878; }
 #bubbles path.activity { fill: #e1f4ff; }
@@ -78,6 +83,18 @@ export function arrange(all, area, taken = []) {
   return all;
 }
 
+/** Centre the helper between panels where possible. Move up past the controls. */
+export function below(w, h, area, width, bottom, taken) {
+  const reserve = w > area.w;
+  const middle = (width - w) / 2;
+  const left = reserve ? middle : clamp(middle, area.left, area.left + area.w - w);
+  const place = { left, top: bottom - h, w, h, reserve };
+  for (const other of [...taken].sort((a, b) => b.top - a.top)) {
+    if (meet(place, other) && other.top - GAP - h >= area.top) place.top = other.top - GAP - h;
+  }
+  return place;
+}
+
 /** The tail of a bubble, from its edge to who speaks, as a path. */
 export function tail({ left, top, w, h, x, y, side }) {
   const n = (v) => Math.round(v * 10) / 10;
@@ -93,9 +110,13 @@ export function tail({ left, top, w, h, x, y, side }) {
 
 /** `sees(player)` is what `Picture::sees` gives for one, or nothing, and `room()` gives the `area` and what is
     `taken` in it. */
-export function bubbles({ sees, room, calm = () => false }) {
+export function bubbles({ sees, room, calm = () => false, reserve = () => {} }) {
   const NS = "http://www.w3.org/2000/svg", all = new Map();
   let box, lines, asked = 0, last = 0;
+  let reserved = 0;
+  function space(pixels) {
+    if (pixels !== reserved) reserve(reserved = pixels);
+  }
   function build() {
     box = Object.assign(document.createElement("div"), { id: "bubbles" });
     box.ariaHidden = "true";
@@ -106,6 +127,7 @@ export function bubbles({ sees, room, calm = () => false }) {
   }
   function drop(id) {
     const one = all.get(id);
+    if (one?.person.overseer) space(0);
     one?.element.remove();
     one?.path.remove();
     all.delete(id);
@@ -118,20 +140,37 @@ export function bubbles({ sees, room, calm = () => false }) {
     last = now;
     wake();
     const { innerWidth: width, innerHeight: height } = window, there = [];
+    let helper;
     for (const [id, one] of all) {
       const over = now - one.until;
       if (over > FADE) { drop(id); continue; }
+      one.fading = over > 0;
+      if (one.person.overseer) { helper = one; continue; }
       const seen = sees(one.person.player), at = seen?.length ? spot(seen, width, height) : undefined;
       // One's own are only over one's own body, where a camera sees it from outside.
       const shown = at && !(one.person.own && (at.side || Math.hypot(seen[2], seen[3], seen[4]) < 1.5));
-      one.fading = over > 0;
       if (!shown) { one.fits = false; one.was = undefined; show(one); continue; }
       one.side = undefined;
       Object.assign(one, at);
       if (!one.w) { one.w = one.element.offsetWidth; one.h = one.element.offsetHeight; }
       there.push(one);
     }
-    const { area, taken } = room();
+    const { area, taken = [] } = room();
+    if (helper) {
+      // The overseer has no head. On a phone the panels may need to leave a strip for it.
+      const controls = [...document.querySelectorAll("#stick, #actions button, #touch button, #keys, #line, #hotbar, #items")]
+        .filter(el => el.checkVisibility({ visibilityProperty: true }))
+        .map(el => el.getBoundingClientRect()).filter(r => r.width && r.height);
+      const view = window.visualViewport;
+      const place = below(helper.element.offsetWidth, helper.element.offsetHeight, area, width,
+        Math.min(area.top + area.h, view ? view.offsetTop + view.height - GAP : height),
+        [...taken, ...controls.map(r => ({ left: r.left, top: r.top, w: r.width, h: r.height }))]);
+      space(place.reserve ? Math.ceil(height - place.top + GAP) : 0);
+      helper.element.style.transform = `translate(${place.left}px, ${place.top}px)`;
+      helper.fits = true;
+      show(helper);
+      taken.push(place);
+    }
     arrange(there, area, taken);
     for (const one of there) {
       if (!one.fits) { one.was = undefined; show(one); continue; }
@@ -156,6 +195,7 @@ export function bubbles({ sees, room, calm = () => false }) {
   return {
     step,
     position: sees,
+    layer() { if (!box) build(); return box; },
     /** `person` is { id, name, player, own }, as it is from then on too. Without a text their bubble goes. */
     say(person, text, done = true, activity = false) {
       if (!person) return;
@@ -176,8 +216,9 @@ export function bubbles({ sees, room, calm = () => false }) {
       const now = performance.now();
       Object.assign(one, { person, since: now, until: now + lasts(text), w: 0, h: 0 });
       for (const part of [one.element, one.path]) part.classList.toggle("activity", activity);
+      one.element.classList.toggle("overseer", !!person.overseer);
       one.element.classList.toggle("begun", !done);
-      one.element.firstChild.replaceChildren(...(person.own ? [] : playerLabel(person.name)));
+      one.element.firstChild.replaceChildren(...(person.own ? [] : playerLabel(person.name, person.overseer, person.kodama)));
       one.element.firstChild.hidden = !!person.own;
       one.element.lastChild.textContent = text;
       wake();
