@@ -16,7 +16,7 @@ use crate::{
     city::{Builder, City},
     inlay::Inlay,
     landscape::{Clearing, Terrain},
-    materials::GLASS,
+    materials::{GLASS, LEAVES},
     nature::{Sheets, Square},
     now_ms,
     params::{Param, Params},

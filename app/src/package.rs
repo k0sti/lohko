@@ -426,7 +426,9 @@ fn heard(
         let result = if let Some(name) = map {
             Map::read(&bytes)
                 .map(|map| _ = maps.insert(name.to_owned(), Arc::new(map)))
-                .ok_or_else(|| "is not a map of land (lohko-land/2 to 5, or lohko-real/1)".to_owned())
+                .ok_or_else(|| {
+                    "is not a map of land (lohko-land/2 to 5, or lohko-real/1)".to_owned()
+                })
         } else if let Some(name) = body {
             Figure::read(&bytes)
                 .map(|own| _ = figures.insert(name.to_owned(), (Arc::new(own), bytes.clone())))

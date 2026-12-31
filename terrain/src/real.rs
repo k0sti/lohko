@@ -315,8 +315,8 @@ impl Real {
         let (packed, rest) = rest.split_at_checked(high as usize)?;
         let (runs, rest) = rest.split_at_checked(runs as usize)?;
         let heights = if packed.len() == 2 * sides[0] * sides[1] {
-            let two = packed.chunks_exact(2);
-            two.map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+            let two = packed.as_chunks::<2>().0.iter();
+            two.map(|b| i16::from_le_bytes(*b)).collect()
         } else {
             let mut from = Reader::new(packed);
             let whole = unpack(sides[0], sides[1], 1, &mut from)?;
@@ -930,7 +930,7 @@ impl Building {
             if !own.iter().all(usual) {
                 return None;
             }
-            rings.push(own.chunks_exact(2).map(|p| [p[0], p[1]]).collect());
+            rings.push(own.as_chunks::<2>().0.to_vec());
             rest = more;
         }
         *from = rest;
