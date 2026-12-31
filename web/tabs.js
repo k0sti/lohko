@@ -92,6 +92,9 @@ export function numbered(panels) {
   }
 }
 
+/** The one key that a tab and the bar both show: its own, or Shift with its place, or its function key. */
+export const shown_key = ({ key, f }, at = 0) => key ?? (at ? `⇧${at}` : f ? `F${f}` : "");
+
 const STYLE = `
 #tabs { position: fixed; inset: 0; z-index: 42; pointer-events: none; color: #e2dfd4; font: 14px/1.35 system-ui, sans-serif; text-align: left; }
 #tabs[hidden], #tabs [hidden] { display: none !important; }
@@ -271,7 +274,7 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells, counts = 
       tab.ariaLabel = panel.title;
       const at = place_of(id), keys = [at && `Shift+${at}`, panel.f && `F${panel.f}`].filter(Boolean);
       if (keys.length) tab.ariaKeyShortcuts = keys.join(" ");
-      if ((at || panel.key || panel.f) && !narrow) tab.dataset.f = at ? `⇧${at}` : panel.key ?? `F${panel.f}`;
+      if (shown_key(panel, at) && !narrow) tab.dataset.f = shown_key(panel, at);
       tab.ariaSelected = group.now === id;
       tab.tabIndex = group.now === id || (!open && id === group.tabs.find((t) => all.has(t))) ? 0 : -1;
       drags(tab, id, group);
@@ -544,11 +547,11 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells, counts = 
     is_on, show, turn, play, use, everything,
     /** Are all tabs there to choose from, with a free mouse? */
     get whole() { return shown && !playing && !alone; },
-    /** All panels, as { id, title, key, on }, those of the left side first. `key` is the one that is easiest to find. */
+    /** All panels, as { id, title, key, on }, those of the left side first. `key` is the one that its tab shows. */
     get all() {
       return groups_of(layout).flatMap((g) => g.tabs).filter((id) => all.has(id)).map((id) => {
-        const { title, key, f } = all.get(id);
-        return { id, title, key: key ?? (f ? `F${f}` : ""), on: is_on(id) };
+        const panel = all.get(id);
+        return { id, title: panel.title, key: shown_key(panel, place_of(id)), on: is_on(id) };
       });
     },
     /** An element of the page as a panel. `changed(open)` hears when it can be seen or no longer.

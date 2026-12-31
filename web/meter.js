@@ -162,7 +162,7 @@ export function meter(change, tabs) {
     label.append(select);
     line(label);
   }
-  line(text("small", "F3 closes this. The switches are kept in this browser."));
+  line(text("small", "The switches are kept in this browser."));
 
   let lastFrame = 0, lastPacket = 0, lastShown = 0, latest;
   const middle = (own, part) => own.length ? [...own].sort((a, b) => a - b)[Math.floor((own.length - 1) * part)] : 0;

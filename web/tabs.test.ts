@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { checked, fresh, group_of, groups_of, in_order, move, numbered, place } from "./tabs.js";
+import { checked, fresh, group_of, groups_of, in_order, move, numbered, place, shown_key } from "./tabs.js";
 
 const seen = (layout: any) => ["left", "right"].map((side) => groups_of(layout, side).map((g: any) => g.tabs.map((t: string) => t === g.now ? `[${t}]` : t).join(" ")));
 const columns = (layout: any) => ["left", "right"].map((side) => layout[side].map((c: any) => c.groups.map((g: any) => g.tabs.join(" ")).join(" / ")));
@@ -89,4 +89,11 @@ test("tabs are counted as they stand on the screen, from the left", () => {
   move(layout, "bag", { side: "right" });
   expect(columns(layout)).toEqual([["menu map"], ["chat", "bag"]]);
   expect(in_order(layout)).toEqual(["menu", "map", "bag", "chat"]);
+});
+
+test("a tab and the bar show the same key", () => {
+  expect(shown_key({ f: 3 }, 5)).toBe("⇧5");
+  expect(shown_key({ f: 3 })).toBe("F3");
+  expect(shown_key({ key: "Enter", f: 2 }, 1)).toBe("Enter");
+  expect(shown_key({})).toBe("");
 });

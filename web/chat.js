@@ -14,6 +14,22 @@ const SIGNS = {
   all: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
   people: '<path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6M18 14a6.5 6.5 0 0 1 3.5 6"/>',
 };
+// Panels and switches without a sign here show the first letters of their name.
+Object.assign(SIGNS, {
+  speed: '<path d="M4 18a9 9 0 1 1 16 0M12 14l4-5"/>',
+  map: '<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14"/>',
+  quests: '<path d="M6 21V4M6 5h12l-3 4 3 4H6"/>',
+  keys: '<path d="M3 7h18v11H3zM7 11h.01M11 11h.01M15 11h.01M8 15h8"/>',
+  bag: '<path d="M5 9h14l1 11H4zM8.5 9a3.5 3.5 0 0 1 7 0"/>',
+  build: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/>',
+  look: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/>',
+  sound: '<path d="M4 9h4l5-4v14l-5-4H4zM16.5 8.5a5 5 0 0 1 0 7"/>',
+});
+const LIKE = [[/^speed/, "speed"], [/map|places|travel/, "map"], [/quest|job|deliver/, "quests"], [/key|control|help/, "keys"], [/bag|things|inventory|items/, "bag"], [/build|block|library|editor/, "build"], [/^sound/, "sound"], [/^look|setting|option/, "look"]];
+/** The sign for a panel by its name, or its first two letters. */
+export const sign_of = (name) => LIKE.find(([like]) => like.test(name.toLowerCase()))?.[1] ?? [...name].slice(0, 2).join("");
+/** How little room the bar needs: all of it, without names, or without keys too. `fits` tries one. */
+export const tightness = (fits) => ["", "tight", "tighter"].find(fits) ?? "tighter";
 const sign = (name, off) => `<svg viewBox="0 0 24 24" aria-hidden="true">${SIGNS[name]}${off ? '<path d="M4 4l16 16"/>' : ""}</svg>`;
 const LANGUAGES = [["auto", "Any language"], ["en", "English"], ["fi", "Suomi"], ["sv", "Svenska"], ["de", "Deutsch"], ["fr", "Français"], ["es", "Español"], ["et", "Eesti"]];
 const STYLE = `
@@ -44,7 +60,11 @@ const STYLE = `
 #live .why { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; max-width: 380px; padding: 10px 12px; border-radius: 14px; background: #16211ef2; pointer-events: auto; font-size: 15px; box-shadow: 0 0 0 1px #3c4b45; }
 #live .why p { margin: 0; flex: 1 1 200px; } #live .why button { padding: 9px 14px; background: #2a3a34; font-weight: 600; } #live .why button.act { background: #7fa632; color: #10170a; }
 #live .tool.barred { opacity: .6; }
-#live .bar.whole { flex-wrap: wrap; justify-content: flex-end; border-radius: 22px; background: #16211ef2; }
+#live .bar { max-width: 100%; overflow-x: auto; scrollbar-width: none; } #live .bar > *, #live .more > * { flex: none; }
+#live .bar.whole { background: #16211ef2; }
+#live .bar:is(.tight, .tighter) .tool em, #live .bar.tighter .tool span { display: none; }
+#live .bar.tighter .tool { padding: 0 8px; } #live .bar > .me { position: sticky; right: 0; z-index: 1; border-radius: 50%; background: #16211e; box-shadow: 0 0 0 5px #16211e; }
+#live .tool b { font-size: 12px; font-weight: 700; }
 #live .tool em { font-style: normal; font-size: 14px; font-weight: 600; } #live .bar:not(.whole) .tool em { display: none; } #live .tool span:empty { display: none; }
 #live .whole .tool { background: #2a3a34; height: 38px; padding: 0 12px; } #live .whole .tool span { opacity: .7; }
 #live .more { display: contents; } #live .tool[aria-expanded="true"] { box-shadow: inset 0 0 0 2px #7fa632; }
@@ -110,6 +130,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       why: make("div", "", { className: "why", hidden: true }),
       emoji: make("input", "", { maxLength: 32, placeholder: "Any emoji", autocomplete: "off" }),
     };
+    parts.me.className = "me";
     parts.voice.className = parts.video.className = parts.call.className = "tool";
     parts.all.style.cssText = "padding: 0; background: none;";
     parts.emoji.ariaLabel = "Any emoji for what you do";
@@ -127,8 +148,10 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.list.append(parts.mine, parts.does, parts.rows, parts.hint);
     parts.bar.append(parts.everything, parts.call, parts.video, parts.voice, parts.toggle, parts.others, parts.rest, parts.all, parts.me);
     parts.everything.onclick = () => tabs.everything();
-    // What is below the bar goes down when it has more than one row.
+    addEventListener("resize", fit);
+    // What is below the bar stands under it.
     new ResizeObserver(() => {
+      fit();
       document.body.style.setProperty("--under", `${parts.bar.offsetHeight ? live.offsetTop + parts.bar.offsetTop + parts.bar.offsetHeight - 4 : 52}px`);
       tabs.pushed();
     }).observe(parts.bar);
@@ -163,6 +186,15 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     for (const part of [box, live]) for (const event of ["keydown", "keyup", "pointerdown", "mousedown", "wheel"]) part.addEventListener(event, (e) => {
       if (event === "keydown" && e.key === "Escape") { e.preventDefault(); if (parts.why.hidden) tabs.show(false); else silent(); }
       e.stopPropagation();
+    });
+  }
+
+  /** The bar is always one row: without room, names go first, then keys. */
+  function fit() {
+    const { bar } = parts;
+    tightness((how) => {
+      for (const one of ["tight", "tighter"]) bar.classList.toggle(one, one === how);
+      return bar.scrollWidth <= bar.clientWidth;
     });
   }
 
@@ -236,7 +268,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.me.replaceChildren(portrait(mine));
     parts.me.title = parts.me.ariaLabel = title;
   }
-  let drawn = "";
+  let drawn = "", counted = 1;
   function gathered() {
     const mine = { ...own.state, name: own.name, face: own.face, away: own.away }, others = [...own.people.values()], go = goes();
     const what = (p) => [p.id, p.name, p.face?.slice(-24), p.status, p.away, p.call, p.voice, p.loud, p.player, p.quiet];
@@ -245,11 +277,11 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     if (now === drawn) return;
     drawn = now;
     const title = (p) => [p.name, doing(p), voices(p)].filter(Boolean).join(", ");
-    parts.all.title = "Who is here (F1)";
     parts.all.replaceChildren(...others.slice(0, FACES).map((p) => Object.assign(portrait(p), { title: title(p) })),
       ...(others.length > FACES ? [make("span", `+${others.length - FACES}`)] : []), ...(apart ? [] : [Object.assign(portrait(mine), { title: `You: ${title(mine)}` })]));
     if (apart) myself(mine, `You: ${title(mine)}`);
-    parts.others.innerHTML = `${sign("people")}<em>People</em><span>${others.length + 1} F1</span>`;
+    parts.others.innerHTML = `${sign("people")}<em>People</em><span></span>`;
+    counted = others.length + 1;
     parts.others.ariaLabel = `Who is here: ${others.length + 1}`;
     parts.others.ariaExpanded = listed;
     if (!listed) return;
@@ -287,6 +319,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     tool(parts.everything, `${sign("all")}<em>Everything</em><span>Tab</span>`, "Everything (Tab)", null);
     parts.everything.ariaExpanded = whole;
     rest(whole);
+    requestAnimationFrame(fit);
     tool(parts.voice, `${sign("voice", !state.voice)}<em>${state.voice ? "Microphone on" : "Microphone"}</em><span>P</span>`, state.voice ? "Microphone ON (P)" : "Microphone off (P)", !!state.voice);
     tool(parts.video, `${sign("video", !state.video)}<em>${state.video ? "Camera on" : "Camera"}</em>`, state.video ? "Camera ON" : "Camera off", !!state.video);
     tool(parts.toggle, `${sign("chat")}<em>Chat</em><span>${unread || ""} Enter</span>`, unread ? `Chat (Enter), ${unread} new` : "Chat (Enter)", null);
@@ -301,6 +334,10 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       return;
     }
     gathered();
+    // Its place, and so its key, changes when tabs are dragged.
+    const key = tabs.all.find(({ id }) => id === "people")?.key || "F1", label = `${counted} ${key}`;
+    if (parts.others.lastChild.textContent !== label) parts.others.lastChild.textContent = label;
+    parts.others.title = parts.all.title = `Who is here (${key})`;
     const { people, hears } = own, calling = [...people.values()].filter((p) => p.call);
     box.classList.toggle("open", open);
     for (const part of [parts.form, parts.more, parts.about]) part.hidden = !open;
@@ -327,6 +364,9 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     const one = (of, name, key, act, more) => {
       const button = make("button", "", { type: "button", className: "tool", onclick: act, ariaLabel: key ? `${name} (${key})` : name, ...more });
       button.dataset.of = of;
+      const like = sign_of(name);
+      if (SIGNS[like]) button.innerHTML = sign(like); else button.append(make("b", like));
+      button.title = button.ariaLabel;
       button.append(make("em", name), make("span", key));
       return button;
     };
