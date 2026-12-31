@@ -331,6 +331,8 @@ impl Loose {
 
 /// Draws all things of a model at once.
 pub(crate) struct Things {
+    alternate: Option<[Program; 2]>,
+    use_studio: bool,
     program: Program,
     /// Draws them as what throws shadows.
     casts: Program,
@@ -471,6 +473,31 @@ impl Placed {
 }
 
 impl Things {
+    pub unsafe fn set_studio(
+        &mut self,
+        gl: &glow::Context,
+        header: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
+        if enabled == self.use_studio {
+            return Ok(());
+        }
+        if self.alternate.is_none() {
+            let header = format!("{header}#define THINGS\n#define SHADOWS\n#define STUDIO\n");
+            self.alternate = Some(unsafe {
+                [
+                    Program::new(gl, &header)?,
+                    Program::new(gl, &format!("{header}#define CLEAR\n"))?,
+                ]
+            });
+        }
+        let [opaque, clear] = self.alternate.as_mut().unwrap();
+        std::mem::swap(&mut self.program, opaque);
+        std::mem::swap(&mut self.clear, clear);
+        self.use_studio = enabled;
+        Ok(())
+    }
+
     pub unsafe fn new(gl: &glow::Context, header: &str) -> Result<Self, String> {
         unsafe {
             let program = Program::new(gl, &format!("{header}#define THINGS\n#define SHADOWS\n"))?;
@@ -486,6 +513,8 @@ impl Things {
             }
             gl.bind_vertex_array(None);
             Ok(Self {
+                alternate: None,
+                use_studio: false,
                 placed: Placed {
                     instances: gl.create_buffer()?,
                     counts: Vec::new(),

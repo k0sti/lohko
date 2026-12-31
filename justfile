@@ -6,6 +6,15 @@ default:
 demo *ARGS:
     cargo run --release -p lohko-demo -- {{ARGS}}
 
+# Watch on smoked glass. Use --fps max, --still FILE.png or --bench
+watch *ARGS:
+    cargo run --profile quick --locked -p lohko-demo --example watch -- {{ARGS}}
+
+# Mirror geometry, timing and actual pixels. Needs an EGL device but no window
+watch-check:
+    cargo test --profile quick --locked -p lohko-render --lib
+    cargo test --profile quick --locked -p lohko-demo --example watch -- --include-ignored
+
 # Open an app from its folder in a window; arguments as in `just play`
 play *ARGS:
     cargo run --release -q -p lohko-player -- {{ARGS}}

@@ -142,6 +142,7 @@ pub(crate) struct Ring {
 }
 
 /// The light of one picture, as shaders want it.
+#[derive(Clone)]
 pub(crate) struct Lit {
     /// Do pictures tell in their alpha how much light falls on things?
     pub tells: bool,

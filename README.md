@@ -425,6 +425,45 @@ too; on the web, V is the only key for them.
 
 Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 
+### Watch on smoked glass
+
+    just watch                        # native window, 60 fps
+    just watch --fps max              # or give a rate such as 120
+    just watch --still watch.png 3.75 # one view at 3.75 seconds
+    just watch --sequence output/frames 480
+    just watch --bench                # unpaced, 1280×720
+    just watch-check                  # renderer tests and an offscreen picture test
+
+M switches the mirror, S switches studio lighting, Escape closes the window.
+The window asks the driver for immediate swaps. At a fixed rate it sleeps until
+the next tick. A late frame skips missed ticks, so the watch keeps time. Add
+`--frames 181` to stop after 181 swaps and print the elapsed time. The driver
+and compositor can still limit presentation.
+
+The recipes use the incremental `quick` profile. The still, sequence, benchmark
+and picture test need EGL but no display. PNGs average two by two samples.
+The sequence writes 60 frames per second of animation. The benchmark draws
+each configuration for 12 warmup frames and 360 timed frames, waiting for the
+GPU each time. It reports the median, 95th percentile and misses against
+16.67 ms. It excludes window swaps and PNG encoding.
+
+`world()` in [the watch example](demo/examples/watch/world.rs) builds indexed
+models once. Only three hand poses change. Two renderer features are opt-in.
+
+- `Renderer::set_studio(true)` compiles and caches shaders for opaque and
+  transparent models. Enable `effects.surfaces` for reflections and
+  `effects.grain` for fine relief. The shader approximates
+  [rough reflections](https://learnopengl.com/PBR/IBL/Specular-IBL) by widening
+  the edges of virtual light boxes. It applies
+  [Narkowicz’s filmic curve](https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve/)
+  after lighting opaque surfaces in linear colour.
+- `Renderer::mirror` reflects opaque model instances in one infinite plane.
+  The reflected pass reverses winding and mirrors the eye. It shares the
+  original geometry, shadow maps and depth buffer. A transparent sheet
+  over the plane tints the reflection. Keep all models on the viewer’s side
+  and include instances visible only in the mirror when submitting them.
+  Terrain, figures and other glass do not appear in the reflection.
+
 ## Gamepad
 
 Plug one in at any time; it works along with the keys while the window has focus.

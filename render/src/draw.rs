@@ -253,6 +253,9 @@ uniform vec3 surface; // strength, wetness, and whether the ground has a finish
 flat out vec3 v_finish; // roughness, metal and snow
 out float v_emit;
 out float v_light; // all that falls on it, but for shadows and lamps
+#ifdef STUDIO
+out vec3 v_local;
+#endif
 out vec3 v_place;
 out vec3 v_normal;
 out vec4 v_color;
@@ -309,6 +312,9 @@ void main() {
 #elif defined(THINGS)
 #ifdef CLEAR
     v_mark = normal.w;
+#endif
+#ifdef STUDIO
+    v_local = position;
 #endif
     vec3 bent = position, own = normal.xyz, tone = color.rgb, over = vec3(0.0);
     bend(bent, own, tone, over);
@@ -457,7 +463,7 @@ void main() {
 #endif
 }";
 
-const FRAGMENT: &str = "
+const FRAGMENT: &str = concat!("
 #ifdef CASTS
 void main() {}
 #else
@@ -640,6 +646,19 @@ float comes(int light) {
         vec3 at = (rings[i] * vec4(v_place + v_normal * (pixels[i] * 1.5 + v_lift), 1.0)).xyz;
         if (max(max(abs(at.x), abs(at.y)), abs(at.z)) > 0.995) continue;
         at = at * 0.5 + 0.5;
+#if defined(STUDIO) && defined(CLEAR)
+        // A broad penumbra on frosted glass. Rotate a spiral between pixels
+        // to keep sparse samples from forming parallel edges.
+        float angle = 6.2831853 * fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(0.06711, 0.00584))));
+        vec2 delta = vec2(cos(angle), sin(angle)) / float(textureSize(shadows, 0).x);
+        float sum = 0.0;
+        for (int k = 0; k < 16; k++) {
+            vec2 by = delta * sqrt(float(k) + 0.5) * (0.32 + 5.0 * v_finish.x);
+            sum += texture(shadows, vec4(at.xy + by, float(i), at.z));
+            delta = mat2(-0.73737, 0.67549, -0.67549, -0.73737) * delta;
+        }
+        return sum / 16.0;
+#else
         float wide = 0.75 / float(textureSize(shadows, 0).x);
         float sum = 0.0;
         for (int k = 0; k < 4; k++) {
@@ -647,6 +666,7 @@ float comes(int light) {
             sum += texture(shadows, vec4(at.xy + by, float(i), at.z));
         }
         return sum / 4.0;
+#endif
     }
     return 1.0;
 }
@@ -661,6 +681,9 @@ float under_clouds() {
 }
 #else
 in vec3 v_base;
+#endif
+#ifdef STUDIO
+", include_str!("studio.frag"), "
 #endif
 #ifdef CLEAR
 flat in float v_mark;
@@ -770,6 +793,13 @@ void main() {
     vec3 sky = airy > 0.5 ? gradient(back) : fog.rgb;
     vec3 shine = sky * mirrors + spark * 2.2;
     if (glossy) shine = mix(shine, reflection(), surface.x);
+#ifdef STUDIO
+    // Thin dielectric coating. The light boxes replace the sun glint on glass.
+    if (!water && surface.x > 0.0) {
+        vec3 radiance = studio(reflect(way, n), v_finish.x * v_finish.x);
+        shine = display_colour(radiance * mirrors * 0.18);
+    }
+#endif
 #ifdef SEAS
     vec3 colour = base * light * (1.0 - left) * (1.0 - mirrors) * (1.0 + crest) + shine;
     colour = mix(colour, vec3(0.86, 0.92, 0.95) * light, white);
@@ -782,7 +812,7 @@ void main() {
     fragment = vec4(colour * (1.0 - v_haze), bloom ? v_emit : 1.0);
 #endif
 }
-#else
+#elif !defined(STUDIO)
 void main() {
     if (is_cut()) discard;
     if (caps && !gl_FrontFacing) {
@@ -871,7 +901,7 @@ void main() {
     fragment = vec4(finish_colour(color) * (1.0 - 0.6 * line * seen * edges), alpha);
 }
 #endif
-#endif";
+#endif");
 
 /// One over how far haze lets one see, and what makes depth logarithmic, or 0 for none.
 pub(crate) fn depth(space: Option<(f64, bool)>, fog: f32, air: bool) -> (f32, f32) {
@@ -1086,7 +1116,31 @@ impl Program {
 
 /// How much a thick cloud takes of the light that it is before.
 const VEILED: f32 = 0.72;
+
+/// An infinite reflecting plane behind the models. Use a translucent sheet on
+/// the plane to tint the reflection. All opaque models must be on the eye side.
+#[derive(Clone, Copy, Debug)]
+pub struct Mirror {
+    pub point: DVec3,
+    pub normal: Vec3,
+}
+
+impl Mirror {
+    fn matrix(self, base: DVec3) -> Option<Mat4> {
+        let n = self.normal.try_normalize()?;
+        let shift = 2.0 * n.dot((self.point - base).as_vec3()) * n;
+        Some(Mat4::from_cols(
+            Vec3::X.reflect(n).extend(0.0),
+            Vec3::Y.reflect(n).extend(0.0),
+            Vec3::Z.reflect(n).extend(0.0),
+            shift.extend(1.0),
+        ))
+    }
+}
+
 pub struct Renderer {
+    /// Reflect opaque instances behind this plane, before drawing glass.
+    pub mirror: Option<Mirror>,
     pub effects: Effects,
     pub ease: f32,
     /// Ground colours carry the finish of the land.
@@ -1352,6 +1406,7 @@ impl Renderer {
             let triangles_loose = vertex_array(&gl)?;
             gl.bind_vertex_array(None);
             Ok(Self {
+                mirror: None,
                 effects: Effects::default(),
                 ease: 1.0,
                 land: false,
@@ -1477,6 +1532,13 @@ impl Renderer {
     pub fn set_models(&mut self, library: Library) {
         // SAFETY: the context is current.
         unsafe { self.plants.upload(&self.gl, library) }
+    }
+
+    /// Light models with a fixed studio reflection environment, linear lighting
+    /// and a filmic shoulder. Compile the extra shaders only on first use.
+    pub fn set_studio(&mut self, enabled: bool) -> Result<(), String> {
+        // SAFETY: the renderer owns the programs and its context is current.
+        unsafe { self.things.set_studio(&self.gl, header(&self.gl), enabled) }
     }
 
     /// Use these models for things, in metres from their middles.
@@ -2098,6 +2160,31 @@ impl Renderer {
             }
             drawn.triangles += self.loose_count as usize / 3;
         }
+        // A virtual copy goes straight into the depth buffer. The real models
+        // occlude it. Light and shadows stay in world space, only the eye moves.
+        if let Some(mirror) = self.mirror.and_then(|m| m.matrix(base)) {
+            let lit = &Lit {
+                viewer: mirror.transform_point3(lit.viewer),
+                ..lit.clone()
+            };
+            let reflected = matrix * mirror;
+            let space = (chunks.size, chunks.haze);
+            // SAFETY: reflection reverses winding. Restore it for the glass.
+            unsafe {
+                gl.front_face(glow::CW);
+                if !self.things.is_empty() {
+                    let around = (self.things_around - base).as_vec3();
+                    drawn.triangles += self.things.draw(gl, reflected, space, around, lit);
+                }
+                if self.shows_still {
+                    let around = (self.still_around - base).as_vec3();
+                    drawn.triangles +=
+                        self.things
+                            .draw_still(gl, reflected, Some(space), around, lit);
+                }
+                gl.front_face(glow::CCW);
+            }
+        }
         let watery = placed
             .iter()
             .filter(|(b, ..)| b.patches.is_some_and(|(_, _, counts)| counts[9] > 0));
@@ -2382,5 +2469,40 @@ pub(crate) unsafe fn vertex_array(
         gl.vertex_attrib_pointer_f32(2, 4, glow::UNSIGNED_BYTE, true, stride, 16);
         (0..3).for_each(|i| gl.enable_vertex_attrib_array(i));
         Ok((array, buffer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reflection_fixes_the_plane_and_reverses_depth_relative_to_the_chunk() {
+        let base = DVec3::splat(1e9);
+        let point = Vec3::new(0.25, 2.0, -0.5);
+        let normal = Vec3::new(0.0, 3.0, -4.0);
+        let mirror = Mirror {
+            point: base + point.as_dvec3(),
+            normal,
+        };
+        let m = mirror.matrix(base).unwrap();
+        assert!(
+            m.transform_point3(point + Vec3::X)
+                .abs_diff_eq(point + Vec3::X, 1e-5)
+        );
+        assert!(
+            m.transform_point3(point + normal)
+                .abs_diff_eq(point - normal, 1e-5)
+        );
+        assert!(m.determinant() < 0.);
+        assert!((m * m).abs_diff_eq(Mat4::IDENTITY, 1e-5));
+        assert!(
+            Mirror {
+                normal: Vec3::ZERO,
+                ..mirror
+            }
+            .matrix(base)
+            .is_none()
+        );
     }
 }
