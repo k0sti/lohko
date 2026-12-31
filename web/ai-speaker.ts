@@ -90,8 +90,10 @@ export function listen(path: string, accept: (line: Line) => unknown) {
 }
 
 async function start() {
-  const { hear } = await Bun.file("/etc/lohko/rooms.json").json();
-  const settings = () => JSON.parse(readFileSync("/etc/lohko/ai-voices.json", "utf8")) as Settings;
+  // The settings of the rooms, for the key of Soniox, and who speaks with which voice. That one is read before each part.
+  const [rooms = "/etc/lohko/rooms.json", voices = "/etc/lohko/ai-voices.json"] = process.argv.slice(2);
+  const { hear } = await Bun.file(rooms).json();
+  const settings = () => JSON.parse(readFileSync(voices, "utf8")) as Settings;
   const ledger = "/var/lib/lohko-voices/new-year.sqlite";
   const media = await stage();
   let last = 0, take: () => boolean;

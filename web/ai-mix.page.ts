@@ -33,7 +33,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
       window.sounds = [];
       window.Audio = class extends AudioElement { constructor(){super();sounds.push(this)} };
       window.distance = 2;
-      const tabs = {add(t){this[t.id]=t},remove(){},pushed(){},is_on(){return false},
+      const tabs = {all:[],add(t){this[t.id]=t},remove(){},pushed(){},is_on(){return false},
         turn(id,on){this[id].changed(on)}};
       chat({tabs,bubbles:{position(){return [0,0,distance,0,0]},say(){}}})
         .enter(()=>"ws://"+location.host+"/chat","test","Visitor");
