@@ -121,7 +121,13 @@ async function party(invite: string) {
   const first = pages[0];
   await first.evaluate(() => { navigator.mediaDevices.getUserMedia = async () => { throw new DOMException("Denied", "NotAllowedError"); }; });
   await first.keyboard.press("p");
-  await chat(first).getByText(/microphone can't be used/).waitFor();
+  await chat(first).getByText(/microphone can't be used/).waitFor({ state: "attached" });
+  const why = first.locator("#live .why");
+  await why.getByText(/doesn't allow it/).waitFor();
+  // It stays, also when something else is drawn.
+  await Bun.sleep(600);
+  if (!await why.isVisible()) throw Error("the fault of the microphone went away by itself");
+  await why.getByRole("button", { name: "Close" }).click();
   await first.reload();
   await first.locator("html[data-ready]").waitFor({ state: "attached" });
   await first.getByPlaceholder("Your name").fill("Guest0");

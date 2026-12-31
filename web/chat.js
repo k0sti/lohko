@@ -204,7 +204,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     if (what === "chat") show(!tabs.is_on("chat"), key);
     else own.turn(what);
   }
-  let had = false;
+  // `fault`: what is told is no hint for who only visits, and stays until it is closed.
+  let had = false, fault = false;
   function explain() {
     if (!parts.why.hidden) return silent();
     if (own && !own.known) return tells("The chat is not connected yet. Try again in a moment.");
@@ -228,6 +229,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.why.querySelector("button").focus();
   }
   function silent() {
+    fault = false;
     if (!parts || parts.why.hidden) return;
     parts.why.hidden = true;
     back(had);
@@ -308,7 +310,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     if (!box) return;
     live.hidden = !own && !mine;
     // What it says is about what was before.
-    if (live.hidden || (own && !own.quiet)) silent();
+    if (live.hidden || (own && !own.quiet && !fault)) silent();
     faces.hidden = !own;
     for (const part of [parts.call, parts.others, parts.all]) part.hidden = !own;
     const barred = !own || own.quiet, state = own?.state ?? {};
@@ -395,6 +397,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     if (open && near) parts.lines.scrollTop = parts.lines.scrollHeight;
   }
   const note = (text) => put("", text, "note");
+  /** What someone waits for and doesn't get: also under the bar, as the chat may be closed. */
+  const alarm = (text) => { note(text); if (parts) { tells(text); fault = true; } };
 
   const KEYS = { F1: "people", F2: "chat", F4: "voice" }, LETTERS = { Enter: "chat", KeyP: "voice" };
   addEventListener("keydown", (e) => {
@@ -431,7 +435,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       speeches.clear();
       unread = 0;
       drawn = "";
-      own = connect({ address, code, name, kept, keep, faces, make, draw, put, note, player, bubbles, face: face() });
+      own = connect({ address, code, name, kept, keep, faces, make, draw, put, note, alarm, player, bubbles, face: face() });
       draw();
     },
     leave() {
@@ -445,7 +449,13 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   };
 }
 
-function connect({ address, code, name, kept, keep, faces, make, draw, put, note, player, bubbles, face }) {
+// What helps when a browser gives no microphone or camera, by the name of its error.
+const WHY = {
+  NotAllowedError: (name) => `the browser or the computer doesn't allow it. Allow the ${name} for this page beside its address, and for the browser in the settings of the computer.`,
+  NotFoundError: (name) => `the browser finds none. Plug a ${name} in, or choose one in the settings of the browser.`,
+  NotReadableError: (name) => `the browser is allowed to, but the ${name} doesn't start. Another program may be using it, or another one is chosen in the browser.`,
+};
+function connect({ address, code, name, kept, keep, faces, make, draw, put, note, alarm, player, bubbles, face }) {
   const state = { call: false, voice: false, video: false, status: "", player: 0 }, people = new Map(), local = {};
   const me = { state, people, name, face, away: false, quiet: true, known: false, hears: false, get writes() { return kept.writes !== false; } };
   let socket, over = false, again = 0, you = 0, stun = [], greeted = false, ear, busy = Promise.resolve();
@@ -485,7 +495,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
   function failed() {
     const names = [...people.values()].filter(p => p.call).map(p => p.name);
     me.call(false);
-    note("Voice disconnected" + (names.length ? " with " + names.join(", ") : "") + ". Join the call again.");
+    alarm("Voice disconnected" + (names.length ? " with " + names.join(", ") : "") + ". Join the call again.");
   }
   let sending = Promise.resolve();
   function publish() {
@@ -718,10 +728,14 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
       const what = kind === "voice" ? { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }
         : { video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } } };
       let track;
+      const name = kind === "voice" ? "microphone" : "camera";
+      // A browser asks without end, and its question is easily missed.
+      const slow = setTimeout(() => alarm(`The browser hasn't given the ${name} yet. Answer its question, near the address of the page. If there is none, another program may be using the ${name}.`), 6000);
       try {
         if (!navigator.mediaDevices) throw new Error("the page must be open by https");
         [track] = (await navigator.mediaDevices.getUserMedia(what)).getTracks();
-      } catch (error) { return note(`The ${kind === "voice" ? "microphone" : "camera"} can't be used: ${error.message}`); }
+      } catch (error) { return alarm(`The ${name} can't be used: ${WHY[error.name]?.(name) ?? error.message}`); }
+      finally { clearTimeout(slow); }
       if (over) return track.stop();
       local[kind] = track;
       state[kind] = true;
@@ -745,7 +759,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     drop(kind);
     me.tell();
     draw();
-    note(`The ${kind === "voice" ? "microphone" : "camera"} is off, as something went wrong: ${error.message}`);
+    alarm(`The ${kind === "voice" ? "microphone" : "camera"} is off, as something went wrong: ${error.message}`);
   });
 
   /** Sends one's speech to be written down, while the microphone is on and the person wants that. */
