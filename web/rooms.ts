@@ -18,6 +18,8 @@
 // Its `owners` are admins there. They can change the world itself, past the rules of its game, only with
 // "edits":true in "world". Whoever makes a room can do that in it. It lasts as long as the connection.
 // If its game has `requiresLogin`, only those who are signed in come in.
+// In "world", "overseer":"<Kota key in hex>" reserves that account for chat alone.
+// It hears and answers only people who tick it in the list.
 // An AI may have no account. With "talkers":["<SHA-256 in hex>"] it writes and hears there too if it has the key
 // with that hash (`lohko-mcp --chat-key`), comes in where a login is needed, and can do no more than a visitor otherwise.
 // People of a room have a chat (chat.ts). Voices and pictures go from browser to browser, for which
@@ -95,7 +97,7 @@ type Config = {
   profile?: "small" | "world64";
   maxPeople?: number;
   /** The world that is always open. Its places are not among those of the rooms. */
-  world?: { game: string; places: number; save?: string; edits?: boolean };
+  world?: { game: string; places: number; save?: string; edits?: boolean; overseer?: string };
   origin: string;
   port: number;
   /** An empty room gives its places back after this, and one where nobody ever came after that. */
@@ -251,7 +253,7 @@ type Room = {
   chat: Chat; talkers: number;
 };
 /** Such a connection. It belongs to the room once it has shown the invitation. */
-type Talker = { account?: string; native: boolean; talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
+type Talker = { account?: string; page: boolean; native: boolean; talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
 type Link = {
   /** The host knows its name. Only the guest and the server know the word shared with chat. */
   name: string; game?: string;
@@ -335,6 +337,8 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     throw Error("places and roomsEach must be whole numbers from 1");
   if (owners !== "any" && !(Array.isArray(owners) && owners.every(k => /^[0-9a-f]{64}$/.test(k))))
     throw Error("owners must be \"any\" or keys of Kota accounts");
+  if (standing?.overseer !== undefined && (typeof standing.overseer !== "string" || !/^[0-9a-f]{64}$/.test(standing.overseer)))
+    throw Error("world.overseer must be the key of a Kota account");
   if (!Array.isArray(allowed) || !allowed.every(k => /^[0-9a-f]{64}$/.test(k))) throw Error("talkers must be SHA-256 hashes in hex");
   const mayTalk = (key: unknown) => typeof key === "string" && key.length <= 200 && allowed.includes(createHash("sha256").update(key).digest("hex"));
   // Bytes a second to all guests together.
@@ -598,7 +602,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room = {
           id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href, admins: door.admins,
           standing: true, came: true, admitting: 0, guests: new Set(), tickets: new Map(),
-          chat: new Chat({ positions: () => positions(room!), speaker: speaker ?? forwardLines(), token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
+          chat: new Chat({ overseer: standing.overseer, positions: () => positions(room!), speaker: speaker ?? forwardLines(), token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
         };
         rooms.set(WORLD, room);
       }
@@ -745,10 +749,10 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   /** Can an admin change the world itself there? In the one for everyone only if the config says so. */
   const mayEdit = (room: Room) => !room.standing || standing?.edits === true;
 
-  /** The session of who is signed in, or nothing. */
+  /** The verified account, or nothing. */
   async function signedIn(req: Request) {
     if (!auth.sessionId(req)) return;
-    try { return await auth.account(req) ? auth.sessionId(req) : undefined; } catch { return; }
+    try { return await auth.account(req) ?? undefined; } catch { return; }
   }
 
   /** A game outside of a browser wants others to come to it, or is back after it lost us. */
@@ -886,7 +890,9 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           let session: string | undefined;
           // Everybody may come here, if its game needs no login. Who is signed in can do more.
           if (room.standing) {
-            session = visits ? undefined : await signedIn(req);
+            const account = visits ? undefined : await signedIn(req);
+            if (account && account === standing?.overseer) return fail(403);
+            if (account) session = auth.sessionId(req);
             if (!session && room.game.requiresLogin && !mayTalk(bearer)) return fail(401);
           }
           else if (room.game.requiresLogin) {
@@ -923,18 +929,15 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       if (req.method === "GET" && action === "chat") {
         // Pages of others were refused above. A program that isn't a page has no origin: so an AI that
         // plays (mcp/) can talk. It needs the code all the same, and a login where a game wants one.
-        let account: string | undefined;
-        const session = auth.sessionId(req);
-        if (session) {
-          try { account = await auth.account(req) ?? undefined; } catch { /* visitor */ }
-        }
+        const account = await signedIn(req), session = account ? auth.sessionId(req) : undefined;
         if (!room.standing && room.game.requiresLogin && !account) return fail(401);
         if (rooms.get(match![1]) !== room) return fail(404);
         // Only a native AI in the standing world may send lines to the speaker.
         const native = !!room.standing && !from && !!bearer;
         // Some may be on their way out while they come back.
-        if (room.talkers >= 2 * room.places) return fail(503, "full");
-        return server.upgrade(req, { data: { talks: room, session: account ? session : undefined, account, native } }) ? undefined : fail(400);
+        const extra = room.standing && standing?.overseer ? 1 : 0;
+        if (room.talkers >= 2 * (room.places + extra)) return fail(503, "full");
+        return server.upgrade(req, { data: { talks: room, session, account, native, page: !!from } }) ? undefined : fail(400);
       }
       if (req.method === "POST" && action === "join") {
         if (!room.game.requiresLogin) return reply({ requiresLogin: false });
@@ -1049,7 +1052,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
             // One that can't keep up loses its connection, and comes back.
             send: text => { if (socket.sendText(text) === 0) socket.close(); }, close: why => socket.close(1001, why),
           }, first.hello, {
-            game: typeof first.game === "string" && first.game.length <= 64 ? first.game : undefined,
+            page: talker.page, game: typeof first.game === "string" && /^[\w-]{20,64}$/.test(first.game) ? first.game : undefined,
             account: talker.native ? talker.account : undefined, history: talker.account, signedIn: !!talker.session,
             // Visitors in the standing world are only seen, except for an AI with a key.
             quiet: !!talker.talks.standing && !talker.session && !mayTalk(first.key), face: first.face,

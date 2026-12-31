@@ -338,3 +338,141 @@ test("an old host or a game without bodies lets everyone hear, without giving a 
   expect(b.own.all("said")).toHaveLength(2);
   expect(person(chat, "New").own.got[0].past).toEqual([]);
 });
+
+test("a tick carries writing and speech one way, and follows both accounts", () => {
+  const places = new Map([[1, { game: "a", at: [0, 0, 0] }], [2, { game: "b", at: [31, 0, 0] }]]);
+  let words!: (text: string, done: boolean) => void;
+  const chat = new Chat({ most: 5, positions: () => places, hear(_, tell) {
+    words = tell;
+    return { sound() {}, end() {} };
+  } });
+  function join(game: string, player: number) {
+    const p = person(chat, game, { game, history: game, signedIn: true });
+    p.tell({ state: { player, call: true, voice: true } });
+    return p;
+  }
+  const a = join("a", 1), b = join("b", 2), c = person(chat, "C");
+  const lines = (p: typeof a) => p.own.all("said").map(s => s.text);
+  // A third person can't set A's choice, even knowing both numbers.
+  c.tell({ open: { from: 1, to: 2, on: true } });
+  a.tell({ say: "far" });
+  a.hear(sound(0.4));
+  a.tell({ end: true });
+  words("also far", true);
+  expect(b.own.all("heard")).toEqual([]);
+  const before = c.own.got.length;
+  a.tell({ open: { to: 2, on: true } });
+  expect(c.own.got).toHaveLength(before);
+  expect(a.own.all("person").at(-1)).toMatchObject({ id: 2, sending: true });
+  expect(b.own.all("person").at(-1)).toMatchObject({ id: 1, receiving: true });
+  a.tell({ say: "written" });
+  a.hear(sound(0.4));
+  words("a", false);
+  a.tell({ end: true });
+  words("a word", true);
+  b.tell({ say: "back" });
+  expect(lines(a)).toEqual(["far", "written"]);
+  expect(lines(b)).toEqual(["written", "back"]);
+  expect(b.own.all("heard").map(h => h.text)).toEqual(["a", "a word"]);
+  b.leave();
+  const back = join("b", 2);
+  expect(back.own.got[0].past.map((s: any) => s.text)).toEqual(["written", "a word", "back"]);
+  expect(back.own.got[0].people[0]).toMatchObject({ name: "a", receiving: true });
+  a.tell({ say: "there" });
+  a.leave();
+  const again = join("a", 1);
+  expect(again.own.got[0].people.at(-1)).toMatchObject({ name: "b", sending: true });
+  again.tell({ say: "again" });
+  again.hear(sound(0.4));
+  again.tell({ open: { to: back.own.got[0].you, on: false } });
+  words("too late", true);
+  expect(back.own.all("heard")).toEqual([]);
+  again.tell({ say: "out of reach" });
+  expect(lines(back)).toEqual(["there", "again"]);
+  expect(back.own.all("person").at(-1).receiving).toBe(false);
+  expect(person(chat, "stranger", { history: "b" }).own.got[0].past).toEqual([]);
+});
+
+test("a guest's ticks last only for the connection and nobody can open a visitor's chat", () => {
+  const chat = new Chat({ most: 4, positions: () => new Map() });
+  const a = person(chat, "A"), b = person(chat, "B"), quiet = person(chat, "V", { quiet: true });
+  a.tell({ open: { to: 2, on: true } });
+  b.tell({ open: { to: 1, on: true } });
+  a.tell({ open: { to: 3, on: true } });
+  quiet.tell({ open: { to: 1, on: true } });
+  a.tell({ say: "first" });
+  expect(b.own.all("said")).toHaveLength(1);
+  expect(quiet.own.all("said")).toEqual([]);
+  b.leave();
+  const next = person(chat, "B");
+  a.tell({ say: "second" });
+  next.tell({ say: "third" });
+  expect(next.own.all("said").map(s => s.text)).toEqual(["third"]);
+  expect(a.own.all("said").map(s => s.text)).toEqual(["first", "second"]);
+});
+
+test("the overseer hears only those who tick it, even without positions, and can't tick anyone itself", () => {
+  let words!: (text: string, done: boolean) => void;
+  const chat = new Chat({ most: 2, positions: () => undefined, overseer: "o", hear(_, tell) {
+    words = tell;
+    return { sound() {}, end() {} };
+  } });
+  const how = { history: "o", signedIn: true };
+  const o = person(chat, "Oak", how), a = person(chat, "A"), b = person(chat, "B");
+  expect(a.own.got[0].people[0]).toMatchObject({ overseer: true, status: "🤖", player: 0 });
+  o.tell({ state: { player: 2, call: true, voice: true, status: "👋" } });
+  o.tell({ called: { name: "Tree" } });
+  expect(a.own.all("person").at(-1)).toMatchObject({ overseer: true, status: "🤖", player: 0, call: false });
+  o.tell({ open: { to: 3, on: true } });
+  a.tell({ open: { to: 1, on: true } });
+  for (const [p, text] of [[a, "yes"], [b, "no"]] as const) {
+    p.tell({ say: text });
+    p.tell({ state: { call: true, voice: true } });
+    p.hear(sound(0.4));
+    p.tell({ end: true });
+    words(text, true);
+  }
+  expect(o.own.all("said").map(s => s.text)).toEqual(["yes"]);
+  expect(o.own.all("heard").map(h => h.text)).toEqual(["yes"]);
+  const back = person(chat, "Oak", how);
+  expect(o.own.closed).toBe("Replaced");
+  expect(back.own.got[0].past.map((s: any) => s.text)).toEqual(["yes", "yes"]);
+  o.tell({ say: "gone" });
+  back.tell({ say: "reply" });
+  a.tell({ open: { to: back.own.got[0].you, on: false } });
+  a.tell({ say: "private" });
+  back.tell({ say: "alone" });
+  expect(back.own.all("said")).toEqual([]);
+  expect(a.own.all("said").map(s => s.text)).toEqual(["yes", "no", "reply", "private"]);
+  expect(b.own.all("said").map(s => s.text)).toEqual(["yes", "no", "private"]);
+});
+
+test("each conversation with the overseer has its own run of AI answers", () => {
+  const chat = new Chat({ most: 2, positions: () => new Map(), overseer: "o" });
+  const a = person(chat, "A"), b = person(chat, "B"), o = person(chat, "Oak", { signedIn: true, history: "o" });
+  a.tell({ open: { to: 3, on: true } });
+  o.tell({ say: "1" });
+  b.tell({ open: { to: 3, on: true } });
+  for (const say of ["2", "3", "4", "5"]) o.tell({ say });
+  a.tell({ say: "again" });
+  o.tell({ say: "6" });
+  expect(a.own.all("said").map(s => s.text)).toEqual(["1", "2", "3", "again", "6"]);
+  expect(b.own.all("said").map(s => s.text)).toEqual(["2", "3", "4"]);
+});
+
+test("old ticks are bounded and forgotten when the room closes", () => {
+  const chat = new Chat({ most: 3, positions: () => new Map() });
+  const join = (history: string) => person(chat, history, { signedIn: true, history });
+  for (let i = 0; i < 65; i++) {
+    const a = join("a"), b = join(String(i));
+    a.tell({ open: { to: b.own.got[0].you, on: true } });
+    a.leave();
+    b.leave();
+  }
+  join("a");
+  expect(join("0").own.got[0].people[0].receiving).toBeUndefined();
+  expect(join("64").own.got[0].people[0].receiving).toBe(true);
+  chat.end();
+  join("a");
+  expect(join("64").own.got[0].people[0].receiving).toBeUndefined();
+});

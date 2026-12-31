@@ -853,7 +853,11 @@ for (const own of [false, true]) test(`only the game connection that has the sea
   two.socket.close();
   await one.until(() => one.got.some(g => g.left === two.got[0].you));
   expect((await talk(b.game, 2, "ann")).got[0].past.map((s: any) => s.text)).toEqual(["near", "far"]);
-  expect((await talk("", 2, "new")).got[0].past).toEqual([]);
+  const old = await talk("", 2, "new");
+  expect(old.got[0].past).toEqual([]);
+  await old.until(() => old.lines().length > 0);
+  expect(old.lines()).toEqual([expect.stringMatching(/reload this page/i)]);
+  expect(one.lines()).toEqual(["near"]);
 });
 
 for (const edits of [undefined, false, true]) test(`a host hears who is an admin, and who may edit: who made a room, and an owner in the world for everyone if edits is ${edits}`, async () => {
@@ -1113,4 +1117,53 @@ test("only a native AI with a verified account can publish its own voice", async
   const claims = JSON.parse(Buffer.from(lines[0].grant.token.split(".")[1], "base64url").toString());
   expect(claims.sub).toBe(String(lines[0].id));
   expect(claims.video.canSubscribe).toBe(false);
+});
+
+test("only the configured account is overseer, outside the game's places", async () => {
+  const overseer = "a".repeat(64), world = { game: "plaza", places: 2, overseer };
+  expect(() => serveRooms({ origin, port: 0, auth, binary: "", games, world: { ...world, overseer: "a" } })).toThrow("overseer");
+  const { base } = fixture(undefined, undefined, undefined, { world });
+  const { invite } = await (await fetch(base + "/world")).json();
+  const [id, code] = invite.split("#")[1].split("."), at = base.replace("http", "ws") + "/rooms/" + id;
+  const headers = { authorization: "Bearer " + overseer };
+  await expect(echo(at + "/socket", headers).result).rejects.toThrow("refused");
+
+  async function come(headers: object, hello: string) {
+    const socket = new WebSocket(at + "/chat", { headers } as any), got: any[] = [];
+    const send = (what: object) => socket.send(JSON.stringify(what));
+    const closed = new Promise<string>(resolve => { socket.onclose = e => resolve(e.reason); });
+    socket.onopen = () => send({ hello, code, overseer: true, account: overseer });
+    socket.onmessage = ({ data }) => got.push(JSON.parse(data));
+    const until = async (ready: () => boolean) => {
+      for (let i = 0; i < 200 && !ready(); i++) await Bun.sleep(5);
+      expect(ready()).toBe(true);
+    };
+    await until(() => !!got[0]?.you);
+    return { send, got, closed, until };
+  }
+  const a = await come({ origin, cookie: "ann" }, "Ann"), b = await come({ origin, cookie: "bob" }, "Oak (AI)");
+  b.send({ state: { status: "🤖", overseer: true, player: 1 } });
+  b.send({ say: "before" });
+  await a.until(() => a.got.some(g => g.said));
+  const o = await come(headers, "Oak");
+  expect(o.got[0]).toMatchObject({ overseer: true, past: [] });
+  expect(o.got[0].people.map((p: any) => !!p.overseer)).toEqual([false, false]);
+  await a.until(() => a.got.some(g => g.person?.overseer));
+  expect(a.got.at(-1).person).toMatchObject({ status: "🤖", player: 0, overseer: true });
+  expect(JSON.stringify(a.got)).not.toContain(overseer);
+  b.send({ say: "unticked" });
+  await a.until(() => a.got.some(g => g.said?.text === "unticked"));
+  a.send({ open: { to: o.got[0].you, on: true } });
+  a.send({ say: "ticked" });
+  await o.until(() => o.got.some(g => g.said?.text === "ticked"));
+  expect(o.got.filter(g => g.said).map(g => g.said.text)).toEqual(["ticked"]);
+  const back = await come(headers, "Oak");
+  expect(await o.closed).toBe("Replaced");
+  expect(back.got[0].past.map((s: any) => s.text)).toEqual(["ticked"]);
+  expect(back.got[0].people[0].receiving).toBe(true);
+  back.send({ say: "reply" });
+  await a.until(() => a.got.some(g => g.said?.text === "reply"));
+  a.send({ say: "after" });
+  await b.until(() => b.got.some(g => g.said?.text === "after"));
+  expect(b.got.some(g => g.said?.text === "reply")).toBe(false);
 });

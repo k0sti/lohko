@@ -80,6 +80,8 @@ body.padded :is(#live, #tabs) :focus { outline: 3px solid #ffb347 !important; ou
 #people { display: grid; gap: 4px; }
 #people p { margin: 0; color: #b3b9ae; font-size: 13px; }
 #people .row { display: flex; align-items: center; gap: 12px; min-height: 46px; } #people .row div { flex: 1; min-width: 0; } #people .row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #people .row small { color: #b3b9ae; font-size: 12px; }
+#people .row label { display: flex; align-items: center; gap: 5px; font-size: 13px; cursor: pointer; }
+#people .row input[type=checkbox] { all: revert; margin: 0; cursor: inherit; accent-color: #a4d64a; }
 #people .row button { padding: 8px 12px; background: #2a3a34; font-weight: 600; white-space: nowrap; }
 #people .does { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 0 10px; border-bottom: 1px solid #3c4b45; }
 #people .does button { width: 38px; height: 38px; text-align: center; font-size: 20px; } #people .does button:hover { background: #35483f; } #people .does button[aria-pressed="true"] { background: #3c4b45; box-shadow: inset 0 0 0 2px #7fa632; }
@@ -253,7 +255,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   }
 
   const icon = (p) => p.away ? SLEEPS : p.status || PLAYS;
-  const doing = (p) => p.away ? "Away" : DOES.find(([value]) => value === p.status)?.[2] ?? p.status;
+  const doing = (p) => p.overseer ? "AI overseer" : p.away ? "Away" : DOES.find(([value]) => value === p.status)?.[2] ?? p.status;
   /** The face of someone's avatar, or their first letter, with what they do and whether one can hear them. */
   function portrait(p, place = "bar") {
     // Whose camera is on is seen by it, in the same place.
@@ -277,7 +279,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     const mine = { ...own.state, name: own.name, face: own.face, away: own.away, shows: own.shows, own: true }, go = goes();
     // Whose camera is on comes first, so that they are seen in the bar.
     const others = [...own.people.values()].sort((a, b) => !!b.shows - !!a.shows);
-    const what = (p) => [p.id, p.name, p.face?.slice(-24), p.status, p.away, p.call, p.voice, p.player, p.quiet, p.shows?.stream.id];
+    const what = (p) => [p.id, p.name, p.face?.slice(-24), p.status, p.away, p.call, p.voice, p.player, p.quiet, p.overseer, p.sending, p.receiving, p.shows?.stream.id];
     // Only what has changed is made anew, or a press could miss its button.
     const apart = !!me(), now = JSON.stringify([what(mine), others.map(what), !!go, listed, own.quiet, apart]);
     // Who speaks changes all the time, and a picture that is made anew would flicker.
@@ -299,8 +301,17 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     for (const button of parts.does.querySelectorAll("button")) button.ariaPressed = button.value === own.state.status;
     parts.rows.replaceChildren(...others.map((p) => {
       const row = make("div", "", { className: "row" });
-      row.append(portrait(p, "list"), words(p, p.name));
-      if (go && p.player) {
+      const info = words(p, p.name);
+      row.append(portrait(p, "list"), info);
+      if (p.receiving) info.append(make("p", "Sends you all messages"));
+      if (!own.quiet && !p.quiet && !own.overseer) {
+        const title = `Send written and transcribed messages to ${p.name} at any distance.` + (p.overseer ? " You'll also hear its replies." : "");
+        const label = make("label", "", { title }), tick = make("input", "", { type: "checkbox", checked: !!p.sending, title });
+        tick.onchange = () => own.open(p.id, tick.checked);
+        label.append(tick, "Send all my messages");
+        info.append(label);
+      }
+      if (go && p.player && !p.overseer) {
         const button = make("button", "Go to", { type: "button", ariaLabel: `Go to ${p.name}` });
         button.onclick = () => { list(false); go(p.player); };
         row.append(button);
@@ -491,6 +502,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     me.tell();
     draw();
   };
+  me.open = (to, on) => send({ open: { to, on } });
   me.say = (text) => send({ say: text });
   me.called = (now, picture) => {
     if (name === now && face === picture) return;
@@ -617,6 +629,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
   function heard(what) {
     if (what.you) {
       you = what.you;
+      me.overseer = what.overseer;
       me.hears = what.hears;
       // Who only visits is seen, and no more.
       me.quiet = !!what.quiet;
@@ -634,7 +647,8 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     } else if (what.live) joinLive(what.live);
     else if (what.said) {
       put(what.said.name, what.said.text, what.said.from === you ? "own" : "");
-      bubbles?.say(who(what.said.from), what.said.text);
+      const person = who(what.said.from);
+      if (person && !person.overseer) bubbles?.say(person, what.said.text);
     }
     else if (what.heard) {
       const { number, from, name, text, done } = what.heard;

@@ -58,7 +58,7 @@ const rooms = serveRooms({
   ...(size ? { livekit, profile: "world64" as const, maxPeople: 8 } : {}),
   origin, port, owners: "any", idleMs: 60_000, tls: { key: await Bun.file(key).text(), cert: await Bun.file(cert).text() },
   hear: real ? soniox({ key: real, languages: ["en"] }) : pretend,
-  auth: { async handle() { return null; }, name: () => "Aino", sessionId: () => "one", holder: () => "a", onLogout() {}, account: async () => "a" } as any,
+  auth: { async handle() { return null; }, name: () => "Aino", sessionId: () => "one", holder: () => "a", onLogout() {}, account: async (req: Request) => req.headers.get("cookie") === "eero=1" ? "b" : "a" } as any,
   binary: process.env.LOHKO_APP ?? join(import.meta.dir, "../target/release/lohko-app"),
   games: [{ id: "plaza", name: "Plaza", folder: plaza, requiresLogin: false }],
 });
@@ -70,6 +70,7 @@ const browser = await chromium.launch({
 const errors: string[] = [];
 async function come(link: string, name: string) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 900, height: 600 } });
+  if (name === "Eero") await context.addCookies([{ url: origin, name: "eero", value: "1" }]);
   context.setDefaultTimeout(20_000);
   const page = await context.newPage();
   page.on("pageerror", (e) => { errors.push(e.message); console.log(e.stack); });
@@ -89,7 +90,12 @@ async function come(link: string, name: string) {
   await page.goto(process.env.RELAY ? link.replace("#", "?relay=only#") : link);
   await page.locator("html[data-ready]").waitFor({ state: "attached" });
   await page.getByPlaceholder("Your name").fill(name);
-  await page.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click();
+  // The chat can open before the game has given the player a seat.
+  await Promise.all([
+    page.waitForEvent("websocket", s => s.url().endsWith("/chat")).then(s =>
+      s.waitForEvent("framesent", ({ payload }) => typeof payload === "string" && !!JSON.parse(payload).state?.player)),
+    page.getByRole("button", { name: /^(Play|Wait for a place)$/ }).click(),
+  ]);
   await page.locator("#live .tool:not(.barred)[aria-label^='Chat']").waitFor();
   return page;
 }
@@ -166,8 +172,10 @@ try {
   else await ordinary(invite);
   async function ordinary(invite: string) {
   const [aino, eero] = await Promise.all([come(invite, "Aino"), come(invite, "Eero")]);
+  await eero.locator("#picture").waitFor();
+  const message = aino.getByLabel("Message", { exact: true });
   await aino.keyboard.press("Enter");
-  check(await aino.getByLabel("Message").evaluate((e) => e === document.activeElement), "Enter opens the chat, and one can write at once");
+  check(await message.evaluate((e) => e === document.activeElement), "Enter opens the chat, and one can write at once");
   await aino.keyboard.type("Hello wasd");
   await aino.keyboard.press("Enter");
   await chat(eero).getByText("Aino: Hello wasd").waitFor();
@@ -177,14 +185,25 @@ try {
   const { x, y, width, height } = (await bubble.boundingBox())!, view = eero.viewportSize()!;
   check(await bubble.count() === 1 && (await bubble.innerText()).startsWith("Aino") && x >= 0 && y >= 0 && x + width <= view.width && y + height <= view.height, "it is in a bubble where the one who said it is");
   await shot(eero, "closed");
-  check(await aino.getByLabel("Message").isHidden(), "and the game goes on after one message");
+  check(await message.isHidden(), "and the game goes on after one message");
   await aino.keyboard.press("F2");
   await aino.keyboard.press("Escape");
-  check(await aino.getByLabel("Message").isHidden() && await aino.evaluate(() => document.activeElement?.id === "picture"), "Escape closes it, and the keys are for the game again");
+  check(await message.isHidden() && await aino.evaluate(() => document.activeElement?.id === "picture"), "Escape closes it, and the keys are for the game again");
   check(await aino.evaluate(() => (window as any).ways.length) === 0, "nothing goes to the other browser before a call");
 
   await aino.keyboard.press("F1");
   await aino.locator("#people .row", { hasText: "Eero" }).getByText("Playing").waitFor();
+  const tick = (page: Page) => page.locator("#people").getByRole("checkbox", { name: "Send all my messages" });
+  check(await tick(aino).count() === 1 && !await tick(aino).isChecked() && !!(await tick(aino).getAttribute("title"))?.includes("Eero"),
+    "only the other player has a checkbox, off at first, with their name in the title");
+  await eero.keyboard.press("F1");
+  const receives = eero.locator("#people .row", { hasText: "Aino" }).getByText("Sends you all messages");
+  await tick(aino).check();
+  await receives.waitFor();
+  check(await tick(aino).isChecked() && !await tick(eero).isChecked(), "the other player sees who sends them everything, one way");
+  await tick(aino).uncheck();
+  await receives.waitFor({ state: "hidden" });
+  await eero.keyboard.press("F1");
   await aino.locator("#people").getByRole("button", { name: "Puzzled" }).click();
   await eero.locator("#live .bar [title='Aino, Puzzled']").waitFor();
   await aino.getByLabel("Any emoji").fill("🦊");
@@ -215,7 +234,7 @@ try {
   await drag("Speed", at.x + 40, at.y + at.height - 20);
   const below = JSON.stringify(await groups());
   check(below === '[["Chat","Speed"],["People"]]', "and below another one", below);
-  check(await aino.getByLabel("Message").isVisible() && await aino.locator("#people").isVisible(), "and all of them are there at once");
+  check(await message.isVisible() && await aino.locator("#people").isVisible(), "and all of them are there at once");
   // First into a column of its own, then to the other side, and there to the others.
   const keyed: string[] = [];
   for (let n = 0; n < 3; n++) { await one("Speed").press("Alt+ArrowRight"); keyed.push(JSON.stringify(await groups())); }
@@ -233,8 +252,8 @@ try {
   // Where one writes, it is only a letter.
   await aino.keyboard.press("F2");
   await aino.keyboard.press("p");
-  check(await aino.getByLabel("Message").inputValue() === "p" && await aino.getByRole("button", { name: "Microphone off (P)" }).isVisible(), "the letter of the microphone can be written");
-  await aino.getByLabel("Message").fill("");
+  check(await message.inputValue() === "p" && await aino.getByRole("button", { name: "Microphone off (P)" }).isVisible(), "the letter of the microphone can be written");
+  await message.fill("");
   await aino.keyboard.press("Escape");
   await aino.keyboard.press("p");
   await chat(eero).getByText("Aino is in the call").waitFor();
