@@ -58,6 +58,8 @@ type State = { call: boolean; voice: boolean; video: boolean; status: string; aw
 /** Who is `quiet` is only seen by the others: they neither write nor hear, and have no picture. */
 type Person = {
   camera?: boolean; spectatorId?: string; controls?: boolean;
+  /** Watches the live stream. They are only in the list of people, and take no place in the world. */
+  watches?: boolean;
   pictureToken?: string;
   /** The word shared with the game connection. */
   game?: string; old: boolean; overseer: boolean; keyed: boolean;
@@ -228,7 +230,7 @@ export class Chat {
   private lens() {
     const people = [...this.people.values()];
     if (this.settings.filmsAll) return { hidden: false, request: this.wishes.current ?? null };
-    const missing = people.some(p => !p.camera && !p.overseer && (p.quiet || !p.spectatorId));
+    const missing = people.some(p => !p.camera && !p.overseer && !p.watches && (p.quiet || !p.spectatorId));
     const covered = this.settings.covered?.((game, account) => people.some(p =>
       p.controls && !p.quiet && p.game === game && p.spectatorId === account));
     const hidden = this.privacy.blocked || missing || covered === false;
@@ -298,21 +300,22 @@ export class Chat {
 
   /** Somebody comes in, or nothing if there are too many. */
   enter(wire: Wire, name: unknown, how: {
-    camera?: boolean; spectatorId?: string; controls?: boolean;
+    camera?: boolean; watches?: boolean; spectatorId?: string; controls?: boolean;
     page?: boolean; keyed?: boolean; game?: string; history?: string; account?: string; signedIn?: boolean; quiet?: boolean; face?: unknown;
   } = {}) {
     const { face, game, account, history = account, signedIn = false } = how;
     // Camera connections never join the audience for speech, messages or activities.
-    const quiet = !!how.camera || !!how.quiet;
-    const overseer = signedIn && !!history && history === this.settings.overseer;
+    const quiet = !!how.camera || !!how.watches || !!how.quiet;
+    const overseer = !how.watches && signedIn && !!history && history === this.settings.overseer;
     if (overseer && this.overseer) {
       const old = this.overseer;
       this.leave(old);
       old.wire.close("Replaced");
     }
-    if (!overseer && this.people.size >= this.settings.most + (this.overseer ? 1 : 0)) return;
+    const inside = [...this.people.values()].filter(p => !p.watches).length;
+    if (!overseer && !how.watches && inside >= this.settings.most + (this.overseer ? 1 : 0)) return;
     const person: Person = {
-      camera: how.camera, spectatorId: how.spectatorId, controls: how.controls,
+      camera: how.camera, watches: how.watches, spectatorId: how.spectatorId, controls: how.controls,
       pictureToken: !quiet && this.settings.pictures ? crypto.randomUUID() : undefined,
       overseer, keyed: !!how.keyed, old: !!how.page && !game && !overseer && !quiet, game,
       history: signedIn ? history : undefined, answers: 0, account, signedIn,
@@ -326,7 +329,7 @@ export class Chat {
       !said.picture && !this.settings.positions && !this.settings.overseer || listeners.has(key(person))).map(({ said }) => said);
     wire.send(JSON.stringify({
       lens: person.camera ? this.lens() : undefined,
-      refusesFilm: this.settings.cameraPrivacy && !this.settings.filmsAll && !person.camera && !overseer ? this.preference(person) : undefined,
+      refusesFilm: this.settings.cameraPrivacy && !this.settings.filmsAll && !person.camera && !person.watches && !overseer ? this.preference(person) : undefined,
       pictureToken: person.pictureToken, saved: this.settings.saved && !!person.history,
       livekit: this.settings.token ? signedIn ? "ready" : "login" : undefined, you: person.id, overseer: overseer || undefined,
       people: [...this.people.values()].map(p => this.listed(p, person)), past, quiet,
@@ -338,7 +341,7 @@ export class Chat {
     if (person.old && this.settings.positions?.()) this.reload(person);
     return {
       hear: (data: string | Uint8Array) => {
-        if (!this.people.has(person.id)) return;
+        if (!this.people.has(person.id) || person.watches) return;
         if (!(typeof data === "string" ? this.said(person, data) : this.sounds(person, data))) {
           this.leave(person);
           wire.close("Not understood");
@@ -612,6 +615,6 @@ export class Chat {
   }
 }
 
-const shown = ({ id, name, quiet, state, overseer }: Person) => ({ id, name, quiet, ...state, overseer: overseer || undefined });
+const shown = ({ id, name, quiet, state, overseer, watches }: Person) => ({ id, name, quiet, ...state, overseer: overseer || undefined, watches: watches || undefined });
 /** With the picture, which goes to each only once. */
 const whole = (person: Person) => ({ ...shown(person), face: person.face });

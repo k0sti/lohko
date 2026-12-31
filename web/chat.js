@@ -450,8 +450,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     if (on) parts.lines.scrollTop = parts.lines.scrollHeight;
   }
 
-  const icon = (p) => p.away ? SLEEPS : p.status || PLAYS;
-  const doing = (p) => p.overseer ? "AI overseer" : p.away ? "Away" : p.status === "🤖" ? "" : DOES.find(([value]) => value === p.status)?.[2] ?? p.status;
+  const icon = (p) => p.watches ? "📺" : p.away ? SLEEPS : p.status || PLAYS;
+  const doing = (p) => p.watches ? "Watching the stream" : p.overseer ? "AI overseer" : p.away ? "Away" : p.status === "🤖" ? "" : DOES.find(([value]) => value === p.status)?.[2] ?? p.status;
   /** The face of someone's avatar, or their first letter, with what they do and whether one can hear them. */
   function portrait(p, place = "bar") {
     // Whose camera is on is seen by it, in the same place.
@@ -480,7 +480,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   function gathered() {
     const mine = { ...own.state, name: own.name, face: own.face, away: own.away, shows: own.shows, own: true }, go = goes();
     // Whose camera is on comes first, so that they are seen in the bar.
-    const others = [...own.people.values()].sort((a, b) => !!b.shows - !!a.shows);
+    // Those who only watch the stream are last in the list, and not in the bar.
+    const others = [...own.people.values()].sort((a, b) => !!a.watches - !!b.watches || !!b.shows - !!a.shows), inside = others.filter((p) => !p.watches);
     const what = (p) => [p.id, p.name, p.face?.slice(-24), p.status, p.away, p.call, p.voice, p.player, p.quiet, p.overseer, p.sending, p.receiving, p.shows?.stream.id];
     // Only what has changed is made anew, or a press could miss its button.
     const apart = !!me(), now = JSON.stringify([what(mine), others.map(what), !!go, listed, own.quiet, apart]);
@@ -489,12 +490,12 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     if (now === drawn) return;
     drawn = now;
     const title = (p) => [display(p.name), typeOfPlayer(p.name, p.overseer), doing(p), voices(p)].filter(Boolean).join(", ");
-    parts.all.replaceChildren(...others.slice(0, FACES).map((p) => Object.assign(portrait(p), { title: title(p) })),
-      ...(others.length > FACES ? [make("span", `+${others.length - FACES}`)] : []), ...(apart ? [] : [Object.assign(portrait(mine), { title: `You: ${title(mine)}` })]));
+    parts.all.replaceChildren(...inside.slice(0, FACES).map((p) => Object.assign(portrait(p), { title: title(p) })),
+      ...(inside.length > FACES ? [make("span", `+${inside.length - FACES}`)] : []), ...(apart ? [] : [Object.assign(portrait(mine), { title: `You: ${title(mine)}` })]));
     if (apart) myself(mine, `You: ${title(mine)}`);
     parts.others.innerHTML = `${sign("people")}<em>People</em><span></span>`;
-    counted = others.length + 1;
-    parts.others.ariaLabel = `Who is here: ${others.length + 1}`;
+    counted = inside.length + 1;
+    parts.others.ariaLabel = `Who is here: ${counted}` + (others.length > inside.length ? `, and ${others.length - inside.length} watching the stream` : "");
     parts.others.ariaExpanded = listed;
     going();
     if (!listed) return;
@@ -502,7 +503,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       const all = make("div"), name = make("strong");
       name.append(...playerLabel(p.name, p.overseer), p.own ? " (you)" : "");
       const activity = icon(p) === "🤖" || doing(p) === icon(p) ? doing(p) : `${icon(p)} ${doing(p)}`;
-      all.append(name, make("small", [activity, voices(p), p.quiet ? "visitor" : ""].filter(Boolean).join(" · ")));
+      all.append(name, make("small", [activity, voices(p), p.quiet && !p.watches ? "visitor" : ""].filter(Boolean).join(" · ")));
       return all;
     };
     parts.mine.replaceChildren(portrait(mine, "list"), words({ ...mine, quiet: own.quiet }));
@@ -1040,14 +1041,14 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       bubbles?.say(who(from), text, done);
     } else if (what.person) {
       const old = people.get(what.person.id);
-      if (!old) note(`${playerText(what.person.name, what.person.overseer)} is here.`);
+      if (!old) note(`${playerText(what.person.name, what.person.overseer)} ${what.person.watches ? "watches the stream" : "is here"}.`);
       else if (old.name !== what.person.name) note(`${playerText(old.name, old.overseer)} is now ${playerText(what.person.name, what.person.overseer)}.`);
       else if (!old.call && what.person.call && !state.call) note(`${playerText(what.person.name, what.person.overseer)} is in the call. Press “Join the call” to hear them.`);
       people.set(what.person.id, Object.assign(old ?? {}, what.person));
       meet();
     } else if (what.left) {
       const old = people.get(what.left);
-      if (old) note(`${playerText(old.name, old.overseer)} left.`);
+      if (old && !old.watches) note(`${playerText(old.name, old.overseer)} left.`);
       gone(what.left);
       bubbles?.leaves(what.left);
     } else if (what.from) signal(what.from, what.signal).catch((error) => console.warn("A call:", error));

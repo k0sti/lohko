@@ -263,7 +263,7 @@ type Room = {
   chat: Chat; talkers: number;
 };
 /** Such a connection. It belongs to the room once it has shown the invitation. */
-type Talker = { account?: string; page: boolean; native: boolean; talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
+type Talker = { /** Only watches the live stream. */ watches?: boolean; account?: string; page: boolean; native: boolean; talks: Room; session?: string; socket?: ServerWebSocket<Talker>; within?: ReturnType<Chat["enter"]>; late?: Timer };
 type Link = {
   camera?: boolean; spectatorId?: string;
   /** The host knows its name. Only the guest and the server know the word shared with chat. */
@@ -282,6 +282,8 @@ const HOLDS = 30_000, BRINGS = 10_000;
 const WORLD = "the-shared-world", WELCOME = "everyone-may-come-in", SAVED = `/rooms/${WORLD}/saved`;
 /** So long it may take to write its save, and so many connections one address can have there. */
 const SAVES = 10_000, WORLD_EACH = 8;
+/** How many can watch the live stream at once. */
+const WATCHING = 200;
 const key = () => randomBytes(18).toString("base64url");
 /** As `secret` in app/src/wire.rs. */
 const letters = () => Array.from({ length: 20 }, () => "abcdefghjkmnpqrstuvwxyz23456789"[randomInt(31)]).join("");
@@ -315,9 +317,9 @@ function positions(room: Room) {
   return places;
 }
 
-const pages = new Map([["/", "/rooms.html"], ["/all", "/rooms.html"], ["/play", "/app.html"]]);
+const pages = new Map([["/", "/rooms.html"], ["/all", "/rooms.html"], ["/play", "/app.html"], ["/live", "/live.html"]]);
 const files = new Set(["/app.js", "/camera-live.js", "/camera-director.js", "/camera-pilot.js", "/grower.js", "/server.js", "/room-ui.js", "/room-page.js", "/rooms.js",
-  "/loading.js", "/meter.js", "/tabs.js", "/bubbles.js", "/trip.js", "/chat.js", "/loading.css", "/speaker.js",
+  "/loading.js", "/meter.js", "/tabs.js", "/bubbles.js", "/trip.js", "/chat.js", "/loading.css", "/speaker.js", "/live.js", "/hls.js",
   "/pkg/voice.js", "/pkg/lohko_app.js", "/pkg/lohko_app_bg.wasm"]);
 const reply = (value: object, status = 200) =>
   Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
@@ -438,7 +440,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   const pageHeaders = {
     "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
-      `connect-src 'self' ${sockets}${voice ? " " + voice.sources : ""}; img-src data: blob: ${saved ? origin + SAVED + "/" : ""} ${kota ? new URL(kota).origin : ""}; media-src blob:; ` +
+      `connect-src 'self' ${sockets}${voice ? " " + voice.sources : ""}; img-src data: blob: ${saved ? origin + SAVED + "/" : ""} ${kota ? new URL(kota).origin : ""}; media-src 'self' blob:; ` +
       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   };
   if (cameraAccount !== undefined && (!/^[a-f0-9]{64}$/.test(cameraAccount) || !standing?.save || standing.overseer === cameraAccount))
@@ -783,6 +785,19 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     try { return await auth.account(req) ?? undefined; } catch { return; }
   }
 
+  /** Whether this one may see the live stream. Caddy asks at each piece of it, so Kota isn't asked again
+      in five minutes. Who signs out here loses it at once, and nobody does as Kota doesn't answer. */
+  const sees = new Map<string, number>();
+  async function maySee(req: Request) {
+    const session = auth.sessionId(req);
+    if (!session) return false;
+    if (sees.get(session)! > Date.now()) return true;
+    if (!await signedIn(req) && !(sees.has(session) && auth.sessionId(req))) { sees.delete(session); return false; }
+    if (sees.size > 2000) for (const [old, until] of sees) if (until < Date.now()) sees.delete(old);
+    sees.set(session, Date.now() + 300_000);
+    return true;
+  }
+
   /** A game outside of a browser wants others to come to it, or is back after it lost us. */
   function offered(asked: URLSearchParams, pair: string): Own | number {
     const id = asked.get("game") ?? "", name = (asked.get("name") ?? "").trim().slice(0, 60);
@@ -926,6 +941,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         // `more`: in how many seconds at the latest an empty room gives its places back.
         return reply({ all: total, free, computers, more: ends.length ? seconds(Math.min(...ends)) : undefined });
       }
+      if (req.method === "GET" && path === "/live/may") return await maySee(req) ? new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }) : fail(401);
       if (req.method === "GET" && path === "/world") {
         if (!standing) return fail(404);
         const room = rooms.get(WORLD);
@@ -1002,6 +1018,13 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         const account = await signedIn(req), session = account ? auth.sessionId(req) : undefined;
         if (!room.standing && room.game.requiresLogin && !account) return fail(401);
         if (rooms.get(match![1]) !== room) return fail(404);
+        // Who watches the live stream (live.js) is in the list of people, and takes no place from those who play.
+        if (new URL(req.url).searchParams.has("watch")) {
+          if (!account || !room.standing) return fail(401);
+          const watch = [...talkers].filter(t => t.watches);
+          if (watch.length >= WATCHING || watch.filter(t => t.account === account).length >= 3) return fail(503, "full");
+          return server.upgrade(req, { data: { talks: room, session, account, native: false, page: true, watches: true } }) ? undefined : fail(400);
+        }
         // Only a native AI in the standing world may send lines to the speaker.
         const native = !!room.standing && !from && !!bearer;
         // Some may be on their way out while they come back.
@@ -1043,7 +1066,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       open(socket) {
         if ("talks" in socket.data) {
           const talker = socket.data;
-          talker.talks.talkers++;
+          if (!talker.watches) talker.talks.talkers++;
           talkers.add(talker);
           talker.socket = socket as ServerWebSocket<Talker>;
           talker.late = setTimeout(() => socket.close(1008, "Not understood"), 10_000);
@@ -1119,14 +1142,14 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           try { first = typeof bytes === "string" && JSON.parse(bytes); } catch {}
           if (first?.code !== talker.talks.invitation || rooms.get(talker.talks.id) !== talker.talks) return socket.close(1008, "Not understood");
           const spectatorId = cameraAccount && talker.talks.standing ? talker.account : undefined;
-          const camera = !!spectatorId && spectatorId === cameraAccount;
+          const camera = !talker.watches && !!spectatorId && spectatorId === cameraAccount;
           const visitor = !!talker.talks.standing && !talker.session;
           const keyed = !camera && visitor && mayTalk(first.key);
           talker.within = talker.talks.chat.enter({
             // One that can't keep up loses its connection, and comes back.
             send: text => { if (socket.sendText(text) === 0) { socket.close(); return false; } }, close: why => socket.close(1001, why),
           }, camera ? "Camera (AI) 🔴" : first.hello, {
-            camera, spectatorId, controls: first.filmControl === true || talker.native,
+            camera, watches: talker.watches, spectatorId, controls: first.filmControl === true || talker.native,
             page: talker.page, game: typeof first.game === "string" && /^[\w-]{20,64}$/.test(first.game) ? first.game : undefined,
             account: talker.native && !camera ? talker.account : undefined, history: camera ? undefined : talker.account, signedIn: !camera && !!talker.session,
             // Visitors in the standing world are only seen, except for an AI with a key.
@@ -1165,7 +1188,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       close(socket, code) {
         if ("talks" in socket.data) {
           clearTimeout(socket.data.late);
-          socket.data.talks.talkers--;
+          if (!socket.data.watches) socket.data.talks.talkers--;
           talkers.delete(socket.data);
           return socket.data.within?.leave();
         }

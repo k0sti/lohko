@@ -915,7 +915,7 @@ test("one world is always open, to everybody, and knows who is signed in", async
   const come = (path: string, cookie?: string, key?: string) => new Promise<string | number>((done) => {
     const socket = new WebSocket(way + path, { headers: { origin, ...cookie && { cookie } } } as any);
     if (cookie === "ann" && path === "/chat") ann = socket;
-    socket.onopen = () => socket.send(path === "/chat" ? JSON.stringify({ hello: "Ann", code: "everyone-may-come-in", key }) : Uint8Array.of(1));
+    socket.onopen = () => socket.send(path.startsWith("/chat") ? JSON.stringify({ hello: "Ann", code: "everyone-may-come-in", key }) : Uint8Array.of(1));
     socket.onmessage = ({ data }) => { if (typeof data === "string") first = JSON.parse(data); if (cookie === camera) socket.close(); done("in"); };
     socket.onclose = ({ code }) => done(code);
   });
@@ -942,6 +942,19 @@ test("one world is always open, to everybody, and knows who is signed in", async
   ann!.send(JSON.stringify({ refuseFilm: true }));
   for (let i=0; i<100 && !first.refusesFilm; i++) await Bun.sleep(5);
   expect(first.refusesFilm).toBe(true);
+  // Who watches the live stream must be signed in, and is in the list of people. Three windows are enough for one.
+  expect((await get("/live")).headers.get("content-type")).toContain("text/html");
+  const may = async (cookie?: string) => (await fetch(base + "/live/may", { headers: cookie ? { cookie } : {} })).status;
+  expect([await may(), await may("ann"), await may("ann")]).toEqual([401, 204, 204]);
+  expect(await come("/chat?watch")).toBe(1006);
+  expect(await come("/chat?watch", undefined, "a-key")).toBe(1006);
+  const seen: any[] = [];
+  ann!.addEventListener("message", ({ data }) => { if (typeof data === "string") seen.push(JSON.parse(data)); });
+  for (let i = 0; i < 3; i++) expect(await come("/chat?watch", "ann")).toBe("in");
+  expect(first.quiet).toBe(true);
+  expect(first.past).toEqual([]);
+  expect(await come("/chat?watch", "ann")).toBe(1006);
+  expect(seen.filter(s => s.person?.watches).length).toBe(3);
   // After a fault it opens again under the same address, and meanwhile nobody is told that it is gone.
   opened[0].gone.resolve();
   await Bun.sleep(20);

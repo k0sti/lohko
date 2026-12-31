@@ -179,6 +179,23 @@ test("visitors are seen, and neither write nor hear", () => {
   expect(a.own.all("person").at(-1)).toMatchObject({ call: false, voice: false, status: "👋" });
 });
 
+test("who watches the stream is in the list, and takes no place, hears nothing and says nothing", () => {
+  const chat = new Chat({ most: 2 }), a = person(chat, "A"), w = person(chat, "W", { watches: true });
+  expect(a.own.all("person").at(-1)).toMatchObject({ name: "W", quiet: true, watches: true });
+  expect(w.own.got[0]).toMatchObject({ past: [], people: [{ name: "A" }] });
+  w.tell({ say: "hello" });
+  w.tell({ state: { status: "👋", player: 1 } });
+  a.tell({ say: "hi" });
+  expect(a.own.all("said").map((s: any) => s.text)).toEqual(["hi"]);
+  expect(w.own.all("said")).toEqual([]);
+  expect(a.own.all("person").length).toBe(1);
+  person(chat, "B");
+  expect(chat.enter({ send() {}, close() {} }, "C")).toBeUndefined();
+  person(chat, "Z", { watches: true });
+  w.leave();
+  expect(a.own.all("left")).toEqual([2]);
+});
+
 test("one can have another name and picture in the middle of it", () => {
   const chat = new Chat({ most: 4 }), a = person(chat, "Aino"), b = person(chat, "Eero"), c = person(chat, "Guest", { quiet: true });
   const face = "data:image/webp;base64,AAAA";
