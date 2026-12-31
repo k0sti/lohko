@@ -78,3 +78,13 @@ test("the fireworks are above the middle of the picture's lower edge",()=>{
  expect(d[1]).toBeGreaterThan(0.1);
  expect(d[0]).toBeGreaterThan(0.5);
 });
+test("it leaves someone who can't be seen, and comes back later",()=>{
+ const pilot=new Pilot(), hidden={clear:p=>p,blocked:(a,b)=>b[0]>50};
+ const items=[{id:"woods",person:true,talking:true,p:[100,1,0]},{id:"square",p}];
+ const ids=[];
+ for(let i=0;i<100*24;i++){ pilot.frame(i/24,1/24,items,hidden); ids.push(pilot.id); }
+ expect(ids[0]).toBe("woods");
+ expect(ids[8*24]).toBe("square");
+ expect(ids.slice(8*24,38*24)).not.toContain("woods");
+ expect(ids.slice(38*24)).toContain("woods");
+});

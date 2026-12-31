@@ -83,7 +83,7 @@ export function liveCamera(canvas, app, picture, feed) {
     // Queue the model asynchronously. A new shot never waits on the answer.
     const manual=request?.target && points.find(o=>o.name===request.target || o.id===request.target);
     const choice=ai.next(pilot.best||[],false,time>=pilot.end);
-    const selected=manual || (!request && choice);
+    const selected=manual || (!request && choice && !pilot.lost(choice.id,time) && choice);
     if(selected && time>=pilot.end){
       pilot.best=[{...selected,shot:request?.action==="follow"?"follow":selected.shot}];
       pilot.next=time+1;

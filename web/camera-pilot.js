@@ -26,7 +26,7 @@ const moves = {
   building: ["in","circle","rise"],
   group: ["group","orbit","circle","rise","group","sink"],
   person: ["circle","sink","in","rise"],
-  place: ["orbit","rise","over","sink","wide"],
+  place: ["orbit","rise","wide","sink"],
 };
 const long = {orbit:22, rise:15, sink:15, follow:16, beside:12, lead:12, group:12, sky:20, front:10};
 const plan = o => o.shots ?? moves[o.fireworks ? "fireworks" : o.driving||o.flying||o.moving ? "travel" : o.building ? "building" :
@@ -53,6 +53,10 @@ export class Pilot {
   lift=0;
   count=0;
   way=0;
+  tries=0;
+  // Those who couldn't be seen, such as deep in a forest, and until when they are left alone.
+  hidden=new Map();
+  lost(id,time) { return this.hidden.get(id)>time; }
   choose(o) {
     const all=plan(o);
     let shot=all[this.count++%all.length];
@@ -61,7 +65,7 @@ export class Pilot {
   }
   frame(time,dt,items,world) {
     if (time>=this.next) {
-      this.best=sense(items,this.seen,time);
+      this.best=sense(items.filter(o=>!this.lost(o.id,time)),this.seen,time);
       this.next=Math.floor(time)+1;
     }
     if (time>=this.end && this.best.length) {
@@ -74,6 +78,7 @@ export class Pilot {
       this.side=0;
       this.lift=0;
       this.blocked=0;
+      this.tries=0;
       this.hand=this.count%2 ? 1 : -1;
       this.way=undefined;
       this.fresh=true;
@@ -108,7 +113,7 @@ export class Pilot {
       // Straight at something that has a front, such as the clock.
       case "front": distance=15-4*soft; height=-1.5; fov=42; break;
       // Low over the square, with the numbers and the rockets behind it.
-      case "sky": angle+=0.3*(this.count%3-1)+0.08*Math.sin(s*0.3); distance=11; height=1.6+3*(this.count%2)+1.5*t; fov=64;
+      case "sky": angle+=0.3*(this.count%3-1)+0.08*Math.sin(s*0.3); distance=9; height=4+1.5*(this.count%2)+1.5*t; fov=64;
         aim=add(target,[-40*Math.sin(angle),13,-40*Math.cos(angle)]); break;
       case "over": distance=Math.hypot(7-14*t,5); angle+=Math.atan2(7-14*t,5); height=10; fov=55; break;
       case "wide": height=6; distance=17; fov=51; break;
@@ -121,6 +126,12 @@ export class Pilot {
       if (["orbit","rise","sink","group","front","follow","lead","beside"].includes(this.shot) && this.lift<6) this.lift+=3;
       else this.side+=Math.PI/2;
       this.blocked=0;
+      // Something is always in the way: it looks at something else for a while.
+      if (++this.tries>=3 && o.person) {
+        this.hidden.set(o.id,time+40);
+        this.end=time;
+        this.next=0;
+      }
     }
     angle+=this.side;
     height+=this.lift;
