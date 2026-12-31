@@ -7,11 +7,12 @@ use lohko_render::particles::{Group, Groups, Kind};
 use lohko_terrain::{
     landscape::hash,
     plants::{Species, who},
-    terrain::{CHUNK_CELLS, SEA_METRES, metres},
+    terrain::{SEA_METRES, metres},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Site {
+    Chimney,
     Grass,
     Water,
     Flower,
@@ -35,7 +36,7 @@ impl Places {
     pub fn insert(&mut self, key: ChunkKey, mesh: &Mesh) {
         let (lod, coord) = key;
         let wide = metres(lod);
-        if wide > 32.0 {
+        if wide > 32.0 || (mesh.plants.is_empty() && mesh.seas == 0 && mesh.chimneys.is_empty()) {
             return;
         }
         let base = DVec3::from(coord.map(f64::from)) * wide;
@@ -65,13 +66,21 @@ impl Places {
             }
         }
         if base.y >= SEA_METRES {
-            let cell = wide as f32 / CHUNK_CELLS as f32;
+            // Patch corners run from zero to one across the whole chunk.
             for patch in &mesh.patches[mesh.patches.len() - mesh.seas..] {
                 let [a, _, c] = patch.triangles()[0].map(Vec3::from);
-                add(Site::Water, (a + c) * (0.5 * cell));
+                add(Site::Water, (a + c) * (0.5 * wide as f32));
             }
         }
-        let all: Vec<_> = places.into_iter().flatten().collect();
+        let mut all: Vec<_> = places.into_iter().flatten().collect();
+        for top in &mesh.chimneys {
+            let at = base + Vec3::from(*top).as_dvec3();
+            all.push(Place {
+                site: Site::Chimney,
+                at,
+                seed: hash(at.x as i32, at.z as i32, 29),
+            });
+        }
         if !all.is_empty() {
             self.0.insert(key, all);
         }
@@ -89,6 +98,7 @@ fn insects(place: Place, sun: f32, all: &mut Vec<Group>) {
             reach,
             width,
             colour,
+            age: 0.0,
             drift: Vec3::ZERO,
         })
     };
@@ -100,15 +110,15 @@ fn insects(place: Place, sun: f32, all: &mut Vec<Group>) {
             }
         } else {
             if site == Site::Flower || seed.is_multiple_of(3) {
-                add(Kind::Butterfly, 2, 1.4, 0.092, Vec3::ONE);
+                add(Kind::Butterfly, 2, 1.4, 0.055, Vec3::ONE);
             }
             if site == Site::Flower {
-                add(Kind::Bee, 3, 0.5, 0.032, Vec3::ONE);
+                add(Kind::Bee, 3, 0.5, 0.014, Vec3::ONE);
             }
         }
     } else {
         if water && sun > -0.18 && seed.is_multiple_of(3) {
-            add(Kind::Midge, 14, 0.49, 0.015, Vec3::splat(1.3));
+            add(Kind::Midge, 14, 0.49, 0.018, Vec3::splat(1.8));
         }
         if !water || seed.is_multiple_of(3) {
             add(Kind::Firefly, 4, 1.75, 0.115, Vec3::new(0.82, 1.0, 0.23));
@@ -135,6 +145,7 @@ impl Scene {
     ) {
         let all = &mut groups.all;
         all.clear();
+        groups.soles.clear();
         if self.seconds == 0.0 {
             return;
         }
@@ -143,16 +154,37 @@ impl Scene {
         let time = (world.now as f64 + self.between) / STEPS_A_SECOND;
         groups.seconds = 1.0 + time.rem_euclid(86400.0) as f32;
         groups.ease = self.ease;
+        if let Some(land) = land {
+            land.tracks.gather(time, hidden, &mut groups.soles);
+        }
         let flies = self.ease >= 0.4
             && self.weather.is_some_and(|w| {
                 w.insects && w.rain == 0.0 && w.snow == 0.0 && w.wind.length() < 9.0
             });
         let shift = land.map_or(DVec3::ZERO, |l| l.shift);
-        if flies && let Some(land) = land {
+        let wind = self.weather.map_or(Vec3::ZERO, |w| w.wind.as_vec3());
+        let burns = self.weather.is_some_and(|w| w.chimneys);
+        if (flies || burns)
+            && let Some(land) = land
+        {
             for key in &land.stream.drawn {
                 if let Some(places) = land.places.0.get(key) {
                     for place in places {
-                        if place.at.distance_squared(eye + shift) < 30.0 * 30.0 {
+                        if place.site == Site::Chimney {
+                            if burns {
+                                all.push(Group {
+                                    at: place.at,
+                                    kind: Kind::Smoke,
+                                    seed: place.seed,
+                                    count: 11,
+                                    reach: 7.0,
+                                    width: 0.95,
+                                    colour: Vec3::splat(0.84),
+                                    drift: wind * 1.65,
+                                    age: 0.0,
+                                });
+                            }
+                        } else if flies && place.at.distance_squared(eye + shift) < 30.0 * 30.0 {
                             insects(*place, self.sun, all);
                         }
                     }
@@ -172,19 +204,101 @@ impl Scene {
                 .and_then(Value::three)
                 .unwrap_or_default();
             let at = DVec3::from(frame.put(offset)) + shift;
-            if flies
-                && self.sun > 0.06
-                && get("particles.kind").and_then(Value::text) == Some("bees")
+            let dry = self.weather.is_none_or(|w| w.rain == 0.0 && w.snow == 0.0);
+            let name = get("particles.kind").and_then(Value::text);
+            let (kind, count, width, height, colour) = match name {
+                Some("bees") if flies && self.sun > 0.06 => (Kind::Bee, 12, 0.014, 0.91, Vec3::ONE),
+                Some("smoke" | "fire") => (Kind::Smoke, 10, 0.69, 4.6, Vec3::splat(0.71)),
+                Some("dust") if dry => (Kind::Dust, 5, 0.52, 0.79, Vec3::new(0.84, 0.69, 0.47)),
+                Some("exhaust") => (Kind::Exhaust, 5, 0.23, 0.46, Vec3::splat(0.63)),
+                Some("burst") => (Kind::Burst, 12, 5.0, 6.0, Vec3::splat(0.9)),
+                _ => continue,
+            };
+            let number = |name| get(name).and_then(Value::number).map(|v| v as f32);
+            let count = number("particles.count").map_or(count, |n| n.round() as u8);
+            if count == 0 {
+                continue;
+            }
+            let reach = number("particles.height").unwrap_or(height);
+            let width = number("particles.width").unwrap_or(width);
+            let colour = get("particles.colour")
+                .and_then(Value::text)
+                .and_then(crate::package::colour_of)
+                .map_or(colour, |rgb| Vec3::from(rgb.map(f32::from)) / 255.0);
+            let speed = if matches!(kind, Kind::Exhaust | Kind::Dust) {
+                let speed = std::iter::successors(Some(id), |i| tree.up(*i))
+                    .find_map(|i| {
+                        tree.get(i, "body.kind")?;
+                        tree.get(i, "body.speed")?.three()
+                    })
+                    .unwrap_or_default();
+                DVec3::from(speed).as_vec3().clamp_length_max(20.0)
+            } else {
+                Vec3::ZERO
+            };
+            let trail = wind * 0.36 - speed;
+            let drift = match kind {
+                Kind::Dust => trail * 0.52,
+                Kind::Exhaust => trail * 0.29,
+                _ => wind * (reach * 0.24).min(2.0),
+            };
+            let age = number("particles.age").unwrap_or(0.0);
+            let group = Group {
+                at,
+                kind,
+                seed: id.0,
+                count,
+                width,
+                reach,
+                colour,
+                drift,
+                age,
+            };
+            all.push(group);
+            if kind == Kind::Burst {
+                // Both showers follow the rocket clock and the colour already on its model.
+                let accent = get("model.accent").and_then(Value::text);
+                let rgb = world.models.material(accent).colour;
+                let colour = Vec3::from(rgb.map(f32::from)) / 255.0;
+                for layer in 0..2 {
+                    all.push(Group {
+                        kind: Kind::Ember,
+                        seed: group.seed.wrapping_mul(32) + layer * 16,
+                        count: 16,
+                        reach: width * 8.0,
+                        colour,
+                        ..group
+                    });
+                }
+            }
+            if dry
+                && kind == Kind::Exhaust
+                && let Some([x, y, z]) = get("particles.dust").and_then(Value::three)
             {
+                for (n, side) in [-x, x].into_iter().enumerate() {
+                    let at = DVec3::from(frame.put([side, y, z])) + shift;
+                    all.push(Group {
+                        at,
+                        kind: Kind::Dust,
+                        seed: id.0.wrapping_add(n as u32 + 1),
+                        count: 5,
+                        width: 0.51,
+                        reach: 0.75,
+                        colour: Vec3::new(0.84, 0.69, 0.47),
+                        drift: trail * 0.52,
+                        age: 0.0,
+                    });
+                }
+            }
+            if name == Some("fire") {
                 all.push(Group {
-                    at,
-                    kind: Kind::Bee,
-                    seed: id.0,
-                    count: 12,
-                    reach: 0.91,
-                    width: 0.035,
-                    colour: Vec3::ONE,
-                    drift: Vec3::ZERO,
+                    kind: Kind::Spark,
+                    count: 14,
+                    colour: Vec3::new(1.0, 0.25, 0.03),
+                    width: 0.032,
+                    reach: 2.8,
+                    drift: wind * 0.36,
+                    ..group
                 });
             }
         }
@@ -226,6 +340,28 @@ mod tests {
         places.remove(key);
         places.insert(key, &mesh);
         assert_eq!(places.0[&key][0].seed, seed);
+    }
+
+    #[test]
+    fn water_uses_the_whole_chunk_and_stops_at_the_sea() {
+        use lohko_render::patch::{Moved, Patch};
+        let mesh = Mesh {
+            seas: 1,
+            patches: vec![Patch::surface(
+                [22, 11, 22],
+                3,
+                [Moved::new([0.0; 3]); 4],
+                [0; 3],
+            )],
+            ..Mesh::default()
+        };
+        let mut places = Places::default();
+        let key = (19, [0, 262144, 0]);
+        places.insert(key, &mesh);
+        let at = places.0[&key][0].at;
+        assert_eq!(at, DVec3::new(5.625, SEA_METRES + 3.0, 5.625));
+        places.insert((19, [0, 262143, 0]), &mesh);
+        assert_eq!(places.0.len(), 1);
     }
 
     #[test]

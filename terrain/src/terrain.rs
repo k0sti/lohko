@@ -433,6 +433,27 @@ impl Column {
         }
     }
 
+    /// Only the chunk holding the top brick has the chimney, even at its edges.
+    pub(crate) fn chimneys(&self, bottom: i32, changes: Option<&dyn Changes>) -> Vec<[f32; 3]> {
+        let low = [self.origin[0], bottom, self.origin[1]];
+        let size = self.step * CHUNK_CELLS as i32;
+        self.built
+            .iter()
+            .flat_map(Quarter::chimneys)
+            .filter_map(|at| {
+                let brick = [at[0], at[1] - 1, at[2]];
+                if !(0..3).all(|a| (low[a]..low[a] + size).contains(&brick[a]))
+                    || changes.is_some_and(|c| c.at(brick, 1).is_some())
+                {
+                    return None;
+                }
+                Some(std::array::from_fn(|a| {
+                    (at[a] - low[a]) as f32 / METRE as f32
+                }))
+            })
+            .collect()
+    }
+
     /// What its trees put into the chunk from `bottom` up.
     pub fn wood(&self, bottom: i32, leaves: bool) -> Option<Wood> {
         let [x, z] = self.origin;

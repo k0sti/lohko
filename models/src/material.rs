@@ -55,6 +55,10 @@ pub struct Material {
     pub bounce: f32,
     /// 0 is a pillow, 1 is steel.
     pub hard: f32,
+    /// From a mirror to a matt surface.
+    pub rough: f32,
+    /// How much of the surface is bare metal.
+    pub metal: f32,
     /// How much corners and steps give way in models: 0 leaves them sharp.
     pub round: f32,
 }
@@ -72,12 +76,29 @@ impl Default for Material {
             grip: 0.6,
             bounce: 0.0,
             hard: 0.7,
+            rough: 0.9,
+            metal: 0.0,
             round: 0.0,
         }
     }
 }
 
 impl Material {
+    // Model alpha used to be just a switch. Keep 0 for light and 255 for old models.
+    fn finish(&self) -> u8 {
+        if self.glows {
+            return 0;
+        }
+        let rough = (self.rough * 20.).round() as u8;
+        let metal = (self.metal * 4.).round() as u8;
+        let porous = matches!(
+            self.pattern,
+            Pattern::Rock | Pattern::Brick | Pattern::Plate
+        ) && rough >= 14
+            && metal == 0;
+        1 + rough + 21 * metal + 128 * u8::from(porous)
+    }
+
     /// What the last number of a normal says: 0 for what is solid, and else how clear it is, less
     /// than 0 if it has waves.
     pub(crate) fn mark(&self) -> i8 {
@@ -91,7 +112,7 @@ impl Material {
 
 const SHADES: usize = 4;
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Materials {
     places: BTreeMap<String, u16>,
     /// Other names of the same.
@@ -118,7 +139,14 @@ impl Materials {
                         .map(|c| (c as f32 * k).clamp(0.0, 255.0) as u8)
                 }));
             for place in own.shades.len() - SHADES..own.shades.len() {
-                let look = (own.shades[place], material.glows, material.mark());
+                let look = (
+                    own.shades[place],
+                    material.glows,
+                    material.mark(),
+                    material.rough.to_bits(),
+                    material.metal.to_bits(),
+                    material.finish(),
+                );
                 let [low, high] = (*first.entry(look).or_insert(place as u16)).to_le_bytes();
                 own.looks.push([low, high, 0]);
             }
@@ -138,6 +166,14 @@ impl Materials {
 
     pub const MOST: usize = u16::MAX as usize / SHADES;
 
+    /// Change the finish of a model while keeping its colours and patterns.
+    pub fn finish(&mut self, rough: Option<f32>, metal: Option<f32>) {
+        for of in &mut self.all {
+            of.rough = rough.unwrap_or(of.rough);
+            of.metal = metal.unwrap_or(of.metal);
+        }
+    }
+
     pub fn find(&self, name: &str) -> Option<Mat> {
         let place = self.places.get(name).or_else(|| self.also.get(name));
         place.copied().map(Mat)
@@ -152,13 +188,13 @@ impl Materials {
     pub(crate) fn look(&self, [low, high, _]: [u8; 3]) -> ([u8; 4], i8) {
         let shade = u16::from_le_bytes([low, high]);
         let ([r, g, b], of) = (self.shades[usize::from(shade)], self.of_shade(shade));
-        ([r, g, b, if of.glows { 0 } else { 255 }], of.mark())
+        ([r, g, b, of.finish()], of.mark())
     }
 
     /// Its four shades. The alpha is 0 where it glows.
     pub(crate) fn colours(&self, m: Mat) -> [[u8; 4]; SHADES] {
         let first = usize::from(m.0) * SHADES;
-        let alpha = if self.get(m).glows { 0 } else { 255 };
+        let alpha = self.get(m).finish();
         std::array::from_fn(|i| {
             let [r, g, b] = self.shades[first + i];
             [r, g, b, alpha]
@@ -222,4 +258,28 @@ pub(crate) fn noise([x, y, z]: [i32; 3]) -> f32 {
         ^ (z as u32).wrapping_mul(0xcb1a_b31f);
     h = (h ^ h >> 13).wrapping_mul(0x5bd1_e995);
     (h ^ h >> 15) as f32 / u32::MAX as f32
+}
+
+#[test]
+fn same_colour_different_surfaces() {
+    let chalk = Material::default();
+    assert_eq!((chalk.rough, chalk.metal), (0.9, 0.0));
+    let polished = Material {
+        rough: 0.25,
+        ..chalk
+    };
+    let metal = Material {
+        metal: 1.0,
+        ..polished
+    };
+    let all = Materials::new(BTreeMap::from([
+        ("a".into(), chalk),
+        ("b".into(), polished),
+        ("c".into(), metal),
+    ]));
+    let mut finishes = std::collections::BTreeSet::new();
+    for look in all.looks.iter().step_by(4) {
+        assert!(finishes.insert(all.look(*look).0[3]));
+    }
+    assert_eq!(std::mem::size_of::<lohko_render::mesh::Vertex>(), 20);
 }

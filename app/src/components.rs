@@ -151,6 +151,8 @@ static KNOWN: &[Property] = &[
     property("model.material", Holds::Text, || None),
     property("model.accent", Holds::Text, || None),
     property("model.seed", Holds::Whole, || None),
+    property("model.rough", Holds::Number(0.0, 1.0), || None),
+    property("model.metal", Holds::Number(0.0, 1.0), || None),
     property("model.power", Holds::Number(0.0, 1.0), || Some(1.into())),
     // Which part of the model above it a node is.
     Property {
@@ -416,6 +418,7 @@ static KNOWN: &[Property] = &[
     property("light.strength", Holds::Number(0.0, 10.0), || {
         Some(1.into())
     }),
+    property("light.night", Holds::Flag, || Some(false.into())),
     property("light.shadows", Holds::Flag, || Some(true.into())),
     // Of lamps and cones: metres after which nothing is left of the light.
     property("light.reach", Holds::Number(0.01, 1000.0), || {
@@ -446,7 +449,17 @@ static KNOWN: &[Property] = &[
     // Northern lights, which one sees from dusk on.
     property("sky.aurora", Holds::Number(0.0, 1.0), || Some(0.into())),
     plain("sky.insects", Holds::Flag),
-    plain("particles.kind", Holds::One(&["bees"])),
+    plain("sky.chimneys", Holds::Flag),
+    plain(
+        "particles.kind",
+        Holds::One(&["bees", "smoke", "fire", "exhaust", "dust", "burst"]),
+    ),
+    plain("particles.count", Holds::Number(0.0, 16.0)),
+    plain("particles.colour", Holds::Colour),
+    plain("particles.width", Holds::Number(0.01, 12.0)),
+    plain("particles.height", Holds::Number(0.01, 50.0)),
+    plain("particles.dust", Holds::Three),
+    plain("particles.age", Holds::Number(0.0, 1.0)),
     plain("particles.at", Holds::Three),
     // Defaults to on over generated land.
     plain("sky.nature", Holds::Number(0.0, 10.0)),
@@ -507,6 +520,8 @@ static KNOWN: &[Property] = &[
     plain("picture.icon", Holds::One(&ICONS)),
     plain("view.model", Holds::Text),
     plain("view.material", Holds::Text),
+    plain("view.rough", Holds::Number(0.0, 1.0)),
+    plain("view.metal", Holds::Number(0.0, 1.0)),
     plain("view.accent", Holds::Text),
     plain("view.seed", Holds::Whole),
     property("bar.part", Holds::Number(0.0, 1.0), || Some(0.into())),

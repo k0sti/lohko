@@ -31,6 +31,7 @@ pub(crate) struct Weather {
     /// Where the node is.
     pub at: DVec3,
     pub insects: bool,
+    pub chimneys: bool,
     pub clouds: f64,
     pub wind: DVec3,
     pub rain: f64,
@@ -267,6 +268,7 @@ mod tests {
         Weather {
             at: DVec3::ZERO,
             insects: true,
+            chimneys: true,
             clouds: 0.5,
             wind: DVec3::X,
             snow: 0.0,

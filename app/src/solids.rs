@@ -505,10 +505,26 @@ fn surface(points: &[DVec3]) -> SharedShape {
     triangles(points, TriMeshFlags::FIX_INTERNAL_EDGES)
 }
 
-/// The surface of land. `Seams` takes care of the edges between its triangles, as with the flag of
-/// `surface` the small feet of furniture sink into it, and it falls over.
-pub(crate) fn ground(points: &[DVec3]) -> SharedShape {
-    triangles(points, TriMeshFlags::ORIENTED)
+/// A ray only needs the triangles. A body also needs to know which side is inside.
+/// `Seams` takes care of the edges, as with the flag of `surface` small feet sink into the land.
+pub(crate) fn ground(points: &[DVec3], body: bool) -> SharedShape {
+    let flags = if body {
+        TriMeshFlags::ORIENTED
+    } else {
+        TriMeshFlags::empty()
+    };
+    triangles(points, flags)
+}
+
+/// Add the normals for a body when it reaches ground first seen by a ray.
+pub(crate) fn orient(shape: &mut SharedShape) {
+    if let Some(mesh) = shape.as_trimesh()
+        && !mesh.flags().contains(TriMeshFlags::ORIENTED)
+    {
+        let flags = mesh.flags() | TriMeshFlags::ORIENTED;
+        let mesh = shape.make_mut().as_trimesh_mut().expect("a mesh");
+        mesh.set_flags(flags).expect("only adding normals");
+    }
 }
 
 fn triangles(points: &[DVec3], flags: TriMeshFlags) -> SharedShape {

@@ -360,6 +360,7 @@ impl<'f> Layout<'_, 'f> {
                 name: name.to_owned(),
                 material: own("view.material"),
                 accent: own("view.accent"),
+                finish: Look::finish(tree.get(id, "view.rough"), tree.get(id, "view.metal")),
                 seed: whole(self.world.tree.get(id, "view.seed")),
             }));
         }

@@ -29,8 +29,7 @@ pub(crate) fn turn([x, y, z]: Three) -> [Three; 3] {
 impl Frame {
     /// The node in the frame of its parent.
     pub(crate) fn own(tree: &Tree, id: Id) -> Self {
-        let values = tree.values(id);
-        Self::with(|name| values?.get(name))
+        tree.local_frame(id)
     }
 
     /// The same from properties that come from anywhere.
@@ -143,6 +142,22 @@ mod tests {
 
     fn near(a: Three, b: Three) -> bool {
         a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_frame_follows_edits_and_undo() {
+        let mut tree = Tree::default();
+        let id = tree.make(None, "room");
+        let before = Frame::own(&tree, id);
+        let mark = tree.mark();
+        tree.set(id, "node.place", Some([1.0, 0.0, 2.0].into()));
+        assert_eq!(Frame::own(&tree, id).at, [1.0, 0.0, 2.0]);
+        tree.set(id, "node.turn", Some([0.0, 45.0, 0.0].into()));
+        assert_ne!(Frame::own(&tree, id).turn, before.turn);
+        tree.set(id, "node.scale", Some(Value::Float(3.0)));
+        assert_eq!(Frame::own(&tree, id).scale, 3.0);
+        tree.undo(mark);
+        assert_eq!(Frame::own(&tree, id), before);
     }
 
     #[test]

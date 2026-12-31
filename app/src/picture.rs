@@ -43,6 +43,7 @@ use crate::{
 
 use lohko_terrain::timing::{Part, time};
 
+mod footprints;
 mod life;
 
 struct Upload<'a>(&'a mut Renderer, &'a mut life::Places);
@@ -393,6 +394,7 @@ struct Ground {
     node: Id,
     stream: Stream,
     places: life::Places,
+    tracks: footprints::Tracks,
     /// From places in the world to those of the terrain.
     shift: DVec3,
     /// When it was last looked at.
@@ -776,9 +778,22 @@ impl Picture {
         let shift = self.land.as_ref().map_or(DVec3::ZERO, |l| l.shift);
         let here = self.eyes[0].at();
         let weather = app.weather(between);
+        self.renderer.land = has_land;
+        self.renderer.ease = self.ease as f32;
         self.renderer.effects = self.effects.eased(self.ease);
         self.renderer.wind = weather.as_ref().map(|w| w.wind.as_vec3());
         let sun = sky.air.as_ref().map_or(1.0, |air| air.sun.y);
+        if seconds != 0.0
+            && let Some(land) = &mut self.land
+        {
+            land.tracks.update(
+                app,
+                (land.node, shift),
+                &self.eyes,
+                things.iter().chain(&bent),
+                between,
+            );
+        }
         let scene = life::Scene {
             weather,
             sun,
@@ -942,7 +957,7 @@ impl Picture {
                 &hidden,
                 &mut self.renderer.groups,
             );
-            late |= !self.renderer.groups.all.is_empty();
+            late |= !self.renderer.groups.all.is_empty() || !self.renderer.groups.soles.is_empty();
             self.renderer.wires.clear();
             if eye.node.is_some() {
                 let wires = &mut self.renderer.wires;
@@ -982,6 +997,7 @@ impl Picture {
         let ground = self.land.get_or_insert_with(|| Ground {
             node,
             stream: Stream::new(WORLD_METRES),
+            tracks: Default::default(),
             places: Default::default(),
             shift: DVec3::ZERO,
             last: f64::INFINITY,
@@ -1031,6 +1047,7 @@ impl Picture {
             world.land(node, |lay, dug| {
                 ground.shift = lay.origin() - at;
                 for [low, high] in lay.news() {
+                    ground.tracks.changed(low, high);
                     ground.stream.again(low, high);
                 }
                 #[cfg(target_arch = "wasm32")]

@@ -1128,17 +1128,21 @@ impl<'a> Reader<'a> {
                         Some(n) if (0.0..=10.0).contains(&n) => material.grip = n as f32,
                         _ => self.at(value, "`grip` is a number from 0 to 10"),
                     },
-                    (name @ ("bounce" | "hard" | "round"), Some(got)) => match got.number() {
-                        Some(n) if (0.0..=1.0).contains(&n) => {
-                            let to = match name {
-                                "bounce" => &mut material.bounce,
-                                "hard" => &mut material.hard,
-                                _ => &mut material.round,
-                            };
-                            *to = n as f32;
+                    (name @ ("bounce" | "hard" | "rough" | "metal" | "round"), Some(got)) => {
+                        match got.number() {
+                            Some(n) if (0.0..=1.0).contains(&n) => {
+                                let to = match name {
+                                    "bounce" => &mut material.bounce,
+                                    "hard" => &mut material.hard,
+                                    "rough" => &mut material.rough,
+                                    "metal" => &mut material.metal,
+                                    _ => &mut material.round,
+                                };
+                                *to = n as f32;
+                            }
+                            _ => self.at(value, &format!("`{name}` is a number from 0 to 1")),
                         }
-                        _ => self.at(value, &format!("`{name}` is a number from 0 to 1")),
-                    },
+                    }
                     ("colour" | "pattern" | "detail", _) => {}
                     (odd, _) => self.at(key, &format!("a material has no `{odd}`")),
                 }

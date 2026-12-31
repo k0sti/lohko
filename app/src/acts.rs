@@ -1,7 +1,7 @@
 //! What people do in the 2D tree, and lists that make nodes. Where things are on a screen is not
 //! known here: `screen.rs` works that out on each machine, and says only what was done.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -262,6 +262,10 @@ impl App {
     /// Makes the nodes of lists fit their items. Whether any has changed.
     pub(crate) fn lists(&mut self) -> bool {
         let world = &mut *self.world.borrow_mut();
+        if world.tree.list_inputs.is_some() {
+            return false;
+        }
+        let mut inputs = HashSet::from(["list.of".to_string(), "list.kind".to_string()]);
         let ids: Vec<Id> = world.tree.with("list.of").iter().copied().collect();
         let mut changed = false;
         world.listed.retain(|id, _| world.tree.has(*id));
@@ -270,6 +274,16 @@ impl App {
             let (Some(of), Some(kind)) = (text("list.of"), text("list.kind")) else {
                 continue;
             };
+            // A dotted name can pass through another node. Keep the usual scan
+            // for long paths, as the number of possible parts grows quadratically.
+            if of.len() > 128 {
+                inputs.clear();
+            } else if !inputs.is_empty() {
+                for (part, _) in follow::parts(of) {
+                    let name = if part == "name" { "node.name" } else { part };
+                    inputs.insert(name.to_owned());
+                }
+            }
             let value = follow::read(&world.tree, id, of);
             let items = match value.as_deref() {
                 Some(Value::List(items)) => items.as_slice(),
@@ -285,6 +299,10 @@ impl App {
             let now = (kind.to_owned(), items.to_vec());
             changed |= fill(world, id, &now.0, &now.1);
             world.listed.insert(id, now);
+        }
+        // Filling a list can itself change a list seen earlier.
+        if !changed && !inputs.is_empty() {
+            world.tree.list_inputs = Some(inputs);
         }
         changed
     }

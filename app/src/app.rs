@@ -398,6 +398,10 @@ impl App {
                         name,
                         material: text("view.material"),
                         accent: text("view.accent"),
+                        finish: Look::finish(
+                            kind.properties.get("view.rough"),
+                            kind.properties.get("view.metal"),
+                        ),
                         seed: whole(kind.properties.get("view.seed")),
                     };
                     if let Err(fault) = models.get(&look) {
@@ -412,6 +416,10 @@ impl App {
                     name,
                     material: text("model.material"),
                     accent: text("model.accent"),
+                    finish: Look::finish(
+                        kind.properties.get("model.rough"),
+                        kind.properties.get("model.metal"),
+                    ),
                     seed: whole(kind.properties.get("model.seed")),
                 };
                 match models.get(&look) {

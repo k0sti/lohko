@@ -226,6 +226,28 @@ impl Land {
         sample.column.holds(bottom, cell, sample.wood.as_deref())
     }
 
+    /// Material on the seed's surface at a contact in metres from the corner.
+    /// A slope can cross a cell whose centre is in the air, where `holds`
+    /// returns nothing. Never infer the surface over a cut or a replacement.
+    pub fn surface_material(&mut self, at: DVec3, changes: &dyn Changes) -> Option<u16> {
+        let cell = (at * f64::from(METRE)).floor().as_ivec3().to_array();
+        if cell.iter().any(|v| !(0..cell_size(0)).contains(v)) {
+            return None;
+        }
+        let size = cell_size(self.finest);
+        let [x, _, z] = cell.map(|v| (v / size) as u32);
+        let column = self.bed(self.finest, x, z);
+        let step = column.step;
+        if changes.at(cell.map(|v| v - v % step), step).is_some() {
+            return None;
+        }
+        let [i, _, j] = cell.map(|v| v % size / step);
+        let y = cell[1];
+        column
+            .has_surface(i, j, [y - step, y + step + 1])
+            .then(|| column.ground(i, j).0)
+    }
+
     /// LOD of the smallest chunks.
     pub fn finest(&self) -> u8 {
         self.finest
@@ -590,6 +612,11 @@ fn chunk_mesh(
     }
     Mesh {
         plants,
+        chimneys: if drawing && size <= 32.0 {
+            column.chimneys(bottom, changes)
+        } else {
+            Vec::new()
+        },
         ..shape.into()
     }
 }
@@ -621,13 +648,18 @@ impl<'a> Seams<'a> {
 impl Outside for Seams<'_> {
     fn color(&self, cell: [i32; 3], material: u16) -> [u8; 3] {
         // What stands there has its own colour, whatever it is made of.
-        if let Some(wood) = self.with.wood
-            && wood.at(cell).is_some_and(|c| c.1 == material)
-        {
-            return wood.color(cell);
+        let own = |w: &&Wood| w.at(cell).is_some_and(|c| c.1 == material);
+        let color = if let Some(wood) = self.with.wood.filter(own) {
+            wood.color(cell)
+        } else {
+            let bottom = self.top - CHUNK_CELLS as i32 * self.column.step;
+            self.column.color_at(bottom, cell, material, self.soil)
+        };
+        if self.drawing {
+            crate::materials::paint(color, material)
+        } else {
+            color
         }
-        let bottom = self.top - CHUNK_CELLS as i32 * self.column.step;
-        self.column.color_at(bottom, cell, material, self.soil)
     }
 
     fn leaf(&self, material: u16) -> bool {
@@ -677,6 +709,38 @@ impl Outside for Seams<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_lookup_stays_at_the_skin_and_respects_edits() {
+        use crate::changes::Change;
+        struct Edited(bool);
+        impl Changes for Edited {
+            fn meets(&self, _: [i32; 3], _: i32) -> bool {
+                self.0
+            }
+            fn at(&self, _: [i32; 3], _: i32) -> Option<Change> {
+                self.0.then_some(Change::Air)
+            }
+        }
+        let mut land = Land::new(&Params::default(), None);
+        let lod = land.finest();
+        let [x, z] = crate::landscape::START.map(|a| (a / metres(lod)) as u32);
+        let bed = land.bed(lod, x, z);
+        let at = DVec3::new(
+            f64::from(x) * metres(lod),
+            f64::from(bed.surface(0, 0)) / f64::from(METRE),
+            f64::from(z) * metres(lod),
+        );
+        assert_eq!(
+            land.surface_material(at, &Edited(false)),
+            Some(bed.ground(0, 0).0)
+        );
+        assert_eq!(land.surface_material(at, &Edited(true)), None);
+        assert_eq!(
+            land.surface_material(at - 10.0 * DVec3::Y, &Edited(false)),
+            None
+        );
+    }
 
     #[test]
     fn a_column_and_its_bed_share_their_ground() {
