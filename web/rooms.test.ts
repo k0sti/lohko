@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PayloadBudget, lastingHash, serveRooms } from "./rooms";
@@ -973,6 +973,21 @@ test("the large files of a page have an address that browsers and proxies may ke
   expect((await fetch(at(new TextEncoder().encode("others")))).status).toBe(404);
   // At its usual address it is asked for each time.
   expect((await fetch(`${base}/plaza/pkg/lohko_app_bg.wasm`)).headers.get("cache-control")).toContain("no-cache");
+});
+
+const voiceBuilt = existsSync(join(import.meta.dir, "pkg/voice.js"));
+test.skipIf(!voiceBuilt)("a game's own page finds beside itself what it takes to talk", async () => {
+  const page = mkdtempSync(tmpdir() + "/lohko-page-");
+  cleanup.push(() => rmSync(page, { recursive: true }));
+  writeFileSync(join(page, "index.html"), "");
+  writeFileSync(join(page, "secret"), "fake");
+  const livekit = { address: "wss://voice.example", keyFile: join(page, "secret"), secretFile: join(page, "secret") };
+  const { base } = fixture(undefined, undefined, undefined, { livekit, games: [{ ...games[0], page }] });
+  // As chat.js at /plaza/chat.js asks for it.
+  const asked = /import\("(\.\/pkg\/voice\.js)"\)/.exec(readFileSync(join(import.meta.dir, "chat.js"), "utf8"))![1];
+  const given = await fetch(new URL(asked, `${base}/plaza/chat.js`));
+  expect(given.status).toBe(200);
+  expect(given.headers.get("content-type")).toContain("javascript");
 });
 
 test("a game invitation alone cannot get a LiveKit token", async () => {

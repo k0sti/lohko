@@ -340,6 +340,10 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     if (!/^[a-z0-9-]+$/.test(game.id) || pages.has("/" + game.id) || !existsSync(join(folder, "index.html"))) continue;
     for (const path of readdirSync(folder, { recursive: true }) as string[])
       if (statSync(join(folder, path)).isFile()) own.set(`/${game.id}/${path}`, join(folder, path));
+    // chat.js asks for this beside itself, and only where voices go through LiveKit. A page doesn't bring it.
+    const talks = `/${game.id}/pkg/voice.js`;
+    const voice = join(import.meta.dir, "pkg/voice.js");
+    if (livekit && !own.has(talks) && existsSync(voice)) own.set(talks, voice);
   }
   // Where else the page of a game is, as its game.json tells in `pages`. From there one can come into the
   // world that is always open, as somebody who isn't signed in, and do nothing else.
