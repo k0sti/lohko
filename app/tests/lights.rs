@@ -245,6 +245,20 @@ fn rain_brings_clouds_and_hides_what_is_far() {
 }
 
 #[test]
+fn drops_and_flakes_follow_the_wind_set_by_the_script() {
+    for (kind, down) in [("rain", -11.0), ("snow", -1.5)] {
+        let nodes = air(50, -50, &format!("sky.{kind} = 1"));
+        let falls = |script: &str| world(&nodes, script).sky(0.0).air.unwrap().rain.unwrap();
+        near(falls("0").speed, [5.0, down, 2.0]);
+        for (x, y, z) in [(0, 0, 0), (3, 0, -4), (6, 0, -8), (-4, 20, 3)] {
+            let rain = falls(&format!("me.find('sky').set 'sky.wind', ({x}, {y}, {z})"));
+            near(rain.speed, [x as f32, down, z as f32]);
+            assert!(rain.fallen.distance(rain.speed.as_dvec3() * rain.seconds) < 1e-8);
+        }
+    }
+}
+
+#[test]
 fn northern_lights_come_with_the_night() {
     let power = |sun: i32, more: &str| {
         let sky = sky(&air(

@@ -341,8 +341,8 @@ void main() {
 /// Drops fall in a box around the eye, and those that leave it come in on the other side.
 const RAIN_VERTEX: &str = "
 uniform mat4 view_projection;
-uniform vec3 around; // the eye, within the box
-uniform vec3 speed;
+uniform vec4 around; // the eye within the box, and the height of clouds above it
+uniform vec4 speed; // and how far flakes sway
 uniform float pixel; // how wide one is at one metre
 uniform vec4 box; // its sides, and how long drops are, in seconds
 uniform mat4 roof;
@@ -358,9 +358,9 @@ vec3 dice(float n) {
 }
 void main() {
     vec3 luck = dice(float(gl_InstanceID) + 1.0);
-    vec3 at = mod(luck * box.xyz - around, box.xyz) - 0.5 * box.xyz;
+    vec3 at = mod(luck * box.xyz - around.xyz, box.xyz) - 0.5 * box.xyz;
     float far = max(length(at), 0.3);
-    vec3 along = speed * box.w * (0.7 + 0.6 * luck.y);
+    vec3 along = speed.xyz * box.w * (0.7 + 0.6 * luck.y);
     vec3 side = normalize(cross(at, along) + vec3(1e-5));
     float wide = max(0.006, pixel * far);
     v_light = 0.006 / wide * smoothstep(0.5, 0.36, length(at.xz) / box.x) * smoothstep(0.8, 2.5, far);
@@ -374,9 +374,14 @@ void main() {
         wide = max(real, 1.2 * pixel * far);
         v_light = min(1.0, 2.0 * real / wide) * smoothstep(0.5, 0.36, length(at.xz) / box.x) * smoothstep(0.4, 1.2, far);
         v_at = of;
-        vec3 sway = 0.12 * vec3(sin(flakes * (0.8 + luck.x) + 40.0 * luck.z), 0.0, cos(flakes * (0.7 + luck.z) + 40.0 * luck.x));
+        vec3 sway = speed.w * vec3(sin(flakes * (0.8 + luck.x) + 40.0 * luck.z), 0.0, cos(flakes * (0.7 + luck.z) + 40.0 * luck.x));
         vec3 over = normalize(cross(side, at));
         world = at + sway + viewer + wide * (side * of.x + over * of.y);
+    }
+    // Keep all four corners below the clouds, even for the widest flake.
+    if (at.y + 1.5 * wide > around.w) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
     }
     gl_Position = view_projection * vec4(world, 1.0);
     if (log_depth > 0.0) gl_Position.z = (log2(1.0 + max(gl_Position.w, 0.0)) * log_depth - 1.0) * gl_Position.w;
@@ -401,6 +406,12 @@ void main() {
 const DROPS: [([f32; 3], f32); 2] = [([16.0, 14.0, 16.0], 2600.0), ([56.0, 34.0, 56.0], 7000.0)];
 /// Metres around the eye where drops know of roofs.
 pub(crate) const ROOFS: f32 = 30.0;
+
+/// Where the low clouds begin above the eye. Leave out a box wholly above them.
+fn rain_height(clouds: Option<&Clouds>, eye: f64, height: f32) -> Option<f32> {
+    let high = clouds.map_or(height, |c| (c.at.y + c.drift.y - eye) as f32);
+    (high > -0.5 * height).then_some(high)
+}
 
 /// All that is drawn behind the world, and the rain in it.
 pub(crate) struct Backdrop {
@@ -493,6 +504,7 @@ impl Backdrop {
         roof: Option<(&Ring, i32)>,
     ) {
         let (program, places) = &self.rain;
+        let eye = sight.base + sight.viewer.as_dvec3();
         let light = (sight.lit.above * 1.25 + Vec3::splat(0.08)).min(Vec3::splat(0.92));
         unsafe {
             gl.use_program(Some(*program));
@@ -503,11 +515,12 @@ impl Backdrop {
             gl.uniform_1_f32(uniform("log_depth").as_ref(), sight.log_depth);
             gl.uniform_3_f32(uniform("light").as_ref(), light.x, light.y, light.z);
             gl.uniform_1_f32(uniform("pixel").as_ref(), sight.pixel());
-            gl.uniform_3_f32(
+            gl.uniform_4_f32(
                 uniform("speed").as_ref(),
                 rain.speed.x,
                 rain.speed.y,
                 rain.speed.z,
+                0.12 * rain.speed.with_y(0.0).length().min(1.0),
             );
             // Within a time in which nobody sees them begin anew.
             let sways = 1.0 + rain.seconds.rem_euclid(3600.0) as f32;
@@ -531,13 +544,22 @@ impl Backdrop {
             gl.bind_vertex_array(Some(self.nothing));
             for (sides, most) in DROPS {
                 let [x, y, z] = sides;
+                let Some(high) = rain_height(air.clouds.as_ref(), eye.y, y) else {
+                    continue;
+                };
                 gl.uniform_4_f32(uniform("box").as_ref(), x, y, z, 0.045 + x * 0.0006);
                 // In f64, as both can be large.
                 let sides = Vec3::from(sides).as_dvec3();
-                let eye = (sight.base + sight.viewer.as_dvec3()).rem_euclid(sides);
+                let eye = eye.rem_euclid(sides);
                 let fallen = rain.fallen.rem_euclid(sides);
                 let around = (eye - fallen).rem_euclid(sides).as_vec3();
-                gl.uniform_3_f32(uniform("around").as_ref(), around.x, around.y, around.z);
+                gl.uniform_4_f32(
+                    uniform("around").as_ref(),
+                    around.x,
+                    around.y,
+                    around.z,
+                    high,
+                );
                 let count = (most * rain.amount.clamp(0.0, 1.0)) as i32;
                 gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, count);
             }
@@ -551,6 +573,22 @@ impl Backdrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rain_begins_at_the_clouds_even_far_from_the_origin() {
+        let clouds = Clouds {
+            at: DVec3::Y * 2_000_000.0,
+            drift: DVec3::Y * 0.25,
+            wind: DVec3::ZERO,
+            seconds: 0.0,
+            cover: 1.0,
+            flash: None,
+        };
+        let heights = |eye| DROPS.map(|(sides, _)| rain_height(Some(&clouds), eye, sides[1]));
+        assert_eq!(heights(2_000_000.24), [Some(0.01); 2]);
+        assert_eq!(heights(2_000_010.25), [None, Some(-10.0)]);
+        assert_eq!(heights(2_000_017.25), [None; 2]);
+    }
 
     #[test]
     fn the_light_goes_with_the_sun() {
