@@ -1,4 +1,5 @@
 //! One watch for both the interactive bench and the in-world programme.
+pub mod native;
 mod world;
 use glam::{Mat4, Vec2, Vec3, vec3};
 use lohko_render::draw::{Chunks, Pass, Renderer};

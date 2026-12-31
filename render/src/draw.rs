@@ -1593,6 +1593,14 @@ impl Renderer {
         unsafe { self.things.update_vertices(&self.gl, first, vertices) }
     }
 
+    /// Replace the geometry from the given model and vertex onwards. The
+    /// earlier models and vertices must be unchanged. Re-submit loose instances
+    /// afterwards. Edited models cast shadows with their current geometry.
+    pub fn replace_thing_tail(&mut self, library: &Library, first: usize, vertex: usize) {
+        // SAFETY: the context is current.
+        unsafe { self.things.replace_tail(&self.gl, library, first, vertex) }
+    }
+
     /// More of these have come after those that were there.
     pub fn grow_things(&mut self, library: &Library) {
         // SAFETY: the context is current.

@@ -428,6 +428,9 @@ Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 ### Watch on smoked glass
 
     just watch                        # native window, 60 fps
+    just watch --native               # fully octree watch
+    just watch --native --section     # inspect its movement
+    just watch --native --export output/native-watch
     just watch --fps max              # or give a rate such as 120
     just watch --still watch.png 3.75 # one view at 3.75 seconds
     just watch --section              # start close to a cut through the face
@@ -456,14 +459,27 @@ and compositor can still limit presentation.
 
 The recipes use the incremental `quick` profile. The still, sequence, benchmark
 and picture tests need EGL but no display. PNGs average two by two samples.
-Put `--side`, `--open`, `--section` or `--ad` first to choose a view.
+Choose `--side`, `--open` or `--section` after the optional `--native` flag.
+Use `--ad` on its own for the TV camera.
 Offscreen captures start at 10:09:37 for reproducibility.
 The sequence writes 60 frames per second of animation. The benchmark draws
 each configuration for 12 warmup frames and 360 timed frames, waiting for the
 GPU each time. It reports the median, 95th percentile and misses against
 16.67 ms. It excludes window swaps and PNG encoding.
 
-[The watch](watch/src/world.rs) builds a library once. The movement's mainplate
+[The native watch](watch/src/native.rs) uses a separate `lohko::Model`.
+Every watch part is an octree, including the crystal, hands, strap and gears.
+`Model::poses` animates its 21 limbs. The renderer contours each limb once and
+updates just the dial when the torch removes cells. The cutting plane is a
+reversible view. The floor, cutting highlights and torch belong to the viewer.
+
+`lohko_watch::native::model()` builds the tree, rig and palette without GL.
+The export writes the clean model. Load `watch.lohk` with `Octree::load` using
+`Symmetry::None`. Each entry in the accompanying `watch.toml` describes a limb
+in root order, including its placement, pivot and motion around Z. The fourth
+palette byte encodes the renderer finish. The TOML is specific to this example.
+
+[The studio watch](watch/src/world.rs) builds a library once. The movement's mainplate
 and screw seats are a native octree. `Library::add_world` contours it in metres
 and keeps a finish per material. The other parts are parametric indexed meshes.
 `Bend::section` clips each selected instance in model coordinates in the colour,

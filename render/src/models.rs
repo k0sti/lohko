@@ -643,9 +643,44 @@ impl Things {
         }
     }
 
+    /// Re-contour a suffix without discarding the other models or their
+    /// shadow forms. Only loose instances should reference the edited suffix.
+    pub unsafe fn replace_tail(
+        &mut self,
+        gl: &glow::Context,
+        library: &Library,
+        first: usize,
+        vertex: usize,
+    ) {
+        let start = library.ranges[first].0;
+        assert_eq!(self.ranges[first].0, start);
+        let simple = self.simple_ranges[first][0].0 as usize;
+        assert!(vertex <= self.filled[0] / size_of::<Vertex>());
+        self.filled = [
+            vertex * size_of::<Vertex>(),
+            start as usize * size_of::<u32>(),
+            simple * size_of::<u32>(),
+        ];
+        self.simple.truncate(simple);
+        self.simple_ranges.truncate(first);
+        self.ranges.truncate(first);
+        self.clears.truncate(first);
+        self.models_in.truncate(first);
+        // SAFETY: the retained prefix still occupies the start of each buffer.
+        unsafe {
+            self.append(gl, library, false);
+        }
+    }
+
     /// Takes over what a library has more than the last one, which must have begun the same. In
     /// each model, what is clear comes last.
     pub unsafe fn grow(&mut self, gl: &glow::Context, library: &Library) {
+        unsafe {
+            self.append(gl, library, true);
+        }
+    }
+
+    unsafe fn append(&mut self, gl: &glow::Context, library: &Library, simplify: bool) {
         let all: [&[u8]; 2] = [
             bytemuck::cast_slice(&library.vertices),
             bytemuck::cast_slice(&library.indices),
@@ -678,7 +713,11 @@ impl Things {
             let mark = |i: &u32| library.vertices[*i as usize].normal[3];
             let solid = own.partition_point(|i| mark(i) == 0) as u32;
             let ball = self.models_in[self.ranges.len()];
-            let forms = simple::forms(&library.vertices, &own[..solid as usize], ball);
+            let forms = if simplify {
+                simple::forms(&library.vertices, &own[..solid as usize], ball)
+            } else {
+                Default::default()
+            };
             self.simple_ranges.push(forms.map(|form| {
                 let first = self.simple.len() as u32;
                 self.simple.extend(&form);

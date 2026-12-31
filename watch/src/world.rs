@@ -371,7 +371,7 @@ impl Builder {
     }
 }
 
-fn instance(model: usize) -> Loose {
+pub(crate) fn instance(model: usize) -> Loose {
     Loose {
         model,
         casts: model,
@@ -414,6 +414,7 @@ pub fn lifted(lift: f32) -> Vec3 {
 
 pub fn world(renderer: &mut Renderer) -> Watch {
     let mut b = Builder::default();
+    let Studio { nozzle, cap, floor } = studio(renderer, &mut b.models);
     b.case();
     b.strap();
     let back = instance(b.end());
@@ -424,49 +425,6 @@ pub fn world(renderer: &mut Renderer) -> Watch {
     let dial = b.dial();
     let face = instance(b.end());
     let movement = b.movement();
-    b.grid(1, 1, |u, v| {
-        (vec3(0., u, v), Vec3::X, [223, 160, 91, 43 + 10])
-    });
-    let cap = instance(b.end());
-
-    b.turn(
-        32,
-        &[(0.002, 0.), (0.013, 0.048), (0.007, 0.128)],
-        [112, 213, 255, 0],
-    );
-    b.turn(
-        32,
-        &[
-            (0., 0.116),
-            (0.027, 0.116),
-            (0.035, 0.145),
-            (0.035, 0.24),
-            (0.046, 0.252),
-            (0.046, 0.28),
-        ],
-        [207, 122, 69, 64 + 6],
-    );
-    b.turn(
-        40,
-        &[
-            (0.046, 0.28),
-            (0.052, 0.29),
-            (0.052, 0.4),
-            (0.07, 0.413),
-            (0.07, 1.3),
-            (0., 1.3),
-        ],
-        BLACK,
-    );
-    for i in 0..4 {
-        let z = 0.29 + i as f32 * 0.025;
-        b.turn(
-            40,
-            &[(0.052, z), (0.055, z + 0.004), (0.052, z + 0.014)],
-            STEEL,
-        );
-    }
-    let nozzle = instance(b.end());
     let mut hands = [instance(0); 3];
     for (i, (length, width, z)) in [
         (0.498, 0.083, 0.026),
@@ -537,57 +495,9 @@ pub fn world(renderer: &mut Renderer) -> Watch {
     }
     let crystal = instance(b.end());
 
-    // Smoked glass over the virtual copy of the watch.
-    let first = b.models.vertices.len();
-    b.grid(48, 48, |u, v| {
-        // More samples in the contact shadow than at the edges of the sheet.
-        let axis = |u: f32| {
-            let t = 2. * u - 1.;
-            1.8 * t + 10.2 * t.powi(9) + 18. * t.powi(61)
-        };
-        let p = vec3(axis(u), axis(v), FLOOR);
-        let distance = p.truncate().length().min(p.x.abs() + 0.5);
-        let contact = 1. - 0.68 * (-5. * (distance - 0.98).max(0.)).exp();
-        let shade = (1.1 - 0.5 * p.x + 0.35 * p.y).clamp(0.3, 2.2) * contact;
-        (
-            p,
-            Vec3::Z,
-            [
-                (32. * shade) as u8,
-                (37. * shade) as u8,
-                (41. * shade) as u8,
-                1 + 9,
-            ],
-        )
-    });
-    for v in &mut b.models.vertices[first..] {
-        v.normal[3] = 67;
-    }
-    let floor = b.end();
     let ident = b.ident();
     renderer.set_things(b.models);
     renderer.set_still(&[instance(floor)], &[1], Default::default());
-    renderer.set_sky(Sky {
-        colour: vec3(0.025, 0.031, 0.04),
-        above: vec3(0.33, 0.37, 0.42),
-        below: vec3(0.13, 0.13, 0.14),
-        lights: vec![
-            Light {
-                to: vec3(1., -0.23, -1.34),
-                colour: vec3(0.73, 0.76, 0.79),
-                shadows: true,
-            },
-            Light {
-                to: vec3(-1., 1., -0.5),
-                colour: vec3(0.35, 0.29, 0.24),
-                shadows: false,
-            },
-        ],
-        ..Sky::default()
-    });
-    renderer.mirror = Some(MIRROR);
-    renderer.effects.surfaces = true;
-    renderer.effects.grain = true;
     Watch {
         back,
         ident,
@@ -700,4 +610,107 @@ impl Watch {
             part.middle[0] += shift;
         }
     }
+}
+
+pub(crate) struct Studio {
+    pub nozzle: Loose,
+    pub cap: Loose,
+    pub floor: usize,
+}
+
+pub(crate) fn studio(renderer: &mut Renderer, models: &mut Library) -> Studio {
+    let mut b = Builder::default();
+    b.grid(1, 1, |u, v| {
+        (vec3(0., u, v), Vec3::X, [223, 160, 91, 43 + 10])
+    });
+    let cap = instance(b.end());
+
+    b.turn(
+        32,
+        &[(0.002, 0.), (0.013, 0.048), (0.007, 0.128)],
+        [112, 213, 255, 0],
+    );
+    b.turn(
+        32,
+        &[
+            (0., 0.116),
+            (0.027, 0.116),
+            (0.035, 0.145),
+            (0.035, 0.24),
+            (0.046, 0.252),
+            (0.046, 0.28),
+        ],
+        [207, 122, 69, 64 + 6],
+    );
+    b.turn(
+        40,
+        &[
+            (0.046, 0.28),
+            (0.052, 0.29),
+            (0.052, 0.4),
+            (0.07, 0.413),
+            (0.07, 1.3),
+            (0., 1.3),
+        ],
+        BLACK,
+    );
+    for i in 0..4 {
+        let z = 0.29 + i as f32 * 0.025;
+        b.turn(
+            40,
+            &[(0.052, z), (0.055, z + 0.004), (0.052, z + 0.014)],
+            STEEL,
+        );
+    }
+    let nozzle = instance(b.end());
+    // Smoked glass over the virtual copy of the watch.
+    let first = b.models.vertices.len();
+    b.grid(48, 48, |u, v| {
+        // More samples in the contact shadow than at the edges of the sheet.
+        let axis = |u: f32| {
+            let t = 2. * u - 1.;
+            1.8 * t + 10.2 * t.powi(9) + 18. * t.powi(61)
+        };
+        let p = vec3(axis(u), axis(v), FLOOR);
+        let distance = p.truncate().length().min(p.x.abs() + 0.5);
+        let contact = 1. - 0.68 * (-5. * (distance - 0.98).max(0.)).exp();
+        let shade = (1.1 - 0.5 * p.x + 0.35 * p.y).clamp(0.3, 2.2) * contact;
+        (
+            p,
+            Vec3::Z,
+            [
+                (32. * shade) as u8,
+                (37. * shade) as u8,
+                (41. * shade) as u8,
+                1 + 9,
+            ],
+        )
+    });
+    for v in &mut b.models.vertices[first..] {
+        v.normal[3] = 67;
+    }
+    let floor = b.end();
+    renderer.set_sky(Sky {
+        colour: vec3(0.025, 0.031, 0.04),
+        above: vec3(0.33, 0.37, 0.42),
+        below: vec3(0.13, 0.13, 0.14),
+        lights: vec![
+            Light {
+                to: vec3(1., -0.23, -1.34),
+                colour: vec3(0.73, 0.76, 0.79),
+                shadows: true,
+            },
+            Light {
+                to: vec3(-1., 1., -0.5),
+                colour: vec3(0.35, 0.29, 0.24),
+                shadows: false,
+            },
+        ],
+        ..Sky::default()
+    });
+    renderer.mirror = Some(MIRROR);
+    renderer.effects.surfaces = true;
+    renderer.effects.grain = true;
+    *models = b.models;
+    Studio { nozzle, cap, floor }
 }

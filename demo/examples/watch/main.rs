@@ -94,11 +94,37 @@ impl Orbit {
     }
 }
 
+enum Watch {
+    Studio(Box<world::Watch>),
+    Native(Box<world::native::Native>),
+}
+
+impl Watch {
+    fn fresh(&mut self) {
+        match self {
+            Self::Studio(w) => w.fresh(),
+            Self::Native(w) => w.fresh(),
+        }
+    }
+    fn burn(&mut self, a: Vec2, b: Vec2, time: f32, cut: f32) {
+        match self {
+            Self::Studio(w) => w.burn(a, b, time, cut),
+            Self::Native(w) => w.burn(a, b, time, cut),
+        }
+    }
+    fn tick(&mut self, renderer: &mut Renderer, time: f32, clock: f32, pose: Pose) {
+        match self {
+            Self::Studio(w) => w.tick(renderer, time, clock, pose),
+            Self::Native(w) => w.tick(renderer, time, clock, pose),
+        }
+    }
+}
+
 struct Demo {
     eye: Vec3,
     orbit: Option<Orbit>,
     renderer: Renderer,
-    watch: world::Watch,
+    watch: Watch,
     pose: Pose,
     inverse: Mat4,
     time: f32,
@@ -109,12 +135,17 @@ struct Demo {
 }
 
 impl Demo {
-    fn new(gl: glow::Context) -> Result<Self> {
+    fn new(gl: glow::Context, native: bool) -> Result<Self> {
         let mut renderer = Renderer::new(gl)?;
         println!("{}", renderer.description());
         renderer.set_studio(true)?;
 
-        let watch = world::world(&mut renderer);
+        let watch = if native {
+            Watch::Native(Box::new(world::native::Native::new(&mut renderer)))
+        } else {
+            Watch::Studio(Box::new(world::world(&mut renderer)))
+        };
+
         Ok(Self {
             renderer,
             watch,
@@ -182,8 +213,10 @@ impl Demo {
         let dt = (time - self.time).max(0.);
         self.time = time;
         let clock = 10. * 3600. + 9. * 60. + 37. + time;
-        if self.ad {
-            return self.watch.broadcast(
+        if self.ad
+            && let Watch::Studio(watch) = &mut self.watch
+        {
+            return watch.broadcast(
                 &mut self.renderer,
                 size,
                 time as f64,
@@ -268,7 +301,8 @@ impl Demo {
     }
 }
 
-const HELP: &str = "watch [--ad | --side | --open | --section] [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
+const HELP: &str = "watch [--native] [--side | --open | --section] | watch --ad [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
+watch --native --export DIR writes the octree pack and rig without a display.
 Left drag orbits, middle drag pans, scroll zooms. Right drag left to slice, right to restore.
 Shift + left swipe up detaches the face, down fits a fresh one, sideways replaces the watch.
 T toggles the torch. Draw on the dial with left drag. E opens/closes, X inspects a section.
@@ -290,21 +324,29 @@ fn preset(demo: &mut Demo, mode: &str) {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let (mode, args) = match args.as_slice() {
+    let native = args.first() == Some(&"--native");
+    let args = &args[usize::from(native)..];
+    let (mode, args) = match args {
         [
             mode @ ("--side" | "--section" | "--open" | "--ad"),
             rest @ ..,
         ] => (*mode, rest),
-        _ => ("", args.as_slice()),
+        _ => ("", args),
     };
+    if native && mode == "--ad" {
+        return Err(HELP.into());
+    }
     match args {
+        ["--export", dir] if native && mode.is_empty() => {
+            Ok(world::native::export(Path::new(dir))?)
+        }
         ["--help"] => {
             println!("{HELP}");
             Ok(())
         }
         ["--bench"] | ["--still", _] | ["--still", _, _] | ["--sequence", _, _] => {
             let (gl, _context) = egl::context()?;
-            let mut demo = Demo::new(gl)?;
+            let mut demo = Demo::new(gl, native)?;
             preset(&mut demo, mode);
             match args[0] {
                 "--bench" => demo.bench(),
@@ -341,7 +383,7 @@ fn main() -> Result<()> {
                     _ => return Err(HELP.into()),
                 }
             }
-            window::run(rate, frames, mode.to_owned())
+            window::run(rate, frames, mode.to_owned(), native)
         }
     }
 }
@@ -350,7 +392,7 @@ fn main() -> Result<()> {
 #[ignore = "requires an EGL device"]
 fn toggling_the_mirror_changes_the_glass_and_restores_the_original_frame() -> Result<()> {
     let (gl, _context) = egl::context()?;
-    let mut demo = Demo::new(gl)?;
+    let mut demo = Demo::new(gl, false)?;
     let size = (480, 270);
     demo.renderer.prepare_offscreen(size)?;
     let pass = demo.frame(size, 3.75);
@@ -402,8 +444,24 @@ fn orbit_starts_at_the_current_eye_and_stays_above_the_glass() {
 #[test]
 #[ignore = "requires an EGL device"]
 fn slicing_opening_and_resurfacing_are_reversible() -> Result<()> {
+    exercise_watch(false)
+}
+
+#[test]
+#[ignore = "requires an EGL device"]
+fn carving_changes_the_native_dial_and_restores_its_root() -> Result<()> {
+    exercise_watch(true)
+}
+
+#[cfg(test)]
+fn exercise_watch(native: bool) -> Result<()> {
     let (gl, _context) = egl::context()?;
-    let mut demo = Demo::new(gl)?;
+    let mut demo = Demo::new(gl, native)?;
+    let dial = |d: &Demo| match &d.watch {
+        Watch::Native(w) => Some(w.model().1.limbs().last().unwrap().link),
+        _ => None,
+    };
+    let original_root = dial(&demo);
     let size = (480, 270);
     demo.renderer.prepare_offscreen(size)?;
     let picture = |d: &mut Demo| {
@@ -424,8 +482,14 @@ fn slicing_opening_and_resurfacing_are_reversible() -> Result<()> {
         0.,
         world::CLOSED,
     );
+    let start = Instant::now();
     assert!(original != picture(&mut demo));
+    println!("carving frame including readback {:?}", start.elapsed());
+    if native {
+        assert_ne!(original_root, dial(&demo));
+    }
     demo.watch.fresh();
     assert!(original == picture(&mut demo));
+    assert_eq!(original_root, dial(&demo));
     Ok(())
 }

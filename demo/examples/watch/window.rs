@@ -55,7 +55,7 @@ struct View {
 }
 
 impl View {
-    fn open(events: &ActiveEventLoop) -> Result<Self> {
+    fn open(events: &ActiveEventLoop, native: bool) -> Result<Self> {
         let attrs = Window::default_attributes()
             .with_title("Lohko | Watch")
             .with_inner_size(PhysicalSize::new(SIZE.0 as u32, SIZE.1 as u32));
@@ -90,7 +90,7 @@ impl View {
         if let Err(error) = surface.set_swap_interval(&context, SwapInterval::DontWait) {
             eprintln!("Driver controls presentation: {error}");
         }
-        let demo = Demo::new(gl)?;
+        let demo = Demo::new(gl, native)?;
         let start = Instant::now();
         Ok(Self {
             demo,
@@ -155,6 +155,7 @@ impl View {
 
 struct Shell {
     mode: String,
+    native: bool,
     view: Option<View>,
     rate: Option<u32>,
     frames: Option<u32>,
@@ -164,7 +165,7 @@ struct Shell {
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.view.is_none() {
-            match View::open(events) {
+            match View::open(events, self.native) {
                 Ok(mut v) => {
                     super::preset(&mut v.demo, &self.mode);
                     if v.demo.ad {
@@ -337,9 +338,10 @@ impl ApplicationHandler for Shell {
     }
 }
 
-pub fn run(rate: Option<u32>, frames: Option<u32>, mode: String) -> Result<()> {
+pub fn run(rate: Option<u32>, frames: Option<u32>, mode: String, native: bool) -> Result<()> {
     let mut shell = Shell {
         mode,
+        native,
         view: None,
         rate,
         frames,
