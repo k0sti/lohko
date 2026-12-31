@@ -244,13 +244,14 @@ impl<'f> Layout<'_, 'f> {
         }
         if let Some(Lifted {
             id,
-            own,
+            mut own,
             room: inner,
             only,
             back,
             deep,
         }) = self.lifted.take()
         {
+            self.fit(&mut own, inner.width());
             self.inside(id, &own, inner, (room, only, back), deep);
         }
         self.out
@@ -433,7 +434,11 @@ impl<'f> Layout<'_, 'f> {
             Form::Row => all.sum::<f32>() + own.gap * own.down.len().saturating_sub(1) as f32,
             _ => all.fold(0.0, f32::max),
         };
-        if least > 0.0 { least + own.pad.x * 2.0 } else { 0.0 }
+        if least > 0.0 {
+            least + own.pad.x * 2.0
+        } else {
+            0.0
+        }
     }
 
     /// What has no room in a row, such as on a phone, isn't there. The last goes first.
@@ -713,7 +718,10 @@ impl<'f> Layout<'_, 'f> {
                         deep,
                     });
                 }
-                _ => self.inside(id, &own, inner, (inside, only, back), deep),
+                _ => {
+                    self.fit(&mut own, inner.width());
+                    self.inside(id, &own, inner, (inside, only, back), deep);
+                }
             }
             self.within = outer;
         }
@@ -791,7 +799,6 @@ impl<'f> Layout<'_, 'f> {
         (clip, only, back): (Rect, Option<i64>, [u8; 3]),
         deep: usize,
     ) {
-        self.fit(&mut own, inner.width());
         let (leaves, mut sizes) = self.parts(id, own, inner.size(), deep);
         let count = leaves.len() + sizes.len();
         let gaps = own.gap * count.saturating_sub(1) as f32;

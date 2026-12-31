@@ -612,6 +612,44 @@ fn an_app_brings_its_own_fonts() {
     }
 }
 
+/// On a narrow screen the cells of a row get narrower, and what still has no room isn't there.
+#[test]
+fn a_row_fits_a_narrow_screen() {
+    let row = "[box]\nat = \"bottom\"\nform = \"row\"\ngap = 10\n\
+        [child.bar]\nbox.form = \"grid\"\nbox.columns = 4\nbox.gap = 10\nbox.size = [430, 60]\n\
+        [child.bar.child.a]\nbutton.sends = \"start\"\nbox.size = [1, 1]\ntext.text = \"a\"\n\
+        [child.bar.child.b]\nbutton.sends = \"start\"\nbox.size = [1, 1]\ntext.text = \"b\"\n\
+        [child.side]\nbutton.sends = \"start\"\nbox.size = [90, 40]\ntext.text = \"side\"\n";
+    let mut menu = Menu::new(|texts| {
+        texts.insert("screen/app.toml".into(), row.into());
+    });
+    let mut at = |wide: f32| {
+        menu.session.step();
+        menu.session.lay([wide, 600.0]);
+        let places = menu.session.screen().places();
+        let of = |name: &str| {
+            places
+                .iter()
+                .find(|(own, _)| own == name)
+                .map(|(_, at)| *at)
+        };
+        for name in ["a", "b", "side"] {
+            if let Some([x, _, w, _]) = of(name) {
+                assert!(
+                    x >= -0.5 && x + w <= wide + 0.5,
+                    "{name} on {wide}: {x} {w}"
+                );
+            }
+        }
+        (of("a").unwrap()[2], of("side").map(|at| at[2]))
+    };
+    assert_eq!(at(800.0), (100.0, Some(90.0)));
+    let (cell, side) = at(390.0);
+    assert!((32.0..100.0).contains(&cell), "{cell}");
+    assert_eq!(side, Some(90.0));
+    assert_eq!(at(220.0).1, None);
+}
+
 /// So many beside each other, all of the same size, whatever is in them.
 #[test]
 fn a_grid_has_cells_of_one_size() {
