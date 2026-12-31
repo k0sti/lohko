@@ -892,7 +892,10 @@ test("one world is always open, to everybody, and knows who is signed in", async
     websocket: { message(socket, message) { socket.send(message); } } });
   cleanup.push(() => echo.stop(true));
   const opened: { save?: string; places: number; gone: PromiseWithResolvers<void> }[] = [];
-  const rooms = serveRooms({ origin, port: 0, owners: "any", talkers: [new Bun.CryptoHasher("sha256").update("a-key").digest("hex")], games, binary: "", auth, idleMs: 20, unclaimedMs: 20, world: { game: "plaza", places: 3, save: "/save" },
+  const folder = mkdtempSync(join(tmpdir(), "camera-test-"));
+  cleanup.push(() => rmSync(folder, { recursive: true, force: true }));
+  const savePath = join(folder, "save"), camera = "c".repeat(64);
+  const rooms = serveRooms({ origin, port: 0, owners: "any", cameraAccount: camera, talkers: [new Bun.CryptoHasher("sha256").update("a-key").digest("hex")], games, binary: "", auth, idleMs: 20, unclaimedMs: 20, world: { game: "plaza", places: 3, save: savePath },
     launch(_game, places, save) {
       const gone = Promise.withResolvers<void>();
       opened.push({ save, places, gone });
@@ -903,21 +906,27 @@ test("one world is always open, to everybody, and knows who is signed in", async
   await Bun.sleep(60);
   const { invite, ...world } = await (await get("/world")).json();
   expect(world).toEqual({ game: "plaza", name: "Plaza", places: 3, left: 3, here: 0, requiresLogin: false });
-  expect(opened.map(({ save, places }) => [save, places])).toEqual([["/save", 3]]);
+  expect(opened.map(({ save, places }) => [save, places])).toEqual([[savePath, 3]]);
   const id = /#([\w-]+)\./.exec(invite)![1], way = base.replace("http", "ws") + `/rooms/${id}`;
   // It takes nothing from the rooms, and nobody can close it.
   expect(await (await get("/places")).json()).toMatchObject({ all: 12, free: 12 });
   expect((await fetch(`${base}/rooms/${id}/stop`, { method: "POST", body: "{}", headers: { origin, cookie: "owner", "content-type": "application/json" } })).status).toBe(403);
-  let first: any;
+  let first: any, ann: WebSocket;
   const come = (path: string, cookie?: string, key?: string) => new Promise<string | number>((done) => {
     const socket = new WebSocket(way + path, { headers: { origin, ...cookie && { cookie } } } as any);
+    if (cookie === "ann" && path === "/chat") ann = socket;
     socket.onopen = () => socket.send(path === "/chat" ? JSON.stringify({ hello: "Ann", code: "everyone-may-come-in", key }) : Uint8Array.of(1));
-    socket.onmessage = ({ data }) => { if (typeof data === "string") first = JSON.parse(data); done("in"); };
+    socket.onmessage = ({ data }) => { if (typeof data === "string") first = JSON.parse(data); if (cookie === camera) socket.close(); done("in"); };
     socket.onclose = ({ code }) => done(code);
   });
   expect(await come("/socket")).toBe("in");
   expect(await come("/socket", "ann")).toBe("in");
   expect(asked).toEqual(["/visitor", "/"]);
+  expect(await come("/socket", camera)).toBe("in");
+  expect(asked.pop()).toBe("/visitor");
+  expect(await come("/chat", camera)).toBe("in");
+  expect(first.quiet).toBe(true);
+  expect(first.past).toEqual([]);
   // Where anybody may have a room, nobody looks after the world.
 
   // Visitors are seen there, and have no part in what is said.
@@ -928,6 +937,11 @@ test("one world is always open, to everybody, and knows who is signed in", async
   expect(first.quiet).toBe(false);
   expect(await come("/chat", "ann")).toBe("in");
   expect(first.quiet).toBe(false);
+  // The host can restart while the rooms service and this world's privacy store stay up.
+  expect(first.refusesFilm).toBe(false);
+  ann!.send(JSON.stringify({ refuseFilm: true }));
+  for (let i=0; i<100 && !first.refusesFilm; i++) await Bun.sleep(5);
+  expect(first.refusesFilm).toBe(true);
   // After a fault it opens again under the same address, and meanwhile nobody is told that it is gone.
   opened[0].gone.resolve();
   await Bun.sleep(20);
@@ -935,6 +949,8 @@ test("one world is always open, to everybody, and knows who is signed in", async
   for (let i = 0; i < 100 && opened.length < 2; i++) await Bun.sleep(50);
   await Bun.sleep(20);
   expect((await (await get("/world")).json()).invite).toBe(invite);
+  expect(await come("/chat", camera)).toBe("in");
+  expect(first.lens.hidden).toBe(true);
 });
 
 test("a world that requires a login is only for those who are signed in, and an AI with a key", async () => {
@@ -1363,4 +1379,50 @@ test("only verified circle members can list and read a saved file and its pictur
     await denied(file, who);
     await denied(picture, who);
   }
+}, 15_000);
+
+test("the camera blanks on an unpaired game, an old page, an opt-out or a chat dropout", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "camera-controls-"));
+  cleanup.push(() => rmSync(folder, {recursive:true, force:true}));
+  const camera = "c".repeat(64), account = "a".repeat(64);
+  const { base, call } = fixture(undefined, undefined, undefined, {
+    cameraAccount: camera, world: {game:"plaza", places:4, save:join(folder, "world")},
+  });
+  const world = await (await call("/world", camera)).json();
+  expect(world.camera).toBe(true);
+  expect((await (await call("/world", account)).json()).camera).toBeUndefined();
+  const url = base.replace("http", "ws") + "/rooms/the-shared-world/";
+  const game = crypto.randomUUID();
+  const until = async (ready: () => boolean) => {
+    for (let i=0; i<200 && !ready(); i++) await Bun.sleep(5);
+    expect(ready()).toBe(true);
+  };
+  async function talk(cookie: string, controls: boolean) {
+    const socket = new WebSocket(url+"chat", {headers:{origin,cookie}} as any);
+    const got: any[] = [];
+    socket.onopen = () => socket.send(JSON.stringify({hello:"Someone", code:"everyone-may-come-in",
+      game: cookie === camera ? crypto.randomUUID() : game, filmControl: controls}));
+    socket.onmessage = ({data}) => got.push(JSON.parse(data));
+    await until(() => got.length > 0);
+    return {socket, got};
+  }
+  const viewer = await talk(camera,true);
+  const blocked = () => viewer.got.findLast(m => m.lens)?.lens.hidden;
+  expect(blocked()).toBe(false);
+  const seat = new WebSocket(url+"socket", {headers:{origin,cookie:account}} as any);
+  seat.onopen = () => { seat.send("chat "+game); seat.send(Uint8Array.of(7)); };
+  await until(() => blocked() === true);
+  const old = await talk(account,false);
+  expect(blocked()).toBe(true);
+  old.socket.close();
+  const user = await talk(account,true);
+  await until(() => blocked() === false);
+  user.socket.send(JSON.stringify({refuseFilm:true}));
+  await until(() => blocked() === true);
+  user.socket.send(JSON.stringify({refuseFilm:false}));
+  await until(() => blocked() === false);
+  user.socket.close();
+  await until(() => blocked() === true);
+  viewer.socket.close();
+  seat.close();
 }, 15_000);

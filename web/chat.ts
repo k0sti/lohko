@@ -1,3 +1,5 @@
+import { CameraPrivacy } from "./camera-privacy";
+import { Wishes, wish } from "./camera-wishes.js";
 import type { SavedChats } from "./saved-chats";
 import type { Line } from "./ai-lines";
 // What people of one world say to each other: text and pictures, what their microphones hear as text,
@@ -33,6 +35,9 @@ export type Settings = {
   positions?: () => Map<number, { game: string; at: number[] }> | undefined;
   /** The account that speaks without a body, only with those who ask. */
   overseer?: string;
+  cameraPrivacy?: CameraPrivacy;
+  // All game links must have a matching chat with working privacy controls.
+  covered?: (has: (game: string, account: string) => boolean) => boolean;
   most: number;
 };
 
@@ -42,6 +47,7 @@ type Speech = { listeners: { id: number; open: boolean }[]; early: Uint8Array[];
 type State = { call: boolean; voice: boolean; video: boolean; status: string; away: boolean; player: number };
 /** Who is `quiet` is only seen by the others: they neither write nor hear, and have no picture. */
 type Person = {
+  camera?: boolean; spectatorId?: string; controls?: boolean;
   pictureToken?: string;
   /** The word shared with the game connection. */
   game?: string; old: boolean; overseer: boolean;
@@ -203,7 +209,54 @@ export class Chat {
         grant: text ? this.settings.token(p.id, true) : undefined });
     } catch { /* Optional speech cannot interrupt the chat. */ }
   }
-  constructor(private settings: Settings) {}
+  private wishes = new Wishes();
+  private privacy: CameraPrivacy;
+  constructor(private settings: Settings) {
+    this.privacy = settings.cameraPrivacy ?? new CameraPrivacy();
+  }
+
+  private lens() {
+    const people = [...this.people.values()];
+    const missing = people.some(p => !p.camera && !p.overseer && (p.quiet || !p.spectatorId));
+    const covered = this.settings.covered?.((game, account) => people.some(p =>
+      p.controls && !p.quiet && p.game === game && p.spectatorId === account));
+    const hidden = this.privacy.blocked || missing || covered === false;
+    return { hidden, request: hidden ? null : this.wishes.current ?? null };
+  }
+
+  refreshCamera(speaker?: number) {
+    const cameras = [...this.people.values()].filter(p => p.camera);
+    if (!cameras.length) return;
+    const lens = this.lens();
+    const text = JSON.stringify({ lens: { ...lens, speaker: lens.hidden ? undefined : speaker } });
+    for (const camera of cameras) camera.wire.send(text);
+  }
+
+  private preference(p: Person) {
+    return p.spectatorId ? this.privacy.refuses(p.spectatorId) : true;
+  }
+
+  private cameraWords(p: Person, text: string, spoken = false, onlyHide = false) {
+    if (p.camera || p.overseer) return false;
+    if (!this.settings.cameraPrivacy && !p.spectatorId) return false;
+    const camera = [...this.people.values()].find(x => x.camera);
+    const action = wish(text)?.action;
+    if (onlyHide && action !== "hide") return false;
+    // A delayed or misheard transcript must never lift a refusal.
+    if (spoken && action === "show") return true;
+    const privacy = action === "hide" || action === "show";
+    if (!privacy && (!camera || p.quiet || !p.spectatorId)) return false;
+    if (privacy && p.spectatorId) {
+      this.privacy.set(p.spectatorId, action === "hide");
+      for (const other of this.people.values()) if (other.spectatorId === p.spectatorId)
+        other.wire.send(JSON.stringify({ refusesFilm: this.preference(other) }));
+    }
+    const answer = p.spectatorId && this.wishes.take(p.spectatorId, this.ai(p), text, Date.now()/1000);
+    this.refreshCamera(privacy ? undefined : p.id);
+    if (camera && answer && !p.quiet && !(action === "show" && this.preference(p)))
+      p.wire.send(JSON.stringify({ said: { from: camera.id, name: camera.name, text: answer } }));
+    return privacy;
+  }
 
   get size() { return this.people.size; }
 
@@ -227,7 +280,7 @@ export class Chat {
 
   /** Somebody comes in, or nothing if there are too many. */
   enter(wire: Wire, name: unknown, how: {
-    page?: boolean; game?: string; history?: string; account?: string; signedIn?: boolean; quiet?: boolean; face?: unknown;
+    camera?: boolean; spectatorId?: string; controls?: boolean; page?: boolean; game?: string; history?: string; account?: string; signedIn?: boolean; quiet?: boolean; face?: unknown;
   } = {}) {
     const { quiet = false, face, game, account, history = account, signedIn = false } = how;
     const overseer = signedIn && !!history && history === this.settings.overseer;
@@ -238,6 +291,7 @@ export class Chat {
     }
     if (!overseer && this.people.size >= this.settings.most + (this.overseer ? 1 : 0)) return;
     const person: Person = {
+      camera: how.camera, spectatorId: how.spectatorId, controls: how.controls,
       pictureToken: !quiet && this.settings.pictures ? crypto.randomUUID() : undefined,
       overseer, old: !!how.page && !game && !overseer && !quiet, game,
       history: signedIn ? history : undefined, answers: 0, account, signedIn,
@@ -250,6 +304,8 @@ export class Chat {
     const past = quiet ? [] : this.past.filter(({ said, listeners }) =>
       !said.picture && !this.settings.positions && !this.settings.overseer || listeners.has(key(person))).map(({ said }) => said);
     wire.send(JSON.stringify({
+      lens: person.camera ? this.lens() : undefined,
+      refusesFilm: this.settings.cameraPrivacy && !person.camera && !overseer ? this.preference(person) : undefined,
       pictureToken: person.pictureToken, saved: this.settings.saved && !!person.history,
       livekit: this.settings.token ? signedIn ? "ready" : "login" : undefined, you: person.id, overseer: overseer || undefined,
       people: [...this.people.values()].map(p => this.listed(p, person)), past, quiet,
@@ -257,6 +313,7 @@ export class Chat {
     }));
     for (const p of this.people.values()) p.wire.send(JSON.stringify({ person: this.listed(person, p) }));
     this.people.set(person.id, person);
+    if (!person.camera) this.refreshCamera();
     if (person.old && this.settings.positions?.()) this.reload(person);
     return {
       hear: (data: string | Uint8Array) => {
@@ -294,6 +351,7 @@ export class Chat {
     this.voice(person);
     this.ended(person);
     this.tell({ left: person.id });
+    this.refreshCamera();
   }
 
   private tell(what: object, but?: Person) {
@@ -398,15 +456,25 @@ export class Chat {
   private said(person: Person, text: string) {
     if (text.length > SIGNAL) return false;
     // Who sends too much is not heard, and still belongs to it.
-    if (!person.words.take()) return true;
+    const allowed = person.words.take();
     let what: any;
     try { what = JSON.parse(text); } catch { return false; }
     if (!what || typeof what !== "object") return false;
+    // The privacy button is separate from chat history. Always accept refusals.
+    if (typeof what.refuseFilm === "boolean" && (allowed || what.refuseFilm)) {
+      this.cameraWords(person, what.refuseFilm ? "don't film me" : "you can film me");
+      return true;
+    }
+    if (!allowed) {
+      if (typeof what.say === "string") this.cameraWords(person, line(what.say, TEXT), false, true);
+      return true;
+    }
     if ("open" in what) {
       const other = this.people.get(what.open?.to);
       if (other && typeof what.open.on === "boolean") this.choose(person, other, what.open.on);
     } else if ("say" in what) {
       const words = Array.from(line(what.say, TEXT * 2)).slice(0, TEXT).join("");
+      if (words && this.cameraWords(person, words)) return true;
       if (person.quiet || !words && !what.picture) return true;
       const ai = this.ai(person);
       // An answer continues the speaker's run, and counts for each listener too.
@@ -454,6 +522,7 @@ export class Chat {
       if (!person.state.voice) this.ended(person);
       this.tell({ person: shown(person) }, person);
     } else if ("called" in what) {
+      if (person.camera) return true;
       // Another name or avatar, in the middle of it.
       person.name = line(what.called?.name, NAME) || person.name;
       person.face = person.quiet ? "" : picture(what.called?.face);
@@ -487,6 +556,7 @@ export class Chat {
         if (!this.people.has(person.id)) return;
         const text = line(words, 2 * TEXT);
         if (!text && !done) return;
+        if (done && text) this.cameraWords(person, text, true);
         const said = { from: person.id, name: person.name, text }, accounts = new Set<string>();
         const message = JSON.stringify({ heard: { number, ...said, done } });
         const heard = [];
