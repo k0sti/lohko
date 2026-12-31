@@ -7,10 +7,13 @@ import { Chat } from "./chat";
 const home = mkdtempSync("/tmp/ai-mix-");
 let sent = 0;
 const hearing = Object.assign(() => ({ sound(part: Uint8Array) { if (part.some((byte) => byte)) sent++; }, end() {} }), { by: "Soniox" });
-const chat = new Chat({ most: 3, hear: hearing, token: () => ({ address: "", token: "" }) });
+const chat = new Chat({ most: 4, hear: hearing, token: () => ({ address: "", token: "" }) });
 const wire = { send() {}, close() {} };
 chat.enter(wire, "Kuusi (AI)")!.hear(JSON.stringify({ state: { status: "🤖", player: 4 } }));
 chat.enter(wire, "Other");
+const guide = chat.enter(wire, "Guide (AI)", { keyed: true })!;
+guide.hear(JSON.stringify({ state: { status: "🤖", player: 5 } }));
+const say = (say: string) => guide.hear(JSON.stringify({ say }));
 let visitor: ReturnType<Chat["enter"]>;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
   fetch(req, server) {
@@ -39,9 +42,16 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
       };
       window.Audio = class extends AudioElement { constructor(){super();sounds.push(this)} };
       window.distance = 2;
+      window.spoken = [];
+      window.statuses = [];
+      Object.defineProperty(window, "speechSynthesis", { value: {
+        getVoices: () => [{lang:"fi-FI", localService:false}, {lang:"fi-FI", localService:true}],
+        speak: line => spoken.push(line), cancel: () => window.cancelled = true
+      }});
+      window.SpeechSynthesisUtterance = class { constructor(text){this.text=text} };
       const tabs = {all:[],add(t){this[t.id]=t},remove(){},pushed(){},is_on(){return false},
         turn(id,on){this[id].changed(on)}};
-      chat({tabs,bubbles:{position(){return [0,0,distance,0,0]},say(){}}})
+      chat({tabs,bubbles:{position(){return [0,0,distance,0,0]},say(_,text,done,activity){if(activity) statuses.push(text)}}})
         .enter(()=>"ws://"+location.host+"/chat","test","Visitor");
     </script>`, { headers: { "content-type": "text/html" } });
   },
@@ -76,8 +86,16 @@ try {
   await page.evaluate("distance=18");
   await page.getByRole("button", { name: "Chat (Enter)" }).click();
   await page.getByText(/The sound is not kept. This chat is saved.$/).waitFor();
+  say("/status fi route");
+  await page.waitForFunction('statuses[0] === "🗺️ Etsin reittiä" && !spoken.length');
+  say("Moi!");
+  await page.waitForFunction('spoken[0]?.voice.localService && spoken[0].volume === 0.5 && spoken[0].text === "Moi!"');
   await page.getByText("AI voices on", { exact: true }).click();
   await page.waitForFunction("sounds[0].mix.gain.gain.value === 0 && !sounds[1].muted");
+  await page.waitForFunction("window.cancelled");
+  say("Kiitos!");
+  await page.getByText("Guide (AI): Kiitos!", { exact: true }).waitFor();
+  if (!await page.evaluate("spoken.length === 1")) throw Error("muted AI was spoken");
   console.log("Passed: direction, distance, Soniox notice, AI mute, person still audible, AI not written down, told that the chat is saved");
 } finally {
   await browser.close();

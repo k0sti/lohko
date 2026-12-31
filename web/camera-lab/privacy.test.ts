@@ -139,3 +139,43 @@ test("storage errors keep the camera blocked even after a request to resume", ()
     expect(camera.blocked()).toBe(true);
   } finally { privacy.close(); rmSync(folder,{recursive:true,force:true}); }
 });
+
+test("the camera never hears calls, guest transcripts, guide speech or activities", () => {
+  const grants = [];
+  let transcript;
+  const room = fresh({
+    cameraPrivacy: new CameraPrivacy(),
+    token: id => { grants.push(id); return {address:"", token:"fixture"}; },
+    hear: (_, tell) => { transcript = tell; return {sound(){}, end(){}}; },
+  });
+  const a = guest(room, "guest"), b = guest(room, "listener");
+  a.say("Earlier message");
+  const camera = join(room, "Camera", {camera:true, spectatorId:"camera"});
+  expect(camera.events[0]).toMatchObject({quiet:true, past:[], hears:false});
+  expect(camera.blocked()).toBe(false);
+  const call = JSON.stringify({state:{call:true, voice:true}});
+  camera.hear(call);
+  a.hear(call);
+  expect(grants).toEqual([a.events[0].you]);
+  a.hear(JSON.stringify({to:camera.events[0].you, signal:"fixture"}));
+  a.hear(new Uint8Array(12000));
+  transcript("Private speech", true);
+  expect(b.events.some(e => e.heard?.text === "Private speech")).toBe(true);
+  const guide = join(room, "Guide (AI)", {keyed:true});
+  // A chat key alone cannot identify the guest for a saved filming preference.
+  expect(camera.blocked()).toBe(true);
+  guide.hear(JSON.stringify({state:{player:4, status:"🤖"}}));
+  guide.say("/status fi route");
+  guide.say("Moi!");
+  expect(b.events.some(e => e.activity === "🗺️ Etsin reittiä")).toBe(true);
+  expect(b.events.some(e => e.localVoice && e.said.text === "Moi!")).toBe(true);
+  a.hear('{"refuseFilm":true}');
+  guide.leave();
+  expect(camera.blocked()).toBe(true);
+  a.hear('{"refuseFilm":false}');
+  expect(camera.blocked()).toBe(false);
+  a.say("Private message");
+  expect(b.events.some(e => e.said?.text === "Private message")).toBe(true);
+  for (const e of camera.events)
+    expect(e.live || e.signal || e.heard || e.said || e.localVoice || e.activity).toBeFalsy();
+});

@@ -1386,6 +1386,7 @@ test("the camera blanks on an unpaired game, an old page, an opt-out or a chat d
   cleanup.push(() => rmSync(folder, {recursive:true, force:true}));
   const camera = "c".repeat(64), account = "a".repeat(64);
   const { base, call } = fixture(undefined, undefined, undefined, {
+    talkers: [new Bun.CryptoHasher("sha256").update("guide-key").digest("hex")],
     cameraAccount: camera, world: {game:"plaza", places:4, save:join(folder, "world")},
   });
   const world = await (await call("/world", camera)).json();
@@ -1417,6 +1418,20 @@ test("the camera blanks on an unpaired game, an old page, an opt-out or a chat d
   old.socket.close();
   const user = await talk(account,true);
   await until(() => blocked() === false);
+  // A native guide has a voice for players, but a chat key is no filming identity.
+  const guide = new WebSocket(url+"chat");
+  guide.onopen = () => {
+    guide.send(JSON.stringify({hello:"Guide (AI)", key:"guide-key", code:"everyone-may-come-in"}));
+    guide.send(JSON.stringify({state:{player:3, status:"🤖"}}));
+    guide.send(JSON.stringify({say:"/status fi route"}));
+    guide.send(JSON.stringify({say:"Moi!"}));
+  };
+  await until(() => user.got.some(m => m.localVoice && m.said.text === "Moi!"));
+  expect(user.got.some(m => m.activity === "🗺️ Etsin reittiä")).toBe(true);
+  await until(() => blocked() === true);
+  guide.close();
+  await until(() => blocked() === false);
+  expect(viewer.got.some(m => m.localVoice || m.said || m.activity)).toBe(false);
   user.socket.send(JSON.stringify({refuseFilm:true}));
   await until(() => blocked() === true);
   user.socket.send(JSON.stringify({refuseFilm:false}));

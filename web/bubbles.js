@@ -1,6 +1,6 @@
 // What others said last, in a bubble over their head. For whoever is out of sight it is at the side of the
-// screen where they are. Bubbles are never on each other, and each is gone after a while. All of it is in the
-// chat too, so a screen reader reads it there.
+// screen where they are. Bubbles are never on each other, and each is gone after a while.
+// Speech is in the chat too. Short activity indicators are transient.
 const GAP = 8, TAIL = 16, MOST = 8, FADE = 500;
 const STYLE = `
 #bubbles { position: fixed; inset: 0; z-index: 38; pointer-events: none; overflow: hidden; font: 15px/1.35 system-ui, sans-serif; }
@@ -9,6 +9,9 @@ const STYLE = `
 #bubbles div { position: absolute; left: 0; top: 0; box-sizing: border-box; width: max-content; max-width: min(260px, 42vw); padding: 6px 11px 7px; border-radius: 14px; background: #f7f5ec; color: #1b2420; text-align: left; will-change: transform; transition: opacity ${FADE}ms; }
 #bubbles b { display: block; font-size: 12px; font-weight: 700; color: #a3154f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #bubbles span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; overflow-wrap: anywhere; }
+#bubbles div.activity { background: #e1f4ff; border-radius: 22px; }
+#bubbles .activity b { color: #155878; }
+#bubbles path.activity { fill: #e1f4ff; }
 #bubbles .begun span { opacity: .7; } #bubbles .away { opacity: 0; }
 `;
 const clamp = (v, a, b) => Math.max(a, Math.min(v, b));
@@ -153,7 +156,7 @@ export function bubbles({ sees, room, calm = () => false }) {
     step,
     position: sees,
     /** `person` is { id, name, player, own }, as it is from then on too. Without a text their bubble goes. */
-    say(person, text, done = true) {
+    say(person, text, done = true, activity = false) {
       if (!person) return;
       if (!text) return drop(person.id);
       if (!box) build();
@@ -171,6 +174,7 @@ export function bubbles({ sees, room, calm = () => false }) {
       }
       const now = performance.now();
       Object.assign(one, { person, since: now, until: now + lasts(text), w: 0, h: 0 });
+      for (const part of [one.element, one.path]) part.classList.toggle("activity", activity);
       one.element.classList.toggle("begun", !done);
       one.element.firstChild.textContent = person.own ? "" : person.name;
       one.element.firstChild.hidden = !!person.own;

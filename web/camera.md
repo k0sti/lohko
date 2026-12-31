@@ -14,6 +14,13 @@ browser and checks every pixel of four decoded H.264 frames. The synthetic
 green picture should turn black on refusal, return after explicit reversal
 and go black again on connection loss. This does not test a viewer or a hardware encoder.
 
+Run `bun web/ai-mix.page.ts` for nearby guide speech, activity and mute with
+synthetic tracks. Run `bun web/camera-lab/audio.ts` with Chromium, PulseAudio,
+FFmpeg and timeout. It sends distinct tones from two disposable browsers to
+separate private null sinks. Both tones must survive AAC on their own sink
+and stay at least 40 dB down on the other. The chat tests separately check
+that the camera cannot join calls or receive speech, activity or transcripts.
+
 ## Studio test only
 
 Use Bun, Chromium, PulseAudio, Xvfb, xauth, util-linux, Python, FFmpeg
@@ -65,7 +72,7 @@ Only use coordinates checked in the actual game. Do not invent a harbour.
 ## Camera controls
 
 The rooms process needs the new chat, camera-privacy.ts and camera-wishes.js. The
-browser needs the new Wasm, app.js, chat.js, camera-live.js and
+browser needs the new Wasm, app.js, chat.js, bubbles.js, camera-live.js,
 camera-pilot.js and camera-director.js. Install together before guests arrive. If that window
 has closed, leave the camera off. Never restart the world for this.
 
@@ -81,7 +88,9 @@ or type "You can film me" or "Saat kuvata minua". Speech cannot lift a refusal.
 Other people's refusals remain in force. The private button sends no chat message
 to other players. Already buffered video cannot be recalled.
 
-Guests without a verified account automatically block the picture. So does
+Guests without a verified account automatically block the picture, including
+guides using only a chat key. Their local voices and activity labels still
+work for nearby players. The picture also goes black for
 a game connection without matching chat and controls. Reload old browser
 pages. Native participants need a signed-in chat paired to their game
 connection and can use the typed commands. The camera needs a control
