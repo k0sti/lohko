@@ -397,3 +397,52 @@ fn one_can_dig_at_every_edge_of_a_chunk() {
         }
     }
 }
+
+#[test]
+fn snow_around_a_tunnel_stays_within_five_centimetres_of_the_floor() {
+    use lohko_terrain::materials::{ASPHALT, SNOW, WOOD};
+
+    for subdivisions in 0..=3 {
+        let mut params = Params::default();
+        params.set(Param::Subdivisions, subdivisions.into());
+        let mut land = Land::new(&params, None);
+        let lod = land.finest();
+        let wide = cell_size(lod);
+        let step = wide / CHUNK_CELLS as i32;
+        let [x, z] = place();
+        let y = top(&mut land, [x, z]);
+        let key = [x, y + wide, z].map(|v| (v / wide) as u32);
+        let at = |cell: [i32; 3]| [0, 1, 2].map(|a| key[a] as i32 * wide + cell[a] * step);
+        let changes = Boxes(vec![
+            (at([4, 5, 4]), at([28, 20, 28]), Change::Of(SNOW)),
+            (at([10, 7, 3]), at([18, 16, 29]), Change::Air),
+            (at([10, 5, 3]), at([18, 7, 29]), Change::Of(ASPHALT)),
+            (at([4, 5, 4]), at([7, 20, 28]), Change::Taken),
+            (at([22, 5, 4]), at([28, 21, 10]), Change::Of(WOOD)),
+        ]);
+        let key = (lod, key);
+        let floor = land.near(key, false, Some(&changes)).unwrap();
+        let mesh = Changed {
+            land: &mut land,
+            changes: &changes,
+        }
+        .load(key, &mut Mesher::default())
+        .mesh
+        .unwrap();
+        assert_eq!(floor.surface().len(), mesh.surface().len());
+        let mut far = 0.0f64;
+        for (old, new) in floor.surface().iter().zip(mesh.surface()) {
+            let points = |patch: &lohko_render::patch::Patch| {
+                patch
+                    .triangles()
+                    .into_iter()
+                    .flatten()
+                    .map(|p| DVec3::from(p.map(f64::from)))
+            };
+            for (a, b) in points(old).zip(points(new)) {
+                far = far.max(a.distance(b) * f64::from(wide) / f64::from(METRE));
+            }
+        }
+        assert!(far > 0.0 && far <= 0.05, "{subdivisions}: {far} m");
+    }
+}

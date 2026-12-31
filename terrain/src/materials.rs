@@ -28,6 +28,24 @@ pub const MASONRY: u16 = 21;
 pub const GLASS: u16 = 22;
 pub const ROOFING: u16 = 23;
 
+/// Only for the picture of the land.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Softness {
+    Flat,
+    Light,
+    /// Share of the way to neighbouring corners, from zero to one.
+    Round(f32),
+}
+
+pub(crate) fn softness(material: u16) -> Softness {
+    match material {
+        WOOD => Softness::Round(0.65),
+        SNOW => Softness::Round(0.82),
+        LEAVES | DIRT | GRASS | SAND => Softness::Light,
+        _ => Softness::Flat,
+    }
+}
+
 /// How a material behaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -140,3 +158,27 @@ pub const PALETTE: [[u8; 3]; 24] = [
     [84, 120, 142],
     [124, 76, 62],
 ];
+
+#[test]
+fn only_nature_gets_soft_light() {
+    for material in [
+        STONE,
+        REDROCK,
+        BASALT,
+        BOULDER,
+        PLANKS,
+        IRON,
+        GLASS,
+        ASPHALT,
+        MARKING,
+        PAVING,
+        MASONRY,
+        ROOFING,
+        crate::inlay::FIRST,
+    ] {
+        assert_eq!(softness(material), Softness::Flat);
+    }
+    for material in [LEAVES, DIRT, GRASS, SAND] {
+        assert_eq!(softness(material), Softness::Light);
+    }
+}

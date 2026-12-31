@@ -229,25 +229,28 @@ pub(crate) fn place(
     corner: [i32; 3],
     around: &[usize; 8],
     free: [bool; 3],
-) -> [f64; 3] {
+) -> ([f64; 3], DVec3) {
     let mut planes = [([0.0; 3], [0.0; 3], 1.0); 20];
     let mut count = 0;
     let mut add = |point, normal, weight| {
         planes[count] = (point, normal, weight);
         count += 1;
     };
-    let solid = |leaf: usize| leaves.get(leaf).is_some_and(|l| l.solid);
-    // Where solid ends at the side between two cells, that side is surface.
-    // Elsewhere it is one of the steps along the surfaces inside them.
-    let mut stepped = [false; 8];
-    for axis in 0..3 {
-        for low in (0..8).filter(|i| i >> axis & 1 == 0) {
-            let high = low | 1 << axis;
+    // Visit only pairs across the surface. The same eight bits tell
+    // which of the planes within cells contribute to this corner.
+    let mut full = 0u8;
+    for (i, &leaf) in around.iter().enumerate() {
+        full |= u8::from(leaves.get(leaf).is_some_and(|l| l.solid)) << i;
+    }
+    let mut stepped = 0u8;
+    for (axis, mask) in [0x55, 0x33, 0x0f].into_iter().enumerate() {
+        let stride = 1 << axis;
+        let mut crossings = (full ^ (full >> stride)) & mask;
+        while crossings != 0 {
+            let low = crossings.trailing_zeros() as usize;
+            crossings &= crossings - 1;
+            let high = low + stride;
             let [a, b] = [around[low], around[high]];
-            let sa = solid(a);
-            if a == b || sa == solid(b) {
-                continue;
-            }
             // The world's edge is an end too, and stays straight.
             let edge = a == OUTSIDE || b == OUTSIDE;
             if edge
@@ -255,12 +258,18 @@ pub(crate) fn place(
                 || ends(&leaves[b], &leaves[a], axis, 0)
             {
                 let mut normal = [0.0; 3];
-                normal[axis] = if sa { 1.0 } else { -1.0 };
+                normal[axis] = if full & (1 << low) != 0 { 1.0 } else { -1.0 };
                 add([0.0; 3], normal, 1.0);
             } else {
-                (stepped[low], stepped[high]) = (true, true);
+                stepped |= (1 << low) | (1 << high);
             }
         }
+    }
+    // With only cell sides all planes pass through the corner.
+    if stepped == 0 {
+        let out = [0x55u8, 0x33, 0x0f]
+            .map(|mask| (full & mask).count_ones() as f64 - (full & !mask).count_ones() as f64);
+        return ([0.; 3], out.into());
     }
     let mut reach = 0;
     for (i, &leaf) in around.iter().enumerate() {
@@ -271,14 +280,17 @@ pub(crate) fn place(
         let same = |j: usize| around[j] == leaf;
         if let Some((point, normal, weight)) = cell.plane
             && !(0..i).any(same)
-            && (i..8).any(|j| same(j) && stepped[j])
+            && (i..8).any(|j| same(j) && stepped & (1 << j) != 0)
         {
             let from = |a: usize| (cell.min[a] - corner[a]) as f64 + point[a] * cell.size as f64;
             add([0, 1, 2].map(from), normal, weight);
         }
     }
     let reach = reach as f64;
-    settle([0.0; 3], &planes[..count], free).map(|v| v.clamp(-reach, reach))
+    let planes = &planes[..count];
+    let moved = settle([0.0; 3], planes, free).map(|v| v.clamp(-reach, reach));
+    let out = planes.iter().map(|(_, n, w)| DVec3::from(*n) * *w).sum();
+    (moved, out)
 }
 
 fn child(coord: [u32; 3], i: usize) -> [u32; 3] {
@@ -485,7 +497,7 @@ impl Contour<'_> {
             .filter_map(|&l| self.cut.leaves.get(l))
             .map(|l| l.size);
         let smallest = sizes.min().unwrap_or(1);
-        let moved = place(&self.cut.leaves, corner, &around, [true; 3]);
+        let (moved, _) = place(&self.cut.leaves, corner, &around, [true; 3]);
         let place = [0, 1, 2].map(|a| {
             (corner[a] as f64 + moved[a] * self.view.smooth as f64).clamp(0.0, self.cut.size as f64)
         });

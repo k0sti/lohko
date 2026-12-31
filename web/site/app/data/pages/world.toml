@@ -41,6 +41,7 @@ Kinds of blocks, their sizes and states, and the rules between them have a page 
 | `terrain.spectrum` | How high the waves of the ground are, each number from 0 to 2 with 1 as usual, from the shortest wave to the longest: the first is for waves of 1 to 2 m, times `terrain.size`, and each other for those twice as long. `[2, 2, 1.5]` makes the ground rough. |
 | `terrain.pebbles, terrain.pebble_size` | Small loose stones, most on shores and slopes. They are only to be seen. |
 | `terrain.variety` | How much trees, bushes, grass and stones differ in size, height and colour, 0 to 2. Most are near the middle, and a few far from it. |
+| `terrain.soft` | On by default. Set `soft = false` under `[terrain]` for flat light on leaves, soil, sand, bark and snow and the original corners on bark and snow. Walking stays the same. |
 | `terrain.settings` | A map of such settings by their names without `terrain.`: `{hills: 1.5, spectrum: [2, 2]}`. It goes before the properties themselves, and can change while the app runs. What was built stays where it was. |
 
 ## What scripts can call

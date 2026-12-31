@@ -233,6 +233,8 @@ struct Body {
     /// How far it reaches from its middle, and up, in metres.
     reach: f32,
     height: f32,
+    /// Middle of all the leaves, in metres from the foot.
+    crown: [f32; 3],
 }
 
 impl Body {
@@ -245,6 +247,8 @@ impl Body {
     ) -> Self {
         let (mut full, mut looks) = (Vec::new(), Vec::new());
         let (mut reach, mut high) = (0.0f32, 0.0f32);
+        let mut sum = [0.; 3];
+        let mut count = 0.;
         for n in 0..side * side * side {
             let at = [n % side, n / side % side, n / (side * side)];
             let look = look(at);
@@ -255,7 +259,14 @@ impl Body {
                 high = high.max(at[1] as f32 + 1.0 - foot);
             }
             full.push(match look {
-                Some((_, true)) => [0.0, 255.0, 255.0],
+                Some((_, true)) => {
+                    let half = side as f32 * 0.5;
+                    for a in 0..3 {
+                        sum[a] += at[a] as f32 + 0.5 - [half, foot, half][a];
+                    }
+                    count += 1.;
+                    [0.0, 255.0, 255.0]
+                }
                 Some(_) => [255.0, 0.0, 255.0],
                 None => [0.0; 3],
             });
@@ -263,6 +274,7 @@ impl Body {
         }
         let volume = looks.iter().filter(|l| **l > 0).count() as f32 * CLOSED;
         let mut levels = vec![Level::new(side, &full, HALF)];
+        let crown = sum.map(|v| v * scale / f32::max(count, 1.));
         let mut wide = side;
         while wide > 1 {
             // Reading between coarse voxels blurs what is in them.
@@ -281,6 +293,7 @@ impl Body {
             sunk: sunk / scale,
             reach: reach * scale,
             height: high * scale,
+            crown,
         }
     }
 
@@ -711,8 +724,11 @@ const WIDE: i32 = CHUNK_CELLS as i32 + 2 * MARGIN;
 
 /// What trees put into the cells of a chunk and its margin.
 pub struct Wood {
-    /// Which eighths of each cell are full, and of what material.
-    cells: Vec<(u8, u16)>,
+    /// Which eighths are full, their material and the crown index for leaves.
+    /// On wood the spare byte distinguishes a bush stem from a trunk or branch.
+    cells: Vec<(u8, u16, u8)>,
+    /// In cells from the corner of the chunk.
+    crowns: Vec<[f32; 3]>,
     colors: Vec<[u8; 3]>,
     /// Cells from and up to which there is some.
     low: [i32; 3],
@@ -762,7 +778,8 @@ impl Wood {
     /// With nothing in it yet.
     pub(crate) fn empty() -> Self {
         Self {
-            cells: vec![(0, 0); (WIDE * WIDE * WIDE) as usize],
+            crowns: Vec::new(),
+            cells: vec![(0, 0, 0); (WIDE * WIDE * WIDE) as usize],
             colors: vec![[0; 3]; (WIDE * WIDE * WIDE) as usize],
             low: [i32::MAX; 3],
             high: [i32::MIN; 3],
@@ -772,9 +789,11 @@ impl Wood {
     /// Fill eighths of a cell with something else than a tree. It looks as what fills most.
     pub(crate) fn add(&mut self, cell: [i32; 3], mask: u8, (material, color): (u16, [u8; 3])) {
         let at = index(cell);
-        let (before, old) = self.cells[at];
+        let (before, old, _) = self.cells[at];
         if before == 0 || old == LEAVES || mask.count_ones() >= before.count_ones() {
-            (self.cells[at].1, self.colors[at]) = (material, color);
+            // A hedge has no crown, even if it takes the place of leaves.
+            self.cells[at] = (before, material, u8::MAX);
+            self.colors[at] = color;
         }
         self.cells[at].0 |= mask;
         for (a, v) in cell.into_iter().enumerate() {
@@ -804,6 +823,18 @@ impl Wood {
             .unwrap_or(last);
         let (form, scale) = (&body.levels[fine], 1.0 / (1 << fine) as f32);
         let inside = tree.inside(from, size);
+        let crown = self.crowns.len();
+        if leaves {
+            let [x, y, z] = body.crown;
+            let [c, s] = tree.turn;
+            let middle = [
+                (x * c - z * s) * tree.width,
+                y * tree.tall,
+                (x * s + z * c) * tree.width,
+            ];
+            self.crowns
+                .push([0, 1, 2].map(|a| (middle[a] - from[a]) / size));
+        }
         for z in low[2]..high[2] {
             for x in low[0]..high[0] {
                 let [vx, _, vz] = inside.at([x as f32 + 0.5, 0.0, z as f32 + 0.5]);
@@ -826,7 +857,7 @@ impl Wood {
                         continue;
                     };
                     let at = index([x, y, z]);
-                    let (before, material) = self.cells[at];
+                    let (before, material, _) = self.cells[at];
                     if before == 255 && (material != LEAVES || form.woody[voxel] < 64) {
                         continue;
                     }
@@ -877,6 +908,11 @@ impl Wood {
                             .voxel(above)
                             .is_none_or(|_| form.between(above) < form.cut);
                         self.cells[at].1 = own;
+                        self.cells[at].2 = if own == WOOD {
+                            u8::from(tree.species == Species::Shrub)
+                        } else {
+                            u8::try_from(crown).unwrap_or(u8::MAX)
+                        };
                         self.colors[at] = tree.color(look, open, size);
                     }
                     self.cells[at].0 |= mask;
@@ -892,7 +928,19 @@ impl Wood {
     /// Which eighths are full, and of what.
     pub fn at(&self, cell: [i32; 3]) -> Option<(u8, u16)> {
         let cell = self.cells[index(cell)];
-        (cell.0 > 0).then_some(cell)
+        (cell.0 > 0).then_some((cell.0, cell.1))
+    }
+
+    pub(crate) fn tree_wood(&self, cell: [i32; 3]) -> bool {
+        matches!(self.cells[index(cell)], (_, WOOD, 0))
+    }
+
+    pub(crate) fn crown(&self, cell: [i32; 3]) -> Option<[f32; 3]> {
+        let (_, material, i) = self.cells[index(cell)];
+        if material != LEAVES || i == u8::MAX {
+            return None;
+        }
+        self.crowns.get(usize::from(i)).copied()
     }
 
     pub fn color(&self, cell: [i32; 3]) -> [u8; 3] {

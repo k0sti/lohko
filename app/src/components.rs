@@ -256,6 +256,10 @@ static KNOWN: &[Property] = &[
         Some(Value::Float(1.0))
     }),
     land("terrain.variety", [0.0, 2.0], || Some(Value::Float(1.0))),
+    Property {
+        who: Who::Files,
+        ..property("terrain.soft", Holds::Flag, || Some(true.into()))
+    },
     // How high the waves of the ground are, from the shortest to the longest, each about twice as
     // long as the one before. Those that aren't told are as usual, 1.
     Property {

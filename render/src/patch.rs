@@ -121,7 +121,19 @@ pub fn clear(color: [u8; 4]) -> [u8; 3] {
 
 impl Patch {
     pub fn surface(cell: [i32; 3], side: usize, moved: [Moved; 4], color: [u8; 3]) -> Self {
-        let p: [_; 4] = std::array::from_fn(|k| place(corner(cell, side, k), moved[k]));
+        Self::rounded(cell, side, moved, moved, color)
+    }
+
+    /// Keep the diagonal of the collision surface. Flipping it on a twisted
+    /// face could move the middle much farther than any of the four corners.
+    pub(crate) fn rounded(
+        cell: [i32; 3],
+        side: usize,
+        original: [Moved; 4],
+        moved: [Moved; 4],
+        color: [u8; 3],
+    ) -> Self {
+        let p: [_; 4] = std::array::from_fn(|k| place(corner(cell, side, k), original[k]));
         // Fold along the diagonal that makes the flatter pair.
         let bend = |[a, b, c, d]: [usize; 4]| {
             let n = cross(minus(p[b], p[a]), minus(p[c], p[a]));

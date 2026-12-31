@@ -155,6 +155,7 @@ fn pack(chunk: Loaded) -> Vec<u8> {
         mesh.lines.len(),
         mesh.patches.len(),
         mesh.leaves.len(),
+        mesh.normals.len(),
         mesh.chimneys.len(),
     );
     out.extend(postcard::to_stdvec(&header).unwrap());
@@ -163,6 +164,7 @@ fn pack(chunk: Loaded) -> Vec<u8> {
     out.extend_from_slice(bytemuck::cast_slice(&mesh.lines));
     out.extend_from_slice(bytemuck::cast_slice(&mesh.patches));
     out.extend(mesh.leaves);
+    out.extend_from_slice(bytemuck::cast_slice(&mesh.normals));
     out.extend_from_slice(bytemuck::cast_slice(&mesh.chimneys));
     for plant in mesh.plants {
         out.extend(plant.model.to_le_bytes());
@@ -188,7 +190,7 @@ fn unpack(bytes: &[u8]) -> Option<Loaded> {
     if rest.is_empty() {
         return Some(Loaded { mesh: None, finer });
     }
-    let ((cells, aprons, clear, seas, v, i, l, p, leaves, c), mut rest) =
+    let ((cells, aprons, clear, seas, v, i, l, p, leaves, normals, c), mut rest) =
         postcard::take_from_bytes(rest).ok()?;
     let mut mesh = Mesh {
         cells,
@@ -200,6 +202,7 @@ fn unpack(bytes: &[u8]) -> Option<Loaded> {
         lines: read(&mut rest, l)?,
         patches: read(&mut rest, p)?,
         leaves: read(&mut rest, leaves)?,
+        normals: read(&mut rest, normals)?,
         chimneys: read(&mut rest, c)?,
         plants: Vec::new(),
     };
