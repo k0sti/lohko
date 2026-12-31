@@ -278,7 +278,7 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells, counts = 
     for (const [id, top] of scrolls) if (bodies.has(id)) bodies.get(id).scrollTop = top;
     for (const [element, top] of inner) element.scrollTop = top;
     const left = shown && box.querySelector(".left");
-    document.body.style.setProperty("--beside", left?.firstChild ? `${left.offsetWidth + 12}px` : "0px");
+    document.body.style.setProperty("--beside", left?.firstChild && !narrow ? `${left.offsetWidth + 12}px` : "0px");
     if (focused) box.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus();
     else if (inside !== document.activeElement && box.contains(inside)) inside.focus({ preventScroll: true });
     settle();

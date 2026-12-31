@@ -47,3 +47,7 @@ body:has(> #menu #again:not([hidden])) > :is(#tabs, #chat, #trip, #touch) { visi
     body:has(> #touch) > #chat:not(.open) { left: 150px; width: min(440px, 100vw - 350px); }
   }
 }
+/* On a narrow screen the panels cover all but an edge, where the last lines of the chat would be a strip. */
+body:has(> #tabs.compact:not([hidden], .playing)) > #chat:not(.open) { visibility: hidden; }
+/* The bar of a phone's browser would cover the foot of a picture as high as 100vh. */
+@supports (height: 100dvh) { #picture { height: 100dvh; } }

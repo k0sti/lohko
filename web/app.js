@@ -955,8 +955,13 @@ const words = chat({
     if (had && app?.grabs() && !panels.shown) lock();
   },
   switches: () => [{ name: "Sound", on: $("loud").ariaPressed === "true", act: () => $("loud").click() },
-    ...(document.fullscreenEnabled ? [{ name: "Full screen", on: !!document.fullscreenElement, act: () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}) }] : [])],
+    ...(document.fullscreenEnabled ? [{ name: "Full screen", on: !!document.fullscreenElement, act: () => document.fullscreenElement ? document.exitFullscreen() : full() }] : [])],
 });
+/** On a touch screen the open panels hide the stick and the buttons, so they close as the whole screen is taken. */
+function full() {
+  if (matchMedia("(pointer: coarse)").matches) panels.show(false);
+  document.documentElement.requestFullscreen().catch(() => {});
+}
 document.addEventListener("fullscreenchange", () => words.draw());
 /** Sends what people here have done. */
 function talk() {
