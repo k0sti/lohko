@@ -2462,6 +2462,7 @@ dependencies = [
  "lohko-render",
  "lohko-sound",
  "lohko-terrain",
+ "lohko-watch",
  "miniz_oxide 0.8.9",
  "png",
  "postcard",
@@ -2500,6 +2501,7 @@ dependencies = [
  "lohko-physics",
  "lohko-render",
  "lohko-terrain",
+ "lohko-watch",
  "png",
  "wasm-bindgen",
  "web-sys",
@@ -2626,6 +2628,15 @@ dependencies = [
  "lohko",
  "lohko-render",
  "web-sys",
+]
+
+[[package]]
+name = "lohko-watch"
+version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+ "lohko",
+ "lohko-render",
 ]
 
 [[package]]

@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use super::{Demo, Result, SIZE, world};
+use glam::Vec2;
 use glutin::{
     config::ConfigTemplateBuilder,
     context::{ContextApi, ContextAttributesBuilder, PossiblyCurrentContext, Version},
@@ -30,6 +31,14 @@ fn tick(elapsed: Duration, rate: u32) -> (f32, Duration) {
     )
 }
 
+enum Drag {
+    Orbit,
+    Pan,
+    Cut,
+    Swipe(Vec2),
+    Paint(Option<Vec2>),
+}
+
 struct View {
     demo: Demo,
     context: PossiblyCurrentContext,
@@ -37,7 +46,8 @@ struct View {
     window: Window,
     studio: bool,
     cursor: Option<PhysicalPosition<f64>>,
-    dragging: bool,
+    dragging: Option<(MouseButton, Drag)>,
+    shift: bool,
     start: Instant,
     next: Instant,
     drawn: u32,
@@ -89,7 +99,8 @@ impl View {
             window,
             studio: true,
             cursor: None,
-            dragging: false,
+            dragging: None,
+            shift: false,
             start,
             next: start,
             drawn: 0,
@@ -122,8 +133,15 @@ impl View {
         let end = Instant::now();
         if end - since >= Duration::from_secs(1) {
             let fps = (self.drawn - frames) as f32 / (end - since).as_secs_f32();
+            let tool = if self.demo.ad {
+                "Live ad"
+            } else if self.demo.pose.torch {
+                "Torch on • left drag to engrave • T to orbit"
+            } else {
+                "Right drag to cut • Shift + swipe • X section • E open • T torch"
+            };
             self.window
-                .set_title(&format!("Lohko | Watch | {fps:.1} fps"));
+                .set_title(&format!("Lohko | {fps:.1} fps | {tool}"));
             self.sample = (end, self.drawn);
         }
         Ok(())
@@ -136,6 +154,7 @@ impl View {
 }
 
 struct Shell {
+    mode: String,
     view: Option<View>,
     rate: Option<u32>,
     frames: Option<u32>,
@@ -146,7 +165,16 @@ impl ApplicationHandler for Shell {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.view.is_none() {
             match View::open(events) {
-                Ok(v) => self.view = Some(v),
+                Ok(mut v) => {
+                    super::preset(&mut v.demo, &self.mode);
+                    if v.demo.ad {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default();
+                        v.demo.start_hour = (now.as_secs_f64() / 3600.).rem_euclid(24.);
+                    }
+                    self.view = Some(v)
+                }
                 Err(err) => {
                     self.result = Err(err);
                     events.exit();
@@ -175,30 +203,73 @@ impl ApplicationHandler for Shell {
         };
         match event {
             WindowEvent::CloseRequested => events.exit(),
-            WindowEvent::MouseInput {
-                button: MouseButton::Left,
-                state,
-                ..
-            } => {
-                view.dragging = state == ElementState::Pressed;
-                if view.dragging {
+            WindowEvent::ModifiersChanged(mods) => view.shift = mods.state().shift_key(),
+            WindowEvent::MouseInput { button, state, .. } if !view.demo.ad => {
+                if state == ElementState::Pressed {
+                    let drag = match button {
+                        MouseButton::Left if view.shift => Drag::Swipe(Vec2::ZERO),
+                        MouseButton::Left if view.demo.pose.torch => {
+                            let point = view.demo.pose.tip;
+                            if let Some(at) = point {
+                                view.demo
+                                    .watch
+                                    .burn(at, at, view.demo.time, view.demo.pose.cut);
+                            }
+                            Drag::Paint(point)
+                        }
+                        MouseButton::Left => Drag::Orbit,
+                        MouseButton::Middle => Drag::Pan,
+                        MouseButton::Right => Drag::Cut,
+                        _ => return,
+                    };
                     view.demo.orbit();
+                    view.dragging = Some((button, drag));
+                } else if view.dragging.as_ref().is_some_and(|(b, _)| *b == button)
+                    && let Some((_, Drag::Swipe(delta))) = view.dragging.take()
+                {
+                    view.demo.swipe(delta);
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => {
+            WindowEvent::CursorMoved { position, .. } if !view.demo.ad => {
+                let size = view.window.inner_size();
+                let height = size.height.max(1) as f32;
+                let uv = Vec2::new(
+                    position.x as f32 / size.width.max(1) as f32,
+                    1. - position.y as f32 / height,
+                );
+                let d = &mut view.demo;
+                if d.pose.torch {
+                    d.pose.tip = d.point(uv);
+                }
                 if let Some(last) = view.cursor.replace(position)
-                    && view.dragging
+                    && let Some((_, drag)) = &mut view.dragging
                 {
-                    let scale = view.window.scale_factor();
-                    view.demo.orbit().drag(
-                        ((position.x - last.x) / scale) as f32,
-                        ((position.y - last.y) / scale) as f32,
-                    );
+                    let delta =
+                        Vec2::new((position.x - last.x) as f32, (position.y - last.y) as f32);
+                    let logical = delta / view.window.scale_factor() as f32;
+                    match drag {
+                        Drag::Orbit => d.orbit().drag(logical.x, logical.y),
+                        Drag::Pan => d.orbit().pan(delta, height),
+                        Drag::Swipe(moved) => *moved += logical,
+                        Drag::Cut => {
+                            d.pose.cut = (d.pose.cut
+                                + delta.x * 0.62 * d.orbit().camera.distance / height)
+                                .clamp(world::OPEN, world::CLOSED)
+                        }
+                        Drag::Paint(last) => {
+                            if let Some(at) = d.pose.tip {
+                                d.watch.burn(last.unwrap_or(at), at, d.time, d.pose.cut);
+                            }
+                            *last = d.pose.tip;
+                        }
+                    }
                 }
             }
             WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => {
                 view.cursor = None;
-                view.dragging = false;
+                view.dragging = None;
+                view.demo.pose.tip = None;
+                view.shift = false;
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let steps = match delta {
@@ -218,12 +289,23 @@ impl ApplicationHandler for Shell {
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::Escape) => events.exit(),
                     PhysicalKey::Code(KeyCode::KeyE) => {
-                        view.dragging = false;
-                        view.demo.orbit = Some(super::Orbit::side());
+                        view.dragging = None;
+                        view.demo.lift(!view.demo.open);
+                    }
+                    PhysicalKey::Code(KeyCode::KeyX) => {
+                        view.dragging = None;
+                        view.demo.section();
+                    }
+                    PhysicalKey::Code(KeyCode::KeyT) => {
+                        view.dragging = None;
+                        view.demo.orbit();
+                        view.demo.pose.torch = !view.demo.pose.torch;
+                        view.demo.pose.tip = None;
                     }
                     PhysicalKey::Code(KeyCode::KeyR) => {
-                        view.dragging = false;
-                        view.demo.orbit = None;
+                        view.dragging = None;
+                        view.demo.ad = false;
+                        view.demo.reset();
                     }
                     PhysicalKey::Code(KeyCode::KeyM) => {
                         renderer.mirror = renderer.mirror.is_none().then_some(world::MIRROR)
@@ -255,8 +337,9 @@ impl ApplicationHandler for Shell {
     }
 }
 
-pub fn run(rate: Option<u32>, frames: Option<u32>) -> Result<()> {
+pub fn run(rate: Option<u32>, frames: Option<u32>, mode: String) -> Result<()> {
     let mut shell = Shell {
+        mode,
         view: None,
         rate,
         frames,

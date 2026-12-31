@@ -301,6 +301,7 @@ struct Contour<'a> {
     tree: &'a Octree,
     cut: Cut,
     view: &'a View<'a>,
+    finishes: &'a [[u8; 4]],
     /// Places of corners seen so far, and the size of the smallest cell there.
     corners: HashMap<[i32; 3], (DVec3, i32), Quick>,
     mesh: Mesh,
@@ -324,7 +325,17 @@ pub fn build(tree: &Octree, root: Link, view: &View) -> Mesh {
 
 /// The same, with a pause now and then.
 pub async fn build_in_parts(tree: &Octree, root: Link, view: &View<'_>) -> Mesh {
+    surfaces(tree, root, view, &[]).await
+}
+
+pub(crate) async fn surfaces(
+    tree: &Octree,
+    root: Link,
+    view: &View<'_>,
+    finishes: &[[u8; 4]],
+) -> Mesh {
     let mut contour = Contour {
+        finishes,
         tree,
         cut: Cut::new(tree, root, view).await,
         view,
@@ -508,10 +519,11 @@ impl Contour<'_> {
 
     /// Colour of a solid leaf's side toward an empty one. The surface may be in
     /// either, and has the material of the one it is in.
-    fn color(&self, solid: usize, empty: usize, axis: usize, positive: bool) -> [u8; 3] {
+    fn color(&self, solid: usize, empty: usize, axis: usize, positive: bool) -> [u8; 4] {
         let leaf = &self.cut.leaves[solid];
         if self.view.tint_lod {
-            return lod_color(leaf.lod);
+            let [r, g, b] = lod_color(leaf.lod);
+            return [r, g, b, 255];
         }
         // Something that only stands on this side does not colour it.
         let near = self
@@ -522,10 +534,14 @@ impl Contour<'_> {
         let material = near
             .and_then(|l| l.material)
             .or_else(|| self.tree.side_material(leaf.link, axis, positive));
-        mesh::color(self.view.palette, material.unwrap_or(0))
+        let id = material.unwrap_or(0);
+        self.finishes.get(id as usize).copied().unwrap_or_else(|| {
+            let [r, g, b] = mesh::color(self.view.palette, id);
+            [r, g, b, 255]
+        })
     }
 
-    fn add(&mut self, points: &[DVec3], color: [u8; 3]) {
+    fn add(&mut self, points: &[DVec3], color: [u8; 4]) {
         match *points {
             [a, b, c, d] => {
                 // Twice the areas of the triangles beside each diagonal.
@@ -558,7 +574,7 @@ impl Contour<'_> {
     }
 
     /// A triangle or a flat convex quad, and any vector along its normal.
-    fn flat<const N: usize>(&mut self, points: [DVec3; N], normal: DVec3, [r, g, b]: [u8; 3]) {
+    fn flat<const N: usize>(&mut self, points: [DVec3; N], normal: DVec3, color: [u8; 4]) {
         if normal.length_squared() < 1e-18 {
             return;
         }
@@ -568,7 +584,7 @@ impl Contour<'_> {
         self.mesh.vertices.extend(points.map(|p| Vertex {
             position: (p * unit).as_vec3().to_array(),
             normal: [n.x as i8, n.y as i8, n.z as i8, 0],
-            color: [r, g, b, 255],
+            color,
         }));
         for i in 2..N as u32 {
             self.mesh.indices.extend([base, base + i - 1, base + i]);

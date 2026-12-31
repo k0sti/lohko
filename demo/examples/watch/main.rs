@@ -3,22 +3,19 @@
 #[path = "../common/egl.rs"]
 mod egl;
 mod window;
-mod world;
+use lohko_watch::{self as world, AIM as TARGET, Pose, UP};
 
-use glam::{Mat4, Quat, Vec3, vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, vec3};
 use glow::HasContext;
 use lohko_render::{
     camera::Camera,
-    draw::{Chunks, Pass, Renderer},
+    draw::{Pass, Renderer},
 };
 use std::{error::Error, path::Path, time::Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const SIZE: (i32, i32) = (1280, 720);
 const HZ: u32 = 60;
-
-const TARGET: Vec3 = vec3(0.06, 0., -0.09);
-const UP: Vec3 = vec3(-0.62, 1., 0.);
 
 fn automatic(time: f32) -> Vec3 {
     let wave = (time * 0.42).sin();
@@ -48,6 +45,13 @@ impl Orbit {
         }
     }
 
+    fn section() -> Self {
+        let mut orbit = Self::from_eye(vec3(2.4, -1.55, 2.1));
+        orbit.aim = vec3(0.095, 0., -0.125);
+        orbit.initial_yaw = (-UP.x).atan2(UP.y);
+        orbit
+    }
+
     fn side() -> Self {
         Self {
             camera: Camera {
@@ -57,7 +61,7 @@ impl Orbit {
                 distance: 3.89,
             },
             initial_yaw: (-UP.x).atan2(UP.y),
-            aim: vec3(0., 0., -0.42),
+            aim: vec3(0., 0., -0.18),
         }
     }
 
@@ -68,7 +72,16 @@ impl Orbit {
     }
 
     fn zoom(&mut self, steps: f32) {
-        self.camera.distance = (self.camera.distance * 0.9_f32.powf(steps)).clamp(2.0, 9.0);
+        self.camera.distance = (self.camera.distance * 0.9_f32.powf(steps)).clamp(1.05, 9.0);
+    }
+
+    fn pan(&mut self, delta: Vec2, height: f32) {
+        let (eye, up) = self.pose();
+        let back = (eye - self.aim).normalize();
+        let right = up.cross(back).normalize();
+        let offset =
+            (back.cross(right) * delta.y - right * delta.x) * self.camera.distance * 0.4 / height;
+        self.aim = (self.aim + offset).clamp(vec3(-3.2, -1.8, -0.28), vec3(1.3, 1.8, 0.12));
     }
 
     fn pose(&self) -> (Vec3, Vec3) {
@@ -77,7 +90,7 @@ impl Orbit {
         // Level the horizon for low views, where the dial's up direction
         // would otherwise lie nearly along the line of sight.
         let level = ((0.60 - self.camera.pitch) / 0.28).clamp(0., 1.);
-        (TARGET + vec3(v.x, -v.z, v.y), up.lerp(Vec3::Z, level))
+        (self.aim + vec3(v.x, -v.z, v.y), up.lerp(Vec3::Z, level))
     }
 }
 
@@ -86,6 +99,13 @@ struct Demo {
     orbit: Option<Orbit>,
     renderer: Renderer,
     watch: world::Watch,
+    pose: Pose,
+    inverse: Mat4,
+    time: f32,
+    open: bool,
+    swap: Option<(f32, f32)>,
+    ad: bool,
+    start_hour: f64,
 }
 
 impl Demo {
@@ -93,13 +113,20 @@ impl Demo {
         let mut renderer = Renderer::new(gl)?;
         println!("{}", renderer.description());
         renderer.set_studio(true)?;
-        renderer.mirror = Some(world::MIRROR);
+
         let watch = world::world(&mut renderer);
         Ok(Self {
             renderer,
             watch,
             eye: automatic(0.),
             orbit: None,
+            pose: Pose::default(),
+            inverse: Mat4::IDENTITY,
+            time: 0.,
+            open: false,
+            swap: None,
+            ad: false,
+            start_hour: 10. + 9. / 60. + 37. / 3600.,
         })
     }
 
@@ -107,38 +134,93 @@ impl Demo {
         self.orbit.get_or_insert_with(|| Orbit::from_eye(self.eye))
     }
 
+    fn reset(&mut self) {
+        self.orbit = None;
+        self.open = false;
+        self.swap = None;
+        self.pose = Pose::default();
+    }
+
+    fn section(&mut self) {
+        self.reset();
+        self.orbit = Some(Orbit::section());
+        self.pose.cut = -0.055;
+    }
+
+    fn lift(&mut self, open: bool) {
+        self.open = open;
+        self.pose.cut = world::CLOSED;
+        self.pose.tip = None;
+        self.orbit();
+    }
+
+    fn swipe(&mut self, delta: Vec2) {
+        if delta.length() < 42. || self.swap.is_some() {
+            return;
+        }
+        if delta.x.abs() > delta.y.abs() {
+            self.swap = Some((self.time, delta.x.signum()));
+            self.pose.tip = None;
+        } else if delta.y < 0. {
+            self.lift(true);
+        } else if self.open {
+            self.watch.fresh();
+            self.lift(false);
+        }
+    }
+
+    fn point(&self, uv: Vec2) -> Option<Vec2> {
+        let ray = self
+            .inverse
+            .project_point3((uv * 2. - Vec2::ONE).extend(0.));
+        let eye = self.eye - world::lifted(self.pose.lift);
+        let point = (eye + ray * ((-0.02 - eye.z) / ray.z)).truncate();
+        (point.length() < 0.804 && point.x <= self.pose.cut && self.swap.is_none()).then_some(point)
+    }
+
     fn frame(&mut self, size: (i32, i32), time: f32) -> Pass<'static> {
-        self.watch.tick(&mut self.renderer, time);
+        let dt = (time - self.time).max(0.);
+        self.time = time;
+        let clock = 10. * 3600. + 9. * 60. + 37. + time;
+        if self.ad {
+            return self.watch.broadcast(
+                &mut self.renderer,
+                size,
+                time as f64,
+                self.start_hour + time as f64 / 3600.,
+            );
+        }
+        let target = if self.open { 1. } else { 0. };
+        self.pose.lift += (target - self.pose.lift).clamp(-dt * 1.65, dt * 1.65);
+        if let Some((start, dir)) = self.swap {
+            let t = (time - start) / 0.82;
+            if t >= 0.5 && self.pose.shift * dir >= 0. {
+                self.watch.fresh();
+                self.pose = Pose::default();
+                self.open = false;
+                self.orbit = None;
+            }
+            self.pose.shift = dir
+                * 8.
+                * if t < 0.5 {
+                    world::ease(t * 2.)
+                } else {
+                    -world::ease(2. - 2. * t)
+                };
+            if t >= 1. {
+                self.swap = None;
+            }
+        }
+        self.watch.tick(&mut self.renderer, time, clock, self.pose);
         let (eye, up) = self
             .orbit
             .as_ref()
             .map_or_else(|| (automatic(time), UP), Orbit::pose);
         self.eye = eye;
         let aim = self.orbit.as_ref().map_or(TARGET, |v| v.aim);
-        let look = Mat4::look_to_rh(Vec3::ZERO, (aim - eye).normalize(), up.normalize());
-        let aspect = size.0 as f32 / size.1 as f32;
-        let lens = Mat4::perspective_rh_gl(
-            2. * (0.20 * 1.0_f32.max(1.25 / aspect)).atan(),
-            aspect,
-            0.1,
-            50.,
-        );
-        Pass {
-            view_projection: lens * look,
-            chunks: Some(Chunks {
-                keys: &[],
-                size: 32.,
-                borders: &[],
-                eye: eye.as_dvec3(),
-                haze: false,
-                tint_lod: false,
-                edges: false,
-                smooth: 1.,
-                plants: false,
-                walls: false,
-                cut: None,
-            }),
-        }
+        let pass = world::view(size, eye, aim, up);
+        self.inverse = pass.view_projection.inverse();
+        pass
     }
 
     fn bench(&mut self) -> Result<()> {
@@ -186,18 +268,35 @@ impl Demo {
     }
 }
 
-const HELP: &str = "watch [--fps 1..1000|max] [--frames N] | [--side] --still FILE.png [SECONDS] | --bench | [--side] --sequence DIR N
-Drag to orbit, scroll to zoom, E inspects the engraving, R resumes the automatic camera.
-M toggles the mirror, S toggles studio lighting, Escape exits.";
+const HELP: &str = "watch [--ad | --side | --open | --section] [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
+Left drag orbits, middle drag pans, scroll zooms. Right drag left to slice, right to restore.
+Shift + left swipe up detaches the face, down fits a fresh one, sideways replaces the watch.
+T toggles the torch. Draw on the dial with left drag. E opens/closes, X inspects a section.
+R reassembles and resumes the camera. M mirror, S studio, Escape exits.";
+
+fn preset(demo: &mut Demo, mode: &str) {
+    match mode {
+        "--side" => demo.orbit = Some(Orbit::side()),
+        "--section" => demo.section(),
+        "--open" => {
+            demo.lift(true);
+            demo.pose.lift = 1.;
+        }
+        "--ad" => demo.ad = true,
+        _ => {}
+    }
+}
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let side = args.first() == Some(&"--side");
-    let args = if side { &args[1..] } else { &args[..] };
-    if side && !matches!(args.first(), Some(&"--still" | &"--sequence")) {
-        return Err(HELP.into());
-    }
+    let (mode, args) = match args.as_slice() {
+        [
+            mode @ ("--side" | "--section" | "--open" | "--ad"),
+            rest @ ..,
+        ] => (*mode, rest),
+        _ => ("", args.as_slice()),
+    };
     match args {
         ["--help"] => {
             println!("{HELP}");
@@ -206,9 +305,7 @@ fn main() -> Result<()> {
         ["--bench"] | ["--still", _] | ["--still", _, _] | ["--sequence", _, _] => {
             let (gl, _context) = egl::context()?;
             let mut demo = Demo::new(gl)?;
-            if side {
-                demo.orbit = Some(Orbit::side());
-            }
+            preset(&mut demo, mode);
             match args[0] {
                 "--bench" => demo.bench(),
                 "--sequence" => {
@@ -244,7 +341,7 @@ fn main() -> Result<()> {
                     _ => return Err(HELP.into()),
                 }
             }
-            window::run(rate, frames)
+            window::run(rate, frames, mode.to_owned())
         }
     }
 }
@@ -296,7 +393,7 @@ fn orbit_starts_at_the_current_eye_and_stays_above_the_glass() {
             orbit.drag(40., -steps);
             orbit.zoom(steps);
             let (at, up) = orbit.pose();
-            assert!(at.z > 0.5 && (1.999..=9.001).contains(&at.distance(TARGET)));
+            assert!(at.z > 0.15 && (1.049..=9.001).contains(&at.distance(TARGET)));
             assert!(Mat4::look_at_rh(at, TARGET, up.normalize()).is_finite());
         }
     }
@@ -304,29 +401,31 @@ fn orbit_starts_at_the_current_eye_and_stays_above_the_glass() {
 
 #[test]
 #[ignore = "requires an EGL device"]
-fn the_engraving_changes_in_a_stationary_view() -> Result<()> {
+fn slicing_opening_and_resurfacing_are_reversible() -> Result<()> {
     let (gl, _context) = egl::context()?;
     let mut demo = Demo::new(gl)?;
-    demo.orbit = Some(Orbit::side());
-    let size = (640, 360);
+    let size = (480, 270);
     demo.renderer.prepare_offscreen(size)?;
-    let mut picture = |t| {
-        let pass = demo.frame(size, t);
-        (
-            pass.view_projection,
-            demo.renderer.draw_offscreen(&pass, size).0,
-        )
+    let picture = |d: &mut Demo| {
+        let pass = d.frame(size, 0.);
+        d.renderer.draw_offscreen(&pass, size).0
     };
-    let (start, a) = picture(0.);
-    let (end, b) = picture(1.5);
-    assert_eq!(start, end);
-    // Only the band outside the dial, clear of the moving hands. Rows start at the bottom.
-    let strip = 105 * 640 * 4..165 * 640 * 4;
-    let changes = a[strip.clone()]
-        .chunks_exact(4)
-        .zip(b[strip].chunks_exact(4))
-        .filter(|(p, q)| p[0].abs_diff(q[0]) > 35)
-        .count();
-    assert!(changes > 200, "{changes} pixels changed");
+    let original = picture(&mut demo);
+    demo.pose.cut = 0.;
+    let cut = picture(&mut demo);
+    demo.pose.cut = world::CLOSED;
+    demo.pose.lift = 1.;
+    let open = picture(&mut demo);
+    assert!(cut != open && open != original && cut != original);
+    demo.pose.lift = 0.;
+    demo.watch.burn(
+        Vec2::new(-0.4, -0.3),
+        Vec2::new(0.4, -0.3),
+        0.,
+        world::CLOSED,
+    );
+    assert!(original != picture(&mut demo));
+    demo.watch.fresh();
+    assert!(original == picture(&mut demo));
     Ok(())
 }

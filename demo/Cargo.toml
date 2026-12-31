@@ -10,6 +10,7 @@ description = "Lohko demo and benchmark: one renderer for native OpenGL and WebG
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+lohko-watch = { path = "../watch" }
 lohko = { path = ".." }
 lohko-pads = { path = "../pads" }
 lohko-physics = { path = "../physics" }

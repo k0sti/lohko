@@ -430,15 +430,24 @@ Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
     just watch                        # native window, 60 fps
     just watch --fps max              # or give a rate such as 120
     just watch --still watch.png 3.75 # one view at 3.75 seconds
-    just watch --side --still engraving.png 1.5
+    just watch --section              # start close to a cut through the face
+    just watch --open --still open.png 1.5
+    just watch --ad                   # continuous programme, UTC in this window
     just watch --sequence output/frames 480
     just watch --bench                # unpaced, 1280×720
     just watch-check                  # renderer and offscreen picture tests
 
-Drag with the left mouse button to orbit from the current view. Scroll to zoom.
-E moves close to the glowing inscription. R resumes the automatic camera.
-The hands and light keep moving in every view. M switches the mirror,
-S switches studio lighting and Escape closes the window.
+| Input | Effect |
+|---|---|
+| Left drag, wheel, middle drag | Orbit, zoom, pan |
+| Right drag left or right | Slide a section plane through the casing and front assembly |
+| X | Inspect a half section with the gears running |
+| E | Lift the face off, or refit the same face |
+| T, then left drag | Move the crystal and hands aside and melt a groove into the dial. T returns to orbit |
+| Shift + left swipe up, then down | Remove the face, then fit a clean one |
+| Shift + left swipe sideways | Slide in a new watch and clear all damage |
+| R | Reassemble and return to the automatic camera, preserving any grooves |
+| M, S, Escape | Toggle mirror, toggle studio lights, exit |
 
 The window asks the driver for immediate swaps. At a fixed rate it sleeps until
 the next tick. A late frame skips missed ticks, so the watch keeps time. Add
@@ -447,17 +456,29 @@ and compositor can still limit presentation.
 
 The recipes use the incremental `quick` profile. The still, sequence, benchmark
 and picture tests need EGL but no display. PNGs average two by two samples.
-Use `--side` before `--still` or `--sequence` for the same view as E.
+Put `--side`, `--open`, `--section` or `--ad` first to choose a view.
+Offscreen captures start at 10:09:37 for reproducibility.
 The sequence writes 60 frames per second of animation. The benchmark draws
 each configuration for 12 warmup frames and 360 timed frames, waiting for the
 GPU each time. It reports the median, 95th percentile and misses against
 16.67 ms. It excludes window swaps and PNG encoding.
 
-`world()` in [the watch example](demo/examples/watch/world.rs) builds indexed
-models once. Eight curved letter shapes repeat around the case. Each tick
-changes the three hand poses and the brightness of each letter, so the glow
-travels across the inscription without rebuilding its geometry. Two renderer
-features are opt-in.
+[The watch](watch/src/world.rs) builds a library once. The movement's mainplate
+and screw seats are a native octree. `Library::add_world` contours it in metres
+and keeps a finish per material. The other parts are parametric indexed meshes.
+`Bend::section` clips each selected instance in model coordinates in the colour,
+mirror and shadow passes. The exposed edges use chords of the turned parts.
+The gear train is illustrative. The torch deforms the dial and updates a span
+of vertices while it cools. Damage lives in the running demo.
+
+[The TV feed](app/src/picture/television.rs) uses the same watch. Happy Planet's
+`thing-tv` selects it on channel 1 (`home-screen-1`). The hands and 24-hour
+readout use the root's `clock.hour`, defaulting to 09:30. Camera moves follow
+world ticks independently. Each shot number chooses framing, direction and
+motion without a fixed playlist. Nearby front-facing TVs in view share one
+640×360 texture at up to 24 fps. Other channels keep their regular materials.
+`Renderer::another_scene` shares a GL context and `update_display` renders
+directly into the texture for instances marked with `Bend::display`.
 
 - `Renderer::set_studio(true)` compiles and caches shaders for opaque and
   transparent models. Enable `effects.surfaces` for reflections and

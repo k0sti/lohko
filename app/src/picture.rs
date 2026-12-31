@@ -62,6 +62,7 @@ impl Sink for Upload<'_> {
 }
 
 mod kept;
+mod television;
 mod walls;
 
 use kept::{Kept, Rest, Wants, loose_far};
@@ -260,7 +261,7 @@ impl App {
                 continue;
             };
             made_one |= new;
-            if let Some((made, power, whose)) = &model {
+            if let Some((made, power, whose, display)) = &model {
                 if let Some(part) = part.filter(|_| made.bends()) {
                     limbs.insert((*whose, part), at * out_of_voxels());
                 }
@@ -280,7 +281,11 @@ impl App {
                         own: of_one,
                         detail: None,
                         casts: None,
-                        bend: Bend::default(),
+                        bend: if *display {
+                            lohko_watch::channel::screen()
+                        } else {
+                            Bend::default()
+                        },
                         bones: Vec::new(),
                     });
                 }
@@ -312,7 +317,7 @@ fn bones(skin: &Skin, rest: DMat4, of: impl Fn(usize) -> Option<DMat4>) -> Vec<D
 }
 
 /// With the node that shows it.
-type Model = Option<(Rc<Made>, f32, Id)>;
+type Model = Option<(Rc<Made>, f32, Id, bool)>;
 
 /// The model that a node shows, which part of it, and whether it was made now. None if it must wait, as
 /// it isn't all made yet and there is no more `time`. A part of the `first` one is made without any.
@@ -335,8 +340,11 @@ fn seen(
         return None;
     }
     let power = world.tree.get(id, "model.power").and_then(Value::number);
+    let display = look
+        .as_ref()
+        .is_some_and(|l| lohko_watch::channel::selected(&l.name, l.accent.as_deref()));
     let made = look.and_then(|l| world.models.known(&l));
-    let model = made.map(|m| (m, power.unwrap_or(1.0) as f32, id));
+    let model = made.map(|m| (m, power.unwrap_or(1.0) as f32, id, display));
     Some((model, Some(0), new))
 }
 
@@ -345,6 +353,7 @@ pub struct Picture {
     #[cfg(target_arch = "wasm32")]
     pub(crate) chunks: crate::chunks::Queue,
     renderer: Renderer,
+    tv: Option<Result<television::Television, String>>,
     /// Where the pieces are in `library`, by the numbers of the model, the piece and its form.
     places: Quickly<Key, usize>,
     /// The same of those that bend, in the renderer.
@@ -553,6 +562,7 @@ impl Picture {
             #[cfg(target_arch = "wasm32")]
             chunks: Default::default(),
             renderer,
+            tv: None,
             places: Quickly::default(),
             bodies: Quickly::default(),
             library: Library::default(),
@@ -595,6 +605,13 @@ impl Picture {
     /// Why something can't be drawn on this machine. Each reason is told once.
     pub fn trouble(&mut self) -> Option<String> {
         let whys = [
+            (
+                "live display",
+                self.tv
+                    .as_ref()
+                    .and_then(|tv| tv.as_ref().err())
+                    .map(String::as_str),
+            ),
             ("filters", self.renderer.no_filters()),
             ("sky with air", self.renderer.no_air()),
         ];
@@ -880,6 +897,7 @@ impl Picture {
                 ..f
             });
         }
+        let television = self.television(app, &mut things, between);
         self.renderer.set_seconds(seconds);
         if self.no_shadows {
             sky.lights
@@ -1025,6 +1043,7 @@ impl Picture {
         }
         let moves = |t: &Thing| t.power > 0.0 && t.made.model.pieces[t.piece].moves();
         waits
+            || television
             || late
             || alive
             || (has_land && self.effects.wind && seconds != 0.0)

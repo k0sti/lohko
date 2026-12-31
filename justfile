@@ -12,7 +12,7 @@ watch *ARGS:
 
 # Mirror geometry, timing and actual pixels. Needs an EGL device but no window
 watch-check:
-    cargo test --profile quick --locked -p lohko-render --lib
+    cargo test --profile quick --locked -p lohko-render -p lohko-watch --lib
     cargo test --profile quick --locked -p lohko-demo --example watch -- --include-ignored
 
 # Open an app from its folder in a window; arguments as in `just play`

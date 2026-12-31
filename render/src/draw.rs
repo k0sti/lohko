@@ -146,6 +146,8 @@ layout(location = 5) in vec4 size; // and how dark what glows is, and whose it i
 layout(location = 6) in uvec4 bend_a;
 layout(location = 7) in uvec4 bend_b;
 layout(location = 8) in uvec4 bend_c;
+out float v_section;
+out vec3 v_display;
 float part(uint word, int from) { return float(int(word << (24 - from)) >> 24) / 127.0; }
 vec3 three(uint word) { return vec3(part(word, 0), part(word, 8), part(word, 16)); }
 vec3 last(uint a, uint b, uint c) { return vec3(part(a, 24), part(b, 24), part(c, 24)); }
@@ -162,7 +164,7 @@ vec3 looks(uint code, vec3 own) {
 // `over` is how far the two flat triangles that throw the shadow of the side are from it.
 void bend(inout vec3 p, inout vec3 n, inout vec3 colour, inout vec3 over) {
     uint kind = bend_c.w;
-    if (kind == 0u) return;
+    if ((kind & 1u) == 0u) return;
     float wide = float(1u << (kind >> 4));
     vec3 at = p / wide + vec3(0.5, 0.0, 0.5);
     vec3 c0 = three(bend_a.x), c1 = three(bend_a.y), c2 = three(bend_a.z), c3 = three(bend_a.w);
@@ -317,6 +319,12 @@ void main() {
     v_local = position;
 #endif
     vec3 bent = position, own = normal.xyz, tone = color.rgb, over = vec3(0.0);
+    v_display = vec3(0.0);
+    if (bend_c.w == 4u && lamp > 0.0) {
+        vec4 rect = uintBitsToFloat(bend_a);
+        v_display = vec3((position.xy - rect.xy) * rect.zw, 1.0);
+    }
+    v_section = bend_c.w == 2u ? dot(uintBitsToFloat(bend_a), vec4(position, 1.0)) : 0.0;
     bend(bent, own, tone, over);
     vec3 world = placement.xyz + middle + turned(bent * size.xyz);
     vec3 n = turned(own * (min(size.x, min(size.y, size.z)) / size.xyz));
@@ -464,8 +472,17 @@ void main() {
 }";
 
 const FRAGMENT: &str = concat!("
+#ifdef THINGS
+in float v_section;
+in vec3 v_display;
+uniform sampler2D programme;
+#endif
 #ifdef CASTS
-void main() {}
+void main() {
+#ifdef THINGS
+    if (v_section > 0.0) discard;
+#endif
+}
 #else
 in vec4 v_color;
 in vec2 v_edge;
@@ -524,6 +541,9 @@ in float v_light;
 out vec4 fragment;
 // Is this between the eye and whom it sees, or over their head?
 bool is_cut() {
+#ifdef THINGS
+    if (v_section > 0.0) return true;
+#endif
     if (cut_to.w <= 0.0 && cut_roof.y <= 0.0) return false;
     // Whom one sees is whole, with what they wear and hold.
     if (v_own > 0.5 && distance(v_place.xz, cut_to.xz) < 0.8) return false;
@@ -861,6 +881,10 @@ void main() {
     }
     if (lamps > 0) more += near_light(bump);
     vec3 behind = airy > 0.5 && v_haze > 0.001 ? gradient(normalize(v_place - viewer)) : fog.rgb;
+#ifdef THINGS
+    if (v_display.z > 0.5)
+        color = textureLod(programme, v_display.xy, 0.0).rgb;
+#endif
     // A glowing face keeps its own colour even in full light.
     color = color * mix(v_shine + more, vec3(1.0), v_emit) + through_leaf;
 #if defined(THINGS) || defined(BONES)
@@ -951,6 +975,7 @@ pub(crate) struct Program {
     mist: Option<glow::UniformLocation>,
     surface: Option<glow::UniformLocation>,
     grain: Option<glow::UniformLocation>,
+    programme: Option<glow::UniformLocation>,
     rim: Option<glow::UniformLocation>,
     through: Option<glow::UniformLocation>,
     wind: Option<glow::UniformLocation>,
@@ -997,6 +1022,7 @@ impl Program {
                 veil: ["veil", "veils", "veiled"].map(uniform),
                 wind: uniform("wind"),
                 through: uniform("through"),
+                programme: uniform("programme"),
                 rim: uniform("rim"),
                 mist: uniform("mist"),
                 surface: uniform("surface"),
@@ -1092,6 +1118,7 @@ impl Program {
                 gl.uniform_1_f32(Some(place), detail(lit.effects.leaves && sun && shades > 0));
             }
             gl.uniform_1_i32(shadows, 1);
+            gl.uniform_1_i32(self.programme.as_ref(), 6);
             gl.uniform_4_f32_slice(self.wind.as_ref(), &lit.wind);
             gl.uniform_4_f32_slice(self.waves.as_ref(), &lit.waves);
             let [veil, veils, veiled] = self.veil.each_ref().map(Option::as_ref);
@@ -1154,7 +1181,7 @@ pub struct Renderer {
     /// Over the world, for the next eye.
     pub wires: Vec<crate::wires::Wire>,
     wire: crate::wires::Wires,
-    gl: glow::Context,
+    gl: std::rc::Rc<glow::Context>,
     program: Program,
     patches: Program,
     /// The same, with the shadows of things.
@@ -1194,6 +1221,7 @@ pub struct Renderer {
     /// The time, for waves.
     seconds: f32,
     offscreen: Option<Offscreen>,
+    feed: Option<Offscreen>,
     /// Is the alpha of what is drawn now the light on it?
     tells: bool,
     styled: bool,
@@ -1377,12 +1405,22 @@ pub struct Drawn {
 struct Offscreen {
     size: (i32, i32),
     framebuffer: glow::Framebuffer,
-    buffers: [glow::Renderbuffer; 2],
+    colour: glow::Texture,
+    depth: glow::Renderbuffer,
 }
 
 impl Renderer {
     /// The context must be current, now and in every later call.
     pub fn new(gl: glow::Context) -> Result<Self, String> {
+        Self::with_context(std::rc::Rc::new(gl))
+    }
+
+    /// An independent scene on the same GPU context, e.g. for an in-world display.
+    pub fn another_scene(&self) -> Result<Self, String> {
+        Self::with_context(self.gl.clone())
+    }
+
+    fn with_context(gl: std::rc::Rc<glow::Context>) -> Result<Self, String> {
         let header = header(&gl);
         // SAFETY: plain GL calls on a current context; buffers match the
         // attribute layout of `Vertex`.
@@ -1447,6 +1485,7 @@ impl Renderer {
                 shadows: None,
                 backdrop: None,
                 offscreen: None,
+                feed: None,
                 tells: false,
                 styled: false,
                 seconds: 0.0,
@@ -1545,6 +1584,13 @@ impl Renderer {
     pub fn set_things(&mut self, library: Library) {
         // SAFETY: the context is current.
         unsafe { self.things.upload(&self.gl, library) }
+    }
+
+    /// Edit a contiguous span of the current thing library in place. Keep the
+    /// original model bounds, indices and opaque/clear classification valid.
+    pub fn update_thing_vertices(&mut self, first: usize, vertices: &[Vertex]) {
+        // SAFETY: the context is current.
+        unsafe { self.things.update_vertices(&self.gl, first, vertices) }
     }
 
     /// More of these have come after those that were there.
@@ -1864,6 +1910,11 @@ impl Renderer {
                 if log_depth <= 0.0 {
                     gl.clear(glow::DEPTH_BUFFER_BIT);
                 }
+            }
+            if let Some(feed) = &self.feed {
+                gl.active_texture(glow::TEXTURE6);
+                gl.bind_texture(glow::TEXTURE_2D, Some(feed.colour));
+                gl.active_texture(glow::TEXTURE0);
             }
             self.program.start(gl, matrix, space, &lit);
 
@@ -2326,6 +2377,38 @@ impl Renderer {
         triangles
     }
 
+    /// Draw another scene directly into a texture for all instances marked
+    /// with [`crate::models::Bend::display`]. No CPU readback or window swap.
+    pub fn update_display(
+        &mut self,
+        source: &Self,
+        pass: &Pass,
+        size: (i32, i32),
+    ) -> Result<(), String> {
+        if !std::rc::Rc::ptr_eq(&self.gl, &source.gl) {
+            return Err("display source must share the renderer context".into());
+        }
+        if self.feed.as_ref().is_none_or(|f| f.size != size) {
+            let new = self.new_offscreen(size)?;
+            if let Some(old) = self.feed.replace(new) {
+                self.free_target(old);
+            }
+        }
+        let target = Some(self.feed.as_ref().unwrap().framebuffer);
+        let part = [0, 0, size.0, size.1];
+        // SAFETY: the target belongs to the current context. Never sample
+        // the attachment while it is being written.
+        unsafe {
+            self.gl.active_texture(glow::TEXTURE6);
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
+            self.gl.active_texture(glow::TEXTURE0);
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, target);
+            source.draw_to(target, pass, part, part, Some(1.));
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        }
+        Ok(())
+    }
+
     /// Make the offscreen target for `draw_offscreen`.
     pub fn prepare_offscreen(&mut self, size: (i32, i32)) -> Result<(), String> {
         if self.offscreen.as_ref().is_none_or(|o| o.size != size) {
@@ -2371,41 +2454,72 @@ impl Renderer {
         unsafe {
             let framebuffer = gl.create_framebuffer()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            let buffers = [gl.create_renderbuffer()?, gl.create_renderbuffer()?];
-            for (buffer, format, attachment) in [
-                (buffers[0], glow::RGBA8, glow::COLOR_ATTACHMENT0),
-                (buffers[1], glow::DEPTH_COMPONENT24, glow::DEPTH_ATTACHMENT),
+            let colour = gl.create_texture()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(colour));
+            for (name, value) in [
+                (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
             ] {
-                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(buffer));
-                gl.renderbuffer_storage(glow::RENDERBUFFER, format, size.0, size.1);
-                gl.framebuffer_renderbuffer(
-                    glow::FRAMEBUFFER,
-                    attachment,
-                    glow::RENDERBUFFER,
-                    Some(buffer),
-                );
+                gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
             }
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                size.0,
+                size.1,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(colour),
+                0,
+            );
+            let depth = gl.create_renderbuffer()?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, size.0, size.1);
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::DEPTH_ATTACHMENT,
+                glow::RENDERBUFFER,
+                Some(depth),
+            );
             let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                return Err(format!("incomplete framebuffer: {status:#x}"));
-            }
-            Ok(Offscreen {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            let target = Offscreen {
                 size,
                 framebuffer,
-                buffers,
-            })
+                colour,
+                depth,
+            };
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                self.free_target(target);
+                return Err(format!("incomplete framebuffer: {status:#x}"));
+            }
+            Ok(target)
+        }
+    }
+
+    fn free_target(&self, old: Offscreen) {
+        // SAFETY: the objects are ours and no longer used.
+        unsafe {
+            self.gl.delete_framebuffer(old.framebuffer);
+            self.gl.delete_texture(old.colour);
+            self.gl.delete_renderbuffer(old.depth);
         }
     }
 
     fn free_offscreen(&mut self) {
         if let Some(old) = self.offscreen.take() {
-            // SAFETY: the objects are ours and no longer used.
-            unsafe {
-                self.gl.delete_framebuffer(old.framebuffer);
-                for buffer in old.buffers {
-                    self.gl.delete_renderbuffer(buffer);
-                }
-            }
+            self.free_target(old);
         }
     }
 }

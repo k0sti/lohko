@@ -1,12 +1,16 @@
 //! Parametric watch in dial radii, +Z towards the glass. Sample the surfaces
-//! once. Only the hand poses and the glow of the engraving change.
+//! once, then move the parts separately and deform only the dial.
+
+mod ident;
+mod movement;
+mod torch;
 
 use glam::{Quat, Vec2, Vec3, vec3};
 use lohko_render::{
     draw::{Mirror, Renderer},
     light::{Light, Sky},
     mesh::Vertex,
-    models::{Library, Loose},
+    models::{Bend, Library, Loose},
 };
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -125,19 +129,31 @@ impl Builder {
                 (0.81, -0.42),
                 (0.88, -0.39),
                 (0.90, -0.355),
-                (0.97, -0.33),
-                (1., -0.30),
-                (1., -0.281),
-                (0.990, -0.271),
+                (0.889, -0.337),
+                (0., -0.337),
             ],
             STEEL,
         );
-        self.turn(192, &[(0.990, -0.271), (0.990, -0.114)], BLACK);
+    }
+
+    fn wall(&mut self) {
         self.turn(
             192,
-            &[(0.990, -0.114), (1., -0.104), (1., -0.085), (0.98, -0.064)],
+            &[
+                (0.84, -0.34),
+                (0.90, -0.355),
+                (0.97, -0.33),
+                (1., -0.30),
+                (1., -0.085),
+                (0.98, -0.064),
+                (0.84, -0.064),
+                (0.84, -0.34),
+            ],
             STEEL,
         );
+    }
+
+    fn bezel(&mut self) {
         self.turn(
             192,
             &[(0.98, -0.064), (0.96, -0.05), (0.96, -0.035), (0.98, -0.03)],
@@ -161,9 +177,14 @@ impl Builder {
                 (0.831, 0.06),
                 (0.811, -0.012),
                 (0.805, -0.02),
+                (0.805, -0.064),
+                (0.98, -0.064),
             ],
             BLACK,
         );
+    }
+
+    fn crown(&mut self) {
         // Fluted crown, with a polished cap.
         self.origin = vec3(0.97, 0., -0.187);
         self.rotation = Quat::from_rotation_y(FRAC_PI_2);
@@ -196,9 +217,11 @@ impl Builder {
         self.rotation = Quat::IDENTITY;
     }
 
-    fn dial(&mut self) {
+    fn dial(&mut self) -> torch::Dial {
+        self.turn(192, &[(0., -0.053), (0.82, -0.053), (0.82, -0.02)], BLACK);
+        let first = self.models.vertices.len();
         // Radial brushing and the shadow inside the chapter ring.
-        self.grid(768, 14, |u, v| {
+        self.grid(512, 96, |u, v| {
             let (y, x) = (TAU * u).sin_cos();
             let r = 0.82 * (1. - v);
             let grain = (u * 12791.).sin();
@@ -211,6 +234,7 @@ impl Builder {
                 [c(18.), c(68.), c(70.), 43 + 10],
             )
         });
+        let dial = torch::Dial::new(first, &self.models.vertices[first..]);
         for i in 0..60 {
             self.rotation = Quat::from_rotation_z(TAU * i as f32 / 60.);
             let major = i % 5 == 0;
@@ -230,7 +254,19 @@ impl Builder {
             }
         }
         self.rotation = Quat::IDENTITY;
-        // LOHKO, printed on the dial.
+        self.logo(vec3(0., 0.37, -0.018), LUME);
+        // Short graduation marks inside the minute track.
+        for i in 0..120 {
+            if i % 2 == 1 {
+                self.rotation = Quat::from_rotation_z(TAU * i as f32 / 120.);
+                self.bar(vec3(0., 0.786, -0.019), vec3(0.003, 0.013, 0.), 0., PAINT);
+            }
+        }
+        self.rotation = Quat::IDENTITY;
+        dial
+    }
+
+    fn logo(&mut self, at: Vec3, finish: Finish) {
         for (i, glyph) in "LOHKO".chars().enumerate() {
             let x = (i as f32 - 2.) * 0.09;
             let stroke = |i| match i {
@@ -252,21 +288,13 @@ impl Builder {
                 let (x0, y0) = stroke(a);
                 let (x1, y1) = stroke(b);
                 let d = vec3(x1 - x0, y1 - y0, 0.);
-                self.origin = vec3(x + 0.5 * (x0 + x1), 0.37 + 0.5 * (y0 + y1), -0.018);
+                self.origin = at + vec3(x + 0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.);
                 self.rotation = Quat::from_rotation_z(d.y.atan2(d.x));
-                self.bar(Vec3::ZERO, vec3(d.length() + 0.008, 0.01, 0.), 0., LUME);
+                self.bar(Vec3::ZERO, vec3(d.length() + 0.008, 0.01, 0.), 0., finish);
             }
         }
         self.rotation = Quat::IDENTITY;
         self.origin = Vec3::ZERO;
-        // Short graduation marks inside the minute track.
-        for i in 0..120 {
-            if i % 2 == 1 {
-                self.rotation = Quat::from_rotation_z(TAU * i as f32 / 120.);
-                self.bar(vec3(0., 0.786, -0.019), vec3(0.003, 0.013, 0.), 0., PAINT);
-            }
-        }
-        self.rotation = Quat::IDENTITY;
     }
 
     fn strap(&mut self) {
@@ -357,98 +385,88 @@ fn instance(model: usize) -> Loose {
     }
 }
 
-const LETTERS: usize = 48;
-
-// Quadratic pen strokes. The long stem, hooked bowls and accents are
-// independent, so each letter can be repeated around the case by instancing.
-fn engraving(b: &mut Builder) -> Vec<Loose> {
-    let letters: [usize; 8] = std::array::from_fn(|glyph| {
-        let mut stroke = |a: [f32; 2], c: [f32; 2], end: [f32; 2]| {
-            let [a, c, end] = [a, c, end].map(Vec2::from);
-            b.grid(10, 6, |u, v| {
-                let p = a.lerp(c, u);
-                let q = c.lerp(end, u);
-                let tangent = (q - p).normalize();
-                let width = 0.13 + (0.93 + 0.36 * tangent.y.abs()) * (PI * u).sin().max(0.).sqrt();
-                let edge = v * 2. - 1.;
-                let point = p.lerp(q, u) * 0.0105 + tangent.perp() * edge * width * 0.007;
-                let (y, x) = point.x.sin_cos();
-                let n = vec3(x, y, 0.);
-                // A dark lip, copper edge and luminous core in the recessed band.
-                let finish = match (v * 6.).round() as i32 {
-                    0 | 6 => [27, 16, 12, 0],
-                    1 | 5 => [191, 52, 4, 0],
-                    2 | 4 => [255, 146, 17, 0],
-                    _ => [255, 241, 141, 0],
-                };
-                (
-                    n * (0.9928 - 0.0015 * edge.abs()) + Vec3::Z * (point.y - 0.1925),
-                    n,
-                    finish,
-                )
-            });
-        };
-        if glyph == 0 {
-            stroke([-2., 0.], [0., 1.], [0., 4.]);
-            stroke([0., 4.], [0., 1.], [2., 0.]);
-            stroke([2., 0.], [0., -1.], [0., -4.]);
-            stroke([0., -4.], [0., -1.], [-2., 0.]);
-        } else {
-            // Alternating ascenders and descenders.
-            if glyph % 2 == 0 {
-                stroke([-5., -5.], [0., -4.], [-1., 4.]);
-            } else {
-                stroke([-4., -3.], [-1., -2.], [-2., 6.]);
-            }
-            match glyph % 4 {
-                0 => {
-                    stroke([-5., 1.], [1., -2.], [4., 4.]);
-                    stroke([4., 4.], [3., -4.], [0., -5.]);
-                }
-                1 => {
-                    stroke([-2., 1.], [4., 5.], [3., -1.]);
-                    stroke([3., -1.], [2., -4.], [0., -2.]);
-                }
-                2 => {
-                    stroke([-5., 2.], [2., -2.], [4., 3.]);
-                    stroke([-1., 0.], [1., -4.], [6., -2.]);
-                }
-                _ => {
-                    stroke([-2., 0.], [2., 3.], [4., 1.]);
-                    stroke([4., 1.], [-3., -6.], [6., -4.]);
-                }
-            }
-            if glyph > 4 {
-                stroke([0., 4.], [2., 6.], [5., 5.]);
-            }
-        }
-        b.end()
-    });
-    // Leave room for the crown.
-    (2..LETTERS - 1)
-        .map(|i| {
-            let angle = TAU * i as f32 / LETTERS as f32;
-            let model = letters[i % letters.len()];
-            Loose {
-                turn: Quat::from_rotation_z(angle).to_array(),
-                ..instance(model)
-            }
-        })
-        .collect()
+pub struct Watch {
+    back: Loose,
+    wall: Loose,
+    face: Loose,
+    crystal: Loose,
+    hands: [Loose; 3],
+    cap: Loose,
+    nozzle: Loose,
+    movement: movement::Movement,
+    dial: torch::Dial,
+    ident: ident::Ident,
+    parts: Vec<Loose>,
 }
 
-pub struct Watch {
-    // Hands first, followed by one instance per letter.
-    moving: Vec<Loose>,
+pub const CLOSED: f32 = 1.2;
+pub const OPEN: f32 = -1.02;
+
+pub fn lifted(lift: f32) -> Vec3 {
+    // Lift clear of the winding stem before sliding off to the left.
+    let slide = ((lift - 0.18) / 0.82).clamp(0., 1.);
+    vec3(
+        -2.28 * slide,
+        0.,
+        0.38 * (PI * lift).sin() - 0.372 * crate::ease((lift - 0.90) * 10.),
+    )
 }
 
 pub fn world(renderer: &mut Renderer) -> Watch {
     let mut b = Builder::default();
     b.case();
     b.strap();
-    b.dial();
-    let body = b.end();
+    let back = instance(b.end());
+    b.wall();
+    b.crown();
+    let wall = instance(b.end());
+    b.bezel();
+    let dial = b.dial();
+    let face = instance(b.end());
+    let movement = b.movement();
+    b.grid(1, 1, |u, v| {
+        (vec3(0., u, v), Vec3::X, [223, 160, 91, 43 + 10])
+    });
+    let cap = instance(b.end());
 
+    b.turn(
+        32,
+        &[(0.002, 0.), (0.013, 0.048), (0.007, 0.128)],
+        [112, 213, 255, 0],
+    );
+    b.turn(
+        32,
+        &[
+            (0., 0.116),
+            (0.027, 0.116),
+            (0.035, 0.145),
+            (0.035, 0.24),
+            (0.046, 0.252),
+            (0.046, 0.28),
+        ],
+        [207, 122, 69, 64 + 6],
+    );
+    b.turn(
+        40,
+        &[
+            (0.046, 0.28),
+            (0.052, 0.29),
+            (0.052, 0.4),
+            (0.07, 0.413),
+            (0.07, 1.3),
+            (0., 1.3),
+        ],
+        BLACK,
+    );
+    for i in 0..4 {
+        let z = 0.29 + i as f32 * 0.025;
+        b.turn(
+            40,
+            &[(0.052, z), (0.055, z + 0.004), (0.052, z + 0.014)],
+            STEEL,
+        );
+    }
+    let nozzle = instance(b.end());
     let mut hands = [instance(0); 3];
     for (i, (length, width, z)) in [
         (0.498, 0.083, 0.026),
@@ -502,8 +520,6 @@ pub fn world(renderer: &mut Renderer) -> Watch {
         );
         hands[i] = instance(b.end());
     }
-    let mut moving = hands.to_vec();
-    moving.extend(engraving(&mut b));
     // Shallow crystal. Its centre clears the second hand.
     let first = b.models.vertices.len();
     b.grid(128, 12, |u, v| {
@@ -519,7 +535,7 @@ pub fn world(renderer: &mut Renderer) -> Watch {
     for v in &mut b.models.vertices[first..] {
         v.normal[3] = 126;
     }
-    let crystal = b.end();
+    let crystal = instance(b.end());
 
     // Smoked glass over the virtual copy of the watch.
     let first = b.models.vertices.len();
@@ -548,12 +564,9 @@ pub fn world(renderer: &mut Renderer) -> Watch {
         v.normal[3] = 67;
     }
     let floor = b.end();
+    let ident = b.ident();
     renderer.set_things(b.models);
-    renderer.set_still(
-        &[instance(body), instance(floor), instance(crystal)],
-        &[3],
-        Default::default(),
-    );
+    renderer.set_still(&[instance(floor)], &[1], Default::default());
     renderer.set_sky(Sky {
         colour: vec3(0.025, 0.031, 0.04),
         above: vec3(0.33, 0.37, 0.42),
@@ -572,23 +585,119 @@ pub fn world(renderer: &mut Renderer) -> Watch {
         ],
         ..Sky::default()
     });
+    renderer.mirror = Some(MIRROR);
     renderer.effects.surfaces = true;
     renderer.effects.grain = true;
-    Watch { moving }
+    Watch {
+        back,
+        ident,
+        wall,
+        face,
+        crystal,
+        hands,
+        movement,
+        dial,
+        cap,
+        nozzle,
+        parts: Vec::with_capacity(32),
+    }
 }
 
 impl Watch {
-    pub fn tick(&mut self, renderer: &mut Renderer, seconds: f32) {
-        let time = 10. * 3600. + 9. * 60. + 37. + seconds;
-        for (hand, period) in self.moving[..3].iter_mut().zip([43200., 3600., 60.]) {
+    pub fn fresh(&mut self) {
+        self.dial.reset();
+    }
+
+    pub fn burn(&mut self, a: Vec2, b: Vec2, time: f32, cut: f32) {
+        self.dial.stroke(a, b, time, cut);
+    }
+
+    // Fill the material exposed by a plane crossing a turned part. The
+    // intersection of an annulus and x = cut is one or two chords.
+    fn section(&mut self, cut: f32, offset: Vec3, radii: [f32; 2], z: [f32; 2]) {
+        let [inner, outer] = radii.map(|r| (r * r - cut * cut).max(0.).sqrt());
+        if outer <= inner {
+            return;
+        }
+        for y in [-outer, inner] {
+            let mut cap = self.cap;
+            cap.middle = (offset + vec3(cut, y, z[0])).to_array();
+            cap.size = [1., outer - inner, z[1] - z[0]];
+            self.parts.push(cap);
+        }
+    }
+
+    pub fn tick(&mut self, renderer: &mut Renderer, seconds: f32, time: f32, pose: crate::Pose) {
+        self.assemble(renderer, seconds, time, pose);
+        renderer.set_loose(&self.parts, Default::default(), None);
+    }
+
+    pub(super) fn ad(
+        &mut self,
+        renderer: &mut Renderer,
+        shot: &crate::Shot,
+        aspect: f32,
+        seconds: f32,
+        hour: f64,
+    ) {
+        self.assemble(
+            renderer,
+            seconds,
+            (hour.rem_euclid(12.) * 3600.) as f32,
+            shot.pose,
+        );
+        self.ident
+            .place(&mut self.parts, shot, aspect, hour, self.crystal.model);
+        renderer.set_loose(&self.parts, Default::default(), None);
+    }
+
+    fn assemble(&mut self, renderer: &mut Renderer, seconds: f32, time: f32, pose: crate::Pose) {
+        let crate::Pose {
+            cut,
+            lift,
+            shift,
+            torch,
+            tip,
+        } = pose;
+        self.dial.update(renderer, seconds);
+        self.parts.clear();
+        self.parts.push(self.back);
+        let offset = lifted(lift);
+        let mut wall = self.wall;
+        let slice = cut < CLOSED;
+        if slice {
+            wall.bend = Bend::section(Vec3::X, cut);
+            self.section(cut, Vec3::ZERO, [0.84, 1.], [-0.33, -0.071]);
+            self.section(cut, offset, [0.811, 0.979], [-0.063, 0.066]);
+            self.section(cut, offset, [0., 0.812], [-0.053, -0.02]);
+        }
+        self.parts.push(wall);
+        if slice || lift > 0. {
+            self.movement.pose(&mut self.parts, seconds);
+        }
+
+        for (hand, period) in self.hands.iter_mut().zip([43200., 3600., 60.]) {
             hand.turn = Quat::from_rotation_z(-TAU * (time % period) / period).to_array();
         }
-        // Three travelling waves. Vary only the emissive strength, leaving
-        // the vertices and indices of every stroke on the GPU.
-        for (i, letter) in self.moving[3..].iter_mut().enumerate() {
-            let phase = TAU * 3. * i as f32 / LETTERS as f32 - seconds * 2.15;
-            letter.dark = 0.64 * (1. - (0.5 + 0.5 * phase.cos()).powi(3));
+        if let Some(at) = tip {
+            let mut nozzle = self.nozzle;
+            nozzle.middle = (at.extend(-0.015) + offset).to_array();
+            nozzle.turn =
+                Quat::from_rotation_arc(Vec3::Z, vec3(0.72, 0.48, 0.60).normalize()).to_array();
+            self.parts.push(nozzle);
         }
-        renderer.set_loose(&self.moving, Default::default(), None);
+        let top = std::iter::once(self.crystal)
+            .chain(self.hands)
+            .filter(|_| !torch);
+        for mut part in std::iter::once(self.face).chain(top) {
+            part.middle = offset.to_array();
+            if slice {
+                part.bend = Bend::section(Quat::from_array(part.turn).inverse() * Vec3::X, cut);
+            }
+            self.parts.push(part);
+        }
+        for part in &mut self.parts {
+            part.middle[0] += shift;
+        }
     }
 }

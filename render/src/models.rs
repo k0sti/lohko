@@ -26,6 +26,46 @@ pub struct Library {
     pub tallest: f32,
 }
 
+impl Library {
+    /// Add a native octree world as one instanceable model in metres relative
+    /// to `origin`. The table maps material IDs to RGB and a finish byte
+    /// (1 + roughness step 0..20 + 21 * metal step 0..4, or 0 for emission).
+    /// Only contour again when the root or the requested detail changes.
+    pub fn add_world(
+        &mut self,
+        tree: &lohko::Octree,
+        world: lohko::World,
+        origin: glam::DVec3,
+        lod: u8,
+        finishes: &[[u8; 4]],
+    ) -> usize {
+        let view = crate::mesh::View {
+            palette: &[],
+            eye: Vec3::ZERO,
+            max_lod: lod.min(world.frame.depth()).min(30),
+            detail: 0.,
+            tint_lod: false,
+            outlines: false,
+            smooth: 1.,
+        };
+        let mesh = lohko::finish(crate::contour::surfaces(tree, world.root, &view, finishes));
+        let (low, side) = world.frame.place(&lohko::Address::root());
+        let offset = glam::DVec3::from(low) - origin;
+        let first = self.vertices.len() as u32;
+        self.vertices.extend(mesh.vertices.into_iter().map(|mut v| {
+            v.position = (offset + Vec3::from(v.position).as_dvec3() * side)
+                .as_vec3()
+                .to_array();
+            v
+        }));
+        self.ranges
+            .push((self.indices.len() as u32, mesh.indices.len() as u32));
+        self.indices
+            .extend(mesh.indices.into_iter().map(|i| first + i));
+        self.ranges.len() - 1
+    }
+}
+
 /// Draws all visible plants of a model at once.
 pub(crate) struct Plants {
     program: Program,
@@ -195,7 +235,7 @@ pub struct Bend {
     looks: [u16; 4],
     /// What is added to the colour there, laid out as the corners are.
     tones: [[i8; 4]; 3],
-    /// 0 if nothing is changed, or else 1, and from bits 1 and 4 on the side and the level.
+    /// 0 for unchanged, 2 for a plane, 4 for a display. Odd values encode a bend with side and level at bits 1 and 4.
     kind: u32,
 }
 
@@ -265,6 +305,35 @@ impl Bend {
         own
     }
 
+    /// Clip in model coordinates, keeping points where normal.dot(point) <= offset.
+    /// A plane uses the first four words of the instance in place of corner offsets.
+    pub fn section(normal: Vec3, offset: f32) -> Self {
+        let mut own = Self {
+            kind: 2,
+            ..Self::default()
+        };
+        own.corners[..4].copy_from_slice(&normal.extend(-offset).to_array().map(bytemuck::cast));
+        own
+    }
+
+    /// Map the renderer's live picture to the emissive faces of this
+    /// instance, in local XY coordinates, starting at the bottom left.
+    pub fn display(origin: [f32; 2], size: [f32; 2]) -> Self {
+        let [x, y] = origin;
+        let [w, h] = size;
+        assert!(w > 0. && h > 0.);
+        let mut own = Self {
+            kind: 4,
+            ..Self::default()
+        };
+        own.corners[..4].copy_from_slice(&[x, y, 1. / w, 1. / h].map(bytemuck::cast));
+        own
+    }
+
+    pub fn is_display(&self) -> bool {
+        self.kind == 4
+    }
+
     pub fn is_none(&self) -> bool {
         self.kind == 0
     }
@@ -289,6 +358,9 @@ impl Bend {
 
     /// How far the farthest corner goes.
     fn reach(&self) -> f32 {
+        if self.kind & 1 == 0 {
+            return 0.;
+        }
         let far = (0..8).map(|i| self.corner(i).length());
         far.fold(0.0, f32::max) * (1u32 << (self.kind >> 4)) as f32
     }
@@ -555,6 +627,19 @@ impl Things {
         unsafe {
             self.leave(gl, 0);
             self.grow(gl, &library);
+        }
+    }
+
+    pub unsafe fn update_vertices(&self, gl: &glow::Context, first: usize, vertices: &[Vertex]) {
+        let stride = size_of::<Vertex>();
+        assert!(
+            first <= self.filled[0] / stride && vertices.len() <= self.filled[0] / stride - first
+        );
+        let offset = i32::try_from(first * stride).expect("vertex offset");
+        // SAFETY: the range is inside the uploaded vertex buffer, and GL copies the data.
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.models[0]));
+            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, offset, bytemuck::cast_slice(vertices));
         }
     }
 
@@ -1050,6 +1135,37 @@ fn ball_of(models: &[Ball], thing: &Loose) -> Option<Ball> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_world_keeps_its_frame_and_distinct_metal_finishes() {
+        use lohko::{Frame, Octree, Symmetry, World};
+        let mut tree = Octree::new(Symmetry::None);
+        let mut world = World::new(Frame::centred(1, -2).unwrap());
+        let a = tree.solid(0);
+        let b = tree.solid(1);
+        assert!(world.fill(&mut tree, [-2, -1, 0], [0, 2, 1], a));
+        assert!(world.fill(&mut tree, [0, -1, 0], [2, 2, 1], b));
+        let palette = [[34, 56, 78, 11], [34, 56, 78, 90]];
+        let mut lib = Library::default();
+        for index in 0..2 {
+            let first = lib.vertices.len();
+            assert_eq!(
+                lib.add_world(&tree, world, glam::DVec3::X, 3, &palette),
+                index
+            );
+            let (start, count) = lib.ranges[index];
+            let faces = &lib.indices[start as usize..][..count as usize];
+            assert!(faces.iter().all(|i| (*i as usize) >= first));
+            let vertices = &lib.vertices[first..];
+            for colour in palette {
+                assert!(vertices.iter().any(|v| v.color == colour));
+            }
+            assert!(vertices.iter().any(|v| v.position == [-1.5, -0.25, 0.]));
+            assert!(vertices.iter().any(|v| v.position == [-0.5, 0.5, 0.25]));
+        }
+        assert_eq!(Bend::section(Vec3::X, 0.8).reach(), 0.);
+        assert_eq!(Bend::display([0.; 2], [1.; 2]).reach(), 0.);
+    }
 
     #[test]
     fn a_direction_fits_in_two_bytes() {

@@ -15,6 +15,7 @@ name = "all"
 path = "tests/all.rs"
 
 [dependencies]
+lohko-watch = { path = "../watch" }
 bytemuck = "1.24"
 lohko-catalogue = { path = "../catalogue" }
 lohko-models = { path = "../models" }

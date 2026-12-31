@@ -1,0 +1,12 @@
+[package]
+name = "lohko-watch"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "A live mechanical watch for the Lohko demo and in-world displays"
+
+[dependencies]
+glam = "0.30"
+lohko = { path = ".." }
+lohko-render = { path = "../render" }
