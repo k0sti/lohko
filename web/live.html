@@ -16,6 +16,7 @@
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: radial-gradient(ellipse at center, #05070cb0, #05070c30 75%); }
   #wishes strong { font-size: clamp(34px, 8vw, 88px); line-height: 1.05; font-weight: 600; color: var(--gold); }
   #wishes span { font-size: clamp(17px, 2.6vw, 28px); }
+  #wishes em { font-style: normal; font-size: clamp(14px, 1.7vw, 19px); color: #dfe5ea; margin-top: 6px; }
   #in { white-space: nowrap; position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%); padding: 11px 22px; border: 0; border-radius: 6px; background: var(--gold); color: #1c1606; font: inherit; font-weight: 600; cursor: pointer; }
   footer { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 2px 18px; padding: 7px 16px calc(7px + env(safe-area-inset-bottom)); color: var(--soft); font-size: 14px; }
   footer a, footer button { color: var(--gold); background: none; border: 0; padding: 5px 0; font: inherit; text-decoration: none; cursor: pointer; }
@@ -24,10 +25,10 @@
 </style>
 <div id="stage">
   <video id="video" playsinline muted autoplay disableremoteplayback></video>
-  <button id="wishes" aria-label="Happy New Year 2027! Close the wishes"><strong>Happy New Year 2027!</strong><span>Hyvää uutta vuotta! Gott nytt år!</span></button>
+  <button id="wishes" aria-label="Happy New Year 2027! Greetings from Kosti and the agent team. Close the wishes"><strong>Happy New Year 2027!</strong><span>Hyvää uutta vuotta! Gott nytt år!</span><em>Greetings from Kosti and the agent team:<br>Claude, Codex and the Kodamas Kuusi, Koivu and Pihlaja</em></button>
   <p id="said" role="status"></p>
   <button id="in" hidden>Sign in with Kota to watch</button>
 </div>
-<footer><a id="play" href="/maailma/" target="_top">Play in Happy Planet</a><button id="sound" hidden>Sound on</button><button id="full" hidden>Full screen</button><span id="here" hidden></span><a id="site" href="https://lohko.app/" target="_top">lohko.app</a></footer>
+<footer><a id="play" href="/maailma/" target="_top">Play in Happy Planet</a><button id="sound" hidden>Sound on</button><button id="full" hidden>Full screen</button><span id="here" hidden></span><a id="credits" href="https://lohko.app/credits/" target="_top">Credits</a><a id="site" href="https://lohko.app/" target="_top">lohko.app</a></footer>
 <script type="module" src="live.js"></script>
 </html>

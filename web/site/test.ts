@@ -48,6 +48,7 @@ const tests: Record<string, () => Promise<void>> = {
     await page.goto(origin);
     check(await page.locator("main > a").getAttribute("href") === "https://happyplanet.lohko.app/", "the way to the world is missing");
     check(await page.locator("main > iframe").getAttribute("src") === "https://happyplanet.lohko.app/live", "the stream is missing");
+    check((await fetch(`${origin}credits/index.html`)).ok, "the credits are missing");
     await page.click('a[href="/engine/"]');
     await page.waitForSelector("html.ready", { timeout: 15_000, state: "attached" });
   },

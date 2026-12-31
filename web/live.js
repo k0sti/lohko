@@ -9,7 +9,7 @@ const tell = (text) => { $("said").textContent = text; };
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 let person, player;
 // On the front page of lohko.app these ways out are beside this.
-$("play").hidden = $("site").hidden = window.top !== window;
+$("play").hidden = $("credits").hidden = $("site").hidden = window.top !== window;
 
 function out() {
   person = undefined;
