@@ -60,6 +60,14 @@ export async function join({ id, address, token, listen }) {
   if (listen) setInterval(async () => window.report(id, room.state, await route(pub.track)), 2000);
 }
 
+/** What one was saying ends here, also what was still to come of it. */
+export function hush(id) {
+  const player = players.get(id);
+  if (!player) return;
+  player.next = undefined;
+  for (const src of player.sources ?? []) src.stop();
+}
+
 export async function play({ id, data }) {
   const { audio, out, room } = players.get(id);
   if (room.state !== "connected") throw Error("offline");
@@ -69,9 +77,10 @@ export async function play({ id, data }) {
   const src = audio.createBufferSource();
   src.buffer = buffer;
   src.connect(out);
-  const ended = new Promise(resolve => { src.onended = resolve; });
   // Pieces of one sound follow each other without a gap. The first has a little time in hand.
-  const player = players.get(id);
+  const player = players.get(id), sources = player.sources ??= new Set();
+  const ended = new Promise(resolve => { src.onended = () => { sources.delete(src); resolve(); }; });
+  sources.add(src);
   const at = Math.max(player.next ?? 0, audio.currentTime + 0.12);
   player.next = at + buffer.duration;
   src.start(at);

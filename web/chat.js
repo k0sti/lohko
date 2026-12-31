@@ -832,19 +832,37 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
     ear?.close();
     ear = undefined;
     if (!track) return;
-    const own = ear = { track, close() { over = true; void audio.close(); send({ end: true }); } }, audio = new AudioContext();
+    const audio = new AudioContext();
+    // `came` is when the last sound came, to tell whether this has got stuck.
+    const own = ear = { track, came: performance.now(), wake() { if (audio.state !== "running") void audio.resume().catch(() => {}); },
+      close() { over = true; void audio.close(); send({ end: true }); } };
     let over = false;
     audio.audioWorklet.addModule("speaker.js").then(() => {
       if (over) return;
       const node = new AudioWorkletNode(audio, "ear", { numberOfOutputs: 0 }), cut = speech(audio.sampleRate);
-      node.port.onmessage = ({ data }) => { if (ear === own) for (const what of cut(data, least())) send(what); };
+      node.port.onmessage = ({ data }) => { if (ear !== own) return; if (data.some((x) => x)) { own.came = performance.now(); stuck = 0; } for (const what of cut(data, least())) send(what); };
       audio.createMediaStreamSource(new MediaStream([track])).connect(node);
       void audio.resume();
     }).catch((error) => note(`Speech can't be written down: ${error.message}`));
   }
 
+  /** A browser may leave the first one asleep, or give it nothing, such as when headphones change as the microphone
+      goes on. Then another one is made. Not without end, as a microphone may also be muted. */
+  let stuck = 0;
+  function wake() {
+    if (!ear || performance.now() - ear.came < 2500) return;
+    if (stuck >= 5) return;
+    stuck++;
+    ear.close();
+    ear = undefined;
+    listen();
+  }
+  const touched = () => { stuck = 0; ear?.wake(); };
+  for (const what of ["pointerdown", "keydown"]) addEventListener(what, touched, true);
+
   const loud = setInterval(() => {
     let changed = false;
+    wake();
     me.mix();
     for (const person of state.call ? people.values() : []) {
       const level = person.voice && person.way?.getReceivers().find((r) => r.track.kind === "audio")?.getSynchronizationSources()[0]?.audioLevel || 0;
@@ -858,6 +876,7 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
     disconnect();
     clearTimeout(again);
     clearInterval(loud);
+    for (const what of ["pointerdown", "keydown"]) removeEventListener(what, touched, true);
     if (scene) void scene.close();
     state.call = false;
     drop("voice");
