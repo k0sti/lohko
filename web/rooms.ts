@@ -20,6 +20,11 @@
 // If its game has `requiresLogin`, only those who are signed in come in.
 // In "world", "overseer":"<Kota key in hex>" reserves that account for chat alone.
 // It hears and answers only people who tick it in the list.
+// Also in "world", "savedChat":{"folder":"/private/chats","name":"HappyPlanet","timeZone":"Europe/Helsinki"}
+// saves lines by circle. Use a private folder outside any game or page, with one server writing to it.
+// Each Kodama and the overseer use their own Kota login (lohko-mcp --session). With the same bearer
+// session they can GET /rooms/the-shared-world/saved and, below it, <circle>/<day>.md and its relative pictures.
+// The list has up to 100 files, newest first. For older files add ?before=<last day><last circle>.
 // An AI may have no account. With "talkers":["<SHA-256 in hex>"] it writes and hears there too if it has the key
 // with that hash (`lohko-mcp --chat-key`), comes in where a login is needed, and can do no more than a visitor otherwise.
 // People of a room have a chat (chat.ts). Voices and camera feeds go from browser to browser, for which
@@ -48,22 +53,12 @@ import { promisify } from "node:util";
 import { brotliCompress, constants } from "node:zlib";
 import type { ServerWebSocket } from "bun";
 import { forward as forwardLines } from "./ai-lines";
-import { Chat, Pictures, soniox, type Hearing, type Soniox } from "./chat";
+import { SavedChats, type ChatFolder } from "./saved-chats";
+import { Chat, Pictures, PICTURE, matches, soniox, type Hearing, type Soniox } from "./chat";
 
 // Both profiles require a host supporting --max-people. The matching Host
 // enforces eight seats per link and the game's own lower limit.
 const FRAME = 300_000;
-const PICTURE = 500_000;
-/** Check the file's own mark against the type it came with. */
-function matches(type: string, bytes: Uint8Array) {
-  const starts = (...mark: number[]) => mark.every((n, i) => bytes[i] === n);
-  switch (type) {
-    case "image/png": return starts(137, 80, 78, 71, 13, 10, 26, 10);
-    case "image/jpeg": return starts(255, 216, 255);
-    case "image/webp": return starts(82, 73, 70, 70) && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80;
-    default: return false;
-  }
-}
 // What may wait for one guest. Whoever comes in gets all files of the game and its world at once, and a land
 // by a map has some megabytes.
 const QUEUE_LIMIT = 32 * 1024 * 1024;
@@ -108,7 +103,7 @@ type Config = {
   profile?: "small" | "world64";
   maxPeople?: number;
   /** The world that is always open. Its places are not among those of the rooms. */
-  world?: { game: string; places: number; save?: string; edits?: boolean; overseer?: string };
+  world?: { game: string; places: number; save?: string; edits?: boolean; overseer?: string; savedChat?: ChatFolder };
   origin: string;
   port: number;
   /** An empty room gives its places back after this, and one where nobody ever came after that. */
@@ -279,7 +274,7 @@ type Pair = { pair: string; client: string; game: string; over?: () => void; own
 const HOLDS = 30_000, BRINGS = 10_000;
 // The world that is always open has the same address for ever, so that those in it come back by
 // themselves after a restart. Everybody may come, so its invitation is no secret.
-const WORLD = "the-shared-world", WELCOME = "everyone-may-come-in";
+const WORLD = "the-shared-world", WELCOME = "everyone-may-come-in", SAVED = `/rooms/${WORLD}/saved`;
 /** So long it may take to write its save, and so many connections one address can have there. */
 const SAVES = 10_000, WORLD_EACH = 8;
 const key = () => randomBytes(18).toString("base64url");
@@ -322,6 +317,12 @@ const files = new Set(["/app.js", "/grower.js", "/server.js", "/room-ui.js", "/r
 const reply = (value: object, status = 200) =>
   Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (status: number, why?: string, more: object = {}) => reply({ error: status, why, ...more }, status);
+function pictureResponse(file: { bytes: Uint8Array; type: string }) {
+  return new Response(file.bytes, { headers: {
+    "Content-Type": file.type, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+    "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  } });
+}
 const seconds = (until?: number) => until && Math.max(0, Math.ceil((until - Date.now()) / 1000));
 
 /** Soniox with the key in a file, or nothing without one. */
@@ -357,6 +358,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   const base = new URL(origin);
   if (origin !== base.origin || !(base.protocol === "https:" ||
       (base.protocol === "http:" && base.hostname === "127.0.0.1"))) throw Error("Use an HTTPS origin");
+  const saved = standing?.savedChat && new SavedChats(standing.savedChat);
   const voice = livekit && liveKit(livekit);
   const sockets = origin.replace(/^http/, "ws");
   const catalog = new Map<string, Game>();
@@ -431,7 +433,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   const pageHeaders = {
     "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
-      `connect-src 'self' ${sockets}${voice ? " " + voice.sources : ""}; img-src data: blob: ${kota ? new URL(kota).origin : ""}; media-src blob:; ` +
+      `connect-src 'self' ${sockets}${voice ? " " + voice.sources : ""}; img-src data: blob: ${saved ? origin + SAVED + "/" : ""} ${kota ? new URL(kota).origin : ""}; media-src blob:; ` +
       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   };
   const rooms = new Map<string, Room>();
@@ -614,7 +616,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room = {
           id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href, admins: door.admins,
           standing: true, came: true, admitting: 0, guests: new Set(), tickets: new Map(),
-          chat: new Chat({ pictures, overseer: standing.overseer, positions: () => positions(room!), speaker: speaker ?? forwardLines(), token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
+          chat: new Chat({ pictures, saved, overseer: standing.overseer, positions: () => positions(room!), speaker: speaker ?? forwardLines(), token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
         };
         rooms.set(WORLD, room);
       }
@@ -815,6 +817,21 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       const from = req.headers.get("origin");
       const bearer = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1];
       const visits = from !== null && from !== origin;
+      if (path === SAVED || path.startsWith(SAVED + "/")) {
+        if (!saved || visits || req.method !== "GET") return fail(404);
+        const account = await signedIn(req);
+        if (!account) return fail(404);
+        if (path === SAVED) {
+          const files = await saved.list(account, new URL(req.url).searchParams.get("before"));
+          return Response.json(files, { headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+        }
+        const file = await saved.read(account, path.slice(SAVED.length + 1));
+        if (!file) return fail(404);
+        if (file.type) return pictureResponse(file);
+        return new Response(file.bytes, { headers: {
+          "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+        } });
+      }
       if (visits && !(standing && elsewhere.has(from) && req.method === "GET" && (path === "/world" || path === `/rooms/${WORLD}/socket`))) return fail(403);
       if (picture) {
         const [, room, id] = picture;
@@ -831,10 +848,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         if (req.method !== "GET" || !id) return fail(405);
         const file = access.get(id);
         if (!file) return fail(404);
-        return new Response(file.bytes, { headers: {
-          "Content-Type": file.type, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
-          "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        } });
+        return pictureResponse(file);
       }
       if (req.method === "POST") {
         if (!from && !bearer && (!path.endsWith("/join") || req.headers.has("cookie"))) return fail(403);
@@ -1157,6 +1171,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
     await server.stop(true);
     // It writes its save.
     await closing;
+    await saved?.flush();
   } };
 }
 

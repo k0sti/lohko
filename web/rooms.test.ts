@@ -59,7 +59,7 @@ function fixture(idleMs?: number, responseSize?: number, burst?: number, more: o
     method: body ? "POST" : "GET", body: JSON.stringify(body),
   });
   const start = (game = "plaza") => call("/rooms", "owner", { game });
-  return { base, call, start, accounts, host, door, logout, links };
+  return { base, call, start, accounts, host, door, logout, links, stop: rooms.stop };
 }
 
 /** A game for as many as can be. */
@@ -1280,3 +1280,87 @@ test("a key or account lets a program get only pictures it heard, never by id al
   await c.until(() => c.got.some(g => g.said?.text === "49"));
   expect((await c.get(next.id)).status).toBe(404);
 });
+
+test("only verified circle members can list and read a saved file and its pictures", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "saved-chat-"));
+  cleanup.push(() => rmSync(folder, { recursive: true }));
+  const savedChat = { folder, name: "HappyPlanet", timeZone: "Pacific/Auckland" };
+  const world = { game: "plaza", places: 4, savedChat };
+  for (const wrong of [{ name: "../elsewhere" }, { timeZone: "Else/Where" }])
+    expect(() => serveRooms({ origin, port: 0, auth, binary: "", games, world: { ...world, savedChat: { ...savedChat, ...wrong } } })).toThrow();
+  const running = fixture(undefined, undefined, undefined, { world });
+  const [room, code] = (await (await running.call("/world")).json()).invite.split("#")[1].split(".");
+  const at = "/rooms/" + room, saved = at + "/saved";
+  const [ann, pine, other] = [..."abc"].map(k => k.repeat(64));
+  const bearer = { authorization: "Bearer " + pine };
+  const a = await inChat(running.base + at, { origin, cookie: ann }, undefined, code);
+  const b = await inChat(running.base + at, bearer, undefined, code);
+  expect(a.got[0].saved).toBe(true);
+  const elsewhere = await inChat(running.base + "/rooms/" + (await (await running.start()).json()).id, { origin, cookie: ann });
+  expect(elsewhere.got[0].saved).toBeUndefined();
+  b.send({ called: { name: "Pine (AI)" } });
+  b.send({ state: { status: "🤖" } });
+  await a.until(() => a.got.some(g => g.person?.status === "🤖"));
+  const { id } = await (await a.post(png)).json();
+  const path = "pictures/" + id + ".png";
+  a.send({ say: "[words](../../circle.json) <img> ![picture](pictures/" + crypto.randomUUID() + ".png)" });
+  a.send({ say: "look", picture: id });
+  await b.until(() => b.got.some(g => g.said?.picture === id));
+  const live = await b.get(id);
+  // Even after the live copy is gone.
+  for (let i = 0; i < 50; i++) a.send({ say: String(i) });
+  await b.until(() => b.got.some(g => g.said?.text === "49"));
+  expect((await b.get(id)).status).toBe(404);
+  // Shutdown drains pending writes. The next server has only the folder to go by.
+  await running.stop();
+  const { base, call } = fixture(undefined, undefined, undefined, { world });
+  const files = await (await call(saved, ann)).json();
+  expect(files).toHaveLength(1);
+  const [{ id: circle, day }] = files;
+  expect(files).toEqual([{ id: circle, day, names: ["Ann", "Pine (AI)"] }]);
+  expect(await (await fetch(base + saved, { headers: bearer })).json()).toEqual(files);
+  expect(await (await call(saved, other)).json()).toEqual([]);
+  const dir = saved + "/" + circle + "/", file = dir + day + ".md", picture = dir + path;
+  const read = await fetch(base + file, { headers: bearer });
+  expect(read.headers.get("content-type")).toContain("text/plain");
+  expect(read.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(read.headers.get("cache-control")).toBe("no-store");
+  const text = await read.text();
+  expect(text.trimEnd().split("\n").slice(-50).map(line => line.slice(6))).toEqual(Array.from({ length: 50 }, (_, i) => "Ann: " + i));
+  expect(await (await call(file, ann)).text()).toBe(text);
+  expect(text).toContain("\\[words\\]\\(../../circle.json\\) \\<img\\> \\!\\[picture\\]");
+  expect(text.match(/!\[picture\]\(.*\)/g)).toEqual(["![picture](" + path + ")"]);
+  for (const headers of [bearer, { cookie: ann }]) {
+    const response = await fetch(base + picture, { headers });
+    expect(await response.bytes()).toEqual(png);
+    for (const key of ["content-type", "cache-control", "x-content-type-options", "content-security-policy"])
+      expect(response.headers.get(key)).toBe(live.headers.get(key));
+  }
+  const missing = await (await call(dir + "missing", ann)).text();
+  async function denied(path: string, who = "") {
+    const r = await call(path, who);
+    expect(r.status).toBe(404);
+    expect(await r.text()).toBe(missing);
+  }
+  await denied(saved);
+  for (const path of [file, picture]) {
+    await denied(path);
+    await denied(path, other);
+    expect((await fetch(base + path, { headers: { authorization: a.authorization } })).status).toBe(404);
+  }
+  for (const odd of ["circle.json", "../circle.json", "%2e%2e%2fother.md", day + ".md/", day + ".md%00",
+    "pictures/%2fetc%2fpasswd", "pictures/" + id + ".svg", path + "/extra", "pictures/..%5c" + path])
+    await denied(dir + odd, ann);
+  const chat = join(folder, "circle", circle, savedChat.name, "Chat");
+  writeFileSync(join(chat, path), "wrong type");
+  await denied(picture, ann);
+  expect(await (await call(saved + "?before=" + day + circle, ann)).json()).toEqual([]);
+  const metadata = join(folder, "circle", circle, "circle.json");
+  const original = JSON.parse(readFileSync(metadata, "utf8"));
+  writeFileSync(metadata, JSON.stringify({ ...original, keys: [ann, other] }));
+  for (const who of [ann, pine, other]) {
+    expect(await (await call(saved, who)).json()).toEqual([]);
+    await denied(file, who);
+    await denied(picture, who);
+  }
+}, 15_000);
