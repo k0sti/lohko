@@ -277,7 +277,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       press(what);
     };
     parts.call.onclick = () => own?.call(!own.state.call);
-    parts.writes.onclick = parts.written.onclick = () => { kept.writes = kept.writes === false; keep(); own?.tell(); draw(); };
+    parts.writes.onclick = parts.written.onclick = () => { own?.toggles(); kept.writes = kept.writes === false; keep(); own?.tell(); draw(); };
     parts.language.onchange = () => { kept.language = parts.language.value; keep(); own?.tell(); };
     parts.form.onsubmit = async (e) => {
       e.preventDefault();
@@ -731,6 +731,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
   let socket, over = false, again = 0, failures = 0, you = 0, stun = [], greeted = false, ear, busy = Promise.resolve();
   const send = (what) => socket?.readyState === WebSocket.OPEN && (socket.send(what instanceof Uint8Array ? what : JSON.stringify(what)), true);
   me.tell = () => { send({ state: { ...state, away: me.away, language: kept.language ?? "auto" } }); listen(); };
+  me.toggles = () => tells("switched by hand");
   me.does = (status) => { state.status = status; me.tell(); draw(); };
   /** Every second: is one away, and who is one in the game by now? */
   me.look = (away) => {
@@ -900,6 +901,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     }
     else if (what.heard) {
       const { number, from, name, text, done } = what.heard;
+      if (from === you && text && ear) { ear.answered = true; deaf = 0; }
       put(name, text, `heard${done ? "" : " begun"}${from === you ? " own" : ""}`, `${you}/${number}`);
       bubbles?.say(who(from), text, done);
     } else if (what.person) {
@@ -1070,6 +1072,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       if (over) return track.stop();
       local[kind] = track;
       state[kind] = true;
+      if (kind === "voice") deaf = 0;
       // The person may pull it out, or take the permission back.
       track.onended = () => { if (local[kind] === track) me.turn(kind); };
       // Before any of it goes there.
@@ -1102,7 +1105,8 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     if (!track) return;
     const audio = new AudioContext();
     // `came` is when the last sound came, to tell whether this has got stuck. A busy page takes a while to begin.
-    const own = ear = { track, ready: false, speaks: false, came: performance.now() + READY, wake() { if (audio.state !== "running") void audio.resume().catch(() => {}); },
+    const own = ear = { track, ready: false, speaks: false, came: performance.now() + READY, began: performance.now(), peak: 0, pieces: 0, said: 0, answered: false,
+      state: () => audio.state, wake() { if (audio.state !== "running") void audio.resume().catch(() => {}); },
       close() { over = true; void audio.close(); send({ end: true }); } };
     let over = false;
     audio.audioWorklet.addModule("speaker.js").then(() => {
@@ -1111,8 +1115,11 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       node.port.onmessage = ({ data }) => {
         if (ear !== own) return;
         if (data.some((x) => x)) { own.came = performance.now(); stuck = 0; }
+        own.peak = Math.max(own.peak, Math.hypot(...data) / Math.sqrt(data.length));
         const parts = cut(data, least());
         own.speaks = parts.length > 0 && !parts.at(-1).end;
+        if (own.speaks) own.said ||= performance.now();
+        if (parts.at(-1)?.end) own.pieces++;
         for (const what of parts) send(what);
       };
       audio.createMediaStreamSource(new MediaStream([track])).connect(node);
@@ -1127,12 +1134,29 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
 
   /** A browser may leave the first one asleep, or give it nothing, such as when headphones change as the microphone
       goes on. Then another one is made. Not without end, as a microphone may also be muted. */
-  let stuck = 0;
+  let stuck = 0, deaf = 0;
   function wake() {
-    if (!ear || performance.now() - ear.came < 2500) return;
+    if (!ear) return;
+    const now = performance.now();
+    if (now - ear.came < 2500) {
+      // It gets sound, and still no text has come of it: nothing that is loud enough for speech since it began, or
+      // speech without an answer. What the browser gives then can be of no use, and only a new one hears.
+      if (ear.answered || deaf >= 4 || !ear.ready) return;
+      if (ear.said ? now - ear.said < 6000 : now - ear.began < 8000 || !document.hasFocus()) return;
+      deaf++;
+      tells("no text");
+      return anew();
+    }
     if (stuck >= 5) return;
     stuck++;
+    tells("no sound");
     anew();
+  }
+  /** For the log of the server: how the one that is given up was. Only numbers and states, nothing of what was said. */
+  function tells(why) {
+    if (!ear) return;
+    const now = performance.now(), ago = (then) => Math.round((now - then) / 100) / 10;
+    send({ ear: `${why}, ${ear.state()}, ready ${ear.ready}, age ${ago(ear.began)}, sound ${ago(ear.came)} ago, peak ${ear.peak.toFixed(4)}, pieces ${ear.pieces}, answered ${ear.answered}, track ${ear.track.readyState} ${ear.track.muted ? "muted" : "open"}, relay ${!!relay}` });
   }
   function anew() {
     ear?.close();

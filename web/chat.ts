@@ -464,6 +464,8 @@ export class Chat {
       if (other && other !== person && other.state.call && person.state.call)
         other.wire.send(JSON.stringify({ from: person.id, signal: what.signal }));
     } else if (what.end === true) this.ended(person);
+    // Why a page gave up what listened to its microphone. No words and no names.
+    else if (typeof what.ear === "string") console.log(`Microphone: ${what.ear.replace(/[^\w ,.-]/g, "").slice(0, 240)}`);
     else return false;
     return true;
   }
