@@ -56,7 +56,7 @@ setInterval(async () => {
     const { one, players, status, results } = await read("state");
     if (one) {
       el("bot2").parentElement.hidden = true;
-      el("bot1").lastChild.textContent = "Kajo · AI";
+      el("bot1").lastChild.textContent = "Kettu · AI";
     }
     el("status").textContent = status;
     for (const id of ["1","2"]) {

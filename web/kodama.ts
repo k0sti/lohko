@@ -61,26 +61,10 @@ export async function stage(callbacks: Record<string, Function> = {}) {
       (window as any).bots = await import(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
     }, script);
     return {
-      join: (id: number, grant: Grant, listen: boolean | "world" | "consent" = false) => page.evaluate(args => (window as any).bots.join(args), { id, ...grant, listen }),
-      consent: (id: number, from: number, enabled: boolean) =>
-        page.evaluate(args => (window as any).bots.consent(args), { id, from, enabled }),
+      leave: (id: number) => page.evaluate(id => (window as any).bots.leave(id), id),
+      join: (id: number, grant: Grant, listen: boolean | "world" = false) => page.evaluate(args => (window as any).bots.join(args), { id, ...grant, listen }),
       play: (id: number, pcm: Buffer) => page.evaluate(args => (window as any).bots.play(args), { id, data: pcm.toString("base64") }),
       close: () => browser.close(),
     };
   } catch (error) { await browser.close(); throw error; }
-}
-
-// A short lease shared by the two player processes. A crashed speaker
-// cannot reserve the microphone beyond the maximum synthesis + audio time.
-export function microphone(file: string) {
-  const db = new Database(file);
-  db.run("CREATE TABLE IF NOT EXISTS microphone(id INTEGER PRIMARY KEY, holder TEXT, until INTEGER)");
-  const acquire = db.query(`INSERT INTO microphone VALUES(1, ?, unixepoch()+50)
-    ON CONFLICT(id) DO UPDATE SET holder=excluded.holder, until=excluded.until WHERE until<=unixepoch()`);
-  const release = db.query("DELETE FROM microphone WHERE holder=?");
-  return () => {
-    const id = crypto.randomUUID();
-    if (!acquire.run(id).changes) return;
-    return () => release.run(id);
-  };
 }

@@ -1004,3 +1004,38 @@ test("a game invitation alone cannot get a LiveKit token", async () => {
     expect(got.filter(m => m.live)).toHaveLength(cookie ? 1 : 0);
   }
 });
+
+test("only a native AI with a verified account can publish its own voice", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "chat-grant-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const livekit = { address: "wss://voice.example", keyFile: join(dir, "id"), secretFile: join(dir, "secret") };
+  writeFileSync(livekit.keyFile, "fixture");
+  writeFileSync(livekit.secretFile, "fake");
+  const lines: any[] = [];
+  const { base } = fixture(undefined, undefined, undefined, { livekit, world: { game: "plaza", places: 3, save: "/save" },
+    speaker: (line: any) => { if (line.text) lines.push(line); } });
+  const { invite } = await (await fetch(base + "/world")).json();
+  const [room, code] = invite.split("#")[1].split(".");
+  async function send(headers: Record<string, string>, name: string) {
+    await new Promise<void>((resolve, reject) => {
+      const sock = new WebSocket(base.replace("http", "ws") + "/rooms/" + room + "/chat", { headers });
+      sock.onerror = reject;
+      sock.onopen = () => {
+        sock.send(JSON.stringify({ hello: name, code }));
+        sock.send(JSON.stringify({ state: { status: "🤖", player: 3 } }));
+        sock.send(JSON.stringify({ say: "Hei", account: "forged" }));
+      };
+      sock.onmessage = event => {
+        if (JSON.parse(event.data).said) { sock.close(); resolve(); }
+      };
+    });
+  }
+  await send({ origin, cookie: "visitor" }, "Visitor (AI)");
+  await send({ authorization: "Bearer person" }, "Person");
+  await send({ authorization: "Bearer kuusi" }, "Kuusi (AI)");
+  expect(lines.length).toBe(1);
+  expect(lines[0].account).toBe("kuusi");
+  const claims = JSON.parse(Buffer.from(lines[0].grant.token.split(".")[1], "base64url").toString());
+  expect(claims.sub).toBe(String(lines[0].id));
+  expect(claims.video.canSubscribe).toBe(false);
+});

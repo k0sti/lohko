@@ -1,4 +1,3 @@
-import { answer } from "./answer";
 import { fixture } from "./soniox-fixture";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -102,12 +101,6 @@ async function start() {
           return;
         }
         if (human && !fake) language = /[äö]|\b(moi|hei|miten|kiitos|on|terve)\b/i.test(words) ? "fi" : "en";
-        if (one && words) {
-          const reply = answer(words, "Kajo");
-          language = reply.language;
-          void speak(id, reply.text, current.last);
-          return;
-        }
         const reply = circle.answer(words, human, language);
         if (reply) {
           status = "Conversation";
@@ -157,7 +150,7 @@ async function start() {
   if (!measure) console.log(server.url.origin + path);
   status = "Ready";
   await Bun.sleep(1700);
-  if (one) { status = "Kajo is listening"; return; }
+  if (one) { status = "Listening"; return; }
   if (!measure) return speak(1, sentences[language][0]);
   async function leg(id: number, text: string) {
     if (!text) return "";

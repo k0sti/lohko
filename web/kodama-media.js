@@ -11,27 +11,22 @@ export async function route(track) {
 }
 
 const players = new Map();
-export function consent({ id, from, enabled }) {
-  const { room, allowed } = players.get(id);
-  if (enabled) allowed.add(from);
-  else allowed.delete(from);
-  const remote = room.remoteParticipants.get(String(from));
-  for (const pub of remote?.audioTrackPublications.values() ?? []) pub.setSubscribed(enabled);
+export async function leave(id) {
+  const player = players.get(id);
+  if (!player) return;
+  players.delete(id);
+  await player.room.disconnect();
+  await player.audio.close();
 }
 
 export async function join({ id, address, token, listen }) {
   const room = new Room();
   const audio = new AudioContext({ sampleRate: 48000 });
   const out = audio.createMediaStreamDestination();
-  const allowed = new Set(), selective = listen === "consent";
-  players.set(id, { audio, out, room, allowed });
-  if (selective) room.on(RoomEvent.TrackPublished, (pub, who) => {
-    if (allowed.has(Number(who.identity))) pub.setSubscribed(true);
-  });
+  players.set(id, { audio, out, room });
   await audio.resume();
   if (listen) room.on(RoomEvent.TrackSubscribed, (track, _, who) => {
     const from = Number(who.identity);
-    if (selective && !allowed.has(from)) return;
     // Each player listens to the other. Only one transcribes visitors.
     if (listen === true && from > 2 && id !== 1) return;
     const sink = track.attach();
@@ -43,7 +38,6 @@ export async function join({ id, address, token, listen }) {
     const node = audio.createScriptProcessor(2048, 1, 1);
     source.connect(node).connect(audio.destination);
     node.onaudioprocess = e => {
-      if (selective && !allowed.has(from)) return;
       for (const part of cut(e.inputBuffer.getChannelData(0))) {
         window.samples(id, from, part.end ? "" : btoa(String.fromCharCode(...part)));
       }
@@ -59,7 +53,7 @@ export async function join({ id, address, token, listen }) {
     };
     room.on(RoomEvent.TrackUnsubscribed, cleanup);
   });
-  await room.connect(address, token, { autoSubscribe: !!listen && !selective });
+  await room.connect(address, token, { autoSubscribe: !!listen });
   const pub = await room.localParticipant.publishTrack(out.stream.getAudioTracks()[0], {
     source: Track.Source.Microphone, dtx: false,
   });

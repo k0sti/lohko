@@ -14,8 +14,8 @@ export function liveKit({ address, keyFile, secretFile }: LiveKit) {
     sources: address + " " + address.replace(/^ws/, "http"),
     room() {
       const room = "lohko-game-" + randomUUID();
-      return (id: number) => {
-        const video = { room, roomJoin: true, canSubscribe: true, canPublish: true, canPublishSources: ["microphone"], canPublishData: false };
+      return (id: number, speaker = false) => {
+        const video = { room, roomJoin: true, canSubscribe: !speaker, canPublish: true, canPublishSources: ["microphone"], canPublishData: false };
         const claims = { iss, sub: String(id), exp: Math.floor(Date.now() / 1000) + 300, video };
         const body = encode({ alg: "HS256", typ: "JWT" }) + "." + encode(claims);
         return { address, token: body + "." + createHmac("sha256", secret).update(body).digest("base64url") };

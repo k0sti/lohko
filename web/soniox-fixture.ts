@@ -11,7 +11,7 @@ export function tone(index = 0) {
 export function fixture(folder: string, language = "en") {
   const keyFile = folder + "/mock";
   writeFileSync(keyFile, "fixture");
-  const server = Bun.serve<{ started: boolean; bytes: number }>({
+  const server = Bun.serve<{ started: boolean; bytes: number; language?: string }>({
     hostname: "127.0.0.1", port: 0,
     async fetch(req, server) {
       if (req.headers.get("authorization") !== "Bearer fixture") return new Response(null, { status: 401 });
@@ -27,10 +27,11 @@ export function fixture(folder: string, language = "en") {
       if (!socket.data.started) {
         const c = JSON.parse(String(data));
         if (c.sample_rate !== 16000 || c.num_channels !== 1 || c.audio_format !== "pcm_s16le") return socket.close();
+        socket.data.language = c.language_hints?.length === 1 ? c.language_hints[0] : language;
         socket.data.started = true;
       } else if (typeof data !== "string") socket.data.bytes += data.byteLength;
       else if (!data) {
-        const text = language === "fi" ? "Kuka sinä olet?" : "What is your name?";
+        const text = (socket.data.language ?? language) === "fi" ? "Kuka sinä olet?" : "What is your name?";
         socket.send(JSON.stringify({ finished: true, tokens: socket.data.bytes > 9000 ? [{ text, is_final: true }] : [] }));
       }
     } },
