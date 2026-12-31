@@ -1,6 +1,8 @@
 // What the start page of a server with rooms and the page of a link share: asking the server,
 // signing in with Kota, and what the owner of a room can do. A game never sees any of it.
 
+import { playerLabel } from "./chat.js";
+
 /** The room and the invitation that a link has, as `https://play.example.org/play#ROOM.INVITATION`. */
 export function readLink(link, origin) {
   try {
@@ -135,7 +137,7 @@ export function ownRoom(room, changed, tell, ...first) {
     box.append(make("p", `${words} The places are given back in ${minutes(room.ends)}.`));
   }
   box.append(linkBox(room.invite));
-  if (room.players.length) box.append(make("ul", "", ...room.players.map((p) => make("li", `${p.name || `Player ${p.id}`}${p.away ? " (lost the connection)" : ""}`))));
+  if (room.players.length) box.append(make("ul", "", ...room.players.map((p) => make("li", "", ...playerLabel(p.name || `Player ${p.id}`), p.away ? " (lost the connection)" : ""))));
   else if (room.rosterAvailable === false) box.append(make("p", "This game doesn't tell who is there."));
   const row = make("div", "", ...first,
     button("Make a new link", async () => {

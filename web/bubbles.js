@@ -1,6 +1,7 @@
 // What others said last, in a bubble over their head. For whoever is out of sight it is at the side of the
 // screen where they are. Bubbles are never on each other, and each is gone after a while.
 // Speech is in the chat too. Short activity indicators are transient.
+import { playerLabel } from "./chat.js";
 const GAP = 8, TAIL = 16, MOST = 8, FADE = 500;
 const STYLE = `
 #bubbles { position: fixed; inset: 0; z-index: 38; pointer-events: none; overflow: hidden; font: 15px/1.35 system-ui, sans-serif; }
@@ -176,7 +177,7 @@ export function bubbles({ sees, room, calm = () => false }) {
       Object.assign(one, { person, since: now, until: now + lasts(text), w: 0, h: 0 });
       for (const part of [one.element, one.path]) part.classList.toggle("activity", activity);
       one.element.classList.toggle("begun", !done);
-      one.element.firstChild.textContent = person.own ? "" : person.name;
+      one.element.firstChild.replaceChildren(...(person.own ? [] : playerLabel(person.name)));
       one.element.firstChild.hidden = !!person.own;
       one.element.lastChild.textContent = text;
       wake();

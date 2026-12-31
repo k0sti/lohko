@@ -288,9 +288,9 @@ try {
   await receives.waitFor({ state: "hidden" });
   await eero.keyboard.press("F1");
   await aino.locator("#people").getByRole("button", { name: "Puzzled" }).click();
-  await eero.locator("#live .bar [title='Aino, Puzzled']").waitFor();
+  await eero.locator("#live .bar [title='Aino, Human player, Puzzled']").waitFor();
   await aino.getByLabel("Any emoji").fill("🦊");
-  await eero.locator("#live .bar [title='Aino, 🦊']").waitFor();
+  await eero.locator("#live .bar [title='Aino, Human player, 🦊']").waitFor();
   await shot(aino, "people");
   check(await aino.locator("#people").getByRole("button", { name: "Go to" }).count() === 0, "each sees who is there and what they do");
   await aino.keyboard.press("F1");
