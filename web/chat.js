@@ -49,7 +49,8 @@ const STYLE = `
 #chat .lines p.begun { opacity: .75; }
 #chat.open { position: static; width: 100%; height: 100%; pointer-events: auto; }
 #chat.open .lines { overflow: auto; flex: 1; min-height: 60px; max-height: none; display: block; } #chat.open .lines p { background: none; padding: 2px 0; opacity: 1; }
-#chat input { cursor: text; width: 100%; background: #ffffff1c; white-space: normal; }
+#chat input { cursor: text; width: 100%; background: #0e1614e6; white-space: normal; }
+#chat input::placeholder { color: #b3b9ae; opacity: 1; }
 #chat select { background: #ffffff1c; } #chat option { color: #111; background: #fff; }
 #chat small { color: #c3cbd8; font-size: 12px; }
 #live { position: fixed; right: 12px; top: 12px; z-index: 41; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: calc(100vw - 24px); pointer-events: none; color: #e2dfd4; font: 14px/1.35 system-ui, sans-serif; text-align: left; }
@@ -89,6 +90,21 @@ body.padded :is(#live, #tabs) :focus { outline: 3px solid #ffb347 !important; ou
 #live .face.seen { width: 64px; height: 64px; } #people .face.seen { width: 128px; height: 128px; } #people .face.seen video { border-radius: 14px; } #people .face.seen.loud { border-radius: 14px; }
 @media (max-width: 620px) { #live .face.seen { width: 48px; height: 48px; } }
 @media not ((hover: hover) and (pointer: fine)) { #chat { bottom: auto; top: calc(var(--under, 52px) + 12px); } #chat .lines { max-height: 25vh; } }
+#live:has(.why:not([hidden])) { z-index: 44; }
+#live .tool[aria-busy=true] { outline: 2px dashed #ffb347; outline-offset: -2px; }
+@media (pointer: coarse) {
+  #live button, #people button, #chat :is(button, input, select) { min-width: 44px; min-height: 44px; touch-action: manipulation; }
+  #live .tool, #live .me { justify-content: center; display: flex; align-items: center; }
+  #people input, #chat :is(input, select) { font-size: 16px; min-height: 44px; }
+  #live .bar { overscroll-behavior: contain; }
+  #live .bar:empty { display: none; }
+  #chat.open .lines { min-height: 36px; }
+}
+@media (pointer: coarse) and (max-width: 420px) {
+  #live .bar { gap: 1px; padding: 3px; }
+  #live .bar > .me { box-shadow: 0 0 0 1px #16211e; }
+  #live .bar .tool.call { width: 60px; padding: 0 2px; text-align: center; white-space: normal; line-height: 1.15; }
+}
 `;
 
 /** `tabs` are of tabs.js, and `bubbles` of bubbles.js. `player` is the number that one has in the game, `face` a small picture of one's avatar, if there is
@@ -128,7 +144,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       emoji: make("input", "", { maxLength: 32, placeholder: "Any emoji", autocomplete: "off" }),
     };
     parts.me.className = "me";
-    parts.voice.className = parts.video.className = parts.call.className = "tool";
+    parts.voice.className = parts.video.className = "tool";
+    parts.call.className = "tool call";
     parts.all.style.cssText = "padding: 0; background: none;";
     parts.emoji.ariaLabel = "Any emoji for what you do";
     for (const [value, text, name] of DOES) {
@@ -168,8 +185,11 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     box.append(parts.lines, parts.form, parts.more, parts.about);
     document.body.append(live, box);
     parts.toggle.onclick = () => press("chat");
-    parts.voice.onclick = () => press("voice");
-    parts.video.onclick = () => press("video");
+    for (const what of ["voice", "video"]) parts[what].onclick = (e) => {
+      // A pointer press shouldn't swallow the next P, Enter or movement key.
+      if (e.detail) e.currentTarget.blur();
+      press(what);
+    };
     parts.call.onclick = () => own?.call(!own.state.call);
     parts.writes.onclick = parts.written.onclick = () => { kept.writes = kept.writes === false; keep(); own?.tell(); draw(); };
     parts.language.onchange = () => { kept.language = parts.language.value; keep(); own?.tell(); };
@@ -201,7 +221,11 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   function press(what, key = false) {
     if (!own || own.quiet) return explain();
     if (what === "chat") show(!tabs.is_on("chat"), key);
-    else own.turn(what);
+    else {
+      const button = parts[what];
+      button.ariaBusy = "true";
+      own.turn(what).finally(() => { button.ariaBusy = null; });
+    }
   }
   // `fault`: what is told is no hint for who only visits, and stays until it is closed.
   let had = false, fault = false;
@@ -472,6 +496,9 @@ const WHY = {
   NotFoundError: (name) => `the browser finds none. Plug a ${name} in, or choose one in the settings of the browser.`,
   NotReadableError: (name) => `the browser is allowed to, but the ${name} doesn't start. Another program may be using it, or another one is chosen in the browser.`,
 };
+/** So long may it take until a microphone is listened to, in milliseconds. */
+const READY = 10_000;
+
 /** What a page tells of its chat if that is saved, by a meta of the name chat-saved. */
 function is_saved() { return document.querySelector('meta[name="chat-saved"]')?.content ?? ""; }
 
@@ -567,7 +594,7 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
       if (published) await room.hush(published);
       if (current !== generation) return;
       published = track;
-      if (track) await room.speak(track);
+      if (track) { await room.speak(track); settles(); }
     }).catch(() => { if (current === generation) failed(); });
   }
   // For trying the relay out: `/play?relay=only`.
@@ -839,17 +866,28 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
     ear = undefined;
     if (!track) return;
     const audio = new AudioContext();
-    // `came` is when the last sound came, to tell whether this has got stuck.
-    const own = ear = { track, came: performance.now(), wake() { if (audio.state !== "running") void audio.resume().catch(() => {}); },
+    // `came` is when the last sound came, to tell whether this has got stuck. A busy page takes a while to begin.
+    const own = ear = { track, ready: false, speaks: false, came: performance.now() + READY, wake() { if (audio.state !== "running") void audio.resume().catch(() => {}); },
       close() { over = true; void audio.close(); send({ end: true }); } };
     let over = false;
     audio.audioWorklet.addModule("speaker.js").then(() => {
       if (over) return;
       const node = new AudioWorkletNode(audio, "ear", { numberOfOutputs: 0 }), cut = speech(audio.sampleRate);
-      node.port.onmessage = ({ data }) => { if (ear !== own) return; if (data.some((x) => x)) { own.came = performance.now(); stuck = 0; } for (const what of cut(data, least())) send(what); };
+      node.port.onmessage = ({ data }) => {
+        if (ear !== own) return;
+        if (data.some((x) => x)) { own.came = performance.now(); stuck = 0; }
+        const parts = cut(data, least());
+        own.speaks = parts.length > 0 && !parts.at(-1).end;
+        for (const what of parts) send(what);
+      };
       audio.createMediaStreamSource(new MediaStream([track])).connect(node);
+      own.came = performance.now();
+      own.ready = true;
       void audio.resume();
-    }).catch((error) => note(`Speech can't be written down: ${error.message}`));
+    }).catch((error) => {
+      // One that is closed while it loads fails too, but another has taken its place.
+      if (!over) note(`Speech can't be written down: ${error.message}`);
+    });
   }
 
   /** A browser may leave the first one asleep, or give it nothing, such as when headphones change as the microphone
@@ -859,10 +897,26 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
     if (!ear || performance.now() - ear.came < 2500) return;
     if (stuck >= 5) return;
     stuck++;
-    ear.close();
+    anew();
+  }
+  function anew() {
+    ear?.close();
     ear = undefined;
     listen();
   }
+  /** The call and new headphones can change how the browser hears, and what listened before then may hear nothing
+      of use. It is made anew once that has settled, but not in the middle of a speech. */
+  let settling;
+  function settles(tries = 10) {
+    clearTimeout(settling);
+    settling = setTimeout(() => {
+      if (!ear) return;
+      if ((ear.speaks || !ear.ready) && tries) settles(tries - 1);
+      else anew();
+    }, 1000);
+  }
+  navigator.mediaDevices?.addEventListener?.("devicechange", changes);
+  function changes() { settles(); }
   const touched = () => { stuck = 0; ear?.wake(); };
   for (const what of ["pointerdown", "keydown"]) addEventListener(what, touched, true);
 
@@ -882,6 +936,8 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
     disconnect();
     clearTimeout(again);
     clearInterval(loud);
+    clearTimeout(settling);
+    navigator.mediaDevices?.removeEventListener?.("devicechange", changes);
     for (const what of ["pointerdown", "keydown"]) removeEventListener(what, touched, true);
     if (scene) void scene.close();
     state.call = false;

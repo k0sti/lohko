@@ -90,7 +90,9 @@ impl Weather {
         let cover = self.clouds.max(falls * 0.95).max(self.thunder * 0.8);
         // Of both it is the one that there is more of.
         let is_snow = self.snow > self.rain;
-        let speed = self.wind - DVec3::Y * if is_snow { FLAKES_FALL } else { FALLS };
+        let speed = self
+            .wind
+            .with_y(if is_snow { -FLAKES_FALL } else { -FALLS });
         Air {
             sun,
             moon,

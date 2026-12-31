@@ -8,3 +8,46 @@
 @media (prefers-reduced-motion: reduce) { .wait.all progress, .wait progress:indeterminate { animation: none; } }
 /* Among the rest of a page. */
 .wait.here { position: static; padding: 0; background: none; place-content: normal; margin: 12px 0; } .wait.here div { width: min(400px, 100%); }
+
+/* The game page puts the start card below the avatar on small phones. Leave
+   space for both ways to play once the loading bar has gone. */
+@media (max-width: 760px), (max-height: 480px) {
+  #menu #begin #loading:empty { min-height: 0; }
+  #menu #begin :is(.row, .go, #account) { margin: 8px 0; }
+  #menu #begin :is(#account button, .go > button) { min-height: 48px; padding-block: 5px; }
+  #menu #begin #account p { min-height: 0; }
+}
+
+/* While the world reconnects, keep Begin again and its explanation clear
+   of open panels. The separate call and its mute button can still be live. */
+body:has(> #menu #again:not([hidden])) > :is(#tabs, #chat, #trip, #touch) { visibility: hidden; }
+
+@media not ((hover: hover) and (pointer: fine)) {
+  #menu { overscroll-behavior: contain; }
+  #menu :is(button, summary, a) { touch-action: manipulation; }
+  #menu summary, #menu #card > a { min-height: 44px; align-content: center; }
+  #menu #card > a { display: inline-block; }
+
+  /* Leave the bottom row of slots and the driving prompt above it clear. */
+  body:has(> #touch) #stick { left: 10px; bottom: 166px; }
+  body > #touch { right: 10px; bottom: 166px; gap: 6px; }
+  body > #touch button { min-height: 48px; padding: 4px 6px; font-size: 15px; }
+  body > #touch button:is(:active, .held) { background: var(--moss, #7fa632); color: #10170a; }
+  /* The crosshair in the middle must still be a place to look around. */
+  @media (max-width: 390px) {
+    body > #touch { width: min(174px, 50vw - 20px); }
+    body > #touch button { min-width: 44px; padding-inline: 2px; line-height: 1.15; }
+  }
+  /* Messages and the travel bar share the space between the controls. */
+  body:has(> #touch) > #chat:not(.open) .lines { max-height: 18vh; }
+  body:has(> #touch) #trip { top: calc(var(--under, 52px) + 18vh + 18px) !important; }
+  @media (min-width: 600px) and (max-height: 450px) {
+    body > #touch { bottom: 130px; gap: 4px; }
+    body > #touch button { min-height: 44px; }
+    body:has(> #touch) > #chat:not(.open) { left: 150px; width: min(440px, 100vw - 350px); }
+  }
+}
+/* On a narrow screen the panels cover all but an edge, where the last lines of the chat would be a strip. */
+body:has(> #tabs.compact:not([hidden], .playing)) > #chat:not(.open) { visibility: hidden; }
+/* The bar of a phone's browser would cover the foot of a picture as high as 100vh. */
+@supports (height: 100dvh) { #picture { height: 100dvh; } }

@@ -11,6 +11,7 @@ use std::{
 use glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
 use lohko_models::{detail::Finest, figure::Skin};
 use lohko_render::{
+    air::Rain,
     clouds::Flash,
     draw::{Chunks, Cut, Pass, Renderer},
     figures::{Bending, Posed},
@@ -361,8 +362,8 @@ pub struct Picture {
     plants: Option<Plants>,
     /// How far the wind had moved the clouds, and when.
     wind: Option<(f64, DVec3)>,
-    /// The same of the rain.
-    falls: Option<(f64, DVec3)>,
+    /// How fast the drops or flakes were falling and how far they had come.
+    falls: Option<Rain>,
     /// What doesn't work here and was told.
     told: BTreeSet<String>,
     /// Each picture waits for all of the land. Otherwise it comes in while one looks.
@@ -529,6 +530,23 @@ impl Look {
     }
 }
 
+/// Drops take a little time to turn with the wind. Count the distance they travel
+/// while turning too, so it is the same at any number of pictures a second.
+fn fall(rain: &mut Rain, last: Rain) {
+    let seconds = rain.seconds - last.seconds;
+    if seconds < 0.0 {
+        return;
+    }
+    let wait = 0.2;
+    let left = (-seconds / wait).exp();
+    let change = (last.speed - rain.speed).with_y(0.0).as_dvec3();
+    rain.fallen = last.fallen + rain.speed.as_dvec3() * seconds + change * (wait * (1.0 - left));
+    let still = change * left;
+    if still.length_squared() > 1e-6 {
+        rain.speed += still.as_vec3();
+    }
+}
+
 impl Picture {
     pub fn new(renderer: Renderer) -> Self {
         Self {
@@ -598,6 +616,7 @@ impl Picture {
         self.library = Library::default();
         self.around = None;
         self.wind = None;
+        self.falls = None;
         self.eyes.clear();
         self.missing.clear();
         self.asked.clear();
@@ -842,10 +861,12 @@ impl Picture {
         let alive = alive
             .is_some_and(|air| air.clouds.is_some() || air.rain.is_some() || air.aurora() > 0.0);
         if let Some(rain) = sky.air.as_mut().and_then(|a| a.rain.as_mut()) {
-            if let Some((when, fallen)) = self.falls {
-                rain.fallen = fallen + rain.speed.as_dvec3() * (rain.seconds - when);
+            if let Some(last) = self.falls {
+                fall(rain, last);
             }
-            self.falls = Some((rain.seconds, rain.fallen));
+            self.falls = Some(*rain);
+        } else {
+            self.falls = None;
         }
         if let Some(clouds) = sky.air.as_mut().and_then(|a| a.clouds.as_mut()) {
             // The wind may change, and clouds go on from where they are.
@@ -1705,6 +1726,38 @@ fn fit(things: &[Thing], look: Look) -> (DVec3, DVec3) {
 mod tests {
     use super::{kept::at_chunk, *};
     use crate::{bends::Bends, files::Files, package::Package};
+
+    #[test]
+    fn rain_turns_without_jumping() {
+        let first = Rain {
+            speed: Vec3::new(8.0, -11.0, 0.0),
+            fallen: DVec3::new(8000.0, -11000.0, 0.0),
+            seconds: 1000.0,
+            amount: 1.0,
+            snow: false,
+        };
+        let after = |last: Rain, seconds, speed| {
+            let mut rain = Rain {
+                seconds: last.seconds + seconds,
+                speed,
+                ..first
+            };
+            fall(&mut rain, last);
+            rain
+        };
+        let turns = Vec3::new(-8.0, -11.0, 4.0);
+        assert_eq!(after(first, 0.0, turns), first);
+        let soon = after(first, 0.1, turns);
+        assert!((0.0..8.0).contains(&soon.speed.x) && (0.0..4.0).contains(&soon.speed.z));
+        assert!(soon.fallen.distance(first.fallen) < 1.4);
+        let later = after(soon, 0.3, turns);
+        assert!(later.speed.x < 0.0);
+        let once = after(first, 0.4, turns);
+        assert!(later.speed.distance(once.speed) < 1e-5);
+        assert!(later.fallen.distance(once.fallen) < 1e-5);
+        let calm = Vec3::new(0.0, -1.5, 0.0);
+        assert_eq!(after(later, 2.0, calm).speed, calm);
+    }
 
     /// Where a side is: its direction, and its corners in voxels.
     fn sides(app: &App, eyes: Option<&Near>) -> Vec<(usize, [i32; 3], [i32; 3])> {
