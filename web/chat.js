@@ -15,6 +15,33 @@ export function retryDelay(failures, random = Math.random()) {
   return 1000 * 2 ** Math.min(failures, 3) * (0.75 + random / 2);
 }
 
+// Only format names for display. Camera controls and voice routing still use the original names.
+const tag = / \(AI\)(?= 🔴$|$)/u;
+const display = name => name.replace(tag, "");
+const typeOfPlayer = (name, overseer) => overseer || tag.test(name) ? "AI player" : "Human player";
+const symbol = (name, overseer) => typeOfPlayer(name, overseer) === "AI player" ? "🤖" : "👤";
+export const playerText = (name, overseer = false) => symbol(name, overseer) + " " + display(name);
+
+// Keep the icon out of the name even when copying chat or selecting text.
+let decorated = false;
+function badge(name, overseer) {
+  if (!decorated) {
+    const style = document.createElement("style");
+    style.textContent = "i.player-type::before { content: attr(data-symbol); font-style: normal; margin-inline-end: .25em; }";
+    document.head.append(style);
+    decorated = true;
+  }
+  const mark = document.createElement("i");
+  mark.className = "player-type";
+  mark.setAttribute("role", "img");
+  mark.setAttribute("aria-label", mark.title = typeOfPlayer(name, overseer));
+  mark.dataset.symbol = symbol(name, overseer);
+  return mark;
+}
+export function playerLabel(name, overseer = false) {
+  return [badge(name, overseer), display(name)];
+}
+
 const RATE = 16000, FADES = 9000, LINES = 100, KEPT = "lohko:chat";
 // Without a key or the mouse for so long, one is away.
 const AWAY = 3 * 60_000, PLAYS = "🎮", SLEEPS = "💤", FACES = 6;
@@ -111,6 +138,7 @@ body.padded :is(#live, #tabs) :focus { outline: 3px solid #ffb347 !important; ou
 :is(#live, #people) .face :is(img, b) { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; font-weight: 700; color: #10170a; }
 :is(#live, #people) .face.loud { box-shadow: 0 0 0 3px #a4d64a; } :is(#live, #people) .face.away :is(img, b) { opacity: .45; }
 :is(#live, #people) .face i { position: absolute; font: 13px/1 system-ui, sans-serif; right: -4px; bottom: -3px; }
+#live .face i.activity { top: -3px; bottom: auto; }
 :is(#live, #people) .face svg { position: absolute; left: -4px; bottom: -3px; width: 15px; height: 15px; padding: 2px; border-radius: 50%; background: #7fa632; color: #10170a; stroke-width: 3; }
 #people { display: grid; gap: 4px; }
 #people p { margin: 0; color: #b3b9ae; font-size: 13px; }
@@ -423,7 +451,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   }
 
   const icon = (p) => p.away ? SLEEPS : p.status || PLAYS;
-  const doing = (p) => p.overseer ? "AI overseer" : p.away ? "Away" : DOES.find(([value]) => value === p.status)?.[2] ?? p.status;
+  const doing = (p) => p.overseer ? "AI overseer" : p.away ? "Away" : p.status === "🤖" ? "" : DOES.find(([value]) => value === p.status)?.[2] ?? p.status;
   /** The face of someone's avatar, or their first letter, with what they do and whether one can hear them. */
   function portrait(p, place = "bar") {
     // Whose camera is on is seen by it, in the same place.
@@ -432,7 +460,13 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     all.dataset.who = p.own ? "" : p.id;
     const letter = make("b", [...p.name][0]?.toUpperCase() ?? "?");
     letter.style.background = `hsl(${[...p.name].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 360, 7)} 45% 68%)`;
-    all.append(seen ? seen : p.face ? make("img", "", { src: p.face, alt: "" }) : letter, make("i", icon(p)));
+    all.append(seen ? seen : p.face ? make("img", "", { src: p.face, alt: "" }) : letter);
+    // In the list the icon precedes the name. The compact bar has only faces.
+    if (place === "bar") {
+      all.append(badge(p.name, p.overseer));
+      const status = icon(p);
+      if (status !== "🤖" && status !== PLAYS) all.append(make("i", status, { className: "activity" }));
+    }
     if (p.call) all.insertAdjacentHTML("beforeend", sign("voice", !p.voice));
     return all;
   }
@@ -454,7 +488,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     for (const p of others) for (const root of [parts.all, parts.rows]) for (const one of root.querySelectorAll(".face")) if (one.dataset.who === String(p.id)) one.classList.toggle("loud", !!p.loud);
     if (now === drawn) return;
     drawn = now;
-    const title = (p) => [p.name, doing(p), voices(p)].filter(Boolean).join(", ");
+    const title = (p) => [display(p.name), typeOfPlayer(p.name, p.overseer), doing(p), voices(p)].filter(Boolean).join(", ");
     parts.all.replaceChildren(...others.slice(0, FACES).map((p) => Object.assign(portrait(p), { title: title(p) })),
       ...(others.length > FACES ? [make("span", `+${others.length - FACES}`)] : []), ...(apart ? [] : [Object.assign(portrait(mine), { title: `You: ${title(mine)}` })]));
     if (apart) myself(mine, `You: ${title(mine)}`);
@@ -464,23 +498,29 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.others.ariaExpanded = listed;
     going();
     if (!listed) return;
-    const words = (p, name) => { const all = make("div"); all.append(make("strong", name), make("small", [doing(p) === icon(p) ? icon(p) : `${icon(p)} ${doing(p)}`, voices(p), p.quiet ? "visitor" : ""].filter(Boolean).join(" · "))); return all; };
-    parts.mine.replaceChildren(portrait(mine, "list"), words({ ...mine, quiet: own.quiet }, `${mine.name} (you)`));
+    const words = (p) => {
+      const all = make("div"), name = make("strong");
+      name.append(...playerLabel(p.name, p.overseer), p.own ? " (you)" : "");
+      const activity = icon(p) === "🤖" || doing(p) === icon(p) ? doing(p) : `${icon(p)} ${doing(p)}`;
+      all.append(name, make("small", [activity, voices(p), p.quiet ? "visitor" : ""].filter(Boolean).join(" · ")));
+      return all;
+    };
+    parts.mine.replaceChildren(portrait(mine, "list"), words({ ...mine, quiet: own.quiet }));
     for (const button of parts.does.querySelectorAll("button")) button.ariaPressed = button.value === own.state.status;
     parts.rows.replaceChildren(...others.map((p) => {
       const row = make("div", "", { className: "row" });
-      const info = words(p, p.name);
+      const info = words(p);
       row.append(portrait(p, "list"), info);
       if (p.receiving) info.append(make("p", "Sends you all messages"));
       if (!own.quiet && !p.quiet && !own.overseer) {
-        const title = `Send written and transcribed messages to ${p.name} at any distance.` + (p.overseer ? " You'll also hear its replies." : "");
+        const title = `Send written and transcribed messages to ${display(p.name)} at any distance.` + (p.overseer ? " You'll also hear its replies." : "");
         const label = make("label", "", { title }), tick = make("input", "", { type: "checkbox", checked: !!p.sending, title });
         tick.onchange = () => own.open(p.id, tick.checked);
         label.append(tick, "Send all my messages");
         info.append(label);
       }
       if (go && p.player && !p.overseer) {
-        const button = make("button", "Go to", { type: "button", ariaLabel: `Go to ${p.name}` });
+        const button = make("button", "Go to", { type: "button", ariaLabel: `Go to ${display(p.name)}` });
         button.onclick = () => { list(false); go(p.player); };
         row.append(button);
       }
@@ -527,7 +567,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     else tabs.add({ ...chat_tab, element: box });
     if (!own) {
       drawn = "";
-      if (mine) myself({ name: mine.name, face: face() }, `You: ${mine.name}`);
+      if (mine) myself({ name: mine.name, face: face() }, `You: ${display(mine.name)}, ${typeOfPlayer(mine.name)}`);
       return;
     }
     parts.film.hidden = typeof own.refusesFilm !== "boolean";
@@ -591,35 +631,57 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       const url = file ? base + "/" + file.id + "/" + file.day + ".md" : base + (before ? "?before=" + before : "");
       const response = await fetch(url, { cache: "no-store", redirect: "error" });
       if (!response.ok) throw Error();
-      const label = ({ day, names }) => day + " · " + names.join(", ");
+      const label = (tag, { day, names }, more) => {
+        const part = make(tag, day + " · ", more);
+        names.forEach((name, i) => part.append(i ? ", " : "", ...playerLabel(name)));
+        if (tag === "button") part.ariaLabel = day + " · " + names.map(n => typeOfPlayer(n) + " " + display(n)).join(", ");
+        return part;
+      };
       if (!file) {
         const files = await response.json();
         view.textContent = files.length ? "" : before ? "No earlier chats." : "No saved chats yet.";
         if (before) view.append(make("button", "Newest chats", { onclick: () => savedChats() }));
-        for (const one of files) view.append(make("button", label(one), { onclick: () => savedChats(one, before) }));
+        for (const one of files) view.append(label("button", one, { onclick: () => savedChats(one, before) }));
         const last = files.at(-1);
         if (files.length === 100) view.append(make("button", "Earlier chats", { onclick: () => savedChats(null, last.day + last.id) }));
         return;
       }
       const text = await response.text();
-      view.replaceChildren(make("button", "Back to list", { onclick: () => savedChats(null, before) }), make("strong", label(file)), "\n");
+      view.replaceChildren(make("button", "Back to list", { onclick: () => savedChats(null, before) }), label("strong", file), "\n");
       // Only a literal, server-written suffix can load a picture. Unescape the rest afterwards, as text.
       const image = / !\[picture\]\((pictures\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:webp|jpg|png))\)$/gm;
       const plain = words => words.replace(/\\(.)/g, "$1");
+      // Only a speaker at the start of a timestamped line gets an icon. Names can contain
+      // colons (e.g. "Kosti: Codex"), and text in a message can contain the same names.
+      const names = [...file.names].sort((a, b) => b.length - a.length);
+      function add(chunk) {
+        const lines = plain(chunk).split("\n");
+        lines.forEach((line, i) => {
+          if (i) view.append("\n");
+          const rest = line.slice(6);
+          // A picture with no caption leaves the colon at the end of this chunk.
+          const matches = n => rest.startsWith(n + ": ") || rest === n + ":";
+          const sender = /^\d\d:\d\d /.test(line) && (names.find(matches) || names.find(n => matches(display(n))));
+          if (!sender) return view.append(line);
+          const length = matches(sender) ? sender.length : display(sender).length;
+          view.append(line.slice(0, 6), ...playerLabel(sender), rest.slice(length));
+        });
+      }
       let start = 0;
       for (const match of text.matchAll(image)) {
-        view.append(plain(text.slice(start, match.index)), make("img", "", {
+        add(text.slice(start, match.index));
+        view.append(make("img", "", {
           src: new URL(match[1], response.url).href, loading: "lazy", alt: "Saved picture",
         }));
         start = match.index + match[0].length;
       }
-      view.append(plain(text.slice(start)));
+      add(text.slice(start));
     } catch { view.textContent = "Couldn’t open saved chats. Close and try again."; }
   }
 
   /** Fetch with the chat's own token. The address of the picture alone is no use. */
   async function thumbnail(line, name, id) {
-    const alt = "Picture from " + name;
+    const alt = "Picture from " + display(name);
     const button = make("button", "Loading picture…", { type: "button", disabled: true });
     line.append(button);
     try {
@@ -656,7 +718,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
 
   /** Adds a line, or changes the one of the same speech. */
   const speeches = new Map();
-  function put(name, text, kind = "", key, picture) {
+  function put(name, text, kind = "", key, picture, from) {
     let line = key && speeches.get(key);
     if (key && !text) { line?.remove(); speeches.delete(key); return; }
     const near = parts.lines.scrollHeight - parts.lines.scrollTop - parts.lines.clientHeight < 40;
@@ -668,7 +730,15 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       if (!open && !kind.includes("note") && !kind.includes("own")) { unread++; draw(); }
     }
     line.className = kind;
-    line.replaceChildren(...(name ? [make("b", `${name}: `)] : []), text);
+    line.replaceChildren();
+    if (name) {
+      const sender = make("b");
+      if (from === 0) sender.textContent = name;
+      else sender.append(...playerLabel(name, own?.people.get(from)?.overseer));
+      sender.append(": ");
+      line.append(sender);
+    }
+    line.append(text);
     if (picture) thumbnail(line, name, picture);
     clearTimeout(line.fades);
     line.fades = setTimeout(() => line.classList.add("old"), FADES);
@@ -859,7 +929,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     for (const id of speakers.keys()) silence(id);
   }
   function failed() {
-    const names = [...people.values()].filter(p => p.call).map(p => p.name);
+    const names = [...people.values()].filter(p => p.call).map(p => playerText(p.name, p.overseer));
     me.call(false);
     alarm("Voice disconnected" + (names.length ? " with " + names.join(", ") : "") + ". Join the call again.");
   }
@@ -893,7 +963,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
           speakers.set(id, sound);
           sound.srcObject = new MediaStream([track]);
           me.mix();
-          sound.play().catch(() => note("Click on the game to hear " + (people.get(id)?.name ?? "the call") + "."));
+          sound.play().catch(() => note("Click on the game to hear " + (people.has(id) ? playerText(people.get(id).name) : "the call") + "."));
         },
         gone(id) { if (current === generation) silence(id); },
         over() { if (current === generation) failed(); },
@@ -949,7 +1019,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       livekit = what.livekit;
       stun = what.stun;
       for (const person of what.people) people.set(person.id, person);
-      if (!greeted) for (const { name, text, picture } of what.past) put(name, text, "", undefined, picture);
+      if (!greeted) for (const { name, text, picture, from } of what.past) put(name, text, "", undefined, picture, from);
       // Told once to everyone who comes, before they write.
       if (is_saved() && kept.saved !== is_saved()) { note(is_saved()); kept.saved = is_saved(); keep(); }
       greeted = true;
@@ -958,7 +1028,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     } else if (what.live) joinLive(what.live);
     else if (what.activity) bubbles?.say(who(what.from), what.activity, true, true);
     else if (what.said) {
-      put(what.said.name, what.said.text, what.said.from === you ? "own" : "", undefined, what.said.picture);
+      put(what.said.name, what.said.text, what.said.from === you ? "own" : "", undefined, what.said.picture, what.said.from);
       const person = who(what.said.from);
       if (what.localVoice) readHere(person, what.said.text);
       if (person && !person.overseer && what.said.text) bubbles?.say(person, what.said.text);
@@ -966,18 +1036,18 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     else if (what.heard) {
       const { number, from, name, text, done } = what.heard;
       if (from === you && text && ear) { ear.answered = true; deaf = 0; }
-      put(name, text, `heard${done ? "" : " begun"}${from === you ? " own" : ""}`, `${you}/${number}`);
+      put(name, text, `heard${done ? "" : " begun"}${from === you ? " own" : ""}`, `${you}/${number}`, undefined, from);
       bubbles?.say(who(from), text, done);
     } else if (what.person) {
       const old = people.get(what.person.id);
-      if (!old) note(`${what.person.name} is here.`);
-      else if (old.name !== what.person.name) note(`${old.name} is now ${what.person.name}.`);
-      else if (!old.call && what.person.call && !state.call) note(`${what.person.name} is in the call. Press “Join the call” to hear them.`);
+      if (!old) note(`${playerText(what.person.name, what.person.overseer)} is here.`);
+      else if (old.name !== what.person.name) note(`${playerText(old.name, old.overseer)} is now ${playerText(what.person.name, what.person.overseer)}.`);
+      else if (!old.call && what.person.call && !state.call) note(`${playerText(what.person.name, what.person.overseer)} is in the call. Press “Join the call” to hear them.`);
       people.set(what.person.id, Object.assign(old ?? {}, what.person));
       meet();
     } else if (what.left) {
       const old = people.get(what.left);
-      if (old) note(`${old.name} left.`);
+      if (old) note(`${playerText(old.name, old.overseer)} left.`);
       gone(what.left);
       bubbles?.leaves(what.left);
     } else if (what.from) signal(what.from, what.signal).catch((error) => console.warn("A call:", error));
@@ -991,7 +1061,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       else end(person);
       if (livekit && state.call && person.voice) {
         person.waiting ??= setTimeout(() => {
-          if (!speakers.has(person.id)) note("No voice from " + person.name + ". Try rejoining the call.");
+          if (!speakers.has(person.id)) note("No voice from " + playerText(person.name, person.overseer) + ". Try rejoining the call.");
         }, 12000);
       } else {
         clearTimeout(person.waiting);
@@ -1011,7 +1081,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       if (track.kind === "audio") {
         if (livekit) return;
         person.sound.srcObject = new MediaStream([track]);
-        person.sound.play().catch(() => note(`Click on the game to hear ${person.name}.`));
+        person.sound.play().catch(() => note(`Click on the game to hear ${playerText(person.name, person.overseer)}.`));
       } else { person.stream.addTrack(track); picture(person); }
     };
     link.onconnectionstatechange = () => {
@@ -1019,7 +1089,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       if (link.connectionState === "connected") person.tried = 0;
       if (link.connectionState !== "failed") return;
       person.tried = (person.tried ?? 0) + 1;
-      if (person.tried === 2) note(`There is no direct way to ${person.name}, so you can't hear each other. Another network may help. Text works.`);
+      if (person.tried === 2) note(`There is no direct way to ${playerText(person.name, person.overseer)}, so you can't hear each other. Another network may help. Text works.`);
       end(person);
       // Whoever begins it tries again, and the other one waits for that.
       setTimeout(() => { if (!over) meet(); }, 3000 * person.tried);

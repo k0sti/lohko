@@ -16,7 +16,11 @@ try {
   let saved = false;
   await page.routeWebSocket(origin.replace("http", "ws") + "/chat", socket => {
     socket.onMessage(data => {
-      if (JSON.parse(String(data)).hello) socket.send(JSON.stringify({ you: 1, saved, people: [], past: [], stun: [] }));
+      if (!JSON.parse(String(data)).hello) return;
+      const people = saved ? [{ id: 2, name: "Kosti: Guide (AI)", player: 2, status: "🤖" },
+        { id: 3, name: "Camera (AI) 🔴", quiet: true }, { id: 4, name: "Eero" }] : [];
+      const past = saved ? [{ from: 2, name: people[0].name, text: "Hello" }] : [];
+      socket.send(JSON.stringify({ you: 1, saved, people, past, stun: [] }));
     });
   });
   await page.route("**/*", async route => {
@@ -108,7 +112,7 @@ try {
     if (url === base) return route.fulfill({ json: [{ id, day, names: ["Aino", "Pine (AI)", "<b>"] }] });
     if (url === base + "/" + id + "/" + day + ".md") return route.fulfill({ contentType: "text/plain",
       body: "10:00 Aino: <b>hello</b> \\!\\[picture\\]\\(pictures/" + crypto.randomUUID() + ".png\\)\n" +
-        "10:01 Aino: ![picture](../another.png)\n10:02 Pine: ![picture](" + picture + ")\n" });
+        "10:01 Aino: ![picture](../another.png)\n10:02 Pine \\(AI\\): ![picture](" + picture + ")\n" });
     asked.push(url);
     return route.fulfill({ contentType: "image/png", body: Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDvZAAAAAElFTkSuQmCC", "base64") });
@@ -117,16 +121,31 @@ try {
   await page.reload();
   await chat.tap();
   await page.getByText(/Whoever runs the server/).waitFor();
+  const past = page.locator("#chat .lines b").first();
+  assert.equal(await past.textContent(), "Kosti: Guide: ");
+  assert.equal(await past.locator('[aria-label="AI player"]').count(), 1);
   await page.getByText("Saved chats", { exact: true }).tap();
-  const entry = page.getByRole("button", { name: day + " · Aino, Pine (AI), <b>" });
+  const entry = page.getByRole("button", { name: /Human player Aino, AI player Pine, Human player <b>/ });
+  assert.equal(await entry.textContent(), day + " · Aino, Pine, <b>");
+  assert.deepEqual(await entry.locator("i.player-type").evaluateAll(icons => icons.map(i => [i.getAttribute("aria-label"), getComputedStyle(i, "::before").content])),
+    [["Human player", '"👤"'], ["AI player", '"🤖"'], ["Human player", '"👤"']]);
   await entry.tap();
   const view = page.locator("#chat details");
   await view.getByAltText("Saved picture").evaluate((img: HTMLImageElement) => img.decode());
   assert((await view.innerText()).includes("<b>hello</b> ![picture]"));
   assert.equal(await view.locator("b, a").count(), 0);
+  assert(!(await view.innerText()).includes("(AI)"));
+  assert.equal(await view.locator('[aria-label="AI player"]').count(), 2);
   assert.deepEqual(asked, [base + "/" + id + "/" + picture]);
   await view.getByText("Back to list").tap();
   await entry.waitFor();
+  await page.keyboard.press("F1");
+  await page.locator("#people .row strong").first().waitFor();
+  assert.deepEqual(await page.locator("#people .row strong").evaluateAll(names =>
+    names.map(n => [n.textContent, n.firstElementChild?.getAttribute("aria-label")])),
+    [["Aino (you)", "Human player"], ["Kosti: Guide", "AI player"], ["Camera 🔴", "AI player"], ["Eero", "Human player"]]);
+  assert.equal(await page.locator("#people .row i.player-type").count(), 4);
+  assert.equal(await page.locator("#people [title*='(AI)']").count(), 0);
   assert.deepEqual(errors, []);
   console.log("OK: touch controls, tabs, keyboard, rotation, reconnect, microphone and saved chats");
 } finally {

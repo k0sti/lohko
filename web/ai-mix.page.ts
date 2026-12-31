@@ -94,7 +94,7 @@ try {
   await page.waitForFunction("sounds[0].mix.gain.gain.value === 0 && !sounds[1].muted");
   await page.waitForFunction("window.cancelled");
   say("Kiitos!");
-  await page.getByText("Guide (AI): Kiitos!", { exact: true }).waitFor();
+  await page.getByText("Guide: Kiitos!", { exact: true }).waitFor();
   if (!await page.evaluate("spoken.length === 1")) throw Error("muted AI was spoken");
   console.log("Passed: direction, distance, Soniox notice, AI mute, person still audible, AI not written down, told that the chat is saved");
 } finally {

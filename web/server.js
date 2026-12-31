@@ -4,6 +4,8 @@
 // places are free, and what the owner of a room sees.
 import { minutes, readLink, request, signIn, whoami, words } from "./room-ui.js";
 
+import { playerText } from "./chat.js";
+
 /** As the engine writes values. What is undefined is left out. */
 function value(v) {
   if (typeof v === "string") return { Text: v };
@@ -38,7 +40,7 @@ export function tools({ session, game, at, join, called, again, moved, over, wak
         room: room && {
           name: room.name, here: here(room), places: room.places, taken: room.places - room.left, link: room.invite,
           ends: room.ends === undefined ? undefined : minutes(room.ends),
-          players: room.players.map((p) => `${p.name || `Player ${p.id}`}${p.away ? " (lost the connection)" : ""}`),
+          players: room.players.map((p) => `${playerText(p.name || `Player ${p.id}`)}${p.away ? " (lost the connection)" : ""}`),
         },
       },
     };
