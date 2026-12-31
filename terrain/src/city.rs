@@ -70,7 +70,7 @@ pub(crate) const ROOMS_SEEN: i32 = 2;
 pub(crate) const THICK: i32 = 4;
 /// Where stairs begin along the back wall, and how far they reach from it.
 pub(crate) const STAIRS: [i32; 2] = [8, 14];
-/// Over the stairs so much of the floor above is open, along them.
+/// Minimum vertical clearance below the ceiling, in finest cells.
 const HEAD: i32 = 18;
 
 /// Where a city is.
@@ -632,22 +632,34 @@ impl Part {
             v if v < FLOOR => (FLOOR, base, v),
             v => (FLOOR, FLOOR, v % FLOOR),
         };
-        let last = up - over + tall + FLOOR > self.high[1] - self.low[1];
+        let long = self.high[along] - self.low[along];
         let run = at - STAIRS[0];
         let on_stairs = (THICK..STAIRS[1]).contains(&back) && run >= 0;
-        if on_stairs && !last && run < tall {
-            let tread = run / 2 * 2 + 2;
-            if (tread - 6..tread).contains(&over) {
+        if on_stairs {
+            // Reserve a metre of landing. Use the same slope on every storey
+            // so the flight above never comes down on the one below.
+            let longest = if base == 0 { FLOOR } else { SHOP + 2 };
+            let room = long - THICK - STAIRS[0] - METRE;
+            let rise = if room >= longest * 2 { 1 } else { 2 };
+            let climbed = (run / 2 + 1) * rise;
+            let last = up - over + tall + FLOOR > self.high[1] - self.low[1];
+            // Shops start on the ground. Other flights start on two cells of boards.
+            let tread = climbed + if tall == SHOP { 0 } else { 2 };
+            if !last && tread <= tall + 2 && (tread - 5..tread).contains(&over) {
                 return Some((MASONRY, BOARDS));
+            }
+            if below != 0 && over < 2 {
+                // Continue the last treads through the floor, right to its top.
+                let top = climbed + if below == SHOP { 0 } else { 2 };
+                if top > below - HEAD && top <= below + 2 {
+                    return (over < top - below).then_some((MASONRY, BOARDS));
+                }
             }
         }
         if over < 2 && up >= base {
-            // Whoever comes up needs room for the head.
-            let hole = on_stairs && (below - HEAD..below).contains(&run);
-            return (!hole).then_some((MASONRY, BOARDS));
+            return Some((MASONRY, BOARDS));
         }
         // Beside the door, with a way through.
-        let long = self.high[along] - self.low[along];
         let bays = long / BAY;
         let between = (long - bays * BAY) / 2 + bays / 2 * BAY;
         let way = (STAIRS[1] + 2..STAIRS[1] + 14).contains(&back) && over < 19;
@@ -1823,6 +1835,42 @@ mod tests {
                     centre + 20 * METRE,
                     (long % BAY) / 2 + (long / BAY / 2) * BAY + BAY / 2
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn stairs_reach_the_landing_with_headroom_under_the_next_flight() {
+        for (long, shop, rise) in [(72, false, 1), (96, true, 1), (72, true, 2), (56, false, 2)] {
+            let wall = Wall {
+                front: Front::Plain,
+                style: Style::Holes,
+                color: WHITE,
+                pane: PANES[1],
+                shop: shop.then_some(DARK),
+                door: Some((2, DARK)),
+                flat: false,
+                rooms: true,
+            };
+            let first = if shop { SHOP } else { FLOOR };
+            let part = Part {
+                low: [0; 3],
+                high: [long, first + 2 * FLOOR, 80],
+                look: Look::Wall(wall),
+            };
+            for (foot, landing) in [
+                (if shop { 0 } else { 2 }, first + 2),
+                (first + 2, first + FLOOR + 2),
+            ] {
+                let length = (landing - foot) * 2 / rise;
+                for run in 0..length + METRE {
+                    let top = landing.min(foot + (run / 2 + 1) * rise);
+                    let x = STAIRS[0] + run;
+                    assert!(x < long - THICK);
+                    let solid = |y| part.room(&wall, [x, y, 72]).is_some();
+                    assert!(solid(top - 1));
+                    assert!(!(top..top + HEAD).any(solid), "{long} {shop} {foot} {run}");
+                }
             }
         }
     }
