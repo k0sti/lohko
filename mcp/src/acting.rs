@@ -214,6 +214,10 @@ impl Role for Body {
         about(&self.name, self.blind)
     }
 
+    fn owner_lines(&mut self) -> Vec<Json> {
+        self.take_owner()
+    }
+
     fn list(&mut self) -> Json {
         // Until the world is there, the actions are not known, and not if this is an admin. If it can't
         // come in, it is told so when it does something.

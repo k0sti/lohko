@@ -18,6 +18,9 @@ const WRONG: i64 = -32602;
 const OTHER_VERSION: i64 = -32022;
 
 /// What an AI is in a world: a maker, or a player.
+/// Under this name a result carries what the owner of the world has said.
+pub const OWNER: &str = "lohko/owner";
+
 pub trait Role {
     /// What it should know before it begins.
     fn about(&self) -> String;
@@ -25,6 +28,10 @@ pub trait Role {
     fn list(&mut self) -> Json;
     /// None if there is no such tool.
     fn call(&mut self, name: &str, with: &Json) -> Option<Result<Told, String>>;
+    /// What the owner of the world has said since the last call, each with `name` and `text`.
+    fn owner_lines(&mut self) -> Vec<Json> {
+        Vec::new()
+    }
 }
 
 fn fault(id: &Json, code: i64, text: &str, data: Option<Json>) -> String {
@@ -106,13 +113,19 @@ fn one(role: &mut dyn Role, request: &Json) -> Option<String> {
                 let data = BASE64_STANDARD.encode(png);
                 content.push(json!({"type": "image", "data": data, "mimeType": "image/png"}));
             }
-            json!({"content": content, "isError": wrong})
+            let mut result = json!({"content": content, "isError": wrong});
+            // Beside the text, where nothing that somebody writes or is called can look like it.
+            let owner = role.owner_lines();
+            if !owner.is_empty() {
+                result["_meta"] = json!({OWNER: owner});
+            }
+            result
         }
         _ => return Some(fault(id, NO_METHOD, "there is no such method", None)),
     };
     if version.is_some() || method == "server/discover" {
         result["resultType"] = "complete".into();
-        result["_meta"] = json!({"io.modelcontextprotocol/serverInfo": server});
+        result["_meta"]["io.modelcontextprotocol/serverInfo"] = server;
     }
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
 }

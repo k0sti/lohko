@@ -23,6 +23,8 @@ export type Settings = {
   speaker?: (line: Line) => void;
   token?: (id: number, speaker?: boolean) => { address: string; token: string };
   most: number;
+  /** Accounts whose lines are marked as the owner's. A name proves nothing: only who is signed in counts. */
+  owners?: string[];
 };
 
 /** What is said without a pause. Only `early` until there is enough for words. */
@@ -123,6 +125,11 @@ export class Chat {
     return p.name.endsWith(" (AI)") && p.state.status === "🤖";
   }
 
+  /** Put beside a line, if it is an owner's. */
+  private owns(p: Person) {
+    return p.signedIn && !!p.account && this.settings.owners?.includes(p.account) ? { owner: true } : {};
+  }
+
   private voice(p: Person, text?: string) {
     if (!p.account || !p.signedIn || !this.settings.speaker || !this.settings.token) return;
     try {
@@ -200,7 +207,7 @@ export class Chat {
       // The third AI line reaches people but cannot prompt the other AI again.
       if (ai && this.answers >= 3) return true;
       this.answers = ai ? this.answers + 1 : 0;
-      const said = { from: person.id, name: person.name, text: words };
+      const said = { from: person.id, name: person.name, text: words, ...this.owns(person) };
       this.past.push(said);
       if (this.past.length > KEPT) this.past.shift();
       this.talk({ said }, ai && this.answers === 3);
@@ -248,7 +255,7 @@ export class Chat {
         if (!this.people.has(person.id)) return;
         const text = line(words, 2 * TEXT);
         if (done && text && !this.ai(person)) this.answers = 0;
-        if (text || done) this.talk({ heard: { number, from: person.id, name: person.name, text, done } });
+        if (text || done) this.talk({ heard: { number, from: person.id, name: person.name, text, done, ...this.owns(person) } });
       });
       for (const part of speech.early.splice(0)) speech.hears.sound(part);
     }

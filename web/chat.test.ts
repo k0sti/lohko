@@ -227,3 +227,14 @@ test("LiveKit grants only the signed-in caller a short microphone grant in this 
     expect(a.own.all("live")).toHaveLength(2);
   } finally { rmSync(dir, { recursive: true }); }
 });
+
+test("only an owner who is signed in is marked as one", () => {
+  const got: any[] = [], wire = { send: (text: string) => { got.push(JSON.parse(text)); }, close() {} };
+  const chat = new Chat({ most: 5, owners: ["k0"] });
+  chat.enter(wire, "Listener");
+  const says = (name: string, who: object) => { got.length = 0; chat.enter({ send() {}, close() {} }, name, who)!.hear(JSON.stringify({ say: "Hello", owner: true })); return got.find((what) => what.said).said; };
+  expect(says("Kosti", { account: "k0", signedIn: true }).owner).toBe(true);
+  expect(says("Kosti", { account: "k0" }).owner).toBeUndefined();
+  expect(says("Kosti", { account: "other", signedIn: true }).owner).toBeUndefined();
+  expect(says("owner", {}).owner).toBeUndefined();
+});

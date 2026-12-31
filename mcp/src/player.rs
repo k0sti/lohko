@@ -157,6 +157,8 @@ pub struct Body {
     /// Steps until it may jump again, and until it lets go.
     jump: (u32, u32),
     events: VecDeque<String>,
+    /// What the owner of the world has said, as the server tells it, and not by the name.
+    owner: Vec<Json>,
     here: Option<BTreeMap<i64, String>>,
     close: BTreeSet<i64>,
     was: Option<Three>,
@@ -260,6 +262,7 @@ impl Body {
             went: Went::Nowhere,
             jump: (0, 0),
             events: VecDeque::new(),
+            owner: Vec::new(),
             here: None,
             close: BTreeSet::new(),
             was: None,
@@ -355,6 +358,11 @@ impl Body {
         if self.events.len() > MOST_EVENTS {
             self.events.pop_front();
         }
+    }
+
+    /// The lines of the owner since the last time.
+    pub fn take_owner(&mut self) -> Vec<Json> {
+        std::mem::take(&mut self.owner)
     }
 
     pub fn has_events(&self) -> bool {
@@ -1273,6 +1281,9 @@ impl Body {
             .take(2 * WORDS)
             .collect();
         let who = name(said).unwrap_or_default();
+        if said.get("owner") == Some(&Json::Bool(true)) && self.owner.len() < MOST_EVENTS {
+            self.owner.push(json!({"name": who, "text": text}));
+        }
         self.happens(format!("{who} {how}: {text:?}"));
     }
 

@@ -576,7 +576,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room = {
           id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href, admins: door.admins,
           standing: true, came: true, admitting: 0, guests: new Set(), tickets: new Map(),
-          chat: new Chat({ speaker: speaker ?? forwardLines(), token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
+          chat: new Chat({ speaker: speaker ?? forwardLines(), token: voice?.room(), hear: hearing, stun, most: places, owners: Array.isArray(owners) ? owners : [] }), talkers: 0,
         };
         rooms.set(WORLD, room);
       }
