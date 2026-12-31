@@ -20,7 +20,8 @@ def count(path):
             try:
                 entry = json.loads(line)
                 req = entry["request"]
-                if req["host"] != "happyplanet.lohko.app":
+                # Facebook's browser adds the port.
+                if req["host"].lower().removesuffix(":443") != "happyplanet.lohko.app":
                     continue
                 status = int(entry["status"])
                 if not (200 <= status < 400 or status == 101):

@@ -86,8 +86,8 @@ class TestViewer(unittest.TestCase):
         self.assertEqual(self.call()["links"]["x"], "Edited")
 
     def test_counts(self):
-        def event(uri, ua="ExampleBrowser", status=200, day=0):
-            request = dict(host="happyplanet.lohko.app", remote_ip="192.0.2.1",
+        def event(uri, ua="ExampleBrowser", status=200, day=0, host="happyplanet.lohko.app"):
+            request = dict(host=host, remote_ip="192.0.2.1",
                            headers={"User-Agent": [ua]}, uri=uri, method="GET")
             with self.log.open("a") as log:
                 print(json.dumps(dict(request=request, status=status, ts=1735689600+day*86400)), file=log)
@@ -110,6 +110,7 @@ class TestViewer(unittest.TestCase):
         event("/world")
         event("/auth/me")
         event("/party/yo", "curl/8")
+        event("/party/port", "Facebook", host="happyplanet.lohko.app:443")
         event("/party/fb", day=1)
         data = self.call()
         self.assertNotIn("192.0.2", str(data))
@@ -118,6 +119,7 @@ class TestViewer(unittest.TestCase):
         self.assertEqual(first["fb"]["total"], [3, 2, 1, 1, 1])
         self.assertEqual(first["fb"]["hours"][2], 3)
         self.assertNotIn("z", first)
+        self.assertEqual(first["port"]["total"], [1, 1, 0, 0, 0])
         self.assertEqual(first["yo"]["total"], [1, 1, 0, 0, 0])
         self.assertEqual(first["hi"]["total"], [1, 1, 1, 0, 0])
         self.assertEqual(data["days"]["2025-01-02"]["fb"]["total"], [1, 1, 0, 0, 0])
