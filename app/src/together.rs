@@ -416,6 +416,8 @@ fn is_private(name: &str) -> bool {
 }
 
 struct Link {
+    /// What the room server calls this connection.
+    room: String,
     /// None until it has said who it is.
     seats: Option<Seats>,
     /// Is it someone whom the server that brings them doesn't know?
@@ -550,10 +552,15 @@ impl Host {
 
     /// Someone has a connection, with a new number. False if there are too many.
     pub fn came(&mut self, link: u32) -> bool {
+        self.came_from(link, String::new())
+    }
+
+    pub(crate) fn came_from(&mut self, link: u32, room: String) -> bool {
         if self.links.len() >= MOST_LINKS {
             return false;
         }
         let new = Link {
+            room,
             seats: None,
             visitor: false,
             admin: false,
@@ -884,9 +891,9 @@ impl Host {
             self.refuse(old, "You have come in from somewhere else.");
             self.drop_link(app, old);
         }
-        let own = self.links.get(&link);
-        let is = own.map_or([false; 2], |own| [own.visitor, own.admin]);
-        let mut seats = Seats::far(key, &name, &card, is);
+        let own = &self.links[&link];
+        let is = [own.visitor, own.admin];
+        let mut seats = Seats::far(key, own.room.clone(), &name, &card, is);
         if !seats.enter(app) {
             let why = "The world is full.";
             self.refuse(link, why);

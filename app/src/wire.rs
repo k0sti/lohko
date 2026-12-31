@@ -58,7 +58,7 @@ enum Who {
 }
 
 enum Event {
-    Came(SyncSender<Arc<[u8]>>, Who),
+    Came(SyncSender<Arc<[u8]>>, Who, String),
     Said(Vec<u8>),
     /// It doesn't let anybody in, and won't later.
     Refused(&'static str),
@@ -208,8 +208,8 @@ impl Door {
         };
         for (link, event) in self.events.try_iter() {
             match event {
-                Event::Came(out, who) => {
-                    if host.came(link) {
+                Event::Came(out, who, name) => {
+                    if host.came_from(link, name) {
                         match who {
                             Who::Visitor => host.visits(link),
                             Who::Admin(account) => host.admits_admin(link, &account),
@@ -251,7 +251,16 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events, word: Option<&str>) ->
     // Whoever hides that they are signed in can only do less, so anybody may say this.
     // An admin can do more, and has to be known by the word.
     let mut who = Who::Anyone;
+    let mut name = String::new();
     let look = |asked: &Request, answer: Response| {
+        if let Some(link) = asked
+            .headers()
+            .get("lohko-link")
+            .and_then(|v| v.to_str().ok())
+            && link.len() <= 64
+        {
+            name = link.to_owned();
+        }
         let path = asked.uri().path();
         if path == VISITORS {
             who = Who::Visitor;
@@ -268,7 +277,7 @@ fn welcome(stream: TcpStream, number: u32, tell: &Events, word: Option<&str>) ->
     let Ok(socket) = accept_hdr_with_config(stream, look, Some(settings)) else {
         return Ok(());
     };
-    let_in(socket, &under, number, tell, who)
+    let_in(socket, &under, number, tell, who, name)
 }
 
 /// The account of an admin, or nothing if the server doesn't tell it. None if it is no admin.
@@ -291,7 +300,7 @@ pub(crate) struct Bringer {
 
 impl Bringer {
     /// `address` leads to one guest.
-    pub fn bring(&mut self, address: String, place: String) {
+    pub fn bring(&mut self, address: String, place: String, name: String) {
         if self.there.load(Ordering::Relaxed) >= MOST {
             return;
         }
@@ -301,7 +310,7 @@ impl Bringer {
         thread::spawn(move || {
             // Whatever goes wrong here, only this connection ends.
             if let Ok((socket, under)) = connect(&address, &place, None, LARGEST[0]) {
-                let _ = let_in(socket, &under, number, &tell, Who::Anyone);
+                let _ = let_in(socket, &under, number, &tell, Who::Anyone, name);
             }
             there.fetch_sub(1, Ordering::Relaxed);
         });
@@ -314,9 +323,10 @@ fn let_in(
     number: u32,
     tell: &Events,
     who: Who,
+    name: String,
 ) -> Result<(), Error> {
     let (out, waiting) = sync_channel(MOST_WAITING);
-    if tell.send((number, Event::Came(out, who))).is_err() {
+    if tell.send((number, Event::Came(out, who, name))).is_err() {
         return Ok(());
     }
     let say = |bytes| tell.send((number, Event::Said(bytes))).is_ok();
@@ -341,6 +351,15 @@ impl Line {
 
     /// The same, for someone who has signed in at that server: `session` is what it gave them.
     pub fn signed(address: &str, session: Option<&str>) -> Result<Self, String> {
+        Self::with_chat(address, session, None)
+    }
+
+    /// The room server hears the same word on the game and chat connections.
+    pub fn with_chat(
+        address: &str,
+        session: Option<&str>,
+        chat: Option<String>,
+    ) -> Result<Self, String> {
         let place = place_of(address)?;
         if session.is_some() && !address.starts_with("wss://") {
             return Err("a login only goes over wss://".into());
@@ -351,7 +370,7 @@ impl Line {
         thread::spawn(move || {
             let mut before = false;
             loop {
-                match call(&address, &place, session.as_deref(), &tell) {
+                match call(&address, &place, session.as_deref(), chat.as_deref(), &tell) {
                     Err(Error::Http(answer)) => {
                         if let Some(why) = refusal(answer.status().as_u16(), before) {
                             let _ = tell.send((0, Event::Refused(why)));
@@ -383,7 +402,7 @@ impl Line {
         };
         for (_, event) in self.events.try_iter() {
             match event {
-                Event::Came(out, _) => {
+                Event::Came(out, ..) => {
                     guest.connected();
                     (self.out, self.connected) = (Some(out), true);
                 }
@@ -602,10 +621,22 @@ pub(crate) fn connect(
     }
 }
 
-fn call(address: &str, place: &str, session: Option<&str>, tell: &Events) -> Result<(), Error> {
+fn call(
+    address: &str,
+    place: &str,
+    session: Option<&str>,
+    chat: Option<&str>,
+    tell: &Events,
+) -> Result<(), Error> {
     let (mut socket, under) = connect(address, place, session, LARGEST[1])?;
+    if let Some(word) = chat {
+        socket.send(Message::text(format!("chat {word}")))?;
+    }
     let (out, waiting) = sync_channel(MOST_WAITING);
-    if tell.send((0, Event::Came(out, Who::Anyone))).is_err() {
+    if tell
+        .send((0, Event::Came(out, Who::Anyone, String::new())))
+        .is_err()
+    {
         return Ok(());
     }
     let say = |bytes| tell.send((0, Event::Said(bytes))).is_ok();
@@ -666,7 +697,7 @@ mod tests {
             );
             assert!(socket.is_ok());
             match door.events.recv_timeout(Duration::from_secs(5)).unwrap().1 {
-                Event::Came(_, who) => who,
+                Event::Came(_, who, _) => who,
                 _ => panic!("nobody came"),
             }
         };

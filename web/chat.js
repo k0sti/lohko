@@ -8,6 +8,7 @@ const RATE = 16000, FADES = 9000, LINES = 100, KEPT = "lohko:chat";
 const AWAY = 3 * 60_000, PLAYS = "🎮", SLEEPS = "💤", FACES = 6;
 const DOES = [["", PLAYS, "Playing"], [SLEEPS, SLEEPS, "Away"], ["🤔", "🤔", "Puzzled"], ["🔨", "🔨", "Building"], ["👋", "👋", "Hello"], ["🎉", "🎉", "Hooray"], ["❤️", "❤️", "Love"], ["🆘", "🆘", "Needs help"]];
 const SIGNS = {
+  photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m4 18 5-4 3 2 4-5 5 6"/>',
   chat: '<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
   voice: '<path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/>',
   video: '<path d="M3 7h12v10H3zM15 11l6-4v10l-6-4z"/>',
@@ -49,8 +50,22 @@ const STYLE = `
 #chat .lines p.begun { opacity: .75; }
 #chat.open { position: static; width: 100%; height: 100%; pointer-events: auto; }
 #chat.open .lines { overflow: auto; flex: 1; min-height: 60px; max-height: none; display: block; } #chat.open .lines p { background: none; padding: 2px 0; opacity: 1; }
-#chat input { cursor: text; width: 100%; background: #0e1614e6; white-space: normal; }
+#chat input { grid-column: 2; cursor: text; width: 100%; background: #0e1614e6; white-space: normal; }
 #chat input::placeholder { color: #b3b9ae; opacity: 1; }
+#chat form { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; }
+#chat form .row { grid-column: 1 / -1; margin: 0; }
+#chat form img { max-width: 120px; max-height: 72px; border-radius: 6px; }
+#chat form button { text-align: center; background: #2a3a34; font-weight: 600; }
+#chat form button:hover { background: #35483f; }
+#chat form button:disabled { opacity: .6; }
+#chat form svg { display: block; width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+#chat .lines button { display: block; padding: 2px; margin: 3px 0; max-width: 100%; }
+#chat .lines img { display: block; max-width: min(100%, 168px); max-height: 112px; border-radius: 5px; }
+#chat:not(.open) .old button { visibility: hidden; }
+#chat-large { border: 0; padding: 0; background: transparent; max-width: 96vw; max-height: 96vh; cursor: zoom-out; }
+#chat-large::backdrop { background: #080e0cec; }
+#chat-large img { display: block; width: 96vw; height: 96vh; object-fit: contain; }
+#chat-large button { position: absolute; top: 4px; right: 4px; min-width: 44px; min-height: 44px; border: 1px solid #3c4b45; border-radius: 8px; background: #16211ef2; color: #eef2f8; font: 600 14px system-ui; }
 #chat select { background: #ffffff1c; } #chat option { color: #111; background: #fff; }
 #chat small { color: #c3cbd8; font-size: 12px; }
 #live { position: fixed; right: 12px; top: 12px; z-index: 41; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: calc(100vw - 24px); pointer-events: none; color: #e2dfd4; font: 14px/1.35 system-ui, sans-serif; text-align: left; }
@@ -81,6 +96,8 @@ body.padded :is(#live, #tabs) :focus { outline: 3px solid #ffb347 !important; ou
 #people { display: grid; gap: 4px; }
 #people p { margin: 0; color: #b3b9ae; font-size: 13px; }
 #people .row { display: flex; align-items: center; gap: 12px; min-height: 46px; } #people .row div { flex: 1; min-width: 0; } #people .row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #people .row small { color: #b3b9ae; font-size: 12px; }
+#people .row label { display: flex; align-items: center; gap: 5px; font-size: 13px; cursor: pointer; }
+#people .row input[type=checkbox] { all: revert; margin: 0; cursor: inherit; accent-color: #a4d64a; }
 #people .row button { padding: 8px 12px; background: #2a3a34; font-weight: 600; white-space: nowrap; }
 #people .does { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 0 10px; border-bottom: 1px solid #3c4b45; }
 #people .does button { width: 38px; height: 38px; text-align: center; font-size: 20px; } #people .does button:hover { background: #35483f; } #people .does button[aria-pressed="true"] { background: #3c4b45; box-shadow: inset 0 0 0 2px #7fa632; }
@@ -107,6 +124,37 @@ body.padded :is(#live, #tabs) :focus { outline: 3px solid #ffb347 !important; ou
 }
 `;
 
+/** Draw only the pixels. Nothing else from the file, such as where it was taken, goes with them. */
+async function smaller(file) {
+  const image = await createImageBitmap(file), canvas = document.createElement("canvas");
+  const encode = (type, quality) => new Promise(resolve => canvas.toBlob(resolve, type, quality));
+  try {
+    const side = Math.max(image.width, image.height);
+    for (let limit = Math.min(1600, side); limit >= 1; limit *= .75) {
+      canvas.width = Math.max(1, Math.round(image.width * limit / side));
+      canvas.height = Math.max(1, Math.round(image.height * limit / side));
+      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+      for (const quality of [.86, .65]) {
+        let blob = await encode("image/webp", quality);
+        // A browser that can't write WebP gives PNG instead.
+        if (blob?.type !== "image/webp") blob = await encode("image/jpeg", quality);
+        if (!blob || !["image/webp", "image/jpeg"].includes(blob.type)) throw Error();
+        if (blob.size <= 400_000) return blob;
+      }
+    }
+    throw Error();
+  } finally { image.close(); }
+}
+
+// Before the game's own shortcuts, including Tab and the function keys.
+for (const event of ["keydown", "keyup"]) globalThis.addEventListener?.(event, e => {
+  const dialog = e.target.closest?.("#chat-large");
+  if (!dialog) return;
+  e.stopImmediatePropagation();
+  if (e.key === "Tab" || e.key === "Escape") e.preventDefault();
+  if (event === "keydown" && e.key === "Escape") dialog.close();
+}, true);
+
 /** `tabs` are of tabs.js, and `bubbles` of bubbles.js. `player` is the number that one has in the game, `face` a small picture of one's avatar, if there is
     one, and `goes()` gives what brings one to another player, if the game can do that. `me()` gives { name, open }
     if the page has a panel about oneself: one's own picture is then a button that opens it, also without a chat.
@@ -121,6 +169,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   try { kept = JSON.parse(localStorage.getItem(KEPT) ?? "{}"); } catch {}
   const keep = () => { try { localStorage.setItem(KEPT, JSON.stringify(kept)); } catch {} };
   let box, live, parts, own, people_tab, open = false, listed = false, unread = 0, brief = false;
+  let draft;
 
   function build() {
     if (box) return;
@@ -133,7 +182,12 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     live.ariaLabel = "Who is here";
     parts = {
       lines: make("div", "", { className: "lines" }),
-      form: make("form"), field: make("input", "", { maxLength: 500, placeholder: "Write to everyone here", autocomplete: "off" }),
+      form: make("form"), field: make("input", "", { maxLength: 500, placeholder: "Write to people nearby", autocomplete: "off" }),
+      preview: make("div", "", { className: "row", hidden: true }),
+      file: make("input", "", { type: "file", accept: "image/*", hidden: true }),
+      choose: make("button", "", { type: "button", title: "Add picture", ariaLabel: "Add picture" }),
+      send: make("button", "Send", { type: "submit" }),
+      large: make("dialog", "", { id: "chat-large" }),
       toggle: make("button", "", { type: "button", className: "tool" }), voice: make("button", "", { type: "button" }), video: make("button", "", { type: "button" }),
       call: make("button", "", { type: "button" }), more: make("div", "", { className: "row" }),
       writes: make("button", "", { type: "button" }), written: make("button", "", { type: "button", className: "tool" }), language: make("select"), about: make("small"),
@@ -178,12 +232,26 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.language.ariaLabel = "What language you speak";
     for (const [value, name] of LANGUAGES) parts.language.append(make("option", name, { value }));
     parts.language.value = kept.language ?? "auto";
-    parts.form.append(parts.field);
+    parts.choose.innerHTML = sign("photo");
+    parts.choose.onclick = () => parts.file.click();
+    parts.file.onchange = () => { attach(parts.file.files[0]); parts.file.value = ""; };
+    parts.field.onpaste = e => {
+      const file = [...e.clipboardData.files].find(f => f.type.startsWith("image/"));
+      if (file && own?.pictureToken) { e.preventDefault(); attach(file); }
+    };
+    box.ondragover = box.ondrop = e => {
+      if (!open || !e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
+      if (e.type === "drop") attach([...e.dataTransfer.files].find(f => f.type.startsWith("image/")));
+    };
+    parts.large.onclick = () => parts.large.close();
+    parts.large.onclose = () => parts.large.replaceChildren();
+    parts.form.append(parts.preview, parts.choose, parts.field, parts.send);
     parts.ai = make("button", "", { type: "button" });
     parts.ai.onclick = () => { kept.ai = kept.ai === false; keep(); own?.mix(); draw(); };
     parts.more.append(parts.writes, parts.language, parts.ai);
     box.append(parts.lines, parts.form, parts.more, parts.about);
-    document.body.append(live, box);
+    document.body.append(live, box, parts.large, parts.file);
     parts.toggle.onclick = () => press("chat");
     for (const what of ["voice", "video"]) parts[what].onclick = (e) => {
       // A pointer press shouldn't swallow the next P, Enter or movement key.
@@ -193,19 +261,70 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.call.onclick = () => own?.call(!own.state.call);
     parts.writes.onclick = parts.written.onclick = () => { kept.writes = kept.writes === false; keep(); own?.tell(); draw(); };
     parts.language.onchange = () => { kept.language = parts.language.value; keep(); own?.tell(); };
-    parts.form.onsubmit = (e) => {
+    parts.form.onsubmit = async (e) => {
       e.preventDefault();
-      const text = parts.field.value.trim();
-      if (text && !own?.say(text)) return note("The chat has no connection now. Try again in a moment.");
+      const text = parts.field.value.trim(), sending = draft;
+      if (sending) {
+        if (!sending.blob || parts.send.disabled) return;
+        const token = own.pictureToken;
+        parts.send.disabled = parts.choose.disabled = parts.field.readOnly = true;
+        let why = "The picture couldn't be sent. Try again.";
+        try {
+          const response = await own.picture("", sending.blob);
+          if (response.status === 429) why = "Only six pictures a minute. Try again soon.";
+          if (!response.ok) throw Error();
+          const { id } = await response.json();
+          if (sending !== draft) return;
+          if (!id || token !== own.pictureToken || !own.say(text, id)) throw Error();
+          remove();
+        } catch {
+          if (sending !== draft) return;
+          parts.send.disabled = parts.choose.disabled = parts.field.readOnly = false;
+          return note(why);
+        }
+      } else if (text && !own?.say(text)) return note("The chat has no connection now. Try again in a moment.");
       parts.field.value = "";
       // Opened by its key, it is for one message, and the game goes on.
-      if (!text || brief) show(false);
+      if (!text && !sending || brief) show(false);
+      else parts.field.focus();
     };
     // What is done in here is not for the game.
     for (const part of [box, live]) for (const event of ["keydown", "keyup", "pointerdown", "mousedown", "wheel"]) part.addEventListener(event, (e) => {
       if (event === "keydown" && e.key === "Escape") { e.preventDefault(); if (parts.why.hidden) tabs.show(false); else silent(); }
       e.stopPropagation();
     });
+  }
+
+  function remove() {
+    if (draft?.url) URL.revokeObjectURL(draft.url);
+    draft = undefined;
+    parts.preview.replaceChildren();
+    parts.preview.hidden = true;
+    parts.send.disabled = parts.choose.disabled = parts.field.readOnly = false;
+  }
+
+  async function attach(file) {
+    if (!file || !own?.pictureToken || parts.field.readOnly) return;
+    remove();
+    const current = draft = {};
+    parts.field.focus();
+    parts.send.disabled = true;
+    parts.preview.hidden = false;
+    const wait = make("small", "Preparing picture…");
+    parts.preview.append(wait, make("button", "Remove", { type: "button", ariaLabel: "Remove picture", onclick() { remove(); parts.field.focus(); } }));
+    try {
+      const blob = await smaller(file);
+      if (current !== draft) return;
+      current.blob = blob;
+      current.url = URL.createObjectURL(blob);
+      wait.replaceWith(make("img", "", { src: current.url, alt: "Picture to send" }));
+      parts.send.disabled = false;
+      if (open) parts.field.scrollIntoView({ block: "nearest" });
+    } catch {
+      if (current !== draft) return;
+      remove();
+      note("This picture couldn't be opened.");
+    }
   }
 
   /** The bar is always one row: without room, names go first, then keys. */
@@ -277,7 +396,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   }
 
   const icon = (p) => p.away ? SLEEPS : p.status || PLAYS;
-  const doing = (p) => p.away ? "Away" : DOES.find(([value]) => value === p.status)?.[2] ?? p.status;
+  const doing = (p) => p.overseer ? "AI overseer" : p.away ? "Away" : DOES.find(([value]) => value === p.status)?.[2] ?? p.status;
   /** The face of someone's avatar, or their first letter, with what they do and whether one can hear them. */
   function portrait(p, place = "bar") {
     // Whose camera is on is seen by it, in the same place.
@@ -301,7 +420,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     const mine = { ...own.state, name: own.name, face: own.face, away: own.away, shows: own.shows, own: true }, go = goes();
     // Whose camera is on comes first, so that they are seen in the bar.
     const others = [...own.people.values()].sort((a, b) => !!b.shows - !!a.shows);
-    const what = (p) => [p.id, p.name, p.face?.slice(-24), p.status, p.away, p.call, p.voice, p.player, p.quiet, p.shows?.stream.id];
+    const what = (p) => [p.id, p.name, p.face?.slice(-24), p.status, p.away, p.call, p.voice, p.player, p.quiet, p.overseer, p.sending, p.receiving, p.shows?.stream.id];
     // Only what has changed is made anew, or a press could miss its button.
     const apart = !!me(), now = JSON.stringify([what(mine), others.map(what), !!go, listed, own.quiet, apart]);
     // Who speaks changes all the time, and a picture that is made anew would flicker.
@@ -323,8 +442,17 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     for (const button of parts.does.querySelectorAll("button")) button.ariaPressed = button.value === own.state.status;
     parts.rows.replaceChildren(...others.map((p) => {
       const row = make("div", "", { className: "row" });
-      row.append(portrait(p, "list"), words(p, p.name));
-      if (go && p.player) {
+      const info = words(p, p.name);
+      row.append(portrait(p, "list"), info);
+      if (p.receiving) info.append(make("p", "Sends you all messages"));
+      if (!own.quiet && !p.quiet && !own.overseer) {
+        const title = `Send written and transcribed messages to ${p.name} at any distance.` + (p.overseer ? " You'll also hear its replies." : "");
+        const label = make("label", "", { title }), tick = make("input", "", { type: "checkbox", checked: !!p.sending, title });
+        tick.onchange = () => own.open(p.id, tick.checked);
+        label.append(tick, "Send all my messages");
+        info.append(label);
+      }
+      if (go && p.player && !p.overseer) {
         const button = make("button", "Go to", { type: "button", ariaLabel: `Go to ${p.name}` });
         button.onclick = () => { list(false); go(p.player); };
         row.append(button);
@@ -365,6 +493,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.toggle.ariaExpanded = open;
     parts.me.hidden = !mine;
     box.hidden = !own || own.quiet;
+    parts.choose.hidden = !own?.pictureToken;
     if (box.hidden) tabs.remove("chat");
     else tabs.add({ ...chat_tab, element: box });
     if (!own) {
@@ -418,9 +547,46 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     if (focused) [...parts.rest.children].find((b) => b.dataset.of === focused)?.focus();
   }
 
+  /** Fetch with the chat's own token. The address of the picture alone is no use. */
+  async function thumbnail(line, name, id) {
+    const alt = "Picture from " + name;
+    const button = make("button", "Loading picture…", { type: "button", disabled: true });
+    line.append(button);
+    try {
+      const response = await own.picture(id);
+      if (!response.ok) throw Error();
+      const blob = await response.blob();
+      if (!parts.lines.contains(line)) return;
+      line.url = URL.createObjectURL(blob);
+      const img = make("img", "", { alt, src: line.url });
+      await img.decode();
+      const near = parts.lines.scrollHeight - parts.lines.scrollTop - parts.lines.clientHeight < 40;
+      button.replaceChildren(img);
+      button.disabled = false;
+      if (open && near) parts.lines.scrollTop = parts.lines.scrollHeight;
+      button.onclick = () => {
+        parts.large.ariaLabel = alt;
+        parts.large.replaceChildren(img.cloneNode(), make("button", "Close", { type: "button" }));
+        parts.large.showModal();
+      };
+    } catch { button.replaceWith(" ", make("small", "The picture is no longer here")); }
+  }
+
+  function discard(line) {
+    clearTimeout(line.fades);
+    if (line.url) URL.revokeObjectURL(line.url);
+    line.remove();
+  }
+  function clear() {
+    remove();
+    parts.large.close();
+    for (const line of [...parts.lines.children]) discard(line);
+    speeches.clear();
+  }
+
   /** Adds a line, or changes the one of the same speech. */
   const speeches = new Map();
-  function put(name, text, kind = "", key) {
+  function put(name, text, kind = "", key, picture) {
     let line = key && speeches.get(key);
     if (key && !text) { line?.remove(); speeches.delete(key); return; }
     const near = parts.lines.scrollHeight - parts.lines.scrollTop - parts.lines.clientHeight < 40;
@@ -428,11 +594,12 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       line = make("p");
       if (key) speeches.set(key, line);
       parts.lines.append(line);
-      if (parts.lines.childElementCount > LINES) parts.lines.firstChild.remove();
+      if (parts.lines.childElementCount > LINES) discard(parts.lines.firstChild);
       if (!open && !kind.includes("note") && !kind.includes("own")) { unread++; draw(); }
     }
     line.className = kind;
     line.replaceChildren(...(name ? [make("b", `${name}: `)] : []), text);
+    if (picture) thumbnail(line, name, picture);
     clearTimeout(line.fades);
     line.fades = setTimeout(() => line.classList.add("old"), FADES);
     if (open && near) parts.lines.scrollTop = parts.lines.scrollHeight;
@@ -468,21 +635,21 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     /** One has another name or picture now. */
     called(name) { own?.called(name, face()); draw(); },
     /** Goes to the chat of a world. `address` gives where it is now, `code` is its invitation. */
-    enter(address, code, name) {
+    enter(address, code, name, game) {
       own?.leave();
       build();
       tabs.add(people_tab);
-      parts.lines.replaceChildren();
-      speeches.clear();
+      clear();
       unread = 0;
       drawn = "";
-      own = connect({ address, code, name, kept, keep, make, draw, put, note, alarm, player, bubbles, face: face() });
+      own = connect({ address, code, name, game, kept, keep, make, draw, put, note, alarm, player, bubbles, face: face() });
       draw();
     },
     leave() {
       if (!own) return;
       own.leave();
       own = undefined;
+      clear();
       bubbles?.clear();
       tabs.remove("people");
       draw();
@@ -502,8 +669,8 @@ const READY = 10_000;
 /** What a page tells of its chat if that is saved, by a meta of the name chat-saved. */
 function is_saved() { return document.querySelector('meta[name="chat-saved"]')?.content ?? ""; }
 
-function connect({ address, code, name, kept, keep, make, draw, put, note, alarm, player, bubbles, face }) {
-  const state = { call: false, voice: false, video: false, status: "", player: 0 }, people = new Map(), local = {};
+function connect({ address, code, name, game, kept, keep, make, draw, put, note, alarm, player, bubbles, face }) {
+  const state = { call: false, voice: false, video: false, status: "", player: player() ?? 0 }, people = new Map(), local = {};
   const me = { state, people, name, face, away: false, quiet: true, known: false, hears: false, get writes() { return kept.writes !== false; } };
   let socket, over = false, again = 0, you = 0, stun = [], greeted = false, ear, busy = Promise.resolve();
   const send = (what) => socket?.readyState === WebSocket.OPEN && (socket.send(what instanceof Uint8Array ? what : JSON.stringify(what)), true);
@@ -518,7 +685,12 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
     me.tell();
     draw();
   };
-  me.say = (text) => send({ say: text });
+  me.open = (to, on) => send({ open: { to, on } });
+  me.say = (text, picture) => send({ say: text, picture });
+  me.picture = (id, body) => fetch(new URL("pictures" + (id ? "/" + id : ""), address().replace(/^ws/, "http")), {
+    method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + me.pictureToken }, body,
+    mode: "same-origin", redirect: "error",
+  });
   me.called = (now, picture) => {
     if (name === now && face === picture) return;
     me.name = name = now;
@@ -629,10 +801,11 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
 
   function open() {
     const own = socket = new WebSocket(address());
-    own.onopen = () => { if (socket === own) send({ hello: name, code, face }); };
+    own.onopen = () => { if (socket === own) send({ hello: name, code, face, game }); };
     own.onmessage = ({ data }) => { if (socket === own) heard(JSON.parse(data)); };
     own.onclose = () => {
       if (over || socket !== own) return;
+      me.pictureToken = undefined;
       disconnect();
       for (const id of [...people.keys()]) gone(id);
       draw();
@@ -644,6 +817,8 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
   function heard(what) {
     if (what.you) {
       you = what.you;
+      me.pictureToken = what.pictureToken;
+      me.overseer = what.overseer;
       me.hears = what.hears;
       // Who only visits is seen, and no more.
       me.quiet = !!what.quiet;
@@ -652,7 +827,7 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
       livekit = what.livekit;
       stun = what.stun;
       for (const person of what.people) people.set(person.id, person);
-      if (!greeted) for (const { name, text } of what.past) put(name, text);
+      if (!greeted) for (const { name, text, picture } of what.past) put(name, text, "", undefined, picture);
       // Told once to everyone who comes, before they write.
       if (is_saved() && kept.saved !== is_saved()) { note(is_saved()); kept.saved = is_saved(); keep(); }
       greeted = true;
@@ -660,8 +835,9 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
       meet();
     } else if (what.live) joinLive(what.live);
     else if (what.said) {
-      put(what.said.name, what.said.text, what.said.from === you ? "own" : "");
-      bubbles?.say(who(what.said.from), what.said.text);
+      put(what.said.name, what.said.text, what.said.from === you ? "own" : "", undefined, what.said.picture);
+      const person = who(what.said.from);
+      if (person && !person.overseer && what.said.text) bubbles?.say(person, what.said.text);
     }
     else if (what.heard) {
       const { number, from, name, text, done } = what.heard;

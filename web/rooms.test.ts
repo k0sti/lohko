@@ -27,9 +27,13 @@ const cleanup: Array<() => unknown> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
 function fixture(idleMs?: number, responseSize?: number, burst?: number, more: object = {}) {
+  const links: string[] = [];
   const echo = Bun.serve({
     hostname: "127.0.0.1", port: 0,
-    fetch(req, server) { if (!server.upgrade(req)) return new Response("No"); },
+    fetch(req, server) {
+      links.push(req.headers.get("lohko-link") ?? "");
+      if (!server.upgrade(req)) return new Response("No");
+    },
     // The real host keeps all that waits.
     websocket: { backpressureLimit: 1 << 30, message(socket, message) {
       for (let i = 0; i < (burst ?? 1); i++)
@@ -55,7 +59,7 @@ function fixture(idleMs?: number, responseSize?: number, burst?: number, more: o
     method: body ? "POST" : "GET", body: JSON.stringify(body),
   });
   const start = (game = "plaza") => call("/rooms", "owner", { game });
-  return { base, call, start, accounts, host, door, logout };
+  return { base, call, start, accounts, host, door, logout, links };
 }
 
 /** A game for as many as can be. */
@@ -565,7 +569,8 @@ test("what a game of someone says is not trusted", async () => {
     await expect(echo(ws + "/pair?own=1&" + wrong).result).rejects.toThrow("refused");
   await expect(echo(ws + "/pair/nobody").result).rejects.toThrow("refused");
   await expect(echo(ws + "/pair?own=1&game=a&name=A&least=1&most=4", { origin }).result).rejects.toThrow("refused");
-  for (const wrong of ["no", "{}", JSON.stringify({ players: [{ id: "1", name: "A" }] }), JSON.stringify({ players: Array(65).fill({ id: 1, name: "A" }) })]) {
+  for (const wrong of ["no", "{}", JSON.stringify({ players: [{ id: "1", name: "A" }] }),
+    JSON.stringify({ players: [{ id: 1, name: "A", at: [0, "0", 0] }] }), JSON.stringify({ players: Array(65).fill({ id: 1, name: "A" }) })]) {
     const game = await ownGame(base);
     const room = await (await call("/rooms", "owner", { waits: game.waits, own: true })).json();
     const closed = new Promise(done => { game.socket.onclose = done; });
@@ -794,6 +799,65 @@ test("the chat of a room is for those with its link, and ends with it", async ()
   expect((await call("/rooms/" + id + "/link", "owner", { out: true })).ok).toBe(true);
   expect(await one.closed).toBe(1001);
   expect(await talk(door.invitation).first.catch(e => e.message)).toBe("refused");
+});
+
+for (const own of [false, true]) test(`only the game connection that has the seat can hear there (own host: ${own})`, async () => {
+  const { base, call, host, start, links } = fixture();
+  const pair = own ? await ownGame(base) : undefined;
+  const room = await (await (pair ? call("/rooms", "owner", { waits: pair.waits, own: true }) : start())).json();
+  const path = "/rooms/" + room.id, at = base.replace("http", "ws") + path;
+  const code = room.invite.split(".").at(-1);
+  async function seat() {
+    const game = crypto.randomUUID(), socket = new WebSocket(at + "/socket");
+    socket.onopen = () => { socket.send("chat " + game); socket.send(Uint8Array.of(7)); };
+    await new Promise<void>((done, fail) => { socket.onmessage = () => done(); socket.onerror = fail; });
+    const link = pair ? pair.said.at(-1).guest : links.at(-1);
+    expect(link).toBeTruthy();
+    return { game, link, socket };
+  }
+  const a = await seat(), b = await seat(), c = await seat();
+  const players = [a, b, c].map(({ link }, i) => ({ id: i + 1, name: "Same", away: false, link, at: [i * 20, 0, 0] }));
+  if (pair) pair.socket.send(JSON.stringify({ players }));
+  else host.players = () => players;
+  const roster = async () => (await (await call(path, "owner")).json()).players;
+  for (let i = 0; i < 100 && (await roster()).length !== 3; i++) await Bun.sleep(5);
+  expect(await roster()).toEqual(players.map(({ id, name, away }) => ({ id, name, away })));
+  expect(JSON.stringify(await (await call("/rooms", "owner")).json())).not.toContain(a.link);
+
+  async function talk(game: string, player: number, cookie = "") {
+    const socket = new WebSocket(at + "/chat", { headers: { origin, cookie } } as any);
+    const got: any[] = [], send = (what: object) => socket.send(JSON.stringify(what));
+    socket.onopen = () => { send({ hello: "Same", code, game }); send({ state: { player } }); };
+    socket.onmessage = ({ data }) => got.push(JSON.parse(data));
+    const until = async (ready: () => boolean) => {
+      for (let i = 0; i < 200 && !ready(); i++) await Bun.sleep(5);
+      expect(ready()).toBe(true);
+    };
+    await until(() => got.length > 0);
+    const lines = () => got.filter(g => g.said).map(g => g.said.text);
+    return { got, socket, send, lines, until };
+  }
+  const one = await talk(a.game, 1), two = await talk(b.game, 2, "ann"), three = await talk(c.game, 2);
+  one.send({ say: "near" });
+  await two.until(() => two.lines().includes("near"));
+  three.send({ say: "false claim" });
+  await three.until(() => three.lines().includes("false claim"));
+  expect(three.lines()).toEqual(["false claim"]);
+  three.send({ state: { player: 3 } });
+  three.send({ say: "far" });
+  await two.until(() => two.lines().includes("far"));
+  expect(one.lines()).toEqual(["near"]);
+  expect(two.lines()).toEqual(["near", "far"]);
+  expect(JSON.stringify(two.got)).not.toContain(a.game);
+  expect(JSON.stringify(two.got)).not.toContain(a.link);
+  two.socket.close();
+  await one.until(() => one.got.some(g => g.left === two.got[0].you));
+  expect((await talk(b.game, 2, "ann")).got[0].past.map((s: any) => s.text)).toEqual(["near", "far"]);
+  const old = await talk("", 2, "new");
+  expect(old.got[0].past).toEqual([]);
+  await old.until(() => old.lines().length > 0);
+  expect(old.lines()).toEqual([expect.stringMatching(/reload this page/i)]);
+  expect(one.lines()).toEqual(["near"]);
 });
 
 for (const edits of [undefined, false, true]) test(`a host hears who is an admin, and who may edit: who made a room, and an owner in the world for everyone if edits is ${edits}`, async () => {
@@ -1053,4 +1117,166 @@ test("only a native AI with a verified account can publish its own voice", async
   const claims = JSON.parse(Buffer.from(lines[0].grant.token.split(".")[1], "base64url").toString());
   expect(claims.sub).toBe(String(lines[0].id));
   expect(claims.video.canSubscribe).toBe(false);
+});
+
+test("only the configured account is overseer, outside the game's places", async () => {
+  const overseer = "a".repeat(64), world = { game: "plaza", places: 2, overseer };
+  expect(() => serveRooms({ origin, port: 0, auth, binary: "", games, world: { ...world, overseer: "a" } })).toThrow("overseer");
+  const { base } = fixture(undefined, undefined, undefined, { world });
+  const { invite } = await (await fetch(base + "/world")).json();
+  const [id, code] = invite.split("#")[1].split("."), at = base.replace("http", "ws") + "/rooms/" + id;
+  const headers = { authorization: "Bearer " + overseer };
+  await expect(echo(at + "/socket", headers).result).rejects.toThrow("refused");
+
+  async function come(headers: object, hello: string) {
+    const socket = new WebSocket(at + "/chat", { headers } as any), got: any[] = [];
+    const send = (what: object) => socket.send(JSON.stringify(what));
+    const closed = new Promise<string>(resolve => { socket.onclose = e => resolve(e.reason); });
+    socket.onopen = () => send({ hello, code, overseer: true, account: overseer });
+    socket.onmessage = ({ data }) => got.push(JSON.parse(data));
+    const until = async (ready: () => boolean) => {
+      for (let i = 0; i < 200 && !ready(); i++) await Bun.sleep(5);
+      expect(ready()).toBe(true);
+    };
+    await until(() => !!got[0]?.you);
+    return { send, got, closed, until };
+  }
+  const a = await come({ origin, cookie: "ann" }, "Ann"), b = await come({ origin, cookie: "bob" }, "Oak (AI)");
+  b.send({ state: { status: "🤖", overseer: true, player: 1 } });
+  b.send({ say: "before" });
+  await a.until(() => a.got.some(g => g.said));
+  const o = await come(headers, "Oak");
+  expect(o.got[0]).toMatchObject({ overseer: true, past: [] });
+  expect(o.got[0].people.map((p: any) => !!p.overseer)).toEqual([false, false]);
+  await a.until(() => a.got.some(g => g.person?.overseer));
+  expect(a.got.at(-1).person).toMatchObject({ status: "🤖", player: 0, overseer: true });
+  expect(JSON.stringify(a.got)).not.toContain(overseer);
+  b.send({ say: "unticked" });
+  await a.until(() => a.got.some(g => g.said?.text === "unticked"));
+  a.send({ open: { to: o.got[0].you, on: true } });
+  a.send({ say: "ticked" });
+  await o.until(() => o.got.some(g => g.said?.text === "ticked"));
+  expect(o.got.filter(g => g.said).map(g => g.said.text)).toEqual(["ticked"]);
+  const back = await come(headers, "Oak");
+  expect(await o.closed).toBe("Replaced");
+  expect(back.got[0].past.map((s: any) => s.text)).toEqual(["ticked"]);
+  expect(back.got[0].people[0].receiving).toBe(true);
+  back.send({ say: "reply" });
+  await a.until(() => a.got.some(g => g.said?.text === "reply"));
+  a.send({ say: "after" });
+  await b.until(() => b.got.some(g => g.said?.text === "after"));
+  expect(b.got.some(g => g.said?.text === "reply")).toBe(false);
+});
+
+/** What a program needs, after joining the chat in the usual way. */
+async function inChat(room: string, headers = {}, key?: string, code = invitation) {
+  const socket = new WebSocket(room.replace("http", "ws") + "/chat", { headers });
+  const got: any[] = [], send = (what: object) => socket.send(JSON.stringify(what));
+  const closed = new Promise<void>(done => { socket.onclose = () => done(); });
+  socket.onopen = () => send({ hello: "Ann", code, key });
+  socket.onmessage = ({ data }) => got.push(JSON.parse(data));
+  async function until(ready: () => boolean) {
+    for (let i = 0; i < 400 && !ready(); i++) await Bun.sleep(5);
+    expect(ready()).toBe(true);
+  }
+  await until(() => !!got[0]?.you);
+  const authorization = "Bearer " + got[0].pictureToken;
+  const get = (id: string) => fetch(room + "/pictures/" + id, { headers: { authorization } });
+  const post = (body: Uint8Array, type = "image/png", extra = {}) => fetch(room + "/pictures", {
+    method: "POST", headers: { authorization, "content-type": type, ...extra }, body,
+  });
+  return { socket, send, got, until, closed, get, post, authorization };
+}
+
+const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+
+test("picture uploads need a live chat, the right origin, file mark and size, at most six a minute", async () => {
+  const { base, start, call } = fixture();
+  const room = base + "/rooms/" + (await (await start()).json()).id;
+  const a = await inChat(room, { origin, cookie: "ann" });
+  expect((await a.post(png, "image/png", { origin: "https://other.example" })).status).toBe(403);
+  expect((await a.post(png, "image/png", { origin, cookie: "ann", authorization: "" })).status).toBe(403);
+  expect((await a.post(png, "image/png", { authorization: "Bearer ann" })).status).toBe(403);
+  for (const type of ["image/gif", "image/svg+xml", "image/jpeg", "image/webp", "application/json"])
+    expect((await a.post(png, type)).status).toBe(415);
+  expect((await a.post(png.slice(0, 7))).status).toBe(415);
+  expect((await a.post(new TextEncoder().encode("RIFF1234WAVE"), "image/webp")).status).toBe(415);
+  const big = new Uint8Array(500_001);
+  big.set(png);
+  expect((await a.post(big)).status).toBe(413);
+  expect((await call("/rooms", "owner", { game: "plaza", large: "x".repeat(17_000) })).status).toBe(413);
+  const files = [
+    ["image/png", big.subarray(0, 500_000)], ["image/jpeg", Uint8Array.of(255, 216, 255, 224)],
+    ["image/webp", new TextEncoder().encode("RIFF1234WEBPVP8 ")],
+  ] as const;
+  const ids = new Set<string>();
+  for (const [type, bytes] of [...files, ...files]) {
+    const { id } = await (await a.post(bytes, type, { origin })).json();
+    expect(id).toHaveLength(36);
+    ids.add(id);
+    a.send({ say: "look", picture: id });
+    await a.until(() => a.got.some(g => g.said?.picture === id));
+    const reply = await a.get(id);
+    expect(reply.headers.get("content-type")).toBe(type);
+    expect(reply.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(reply.headers.get("cache-control")).toContain("private");
+    expect(reply.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(await reply.bytes()).toEqual(bytes);
+  }
+  expect(ids.size).toBe(6);
+  expect((await a.post(png)).status).toBe(429);
+  a.socket.close();
+  await a.closed;
+  expect((await a.post(png)).status).toBe(403);
+  const back = await inChat(room, { authorization: "Bearer ann" });
+  expect((await back.post(png)).status).toBe(429);
+  expect((await back.get([...ids][0])).ok).toBe(true);
+  const b = await inChat(room);
+  expect((await b.post(png)).ok).toBe(true);
+  expect((await b.get([...ids][0])).status).toBe(404);
+});
+
+test("a key or account lets a program get only pictures it heard, never by id alone", async () => {
+  const { base, start, host } = fixture(undefined, undefined, undefined, {
+    world: { game: "plaza", places: 4 }, talkers: [new Bun.CryptoHasher("sha256").update("ai-key").digest("hex")],
+  });
+  const [room, code] = (await (await fetch(base + "/world")).json()).invite.split("#")[1].split(".");
+  const at = base + "/rooms/" + room;
+  host.players = () => [{ id: 1, name: "Ann", at: [0, 0, 0] }];
+  const a = await inChat(at, { origin, cookie: "ann" }, undefined, code);
+  const b = await inChat(at, {}, "ai-key", code);
+  const c = await inChat(at, { authorization: "Bearer cara" }, undefined, code);
+  const quiet = await inChat(at, {}, "wrong", code);
+  expect(quiet.got[0].quiet).toBe(true);
+  expect((await quiet.post(png)).status).toBe(403);
+  const { id } = await (await a.post(png)).json();
+  expect((await a.get(id)).status).toBe(404);
+  b.send({ say: "stolen", picture: id });
+  b.send({ say: "done" });
+  await b.until(() => b.got.some(g => g.said?.text === "done"));
+  a.send({ open: { to: b.got[0].you, on: true } });
+  a.send({ say: "", picture: id });
+  a.send({ say: "again", picture: id });
+  a.send({ say: "end" });
+  await b.until(() => b.got.some(g => g.said?.text === "end"));
+  expect(b.got.filter(g => g.said).map(g => g.said.text)).toEqual(["done", "", "end"]);
+  expect(await (await b.get(id)).bytes()).toEqual(png);
+  expect((await c.get(id)).status).toBe(404);
+  expect((await quiet.get(id)).status).toBe(403);
+  expect((await fetch(at + "/pictures/" + id)).status).toBe(403);
+  const other = await inChat(base + "/rooms/" + (await (await start()).json()).id, { origin, cookie: "ann" });
+  expect((await other.get(id)).status).toBe(404);
+  b.socket.close();
+  await b.closed;
+  expect((await b.get(id)).status).toBe(403);
+  const again = await inChat(at, {}, "ai-key", code);
+  expect((await again.get(id)).status).toBe(404);
+  a.send({ open: { to: c.got[0].you, on: true } });
+  const next = await (await a.post(png)).json();
+  a.send({ say: "next", picture: next.id });
+  await c.until(() => c.got.some(g => g.said?.picture === next.id));
+  expect((await c.get(next.id)).ok).toBe(true);
+  for (let i = 0; i < 50; i++) a.send({ say: String(i) });
+  await c.until(() => c.got.some(g => g.said?.text === "49"));
+  expect((await c.get(next.id)).status).toBe(404);
 });
