@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 
+use glam::Vec3;
 use lohko::{Link, Node, Octree};
 
 use crate::{
@@ -29,6 +30,7 @@ const CORNERS: usize = CELLS as usize + 3;
 pub struct Shape {
     pub surface: Vec<Patch>,
     pub leaves: Vec<u8>,
+    pub normals: Vec<[u8; 4]>,
     pub clear: Vec<Patch>,
     /// What looks up of water that moves.
     pub seas: Vec<Patch>,
@@ -46,7 +48,7 @@ impl Shape {
 
     /// See [`patch::merge`].
     pub fn merge(&mut self) {
-        if self.leaves.is_empty() {
+        if self.leaves.is_empty() && self.normals.is_empty() {
             patch::merge(&mut self.surface);
         }
         patch::merge(&mut self.clear);
@@ -71,6 +73,7 @@ impl From<Shape> for Mesh {
         patches.extend(shape.seas);
         Self {
             leaves: shape.leaves,
+            normals: shape.normals,
             patches,
             aprons,
             clear,
@@ -90,8 +93,10 @@ pub struct Mesher {
     leaves: Vec<Leaf>,
     /// Leaves without a surface.
     plain: HashMap<Link, u16, Quick>,
-    corners: Vec<Moved>,
+    corners: Vec<(Moved, u8)>,
     known: Vec<bool>,
+    rounded: Vec<Moved>,
+    relaxed: Vec<bool>,
 }
 
 /// What a chunk's cells do not tell.
@@ -102,6 +107,25 @@ pub trait Outside {
     /// Opacity of a translucent surface. It still closes the cell for collision.
     fn opacity(&self, _material: u16, _color: [u8; 3]) -> Option<u8> {
         None
+    }
+
+    /// Does a placed block hold the surrounding corners still?
+    fn fixed(&self, _cell: [i32; 3]) -> bool {
+        false
+    }
+
+    /// Maximum displacement in cells before rounding to the patch grid.
+    fn max_move(&self) -> f32 {
+        0.32
+    }
+
+    fn round(&self, _cell: [i32; 3], _material: u16) -> f32 {
+        0.
+    }
+
+    /// How to light this surface. A crown gives its centre in cells.
+    fn light(&self, _cell: [i32; 3], _material: u16) -> Light {
+        Light::Flat
     }
 
     fn leaf(&self, _material: u16) -> bool {
@@ -119,6 +143,30 @@ pub trait Outside {
 
     /// Cells that a wall reaches down from this one, within the ground.
     fn walls(&self, cell: [i32; 3]) -> i32;
+}
+
+pub enum Light {
+    Flat,
+    Smooth,
+    Crown([f32; 3]),
+}
+
+/// Fold the lower half of an octahedron out onto a square. Zero keeps the face normal.
+fn direction(n: Vec3) -> u8 {
+    let length = n.abs().element_sum();
+    if length < 1e-5 {
+        return 0;
+    }
+    let [x, y, z] = (n / length).to_array();
+    let fold = |a: f32, b: f32| {
+        let v = if y < 0. {
+            (1. - b.abs()).copysign(a)
+        } else {
+            a
+        };
+        (v * 7.).round() as i32 + 8
+    };
+    (fold(x, z) | fold(z, x) << 4) as u8
 }
 
 /// A bit for each cell of a chunk and its margin.
@@ -141,8 +189,10 @@ impl Default for Mesher {
             solid: vec![0; WIDE * WIDE],
             leaves: Vec::new(),
             plain: HashMap::default(),
-            corners: vec![Moved::new([0.0; 3]); CORNERS * CORNERS * CORNERS],
+            corners: vec![(Moved::new([0.0; 3]), 0); CORNERS * CORNERS * CORNERS],
             known: vec![false; CORNERS * CORNERS * CORNERS],
+            rounded: Vec::new(),
+            relaxed: Vec::new(),
         }
     }
 }
@@ -278,6 +328,7 @@ impl Mesher {
     }
 
     pub fn build(&mut self, tree: &Octree, outside: &impl Outside) -> Shape {
+        self.relaxed.fill(false);
         let mut shape = Shape::default();
         let inner = ((1u64 << CELLS) - 1) << MARGIN;
         let [before, after] = [-1, CELLS].map(|x| 1u64 << (x + MARGIN));
@@ -339,11 +390,8 @@ impl Mesher {
         outside: &impl Outside,
         cell: [i32; 3],
         side: usize,
-    ) -> (Patch, [Moved; 4], [f64; 3], [u8; 3], u16) {
+    ) -> (Patch, [Moved; 4], [u8; 4], [i32; 3], u16) {
         let corners: [_; 4] = std::array::from_fn(|k| patch::corner(cell, side, k));
-        let moved = corners.map(|c| self.corner(c));
-        let places: [_; 4] = std::array::from_fn(|k| patch::place(corners[k], moved[k]));
-        let normal = patch::normal(places);
 
         let (axis, up) = (side / 2, side & 1 == 1);
         let mut beyond = cell;
@@ -358,12 +406,19 @@ impl Mesher {
             (cell, tree.side_material(solid.link, axis, up))
         };
         let material = material.unwrap_or(0);
+        let points = corners.map(|c| self.corner(c));
+        let original = points.map(|p| p.0);
+        let moved = if outside.round(of, material) > 0. {
+            std::array::from_fn(|k| self.rounded(corners[k], original[k], outside))
+        } else {
+            original
+        };
         let color = outside.color(of, material);
         (
-            Patch::surface(cell, side, moved, color),
+            Patch::rounded(cell, side, original, moved, color),
             moved,
-            normal,
-            color,
+            points.map(|p| p.1),
+            of,
             material,
         )
     }
@@ -377,7 +432,8 @@ impl Mesher {
         apron: Option<usize>,
         shape: &mut Shape,
     ) {
-        let (patch, moved, normal, color, material) = self.patch(tree, outside, cell, side);
+        let (patch, moved, directions, of, material) = self.patch(tree, outside, cell, side);
+        let color = patch.color();
         if let Some(alpha) = outside.opacity(material, color) {
             // An opaque apron behind the glass would hide the room.
             if apron.is_none() {
@@ -398,6 +454,24 @@ impl Mesher {
             } else {
                 &mut shape.surface
             };
+            if !waves {
+                let light = outside.light(of, material);
+                if !matches!(light, Light::Flat) || !shape.normals.is_empty() {
+                    shape.normals.resize(all.len(), [0; 4]);
+                    shape.normals.push(std::array::from_fn(|k| {
+                        let corner = patch::corner(cell, side, k);
+                        match light {
+                            Light::Flat => 0,
+                            Light::Smooth => directions[k],
+                            Light::Crown(middle) => {
+                                let point = patch::place(corner, moved[k])
+                                    .map(|v| v as f32 / patch::STEPS as f32);
+                                direction(Vec3::from(point) - Vec3::from(middle))
+                            }
+                        }
+                    }));
+                }
+            }
             all.push(patch);
             if !waves && outside.leaf(material) {
                 // A corner held by wood or ground stays put on every side that shares it.
@@ -413,6 +487,9 @@ impl Mesher {
                 let mask = (0..4).fold(0, |bits, k| bits | (u8::from(free(k)) << k));
                 let last = all.len() - 1;
                 all.swap(shape.leaves.len(), last);
+                if !shape.normals.is_empty() {
+                    shape.normals.swap(shape.leaves.len(), last);
+                }
                 shape.leaves.push(mask);
             }
             return;
@@ -433,6 +510,7 @@ impl Mesher {
         }
         let corners: [_; 4] = std::array::from_fn(|k| patch::corner(cell, side, k));
         let places: [_; 4] = std::array::from_fn(|k| patch::place(corners[k], moved[k]));
+        let normal = patch::normal(places);
         for edge in 0..4 {
             let [a, b] = [edge, (edge + 1) % 4];
             // Walls hang from the far edges of upright aprons.
@@ -472,14 +550,82 @@ impl Mesher {
         }
     }
 
-    fn corner(&mut self, corner: [i32; 3]) -> Moved {
+    fn rounded(&mut self, corner: [i32; 3], own: Moved, outside: &impl Outside) -> Moved {
+        // Leave the overlap with other levels of detail exactly as it was.
+        if corner.iter().any(|v| !(2..CELLS - 1).contains(v)) {
+            return own;
+        }
+        if self.rounded.is_empty() {
+            self.rounded.resize(self.corners.len(), own);
+            self.relaxed.resize(self.corners.len(), false);
+        }
+        let [x, y, z] = corner.map(|v| (v + 1) as usize);
+        let at = (y * CORNERS + z) * CORNERS + x;
+        if self.relaxed[at] {
+            return self.rounded[at];
+        }
+        let moved = self.relax(corner, own, outside);
+        self.rounded[at] = moved;
+        self.relaxed[at] = true;
+        moved
+    }
+
+    /// Go partway to the mean of the corners joined to this one by an edge.
+    /// Always read the old positions so the order of the faces makes no difference.
+    fn relax(&mut self, corner: [i32; 3], own: Moved, outside: &impl Outside) -> Moved {
+        let mut amount = 1.0f32;
+        let mut full = 0u8;
+        for i in 0..8 {
+            let at = [0, 1, 2].map(|a| corner[a] - 1 + (i >> a & 1));
+            let leaf = &self.leaves[self.leaf(at)];
+            if let Some(m) = leaf.material {
+                amount = amount.min(outside.round(at, m));
+                if amount <= 0. {
+                    return own;
+                }
+            }
+            if outside.fixed(at) {
+                return own;
+            }
+            full |= u8::from(leaf.solid) << i;
+        }
+        let steps = patch::STEPS as f32;
+        let point = |at, by| Vec3::from(patch::place(at, by).map(|v| v as f32 / steps));
+        let here = point(corner, own);
+        let mut sum = Vec3::ZERO;
+        let mut count = 0.;
+        let mut shortest = 1.0f32;
+        // An edge lies on the surface if some of its four cells are full and some empty.
+        for (axis, low) in [0x55u8, 0x33, 0x0f].into_iter().enumerate() {
+            for (mask, step) in [(low, -1), (!low, 1)] {
+                if full & mask == 0 || full & mask == mask {
+                    continue;
+                }
+                let mut next = corner;
+                next[axis] += step;
+                let by = point(next, self.corner(next).0) - here;
+                shortest = shortest.min(by.length_squared());
+                sum += by;
+                count += 1.;
+            }
+        }
+        if count == 0. {
+            return own;
+        }
+        let by = (sum * (amount / count))
+            .clamp_length_max((0.32 * shortest.sqrt()).min(outside.max_move()));
+        Moved::new((point([0; 3], own) + by).as_dvec3().to_array())
+    }
+
+    fn corner(&mut self, corner: [i32; 3]) -> (Moved, u8) {
         let [x, y, z] = corner.map(|v| (v + 1) as usize);
         let at = (y * CORNERS + z) * CORNERS + x;
         if !self.known[at] {
             let around = std::array::from_fn(|i| {
                 self.leaf([0, 1, 2].map(|a| corner[a] - 1 + (i as i32 >> a & 1)))
             });
-            self.corners[at] = Moved::new(place(&self.leaves, corner, &around, [true; 3]));
+            let (by, out) = place(&self.leaves, corner, &around, [true; 3]);
+            self.corners[at] = (Moved::new(by), direction(out.as_vec3()));
             self.known[at] = true;
         }
         self.corners[at]
@@ -516,4 +662,118 @@ fn leaves_hold_to_wood() {
     let mut free: Vec<_> = mesh.leaves.iter().map(|m| m.count_ones()).collect();
     free.sort_unstable();
     assert_eq!(free, [2, 2, 2, 2, 4]);
+}
+
+#[test]
+fn light_leaves_the_surface_alone() {
+    struct Branch(bool);
+    impl Outside for Branch {
+        fn color(&self, _: [i32; 3], m: u16) -> [u8; 3] {
+            [m as u8; 3]
+        }
+        fn lid(&self, _: [i32; 2]) -> bool {
+            false
+        }
+        fn walls(&self, _: [i32; 3]) -> i32 {
+            1
+        }
+        fn leaf(&self, m: u16) -> bool {
+            m == 2
+        }
+        fn light(&self, _: [i32; 3], m: u16) -> Light {
+            match (self.0, m) {
+                (true, 1) => Light::Smooth,
+                (true, 2) => Light::Crown([5., 5., 5.]),
+                _ => Light::Flat,
+            }
+        }
+    }
+    let mut tree = Octree::new(lohko::Symmetry::None);
+    let mut mesher = Mesher::default();
+    mesher.clear();
+    for (m, x) in [(3, 1), (1, 3), (2, 8)] {
+        let link = tree.solid(m);
+        mesher.put(&tree, link, [x, 5, 5], 1);
+    }
+    let flat: Mesh = mesher.build(&tree, &Branch(false)).into();
+    let soft: Mesh = mesher.build(&tree, &Branch(true)).into();
+    assert_eq!(flat.patches, soft.patches);
+    assert_eq!(flat.leaves, soft.leaves);
+    assert!(flat.normals.is_empty());
+    assert_eq!(soft.normals.len(), soft.surface().len());
+    for (patch, directions) in soft.surface().iter().zip(&soft.normals) {
+        match patch.color()[0] {
+            1 => assert!(directions.iter().all(|n| *n > 1)),
+            2 => assert!(directions.iter().all(|n| n & 15 > 8)),
+            _ => assert_eq!(*directions, [0; 4]),
+        }
+    }
+}
+
+#[test]
+fn rounding_keeps_the_join_and_the_walls_closed() {
+    struct Bank(f32);
+    impl Outside for Bank {
+        fn color(&self, _: [i32; 3], m: u16) -> [u8; 3] {
+            [m as u8; 3]
+        }
+        fn lid(&self, _: [i32; 2]) -> bool {
+            false
+        }
+        fn walls(&self, _: [i32; 3]) -> i32 {
+            1
+        }
+        fn round(&self, _: [i32; 3], m: u16) -> f32 {
+            if m == 1 { self.0 } else { 0. }
+        }
+        fn fixed(&self, cell: [i32; 3]) -> bool {
+            cell == [27, 11, 8]
+        }
+    }
+    let mut tree = Octree::new(lohko::Symmetry::None);
+    let mut mesher = Mesher::default();
+    let mut edges = HashMap::new();
+    for origin in [0, CELLS] {
+        mesher.clear();
+        // Earth across a chunk boundary, with masonry at one end.
+        for x in 26..39 {
+            let at = x - origin;
+            if !(-MARGIN..CELLS + MARGIN).contains(&at) {
+                continue;
+            }
+            let link = tree.solid(if x == 38 { 2 } else { 1 });
+            for z in 8..12 {
+                for y in 7..11 {
+                    mesher.put(&tree, link, [at, y, z], 1);
+                }
+            }
+        }
+        let flat = mesher.build(&tree, &Bank(0.));
+        let soft = mesher.build(&tree, &Bank(0.8));
+        assert_eq!(flat.aprons, soft.aprons);
+        assert!(!soft.aprons[usize::from(origin == 0)].is_empty());
+        assert_ne!(flat.surface, soft.surface);
+        assert_eq!(flat.surface.len(), soft.surface.len());
+        for (old, new) in flat.surface.iter().zip(&soft.surface) {
+            if old.color() == [2; 3] {
+                assert_eq!(old, new);
+            }
+            for triangle in new.shifted([origin, 0, 0]) {
+                let points = triangle.map(|p| p.map(f32::to_bits));
+                for k in 0..3 {
+                    let mut edge = [points[k], points[(k + 1) % 3]];
+                    edge.sort();
+                    *edges.entry(edge).or_insert(0) += 1;
+                }
+            }
+        }
+        if origin == 0 {
+            let at = [27, 11, 8];
+            assert_eq!(
+                mesher.rounded(at, Moved::new([0.; 3]), &Bank(0.8)),
+                Moved::new([0.; 3])
+            );
+        }
+    }
+    assert!(edges.values().all(|n| *n == 2));
 }

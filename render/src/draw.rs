@@ -29,11 +29,13 @@ pub const EXACT: f64 = 1024.0;
 const VERTEX: &str = "
 #ifdef PATCHES
 layout(location = 0) in uvec4 words;
+layout(location = 2) in vec4 directions;
 layout(location = 1) in float foliage; // 16 and the bits of the corners that sway
 bool leaf = false;
 bool free_tip = false;
 uniform float smoothness; // of corners, 0 to 1
 uniform ivec3 shift; // of the cells, for aprons
+uniform bool apron; // the overlap has no corner directions or moving leaves
 uniform bool clear; // see-through patches
 uint bits(uint word, int at, int count) { return (word >> at) & ((1u << count) - 1u); }
 // 1 along this axis. Parts of vectors and arrays are never picked by a number that is only known
@@ -104,15 +106,24 @@ void unpack(out vec3 position, out vec3 normal, out vec4 color, out vec2 edge_uv
         vec3 p2 = moved(corner(cell, side, 2, ONE), c), p3 = moved(corner(cell, side, 3, ONE), d);
         int first = flag ? 1 : 0;
         int at = (first + k) & 3;
-        leaf = foliage >= 16.0 && !clear && all(equal(shift, ivec3(0)));
+        leaf = foliage >= 16.0 && !clear && !apron;
         free_tip = leaf && (int(foliage) & (1 << at)) != 0;
         position = pick(at, p0, p1, p2, p3);
         edge_uv = vec2(at == 1 || at == 2, at >= 2);
-        int turn = gl_VertexID < 3 ? 1 : 2;
-        vec3 start = flag ? p1 : p0;
-        vec3 n = cross(pick((first + turn) & 3, p0, p1, p2, p3) - start,
-            pick((first + turn + 1) & 3, p0, p1, p2, p3) - start);
-        normal = n / max(length(n), 1e-3);
+        // Undo the fold in chunk::direction. A missing attribute reads as (0,0,0,1).
+        float code = at < 2 ? (at == 0 ? directions.x : directions.y) : (at == 2 ? directions.z : directions.w);
+        if (!clear && !apron && code > 1.0) {
+            vec2 p = (vec2(mod(code, 16.0), floor(code / 16.0)) - 8.0) / 7.0;
+            float y = 1.0 - abs(p.x) - abs(p.y);
+            if (y < 0.0) p = (1.0 - abs(p.yx)) * sign(p);
+            normal = normalize(vec3(p.x, y, p.y));
+        } else {
+            int turn = gl_VertexID < 3 ? 1 : 2;
+            vec3 start = flag ? p1 : p0;
+            vec3 n = cross(pick((first + turn) & 3, p0, p1, p2, p3) - start,
+                pick((first + turn + 1) & 3, p0, p1, p2, p3) - start);
+            normal = n / max(length(n), 1e-3);
+        }
     }
     position /= CELLS * float(STEPS);
 }
@@ -897,6 +908,7 @@ pub(crate) struct Program {
     /// Only of patches, as the next two.
     smoothness: Option<glow::UniformLocation>,
     shift: Option<glow::UniformLocation>,
+    apron: Option<glow::UniformLocation>,
     clear: Option<glow::UniformLocation>,
     /// Of the light, from above and below, of where lights are, their colours and numbers.
     light: [Option<glow::UniformLocation>; 6],
@@ -939,6 +951,7 @@ impl Program {
                 tells: uniform("tells"),
                 smoothness: uniform("smoothness"),
                 shift: uniform("shift"),
+                apron: uniform("apron"),
                 clear: uniform("clear"),
                 light: [
                     "above",
@@ -1165,26 +1178,43 @@ impl ChunkBuffers {
                 gl.bind_vertex_array(Some(array));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
                 let patches = bytemuck::cast_slice(&mesh.patches);
-                if mesh.leaves.is_empty() {
+                if mesh.leaves.is_empty() && mesh.normals.is_empty() {
                     gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, patches, glow::STATIC_DRAW);
                 } else {
-                    // One byte after the patches for each of them. Aprons don't sway.
-                    let mut data = Vec::with_capacity(patches.len() + mesh.patches.len());
+                    let count = mesh.patches.len();
+                    let mut data = Vec::with_capacity(patches.len() + count * 5);
                     data.extend_from_slice(patches);
-                    data.extend(mesh.leaves.iter().map(|mask| 16 | mask));
-                    data.resize(patches.len() + mesh.patches.len(), 0);
+                    if !mesh.normals.is_empty() {
+                        data.extend_from_slice(bytemuck::cast_slice(&mesh.normals));
+                        data.resize(patches.len() + 4 * count, 0);
+                        gl.vertex_attrib_pointer_f32(
+                            2,
+                            4,
+                            glow::UNSIGNED_BYTE,
+                            false,
+                            4,
+                            patches.len() as i32,
+                        );
+                        gl.enable_vertex_attrib_array(2);
+                        gl.vertex_attrib_divisor(2, 1);
+                    }
+                    if !mesh.leaves.is_empty() {
+                        let start = data.len();
+                        data.extend(mesh.leaves.iter().map(|mask| 16 | mask));
+                        data.resize(start + count, 0);
+                        gl.vertex_attrib_pointer_f32(
+                            1,
+                            1,
+                            glow::UNSIGNED_BYTE,
+                            false,
+                            1,
+                            start as i32,
+                        );
+                        gl.enable_vertex_attrib_array(1);
+                        gl.vertex_attrib_divisor(1, 1);
+                    }
                     chunk.bytes = data.len();
                     gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &data, glow::STATIC_DRAW);
-                    gl.vertex_attrib_pointer_f32(
-                        1,
-                        1,
-                        glow::UNSIGNED_BYTE,
-                        false,
-                        1,
-                        patches.len() as i32,
-                    );
-                    gl.enable_vertex_attrib_array(1);
-                    gl.vertex_attrib_divisor(1, 1);
                 }
                 patches_from(gl, 0);
                 gl.enable_vertex_attrib_array(0);
@@ -1993,6 +2023,8 @@ impl Renderer {
                 }
             }
             // Aprons lie on or near the surface of the neighbour, which goes first.
+            // Only the patch pointer advances. Ignore the other attributes for this pass.
+            gl.uniform_1_i32(patches.apron.as_ref(), 1);
             gl.enable(glow::POLYGON_OFFSET_FILL);
             gl.polygon_offset(2.0, 8.0);
             for (buffers, placement, lod, borders) in &placed {
@@ -2023,6 +2055,7 @@ impl Renderer {
                 }
                 patches_from(gl, 0);
             }
+            gl.uniform_1_i32(patches.apron.as_ref(), 0);
             gl.disable(glow::POLYGON_OFFSET_FILL);
             gl.enable(glow::CULL_FACE);
         }

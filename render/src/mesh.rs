@@ -84,6 +84,8 @@ pub struct Mesh {
     pub seas: usize,
     /// The first patches are leaves. Each byte says which of the four corners may sway.
     pub leaves: Vec<u8>,
+    /// Optional light directions at the four corners of each surface patch.
+    pub normals: Vec<[u8; 4]>,
     /// Plants on the ground, sorted by model.
     pub plants: Vec<Plant>,
     /// Tops of chimneys, in metres from the corner of the chunk.

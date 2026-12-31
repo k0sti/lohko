@@ -6,7 +6,7 @@ use glam::DVec3;
 use lohko::Link;
 pub use lohko_render::stream::{Key, Region, Sink, distance};
 use lohko_render::{
-    chunk::{Mesher, Outside},
+    chunk::{Light, Mesher, Outside},
     mesh::{Mesh, Plant},
     stream::{Loaded, Source, Stream, Within, address, within},
 };
@@ -16,7 +16,7 @@ use crate::{
     city::{Builder, City},
     inlay::Inlay,
     landscape::{Clearing, Terrain},
-    materials::{GLASS, LEAVES},
+    materials::{self, GLASS, LEAVES, Softness, WOOD},
     nature::{Sheets, Square},
     now_ms,
     params::{Param, Params},
@@ -53,6 +53,8 @@ struct Sample {
 /// The generator, and what it made so far.
 pub struct Land {
     pub terrain: Terrain,
+    /// Choose soft light and rounding before loading chunks. Walking never uses it.
+    pub soft: bool,
     pub ground: Ground,
     root: Link,
     keep_root: bool,
@@ -157,6 +159,7 @@ impl Land {
     pub fn new(params: &Params, forms: Option<&Forms>) -> Self {
         Self {
             terrain: Terrain::new(params),
+            soft: true,
             ground: Ground::default(),
             root: Link::EMPTY,
             keep_root: true,
@@ -286,7 +289,7 @@ impl Land {
             node,
             (&column, with, changes),
             bottom,
-            (0, 0, false),
+            (0, 0, false, false),
         );
         self.ground.sweep(&mut self.root);
         Some(mesh)
@@ -544,7 +547,7 @@ impl Land {
                 node,
                 (&column, with, changes),
                 bottom,
-                (sides, soil, true),
+                (sides, soil, true, self.soft),
             )
         });
         mesh.seas += seas.len();
@@ -566,7 +569,7 @@ fn chunk_mesh(
     node: Link,
     (column, with, changes): (&Column, With, Option<&dyn Changes>),
     bottom: i32,
-    (sides, soil, drawing): (u8, i32, bool),
+    (sides, soil, drawing, soft): (u8, i32, bool, bool),
 ) -> Mesh {
     mesher.clear();
     mesher.put(&ground.tree, node, [0; 3], CHUNK_CELLS as i32);
@@ -582,6 +585,7 @@ fn chunk_mesh(
     }
     let seams = Seams {
         drawing,
+        soft: soft && column.step <= 2 * METRE,
         soil,
         with,
         ..Seams::new(column, bottom)
@@ -629,6 +633,7 @@ pub struct Seams<'a> {
     /// Of the layers in a cut through the ground, if there are any.
     soil: i32,
     drawing: bool,
+    soft: bool,
     with: With<'a>,
 }
 
@@ -640,6 +645,7 @@ impl<'a> Seams<'a> {
             top,
             soil: 0,
             drawing: true,
+            soft: column.step <= 2 * METRE,
             with: With::default(),
         }
     }
@@ -660,6 +666,54 @@ impl Outside for Seams<'_> {
         } else {
             color
         }
+    }
+
+    fn fixed(&self, cell: [i32; 3]) -> bool {
+        use crate::changes::Change;
+        self.with.changes.is_some_and(|changes| {
+            let bottom = self.top - CHUNK_CELLS as i32 * self.column.step;
+            matches!(
+                changes.at(self.column.place(bottom, cell), self.column.step),
+                Some(Change::Taken | Change::Of(WOOD))
+            )
+        })
+    }
+
+    fn max_move(&self) -> f32 {
+        // Leave half a grid step on each axis for packing the new position.
+        let error = 0.5 * 3f32.sqrt() / lohko_render::patch::STEPS as f32;
+        0.05 * METRE as f32 / self.column.step as f32 - error
+    }
+
+    fn round(&self, cell: [i32; 3], material: u16) -> f32 {
+        match materials::softness(material) {
+            Softness::Round(by) if self.soft => {
+                if material == WOOD && !self.with.wood.is_some_and(|w| w.tree_wood(cell)) {
+                    return 0.;
+                }
+                by
+            }
+            _ => 0.,
+        }
+    }
+
+    fn light(&self, cell: [i32; 3], material: u16) -> Light {
+        if !self.soft || materials::softness(material) == Softness::Flat {
+            return Light::Flat;
+        }
+        // A placed piece may have the same material as the tree it replaced.
+        if material == WOOD {
+            let grown = self.with.wood.and_then(|w| w.at(cell));
+            if self.fixed(cell) || !matches!(grown, Some((_, WOOD))) {
+                return Light::Flat;
+            }
+        }
+        if material == LEAVES
+            && let Some(middle) = self.with.wood.and_then(|w| w.crown(cell))
+        {
+            return Light::Crown(middle);
+        }
+        Light::Smooth
     }
 
     fn leaf(&self, material: u16) -> bool {
@@ -786,6 +840,22 @@ mod tests {
         assert_eq!(scratch.root(), Link::EMPTY);
         scratch.merged(key);
         assert_eq!(scratch.root(), Link::EMPTY);
+    }
+
+    #[test]
+    fn the_finish_never_moves_the_floor() {
+        let mut land = Land::new(&Params::default(), None);
+        let lod = land.finest();
+        let [x, z] = crate::landscape::START;
+        let y = land.terrain.ground(x, z, metres(lod + CHUNK_LEVELS)).0;
+        let key = (lod, [x, y, z].map(|v| (v / metres(lod)) as u32));
+        let floor = land.near(key, false, None).unwrap();
+        for soft in [true, false] {
+            land.soft = soft;
+            let other = land.near(key, false, None).unwrap();
+            assert!(other.normals.is_empty());
+            assert_eq!(floor.patches, other.patches);
+        }
     }
 
     #[test]

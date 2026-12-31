@@ -170,7 +170,7 @@ fn setting(name: &str) -> Option<&'static Property> {
     }
     let full = format!("terrain.{name}");
     let known = |info: &Info| property(info).is_some_and(|p| p == full);
-    if name != "spectrum" && !TABLE.iter().any(known) {
+    if !matches!(name, "spectrum" | "soft") && !TABLE.iter().any(known) {
         return None;
     }
     match owner(&full) {
@@ -329,6 +329,7 @@ impl Lay {
                         "terrain.clearings",
                         "terrain.towns",
                         "terrain.spectrum",
+                        "terrain.soft",
                     ])
                     .map(String::from),
             );
@@ -375,6 +376,7 @@ impl Lay {
             one.middle = [0, 1].map(|a| one.middle[a] + at[a] as i32);
         }
         let mut land = Land::new(&params, Some(&Forms::default())).for_meshes();
+        land.soft = get("terrain.soft") != Some(&Value::Flag(false));
         let map = own("terrain.map").and_then(Value::text);
         if let Some(map) = map.and_then(|name| maps?.get(name)) {
             land.terrain.draw(map.clone());
@@ -1166,6 +1168,20 @@ export on_away = |me, msg|
         assert_eq!(cache.cost, 2000 + CHUNK_COST);
         cache.retain(|_| false);
         assert_eq!(cache.cost, 0);
+    }
+
+    #[test]
+    fn soft_land_is_the_default_and_settings_override_the_file() {
+        let mut values = BTreeMap::new();
+        let soft =
+            |values: &BTreeMap<String, Value>| Lay::new(|name| values.get(name), None).land.soft;
+        assert!(soft(&values));
+        values.insert("terrain.soft".into(), false.into());
+        assert!(!soft(&values));
+        let changed = |v| Value::Map(BTreeMap::from([("soft".into(), v)]));
+        assert!(settings(&changed(1.into())).is_none());
+        values.insert("terrain.settings".into(), changed(true.into()));
+        assert!(soft(&values));
     }
 
     #[test]

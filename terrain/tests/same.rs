@@ -128,19 +128,25 @@ fn worlds_are_what_they_were() {
     let mut deep = Params::default();
     deep.set(Param::Vertical, 1.0);
     let inlaid = World::inlaid(&usual, None, Arc::new(Block));
+    // Keep the unrounded meshes as a separate check on the generator.
+    let both = |mut land: Land, places: &[[f64; 2]]| {
+        let normal = sum(&mut land, places);
+        land.soft = false;
+        [normal, sum(&mut land, places)]
+    };
     let sums = [
-        sum(&mut Land::new(&usual, Some(&forms)), &PLACES),
-        sum(&mut Land::new(&wide, Some(&forms)), &PLACES),
-        sum(&mut Land::new(&deep, None), &PLACES[..2]),
-        sum(&mut { inlaid }.land, &PLACES[..1]),
-        sum(&mut Land::new(&deep, None), &OVERHANGS),
+        both(Land::new(&usual, Some(&forms)), &PLACES),
+        both(Land::new(&wide, Some(&forms)), &PLACES),
+        both(Land::new(&deep, None), &PLACES[..2]),
+        both(inlaid.land, &PLACES[..1]),
+        both(Land::new(&deep, None), &OVERHANGS),
     ];
     let were = [
-        0x50a8_b7b4_d9e5_d48e,
-        0xcb5e_1984_d9f5_715d,
-        0xdca1_244b_4473_99e4,
-        0x38bd_6ceb_1012_3511,
-        0x7db3_92fb_58d8_95a2,
+        [0x50a8_b7b4_d9e5_d48e; 2],
+        [0xe2db_9712_d67b_e1e0, 0xcb5e_1984_d9f5_715d],
+        [0xdca1_244b_4473_99e4; 2],
+        [0x38bd_6ceb_1012_3511; 2],
+        [0xf179_3b8f_4ca1_327f, 0x7db3_92fb_58d8_95a2],
     ];
     assert_eq!(sums, were, "{sums:#x?}");
 }
