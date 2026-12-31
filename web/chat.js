@@ -11,6 +11,7 @@ const SIGNS = {
   chat: '<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
   voice: '<path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/>',
   video: '<path d="M3 7h12v10H3zM15 11l6-4v10l-6-4z"/>',
+  writes: '<path d="M3 5h18v14H3zM10.5 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3"/>',
   all: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
   people: '<path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6M18 14a6.5 6.5 0 0 1 3.5 6"/>',
 };
@@ -84,12 +85,9 @@ body.padded :is(#live, #tabs) :focus { outline: 3px solid #ffb347 !important; ou
 #people .does button { width: 38px; height: 38px; text-align: center; font-size: 20px; } #people .does button:hover { background: #35483f; } #people .does button[aria-pressed="true"] { background: #3c4b45; box-shadow: inset 0 0 0 2px #7fa632; }
 #people .does input { flex: 1 1 90px; height: 38px; padding: 0 10px; background: #0e1614; border: 1px solid #3c4b45; cursor: text; }
 @media (max-width: 620px) { #live .bar { gap: 3px; } #live .tool span { display: none; } }
-#faces { position: fixed; right: 12px; top: calc(var(--under, 52px) + 12px); z-index: 39; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
-#faces figure { margin: 0; position: relative; width: clamp(110px, 14vw, 200px); }
-#faces video { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; background: #000; }
-#faces .own video { transform: scaleX(-1); }
-#faces .loud video { outline: 2px solid #8ff0b0; }
-#faces figcaption { position: absolute; left: 6px; bottom: 6px; padding: 1px 6px; border-radius: 4px; background: #10141cb8; color: #eef2f8; font: 12px/1.4 system-ui, sans-serif; }
+:is(#live, #people) .face video { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: #000; } :is(#live, #people) .face.own video { transform: scaleX(-1); }
+#live .face.seen { width: 64px; height: 64px; } #people .face.seen { width: 128px; height: 128px; } #people .face.seen video { border-radius: 14px; } #people .face.seen.loud { border-radius: 14px; }
+@media (max-width: 620px) { #live .face.seen { width: 48px; height: 48px; } }
 @media not ((hover: hover) and (pointer: fine)) { #chat { bottom: auto; top: calc(var(--under, 52px) + 12px); } #chat .lines { max-height: 25vh; } }
 `;
 
@@ -106,7 +104,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   let kept = {};
   try { kept = JSON.parse(localStorage.getItem(KEPT) ?? "{}"); } catch {}
   const keep = () => { try { localStorage.setItem(KEPT, JSON.stringify(kept)); } catch {} };
-  let box, faces, live, parts, own, people_tab, open = false, listed = false, unread = 0, brief = false;
+  let box, live, parts, own, people_tab, open = false, listed = false, unread = 0, brief = false;
 
   function build() {
     if (box) return;
@@ -114,7 +112,6 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     box = make("div", "", { id: "chat" });
     box.setAttribute("role", "region");
     box.ariaLabel = "Chat";
-    faces = make("div", "", { id: "faces" });
     live = make("div", "", { id: "live" });
     live.setAttribute("role", "region");
     live.ariaLabel = "Who is here";
@@ -123,7 +120,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       form: make("form"), field: make("input", "", { maxLength: 500, placeholder: "Write to everyone here", autocomplete: "off" }),
       toggle: make("button", "", { type: "button", className: "tool" }), voice: make("button", "", { type: "button" }), video: make("button", "", { type: "button" }),
       call: make("button", "", { type: "button" }), more: make("div", "", { className: "row" }),
-      writes: make("button", "", { type: "button" }), language: make("select"), about: make("small"),
+      writes: make("button", "", { type: "button" }), written: make("button", "", { type: "button", className: "tool" }), language: make("select"), about: make("small"),
       bar: make("div", "", { className: "bar" }), others: make("button", "", { type: "button", className: "tool" }), all: make("div", "", { className: "bar" }), me: make("button", "", { type: "button" }),
       list: make("div", "", { id: "people" }), mine: make("div", "", { className: "row" }), does: make("div", "", { className: "does" }), rows: make("div"), hint: make("p"),
       everything: make("button", "", { type: "button", className: "tool" }), rest: make("div", "", { className: "more" }),
@@ -146,7 +143,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     };
     parts.others.onclick = parts.all.onclick = () => list(!listed);
     parts.list.append(parts.mine, parts.does, parts.rows, parts.hint);
-    parts.bar.append(parts.everything, parts.call, parts.video, parts.voice, parts.toggle, parts.others, parts.rest, parts.all, parts.me);
+    parts.bar.append(parts.everything, parts.call, parts.video, parts.voice, parts.written, parts.toggle, parts.others, parts.rest, parts.all, parts.me);
     parts.everything.onclick = () => tabs.everything();
     addEventListener("resize", fit);
     // What is below the bar stands under it.
@@ -169,12 +166,12 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.ai.onclick = () => { kept.ai = kept.ai === false; keep(); own?.mix(); draw(); };
     parts.more.append(parts.writes, parts.language, parts.ai);
     box.append(parts.lines, parts.form, parts.more, parts.about);
-    document.body.append(live, box, faces);
+    document.body.append(live, box);
     parts.toggle.onclick = () => press("chat");
     parts.voice.onclick = () => press("voice");
     parts.video.onclick = () => press("video");
     parts.call.onclick = () => own?.call(!own.state.call);
-    parts.writes.onclick = () => { kept.writes = kept.writes === false; keep(); own?.tell(); draw(); };
+    parts.writes.onclick = parts.written.onclick = () => { kept.writes = kept.writes === false; keep(); own?.tell(); draw(); };
     parts.language.onchange = () => { kept.language = parts.language.value; keep(); own?.tell(); };
     parts.form.onsubmit = (e) => {
       e.preventDefault();
@@ -258,11 +255,14 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   const icon = (p) => p.away ? SLEEPS : p.status || PLAYS;
   const doing = (p) => p.away ? "Away" : DOES.find(([value]) => value === p.status)?.[2] ?? p.status;
   /** The face of someone's avatar, or their first letter, with what they do and whether one can hear them. */
-  function portrait(p) {
-    const all = make("span", "", { className: `face${p.loud ? " loud" : ""}${p.away ? " away" : ""}` });
+  function portrait(p, place = "bar") {
+    // Whose camera is on is seen by it, in the same place.
+    const seen = p.shows?.[place];
+    const all = make("span", "", { className: `face${p.loud ? " loud" : ""}${p.away ? " away" : ""}${seen ? " seen" : ""}${p.own ? " own" : ""}` });
+    all.dataset.who = p.own ? "" : p.id;
     const letter = make("b", [...p.name][0]?.toUpperCase() ?? "?");
     letter.style.background = `hsl(${[...p.name].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 360, 7)} 45% 68%)`;
-    all.append(p.face ? make("img", "", { src: p.face, alt: "" }) : letter, make("i", icon(p)));
+    all.append(seen ? seen : p.face ? make("img", "", { src: p.face, alt: "" }) : letter, make("i", icon(p)));
     if (p.call) all.insertAdjacentHTML("beforeend", sign("voice", !p.voice));
     return all;
   }
@@ -274,10 +274,14 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   }
   let drawn = "", counted = 1;
   function gathered() {
-    const mine = { ...own.state, name: own.name, face: own.face, away: own.away }, others = [...own.people.values()], go = goes();
-    const what = (p) => [p.id, p.name, p.face?.slice(-24), p.status, p.away, p.call, p.voice, p.loud, p.player, p.quiet];
+    const mine = { ...own.state, name: own.name, face: own.face, away: own.away, shows: own.shows, own: true }, go = goes();
+    // Whose camera is on comes first, so that they are seen in the bar.
+    const others = [...own.people.values()].sort((a, b) => !!b.shows - !!a.shows);
+    const what = (p) => [p.id, p.name, p.face?.slice(-24), p.status, p.away, p.call, p.voice, p.player, p.quiet, p.shows?.stream.id];
     // Only what has changed is made anew, or a press could miss its button.
     const apart = !!me(), now = JSON.stringify([what(mine), others.map(what), !!go, listed, own.quiet, apart]);
+    // Who speaks changes all the time, and a picture that is made anew would flicker.
+    for (const p of others) for (const root of [parts.all, parts.rows]) for (const one of root.querySelectorAll(".face")) if (one.dataset.who === String(p.id)) one.classList.toggle("loud", !!p.loud);
     if (now === drawn) return;
     drawn = now;
     const title = (p) => [p.name, doing(p), voices(p)].filter(Boolean).join(", ");
@@ -288,13 +292,14 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     counted = others.length + 1;
     parts.others.ariaLabel = `Who is here: ${others.length + 1}`;
     parts.others.ariaExpanded = listed;
+    going();
     if (!listed) return;
     const words = (p, name) => { const all = make("div"); all.append(make("strong", name), make("small", [doing(p) === icon(p) ? icon(p) : `${icon(p)} ${doing(p)}`, voices(p), p.quiet ? "visitor" : ""].filter(Boolean).join(" · "))); return all; };
-    parts.mine.replaceChildren(portrait(mine), words({ ...mine, quiet: own.quiet }, `${mine.name} (you)`));
+    parts.mine.replaceChildren(portrait(mine, "list"), words({ ...mine, quiet: own.quiet }, `${mine.name} (you)`));
     for (const button of parts.does.querySelectorAll("button")) button.ariaPressed = button.value === own.state.status;
     parts.rows.replaceChildren(...others.map((p) => {
       const row = make("div", "", { className: "row" });
-      row.append(portrait(p), words(p, p.name));
+      row.append(portrait(p, "list"), words(p, p.name));
       if (go && p.player) {
         const button = make("button", "Go to", { type: "button", ariaLabel: `Go to ${p.name}` });
         button.onclick = () => { list(false); go(p.player); };
@@ -304,6 +309,11 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     }));
     parts.hint.textContent = own.quiet ? "Sign in to write and talk with the others." : others.length ? "" : "Nobody else is here now.";
     parts.hint.hidden = !parts.hint.textContent;
+    going();
+  }
+  /** A picture stops when it is moved. */
+  function going() {
+    for (const root of [live, parts.list]) for (const video of root.querySelectorAll("video")) if (video.paused) video.play().catch(() => {});
   }
 
   function draw() {
@@ -313,7 +323,6 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     live.hidden = !own && !mine;
     // What it says is about what was before.
     if (live.hidden || (own && !own.quiet && !fault)) silent();
-    faces.hidden = !own;
     for (const part of [parts.call, parts.others, parts.all]) part.hidden = !own;
     const barred = !own || own.quiet, state = own?.state ?? {};
     const tool = (part, html, name, pressed) => { if (part.ariaLabel !== name || part.html !== html) { part.innerHTML = part.html = html; part.ariaLabel = part.title = name; } part.ariaPressed = pressed; };
@@ -326,6 +335,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     requestAnimationFrame(fit);
     tool(parts.voice, `${sign("voice", !state.voice)}<em>${state.voice ? "Microphone on" : "Microphone"}</em><span>P</span>`, state.voice ? "Microphone ON (P)" : "Microphone off (P)", !!state.voice);
     tool(parts.video, `${sign("video", !state.video)}<em>${state.video ? "Camera on" : "Camera"}</em>`, state.video ? "Camera ON" : "Camera off", !!state.video);
+    parts.written.hidden = barred || !own.hears;
+    tool(parts.written, `${sign("writes", !own?.writes)}<em>${own?.writes ? "Transcription on" : "Transcription"}</em>`, own?.writes ? "Transcription ON: my speech is written in the chat" : "Transcription off", !!own?.writes);
     tool(parts.toggle, `${sign("chat")}<em>Chat</em><span>${unread || ""} Enter</span>`, unread ? `Chat (Enter), ${unread} new` : "Chat (Enter)", null);
     parts.toggle.ariaExpanded = open;
     parts.me.hidden = !mine;
@@ -440,7 +451,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       speeches.clear();
       unread = 0;
       drawn = "";
-      own = connect({ address, code, name, kept, keep, faces, make, draw, put, note, alarm, player, bubbles, face: face() });
+      own = connect({ address, code, name, kept, keep, make, draw, put, note, alarm, player, bubbles, face: face() });
       draw();
     },
     leave() {
@@ -460,7 +471,7 @@ const WHY = {
   NotFoundError: (name) => `the browser finds none. Plug a ${name} in, or choose one in the settings of the browser.`,
   NotReadableError: (name) => `the browser is allowed to, but the ${name} doesn't start. Another program may be using it, or another one is chosen in the browser.`,
 };
-function connect({ address, code, name, kept, keep, faces, make, draw, put, note, alarm, player, bubbles, face }) {
+function connect({ address, code, name, kept, keep, make, draw, put, note, alarm, player, bubbles, face }) {
   const state = { call: false, voice: false, video: false, status: "", player: 0 }, people = new Map(), local = {};
   const me = { state, people, name, face, away: false, quiet: true, known: false, hears: false, get writes() { return kept.writes !== false; } };
   let socket, over = false, again = 0, you = 0, stun = [], greeted = false, ear, busy = Promise.resolve();
@@ -725,17 +736,16 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     if (person) { person.video = false; end(person); picture(person); }
   }
 
-  function tile(name, stream, mine) {
-    const figure = make("figure", "", { className: mine ? "own" : "" }), video = make("video", "", { muted: true, autoplay: true, playsInline: true, srcObject: stream });
-    figure.append(video, make("figcaption", name));
-    faces.append(figure);
-    video.play().catch(() => {});
-    return figure;
+  /** What a camera gives, for the bar and for the list of people. */
+  function shows(stream) {
+    const one = () => { const video = make("video", "", { muted: true, autoplay: true, playsInline: true, srcObject: stream }); video.play().catch(() => {}); return video; };
+    return { stream, bar: one(), list: one() };
   }
   function picture(person) {
-    const there = person.video && person.stream?.getTracks().length;
-    if (there && person.tile?.firstChild.srcObject !== person.stream) { person.tile?.remove(); person.tile = tile(person.name, person.stream); }
-    else if (!there) { person.tile?.remove(); person.tile = undefined; }
+    const stream = person.video && person.stream?.getTracks().length ? person.stream : undefined;
+    if (person.shows?.stream === stream) return;
+    person.shows = stream && shows(stream);
+    draw();
   }
 
   me.call = (yes) => {
@@ -757,7 +767,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     local[kind]?.stop();
     local[kind] = undefined;
     state[kind] = false;
-    if (kind === "video") { me.tile?.remove(); me.tile = undefined; }
+    if (kind === "video") me.shows = undefined;
   }
   /** Turns the microphone or the camera on or off. One after the other, as a browser may ask first. */
   me.turn = (kind) => busy = busy.then(async () => {
@@ -787,7 +797,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
         kept.told = me.hears;
         keep();
       }
-      if (kind === "video") me.tile = tile("You", new MediaStream([track]), true);
+      if (kind === "video") me.shows = shows(new MediaStream([track]));
       me.call(true);
     }
     me.tell();
@@ -825,7 +835,7 @@ function connect({ address, code, name, kept, keep, faces, make, draw, put, note
     me.mix();
     for (const person of state.call ? people.values() : []) {
       const level = person.voice && person.way?.getReceivers().find((r) => r.track.kind === "audio")?.getSynchronizationSources()[0]?.audioLevel || 0;
-      if (person.loud !== level > 0.02) { person.loud = level > 0.02; person.tile?.classList.toggle("loud", person.loud); changed = true; }
+      if (person.loud !== level > 0.02) { person.loud = level > 0.02; changed = true; }
     }
     if (changed) draw();
   }, 250);

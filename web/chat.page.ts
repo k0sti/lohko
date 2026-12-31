@@ -251,8 +251,15 @@ try {
 
   await eero.keyboard.press("F2");
   await eero.getByRole("button", { name: "Camera off" }).click();
-  await aino.locator("#faces figure").waitFor();
+  await aino.locator("#live .face.seen video").waitFor();
   check(await comes(aino, "video", 10), "the picture of a camera comes to the other one");
+  const moves = (page: Page, where: string) => page.locator(where).first().evaluate(async (v: HTMLVideoElement) => { const was = v.currentTime; await new Promise((r) => setTimeout(r, 800)); return !v.paused && v.videoWidth > 0 && v.currentTime > was; });
+  check(await moves(aino, "#live .face.seen:not(.own) video"), "and plays in the place of their icon");
+  check(await moves(eero, "#live .face.own.seen video"), "one's own camera is in the place of one's own icon");
+  await aino.keyboard.press("F1");
+  check(await moves(aino, "#people .face.seen video") && await moves(aino, "#live .face.seen video"), "it is bigger in the list of people, and still in the bar");
+  await shot(aino, "faces");
+  await aino.keyboard.press("F1");
   await eero.getByRole("button", { name: "Microphone off (P)" }).click();
   check(await comes(aino, "audio", 0.001), "both hear each other");
   await eero.waitForTimeout(3000);
@@ -271,9 +278,13 @@ try {
     const many = heard.length;
     await eero.waitForTimeout(4500);
     check(heard.length === many, "nobody's speech is written who doesn't want it");
+    await eero.getByRole("button", { name: "Transcription off" }).click();
+    await eero.getByRole("button", { name: "Transcription ON" }).waitFor();
+    for (let n = 0; heard.length === many && n < 40; n++) await eero.waitForTimeout(250);
+    check(heard.length > many, "the button in the bar turns that on again");
   }
   await eero.getByRole("button", { name: "Leave the call" }).click();
-  await aino.locator("#faces figure").waitFor({ state: "detached" });
+  await aino.locator(".face.seen").first().waitFor({ state: "detached" });
   check(await eero.evaluate(() => (window as any).ways.every((w: any) => w.connectionState === "closed")), "leaving the call ends all of it");
 
   // Who comes later sees what was written, but not what was said.
