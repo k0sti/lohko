@@ -6,13 +6,13 @@ export type Voices = { address?: string; keyFile: string; voices: string[]; ledg
 
 // Reserve a cent per request before network I/O, including failed attempts.
 // SQLite shares the allowance across processes, worlds and restarts.
-export function budget(file: string, cents: number) {
+export function budget(file: string, cents: number, period?: string) {
   if (!Number.isSafeInteger(cents) || cents < 1) throw Error("Invalid voice budget");
   const db = new Database(file);
   db.run("CREATE TABLE IF NOT EXISTS speech(day TEXT PRIMARY KEY, spent INTEGER NOT NULL)");
-  const take = db.query(`INSERT INTO speech VALUES(date('now'),1)
+  const take = db.query(`INSERT INTO speech VALUES(coalesce(?,date('now')),1)
     ON CONFLICT(day) DO UPDATE SET spent=spent+1 WHERE spent < ?`);
-  return () => take.run(cents).changes === 1;
+  return () => take.run(period ?? null, cents).changes === 1;
 }
 
 export const shorten = (text: string) => Array.from(text).slice(0, 200).join("");
@@ -61,7 +61,9 @@ export async function stage(callbacks: Record<string, Function> = {}) {
       (window as any).bots = await import(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
     }, script);
     return {
-      join: (id: number, grant: Grant, listen: boolean | "world" = false) => page.evaluate(args => (window as any).bots.join(args), { id, ...grant, listen }),
+      join: (id: number, grant: Grant, listen: boolean | "world" | "consent" = false) => page.evaluate(args => (window as any).bots.join(args), { id, ...grant, listen }),
+      consent: (id: number, from: number, enabled: boolean) =>
+        page.evaluate(args => (window as any).bots.consent(args), { id, from, enabled }),
       play: (id: number, pcm: Buffer) => page.evaluate(args => (window as any).bots.play(args), { id, data: pcm.toString("base64") }),
       close: () => browser.close(),
     };

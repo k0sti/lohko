@@ -44,3 +44,8 @@ test("the two players cannot speak over one another", () => {
     expect(b()).toBeFunction();
   } finally { rmSync(dir, { recursive: true }); }
 });
+
+test("Soniox language takes priority over words shared by Finnish and English", () => {
+  expect(answer("What's going on?", "Kajo", "en").language).toBe("en");
+  expect(answer("Hyvin menee", "Kajo", "fi").language).toBe("fi");
+});

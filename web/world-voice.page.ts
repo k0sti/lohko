@@ -38,7 +38,7 @@ const listener = await stage({ report() {}, samples(_id: number, from: number, d
 await listener.join(participant, grant(participant), "world");
 writeFileSync(folder + "/fixture", "fixture.invalid made-up");
 writeFileSync(folder + "/config", JSON.stringify({ host: "fixture.invalid", players: [folder + "/fixture"],
-  binary: folder + "/player", ...fixture(folder, language) }));
+  kajoBinary: folder + "/player", ...fixture(folder, language) }));
 writeFileSync(folder + "/player", `#!/usr/bin/env bun
 const s = new WebSocket(process.argv.at(-1));
 s.onopen = () => s.send(JSON.stringify({hello:"Kajo (AI)",code:"everyone-may-come-in"}));
@@ -58,6 +58,9 @@ let ok = false;
 try {
   const ready = await Promise.race([proc.stdout.getReader().read(), Bun.sleep(20000).then(() => null)]);
   if (ready?.value) {
+    await listener.play(participant, tone());
+    await Bun.sleep(1500);
+    if (said || received) throw Error("Speech before opt-in");
     visitor.hear(JSON.stringify({ say: "Kajo on" }));
     await Bun.sleep(1800);
     await listener.play(participant, tone());
@@ -65,6 +68,12 @@ try {
     for (let i = 0; i < 150 && !complete; i++) await Bun.sleep(100);
     ok = complete && said.includes("Kajo") && received > ended;
     console.log("Player chat:", said, "Audio delay:", received ? received - ended : "missing");
+    visitor.hear(JSON.stringify({ say: "Kajo off" }));
+    said = ""; received = 0;
+    await Bun.sleep(500);
+    await listener.play(participant, tone());
+    await Bun.sleep(1800);
+    if (said || received) throw Error("Speech after opt-out");
   }
 } finally {
   proc.kill();

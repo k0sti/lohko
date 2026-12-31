@@ -156,6 +156,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.form.onsubmit = (e) => {
       e.preventDefault();
       const text = parts.field.value.trim();
+      if (text === "Kajo on" && !confirm("Turn on Kajo? Your speech will go to Soniox to be turned into text. Kajo keeps no recording or transcript. Type Kajo off to stop.\n\nOtetaanko Kajo käyttöön? Puheesi lähetetään Sonioxille tekstiksi muutettavaksi. Kajo ei tallenna ääntä eikä tekstiä. Lopeta kirjoittamalla Kajo off.")) return;
       if (text && !own?.say(text)) return note("The chat has no connection now. Try again in a moment.");
       parts.field.value = "";
       // Opened by its key, it is for one message, and the game goes on.

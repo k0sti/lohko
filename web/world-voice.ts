@@ -6,44 +6,52 @@ import { stage, synthesis, budget, microphone } from "./kodama";
 import { answer } from "./answer";
 
 let player: Bun.Subprocess | undefined, media: Awaited<ReturnType<typeof stage>> | undefined;
+let shutdown = () => {};
 let closing = false;
 async function finish(code = 0) {
   if (closing) return;
   closing = true;
-  player?.kill();
+  shutdown();
+  if (player) {
+    player.stdin.end();
+    await Promise.race([player.exited, Bun.sleep(1000)]);
+    if (player.exitCode === null) player.kill();
+  }
   await Promise.race([media?.close(), Bun.sleep(2000)]);
   process.exit(code);
 }
 process.on("SIGINT", () => finish());
 process.on("SIGTERM", () => finish());
-setTimeout(() => finish(), 1800000);
+setTimeout(() => finish(), 12 * 3600000);
 
 async function start() {
   const cfg = await Bun.file(process.argv[2]).json();
-  const index = process.argv[3] === "2" ? 1 : 0;
-  const name = index ? "Havu" : "Kajo";
-  const sessionFile = cfg.players[index];
+  const name = "Kajo";
+  const sessionFile = cfg.players?.[0] ?? "/etc/lohko/kajo.session";
+  const ledger = cfg.speak?.ledger ?? "/var/lib/lohko-kajo/evening.sqlite";
+  const voices = cfg.speak?.voices ?? ["Adrian"];
+  const expected = cfg.host ?? new URL(cfg.origin).host;
   const [host, token, extra] = readFileSync(sessionFile, "utf8").trim().split(/\s+/);
-  if (!token || extra || !/^[a-z0-9.-]+(:\d+)?$/i.test(host) || host !== cfg.host) throw Error();
+  if (!token || extra || !/^[a-z0-9.-]+(:\d+)?$/i.test(host) || host !== expected) throw Error();
   const room = "wss://" + host + "/rooms/the-shared-world/";
   const hear = soniox({ address: cfg.hear.address, key: readFileSync(cfg.hear.keyFile, "utf8").trim(), languages: ["fi", "en"] });
-  if (!cfg.speak.voices[index]) throw Error();
-  const take = budget(cfg.speak.ledger, cfg.speak.dailyCents);
-  const claim = microphone(cfg.speak.ledger);
-  const say = synthesis(cfg.speak, take);
+  if (!voices[0]) throw Error();
+  const take = budget(ledger, Math.min(100, cfg.speak?.dailyCents ?? 50), "new-year-2031");
+  const claim = microphone(ledger);
+  const say = synthesis({ ...cfg.speak, voices, keyFile: cfg.hear.keyFile }, take);
   const streams = new Map<number, { session: ReturnType<Hearing>; length: number; last: number }>();
-  const opted = new Set<number>();
+  const opted = new Map<number, symbol>();
   let busy = false, connected = false, own = 0;
   let upstream: WebSocket;
-  async function respond(from: number, words: string, last: number) {
-    if (!words.trim() || !opted.has(from) || busy || !connected) return;
+  async function respond(from: number, words: string, last: number, consent: symbol, language?: string) {
+    if (!words.trim() || opted.get(from) !== consent || busy || !connected) return;
     const release = claim();
     if (!release) return;
     busy = true;
     try {
-      const reply = answer(words, name);
-      const pcm = await say(index, reply.language, reply.text);
-      if (!opted.has(from)) return;
+      const reply = answer(words, name, language);
+      const pcm = await say(0, reply.language, reply.text);
+      if (closing || opted.get(from) !== consent) return;
       upstream.send(JSON.stringify({ say: reply.text }));
       console.log(name, "reply to publication", Date.now() - last, "ms");
       await media!.play(own, pcm);
@@ -53,13 +61,14 @@ async function start() {
   media = await stage({
     report(_id: number, state: string) { if (state === "disconnected") void finish(1); },
     samples(_id: number, from: number, data: string) {
-      if (!opted.has(from)) return;
+      const consent = opted.get(from);
+      if (!consent || closing) return;
       let s = streams.get(from);
       if (!s) {
         if (!data || !take()) return;
         const current = { length: 0, last: Date.now() };
-        const session = hear("auto", (words, done) => {
-          if (done) void respond(from, words, current.last);
+        const session = hear("auto", (words, done, language) => {
+          if (done) void respond(from, words, current.last, consent, language);
         });
         s = Object.assign(current, { session });
         streams.set(from, s);
@@ -75,6 +84,11 @@ async function start() {
       s.session.end();
     },
   });
+  shutdown = () => {
+    opted.clear();
+    for (const stream of streams.values()) stream.session.end();
+    upstream?.close();
+  };
   const path = "/" + crypto.randomUUID();
   let joined = false;
   const bridge = Bun.serve({ hostname: "127.0.0.1", port: 0, development: false,
@@ -96,19 +110,29 @@ async function start() {
             own = msg.you;
           }
           if (msg.live) {
-            void media!.join(own, msg.live, "world").then(() => {
+            void media!.join(own, msg.live, "consent").then(() => {
               connected = true;
+              // The square is centred at world [0, 0]. Stop within four metres.
+              player?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+                params: { name: "go", arguments: { to: [0, 0], near: 4, seconds: 10 } } }) + "\n");
+              player?.stdin.flush();
               console.log(name, "connected. Type", name, "on in chat to talk.");
             }).catch(() => finish(1));
             return;
           }
           const id = msg.left ?? msg.said?.from;
-          if (msg.said?.text === name + " on" && id !== own) opted.add(id);
-          if (msg.left || msg.said?.text === name + " off" || msg.said?.text === (index ? "Kajo on" : "Havu on")) {
-            opted.delete(id);
+          if (connected && msg.said?.text === "Kajo on" && id !== own && !opted.has(id)) {
+            opted.set(id, Symbol());
+            void media!.consent(own, id, true).catch(() => finish(1));
+          }
+          if ((msg.left || msg.said?.text === "Kajo off") && opted.delete(id)) {
+            void media!.consent(own, id, false).catch(() => finish(1));
             streams.get(id)?.session.end();
             streams.delete(id);
           }
+          // Do not forward other people's transcripts to the player.
+          if (msg.heard || msg.said) return;
+          if (msg.you) { msg.past = []; socket.send(JSON.stringify(msg)); return; }
           socket.send(event.data);
         };
       },
@@ -122,7 +146,7 @@ async function start() {
       close() { void finish(1); },
     },
   });
-  player = Bun.spawn([cfg.binary, "--join", room + "socket#everyone-may-come-in", "--name", name,
+  player = Bun.spawn([cfg.kajoBinary ?? "target/release/lohko-mcp", "--join", room + "socket#everyone-may-come-in", "--name", name,
     "--session", sessionFile, "--chat", "ws://127.0.0.1:" + bridge.port + path],
     { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
   void player.exited.then(() => finish(1));

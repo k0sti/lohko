@@ -33,8 +33,8 @@ and does not need the livekit object.
       "hear": {"keyFile":"/etc/lohko/soniox"},
       "speak": {"keyFile":"/etc/lohko/soniox","voices":["VOICE_A","VOICE_B"],"ledger":"/var/lib/lohko/voice-budget.sqlite","dailyCents":50},
       "host":"game.example.org",
-      "binary":"/opt/lohko-13/target/release/lohko-mcp",
-      "players":["/etc/lohko/kajo.session","/etc/lohko/havu.session"]
+      "kajoBinary":"/srv/lohko/target/release/lohko-mcp",
+      "players":["/etc/lohko/kajo.session"]
     }
 
 ## Short Soniox check for Studio Lohko
@@ -67,27 +67,35 @@ The player page tests use the real chat server class with a stand-in player.
 They check both the chat reply and the received audio. Mock scores and
 latencies cannot qualify the live service.
 
-## Maailma, only when Studio Lohko chooses to start
+## Maailma on New Year's Eve
 
-Use the protocol 13 lohko-mcp built at 6b9dc5c. If a build is needed, from
-that checkout, outside deployment, with no other build running, run
-`nice -n 19 cargo build -j 1 --release -p lohko-mcp`. Set binary to that
-executable. The player session files use lohko-mcp's two-field host and
-session format. Use a separate signed-in account for each. The host must
-match exactly. The rooms server must offer LiveKit to signed-in players.
+Stage the release at /srv/lohko with updated chat.js, Bun dependencies,
+Chromium on the system PATH, and a compatible target/release/lohko-mcp.
+Use the host's signed-in Kajo account in /etc/lohko/kajo.session in
+lohko-mcp format, readable by lohko-rooms. The hostname must match the
+origin in /etc/lohko/rooms.json. Both Soniox APIs read the file named by
+hear.keyFile there. The rooms server must offer LiveKit.
 
-    nice -n 15 bun web/world-voice.ts /etc/lohko/voices.json 1
+    sudo bash /srv/lohko/web/kajo.sh start
+    sudo bash /srv/lohko/web/kajo.sh stop
 
-Wait for Kajo connected. Check the figure at spawn before inviting anyone.
-The player stands at spawn and does not navigate. Join the call, type
-`Kajo on` into chat to opt into Soniox transcription, then ask “What is
-your name?” or “Kuka sinä olet?” Type `Kajo off` to stop or leave the room.
-Anyone in the call may hear the reply. The chat has an AI voices switch.
-The bot sends its reply as chat and publishes it once under its player ID.
-The pilot ends after 30 minutes or on disconnect. Re-run to reconnect.
+Stopping the transient unit leaves the rooms service alone. It also stops
+on disconnect or after twelve hours. Its SQLite ledger in /var/lib/lohko-kajo
+persists across midnight and restarts. Only accounting and a speaker lease
+are stored. The allowance is 50 estimated cents for the evening, one per STT
+or TTS request, including failures. Provider billing may differ.
 
-Only after testing one, start a second with
-`nice -n 15 bun web/world-voice.ts /etc/lohko/voices.json 2`.
-Use `Havu on` to change listener. Both processes must share the same writable
-ledger. It counts estimated costs per UTC day and permits one speaker at
-a time. No transcripts or audio are kept by the ledger.
+Check Kajo (AI) near the square. It asks the player to walk to within four
+metres of [0, 0]. Join the call, type `Kajo on` and confirm Soniox processing.
+Ask “What is your name?” or “Kuka sinä olet?” Type `Kajo off` to revoke.
+Kajo subscribes only after opt-in. The game's own speech-to-chat setting
+is separate. Everyone can see the reply in chat and callers may hear it.
+Use the AI voices switch to mute it locally.
+
+### After the party
+
+A real Kodama needs an authenticated agent connection, a way to send the
+consenting player's final transcript and language to that agent, and a
+bounded reply with a deadline. Cancel in-flight replies on opt-out, keep
+the short rules as fallback and enforce the existing budget and length
+limits. Agree on transient context and agent-side retention before enabling it.

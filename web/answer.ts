@@ -1,6 +1,6 @@
 // Short, local replies. No transcript is sent to a language model.
-export function answer(text: string, name: string) {
-  const fi = /[äö]|\b(hei|moi|terve|kuka|olet|nimi|nimesi|on|kuuletko|miten|kiitos|vuotta)\b/i.test(text);
+export function answer(text: string, name: string, detected?: string) {
+  const fi = detected ? detected === "fi" : /[äö]|\b(hei|moi|terve|kuka|olet|nimi|nimesi|on|kuuletko|miten|kiitos|vuotta)\b/i.test(text);
   const say = (a: string, b: string) => ({ language: fi ? "fi" : "en", text: fi ? a : b });
   if (/nimi|nimesi|name|who are you|kuka/i.test(text))
     return say("Olen " + name + ", metsän henki.", "I'm " + name + ", a forest spirit.");

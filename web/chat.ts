@@ -10,7 +10,7 @@ const RATE = 16_000, LONGEST = 30 * RATE, SHORTEST = 0.3 * RATE;
 /** One connection. `send` gives false if it didn't work. */
 export type Wire = { send(text: string): unknown; close(why: string): void };
 /** Begins to write down one speech. `tell` gets all of its words so far, again and again, and at last with `done`. */
-export type Hearing = ((language: string, tell: (text: string, done: boolean) => void) => { sound(bytes: Uint8Array): void; end(): void }) & {
+export type Hearing = ((language: string, tell: (text: string, done: boolean, detected?: string) => void) => { sound(bytes: Uint8Array): void; end(): void }) & {
   /** Whose service it is, if speech goes on to one. People are told. */
   by?: string;
 };
@@ -56,7 +56,7 @@ export function soniox({ key, languages = [], address = "wss://stt-rt.eu.soniox.
       model: "stt-rt-v6", audio_format: "pcm_s16le", sample_rate: RATE, num_channels: 1,
       language_hints: language === "auto" ? languages : [language], enable_language_identification: true,
     })];
-    let sure = "", all = "", over = false, late: Timer | undefined;
+    let detected = "", sure = "", all = "", over = false, late: Timer | undefined;
     const send = (what: string | Uint8Array) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(what as any);
       else if (!over) waits.push(what);
@@ -68,7 +68,7 @@ export function soniox({ key, languages = [], address = "wss://stt-rt.eu.soniox.
       // Once for each reason, or a wrong key would fill the log.
       if (why && why !== told) console.error(`Soniox: ${told = why}`);
       socket.close();
-      tell(all, true);
+      tell(all, true, detected);
     };
     socket.onopen = () => { for (const what of waits.splice(0)) socket.send(what as any); };
     socket.onmessage = ({ data }) => {
@@ -77,9 +77,10 @@ export function soniox({ key, languages = [], address = "wss://stt-rt.eu.soniox.
       try { part = JSON.parse(data); } catch { return finish("Its answer is odd"); }
       if (part.error_code) return finish("Transcription rejected");
       let guess = "";
-      for (const { text, is_final } of part.tokens ?? []) {
+      for (const { text, is_final, language: lang } of part.tokens ?? []) {
         // Those in brackets are marks, such as <end>.
         if (typeof text !== "string" || text.startsWith("<")) continue;
+        if (is_final && (lang === "fi" || lang === "en")) detected = lang;
         if (is_final) sure += text; else guess += text;
       }
       const old = all;
