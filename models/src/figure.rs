@@ -70,7 +70,7 @@ pub struct Wish {
 }
 
 /// A mesh that bends, in voxels from the foot of the model.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Skin {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,

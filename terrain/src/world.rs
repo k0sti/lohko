@@ -402,12 +402,36 @@ impl Land {
         }
         let at = place.map(|v| (v * METRE as f64) as i32);
         let [x, z] = at.map(|v| (v / cell_size(self.finest)) as u32);
+        // A passing ear asks about water even high above dry land. On a cache miss the
+        // four corners can rule out both the sea and fresh water without growing a column.
+        if !self.columns.contains_key(&(self.finest, x, z)) && self.dry(at) {
+            return None;
+        }
         let column = self.column(self.finest, x, z);
         if column.is_water(at) {
             return Some([SEA_METRES, f64::NEG_INFINITY]);
         }
         let [top, bed] = column.fresh_over(at)?;
         Some([SEA_METRES + top, SEA_METRES + bed - DUG])
+    }
+
+    fn dry(&self, at: [i32; 2]) -> bool {
+        let step = cell_size(self.finest + CHUNK_LEVELS);
+        let spacing = f64::from(step) / f64::from(METRE);
+        // As in Terrain::sheet_near, profiles get their climate another way.
+        let land = &self.terrain;
+        if land.params().is_deep() || land.bulges(spacing) || land.inlay.is_some() {
+            return false;
+        }
+        let [x, z] = at.map(|v| f64::from(v / step) * spacing);
+        [x, x + spacing].into_iter().all(|x| {
+            [z, z + spacing].into_iter().all(|z| {
+                let (_, c) = land.ground(x, z, spacing);
+                c.above > 0.0
+                    && c.fresh.is_none()
+                    && !matches!(c.cover, crate::city::Cover::Real(_))
+            })
+        })
     }
 }
 
@@ -816,6 +840,29 @@ mod tests {
             let [column, bed] = [land.column(lod, x, z), land.bed(lod, x, z)];
             assert!(Rc::ptr_eq(column.sheet(), bed.sheet()));
         }
+    }
+
+    #[test]
+    fn water_on_the_way_matches_full_columns() {
+        let mut passing = Land::new(&Params::default(), None);
+        let mut full = Land::new(&Params::default(), None);
+        let lod = full.finest();
+        let [x, z] = crate::landscape::START;
+        for i in 0..32 {
+            let at = [x + f64::from(i) * 32.0, z + 0.37];
+            let [a, b] = at.map(|v| (v / metres(lod)) as u32);
+            full.column(lod, a, b);
+            assert_eq!(passing.water_at(at), full.water_at(at));
+        }
+        assert!(passing.columns.len() < full.columns.len());
+
+        let mut params = Params::default();
+        params.set(Param::Seed, 6.0);
+        let mut coast = Land::new(&params, None);
+        assert_eq!(
+            coast.water_at([2_055_100.0, 2_300_616.0]),
+            Some([SEA_METRES, f64::NEG_INFINITY])
+        );
     }
 
     #[test]
