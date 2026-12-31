@@ -108,8 +108,8 @@ export class Pilot {
       // Straight at something that has a front, such as the clock.
       case "front": distance=15-4*soft; height=-1.5; fov=42; break;
       // Low over the square, with the numbers and the rockets behind it.
-      case "sky": angle+=0.3*(this.count%3-1)+0.08*Math.sin(s*0.3); distance=19; height=2+4*(this.count%2)+2*t; fov=62;
-        aim=add(target,[-40*Math.sin(angle),20,-40*Math.cos(angle)]); break;
+      case "sky": angle+=0.3*(this.count%3-1)+0.08*Math.sin(s*0.3); distance=11; height=1.6+3*(this.count%2)+1.5*t; fov=64;
+        aim=add(target,[-40*Math.sin(angle),13,-40*Math.cos(angle)]); break;
       case "over": distance=Math.hypot(7-14*t,5); angle+=Math.atan2(7-14*t,5); height=10; fov=55; break;
       case "wide": height=6; distance=17; fov=51; break;
       default: height=4+0.22*Math.sin(s*0.55); distance=12; angle+=0.08*Math.sin(s*0.4);
@@ -124,7 +124,7 @@ export class Pilot {
     }
     angle+=this.side;
     height+=this.lift;
-    if (this.shot!=="over" && this.shot!=="group" && this.shot!=="front") distance=Math.max(distance,radius*2.9);
+    if (!["over","group","front","sky"].includes(this.shot)) distance=Math.max(distance,radius*2.9);
     const goal=add(target,[distance*Math.sin(angle),height,distance*Math.cos(angle)]);
     const safe=p=>{
       p=world.clear(p);
