@@ -1,3 +1,10 @@
+export let cameraFeed;
+let expiry;
+function loseCamera() {
+  clearTimeout(expiry);
+  if (cameraFeed) document.getElementById("picture").style.visibility = "hidden";
+  cameraFeed = undefined;
+}
 // The chat over a game: text, voices and pictures of those in the same world, and what they say as
 // text. Enter opens it and P is the microphone, and so are F2 and F4 where a keyboard has them. A bar on top shows who is there and what they do, and F1
 // opens the list of them. The chat and the list are tabs of tabs.js. The server's side is chat.ts, and voices and pictures of cameras go straight
@@ -205,6 +212,7 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       call: make("button", "", { type: "button" }), more: make("div", "", { className: "row" }),
       writes: make("button", "", { type: "button" }), written: make("button", "", { type: "button", className: "tool" }), language: make("select"), about: make("small"),
       bar: make("div", "", { className: "bar" }), others: make("button", "", { type: "button", className: "tool" }), all: make("div", "", { className: "bar" }), me: make("button", "", { type: "button" }),
+      film: make("button", "Don't film me", { type: "button", hidden: true }),
       list: make("div", "", { id: "people" }), mine: make("div", "", { className: "row" }), does: make("div", "", { className: "does" }), rows: make("div"), hint: make("p"),
       everything: make("button", "", { type: "button", className: "tool" }), rest: make("div", "", { className: "more" }),
       why: make("div", "", { className: "why", hidden: true }),
@@ -226,7 +234,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       if (one) { own?.does(one); parts.emoji.value = ""; }
     };
     parts.others.onclick = parts.all.onclick = () => list(!listed);
-    parts.list.append(parts.mine, parts.does, parts.rows, parts.hint);
+    parts.film.onclick = () => own?.refuseFilm(!own.refusesFilm);
+    parts.list.append(parts.mine, parts.film, parts.does, parts.rows, parts.hint);
     parts.bar.append(parts.everything, parts.call, parts.video, parts.voice, parts.written, parts.toggle, parts.others, parts.rest, parts.all, parts.me);
     parts.everything.onclick = () => tabs.everything();
     addEventListener("resize", fit);
@@ -521,6 +530,11 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       if (mine) myself({ name: mine.name, face: face() }, `You: ${mine.name}`);
       return;
     }
+    parts.film.hidden = typeof own.refusesFilm !== "boolean";
+    parts.film.ariaPressed = !!own.refusesFilm;
+    parts.film.disabled = own.quiet;
+    parts.film.textContent = own.quiet ? "Visitors block filming" :
+      own.refusesFilm ? "Filming blocked · Allow filming again" : "Don't film me";
     gathered();
     // Its place, and so its key, changes when tabs are dragged.
     const key = tabs.all.find(({ id }) => id === "people")?.key || "F1", label = `${counted} ${key}`;
@@ -743,6 +757,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
     draw();
   };
   me.open = (to, on) => send({ open: { to, on } });
+  me.refuseFilm = refuseFilm => send({ refuseFilm });
   me.say = (text, picture) => send({ say: text, picture });
   me.picture = (id, body) => fetch(new URL("pictures" + (id ? "/" + id : ""), address().replace(/^ws/, "http")), {
     method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + me.pictureToken }, body,
@@ -892,9 +907,10 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
 
   function open() {
     const own = socket = new WebSocket(address());
-    own.onopen = () => { if (socket === own) send({ hello: name, code, face, game }); };
-    own.onmessage = ({ data }) => { if (socket === own) heard(JSON.parse(data)); };
+    own.onopen = () => { if (socket === own) send({ hello: name, code, face, game, filmControl: true }); };
+    own.onmessage = ({ data }) => { if (!over && socket === own) heard(JSON.parse(data)); };
     own.onclose = () => {
+      if (socket === own) loseCamera();
       if (over || socket !== own) return;
       me.pictureToken = undefined;
       me.saved = false;
@@ -907,7 +923,19 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
   /** Whose words those are, for a bubble. */
   const who = (id) => id === you ? { id, own: true, get player() { return state.player; } } : people.get(id);
   function heard(what) {
+    if (what.lens) {
+      const sender = people.get(what.lens.speaker);
+      if (sender) sender.speaking = performance.now() + 4000;
+      clearTimeout(expiry);
+      expiry = setTimeout(loseCamera, 3000);
+      cameraFeed = { ...what.lens, expires: performance.now() + 3000 };
+      cameraFeed.roster = () => [...people.values()];
+      if (what.lens.hidden) document.getElementById("picture").style.visibility = "hidden";
+      if (!what.you) return;
+    }
+    if (typeof what.refusesFilm === "boolean") me.refusesFilm = what.refusesFilm;
     if (what.you) {
+      me.refusesFilm = what.refusesFilm;
       failures = 0;
       you = what.you;
       me.pictureToken = what.pictureToken;
@@ -1228,6 +1256,7 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
   }, 250);
 
   me.leave = () => {
+    loseCamera();
     over = true;
     disconnect();
     clearTimeout(again);

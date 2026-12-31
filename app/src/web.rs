@@ -717,6 +717,44 @@ impl WebPicture {
         seen.map_or(Vec::new(), |seen| seen.to_vec())
     }
 
+    /// Local spectator pose. Does not move a game node or send network input.
+    pub fn camera_pose(&mut self, x: f64, y: f64, z: f64, yaw: f64, pitch: f64, fov: f64) {
+        self.0.gaze = Some(crate::editing::Gaze {
+            at: [x, y, z],
+            yaw,
+            pitch,
+            fov: fov.to_radians(),
+            near: 0.1,
+            far: 400.0,
+            lit: false,
+        });
+    }
+
+    pub fn camera_person(&self, app: &WebApp, person: f64, between: f64) -> Vec<f64> {
+        app.0
+            .app()
+            .and_then(|a| a.words_at(person as i64, between))
+            .map_or(Vec::new(), |p| p.to_vec())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn camera_ray(
+        &self,
+        app: &WebApp,
+        x: f64,
+        y: f64,
+        z: f64,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        far: f64,
+    ) -> f64 {
+        app.0
+            .app()
+            .and_then(|a| a.meet(&a.layers(), [x, y, z], [dx, dy, dz], far))
+            .map_or(far, |m| m.far)
+    }
+
     /// As `Picture::pending`.
     pub fn pending(&self) -> usize {
         self.0.pending()

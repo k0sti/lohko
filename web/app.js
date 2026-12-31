@@ -2,7 +2,7 @@
 // text, never as HTML.
 
 import { engine as bringing, waiting } from "./loading.js";
-import { chat, retryDelay } from "./chat.js";
+import { chat, retryDelay, cameraFeed } from "./chat.js";
 import { audioBuffer, easing, meter, tuning, frameBudget, gpuClock, routeYaw, routeReport } from "./meter.js";
 import { trip_bar, trips } from "./trip.js";
 import { bubbles } from "./bubbles.js";
@@ -1329,6 +1329,7 @@ function obey() {
 const START = { yaw: 0.6, pitch: 0.4, far: 2.8 };
 const look = { ...START };
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
+let cameraTick;
 let frame = 0, wants = 0;
 const gauge = meter(() => wake(), panels);
 gauge.from(() => JSON.parse(app?.measures() ?? "null"));
@@ -1433,6 +1434,7 @@ function paint(stamp) {
     const began = performance.now();
     route?.(stamp, canvas);
     if (clock) clock.start();
+    cameraTick?.(now, between);
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
     if (clock) clock.end();
     if (!triedGround && picture.pending()) startGround(picture);
@@ -1448,7 +1450,7 @@ function paint(stamp) {
     const why = picture.trouble();
     if (why) console.warn(why);
     if (around) wants ||= setTimeout(want, 150);
-    if (route || awake || app.stale() || (moves && !calm.matches)) draw();
+    if (cameraTick || route || awake || app.stale() || (moves && !calm.matches)) draw();
     else { painted = 0; gauge.history.pause(); }
   } catch (error) {
     crashed(error);
@@ -1724,3 +1726,14 @@ if (visit) {
   $("name").focus();
 }
 if (!single) document.documentElement.dataset.ready = "";
+
+// Loaded only by the camera launcher after the authenticated chat handshake.
+export async function cameraView(places) {
+  if (!cameraFeed) throw Error("Camera control channel unavailable");
+  const {liveCamera} = await import("./camera-live.js");
+  cameraTick = liveCamera($("picture"), app, picture, () => cameraFeed && {
+    ...cameraFeed, people: cameraFeed.roster(), places
+  });
+  draw();
+}
+export const cameraReady = () => !!cameraFeed && performance.now() < cameraFeed.expires;

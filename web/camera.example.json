@@ -1,0 +1,11 @@
+{
+  "origin": "https://happyplanet.lohko.app",
+  "places": [],
+  "director": {
+    "enabled": false,
+    "name": "",
+    "port": 8081,
+    "dailyCents": 200,
+    "maximumCentsPerCall": 2
+  }
+}
