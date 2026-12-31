@@ -92,7 +92,7 @@ test("tabs are counted as they stand on the screen, from the left", () => {
 });
 
 test("a tab and the bar show the same key", () => {
-  expect(shown_key({ f: 3 }, 5)).toBe("⇧5");
+  expect(shown_key({ f: 3 }, 5)).toBe("Alt 5");
   expect(shown_key({ f: 3 })).toBe("F3");
   expect(shown_key({ key: "Enter", f: 2 }, 1)).toBe("Enter");
   expect(shown_key({})).toBe("");

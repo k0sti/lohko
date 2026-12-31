@@ -106,7 +106,7 @@ try {
     return seen;
   }), [[true, false, "Menu People", "1 true"], [true, true, "People", "1 false, plays true, back true"], [true, false, "Menu People", "1 true, plays false"], [false, false, "", "1 false, plays true, back true, plays false, back false"], [true, false, "People", ""], "app:Menu"], "panels that are open stay in the game");
   await bare.reload();
-  // The first nine tabs have a number, from the left, unless the app has its own use of Shift.
+  // The first nine tabs have a number, from the left, unless the app has its own use of Alt.
   same(await bare.evaluate(async () => {
     localStorage.clear();
     const { tabs } = await import(location.href);
@@ -119,7 +119,7 @@ try {
     counts = false;
     all.show(false), all.show(true);
     return [...seen, labels()];
-  }), [["p0 ⇧1 Shift+1 F6", "p2 ⇧2 Shift+2 F8", "p1 ⇧3 Shift+3 F7"], "p2", null, ["p0 F6 F6", "p2 F8 F8", "p1 F7 F7"]], "tabs have numbers");
+  }), [["p0 Alt 1 Alt+1 F6", "p2 Alt 2 Alt+2 F8", "p1 Alt 3 Alt+3 F7"], "p2", null, ["p0 F6 F6", "p2 F8 F8", "p1 F7 F7"]], "tabs have numbers");
   await bare.reload();
   // One that is beside the game leaves the mouse alone, and comes back when others close.
   same(await bare.evaluate(async () => {

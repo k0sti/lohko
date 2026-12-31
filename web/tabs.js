@@ -13,7 +13,7 @@ export const fresh = () => ({ left: [], right: [] });
 /** The groups of a side, or of both. */
 export const groups_of = (layout, side) => (side ? [side] : SIDES).flatMap((one) => layout[one].flatMap((column) => column.groups));
 
-/** All tabs as they stand on the screen, from left to right and down: Shift with a number is for the first nine. On the
+/** All tabs as they stand on the screen, from left to right and down: Alt with a number is for the first nine. On the
     right the column at the edge of the screen comes first in the layout. */
 export const in_order = (layout) => [...layout.left, ...layout.right.toReversed()].flatMap((column) => column.groups.flatMap((g) => g.tabs));
 
@@ -92,8 +92,8 @@ export function numbered(panels) {
   }
 }
 
-/** The one key that a tab and the bar both show: its own, or Shift with its place, or its function key. */
-export const shown_key = ({ key, f }, at = 0) => key ?? (at ? `⇧${at}` : f ? `F${f}` : "");
+/** The one key that a tab and the bar both show: its own, or Alt with its place, or its function key. */
+export const shown_key = ({ key, f }, at = 0) => key ?? (at ? `Alt ${at}` : f ? `F${f}` : "");
 
 const STYLE = `
 #tabs { position: fixed; inset: 0; z-index: 42; pointer-events: none; color: #e2dfd4; font: 14px/1.35 system-ui, sans-serif; text-align: left; }
@@ -119,7 +119,7 @@ body:has(> #tabs:not([hidden], .playing)) > #chat { display: none; }
 `;
 
 /** Panels are used, with a free mouse, or they stay beside a game that is played: `play` and `use` go
-    from one to the other, and `plays` hears which it is. `counts` says if Shift and a number is for tabs here. Tabs without an open panel, and panels that
+    from one to the other, and `plays` hears which it is. `counts` says if Alt and a number is for tabs here. Tabs without an open panel, and panels that
     `leaves`, are away in the game. A panel with `mouse` is only ever beside the game, which has the
     mouse "held", or "free" for what is done in the world with it.
     `free` lets the mouse go and gives true if the game had it, and `back` gives it back. `moved` is
@@ -247,13 +247,13 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells, counts = 
     settle();
   }
 
-  /** The number of a tab, with Shift, or 0. */
+  /** The number of a tab, with Alt, or 0. */
   const place_of = (id) => {
     const at = counts() ? in_order(layout).filter((one) => all.has(one)).indexOf(id) + 1 : 0;
     return at <= 9 ? at : 0;
   };
   const keys_of = ({ id, title, f, key }) => {
-    const at = place_of(id), keys = [at && `Shift+${at}`, key, f && `F${f}`].filter(Boolean).join(", ");
+    const at = place_of(id), keys = [at && `Alt+${at}`, key, f && `F${f}`].filter(Boolean).join(", ");
     return keys ? `${title} (${keys})` : title;
   };
 
@@ -272,7 +272,7 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells, counts = 
       tab.setAttribute("role", "tab");
       tab.dataset.id = id;
       tab.ariaLabel = panel.title;
-      const at = place_of(id), keys = [at && `Shift+${at}`, panel.f && `F${panel.f}`].filter(Boolean);
+      const at = place_of(id), keys = [at && `Alt+${at}`, panel.f && `F${panel.f}`].filter(Boolean);
       if (keys.length) tab.ariaKeyShortcuts = keys.join(" ");
       if (shown_key(panel, at) && !narrow) tab.dataset.f = shown_key(panel, at);
       tab.ariaSelected = group.now === id;
@@ -542,7 +542,7 @@ export function tabs({ free, back, moved, turned, plays, drawn: tells, counts = 
     of_key(key) { return [...all.values()].find((p) => p.node !== undefined && p.action === key)?.id; },
     /** Whose tab opens and closes with this function key. */
     of_number(f) { return [...all.values()].find((p) => p.f === f)?.id; },
-    /** Whose tab opens and closes with Shift and this number. */
+    /** Whose tab opens and closes with Alt and this number. */
     of_place(n) { return in_order(layout).filter((id) => all.has(id))[n - 1]; },
     is_on, show, turn, play, use, everything,
     /** Are all tabs there to choose from, with a free mouse? */
