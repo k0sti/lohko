@@ -88,3 +88,11 @@ test("it leaves someone who can't be seen, and comes back later",()=>{
  expect(ids.slice(8*24,38*24)).not.toContain("woods");
  expect(ids.slice(38*24)).toContain("woods");
 });
+test("it begins on a free side, and not on top of what is high there",()=>{
+ // Something 20 m high at z over 3, where shots without an angle begin.
+ const dragon={clear:p=>p[2]>3 ? [p[0],Math.max(p[1],20),p[2]] : p,blocked:a=>a[2]>3};
+ for(const shot of ["circle","in","group"]){
+  const pilot=new Pilot();
+  for(let i=0;i<24*4;i++) expect(pilot.frame(i/24,1/24,[{id:1,person:true,p,shot}],dragon).position[1]).toBeLessThan(12);
+ }
+});

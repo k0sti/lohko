@@ -54,6 +54,7 @@ export class Pilot {
   count=0;
   way=0;
   tries=0;
+  high=false;
   // Those who couldn't be seen, such as deep in a forest, and until when they are left alone.
   hidden=new Map();
   lost(id,time) { return this.hidden.get(id)>time; }
@@ -79,6 +80,7 @@ export class Pilot {
       this.lift=0;
       this.blocked=0;
       this.tries=0;
+      this.high=false;
       this.hand=this.count%2 ? 1 : -1;
       this.way=undefined;
       this.fresh=true;
@@ -119,11 +121,11 @@ export class Pilot {
       case "wide": height=6; distance=17; fov=51; break;
       default: height=4+0.22*Math.sin(s*0.55); distance=12; angle+=0.08*Math.sin(s*0.4);
     }
-    if (this.pos && s>0 && this.shot!=="sky" && world.blocked(this.pos.p,target,1+(o.person ? 0 : radius))) this.blocked+=dt;
+    if (this.pos && s>0 && this.shot!=="sky" && (this.high || world.blocked(this.pos.p,target,1+(o.person ? 0 : radius)))) this.blocked+=dt;
     else this.blocked=0;
     if (this.blocked>1) {
       // A move of its own goes on over what is in the way. Others look from another side.
-      if (["orbit","rise","sink","group","front","follow","lead","beside"].includes(this.shot) && this.lift<6) this.lift+=3;
+      if (["orbit","rise","sink","group","front","follow","lead","beside"].includes(this.shot) && this.lift<6 && !this.high) this.lift+=3;
       else this.side+=Math.PI/2;
       this.blocked=0;
       // Something is always in the way: it looks at something else for a while.
@@ -133,10 +135,17 @@ export class Pilot {
         this.next=0;
       }
     }
-    angle+=this.side;
     height+=this.lift;
     if (!["over","group","front","sky"].includes(this.shot)) distance=Math.max(distance,radius*2.9);
-    const goal=add(target,[distance*Math.sin(angle),height,distance*Math.cos(angle)]);
+    const from=side=>add(target,[distance*Math.sin(angle+side),height,distance*Math.cos(angle+side)]);
+    // It begins on a side from which one sees, and not on top of something high, such as a dragon.
+    if (this.fresh && !["front","sky"].includes(this.shot)) {
+      const bad=side=>{ const p=world.clear(from(side)); return p[1]-from(side)[1]+(world.blocked(p,target,1+(o.person ? 0 : radius)) ? 6 : 0); };
+      const sides=[0,1,-1,2,-2,3].map(n=>({side:n*Math.PI/3,bad:bad(n*Math.PI/3)}));
+      this.side=sides.find(s=>s.bad<2)?.side ?? sides.reduce((a,b)=>b.bad<a.bad ? b : a).side;
+    }
+    const goal=from(this.side);
+    this.high=world.clear(goal)[1]-goal[1]>4;
     const safe=p=>{
       p=world.clear(p);
       for (const person of items.filter(x=>x.person)) {
