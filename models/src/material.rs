@@ -61,6 +61,8 @@ pub struct Material {
     pub metal: f32,
     /// How much corners and steps give way in models: 0 leaves them sharp.
     pub round: f32,
+    /// When only the drawing should have different corners. The body keeps `round`.
+    pub model_round: Option<f32>,
 }
 
 impl Default for Material {
@@ -79,6 +81,7 @@ impl Default for Material {
             rough: 0.9,
             metal: 0.0,
             round: 0.0,
+            model_round: None,
         }
     }
 }

@@ -435,7 +435,10 @@ fn rough(made: &Made, part: usize, scale: f64, exact: bool) -> Vec<Rough> {
             let p = own.transform_point3(Vec3::from(*v).as_dvec3());
             out((p * 16.0).round() / 16.0, scale)
         };
-        let points: Vec<DVec3> = piece.corners().map(|v| point(&v.position)).collect();
+        let points: Vec<DVec3> = match &piece.solid {
+            Some(solid) => solid.iter().map(point).collect(),
+            None => piece.corners().map(|v| point(&v.position)).collect(),
+        };
         if points.is_empty() {
             continue;
         }

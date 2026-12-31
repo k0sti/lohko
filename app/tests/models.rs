@@ -606,3 +606,116 @@ export make = |m|
     assert_eq!((&all["voxels"], &all["metre"]), (&12.into(), &32.0.into()));
     assert!(app.cells("nothing").unwrap_err().contains("nothing.koto"));
 }
+
+#[test]
+fn model_round_changes_only_the_drawing() {
+    let make = |round: &str, high: u8| {
+        with(&[
+            ("nodes/app.toml", "[child.it.model]\nname = 'seat'"),
+            (
+                "models/seat.koto",
+                &format!("export make = |m| m.box (0, 0, 0), (12, {high}, 12), 'seat-cover'"),
+            ),
+            (
+                "data/materials.toml",
+                "seat-cover = { colour = '#ff8000', rough = 0.9, metal = 0 }",
+            ),
+            ("data/model-round.toml", round),
+        ])
+        .unwrap()
+    };
+    let cloth = "[cloth]\nround = 1\nmaterials = ['seat-cover']";
+    let old = make("", 8);
+    let new = make(cloth, 8);
+    assert_ne!(sum(&old, "it"), sum(&new, "it"));
+    assert_eq!(old.cells("seat").unwrap(), new.cells("seat").unwrap());
+    let old = &old.things(0., 0.)[0].made.model.pieces[0];
+    let new = &new.things(0., 0.)[0].made.model.pieces[0];
+    assert!(old.solid.is_none());
+    let solid = new.solid.as_ref().unwrap();
+    assert!(old.corners().map(|v| v.position).eq(solid.iter().copied()));
+    for axis in 0..3 {
+        for sign in [-1., 1.] {
+            let limit = |v: &[lohko_render::mesh::Vertex]| {
+                v.iter()
+                    .map(|p| sign * p.position[axis])
+                    .fold(f32::MIN, f32::max)
+            };
+            assert!((limit(&old.vertices) - limit(&new.vertices)).abs() < 1e-5);
+        }
+    }
+    assert_eq!(old.bulk.volume, new.bulk.volume);
+    assert_eq!(old.bulk.weight, new.bulk.weight);
+    assert_eq!(sum(&make("", 1), "it"), sum(&make(cloth, 1), "it"));
+}
+
+#[test]
+fn model_round_rejects_bad_and_ambiguous_values() {
+    for (table, why) in [
+        (
+            "[cloth]\nround = 2\nmaterials = ['copper']",
+            "between 0 and 1",
+        ),
+        (
+            "[a]\nround = 0\nmaterials = ['copper']\n[b]\nround = 1\nmaterials = ['copper']",
+            "two groups",
+        ),
+    ] {
+        let errors = faults(&[("data/model-round.toml", table)]);
+        assert!(errors.iter().any(|e| e.contains(why)), "{errors:?}");
+    }
+}
+
+#[test]
+fn a_new_surface_keeps_the_hands_on_saved_arms() {
+    let mut files = changed(
+        "turret",
+        &[
+            ("nodes/app.toml", "[child.it.model]\nname = 'person'"),
+            (
+                "models/person.koto",
+                "export make = |m|\n  m.part 'arm', (0, 0, 0), ||\n    m.part 'hand', (0, 1, 0), || m.box (0, 0, 0), (6, 6, 6), 'copper'",
+            ),
+        ],
+    );
+    let old = App::start(Package::load(files.clone(), vec![]).unwrap(), 1).unwrap();
+    let hand = |app: &App| {
+        let arm = app.tree().find(id(app, "it"), "arm").unwrap();
+        app.tree().find(arm, "hand").unwrap()
+    };
+    files.texts.insert(
+        "data/model-round.toml".into(),
+        "[metal]\nround = 0.4\nmaterials = ['copper']".into(),
+    );
+    let new = App::open(Package::load(files, vec![]).unwrap(), &old.save()).unwrap();
+    assert_eq!(hand(&old), hand(&new));
+}
+
+#[test]
+fn a_ball_keeps_its_curve_when_the_material_gets_soft() {
+    let ball = |surface| {
+        with(&[
+            ("nodes/app.toml", "[child.it.model]\nname = 'ball'"),
+            (
+                "models/ball.koto",
+                "export make = |m| m.ball (0, 3, 0), 3, 'copper'",
+            ),
+            ("data/model-round.toml", surface),
+        ])
+        .unwrap()
+    };
+    let old = ball("");
+    let new = ball("[soft]\nround = 1\nmaterials = ['copper']");
+    let old = &old.things(0., 0.)[0].made.model.pieces[0];
+    let new = &new.things(0., 0.)[0].made.model.pieces[0];
+    assert!(
+        old.corners()
+            .map(|v| v.position)
+            .eq(new.corners().map(|v| v.position))
+    );
+    assert!(
+        old.corners()
+            .zip(new.corners())
+            .any(|(a, b)| a.normal != b.normal)
+    );
+}

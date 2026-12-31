@@ -194,6 +194,8 @@ pub struct Piece {
     motions: Vec<(Mat4, Motion)>,
     /// Alpha is 0 where it glows.
     pub vertices: Vec<Vertex>,
+    /// The original triangles for collision if the drawing has different corners.
+    pub solid: Option<Vec<[f32; 3]>>,
     /// The same in wider and wider cells, if it has many triangles.
     pub far: Vec<Far>,
     /// How far from the pivot any of it is.
@@ -812,11 +814,12 @@ impl Maker {
                 &larger
             };
             let made = mesh::build(shapes, &self.materials, &mut voxels, parts).await?;
-            let (mut vertices, mut far, bulk) = made;
+            let (mut vertices, mut far, bulk, mut solid) = made;
             let mut bulk = bulk.smaller(times.into());
             far.iter_mut().for_each(|f| f.wide /= times);
             let mut all: Vec<_> = far.iter_mut().map(|f| &mut f.vertices).collect();
             all.push(&mut vertices);
+            all.extend(solid.iter_mut());
             for v in all.iter_mut().flat_map(|own| own.iter_mut()) {
                 v.position = v.position.map(|p| p / times);
             }
@@ -852,11 +855,16 @@ impl Maker {
             } else {
                 motions[0].0 = Mat4::from_translation(-pivot) * motions[0].0;
             }
+            let solid = solid.map(|body| {
+                keep_size(&mut vertices, &body);
+                body.into_iter().map(|v| v.position).collect()
+            });
             pieces.push(Piece {
                 part: group.part,
                 motions,
                 reach: reach(&vertices),
                 vertices,
+                solid,
                 far,
                 bulk,
                 skin: None,
@@ -900,6 +908,7 @@ impl Model {
                 motions: piece.motions.clone(),
                 reach: reach(&vertices),
                 vertices,
+                solid: None,
                 far: Vec::new(),
                 // It is of all sides together.
                 bulk: piece.bulk,
@@ -908,6 +917,29 @@ impl Model {
         };
         self.pieces = self.pieces.into_iter().flat_map(split).collect();
         self
+    }
+}
+
+/// Rounding can draw the end of a narrow part inwards. Keep the six limits of the body.
+fn keep_size(drawing: &mut [Vertex], body: &[Vertex]) {
+    if drawing.is_empty() || body.is_empty() {
+        return;
+    }
+    let bounds = |vertices: &[Vertex]| {
+        let start = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        vertices.iter().fold(start, |(lo, hi), v| {
+            let p = Vec3::from(v.position);
+            (lo.min(p), hi.max(p))
+        })
+    };
+    let (lo, hi) = bounds(drawing);
+    let (from, to) = bounds(body);
+    if (lo, hi) == (from, to) {
+        return;
+    }
+    let size = (to - from) / (hi - lo).max(Vec3::splat(f32::EPSILON));
+    for v in drawing {
+        v.position = (from + (Vec3::from(v.position) - lo) * size).to_array();
     }
 }
 
@@ -966,6 +998,7 @@ impl Piece {
             motions: Vec::new(),
             reach: reach(&vertices),
             vertices,
+            solid: None,
             far: Vec::new(),
             bulk,
             skin: None,

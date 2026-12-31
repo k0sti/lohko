@@ -31,6 +31,7 @@ impl Jobs {
 #[derive(Serialize, Deserialize)]
 struct Shape {
     vertices: Vec<u8>,
+    solid: Option<Vec<[f32; 3]>>,
     far: Vec<(f32, Vec<u8>)>,
     volume: f64,
     weight: f64,
@@ -47,6 +48,7 @@ impl Shape {
         let bulk = &piece.bulk;
         Some(Self {
             vertices: bytemuck::cast_slice(&piece.vertices).to_vec(),
+            solid: piece.solid.clone(),
             far: piece
                 .far
                 .iter()
@@ -81,6 +83,7 @@ impl Shape {
             touch: self.touch,
         };
         let mut piece = Piece::still(vertices(&self.vertices)?, bulk);
+        piece.solid = self.solid;
         piece.far = self
             .far
             .into_iter()
@@ -154,6 +157,7 @@ impl WebApp {
         for (path, (_, value)) in &package.files {
             if path.starts_with("models/")
                 || path.starts_with("data/materials")
+                || path == "data/model-round.toml"
                 || path.starts_with("data/details")
             {
                 files.texts.insert(path.clone(), value.clone());
