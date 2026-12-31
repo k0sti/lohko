@@ -49,7 +49,8 @@ const STYLE = `
 #chat .lines p.begun { opacity: .75; }
 #chat.open { position: static; width: 100%; height: 100%; pointer-events: auto; }
 #chat.open .lines { overflow: auto; flex: 1; min-height: 60px; max-height: none; display: block; } #chat.open .lines p { background: none; padding: 2px 0; opacity: 1; }
-#chat input { cursor: text; width: 100%; background: #ffffff1c; white-space: normal; }
+#chat input { cursor: text; width: 100%; background: #0e1614e6; white-space: normal; }
+#chat input::placeholder { color: #b3b9ae; opacity: 1; }
 #chat select { background: #ffffff1c; } #chat option { color: #111; background: #fff; }
 #chat small { color: #c3cbd8; font-size: 12px; }
 #live { position: fixed; right: 12px; top: 12px; z-index: 41; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: calc(100vw - 24px); pointer-events: none; color: #e2dfd4; font: 14px/1.35 system-ui, sans-serif; text-align: left; }
@@ -89,6 +90,21 @@ body.padded :is(#live, #tabs) :focus { outline: 3px solid #ffb347 !important; ou
 #live .face.seen { width: 64px; height: 64px; } #people .face.seen { width: 128px; height: 128px; } #people .face.seen video { border-radius: 14px; } #people .face.seen.loud { border-radius: 14px; }
 @media (max-width: 620px) { #live .face.seen { width: 48px; height: 48px; } }
 @media not ((hover: hover) and (pointer: fine)) { #chat { bottom: auto; top: calc(var(--under, 52px) + 12px); } #chat .lines { max-height: 25vh; } }
+#live:has(.why:not([hidden])) { z-index: 44; }
+#live .tool[aria-busy=true] { outline: 2px dashed #ffb347; outline-offset: -2px; }
+@media (pointer: coarse) {
+  #live button, #people button, #chat :is(button, input, select) { min-width: 44px; min-height: 44px; touch-action: manipulation; }
+  #live .tool, #live .me { justify-content: center; display: flex; align-items: center; }
+  #people input, #chat :is(input, select) { font-size: 16px; min-height: 44px; }
+  #live .bar { overscroll-behavior: contain; }
+  #live .bar:empty { display: none; }
+  #chat.open .lines { min-height: 36px; }
+}
+@media (pointer: coarse) and (max-width: 420px) {
+  #live .bar { gap: 1px; padding: 3px; }
+  #live .bar > .me { box-shadow: 0 0 0 1px #16211e; }
+  #live .bar .tool.call { width: 60px; padding: 0 2px; text-align: center; white-space: normal; line-height: 1.15; }
+}
 `;
 
 /** `tabs` are of tabs.js, and `bubbles` of bubbles.js. `player` is the number that one has in the game, `face` a small picture of one's avatar, if there is
@@ -128,7 +144,8 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
       emoji: make("input", "", { maxLength: 32, placeholder: "Any emoji", autocomplete: "off" }),
     };
     parts.me.className = "me";
-    parts.voice.className = parts.video.className = parts.call.className = "tool";
+    parts.voice.className = parts.video.className = "tool";
+    parts.call.className = "tool call";
     parts.all.style.cssText = "padding: 0; background: none;";
     parts.emoji.ariaLabel = "Any emoji for what you do";
     for (const [value, text, name] of DOES) {
@@ -168,8 +185,11 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     box.append(parts.lines, parts.form, parts.more, parts.about);
     document.body.append(live, box);
     parts.toggle.onclick = () => press("chat");
-    parts.voice.onclick = () => press("voice");
-    parts.video.onclick = () => press("video");
+    for (const what of ["voice", "video"]) parts[what].onclick = (e) => {
+      // A pointer press shouldn't swallow the next P, Enter or movement key.
+      if (e.detail) e.currentTarget.blur();
+      press(what);
+    };
     parts.call.onclick = () => own?.call(!own.state.call);
     parts.writes.onclick = parts.written.onclick = () => { kept.writes = kept.writes === false; keep(); own?.tell(); draw(); };
     parts.language.onchange = () => { kept.language = parts.language.value; keep(); own?.tell(); };
@@ -201,7 +221,11 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
   function press(what, key = false) {
     if (!own || own.quiet) return explain();
     if (what === "chat") show(!tabs.is_on("chat"), key);
-    else own.turn(what);
+    else {
+      const button = parts[what];
+      button.ariaBusy = "true";
+      own.turn(what).finally(() => { button.ariaBusy = null; });
+    }
   }
   // `fault`: what is told is no hint for who only visits, and stays until it is closed.
   let had = false, fault = false;
