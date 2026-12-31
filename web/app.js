@@ -695,7 +695,7 @@ function call() {
   const heard = () => { clearTimeout(watch); watch = setTimeout(() => socket.close(), SILENCE); };
   socket.onopen = () => { if (line === own) { heard(); app.connected(); talk(); } };
   // Making the world of what has come keeps the page busy for a while, so that it says so first.
-  let later, waiting = [];
+  let later, waiting = [], rests = 0;
   const gathered = new MessageChannel();
   gathered.port1.onmessage = takes_all;
   socket.onmessage = ({ data }) => {
@@ -704,7 +704,10 @@ function call() {
     if (later) return void later.push(data);
     if (app.ready()) {
       // What has come meanwhile is in the line before this message, so that all of it is taken in at once.
-      if (waiting.push(data) === 1) gathered.port2.postMessage(0);
+      if (waiting.push(data) > 1) return;
+      const rest = document.hidden ? 0 : rests - performance.now();
+      if (rest > 1) setTimeout(() => gathered.port2.postMessage(0), rest);
+      else gathered.port2.postMessage(0);
       return;
     }
     if (new Uint8Array(data, 0, 1)[0] !== LAST) return void takes_in(data);
@@ -741,7 +744,11 @@ function call() {
       // When the app itself comes anew, more is to be done for each.
       while (all.length && app.ready()) { gauge.packet(performance.now()); app.take_in(new Uint8Array(all.shift())); }
       app.settle();
-      gauge.history.hear(performance.now() - began);
+      const now = performance.now(), took = now - began;
+      // Running the steps again may take a third of the time. If it took all of it, pictures would come
+      // late, more steps would wait for an answer, and it would take longer still.
+      rests = now + took * 2;
+      gauge.history.hear(took);
     } catch (error) { return fails(error); }
     for (const data of all) if (line === own && app === session) takes_in(data);
     if (line !== own || app !== session) return;
