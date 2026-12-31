@@ -528,6 +528,13 @@ within 4 m takes 100 to 130 KB.
 made. A script can set it too, as when a saved world moves to a map (`on_upgrade`). It doesn't go with `terrain.overhangs`. The learned numbers are in `terrain/src/drawn/land.bin`: other
 numbers make other land, so they are not to change under a world that somebody has built in.
 
+A map can also be a real place (`terrain/src/real.rs`, a file that begins with `lohko-real/1`), named in
+`terrain.map` in the same way. It has measured heights a metre or more apart, what covers the ground in cells
+down to half a metre (streets, paving, lawns, fields, rails, water ...), trees one by one, buildings as outlines with a roof
+and windows, and bodies of voxels with their own colours for what is made by hand, rooms and all. Nothing grows and no
+stones lie on what is bare, as streets are. `lohko-real/tools/real.py` of lohko-games writes such files from map data, and
+`cargo run --release -p lohko-terrain --example pack -- FROM TO` packs them: 4 km by 4 km of a city take 2.4 MB.
+
 ## LOD and the huge terrain
 
 `terrain/src/landscape.rs` gives the height and climate at any point from a seed,

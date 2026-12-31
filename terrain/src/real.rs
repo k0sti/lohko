@@ -16,17 +16,18 @@
 //!   first. The class 255 stands for what the row before has there.
 //! - A tree is x and z in 1/8 m from the corner, its kind (see [`TREES`]), and height and width of
 //!   its crown in 1/16 m: five numbers.
-//! - A building is as [`Building::read`] has it.
+//! - A building is as [`Building::read`] has it, or a body as [`Body::read`] does.
 
 use std::sync::Arc;
 
 use lohko_render::chunk::MARGIN;
 
 use crate::{
-    city::Cover,
+    city::{CLEAR, Cover, ROOMS_SEEN},
     landscape::{Climate, noise, ramp},
     materials::{
-        ASPHALT, DIRT, GRASS, IRON, MARKING, MASONRY, PAVING, PLANKS, ROOFING, SAND, STONE, WATER,
+        ASPHALT, DIRT, GLASS, GRASS, IRON, MARKING, MASONRY, PAVING, PLANKS, ROOFING, SAND, STONE,
+        WATER,
     },
     packed::{Reader, Whole, Writer, pack, unpack},
     plants::{Species, cells::Wood},
@@ -186,6 +187,7 @@ pub struct Real {
     cover: Vec<u8>,
     trees: Vec<Lone>,
     buildings: Vec<Building>,
+    bodies: Vec<Body>,
     /// Which trees and buildings are in each square of [`NEAR`].
     lone: Vec<Vec<u32>>,
     built: Vec<Vec<u32>>,
@@ -349,9 +351,13 @@ impl Real {
             .filter_map(|n| word(rest, n))
             .collect();
         let mut left = &words[..];
-        let mut buildings = Vec::new();
-        while !left.is_empty() {
-            buildings.push(Building::read(&mut left)?);
+        let (mut buildings, mut bodies) = (Vec::new(), Vec::new());
+        while let Some(first) = left.first() {
+            if *first == 0 {
+                bodies.push(Body::read(&mut left)?);
+            } else {
+                buildings.push(Building::read(&mut left)?);
+            }
         }
         let mut real = Self {
             corner,
@@ -368,6 +374,7 @@ impl Real {
             cover,
             trees,
             buildings,
+            bodies,
             lone: Vec::new(),
             built: Vec::new(),
         };
@@ -387,7 +394,10 @@ impl Real {
             heights = self.heights.iter().flat_map(|h| h.to_le_bytes()).collect();
         }
         let runs = roll(&self.cover, wide * (self.spacing * self.fine) as usize);
-        let words: Vec<i32> = self.buildings.iter().flat_map(Building::write).collect();
+        let buildings = self.buildings.iter().flat_map(Building::write);
+        let words: Vec<i32> = buildings
+            .chain(self.bodies.iter().flat_map(Body::write))
+            .collect();
         let parts = |v: f64| (v * f64::from(PARTS)).round() as i32;
         let head: [i32; HEADER] = [
             self.corner[0],
@@ -623,6 +633,229 @@ const SHED: i32 = 5;
 
 type Color = [u8; 3];
 
+/// What the voxels of a body can be made of, by their numbers in a file.
+const MADE_OF: [u16; 10] = [
+    MASONRY, ROOFING, PLANKS, GLASS, STONE, DIRT, GRASS, IRON, PAVING, SAND,
+];
+/// What a clear pane looks like in cells too large to show what is behind it.
+const PANE: Color = [70, 104, 128];
+/// Voxels of a body, at most.
+const VOXELS: usize = 1 << 25;
+
+/// Something of voxels, such as a house with its rooms.
+struct Body {
+    /// Its lowest corner in finest cells: x and z from the corner of the land, and y over the sea.
+    low: [i32; 3],
+    /// How many voxels it has along x, y and z.
+    sides: [i32; 3],
+    /// How many finest cells wide a voxel is: a power of two.
+    wide: i32,
+    /// What a voxel is made of, from the number 1 on. 0 is air.
+    palette: Vec<(u16, Color)>,
+    /// Upwards first, then along x and then along z.
+    voxels: Vec<u8>,
+    /// The same with voxels twice as wide, and so on, as they are seen from afar.
+    coarser: Vec<([i32; 3], Vec<u8>)>,
+}
+
+impl std::fmt::Debug for Body {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Body at {:?} of {:?}", self.low, self.sides)
+    }
+}
+
+impl Body {
+    /// A nought, x, y and z of its lowest corner, how many voxels it has along each, how wide
+    /// they are, how many kinds it has and how many bytes its voxels take. Then what each kind is: its
+    /// place in [`MADE_OF`] times 2^24, and its colour. Then the voxels, four bytes to a number:
+    /// runs as those of the cover, without the class 255.
+    fn read(from: &mut &[i32]) -> Option<Self> {
+        let (head, rest) = from.split_first_chunk::<10>()?;
+        let [_, x, y, z, w, h, d, wide, kinds, bytes] = *head;
+        let fits = [x, y, z].iter().all(|v| v.abs() < 1 << 20)
+            && [w, h, d].iter().all(|v| (1..=2048).contains(v))
+            && [1, 2, 4, 8].contains(&wide)
+            && (1..255).contains(&kinds)
+            && (0..1 << 28).contains(&bytes);
+        let count = [w, h, d].iter().map(|v| *v as usize).product::<usize>();
+        if !fits || count > VOXELS {
+            return None;
+        }
+        let (kinds, rest) = rest.split_at_checked(kinds as usize)?;
+        let (runs, rest) = rest.split_at_checked((bytes as usize).div_ceil(4))?;
+        let kind = |k: &i32| {
+            let material = *MADE_OF.get((k >> 24) as usize)?;
+            Some((material, [16, 8, 0].map(|by| (k >> by) as u8)))
+        };
+        let palette = kinds.iter().map(kind).collect::<Option<Vec<_>>>()?;
+        let packed: Vec<u8> = runs.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut voxels: Vec<u8> = Vec::with_capacity(count);
+        let mut packed = packed[..bytes as usize].iter();
+        while let Some(&kind) = packed.next() {
+            let (mut long, mut shift) = (1usize, 0);
+            loop {
+                let byte = *packed.next()?;
+                long += usize::from(byte & 127) << shift;
+                shift += 7;
+                if byte < 128 {
+                    break;
+                }
+                if shift > 28 {
+                    return None;
+                }
+            }
+            if long > count - voxels.len() || usize::from(kind) > palette.len() {
+                return None;
+            }
+            voxels.resize(voxels.len() + long, kind);
+        }
+        if voxels.len() != count {
+            return None;
+        }
+        *from = rest;
+        let mut body = Self {
+            low: [x, y, z],
+            sides: [w, h, d],
+            wide,
+            palette,
+            voxels,
+            coarser: Vec::new(),
+        };
+        while body.wide << body.coarser.len() < LOST / 4 {
+            let (sides, voxels) = match body.coarser.last() {
+                Some((sides, voxels)) => (*sides, voxels),
+                None => (body.sides, &body.voxels),
+            };
+            body.coarser.push(halved(sides, voxels));
+        }
+        Some(body)
+    }
+
+    fn write(&self) -> Vec<i32> {
+        let mut runs = Vec::new();
+        for same in self.voxels.chunk_by(|a, b| a == b) {
+            runs.push(same[0]);
+            let mut left = same.len() - 1;
+            while left >= 128 {
+                runs.push(left as u8 & 127 | 128);
+                left >>= 7;
+            }
+            runs.push(left as u8);
+        }
+        let ([x, y, z], [w, h, d]) = (self.low, self.sides);
+        let kinds = self.palette.len() as i32;
+        let mut words = vec![0, x, y, z, w, h, d, self.wide, kinds, runs.len() as i32];
+        for (material, [r, g, b]) in &self.palette {
+            let made = MADE_OF.iter().position(|m| m == material).unwrap_or(0);
+            words.push(i32::from_be_bytes([made as u8, *r, *g, *b]));
+        }
+        words.extend(runs.chunks(4).map(|four| {
+            let mut all = [0; 4];
+            all[..four.len()].copy_from_slice(four);
+            i32::from_le_bytes(all)
+        }));
+        words
+    }
+
+    fn top(&self) -> i32 {
+        self.low[1] + self.sides[1] * self.wide
+    }
+
+    /// Put it into the cells of a chunk, whose corner is as [`Self::low`] is.
+    fn fill(&self, wood: &mut Option<Wood>, corner: [i32; 3], step: i32) {
+        // Those voxels that are at most half as wide as a cell, or the finest.
+        let mut level = 0;
+        while (self.wide << (level + 1)) * 2 <= step && level < self.coarser.len() {
+            level += 1;
+        }
+        let (sides, voxels) = match level {
+            0 => (self.sides, &self.voxels),
+            _ => {
+                let (sides, voxels) = &self.coarser[level - 1];
+                (*sides, voxels)
+            }
+        };
+        let wide = self.wide << level;
+        let ends = [CHUNK_CELLS as i32 + MARGIN; 3];
+        let [xs, ys, zs] = [0, 1, 2].map(|a| {
+            let first = (self.low[a] - corner[a]).div_euclid(step).max(-MARGIN);
+            let last = (self.low[a] + sides[a] * wide - 1 - corner[a]).div_euclid(step);
+            first..(last + 1).min(ends[a])
+        });
+        let voxel = |at: [i32; 3]| {
+            let [x, y, z] = [0, 1, 2].map(|a| (at[a] - self.low[a]).div_euclid(wide));
+            let inside = (0..sides[0]).contains(&x)
+                && (0..sides[1]).contains(&y)
+                && (0..sides[2]).contains(&z);
+            match inside {
+                true => voxels[((z * sides[0] + x) * sides[1] + y) as usize],
+                false => 0,
+            }
+        };
+        let half = step / 2;
+        for z in zs {
+            for x in xs.clone() {
+                for y in ys.clone() {
+                    let at = [x, y, z];
+                    let low = [0, 1, 2].map(|a| corner[a] + at[a] * step);
+                    let mut mask = 0u8;
+                    let mut kinds = [0u8; 8];
+                    if half < wide && low.iter().zip(self.low).all(|(v, l)| (v - l) % wide == 0) {
+                        // All of the cell is in one voxel.
+                        kinds = [voxel(low); 8];
+                        mask = if kinds[0] > 0 { 255 } else { 0 };
+                    } else {
+                        for (n, kind) in kinds.iter_mut().enumerate() {
+                            // x goes first, then y and z.
+                            let by = [n & 1, n >> 1 & 1, n >> 2 & 1].map(|v| v as i32 * half);
+                            *kind = voxel([0, 1, 2].map(|a| low[a] + by[a]));
+                            mask |= u8::from(*kind > 0) << n;
+                        }
+                    }
+                    if mask == 0 {
+                        continue;
+                    }
+                    let count = |k: u8| kinds.iter().filter(|o| **o == k).count();
+                    let there = kinds.iter().copied().filter(|k| *k > 0);
+                    let Some(most) = there.max_by_key(|k| count(*k)) else {
+                        continue;
+                    };
+                    let mut seen = self.palette[usize::from(most) - 1];
+                    if step > ROOMS_SEEN && seen == (GLASS, CLEAR) {
+                        seen.1 = PANE;
+                    }
+                    wood.get_or_insert_with(Wood::empty).add(at, mask, seen);
+                }
+            }
+        }
+    }
+}
+
+/// Voxels twice as wide: each is what most of its eight are, or air if few of them are there.
+fn halved(sides: [i32; 3], voxels: &[u8]) -> ([i32; 3], Vec<u8>) {
+    let small = sides.map(|v| (v + 1) / 2);
+    let mut all = Vec::with_capacity(small.iter().map(|v| *v as usize).product());
+    for z in 0..small[2] {
+        for x in 0..small[0] {
+            for y in 0..small[1] {
+                let mut kinds = [0u8; 8];
+                for (n, kind) in kinds.iter_mut().enumerate() {
+                    let n = n as i32;
+                    let [x, y, z] = [2 * x + (n & 1), 2 * y + (n >> 1 & 1), 2 * z + (n >> 2)];
+                    if x < sides[0] && y < sides[1] && z < sides[2] {
+                        *kind = voxels[((z * sides[0] + x) * sides[1] + y) as usize];
+                    }
+                }
+                let there = kinds.iter().filter(|k| **k > 0);
+                let most = (there.clone().count() >= 3)
+                    .then(|| there.max_by_key(|k| kinds.iter().filter(|o| o == k).count()));
+                all.push(most.flatten().copied().unwrap_or(0));
+            }
+        }
+    }
+    (small, all)
+}
+
 /// A form that goes straight up from its outline, under a roof. Lengths are in finest cells, and
 /// heights over the sea.
 #[derive(Clone, Debug, PartialEq)]
@@ -680,7 +913,7 @@ impl Building {
             && low < high
             && rise >= 0
             && [low, high, rise, run, x, z, off].iter().all(usual)
-            && (PLAIN..=DECK).contains(&look)
+            && matches!(look, PLAIN | WINDOWS | GLASSY | SHOPS | DECK)
             && (FLAT..=SHED).contains(&roof)
             && (8..=1 << 12).contains(&storey)
             && (roof == FLAT || run > 0);
@@ -846,7 +1079,7 @@ impl Building {
     /// What is in the face of a wall, if that is not the wall itself.
     fn wall(&self, point: &Point, y: f32, step: i32) -> Option<(u16, Color)> {
         const BAY: f32 = 24.0;
-        let glass = (crate::materials::GLASS, self.color(2));
+        let glass = (GLASS, self.color(2));
         // From the eaves down, so that the uppermost storey is whole.
         let under = self.high as f32 - y;
         let storey = self.storey as f32;
@@ -927,6 +1160,10 @@ struct Plot {
 pub(crate) struct Standing {
     real: Arc<Real>,
     plots: Vec<Plot>,
+    /// The numbers of bodies.
+    bodies: Vec<usize>,
+    /// Of the column, in finest cells from the corner of the land.
+    corner: [i32; 2],
     /// In finest cells of the world.
     top: i32,
 }
@@ -971,9 +1208,22 @@ impl Standing {
                 points,
             });
         }
-        (!plots.is_empty()).then(|| Self {
+        let mut bodies = Vec::new();
+        for (n, body) in real.bodies.iter().enumerate() {
+            let meets = [(0, 0), (1, 2)].into_iter().all(|(a, b)| {
+                let end = body.low[b] + body.sides[b] * body.wide;
+                body.low[b] < from[a] + ROW * step && end > from[a]
+            });
+            if meets {
+                top = top.max(SEA + body.top());
+                bodies.push(n);
+            }
+        }
+        (!plots.is_empty() || !bodies.is_empty()).then(|| Self {
             real: Arc::clone(real),
             plots,
+            bodies,
+            corner: from.map(|v| v + MARGIN * step),
             top,
         })
     }
@@ -987,6 +1237,10 @@ impl Standing {
     pub fn fill(&self, wood: &mut Option<Wood>, bottom: i32, step: i32) {
         let bottom = bottom - SEA;
         let end = CHUNK_CELLS as i32 + MARGIN;
+        for n in &self.bodies {
+            let corner = [self.corner[0], bottom, self.corner[1]];
+            self.real.bodies[*n].fill(wood, corner, step);
+        }
         for plot in &self.plots {
             let building = &self.real.buildings[plot.number as usize];
             let row = |v: i32| (v - bottom).div_euclid(step);
@@ -1116,6 +1370,51 @@ mod tests {
         bytes.extend(words(&[200, 80, 2, 160, 64]));
         bytes.extend(words(&house));
         bytes
+    }
+
+    /// A room of 4 by 3 by 4 metres with a window, whose walls are half a metre thick.
+    #[test]
+    fn a_body_has_rooms() {
+        let (w, h, d) = (32, 24, 32);
+        let voxel = |x: i32, y: i32, z: i32| {
+            let within = |v: i32, most: i32| (4..most - 4).contains(&v);
+            let window = x < 4 && (8..16).contains(&y) && (12..20).contains(&z);
+            match within(x, w) && within(y, h) && within(z, d) {
+                true => 0,
+                false if window => 2,
+                false => 1,
+            }
+        };
+        let mut runs: Vec<u8> = Vec::new();
+        for z in 0..d {
+            for x in 0..w {
+                (0..h).for_each(|y| runs.extend([voxel(x, y, z), 0]));
+            }
+        }
+        let kinds = [0x00d0_8080, 3 << 24 | 0x0080_a0b0];
+        let mut words = vec![0, 80, 100, 80, w, h, d, 1, 2, runs.len() as i32];
+        words.extend(kinds);
+        let four = |c: &[u8]| i32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        words.extend(runs.chunks(4).map(four));
+        let body = Body::read(&mut &words[..]).unwrap();
+        assert_eq!(body.top(), 124);
+        let packed = body.write();
+        assert!(packed.len() < words.len() / 2);
+        let again = Body::read(&mut &packed[..]).unwrap();
+        assert_eq!(again.voxels, body.voxels);
+        let masonry = (MASONRY, [0xd0, 0x80, 0x80]);
+        assert_eq!(again.palette, [masonry, (GLASS, [0x80, 0xa0, 0xb0])]);
+        // Cells as large as the walls are thick still show the room.
+        for (sides, voxels) in &body.coarser[..2] {
+            let [x, y, z] = sides.map(|v| v / 2);
+            let middle = voxels[((z * sides[0] + x) * sides[1] + y) as usize];
+            assert_eq!([middle, voxels[0]], [0, 1]);
+        }
+        for (corner, there) in [([64, 96, 64], true), ([120, 96, 64], false)] {
+            let mut wood = None;
+            body.fill(&mut wood, corner, 1);
+            assert_eq!(wood.is_some(), there);
+        }
     }
 
     #[test]

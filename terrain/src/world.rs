@@ -16,7 +16,7 @@ use crate::{
     city::{Builder, City},
     inlay::Inlay,
     landscape::{Clearing, Terrain},
-    materials::{BOULDER, GLASS, IRON, LEAVES, MASONRY, ROOFING, WOOD},
+    materials::GLASS,
     nature::{Sheets, Square},
     now_ms,
     params::{Param, Params},
@@ -620,12 +620,9 @@ impl<'a> Seams<'a> {
 
 impl Outside for Seams<'_> {
     fn color(&self, cell: [i32; 3], material: u16) -> [u8; 3] {
-        let stands = matches!(
-            material,
-            WOOD | LEAVES | BOULDER | MASONRY | GLASS | ROOFING | IRON
-        );
-        if let (Some(wood), true) = (self.with.wood, stands)
-            && wood.at(cell).is_some()
+        // What stands there has its own colour, whatever it is made of.
+        if let Some(wood) = self.with.wood
+            && wood.at(cell).is_some_and(|c| c.1 == material)
         {
             return wood.color(cell);
         }

@@ -242,7 +242,9 @@ pub fn place(
                 climate.temperature -= water / LAPSE;
                 climate.above -= water;
             }
-            let here = climate.plants.get(kind).map_or(1.0, |p| *p as f64 / most);
+            // Where nothing grows, as on a street, no stones lie about either.
+            let bare = if climate.plants == [0.0; 3] { 0.0 } else { 1.0 };
+            let here = climate.plants.get(kind).map_or(bare, |p| *p as f64 / most);
             let stone = climate.boulder.is_some_and(|b| b > 0.1);
             if climate.lava || stone || rank >= here * share * 2f64.powi(32) {
                 continue;

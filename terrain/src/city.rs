@@ -65,7 +65,7 @@ pub(crate) const SHOP: i32 = 4 * METRE;
 pub(crate) const BAY: i32 = 3 * METRE;
 
 /// Cells up to this size show the rooms of houses, in finest cells.
-const ROOMS_SEEN: i32 = 2;
+pub(crate) const ROOMS_SEEN: i32 = 2;
 /// The outer walls of a house with rooms.
 pub(crate) const THICK: i32 = 4;
 /// Where stairs begin along the back wall, and how far they reach from it.
