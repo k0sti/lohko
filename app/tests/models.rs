@@ -719,3 +719,46 @@ fn a_ball_keeps_its_curve_when_the_material_gets_soft() {
             .any(|(a, b)| a.normal != b.normal)
     );
 }
+
+#[test]
+fn one_cell_on_a_flat_face_leaves_no_bump() {
+    let board = "
+export make = |m|
+  m.box (0, 0, 0), (40, 8, 40), 'copper'
+  m.box (0.5, 8, 0.5), (1, 1, 1), 'copper'
+";
+    let make = |round| {
+        let surface = format!("[metal]\ncells = true\nround = {round}\nmaterials = ['copper']");
+        with(&[
+            ("nodes/app.toml", "[child.it.model]\nname = 'board'"),
+            ("models/board.koto", board),
+            ("data/model-round.toml", &surface),
+        ])
+        .unwrap()
+    };
+    let (cut, cast) = (make(0), make(1));
+    let cut = &cut.things(0., 0.)[0].made.model.pieces[0];
+    let cast = &cast.things(0., 0.)[0].made.model.pieces[0];
+    assert_eq!(cut.solid, cast.solid);
+    // The top stays level all the way to a sharp edge.
+    for v in &cut.vertices {
+        if v.normal[1] > 0 {
+            assert!(v.position[1] > 8.95 && v.normal[1] == 127, "{v:?}");
+        }
+    }
+    // A cast edge rolls over, but the middle is still level.
+    let mut level = None;
+    for v in &cast.vertices {
+        let [x, y, z] = v.position;
+        if x.abs() < 3. && z.abs() < 3. && y > 4. {
+            let top = *level.get_or_insert(y);
+            assert!((y - top).abs() < 0.01 && v.normal[1] == 127, "{v:?}");
+        }
+    }
+    assert!(level.is_some());
+    assert!(
+        cast.vertices
+            .iter()
+            .any(|v| v.normal[1] > 40 && v.normal[1] < 100)
+    );
+}

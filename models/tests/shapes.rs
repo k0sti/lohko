@@ -417,3 +417,64 @@ fn wider_cells_are_of_what_one_sees() {
         assert!(v.color[0] > 2 * v.color[1], "{:?}", v.color);
     }
 }
+
+#[test]
+fn the_sides_of_a_cell_model_meet_across_paint_and_thin_parts() {
+    let make = |cells| {
+        let paint = |colour, round| Material {
+            colour,
+            round: 0.4,
+            model_round: Some(round),
+            cells,
+            ..Material::default()
+        };
+        let materials = Rc::new(Materials::new(BTreeMap::from([
+            ("red".to_owned(), paint([200, 0, 0], 1.0)),
+            ("blue".to_owned(), paint([0, 0, 200], 0.7)),
+        ])));
+        let [red, blue] = ["red", "blue"].map(|name| materials.find(name).unwrap());
+        let mut m = Maker::new(materials);
+        m.cuboid(vec3(-5., 0., 0.), vec3(10., 8., 12.), red)
+            .unwrap();
+        m.cuboid(vec3(5., 0., 0.), vec3(10., 8., 12.), blue)
+            .unwrap();
+        for (x, w) in [(-5.5, 1.), (5., 2.)] {
+            m.cuboid(vec3(x, 8., w / 2.), vec3(w, 14., w), red).unwrap();
+        }
+        m.cuboid(vec3(0., 22., 0.5), vec3(12., 1., 1.), blue)
+            .unwrap();
+        m.build().unwrap()
+    };
+    let (old, new) = (make(false), make(true));
+    assert_eq!(old.voxels, new.voxels);
+    let (a, b) = (&old.pieces[0], &new.pieces[0]);
+    assert_eq!(a.bulk, b.bulk);
+    assert_eq!(a.solid, b.solid);
+    assert_ne!(a.vertices.len(), b.vertices.len());
+    let mut edges = BTreeMap::new();
+    for t in b.vertices.as_chunks::<3>().0 {
+        for i in 0..3 {
+            let [from, to] = [i, (i + 1) % 3].map(|j| t[j].position.map(f32::to_bits));
+            assert_ne!(from, to);
+            *edges.entry((from, to)).or_insert(0) += 1;
+            *edges.entry((to, from)).or_insert(0) -= 1;
+        }
+    }
+    assert!(edges.values().all(|n| *n == 0));
+    // The handle crosses the top and the gap under it stays open.
+    let mut across = b.vertices.iter().filter(|v| v.position[0].abs() < 2.);
+    assert!(across.clone().any(|v| v.position[1] > 21.));
+    assert!(across.all(|v| !(11.0..19.0).contains(&v.position[1])));
+    // Both posts still have width halfway up.
+    for (x, w) in [(-5.5, 1.), (5., 2.)] {
+        let middle = b
+            .vertices
+            .iter()
+            .map(|v| v.position)
+            .filter(|p| (p[0] - x).abs() < 2. && (p[1] - 15.).abs() < 3.);
+        let (lo, hi) = middle.fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            (lo.min(p[0]), hi.max(p[0]))
+        });
+        assert!(hi - lo > w * 0.4, "{x} from {lo} to {hi}");
+    }
+}

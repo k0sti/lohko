@@ -21,6 +21,8 @@ use crate::{
     material::{Mat, Material, Materials},
 };
 
+mod cells;
+
 /// How far around a cell counts for how round it is, and how many cells that is in a row.
 const REACH: i32 = 2;
 const WIDE: f32 = (2 * REACH + 1) as f32;
@@ -303,6 +305,7 @@ async fn simpler(
     (lo, wide): (Vec3, f32),
     round: &[&Shape],
     materials: &Materials,
+    curved: bool,
 ) -> Option<(Grid, Vec<Vertex>)> {
     let next = grid.wider().await;
     let mut both = hides.iter().zip(next.hides().await);
@@ -310,7 +313,11 @@ async fn simpler(
     if off {
         return None;
     }
-    let vertices = surface(&next, (lo, wide), round, materials).await;
+    let vertices = if curved {
+        cells::draw(&next, (lo, wide), materials, true).await
+    } else {
+        surface(&next, (lo, wide), round, materials).await
+    };
     Some((next, vertices))
 }
 
@@ -327,9 +334,12 @@ pub(crate) async fn build(
     };
     // Paint and collision start from the same cells. Keep just one mesh when they agree.
     let drawn = |m: &Material| m.model_round.unwrap_or(m.round);
-    let separate = uses(shapes, materials, |m| drawn(m) != m.round);
+    let cells = uses(shapes, materials, |m| m.cells) && !uses(shapes, materials, |m| m.clear > 0.0);
+    let rounded = uses(shapes, materials, |m| drawn(m) > 0.0);
+    let curved = cells && uses(shapes, materials, |m| drawn(m) > 0.35);
+    let separate = cells || uses(shapes, materials, |m| drawn(m) != m.round);
     let soft = uses(shapes, materials, |m| m.round > 0.0);
-    let plain = (separate && soft).then(|| grid.cells.clone());
+    let mut plain = (separate && (soft || cells)).then(|| grid.clone());
     if soft {
         grid.soften(materials, false).await;
     }
@@ -341,11 +351,19 @@ pub(crate) async fn build(
     let round: Vec<&Shape> = shapes.iter().filter(|s| s.mode == Mode::Add).collect();
     let solid = if separate {
         let corners = surface(&grid, (lo, 1.0), &round, materials).await;
-        if let Some(cells) = plain {
-            grid.cells = cells;
-        }
-        if uses(shapes, materials, |m| drawn(m) > 0.0) {
-            grid.soften(materials, true).await;
+        // At a distance start with the cut cells of a curve or the full cells
+        // of a board. Only the close-up drawing loses the stray bumps.
+        if cells {
+            if !curved && let Some(raw) = &plain {
+                grid.cells.clone_from(&raw.cells);
+            }
+        } else {
+            if let Some(raw) = plain.take() {
+                grid = raw;
+            }
+            if rounded {
+                grid.soften(materials, true).await;
+            }
         }
         Some(corners)
     } else {
@@ -354,13 +372,21 @@ pub(crate) async fn build(
     // What it is in wider cells, until it no longer is the same thing. The first of them is made
     // beside the finest, before it is known whether that has enough triangles.
     let hides = grid.hides().await;
+    let finest = || async {
+        if let Some(mut raw) = plain {
+            cells::clean(&mut raw, rounded).await;
+            cells::draw(&raw, (lo, 1.), materials, rounded).await
+        } else {
+            surface(&grid, (lo, 1.0), &round, materials).await
+        }
+    };
     let (mut ready, vertices) = if !parts && cores() > 1 && grid.cells.len() as i64 > FEW_WORK {
-        let first = || finish(simpler(&grid, hides, (lo, 2.0), &round, materials));
-        let finest = || finish(surface(&grid, (lo, 1.0), &round, materials));
+        let first = || finish(simpler(&grid, hides, (lo, 2.0), &round, materials, curved));
+        let finest = || finish(finest());
         let (first, finest) = both(first, finest);
         (Some(first), finest)
     } else {
-        let finest = surface(&grid, (lo, 1.0), &round, materials).await;
+        let finest = finest().await;
         (None, finest)
     };
     let mut far: Vec<Far> = Vec::new();
@@ -373,14 +399,15 @@ pub(crate) async fn build(
         wide *= 2.0;
         let next = match ready.take() {
             Some(ready) => ready,
-            None => simpler(&grid, hides, (lo, wide), &round, materials).await,
+            None => simpler(&grid, hides, (lo, wide), &round, materials, curved).await,
         };
         let Some((next, vertices)) = next else {
             break;
         };
         grid = next;
-        // One that is hardly simpler is not worth its room.
-        if vertices.len() * 3 <= before * 2 {
+        // A merged board can already have few faces up close. Keep its cheaper
+        // distance mesh even when it saves less than a third.
+        if (cells && vertices.len() < before) || vertices.len() * 3 <= before * 2 {
             before = vertices.len();
             far.push(Far { wide, vertices });
         }
@@ -565,6 +592,7 @@ fn most(shades: impl Iterator<Item = u16>) -> Option<u16> {
     first.map(|c| c.0)
 }
 
+#[derive(Clone)]
 struct Grid {
     cells: Vec<Cell>,
     size: IVec3,
@@ -959,9 +987,10 @@ impl Shape {
     }
 }
 
+type Plane = (usize, bool, i32, [u8; 4]);
+
 /// Flat faces on the grid that look the same become one.
 async fn merge(mesh: &Mesh, size: f32, lo: Vec3, materials: &Materials) -> Vec<Vertex> {
-    type Plane = (usize, bool, i32, [u8; 4]);
     let mut flat: HashMap<Plane, Vec<[i32; 2]>> = HashMap::new();
     let mut out = Vec::new();
     let whole = |v: f32| (v - v.round()).abs() < 2e-3;
@@ -1005,6 +1034,16 @@ async fn merge(mesh: &Mesh, size: f32, lo: Vec3, materials: &Materials) -> Vec<V
         }
         i += 3;
     }
+    rectangles(flat, lo, materials, &mut out).await;
+    out
+}
+
+async fn rectangles(
+    flat: HashMap<Plane, Vec<[i32; 2]>>,
+    lo: Vec3,
+    materials: &Materials,
+    out: &mut Vec<Vertex>,
+) {
     let mut flat: Vec<_> = flat.into_iter().collect();
     // In the order of the colours, and not of the numbers that stand for them.
     flat.sort_by_key(|((a, up, level, look), _)| {
@@ -1055,5 +1094,4 @@ async fn merge(mesh: &Mesh, size: f32, lo: Vec3, materials: &Materials) -> Vec<V
             }));
         }
     }
-    out
 }

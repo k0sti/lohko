@@ -63,6 +63,8 @@ pub struct Material {
     pub round: f32,
     /// When only the drawing should have different corners. The body keeps `round`.
     pub model_round: Option<f32>,
+    /// The boxes of a model are samples of a surface.
+    pub cells: bool,
 }
 
 impl Default for Material {
@@ -82,6 +84,7 @@ impl Default for Material {
             metal: 0.0,
             round: 0.0,
             model_round: None,
+            cells: false,
         }
     }
 }

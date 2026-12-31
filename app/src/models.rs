@@ -229,6 +229,8 @@ fn surfaces(package: &Package, faults: &mut Vec<Fault>) -> Materials {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Group {
+        #[serde(default)]
+        cells: bool,
         round: f32,
         materials: Vec<String>,
     }
@@ -245,10 +247,11 @@ fn surfaces(package: &Package, faults: &mut Vec<Fault>) -> Materials {
                         continue;
                     }
                     for name in how.materials {
-                        if let Some(m) = all.get_mut(&name)
-                            && m.model_round.replace(how.round).is_some()
-                        {
-                            faults.push(fault(format!("{name} is in two groups")));
+                        if let Some(m) = all.get_mut(&name) {
+                            m.cells = how.cells;
+                            if m.model_round.replace(how.round).is_some() {
+                                faults.push(fault(format!("{name} is in two groups")));
+                            }
                         }
                     }
                 }
