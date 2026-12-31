@@ -3,6 +3,11 @@
 // opens the list of them. The chat and the list are tabs of tabs.js. The server's side is chat.ts, and voices and pictures of cameras go straight
 // from browser to browser. Of a person nothing but their name, their avatar's face and what they do is
 // sent before they press for it.
+/** Spread retries after a host goes away. A working connection starts again at the first delay. */
+export function retryDelay(failures, random = Math.random()) {
+  return 1000 * 2 ** Math.min(failures, 3) * (0.75 + random / 2);
+}
+
 const RATE = 16000, FADES = 9000, LINES = 100, KEPT = "lohko:chat";
 // Without a key or the mouse for so long, one is away.
 const AWAY = 3 * 60_000, PLAYS = "🎮", SLEEPS = "💤", FACES = 6;
@@ -672,7 +677,7 @@ function is_saved() { return document.querySelector('meta[name="chat-saved"]')?.
 function connect({ address, code, name, game, kept, keep, make, draw, put, note, alarm, player, bubbles, face }) {
   const state = { call: false, voice: false, video: false, status: "", player: player() ?? 0 }, people = new Map(), local = {};
   const me = { state, people, name, face, away: false, quiet: true, known: false, hears: false, get writes() { return kept.writes !== false; } };
-  let socket, over = false, again = 0, you = 0, stun = [], greeted = false, ear, busy = Promise.resolve();
+  let socket, over = false, again = 0, failures = 0, you = 0, stun = [], greeted = false, ear, busy = Promise.resolve();
   const send = (what) => socket?.readyState === WebSocket.OPEN && (socket.send(what instanceof Uint8Array ? what : JSON.stringify(what)), true);
   me.tell = () => { send({ state: { ...state, away: me.away, language: kept.language ?? "auto" } }); listen(); };
   me.does = (status) => { state.status = status; me.tell(); draw(); };
@@ -809,13 +814,14 @@ function connect({ address, code, name, game, kept, keep, make, draw, put, note,
       disconnect();
       for (const id of [...people.keys()]) gone(id);
       draw();
-      again = setTimeout(open, 2000);
+      again = setTimeout(open, retryDelay(failures++));
     };
   }
   /** Whose words those are, for a bubble. */
   const who = (id) => id === you ? { id, own: true, get player() { return state.player; } } : people.get(id);
   function heard(what) {
     if (what.you) {
+      failures = 0;
       you = what.you;
       me.pictureToken = what.pictureToken;
       me.overseer = what.overseer;

@@ -33,6 +33,10 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_secs(5);
 /// Messages that wait for a slow connection. After more, it is closed.
 const MOST_WAITING: usize = 2000;
+/// A busy connection can keep refilling the queue while the host reads it.
+/// Leave time for the step and for sending answers, even when many people join at once.
+const PER_TURN: usize = 256;
+const READ_TIME: Duration = Duration::from_millis(2);
 /// Connections at once.
 const MOST: usize = 300;
 /// Where a server with rooms brings those who are not signed in.
@@ -206,7 +210,8 @@ impl Door {
         let Some((host, app)) = session.as_host() else {
             return;
         };
-        for (link, event) in self.events.try_iter() {
+        let began = Instant::now();
+        for (link, event) in self.events.try_iter().take(PER_TURN) {
             match event {
                 Event::Came(out, who, name) => {
                     if host.came_from(link, name) {
@@ -229,6 +234,9 @@ impl Door {
                     host.left(app, link);
                     self.out.remove(&link);
                 }
+            }
+            if began.elapsed() >= READ_TIME {
+                break;
             }
         }
         for (link, bytes) in host.take_out() {
@@ -682,6 +690,34 @@ pub fn read_link(link: &str) -> Result<(String, String), String> {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn a_backlog_leaves_room_for_the_step_and_resumes_in_order() {
+        let files = crate::open_files(std::path::Path::new("tests/apps/plaza")).unwrap();
+        let package = crate::Package::load(files.0.clone(), files.1.clone()).unwrap();
+        let app = crate::App::start(package, 7).unwrap();
+        let mut session = Session::host(app, files, "test").unwrap();
+        let (mut door, sender) = Door::brought();
+        let (out, waiting) = sync_channel(1);
+        sender
+            .tell
+            .send((1, Event::Came(out, Who::Anyone)))
+            .unwrap();
+        for _ in 0..PER_TURN {
+            sender.tell.send((2, Event::Left)).unwrap();
+        }
+        sender.tell.send((1, Event::Left)).unwrap();
+        door.tend(&mut session);
+        assert!(door.out.contains_key(&1));
+        session.step();
+        for _ in 0..=PER_TURN {
+            if door.out.is_empty() {
+                break;
+            }
+            door.tend(&mut session);
+        }
+        assert_eq!(waiting.try_recv(), Err(TryRecvError::Disconnected));
+    }
 
     /// Only the server that has started a host knows the word for an admin.
     #[test]

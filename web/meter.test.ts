@@ -114,3 +114,14 @@ test("the camera returns and reports tail latency without identity", async () =>
   expect(report).toContain("over target 1 | over 33 ms 1");
   expect(report).toContain("median 16.0 | p95 40.0 | p99 40.0");
 });
+
+test("a gap gives the speaker more time only until playback is smooth", async () => {
+  const { audioBuffer } = await import("./meter.js");
+  const next = audioBuffer();
+  for (const n of [0, 0, 512, 1024]) expect(next(n, 48000)).toBe(0.07);
+  expect(next(1024, 48000)).toBeCloseTo(0.09);
+  for (let i = 0; i < 100; i++) next(1024, 48000);
+  expect(next(1024, 48000)).toBe(0.16);
+  expect(next(49024, 48000)).toBeCloseTo(0.155);
+  expect(next(1024 + 30 * 48000, 48000)).toBe(0.07);
+});
