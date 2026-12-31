@@ -28,7 +28,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
         }
         return {leave(){ctx.close()}, speak(){}, hush(){}};
       }`, { headers: { "content-type": "text/javascript" } });
-    return new Response(`<!doctype html><body><script type=module>
+    return new Response(`<!doctype html><meta name="chat-saved" content="This chat is saved."><body><script type=module>
       import {chat} from "/chat.js";
       const AudioElement = window.Audio;
       window.sounds = [];
@@ -60,6 +60,7 @@ try {
   page.setDefaultTimeout(5000);
   page.on("pageerror", e => console.error(e.message));
   await page.goto(server.url.href);
+  await page.locator("#chat .lines").getByText("This chat is saved.").waitFor();
   await page.getByRole("button", { name: /Join the call/ }).click();
   await page.waitForFunction("sounds[0]?.mix?.gain.gain.value === 1 && sounds[0].mix.pan.pan.value === 1");
   await page.evaluate("distance=18");
@@ -74,9 +75,10 @@ try {
   if (!sent) throw Error("who speaks after an AI is not written down");
   await page.evaluate("distance=18");
   await page.getByRole("button", { name: "Chat (Enter)" }).click();
+  await page.getByText(/The sound is not kept. This chat is saved.$/).waitFor();
   await page.getByText("AI voices on", { exact: true }).click();
   await page.waitForFunction("sounds[0].mix.gain.gain.value === 0 && !sounds[1].muted");
-  console.log("Passed: direction, distance, Soniox notice, AI mute, person still audible, AI not written down");
+  console.log("Passed: direction, distance, Soniox notice, AI mute, person still audible, AI not written down, told that the chat is saved");
 } finally {
   await browser.close();
   await server.stop(true);

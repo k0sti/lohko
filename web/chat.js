@@ -366,8 +366,9 @@ export function chat({ tabs, player = () => 0, face = () => "", goes = () => und
     parts.writes.textContent = own.writes ? "My speech is written here" : "My speech is not written";
     parts.writes.ariaPressed = own.writes;
     parts.language.hidden = !hears || !own.writes;
+    const saves = is_saved();
     parts.about.textContent = "In a call your voice and picture go straight to the others, whose computers then see your internet address." +
-      (hears ? ` To be written down, your speech goes through the server of this game${typeof hears === "string" ? ` to ${hears}, a service that turns it into text` : ""}. The server keeps none of it.` : "");
+      (hears ? ` To be written down, your speech goes through the server of this game${typeof hears === "string" ? ` to ${hears}, a service that turns it into text` : ""}. ${saves ? "The sound is not kept." : "The server keeps none of it."}` : "") + (saves ? ` ${saves}` : "");
   }
 
   /** The panels that have no place of their own in the bar, and the switches of the page. */
@@ -471,6 +472,9 @@ const WHY = {
   NotFoundError: (name) => `the browser finds none. Plug a ${name} in, or choose one in the settings of the browser.`,
   NotReadableError: (name) => `the browser is allowed to, but the ${name} doesn't start. Another program may be using it, or another one is chosen in the browser.`,
 };
+/** What a page tells of its chat if that is saved, by a meta of the name chat-saved. */
+function is_saved() { return document.querySelector('meta[name="chat-saved"]')?.content ?? ""; }
+
 function connect({ address, code, name, kept, keep, make, draw, put, note, alarm, player, bubbles, face }) {
   const state = { call: false, voice: false, video: false, status: "", player: 0 }, people = new Map(), local = {};
   const me = { state, people, name, face, away: false, quiet: true, known: false, hears: false, get writes() { return kept.writes !== false; } };
@@ -622,6 +626,8 @@ function connect({ address, code, name, kept, keep, make, draw, put, note, alarm
       stun = what.stun;
       for (const person of what.people) people.set(person.id, person);
       if (!greeted) for (const { name, text } of what.past) put(name, text);
+      // Told once to everyone who comes, before they write.
+      if (is_saved() && kept.saved !== is_saved()) { note(is_saved()); kept.saved = is_saved(); keep(); }
       greeted = true;
       me.tell();
       meet();
