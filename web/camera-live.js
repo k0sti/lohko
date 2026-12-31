@@ -26,11 +26,24 @@ export function liveCamera(canvas, app, picture, feed) {
       const floor=picture.camera_ray(app,...top,0,-1,0,50);
       return [p[0],Math.max(p[1],top[1]-floor+1.5,anchor[1]+1),p[2]];
     },
-    blocked(a,b){
+    blocked(a,b,near=1){
       const delta=sub(b,a), span=Math.hypot(...delta);
-      return span>1 && picture.camera_ray(app,...a,...mul(delta,1/span),span)<span-1;
+      return span>near && picture.camera_ray(app,...a,...mul(delta,1/span),span)<span-near;
     },
   };
+  // A place of the settings can have `above` instead of a height: so many metres over the ground there, which is the
+  // lowest of some points, as something may stand in the middle. `from` and `until` are in seconds since 1970.
+  const heights=new Map();
+  const ground=(o,time)=>{
+    const old=heights.get(o.id);
+    if(old && time-old.at<10) return old.y;
+    const top=anchor[1]+40, all=[[0,0],[4,0],[-4,0],[0,4],[0,-4]].map(([x,z])=>picture.camera_ray(app,o.p[0]+x,top,o.p[2]+z,0,-1,0,90)).filter(far=>far<89);
+    const y=all.length ? top-Math.max(...all) : old?.y ?? anchor[1]-2;
+    heights.set(o.id,{at:time,y});
+    return y;
+  };
+  const places=(all,time)=>all.filter(o=>!(Date.now()/1000<o.from) && !(Date.now()/1000>=o.until))
+    .map(o=>o.above===undefined ? o : {...o,p:[o.p[0],ground(o,time)+o.above,o.p[2]]});
   return function tick(now,between){
     const time=now/1000, dt=Math.min(.1,(now-last)/1000);
     last=now;
@@ -44,16 +57,19 @@ export function liveCamera(canvas, app, picture, feed) {
       p[1]-=.75;
       const old=seen.get(person.id);
       if(!old || time-old.at>.25){
-        const v=old ? mul(sub(p,old.p),1/(time-old.at)) : [0,0,0];
+        const now=old ? mul(sub(p,old.p),1/(time-old.at)) : [0,0,0];
+        // Somebody who was taken elsewhere didn't run there.
+        const v=!old || Math.hypot(...now)>60 ? [0,0,0] : old.v.map((o,i)=>o*.5+now[i]*.5);
         seen.set(person.id,{at:time,p,v});
       }
       const {v}=seen.get(person.id);
       actors.push({id:person.id,p,v,person:true,name:person.name.toLowerCase(),talking:person.speaking>now,
-        driving:Math.hypot(v[0],v[2])>6,falling:v[1]<-4,flying:v[1]>4});
+        moving:Math.hypot(v[0],v[2])>1.2,driving:Math.hypot(v[0],v[2])>8,falling:v[1]<-4,flying:v[1]>4});
     }
     anchor??=Array.from(picture.eye(0,0,0)).slice(0,3);
     if(anchor.length!==3){anchor=null;block();return;}
-    const points=[{id:"square",name:"tori",p:anchor},...actors,...state.places];
+    const own=places(state.places,time);
+    const points=[...own.some(o=>o.id==="square") ? [] : [{id:"square",name:"tori",p:anchor}],...actors,...own];
     const request=state.request && state.request.until>Date.now()/1000 ? state.request : undefined;
     if(previous?.until!==request?.until){
       previous=request;ai.invalidate();

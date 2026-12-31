@@ -8,7 +8,7 @@ const cap = (a,n) => len(a)>n ? mul(unit(a),n) : a;
 const clamp = (x,l,h) => Math.min(h,Math.max(l,x));
 
 export function sense(items, seen, time) {
-  const weights = {talking:6, building:10, driving:10, flying:9, falling:11, fireworks:16, animal:5, sunset:6};
+  const weights = {talking:6, building:10, driving:10, moving:7, flying:9, falling:11, fireworks:16, animal:5, sunset:6};
   return items.filter(o => !o.exclude).map(o => {
     const group = o.person ? items.filter(p => p.person && !p.exclude && len(sub(o.p,p.p))<6) : [];
     const center = group.length>1 ? mul(group.reduce((sum,p)=>add(sum,p.p),[0,0,0]),1/group.length) : o.p;
@@ -18,6 +18,20 @@ export function sense(items, seen, time) {
     return {...o, center, radius, score:action+Math.min(7,Math.max(0,group.length-1)*2)+fresh};
   }).sort((a,b)=>b.score-a.score).slice(0,5);
 }
+
+// What to do with what is seen. The moves take turns, so that the same one doesn't come twice in a row.
+const moves = {
+  fireworks: ["sky"],
+  travel: ["follow","beside","lead"],
+  building: ["in","circle","rise"],
+  group: ["group","orbit","circle","rise","group","sink"],
+  person: ["circle","sink","in","rise"],
+  place: ["orbit","rise","over","sink","wide"],
+};
+const long = {orbit:22, rise:15, sink:15, follow:16, beside:12, lead:12, group:12, sky:20, front:10};
+const plan = o => o.shots ?? moves[o.fireworks ? "fireworks" : o.driving||o.flying||o.moving ? "travel" : o.building ? "building" :
+  o.radius>0.5 && o.person ? "group" : o.person ? "person" : "place"];
+const turn = (a,b,k) => a+k*Math.atan2(Math.sin(b-a),Math.cos(b-a));
 
 // Critical damping with separate velocity and acceleration bounds.
 class Spring {
@@ -36,6 +50,15 @@ export class Pilot {
   end=0;
   side=0;
   blocked=0;
+  lift=0;
+  count=0;
+  way=0;
+  choose(o) {
+    const all=plan(o);
+    let shot=all[this.count++%all.length];
+    if (shot===this.shot && all.length>1) shot=all[this.count++%all.length];
+    return shot;
+  }
   frame(time,dt,items,world) {
     if (time>=this.next) {
       this.best=sense(items,this.seen,time);
@@ -45,35 +68,63 @@ export class Pilot {
       const o=this.best[0];
       this.id=o.id;
       this.start=time;
-      this.end=time+clamp(o.duration||10,6,25);
       this.seen.set(o.id,time);
-      this.shot=o.shot || (o.driving||o.flying ? "follow" : o.fireworks ? "wide" :
-        o.talking ? "circle" : o.building ? "in" : o.animal ? "over" : "still");
+      this.shot=o.shot || this.choose(o);
+      this.end=time+clamp(o.duration||long[this.shot]||10,6,25);
       this.side=0;
+      this.lift=0;
       this.blocked=0;
+      this.hand=this.count%2 ? 1 : -1;
+      this.way=undefined;
+      this.fresh=true;
     }
     const o=items.find(p=>p.id===this.id) ?? this.best[0];
     if (!o) return this.last;
-    const s=time-this.start, t=s/(this.end-this.start);
+    // A shot begins when the picture comes back, if it began in the dark.
+    const s=Math.max(0,time-this.start), t=clamp(s/(this.end-this.start),0,1), soft=t*t*(3-2*t);
     const v=o.v||[0,0,0];
     const group=sense([o,...items.filter(p=>p!==o && p.person)],this.seen,time).find(p=>p.id===o.id);
     const target=add(group?.center||o.p,cap(mul(v,0.75),3));
     const radius=Math.max(o.radius||0,group?.radius||0);
+    // Behind whoever goes somewhere. It turns slowly, and stays as it is when they stop.
+    if (Math.hypot(v[0],v[2])>0.7) {
+      const back=Math.atan2(-v[0],-v[2]);
+      this.way=this.way===undefined ? back : turn(this.way,back,1-Math.exp(-dt*1.2));
+    }
+    const way=this.way??0;
+    let aim=target;
     let angle=o.angle??0, distance=9, height=4, fov=47;
     switch(this.shot) {
       case "in": distance=14-8*t; height=6-4*t; fov=43; break;
       case "circle": angle+=1.55*t; distance=8; height=2.8; break;
-      case "follow": angle+=Math.atan2(-v[0],-v[2]); distance=8; height=3; break;
-      case "beside": angle+=Math.atan2(-v[2],v[0]); distance=9; height=3; break;
+      case "follow": angle+=way; distance=7.5-1.5*t; height=2.6; break;
+      case "beside": angle+=way+this.hand*Math.PI/2; distance=8; height=1.6; break;
+      case "lead": angle+=way+Math.PI+this.hand*0.35; distance=8; height=1.4; break;
+      case "orbit": angle+=this.hand*2.4*t; distance=12; height=4.5+1.5*Math.sin(t*Math.PI); fov=50; break;
+      case "rise": angle+=this.hand*0.35*t; distance=10; height=1+11*soft; fov=50; break;
+      case "sink": angle+=this.hand*0.35*t; distance=10; height=12-11*soft; fov=50; break;
+      // All of them, from the height of their eyes.
+      case "group": angle+=this.hand*(0.5*t-0.25); distance=radius*2.2+6.5-1.5*soft; height=0.5; fov=42; break;
+      // Straight at something that has a front, such as the clock.
+      case "front": distance=15-4*soft; height=-1.5; fov=42; break;
+      // Low over the square, with the numbers and the rockets behind it.
+      case "sky": angle+=0.3*(this.count%3-1)+0.08*Math.sin(s*0.3); distance=19; height=2+4*(this.count%2)+2*t; fov=62;
+        aim=add(target,[-40*Math.sin(angle),20,-40*Math.cos(angle)]); break;
       case "over": distance=Math.hypot(7-14*t,5); angle+=Math.atan2(7-14*t,5); height=10; fov=55; break;
       case "wide": height=6; distance=17; fov=51; break;
       default: height=4+0.22*Math.sin(s*0.55); distance=12; angle+=0.08*Math.sin(s*0.4);
     }
-    if (this.pos && world.blocked(this.pos.p,target)) this.blocked+=dt;
+    if (this.pos && s>0 && this.shot!=="sky" && world.blocked(this.pos.p,target,1+(o.person ? 0 : radius))) this.blocked+=dt;
     else this.blocked=0;
-    if (this.blocked>1) { this.side+=Math.PI/2; this.blocked=0; }
+    if (this.blocked>1) {
+      // A move of its own goes on over what is in the way. Others look from another side.
+      if (["orbit","rise","sink","group","front","follow","lead","beside"].includes(this.shot) && this.lift<6) this.lift+=3;
+      else this.side+=Math.PI/2;
+      this.blocked=0;
+    }
     angle+=this.side;
-    if (this.shot!=="over") distance=Math.max(distance,radius*2.9);
+    height+=this.lift;
+    if (this.shot!=="over" && this.shot!=="group" && this.shot!=="front") distance=Math.max(distance,radius*2.9);
     const goal=add(target,[distance*Math.sin(angle),height,distance*Math.cos(angle)]);
     const safe=p=>{
       p=world.clear(p);
@@ -86,20 +137,24 @@ export class Pilot {
     const desired=safe(goal);
     if (!this.pos) {
       this.pos=new Spring(desired);
-      this.aim=new Spring(target);
+      this.aim=new Spring(aim);
       this.zoom=new Spring([fov]);
     }
-    if (s===0 && (len(sub(this.pos.p,desired))>80 || world.hill?.(this.pos.p,target))) this.fade=time;
+    // From far away it cuts through black, and doesn't rush there.
+    if (this.fresh) {
+      if (len(sub(this.pos.p,desired))>9 || world.hill?.(this.pos.p,target)) { this.fade=time; this.start+=0.5; }
+      this.fresh=false;
+    }
     const phase=time-(this.fade??-10);
     if (phase>=0.5 && phase<1 && !this.cut) {
-      this.pos.reset(desired); this.aim.reset(target); this.zoom.reset([fov]); this.cut=true;
+      this.pos.reset(desired); this.aim.reset(aim); this.zoom.reset([fov]); this.cut=true;
     }
     if (phase>=1) this.cut=false;
-    const n=Math.max(1,Math.ceil(dt*120));
-    for (let i=0;i<n;i++) {
-      this.pos.step(desired,dt/n,2,7,5);
-
-      this.aim.step(target,dt/n,2,6,5);
+    const n=Math.max(1,Math.ceil(dt*120)), pace=len(v)+4;
+    // It stands still while the picture goes dark.
+    if (phase>=0.5) for (let i=0;i<n;i++) {
+      this.pos.step(desired,dt/n,2,Math.max(7,pace),Math.max(5,pace*0.8));
+      this.aim.step(aim,dt/n,2,Math.max(6,pace),Math.max(5,pace*0.8));
       this.zoom.step([fov],dt/n,2,8,7);
     }
     this.pos.p=safe(this.pos.p);

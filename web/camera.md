@@ -69,6 +69,15 @@ Start from camera.example.json and use its origin. Each optional location
 has id, lowercase name and p (an array of x, y, z coordinates in metres).
 Only use coordinates checked in the actual game. Do not invent a harbour.
 
+## Moves and places
+
+The moves take turns by what is seen: around a place, slowly up or down, over it, a group picture, and
+behind, beside or before whoever walks, runs or drives. The next picture comes through black if it is far away.
+A place in the settings can also have `above` (metres over the ground there, instead of a height), `radius`,
+`angle` (where its front is, in radians), `shots` (only these moves), `duration`, and `from` and `until`
+(seconds since 1970). With `fireworks: true` the camera looks low over it into the sky, away from `angle`.
+`"countdown": {"to": SECONDS, "text": "Happy New Year!"}` writes the time that is left on the picture.
+
 ## Camera controls
 
 The rooms process needs the new chat, camera-privacy.ts and camera-wishes.js. The
