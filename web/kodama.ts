@@ -95,6 +95,7 @@ export async function stage(callbacks: Record<string, Function> = {}) {
     return {
       leave: (id: number) => page.evaluate(id => (window as any).bots.leave(id), id),
       join: (id: number, grant: Grant, listen: boolean | "world" = false) => page.evaluate(args => (window as any).bots.join(args), { id, ...grant, listen }),
+      hush: (id: number) => page.evaluate(id => (window as any).bots.hush(id), id),
       play: (id: number, pcm: Buffer) => page.evaluate(args => (window as any).bots.play(args), { id, data: pcm.toString("base64") }),
       close: () => browser.close(),
     };

@@ -5,7 +5,10 @@ import { budget, stage, streaming } from "./kodama";
 import { type Line, socketPath } from "./ai-lines";
 
 export type Settings = { enabled: boolean; accounts: Record<string, string>; eveningCents?: number; style?: string };
-type Media = Pick<Awaited<ReturnType<typeof stage>>, "join" | "play" | "leave">;
+type Media = Pick<Awaited<ReturnType<typeof stage>>, "join" | "play" | "leave"> & { hush?: (id: number) => Promise<unknown> };
+
+/** What has waited longer than this to be said, in milliseconds, answers what nobody asks any more. */
+const STALE = 8000;
 
 /** How the AIs speak, unless the settings say something else. */
 export const WHISPER = "[softly] [whispering]";
@@ -34,6 +37,9 @@ export function language(text: string) {
 export function publisher(media: Media, settings: () => Settings,
   speak: (voice: string, language: string, text: string, limit: number, style: string) => Promise<Buffer> | AsyncIterable<Buffer>) {
   const active = new Map<number, symbol>();
+  // The newest line of each. An older one is not said after it, nor said to its end.
+  const newest = new Map<number, symbol>();
+  const joined = new WeakSet<symbol>();
   let queue = Promise.resolve(), pending = 0, world = "";
 
   function selected(account: string) {
@@ -58,18 +64,23 @@ export function publisher(media: Media, settings: () => Settings,
     const existing = active.get(id);
     const current = existing ?? Symbol();
     active.set(id, current);
+    const turn = Symbol(), asked = performance.now();
+    if (newest.has(id)) void media.hush?.(id).catch(() => {});
+    newest.set(id, turn);
+    const over = () => active.get(id) !== current || newest.get(id) !== turn;
     pending++;
     queue = queue.then(async () => {
       if (active.get(id) !== current) return;
-      if (!existing) await media.join(id, grant, false);
+      if (!joined.has(current)) { joined.add(current); await media.join(id, grant, false); }
+      if (over() || performance.now() - asked > STALE) return;
       for (const part of parts(text)) {
         const config = selected(account);
-        if (!config || active.get(id) !== current) return;
+        if (!config || over()) return;
         const sound = speak(config.voice, language(text), part, config.limit, config.style);
         // It is heard while the rest is still made.
         const playing: Promise<unknown>[] = [];
         for await (const pcm of Symbol.asyncIterator in sound ? sound : [await sound]) {
-          if (active.get(id) !== current || selected(account)?.voice !== config.voice) return;
+          if (over() || selected(account)?.voice !== config.voice) return;
           const piece = media.play(id, pcm);
           piece.catch(() => {});
           playing.push(piece);
@@ -82,7 +93,7 @@ export function publisher(media: Media, settings: () => Settings,
         active.delete(id);
         return media.leave(id).catch(() => {});
       }
-    }).finally(() => { pending--; });
+    }).finally(() => { pending--; if (newest.get(id) === turn) newest.delete(id); });
     return queue;
   };
 }

@@ -143,3 +143,26 @@ test("pieces are given to the player in order, without waiting for each to end",
   ends.forEach(end => end());
   await done;
 });
+
+test("a new answer takes the place of an older one, which is not taken up again", async () => {
+  const said: string[] = [], hushed: number[] = [], ends = new Set<() => void>();
+  const publish = publisher({ async join() {}, async leave() {},
+    async hush(id: number) { hushed.push(id); for (const end of ends) end(); },
+    play(_: number, b: Buffer) {
+      said.push(b.toString());
+      return new Promise<void>(r => { const end = () => { ends.delete(end); r(); }; ends.add(end); });
+    },
+  } as any, () => ({ enabled: true, accounts: { a: "Kuusi" } }), async (_v, _l, text) => Buffer.from(text));
+  const line = { id: 2, world: "w", account: "a", grant: { address: "", token: "" } };
+  const long = "old ".repeat(120);
+  const first = publish({ ...line, text: long });
+  await Bun.sleep(5);
+  expect(said).toEqual([parts(long)[0]]);
+  void publish({ ...line, text: "between" });
+  const last = publish({ ...line, text: "new" });
+  await Bun.sleep(5);
+  for (const end of ends) end();
+  await Promise.all([first, last]);
+  expect(said).toEqual([parts(long)[0], "new"]);
+  expect(hushed).toEqual([2, 2]);
+});
