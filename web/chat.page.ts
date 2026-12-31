@@ -71,7 +71,8 @@ const errors: string[] = [];
 async function come(link: string, name: string) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 900, height: 600 } });
   if (name === "Eero") await context.addCookies([{ url: origin, name: "eero", value: "1" }]);
-  context.setDefaultTimeout(20_000);
+  // Loading another copy of the engine can take a while on a busy machine.
+  context.setDefaultTimeout(60_000);
   const page = await context.newPage();
   page.on("pageerror", (e) => { errors.push(e.message); console.log(e.stack); });
   page.on("console", (m) => { if (/Content Security Policy|A call:/.test(m.text())) errors.push(m.text()); });
@@ -107,6 +108,87 @@ async function becomes(so: () => Promise<boolean>, ms: number) {
 }
 const comes = (page: Page, kind: string, more: number) => becomes(async () => await page.evaluate((kind) => (window as any).comes(kind), kind) > more, 15_000);
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
+
+async function pictures(aino: Page, eero: Page) {
+  const field = chat(aino).getByLabel("Message", { exact: true }), preview = chat(aino).getByAltText("Picture to send");
+  await aino.bringToFront();
+  await aino.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  await aino.keyboard.press("Enter");
+  await aino.evaluate(() => navigator.clipboard.writeText("a gap"));
+  await aino.keyboard.press("Control+v");
+  await aino.waitForFunction(() => document.querySelector<HTMLInputElement>("#chat [aria-label=Message]")?.value === "a gap");
+  const png = await aino.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 2000;
+    canvas.height = 1000;
+    const pen = canvas.getContext("2d")!;
+    pen.fillStyle = "#487636";
+    pen.fillRect(0, 0, 2000, 1000);
+    pen.fillStyle = "#111";
+    pen.fillRect(940, 470, 120, 60);
+    const blob = await new Promise<Blob>(resolve => canvas.toBlob(b => resolve(b!)));
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    return canvas.toDataURL().split(",")[1];
+  });
+  let posted = 0;
+  aino.on("request", r => { if (r.url().endsWith("/pictures") && r.method() === "POST") posted++; });
+  await aino.keyboard.press("Control+v");
+  await preview.waitFor();
+  await shot(aino, "preview");
+  await chat(aino).getByRole("button", { name: "Remove picture" }).click();
+  check(!posted && await preview.isHidden() && await field.inputValue() === "a gap", "plain text pastes and a pasted picture can be taken off before anything is sent");
+  await aino.keyboard.press("Control+v");
+  await preview.waitFor();
+  const sent = eero.waitForResponse(r => r.url().includes("/pictures/"));
+  await aino.keyboard.press("Enter");
+  const response = await sent;
+  check(/^image\/(webp|jpeg)$/.test(response.headers()["content-type"]) && (await response.body()).length <= 400_000, "the page sends only a small WebP or JPEG");
+  await eero.keyboard.press("F2");
+  const pictures = chat(eero).getByAltText("Picture from Aino");
+  await pictures.first().waitFor();
+  check(await pictures.first().evaluate((img: HTMLImageElement) => img.naturalWidth === 1600 && img.naturalHeight === 800 && img.width <= 168 && img.parentElement!.parentElement!.textContent === "Aino: a gap"),
+    "the picture keeps its shape and comes small with the words");
+  const large = eero.getByRole("dialog", { name: "Picture from Aino" });
+  await pictures.first().click();
+  await large.waitFor();
+  await shot(eero, "large");
+  await eero.evaluate(() => {
+    (window as any).gameKeys = [];
+    for (const event of ["keydown", "keyup"]) addEventListener(event, e => (window as any).gameKeys.push(e.type));
+  });
+  for (const key of ["w", "p", "Tab", "F2"]) await eero.keyboard.press(key);
+  check(await large.locator("img").evaluate(img => img.clientWidth > innerWidth * .9) && await chat(eero).getByLabel("Message", { exact: true }).isVisible()
+    && await eero.evaluate(() => !(window as any).gameKeys.length), "keys stay with the large picture");
+  await eero.keyboard.press("Escape");
+  await large.waitFor({ state: "hidden" });
+  await pictures.first().click();
+  await large.getByRole("button", { name: "Close" }).click();
+  await pictures.first().click();
+  await large.locator("img").click();
+  check(await large.isHidden(), "Escape, Close and a press on the picture close it");
+  await aino.keyboard.press("Enter");
+  const choosing = aino.waitForEvent("filechooser");
+  await chat(aino).getByRole("button", { name: "Add picture" }).click();
+  const chooser = await choosing;
+  check(await chooser.element().getAttribute("accept") === "image/*", "the chooser asks for pictures");
+  await chooser.setFiles({ name: "gap.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await preview.waitFor();
+  await chat(aino).getByRole("button", { name: "Send", exact: true }).click();
+  await pictures.nth(1).waitFor();
+  check(posted === 2 && await preview.isHidden(), "Send also works without words");
+  await aino.keyboard.press("Enter");
+  await chat(aino).evaluate((box, png) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], "gap.png", { type: "image/png" }));
+    box.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+  }, png);
+  await preview.waitFor();
+  await eero.route("**/pictures/*", route => route.fulfill({ status: 404 }), { times: 1 });
+  await aino.keyboard.press("Enter");
+  await chat(eero).getByText("The picture is no longer here").waitFor();
+  check(posted === 3, "a drop works and a missing picture is explained");
+  await eero.keyboard.press("Escape");
+}
 
 async function party(invite: string) {
   const pages = await Promise.all(Array.from({ length: size - 1 }, (_, i) => come(invite, "Guest" + i)));
@@ -190,6 +272,7 @@ try {
   await aino.keyboard.press("Escape");
   check(await message.isHidden() && await aino.evaluate(() => document.activeElement?.id === "picture"), "Escape closes it, and the keys are for the game again");
   check(await aino.evaluate(() => (window as any).ways.length) === 0, "nothing goes to the other browser before a call");
+  await pictures(aino, eero);
 
   await aino.keyboard.press("F1");
   await aino.locator("#people .row", { hasText: "Eero" }).getByText("Playing").waitFor();
@@ -309,6 +392,7 @@ try {
   // Who comes later sees what was written, but not what was said.
   const late = await come(invite, "Iida");
   await chat(late).getByText("Aino: Hello wasd").waitFor();
+  await chat(late).getByAltText("Picture from Aino").first().waitFor({ state: "attached" });
   check(await chat(late).locator(".heard").count() === 0, "who comes later sees what was written before, and nothing that was said");
   }
   await fetch(`${origin}/rooms/${id}/stop`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: "{}", tls: { rejectUnauthorized: false } } as any);

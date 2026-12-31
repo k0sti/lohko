@@ -1,6 +1,6 @@
 import type { Line } from "./ai-lines";
-// What people of one world say to each other: text, what their microphones hear as text, and the
-// letters by which their browsers find each other for voice and picture. Those go straight from
+// What people of one world say to each other: text and pictures, what their microphones hear as text,
+// and the letters by which their browsers find each other for calls. Calls go straight from
 // browser to browser and never through here. Everyone sees who is there, with a small picture and an
 // emoji for what they do. The page's side is chat.js. Used by rooms.ts, and by
 // any server that has a page for a world.
@@ -19,6 +19,8 @@ export type Hearing = ((language: string, tell: (text: string, done: boolean) =>
   by?: string;
 };
 export type Settings = {
+  /** Pictures share one limit across all rooms of the server. */
+  pictures?: Pictures;
   /** Writes down what is said. Without it nobody's speech is asked for. */
   hear?: Hearing;
   /** Servers that tell a browser its address outside, such as stun:stun.example.org:3478. */
@@ -38,6 +40,7 @@ type Speech = { listeners: { id: number; open: boolean }[]; early: Uint8Array[];
 type State = { call: boolean; voice: boolean; video: boolean; status: string; away: boolean; player: number };
 /** Who is `quiet` is only seen by the others: they neither write nor hear, and have no picture. */
 type Person = {
+  pictureToken?: string;
   /** The word shared with the game connection. */
   game?: string; old: boolean; overseer: boolean;
   /** The account for ticks and past lines. Only those allowed to use the AI speaker also have `account`. */
@@ -49,6 +52,43 @@ type Person = {
 // Only a signed-in account can be recognised the next time.
 type Key = string | number;
 const key = (p: Person): Key => p.history ?? p.id;
+type Said = { from: number; name: string; text: string; picture?: string };
+
+/** Until its line comes, only the connection that put a picture here can use it. */
+export class Pictures {
+  private all = new Map<string, { bytes: Uint8Array; type: string; owner?: string }>();
+  private size = 0;
+  private recent = new Map<string, number>();
+
+  add(owner: string, account: string | undefined, type: string, bytes: Uint8Array) {
+    const who = account ? "account/" + account : owner, count = this.recent.get(who) ?? 0;
+    if (count >= 6) return;
+    this.recent.set(who, count + 1);
+    const id = crypto.randomUUID();
+    this.all.set(id, { bytes, type, owner });
+    this.size += bytes.length;
+    while (this.size > 60_000_000) this.forget(this.all.keys().next().value!);
+    // Each upload counts for a full minute. Give an unsent picture that long too.
+    setTimeout(() => {
+      const left = this.recent.get(who)! - 1;
+      if (left) this.recent.set(who, left); else this.recent.delete(who);
+      if (this.all.get(id)?.owner) this.forget(id);
+    }, 60_000).unref();
+    return id;
+  }
+
+  get(id: string) { return this.all.get(id); }
+
+  forget(id: string) {
+    const picture = this.all.get(id);
+    if (picture) this.size -= picture.bytes.length;
+    this.all.delete(id);
+  }
+
+  left(owner: string) {
+    for (const [id, picture] of this.all) if (picture.owner === owner) this.forget(id);
+  }
+}
 
 /** So much in a second, and so much at once. */
 class Allowance {
@@ -133,7 +173,7 @@ export class Chat {
   private people = new Map<number, Person>();
   private open = new Map<Key, Set<Key>>();
   private overseer?: Person;
-  private past: { said: object; accounts: Set<string> }[] = [];
+  private past: { said: Said; listeners: Set<Key> }[] = [];
   private next = 1;
   private spoken = 1;
   private world = crypto.randomUUID();
@@ -153,6 +193,24 @@ export class Chat {
 
   get size() { return this.people.size; }
 
+  /** The token goes only to this connection, in its greeting. A new connection can see
+      old pictures only by the same account that got the line. */
+  pictures(token: string) {
+    const pictures = this.settings.pictures;
+    const p = [...this.people.values()].find(p => p.pictureToken === token);
+    if (!pictures || !p || p.quiet) return;
+    return {
+      add: (type: string, bytes: Uint8Array) => {
+        // The connection may have closed while the bytes came in.
+        if (this.people.has(p.id)) return pictures.add(token, p.history, type, bytes);
+      },
+      get: (id: string) => {
+        if (this.people.has(p.id) && this.past.some(({ said, listeners }) => said.picture === id && listeners.has(key(p))))
+          return pictures.get(id);
+      },
+    };
+  }
+
   /** Somebody comes in, or nothing if there are too many. */
   enter(wire: Wire, name: unknown, how: {
     page?: boolean; game?: string; history?: string; account?: string; signedIn?: boolean; quiet?: boolean; face?: unknown;
@@ -166,6 +224,7 @@ export class Chat {
     }
     if (!overseer && this.people.size >= this.settings.most + (this.overseer ? 1 : 0)) return;
     const person: Person = {
+      pictureToken: !quiet && this.settings.pictures ? crypto.randomUUID() : undefined,
       overseer, old: !!how.page && !game && !overseer && !quiet, game,
       history: signedIn ? history : undefined, answers: 0, account, signedIn,
       id: this.next++, name: line(name, NAME) || "Player", quiet, face: quiet ? "" : picture(face), wire, language: "auto",
@@ -174,9 +233,10 @@ export class Chat {
     };
     if (overseer) this.overseer = person;
     // A chat outside of rooms has always shown its last lines to newcomers.
-    const past = quiet ? [] : this.past.filter(({ accounts }) =>
-      !this.settings.positions && !this.settings.overseer || person.history && accounts.has(person.history)).map(({ said }) => said);
+    const past = quiet ? [] : this.past.filter(({ said, listeners }) =>
+      !said.picture && !this.settings.positions && !this.settings.overseer || listeners.has(key(person))).map(({ said }) => said);
     wire.send(JSON.stringify({
+      pictureToken: person.pictureToken,
       livekit: this.settings.token ? signedIn ? "ready" : "login" : undefined, you: person.id, overseer: overseer || undefined,
       people: [...this.people.values()].map(p => this.listed(p, person)), past, quiet,
       hears: this.settings.hear && !quiet ? this.settings.hear.by ?? true : false, stun: this.settings.stun ?? [],
@@ -198,14 +258,20 @@ export class Chat {
 
   /** The world is closed, or everyone is sent out. */
   end() {
-    for (const person of [...this.people.values()]) { this.people.delete(person.id); this.voice(person); this.ended(person); person.wire.close("Closed"); }
+    for (const person of [...this.people.values()]) {
+      this.people.delete(person.id);
+      if (person.pictureToken) this.settings.pictures!.left(person.pictureToken);
+      this.voice(person); this.ended(person); person.wire.close("Closed");
+    }
     this.overseer = undefined;
     this.open.clear();
+    for (const { said } of this.past) if (said.picture) this.settings.pictures!.forget(said.picture);
     this.past = [];
   }
 
   private leave(person: Person) {
     if (!this.people.delete(person.id)) return;
+    if (person.pictureToken) this.settings.pictures!.left(person.pictureToken);
     if (person.overseer) this.overseer = undefined;
     if (!person.history) {
       this.open.delete(person.id);
@@ -290,9 +356,12 @@ export class Chat {
     return all;
   }
 
-  private remember(said: object, accounts: Set<string>) {
-    this.past.push({ said, accounts });
-    if (this.past.length > KEPT) this.past.shift();
+  private remember(said: Said, listeners: Set<Key>) {
+    this.past.push({ said, listeners });
+    if (this.past.length > KEPT) {
+      const old = this.past.shift()!.said.picture;
+      if (old) this.settings.pictures!.forget(old);
+    }
   }
 
   /** False if this isn't from a page of ours. */
@@ -308,14 +377,20 @@ export class Chat {
       if (other && typeof what.open.on === "boolean") this.choose(person, other, what.open.on);
     } else if ("say" in what) {
       const words = Array.from(line(what.say, TEXT * 2)).slice(0, TEXT).join("");
-      if (!words || person.quiet) return true;
+      if (person.quiet || !words && !what.picture) return true;
       const ai = this.ai(person);
       // An answer continues the speaker's run, and counts for each listener too.
       // Even where two groups meet, the third cannot prompt another AI.
       if (ai && person.answers >= 3) return true;
       const answer = ai ? person.answers + 1 : 0;
-      const said = { from: person.id, name: person.name, text: words };
-      const message = JSON.stringify({ said }), accounts = new Set<string>();
+      const said: Said = { from: person.id, name: person.name, text: words };
+      if ("picture" in what) {
+        const picture = this.settings.pictures?.get(what.picture);
+        if (!picture?.owner || picture.owner !== person.pictureToken) return true;
+        delete picture.owner;
+        said.picture = what.picture;
+      }
+      const message = JSON.stringify({ said }), listeners = new Set<Key>();
       for (const { id } of this.listeners(person)) {
         const p = this.people.get(id)!;
         // The overseer has no place of its own. Each conversation keeps its own count.
@@ -326,11 +401,10 @@ export class Chat {
           p.answers = ai ? Math.max(answer, p.answers + 1) : 0;
           if (p !== person && p.answers === 3 && this.ai(p)) continue;
         }
-        p.wire.send(message);
-        if (p.history) accounts.add(p.history);
+        if (p.wire.send(message) !== false) listeners.add(key(p));
       }
-      this.remember(said, accounts);
-      if (ai && person.state.player && !person.state.call) this.voice(person, words);
+      this.remember(said, listeners);
+      if (words && ai && person.state.player && !person.state.call) this.voice(person, words);
     } else if ("state" in what) {
       if (person.overseer) return true;
       if (person.old && this.settings.positions?.()) this.reload(person);

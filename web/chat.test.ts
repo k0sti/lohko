@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Chat, soniox, type Hearing } from "./chat";
+import { Chat, Pictures, soniox, type Hearing } from "./chat";
 import { speech } from "./chat.js";
 
 function person(chat: Chat, name: string, how = {}) {
@@ -475,4 +475,85 @@ test("old ticks are bounded and forgotten when the room closes", () => {
   chat.end();
   join("a");
   expect(join("64").own.got[0].people[0].receiving).toBeUndefined();
+});
+
+test("only those who got the line can get its picture, even after moving or changing a tick", () => {
+  const places = new Map([[1, { game: "a", at: [0, 0, 0] }], [2, { game: "b", at: [30, 0, 0] }]]);
+  const chat = new Chat({ most: 7, positions: () => places, overseer: "oak", pictures: new Pictures() });
+  const a = person(chat, "A", { game: "a" }), b = person(chat, "B", { game: "b" });
+  const account = { history: "c", signedIn: true };
+  const c = person(chat, "C", account), o = person(chat, "Oak", { history: "oak", signedIn: true });
+  const far = person(chat, "Far"), quiet = person(chat, "Quiet", { quiet: true });
+  const access = (p: typeof a) => chat.pictures(p.own.got[0].pictureToken)!;
+  expect(quiet.own.got[0].pictureToken).toBeUndefined();
+  expect(chat.pictures(String(b.own.got[0].you))).toBeUndefined();
+  a.tell({ state: { player: 1 } });
+  b.tell({ state: { player: 2 } });
+  const picture = access(a).add("image/jpeg", Uint8Array.of(255, 216, 255))!;
+  expect(access(a).get(picture)).toBeUndefined();
+  far.tell({ say: "mine", picture });
+  a.tell({ open: { to: 3, on: true } });
+  a.tell({ say: " here ", picture });
+  a.tell({ say: "again", picture });
+  a.tell({ say: "no", picture: "made-up" });
+  a.tell({ open: { to: 3, on: false } });
+  places.get(2)!.at[0]++;
+  a.tell({ open: { to: 4, on: true } });
+  const second = access(a).add("image/jpeg", Uint8Array.of(255, 216, 255))!;
+  a.tell({ say: "", picture: second });
+  for (const p of [a, b, c, o, far, quiet]) {
+    const expected = [a, b, c].includes(p) ? [picture] : [];
+    if (p === a || p === o) expected.push(second);
+    expect(p.own.all("said").map(s => s.picture)).toEqual(expected);
+    for (const id of [picture, second]) expect(!!access(p)?.get(id)).toBe(expected.includes(id));
+  }
+  expect(b.own.all("said")[0].text).toBe("here");
+  expect(o.own.all("said")[0].text).toBe("");
+  expect(JSON.stringify(b.own.got)).not.toContain(a.own.got[0].pictureToken);
+  b.leave();
+  c.leave();
+  expect(access(b)).toBeUndefined();
+  expect(access(person(chat, "B")).get(picture)).toBeUndefined();
+  const back = person(chat, "C", account);
+  expect(back.own.got[0].past).toEqual(c.own.all("said"));
+  expect(access(back).get(picture)?.type).toBe("image/jpeg");
+  expect(access(back).get(second)).toBeUndefined();
+});
+
+test("pictures go with the oldest line, with the room, or with a sender who never used them", () => {
+  const pictures = new Pictures(), chat = new Chat({ most: 2, pictures });
+  const a = person(chat, "A"), access = chat.pictures(a.own.got[0].pictureToken)!;
+  const upload = () => access.add("image/jpeg", Uint8Array.of(255, 216, 255))!;
+  const first = upload(), last = upload(), unused = upload();
+  a.tell({ say: "", picture: first });
+  for (let i = 0; i < 49; i++) a.tell({ say: "hello" });
+  expect(access.get(first)).toBeDefined();
+  a.tell({ say: "", picture: last });
+  expect(pictures.get(first)).toBeUndefined();
+  a.leave();
+  expect(pictures.get(unused)).toBeUndefined();
+  expect(pictures.get(last)).toBeDefined();
+  chat.end();
+  expect(pictures.get(last)).toBeUndefined();
+});
+
+test("all rooms share 60 MB, losing the oldest picture first, even with uploads waiting", () => {
+  const pictures = new Pictures(), bytes = new Uint8Array(500_000);
+  const first = new Chat({ most: 1, pictures }), other = new Chat({ most: 20, pictures });
+  const a = person(first, "A"), access = first.pictures(a.own.got[0].pictureToken)!;
+  const id = access.add("image/png", bytes)!;
+  a.tell({ say: "first", picture: id });
+  let next = "";
+  for (let i = 0; i < 20; i++) {
+    const b = person(other, "B"), there = other.pictures(b.own.got[0].pictureToken)!;
+    for (let j = 0; j < 6; j++) {
+      expect(access.get(id)).toBeDefined();
+      const another = there.add("image/png", bytes)!;
+      next ||= another;
+    }
+  }
+  expect(access.get(id)).toBeUndefined();
+  expect(pictures.get(next)).toBeDefined();
+  other.end();
+  expect(pictures.get(next)).toBeUndefined();
 });

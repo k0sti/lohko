@@ -1167,3 +1167,116 @@ test("only the configured account is overseer, outside the game's places", async
   await b.until(() => b.got.some(g => g.said?.text === "after"));
   expect(b.got.some(g => g.said?.text === "reply")).toBe(false);
 });
+
+/** What a program needs, after joining the chat in the usual way. */
+async function inChat(room: string, headers = {}, key?: string, code = invitation) {
+  const socket = new WebSocket(room.replace("http", "ws") + "/chat", { headers });
+  const got: any[] = [], send = (what: object) => socket.send(JSON.stringify(what));
+  const closed = new Promise<void>(done => { socket.onclose = () => done(); });
+  socket.onopen = () => send({ hello: "Ann", code, key });
+  socket.onmessage = ({ data }) => got.push(JSON.parse(data));
+  async function until(ready: () => boolean) {
+    for (let i = 0; i < 400 && !ready(); i++) await Bun.sleep(5);
+    expect(ready()).toBe(true);
+  }
+  await until(() => !!got[0]?.you);
+  const authorization = "Bearer " + got[0].pictureToken;
+  const get = (id: string) => fetch(room + "/pictures/" + id, { headers: { authorization } });
+  const post = (body: Uint8Array, type = "image/png", extra = {}) => fetch(room + "/pictures", {
+    method: "POST", headers: { authorization, "content-type": type, ...extra }, body,
+  });
+  return { socket, send, got, until, closed, get, post, authorization };
+}
+
+const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+
+test("picture uploads need a live chat, the right origin, file mark and size, at most six a minute", async () => {
+  const { base, start, call } = fixture();
+  const room = base + "/rooms/" + (await (await start()).json()).id;
+  const a = await inChat(room, { origin, cookie: "ann" });
+  expect((await a.post(png, "image/png", { origin: "https://other.example" })).status).toBe(403);
+  expect((await a.post(png, "image/png", { origin, cookie: "ann", authorization: "" })).status).toBe(403);
+  expect((await a.post(png, "image/png", { authorization: "Bearer ann" })).status).toBe(403);
+  for (const type of ["image/gif", "image/svg+xml", "image/jpeg", "image/webp", "application/json"])
+    expect((await a.post(png, type)).status).toBe(415);
+  expect((await a.post(png.slice(0, 7))).status).toBe(415);
+  expect((await a.post(new TextEncoder().encode("RIFF1234WAVE"), "image/webp")).status).toBe(415);
+  const big = new Uint8Array(500_001);
+  big.set(png);
+  expect((await a.post(big)).status).toBe(413);
+  expect((await call("/rooms", "owner", { game: "plaza", large: "x".repeat(17_000) })).status).toBe(413);
+  const files = [
+    ["image/png", big.subarray(0, 500_000)], ["image/jpeg", Uint8Array.of(255, 216, 255, 224)],
+    ["image/webp", new TextEncoder().encode("RIFF1234WEBPVP8 ")],
+  ] as const;
+  const ids = new Set<string>();
+  for (const [type, bytes] of [...files, ...files]) {
+    const { id } = await (await a.post(bytes, type, { origin })).json();
+    expect(id).toHaveLength(36);
+    ids.add(id);
+    a.send({ say: "look", picture: id });
+    await a.until(() => a.got.some(g => g.said?.picture === id));
+    const reply = await a.get(id);
+    expect(reply.headers.get("content-type")).toBe(type);
+    expect(reply.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(reply.headers.get("cache-control")).toContain("private");
+    expect(reply.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(await reply.bytes()).toEqual(bytes);
+  }
+  expect(ids.size).toBe(6);
+  expect((await a.post(png)).status).toBe(429);
+  a.socket.close();
+  await a.closed;
+  expect((await a.post(png)).status).toBe(403);
+  const back = await inChat(room, { authorization: "Bearer ann" });
+  expect((await back.post(png)).status).toBe(429);
+  expect((await back.get([...ids][0])).ok).toBe(true);
+  const b = await inChat(room);
+  expect((await b.post(png)).ok).toBe(true);
+  expect((await b.get([...ids][0])).status).toBe(404);
+});
+
+test("a key or account lets a program get only pictures it heard, never by id alone", async () => {
+  const { base, start, host } = fixture(undefined, undefined, undefined, {
+    world: { game: "plaza", places: 4 }, talkers: [new Bun.CryptoHasher("sha256").update("ai-key").digest("hex")],
+  });
+  const [room, code] = (await (await fetch(base + "/world")).json()).invite.split("#")[1].split(".");
+  const at = base + "/rooms/" + room;
+  host.players = () => [{ id: 1, name: "Ann", at: [0, 0, 0] }];
+  const a = await inChat(at, { origin, cookie: "ann" }, undefined, code);
+  const b = await inChat(at, {}, "ai-key", code);
+  const c = await inChat(at, { authorization: "Bearer cara" }, undefined, code);
+  const quiet = await inChat(at, {}, "wrong", code);
+  expect(quiet.got[0].quiet).toBe(true);
+  expect((await quiet.post(png)).status).toBe(403);
+  const { id } = await (await a.post(png)).json();
+  expect((await a.get(id)).status).toBe(404);
+  b.send({ say: "stolen", picture: id });
+  b.send({ say: "done" });
+  await b.until(() => b.got.some(g => g.said?.text === "done"));
+  a.send({ open: { to: b.got[0].you, on: true } });
+  a.send({ say: "", picture: id });
+  a.send({ say: "again", picture: id });
+  a.send({ say: "end" });
+  await b.until(() => b.got.some(g => g.said?.text === "end"));
+  expect(b.got.filter(g => g.said).map(g => g.said.text)).toEqual(["done", "", "end"]);
+  expect(await (await b.get(id)).bytes()).toEqual(png);
+  expect((await c.get(id)).status).toBe(404);
+  expect((await quiet.get(id)).status).toBe(403);
+  expect((await fetch(at + "/pictures/" + id)).status).toBe(403);
+  const other = await inChat(base + "/rooms/" + (await (await start()).json()).id, { origin, cookie: "ann" });
+  expect((await other.get(id)).status).toBe(404);
+  b.socket.close();
+  await b.closed;
+  expect((await b.get(id)).status).toBe(403);
+  const again = await inChat(at, {}, "ai-key", code);
+  expect((await again.get(id)).status).toBe(404);
+  a.send({ open: { to: c.got[0].you, on: true } });
+  const next = await (await a.post(png)).json();
+  a.send({ say: "next", picture: next.id });
+  await c.until(() => c.got.some(g => g.said?.picture === next.id));
+  expect((await c.get(next.id)).ok).toBe(true);
+  for (let i = 0; i < 50; i++) a.send({ say: String(i) });
+  await c.until(() => c.got.some(g => g.said?.text === "49"));
+  expect((await c.get(next.id)).status).toBe(404);
+});

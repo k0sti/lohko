@@ -22,7 +22,7 @@
 // It hears and answers only people who tick it in the list.
 // An AI may have no account. With "talkers":["<SHA-256 in hex>"] it writes and hears there too if it has the key
 // with that hash (`lohko-mcp --chat-key`), comes in where a login is needed, and can do no more than a visitor otherwise.
-// People of a room have a chat (chat.ts). Voices and pictures go from browser to browser, for which
+// People of a room have a chat (chat.ts). Voices and camera feeds go from browser to browser, for which
 // `stun` tells them their addresses. With `hear`, Soniox writes down what they say: `keyFile` has the
 // key, of a project in the EU unless there is another `address`, and `languages` are those that are
 // likely. Without a key in the file nobody's speech is asked for. Both can be left out.
@@ -48,11 +48,22 @@ import { promisify } from "node:util";
 import { brotliCompress, constants } from "node:zlib";
 import type { ServerWebSocket } from "bun";
 import { forward as forwardLines } from "./ai-lines";
-import { Chat, soniox, type Hearing, type Soniox } from "./chat";
+import { Chat, Pictures, soniox, type Hearing, type Soniox } from "./chat";
 
 // Both profiles require a host supporting --max-people. The matching Host
 // enforces eight seats per link and the game's own lower limit.
 const FRAME = 300_000;
+const PICTURE = 500_000;
+/** Check the file's own mark against the type it came with. */
+function matches(type: string, bytes: Uint8Array) {
+  const starts = (...mark: number[]) => mark.every((n, i) => bytes[i] === n);
+  switch (type) {
+    case "image/png": return starts(137, 80, 78, 71, 13, 10, 26, 10);
+    case "image/jpeg": return starts(255, 216, 255);
+    case "image/webp": return starts(82, 73, 70, 70) && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80;
+    default: return false;
+  }
+}
 // What may wait for one guest. Whoever comes in gets all files of the game and its world at once, and a land
 // by a map has some megabytes.
 const QUEUE_LIMIT = 32 * 1024 * 1024;
@@ -424,6 +435,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   };
   const rooms = new Map<string, Room>();
+  const pictures = new Pictures();
   // Places of a room are taken until its process has ended. An account has its room until that
   // is closed, or while one is being made for it.
   let taken = 0;
@@ -602,7 +614,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
         room = {
           id: WORLD, invitation: WELCOME, game: everyone, owner: "", by: "", places, host, address: new URL(door.address).href, admins: door.admins,
           standing: true, came: true, admitting: 0, guests: new Set(), tickets: new Map(),
-          chat: new Chat({ overseer: standing.overseer, positions: () => positions(room!), speaker: speaker ?? forwardLines(), token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
+          chat: new Chat({ pictures, overseer: standing.overseer, positions: () => positions(room!), speaker: speaker ?? forwardLines(), token: voice?.room(), hear: hearing, stun, most: places }), talkers: 0,
         };
         rooms.set(WORLD, room);
       }
@@ -691,7 +703,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       room = {
         id: key(), invitation: door.invitation, game, owner: claimed, by, places: wanted, host,
         address: own ? "" : new URL(door.address).href, admins: door.admins, own, came: false, admitting: 0, guests: new Set(), tickets: new Map(),
-        chat: new Chat({ positions: () => positions(room!), token: voice?.room(), hear: hearing, stun, most: wanted }), talkers: 0,
+        chat: new Chat({ pictures, positions: () => positions(room!), token: voice?.room(), hear: hearing, stun, most: wanted }), talkers: 0,
       };
       rooms.set(room.id, room);
       empty(room);
@@ -768,9 +780,15 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
   }
 
   const server = Bun.serve<Link | Pair | Brought | Talker>({
-    hostname: "127.0.0.1", port, tls, maxRequestBodySize: 16384,
+    hostname: "127.0.0.1", port, tls, maxRequestBodySize: PICTURE,
     async fetch(req, server) {
       const path = new URL(req.url).pathname;
+      const picture = /^\/rooms\/([\w-]+)\/pictures(?:\/([\w-]+))?$/.exec(path);
+      // Only a picture needs more than the usual 16 KiB, also for a body sent in pieces.
+      if (!picture && req.method === "POST") {
+        const length = req.headers.get("content-length");
+        if ((length === null ? (await req.clone().bytes()).length : Number(length)) > 16384) return fail(413);
+      }
       if (path.startsWith("/auth/")) return (await auth.handle(req)) ?? fail(404);
       const page = pages.get(path);
       // Whoever comes without a wish is where one begins. A game that waits for a room asks for more.
@@ -798,6 +816,26 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
       const bearer = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1];
       const visits = from !== null && from !== origin;
       if (visits && !(standing && elsewhere.has(from) && req.method === "GET" && (path === "/world" || path === `/rooms/${WORLD}/socket`))) return fail(403);
+      if (picture) {
+        const [, room, id] = picture;
+        const access = bearer && rooms.get(room)?.chat.pictures(bearer);
+        if (!access) return fail(403);
+        if (req.method === "POST" && !id) {
+          const type = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() ?? "";
+          const bytes = await req.bytes();
+          if (bytes.length > PICTURE) return fail(413);
+          if (!matches(type, bytes)) return fail(415);
+          const id = access.add(type, bytes);
+          return id ? reply({ id }) : fail(429);
+        }
+        if (req.method !== "GET" || !id) return fail(405);
+        const file = access.get(id);
+        if (!file) return fail(404);
+        return new Response(file.bytes, { headers: {
+          "Content-Type": file.type, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+          "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        } });
+      }
       if (req.method === "POST") {
         if (!from && !bearer && (!path.endsWith("/join") || req.headers.has("cookie"))) return fail(403);
         if (req.headers.get("content-type")?.split(";")[0] !== "application/json") return fail(415);
@@ -1050,7 +1088,7 @@ export function serveRooms({ profile = "small", maxPeople = profile === "world64
           if (first?.code !== talker.talks.invitation || rooms.get(talker.talks.id) !== talker.talks) return socket.close(1008, "Not understood");
           talker.within = talker.talks.chat.enter({
             // One that can't keep up loses its connection, and comes back.
-            send: text => { if (socket.sendText(text) === 0) socket.close(); }, close: why => socket.close(1001, why),
+            send: text => { if (socket.sendText(text) === 0) { socket.close(); return false; } }, close: why => socket.close(1001, why),
           }, first.hello, {
             page: talker.page, game: typeof first.game === "string" && /^[\w-]{20,64}$/.test(first.game) ? first.game : undefined,
             account: talker.native ? talker.account : undefined, history: talker.account, signedIn: !!talker.session,
