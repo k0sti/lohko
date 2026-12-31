@@ -45,9 +45,10 @@ once. Known preview agents are filtered. A fresh random salt each scan
 groups address and browser by Helsinki day in memory only. Counts for
 each stage are unique per day, link and browser estimate.
 
-After the most recent click in log order, /world or /play indicates
-opening, /auth/me returning 200 indicates signed in, and an upgraded
-shared-world socket indicates arrival. These are estimates. Caddy may
+After the most recent click in log order, /maailma/ or /play indicates
+opening, /auth/callback indicates signing in, and an upgraded room
+socket indicates arrival. The invitation page itself asks for /auth/me
+and /world, so those are not counted. These are estimates. Caddy may
 write the socket event only on disconnect. Shared devices, concurrent
 tabs and crossing midnight can affect attribution. Compare these rules
 to the host's link-stats.py before rollout.

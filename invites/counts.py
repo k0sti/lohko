@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 ZONE = ZoneInfo("Europe/Helsinki")
-PREVIEW = re.compile("bot|crawler|spider|preview|facebookexternalhit|whatsapp|slack-imgproxy|discord|telegram|skypeuripreview", re.I)
+PREVIEW = re.compile("bot|crawl|spider|preview|facebookexternalhit|whatsapp|slack|discord|telegram|curl|wget|python|go-http|reef|headless", re.I)
 
 
 def count(path):
@@ -36,11 +36,12 @@ def count(path):
             except (ValueError, KeyError, TypeError, IndexError, OverflowError, OSError):
                 continue
 
-            code = uri.path.removeprefix("/party/") if uri.path.startswith("/party/") else ""
-            if uri.path == "/live":
-                code = parse_qs(uri.query).get("from", [""])[0]
+            page = uri.path.lower()
+            code = page.removeprefix("/party/") if page.startswith("/party/") else ""
+            if page == "/live":
+                code = parse_qs(uri.query).get("from", [""])[0].lower()
             if req.get("method") == "GET" and re.fullmatch("x|[a-z0-9-]{2,24}", code):
-                if uri.path == "/live":
+                if page == "/live":
                     start = redirects.pop((person, code), None)
                     if start is not None and 0 <= entry["ts"] - start <= 5:
                         continue
@@ -54,11 +55,12 @@ def count(path):
             elif person in last:
                 code = last[person]
                 stats = days[day][code]
-                if uri.path in ("/play", "/world"):
+                # The invitation page itself asks for /auth/me and /world, so those tell nothing.
+                if req.get("method") == "GET" and page in ("/play", "/maailma/"):
                     step = 2
-                elif uri.path == "/auth/me" and status == 200:
+                elif page == "/auth/callback":
                     step = 3
-                elif uri.path == "/rooms/the-shared-world/socket" and status == 101:
+                elif re.fullmatch("/rooms/[^/]+/socket", page) and status == 101:
                     step = 4
                 else:
                     continue
