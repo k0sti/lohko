@@ -105,3 +105,12 @@ test("holds 30 after sustained overload at minimum detail", async () => {
   for (let i = 0; i < 15; i++) next();
   expect(next().interval).toBe(1000 / 30);
 });
+
+test("the camera returns and reports tail latency without identity", async () => {
+  const { routeYaw, routeReport } = await import("./meter.js");
+  expect([0, 2000, 6000, 10000, 11000, 12000].map(routeYaw)).toEqual([0, 0, Math.PI, 2 * Math.PI, Math.PI, 0]);
+  const report = routeReport([40, 12, 16], 60, true, 480, 320);
+  expect(report).toContain("budget on");
+  expect(report).toContain("over target 1 | over 33 ms 1");
+  expect(report).toContain("median 16.0 | p95 40.0 | p99 40.0");
+});

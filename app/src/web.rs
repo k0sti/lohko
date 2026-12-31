@@ -728,11 +728,36 @@ impl WebPicture {
     }
 
     pub fn effects(&mut self, enabled: bool) {
+        self.0.no_insects = false;
+        self.0.no_shadows = false;
         self.0.effects = if enabled {
             lohko_render::effects::Effects::all()
         } else {
             Default::default()
         };
+    }
+
+    /// Disable a single effect for a paired measurement.
+    pub fn omit(&mut self, name: &str) {
+        let p = &mut self.0;
+        match name {
+            "light" => {
+                p.effects.rim = false;
+                p.effects.bloom = false;
+                p.effects.corners = false;
+            }
+            "shine" => p.effects.surfaces = false,
+            "mist" => p.effects.mist = false,
+            "beams" => p.effects.beams = false,
+            "trees" => p.hard_trees = true,
+            "insects" => p.no_insects = true,
+            "shadows" => p.no_shadows = true,
+            _ => {}
+        }
+    }
+
+    pub fn route_yaw(&mut self, radians: f64) {
+        self.0.route_yaw = radians;
     }
 
     pub fn draw_budget(&mut self, units: f64) {

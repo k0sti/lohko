@@ -327,3 +327,21 @@ export function gpuClock(gl) {
     },
   };
 }
+
+// Same still view, slow panorama and quick return, without sending game input.
+export function routeYaw(ms) {
+  if (ms < 2000 || ms >= 12000) return 0;
+  return Math.PI * 2 * (ms < 10000 ? (ms - 2000) / 8000 : (12000 - ms) / 2000);
+}
+
+export function routeReport(samples, target, budget, width, height) {
+  const sorted = [...samples].sort((a, b) => a - b);
+  const at = p => sorted[Math.ceil(sorted.length * p) - 1]?.toFixed(1) ?? "-";
+  const late = ms => sorted.filter(n => n > ms).length;
+  return [
+    "Maailma camera turn 12s | budget " + (budget ? "on" : "off") + " | " + width + "x" + height,
+    "target " + target + " fps | frames " + sorted.length + " | over target " + late(1000 / target) + " | over 33 ms " + late(33),
+    "frame ms | median " + at(.5) + " | p95 " + at(.95) + " | p99 " + at(.99) + " | max " + at(1),
+    "intervals ms | " + samples.map(n => n.toFixed(1)).join(" "),
+  ].join("\n");
+}

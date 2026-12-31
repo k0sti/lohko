@@ -55,6 +55,7 @@ pub struct Land {
     pub terrain: Terrain,
     /// Choose soft light and rounding before loading chunks. Walking never uses it.
     pub soft: bool,
+    pub hard_trees: bool,
     pub ground: Ground,
     root: Link,
     keep_root: bool,
@@ -160,6 +161,7 @@ impl Land {
         Self {
             terrain: Terrain::new(params),
             soft: true,
+            hard_trees: false,
             ground: Ground::default(),
             root: Link::EMPTY,
             keep_root: true,
@@ -289,7 +291,7 @@ impl Land {
             node,
             (&column, with, changes),
             bottom,
-            (0, 0, false, false),
+            (0, 0, false, false, false),
         );
         self.ground.sweep(&mut self.root);
         Some(mesh)
@@ -547,7 +549,7 @@ impl Land {
                 node,
                 (&column, with, changes),
                 bottom,
-                (sides, soil, true, self.soft),
+                (sides, soil, true, self.soft, self.hard_trees),
             )
         });
         mesh.seas += seas.len();
@@ -569,7 +571,7 @@ fn chunk_mesh(
     node: Link,
     (column, with, changes): (&Column, With, Option<&dyn Changes>),
     bottom: i32,
-    (sides, soil, drawing, soft): (u8, i32, bool, bool),
+    (sides, soil, drawing, soft, hard_trees): (u8, i32, bool, bool, bool),
 ) -> Mesh {
     mesher.clear();
     mesher.put(&ground.tree, node, [0; 3], CHUNK_CELLS as i32);
@@ -585,6 +587,7 @@ fn chunk_mesh(
     }
     let seams = Seams {
         drawing,
+        hard_trees,
         soft: soft && column.step <= 2 * METRE,
         soil,
         with,
@@ -634,6 +637,7 @@ pub struct Seams<'a> {
     soil: i32,
     drawing: bool,
     soft: bool,
+    hard_trees: bool,
     with: With<'a>,
 }
 
@@ -645,6 +649,7 @@ impl<'a> Seams<'a> {
             top,
             soil: 0,
             drawing: true,
+            hard_trees: false,
             soft: column.step <= 2 * METRE,
             with: With::default(),
         }
@@ -688,7 +693,9 @@ impl Outside for Seams<'_> {
     fn round(&self, cell: [i32; 3], material: u16) -> f32 {
         match materials::softness(material) {
             Softness::Round(by) if self.soft => {
-                if material == WOOD && !self.with.wood.is_some_and(|w| w.tree_wood(cell)) {
+                if material == WOOD
+                    && (self.hard_trees || !self.with.wood.is_some_and(|w| w.tree_wood(cell)))
+                {
                     return 0.;
                 }
                 by
@@ -698,7 +705,10 @@ impl Outside for Seams<'_> {
     }
 
     fn light(&self, cell: [i32; 3], material: u16) -> Light {
-        if !self.soft || materials::softness(material) == Softness::Flat {
+        if !self.soft
+            || (self.hard_trees && matches!(material, WOOD | LEAVES))
+            || materials::softness(material) == Softness::Flat
+        {
             return Light::Flat;
         }
         // A placed piece may have the same material as the tree it replaced.

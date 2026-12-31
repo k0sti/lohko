@@ -129,6 +129,10 @@ impl ChunkMaker {
         Ok(Self(land, Mesher::default()))
     }
 
+    pub fn hard_trees(&mut self) {
+        self.0.hard_trees = true;
+    }
+
     pub fn make(&mut self, job: &[u32]) -> Vec<u8> {
         let &[_, lod, x, y, z] = job else {
             return Vec::new();

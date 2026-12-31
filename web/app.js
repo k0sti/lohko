@@ -3,7 +3,7 @@
 
 import { engine as bringing, waiting } from "./loading.js";
 import { chat } from "./chat.js";
-import { easing, meter, tuning, frameBudget, gpuClock } from "./meter.js";
+import { easing, meter, tuning, frameBudget, gpuClock, routeYaw, routeReport } from "./meter.js";
 import { trip_bar, trips } from "./trip.js";
 import { bubbles } from "./bubbles.js";
 import { tabs } from "./tabs.js";
@@ -108,6 +108,8 @@ async function engine() {
   try {
     picture = new module.WebPicture($("picture"));
     if (new URLSearchParams(location.search).get("look") === "0") picture.effects(false);
+    const omit = new URLSearchParams(location.search).get("omit");
+    if (omit) picture.omit(omit);
     groundWorker?.stop();
     triedGround = false;
   } catch {
@@ -149,7 +151,7 @@ function startGround(view) {
       send() {
         try {
           const recipe = view.land_recipe();
-          if (recipe) worker.postMessage({ recipe }, [recipe.buffer]);
+          if (recipe) worker.postMessage({ recipe, hardTrees: new URLSearchParams(location.search).get("omit") === "trees" }, [recipe.buffer]);
           const keys = view.chunk_requests();
           for (let i = 0; i < keys.length; i += 5) {
             if (++pending === 1) watch();
@@ -1303,6 +1305,48 @@ function draw() {
 // Where the graphics card is too slow for all pixels of a sharp screen, there are fewer of them.
 const eased = easing(), trip = trips(), trip_shown = trip_bar();
 const plan = new URLSearchParams(location.search).get("frameBudget") === "1" && frameBudget();
+// A local camera-only comparison. F8 works while the game holds the mouse.
+let route;
+if (new URLSearchParams(location.search).get("frameRoute") === "1") {
+  const button = document.createElement("button");
+  button.style.cssText = "position:fixed;top:8px;right:8px;z-index:2147483647;padding:8px";
+  button.textContent = "F8 · Run 12 s turn";
+  document.body.append(button);
+  let report;
+  button.onclick = async () => {
+    if (report) {
+      try {
+        await navigator.clipboard.writeText(report);
+        button.textContent = "Copied · run again";
+      } catch { window.prompt("Copy timings", report); button.textContent = "Run again"; }
+      report = undefined;
+    } else if (picture && app?.seen()) {
+      button.disabled = true;
+      button.textContent = "Turning…";
+      const samples = [], target = tuning.target;
+      let start, previous;
+      route = (stamp, canvas) => {
+        start ??= stamp;
+        if (previous !== undefined) samples.push(stamp - previous);
+        previous = stamp;
+        if (stamp - start >= 12000) {
+          report = routeReport(samples, target, !!plan, canvas.width, canvas.height);
+          button.disabled = false;
+          button.textContent = "F8 · Copy numbers";
+          route = undefined;
+        }
+        picture.route_yaw(routeYaw(stamp - start));
+      };
+      draw();
+    }
+  };
+  window.addEventListener("keydown", event => {
+    if (event.code !== "F8") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.repeat) button.click();
+  }, true);
+}
 let painted = 0, due = 0, clock;
 function paint(stamp) {
   frame = 0;
@@ -1341,6 +1385,7 @@ function paint(stamp) {
     const between = app.between(awake ? Math.min(1, Math.max(0, (now - next) / STEP + 1)) : 0);
     drawn_at = between;
     const began = performance.now();
+    route?.(stamp, canvas);
     if (clock) clock.start();
     const moves = picture.draw(app, sharp, look.yaw, look.pitch, look.far, between, calm.matches ? 0 : (now / 1000) % 3600);
     if (clock) clock.end();
@@ -1357,7 +1402,7 @@ function paint(stamp) {
     const why = picture.trouble();
     if (why) console.warn(why);
     if (around) wants ||= setTimeout(want, 150);
-    if (awake || app.stale() || (moves && !calm.matches)) draw();
+    if (route || awake || app.stale() || (moves && !calm.matches)) draw();
     else { painted = 0; gauge.history.pause(); }
   } catch (error) {
     crashed(error);
