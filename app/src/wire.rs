@@ -701,7 +701,7 @@ mod tests {
         let (out, waiting) = sync_channel(1);
         sender
             .tell
-            .send((1, Event::Came(out, Who::Anyone)))
+            .send((1, Event::Came(out, Who::Anyone, String::new())))
             .unwrap();
         for _ in 0..PER_TURN {
             sender.tell.send((2, Event::Left)).unwrap();
