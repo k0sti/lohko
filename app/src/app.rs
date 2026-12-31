@@ -165,7 +165,10 @@ impl App {
             // Its models may have other parts now.
             let mut told = Vec::new();
             for id in ids {
-                world.fit(id, &mut told).map_err(fault)?;
+                // The owner fits all its parts. Fitting a part again would remove its children.
+                if world.tree.has(id) && world.tree.get(id, "model.part").is_none() {
+                    world.fit(id, &mut told).map_err(fault)?;
+                }
             }
             world.refit(&mut told).map_err(fault)?;
             // And its lists other kinds of nodes.

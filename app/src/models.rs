@@ -224,6 +224,47 @@ pub(crate) struct Models {
     pub waiting: bool,
 }
 
+/// A kit can list materials for several games. Only those in this app have a surface here.
+fn surfaces(package: &Package, faults: &mut Vec<Fault>) -> Materials {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Group {
+        #[serde(default)]
+        cells: bool,
+        round: f32,
+        materials: Vec<String>,
+    }
+    let mut all = package.all_materials();
+    let path = "data/model-round.toml";
+    if let Some((_, text)) = package.files.get(path) {
+        let fault = |why: String| Fault::new(package.label(path), why);
+        match toml::from_str::<BTreeMap<String, Group>>(text) {
+            Err(why) => faults.push(fault(why.to_string())),
+            Ok(groups) => {
+                for (group, how) in groups {
+                    if !(0.0..=1.0).contains(&how.round) {
+                        faults.push(fault(format!("{group}: round must be between 0 and 1")));
+                        continue;
+                    }
+                    for name in how.materials {
+                        if let Some(m) = all.get_mut(&name) {
+                            m.cells = how.cells;
+                            if m.model_round.replace(how.round).is_some() {
+                                faults.push(fault(format!("{name} is in two groups")));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A material that was already round gets the same shading as the listed ones.
+        for m in all.values_mut().filter(|m| m.round > 0.0) {
+            m.model_round.get_or_insert(m.round);
+        }
+    }
+    Materials::new(all).also(&package.named)
+}
+
 impl Models {
     /// Runs all model files once. They draw nothing yet.
     pub fn load(package: &Rc<Package>, faults: &mut Vec<Fault>) -> Self {
@@ -242,7 +283,7 @@ impl Models {
         let mut models = Self {
             #[cfg(target_arch = "wasm32")]
             jobs: RefCell::default(),
-            materials: Rc::new(Materials::new(package.all_materials()).also(&package.named)),
+            materials: Rc::new(surfaces(package, faults)),
             files: BTreeMap::new(),
             made: RefCell::default(),
             begun: RefCell::default(),

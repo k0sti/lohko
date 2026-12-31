@@ -90,6 +90,13 @@ Kota space ATOM, `Design/2026-12-25 Engine and app files.md`.
   `-dark`, `-light` and `-lightest`, or `glass-glow-warm`. `stone = "stone-grey"` gives one of them a
   name in an app, and saves keep the name of the palette. An app can have 14,991 materials of its
   own beside them.
+- A material's `round` runs from 0 for sharp edges to 1 for soft ones. To change only how models
+  look, put groups such as `cloth = { round = 1, materials = ["seat", "coat"] }` in
+  `data/model-round.toml`. Bodies and cells keep the material's own value. A kit can list
+  materials used in other apps too.
+  For a model made from a grid of boxes, set `cells = true` in its material groups. A zero
+  `round` keeps boards flat and takes off stray cells. Higher values smooth the surface
+  across changes of paint. Use this only for opaque models made of whole cells.
 - Round things of a model are drawn with `m.limb from, to, radius, other, material`, a bar that is
   thicker at one end, and in `m.blend 3, || ...`, where shapes that are nearer than 3 voxels flow
   into each other: a neck into shoulders, a nose into a face. A `m.cut` in it is as soft, and
