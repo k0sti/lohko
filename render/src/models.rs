@@ -53,8 +53,29 @@ impl Library {
         lod: u8,
         finishes: &[[u8; 4]],
     ) -> (usize, crate::surface::SurfaceCache) {
+        self.add_fitted_world(tree, world, origin, lod, finishes, lohko::SETTLE_ROUNDS)
+    }
+
+    /// Like [Self::add_editable_world], with an explicit limit on plane fitting
+    /// iterations at each corner. Higher limits cost time only at mesh creation.
+    pub fn add_fitted_world(
+        &mut self,
+        tree: &lohko::Octree,
+        world: lohko::World,
+        origin: glam::DVec3,
+        lod: u8,
+        finishes: &[[u8; 4]],
+        rounds: usize,
+    ) -> (usize, crate::surface::SurfaceCache) {
         let mut cache = crate::surface::SurfaceCache::default();
-        let model = self.append_world(tree, world, origin, lod, finishes, Some(&mut cache));
+        let model = self.append_world(
+            tree,
+            world,
+            origin,
+            lod,
+            finishes,
+            Some((&mut cache, rounds)),
+        );
         (model, cache)
     }
 
@@ -65,7 +86,7 @@ impl Library {
         origin: glam::DVec3,
         lod: u8,
         finishes: &[[u8; 4]],
-        cache: Option<&mut crate::surface::SurfaceCache>,
+        edit: Option<(&mut crate::surface::SurfaceCache, usize)>,
     ) -> usize {
         let view = crate::mesh::View {
             palette: &[],
@@ -76,8 +97,14 @@ impl Library {
             outlines: false,
             smooth: 1.,
         };
+        let (cache, rounds) = edit.unzip();
         let mesh = lohko::finish(crate::contour::surfaces(
-            tree, world.root, &view, finishes, cache,
+            tree,
+            world.root,
+            &view,
+            finishes,
+            cache,
+            rounds.unwrap_or(lohko::SETTLE_ROUNDS),
         ));
         let (low, side) = world.frame.place(&lohko::Address::root());
         let offset = glam::DVec3::from(low) - origin;

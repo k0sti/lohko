@@ -463,6 +463,10 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
   the appended vertex slice. Send changes with `Renderer::update_thing_vertices`.
   Recreate the cache after geometry or LOD changes. Keep the opaque or clear
   classification unchanged during in-place updates.
+- `Library::add_fitted_world` accepts a final iteration limit for fitting
+  corners to cut planes. The watch uses 32 for its shallow bevels. A fit
+  stops early when the displacement converges. Other constructors and
+  streamed chunks retain the eight-round default.
 - `Stored::with_surfaces` applies the same rules to opaque faces as chunks load.
   Custom generators can implement `chunk::Outside::surface`. Reload affected
   chunks after changes, including neighbours sharing a boundary. Styled chunks
@@ -535,7 +539,8 @@ The two builders share case profiles, movement dimensions and finishes.
 into standard Lohko solids and plane cuts. It refines near bends and material
 boundaries. `field::bake_adaptive` lets other worlds limit subdivision locally.
 The wheel tops, bearings and finest markings use 1/512 m cells. Wheel sides
-stop at 1/256 m. At mesh construction the demo aligns the two edges of
+stop at 1/256 m. The screw heads have recessed slots cut into the octree.
+At mesh construction the demo aligns the two edges of
 each gilt inlay partway to their design radii. The editable dial
 stays at 1/128 m. The mainplate’s turning marks are raised rings with
 tangent cuts in a single layer of 1/256 m cells. The movement and crown

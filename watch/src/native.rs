@@ -62,6 +62,7 @@ impl Adjustable {
     }
 }
 
+const FIT_ROUNDS: usize = 32;
 const PLANE_DEGREES: f32 = 28.;
 
 fn surface_style(name: &str, role: Role) -> Option<SurfaceStyle> {
@@ -137,7 +138,8 @@ fn contour(
         root: limb.link,
     };
     let style = surface_style(&limb.name, role);
-    let (_, cache) = lib.add_editable_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES);
+    let (_, cache) =
+        lib.add_fitted_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES, FIT_ROUNDS);
     levels.extend(cache.grid_levels());
     let range = n..lib.vertices.len();
     let vertices = &mut lib.vertices[range.clone()];
@@ -554,7 +556,9 @@ pub fn export(dir: &std::path::Path) -> std::io::Result<()> {
     let (tree, model, roles) = build::make();
     let roots: Vec<_> = model.limbs().iter().map(|l| l.link).collect();
     let pack = tree.save(&roots, 16, &mut lohko::Names::default(), &lohko::sha256);
-    let mut rig = format!("geometry = \"watch.lohk\"\nunit = {UNIT}\nfinishes = {FINISHES:?}\n");
+    let mut rig = format!(
+        "geometry = \"watch.lohk\"\nunit = {UNIT}\nfit_rounds = {FIT_ROUNDS}\nfinishes = {FINISHES:?}\n"
+    );
     for (i, (limb, role)) in model.limbs().iter().zip(&roles).enumerate() {
         writeln!(
             rig,
@@ -596,12 +600,13 @@ mod tests {
         for teeth in crate::design::wheels().map(|w| w.0).chain([24]) {
             let world = build::wheel(&mut tree, teeth);
             let mut library = Library::default();
-            let (_, cache) = library.add_editable_world(
+            let (_, cache) = library.add_fitted_world(
                 &tree,
                 world,
                 glam::DVec3::splat(-0.5),
                 world.frame.depth(),
                 &FINISHES,
+                FIT_ROUNDS,
             );
             let vertices = &mut library.vertices;
             let original: Vec<_> = vertices.iter().map(|v| Vec3::from(v.position)).collect();

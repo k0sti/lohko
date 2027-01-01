@@ -718,7 +718,13 @@ impl Mesher {
             let around = std::array::from_fn(|i| {
                 self.leaf([0, 1, 2].map(|a| corner[a] - 1 + (i as i32 >> a & 1)))
             });
-            let (by, out) = place(&self.leaves, corner, &around, [true; 3]);
+            let (by, out) = place(
+                &self.leaves,
+                corner,
+                &around,
+                [true; 3],
+                lohko::SETTLE_ROUNDS,
+            );
             self.corners[at] = (Moved::new(by), direction(out.as_vec3()));
             self.known[at] = true;
         }

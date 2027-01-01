@@ -21,7 +21,7 @@ pub use place::{MOST, Paste};
 pub use ray::{Hit, Ray};
 pub use sha::sha256;
 pub use space::{Frame, Instance, Limb, Model, Pose, World};
-pub use surface::{Surface, settle};
+pub use surface::{SETTLE_ROUNDS, Surface, settle, settle_steps};
 pub use transform::{Symmetry, Transform};
 
 /// A root-relative path. Each octant uses bits 0, 1, 2 for high X, Y, Z.

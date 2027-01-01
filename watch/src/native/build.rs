@@ -559,19 +559,22 @@ fn mounts(tree: &mut Octree, centres: &[Vec2], pivot: Vec2, axle: Vec2) -> World
             } else {
                 f32::INFINITY
             };
-            let dist = shaft.min(head).min(cap);
+            // A recess with its own floor and walls keeps the diagonal
+            // sides of the screw slot straight even at close range.
+            let slot = if stone {
+                f32::INFINITY
+            } else {
+                let axis = Vec2::from_angle(centre.x * 14. + centre.y * 8.);
+                (xy.dot(axis).abs() - 0.028)
+                    .max(xy.perp_dot(axis).abs() - 0.0045)
+                    .max(0.0145 - z)
+            };
+            let dist = shaft.min(head.max(-slot)).min(cap);
             if dist < d {
                 d = dist;
                 mat = if stone && z >= 0.017 && r < 0.024 {
                     if r < 0.008 { GILT } else { RUBY }
-                } else if !stone
-                    && z > 0.013
-                    && r < 0.028
-                    && xy
-                        .perp_dot(Vec2::from_angle(centre.x * 14. + centre.y * 8.))
-                        .abs()
-                        < 0.0045
-                {
+                } else if -slot >= head {
                     DARK
                 } else {
                     SILVER

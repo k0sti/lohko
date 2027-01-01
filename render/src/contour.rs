@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use glam::DVec3;
-use lohko::{Link, Octree, finish, pause, settle};
+use lohko::{Link, Octree, SETTLE_ROUNDS, finish, pause, settle_steps};
 
 use crate::mesh::{self, Mesh, Vertex, View, lod_color};
 use crate::surface::{Face, SurfaceCache};
@@ -230,6 +230,7 @@ pub(crate) fn place(
     corner: [i32; 3],
     around: &[usize; 8],
     free: [bool; 3],
+    rounds: usize,
 ) -> ([f64; 3], DVec3) {
     let mut planes = [([0.0; 3], [0.0; 3], 1.0); 20];
     let mut count = 0;
@@ -289,7 +290,7 @@ pub(crate) fn place(
     }
     let reach = reach as f64;
     let planes = &planes[..count];
-    let moved = settle([0.0; 3], planes, free).map(|v| v.clamp(-reach, reach));
+    let moved = settle_steps([0.; 3], planes, free, rounds).map(|v| v.clamp(-reach, reach));
     let out = planes.iter().map(|(_, n, w)| DVec3::from(*n) * *w).sum();
     (moved, out)
 }
@@ -299,6 +300,7 @@ fn child(coord: [u32; 3], i: usize) -> [u32; 3] {
 }
 
 struct Contour<'a> {
+    rounds: usize,
     tree: &'a Octree,
     cut: Cut,
     view: &'a View<'a>,
@@ -327,7 +329,7 @@ pub fn build(tree: &Octree, root: Link, view: &View) -> Mesh {
 
 /// The same, with a pause now and then.
 pub async fn build_in_parts(tree: &Octree, root: Link, view: &View<'_>) -> Mesh {
-    surfaces(tree, root, view, &[], None).await
+    surfaces(tree, root, view, &[], None, SETTLE_ROUNDS).await
 }
 
 /// Contour once and keep the material IDs and original face directions for
@@ -339,7 +341,14 @@ pub fn editable(
     finishes: &[[u8; 4]],
 ) -> (Mesh, SurfaceCache) {
     let mut cache = SurfaceCache::default();
-    let mesh = finish(surfaces(tree, root, view, finishes, Some(&mut cache)));
+    let mesh = finish(surfaces(
+        tree,
+        root,
+        view,
+        finishes,
+        Some(&mut cache),
+        SETTLE_ROUNDS,
+    ));
     (mesh, cache)
 }
 
@@ -349,8 +358,10 @@ pub(crate) async fn surfaces(
     view: &View<'_>,
     finishes: &[[u8; 4]],
     cache: Option<&mut SurfaceCache>,
+    rounds: usize,
 ) -> Mesh {
     let mut contour = Contour {
+        rounds,
         cache,
         finishes,
         tree,
@@ -556,7 +567,7 @@ impl Contour<'_> {
             .filter_map(|&l| self.cut.leaves.get(l))
             .map(|l| l.size);
         let smallest = sizes.min().unwrap_or(1);
-        let (moved, _) = place(&self.cut.leaves, corner, &around, [true; 3]);
+        let (moved, _) = place(&self.cut.leaves, corner, &around, [true; 3], self.rounds);
         let place = [0, 1, 2].map(|a| {
             (corner[a] as f64 + moved[a] * self.view.smooth as f64).clamp(0.0, self.cut.size as f64)
         });

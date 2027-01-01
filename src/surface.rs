@@ -8,7 +8,7 @@ const STEPS: f64 = 254.0;
 /// Steps for a surface of one cell side squared.
 const AREA_STEPS: f64 = 64.0;
 /// Rounds of moving a point toward its planes.
-const ROUNDS: usize = 8;
+pub const SETTLE_ROUNDS: usize = 8;
 /// Steps shorter than this are the last.
 const CLOSE: f64 = 1e-3;
 
@@ -57,6 +57,18 @@ pub(crate) fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
 /// a weight. It ends where they meet, or on them as near as they allow. It
 /// moves only along axes that are `free`.
 pub fn settle(x: [f64; 3], planes: &[([f64; 3], [f64; 3], f64)], free: [bool; 3]) -> [f64; 3] {
+    settle_steps(x, planes, free, SETTLE_ROUNDS)
+}
+
+/// As [settle], with a custom iteration limit for hard surface models.
+/// More rounds tighten the fit where bevels meet shallow angles. Stop early
+/// at the same displacement tolerance as the default solve.
+pub fn settle_steps(
+    x: [f64; 3],
+    planes: &[([f64; 3], [f64; 3], f64)],
+    free: [bool; 3],
+    rounds: usize,
+) -> [f64; 3] {
     // Every round moves by the weighted mean of the ways to the planes. Summed
     // up front, that is `toward - turn * moved`, over the total weight.
     let (mut total, mut toward, mut turn) = (0.0, [0.0; 3], [[0.0; 3]; 3]);
@@ -79,7 +91,7 @@ pub fn settle(x: [f64; 3], planes: &[([f64; 3], [f64; 3], f64)], free: [bool; 3]
         return x;
     }
     let mut moved = [0.0; 3];
-    for _ in 0..ROUNDS {
+    for _ in 0..rounds {
         let back = turn.map(|row| dot(row, moved));
         let step = [0, 1, 2].map(|a| (toward[a] - back[a]) / total);
         for a in 0..3 {
@@ -269,3 +281,20 @@ impl Surface {
 
 /// Eight cells and the twelve sides between them.
 pub(crate) const MOST_PIECES: usize = 20;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn more_rounds_tighten_a_bevel_without_unlocking_the_third_axis() {
+        let n = std::f64::consts::FRAC_1_SQRT_2;
+        let planes = [([0.; 3], [1., 0., 0.], 1.), ([0.; 3], [n, n, 0.], 1.)];
+        let at = [0.6, 0.4, 0.9];
+        let free = [true, true, false];
+        let regular = settle(at, &planes, free);
+        assert_eq!(regular, settle_steps(at, &planes, free, SETTLE_ROUNDS));
+        let tight = settle_steps(at, &planes, free, 32);
+        assert!(tight[0].hypot(tight[1]) < regular[0].hypot(regular[1]));
+        assert_eq!(tight[2], at[2]);
+    }
+}
