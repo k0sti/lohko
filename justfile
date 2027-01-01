@@ -15,6 +15,11 @@ watch-check:
     cargo test --profile quick --locked -p lohko-render -p lohko-watch --lib
     cargo test --profile quick --locked -p lohko-demo --example watch -- --include-ignored
 
+# The local Happy Planet build. F8 switches lighting while playing.
+planet *ARGS:
+    @app=../lohko-games/built/maailma; if [ ! -f "$app/app.toml" ]; then app=output/planet/apps/maailma; fi; \
+    cargo run --profile quick --locked -q -p lohko-player -- "$app" --pace {{ARGS}}
+
 # Open an app from its folder in a window; arguments as in `just play`
 play *ARGS:
     cargo run --release -q -p lohko-player -- {{ARGS}}

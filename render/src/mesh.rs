@@ -165,7 +165,7 @@ pub fn lod_color(lod: u8) -> [u8; 3] {
 pub fn smooth_normals(vertices: &mut [Vertex], axes: [bool; 3], crease: f32) {
     let rule = crate::surface::SurfaceStyle::smooth(axes, crease.to_degrees()).rule(false);
     if rule.active() {
-        crate::surface::blend(vertices, |_, _| rule);
+        lohko::finish(crate::surface::blend_in_parts(vertices, |_, _| rule));
     }
 }
 

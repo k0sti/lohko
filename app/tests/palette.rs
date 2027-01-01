@@ -169,3 +169,23 @@ fn river_beds_have_the_colours_of_the_palette() {
         assert_eq!(is, format!("#{r:02x}{g:02x}{b:02x}"), "{name}");
     }
 }
+
+#[test]
+fn material_lighting_settings_are_checked() {
+    let read = |extra: &str| {
+        load(
+            &format!("{BEFORE}[trim]\ncolour = '#ac9065'\n{extra}"),
+            FILL,
+        )
+    };
+    read("crease = 35.5\nwettable = true").unwrap();
+    read("metal = 1\ncrease = 0\nwettable = false").unwrap();
+    for invalid in ["crease = -1", "crease = 181", "wettable = 1"] {
+        let faults = read(invalid).err().unwrap();
+        assert!(
+            faults
+                .iter()
+                .any(|e| e.text.contains(invalid.split_once(' ').unwrap().0))
+        );
+    }
+}

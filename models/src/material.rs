@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use glam::Vec3;
+use lohko_render::surface::{SurfaceMap, SurfaceStyle};
 
 /// A material, by its place in [`Materials`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +60,10 @@ pub struct Material {
     pub rough: f32,
     /// How much of the surface is bare metal.
     pub metal: f32,
+    /// Rain darkens and polishes exposed surfaces. None uses the pattern default.
+    pub wettable: Option<bool>,
+    /// Angle in degrees up to which cut facets share lighting. Zero leaves them flat.
+    pub crease: f32,
     /// How much corners and steps give way in models: 0 leaves them sharp.
     pub round: f32,
 }
@@ -78,6 +83,8 @@ impl Default for Material {
             hard: 0.7,
             rough: 0.9,
             metal: 0.0,
+            wettable: None,
+            crease: 0.,
             round: 0.0,
         }
     }
@@ -91,11 +98,17 @@ impl Material {
         }
         let rough = (self.rough * 20.).round() as u8;
         let metal = (self.metal * 4.).round() as u8;
-        let porous = matches!(
-            self.pattern,
-            Pattern::Rock | Pattern::Brick | Pattern::Plate
-        ) && rough >= 14
-            && metal == 0;
+        // Old snow materials used light rock with roughness 0.7. An explicit
+        // rain response always wins, even for the same colour and finish.
+        let snow = rough == 14 && self.colour[0] > 178 && self.colour[2] > 178;
+        let porous = self.wettable.unwrap_or(
+            matches!(
+                self.pattern,
+                Pattern::Rock | Pattern::Brick | Pattern::Plate
+            ) && rough >= 14
+                && metal == 0
+                && !snow,
+        );
         1 + rough + 21 * metal + 128 * u8::from(porous)
     }
 
@@ -119,6 +132,7 @@ pub struct Materials {
     also: BTreeMap<String, u16>,
     all: Vec<Material>,
     pub(crate) shades: Vec<[u8; 3]>,
+    pub(crate) styles: Option<Box<SurfaceMap>>,
     /// For each shade the first one that looks the same, written as a colour.
     pub(crate) looks: Vec<[u8; 3]>,
 }
@@ -139,12 +153,25 @@ impl Materials {
                         .map(|c| (c as f32 * k).clamp(0.0, 255.0) as u8)
                 }));
             for place in own.shades.len() - SHADES..own.shades.len() {
+                if material.crease > 0. {
+                    let style = SurfaceStyle {
+                        preserve_planes: true,
+                        ..SurfaceStyle::smooth([true; 3], material.crease)
+                    };
+                    own.styles
+                        .get_or_insert_default()
+                        .set_material_default(place as u16, Some(style));
+                }
                 let look = (
                     own.shades[place],
                     material.glows,
                     material.mark(),
                     material.rough.to_bits(),
                     material.metal.to_bits(),
+                    material.crease.to_bits(),
+                    // Model-wide roughness overrides can change the default
+                    // rain response after two shades have been interned.
+                    material.wettable,
                     material.finish(),
                 );
                 let [low, high] = (*first.entry(look).or_insert(place as u16)).to_le_bytes();
@@ -282,4 +309,43 @@ fn same_colour_different_surfaces() {
         assert!(finishes.insert(all.look(*look).0[3]));
     }
     assert_eq!(std::mem::size_of::<lohko_render::mesh::Vertex>(), 20);
+}
+
+#[test]
+fn wettable_is_independent_of_finish_and_pattern() {
+    let rock = Material {
+        pattern: Pattern::Rock,
+        ..Material::default()
+    };
+    let sealed = Material {
+        wettable: Some(false),
+        ..rock
+    };
+    let wet = Material {
+        wettable: Some(true),
+        ..Material::default()
+    };
+    let mut all = Materials::new(BTreeMap::from([
+        ("rock".into(), rock),
+        ("sealed".into(), sealed),
+        ("wet".into(), wet),
+    ]));
+    let code = |i| all.look(all.looks[i]).0[3];
+    assert_eq!(code(0), code(4) | 128);
+    assert_eq!(code(0), code(8));
+    assert_ne!(code(0), code(4));
+    all.finish(Some(0.25), None);
+    assert_ne!(all.look(all.looks[0]).0[3], all.look(all.looks[8]).0[3]);
+    assert_eq!(Material { glows: true, ..wet }.finish(), 0);
+    let snow = Material {
+        rough: 0.7,
+        colour: [240; 3],
+        ..rock
+    };
+    assert_eq!(snow.finish() & 128, 0);
+    let white = Material {
+        wettable: Some(true),
+        ..snow
+    };
+    assert_ne!(white.finish() & 128, 0);
 }

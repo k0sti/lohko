@@ -375,9 +375,18 @@ async fn surface(
 ) -> Vec<Vertex> {
     let n = (grid.size.max_element() as u32).next_power_of_two() as i32;
     let is_clear = |m: u16| materials.of_shade(m).clear > 0.0;
+    // Discover styled cuts in the same scan that separates translucent voxels.
     let mut any = false;
+    let mut styled = [None; 2];
     for some in grid.cells.chunks(CELLS) {
-        any = any || some.iter().any(|c| c.shade().is_some_and(is_clear));
+        for cell in some {
+            let Some(m) = cell.shade() else { continue };
+            let clear = is_clear(m);
+            any |= clear;
+            if matches!(cell, Cell::Cut { .. }) && materials.of_shade(m).crease > 0. {
+                styled[usize::from(clear)] = materials.styles.as_deref();
+            }
+        }
         pause().await;
     }
     // What is clear hides nothing, so it gets sides of its own.
@@ -385,7 +394,17 @@ async fn surface(
     for clear in [false, true] {
         if !clear || any {
             let own = |m: u16| is_clear(m) == clear;
-            vertices.extend(sides(grid, &own, lo / wide, n, materials).await);
+            vertices.extend(
+                sides(
+                    grid,
+                    &own,
+                    lo / wide,
+                    n,
+                    materials,
+                    styled[usize::from(clear)],
+                )
+                .await,
+            );
         }
     }
     if wide > 1.0 {
@@ -478,6 +497,7 @@ async fn sides(
     lo: Vec3,
     n: i32,
     materials: &Materials,
+    styled: Option<&lohko_render::surface::SurfaceMap>,
 ) -> Vec<Vertex> {
     let mut tree = Octree::new(Symmetry::None);
     let root = grid.tree(&mut tree, n, own).await;
@@ -490,7 +510,11 @@ async fn sides(
         outlines: false,
         smooth: 1.0,
     };
-    let mesh = contour::build_in_parts(&tree, root, &view).await;
+    let mesh = if let Some(styles) = styled {
+        contour::styled_in_parts(&tree, root, &view, styles, 28.).await
+    } else {
+        contour::build_in_parts(&tree, root, &view).await
+    };
     let mut vertices = merge(&mesh, n as f32, lo, materials).await;
     for (i, v) in vertices.iter_mut().enumerate() {
         if i % CELLS == 0 {
@@ -917,15 +941,17 @@ async fn merge(mesh: &Mesh, size: f32, lo: Vec3, materials: &Materials) -> Vec<V
         if quad {
             let v = [at(i), at(i + 1), at(i + 2), at(i + 5)];
             let p = v.map(|v| place(&v));
-            let side = (0..3).find(|a| v[0].normal[*a].unsigned_abs() == 127);
-            if let Some(a) = side
-                && p.iter().all(|p| whole(p.x) && whole(p.y) && whole(p.z))
+            // Use geometry here. A material can tilt lighting normals at
+            // the four corners without changing the plane or its winding.
+            if p.iter().all(|p| whole(p.x) && whole(p.y) && whole(p.z))
+                && let Some(a) = (0..3).find(|&a| p.iter().all(|v| v[a] == p[0][a]))
             {
                 let low = p[0].min(p[1]).min(p[2]).min(p[3]).round().as_ivec3();
                 let high = p[0].max(p[1]).max(p[2]).max(p[3]).round().as_ivec3();
                 let (u, w) = ((a + 1) % 3, (a + 2) % 3);
                 if high[u] - low[u] == 1 && high[w] - low[w] == 1 {
-                    let key = (a, v[0].normal[a] > 0, low[a], v[0].color);
+                    let up = (p[1] - p[0]).cross(p[2] - p[0])[a] > 0.;
+                    let key = (a, up, low[a], v[0].color);
                     flat.entry(key).or_default().push([low[u], low[w]]);
                     i += 6;
                     continue;

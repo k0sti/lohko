@@ -452,7 +452,7 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
 - `set_material_default` is optional and applies only where no setting was
   inherited. Without a setting, faces are flat. Different finishes can share
   smooth normals. Both faces must allow the blend.
-- `preserve_planes` keeps uncut voxel sides flat. `preserve_edges` enforces
+- `preserve_planes` keeps uncut voxel sides and axis-aligned contour facets flat. `preserve_edges` enforces
   the degree threshold. Disabled axes keep faces with differing normal
   components on those axes apart. These settings affect lighting only.
 - For plane-cut models, `cache.shade_planes(&mut mesh.vertices, &styles, 28.)`
@@ -471,6 +471,55 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
   Custom generators can implement `chunk::Outside::surface`. Reload affected
   chunks after changes, including neighbours sharing a boundary. Styled chunks
   use per-corner lighting, which limits flat patch merging.
+
+### Happy Planet and other terrain worlds
+
+    just planet --fps 60
+    just planet --fps max
+    just planet --mute --after 4 --screenshot output/planet.png --bench-light
+
+The quick build opens the local Happy Planet app from
+`../lohko-games/built/maailma`, falling back to `output/planet/apps/maailma`.
+Keep its kits alongside the app. The player follows the display by default.
+`--fps` requests an uncapped swap interval with an optional drawing cap.
+Simulation still uses 60 steps per second.
+
+With `--pace` (included in `just planet`), press **F8** to compare lighting
+on the same meshes. `--classic-light` starts with the previous lighting.
+`--bench-light` alternates both modes for a frozen screenshot view, with
+eight warmups and 60 timed draws per mode. It waits for the GPU and excludes
+simulation and presentation. Use the live pace reports for frame delivery
+while moving and loading terrain.
+
+At detail 0.8 and higher the normal terrain view combines diffuse light and
+reflections in linear space. Roughness, metalness and rain control highlights
+and fine relief. The reflection uses the sky and lower hemisphere lighting
+of the world. Nearby objects are not traced in the reflection. The browser
+uses the same path and can disable it with `omit("world-light")`.
+
+An app material in `data/materials.toml` can set these independently.
+
+```toml
+[brass]
+colour = "#bd954d"
+rough = 0.25
+metal = 1
+wettable = false
+crease = 38
+```
+
+- `rough` and `metal` are fractions. `wettable` controls rain on upward-facing
+  surfaces. Omit it for the pattern-based default. Generated land has its own
+  packed finishes in `terrain/src/materials.rs`.
+- `crease` is the maximum angle in degrees (0 to 180) for blending lighting
+  normals across cut voxels in contoured models. Set it to 0 for flat facets.
+  App materials with `metal >= 0.5` default to 38 degrees. The built-in
+  palette also uses 38 for metal, alloy, glass and ceramic. Flat caps and
+  square sides stay sharp. Shapes explicitly blended by the modeller keep
+  their own smooth normals. This setting leaves geometry and physics alone.
+- The model builder applies the watch's 28-degree cut-plane test while
+  generating each level of detail. It yields between batches and releases
+  the temporary surface cache before uploading the model.
 
 ### Watch on smoked glass
 

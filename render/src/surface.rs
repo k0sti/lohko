@@ -13,7 +13,7 @@ pub struct SurfaceStyle {
     pub smooth_axes: [bool; 3],
     /// Maximum angle in degrees between adjacent facets when preserving edges.
     pub crease_angle: f32,
-    /// Keep original uncut voxel sides flat, even beside a curved surface.
+    /// Keep uncut sides and axis-aligned contour facets flat beside a curve.
     pub preserve_planes: bool,
     /// Enforce the crease angle in addition to the axis mask.
     pub preserve_edges: bool,
@@ -76,7 +76,7 @@ impl Rule {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 struct Node {
     style: Option<SurfaceStyle>,
     sides: [Option<SurfaceStyle>; 6],
@@ -86,7 +86,7 @@ struct Node {
 /// Sparse overrides in root-relative octree coordinates. The deepest setting
 /// wins. A directional override wins over the node at the same depth.
 /// Unspecified regions use an optional material default, otherwise flat shading.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SurfaceMap {
     root: Node,
     defaults: HashMap<u16, SurfaceStyle>,
@@ -238,24 +238,35 @@ impl SurfaceCache {
     /// triangulation noise before testing creases and averaging neighbours.
     /// Zero uses only the original facets, as in [Self::shade].
     pub fn shade_planes(&self, vertices: &mut [Vertex], surfaces: &SurfaceMap, degrees: f32) {
+        lohko::finish(self.shade_in_parts(vertices, surfaces, degrees));
+    }
+
+    /// Yield while gathering and averaging corners of streamed models.
+    pub async fn shade_in_parts(
+        &self,
+        vertices: &mut [Vertex],
+        surfaces: &SurfaceMap,
+        degrees: f32,
+    ) {
         assert_eq!(vertices.len(), self.flat.len());
         let limit = degrees.clamp(0., 90.).to_radians().cos().max(0.);
         let mut plane = None;
         let mut faces = self.faces.iter();
         let mut end = 0;
         let mut rule = SurfaceStyle::FLAT.rule(false);
-        blend(vertices, |i, vertex| {
+        let mut preserve = false;
+        blend_in_parts(vertices, |i, vertex| {
             if i == end {
                 let face = faces.next().unwrap();
                 end = face.end;
-                rule = surfaces
-                    .grid(
-                        face.coord.map(u64::from),
-                        face.lod,
-                        face.side,
-                        face.material,
-                    )
-                    .rule(face.plain);
+                let style = surfaces.grid(
+                    face.coord.map(u64::from),
+                    face.lod,
+                    face.side,
+                    face.material,
+                );
+                preserve = style.preserve_planes;
+                rule = style.rule(face.plain);
                 plane = (degrees > 0. && rule.active() && face.plane != [0; 3]).then(|| {
                     (
                         face.plane,
@@ -264,6 +275,10 @@ impl SurfaceCache {
                 });
             }
             let mut n = self.flat[i];
+            if preserve && n.iter().any(|a| a.unsigned_abs() == 127) {
+                vertex.normal[..3].copy_from_slice(&n);
+                return SurfaceStyle::FLAT.rule(true);
+            }
             if let Some((packed, tangent)) = plane
                 && tangent.dot(Vec3::from(n.map(f32::from)).normalize_or_zero()) > limit
             {
@@ -271,16 +286,24 @@ impl SurfaceCache {
             }
             vertex.normal[..3].copy_from_slice(&n);
             rule
-        });
+        })
+        .await;
     }
 }
 
 /// Coincident corners of different finishes can share lighting. Keep a
 /// snapshot of each original direction so traversal order cannot affect it.
-pub(crate) fn blend(vertices: &mut [Vertex], mut rule: impl FnMut(usize, &mut Vertex) -> Rule) {
+pub(crate) async fn blend_in_parts(
+    vertices: &mut [Vertex],
+    mut rule: impl FnMut(usize, &mut Vertex) -> Rule,
+) {
+    const BATCH: usize = 4096;
     let mut heads = HashMap::<_, usize, Quick>::default();
     let mut entries = Vec::new();
     for (i, v) in vertices.iter_mut().enumerate() {
+        if i % BATCH == 0 {
+            lohko::pause().await;
+        }
         let style = rule(i, v);
         if !style.active() {
             continue;
@@ -290,7 +313,10 @@ pub(crate) fn blend(vertices: &mut [Vertex], mut rule: impl FnMut(usize, &mut Ve
         let n = Vec3::new(x, y, z).normalize_or_zero();
         entries.push((i, n, style, heads.insert(key, entries.len())));
     }
-    for head in heads.into_values() {
+    for (i, head) in heads.into_values().enumerate() {
+        if i % BATCH == 0 {
+            lohko::pause().await;
+        }
         let mut next = Some(head);
         while let Some(index) = next {
             let (i, n, style, prev) = entries[index];

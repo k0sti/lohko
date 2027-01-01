@@ -12,6 +12,8 @@ pub struct Effects {
     pub grade: bool,
     pub bloom: bool,
     pub surfaces: bool,
+    /// Linear material lighting for terrain worlds at high detail.
+    pub world_light: bool,
     pub beams: bool,
     pub mist: bool,
 }
@@ -27,6 +29,7 @@ impl Effects {
             grade: true,
             bloom: true,
             surfaces: true,
+            world_light: true,
             beams: true,
             mist: true,
         }
@@ -37,6 +40,7 @@ impl Effects {
         self.beams &= ease >= 0.7;
         self.mist &= ease >= 0.5;
         self.surfaces &= ease >= 0.5;
+        self.world_light &= self.surfaces && ease >= 0.8;
         self.wind &= ease >= 0.5;
         self.rim &= ease >= 0.5;
         self.leaves &= ease >= 0.5;
@@ -68,6 +72,16 @@ mod tests {
         assert!(!on.eased(0.69).bloom && !on.eased(0.69).beams);
         assert!(!on.eased(0.69).corners);
         assert!(on.eased(0.5).grain);
+        assert!(on.eased(0.8).world_light);
+        assert!(!on.eased(0.79).world_light);
+        assert!(
+            !Effects {
+                surfaces: false,
+                ..on
+            }
+            .eased(1.)
+            .world_light
+        );
         let low = on.eased(0.49);
         assert!(!low.grain && !low.leaves && !low.wind && !low.rim);
         assert!(low.grade && !low.mist && !low.surfaces);

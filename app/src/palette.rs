@@ -77,6 +77,7 @@ fn matter(how: &Table) -> Result<(Material, With), String> {
             "grip" => &mut of.grip,
             "bounce" => &mut of.bounce,
             "hard" => &mut of.hard,
+            "crease" => &mut of.crease,
             "rough" => &mut of.rough,
             "metal" => &mut of.metal,
             "round" => &mut of.round,
@@ -88,11 +89,12 @@ fn matter(how: &Table) -> Result<(Material, With), String> {
                 of.pattern = found.ok_or("there is no such pattern")?.1;
                 continue;
             }
-            "glows" | "waves" | "paints" | "glow" => {
+            "wettable" | "glows" | "waves" | "paints" | "glow" => {
                 let flag = value
                     .as_bool()
                     .ok_or(format!("`{name}` is true or false"))?;
                 match name.as_str() {
+                    "wettable" => of.wettable = Some(flag),
                     "glows" => of.glows = flag,
                     "waves" => of.waves = flag,
                     "paints" => with.paints = flag,

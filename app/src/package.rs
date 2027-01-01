@@ -1115,6 +1115,12 @@ impl<'a> Reader<'a> {
                         Some(n) if (0.0..=1.0).contains(&n) => material.clear = n as f32,
                         _ => self.at(value, "`clear` is a number from 0 to 1"),
                     },
+                    ("wettable", Some(Value::Flag(wet))) => material.wettable = Some(wet),
+                    ("wettable", Some(_)) => self.at(value, "`wettable` is true or false"),
+                    ("crease", Some(got)) => match got.number() {
+                        Some(n) if (0.0..=180.0).contains(&n) => material.crease = n as f32,
+                        _ => self.at(value, "`crease` is an angle from 0 to 180 degrees"),
+                    },
                     ("waves", Some(Value::Flag(waves))) => material.waves = waves,
                     ("waves", Some(_)) => self.at(value, "`waves` is true or false"),
                     ("weight", Some(got)) => match got.number() {
@@ -1146,6 +1152,10 @@ impl<'a> Reader<'a> {
                     ("colour" | "pattern" | "detail", _) => {}
                     (odd, _) => self.at(key, &format!("a material has no `{odd}`")),
                 }
+            }
+            // Start bare metal with smooth cut faces, retaining authored sharp edges.
+            if material.metal >= 0.5 && !inner.contains_key("crease") {
+                material.crease = 38.;
             }
             if all.insert(name.clone(), material).is_some() || named.contains_key(&name) {
                 self.at(key, &format!("there are two materials called `{name}`"));

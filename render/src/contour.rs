@@ -332,6 +332,23 @@ pub async fn build_in_parts(tree: &Octree, root: Link, view: &View<'_>) -> Mesh 
     surfaces(tree, root, view, &[], None, SETTLE_ROUNDS).await
 }
 
+/// Shade cut voxels while a model is being built. Drop the editing data
+/// before expanding the indexed mesh into render batches.
+pub async fn styled_in_parts(
+    tree: &Octree,
+    root: Link,
+    view: &View<'_>,
+    styles: &crate::surface::SurfaceMap,
+    degrees: f32,
+) -> Mesh {
+    let mut cache = SurfaceCache::default();
+    let mut mesh = surfaces(tree, root, view, &[], Some(&mut cache), SETTLE_ROUNDS).await;
+    cache
+        .shade_in_parts(&mut mesh.vertices, styles, degrees)
+        .await;
+    mesh
+}
+
 /// Contour once and keep the material IDs and original face directions for
 /// independent finish and surface edits via [`SurfaceCache`].
 pub fn editable(

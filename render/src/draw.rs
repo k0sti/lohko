@@ -256,7 +256,7 @@ out vec3 v_base; // its own colour, as far as haze doesn't hide it
 flat out float v_rough;
 #endif
 uniform float mist;
-uniform vec3 surface; // strength, wetness, and whether the ground has a finish
+uniform vec4 surface; // strength, wetness, terrain finish, world lighting
 flat out vec3 v_finish; // roughness, metal and snow
 out float v_emit;
 out float v_light; // all that falls on it, but for shadows and lamps
@@ -290,7 +290,7 @@ void main() {
 #if defined(THINGS) || defined(BONES)
     int code = int(color.a * 255.0 + 0.5);
     float lamp = code == 0 ? 1.0 : 0.0;
-    bool porous = code >= 129;
+    bool porous = code >= 129 && code < 255;
     if (code > 0 && code < 255) {
         int f = (code - 1) & 127;
         v_finish.xy = vec2(float(f % 21) / 20.0, float(f / 21) / 4.0);
@@ -398,16 +398,19 @@ void main() {
     gl_Position.z = max(gl_Position.z, -gl_Position.w);
     return;
 #endif
-#if (defined(PATCHES) || defined(THINGS)) && !defined(CLEAR)
+#if (defined(THINGS) || defined(BONES)) && !defined(CLEAR)
+    if (!porous && v_finish.x == 0.7 && v_finish.y == 0.0 && base.b > 0.7 && base.r > 0.7)
+        v_finish.z = 1.0;
+#endif
+#if (defined(PATCHES) || defined(THINGS) || defined(BONES)) && !defined(CLEAR)
     if (porous) {
-        float snow = v_finish.x == 0.7 && base.b > 0.7 && base.r > 0.7 ? 1.0 : 0.0;
-        v_finish.z = snow;
-        float wet = surface.x * surface.y * (1.0 - snow) * smoothstep(0.15, 0.8, n.y);
+        float wet = surface.x * surface.y * smoothstep(0.15, 0.8, n.y);
         base *= 1.0 - 0.20 * wet;
         v_finish.x = mix(v_finish.x, 0.17, wet);
     }
 #endif
     bool glows = dot(n, n) < 0.01;
+    if (surface.w > 0.0 && !glows) n = normalize(n);
     vec3 shine = glows ? vec3(1.0) : mix(below, above, 0.5 + 0.5 * n.y);
     vec2 sun = vec2(0.0);
     for (int i = 0; i < lights; i++) {
@@ -525,13 +528,15 @@ vec4 grains(vec3 at) {
     h = (h ^ (h >> 16)) * 2246822519u;
     return vec4(h >> 16) / 65535.0 - 0.5;
 }
-vec3 texture_light(inout vec3 colour) {
+vec3 texture_light(inout vec3 colour, vec3 finish, float quality) {
     // At a slant the farther side of a pixel covers more ground.
     vec3 p = v_place * 16.0;
     float wide = max(length(dFdx(p)), length(dFdy(p)));
     float fade = grain * (1.0 - smoothstep(0.25, 0.5, wide))
                * (1.0 - smoothstep(14.0, 25.0, distance(viewer, v_place)));
     if (grain <= 0.0 || v_rough < 0.5 || fade <= 0.0) return vec3(0.0);
+    // Polish and rain fill the fine relief. The texture stays tied to the land.
+    if (quality > 0.0) fade *= mix(0.045, 1.0, finish.x * finish.x) * (1.0 - 0.8 * finish.y);
     vec3 f = fract(p), u = f * f * (3.0 - 2.0 * f);
     vec4 lo = grains(floor(p)), hi = grains(floor(p) + vec3(0, 1, 0));
     vec4 a = mix(lo, hi, u.y);
@@ -544,7 +549,7 @@ vec3 texture_light(inout vec3 colour) {
     return 0.15 * fade * (slope - n * dot(slope, n));
 }
 #endif
-uniform vec3 surface;
+uniform vec4 surface;
 flat in vec3 v_finish;
 in float v_emit;
 uniform bool bloom;
@@ -597,10 +602,22 @@ vec3 eye_dir, face, f0;
 float nv, rough, metal;
 vec3 specular = vec3(0.0);
 bool glossy;
+// Filter subpixel changes of direction into the width of the GGX lobe.
+// Evaluate derivatives before the fragment-dependent glossy test.
+float filtered_roughness(vec3 n, float r) {
+    vec3 dx = dFdx(n), dy = dFdy(n);
+    float variance = min(0.08, 0.25 * (dot(dx, dx) + dot(dy, dy)));
+    return sqrt(min(1.0, sqrt(r*r*r*r + variance)));
+}
 void material(vec3 base, vec3 normal) {
     rough = v_finish.x;
+    if (surface.w > 0.0) {
+        normal /= max(length(normal), 0.001);
+        rough = filtered_roughness(normal, rough);
+        base *= base;
+    }
     metal = v_finish.y;
-    glossy = surface.x > 0.0 && (rough < 0.88 || metal > 0.0)
+    glossy = surface.x > 0.0 && (v_finish.x < 0.88 || metal > 0.0)
         && v_emit < 0.01 && dot(normal, normal) > 0.01;
     if (!glossy) return;
     eye_dir = normalize(viewer - v_place);
@@ -623,11 +640,23 @@ void highlight(vec3 to, vec3 light) {
     float visibility = 0.25 / (mix(nl, 1.0, k) * mix(nv, 1.0, k));
     specular += light * fresnel(dot(eye_dir, half_way)) * min(6.0, distribution * visibility * nl);
 }
+// The game's sky and bounce light are display values. Combine reflected
+// and diffuse energy in linear space before the existing grade and haze.
+uniform vec3 below;
+vec3 world_fresnel() {
+    return f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(max(1.0 - nv, 0.0), 5.0);
+}
 // The rougher it is, the larger a piece of sky it mirrors.
 vec3 reflection() {
     vec3 ray = reflect(-eye_dir, face);
     vec3 sky = airy > 0.5 ? mix(gradient(ray), mix(horizon, zenith, 0.55), rough * rough)
         : vec3(0.62 + 0.26 * ray.y);
+    if (surface.w > 0.0) {
+        float width = rough * rough;
+        float up = smoothstep(-0.04 - width, 0.04 + width, ray.y);
+        vec3 ambient = mix(below * below, sky * sky, up);
+        return ambient * world_fresnel() * (1.0 - 0.5 * width) + specular * 0.35;
+    }
     sky *= mix(0.32, 1.0, smoothstep(-0.15 - rough, 0.05 + rough, ray.y));
     // Colours here are display values. Lift small reflections into that range.
     vec3 shine = sky * fresnel(nv) * (1.0 - rough * rough) + specular;
@@ -823,7 +852,11 @@ void main() {
     back.y = abs(back.y);
     vec3 sky = airy > 0.5 ? gradient(back) : fog.rgb;
     vec3 shine = sky * mirrors + spark * 2.2;
-    if (glossy) shine = mix(shine, reflection(), surface.x);
+    if (glossy) {
+        vec3 reflected = reflection();
+        if (surface.w > 0.0) reflected = sqrt(max(reflected, vec3(0.0)));
+        shine = mix(shine, reflected, surface.x);
+    }
 #ifdef STUDIO
     // Thin dielectric coating. The light boxes replace the sun glint on glass.
     if (!water && surface.x > 0.0) {
@@ -864,7 +897,7 @@ void main() {
     vec3 color = v_color.rgb;
     vec3 more = vec3(0.0), through_leaf = vec3(0.0);
 #if defined(PATCHES) || defined(THINGS)
-    vec3 bump = texture_light(color);
+    vec3 bump = texture_light(color, v_finish, surface.w);
 #else
     vec3 bump = vec3(0.0);
 #endif
@@ -897,7 +930,16 @@ void main() {
         color = textureLod(programme, v_display.xy, 0.0).rgb;
 #endif
     // A glowing face keeps its own colour even in full light.
-    color = color * mix(v_shine + more, vec3(1.0), v_emit) + through_leaf;
+    vec3 direct = v_shine + more;
+    if (surface.w > 0.0) {
+        // Preserve the artist's ambient exposure. Shade cast shadows,
+        // lamps and transmitted light as independent sources.
+        vec3 power = v_shine * v_shine + more * (more + 1.25 * v_shine);
+        vec3 lit = color * color * power + through_leaf * through_leaf;
+        color = mix(sqrt(max(lit, vec3(0.0))), color, v_emit);
+    } else {
+        color = color * mix(direct, vec3(1.0), v_emit) + through_leaf;
+    }
 #if defined(THINGS) || defined(BONES)
     if (rim > 0.0 && v_own > 0.5 && airy > 0.5 && dot(v_normal, v_normal) > 0.01) {
         vec3 way = normalize(v_place - viewer);
@@ -920,7 +962,12 @@ void main() {
             float fleck = fract(52.9829 * fract(dot(floor(v_place * 64.0), vec3(0.0671, 0.037, 0.0058))));
             shine += smoothstep(0.94, 1.0, fleck) * 0.18 * more * (1.0 - smoothstep(4.0, 15.0, distance(viewer, v_place)));
         }
-        color += surface.x * (shine - metal * color);
+        if (surface.w > 0.0) {
+            vec3 diffuse = color * color * (1.0 - metal) * (1.0 - world_fresnel());
+            color = sqrt(max(diffuse + shine, vec3(0.0)));
+        } else {
+            color += surface.x * (shine - metal * color);
+        }
     }
 #ifdef SHADOWS
     color = mix(color, behind, v_haze);
@@ -1110,11 +1157,14 @@ impl Program {
             };
             gl.uniform_1_i32(shaded, shades as i32);
             let detail = |on| if on { lit.detail } else { 0.0 };
-            gl.uniform_3_f32(
+            gl.uniform_4_f32(
                 self.surface.as_ref(),
                 detail(lit.effects.surfaces),
                 lit.wet,
                 f32::from(lit.land),
+                f32::from(
+                    lit.land && lit.effects.surfaces && lit.effects.world_light && !lit.styled,
+                ),
             );
             if let Some(place) = &self.mist {
                 let dusk = lit.air.as_ref().map_or(0., |air| {

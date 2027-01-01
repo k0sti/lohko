@@ -746,6 +746,7 @@ impl WebPicture {
                 p.effects.bloom = false;
                 p.effects.corners = false;
             }
+            "world-light" => p.effects.world_light = false,
             "shine" => p.effects.surfaces = false,
             "mist" => p.effects.mist = false,
             "beams" => p.effects.beams = false,

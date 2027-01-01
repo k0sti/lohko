@@ -39,8 +39,7 @@ void main() {
     if (is_cut()) discard;
     vec3 base = pow(v_color.rgb, vec3(2.2));
     vec3 n = v_normal / max(length(v_normal), 0.001);
-    vec3 dx = dFdx(n), dy = dFdy(n);
-    float variance = min(0.08, 0.25 * (dot(dx, dx) + dot(dy, dy)));
+    float filtered = filtered_roughness(n, v_finish.x);
     // Fine relief in model space. Fade it before the lattice becomes subpixel.
     vec3 p = v_local * 158.0;
     float footprint = max(length(dFdx(p)), length(dFdy(p)));
@@ -54,8 +53,8 @@ void main() {
         base *= 1.0 + amount * (noise.z + coarse.y);
     }
     material(base, n);
-    float width = min(1.0, sqrt(pow(rough, 4.0) + variance));
-    rough = sqrt(width);
+    rough = filtered;
+    float width = rough * rough;
     vec3 light = v_shine;
     for (int i = 0; i < lights; ++i) {
         vec3 power = light_colour[i];

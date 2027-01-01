@@ -68,7 +68,7 @@ lohko-player FOLDER [--save FILE] [--host ADDRESS [--invitation TEXT]]
             [--docs FOLDER] [--rooms SERVER]
 lohko-player --join INVITATION|SERVER [--sign-in] [--name NAME] [--card TEXT]
             [--allow NAME] [--services FILE]
-            [--fullscreen] [--mute] [--pace] [--detail PART] [--people COUNT] [--screenshot FILE [--after SECONDS]]
+            [--fullscreen] [--mute] [--pace] [--classic-light] [--fps max|RATE] [--detail PART] [--people COUNT] [--screenshot FILE [--after SECONDS] [--bench-light]]
 
 Opens an app in a window. --host lets people on other machines come in, as 0.0.0.0:7777, and
 --join goes to such a host. --save goes on from that file if it is there, and writes it at the end
@@ -83,6 +83,7 @@ without one is open to your own network. --docs is where your own files are, and
 folder there that it asks for, or speech, voice or mind. With what these are done is in --services,
 or else in ~/.config/lohko/host.toml. --people shares the screen as if so many had a gamepad.
 
+With --pace, F8 compares world lighting at detail 0.8 or higher.
 Drag to look around, and turn the wheel to come closer. F11 fills the screen, F10 turns the sound
 off and on, and Escape quits, unless the app uses that key. With voice, F9 turns the microphone on
 and off. It is off at first, and the title of the window tells which. Tab goes to the first button
@@ -120,6 +121,10 @@ or field on the screen, and Escape back from there.";
         after: f64,
         /// Does it tell how evenly it draws?
         pace: bool,
+        classic_light: bool,
+        bench_light: bool,
+        /// None follows the display, zero runs uncapped.
+        interval: Option<Duration>,
         /// How much of what is far is drawn finely: 1 is all of it.
         detail: Option<f64>,
         docs: Option<PathBuf>,
@@ -136,6 +141,19 @@ or field on the screen, and Escape back from there.";
             match arg.as_str() {
                 "--fullscreen" => all.fullscreen = true,
                 "--mute" => all.mute = true,
+                "--fps" => {
+                    let rate = value()?;
+                    all.interval = Some(if rate == "max" {
+                        Duration::ZERO
+                    } else {
+                        let hz = rate
+                            .parse::<NonZeroU32>()
+                            .map_err(|_| "--fps needs max or a positive frame rate")?;
+                        Duration::from_secs_f64(1.0 / f64::from(hz.get()))
+                    });
+                }
+                "--bench-light" => all.bench_light = true,
+                "--classic-light" => all.classic_light = true,
                 "--pace" => all.pace = true,
                 "--detail" => {
                     let text = value()?;
@@ -176,6 +194,9 @@ or field on the screen, and Escape back from there.";
         }
         if (all.folder == Path::new("")) != all.join.is_some() {
             return Err(help.into());
+        }
+        if all.bench_light && (all.screenshot.is_none() || all.detail.is_some_and(|v| v < 0.8)) {
+            return Err("--bench-light needs --screenshot FILE and detail of at least 0.8".into());
         }
         if all.signs && all.join.is_none() {
             return Err("--sign-in is for --join".into());
@@ -322,10 +343,11 @@ or field on the screen, and Escape back from there.";
             behind: 0.0,
             young: 0,
             before: Instant::now(),
+            deferred: false,
             began: Instant::now(),
             trees: Trees::grow(),
             moves: false,
-            pace: options.pace.then(Pace::new),
+            pace: (options.pace && options.screenshot.is_none()).then(Pace::new),
             options,
             state: None,
             desk: tool.map(|tool| Desk {
@@ -542,6 +564,7 @@ or field on the screen, and Escape back from there.";
         /// So many steps the world still goes on while a tool is open, as apps make theirs then.
         young: u32,
         before: Instant,
+        deferred: bool,
         began: Instant,
         /// For the land, if there is one.
         trees: Trees,
@@ -597,9 +620,19 @@ or field on the screen, and Escape back from there.";
                     display.get_proc_address(&CString::new(name).unwrap())
                 })
             };
-            let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
+            let swap = if self.options.interval.is_some() {
+                SwapInterval::DontWait
+            } else {
+                SwapInterval::Wait(NonZeroU32::MIN)
+            };
+            if let Err(why) = surface.set_swap_interval(&context, swap)
+                && self.options.interval.is_some()
+            {
+                eprintln!("The display may still limit the frame rate: {why}");
+            }
             let mut picture = Picture::new(Renderer::new(gl())?);
             picture.ease = self.options.detail.unwrap_or(1.0);
+            picture.effects.world_light = !self.options.classic_light;
             picture.making = Some(MAKING);
             Ok(State {
                 picture,
@@ -715,7 +748,7 @@ or field on the screen, and Escape back from there.";
             laps.lap(5);
             let pending = state.picture.pending();
             if let Some(pace) = &mut self.pace {
-                pace.note(passed, &laps, pending);
+                pace.note(passed, &laps, pending, self.options.interval);
             }
             wishes.into_iter().for_each(|wish| self.grant(wish));
             Ok(())
@@ -1153,6 +1186,38 @@ or field on the screen, and Escape back from there.";
             let shot = shot(&state.window, self.look, 0.0, 0.0);
             state.picture.whole = true;
             self.session.draw(&mut state.picture, &shot);
+            if self.options.bench_light {
+                // Same camera, geometry, animation time and weather. Complete
+                // GPU work before timing the next sample. No buffer swaps.
+                let enabled = state.picture.effects.world_light;
+                // The initial still loaded every chunk. Resume normal incremental
+                // drawing so we do not regenerate the entire sky every frame.
+                state.picture.whole = false;
+                let mut times = [Vec::new(), Vec::new()];
+                for i in 0..68 {
+                    for mode in [i % 2, 1 - i % 2] {
+                        state.picture.effects.world_light = mode != 0;
+                        let start = Instant::now();
+                        self.session.draw(&mut state.picture, &shot);
+                        // SAFETY: the window's context is current throughout shoot.
+                        unsafe { state.gl.finish() };
+                        if i >= 8 {
+                            times[mode].push(start.elapsed().as_secs_f64() * 1000.);
+                        }
+                    }
+                }
+                for (name, mut ms) in ["classic", "world"].into_iter().zip(times) {
+                    ms.sort_by(f64::total_cmp);
+                    let in_time = ms.iter().filter(|&&v| v <= 1000. / 60.).count();
+                    eprintln!(
+                        "{name} (draw + GPU, no swap): median {:.2} ms, p95 {:.2} ms, {in_time}/60 within 16.67 ms",
+                        ms[29], ms[56]
+                    );
+                }
+                state.picture.effects.world_light = enabled;
+                state.picture.whole = true;
+                self.session.draw(&mut state.picture, &shot);
+            }
             state
                 .picture
                 .trouble()
@@ -1249,6 +1314,13 @@ or field on the screen, and Escape back from there.";
             match key {
                 KeyCode::Escape if !self.session.escapes() => self.quit(event_loop),
                 KeyCode::F4 if down => self.switch(event_loop),
+                KeyCode::F8 if self.options.pace => {
+                    if down && let Some(state) = self.state.as_mut() {
+                        let light = &mut state.picture.effects.world_light;
+                        *light = !*light;
+                        println!("World lighting requested: {}", *light);
+                    }
+                }
                 KeyCode::F9 if down => {
                     self.crew.speak(!self.crew.speaks());
                     self.entitle();
@@ -1391,7 +1463,7 @@ or field on the screen, and Escape back from there.";
             }
         }
 
-        fn note(&mut self, passed: f64, laps: &Laps, pending: usize) {
+        fn note(&mut self, passed: f64, laps: &Laps, pending: usize, interval: Option<Duration>) {
             self.gaps.push(passed);
             let mut long = 0.0;
             for (all, one) in self.all.each.iter_mut().zip(laps.each) {
@@ -1409,7 +1481,10 @@ or field on the screen, and Escape back from there.";
             self.gaps.sort_by(f64::total_cmp);
             let count = self.gaps.len();
             let gap = |part: f64| self.gaps[((count - 1) as f64 * part) as usize] * 1000.0;
-            let late = self.gaps.iter().filter(|g| **g > 0.025).count();
+            let target = interval
+                .filter(|gap| !gap.is_zero())
+                .map_or(STEP, |gap| gap.as_secs_f64());
+            let late = self.gaps.iter().filter(|g| **g > 1.5 * target).count();
             self.all
                 .each
                 .iter_mut()
@@ -1482,7 +1557,18 @@ or field on the screen, and Escape back from there.";
             }
             self.enter();
             let tooled = self.desk.as_ref().is_some_and(|d| d.open);
-            if tooled || self.session.awake() || self.moves || self.session.screen().stale() {
+            if self.deferred
+                || tooled
+                || self.session.awake()
+                || self.moves
+                || self.session.screen().stale()
+            {
+                if let Some(interval) = self.options.interval
+                    && self.before.elapsed() < interval
+                {
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(self.before + interval));
+                    return;
+                }
                 self.redraw();
                 event_loop.set_control_flow(ControlFlow::Wait);
             } else {
@@ -1659,6 +1745,14 @@ or field on the screen, and Escape back from there.";
                     self.redraw();
                 }
                 WindowEvent::RedrawRequested => {
+                    // Input can also request a frame before the next deadline.
+                    self.deferred = self
+                        .options
+                        .interval
+                        .is_some_and(|gap| self.before.elapsed() < gap);
+                    if self.deferred {
+                        return;
+                    }
                     if let Err(error) = self.frame() {
                         self.error = Some(error);
                         event_loop.exit();

@@ -417,3 +417,45 @@ fn wider_cells_are_of_what_one_sees() {
         assert!(v.color[0] > 2 * v.color[1], "{:?}", v.color);
     }
 }
+
+#[test]
+fn material_crease_smooths_cut_voxels_without_changing_flat_caps_or_volume() {
+    let cylinder = |crease| {
+        let material = Material {
+            crease,
+            metal: 1.,
+            rough: 0.25,
+            ..Material::default()
+        };
+        let materials = Rc::new(Materials::new(BTreeMap::from([("brass".into(), material)])));
+        let brass = materials.find("brass").unwrap();
+        let mut maker = Maker::new(materials);
+        maker
+            .cone(Axis::Y, Vec3::ZERO, [12., 12., 8.], brass)
+            .unwrap();
+        maker.build().unwrap()
+    };
+    let flat = cylinder(0.);
+    let smooth = cylinder(38.);
+    assert_eq!(flat.voxels, smooth.voxels);
+    let [a, b] = [&flat, &smooth].map(|m| &m.pieces[0]);
+    assert_eq!(a.bulk, b.bulk);
+    assert_eq!(a.vertices.len(), b.vertices.len());
+    let mut changed = 0;
+    let mut caps = 0;
+    for (before, after) in a.vertices.iter().zip(&b.vertices) {
+        assert_eq!(before.position, after.position);
+        assert_eq!(before.color, after.color);
+        assert_eq!(before.normal[3], after.normal[3]);
+        if before.normal[1].unsigned_abs() == 127 {
+            caps += 1;
+            assert_eq!(before.normal, after.normal);
+        } else if before.normal != after.normal {
+            changed += 1;
+        }
+    }
+    assert!(
+        caps > 0 && changed > 0,
+        "{caps} cap corners, {changed} changed"
+    );
+}
