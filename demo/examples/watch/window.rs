@@ -55,7 +55,7 @@ struct View {
 }
 
 impl View {
-    fn open(events: &ActiveEventLoop, native: bool) -> Result<Self> {
+    fn open(events: &ActiveEventLoop) -> Result<Self> {
         let attrs = Window::default_attributes()
             .with_title("Lohko | Watch")
             .with_inner_size(PhysicalSize::new(SIZE.0 as u32, SIZE.1 as u32));
@@ -90,7 +90,7 @@ impl View {
         if let Err(error) = surface.set_swap_interval(&context, SwapInterval::DontWait) {
             eprintln!("Driver controls presentation: {error}");
         }
-        let demo = Demo::new(gl, native)?;
+        let demo = Demo::new(gl, true)?;
         let start = Instant::now();
         Ok(Self {
             demo,
@@ -178,7 +178,6 @@ impl View {
 
 struct Shell {
     mode: String,
-    native: bool,
     voxels: bool,
     grid: bool,
     view: Option<View>,
@@ -190,7 +189,7 @@ struct Shell {
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.view.is_none() {
-            match View::open(events, self.native) {
+            match View::open(events) {
                 Ok(mut v) => {
                     super::preset(&mut v.demo, &self.mode);
                     if self.voxels {
@@ -251,7 +250,10 @@ impl ApplicationHandler for Shell {
                         }
                         MouseButton::Left => Drag::Orbit,
                         MouseButton::Middle => Drag::Pan,
-                        MouseButton::Right => Drag::Cut,
+                        MouseButton::Right => {
+                            view.demo.slide = false;
+                            Drag::Cut
+                        }
                         _ => return,
                     };
                     view.demo.orbit();
@@ -390,13 +392,11 @@ pub fn run(
     rate: Option<u32>,
     frames: Option<u32>,
     mode: String,
-    native: bool,
     voxels: bool,
     grid: bool,
 ) -> Result<()> {
     let mut shell = Shell {
         mode,
-        native,
         voxels,
         grid,
         view: None,

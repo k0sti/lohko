@@ -171,6 +171,7 @@ impl Live {
         );
         self.model.set_link(watch.roles.len(), world.root);
 
+        watch.sections = section::Sections::default();
         let lib = &mut watch.library;
         let start = lib.ranges[self.tail].0;
         lib.indices.truncate(start as usize);

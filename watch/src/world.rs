@@ -337,7 +337,12 @@ pub fn lifted(lift: f32) -> Vec3 {
 
 pub fn world(renderer: &mut Renderer) -> Watch {
     let mut b = Builder::default();
-    let Studio { nozzle, cap, floor } = studio(renderer, &mut b.models);
+    let Studio {
+        nozzle,
+        cap,
+        floor,
+        ident,
+    } = studio(renderer, &mut b.models);
     b.case();
     b.strap();
     let back = instance(b.end());
@@ -411,7 +416,6 @@ pub fn world(renderer: &mut Renderer) -> Watch {
     }
     let crystal = instance(b.end());
 
-    let ident = b.ident();
     renderer.set_things(b.models);
     renderer.set_still(&[instance(floor)], &[1], Default::default());
     Watch {
@@ -529,6 +533,7 @@ impl Watch {
 }
 
 pub(crate) struct Studio {
+    pub ident: ident::Ident,
     pub nozzle: Loose,
     pub cap: Loose,
     pub floor: usize,
@@ -627,6 +632,12 @@ pub(crate) fn studio(renderer: &mut Renderer, models: &mut Library) -> Studio {
     renderer.mirror = Some(MIRROR);
     renderer.effects.surfaces = true;
     renderer.effects.grain = true;
+    let ident = b.ident();
     *models = b.models;
-    Studio { nozzle, cap, floor }
+    Studio {
+        nozzle,
+        cap,
+        floor,
+        ident,
+    }
 }

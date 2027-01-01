@@ -133,6 +133,12 @@ struct Index {
 
 const FREE: u32 = u32::MAX;
 
+/// Boundary between persistent nodes and temporary edits in one octree.
+pub struct Checkpoint {
+    count: usize,
+    swept: u64,
+}
+
 pub struct Octree {
     nodes: Vec<Node>,
     /// How branches look as a whole. None for those without empty parts and
@@ -273,6 +279,52 @@ impl Octree {
     pub fn bytes(&self) -> usize {
         self.nodes.len() * (size_of::<Node>() + size_of::<Option<Surface>>() + 1)
             + size_of_val(&self.index.slots[..])
+    }
+
+    /// Mark the current end of the node table before temporary edits.
+    pub fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            count: self.len(),
+            swept: self.swept,
+        }
+    }
+
+    /// Discard nodes allocated since a checkpoint on this tree. Earlier links
+    /// retain their indices. Do not retain links from the discarded edits.
+    /// A sweep or rewind invalidates other checkpoints.
+    pub fn rewind(&mut self, mark: Checkpoint) {
+        assert_eq!(self.swept, mark.swept);
+        assert!(mark.count <= self.len());
+        // Remove a slot and reinsert its following linear-probe cluster.
+        // Simply clearing it would hide colliding entries after a resize.
+        let mask = self.index.slots.len() - 1;
+        for id in (mark.count..self.len()).rev() {
+            let (form, _, _) = self.canonical(self.nodes[id]);
+            let mut slot = self.slot(&form);
+            let found = self.index.slots[slot];
+            if found == FREE || Link(found).index() != id {
+                continue;
+            }
+            self.index.slots[slot] = FREE;
+            self.index.used -= 1;
+            loop {
+                slot = (slot + 1) & mask;
+                let next = std::mem::replace(&mut self.index.slots[slot], FREE);
+                if next == FREE {
+                    break;
+                }
+                let dest = self.slot(&self.node(Link(next)));
+                self.index.slots[dest] = next;
+            }
+        }
+        self.nodes.truncate(mark.count);
+        self.surfaces.truncate(mark.count);
+        self.symmetries.truncate(mark.count);
+        self.opened.clear();
+        self.convex.retain(|_, l| l.index() < mark.count);
+        self.definitions
+            .retain(|_, links| links.iter().all(|l| l.index() < mark.count));
+        self.swept += 1;
     }
 
     /// Forget every node that `roots` do not lead to. Links other than these
@@ -1090,4 +1142,35 @@ fn face(plane: Plane, planes: &[Plane], material: u16) -> Option<Piece> {
         area,
         material,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rewind_preserves_interning_across_table_growth() {
+        for symmetry in [Symmetry::None, Symmetry::All] {
+            let mut t = Octree::new(symmetry);
+            let build = |t: &mut Octree, m| {
+                let mut children = [Link::EMPTY; 8];
+                children[3] = t.solid(m);
+                children[7] = t.plane([0.3; 3], [0., 1., 0.], m);
+                t.branch(children)
+            };
+            let roots: Vec<_> = (0..100).map(|m| build(&mut t, m)).collect();
+            let kept = t.len();
+            for _ in 0..3 {
+                let mark = t.checkpoint();
+                for m in 100..2000 {
+                    build(&mut t, m);
+                }
+                t.rewind(mark);
+                for (m, &l) in roots.iter().enumerate() {
+                    assert_eq!(build(&mut t, m as u16), l);
+                }
+                assert_eq!(t.len(), kept);
+                assert_eq!(t.index.used, kept);
+            }
+        }
+    }
 }

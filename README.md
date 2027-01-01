@@ -474,9 +474,10 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
 
 ### Watch on smoked glass
 
-    just watch                        # native window, 60 fps
-    just watch --native               # fully octree watch
-    just watch --native --section     # inspect its movement
+    just watch                        # octree watch, 60 fps
+    just watch --slide                # sweep a cut through the model
+    just watch --slide --bench        # time the moving cut
+    just watch --morph --bench        # time spoke edits and remeshing
     just watch --native --gears       # close-up of the exposed gears
     just watch --native --morph       # animate the octree gear spokes
     just watch --native --section --grid  # inspect the octree cells
@@ -503,11 +504,11 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
 | T, then left drag | Move the crystal and hands aside and melt a groove into the dial. T returns to orbit |
 | Shift + left swipe up, then down | Remove the face, then fit a clean one |
 | Shift + left swipe sideways | Slide in a new watch and clear all damage |
-| H | Native watch only. Toggle spoke flex. Opens the gear view if the watch is closed |
-| B | Native watch only. Switch between the fitted surface and solid voxel cubes |
-| V | Native watch only. Toggle the surface grid, or show cube wires in voxel mode |
-| N | Native watch only. Toggle flat or smooth shading on the fitted surface |
-| F | Native watch only. Swap gold and steel on the crown and movement |
+| H | Toggle spoke flex. Opens the gear view if the watch is closed |
+| B | Switch between the fitted surface and solid voxel cubes |
+| V | Toggle the surface grid, or show cube wires in voxel mode |
+| N | Toggle flat or smooth shading on the fitted surface |
+| F | Swap gold and steel on the crown and movement |
 | R | Reassemble and return to the automatic camera, preserving any grooves |
 | M, S, Escape | Toggle mirror, toggle studio lights, exit |
 
@@ -518,7 +519,9 @@ and compositor can still limit presentation.
 
 The recipes use the incremental `quick` profile. The still, sequence, benchmark
 and picture tests need EGL but no display. PNGs average two by two samples.
-Choose `--side`, `--open`, `--gears` or `--section` after the optional `--native` flag.
+The window, stills, sequences, ad and benchmarks all use the octree watch.
+The old `--native` flag is optional. Only `--compare` loads the separate studio
+reference. Choose `--side`, `--open`, `--gears`, `--morph`, `--slide` or `--section` for a preset.
 Use `--ad` on its own for the TV camera.
 Offscreen captures start at 10:09:37 for reproducibility.
 The sequence writes 60 frames per second of animation. The benchmark draws
@@ -529,14 +532,23 @@ GPU each time. It reports the median, 95th percentile and misses against
 [The native watch](watch/src/native.rs) uses a separate `lohko::Model`.
 Every watch part is an octree, including the crystal, hands, strap and gears.
 `Model::poses` animates its 21 limbs. The renderer contours each limb once and
-updates just the dial when the torch removes cells. The cutting plane is a
-reversible view. The floor, cutting highlights and torch belong to the viewer.
+updates just the dial when the torch removes cells. The floor, broadcast
+readout and torch are viewer props drawn by the same Lohko renderer.
+
+Right-drag edits the active model on a 1/128 m grid. The section pass
+visits intersected octree branches, keeps unaffected subtrees and removes
+the far side of the casing and front assembly. A new mesh closes the exposed
+cells using their own materials, with mixed cells sampled down to 1/256 m.
+The GPU clips cached outer surfaces at the same plane. Rewinding the
+temporary nodes before the next cut preserves the source and any torch
+damage. `Native::model()` returns the edited roots after a frame.
+`--slide` repeats a six-second sweep. Right-drag takes manual control.
 
 Press **V** for a cyan grid with brass points at major intersections.
 The shader intersects the visible surface with each limb’s local voxel planes
 at the depth of the source leaf. Finer lines fade to parent lines with distance.
-The grid follows rotating parts and dial edits. Transparent glass, the floor
-and cut highlights stay clear. Add `--grid` after the view preset for stills
+The grid follows rotating parts and dial edits. Transparent glass and the floor
+stay clear. Add `--grid` after the view preset for stills
 or benchmarks. The grid uses one byte per vertex and no extra draw pass.
 
 Press **B** to inspect the occupied leaves of the same octrees. The first

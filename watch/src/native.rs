@@ -1,7 +1,8 @@
 //! The watch built from native volumes. Every limb is an octree root.
-//! Only the workbench, torch and section highlights are outside the Model.
+//! Only the workbench and torch are outside the Model.
 mod build;
 mod morph;
+mod section;
 
 use crate::{
     CLOSED, Pose, lifted,
@@ -91,6 +92,7 @@ pub struct Native {
     pub voxels: bool,
     pub morph: bool,
     live: Option<morph::Live>,
+    sections: section::Sections,
     alternate: bool,
     flat: bool,
     pub grid: bool,
@@ -326,6 +328,7 @@ impl Native {
             voxels: false,
             morph: false,
             live: None,
+            sections: section::Sections::default(),
             alternate: false,
             flat: false,
             grid: false,
@@ -351,7 +354,14 @@ impl Native {
             .as_ref()
             .filter(|_| self.morph)
             .map_or(&self.model, |m| &m.model);
-        (&self.tree, model)
+        (
+            &self.tree,
+            if self.sections.active() {
+                &self.sections.model
+            } else {
+                model
+            },
+        )
     }
 
     pub fn flat_shading(&self) -> bool {
@@ -404,6 +414,7 @@ impl Native {
     }
 
     pub fn burn(&mut self, a: Vec2, b: Vec2, time: f32, cut: f32) {
+        self.sections.release(&mut self.tree);
         let (a, b) = (a * 128., b * 128.);
         let delta = b - a;
         let inv = 1. / delta.length_squared().max(1e-8);
@@ -437,38 +448,37 @@ impl Native {
 
     fn edit(&mut self, renderer: &mut Renderer, seconds: f32) {
         if self.dirty {
-            let mut limbs = self.model.limbs().to_vec();
-            limbs.last_mut().unwrap().link = self.dial.root;
-            self.model = Model::new(limbs).unwrap();
+            self.model.set_link(self.roles.len() - 1, self.dial.root);
+        }
+        if self.tree.len() > self.sweep_at {
             // Persistent edits leave earlier paths behind. Preserve the
             // original dial for swaps when reclaiming unreachable nodes.
-            if self.tree.len() > self.sweep_at {
-                let mut roots = [
-                    self.dial,
-                    World {
-                        root: self.clean,
-                        ..self.dial
-                    },
-                ];
-                let mut models = vec![self.model.clone()];
-                if let Some(live) = &self.live {
-                    models.push(live.model.clone());
-                }
-                World::sweep(&mut self.tree, &mut roots, &mut models);
-                if let Some(live) = &mut self.live {
-                    live.model = models.pop().unwrap();
-                }
-                self.model = models.pop().unwrap();
-                self.sweep_at = self.tree.len() + 90_000;
-                self.dial = roots[0];
-                self.clean = roots[1].root;
+            let mut roots = [
+                self.dial,
+                World {
+                    root: self.clean,
+                    ..self.dial
+                },
+            ];
+            let mut models = vec![self.model.clone()];
+            if let Some(live) = &self.live {
+                models.push(live.model.clone());
             }
+            World::sweep(&mut self.tree, &mut roots, &mut models);
+            if let Some(live) = &mut self.live {
+                live.model = models.pop().unwrap();
+            }
+            self.model = models.pop().unwrap();
+            self.sweep_at = self.tree.len() + 90_000;
+            self.dial = roots[0];
+            self.clean = roots[1].root;
         }
         // Keep both versions of the editable dial at the end of the library.
         // On first use insert the other cube meshes just before that tail.
         let build_cubes = self.voxels && self.cubes.is_empty();
         let build_live = self.morph && self.live.is_none();
         if self.dirty || build_cubes || build_live {
+            self.sections = section::Sections::default();
             let previous = self.adjustable.last().unwrap();
             let (last, vertex) = (previous.model, previous.range.start);
             let start = self.library.ranges[last].0;
@@ -547,6 +557,7 @@ impl Native {
                 .live
                 .as_ref()
                 .map_or(self.library.vertices.len(), |m| m.vertex);
+            let end = self.sections.first_vertex().map_or(end, |v| v.min(end));
             let vertices = &mut self.library.vertices[vertex..end];
             for v in vertices
                 .iter_mut()
@@ -569,24 +580,50 @@ impl Native {
         }
     }
 
+    /// The demo broadcast uses the same octrees and model edits as the bench.
+    pub fn broadcast(
+        &mut self,
+        renderer: &mut Renderer,
+        size: (i32, i32),
+        seconds: f64,
+        hour: f64,
+    ) -> lohko_render::draw::Pass<'static> {
+        let shot = crate::shot(seconds);
+        self.assemble(
+            renderer,
+            seconds as f32,
+            (hour.rem_euclid(12.) * 3600.) as f32,
+            shot.pose,
+        );
+        self.studio.ident.place(
+            &mut self.parts,
+            &shot,
+            size.0 as f32 / size.1 as f32,
+            hour,
+            self.studio.floor,
+        );
+        renderer.set_loose(&self.parts, Default::default(), None);
+        crate::view(size, shot.eye, shot.aim, crate::UP)
+    }
+
     pub fn tick(&mut self, renderer: &mut Renderer, seconds: f32, clock: f32, pose: Pose) {
+        self.assemble(renderer, seconds, clock, pose);
+        renderer.set_loose(&self.parts, Default::default(), None);
+    }
+
+    fn assemble(&mut self, renderer: &mut Renderer, seconds: f32, clock: f32, pose: Pose) {
+        self.sections.release(&mut self.tree);
         self.edit(renderer, seconds);
         if self.morph {
             let mut live = self.live.take().unwrap();
             live.update(self, renderer, seconds);
             self.live = Some(live);
         }
-        let live = self.live.as_ref().filter(|_| self.morph);
         if self.grid && self.voxels {
             renderer.show_voxel_wires();
         } else {
             renderer.show_thing_grid(self.grid);
         }
-        let geometry = if self.voxels {
-            &self.cubes
-        } else {
-            &self.adjustable
-        };
         let inst = Instance {
             joints: self
                 .roles
@@ -604,9 +641,28 @@ impl Native {
         };
         self.parts.clear();
         let offset = lifted(pose.lift);
-        let model = live.map_or(&self.model, |m| &m.model);
-        for (i, (p, role)) in model
-            .poses(&inst)
+        let poses = self
+            .live
+            .as_ref()
+            .filter(|_| self.morph)
+            .map_or(&self.model, |m| &m.model)
+            .poses(&inst);
+        let mut sections = std::mem::take(&mut self.sections);
+        // Keep axis-aligned cuts on the cell lattice.
+        let cut = if pose.cut < CLOSED {
+            (pose.cut * 128.).round() / 128.
+        } else {
+            CLOSED
+        };
+        sections.update(self, renderer, &poses, cut);
+        self.sections = sections;
+        let live = self.live.as_ref().filter(|_| self.morph);
+        let geometry = if self.voxels {
+            &self.cubes
+        } else {
+            &self.adjustable
+        };
+        for (i, (p, role)) in poses
             .into_iter()
             .zip(self.roles.iter().chain([&Role::Fixed]))
             .enumerate()
@@ -616,7 +672,8 @@ impl Native {
             }
             if pose.cut >= CLOSED
                 && pose.lift == 0.
-                && matches!(role, Role::Gear(..) | Role::Balance | Role::Train)
+                && (i == self.roles.len()
+                    || matches!(role, Role::Gear(..) | Role::Balance | Role::Train))
             {
                 continue;
             }
@@ -637,13 +694,7 @@ impl Native {
             item.middle = (origin + if role.front() { offset } else { Vec3::ZERO }).to_array();
             item.turn = rot.to_array();
             item.size = [p.scale as f32; 3];
-            if pose.cut < CLOSED && (role.front() || matches!(role, Role::Wall)) {
-                item.bend = Bend::section(
-                    rot.inverse() * Vec3::X,
-                    (pose.cut - origin.x) / p.scale as f32,
-                );
-            }
-            self.parts.push(item);
+            self.sections.place(i, item, &mut self.parts);
         }
         if let Some(at) = pose.tip {
             let mut nozzle = self.studio.nozzle;
@@ -652,29 +703,9 @@ impl Native {
                 Quat::from_rotation_arc(Vec3::Z, vec3(0.72, 0.48, 0.60).normalize()).to_array();
             self.parts.push(nozzle);
         }
-        if pose.cut < CLOSED {
-            for (shift, radii, z) in [
-                (Vec3::ZERO, [0.84, 1.], [-0.33, -0.071]),
-                (offset, [0.811, 0.979], [-0.063, 0.066]),
-                (offset, [0., 104. / 128.], [-10. / 128., -2. / 128.]),
-            ] {
-                let [inner, outer] =
-                    radii.map(|r: f32| (r.powi(2) - pose.cut.powi(2)).max(0.).sqrt());
-                if outer <= inner {
-                    continue;
-                }
-                for y in [-outer, inner] {
-                    let mut cap = self.studio.cap;
-                    cap.middle = (shift + vec3(pose.cut, y, z[0])).to_array();
-                    cap.size = [1., outer - inner, z[1] - z[0]];
-                    self.parts.push(cap);
-                }
-            }
-        }
         for item in &mut self.parts {
             item.middle[0] += pose.shift;
         }
-        renderer.set_loose(&self.parts, Default::default(), None);
     }
 }
 

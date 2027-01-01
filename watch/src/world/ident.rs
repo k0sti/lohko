@@ -5,7 +5,7 @@ use super::*;
 const WHITE: Finish = [244, 241, 227, 0];
 const AMBER: Finish = [255, 158, 66, 0];
 
-pub(super) struct Ident {
+pub(crate) struct Ident {
     logo: usize,
     dot: usize,
     digits: [usize; 10],
@@ -50,7 +50,7 @@ impl Builder {
 }
 
 impl Ident {
-    pub(super) fn place(
+    pub(crate) fn place(
         &self,
         out: &mut Vec<Loose>,
         shot: &crate::Shot,

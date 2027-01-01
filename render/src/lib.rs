@@ -22,6 +22,7 @@ pub mod models;
 pub mod panel;
 pub mod particles;
 pub mod patch;
+pub mod section;
 mod simple;
 mod still;
 pub mod stored;

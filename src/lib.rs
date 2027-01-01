@@ -14,7 +14,7 @@ mod transform;
 
 pub use io::IoWorld;
 pub use name::{Id, Name, Names};
-pub use octree::{Link, Node, Octree, Part, Placed, Plane};
+pub use octree::{Checkpoint, Link, Node, Octree, Part, Placed, Plane};
 pub use pack::Broken;
 pub use parts::{Work, finish, pause};
 pub use place::{MOST, Paste};
