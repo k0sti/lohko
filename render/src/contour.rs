@@ -501,13 +501,29 @@ impl Contour<'_> {
         // Counterclockwise from outside.
         let edges = [(u, 1), (v, 1), (u, -1), (v, -1)];
         for (along, sign) in edges {
-            self.edge(corner, along, sign * size, &mut polygon);
+            if self.view.smooth == 0. {
+                // Unmoved sides are rectangles even at mixed depths.
+                polygon.push(DVec3::from_array(corner.map(f64::from)));
+            } else {
+                self.edge(corner, along, sign * size, &mut polygon);
+            }
             corner[along] += sign * size;
         }
         if !positive {
             polygon.reverse();
         }
-        let (owner, material) = self.material(leaf, other, axis, positive);
+        // In voxel mode the exposed face belongs to the occupied cube,
+        // even when an empty neighbour carries a surface sample.
+        let (owner, material) = if self.view.smooth == 0. {
+            (
+                leaf,
+                self.tree
+                    .side_material(self.cut.leaves[leaf].link, axis, positive)
+                    .unwrap_or(0),
+            )
+        } else {
+            self.material(leaf, other, axis, positive)
+        };
         let color = if self.view.tint_lod {
             let [r, g, b] = lod_color(self.cut.leaves[leaf].lod);
             [r, g, b, 255]

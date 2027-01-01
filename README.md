@@ -479,6 +479,8 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
     just watch --native --section     # inspect its movement
     just watch --native --gears       # close-up of the exposed gears
     just watch --native --section --grid  # inspect the octree cells
+    just watch --native --gears --voxels  # solid octree cubes
+    just watch --native --gears --voxels --grid  # cube wireframe
     just watch --native --export output/native-watch
     just watch --compare output/compare  # matched studio and octree PNGs
     just watch --fps max              # or give a rate such as 120
@@ -500,8 +502,9 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
 | T, then left drag | Move the crystal and hands aside and melt a groove into the dial. T returns to orbit |
 | Shift + left swipe up, then down | Remove the face, then fit a clean one |
 | Shift + left swipe sideways | Slide in a new watch and clear all damage |
-| V | Native watch only. Toggle the voxel grid on opaque watch parts |
-| N | Native watch only. Toggle flat or smooth shading across the entire watch |
+| B | Native watch only. Switch between the fitted surface and solid voxel cubes |
+| V | Native watch only. Toggle the surface grid, or show cube wires in voxel mode |
+| N | Native watch only. Toggle flat or smooth shading on the fitted surface |
 | F | Native watch only. Swap gold and steel on the crown and movement |
 | R | Reassemble and return to the automatic camera, preserving any grooves |
 | M, S, Escape | Toggle mirror, toggle studio lights, exit |
@@ -533,6 +536,16 @@ at the depth of the source leaf. Finer lines fade to parent lines with distance.
 The grid follows rotating parts and dial edits. Transparent glass, the floor
 and cut highlights stay clear. Add `--grid` after the view preset for stills
 or benchmarks. The grid uses one byte per vertex and no extra draw pass.
+
+Press **B** to inspect the occupied leaves of the same octrees. The first
+switch builds and caches the cube meshes. Later switches reuse them. Both
+meshes follow the same joints and torch edits. A plane-cut leaf counts as
+solid when the contourer's majority test accepts it. The cube faces stay
+axis-aligned in each limb, whatever the **N** setting. **V** in this mode
+draws the exposed cube edges in brass and cyan with hidden lines suppressed.
+The wire spacing follows the solid leaf even beside a finer empty neighbour.
+Other models can use `Library::add_voxel_world`, the returned cache's
+`grid_levels` and `Renderer::show_voxel_wires` with unit root coordinates.
 
 The two builders share case profiles, movement dimensions and finishes.
 [`field::bake`](render/src/field.rs) samples a signed distance and material

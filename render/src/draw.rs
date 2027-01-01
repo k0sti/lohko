@@ -1612,7 +1612,13 @@ impl Renderer {
 
     /// Show or hide the grid without uploading geometry or changing materials.
     pub fn show_thing_grid(&mut self, show: bool) {
-        self.things.grid_visible = show;
+        self.things.grid_style = if show { 1. } else { 0. };
+    }
+
+    /// Show just the visible cell edges on dark faces. Use with
+    /// [crate::models::Library::add_voxel_world] for hidden-line cube views.
+    pub fn show_voxel_wires(&mut self) {
+        self.things.grid_style = 2.;
     }
 
     /// Edit a contiguous span of the current thing library in place. Keep the

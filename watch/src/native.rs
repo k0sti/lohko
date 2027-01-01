@@ -48,12 +48,22 @@ impl Role {
 // Bake both settings once. A key press swaps only the chosen attribute
 // and uploads the affected spans, including after a dial edit.
 struct Adjustable {
+    model: usize,
     range: std::ops::Range<usize>,
     normals: Vec<[i8; 3]>,
     finishes: Vec<[u8; 4]>,
 }
 
 impl Adjustable {
+    fn swap_finish(&mut self, lib: &mut Library) {
+        for (v, c) in lib.vertices[self.range.clone()]
+            .iter_mut()
+            .zip(&mut self.finishes)
+        {
+            std::mem::swap(&mut v.color, c);
+        }
+    }
+
     fn swap_normals(&mut self, lib: &mut Library) {
         let vertices = &mut lib.vertices[self.range.clone()];
         for (v, n) in vertices.iter_mut().zip(&mut self.normals) {
@@ -76,6 +86,9 @@ fn surface_style(name: &str, role: Role) -> Option<SurfaceStyle> {
 
 pub struct Native {
     adjustable: Vec<Adjustable>,
+    cubes: Vec<Adjustable>,
+    pub voxels: bool,
+    alternate: bool,
     flat: bool,
     pub grid: bool,
     levels: Vec<u8>,
@@ -90,8 +103,6 @@ pub struct Native {
     heated: Vec<f32>,
     library: Library,
     studio: Studio,
-    first: usize,
-    vertex: usize,
     parts: Vec<Loose>,
 }
 
@@ -130,6 +141,7 @@ fn contour(
     role: Role,
     lib: &mut Library,
     levels: &mut Vec<u8>,
+    voxels: bool,
 ) -> Adjustable {
     let n = lib.vertices.len();
     let lod = (limb.level - UNIT) as u8;
@@ -138,14 +150,18 @@ fn contour(
         root: limb.link,
     };
     let style = surface_style(&limb.name, role);
-    let (_, cache) =
-        lib.add_fitted_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES, FIT_ROUNDS);
+    let (model, cache) = if voxels {
+        lib.add_voxel_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES)
+    } else {
+        lib.add_fitted_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES, FIT_ROUNDS)
+    };
     levels.extend(cache.grid_levels());
     let range = n..lib.vertices.len();
     let vertices = &mut lib.vertices[range.clone()];
     // Capture normals before either neighbour averaging or analytic
     // shading. Preserve normal.w, which tags transparent glass.
     let mut adjustable = Adjustable {
+        model,
         range,
         normals: Vec::new(),
         finishes: Vec::new(),
@@ -163,14 +179,7 @@ fn contour(
     {
         return adjustable;
     }
-    adjustable.normals = vertices
-        .iter()
-        .map(|v| {
-            let [x, y, z, _] = v.normal;
-            [x, y, z]
-        })
-        .collect();
-    if let Some(style) = style {
+    if style.is_some() {
         let mut alternate = FINISHES;
         alternate[build::GOLD as usize] = crate::design::STEEL;
         alternate[build::GILT as usize] = crate::design::POLISH;
@@ -179,6 +188,23 @@ fn contour(
             alternate[build::SILVER as usize] = crate::design::GILT;
         }
         adjustable.finishes = cache.materials().map(|id| alternate[id as usize]).collect();
+    }
+    if voxels {
+        if matches!(role, Role::Glass) {
+            for v in vertices {
+                v.normal[3] = 126;
+            }
+        }
+        return adjustable;
+    }
+    adjustable.normals = vertices
+        .iter()
+        .map(|v| {
+            let [x, y, z, _] = v.normal;
+            [x, y, z]
+        })
+        .collect();
+    if let Some(style) = style {
         cache.shade_planes(vertices, &SurfaceMap::uniform(style), PLANE_DEGREES);
         if let Role::Gear(teeth, ..) = role {
             align_inlay(vertices, cache.materials(), teeth);
@@ -272,13 +298,10 @@ impl Native {
         let (tree, model, roles) = build::make();
         let mut library = Library::default();
         let studio = studio(renderer, &mut library);
-        let first = library.ranges.len();
-        let mut vertex = 0;
         let mut adjustable = Vec::new();
         let mut levels = vec![0; library.vertices.len()];
         for (limb, &role) in model.limbs().iter().zip(&roles) {
-            vertex = library.vertices.len();
-            adjustable.push(contour(&tree, limb, role, &mut library, &mut levels));
+            adjustable.push(contour(&tree, limb, role, &mut library, &mut levels, false));
         }
         let clean = model.limbs().last().unwrap().link;
         let dial = World {
@@ -296,6 +319,9 @@ impl Native {
         renderer.set_still(&[instance(studio.floor)], &[1], Default::default());
         Self {
             adjustable,
+            cubes: Vec::new(),
+            voxels: false,
+            alternate: false,
             flat: false,
             grid: false,
             levels,
@@ -310,8 +336,6 @@ impl Native {
             heated: vec![f32::NEG_INFINITY; 256 * 256],
             library,
             studio,
-            first,
-            vertex,
             parts: Vec::new(),
         }
     }
@@ -341,15 +365,16 @@ impl Native {
 
     /// Swap steel and gold independently of the current normals.
     pub fn toggle_finish(&mut self, renderer: &mut Renderer) {
-        for part in &mut self.adjustable {
+        self.alternate = !self.alternate;
+        for part in self.adjustable.iter_mut().chain(&mut self.cubes) {
             if part.finishes.is_empty() {
                 continue;
             }
-            let vertices = &mut self.library.vertices[part.range.clone()];
-            for (v, c) in vertices.iter_mut().zip(&mut part.finishes) {
-                std::mem::swap(&mut v.color, c);
-            }
-            renderer.update_thing_vertices(part.range.start, vertices);
+            part.swap_finish(&mut self.library);
+            renderer.update_thing_vertices(
+                part.range.start,
+                &self.library.vertices[part.range.clone()],
+            );
         }
     }
 
@@ -393,7 +418,6 @@ impl Native {
     }
 
     fn edit(&mut self, renderer: &mut Renderer, seconds: f32) {
-        let last = self.first + self.roles.len() - 1;
         if self.dirty {
             let mut limbs = self.model.limbs().to_vec();
             limbs.last_mut().unwrap().link = self.dial.root;
@@ -417,31 +441,74 @@ impl Native {
                 self.dial = roots[0];
                 self.clean = roots[1].root;
             }
+        }
+        // Keep both versions of the editable dial at the end of the library.
+        // On first use insert the other cube meshes just before that tail.
+        let build_cubes = self.voxels && self.cubes.is_empty();
+        if self.dirty || build_cubes {
+            let previous = self.adjustable.last().unwrap();
+            let (last, vertex) = (previous.model, previous.range.start);
             let start = self.library.ranges[last].0;
             self.library.ranges.truncate(last);
             self.library.indices.truncate(start as usize);
-            self.library.vertices.truncate(self.vertex);
-            self.levels.truncate(self.vertex);
+            self.library.vertices.truncate(vertex);
+            self.levels.truncate(vertex);
+            if build_cubes {
+                for (limb, &role) in self
+                    .model
+                    .limbs()
+                    .iter()
+                    .zip(&self.roles)
+                    .take(self.roles.len() - 1)
+                {
+                    let mut part = contour(
+                        &self.tree,
+                        limb,
+                        role,
+                        &mut self.library,
+                        &mut self.levels,
+                        true,
+                    );
+                    if self.alternate {
+                        part.swap_finish(&mut self.library);
+                    }
+                    self.cubes.push(part);
+                }
+            }
+            let limb = self.model.limbs().last().unwrap();
             let mut dial = contour(
                 &self.tree,
-                self.model.limbs().last().unwrap(),
+                limb,
                 Role::Dial,
                 &mut self.library,
                 &mut self.levels,
+                false,
             );
             if self.flat {
                 dial.swap_normals(&mut self.library);
             }
             *self.adjustable.last_mut().unwrap() = dial;
-            renderer.replace_thing_tail(&self.library, last, self.vertex);
-            renderer.set_thing_grid(&self.levels, self.vertex);
+            if !self.cubes.is_empty() {
+                self.cubes.truncate(self.roles.len() - 1);
+                self.cubes.push(contour(
+                    &self.tree,
+                    limb,
+                    Role::Dial,
+                    &mut self.library,
+                    &mut self.levels,
+                    true,
+                ));
+            }
+            renderer.replace_thing_tail(&self.library, last, vertex);
+            renderer.set_thing_grid(&self.levels, vertex);
             self.dirty = false;
         }
         if let Some(t) = self.hot {
             if seconds >= t + 1.1 {
                 self.hot = None;
             }
-            let vertices = &mut self.library.vertices[self.vertex..];
+            let vertex = self.adjustable.last().unwrap().range.start;
+            let vertices = &mut self.library.vertices[vertex..];
             for v in vertices
                 .iter_mut()
                 .filter(|v| v.color[3] == 0 || v.color == FINISHES[BURN as usize])
@@ -459,13 +526,22 @@ impl Native {
                     FINISHES[BURN as usize]
                 };
             }
-            renderer.update_thing_vertices(self.vertex, vertices);
+            renderer.update_thing_vertices(vertex, vertices);
         }
     }
 
     pub fn tick(&mut self, renderer: &mut Renderer, seconds: f32, clock: f32, pose: Pose) {
         self.edit(renderer, seconds);
-        renderer.show_thing_grid(self.grid);
+        if self.grid && self.voxels {
+            renderer.show_voxel_wires();
+        } else {
+            renderer.show_thing_grid(self.grid);
+        }
+        let geometry = if self.voxels {
+            &self.cubes
+        } else {
+            &self.adjustable
+        };
         let inst = Instance {
             joints: self
                 .roles
@@ -496,7 +572,7 @@ impl Native {
             {
                 continue;
             }
-            let mut item = instance(self.first + i);
+            let mut item = instance(geometry[i].model);
             let origin = glam::DVec3::from(p.position).as_vec3();
             let rot = glam::DQuat::from_array(p.rotation).as_quat();
             item.middle = (origin + if role.front() { offset } else { Vec3::ZERO }).to_array();

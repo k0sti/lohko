@@ -141,11 +141,18 @@ impl View {
                 "Right drag to cut • Shift + swipe • X section • G gears • E open • T torch"
             };
             let shading = match &self.demo.watch {
-                super::Watch::Native(watch) if watch.flat_shading() => "Flat • N for smooth | ",
-                super::Watch::Native(_) => "Smooth • N for flat | ",
+                super::Watch::Native(watch) if watch.voxels => "B surface | ",
+                super::Watch::Native(watch) if watch.flat_shading() => {
+                    "B cubes • Flat • N for smooth | "
+                }
+                super::Watch::Native(_) => "B cubes • Smooth • N for flat | ",
                 _ => "",
             };
             let grid = match &self.demo.watch {
+                super::Watch::Native(watch) if watch.voxels && watch.grid => {
+                    "Cube wires • V solid | "
+                }
+                super::Watch::Native(watch) if watch.voxels => "Solid voxels • V wires | ",
                 super::Watch::Native(watch) if watch.grid => "Grid on • V to hide | ",
                 super::Watch::Native(_) => "V grid | ",
                 _ => "",
@@ -166,6 +173,7 @@ impl View {
 struct Shell {
     mode: String,
     native: bool,
+    voxels: bool,
     grid: bool,
     view: Option<View>,
     rate: Option<u32>,
@@ -179,6 +187,9 @@ impl ApplicationHandler for Shell {
             match View::open(events, self.native) {
                 Ok(mut v) => {
                     super::preset(&mut v.demo, &self.mode);
+                    if self.voxels {
+                        v.demo.toggle_voxels();
+                    }
                     if self.grid {
                         v.demo.toggle_grid();
                     }
@@ -326,6 +337,7 @@ impl ApplicationHandler for Shell {
                         view.demo.ad = false;
                         view.demo.reset();
                     }
+                    PhysicalKey::Code(KeyCode::KeyB) => view.demo.toggle_voxels(),
                     PhysicalKey::Code(KeyCode::KeyV) => view.demo.toggle_grid(),
                     PhysicalKey::Code(KeyCode::KeyN) => {
                         if let super::Watch::Native(watch) = &mut view.demo.watch {
@@ -372,11 +384,13 @@ pub fn run(
     frames: Option<u32>,
     mode: String,
     native: bool,
+    voxels: bool,
     grid: bool,
 ) -> Result<()> {
     let mut shell = Shell {
         mode,
         native,
+        voxels,
         grid,
         view: None,
         rate,

@@ -26,6 +26,12 @@ pub struct Library {
     pub tallest: f32,
 }
 
+enum Meshing<'a> {
+    Surface,
+    Fitted(&'a mut crate::surface::SurfaceCache, usize),
+    Voxels(&'a mut crate::surface::SurfaceCache),
+}
+
 impl Library {
     /// Add a native octree world as one instanceable model in metres relative
     /// to `origin`. The table maps material IDs to RGB and a finish byte
@@ -39,7 +45,7 @@ impl Library {
         lod: u8,
         finishes: &[[u8; 4]],
     ) -> usize {
-        self.append_world(tree, world, origin, lod, finishes, None)
+        self.append_world(tree, world, origin, lod, finishes, Meshing::Surface)
     }
 
     /// Like [`Self::add_world`], also return a cache for the appended vertices.
@@ -54,6 +60,29 @@ impl Library {
         finishes: &[[u8; 4]],
     ) -> (usize, crate::surface::SurfaceCache) {
         self.add_fitted_world(tree, world, origin, lod, finishes, lohko::SETTLE_ROUNDS)
+    }
+
+    /// Draw exposed sides of occupied octree leaves as axis-aligned cubes.
+    /// A cut cell counts as occupied under the same majority rule as contouring.
+    /// The cache records the solid leaf depth even at a finer empty neighbour.
+    pub fn add_voxel_world(
+        &mut self,
+        tree: &lohko::Octree,
+        world: lohko::World,
+        origin: glam::DVec3,
+        lod: u8,
+        finishes: &[[u8; 4]],
+    ) -> (usize, crate::surface::SurfaceCache) {
+        let mut cache = crate::surface::SurfaceCache::default();
+        let model = self.append_world(
+            tree,
+            world,
+            origin,
+            lod,
+            finishes,
+            Meshing::Voxels(&mut cache),
+        );
+        (model, cache)
     }
 
     /// Like [Self::add_editable_world], with an explicit limit on plane fitting
@@ -74,7 +103,7 @@ impl Library {
             origin,
             lod,
             finishes,
-            Some((&mut cache, rounds)),
+            Meshing::Fitted(&mut cache, rounds),
         );
         (model, cache)
     }
@@ -86,8 +115,13 @@ impl Library {
         origin: glam::DVec3,
         lod: u8,
         finishes: &[[u8; 4]],
-        edit: Option<(&mut crate::surface::SurfaceCache, usize)>,
+        meshing: Meshing<'_>,
     ) -> usize {
+        let (cache, smooth, rounds) = match meshing {
+            Meshing::Surface => (None, 1., lohko::SETTLE_ROUNDS),
+            Meshing::Fitted(cache, rounds) => (Some(cache), 1., rounds),
+            Meshing::Voxels(cache) => (Some(cache), 0., 0),
+        };
         let view = crate::mesh::View {
             palette: &[],
             eye: Vec3::ZERO,
@@ -95,16 +129,10 @@ impl Library {
             detail: 0.,
             tint_lod: false,
             outlines: false,
-            smooth: 1.,
+            smooth,
         };
-        let (cache, rounds) = edit.unzip();
         let mesh = lohko::finish(crate::contour::surfaces(
-            tree,
-            world.root,
-            &view,
-            finishes,
-            cache,
-            rounds.unwrap_or(lohko::SETTLE_ROUNDS),
+            tree, world.root, &view, finishes, cache, rounds,
         ));
         let (low, side) = world.frame.place(&lohko::Address::root());
         let offset = glam::DVec3::from(low) - origin;
@@ -463,7 +491,7 @@ pub(crate) struct Things {
     grid: glow::Buffer,
     grid_filled: usize,
     grid_room: usize,
-    pub grid_visible: bool,
+    pub grid_style: f32,
     alternate: Option<[Program; 2]>,
     use_studio: bool,
     program: Program,
@@ -649,7 +677,7 @@ impl Things {
                 grid: gl.create_buffer()?,
                 grid_filled: 0,
                 grid_room: 0,
-                grid_visible: false,
+                grid_style: 0.,
                 alternate: None,
                 use_studio: false,
                 placed: Placed {
@@ -683,7 +711,7 @@ impl Things {
 
     pub unsafe fn upload(&mut self, gl: &glow::Context, library: Library) {
         self.grid_filled = 0;
-        self.grid_visible = false;
+        self.grid_style = 0.;
         (self.filled, self.room) = ([0; 3], [0; 3]);
         self.ranges.clear();
         self.clears.clear();
@@ -1210,9 +1238,11 @@ impl Things {
         // SAFETY: the instance ranges lie within the uploaded data.
         unsafe {
             program.start(gl, matrix, space, lit);
-            let grid =
-                self.grid_visible && self.grid_filled == self.filled[0] / size_of::<Vertex>();
-            gl.uniform_1_f32(program.edges.as_ref(), if grid { 1. } else { 0. });
+            let grid = self.grid_filled == self.filled[0] / size_of::<Vertex>();
+            gl.uniform_1_f32(
+                program.edges.as_ref(),
+                if grid { self.grid_style } else { 0. },
+            );
             let [x, y, z] = around.to_array();
             gl.uniform_4_f32(program.placement.as_ref(), x, y, z, 1.0);
             gl.enable(glow::CULL_FACE);
@@ -1271,6 +1301,42 @@ fn ball_of(models: &[Ball], thing: &Loose) -> Option<Ball> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cube_faces_keep_the_occupied_leaf_depth_across_finer_neighbours() {
+        use lohko::{Frame, Link, Octree, Symmetry, World};
+        let mut tree = Octree::new(Symmetry::None);
+        let mut fine = [Link::EMPTY; 8];
+        // Mostly empty, with a different material right at the shared face.
+        fine[0] = tree.plane([0.25, 0., 0.], [1., 0., 0.], 1);
+        let mut cells = [Link::EMPTY; 8];
+        cells[0] = tree.plane([0.75, 0., 0.], [1., 0., 0.], 0);
+        cells[1] = tree.branch(fine);
+        let world = World {
+            frame: Frame::new(0, -2, [0; 3]).unwrap(),
+            root: tree.branch(cells),
+        };
+        let mut lib = Library::default();
+        let (_, cache) = lib.add_voxel_world(&tree, world, glam::DVec3::ZERO, 2, &[[1; 4], [2; 4]]);
+        assert!(
+            cache
+                .grid_levels()
+                .eq(std::iter::repeat_n(2, lib.vertices.len()))
+        );
+        assert!(cache.materials().all(|m| m == 0));
+        // Six faces, with one split into four by the neighbouring branch.
+        assert_eq!(lib.indices.len(), 9 * 6);
+        for v in lib.vertices {
+            assert_eq!(
+                v.normal.iter().filter(|n| n.unsigned_abs() == 127).count(),
+                1
+            );
+            assert!(v.position.iter().all(|x| (x * 4.).fract() == 0.));
+            if v.normal[0] > 0 {
+                assert_eq!(v.position[0], 0.5);
+            }
+        }
+    }
 
     #[test]
     fn a_world_keeps_its_frame_and_distinct_metal_finishes() {

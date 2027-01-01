@@ -165,6 +165,12 @@ impl Demo {
         self.orbit.get_or_insert_with(|| Orbit::from_eye(self.eye))
     }
 
+    fn toggle_voxels(&mut self) {
+        if let Watch::Native(watch) = &mut self.watch {
+            watch.voxels = !watch.voxels;
+        }
+    }
+
     fn toggle_grid(&mut self) {
         if let Watch::Native(watch) = &mut self.watch {
             watch.grid = !watch.grid;
@@ -375,14 +381,14 @@ fn surfaces(dir: &Path, mode: &str) -> Result<()> {
     Ok(())
 }
 
-const HELP: &str = "watch [--native] [--side | --open | --section | --gears] [--grid] | watch --ad [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
+const HELP: &str = "watch [--native] [--side | --open | --section | --gears] [--voxels] [--grid] | watch --ad [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
 watch --compare DIR saves matched studio and native frames and reports RGB error.
 watch --native [--side | --open | --section | --gears] --surfaces DIR saves both finishes and shading modes.
 watch --native --export DIR writes the octree pack and rig without a display.
 Left drag orbits, middle drag pans, scroll zooms. Right drag left to slice, right to restore.
 Shift + left swipe up detaches the face, down fits a fresh one, sideways replaces the watch.
 T toggles the torch. Draw on the dial with left drag. E opens/closes, X inspects a section, G zooms into the gears.
-Native only: V toggles the voxel grid. N toggles flat and smooth shading across the watch, F swaps gold and steel.
+Native only: B toggles solid voxel cubes. V toggles the surface grid or cube wireframe. N toggles flat and smooth shading across the watch, F swaps gold and steel.
 R reassembles and resumes the camera. M mirror, S studio, Escape exits.";
 
 fn preset(demo: &mut Demo, mode: &str) {
@@ -411,15 +417,17 @@ fn main() -> Result<()> {
         ] => (*mode, rest),
         _ => ("", args),
     };
+    let voxels = args.first() == Some(&"--voxels");
+    let args = &args[usize::from(voxels)..];
     let grid = args.first() == Some(&"--grid");
     let args = &args[usize::from(grid)..];
-    if (native && mode == "--ad") || (grid && !native) {
+    if (native && mode == "--ad") || ((voxels || grid) && !native) {
         return Err(HELP.into());
     }
     match args {
         ["--compare", dir] if !native && mode.is_empty() => compare(Path::new(dir)),
-        ["--surfaces", dir] if native && !grid => surfaces(Path::new(dir), mode),
-        ["--export", dir] if native && !grid && mode.is_empty() => {
+        ["--surfaces", dir] if native && !voxels && !grid => surfaces(Path::new(dir), mode),
+        ["--export", dir] if native && !voxels && !grid && mode.is_empty() => {
             Ok(world::native::export(Path::new(dir))?)
         }
         ["--help"] => {
@@ -430,6 +438,9 @@ fn main() -> Result<()> {
             let (gl, _context) = egl::context()?;
             let mut demo = Demo::new(gl, native)?;
             preset(&mut demo, mode);
+            if voxels {
+                demo.toggle_voxels();
+            }
             if grid {
                 demo.toggle_grid();
             }
@@ -470,7 +481,7 @@ fn main() -> Result<()> {
                     _ => return Err(HELP.into()),
                 }
             }
-            window::run(rate, frames, mode.to_owned(), native, grid)
+            window::run(rate, frames, mode.to_owned(), native, voxels, grid)
         }
     }
 }
@@ -570,6 +581,19 @@ fn exercise_watch(native: bool) -> Result<()> {
     let open = picture(&mut demo);
     assert!(cut != open && open != original && cut != original);
     demo.pose.lift = 0.;
+    let wire = if native {
+        demo.toggle_voxels();
+        let wires = picture(&mut demo);
+        assert!(wires != original);
+        demo.toggle_grid();
+        let solid = picture(&mut demo);
+        assert!(solid != wires);
+        demo.toggle_grid();
+        assert!(picture(&mut demo) == wires);
+        Some(wires)
+    } else {
+        None
+    };
     demo.watch.burn(
         Vec2::new(-0.4, -0.3),
         Vec2::new(0.4, -0.3),
@@ -577,12 +601,17 @@ fn exercise_watch(native: bool) -> Result<()> {
         world::CLOSED,
     );
     let start = Instant::now();
-    assert!(original != picture(&mut demo));
+    let carved = picture(&mut demo);
+    assert!(wire.as_ref().unwrap_or(&original) != &carved);
     println!("carving frame including readback {:?}", start.elapsed());
     if native {
         assert_ne!(original_root, dial(&demo));
     }
     demo.watch.fresh();
+    if let Some(wires) = wire {
+        assert!(wires == picture(&mut demo));
+        demo.toggle_voxels();
+    }
     assert!(original == picture(&mut demo));
     assert_eq!(original_root, dial(&demo));
     if let Watch::Native(watch) = &mut demo.watch {
@@ -631,6 +660,18 @@ fn native_finishes_and_normals_change_independently() -> Result<()> {
         demo.toggle_grid();
         assert!(plain == picture(&mut demo));
     }
+    let surface = picture(&mut demo);
+    finish(&mut demo);
+    demo.toggle_voxels();
+    let steel_cubes = picture(&mut demo);
+    finish(&mut demo);
+    let gold_cubes = picture(&mut demo);
+    assert!(steel_cubes != gold_cubes && surface != gold_cubes);
+    normals(&mut demo);
+    assert!(gold_cubes == picture(&mut demo));
+    normals(&mut demo);
+    demo.toggle_voxels();
+    assert!(surface == picture(&mut demo));
     // The closed side view exposes the large case and bezel without
     // any movement. A crown-only toggle used to pass the section test.
     demo.reset();
