@@ -38,7 +38,8 @@ impl Address {
         self.0.len()
     }
 
-    pub(crate) fn octants(&self) -> &[u8] {
+    /// Octants in order from the root to this cell.
+    pub fn octants(&self) -> &[u8] {
         &self.0
     }
 

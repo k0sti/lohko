@@ -39,6 +39,34 @@ impl Library {
         lod: u8,
         finishes: &[[u8; 4]],
     ) -> usize {
+        self.append_world(tree, world, origin, lod, finishes, None)
+    }
+
+    /// Like [`Self::add_world`], also return a cache for the appended vertices.
+    /// Apply [`crate::surface::SurfaceCache::shade`] or recolor to that slice
+    /// and upload changes with [`crate::draw::Renderer::update_thing_vertices`].
+    pub fn add_editable_world(
+        &mut self,
+        tree: &lohko::Octree,
+        world: lohko::World,
+        origin: glam::DVec3,
+        lod: u8,
+        finishes: &[[u8; 4]],
+    ) -> (usize, crate::surface::SurfaceCache) {
+        let mut cache = crate::surface::SurfaceCache::default();
+        let model = self.append_world(tree, world, origin, lod, finishes, Some(&mut cache));
+        (model, cache)
+    }
+
+    fn append_world(
+        &mut self,
+        tree: &lohko::Octree,
+        world: lohko::World,
+        origin: glam::DVec3,
+        lod: u8,
+        finishes: &[[u8; 4]],
+        cache: Option<&mut crate::surface::SurfaceCache>,
+    ) -> usize {
         let view = crate::mesh::View {
             palette: &[],
             eye: Vec3::ZERO,
@@ -48,7 +76,9 @@ impl Library {
             outlines: false,
             smooth: 1.,
         };
-        let mesh = lohko::finish(crate::contour::surfaces(tree, world.root, &view, finishes));
+        let mesh = lohko::finish(crate::contour::surfaces(
+            tree, world.root, &view, finishes, cache,
+        ));
         let (low, side) = world.frame.place(&lohko::Address::root());
         let offset = glam::DVec3::from(low) - origin;
         let first = self.vertices.len() as u32;

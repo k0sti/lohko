@@ -26,6 +26,7 @@ mod simple;
 mod still;
 pub mod stored;
 pub mod stream;
+pub mod surface;
 pub mod whole;
 pub mod wires;
 

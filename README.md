@@ -425,6 +425,45 @@ too; on the web, V is the only key for them.
 
 Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 
+### Surface settings for octrees
+
+[`SurfaceMap`](render/src/surface.rs) keeps shading rules separate from the
+octree and finish palette. A root-relative address selects an occurrence
+even when several parts of a world share the same node. Existing builders
+keep their previous behaviour unless you opt in.
+
+```rust
+use lohko::Address;
+use lohko_render::{contour, surface::{SurfaceMap, SurfaceStyle}};
+
+let mut styles = SurfaceMap::uniform(SurfaceStyle::smooth([true, true, false], 40.));
+let part = Address::root().child(3).unwrap();
+styles.set_face(&part, 5, Some(SurfaceStyle::FLAT)); // +Z
+
+let (mut mesh, cache) = contour::editable(&tree, world.root, &view, &finishes);
+cache.shade(&mut mesh.vertices, &styles);
+cache.recolor(&mut mesh.vertices, &new_finishes);
+```
+
+- `set` assigns a subtree. `set_face` assigns one orientation within it,
+  ordered −X, +X, −Y, +Y, −Z, +Z. Finer settings win, with faces taking
+  precedence at equal depth. Pass `None` to restore inheritance. Overrides
+  below the drawn cell's level take effect when that detail becomes visible.
+- `set_material_default` is optional and applies only where no setting was
+  inherited. Without a setting, faces are flat. Different finishes can share
+  smooth normals. Both faces must allow the blend.
+- `preserve_planes` keeps uncut voxel sides flat. `preserve_edges` enforces
+  the degree threshold. Disabled axes keep faces with differing normal
+  components on those axes apart. These settings affect lighting only.
+- For a model library, use `Library::add_editable_world` and apply the cache to
+  the appended vertex slice. Send changes with `Renderer::update_thing_vertices`.
+  Recreate the cache after geometry or LOD changes. Keep the opaque or clear
+  classification unchanged during in-place updates.
+- `Stored::with_surfaces` applies the same rules to opaque faces as chunks load.
+  Custom generators can implement `chunk::Outside::surface`. Reload affected
+  chunks after changes, including neighbours sharing a boundary. Styled chunks
+  use per-corner lighting, which limits flat patch merging.
+
 ### Watch on smoked glass
 
     just watch                        # native window, 60 fps
@@ -450,6 +489,8 @@ Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
 | T, then left drag | Move the crystal and hands aside and melt a groove into the dial. T returns to orbit |
 | Shift + left swipe up, then down | Remove the face, then fit a clean one |
 | Shift + left swipe sideways | Slide in a new watch and clear all damage |
+| N | Native watch only. Toggle flat or smooth shading on the crown and movement |
+| F | Native watch only. Swap gold and steel on the crown and movement |
 | R | Reassemble and return to the automatic camera, preserving any grooves |
 | M, S, Escape | Toggle mirror, toggle studio lights, exit |
 
@@ -478,9 +519,10 @@ The two builders share case profiles, movement dimensions and finishes.
 [`field::bake`](render/src/field.rs) samples a signed distance and material
 into standard Lohko solids and plane cuts. It refines near bends and material
 boundaries. The finest dial markings use 1/512 m cells. The editable dial
-stays at 1/128 m. [`mesh::smooth_normals`](render/src/mesh.rs) blends normals
-within a crease angle on selected local axes. The wheels keep flat end caps
-along Z and the crown uses X. The crystal has a tapered rim and curved reflection normals.
+stays at 1/128 m. The wheels keep flat end caps along Z and the crown uses
+X. The crystal has a tapered rim and curved reflection normals. To compare
+finishes and surface normals, start in `--native --section` and press F and N
+in either order. Both settings reuse the same geometry and indices.
 
 `--compare DIR` builds each watch once and writes closed, open and section
 views at 1.5 seconds with matching cameras. It prints the mean absolute
@@ -491,8 +533,9 @@ with and without reflections.
 `lohko_watch::native::model()` builds the tree, rig and palette without GL.
 The export writes the clean model. Load `watch.lohk` with `Octree::load` using
 `Symmetry::None`. Each entry in the accompanying `watch.toml` describes a limb
-in root order, including its placement, pivot and motion around Z. The fourth
-palette byte encodes the renderer finish. The TOML is specific to this example.
+in root order, including its placement, pivot and motion around Z.
+Smoothed limbs also record the default axis mask, crease angle in degrees
+and plane and edge settings. The fourth palette byte encodes the renderer finish. The TOML is specific to this example.
 
 [The studio watch](watch/src/world.rs) builds a library once. The movement's mainplate
 and screw seats are a native octree. `Library::add_world` contours it in metres

@@ -7,13 +7,13 @@ use lohko_render::field;
 // Only the smallest lettering and indices use the finest spacing.
 pub(super) const UNIT: i8 = -9;
 pub(super) const STEEL: u16 = 0;
-const SILVER: u16 = 1;
+pub(super) const SILVER: u16 = 1;
 const DARK: u16 = 2;
 pub(super) const STRAP: u16 = 3;
 const THREAD: u16 = 4;
 const LUME: u16 = 5;
 const ORANGE: u16 = 6;
-const GOLD: u16 = 7;
+pub(super) const GOLD: u16 = 7;
 const RUBY: u16 = 8;
 const GLASS: u16 = 9;
 pub(super) const FACE: u16 = 10;
@@ -21,7 +21,7 @@ const BLUE: u16 = 11;
 pub(super) const BURN: u16 = 12;
 pub(super) const HOT: u16 = 13;
 const PAINT: u16 = 14;
-const GILT: u16 = 15;
+pub(super) const GILT: u16 = 15;
 const COPPER: u16 = 16;
 pub(super) const FINISHES: [[u8; 4]; 17] = [
     design::STEEL,
@@ -122,7 +122,7 @@ fn section(bezel: bool, q: Vec2, face: Vec2) -> (f32, u16, Vec2) {
     } else {
         STEEL
     };
-    let crown = if mat == STEEL { 0.11 } else { 0.035 };
+    let crown = if !bezel || edge == 6 { 0.11 } else { 0.035 };
     normal -= normal.perp() * ((0.5 - along) * crown);
     (
         best.max(0.).sqrt() * if inside { -1. } else { 1. },

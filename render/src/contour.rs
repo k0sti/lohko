@@ -16,6 +16,7 @@ use glam::DVec3;
 use lohko::{Link, Octree, finish, pause, settle};
 
 use crate::mesh::{self, Mesh, Vertex, View, lod_color};
+use crate::surface::{Face, SurfaceCache};
 
 /// A cell that is drawn as a whole.
 pub(crate) struct Leaf {
@@ -302,6 +303,7 @@ struct Contour<'a> {
     cut: Cut,
     view: &'a View<'a>,
     finishes: &'a [[u8; 4]],
+    cache: Option<&'a mut SurfaceCache>,
     /// Places of corners seen so far, and the size of the smallest cell there.
     corners: HashMap<[i32; 3], (DVec3, i32), Quick>,
     mesh: Mesh,
@@ -325,7 +327,20 @@ pub fn build(tree: &Octree, root: Link, view: &View) -> Mesh {
 
 /// The same, with a pause now and then.
 pub async fn build_in_parts(tree: &Octree, root: Link, view: &View<'_>) -> Mesh {
-    surfaces(tree, root, view, &[]).await
+    surfaces(tree, root, view, &[], None).await
+}
+
+/// Contour once and keep the material IDs and original face directions for
+/// independent finish and surface edits via [`SurfaceCache`].
+pub fn editable(
+    tree: &Octree,
+    root: Link,
+    view: &View,
+    finishes: &[[u8; 4]],
+) -> (Mesh, SurfaceCache) {
+    let mut cache = SurfaceCache::default();
+    let mesh = finish(surfaces(tree, root, view, finishes, Some(&mut cache)));
+    (mesh, cache)
 }
 
 pub(crate) async fn surfaces(
@@ -333,8 +348,10 @@ pub(crate) async fn surfaces(
     root: Link,
     view: &View<'_>,
     finishes: &[[u8; 4]],
+    cache: Option<&mut SurfaceCache>,
 ) -> Mesh {
     let mut contour = Contour {
+        cache,
         finishes,
         tree,
         cut: Cut::new(tree, root, view).await,
@@ -479,8 +496,34 @@ impl Contour<'_> {
         if !positive {
             polygon.reverse();
         }
-        let color = self.color(leaf, other, axis, positive);
+        let (owner, material) = self.material(leaf, other, axis, positive);
+        let color = if self.view.tint_lod {
+            let [r, g, b] = lod_color(self.cut.leaves[leaf].lod);
+            [r, g, b, 255]
+        } else {
+            self.finishes
+                .get(material as usize)
+                .copied()
+                .unwrap_or_else(|| {
+                    let [r, g, b] = mesh::color(self.view.palette, material);
+                    [r, g, b, 255]
+                })
+        };
         self.add(&polygon, color);
+        if let Some(cache) = &mut self.cache {
+            let cell = &self.cut.leaves[owner];
+            cache.record(
+                Face {
+                    coord: cell.min.map(|c| (c / cell.size) as u32),
+                    lod: cell.lod,
+                    side: (axis * 2 + usize::from(positive)) as u8,
+                    material,
+                    plain: cell.is_plain(),
+                    end: self.mesh.vertices.len(),
+                },
+                &self.mesh.vertices,
+            );
+        }
         self.polygon = polygon;
     }
 
@@ -517,28 +560,23 @@ impl Contour<'_> {
         (place, smallest)
     }
 
-    /// Colour of a solid leaf's side toward an empty one. The surface may be in
-    /// either, and has the material of the one it is in.
-    fn color(&self, solid: usize, empty: usize, axis: usize, positive: bool) -> [u8; 4] {
+    // A plane cut in the mostly empty neighbour can own this surface.
+    // Use the same cell for material lookup and root-relative overrides.
+    fn material(&self, solid: usize, empty: usize, axis: usize, positive: bool) -> (usize, u16) {
         let leaf = &self.cut.leaves[solid];
-        if self.view.tint_lod {
-            let [r, g, b] = lod_color(leaf.lod);
-            return [r, g, b, 255];
+        if let Some(other) = self.cut.leaves.get(empty)
+            && !other.is_plain()
+            && !ends(other, leaf, axis, !positive as i32)
+            && let Some(id) = other.material
+        {
+            return (empty, id);
         }
-        // Something that only stands on this side does not colour it.
-        let near = self
-            .cut
-            .leaves
-            .get(empty)
-            .filter(|l| l.plane.is_some() && !ends(l, leaf, axis, !positive as i32));
-        let material = near
-            .and_then(|l| l.material)
-            .or_else(|| self.tree.side_material(leaf.link, axis, positive));
-        let id = material.unwrap_or(0);
-        self.finishes.get(id as usize).copied().unwrap_or_else(|| {
-            let [r, g, b] = mesh::color(self.view.palette, id);
-            [r, g, b, 255]
-        })
+        (
+            solid,
+            self.tree
+                .side_material(leaf.link, axis, positive)
+                .unwrap_or(0),
+        )
     }
 
     fn add(&mut self, points: &[DVec3], color: [u8; 4]) {

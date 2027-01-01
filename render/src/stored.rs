@@ -11,6 +11,7 @@ use crate::{
     mesh::{self, Mesh},
     patch::{self, CHUNK_CELLS, CHUNK_LEVELS},
     stream::{Key, Loaded, Source, address},
+    surface::{SurfaceMap, SurfaceStyle},
     whole,
 };
 
@@ -33,6 +34,19 @@ pub struct Stored {
     pub merge: bool,
     /// Draw it all at once if it is small, by [`whole::surface`]. As `merge`.
     pub whole: bool,
+}
+
+/// A stored world with independent surface settings. Styled chunks use the
+/// patch path so each corner can retain its own direction.
+pub struct StyledStored {
+    pub world: Stored,
+    pub surfaces: SurfaceMap,
+}
+
+impl Source for StyledStored {
+    fn load(&mut self, key: Key, mesher: &mut Mesher) -> Loaded {
+        self.world.load_chunk(key, mesher, Some(&self.surfaces))
+    }
 }
 
 /// Low and high corners.
@@ -152,11 +166,20 @@ impl Stored {
 struct Around<'a> {
     palette: &'a [[u8; 3]],
     solid: Solid,
+    key: Key,
+    surfaces: Option<&'a SurfaceMap>,
 }
 
 impl Outside for Around<'_> {
     fn color(&self, _: [i32; 3], material: u16) -> [u8; 3] {
         mesh::color(self.palette, material)
+    }
+
+    fn surface(&self, cell: [i32; 3], side: u8, material: u16) -> Option<SurfaceStyle> {
+        let map = self.surfaces?;
+        let (lod, chunk) = self.key;
+        let coord = [0, 1, 2].map(|a| (chunk[a] as i64 * CELLS as i64 + cell[a] as i64) as u64);
+        Some(map.grid(coord, lod + CHUNK_LEVELS, side, material))
     }
 
     fn lid(&self, [x, z]: [i32; 2]) -> bool {
@@ -185,7 +208,25 @@ fn deeper(tree: &mut Octree, link: Link, levels: u8) -> bool {
 
 impl Source for Stored {
     fn load(&mut self, key: Key, mesher: &mut Mesher) -> Loaded {
-        if self.whole && key.0 == 0 {
+        self.load_chunk(key, mesher, None)
+    }
+}
+
+impl Stored {
+    pub fn with_surfaces(self, surfaces: SurfaceMap) -> StyledStored {
+        StyledStored {
+            world: self,
+            surfaces,
+        }
+    }
+
+    fn load_chunk(
+        &mut self,
+        key: Key,
+        mesher: &mut Mesher,
+        surfaces: Option<&SurfaceMap>,
+    ) -> Loaded {
+        if surfaces.is_none() && self.whole && key.0 == 0 {
             if let Some(mesh) = self.all() {
                 return Loaded {
                     mesh: Some(mesh),
@@ -207,6 +248,8 @@ impl Source for Stored {
             let around = Around {
                 palette: &self.palette,
                 solid: mesher.solid(),
+                key,
+                surfaces: if root == self.root { surfaces } else { None },
             };
             let mut shape = mesher.build(&self.tree, &around);
             if self.merge {
@@ -223,4 +266,53 @@ impl Source for Stored {
         }
         loaded
     }
+}
+
+#[test]
+fn styled_chunks_share_normals_across_materials_and_respect_local_faces() {
+    use lohko::{Address, Frame, World};
+    let mut tree = Octree::new(Symmetry::None);
+    let mut world = World::new(Frame::new(0, -6, [0; 3]).unwrap());
+    for x in [31, 32] {
+        let block = tree.solid((x - 31) as u16);
+        assert!(world.fill(&mut tree, [x, 4, 4], [x + 1, 5, 5], block));
+    }
+    let stored = Stored {
+        tree,
+        root: world.root,
+        clear: Link::EMPTY,
+        palette: vec![[255, 0, 0], [0, 0, 255]],
+        finest: 1,
+        merge: false,
+        whole: true,
+    };
+    let mut styled =
+        stored.with_surfaces(SurfaceMap::uniform(SurfaceStyle::smooth([true; 3], 100.)));
+    let mut mesher = Mesher::default();
+    let mut read = |styled: &mut StyledStored, x: u32| {
+        let key = (1, [x, 0, 0]);
+        let mesh = styled.load(key, &mut mesher).mesh.unwrap();
+        let mut corner = Vec::new();
+        for (patch, normals) in mesh.surface().iter().zip(&mesh.normals) {
+            let [[a, b, c], [_, _, d]] = patch.triangles();
+            for (p, n) in [a, b, c, d].into_iter().zip(normals) {
+                if p == [1. - x as f32, 5. / 32., 5. / 32.] {
+                    corner.push(*n);
+                }
+            }
+        }
+        corner
+    };
+    let left = read(&mut styled, 0);
+    assert_eq!(left.len(), 2);
+    assert_eq!(left, read(&mut styled, 1));
+    assert_ne!(left[0], 0);
+    assert_eq!(left[0], left[1]);
+    let at = Address::from_grid([31, 4, 4], 6).unwrap();
+    styled.surfaces.set_face(&at, 5, Some(SurfaceStyle::FLAT));
+    let right = read(&mut styled, 1);
+    let left = read(&mut styled, 0);
+    assert!(left.contains(&0));
+    assert!(!right.contains(&0));
+    assert!(left.contains(&right[0]));
 }

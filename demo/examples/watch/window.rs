@@ -308,6 +308,16 @@ impl ApplicationHandler for Shell {
                         view.demo.ad = false;
                         view.demo.reset();
                     }
+                    PhysicalKey::Code(KeyCode::KeyN) => {
+                        if let super::Watch::Native(watch) = &mut view.demo.watch {
+                            watch.toggle_normals(renderer);
+                        }
+                    }
+                    PhysicalKey::Code(KeyCode::KeyF) => {
+                        if let super::Watch::Native(watch) = &mut view.demo.watch {
+                            watch.toggle_finish(renderer);
+                        }
+                    }
                     PhysicalKey::Code(KeyCode::KeyM) => {
                         renderer.mirror = renderer.mirror.is_none().then_some(world::MIRROR)
                     }

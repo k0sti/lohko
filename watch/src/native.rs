@@ -12,6 +12,7 @@ use lohko::{Frame, Instance, Link, Model, Octree, Symmetry, World};
 use lohko_render::{
     draw::Renderer,
     models::{Bend, Library, Loose},
+    surface::{SurfaceMap, SurfaceStyle},
 };
 use std::f32::consts::TAU;
 
@@ -43,7 +44,25 @@ impl Role {
     }
 }
 
+// Bake both settings once. A key press swaps only the chosen attribute
+// and uploads the affected spans, including after a dial edit.
+struct Adjustable {
+    range: std::ops::Range<usize>,
+    normals: Vec<[i8; 3]>,
+    finishes: Vec<[u8; 4]>,
+}
+
+fn surface_style(name: &str, role: Role) -> Option<SurfaceStyle> {
+    let axes = match role {
+        Role::Gear(..) | Role::Balance | Role::Train => [true, true, false],
+        Role::Wall if name == "crown" => [false, true, true],
+        _ => return None,
+    };
+    Some(SurfaceStyle::smooth(axes, 40.))
+}
+
 pub struct Native {
+    adjustable: Vec<Adjustable>,
     tree: Octree,
     model: Model,
     roles: Vec<Role>,
@@ -61,28 +80,50 @@ pub struct Native {
 }
 
 // Mesh the normalized cube. Model::poses supplies its actual size and placement.
-fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) {
+fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> Option<Adjustable> {
     let n = lib.vertices.len();
     let lod = (limb.level - UNIT) as u8;
     let world = World {
         frame: Frame::new(0, -(lod as i8), [0; 3]).unwrap(),
         root: limb.link,
     };
-    lib.add_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES);
-    if matches!(role, Role::Gear(..) | Role::Balance | Role::Train) {
-        lohko_render::mesh::smooth_normals(
-            &mut lib.vertices[n..],
-            [true, true, false],
-            40_f32.to_radians(),
-        );
-    }
-    if limb.name == "crown" {
-        lohko_render::mesh::smooth_normals(
-            &mut lib.vertices[n..],
-            [false, true, true],
-            40_f32.to_radians(),
-        );
-    }
+    let style = surface_style(&limb.name, role);
+    let cache = if style.is_some() || limb.name == "strap" || matches!(role, Role::Dial) {
+        Some(
+            lib.add_editable_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES)
+                .1,
+        )
+    } else {
+        lib.add_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES);
+        None
+    };
+    let range = n..lib.vertices.len();
+    let vertices = &mut lib.vertices[range.clone()];
+    let adjustable = style.map(|style| {
+        let cache = cache.as_ref().unwrap();
+        let normals = vertices
+            .iter()
+            .map(|v| {
+                let [x, y, z, _] = v.normal;
+                [x, y, z]
+            })
+            .collect();
+        let mut alternate = FINISHES;
+        alternate[build::GOLD as usize] = crate::design::STEEL;
+        alternate[build::GILT as usize] = crate::design::POLISH;
+        if limb.name == "crown" {
+            alternate[build::STEEL as usize] = crate::design::GOLD;
+            alternate[build::SILVER as usize] = crate::design::GILT;
+        }
+        let finishes = cache.materials().map(|id| alternate[id as usize]).collect();
+        cache.shade(vertices, &SurfaceMap::uniform(style));
+        Adjustable {
+            range,
+            normals,
+            finishes,
+        }
+    });
+    let mut ids = cache.iter().flat_map(|c| c.materials());
     let pack = |normal: Vec3| {
         normal
             .normalize_or_zero()
@@ -91,7 +132,8 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) {
             .map(|x| (127. * x).round() as i8)
     };
     let size = 2_f32.powi(limb.level.into());
-    for v in &mut lib.vertices[n..] {
+    for v in vertices {
+        let material = ids.next();
         let p = Vec3::from(v.position) - Vec3::splat(0.5);
         // Use the same tangent field as the octree's surface planes to
         // avoid faceted highlights across the contour triangulation.
@@ -117,7 +159,7 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) {
                 v.normal = pack(normal);
             }
         }
-        if limb.name == "strap" && v.color == FINISHES[build::STEEL as usize] {
+        if limb.name == "strap" && material == Some(build::STEEL) {
             let at = p * size;
             let end = ((at.y.abs() - 0.668) / 0.51).clamp(0., 1.);
             let [x, y, z, _] = v.normal.map(f32::from);
@@ -133,7 +175,7 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) {
             normal.y += normal.z * at.y.signum() * 0.32 * end;
             v.normal = pack(normal);
         }
-        if limb.name == "strap" && v.color == FINISHES[build::STRAP as usize] && v.normal[2] > 0 {
+        if limb.name == "strap" && material == Some(build::STRAP) && v.normal[2] > 0 {
             let at = p * size;
             let t = (at.x / 0.48).clamp(-1., 1.);
             let fade = (0.55 + 3. * (at.y.abs() - 0.96) / 3.18).min(1.) * (1. - 0.45 * t.powi(8));
@@ -152,10 +194,7 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) {
                     .map(|x| (x * 126.) as i8);
             }
         }
-        if matches!(role, Role::Dial)
-            && v.color == FINISHES[build::FACE as usize]
-            && v.normal[2] > 100
-        {
+        if matches!(role, Role::Dial) && material == Some(build::FACE) && v.normal[2] > 100 {
             let tangent = vec3(-p.y, p.x, 0.).normalize_or_zero();
             let grain = (p.y.atan2(p.x).rem_euclid(TAU) * (12791. / TAU)).sin();
             let gain = (1. - 0.65 * (p.truncate().length() / 0.41).powi(8)) * (1. + 0.10 * grain);
@@ -169,6 +208,7 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) {
                 .map(|x| (x * 127.) as i8);
         }
     }
+    adjustable
 }
 
 impl Native {
@@ -178,9 +218,10 @@ impl Native {
         let studio = studio(renderer, &mut library);
         let first = library.ranges.len();
         let mut vertex = 0;
+        let mut adjustable = Vec::new();
         for (limb, &role) in model.limbs().iter().zip(&roles) {
             vertex = library.vertices.len();
-            contour(&tree, limb, role, &mut library);
+            adjustable.extend(contour(&tree, limb, role, &mut library));
         }
         let clean = model.limbs().last().unwrap().link;
         let dial = World {
@@ -196,6 +237,7 @@ impl Native {
         renderer.set_things(library.clone());
         renderer.set_still(&[instance(studio.floor)], &[1], Default::default());
         Self {
+            adjustable,
             sweep_at: tree.len() + 90_000,
             tree,
             model,
@@ -215,6 +257,28 @@ impl Native {
 
     pub fn model(&self) -> (&Octree, &Model) {
         (&self.tree, &self.model)
+    }
+
+    /// Switch curved movement parts and the winding crown to flat shading or back.
+    pub fn toggle_normals(&mut self, renderer: &mut Renderer) {
+        for part in &mut self.adjustable {
+            let vertices = &mut self.library.vertices[part.range.clone()];
+            for (v, n) in vertices.iter_mut().zip(&mut part.normals) {
+                v.normal[..3].swap_with_slice(n);
+            }
+            renderer.update_thing_vertices(part.range.start, vertices);
+        }
+    }
+
+    /// Swap steel and gold independently of the current normals.
+    pub fn toggle_finish(&mut self, renderer: &mut Renderer) {
+        for part in &mut self.adjustable {
+            let vertices = &mut self.library.vertices[part.range.clone()];
+            for (v, c) in vertices.iter_mut().zip(&mut part.finishes) {
+                std::mem::swap(&mut v.color, c);
+            }
+            renderer.update_thing_vertices(part.range.start, vertices);
+        }
     }
 
     pub fn fresh(&mut self) {
@@ -285,7 +349,7 @@ impl Native {
             self.library.ranges.truncate(last);
             self.library.indices.truncate(start as usize);
             self.library.vertices.truncate(self.vertex);
-            contour(
+            let _ = contour(
                 &self.tree,
                 self.model.limbs().last().unwrap(),
                 Role::Dial,
@@ -420,6 +484,9 @@ pub fn export(dir: &std::path::Path) -> std::io::Result<()> {
             limb.name, limb.level, limb.corner, limb.pivot
         )
         .unwrap();
+        if let Some(style) = surface_style(&limb.name, *role) {
+            writeln!(rig,"smooth_axes = {:?}\ncrease_degrees = {}\npreserve_planes = {}\npreserve_edges = {}",style.smooth_axes,style.crease_angle,style.preserve_planes,style.preserve_edges).unwrap();
+        }
         if let Some(parent) = limb.parent {
             writeln!(rig, "parent = {parent}").unwrap();
         }

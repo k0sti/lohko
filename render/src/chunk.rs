@@ -15,6 +15,7 @@ use crate::{
     contour::{Leaf, Quick, ends, place},
     mesh::Mesh,
     patch::{self, CHUNK_CELLS, Moved, Patch},
+    surface::{Rule, SurfaceStyle},
 };
 
 const CELLS: i32 = CHUNK_CELLS as i32;
@@ -97,6 +98,7 @@ pub struct Mesher {
     known: Vec<bool>,
     rounded: Vec<Moved>,
     relaxed: Vec<bool>,
+    face_normals: HashMap<usize, Option<(Rule, Vec3)>, Quick>,
 }
 
 /// What a chunk's cells do not tell.
@@ -121,6 +123,13 @@ pub trait Outside {
 
     fn round(&self, _cell: [i32; 3], _material: u16) -> f32 {
         0.
+    }
+
+    /// Optional continuity rule for an opaque face. Coordinates include
+    /// the margin so adjacent chunks see the same surrounding faces.
+    /// Returning None keeps the existing light behaviour.
+    fn surface(&self, _cell: [i32; 3], _side: u8, _material: u16) -> Option<SurfaceStyle> {
+        None
     }
 
     /// How to light this surface. A crown gives its centre in cells.
@@ -149,6 +158,11 @@ pub enum Light {
     Flat,
     Smooth,
     Crown([f32; 3]),
+}
+
+fn face_normal(cell: [i32; 3], side: usize, moved: [Moved; 4]) -> Vec3 {
+    let points = std::array::from_fn(|k| patch::place(patch::corner(cell, side, k), moved[k]));
+    Vec3::from(patch::normal(points).map(|x| x as f32)).normalize_or_zero()
 }
 
 /// Fold the lower half of an octahedron out onto a square. Zero keeps the face normal.
@@ -193,6 +207,7 @@ impl Default for Mesher {
             known: vec![false; CORNERS * CORNERS * CORNERS],
             rounded: Vec::new(),
             relaxed: Vec::new(),
+            face_normals: HashMap::default(),
         }
     }
 }
@@ -329,6 +344,7 @@ impl Mesher {
 
     pub fn build(&mut self, tree: &Octree, outside: &impl Outside) -> Shape {
         self.relaxed.fill(false);
+        self.face_normals.clear();
         let mut shape = Shape::default();
         let inner = ((1u64 << CELLS) - 1) << MARGIN;
         let [before, after] = [-1, CELLS].map(|x| 1u64 << (x + MARGIN));
@@ -423,6 +439,71 @@ impl Mesher {
         )
     }
 
+    // Reuse a face across all of its corners and neighbours.
+    fn adjacent_normal(
+        &mut self,
+        tree: &Octree,
+        outside: &impl Outside,
+        cell: [i32; 3],
+        side: usize,
+    ) -> Option<(Rule, Vec3)> {
+        let key = (row(cell) * WIDE + (cell[0] + MARGIN) as usize) * 6 + side;
+        if let Some(&known) = self.face_normals.get(&key) {
+            return known;
+        }
+        let (patch, moved, _, of, material) = self.patch(tree, outside, cell, side);
+        let value = outside
+            .surface(of, side as u8, material)
+            .filter(|_| {
+                outside.opacity(material, patch.color()).is_none()
+                    && !(side == 3 && outside.waves(material))
+            })
+            .map(|style| {
+                (
+                    style.rule(self.leaves[self.leaf(of)].is_plain()),
+                    face_normal(cell, side, moved),
+                )
+            });
+        self.face_normals.insert(key, value);
+        value
+    }
+
+    // At most twelve faces touch a grid corner. Include the neighbour
+    // chunk's margin so a material change across a chunk join is seamless.
+    fn smooth_corner(
+        &mut self,
+        tree: &Octree,
+        outside: &impl Outside,
+        corner: [i32; 3],
+        n: Vec3,
+        rule: Rule,
+    ) -> u8 {
+        let mut sum = Vec3::ZERO;
+        for axis in 0..3 {
+            for i in 0..4 {
+                let mut low = corner;
+                low[axis] -= 1;
+                low[(axis + 1) % 3] -= i & 1;
+                low[(axis + 2) % 3] -= i >> 1;
+                let mut high = low;
+                high[axis] += 1;
+                let up = self.leaves[self.leaf(low)].solid;
+                if up == self.leaves[self.leaf(high)].solid {
+                    continue;
+                }
+                let cell = if up { low } else { high };
+                let side = 2 * axis + usize::from(up);
+                let Some((adjacent, m)) = self.adjacent_normal(tree, outside, cell, side) else {
+                    continue;
+                };
+                if rule.joins(n, adjacent, m) {
+                    sum += m;
+                }
+            }
+        }
+        direction(sum)
+    }
+
     fn side(
         &mut self,
         tree: &Octree,
@@ -455,11 +536,24 @@ impl Mesher {
                 &mut shape.surface
             };
             if !waves {
-                let light = outside.light(of, material);
-                if !matches!(light, Light::Flat) || !shape.normals.is_empty() {
+                let rule = outside
+                    .surface(of, side as u8, material)
+                    .map(|style| style.rule(self.leaves[self.leaf(of)].is_plain()));
+                let light = if rule.is_some() {
+                    Light::Flat
+                } else {
+                    outside.light(of, material)
+                };
+                let smooth = rule
+                    .filter(|rule| rule.active())
+                    .map(|rule| (rule, face_normal(cell, side, moved)));
+                if smooth.is_some() || !matches!(light, Light::Flat) || !shape.normals.is_empty() {
                     shape.normals.resize(all.len(), [0; 4]);
                     shape.normals.push(std::array::from_fn(|k| {
                         let corner = patch::corner(cell, side, k);
+                        if let Some((rule, n)) = smooth {
+                            return self.smooth_corner(tree, outside, corner, n, rule);
+                        }
                         match light {
                             Light::Flat => 0,
                             Light::Smooth => directions[k],

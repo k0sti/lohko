@@ -340,6 +340,7 @@ watch --native --export DIR writes the octree pack and rig without a display.
 Left drag orbits, middle drag pans, scroll zooms. Right drag left to slice, right to restore.
 Shift + left swipe up detaches the face, down fits a fresh one, sideways replaces the watch.
 T toggles the torch. Draw on the dial with left drag. E opens/closes, X inspects a section.
+Native only: N toggles curved shading, F swaps gold and steel.
 R reassembles and resumes the camera. M mirror, S studio, Escape exits.";
 
 fn preset(demo: &mut Demo, mode: &str) {
@@ -528,5 +529,47 @@ fn exercise_watch(native: bool) -> Result<()> {
     demo.watch.fresh();
     assert!(original == picture(&mut demo));
     assert_eq!(original_root, dial(&demo));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an EGL device"]
+fn native_finishes_and_normals_change_independently() -> Result<()> {
+    let (gl, _context) = egl::context()?;
+    let mut demo = Demo::new(gl, true)?;
+    demo.section();
+    let size = (480, 270);
+    demo.renderer.prepare_offscreen(size)?;
+    let picture = |demo: &mut Demo| {
+        let pass = demo.frame(size, 1.5);
+        demo.renderer.draw_offscreen(&pass, size).0
+    };
+    let normals = |demo: &mut Demo| {
+        let Watch::Native(watch) = &mut demo.watch else {
+            unreachable!()
+        };
+        watch.toggle_normals(&mut demo.renderer);
+    };
+    let finish = |demo: &mut Demo| {
+        let Watch::Native(watch) = &mut demo.watch else {
+            unreachable!()
+        };
+        watch.toggle_finish(&mut demo.renderer);
+    };
+    let original = picture(&mut demo);
+    finish(&mut demo);
+    let silver = picture(&mut demo);
+    assert!(original != silver);
+    normals(&mut demo);
+    let flat_silver = picture(&mut demo);
+    assert!(silver != flat_silver);
+    finish(&mut demo);
+    let flat = picture(&mut demo);
+    assert!(flat != original && flat != flat_silver);
+    normals(&mut demo);
+    assert!(original == picture(&mut demo));
+    normals(&mut demo);
+    finish(&mut demo);
+    assert!(flat_silver == picture(&mut demo));
     Ok(())
 }
