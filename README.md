@@ -549,18 +549,18 @@ The wire spacing follows the solid leaf even beside a finer empty neighbour.
 Other models can use `Library::add_voxel_world`, the returned cache's
 `grid_levels` and `Renderer::show_voxel_wires` with unit root coordinates.
 
-**H** animates a four-second flex cycle in the gear spokes. Adjacent gears
-bend in opposite directions. The hub and tooth ring stay rigid. This is a
-render-time shape change of the octree mesh. The stored cells and exported
-model stay unchanged. Try `--native --morph --grid` to see the deformation
-in local coordinates. For a timed comparison, run `--native --gears --bench`
-and `--native --morph --bench` at the same camera position.
+**H** holds the rig still and replaces the center wheel with a stationary
+hub and rim plus a live octree for the six spokes. In each four-second cycle,
+the spoke field fills and vacates cells on a fixed 1/128 m lattice at 60 Hz.
+It samples one column through four layers of metal and stores vertical cut
+planes at the edges. Only the changing limb is meshed and uploaded. Faster
+displays reuse the last mesh between updates. The original model is restored
+when you press H again. Export writes the original model.
 
-The renderer's `Bend::twist` takes a local XY center, inner and outer radii
-and a peak angle in radians. A quartic profile has zero displacement and
-slope at both ends. The vertex shader transforms positions and normals
-using the existing instance data. Vertices outside the band skip the twist.
-No new geometry is uploaded as the angle changes.
+Try `--native --morph --voxels --grid` to see cells appear and disappear.
+Compare `--native --morph --bench` with `--native --morph --voxels --bench`.
+CPU preparation includes the octree update, meshing, buffer uploads and
+scene setup. Total frame time also includes the GPU work and synchronization.
 
 The two builders share case profiles, movement dimensions and finishes.
 [`field::bake`](render/src/field.rs) samples a signed distance and material

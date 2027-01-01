@@ -170,6 +170,9 @@ impl Demo {
             watch.morph = !watch.morph;
             if watch.morph && !self.open && self.pose.cut >= world::CLOSED {
                 self.gears();
+                let orbit = self.orbit.as_mut().unwrap();
+                orbit.aim = vec3(0., 0., -0.18);
+                orbit.camera.distance = 1.15;
             }
         }
     }
@@ -293,9 +296,13 @@ impl Demo {
             self.renderer.set_studio(studio)?;
             self.renderer.mirror = mirror.then_some(world::MIRROR);
             let mut ms = Vec::new();
+            let mut updates = Vec::new();
             for frame in -12..360 {
                 let start = Instant::now();
                 let pass = self.frame(SIZE, frame as f32 / HZ as f32);
+                if frame >= 0 {
+                    updates.push(start.elapsed().as_secs_f64() * 1000.);
+                }
                 self.renderer.draw_offscreen(&pass, (1, 1));
                 // Complete all GPU work, including tiles outside the pixel read back.
                 unsafe {
@@ -311,6 +318,11 @@ impl Demo {
                 return Err(format!("GL error {error:#x}").into());
             }
             ms.sort_by(f64::total_cmp);
+            updates.sort_by(f64::total_cmp);
+            println!(
+                "CPU frame preparation including mesh updates and GL submission: {:.2} ms median, {:.2} ms p95",
+                updates[180], updates[341]
+            );
             let missed = ms.iter().filter(|t| **t > 1000. / HZ as f64).count();
             println!(
                 "studio {studio}, mirror {mirror}: {:.2} ms median, {:.2} ms p95, {missed}/360 over budget",
@@ -703,17 +715,25 @@ fn native_finishes_and_normals_change_independently() -> Result<()> {
     let gears = picture(&mut demo);
     demo.toggle_morph();
     let flexed = picture(&mut demo);
-    let changed = gears
-        .chunks_exact(4)
-        .zip(flexed.chunks_exact(4))
-        .filter(|(a, b)| a[0].abs_diff(b[0]) > 10)
-        .count();
-    // Only the spokes move at this fixed instant. Hubs, teeth and the
-    // rest of the mechanism should cover most of the same pixels.
-    assert!(
-        (1000..30000).contains(&changed),
-        "morph changed {changed} pixels"
-    );
+    let links = |demo: &Demo| match &demo.watch {
+        Watch::Native(w) => w
+            .model()
+            .1
+            .limbs()
+            .iter()
+            .map(|l| l.link)
+            .collect::<Vec<_>>(),
+        _ => unreachable!(),
+    };
+    let a = links(&demo);
+    let pass = demo.frame(size, 0.);
+    let straight = demo.renderer.draw_offscreen(&pass, size).0;
+    let b = links(&demo);
+    assert_eq!(a.len(), 22);
+    assert_eq!(&a[..21], &b[..21]);
+    assert_ne!(a[21], b[21]);
+    assert!(straight != flexed);
+    assert!(picture(&mut demo) == flexed);
     demo.toggle_morph();
     assert!(gears == picture(&mut demo));
     normals(&mut demo);

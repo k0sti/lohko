@@ -390,6 +390,11 @@ impl Model {
         &self.limbs
     }
 
+    /// Replace the octree at a limb without moving the rig or reallocating it.
+    pub fn set_link(&mut self, limb: usize, link: Link) {
+        self.limbs[limb].link = link;
+    }
+
     /// Where each limb's cube is, as the pose of one that spans 0 to 1.
     pub fn poses(&self, instance: &Instance) -> Vec<Pose> {
         let mut moved: Vec<Pose> = Vec::with_capacity(self.limbs.len());

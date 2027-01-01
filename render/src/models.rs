@@ -320,7 +320,7 @@ pub struct Bend {
     looks: [u16; 4],
     /// What is added to the colour there, laid out as the corners are.
     tones: [[i8; 4]; 3],
-    /// 0 for unchanged, 2 for a plane, 4 for a display, 6 for a radial twist. Odd values encode a bend with side and level at bits 1 and 4.
+    /// 0 for unchanged, 2 for a plane, 4 for a display. Odd values encode a bend with side and level at bits 1 and 4.
     kind: u32,
 }
 
@@ -401,24 +401,6 @@ impl Bend {
         own
     }
 
-    /// Twist an annulus about a local Z axis. The angle in radians peaks
-    /// halfway between the radii. Position and slope match the rigid mesh
-    /// at both edges. Uses the existing instance words, with no vertex edits.
-    pub fn twist(center: [f32; 2], inner: f32, outer: f32, radians: f32) -> Self {
-        assert!(inner >= 0. && outer > inner && outer.is_finite() && radians.is_finite());
-        if radians == 0. {
-            return Self::default();
-        }
-        let mut own = Self {
-            kind: 6,
-            ..Self::default()
-        };
-        let [x, y] = center;
-        let params = [x, y, inner, outer, (outer - inner).recip(), radians];
-        own.corners = params.map(bytemuck::cast);
-        own
-    }
-
     /// Map the renderer's live picture to the emissive faces of this
     /// instance, in local XY coordinates, starting at the bottom left.
     pub fn display(origin: [f32; 2], size: [f32; 2]) -> Self {
@@ -461,12 +443,6 @@ impl Bend {
 
     /// How far the farthest corner goes.
     fn reach(&self) -> f32 {
-        if self.kind == 6 {
-            // Displacement is bounded by both the arc and the diameter.
-            let outer = bytemuck::cast::<_, f32>(self.corners[3]);
-            let angle = bytemuck::cast::<_, f32>(self.corners[5]);
-            return outer * angle.abs().min(2.);
-        }
         if self.kind & 1 == 0 {
             return 0.;
         }
@@ -1389,9 +1365,6 @@ mod tests {
             assert!(vertices.iter().any(|v| v.position == [-1.5, -0.25, 0.]));
             assert!(vertices.iter().any(|v| v.position == [-0.5, 0.5, 0.25]));
         }
-        assert!(Bend::twist([0.; 2], 0.1, 0.2, 0.).is_none());
-        assert_eq!(Bend::twist([0.; 2], 0.1, 0.2, -0.5).reach(), 0.1);
-        assert_eq!(Bend::twist([0.; 2], 0.1, 0.2, 3.).reach(), 0.4);
         assert_eq!(Bend::section(Vec3::X, 0.8).reach(), 0.);
         assert_eq!(Bend::display([0.; 2], [1.; 2]).reach(), 0.);
     }

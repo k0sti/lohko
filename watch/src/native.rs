@@ -1,6 +1,7 @@
 //! The watch built from native volumes. Every limb is an octree root.
 //! Only the workbench, torch and section highlights are outside the Model.
 mod build;
+mod morph;
 
 use crate::{
     CLOSED, Pose, lifted,
@@ -89,6 +90,7 @@ pub struct Native {
     cubes: Vec<Adjustable>,
     pub voxels: bool,
     pub morph: bool,
+    live: Option<morph::Live>,
     alternate: bool,
     flat: bool,
     pub grid: bool,
@@ -323,6 +325,7 @@ impl Native {
             cubes: Vec::new(),
             voxels: false,
             morph: false,
+            live: None,
             alternate: false,
             flat: false,
             grid: false,
@@ -343,7 +346,12 @@ impl Native {
     }
 
     pub fn model(&self) -> (&Octree, &Model) {
-        (&self.tree, &self.model)
+        let model = self
+            .live
+            .as_ref()
+            .filter(|_| self.morph)
+            .map_or(&self.model, |m| &m.model);
+        (&self.tree, model)
     }
 
     pub fn flat_shading(&self) -> bool {
@@ -353,7 +361,11 @@ impl Native {
     /// Compare the entire watch with the original contour face normals.
     pub fn toggle_normals(&mut self, renderer: &mut Renderer) {
         self.flat = !self.flat;
-        for part in &mut self.adjustable {
+        for part in self
+            .adjustable
+            .iter_mut()
+            .chain(self.live.iter_mut().map(|m| &mut m.rim))
+        {
             if part.normals.is_empty() {
                 continue;
             }
@@ -368,7 +380,11 @@ impl Native {
     /// Swap steel and gold independently of the current normals.
     pub fn toggle_finish(&mut self, renderer: &mut Renderer) {
         self.alternate = !self.alternate;
-        for part in self.adjustable.iter_mut().chain(&mut self.cubes) {
+        for part in self.adjustable.iter_mut().chain(&mut self.cubes).chain(
+            self.live
+                .iter_mut()
+                .flat_map(|m| [&mut m.rim, &mut m.blocks]),
+        ) {
             if part.finishes.is_empty() {
                 continue;
             }
@@ -434,11 +450,15 @@ impl Native {
                         ..self.dial
                     },
                 ];
-                World::sweep(
-                    &mut self.tree,
-                    &mut roots,
-                    std::slice::from_mut(&mut self.model),
-                );
+                let mut models = vec![self.model.clone()];
+                if let Some(live) = &self.live {
+                    models.push(live.model.clone());
+                }
+                World::sweep(&mut self.tree, &mut roots, &mut models);
+                if let Some(live) = &mut self.live {
+                    live.model = models.pop().unwrap();
+                }
+                self.model = models.pop().unwrap();
                 self.sweep_at = self.tree.len() + 90_000;
                 self.dial = roots[0];
                 self.clean = roots[1].root;
@@ -447,7 +467,8 @@ impl Native {
         // Keep both versions of the editable dial at the end of the library.
         // On first use insert the other cube meshes just before that tail.
         let build_cubes = self.voxels && self.cubes.is_empty();
-        if self.dirty || build_cubes {
+        let build_live = self.morph && self.live.is_none();
+        if self.dirty || build_cubes || build_live {
             let previous = self.adjustable.last().unwrap();
             let (last, vertex) = (previous.model, previous.range.start);
             let start = self.library.ranges[last].0;
@@ -477,6 +498,9 @@ impl Native {
                     self.cubes.push(part);
                 }
             }
+            if build_live {
+                self.live = Some(morph::Live::new(self));
+            }
             let limb = self.model.limbs().last().unwrap();
             let mut dial = contour(
                 &self.tree,
@@ -501,6 +525,15 @@ impl Native {
                     true,
                 ));
             }
+            if let Some(live) = &mut self.live {
+                live.model.set_link(self.roles.len() - 1, limb.link);
+                live.tail = self.library.ranges.len();
+                live.vertex = self.library.vertices.len();
+                live.sample = None;
+                self.library
+                    .ranges
+                    .push((self.library.indices.len() as u32, 0));
+            }
             renderer.replace_thing_tail(&self.library, last, vertex);
             renderer.set_thing_grid(&self.levels, vertex);
             self.dirty = false;
@@ -510,7 +543,11 @@ impl Native {
                 self.hot = None;
             }
             let vertex = self.adjustable.last().unwrap().range.start;
-            let vertices = &mut self.library.vertices[vertex..];
+            let end = self
+                .live
+                .as_ref()
+                .map_or(self.library.vertices.len(), |m| m.vertex);
+            let vertices = &mut self.library.vertices[vertex..end];
             for v in vertices
                 .iter_mut()
                 .filter(|v| v.color[3] == 0 || v.color == FINISHES[BURN as usize])
@@ -534,6 +571,12 @@ impl Native {
 
     pub fn tick(&mut self, renderer: &mut Renderer, seconds: f32, clock: f32, pose: Pose) {
         self.edit(renderer, seconds);
+        if self.morph {
+            let mut live = self.live.take().unwrap();
+            live.update(self, renderer, seconds);
+            self.live = Some(live);
+        }
+        let live = self.live.as_ref().filter(|_| self.morph);
         if self.grid && self.voxels {
             renderer.show_voxel_wires();
         } else {
@@ -549,21 +592,23 @@ impl Native {
                 .roles
                 .iter()
                 .map(|role| {
-                    Quat::from_rotation_z(role.angle(seconds, clock))
-                        .as_dquat()
-                        .to_array()
+                    let angle = if self.morph {
+                        role.angle(0., 0.)
+                    } else {
+                        role.angle(seconds, clock)
+                    };
+                    Quat::from_rotation_z(angle).as_dquat().to_array()
                 })
                 .collect(),
             ..Instance::default()
         };
         self.parts.clear();
         let offset = lifted(pose.lift);
-        let flex = self.morph.then(|| 0.34 * (seconds * TAU / 4.).sin());
-        for (i, (p, role)) in self
-            .model
+        let model = live.map_or(&self.model, |m| &m.model);
+        for (i, (p, role)) in model
             .poses(&inst)
             .into_iter()
-            .zip(&self.roles)
+            .zip(self.roles.iter().chain([&Role::Fixed]))
             .enumerate()
         {
             if pose.torch && matches!(role, Role::Hand(_) | Role::Glass) {
@@ -575,19 +620,23 @@ impl Native {
             {
                 continue;
             }
-            let mut item = instance(geometry[i].model);
+            let mesh = match live {
+                Some(m) if i == self.roles.len() => m.tail,
+                Some(m) if i == m.wheel => {
+                    if self.voxels {
+                        m.blocks.model
+                    } else {
+                        m.rim.model
+                    }
+                }
+                _ => geometry[i].model,
+            };
+            let mut item = instance(mesh);
             let origin = glam::DVec3::from(p.position).as_vec3();
             let rot = glam::DQuat::from_array(p.rotation).as_quat();
             item.middle = (origin + if role.front() { offset } else { Vec3::ZERO }).to_array();
             item.turn = rot.to_array();
             item.size = [p.scale as f32; 3];
-            if let (Some(wave), Role::Gear(teeth, _, speed)) = (flex, *role) {
-                // Wheel roots are unit cubes. Keep the hub, rim and tooth
-                // contacts rigid while adjacent sets of spokes flex oppositely.
-                let bore = crate::design::wheel_rim(teeth)[0].0;
-                let angle = (bore - 0.047) / bore * wave * speed.signum();
-                item.bend = Bend::twist([0.5; 2], 0.047, bore, angle);
-            }
             if pose.cut < CLOSED && (role.front() || matches!(role, Role::Wall)) {
                 item.bend = Bend::section(
                     rot.inverse() * Vec3::X,

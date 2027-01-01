@@ -379,6 +379,10 @@ pub(super) fn wheel_normal(teeth: u32, p: Vec3, face: Vec3) -> Vec3 {
 }
 
 pub(super) fn wheel(tree: &mut Octree, teeth: u32) -> World {
+    wheel_body(tree, teeth, true)
+}
+
+pub(super) fn wheel_body(tree: &mut Octree, teeth: u32, spokes: bool) -> World {
     let r = 0.01 * teeth as f32;
     let bore = r * 0.69;
     let root = r - 0.013;
@@ -406,7 +410,11 @@ pub(super) fn wheel(tree: &mut Octree, teeth: u32) -> World {
                 0.0135,
                 0.004,
             );
-            let body = rim.min(hub).min(arm);
+            let body = if spokes {
+                rim.min(hub).min(arm)
+            } else {
+                rim.min(hub)
+            };
             let tooth = sector(xy, teeth);
             let side = (tooth.y.abs() - 0.013).max((tooth.x - r + 0.003).abs() - 0.014);
             let tip = chamfer(side, p.z, 0.0155, 0.004);
