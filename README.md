@@ -489,7 +489,7 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
 | T, then left drag | Move the crystal and hands aside and melt a groove into the dial. T returns to orbit |
 | Shift + left swipe up, then down | Remove the face, then fit a clean one |
 | Shift + left swipe sideways | Slide in a new watch and clear all damage |
-| N | Native watch only. Toggle flat or smooth shading on the crown and movement |
+| N | Native watch only. Toggle flat or smooth shading across the entire watch |
 | F | Native watch only. Swap gold and steel on the crown and movement |
 | R | Reassemble and return to the automatic camera, preserving any grooves |
 | M, S, Escape | Toggle mirror, toggle studio lights, exit |
@@ -521,8 +521,13 @@ into standard Lohko solids and plane cuts. It refines near bends and material
 boundaries. The finest dial markings use 1/512 m cells. The editable dial
 stays at 1/128 m. The wheels keep flat end caps along Z and the crown uses
 X. The crystal has a tapered rim and curved reflection normals. To compare
-finishes and surface normals, start in `--native --section` and press F and N
-in either order. Both settings reuse the same geometry and indices.
+finishes and surface normals, start in `--native --side` for the bezel and
+case, or `--native --section` for the gears. Press F and N in either order.
+Flat mode restores the contour's original face normals, including the glass
+and dial. Both settings reuse the same geometry and indices. Capture all four
+combinations at a fixed time with
+`just watch --native --side --surfaces output/shading-side` or replace
+`--side` with `--section` for the movement.
 
 `--compare DIR` builds each watch once and writes closed, open and section
 views at 1.5 seconds with matching cameras. It prints the mean absolute

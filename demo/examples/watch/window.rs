@@ -140,8 +140,13 @@ impl View {
             } else {
                 "Right drag to cut • Shift + swipe • X section • E open • T torch"
             };
+            let shading = match &self.demo.watch {
+                super::Watch::Native(watch) if watch.flat_shading() => "Flat • N for smooth | ",
+                super::Watch::Native(_) => "Smooth • N for flat | ",
+                _ => "",
+            };
             self.window
-                .set_title(&format!("Lohko | {fps:.1} fps | {tool}"));
+                .set_title(&format!("Lohko | {fps:.1} fps | {shading}{tool}"));
             self.sample = (end, self.drawn);
         }
         Ok(())

@@ -52,6 +52,15 @@ struct Adjustable {
     finishes: Vec<[u8; 4]>,
 }
 
+impl Adjustable {
+    fn swap_normals(&mut self, lib: &mut Library) {
+        let vertices = &mut lib.vertices[self.range.clone()];
+        for (v, n) in vertices.iter_mut().zip(&mut self.normals) {
+            v.normal[..3].swap_with_slice(n);
+        }
+    }
+}
+
 fn surface_style(name: &str, role: Role) -> Option<SurfaceStyle> {
     let axes = match role {
         Role::Gear(..) | Role::Balance | Role::Train => [true, true, false],
@@ -63,6 +72,7 @@ fn surface_style(name: &str, role: Role) -> Option<SurfaceStyle> {
 
 pub struct Native {
     adjustable: Vec<Adjustable>,
+    flat: bool,
     tree: Octree,
     model: Model,
     roles: Vec<Role>,
@@ -80,7 +90,7 @@ pub struct Native {
 }
 
 // Mesh the normalized cube. Model::poses supplies its actual size and placement.
-fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> Option<Adjustable> {
+fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> Adjustable {
     let n = lib.vertices.len();
     let lod = (limb.level - UNIT) as u8;
     let world = World {
@@ -99,15 +109,28 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> 
     };
     let range = n..lib.vertices.len();
     let vertices = &mut lib.vertices[range.clone()];
-    let adjustable = style.map(|style| {
+    // Capture normals before either neighbour averaging or analytic
+    // shading. Preserve normal.w, which tags transparent glass.
+    let mut adjustable = Adjustable {
+        range,
+        normals: Vec::new(),
+        finishes: Vec::new(),
+    };
+    if style.is_none()
+        && !matches!(limb.name.as_str(), "case" | "bezel" | "strap")
+        && !matches!(role, Role::Glass | Role::Dial)
+    {
+        return adjustable;
+    }
+    adjustable.normals = vertices
+        .iter()
+        .map(|v| {
+            let [x, y, z, _] = v.normal;
+            [x, y, z]
+        })
+        .collect();
+    if let Some(style) = style {
         let cache = cache.as_ref().unwrap();
-        let normals = vertices
-            .iter()
-            .map(|v| {
-                let [x, y, z, _] = v.normal;
-                [x, y, z]
-            })
-            .collect();
         let mut alternate = FINISHES;
         alternate[build::GOLD as usize] = crate::design::STEEL;
         alternate[build::GILT as usize] = crate::design::POLISH;
@@ -115,14 +138,9 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> 
             alternate[build::STEEL as usize] = crate::design::GOLD;
             alternate[build::SILVER as usize] = crate::design::GILT;
         }
-        let finishes = cache.materials().map(|id| alternate[id as usize]).collect();
+        adjustable.finishes = cache.materials().map(|id| alternate[id as usize]).collect();
         cache.shade(vertices, &SurfaceMap::uniform(style));
-        Adjustable {
-            range,
-            normals,
-            finishes,
-        }
-    });
+    }
     let mut ids = cache.iter().flat_map(|c| c.materials());
     let pack = |normal: Vec3| {
         normal
@@ -221,7 +239,7 @@ impl Native {
         let mut adjustable = Vec::new();
         for (limb, &role) in model.limbs().iter().zip(&roles) {
             vertex = library.vertices.len();
-            adjustable.extend(contour(&tree, limb, role, &mut library));
+            adjustable.push(contour(&tree, limb, role, &mut library));
         }
         let clean = model.limbs().last().unwrap().link;
         let dial = World {
@@ -238,6 +256,7 @@ impl Native {
         renderer.set_still(&[instance(studio.floor)], &[1], Default::default());
         Self {
             adjustable,
+            flat: false,
             sweep_at: tree.len() + 90_000,
             tree,
             model,
@@ -259,20 +278,31 @@ impl Native {
         (&self.tree, &self.model)
     }
 
-    /// Switch curved movement parts and the winding crown to flat shading or back.
+    pub fn flat_shading(&self) -> bool {
+        self.flat
+    }
+
+    /// Compare the entire watch with the original contour face normals.
     pub fn toggle_normals(&mut self, renderer: &mut Renderer) {
+        self.flat = !self.flat;
         for part in &mut self.adjustable {
-            let vertices = &mut self.library.vertices[part.range.clone()];
-            for (v, n) in vertices.iter_mut().zip(&mut part.normals) {
-                v.normal[..3].swap_with_slice(n);
+            if part.normals.is_empty() {
+                continue;
             }
-            renderer.update_thing_vertices(part.range.start, vertices);
+            part.swap_normals(&mut self.library);
+            renderer.update_thing_vertices(
+                part.range.start,
+                &self.library.vertices[part.range.clone()],
+            );
         }
     }
 
     /// Swap steel and gold independently of the current normals.
     pub fn toggle_finish(&mut self, renderer: &mut Renderer) {
         for part in &mut self.adjustable {
+            if part.finishes.is_empty() {
+                continue;
+            }
             let vertices = &mut self.library.vertices[part.range.clone()];
             for (v, c) in vertices.iter_mut().zip(&mut part.finishes) {
                 std::mem::swap(&mut v.color, c);
@@ -349,12 +379,16 @@ impl Native {
             self.library.ranges.truncate(last);
             self.library.indices.truncate(start as usize);
             self.library.vertices.truncate(self.vertex);
-            let _ = contour(
+            let mut dial = contour(
                 &self.tree,
                 self.model.limbs().last().unwrap(),
                 Role::Dial,
                 &mut self.library,
             );
+            if self.flat {
+                dial.swap_normals(&mut self.library);
+            }
+            *self.adjustable.last_mut().unwrap() = dial;
             renderer.replace_thing_tail(&self.library, last, self.vertex);
             self.dirty = false;
         }

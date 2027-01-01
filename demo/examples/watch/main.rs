@@ -334,13 +334,34 @@ fn compare(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+// Keep the clock and camera fixed while varying one attribute at a time.
+fn surfaces(dir: &Path, mode: &str) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let (gl, _context) = egl::context()?;
+    let mut demo = Demo::new(gl, true)?;
+    preset(&mut demo, mode);
+    for name in ["gold-smooth", "gold-flat", "steel-flat", "steel-smooth"] {
+        demo.still(&dir.join(format!("{name}.png")), 1.5)?;
+        let Watch::Native(watch) = &mut demo.watch else {
+            unreachable!()
+        };
+        match name {
+            "gold-smooth" | "steel-flat" => watch.toggle_normals(&mut demo.renderer),
+            "gold-flat" => watch.toggle_finish(&mut demo.renderer),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 const HELP: &str = "watch [--native] [--side | --open | --section] | watch --ad [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
 watch --compare DIR saves matched studio and native frames and reports RGB error.
+watch --native [--side | --open | --section] --surfaces DIR saves both finishes and shading modes.
 watch --native --export DIR writes the octree pack and rig without a display.
 Left drag orbits, middle drag pans, scroll zooms. Right drag left to slice, right to restore.
 Shift + left swipe up detaches the face, down fits a fresh one, sideways replaces the watch.
 T toggles the torch. Draw on the dial with left drag. E opens/closes, X inspects a section.
-Native only: N toggles curved shading, F swaps gold and steel.
+Native only: N toggles flat and smooth shading across the watch, F swaps gold and steel.
 R reassembles and resumes the camera. M mirror, S studio, Escape exits.";
 
 fn preset(demo: &mut Demo, mode: &str) {
@@ -373,6 +394,7 @@ fn main() -> Result<()> {
     }
     match args {
         ["--compare", dir] if !native && mode.is_empty() => compare(Path::new(dir)),
+        ["--surfaces", dir] if native => surfaces(Path::new(dir), mode),
         ["--export", dir] if native && mode.is_empty() => {
             Ok(world::native::export(Path::new(dir))?)
         }
@@ -500,6 +522,9 @@ fn exercise_watch(native: bool) -> Result<()> {
         _ => None,
     };
     let original_root = dial(&demo);
+    if let Watch::Native(watch) = &mut demo.watch {
+        watch.toggle_normals(&mut demo.renderer);
+    }
     let size = (480, 270);
     demo.renderer.prepare_offscreen(size)?;
     let picture = |d: &mut Demo| {
@@ -529,6 +554,11 @@ fn exercise_watch(native: bool) -> Result<()> {
     demo.watch.fresh();
     assert!(original == picture(&mut demo));
     assert_eq!(original_root, dial(&demo));
+    if let Watch::Native(watch) = &mut demo.watch {
+        assert!(watch.flat_shading());
+        watch.toggle_normals(&mut demo.renderer);
+        assert!(original != picture(&mut demo));
+    }
     Ok(())
 }
 
@@ -537,7 +567,6 @@ fn exercise_watch(native: bool) -> Result<()> {
 fn native_finishes_and_normals_change_independently() -> Result<()> {
     let (gl, _context) = egl::context()?;
     let mut demo = Demo::new(gl, true)?;
-    demo.section();
     let size = (480, 270);
     demo.renderer.prepare_offscreen(size)?;
     let picture = |demo: &mut Demo| {
@@ -556,6 +585,22 @@ fn native_finishes_and_normals_change_independently() -> Result<()> {
         };
         watch.toggle_finish(&mut demo.renderer);
     };
+    // The closed side view exposes the large case and bezel without
+    // any movement. A crown-only toggle used to pass the section test.
+    demo.reset();
+    demo.orbit = Some(Orbit::side());
+    let side = picture(&mut demo);
+    normals(&mut demo);
+    let faceted = picture(&mut demo);
+    let changed = side
+        .chunks_exact(4)
+        .zip(faceted.chunks_exact(4))
+        .filter(|(a, b)| a[0].abs_diff(b[0]) > 10)
+        .count();
+    assert!(changed > 2000, "only {changed} side pixels changed");
+    normals(&mut demo);
+    assert!(side == picture(&mut demo));
+    demo.section();
     let original = picture(&mut demo);
     finish(&mut demo);
     let silver = picture(&mut demo);
