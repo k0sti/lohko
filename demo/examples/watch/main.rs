@@ -178,6 +178,16 @@ impl Demo {
         self.pose.cut = -0.055;
     }
 
+    fn gears(&mut self) {
+        self.reset();
+        self.open = true;
+        self.pose.lift = 1.;
+        let mut orbit = Orbit::section();
+        orbit.aim = vec3(0.255, 0.035, -0.164);
+        orbit.camera.distance = 1.42;
+        self.orbit = Some(orbit);
+    }
+
     fn lift(&mut self, open: bool) {
         self.open = open;
         self.pose.cut = world::CLOSED;
@@ -309,9 +319,14 @@ fn compare(dir: &Path) -> Result<()> {
     for (name, native) in [("studio", false), ("native", true)] {
         let (gl, _context) = egl::context()?;
         let mut demo = Demo::new(gl, native)?;
-        for (i, (view, mode)) in [("closed", ""), ("open", "--open"), ("section", "--section")]
-            .into_iter()
-            .enumerate()
+        for (i, (view, mode)) in [
+            ("closed", ""),
+            ("open", "--open"),
+            ("section", "--section"),
+            ("gears", "--gears"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             demo.reset();
             demo.eye = automatic(0.);
@@ -354,13 +369,13 @@ fn surfaces(dir: &Path, mode: &str) -> Result<()> {
     Ok(())
 }
 
-const HELP: &str = "watch [--native] [--side | --open | --section] | watch --ad [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
+const HELP: &str = "watch [--native] [--side | --open | --section | --gears] | watch --ad [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
 watch --compare DIR saves matched studio and native frames and reports RGB error.
-watch --native [--side | --open | --section] --surfaces DIR saves both finishes and shading modes.
+watch --native [--side | --open | --section | --gears] --surfaces DIR saves both finishes and shading modes.
 watch --native --export DIR writes the octree pack and rig without a display.
 Left drag orbits, middle drag pans, scroll zooms. Right drag left to slice, right to restore.
 Shift + left swipe up detaches the face, down fits a fresh one, sideways replaces the watch.
-T toggles the torch. Draw on the dial with left drag. E opens/closes, X inspects a section.
+T toggles the torch. Draw on the dial with left drag. E opens/closes, X inspects a section, G zooms into the gears.
 Native only: N toggles flat and smooth shading across the watch, F swaps gold and steel.
 R reassembles and resumes the camera. M mirror, S studio, Escape exits.";
 
@@ -368,6 +383,7 @@ fn preset(demo: &mut Demo, mode: &str) {
     match mode {
         "--side" => demo.orbit = Some(Orbit::side()),
         "--section" => demo.section(),
+        "--gears" => demo.gears(),
         "--open" => {
             demo.lift(true);
             demo.pose.lift = 1.;
@@ -384,7 +400,7 @@ fn main() -> Result<()> {
     let args = &args[usize::from(native)..];
     let (mode, args) = match args {
         [
-            mode @ ("--side" | "--section" | "--open" | "--ad"),
+            mode @ ("--side" | "--section" | "--open" | "--gears" | "--ad"),
             rest @ ..,
         ] => (*mode, rest),
         _ => ("", args),
@@ -600,6 +616,20 @@ fn native_finishes_and_normals_change_independently() -> Result<()> {
     assert!(changed > 2000, "only {changed} side pixels changed");
     normals(&mut demo);
     assert!(side == picture(&mut demo));
+    // Fill the view with the movement so case reflections cannot mask
+    // a broken normal toggle on the interior metal.
+    demo.gears();
+    let gears = picture(&mut demo);
+    normals(&mut demo);
+    let faceted = picture(&mut demo);
+    let changed = gears
+        .chunks_exact(4)
+        .zip(faceted.chunks_exact(4))
+        .filter(|(a, b)| a[0].abs_diff(b[0]) > 10)
+        .count();
+    assert!(changed > 2000, "only {changed} movement pixels changed");
+    normals(&mut demo);
+    assert!(gears == picture(&mut demo));
     demo.section();
     let original = picture(&mut demo);
     finish(&mut demo);

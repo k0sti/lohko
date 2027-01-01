@@ -115,18 +115,7 @@ impl Builder {
     }
 
     fn case(&mut self) {
-        self.turn(
-            192,
-            &[
-                (0., -0.42),
-                (0.81, -0.42),
-                (0.88, -0.39),
-                (0.90, -0.355),
-                (0.889, -0.337),
-                (0., -0.337),
-            ],
-            STEEL,
-        );
+        self.turn(192, BACK, STEEL);
     }
 
     fn wall(&mut self) {

@@ -14,19 +14,7 @@ impl Builder {
         let r = teeth as f32 * 0.01;
         let root = r - 0.013;
         let bore = r * 0.69;
-        self.turn(
-            96,
-            &[
-                (bore, -0.018),
-                (root, -0.018),
-                (root, 0.014),
-                (root - 0.004, 0.018),
-                (bore + 0.005, 0.018),
-                (bore, 0.013),
-                (bore, -0.018),
-            ],
-            GOLD,
-        );
+        self.turn(96, &wheel_rim(teeth), GOLD);
         self.turn(96, &[(root - 0.009, 0.0185), (root - 0.012, 0.0185)], GILT);
         self.turn(
             48,
@@ -171,18 +159,7 @@ impl Builder {
                 BLACK,
             );
         }
-        self.turn(
-            192,
-            &[
-                (0.84, -0.29),
-                (0.84, -0.105),
-                (0.819, -0.097),
-                (0.796, -0.106),
-                (0.796, -0.274),
-                (0.773, -0.29),
-            ],
-            STEEL,
-        );
+        self.turn(192, COLLAR, STEEL);
         self.turn(192, &[(0.795, -0.148), (0.795, -0.172)], GILT);
         self.bridge(centres[2], centres[3]);
         self.bridge(centres[5], centres[6]);

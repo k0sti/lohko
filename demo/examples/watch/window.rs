@@ -138,7 +138,7 @@ impl View {
             } else if self.demo.pose.torch {
                 "Torch on • left drag to engrave • T to orbit"
             } else {
-                "Right drag to cut • Shift + swipe • X section • E open • T torch"
+                "Right drag to cut • Shift + swipe • X section • G gears • E open • T torch"
             };
             let shading = match &self.demo.watch {
                 super::Watch::Native(watch) if watch.flat_shading() => "Flat • N for smooth | ",
@@ -301,6 +301,10 @@ impl ApplicationHandler for Shell {
                     PhysicalKey::Code(KeyCode::KeyX) => {
                         view.dragging = None;
                         view.demo.section();
+                    }
+                    PhysicalKey::Code(KeyCode::KeyG) => {
+                        view.dragging = None;
+                        view.demo.gears();
                     }
                     PhysicalKey::Code(KeyCode::KeyT) => {
                         view.dragging = None;

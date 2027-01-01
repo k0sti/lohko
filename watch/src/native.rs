@@ -6,11 +6,12 @@ use crate::{
     CLOSED, Pose, lifted,
     world::{Studio, instance, studio},
 };
-use build::{BURN, FINISHES, HOT, UNIT};
+use build::{BURN, FINISHES, HOT, Ring, UNIT};
 use glam::{Quat, Vec2, Vec3, vec3};
 use lohko::{Frame, Instance, Link, Model, Octree, Symmetry, World};
 use lohko_render::{
     draw::Renderer,
+    mesh::Vertex,
     models::{Bend, Library, Loose},
     surface::{SurfaceMap, SurfaceStyle},
 };
@@ -23,7 +24,7 @@ enum Role {
     Front,
     Glass,
     Hand(f32),
-    Gear(f32, f32),
+    Gear(u32, f32, f32),
     Balance,
     Train,
     Dial,
@@ -33,7 +34,7 @@ impl Role {
     fn angle(self, seconds: f32, clock: f32) -> f32 {
         match self {
             Self::Hand(period) => -TAU * (clock % period) / period,
-            Self::Gear(phase, speed) => phase + speed * seconds,
+            Self::Gear(_, phase, speed) => phase + speed * seconds,
             Self::Balance => 0.92 * (seconds * TAU * 2.5).sin(),
             _ => 0.,
         }
@@ -91,6 +92,34 @@ pub struct Native {
     parts: Vec<Loose>,
 }
 
+// The wheels occupy unit cubes. Only move shared corners of the two
+// finishes on the flat top. Leaving a quarter of the cell offset keeps
+// the small triangles on the inside of a turn from folding over.
+fn align_inlay(vertices: &mut [Vertex], materials: impl Iterator<Item = u16>, teeth: u32) {
+    let line = crate::design::inlay_radius(teeth);
+    let mut seams = std::collections::HashMap::<_, u8>::new();
+    for (v, id) in vertices.iter().zip(materials) {
+        let p = Vec3::from(v.position) - Vec3::splat(0.5);
+        if p.z > 0.016 && (p.truncate().length() - line).abs() < 0.004 {
+            let bit = match id {
+                build::GOLD => 1,
+                build::GILT => 2,
+                _ => continue,
+            };
+            *seams.entry(v.position.map(f32::to_bits)).or_default() |= bit;
+        }
+    }
+    for v in vertices {
+        if v.position[2] > 0.516 && seams.get(&v.position.map(f32::to_bits)) == Some(&3) {
+            let xy = Vec2::new(v.position[0], v.position[1]) - Vec2::splat(0.5);
+            let r = xy.length();
+            let target = line + 0.0015 * (r - line).signum();
+            let adjusted = xy * (1. + 0.75 * (target - r) / r) + Vec2::splat(0.5);
+            v.position[..2].copy_from_slice(&adjusted.to_array());
+        }
+    }
+}
+
 // Mesh the normalized cube. Model::poses supplies its actual size and placement.
 fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> Adjustable {
     let n = lib.vertices.len();
@@ -118,8 +147,15 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> 
         normals: Vec::new(),
         finishes: Vec::new(),
     };
+    let ring = match limb.name.as_str() {
+        "case" => Some(Ring::Case),
+        "back" => Some(Ring::Back),
+        "bezel" => Some(Ring::Bezel),
+        _ => None,
+    };
     if style.is_none()
-        && !matches!(limb.name.as_str(), "case" | "bezel" | "strap")
+        && ring.is_none()
+        && limb.name != "strap"
         && !matches!(role, Role::Glass | Role::Dial)
     {
         return adjustable;
@@ -142,6 +178,9 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> 
         }
         adjustable.finishes = cache.materials().map(|id| alternate[id as usize]).collect();
         cache.shade_planes(vertices, &SurfaceMap::uniform(style), PLANE_DEGREES);
+        if let Role::Gear(teeth, ..) = role {
+            align_inlay(vertices, cache.materials(), teeth);
+        }
     }
     let mut ids = cache.iter().flat_map(|c| c.materials());
     let pack = |normal: Vec3| {
@@ -155,28 +194,23 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> 
     for v in vertices {
         let material = ids.next();
         let p = Vec3::from(v.position) - Vec3::splat(0.5);
+        let [x, y, z, _] = v.normal.map(f32::from);
+        let face = vec3(x, y, z) / 127.;
         // Use the same tangent field as the octree's surface planes to
         // avoid faceted highlights across the contour triangulation.
-        if matches!(limb.name.as_str(), "bezel" | "case") {
-            let [x, y, z, _] = v.normal.map(f32::from);
-            let (normal, color) =
-                build::shade_ring(limb.name == "bezel", p * 2., vec3(x, y, z) / 127.);
+        if let Some(ring) = ring {
+            let (normal, color) = ring.shade(p * size, face);
             v.color = color;
             v.normal = pack(normal);
+        }
+        if let Role::Gear(teeth, ..) = role {
+            v.normal = pack(build::wheel_normal(teeth, p * size, face));
         }
         if matches!(role, Role::Train) {
             let q = p * size;
             let r = q.truncate().length();
             if r > 0.79 && q.z > -0.275 {
-                let radial = q.truncate().normalize().extend(0.);
-                let normal = if q.z > -0.107 && v.normal[2] > 50 {
-                    Vec3::Z + radial * (18. * (r - 0.819))
-                } else if r > 0.819 {
-                    radial
-                } else {
-                    -radial
-                };
-                v.normal = pack(normal);
+                v.normal = pack(Ring::Collar.shade(q, face).0);
             }
         }
         if limb.name == "strap" && material == Some(build::STEEL) {
@@ -528,7 +562,8 @@ pub fn export(dir: &std::path::Path) -> std::io::Result<()> {
         }
         match role {
             Role::Hand(period) => writeln!(rig, "hand_period_seconds = {period}").unwrap(),
-            Role::Gear(angle, speed) => {
+            Role::Gear(teeth, angle, speed) => {
+                writeln!(rig, "teeth = {teeth}").unwrap();
                 writeln!(rig, "angle = {angle}\nradians_per_second = {speed}").unwrap()
             }
             Role::Balance => writeln!(rig, "amplitude = 0.92\nhertz = 2.5").unwrap(),
@@ -547,6 +582,38 @@ pub fn export(dir: &std::path::Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wheel_inlays_preserve_triangle_winding() {
+        let mut tree = Octree::new(Symmetry::None);
+        for teeth in crate::design::wheels().map(|w| w.0).chain([24]) {
+            let world = build::wheel(&mut tree, teeth);
+            let mut library = Library::default();
+            let (_, cache) = library.add_editable_world(
+                &tree,
+                world,
+                glam::DVec3::splat(-0.5),
+                world.frame.depth(),
+                &FINISHES,
+            );
+            let vertices = &mut library.vertices;
+            let original: Vec<_> = vertices.iter().map(|v| Vec3::from(v.position)).collect();
+            align_inlay(vertices, cache.materials(), teeth);
+            let mut moved = 0;
+            for tri in library.indices.chunks_exact(3) {
+                let [a, b, c] = [0, 1, 2].map(|i| original[tri[i] as usize]);
+                let [d, e, f] = [0, 1, 2].map(|i| Vec3::from(vertices[tri[i] as usize].position));
+                if [a, b, c] != [d, e, f] {
+                    moved += 1;
+                    assert!(
+                        (b - a).cross(c - a).dot((e - d).cross(f - d)) > 0.,
+                        "folded inlay on wheel with {teeth} teeth"
+                    );
+                }
+            }
+            assert!(moved > 0);
+        }
+    }
+
     #[test]
     fn all_limbs_round_trip_and_rotate_around_their_pivots() {
         let (tree, model, roles) = build::make();

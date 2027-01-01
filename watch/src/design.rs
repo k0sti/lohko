@@ -49,6 +49,41 @@ pub(crate) const HANDS: [(f32, f32, f32); 3] = [
     (0.768, 0.013, 0.068),
 ];
 
+pub(crate) fn inlay_radius(teeth: u32) -> f32 {
+    0.01 * teeth as f32 - 0.013 - 0.0105
+}
+
+pub(crate) fn wheel_rim(teeth: u32) -> [(f32, f32); 7] {
+    let radius = teeth as f32 * 0.01;
+    let bore = radius * 0.69;
+    let root = radius - 0.013;
+    [
+        (bore, -0.018),
+        (root, -0.018),
+        (root, 0.014),
+        (root - 0.004, 0.018),
+        (bore + 0.005, 0.018),
+        (bore, 0.013),
+        (bore, -0.018),
+    ]
+}
+
+pub(crate) const BACK: &[(f32, f32)] = &[
+    (0., -0.42),
+    (0.81, -0.42),
+    (0.88, -0.39),
+    (0.90, -0.355),
+    (0.889, -0.337),
+    (0., -0.337),
+];
+pub(crate) const COLLAR: &[(f32, f32)] = &[
+    (0.84, -0.29),
+    (0.84, -0.105),
+    (0.819, -0.097),
+    (0.796, -0.106),
+    (0.796, -0.274),
+    (0.773, -0.29),
+];
 pub(crate) const WALL: &[(f32, f32)] = &[
     (0.84, -0.34),
     (0.90, -0.355),

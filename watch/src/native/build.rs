@@ -89,8 +89,7 @@ pub(super) fn dial_frame() -> Frame {
 
 // Signed distance to a closed lathe section. For shading, prefer the
 // segment facing the contour facet at a shared rim.
-fn section(bezel: bool, q: Vec2, face: Vec2) -> (f32, u16, Vec2) {
-    let path = if bezel { design::BEZEL } else { design::WALL };
+fn section(path: &[(f32, f32)], q: Vec2, face: Vec2) -> (f32, usize, Vec2, f32) {
     let mut best = f32::INFINITY;
     let mut inside = false;
     let mut edge = 0;
@@ -113,41 +112,66 @@ fn section(bezel: bool, q: Vec2, face: Vec2) -> (f32, u16, Vec2) {
             along = v;
         }
     }
-    let mat = if bezel {
-        match design::bezel_finish(edge) {
-            design::POLISH => SILVER,
-            design::BLACK => DARK,
-            _ => STEEL,
-        }
-    } else {
-        STEEL
-    };
-    let crown = if !bezel || edge == 6 { 0.11 } else { 0.035 };
-    normal -= normal.perp() * ((0.5 - along) * crown);
     (
         best.max(0.).sqrt() * if inside { -1. } else { 1. },
-        mat,
+        edge,
         normal,
+        along,
     )
 }
 
-pub(super) fn shade_ring(bezel: bool, p: Vec3, face: Vec3) -> (Vec3, [u8; 4]) {
-    let radial = p.truncate().normalize_or_zero().extend(0.);
-    let (_, mat, n) = section(
-        bezel,
-        Vec2::new(p.truncate().length(), p.z),
-        Vec2::new(face.dot(radial), face.z),
-    );
-    (
-        (radial * n.x + Vec3::Z * n.y).normalize(),
-        FINISHES[mat as usize],
-    )
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Ring {
+    Case,
+    Bezel,
+    Back,
+    Collar,
 }
 
-fn turned(tree: &mut Octree, bezel: bool) -> World {
+impl Ring {
+    fn path(self) -> &'static [(f32, f32)] {
+        match self {
+            Self::Case => design::WALL,
+            Self::Bezel => design::BEZEL,
+            Self::Back => design::BACK,
+            Self::Collar => design::COLLAR,
+        }
+    }
+
+    fn finish(self, edge: usize) -> u16 {
+        if self == Self::Bezel {
+            match design::bezel_finish(edge) {
+                design::POLISH => SILVER,
+                design::BLACK => DARK,
+                _ => STEEL,
+            }
+        } else {
+            STEEL
+        }
+    }
+
+    pub(super) fn shade(self, p: Vec3, face: Vec3) -> (Vec3, [u8; 4]) {
+        let radial = p.truncate().normalize_or_zero().extend(0.);
+        let (_, edge, mut n, along) = section(
+            self.path(),
+            Vec2::new(p.truncate().length(), p.z),
+            Vec2::new(face.dot(radial), face.z),
+        );
+        let mat = self.finish(edge);
+        let crown = if mat == STEEL { 0.11 } else { 0.035 };
+        n -= n.perp() * ((0.5 - along) * crown);
+        (radial * n.x + Vec3::Z * n.y, FINISHES[mat as usize])
+    }
+}
+
+fn turned(tree: &mut Octree, ring: Ring) -> World {
     field::bake(tree, Frame::centred(1, -7).unwrap(), 0.0625, 0.0006, |p| {
-        let (d, mat, _) = section(bezel, Vec2::new(p.truncate().length(), p.z), Vec2::ZERO);
-        (d, mat)
+        let (d, edge, ..) = section(
+            ring.path(),
+            Vec2::new(p.truncate().length(), p.z),
+            Vec2::ZERO,
+        );
+        (d, ring.finish(edge))
     })
 }
 
@@ -308,33 +332,89 @@ fn markings(tree: &mut Octree) -> World {
     )
 }
 
-fn wheel(tree: &mut Octree, teeth: u32) -> World {
+// Use the lathe normal near the turned rim. Teeth and spokes each have
+// their own local axes and a 45 degree chamfer above their straight sides.
+pub(super) fn wheel_normal(teeth: u32, p: Vec3, face: Vec3) -> Vec3 {
+    let xy = p.truncate();
+    let radius = xy.length();
+    let rim = design::wheel_rim(teeth);
+    let bore = rim[0].0;
+    let root = rim[1].0;
+    if (bore - 0.001..=root + 0.001).contains(&radius) {
+        let radial = xy.normalize().extend(0.);
+        let (_, _, mut n, along) = section(
+            &rim,
+            Vec2::new(radius, p.z),
+            Vec2::new(face.dot(radial), face.z),
+        );
+        n -= n.perp() * ((0.5 - along) * 0.035);
+        let candidate = radial * n.x + Vec3::Z * n.y;
+        if candidate.dot(face) > 0.75 {
+            return candidate;
+        }
+    }
+    let dir = if radius >= root {
+        let step = TAU / teeth as f32;
+        Vec2::from_angle((xy.y.atan2(xy.x) / step).round() * step)
+    } else if radius < bore && radius > 0.047 {
+        let step = TAU / 6.;
+        Vec2::from_angle((xy.x.atan2(-xy.y) / step).round() * step)
+    } else {
+        return face;
+    };
+    let a = dir.dot(face.truncate());
+    let b = dir.perp_dot(face.truncate());
+    let flat = if a.abs() > b.abs() {
+        dir * a.signum()
+    } else {
+        dir.perp() * b.signum()
+    };
+    if face.z.abs() > 0.92 {
+        Vec3::Z * face.z.signum()
+    } else if face.z > 0.38 {
+        flat.extend(1.)
+    } else {
+        flat.extend(0.)
+    }
+}
+
+pub(super) fn wheel(tree: &mut Octree, teeth: u32) -> World {
     let r = 0.01 * teeth as f32;
     let bore = r * 0.69;
     let root = r - 0.013;
-    field::bake(tree, Frame::centred(0, -8).unwrap(), 0.03125, 0.0004, |p| {
-        let xy = p.truncate();
-        let radius = xy.length();
-        let bounds = (radius - r - 0.012).max(p.z.abs() - 0.022);
-        if bounds > 0.02 {
-            return (bounds, GOLD);
-        }
-        let rim = chamfer((radius - root).max(bore - radius), p.z, 0.018, 0.004);
-        let hub = chamfer(radius - 0.047, p.z - 0.0015, 0.0195, 0.005);
-        let spoke = sector(xy.perp(), 6);
-        let arm = chamfer(
-            (spoke.y.abs() - 0.013).max(spoke.x - bore - 0.006),
-            p.z,
-            0.0135,
-            0.004,
-        );
-        let body = rim.min(hub).min(arm);
-        let tooth = sector(xy, teeth);
-        let side = (tooth.y.abs() - 0.013).max((tooth.x - r + 0.003).abs() - 0.014);
-        let tip = chamfer(side, p.z, 0.0155, 0.004);
-        let gilt = tip < body || (p.z > 0.014 && (radius - root + 0.0105).abs() < 0.0016);
-        (body.min(tip), if gilt { GILT } else { GOLD })
-    })
+    // Keep the broad sides at 1/256. Resolve the bevels and narrow gilt
+    // stripe on top at 1/512. Larger planes can skip the entire stripe.
+    field::bake_adaptive(
+        tree,
+        Frame::centred(0, UNIT).unwrap(),
+        1. / 256.,
+        0.0004,
+        |p, side| side > 1. / 256. || p.z > 0.008,
+        |p| {
+            let xy = p.truncate();
+            let radius = xy.length();
+            let bounds = (radius - r - 0.012).max(p.z.abs() - 0.022);
+            if bounds > 0.02 {
+                return (bounds, GOLD);
+            }
+            let rim = chamfer((radius - root).max(bore - radius), p.z, 0.018, 0.004);
+            let hub = chamfer(radius - 0.047, p.z - 0.0015, 0.0195, 0.005);
+            let spoke = sector(xy.perp(), 6);
+            let arm = chamfer(
+                (spoke.y.abs() - 0.013).max(spoke.x - bore - 0.006),
+                p.z,
+                0.0135,
+                0.004,
+            );
+            let body = rim.min(hub).min(arm);
+            let tooth = sector(xy, teeth);
+            let side = (tooth.y.abs() - 0.013).max((tooth.x - r + 0.003).abs() - 0.014);
+            let tip = chamfer(side, p.z, 0.0155, 0.004);
+            let gilt = tip < body
+                || (p.z > 0.014 && (radius - design::inlay_radius(teeth)).abs() < 0.0016);
+            (body.min(tip), if gilt { GILT } else { GOLD })
+        },
+    )
 }
 
 // Keep the low-resolution plate and the bearings in one articulated root.
@@ -449,63 +529,57 @@ fn mounts(tree: &mut Octree, centres: &[Vec2], pivot: Vec2, axle: Vec2) -> World
             -0.165,
         ));
     }
-    field::bake(
-        tree,
-        Frame::centred(1, -8).unwrap(),
-        0.03125,
-        0.00045,
-        |p| {
-            let mut d = 10_f32;
-            let mut mat = STEEL;
-            for &(c, axis, half) in &bridges {
-                let q = axis.rotate(p.truncate() - c).abs();
-                let side = (q.x - half - 0.0455).max(q.y - 0.0565);
-                let dist = chamfer(side, p.z + 0.109, 0.019, 0.013);
-                if dist < d {
-                    d = dist;
-                    mat = if q.y < 0.006 && q.x < half - 0.0275 && p.z > -0.10 {
-                        BLUE
-                    } else {
-                        STEEL
-                    };
-                }
-            }
-            for &(centre, stone, height) in &pins {
-                let xy = p.truncate() - centre;
-                let r = xy.length();
-                if r - 0.039 >= d {
-                    continue;
-                }
-                let z = p.z - height;
-                let shaft = (r - 0.029).max(-z - 0.148).max(z);
-                let head = chamfer(r - 0.038, z - 0.009, 0.009, 0.005);
-                let cap = if stone {
-                    (r - 0.024).max(z - 0.031 + r * 0.48).max(0.015 - z)
+    field::bake(tree, Frame::centred(1, -9).unwrap(), 0.03125, 0.001, |p| {
+        let mut d = 10_f32;
+        let mut mat = STEEL;
+        for &(c, axis, half) in &bridges {
+            let q = axis.rotate(p.truncate() - c).abs();
+            let side = (q.x - half - 0.0455).max(q.y - 0.0565);
+            let dist = chamfer(side, p.z + 0.109, 0.019, 0.013);
+            if dist < d {
+                d = dist;
+                mat = if q.y < 0.006 && q.x < half - 0.0275 && p.z > -0.10 {
+                    BLUE
                 } else {
-                    f32::INFINITY
+                    STEEL
                 };
-                let dist = shaft.min(head).min(cap);
-                if dist < d {
-                    d = dist;
-                    mat = if stone && z >= 0.017 && r < 0.024 {
-                        if r < 0.008 { GILT } else { RUBY }
-                    } else if !stone
-                        && z > 0.013
-                        && r < 0.028
-                        && xy
-                            .perp_dot(Vec2::from_angle(centre.x * 14. + centre.y * 8.))
-                            .abs()
-                            < 0.0045
-                    {
-                        DARK
-                    } else {
-                        SILVER
-                    };
-                }
             }
-            (d, mat)
-        },
-    )
+        }
+        for &(centre, stone, height) in &pins {
+            let xy = p.truncate() - centre;
+            let r = xy.length();
+            if r - 0.039 >= d {
+                continue;
+            }
+            let z = p.z - height;
+            let shaft = (r - 0.029).max(-z - 0.148).max(z);
+            let head = chamfer(r - 0.038, z - 0.009, 0.009, 0.005);
+            let cap = if stone {
+                (r - 0.024).max(z - 0.031 + r * 0.48).max(0.015 - z)
+            } else {
+                f32::INFINITY
+            };
+            let dist = shaft.min(head).min(cap);
+            if dist < d {
+                d = dist;
+                mat = if stone && z >= 0.017 && r < 0.024 {
+                    if r < 0.008 { GILT } else { RUBY }
+                } else if !stone
+                    && z > 0.013
+                    && r < 0.028
+                    && xy
+                        .perp_dot(Vec2::from_angle(centre.x * 14. + centre.y * 8.))
+                        .abs()
+                        < 0.0045
+                {
+                    DARK
+                } else {
+                    SILVER
+                };
+            }
+        }
+        (d, mat)
+    })
 }
 
 fn balance(tree: &mut Octree) -> World {
@@ -604,9 +678,19 @@ pub(super) fn make() -> (Octree, Model, Vec<Role>) {
     };
     add("back", back(&mut tree), Role::Fixed, Vec3::ZERO);
     add("strap", strap(&mut tree), Role::Fixed, Vec3::ZERO);
-    add("case", turned(&mut tree, false), Role::Wall, Vec3::ZERO);
+    add(
+        "case",
+        turned(&mut tree, Ring::Case),
+        Role::Wall,
+        Vec3::ZERO,
+    );
     add("crown", crown(&mut tree), Role::Wall, Vec3::ZERO);
-    add("bezel", turned(&mut tree, true), Role::Front, Vec3::ZERO);
+    add(
+        "bezel",
+        turned(&mut tree, Ring::Bezel),
+        Role::Front,
+        Vec3::ZERO,
+    );
     add("indices", markings(&mut tree), Role::Front, Vec3::ZERO);
     add("crystal", crystal(&mut tree), Role::Glass, Vec3::ZERO);
     for ((len, width, z), (name, period)) in
@@ -626,7 +710,7 @@ pub(super) fn make() -> (Octree, Model, Vec<Role>) {
         add(
             &format!("wheel-{i}"),
             wheel(&mut tree, teeth),
-            Role::Gear(phase, 1.6 * step),
+            Role::Gear(teeth, phase, 1.6 * step),
             at,
         );
         centres.push(at.truncate());
@@ -643,7 +727,7 @@ pub(super) fn make() -> (Octree, Model, Vec<Role>) {
     add(
         "barrel",
         wheel(&mut tree, 24),
-        Role::Gear(0., -0.224),
+        Role::Gear(24, 0., -0.224),
         axle.extend(-0.243),
     );
     let mut bed = bed(&mut tree);

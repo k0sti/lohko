@@ -18,9 +18,25 @@ pub fn bake(
     tolerance: f32,
     sample: impl Fn(Vec3) -> (f32, u16),
 ) -> World {
+    bake_adaptive(tree, frame, max_plane, tolerance, |_, _| true, sample)
+}
+
+/// As [bake], with an additional local limit on refinement. `refine` receives
+/// the cell centre and side in metres. Returning false accepts a final sample
+/// at this size, even if the plane would fail the corner test. Returning true
+/// allows normal subdivision up to the frame's resolution.
+pub fn bake_adaptive(
+    tree: &mut Octree,
+    frame: Frame,
+    max_plane: f32,
+    tolerance: f32,
+    refine: impl Fn(Vec3, f32) -> bool,
+    sample: impl Fn(Vec3) -> (f32, u16),
+) -> World {
     let (low, side) = frame.place(&Address::root());
     let centre = (glam::DVec3::from(low) + side * 0.5).as_vec3();
     let field = Field {
+        refine,
         max_plane,
         tolerance,
         sample,
@@ -31,7 +47,8 @@ pub fn bake(
     }
 }
 
-struct Field<F> {
+struct Field<F, R> {
+    refine: R,
     max_plane: f32,
     tolerance: f32,
     sample: F,
@@ -41,7 +58,7 @@ fn offset(i: usize) -> Vec3 {
     Vec3::from([1, 2, 4].map(|bit| if i & bit == 0 { -0.5 } else { 0.5 }))
 }
 
-impl<F: Fn(Vec3) -> (f32, u16)> Field<F> {
+impl<F: Fn(Vec3) -> (f32, u16), R: Fn(Vec3, f32) -> bool> Field<F, R> {
     fn cell(&self, tree: &mut Octree, at: Vec3, side: f32, left: u8) -> Link {
         let (d, mat) = (self.sample)(at);
         let full = |tree: &mut Octree| {
@@ -55,14 +72,15 @@ impl<F: Fn(Vec3) -> (f32, u16)> Field<F> {
         if d.abs() > side * 0.867 {
             return full(tree);
         }
-        if left == 0 || side <= self.max_plane {
+        let last = left == 0 || !(self.refine)(at, side);
+        if last || side <= self.max_plane {
             let n = Vec3::from([Vec3::X, Vec3::Y, Vec3::Z].map(|axis| {
                 let delta = axis * (side * 0.05);
                 (self.sample)(at + delta).0 - (self.sample)(at - delta).0
             }))
             .normalize_or_zero();
             if n != Vec3::ZERO
-                && (left == 0
+                && (last
                     || (0..8).all(|i| {
                         let delta = side * offset(i);
                         let (actual, material) = (self.sample)(at + delta);
@@ -75,7 +93,7 @@ impl<F: Fn(Vec3) -> (f32, u16)> Field<F> {
                     mat,
                 );
             }
-            if left == 0 {
+            if last {
                 return full(tree);
             }
         }
@@ -90,6 +108,30 @@ impl<F: Fn(Vec3) -> (f32, u16)> Field<F> {
 mod tests {
     use super::*;
     use lohko::Symmetry;
+
+    #[test]
+    fn local_limits_match_fixed_resolution_on_each_side() {
+        let mut tree = Octree::new(Symmetry::None);
+        let frame = Frame::centred(1, -5).unwrap();
+        let ball = |p: Vec3| (p.length() - 0.67, 1);
+        let coarse = bake(&mut tree, Frame::centred(1, -3).unwrap(), 0., 0., ball);
+        let fine = bake(&mut tree, frame, 0., 0., ball);
+        let mixed = bake_adaptive(
+            &mut tree,
+            frame,
+            0.,
+            0.,
+            |p, side| p.x > 0. || side > 0.125,
+            ball,
+        );
+        for i in 0..8 {
+            let expected = if i & 1 == 0 { coarse.root } else { fine.root };
+            assert_eq!(
+                tree.children(mixed.root).unwrap()[i],
+                tree.children(expected).unwrap()[i]
+            );
+        }
+    }
 
     #[test]
     fn diagonal_keeps_subcell_intersections() {
