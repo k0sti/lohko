@@ -289,7 +289,7 @@ impl Demo {
         Ok(())
     }
 
-    fn still(&mut self, path: &Path, time: f32) -> Result<()> {
+    fn still(&mut self, path: &Path, time: f32) -> Result<Vec<u8>> {
         let size = (SIZE.0 * 2, SIZE.1 * 2);
         self.renderer.prepare_offscreen(size)?;
         let pass = self.frame(size, time);
@@ -301,7 +301,41 @@ impl Demo {
     }
 }
 
+// Build each watch just once. Reset the eye before opening, since the
+// lift command freezes the camera at its current position.
+fn compare(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut reference: Vec<Vec<u8>> = Vec::new();
+    for (name, native) in [("studio", false), ("native", true)] {
+        let (gl, _context) = egl::context()?;
+        let mut demo = Demo::new(gl, native)?;
+        for (i, (view, mode)) in [("closed", ""), ("open", "--open"), ("section", "--section")]
+            .into_iter()
+            .enumerate()
+        {
+            demo.reset();
+            demo.eye = automatic(0.);
+            preset(&mut demo, mode);
+            let pixels = demo.still(&dir.join(format!("{name}-{view}.png")), 1.5)?;
+            if native {
+                let rgb = &reference[i];
+                let error: u64 = pixels
+                    .iter()
+                    .zip(rgb)
+                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                    .sum();
+                let mae = error as f64 / (pixels.len() as f64 * 255.);
+                println!("{view} mean absolute RGB error {mae:.6}");
+            } else {
+                reference.push(pixels);
+            }
+        }
+    }
+    Ok(())
+}
+
 const HELP: &str = "watch [--native] [--side | --open | --section] | watch --ad [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
+watch --compare DIR saves matched studio and native frames and reports RGB error.
 watch --native --export DIR writes the octree pack and rig without a display.
 Left drag orbits, middle drag pans, scroll zooms. Right drag left to slice, right to restore.
 Shift + left swipe up detaches the face, down fits a fresh one, sideways replaces the watch.
@@ -337,6 +371,7 @@ fn main() -> Result<()> {
         return Err(HELP.into());
     }
     match args {
+        ["--compare", dir] if !native && mode.is_empty() => compare(Path::new(dir)),
         ["--export", dir] if native && mode.is_empty() => {
             Ok(world::native::export(Path::new(dir))?)
         }
@@ -359,10 +394,12 @@ fn main() -> Result<()> {
                     }
                     Ok(())
                 }
-                _ => demo.still(
-                    Path::new(args[1]),
-                    args.get(2).map_or(Ok(0.), |t| t.parse())?,
-                ),
+                _ => demo
+                    .still(
+                        Path::new(args[1]),
+                        args.get(2).map_or(Ok(0.), |t| t.parse())?,
+                    )
+                    .map(drop),
             }
         }
         _ => {

@@ -159,3 +159,70 @@ pub fn lod_color(lod: u8) -> [u8; 3] {
     ];
     COLORS[lod as usize % COLORS.len()]
 }
+
+/// Blend coincident contour corners of the same finish. The crease angle
+/// is in radians. A disabled local axis keeps faces with different normal
+/// components on that axis apart (e.g. Z for a wheel with flat end caps).
+/// Call once on a single part, before uploading it.
+pub fn smooth_normals(vertices: &mut [Vertex], axes: [bool; 3], crease: f32) {
+    use std::collections::HashMap;
+    if axes == [false; 3] || crease <= 0. {
+        return;
+    }
+    let limit = crease.min(std::f32::consts::PI).cos();
+    let mut heads = HashMap::<_, usize, crate::contour::Quick>::default();
+    let mut entries = Vec::with_capacity(vertices.len());
+    for (i, v) in vertices.iter().enumerate() {
+        let key = (v.position.map(f32::to_bits), v.color, v.normal[3]);
+        let [x, y, z, _] = v.normal.map(f32::from);
+        let n = Vec3::new(x, y, z).normalize_or_zero();
+        entries.push((n, heads.insert(key, i)));
+    }
+    for head in heads.into_values() {
+        let mut next = Some(head);
+        while let Some(i) = next {
+            let (n, prev) = entries[i];
+            next = prev;
+            if prev.is_none() && head == i {
+                continue;
+            }
+            let mut sum = Vec3::ZERO;
+            let mut other = Some(head);
+            while let Some(j) = other {
+                let (m, link) = entries[j];
+                other = link;
+                if m.dot(n) >= limit && (0..3).all(|a| axes[a] || (m[a] - n[a]).abs() <= 2. / 127.)
+                {
+                    sum += m;
+                }
+            }
+            if let Some(avg) = sum.try_normalize() {
+                vertices[i].normal[..3]
+                    .copy_from_slice(&avg.to_array().map(|x| (x * 127.).round() as i8));
+            }
+        }
+    }
+}
+
+#[test]
+fn smoothing_respects_local_axes_creases_and_finish() {
+    let corner = |normal| Vertex {
+        position: [1.; 3],
+        normal,
+        color: [42; 4],
+    };
+    let mut v = [
+        corner([127, 0, 0, 2]),
+        corner([110, 63, 0, 2]),
+        corner([110, 0, 63, 2]),
+        corner([0, 127, 0, 2]),
+        corner([110, -63, 0, 2]),
+    ];
+    v[4].color[0] = 50;
+    let original = v;
+    smooth_normals(&mut v, [true, true, false], 40_f32.to_radians());
+    assert_eq!(v[0].normal, v[1].normal);
+    assert!(v[0].normal[1] > 0);
+    assert_eq!(v[0].normal[3], 2);
+    assert_eq!(v[2..], original[2..]);
+}

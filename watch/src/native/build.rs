@@ -1,41 +1,47 @@
-//! Model-space solids in 1/128 m units. Flat layers compress to solid nodes.
+//! Fields use metres. The flat stock and editable dial use 1/128 m units.
 //! Rounded profiles use a tangent plane in each surface cell.
 use super::*;
+use crate::design;
+use lohko_render::field;
 
-const STEEL: u16 = 0;
+// Only the smallest lettering and indices use the finest spacing.
+pub(super) const UNIT: i8 = -9;
+pub(super) const STEEL: u16 = 0;
 const SILVER: u16 = 1;
 const DARK: u16 = 2;
-const STRAP: u16 = 3;
+pub(super) const STRAP: u16 = 3;
 const THREAD: u16 = 4;
 const LUME: u16 = 5;
 const ORANGE: u16 = 6;
 const GOLD: u16 = 7;
 const RUBY: u16 = 8;
 const GLASS: u16 = 9;
-const FACE: u16 = 10;
+pub(super) const FACE: u16 = 10;
 const BLUE: u16 = 11;
 pub(super) const BURN: u16 = 12;
 pub(super) const HOT: u16 = 13;
-pub(super) const FINISHES: [[u8; 4]; 14] = [
-    [173, 182, 193, 92],
-    [233, 236, 237, 88],
-    [39, 49, 60, 74],
-    [96, 46, 22, 17],
-    [203, 165, 104, 19],
-    [211, 237, 220, 17],
-    [255, 77, 12, 10],
-    [227, 158, 63, 70],
-    [198, 12, 39, 26],
-    [245, 252, 255, 4],
-    [18, 72, 76, 53],
-    [51, 71, 86, 74],
+const PAINT: u16 = 14;
+const GILT: u16 = 15;
+const COPPER: u16 = 16;
+pub(super) const FINISHES: [[u8; 4]; 17] = [
+    design::STEEL,
+    design::POLISH,
+    design::BLACK,
+    [98, 50, 27, 17],
+    [201, 163, 112, 19],
+    design::LUME,
+    design::ORANGE,
+    design::GOLD,
+    design::RUBY,
+    [248, 251, 255, 4],
+    [18, 68, 70, 53],
+    design::GUNMETAL,
     [44, 18, 8, 39],
     [255, 129, 20, 0],
+    design::PAINT,
+    design::GILT,
+    [194, 114, 64, 49],
 ];
-
-pub(super) fn blank() -> World {
-    World::new(Frame::centred(1, -7).unwrap())
-}
 
 fn block(tree: &mut Octree, w: &mut World, lo: [i64; 3], hi: [i64; 3], mat: u16) {
     let node = tree.solid(mat);
@@ -81,151 +87,465 @@ pub(super) fn dial_frame() -> Frame {
     Frame::new(1, -7, [-128, -128, -130]).unwrap()
 }
 
-pub(super) fn profile(bezel: bool) -> impl Fn(Vec3) -> f32 {
-    let (radii, z, round) = if bezel {
-        ([103., 126.5], [-8., 10.], 5.)
+// Signed distance to a closed lathe section. For shading, prefer the
+// segment facing the contour facet at a shared rim.
+fn section(bezel: bool, q: Vec2, face: Vec2) -> (f32, u16, Vec2) {
+    let path = if bezel { design::BEZEL } else { design::WALL };
+    let mut best = f32::INFINITY;
+    let mut inside = false;
+    let mut edge = 0;
+    let mut normal = Vec2::ZERO;
+    let mut along = 0.;
+    for (i, pair) in path.windows(2).enumerate() {
+        let a = Vec2::from(pair[0]);
+        let b = Vec2::from(pair[1]);
+        let d = b - a;
+        if (q.y < a.y) != (q.y < b.y) && q.x < a.x + (q.y - a.y) * d.x / d.y {
+            inside = !inside;
+        }
+        let v = ((q - a).dot(d) / d.length_squared()).clamp(0., 1.);
+        let n = -d.perp().normalize();
+        let error = q.distance_squared(a + d * v) - 0.00006 * n.dot(face);
+        if error < best {
+            best = error;
+            edge = i;
+            normal = n;
+            along = v;
+        }
+    }
+    let mat = if bezel {
+        match design::bezel_finish(edge) {
+            design::POLISH => SILVER,
+            design::BLACK => DARK,
+            _ => STEEL,
+        }
     } else {
-        ([107., 127.8], [-46., -8.], 4.)
+        STEEL
     };
-    let mid = Vec2::new(radii[0] + radii[1], z[0] + z[1]) * 0.5;
-    let half = Vec2::new(radii[1] - radii[0], z[1] - z[0]) * 0.5;
-    move |p: Vec3| {
-        let q = (Vec2::new(p.truncate().length(), p.z) - mid).abs() - half + Vec2::splat(round);
-        q.max(Vec2::ZERO).length() + q.max_element().min(0.) - round
-    }
+    let crown = if mat == STEEL { 0.11 } else { 0.035 };
+    normal -= normal.perp() * ((0.5 - along) * crown);
+    (
+        best.max(0.).sqrt() * if inside { -1. } else { 1. },
+        mat,
+        normal,
+    )
 }
 
-pub(super) fn gradient(distance: &impl Fn(Vec3) -> f32, at: Vec3) -> Vec3 {
-    Vec3::from([Vec3::X, Vec3::Y, Vec3::Z].map(|v| distance(at + v * 0.1) - distance(at - v * 0.1)))
-        .normalize_or_zero()
+pub(super) fn shade_ring(bezel: bool, p: Vec3, face: Vec3) -> (Vec3, [u8; 4]) {
+    let radial = p.truncate().normalize_or_zero().extend(0.);
+    let (_, mat, n) = section(
+        bezel,
+        Vec2::new(p.truncate().length(), p.z),
+        Vec2::new(face.dot(radial), face.z),
+    );
+    (
+        (radial * n.x + Vec3::Z * n.y).normalize(),
+        FINISHES[mat as usize],
+    )
 }
 
-fn turned(tree: &mut Octree, bezel: bool, mat: u16) -> World {
-    let distance = profile(bezel);
-    fn visit(
-        tree: &mut Octree,
-        at: Vec3,
-        side: f32,
-        mat: u16,
-        distance: &impl Fn(Vec3) -> f32,
-    ) -> Link {
-        let d = distance(at);
-        if d > side * 0.867 {
-            return Link::EMPTY;
-        }
-        if d < -side * 0.867 {
-            return tree.solid(mat);
-        }
-        if side <= 2. {
-            let n = gradient(distance, at);
-            if n == Vec3::ZERO {
-                return if d <= 0. {
-                    tree.solid(mat)
-                } else {
-                    Link::EMPTY
-                };
-            }
-            return tree.plane(
-                (Vec3::splat(0.5) - n * d / side).as_dvec3().to_array(),
-                n.as_dvec3().to_array(),
-                mat,
-            );
-        }
-        let parts = std::array::from_fn(|i| {
-            let offset = Vec3::from([1, 2, 4].map(|bit| if i & bit == 0 { -0.25 } else { 0.25 }));
-            visit(tree, at + side * offset, side * 0.5, mat, distance)
-        });
-        tree.branch(parts)
-    }
-    World {
-        root: visit(tree, Vec3::ZERO, 256., mat, &distance),
-        ..blank()
-    }
+fn turned(tree: &mut Octree, bezel: bool) -> World {
+    field::bake(tree, Frame::centred(1, -7).unwrap(), 0.0625, 0.0006, |p| {
+        let (d, mat, _) = section(bezel, Vec2::new(p.truncate().length(), p.z), Vec2::ZERO);
+        (d, mat)
+    })
+}
+
+fn back(tree: &mut Octree) -> World {
+    field::bake(tree, Frame::centred(1, -6).unwrap(), 0.125, 0.001, |p| {
+        let r = p.truncate().length();
+        let lower = (-0.42 - p.z).max((r - 0.81) * 0.394 - (p.z + 0.42) * 0.919);
+        let side = ((r - 0.88) * 0.868 - (p.z + 0.39) * 0.496)
+            .max((r - 0.9) * 0.853 + (p.z + 0.355) * 0.522);
+        (lower.max(side).max(p.z + 0.337), STEEL)
+    })
+}
+
+fn crown(tree: &mut Octree) -> World {
+    field::bake(tree, Frame::centred(2, -8).unwrap(), 0.03125, 0.0003, |p| {
+        let xy = Vec2::new(p.y, p.z + 0.187);
+        let x = p.x - 0.97;
+        let r = xy.length();
+        let stem = (r - 0.11).max((x - 0.035).abs() - 0.035);
+        let body = chamfer(r - 0.154, x - 0.127, 0.065, 0.016)
+            .max((r - 0.140 + 0.062 - x) * std::f32::consts::FRAC_1_SQRT_2);
+        let cap = (r - 0.102).max((x - 0.192).abs() - 0.004);
+        let q = sector(xy, 40);
+        let flute = chamfer(
+            (q.y.abs() - 0.0075).max((q.x - 0.153).abs() - 0.008),
+            x - 0.127,
+            0.0515,
+            0.004,
+        );
+        let d = stem.min(body).min(cap).min(flute);
+        (d, if d == flute { SILVER } else { STEEL })
+    })
 }
 
 fn strap(tree: &mut Octree) -> World {
-    let mut w = World::new(Frame::centred(4, -7).unwrap());
-    for (lo, hi) in [(122, 520), (-520, -122)] {
-        block(tree, &mut w, [-60, lo, -54], [60, hi, -28], STRAP);
-        block(tree, &mut w, [-56, lo, -28], [56, hi, -24], STRAP);
-        block(tree, &mut w, [-44, lo, -24], [44, hi, -20], STRAP);
+    let mut w = field::bake(tree, Frame::centred(4, -5).unwrap(), 0.125, 0.0015, |p| {
+        let t = (p.x / 0.48).clamp(-1., 1.);
+        let top = -0.141 - 0.056 * t * t - 0.127 * t.powi(8);
+        let slope = 0.24 * t + 2.1 * t.powi(7);
+        let height = ((p.z - top) / (1. + slope * slope).sqrt()).max(-0.435 - p.z);
+        (
+            height
+                .max(p.x.abs() - 0.48)
+                .max((p.y.abs() - 2.55).abs() - 1.59),
+            STRAP,
+        )
+    });
+    assert!(w.refine(-7));
+    for side in [-1, 1] {
         for x in [-50, 50] {
-            for y in (lo + 6..hi - 10).step_by(15) {
-                block(tree, &mut w, [x - 1, y, -24], [x + 1, y + 10, -21], THREAD);
+            for i in 0..26 {
+                let y = side * (128. * (1.083 + i as f32 * 0.12)).round() as i64;
+                block(
+                    tree,
+                    &mut w,
+                    [x - 1, y - 6, -27],
+                    [x + 1, y + 6, -23],
+                    THREAD,
+                );
             }
         }
     }
-    for (lo, hi) in [(88, 150), (-150, -88)] {
-        for x in [-70, 70] {
-            block(tree, &mut w, [x - 8, lo, -45], [x + 8, hi, -16], STEEL);
-            block(tree, &mut w, [x - 6, lo, -16], [x + 6, hi, -14], SILVER);
-        }
-    }
+    let lugs = field::bake(tree, Frame::centred(2, -7).unwrap(), 0.0625, 0.0006, |p| {
+        let end = ((p.y.abs() - 0.668) / 0.51).clamp(0., 1.);
+        let x = p.x.abs() / (1. + 0.11 * (1. - end));
+        let z = p.z + 0.082 * end * end;
+        let side = ((x - 0.544).abs() - 0.064).max((p.y.abs() - 0.923).abs() - 0.255);
+        (chamfer(side, z + 0.217, 0.121, 0.026), STEEL)
+    });
+    overlay(tree, &mut w, lugs);
     w
+}
+
+fn crystal(tree: &mut Octree) -> World {
+    // Clear the hands with a flat centre. The edge slopes down into
+    // the bezel seat, keeping the side of the glass below the rim.
+    field::bake(tree, Frame::centred(1, -6).unwrap(), 0.0625, 0.0005, |p| {
+        let r = p.truncate().length();
+        let top = 0.112 - (r - 0.765).max(0.) * 0.52;
+        let height = ((p.z - top + 0.011).abs() - 0.011) / (1.0_f32 + 0.52 * 0.52).sqrt();
+        ((r - 0.850).max(height), GLASS)
+    })
+}
+
+// Rotate into the nearest repeated sector, measured from the +X ray.
+fn sector(p: Vec2, repeat: u32) -> Vec2 {
+    let step = TAU / repeat as f32;
+    let angle = (p.y.atan2(p.x) / step).round() * step;
+    Vec2::from_angle(-angle).rotate(p)
+}
+
+fn chamfer(side: f32, z: f32, half: f32, bevel: f32) -> f32 {
+    let cap = z.abs() - half;
+    side.max(cap)
+        .max((side + z - half + bevel) * std::f32::consts::FRAC_1_SQRT_2)
 }
 
 fn markings(tree: &mut Octree) -> World {
-    let mut w = blank();
-    layer(tree, &mut w, 104, [-2, 0], |p| {
-        let a = p.x.atan2(p.y) * 60. / TAU;
-        (p.length() > 97. && p.length() < 103. && (a - a.round()).abs() < 0.09).then_some(LUME)
+    let mut logo = Vec::new();
+    design::logo(|c, d| {
+        logo.push((
+            c.truncate() + Vec2::Y * 0.37,
+            d.truncate().normalize(),
+            Vec2::new(0.5 * d.length() + 0.004, 0.005),
+        ));
     });
-    for (height, half, mat) in [([-2, 1], 4., SILVER), ([1, 2], 2., LUME)] {
-        layer(tree, &mut w, 96, height, |p| {
-            let step = TAU / 12.;
-            let a = (p.x.atan2(p.y) / step).round() * step;
-            let (s, c) = a.sin_cos();
-            let local = Vec2::new(c * p.x - s * p.y, s * p.x + c * p.y);
-            let x = if a == 0. { local.x.abs() - 5. } else { local.x };
-            (x.abs() < half && (local.y - 83.).abs() < 7. + half).then_some(mat)
-        });
+    field::bake(
+        tree,
+        Frame::centred(1, UNIT).unwrap(),
+        0.03125,
+        0.00015,
+        |p| {
+            let xy = p.truncate();
+            let r = xy.length();
+            // Skip the centre and the space behind the markings before
+            // evaluating individual strokes or polar sectors.
+            let bounds = (p.z.abs() - 0.023).max((r - 0.55).abs() - 0.26);
+            if bounds > 0.03 {
+                return (bounds, PAINT);
+            }
+            let ink = (p.z + 0.015).abs() - 0.002;
+            if r < 0.5 {
+                let mut dist = 1_f32;
+                for &(centre, axis, half) in &logo {
+                    let v = Vec2::new(axis.x, -axis.y).rotate(xy - centre);
+                    dist = dist.min((v.abs() - half).max_element());
+                }
+                return (dist.max(ink).min(0.56 - r), LUME);
+            }
+            let major = sector(xy, 12);
+            let x = if p.y > 0. && p.x.abs() < 0.268 * p.y {
+                major.y.abs() - 0.037
+            } else {
+                major.y
+            };
+            let mark = Vec2::new(x, major.x - 0.65).abs();
+            let side = (mark - Vec2::new(0.0325, 0.0855)).max_element();
+            let hour = chamfer(side, p.z + 0.003, 0.017, 0.011);
+            let q = sector(xy, 120);
+            let tick = sector(xy, 60);
+            let minor = (tick.y.abs() - 0.0035).max((tick.x - 0.777).abs() - 0.015);
+            let half = (q.y.abs() - 0.0015).max((q.x - 0.786).abs() - 0.0065);
+            let long = (major.y.abs() - 0.008).max((major.x - 0.7705).abs() - 0.0215);
+            let paint = minor.min(half).min(long).max(ink);
+            if paint < hour {
+                (paint, PAINT)
+            } else {
+                (
+                    hour,
+                    if p.z > 0.008 && mark.x < 0.016 && mark.y < 0.0695 {
+                        LUME
+                    } else {
+                        SILVER
+                    },
+                )
+            }
+        },
+    )
+}
+
+fn wheel(tree: &mut Octree, teeth: u32) -> World {
+    let r = 0.01 * teeth as f32;
+    let bore = r * 0.69;
+    let root = r - 0.013;
+    field::bake(tree, Frame::centred(0, -8).unwrap(), 0.03125, 0.0004, |p| {
+        let xy = p.truncate();
+        let radius = xy.length();
+        let bounds = (radius - r - 0.012).max(p.z.abs() - 0.022);
+        if bounds > 0.02 {
+            return (bounds, GOLD);
+        }
+        let rim = chamfer((radius - root).max(bore - radius), p.z, 0.018, 0.004);
+        let hub = chamfer(radius - 0.047, p.z - 0.0015, 0.0195, 0.005);
+        let spoke = sector(xy.perp(), 6);
+        let arm = chamfer(
+            (spoke.y.abs() - 0.013).max(spoke.x - bore - 0.006),
+            p.z,
+            0.0135,
+            0.004,
+        );
+        let body = rim.min(hub).min(arm);
+        let tooth = sector(xy, teeth);
+        let side = (tooth.y.abs() - 0.013).max((tooth.x - r + 0.003).abs() - 0.014);
+        let tip = chamfer(side, p.z, 0.0155, 0.004);
+        let gilt = tip < body || (p.z > 0.014 && (radius - root + 0.0105).abs() < 0.0016);
+        (body.min(tip), if gilt { GILT } else { GOLD })
+    })
+}
+
+// Keep the low-resolution plate and the bearings in one articulated root.
+// Combining independent fields avoids sampling every tiny screw across the
+// full diameter of the case at the finest spacing.
+fn overlay(tree: &mut Octree, base: &mut World, detail: World) {
+    assert!(base.paste(
+        tree,
+        detail.root,
+        detail.frame.root(),
+        detail.frame.unit(),
+        detail.frame.corner(),
+        lohko::Paste::Add { detail: 0 }
+    ));
+}
+
+fn bed(tree: &mut Octree) -> World {
+    let mut w = field::bake(tree, Frame::centred(1, -7).unwrap(), 0.0625, 0.0007, |p| {
+        let r = p.truncate().length();
+        let side = (r - 0.818).abs() - 0.022;
+        let d = side
+            .max(-0.29 - p.z)
+            .max(p.z + 0.097 + (r - 0.819).abs() * 0.38);
+        (
+            d,
+            if r < 0.801 && (p.z + 0.16).abs() < 0.012 {
+                GILT
+            } else {
+                STEEL
+            },
+        )
+    });
+    ring(tree, &mut w, 0., 103., [-44, -36], BLUE);
+    // Fine concentric turning marks in the top of the plate.
+    layer(tree, &mut w, 102, [-37, -36], |p| {
+        let r = p.length() / 128.;
+        (r < 0.79 && (0.79 - r).rem_euclid(0.047) < 0.008).then_some(DARK)
+    });
+    for i in 0..8 {
+        let c = Vec2::from_angle(TAU * (i as f32 + 0.5) / 8.) * 94.4;
+        let [x, y] = c.round().as_i64vec2().to_array();
+        block(tree, &mut w, [x - 8, y - 8, -36], [x + 8, y + 8, -26], GOLD);
+        block(tree, &mut w, [x - 6, y - 6, -26], [x + 6, y + 6, -22], DARK);
     }
-    for (i, bits) in [
-        [4, 4, 4, 4, 7],
-        [7, 5, 5, 5, 7],
-        [5, 5, 7, 5, 5],
-        [5, 5, 6, 5, 5],
-        [7, 5, 5, 5, 7],
+    w
+}
+
+fn mounts(tree: &mut Octree, centres: &[Vec2], pivot: Vec2, axle: Vec2) -> World {
+    let end = Vec2::new(0.555, -0.395);
+    let bridges = [
+        (centres[2], centres[3]),
+        (centres[5], centres[6]),
+        (axle, end),
     ]
-    .into_iter()
-    .enumerate()
-    {
-        for (row, bits) in bits.into_iter().enumerate() {
-            for col in 0..3 {
-                if bits & (4 >> col) != 0 {
-                    let x = i as i64 * 9 + col * 2 - 21;
-                    let y = 52 - row as i64 * 2;
-                    block(tree, &mut w, [x, y, -2], [x + 2, y + 2, -1], LUME);
+    .map(|(a, b)| {
+        let d = b - a;
+        (
+            (a + b) * 0.5,
+            Vec2::new(d.x, -d.y).normalize(),
+            d.length() * 0.5,
+        )
+    });
+    let mut pins = vec![
+        (axle, true, -0.109),
+        (end, false, -0.109),
+        (pivot, true, -0.108),
+    ];
+    for (i, &p) in centres.iter().enumerate() {
+        pins.push((p, i % 2 == 0, -0.109));
+    }
+    for i in 0..8 {
+        pins.push((
+            Vec2::from_angle(TAU * (i as f32 + 0.5) / 8.) * 0.738,
+            false,
+            -0.165,
+        ));
+    }
+    field::bake(
+        tree,
+        Frame::centred(1, -8).unwrap(),
+        0.03125,
+        0.00045,
+        |p| {
+            let mut d = 10_f32;
+            let mut mat = STEEL;
+            for &(c, axis, half) in &bridges {
+                let q = axis.rotate(p.truncate() - c).abs();
+                let side = (q.x - half - 0.0455).max(q.y - 0.0565);
+                let dist = chamfer(side, p.z + 0.109, 0.019, 0.013);
+                if dist < d {
+                    d = dist;
+                    mat = if q.y < 0.006 && q.x < half - 0.0275 && p.z > -0.10 {
+                        BLUE
+                    } else {
+                        STEEL
+                    };
                 }
             }
+            for &(centre, stone, height) in &pins {
+                let xy = p.truncate() - centre;
+                let r = xy.length();
+                if r - 0.039 >= d {
+                    continue;
+                }
+                let z = p.z - height;
+                let shaft = (r - 0.029).max(-z - 0.148).max(z);
+                let head = chamfer(r - 0.038, z - 0.009, 0.009, 0.005);
+                let cap = if stone {
+                    (r - 0.024).max(z - 0.031 + r * 0.48).max(0.015 - z)
+                } else {
+                    f32::INFINITY
+                };
+                let dist = shaft.min(head).min(cap);
+                if dist < d {
+                    d = dist;
+                    mat = if stone && z >= 0.017 && r < 0.024 {
+                        if r < 0.008 { GILT } else { RUBY }
+                    } else if !stone
+                        && z > 0.013
+                        && r < 0.028
+                        && xy
+                            .perp_dot(Vec2::from_angle(centre.x * 14. + centre.y * 8.))
+                            .abs()
+                            < 0.0045
+                    {
+                        DARK
+                    } else {
+                        SILVER
+                    };
+                }
+            }
+            (d, mat)
+        },
+    )
+}
+
+fn balance(tree: &mut Octree) -> World {
+    field::bake(
+        tree,
+        Frame::centred(0, -8).unwrap(),
+        0.03125,
+        0.00045,
+        |p| {
+            let xy = p.truncate();
+            let r = xy.length();
+            let rim = chamfer((r - 0.2625).abs() - 0.0135, p.z - 0.0015, 0.0165, 0.006);
+            let q = sector(-xy.perp(), 3);
+            let bar = chamfer(
+                (q.x - 0.26).max(q.y.abs() - 0.0165),
+                p.z + 0.004,
+                0.011,
+                0.005,
+            );
+            let q = sector(xy, 12);
+            let bolt = chamfer(
+                (q.x - 0.259).abs().max(q.y.abs()) - 0.0115,
+                p.z - 0.019,
+                0.006,
+                0.004,
+            );
+            let pitch = 0.202 / 7.;
+            let phase = r - 0.0275 - xy.y.atan2(xy.x) * pitch / TAU;
+            let spiral = (phase - pitch * (phase / pitch).round()).abs() - 0.0045;
+            let spring = spiral
+                .max(0.023 - r)
+                .max(r - 0.234)
+                .max((p.z - 0.016).abs() - 0.0025);
+            let d = spring.min(rim).min(bar).min(bolt);
+            (
+                d,
+                if d == spring {
+                    COPPER
+                } else if d == bolt {
+                    STEEL
+                } else if d == bar {
+                    GOLD
+                } else {
+                    GILT
+                },
+            )
+        },
+    )
+}
+
+fn hand(tree: &mut Octree, length: f32, width: f32, z: f32, second: bool) -> World {
+    field::bake(tree, Frame::centred(1, -8).unwrap(), 0.03125, 0.0002, |p| {
+        let hub = (p.truncate().length() - 0.75 * width).max((p.z - z).abs() - 0.012);
+        let end = if second { -0.205 } else { 0. };
+        let tip = if second { length + 0.025 } else { length };
+        let side = (p.x.abs() - width * 0.5).max(p.y - tip).max(end - p.y);
+        let (body, mat) = if second {
+            let tail = ((p.truncate() + Vec2::Y * 0.204).length() - 0.0325).abs() - 0.0075;
+            (
+                chamfer(side, p.z - z, 0.0045, 0.003).min(tail.max((p.z - z).abs() - 0.005)),
+                ORANGE,
+            )
+        } else {
+            let lume = p.z > z
+                && p.x.abs() < (width - 0.031) * 0.5
+                && (p.y - length * 0.54).abs() < length * 0.5 - 0.06;
+            (
+                chamfer(side, p.z - z, 0.01, 0.009),
+                if lume { LUME } else { SILVER },
+            )
+        };
+        if hub < body {
+            (hub, STEEL)
+        } else {
+            (body, mat)
         }
-    }
-    w
-}
-
-fn wheel(tree: &mut Octree, teeth: i32) -> World {
-    let mut w = blank();
-    let r = 1.5 * teeth as f32;
-    layer(tree, &mut w, r.ceil() as i64 + 2, [-26, -22], |p| {
-        let a = p.y.atan2(p.x);
-        let d = p.length();
-        let rim = d < r - 1.6 || (d < r + 1.6 && (a * teeth as f32).cos() > 0.25);
-        let spoke = (3. * a).sin().abs() * d < 4.2;
-        (rim && (d > r * 0.68 || d < 6. || spoke)).then_some(GOLD)
-    });
-    ring(tree, &mut w, r - 4., r - 3., [-22, -21], GOLD);
-    w
-}
-
-fn bearing(tree: &mut Octree, w: &mut World, x: i64, y: i64) {
-    for (r, lo, hi, m) in [
-        (3, -36, -15, STEEL),
-        (5, -15, -13, SILVER),
-        (3, -13, -11, RUBY),
-        (1, -11, -10, GOLD),
-    ] {
-        block(tree, w, [x - r, y - r, lo], [x + r, y + r, hi], m);
-    }
+    })
 }
 
 pub(super) fn make() -> (Octree, Model, Vec<Role>) {
@@ -233,6 +553,7 @@ pub(super) fn make() -> (Octree, Model, Vec<Role>) {
     let mut limbs = Vec::new();
     let mut roles = Vec::new();
     let mut add = |name: &str, w: World, role: Role, pivot: Vec3| {
+        debug_assert!(w.frame.unit() >= UNIT);
         let (low, _) = w.frame.place(&lohko::Address::root());
         limbs.push(lohko::Limb {
             name: name.to_string(),
@@ -244,144 +565,53 @@ pub(super) fn make() -> (Octree, Model, Vec<Role>) {
         });
         roles.push(role);
     };
-    let mut base = blank();
-    ring(&mut tree, &mut base, 0., 114., [-54, -44], STEEL);
-    ring(&mut tree, &mut base, 0., 109., [-44, -38], DARK);
-    add("back", base, Role::Fixed, Vec3::ZERO);
+    add("back", back(&mut tree), Role::Fixed, Vec3::ZERO);
     add("strap", strap(&mut tree), Role::Fixed, Vec3::ZERO);
-    add(
-        "case",
-        turned(&mut tree, false, STEEL),
-        Role::Wall,
-        Vec3::ZERO,
-    );
-    let mut crown = World::new(Frame::centred(2, -7).unwrap());
-    for x in 123..149 {
-        for y in -20..20 {
-            let r: f32 = match x {
-                123..=132 => 13.,
-                133..=146 => 19.,
-                _ => 16.,
-            };
-            let h = (r * r - (y as f32 + 0.5).powi(2)).max(0.).sqrt().round() as i64;
-            if h > 0 {
-                block(
-                    &mut tree,
-                    &mut crown,
-                    [x, y, -24 - h],
-                    [x + 1, y + 1, -24 + h],
-                    if x == 148 { SILVER } else { STEEL },
-                );
-            }
-        }
-    }
-    for i in 0..22 {
-        let (s, c) = (TAU * i as f32 / 22.).sin_cos();
-        let y = (19. * s).round() as i64;
-        let z = (19. * c).round() as i64 - 24;
-        block(
-            &mut tree,
-            &mut crown,
-            [134, y - 1, z - 1],
-            [146, y + 1, z + 1],
-            SILVER,
+    add("case", turned(&mut tree, false), Role::Wall, Vec3::ZERO);
+    add("crown", crown(&mut tree), Role::Wall, Vec3::ZERO);
+    add("bezel", turned(&mut tree, true), Role::Front, Vec3::ZERO);
+    add("indices", markings(&mut tree), Role::Front, Vec3::ZERO);
+    add("crystal", crystal(&mut tree), Role::Glass, Vec3::ZERO);
+    for ((len, width, z), (name, period)) in
+        design::HANDS
+            .into_iter()
+            .zip([("hour", 43200.), ("minute", 3600.), ("second", 60.)])
+    {
+        add(
+            name,
+            hand(&mut tree, len, width, z, name == "second"),
+            Role::Hand(period),
+            Vec3::ZERO,
         );
     }
-    add("crown", crown, Role::Wall, Vec3::ZERO);
-    add(
-        "bezel",
-        turned(&mut tree, true, SILVER),
-        Role::Front,
-        Vec3::ZERO,
-    );
-    add("indices", markings(&mut tree), Role::Front, Vec3::ZERO);
-    let mut glass = blank();
-    ring(&mut tree, &mut glass, 0., 107., [12, 16], GLASS);
-    add("crystal", glass, Role::Glass, Vec3::ZERO);
-    for (name, len, r, z, period) in [
-        ("hour", 64, 5, 3, 43200.),
-        ("minute", 91, 4, 6, 3600.),
-        ("second", 99, 1, 9, 60.),
-    ] {
-        let mut hand = blank();
-        let mat = if r == 1 { ORANGE } else { SILVER };
-        block(&mut tree, &mut hand, [-r, -19, z], [r, len, z + 2], mat);
-        if r > 1 {
-            block(
-                &mut tree,
-                &mut hand,
-                [2 - r, 7, z + 2],
-                [r - 2, len - 7, z + 3],
-                LUME,
-            );
-        }
-        ring(&mut tree, &mut hand, 0., 6., [z - 1, z + 2], mat);
-        add(name, hand, Role::Hand(period), Vec3::ZERO);
-    }
-    let mut bed = blank();
-    ring(&mut tree, &mut bed, 0., 106., [-38, -36], BLUE);
-    for i in 0..10 {
-        let r = 12. + 9. * i as f32;
-        ring(&mut tree, &mut bed, r - 1., r, [-36, -35], DARK);
-    }
-    let mut at = Vec2::ZERO;
-    let mut phase = 0.;
-    let mut previous = 0.;
-    for (i, (teeth, angle)) in [
-        (18, 0.),
-        (15, 0.),
-        (12, PI * 0.5),
-        (17, 2.78),
-        (12, PI),
-        (13, 3.83),
-        (14, 5.06),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if i > 0 {
-            at += Vec2::from_angle(angle) * (1.5 * (previous + teeth as f32));
-            phase = angle + PI - (PI - (angle - phase) * previous) / teeth as f32;
-        }
-        previous = teeth as f32;
-        let speed = if i % 2 == 0 { 1. } else { -1. } * TAU * 1.6 / previous;
+    let mut centres = Vec::new();
+    for (i, (teeth, at, phase, step)) in design::wheels().enumerate() {
         add(
             &format!("wheel-{i}"),
             wheel(&mut tree, teeth),
-            Role::Gear(phase, speed),
-            at.extend(0.) / 128.,
+            Role::Gear(phase, 1.6 * step),
+            at,
         );
-        bearing(
-            &mut tree,
-            &mut bed,
-            at.x.round() as i64,
-            at.y.round() as i64,
-        );
+        centres.push(at.truncate());
     }
-    let mut balance = blank();
-    ring(&mut tree, &mut balance, 31., 35., [-20, -16], GOLD);
-    block(&mut tree, &mut balance, [-33, -2, -20], [33, 2, -17], GOLD);
-    layer(&mut tree, &mut balance, 30, [-16, -15], |p| {
-        let a = p.y.atan2(p.x);
-        let d = p.length();
-        (d < 30. && (d - a * 5. / TAU).rem_euclid(5.) < 1.6).then_some(THREAD)
-    });
+    let pivot = Vec2::new(-0.246, -0.404);
     add(
         "balance",
-        balance,
+        balance(&mut tree),
         Role::Balance,
-        vec3(-32., -53., 0.) / 128.,
+        pivot.extend(-0.155),
     );
-    bearing(&mut tree, &mut bed, -32, -53);
+    let axle = Vec2::new(0.29, -0.414);
+
     add(
         "barrel",
-        wheel(&mut tree, 20),
-        Role::Gear(0., -0.18),
-        vec3(39., -53., 0.) / 128.,
+        wheel(&mut tree, 24),
+        Role::Gear(0., -0.224),
+        axle.extend(-0.243),
     );
-    bearing(&mut tree, &mut bed, 39, -53);
-    block(&mut tree, &mut bed, [35, -61, -19], [76, -45, -16], STEEL);
-    block(&mut tree, &mut bed, [47, -55, -16], [69, -51, -15], DARK);
+    let mut bed = bed(&mut tree);
+    let mounts = mounts(&mut tree, &centres, pivot, axle);
+    overlay(&mut tree, &mut bed, mounts);
     add("mainplate", bed, Role::Train, Vec3::ZERO);
     // Last so that carving a new root only changes the final GPU buffer range.
     let mut dial = World::new(dial_frame());

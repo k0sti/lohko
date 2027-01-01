@@ -42,7 +42,12 @@ pub fn context() -> Result<(glow::Context, PossiblyCurrentContext), Box<dyn Erro
     Err(last)
 }
 
-pub fn write(path: &Path, pixels: &[u8], (wide, high): (i32, i32)) -> Result<(), Box<dyn Error>> {
+/// Return the same downsampled RGB bytes that were written to the PNG.
+pub fn write(
+    path: &Path,
+    pixels: &[u8],
+    (wide, high): (i32, i32),
+) -> Result<Vec<u8>, Box<dyn Error>> {
     // Two by two into one, bottom row first.
     let (w, h) = (wide as usize / 2, high as usize / 2);
     let mut out = Vec::with_capacity(w * h * 3);
@@ -57,5 +62,5 @@ pub fn write(path: &Path, pixels: &[u8], (wide, high): (i32, i32)) -> Result<(),
     let mut encoder = png::Encoder::new(fs::File::create(path)?, w as u32, h as u32);
     encoder.set_color(png::ColorType::Rgb);
     encoder.write_header()?.write_image_data(&out)?;
-    Ok(())
+    Ok(out)
 }

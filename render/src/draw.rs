@@ -316,7 +316,7 @@ void main() {
     v_mark = normal.w;
 #endif
 #ifdef STUDIO
-    v_local = position;
+    v_local = position * size.xyz;
 #endif
     vec3 bent = position, own = normal.xyz, tone = color.rgb, over = vec3(0.0);
     v_display = vec3(0.0);

@@ -431,6 +431,7 @@ Drag to turn, wheel to zoom; `just demo --help` lists keys and options.
     just watch --native               # fully octree watch
     just watch --native --section     # inspect its movement
     just watch --native --export output/native-watch
+    just watch --compare output/compare  # matched studio and octree PNGs
     just watch --fps max              # or give a rate such as 120
     just watch --still watch.png 3.75 # one view at 3.75 seconds
     just watch --section              # start close to a cut through the face
@@ -472,6 +473,20 @@ Every watch part is an octree, including the crystal, hands, strap and gears.
 `Model::poses` animates its 21 limbs. The renderer contours each limb once and
 updates just the dial when the torch removes cells. The cutting plane is a
 reversible view. The floor, cutting highlights and torch belong to the viewer.
+
+The two builders share case profiles, movement dimensions and finishes.
+[`field::bake`](render/src/field.rs) samples a signed distance and material
+into standard Lohko solids and plane cuts. It refines near bends and material
+boundaries. The finest dial markings use 1/512 m cells. The editable dial
+stays at 1/128 m. [`mesh::smooth_normals`](render/src/mesh.rs) blends normals
+within a crease angle on selected local axes. The wheels keep flat end caps
+along Z and the crown uses X. The crystal has a tapered rim and curved reflection normals.
+
+`--compare DIR` builds each watch once and writes closed, open and section
+views at 1.5 seconds with matching cameras. It prints the mean absolute
+difference over all RGB channels of the saved images on a 0 to 1 scale.
+Run `just watch --native --section --bench` to time the exposed movement
+with and without reflections.
 
 `lohko_watch::native::model()` builds the tree, rig and palette without GL.
 The export writes the clean model. Load `watch.lohk` with `Octree::load` using

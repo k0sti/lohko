@@ -2,11 +2,6 @@
 //! alternating directions and a half-tooth offset at each point of contact.
 use super::*;
 
-const GOLD: Finish = [224, 152, 59, 64 + 6];
-const GILT: Finish = [255, 207, 116, 85 + 4];
-const GUNMETAL: Finish = [63, 72, 81, 64 + 10];
-const RUBY: Finish = [175, 9, 41, 22 + 3];
-
 pub(super) struct Movement {
     plate: Loose,
     bed: Loose,
@@ -112,30 +107,11 @@ impl Builder {
     pub(super) fn movement(&mut self) -> Movement {
         let mut train = Vec::new();
         let mut centres = Vec::new();
-        let mut at = vec3(0., 0., -0.183);
-        let mut phase = 0.;
-        let mut previous = 0.;
-        let mut direction = 1.;
-        for (teeth, angle) in [
-            (21, 0.),
-            (18, 0.),
-            (14, FRAC_PI_2),
-            (20, 2.78),
-            (14, PI),
-            (15, 3.83),
-            (17, 5.06),
-        ] {
-            let count = teeth as f32;
-            if previous > 0. {
-                at += vec3(angle.cos(), angle.sin(), 0.) * (0.01 * (previous + count));
-                phase = angle + PI - (PI - (angle - phase) * previous) / count;
-            }
+        for (teeth, at, phase, step) in wheels() {
             let mut wheel = instance(self.wheel(teeth));
             wheel.middle = at.to_array();
-            train.push((wheel, phase, direction * TAU / count));
+            train.push((wheel, phase, step));
             centres.push(at.truncate().extend(-0.109));
-            direction = -direction;
-            previous = count;
         }
         // A second barrel under the train.
         let mut barrel = instance(self.wheel(24));

@@ -12,6 +12,7 @@ pub mod clouds;
 pub mod contour;
 pub mod draw;
 pub mod effects;
+pub mod field;
 pub mod figures;
 pub mod filter;
 pub mod flat;

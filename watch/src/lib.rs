@@ -1,4 +1,5 @@
 //! One watch for both the interactive bench and the in-world programme.
+mod design;
 pub mod native;
 mod world;
 use glam::{Mat4, Vec2, Vec3, vec3};

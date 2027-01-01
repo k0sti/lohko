@@ -1,4 +1,4 @@
-//! A second, independently authored watch. Every limb is an octree root.
+//! The watch built from native volumes. Every limb is an octree root.
 //! Only the workbench, torch and section highlights are outside the Model.
 mod build;
 
@@ -6,14 +6,14 @@ use crate::{
     CLOSED, Pose, lifted,
     world::{Studio, instance, studio},
 };
-use build::{BURN, FINISHES, HOT};
+use build::{BURN, FINISHES, HOT, UNIT};
 use glam::{Quat, Vec2, Vec3, vec3};
 use lohko::{Frame, Instance, Link, Model, Octree, Symmetry, World};
 use lohko_render::{
     draw::Renderer,
     models::{Bend, Library, Loose},
 };
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 #[derive(Clone, Copy, Debug)]
 enum Role {
@@ -48,6 +48,7 @@ pub struct Native {
     model: Model,
     roles: Vec<Role>,
     clean: Link,
+    sweep_at: usize,
     dial: World,
     dirty: bool,
     hot: Option<f32>,
@@ -62,41 +63,106 @@ pub struct Native {
 // Mesh the normalized cube. Model::poses supplies its actual size and placement.
 fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) {
     let n = lib.vertices.len();
-    let lod = (limb.level + 7) as u8;
+    let lod = (limb.level - UNIT) as u8;
     let world = World {
         frame: Frame::new(0, -(lod as i8), [0; 3]).unwrap(),
         root: limb.link,
     };
     lib.add_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES);
+    if matches!(role, Role::Gear(..) | Role::Balance | Role::Train) {
+        lohko_render::mesh::smooth_normals(
+            &mut lib.vertices[n..],
+            [true, true, false],
+            40_f32.to_radians(),
+        );
+    }
+    if limb.name == "crown" {
+        lohko_render::mesh::smooth_normals(
+            &mut lib.vertices[n..],
+            [false, true, true],
+            40_f32.to_radians(),
+        );
+    }
+    let pack = |normal: Vec3| {
+        normal
+            .normalize_or_zero()
+            .extend(0.)
+            .to_array()
+            .map(|x| (127. * x).round() as i8)
+    };
+    let size = 2_f32.powi(limb.level.into());
     for v in &mut lib.vertices[n..] {
         let p = Vec3::from(v.position) - Vec3::splat(0.5);
         // Use the same tangent field as the octree's surface planes to
         // avoid faceted highlights across the contour triangulation.
         if matches!(limb.name.as_str(), "bezel" | "case") {
-            let profile = build::profile(limb.name == "bezel");
-            let mut normal = build::gradient(&profile, p * 256.);
-            if normal.z > 0.95 {
-                normal += p.truncate().extend(0.) * 0.12;
+            let [x, y, z, _] = v.normal.map(f32::from);
+            let (normal, color) =
+                build::shade_ring(limb.name == "bezel", p * 2., vec3(x, y, z) / 127.);
+            v.color = color;
+            v.normal = pack(normal);
+        }
+        if matches!(role, Role::Train) {
+            let q = p * size;
+            let r = q.truncate().length();
+            if r > 0.79 && q.z > -0.275 {
+                let radial = q.truncate().normalize().extend(0.);
+                let normal = if q.z > -0.107 && v.normal[2] > 50 {
+                    Vec3::Z + radial * (18. * (r - 0.819))
+                } else if r > 0.819 {
+                    radial
+                } else {
+                    -radial
+                };
+                v.normal = pack(normal);
             }
-            v.normal = normal
-                .normalize_or_zero()
-                .extend(0.)
-                .to_array()
-                .map(|x| (127. * x).round() as i8);
+        }
+        if limb.name == "strap" && v.color == FINISHES[build::STEEL as usize] {
+            let at = p * size;
+            let end = ((at.y.abs() - 0.668) / 0.51).clamp(0., 1.);
+            let [x, y, z, _] = v.normal.map(f32::from);
+            let mut normal = if x.abs() > 109. {
+                Vec3::X * x.signum()
+            } else if y.abs() > 109. {
+                Vec3::Y * y.signum()
+            } else if z.abs() > 109. {
+                Vec3::Z * z.signum()
+            } else {
+                vec3(x, y, z).normalize_or_zero()
+            };
+            normal.y += normal.z * at.y.signum() * 0.32 * end;
+            v.normal = pack(normal);
+        }
+        if limb.name == "strap" && v.color == FINISHES[build::STRAP as usize] && v.normal[2] > 0 {
+            let at = p * size;
+            let t = (at.x / 0.48).clamp(-1., 1.);
+            let fade = (0.55 + 3. * (at.y.abs() - 0.96) / 3.18).min(1.) * (1. - 0.45 * t.powi(8));
+            for c in &mut v.color[..3] {
+                *c = (*c as f32 * fade) as u8;
+            }
+            v.normal = pack(vec3(0.24 * t + 2.1 * t.powi(7), 0., 1.));
         }
         if matches!(role, Role::Glass) {
             v.normal[3] = 126;
-            if v.normal[2] > 100 {
-                v.normal = (Vec3::Z + p.truncate().extend(0.) * 0.28)
+            if v.normal[2] > 0 {
+                v.normal = (Vec3::Z + p.truncate().extend(0.) * 0.27)
                     .normalize()
                     .extend(1.)
                     .to_array()
                     .map(|x| (x * 126.) as i8);
             }
         }
-        if matches!(role, Role::Dial) && v.color == FINISHES[10] && v.normal[2] > 100 {
+        if matches!(role, Role::Dial)
+            && v.color == FINISHES[build::FACE as usize]
+            && v.normal[2] > 100
+        {
             let tangent = vec3(-p.y, p.x, 0.).normalize_or_zero();
-            v.normal = (Vec3::Z + tangent * 0.14)
+            let grain = (p.y.atan2(p.x).rem_euclid(TAU) * (12791. / TAU)).sin();
+            let gain = (1. - 0.65 * (p.truncate().length() / 0.41).powi(8)) * (1. + 0.10 * grain);
+            for c in &mut v.color[..3] {
+                *c = (*c as f32 * gain) as u8;
+            }
+            v.normal = (Vec3::Z + tangent * (0.135 + 0.009 * grain))
                 .normalize()
                 .extend(0.)
                 .to_array()
@@ -130,6 +196,7 @@ impl Native {
         renderer.set_things(library.clone());
         renderer.set_still(&[instance(studio.floor)], &[1], Default::default());
         Self {
+            sweep_at: tree.len() + 90_000,
             tree,
             model,
             roles,
@@ -197,7 +264,7 @@ impl Native {
             self.model = Model::new(limbs).unwrap();
             // Persistent edits leave earlier paths behind. Preserve the
             // original dial for swaps when reclaiming unreachable nodes.
-            if self.tree.len() > 120_000 {
+            if self.tree.len() > self.sweep_at {
                 let mut roots = [
                     self.dial,
                     World {
@@ -210,6 +277,7 @@ impl Native {
                     &mut roots,
                     std::slice::from_mut(&mut self.model),
                 );
+                self.sweep_at = self.tree.len() + 90_000;
                 self.dial = roots[0];
                 self.clean = roots[1].root;
             }
@@ -307,19 +375,19 @@ impl Native {
         }
         if pose.cut < CLOSED {
             for (shift, radii, z) in [
-                (Vec3::ZERO, [107., 127.], [-44., -10.]),
-                (offset, [103., 126.], [-6., 8.]),
-                (offset, [0., 104.], [-10., -2.]),
+                (Vec3::ZERO, [0.84, 1.], [-0.33, -0.071]),
+                (offset, [0.811, 0.979], [-0.063, 0.066]),
+                (offset, [0., 104. / 128.], [-10. / 128., -2. / 128.]),
             ] {
                 let [inner, outer] =
-                    radii.map(|r: f32| ((r / 128.).powi(2) - pose.cut.powi(2)).max(0.).sqrt());
+                    radii.map(|r: f32| (r.powi(2) - pose.cut.powi(2)).max(0.).sqrt());
                 if outer <= inner {
                     continue;
                 }
                 for y in [-outer, inner] {
                     let mut cap = self.studio.cap;
-                    cap.middle = (shift + vec3(pose.cut, y, z[0] / 128.)).to_array();
-                    cap.size = [1., outer - inner, (z[1] - z[0]) / 128.];
+                    cap.middle = (shift + vec3(pose.cut, y, z[0])).to_array();
+                    cap.size = [1., outer - inner, z[1] - z[0]];
                     self.parts.push(cap);
                 }
             }
@@ -344,7 +412,7 @@ pub fn export(dir: &std::path::Path) -> std::io::Result<()> {
     let (tree, model, roles) = build::make();
     let roots: Vec<_> = model.limbs().iter().map(|l| l.link).collect();
     let pack = tree.save(&roots, 16, &mut lohko::Names::default(), &lohko::sha256);
-    let mut rig = format!("geometry = \"watch.lohk\"\nunit = -7\nfinishes = {FINISHES:?}\n");
+    let mut rig = format!("geometry = \"watch.lohk\"\nunit = {UNIT}\nfinishes = {FINISHES:?}\n");
     for (i, (limb, role)) in model.limbs().iter().zip(&roles).enumerate() {
         writeln!(
             rig,

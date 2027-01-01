@@ -14,14 +14,7 @@ use lohko_render::{
 };
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-type Finish = [u8; 4];
-// Last byte is 1 + 20 * roughness + 21 * (4 * metallic).
-const STEEL: Finish = [180, 184, 188, 85 + 7];
-const POLISH: Finish = [225, 228, 230, 85 + 2];
-const BLACK: Finish = [29, 34, 39, 85 + 9];
-const LUME: Finish = [221, 231, 211, 1 + 18];
-const PAINT: Finish = [180, 203, 202, 1 + 18];
-const ORANGE: Finish = [255, 88, 14, 1 + 10];
+use crate::design::*;
 const FLOOR: f32 = -0.44;
 
 pub const MIRROR: Mirror = Mirror {
@@ -137,51 +130,13 @@ impl Builder {
     }
 
     fn wall(&mut self) {
-        self.turn(
-            192,
-            &[
-                (0.84, -0.34),
-                (0.90, -0.355),
-                (0.97, -0.33),
-                (1., -0.30),
-                (1., -0.085),
-                (0.98, -0.064),
-                (0.84, -0.064),
-                (0.84, -0.34),
-            ],
-            STEEL,
-        );
+        self.turn(192, WALL, STEEL);
     }
 
     fn bezel(&mut self) {
-        self.turn(
-            192,
-            &[(0.98, -0.064), (0.96, -0.05), (0.96, -0.035), (0.98, -0.03)],
-            BLACK,
-        );
-        self.turn(
-            192,
-            &[(0.98, -0.03), (0.99, -0.019), (0.99, 0.038), (0.96, 0.067)],
-            POLISH,
-        );
-        self.turn(192, &[(0.96, 0.067), (0.872, 0.085)], STEEL);
-        self.turn(
-            192,
-            &[(0.872, 0.085), (0.85, 0.077), (0.845, 0.062)],
-            POLISH,
-        );
-        self.turn(
-            192,
-            &[
-                (0.845, 0.062),
-                (0.831, 0.06),
-                (0.811, -0.012),
-                (0.805, -0.02),
-                (0.805, -0.064),
-                (0.98, -0.064),
-            ],
-            BLACK,
-        );
+        for (i, pair) in BEZEL.windows(2).enumerate() {
+            self.turn(192, pair, bezel_finish(i));
+        }
     }
 
     fn crown(&mut self) {
@@ -267,32 +222,11 @@ impl Builder {
     }
 
     fn logo(&mut self, at: Vec3, finish: Finish) {
-        for (i, glyph) in "LOHKO".chars().enumerate() {
-            let x = (i as f32 - 2.) * 0.09;
-            let stroke = |i| match i {
-                0 => (-0.024, 0.034),
-                1 => (-0.024, -0.034),
-                2 => (0.024, -0.034),
-                3 => (0.024, 0.034),
-                4 => (-0.024, 0.),
-                5 => (0.024, 0.),
-                _ => unreachable!(),
-            };
-            let lines: &[(i32, i32)] = match glyph {
-                'L' => &[(0, 1), (1, 2)],
-                'O' => &[(0, 1), (1, 2), (2, 3), (3, 0)],
-                'H' => &[(0, 1), (4, 5), (2, 3)],
-                _ => &[(0, 1), (4, 3), (4, 2)],
-            };
-            for &(a, b) in lines {
-                let (x0, y0) = stroke(a);
-                let (x1, y1) = stroke(b);
-                let d = vec3(x1 - x0, y1 - y0, 0.);
-                self.origin = at + vec3(x + 0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.);
-                self.rotation = Quat::from_rotation_z(d.y.atan2(d.x));
-                self.bar(Vec3::ZERO, vec3(d.length() + 0.008, 0.01, 0.), 0., finish);
-            }
-        }
+        logo(|centre, d| {
+            self.origin = at + centre;
+            self.rotation = Quat::from_rotation_z(d.y.atan2(d.x));
+            self.bar(Vec3::ZERO, vec3(d.length() + 0.008, 0.01, 0.), 0., finish);
+        });
         self.rotation = Quat::IDENTITY;
         self.origin = Vec3::ZERO;
     }
@@ -426,14 +360,7 @@ pub fn world(renderer: &mut Renderer) -> Watch {
     let face = instance(b.end());
     let movement = b.movement();
     let mut hands = [instance(0); 3];
-    for (i, (length, width, z)) in [
-        (0.498, 0.083, 0.026),
-        (0.713, 0.057, 0.049),
-        (0.768, 0.013, 0.068),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (i, (length, width, z)) in HANDS.into_iter().enumerate() {
         if i < 2 {
             b.bar(
                 vec3(0., length * 0.5, z),
