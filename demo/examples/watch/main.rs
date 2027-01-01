@@ -165,6 +165,15 @@ impl Demo {
         self.orbit.get_or_insert_with(|| Orbit::from_eye(self.eye))
     }
 
+    fn toggle_morph(&mut self) {
+        if let Watch::Native(watch) = &mut self.watch {
+            watch.morph = !watch.morph;
+            if watch.morph && !self.open && self.pose.cut >= world::CLOSED {
+                self.gears();
+            }
+        }
+    }
+
     fn toggle_voxels(&mut self) {
         if let Watch::Native(watch) = &mut self.watch {
             watch.voxels = !watch.voxels;
@@ -381,14 +390,14 @@ fn surfaces(dir: &Path, mode: &str) -> Result<()> {
     Ok(())
 }
 
-const HELP: &str = "watch [--native] [--side | --open | --section | --gears] [--voxels] [--grid] | watch --ad [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
+const HELP: &str = "watch [--native] [--side | --open | --section | --gears | --morph] [--voxels] [--grid] | watch --ad [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
 watch --compare DIR saves matched studio and native frames and reports RGB error.
 watch --native [--side | --open | --section | --gears] --surfaces DIR saves both finishes and shading modes.
 watch --native --export DIR writes the octree pack and rig without a display.
 Left drag orbits, middle drag pans, scroll zooms. Right drag left to slice, right to restore.
 Shift + left swipe up detaches the face, down fits a fresh one, sideways replaces the watch.
 T toggles the torch. Draw on the dial with left drag. E opens/closes, X inspects a section, G zooms into the gears.
-Native only: B toggles solid voxel cubes. V toggles the surface grid or cube wireframe. N toggles flat and smooth shading across the watch, F swaps gold and steel.
+Native only: H flexes the gear spokes. B toggles solid voxel cubes. V toggles the surface grid or cube wireframe. N toggles flat and smooth shading across the watch, F swaps gold and steel.
 R reassembles and resumes the camera. M mirror, S studio, Escape exits.";
 
 fn preset(demo: &mut Demo, mode: &str) {
@@ -396,6 +405,7 @@ fn preset(demo: &mut Demo, mode: &str) {
         "--side" => demo.orbit = Some(Orbit::side()),
         "--section" => demo.section(),
         "--gears" => demo.gears(),
+        "--morph" => demo.toggle_morph(),
         "--open" => {
             demo.lift(true);
             demo.pose.lift = 1.;
@@ -412,7 +422,7 @@ fn main() -> Result<()> {
     let args = &args[usize::from(native)..];
     let (mode, args) = match args {
         [
-            mode @ ("--side" | "--section" | "--open" | "--gears" | "--ad"),
+            mode @ ("--side" | "--section" | "--open" | "--gears" | "--morph" | "--ad"),
             rest @ ..,
         ] => (*mode, rest),
         _ => ("", args),
@@ -421,7 +431,7 @@ fn main() -> Result<()> {
     let args = &args[usize::from(voxels)..];
     let grid = args.first() == Some(&"--grid");
     let args = &args[usize::from(grid)..];
-    if (native && mode == "--ad") || ((voxels || grid) && !native) {
+    if (native && mode == "--ad") || ((voxels || grid || mode == "--morph") && !native) {
         return Err(HELP.into());
     }
     match args {
@@ -691,6 +701,21 @@ fn native_finishes_and_normals_change_independently() -> Result<()> {
     // a broken normal toggle on the interior metal.
     demo.gears();
     let gears = picture(&mut demo);
+    demo.toggle_morph();
+    let flexed = picture(&mut demo);
+    let changed = gears
+        .chunks_exact(4)
+        .zip(flexed.chunks_exact(4))
+        .filter(|(a, b)| a[0].abs_diff(b[0]) > 10)
+        .count();
+    // Only the spokes move at this fixed instant. Hubs, teeth and the
+    // rest of the mechanism should cover most of the same pixels.
+    assert!(
+        (1000..30000).contains(&changed),
+        "morph changed {changed} pixels"
+    );
+    demo.toggle_morph();
+    assert!(gears == picture(&mut demo));
     normals(&mut demo);
     let faceted = picture(&mut demo);
     let changed = gears

@@ -478,6 +478,7 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
     just watch --native               # fully octree watch
     just watch --native --section     # inspect its movement
     just watch --native --gears       # close-up of the exposed gears
+    just watch --native --morph       # animate the octree gear spokes
     just watch --native --section --grid  # inspect the octree cells
     just watch --native --gears --voxels  # solid octree cubes
     just watch --native --gears --voxels --grid  # cube wireframe
@@ -502,6 +503,7 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
 | T, then left drag | Move the crystal and hands aside and melt a groove into the dial. T returns to orbit |
 | Shift + left swipe up, then down | Remove the face, then fit a clean one |
 | Shift + left swipe sideways | Slide in a new watch and clear all damage |
+| H | Native watch only. Toggle spoke flex. Opens the gear view if the watch is closed |
 | B | Native watch only. Switch between the fitted surface and solid voxel cubes |
 | V | Native watch only. Toggle the surface grid, or show cube wires in voxel mode |
 | N | Native watch only. Toggle flat or smooth shading on the fitted surface |
@@ -546,6 +548,19 @@ draws the exposed cube edges in brass and cyan with hidden lines suppressed.
 The wire spacing follows the solid leaf even beside a finer empty neighbour.
 Other models can use `Library::add_voxel_world`, the returned cache's
 `grid_levels` and `Renderer::show_voxel_wires` with unit root coordinates.
+
+**H** animates a four-second flex cycle in the gear spokes. Adjacent gears
+bend in opposite directions. The hub and tooth ring stay rigid. This is a
+render-time shape change of the octree mesh. The stored cells and exported
+model stay unchanged. Try `--native --morph --grid` to see the deformation
+in local coordinates. For a timed comparison, run `--native --gears --bench`
+and `--native --morph --bench` at the same camera position.
+
+The renderer's `Bend::twist` takes a local XY center, inner and outer radii
+and a peak angle in radians. A quartic profile has zero displacement and
+slope at both ends. The vertex shader transforms positions and normals
+using the existing instance data. Vertices outside the band skip the twist.
+No new geometry is uploaded as the angle changes.
 
 The two builders share case profiles, movement dimensions and finishes.
 [`field::bake`](render/src/field.rs) samples a signed distance and material

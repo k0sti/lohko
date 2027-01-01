@@ -157,8 +157,14 @@ impl View {
                 super::Watch::Native(_) => "V grid | ",
                 _ => "",
             };
-            self.window
-                .set_title(&format!("Lohko | {fps:.1} fps | {grid}{shading}{tool}"));
+            let morph = match &self.demo.watch {
+                super::Watch::Native(watch) if watch.morph => "H morph on | ",
+                super::Watch::Native(_) => "H morph | ",
+                _ => "",
+            };
+            self.window.set_title(&format!(
+                "Lohko | {fps:.1} fps | {grid}{morph}{shading}{tool}"
+            ));
             self.sample = (end, self.drawn);
         }
         Ok(())
@@ -337,6 +343,7 @@ impl ApplicationHandler for Shell {
                         view.demo.ad = false;
                         view.demo.reset();
                     }
+                    PhysicalKey::Code(KeyCode::KeyH) => view.demo.toggle_morph(),
                     PhysicalKey::Code(KeyCode::KeyB) => view.demo.toggle_voxels(),
                     PhysicalKey::Code(KeyCode::KeyV) => view.demo.toggle_grid(),
                     PhysicalKey::Code(KeyCode::KeyN) => {

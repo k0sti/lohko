@@ -88,6 +88,7 @@ pub struct Native {
     adjustable: Vec<Adjustable>,
     cubes: Vec<Adjustable>,
     pub voxels: bool,
+    pub morph: bool,
     alternate: bool,
     flat: bool,
     pub grid: bool,
@@ -321,6 +322,7 @@ impl Native {
             adjustable,
             cubes: Vec::new(),
             voxels: false,
+            morph: false,
             alternate: false,
             flat: false,
             grid: false,
@@ -556,6 +558,7 @@ impl Native {
         };
         self.parts.clear();
         let offset = lifted(pose.lift);
+        let flex = self.morph.then(|| 0.34 * (seconds * TAU / 4.).sin());
         for (i, (p, role)) in self
             .model
             .poses(&inst)
@@ -578,6 +581,13 @@ impl Native {
             item.middle = (origin + if role.front() { offset } else { Vec3::ZERO }).to_array();
             item.turn = rot.to_array();
             item.size = [p.scale as f32; 3];
+            if let (Some(wave), Role::Gear(teeth, _, speed)) = (flex, *role) {
+                // Wheel roots are unit cubes. Keep the hub, rim and tooth
+                // contacts rigid while adjacent sets of spokes flex oppositely.
+                let bore = crate::design::wheel_rim(teeth)[0].0;
+                let angle = (bore - 0.047) / bore * wave * speed.signum();
+                item.bend = Bend::twist([0.5; 2], 0.047, bore, angle);
+            }
             if pose.cut < CLOSED && (role.front() || matches!(role, Role::Wall)) {
                 item.bend = Bend::section(
                     rot.inverse() * Vec3::X,

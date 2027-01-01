@@ -169,6 +169,28 @@ vec3 looks(uint code, vec3 own) {
 // `over` is how far the two flat triangles that throw the shadow of the side are from it.
 void bend(inout vec3 p, inout vec3 n, inout vec3 colour, inout vec3 over) {
     uint kind = bend_c.w;
+    if (kind == 6u) {
+        vec4 band = uintBitsToFloat(bend_a);
+        vec2 q = p.xy - band.xy;
+        float r2 = dot(q, q);
+        if (r2 <= band.z * band.z || r2 >= band.w * band.w) return;
+        vec2 twist = uintBitsToFloat(bend_b.xy);
+        float r = sqrt(r2);
+        float t = (r - band.z) * twist.x;
+        float pulse = 4.0 * t * (1.0 - t);
+        float angle = twist.y * pulse * pulse;
+        float c = cos(angle), s = sin(angle);
+        mat2 turn_xy = mat2(c, s, -s, c);
+        p.xy = band.xy + turn_xy * q;
+#ifndef CASTS
+        // Inverse transpose of the local twist, including radial shear.
+        float slope = 8.0 * twist.y * twist.x * pulse * (1.0 - 2.0 * t);
+        n.xy -= q * (slope / r * dot(vec2(-q.y, q.x), n.xy));
+        n.xy = turn_xy * n.xy;
+        n /= max(length(n), 1e-3);
+#endif
+        return;
+    }
     if ((kind & 1u) == 0u) return;
     float wide = float(1u << (kind >> 4));
     vec3 at = p / wide + vec3(0.5, 0.0, 0.5);
