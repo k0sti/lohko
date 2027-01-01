@@ -455,6 +455,10 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
 - `preserve_planes` keeps uncut voxel sides flat. `preserve_edges` enforces
   the degree threshold. Disabled axes keep faces with differing normal
   components on those axes apart. These settings affect lighting only.
+- For plane-cut models, `cache.shade_planes(&mut mesh.vertices, &styles, 28.)`
+  uses a cut cell’s normal on smooth faces within 28° of that plane before
+  blending. Zero restores the standard contour shading. Flat overrides still
+  use the original facet normals.
 - For a model library, use `Library::add_editable_world` and apply the cache to
   the appended vertex slice. Send changes with `Renderer::update_thing_vertices`.
   Recreate the cache after geometry or LOD changes. Keep the opaque or clear
@@ -519,7 +523,9 @@ The two builders share case profiles, movement dimensions and finishes.
 [`field::bake`](render/src/field.rs) samples a signed distance and material
 into standard Lohko solids and plane cuts. It refines near bends and material
 boundaries. The finest dial markings use 1/512 m cells. The editable dial
-stays at 1/128 m. The wheels keep flat end caps along Z and the crown uses
+stays at 1/128 m. The mainplate’s turning marks are raised rings with
+tangent cuts in a single layer of 1/256 m cells. The movement and crown
+use stored plane normals within 28° of the contour face. The wheels keep flat end caps along Z and the crown uses
 X. The crystal has a tapered rim and curved reflection normals. To compare
 finishes and surface normals, start in `--native --side` for the bezel and
 case, or `--native --section` for the gears. Press F and N in either order.
@@ -539,8 +545,8 @@ with and without reflections.
 The export writes the clean model. Load `watch.lohk` with `Octree::load` using
 `Symmetry::None`. Each entry in the accompanying `watch.toml` describes a limb
 in root order, including its placement, pivot and motion around Z.
-Smoothed limbs also record the default axis mask, crease angle in degrees
-and plane and edge settings. The fourth palette byte encodes the renderer finish. The TOML is specific to this example.
+Smoothed limbs also record the default axis mask, crease and plane angles
+in degrees, and plane and edge settings. The fourth palette byte encodes the renderer finish. The TOML is specific to this example.
 
 [The studio watch](watch/src/world.rs) builds a library once. The movement's mainplate
 and screw seats are a native octree. `Library::add_world` contours it in metres

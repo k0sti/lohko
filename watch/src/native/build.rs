@@ -368,16 +368,53 @@ fn bed(tree: &mut Octree) -> World {
         )
     });
     ring(tree, &mut w, 0., 103., [-44, -36], BLUE);
-    // Fine concentric turning marks in the top of the plate.
-    layer(tree, &mut w, 102, [-37, -36], |p| {
-        let r = p.length() / 128.;
-        (r < 0.79 && (0.79 - r).rem_euclid(0.047) < 0.008).then_some(DARK)
-    });
+    // Turn the thin raised rings on the plate in a single finer layer.
+    // Its two boundaries are tangent cuts in the native octree.
+    assert!(w.refine(-8));
+    const SCALE: f32 = 256.;
+    const HALF_WIDTH: f32 = 0.003 * SCALE;
+    for y in -203..203 {
+        for x in -203..203 {
+            let at = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+            let r = at.length() / SCALE;
+            let index = ((0.787 - r) / 0.047).round();
+            if !(0. ..=15.).contains(&index) {
+                continue;
+            }
+            let delta = (r - (0.787 - 0.047 * index)) * SCALE;
+            // Skip the cell if even its nearest corner cannot reach the ring.
+            if delta.abs() > HALF_WIDTH + std::f32::consts::FRAC_1_SQRT_2 {
+                continue;
+            }
+            let normal = (at.normalize() * delta.signum()).extend(0.);
+            let point = Vec3::splat(0.5) + normal * (HALF_WIDTH - delta.abs());
+            let cut = tree.plane(
+                point.as_dvec3().to_array(),
+                normal.as_dvec3().to_array(),
+                DARK,
+            );
+            if cut != Link::EMPTY {
+                assert!(w.fill(tree, [x, y, -72], [x + 1, y + 1, -71], cut));
+            }
+        }
+    }
     for i in 0..8 {
-        let c = Vec2::from_angle(TAU * (i as f32 + 0.5) / 8.) * 94.4;
-        let [x, y] = c.round().as_i64vec2().to_array();
-        block(tree, &mut w, [x - 8, y - 8, -36], [x + 8, y + 8, -26], GOLD);
-        block(tree, &mut w, [x - 6, y - 6, -26], [x + 6, y + 6, -22], DARK);
+        let c = Vec2::from_angle(TAU * (i as f32 + 0.5) / 8.) * 47.2;
+        let [x, y] = (c.round().as_i64vec2() * 4).to_array();
+        block(
+            tree,
+            &mut w,
+            [x - 16, y - 16, -72],
+            [x + 16, y + 16, -52],
+            GOLD,
+        );
+        block(
+            tree,
+            &mut w,
+            [x - 12, y - 12, -52],
+            [x + 12, y + 12, -44],
+            DARK,
+        );
     }
     w
 }

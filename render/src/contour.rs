@@ -518,6 +518,11 @@ impl Contour<'_> {
                     lod: cell.lod,
                     side: (axis * 2 + usize::from(positive)) as u8,
                     material,
+                    plane: cell
+                        .plane
+                        .filter(|(_, _, weight)| *weight > 0.8)
+                        .map(|(_, n, _)| n.map(|x| (x * 127.).round() as i8))
+                        .unwrap_or_default(),
                     plain: cell.is_plain(),
                     end: self.mesh.vertices.len(),
                 },

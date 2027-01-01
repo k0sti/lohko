@@ -61,6 +61,8 @@ impl Adjustable {
     }
 }
 
+const PLANE_DEGREES: f32 = 28.;
+
 fn surface_style(name: &str, role: Role) -> Option<SurfaceStyle> {
     let axes = match role {
         Role::Gear(..) | Role::Balance | Role::Train => [true, true, false],
@@ -139,7 +141,7 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> 
             alternate[build::SILVER as usize] = crate::design::GILT;
         }
         adjustable.finishes = cache.materials().map(|id| alternate[id as usize]).collect();
-        cache.shade(vertices, &SurfaceMap::uniform(style));
+        cache.shade_planes(vertices, &SurfaceMap::uniform(style), PLANE_DEGREES);
     }
     let mut ids = cache.iter().flat_map(|c| c.materials());
     let pack = |normal: Vec3| {
@@ -519,7 +521,7 @@ pub fn export(dir: &std::path::Path) -> std::io::Result<()> {
         )
         .unwrap();
         if let Some(style) = surface_style(&limb.name, *role) {
-            writeln!(rig,"smooth_axes = {:?}\ncrease_degrees = {}\npreserve_planes = {}\npreserve_edges = {}",style.smooth_axes,style.crease_angle,style.preserve_planes,style.preserve_edges).unwrap();
+            writeln!(rig,"smooth_axes = {:?}\ncrease_degrees = {}\nplane_degrees = {PLANE_DEGREES}\npreserve_planes = {}\npreserve_edges = {}",style.smooth_axes,style.crease_angle,style.preserve_planes,style.preserve_edges).unwrap();
         }
         if let Some(parent) = limb.parent {
             writeln!(rig, "parent = {parent}").unwrap();

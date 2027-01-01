@@ -166,6 +166,7 @@ pub(crate) struct Face {
     pub lod: u8,
     pub side: u8,
     pub material: u16,
+    pub plane: [i8; 3],
     pub plain: bool,
     pub end: usize,
 }
@@ -218,14 +219,21 @@ impl SurfaceCache {
     /// Recompute lighting normals from the original facets, never the last
     /// edit. Positions, indices, finishes and the fourth normal byte survive.
     pub fn shade(&self, vertices: &mut [Vertex], surfaces: &SurfaceMap) {
+        self.shade_planes(vertices, surfaces, 0.);
+    }
+
+    /// On smooth regions, prefer a reliable cut cell's tangent when it agrees
+    /// with the contour facet to within `degrees` (0..90). This removes
+    /// triangulation noise before testing creases and averaging neighbours.
+    /// Zero uses only the original facets, as in [Self::shade].
+    pub fn shade_planes(&self, vertices: &mut [Vertex], surfaces: &SurfaceMap, degrees: f32) {
         assert_eq!(vertices.len(), self.flat.len());
-        for (v, n) in vertices.iter_mut().zip(&self.flat) {
-            v.normal[..3].copy_from_slice(n);
-        }
+        let limit = degrees.clamp(0., 90.).to_radians().cos().max(0.);
+        let mut plane = None;
         let mut faces = self.faces.iter();
         let mut end = 0;
         let mut rule = SurfaceStyle::FLAT.rule(false);
-        blend(vertices, |i| {
+        blend(vertices, |i, vertex| {
             if i == end {
                 let face = faces.next().unwrap();
                 end = face.end;
@@ -237,7 +245,20 @@ impl SurfaceCache {
                         face.material,
                     )
                     .rule(face.plain);
+                plane = (degrees > 0. && rule.active() && face.plane != [0; 3]).then(|| {
+                    (
+                        face.plane,
+                        Vec3::from(face.plane.map(f32::from)).normalize(),
+                    )
+                });
             }
+            let mut n = self.flat[i];
+            if let Some((packed, tangent)) = plane
+                && tangent.dot(Vec3::from(n.map(f32::from)).normalize_or_zero()) > limit
+            {
+                n = packed;
+            }
+            vertex.normal[..3].copy_from_slice(&n);
             rule
         });
     }
@@ -245,11 +266,11 @@ impl SurfaceCache {
 
 /// Coincident corners of different finishes can share lighting. Keep a
 /// snapshot of each original direction so traversal order cannot affect it.
-pub(crate) fn blend(vertices: &mut [Vertex], mut rule: impl FnMut(usize) -> Rule) {
+pub(crate) fn blend(vertices: &mut [Vertex], mut rule: impl FnMut(usize, &mut Vertex) -> Rule) {
     let mut heads = HashMap::<_, usize, Quick>::default();
     let mut entries = Vec::new();
-    for (i, v) in vertices.iter().enumerate() {
-        let style = rule(i);
+    for (i, v) in vertices.iter_mut().enumerate() {
+        let style = rule(i, v);
         if !style.active() {
             continue;
         }
@@ -290,6 +311,53 @@ mod tests {
     use super::*;
     use crate::{contour, mesh::View};
     use lohko::{Link, Octree, Symmetry};
+
+    #[test]
+    fn cut_planes_respect_flat_overrides_and_other_sides_of_a_corner() {
+        let original = [
+            [20, 0, 125, 126],
+            [127, 0, 0, 126],
+            [0, 0, -127, 126],
+            [20, 0, 125, 126],
+        ];
+        let mut vertices = original.map(|normal| Vertex {
+            position: [0.; 3],
+            normal,
+            color: [5; 4],
+        });
+        let mut cache = SurfaceCache::default();
+        for (side, end) in [(5, 3), (1, 4)] {
+            cache.record(
+                Face {
+                    coord: [0; 3],
+                    lod: 0,
+                    side,
+                    material: 1,
+                    plane: [0, 0, 127],
+                    plain: false,
+                    end,
+                },
+                &vertices,
+            );
+        }
+        let mut map = SurfaceMap::uniform(SurfaceStyle::smooth([true; 3], 40.));
+        map.set_face(&Address::root(), 1, Some(SurfaceStyle::FLAT));
+        cache.shade_planes(&mut vertices, &map, 5.);
+        assert_eq!(vertices.map(|v| v.normal), original);
+        cache.shade_planes(&mut vertices, &map, 28.);
+        assert_eq!(vertices[0].normal, [0, 0, 127, 126]);
+        assert_eq!(vertices[3].normal, original[3]);
+        cache.shade_planes(&mut vertices, &map, 180.);
+        assert_eq!(vertices[1].normal, original[1]);
+        assert_eq!(vertices[2].normal, original[2]);
+        cache.shade(&mut vertices, &map);
+        assert_eq!(vertices.map(|v| v.normal), original);
+        assert!(
+            vertices
+                .iter()
+                .all(|v| v.color == [5; 4] && v.position == [0.; 3])
+        );
+    }
 
     #[test]
     fn overrides_follow_addresses_not_shared_links() {
