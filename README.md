@@ -474,6 +474,7 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
     just watch --native               # fully octree watch
     just watch --native --section     # inspect its movement
     just watch --native --gears       # close-up of the exposed gears
+    just watch --native --section --grid  # inspect the octree cells
     just watch --native --export output/native-watch
     just watch --compare output/compare  # matched studio and octree PNGs
     just watch --fps max              # or give a rate such as 120
@@ -495,6 +496,7 @@ cache.recolor(&mut mesh.vertices, &new_finishes);
 | T, then left drag | Move the crystal and hands aside and melt a groove into the dial. T returns to orbit |
 | Shift + left swipe up, then down | Remove the face, then fit a clean one |
 | Shift + left swipe sideways | Slide in a new watch and clear all damage |
+| V | Native watch only. Toggle the voxel grid on opaque watch parts |
 | N | Native watch only. Toggle flat or smooth shading across the entire watch |
 | F | Native watch only. Swap gold and steel on the crown and movement |
 | R | Reassemble and return to the automatic camera, preserving any grooves |
@@ -520,6 +522,13 @@ Every watch part is an octree, including the crystal, hands, strap and gears.
 `Model::poses` animates its 21 limbs. The renderer contours each limb once and
 updates just the dial when the torch removes cells. The cutting plane is a
 reversible view. The floor, cutting highlights and torch belong to the viewer.
+
+Press **V** for a cyan grid with brass points at major intersections.
+The shader intersects the visible surface with each limb’s local voxel planes
+at the depth of the source leaf. Finer lines fade to parent lines with distance.
+The grid follows rotating parts and dial edits. Transparent glass, the floor
+and cut highlights stay clear. Add `--grid` after the view preset for stills
+or benchmarks. The grid uses one byte per vertex and no extra draw pass.
 
 The two builders share case profiles, movement dimensions and finishes.
 [`field::bake`](render/src/field.rs) samples a signed distance and material

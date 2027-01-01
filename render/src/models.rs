@@ -433,6 +433,10 @@ impl Loose {
 
 /// Draws all things of a model at once.
 pub(crate) struct Things {
+    grid: glow::Buffer,
+    grid_filled: usize,
+    grid_room: usize,
+    pub grid_visible: bool,
     alternate: Option<[Program; 2]>,
     use_studio: bool,
     program: Program,
@@ -615,6 +619,10 @@ impl Things {
             }
             gl.bind_vertex_array(None);
             Ok(Self {
+                grid: gl.create_buffer()?,
+                grid_filled: 0,
+                grid_room: 0,
+                grid_visible: false,
                 alternate: None,
                 use_studio: false,
                 placed: Placed {
@@ -647,6 +655,8 @@ impl Things {
     }
 
     pub unsafe fn upload(&mut self, gl: &glow::Context, library: Library) {
+        self.grid_filled = 0;
+        self.grid_visible = false;
         (self.filled, self.room) = ([0; 3], [0; 3]);
         self.ranges.clear();
         self.clears.clear();
@@ -657,6 +667,28 @@ impl Things {
         unsafe {
             self.leave(gl, 0);
             self.grow(gl, &library);
+        }
+    }
+
+    pub unsafe fn set_grid(&mut self, gl: &glow::Context, levels: &[u8], first: usize) {
+        assert_eq!(levels.len(), self.filled[0] / size_of::<Vertex>());
+        assert!(first <= self.grid_filled && first <= levels.len());
+        self.grid_filled = first;
+        // SAFETY: the retained prefix is present and the new range covers
+        // every vertex in this VAO, including unmarked studio props.
+        unsafe {
+            gl.bind_vertex_array(Some(self.array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.grid));
+            add(
+                gl,
+                glow::ARRAY_BUFFER,
+                levels,
+                &mut self.grid_filled,
+                &mut self.grid_room,
+            );
+            gl.vertex_attrib_pointer_f32(9, 1, glow::UNSIGNED_BYTE, false, 1, 0);
+            gl.enable_vertex_attrib_array(9);
+            gl.bind_vertex_array(None);
         }
     }
 
@@ -691,6 +723,7 @@ impl Things {
             start as usize * size_of::<u32>(),
             simple * size_of::<u32>(),
         ];
+        self.grid_filled = self.grid_filled.min(vertex);
         self.simple.truncate(simple);
         self.simple_ranges.truncate(first);
         self.ranges.truncate(first);
@@ -719,6 +752,10 @@ impl Things {
         // SAFETY: the slices outlive the calls, which copy them into buffers with room for them.
         unsafe {
             gl.bind_vertex_array(Some(self.array));
+            // Until the new levels arrive the extra attribute could be too short.
+            if self.grid_filled != library.vertices.len() {
+                gl.disable_vertex_attrib_array(9);
+            }
             for i in 0..2 {
                 gl.bind_buffer(targets[i], Some(self.models[i]));
                 add(
@@ -1146,6 +1183,9 @@ impl Things {
         // SAFETY: the instance ranges lie within the uploaded data.
         unsafe {
             program.start(gl, matrix, space, lit);
+            let grid =
+                self.grid_visible && self.grid_filled == self.filled[0] / size_of::<Vertex>();
+            gl.uniform_1_f32(program.edges.as_ref(), if grid { 1. } else { 0. });
             let [x, y, z] = around.to_array();
             gl.uniform_4_f32(program.placement.as_ref(), x, y, z, 1.0);
             gl.enable(glow::CULL_FACE);

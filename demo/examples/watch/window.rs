@@ -145,8 +145,13 @@ impl View {
                 super::Watch::Native(_) => "Smooth • N for flat | ",
                 _ => "",
             };
+            let grid = match &self.demo.watch {
+                super::Watch::Native(watch) if watch.grid => "Grid on • V to hide | ",
+                super::Watch::Native(_) => "V grid | ",
+                _ => "",
+            };
             self.window
-                .set_title(&format!("Lohko | {fps:.1} fps | {shading}{tool}"));
+                .set_title(&format!("Lohko | {fps:.1} fps | {grid}{shading}{tool}"));
             self.sample = (end, self.drawn);
         }
         Ok(())
@@ -161,6 +166,7 @@ impl View {
 struct Shell {
     mode: String,
     native: bool,
+    grid: bool,
     view: Option<View>,
     rate: Option<u32>,
     frames: Option<u32>,
@@ -173,6 +179,9 @@ impl ApplicationHandler for Shell {
             match View::open(events, self.native) {
                 Ok(mut v) => {
                     super::preset(&mut v.demo, &self.mode);
+                    if self.grid {
+                        v.demo.toggle_grid();
+                    }
                     if v.demo.ad {
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -317,6 +326,7 @@ impl ApplicationHandler for Shell {
                         view.demo.ad = false;
                         view.demo.reset();
                     }
+                    PhysicalKey::Code(KeyCode::KeyV) => view.demo.toggle_grid(),
                     PhysicalKey::Code(KeyCode::KeyN) => {
                         if let super::Watch::Native(watch) = &mut view.demo.watch {
                             watch.toggle_normals(renderer);
@@ -357,10 +367,17 @@ impl ApplicationHandler for Shell {
     }
 }
 
-pub fn run(rate: Option<u32>, frames: Option<u32>, mode: String, native: bool) -> Result<()> {
+pub fn run(
+    rate: Option<u32>,
+    frames: Option<u32>,
+    mode: String,
+    native: bool,
+    grid: bool,
+) -> Result<()> {
     let mut shell = Shell {
         mode,
         native,
+        grid,
         view: None,
         rate,
         frames,

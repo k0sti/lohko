@@ -202,6 +202,17 @@ impl SurfaceCache {
         })
     }
 
+    /// One plus the depth of the source cell for each vertex. Zero is
+    /// reserved for models without a grid in [crate::draw::Renderer::set_thing_grid].
+    pub fn grid_levels(&self) -> impl Iterator<Item = u8> + '_ {
+        let mut start = 0;
+        self.faces.iter().flat_map(move |face| {
+            let count = face.end - start;
+            start = face.end;
+            std::iter::repeat_n(face.lod + 1, count)
+        })
+    }
+
     /// Update finish bytes only. Missing entries retain their current finish.
     pub fn recolor(&self, vertices: &mut [Vertex], finishes: &[[u8; 4]]) {
         assert_eq!(vertices.len(), self.flat.len());
@@ -400,6 +411,11 @@ mod tests {
         let paint = [[255, 0, 0, 10], [0, 255, 0, 80]];
         let (mut mesh, cache) = contour::editable(&tree, root, &view, &paint);
         let original = mesh.clone();
+        assert!(
+            cache
+                .grid_levels()
+                .eq(std::iter::repeat_n(2, mesh.vertices.len()))
+        );
         let mut curve = SurfaceStyle::smooth([true; 3], 40.);
         let vertices = &mut mesh.vertices;
         cache.shade(vertices, &SurfaceMap::uniform(curve));

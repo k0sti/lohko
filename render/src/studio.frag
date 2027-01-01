@@ -75,6 +75,6 @@ void main() {
     }
     vec3 result = mix(display_colour(colour), v_color.rgb, v_emit);
     result = mix(result, fog.rgb, v_haze);
-    fragment = vec4(result, bloom ? v_emit : (tells > 0.5 ? dot(light, vec3(0.15, 0.29, 0.06)) : 1.0));
+    fragment = vec4(grid_colour(result), bloom ? v_emit : (tells > 0.5 ? dot(light, vec3(0.15, 0.29, 0.06)) : 1.0));
 }
 #endif

@@ -165,6 +165,12 @@ impl Demo {
         self.orbit.get_or_insert_with(|| Orbit::from_eye(self.eye))
     }
 
+    fn toggle_grid(&mut self) {
+        if let Watch::Native(watch) = &mut self.watch {
+            watch.grid = !watch.grid;
+        }
+    }
+
     fn reset(&mut self) {
         self.orbit = None;
         self.open = false;
@@ -369,14 +375,14 @@ fn surfaces(dir: &Path, mode: &str) -> Result<()> {
     Ok(())
 }
 
-const HELP: &str = "watch [--native] [--side | --open | --section | --gears] | watch --ad [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
+const HELP: &str = "watch [--native] [--side | --open | --section | --gears] [--grid] | watch --ad [--fps 1..1000|max] [--frames N] | --still FILE.png [SECONDS] | --bench | --sequence DIR N
 watch --compare DIR saves matched studio and native frames and reports RGB error.
 watch --native [--side | --open | --section | --gears] --surfaces DIR saves both finishes and shading modes.
 watch --native --export DIR writes the octree pack and rig without a display.
 Left drag orbits, middle drag pans, scroll zooms. Right drag left to slice, right to restore.
 Shift + left swipe up detaches the face, down fits a fresh one, sideways replaces the watch.
 T toggles the torch. Draw on the dial with left drag. E opens/closes, X inspects a section, G zooms into the gears.
-Native only: N toggles flat and smooth shading across the watch, F swaps gold and steel.
+Native only: V toggles the voxel grid. N toggles flat and smooth shading across the watch, F swaps gold and steel.
 R reassembles and resumes the camera. M mirror, S studio, Escape exits.";
 
 fn preset(demo: &mut Demo, mode: &str) {
@@ -405,13 +411,15 @@ fn main() -> Result<()> {
         ] => (*mode, rest),
         _ => ("", args),
     };
-    if native && mode == "--ad" {
+    let grid = args.first() == Some(&"--grid");
+    let args = &args[usize::from(grid)..];
+    if (native && mode == "--ad") || (grid && !native) {
         return Err(HELP.into());
     }
     match args {
         ["--compare", dir] if !native && mode.is_empty() => compare(Path::new(dir)),
-        ["--surfaces", dir] if native => surfaces(Path::new(dir), mode),
-        ["--export", dir] if native && mode.is_empty() => {
+        ["--surfaces", dir] if native && !grid => surfaces(Path::new(dir), mode),
+        ["--export", dir] if native && !grid && mode.is_empty() => {
             Ok(world::native::export(Path::new(dir))?)
         }
         ["--help"] => {
@@ -422,6 +430,9 @@ fn main() -> Result<()> {
             let (gl, _context) = egl::context()?;
             let mut demo = Demo::new(gl, native)?;
             preset(&mut demo, mode);
+            if grid {
+                demo.toggle_grid();
+            }
             match args[0] {
                 "--bench" => demo.bench(),
                 "--sequence" => {
@@ -459,7 +470,7 @@ fn main() -> Result<()> {
                     _ => return Err(HELP.into()),
                 }
             }
-            window::run(rate, frames, mode.to_owned(), native)
+            window::run(rate, frames, mode.to_owned(), native, grid)
         }
     }
 }
@@ -538,6 +549,10 @@ fn exercise_watch(native: bool) -> Result<()> {
         _ => None,
     };
     let original_root = dial(&demo);
+    // Keep the grid on across both replacements of the dial buffer.
+    if native {
+        demo.toggle_grid();
+    }
     if let Watch::Native(watch) = &mut demo.watch {
         watch.toggle_normals(&mut demo.renderer);
     }
@@ -601,6 +616,21 @@ fn native_finishes_and_normals_change_independently() -> Result<()> {
         };
         watch.toggle_finish(&mut demo.renderer);
     };
+    demo.section();
+    for studio in [false, true] {
+        demo.renderer.set_studio(studio)?;
+        let plain = picture(&mut demo);
+        demo.toggle_grid();
+        let grid = picture(&mut demo);
+        let changed = grid
+            .chunks_exact(4)
+            .zip(plain.chunks_exact(4))
+            .filter(|(a, b)| a[0].abs_diff(b[0]) > 10)
+            .count();
+        assert!(changed > 10000, "only {changed} pixels showed the grid");
+        demo.toggle_grid();
+        assert!(plain == picture(&mut demo));
+    }
     // The closed side view exposes the large case and bezel without
     // any movement. A crown-only toggle used to pass the section test.
     demo.reset();

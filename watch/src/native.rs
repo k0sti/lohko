@@ -76,6 +76,8 @@ fn surface_style(name: &str, role: Role) -> Option<SurfaceStyle> {
 pub struct Native {
     adjustable: Vec<Adjustable>,
     flat: bool,
+    pub grid: bool,
+    levels: Vec<u8>,
     tree: Octree,
     model: Model,
     roles: Vec<Role>,
@@ -121,7 +123,13 @@ fn align_inlay(vertices: &mut [Vertex], materials: impl Iterator<Item = u16>, te
 }
 
 // Mesh the normalized cube. Model::poses supplies its actual size and placement.
-fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> Adjustable {
+fn contour(
+    tree: &Octree,
+    limb: &lohko::Limb,
+    role: Role,
+    lib: &mut Library,
+    levels: &mut Vec<u8>,
+) -> Adjustable {
     let n = lib.vertices.len();
     let lod = (limb.level - UNIT) as u8;
     let world = World {
@@ -129,15 +137,8 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> 
         root: limb.link,
     };
     let style = surface_style(&limb.name, role);
-    let cache = if style.is_some() || limb.name == "strap" || matches!(role, Role::Dial) {
-        Some(
-            lib.add_editable_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES)
-                .1,
-        )
-    } else {
-        lib.add_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES);
-        None
-    };
+    let (_, cache) = lib.add_editable_world(tree, world, glam::DVec3::ZERO, lod, &FINISHES);
+    levels.extend(cache.grid_levels());
     let range = n..lib.vertices.len();
     let vertices = &mut lib.vertices[range.clone()];
     // Capture normals before either neighbour averaging or analytic
@@ -168,7 +169,6 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> 
         })
         .collect();
     if let Some(style) = style {
-        let cache = cache.as_ref().unwrap();
         let mut alternate = FINISHES;
         alternate[build::GOLD as usize] = crate::design::STEEL;
         alternate[build::GILT as usize] = crate::design::POLISH;
@@ -182,7 +182,7 @@ fn contour(tree: &Octree, limb: &lohko::Limb, role: Role, lib: &mut Library) -> 
             align_inlay(vertices, cache.materials(), teeth);
         }
     }
-    let mut ids = cache.iter().flat_map(|c| c.materials());
+    let mut ids = cache.materials();
     let pack = |normal: Vec3| {
         normal
             .normalize_or_zero()
@@ -273,9 +273,10 @@ impl Native {
         let first = library.ranges.len();
         let mut vertex = 0;
         let mut adjustable = Vec::new();
+        let mut levels = vec![0; library.vertices.len()];
         for (limb, &role) in model.limbs().iter().zip(&roles) {
             vertex = library.vertices.len();
-            adjustable.push(contour(&tree, limb, role, &mut library));
+            adjustable.push(contour(&tree, limb, role, &mut library, &mut levels));
         }
         let clean = model.limbs().last().unwrap().link;
         let dial = World {
@@ -289,10 +290,13 @@ impl Native {
             library.indices.len() / 3
         );
         renderer.set_things(library.clone());
+        renderer.set_thing_grid(&levels, 0);
         renderer.set_still(&[instance(studio.floor)], &[1], Default::default());
         Self {
             adjustable,
             flat: false,
+            grid: false,
+            levels,
             sweep_at: tree.len() + 90_000,
             tree,
             model,
@@ -415,17 +419,20 @@ impl Native {
             self.library.ranges.truncate(last);
             self.library.indices.truncate(start as usize);
             self.library.vertices.truncate(self.vertex);
+            self.levels.truncate(self.vertex);
             let mut dial = contour(
                 &self.tree,
                 self.model.limbs().last().unwrap(),
                 Role::Dial,
                 &mut self.library,
+                &mut self.levels,
             );
             if self.flat {
                 dial.swap_normals(&mut self.library);
             }
             *self.adjustable.last_mut().unwrap() = dial;
             renderer.replace_thing_tail(&self.library, last, self.vertex);
+            renderer.set_thing_grid(&self.levels, self.vertex);
             self.dirty = false;
         }
         if let Some(t) = self.hot {
@@ -456,6 +463,7 @@ impl Native {
 
     pub fn tick(&mut self, renderer: &mut Renderer, seconds: f32, clock: f32, pose: Pose) {
         self.edit(renderer, seconds);
+        renderer.show_thing_grid(self.grid);
         let inst = Instance {
             joints: self
                 .roles

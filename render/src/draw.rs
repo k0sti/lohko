@@ -146,6 +146,11 @@ layout(location = 5) in vec4 size; // and how dark what glows is, and whose it i
 layout(location = 6) in uvec4 bend_a;
 layout(location = 7) in uvec4 bend_b;
 layout(location = 8) in uvec4 bend_c;
+#ifndef CLEAR
+layout(location = 9) in float grid_level;
+out vec3 v_grid;
+flat out float v_cells;
+#endif
 out float v_section;
 out vec3 v_display;
 float part(uint word, int from) { return float(int(word << (24 - from)) >> 24) / 127.0; }
@@ -314,6 +319,9 @@ void main() {
 #elif defined(THINGS)
 #ifdef CLEAR
     v_mark = normal.w;
+#else
+    v_grid = position;
+    v_cells = grid_level > 0.0 ? exp2(grid_level - 1.0) : 0.0;
 #endif
 #ifdef STUDIO
     v_local = position * size.xyz;
@@ -493,6 +501,9 @@ in vec3 v_normal;
 uniform float rim;
 #endif
 uniform float edges; // 0 hides them
+#if defined(THINGS) && !defined(CLEAR)
+", include_str!("grid.frag"), "
+#endif
 uniform vec4 cut_from; // the eye, and how high the feet are of whom it sees
 uniform vec4 cut_to; // their middle, and how wide the way to them is open, or 0
 uniform vec3 cut_roof; // from which height on nothing is drawn, and how far around them, or 0
@@ -922,7 +933,11 @@ void main() {
     if (tells * airy > 0.5) alpha = min(alpha, 0.88);
     // Plain pictures can use alpha for light that comes from the material itself.
     if (bloom && v_color.a >= 0.995) alpha = v_emit;
+#ifdef THINGS
+    fragment = vec4(grid_colour(finish_colour(color)), alpha);
+#else
     fragment = vec4(finish_colour(color) * (1.0 - 0.6 * line * seen * edges), alpha);
+#endif
 }
 #endif
 #endif");
@@ -956,7 +971,7 @@ pub(crate) struct Program {
     log_depth: Option<glow::UniformLocation>,
     /// What isn't drawn so that someone is seen, and if the insides of it are.
     cut: [Option<glow::UniformLocation>; 4],
-    edges: Option<glow::UniformLocation>,
+    pub(crate) edges: Option<glow::UniformLocation>,
     bloom: Option<glow::UniformLocation>,
     tells: Option<glow::UniformLocation>,
     /// Only of patches, as the next two.
@@ -1584,6 +1599,20 @@ impl Renderer {
     pub fn set_things(&mut self, library: Library) {
         // SAFETY: the context is current.
         unsafe { self.things.upload(&self.gl, library) }
+    }
+
+    /// Attach an optional octree grid to opaque things in unit root coordinates.
+    /// Supply [crate::surface::SurfaceCache::grid_levels] for each vertex, or
+    /// zero to exclude it. Pass first = 0 initially. After changing a tail,
+    /// supply the full slice and the first changed vertex to upload just that tail.
+    pub fn set_thing_grid(&mut self, levels: &[u8], first: usize) {
+        // SAFETY: the renderer owns the current context and the model buffers.
+        unsafe { self.things.set_grid(&self.gl, levels, first) }
+    }
+
+    /// Show or hide the grid without uploading geometry or changing materials.
+    pub fn show_thing_grid(&mut self, show: bool) {
+        self.things.grid_visible = show;
     }
 
     /// Edit a contiguous span of the current thing library in place. Keep the
