@@ -1,0 +1,17 @@
+[package]
+name = "lohko-sightline"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Draws only the voxel bricks that rays find, at the detail the screen can show"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+lohko = { path = ".." }
+glam = "0.30"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"

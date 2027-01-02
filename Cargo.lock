@@ -2609,6 +2609,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lohko-sightline"
+version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+ "lohko",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "lohko-sound"
 version = "0.1.0"
 dependencies = [

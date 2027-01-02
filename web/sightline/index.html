@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<title>Sightline · Lohko</title>
+<canvas tabindex="0" aria-label="A landscape of blocks. Drag to look around, W A S D to fly."></canvas>
+<p id="loading" role="status">Making the land</p>
+<nav aria-label="What to show">
+  <button aria-pressed="true">Shaded</button><button aria-pressed="false">Normals</button><button aria-pressed="false">Rectangles</button><button aria-pressed="false">Detail</button>
+</nav>
+<aside>
+  <button id="fold" aria-expanded="true" aria-controls="panel">Settings</button>
+  <div id="panel">
+    <label>Land <select id="world"><option value="256">256 × 256</option><option value="512" selected>512 × 512</option><option value="1024">1024 × 1024</option></select></label>
+    <label>Rays per frame <output for="rays"></output><input type="range" id="rays" min="0" max="8" value="4"></label>
+    <label>Rays to the centre <output for="focus"></output><input type="range" id="focus" min="0" max="100" step="5" value="0"></label>
+    <label>Largest cell on screen <output for="pixels"></output><input type="range" id="pixels" min="0" max="10" value="2"></label>
+    <label>Look again after <output for="life"></output><input type="range" id="life" min="1" max="240" value="60"></label>
+    <label>Bricks to keep <output for="keep"></output><input type="range" id="keep" min="1" max="32" value="24"></label>
+    <label>Tiles join <output for="joins"></output><input type="range" id="joins" min="0" max="5" value="4"></label>
+    <label class="check"><input type="checkbox" id="spread" checked> More rays around each find</label>
+    <label class="check"><input type="checkbox" id="ahead" checked> Look where the camera is going</label>
+    <label class="check"><input type="checkbox" id="show"> Show the rays</label>
+    <div class="row">
+      <button id="fly" aria-pressed="false">Fly through</button>
+      <button id="outside" aria-pressed="false" title="O">Step outside</button>
+      <button id="stop" aria-pressed="false" title="Space">Stop rays</button>
+      <button id="clear">Forget all</button>
+    </div>
+  </div>
+</aside>
+<dl>
+  <div><dt>Missing</dt><dd id="missing">–</dd></div>
+  <div><dt>Bricks</dt><dd id="bricks">–</dd></div>
+  <div><dt>Rectangles</dt><dd id="quads">–</dd></div>
+  <div><dt>Rays took</dt><dd id="time">–</dd></div>
+  <div><dt>Sent</dt><dd id="sent">–</dd></div>
+</dl>
+<p id="keys">Drag to look · WASD fly · Q E down, up · Shift faster · X dig · C build</p>
+<script type="module" src="main.js"></script>
+</html>

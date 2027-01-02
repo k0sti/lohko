@@ -1,0 +1,39 @@
+:root { color-scheme: dark; font: 14px/1.4 system-ui, sans-serif; color: #eef3ee; --panel: #14201fe6; --line: #ffffff24; --accent: #ffb37a }
+* { box-sizing: border-box }
+body { margin: 0; overflow: hidden; background: #142020 }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none }
+canvas:active { cursor: grabbing }
+button, select { font: inherit; color: inherit; background: #ffffff14; border: 1px solid transparent; border-radius: 6px; padding: 7px 11px; cursor: pointer }
+select { background: #2a3937 }
+button:hover { background: #ffffff26 }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+canvas:focus-visible { outline: none }
+button[aria-pressed=true] { background: var(--accent); color: #201510 }
+nav, aside, dl { position: fixed; background: var(--panel); border-radius: 10px }
+nav { top: 12px; left: 12px; padding: 4px; display: flex; gap: 2px }
+nav button { background: none }
+aside { top: 12px; right: 12px; width: 268px; padding: 4px; max-height: calc(100vh - 24px); overflow: auto }
+#fold { width: 100%; text-align: left; background: none; font-weight: 600 }
+#panel { padding: 4px 10px 10px }
+#panel[hidden] { display: none }
+label { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; margin: 9px 0 }
+output, dd { font-variant-numeric: tabular-nums }
+input[type=range] { display: block; width: 100%; margin: 5px 0 0 }
+input { accent-color: var(--accent) }
+.check { justify-content: start; flex-wrap: nowrap; gap: 4px; margin: 7px 0 }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 12px }
+dl { left: 12px; bottom: 12px; margin: 0; padding: 8px 4px; display: flex }
+dl div { padding: 0 12px; min-width: 88px }
+dl div + div { border-left: 1px solid var(--line) }
+dt { font-size: 12px; color: #b6c6c0 }
+dd { margin: 0; font-weight: 600; white-space: nowrap }
+#keys { position: fixed; right: 16px; bottom: 14px; margin: 0; font-size: 12px; text-shadow: 0 1px 3px #000c }
+#loading { position: fixed; top: 45%; width: 100%; text-align: center; font-size: 18px; margin: 0; pointer-events: none }
+[hidden] { display: none }
+@media (max-width: 1100px) { #keys { display: none } }
+@media (max-width: 720px) {
+  aside { top: 64px; width: 240px; max-height: calc(100vh - 150px) }
+  nav button { padding: 7px 8px }
+  dl { right: 12px; justify-content: space-between }
+  dl div { padding: 0 7px; min-width: 0 }
+}
