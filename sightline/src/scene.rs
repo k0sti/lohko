@@ -1,9 +1,9 @@
-//! Codex's gorge from `viewtree`, cell for cell, with more land around it when it is wider.
+//! Codex's gorge from `viewtree`, cell for cell.
 
 use glam::IVec3;
-use lohko::{Link, Octree, Symmetry};
+use lohko::{Link, Node, Octree, Symmetry};
 
-use crate::world::World;
+use crate::source::Block;
 
 pub const HEIGHT: i32 = 128;
 const SEA: i32 = 19;
@@ -35,15 +35,13 @@ fn river(z: f32) -> f32 {
     120. + 10. * ((z - 148.) * 0.073).sin() + 5. * ((z - 162.) * 0.136).sin()
 }
 
-pub fn gorge(width: i32) -> World {
-    let mut world = World::new(IVec3::new(width, HEIGHT, width));
-    let middle = (width - 256) / 2;
-    let corner = IVec3::new(middle, 0, middle);
+pub fn gorge() -> Block {
+    let mut world = Block::new(IVec3::new(256, HEIGHT, 256));
     let mut trees = Octree::new(Symmetry::None);
     let models = [pine(&mut trees, 10, 9), pine(&mut trees, 15, 10), pine(&mut trees, 12, 11)];
     let mut forest = Vec::new();
-    for iz in -middle..width - middle {
-        for ix in -middle..width - middle {
+    for iz in 0..256 {
+        for ix in 0..256 {
             let (x, z) = (ix as f32, iz as f32);
             let n = |s| noise(x, z, s) - 0.5;
             let grain = n(3.) * 3.5 + n(1.3) * 1.6;
@@ -52,14 +50,10 @@ pub fn gorge(width: i32) -> World {
             let bank = d - 9. - 3. * (z * 0.17).cos() + n(9.) * 6.;
             let ridge = (1. - ((z - 111. + n(23.) * 17.) / 34.).abs().powi(4)).clamp(0., 1.);
             let sides = ((d + rough - 24.) / 24.).clamp(0., 1.);
-            // Hills beyond what there was at first.
-            let beyond = (x - 128.).abs().max((z - 128.).abs()) - 128.;
-            let hills = (beyond / 64.).clamp(0., 1.) * (n(97.) * 74. + n(41.) * 22.);
             let peaks = ((88. - z) / 74.).clamp(0., 1.);
             let height = 19. + bank.clamp(-5., 18.) * 0.50 + grain * 0.5
                 + sides.max(ridge) * (31. + n(31.) * 28. + rough)
-                + peaks * (26. + n(22.) * 64. + rough)
-                + hills * sides;
+                + peaks * (26. + n(22.) * 64. + rough);
             let top = (height as i32).clamp(10, 112);
             let moss = noise(x + 54., z, 7.);
             let mut ground = 0;
@@ -75,7 +69,7 @@ pub fn gorge(width: i32) -> World {
                     || (h > 28. && chimney < 1. + grain * 0.14);
                 let pos = IVec3::new(ix, y, iz);
                 if y > top || (cave && h > (14. + bank * 0.54 + grain).clamp(15., 23.)) {
-                    if y <= SEA { world.put(corner + pos, WATER); }
+                    if y <= SEA { world.put(pos, WATER); }
                     continue;
                 }
                 ground = y;
@@ -89,38 +83,57 @@ pub fn gorge(width: i32) -> World {
                 } else if y >= top - 2 && top > SEA + 2 && moss > 0.32 {
                     14
                 } else if band < 2 { 3 } else if band < 7 { 2 } else { ROCK };
-                world.put(corner + pos, material);
+                world.put(pos, material);
             }
             let base = IVec3::new(ix, ground, iz);
             let chance = random(ix - 782, iz);
-            if matches!(world.get(0, corner + base), 4 | 5) && ground > SEA && ground == top {
+            if matches!(world.get(base), 4 | 5) && ground > SEA && ground == top {
                 if chance < 0.024 && (d > 25. || z < 147.) && moss > 0.36 {
                     let model = if random(ix, iz + 17) < 0.10 { 2 } else { (chance > 0.011) as usize };
                     forest.push((base, model));
                 } else if chance > 0.91 {
-                    world.put(corner + base + IVec3::Y, if chance > 0.993 { 15 } else { 5 });
+                    world.put(base + IVec3::Y, if chance > 0.993 { 15 } else { 5 });
                 }
             }
         }
     }
     for (base, model) in forest {
-        world.stamp(&trees, models[model], corner + base - IVec3::new(8, 0, 8), 16);
+        stamp(&mut world, &trees, models[model], base - IVec3::new(8, 0, 8), 16);
     }
     for (x, z) in [(99, 174), (103, 167), (151, 185), (139, 158), (88, 158), (155, 172)] {
-        if let Some(y) = (20..72).rev().find(|&y| world.get(0, corner + IVec3::new(x, y, z)) != 0) {
-            world.stamp(&trees, models[(x % 3) as usize], corner + IVec3::new(x - 8, y, z - 8), 16);
+        if let Some(y) = (20..72).rev().find(|&y| world.get(IVec3::new(x, y, z)) != 0) {
+            stamp(&mut world, &trees, models[(x % 3) as usize], IVec3::new(x - 8, y, z - 8), 16);
         }
     }
     for (x, z) in [(99, 133), (127, 123), (108, 91), (136, 107), (95, 106), (104, 119)] {
         for dx in -2..=2 {
-            let p = corner + IVec3::new(x + dx, 20, z + dx % 2);
+            let p = IVec3::new(x + dx, 20, z + dx % 2);
             for y in 0..(5. + random(x + dx, z) * 5.) as i32 {
-                if world.get(0, p + IVec3::Y * y) == 0 { world.put(p + IVec3::Y * y, CRYSTAL); }
+                if world.get(p + IVec3::Y * y) == 0 { world.put(p + IVec3::Y * y, CRYSTAL); }
             }
         }
     }
-    world.finish();
     world
+}
+
+/// A model of whole cells, each part as large as in the octree.
+fn stamp(world: &mut Block, tree: &Octree, link: Link, at: IVec3, size: i32) {
+    match tree.node(link) {
+        Node::Empty => (),
+        Node::Solid(m) => {
+            for i in 0..size * size * size {
+                world.put(at + IVec3::new(i % size, i / size % size, i / size / size), m as u8);
+            }
+        }
+        Node::Branch(parts) if size > 1 => {
+            for (i, part) in parts.into_iter().enumerate() {
+                let i = i as i32;
+                let at = at + IVec3::new(i & 1, i >> 1 & 1, i >> 2) * (size / 2);
+                stamp(world, tree, part, at, size / 2);
+            }
+        }
+        _ => panic!("expected a finite model of whole cells"),
+    }
 }
 
 fn pine(tree: &mut Octree, height: i32, leaves: u16) -> Link {

@@ -1,12 +1,14 @@
-// Draws the rectangles of the live bricks. What a cell is made of comes from the bricks' own
-// texture, so rectangles may go over different materials. Shadows are one look-up of a height.
+// Draws the rectangles of the live bricks. What a cell is made of, and its light, come from the
+// bricks' own texture, so rectangles may go over different materials.
 const header = `#version 300 es
 precision highp float;
 precision highp int;
 precision highp usampler2D;
+precision highp isampler2D;
 uniform vec3 eye, forward, right, up;
 uniform vec2 screen;
-uniform ivec3 world;
+uniform ivec3 base;
+uniform float radius;
 uniform int mode;
 `;
 const skyVertex = `
@@ -24,30 +26,37 @@ in vec3 ray;
 out vec4 color;
 void main(){ color = vec4(mode == 0 ? air(normalize(ray)) : vec3(.07,.10,.11), 1.); }`;
 const vertex = `
-layout(location=0) in uvec4 quad;
+layout(location=0) in uint quad;
+uniform isampler2D places;
 out vec3 at;
 out vec3 place;
 flat out vec3 normal, low, high;
-flat out int level;
+flat out ivec3 corner3;
+flat out int level, id;
 void main(){
-  int side = int(quad.w & 7u), axis = side/2;
-  level = int(quad.w >> 3 & 7u);
-  float doubled = exp2(float(quad.w >> 12));
-  vec2 extent = vec2(ivec2(quad.w >> 6 & 7u, quad.w >> 9 & 7u) + 1) * doubled;
+  id = int(quad & 0x3fffu);
+  int side = int(quad >> 14 & 7u), axis = side/2;
+  ivec4 brick = texelFetch(places, ivec2(id & 127, id >> 7), 0);
+  level = brick.w;
+  corner3 = brick.xyz;
+  vec2 extent = vec2(ivec2(quad >> 26 & 7u, quad >> 29 & 7u) + 1);
   vec3 u = axis == 0 ? vec3(0,1,0) : vec3(1,0,0), v = axis == 2 ? vec3(0,1,0) : vec3(0,0,1);
   normal = vec3(0);
   normal[axis] = float(side & 1)*2. - 1.;
-  low = vec3(quad.xyz) + max(normal, 0.);
+  // In cells of its level, from the corner of its brick.
+  low = abs(normal)*float(quad >> 17 & 7u) + u*float(quad >> 20 & 7u) + v*float(quad >> 23 & 7u) + max(normal, 0.);
   high = low + u*extent.x + v*extent.y;
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
   float size = exp2(float(level));
   at = low + u*extent.x*corner.x + v*extent.y*corner.y;
   // Large and small rectangles share edges but not corners, which leaves pinholes. So each is a
   // third of a pixel wider.
-  float wide = max(0., dot(at*size - eye, forward)) * length(up) * .7 / screen.y / size;
+  // Whole numbers first, so it is exact anywhere in the world.
+  vec3 from = vec3((brick.xyz << level) - base) - eye;
+  float wide = max(0., dot(at*size + from, forward)) * length(up) * .7 / screen.y / size;
   at += (u*(corner.x*2. - 1.) + v*(corner.y*2. - 1.)) * wide;
-  place = at*size;
-  vec3 d = place - eye;
+  vec3 d = at*size + from;
+  place = d;
   float w = dot(d, forward);
   gl_Position = vec4(dot(d,right)/dot(right,right), dot(d,up)/dot(up,up), w*1.0001 - .12, w);
   if (dot(d, normal) >= 0.) gl_Position = vec4(2., 2., 2., 1.);
@@ -56,9 +65,9 @@ const fragment = air + `
 in vec3 at;
 in vec3 place;
 flat in vec3 normal, low, high;
-flat in int level;
-uniform usampler2D cells, bricks, open, sun;
-uniform ivec4 levels[8];
+flat in ivec3 corner3;
+flat in int level, id;
+uniform usampler2D cells;
 out vec4 color;
 const vec3 palette[16] = vec3[16](
   vec3(1,0,1), vec3(.54,.51,.51), vec3(.64,.586,.536), vec3(.42,.404,.431),
@@ -70,43 +79,26 @@ float hash(vec3 p){
   p += dot(p, p.yzx + 33.33);
   return fract((p.x + p.y)*p.z);
 }
-float lit(ivec3 c){
-  int x = c.x + (3*c.y >> 2), z = c.z - (c.y >> 1) + (world.y >> 1);
-  ivec2 size = world.xz + ivec2(3*world.y >> 2, world.y >> 1);
-  if (x < 0 || z < 0 || x >= size.x || z >= size.y) return 1.;
-  return int(texelFetch(sun, ivec2(x, z), 0).r) <= c.y ? 1. : 0.;
-}
-float above(vec3 p){
-  ivec2 c = clamp(ivec2(floor(p.xz)), ivec2(0), world.xz - 1);
-  return clamp(1. - (float(texelFetch(open, c, 0).r) - p.y)/14., 0., 1.);
-}
 void main(){
   vec3 inside = clamp(at, low + .001*(1. - abs(normal)), high - .001*(1. - abs(normal)));
-  ivec3 cell = ivec3(floor(inside - normal*.5));
-  ivec3 brick = cell >> 3;
-  ivec4 l = levels[level];
-  int entry = l.w + brick.x + l.x*(brick.y + l.y*brick.z);
-  int id = int(texelFetch(bricks, ivec2(entry & 1023, entry >> 10), 0).r);
-  ivec3 c = cell & 7;
-  int material = int(texelFetch(cells, ivec2((id & 7)*512 + c.x + 8*(c.y + 8*c.z), id >> 3), 0).r) & 15;
+  ivec3 c = ivec3(floor(inside - normal*.5));
+  uvec2 cell = texelFetch(cells, ivec2((id & 7)*512 + c.x + 8*(c.y + 8*c.z), id >> 3), 0).rg;
+  int material = int(cell.r);
   // Behind something solid, where nothing is seen once that is found as well.
   if (material == 0) discard;
 
-  vec3 d = place - eye, r = normalize(d);
-  float size = exp2(float(level));
-  vec3 p = inside*size + normal*.5;
-  vec3 a = normal.yzx*.3, b = normal.zxy*.3;
-  float shine = max(0., dot(normal, normalize(vec3(-.75,1.,.5))));
-  if (shine > 0.) shine *= .25*(lit(ivec3(floor(p+a+b))) + lit(ivec3(floor(p+a-b))) + lit(ivec3(floor(p-a+b))) + lit(ivec3(floor(p-a-b))));
-  float sky = .2*(above(p) + above(p + vec3(3,0,1)) + above(p + vec3(-1,0,3)) + above(p + vec3(-3,0,-1)) + above(p + vec3(1,0,-3)));
+  vec3 d = place, r = normalize(d);
+  int bit = normal.x < 0. ? 1 : normal.y > 0. ? 2 : normal.z > 0. ? 4 : 0;
+  float shine = (int(cell.g) & bit) == 0 ? 0. : dot(normal, normalize(vec3(-.75,1.,.5)));
+  float sky = float(cell.g >> 3)/31.;
   vec3 light = mix(vec3(.15,.19,.27), vec3(.52,.61,.73), sky)*(.80 + .20*normal.y + .07*normal.z) + vec3(1.03,.87,.61)*shine;
-  float grain = hash(vec3(cell));
+  float grain = hash(vec3((corner3 + c) & 1023));
   vec3 base = palette[material]*(.92 + grain*.15);
   vec3 c3 = base*light;
   if (material == 7) c3 += air(reflect(r, normal))*(.10 + .55*pow(1. - abs(r.y), 4.))*(.25 + .75*sky);
   if (material == 13) c3 = vec3(1.,.47,.05) + vec3(0,.32,.14)*grain;
-  float far = length(d)/(float(world.x)*.95);
-  c3 = mix(c3, air(vec3(r.x, max(r.y, 0.), r.z)), 1. - exp(-far*far*1.1));
+  float far = length(d)/radius;
+  c3 = mix(c3, air(vec3(r.x, max(r.y, 0.), r.z)), 1. - exp(-far*far*far*far*4.));
 
   if (mode == 1) c3 = normal*.5 + .5;
   if (mode >= 2) {
@@ -122,7 +114,7 @@ void main(){
 export function renderer(canvas, memory) {
   const gl = canvas.getContext("webgl2", { antialias: true, alpha: false });
   if (!gl) throw Error("This needs WebGL 2.");
-  const names = ["eye", "forward", "right", "up", "screen", "world", "mode", "levels", "cells", "bricks", "open", "sun", "tint"];
+  const names = ["eye", "forward", "right", "up", "screen", "base", "radius", "mode", "cells", "places", "tint"];
   function program(v, f) {
     const p = gl.createProgram();
     for (const [kind, text] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
@@ -139,14 +131,14 @@ export function renderer(canvas, memory) {
   const sky = program(skyVertex, skyFragment), surface = program(vertex, fragment);
   const lines = program(
     `layout(location=0) in vec3 p;
-     void main(){ vec3 d = p - eye; float w = dot(d, forward);
+     void main(){ vec3 d = p; float w = dot(d, forward);
        gl_Position = vec4(dot(d,right)/dot(right,right), dot(d,up)/dot(up,up), w*1.0001 - .12, w); }`,
     "uniform vec3 tint; out vec4 color; void main(){ color = vec4(tint, 1.); }");
   const points = program(
     `layout(location=0) in vec3 p; flat out float found;
-     void main(){ found = p.z; gl_PointSize = p.z > 0. ? 5. : 2.; gl_Position = vec4(p.xy, 0., 1.); }`,
+     void main(){ found = p.z; gl_PointSize = mod(p.z, 2.) > 0. ? 6. : p.z > 1. ? 4. : 2.; gl_Position = vec4(p.xy, 0., 1.); }`,
     `flat in float found; out vec4 color;
-     void main(){ color = found > 0. ? vec4(1.,.42,.2,1.) : vec4(1.,1.,1.,.55); }`);
+     void main(){ color = mod(found, 2.) > 0. ? vec4(1.,.42,.2,1.) : found > 1. ? vec4(.2,.95,1.,.9) : vec4(1.,1.,1.,.55); }`);
 
   const array = (size, type, whole) => {
     const vao = gl.createVertexArray(), buffer = gl.createBuffer();
@@ -160,11 +152,10 @@ export function renderer(canvas, memory) {
     gl.bindVertexArray(null);
     return { vao, buffer };
   };
-  const quads = array(4, gl.UNSIGNED_SHORT, true), loose = array(3, gl.FLOAT, false);
-  let room = 0, textures = [], levels, size;
+  const quads = array(1, gl.UNSIGNED_INT, true), loose = array(3, gl.FLOAT, false);
+  let room = 0, textures = [], radius = 1;
 
   const bytes = (at, count) => new Uint8Array(memory.buffer, at, count);
-  const shorts = (at, count) => new Uint16Array(memory.buffer, at, count);
   function texture(unit, format, width, height) {
     const t = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0 + unit);
@@ -173,15 +164,9 @@ export function renderer(canvas, memory) {
     for (const f of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, f, gl.NEAREST);
     textures.push(t);
   }
-  function rows(unit, width, first, count, type, data) {
+  function rows(unit, width, first, count, format, type, data) {
     gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, first, width, count, gl.RED_INTEGER, type, data);
-  }
-  const sunSize = () => [size[0] + (3 * size[1] >> 2), size[2] + (size[1] >> 1)];
-  function light(view) {
-    rows(2, size[0], 0, size[2], gl.UNSIGNED_SHORT, shorts(view.sky_at(), size[0] * size[2]));
-    const [w, h] = sunSize();
-    rows(3, w, 0, h, gl.UNSIGNED_SHORT, shorts(view.sun_at(), w * h));
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, first, width, count, format, type, data);
   }
   /** Sends what has changed, and says how many bytes that was. */
   function send(view) {
@@ -191,34 +176,37 @@ export function renderer(canvas, memory) {
     gl.bindBuffer(gl.ARRAY_BUFFER, quads.buffer);
     const pages = view.quads_changed();
     if (count > room) {
-      room = Math.max(1 << 16, count * 2);
-      gl.bufferData(gl.ARRAY_BUFFER, room * 8, gl.DYNAMIC_DRAW);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, bytes(view.quads_at(), count * 8));
-      sent += count * 8;
+      room = Math.max(1 << 17, count * 2);
+      gl.bufferData(gl.ARRAY_BUFFER, room * 4, gl.DYNAMIC_DRAW);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, bytes(view.quads_at(), count * 4));
+      sent += count * 4;
     } else each(pages, (first, n) => {
-      const from = first * 1024, to = Math.min((first + n) * 1024, count * 8);
+      const from = first * 1024, to = Math.min((first + n) * 1024, count * 4);
       if (to <= from) return;
       gl.bufferSubData(gl.ARRAY_BUFFER, from, bytes(view.quads_at() + from, to - from));
       sent += to - from;
     });
     each(view.cells_changed(), (first, n) => {
-      rows(0, 4096, first, n, gl.UNSIGNED_BYTE, bytes(view.cells_at() + first * 4096, n * 4096));
-      sent += n * 4096;
+      rows(0, 4096, first, n, gl.RG_INTEGER, gl.UNSIGNED_BYTE, bytes(view.cells_at() + first * 8192, n * 8192));
+      sent += n * 8192;
     });
-    each(view.index_changed(), (first, n) => {
-      rows(1, 1024, first, n, gl.UNSIGNED_SHORT, shorts(view.index_at() + first * 2048, n * 1024));
+    each(view.places_changed(), (first, n) => {
+      rows(1, 128, first, n, gl.RGBA_INTEGER, gl.INT, new Int32Array(memory.buffer, view.places_at() + first * 2048, n * 512));
       sent += n * 2048;
     });
     return sent;
   }
   function use({ p, at }, camera, mode) {
     gl.useProgram(p);
-    ["eye", "forward", "right", "up"].forEach((n, i) => gl.uniform3fv(at[n], camera, i * 3, 3));
+    const base = [0, 1, 2].map((i) => i === 1 ? 0 : Math.floor(camera[i] / 64) * 64);
+    gl.uniform3iv(at.base, base);
+    gl.uniform3f(at.eye, ...base.map((b, i) => camera[i] - b));
+    ["forward", "right", "up"].forEach((n, i) => gl.uniform3f(at[n], ...camera.slice(i * 3 + 3, i * 3 + 6)));
     gl.uniform2f(at.screen, canvas.width, canvas.height);
-    gl.uniform3iv(at.world, size);
+    gl.uniform1f(at.radius, radius);
     gl.uniform1i(at.mode, mode);
-    ["cells", "bricks", "open", "sun"].forEach((n, i) => gl.uniform1i(at[n], i));
-    gl.uniform4iv(at.levels, levels);
+    gl.uniform1i(at.cells, 0);
+    gl.uniform1i(at.places, 1);
   }
   function put(data) {
     gl.bindVertexArray(loose.vao);
@@ -227,20 +215,15 @@ export function renderer(canvas, memory) {
   }
 
   return {
-    light,
     send,
-    open(view) {
+    /** For a new view that one sees so far in. */
+    open(far) {
       textures.forEach((t) => gl.deleteTexture(t));
       textures = [];
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      size = [view.width(), view.height(), view.width()];
-      levels = new Int32Array(32);
-      levels.set(view.levels());
-      texture(0, gl.R8UI, 4096, 4096);
-      texture(1, gl.R16UI, 1024, view.index_rows());
-      texture(2, gl.R16UI, size[0], size[2]);
-      texture(3, gl.R16UI, ...sunSize());
-      light(view);
+      radius = far;
+      texture(0, gl.RG8UI, 4096, 2048);
+      texture(1, gl.RGBA32I, 128, 128);
       room = 0;
     },
     /** `from` is the camera that rays come from, if the picture is not from there. */
@@ -255,7 +238,7 @@ export function renderer(canvas, memory) {
       gl.bindVertexArray(quads.vao);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, view.quads());
       if (from) {
-        const at = (x, y, far) => [0, 1, 2].map((i) => from[i] + far * (from[3 + i] + x * from[6 + i] + y * from[9 + i]));
+        const at = (x, y, far) => [0, 1, 2].map((i) => from[i] - camera[i] + far * (from[3 + i] + x * from[6 + i] + y * from[9 + i]));
         const ends = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => at(x, y, 60));
         put(new Float32Array(ends.flatMap((e, i) => [...at(0, 0, 0), ...e, ...e, ...ends[(i + 1) % 4]])));
         use(lines, camera, mode);

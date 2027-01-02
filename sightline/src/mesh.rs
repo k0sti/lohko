@@ -1,51 +1,32 @@
-//! Faces as few rectangles. In a brick they are found in masks of 64 bits. Tiles that cover a
-//! whole side of a brick join four by four, as far up as they can.
+//! The faces of a brick as few rectangles, found in masks of 64 bits.
 
 use glam::IVec3;
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 
-use crate::world::{Place, World};
+use crate::world::COLUMN;
 
-/// Corner in cells of its level, then how it is made: side, level, width, height and doublings in
-/// 3 + 3 + 3 + 3 + 4 bits.
-pub type Quad = [u16; 4];
-
-fn quad(level: u8, side: u8, p: IVec3, width: u32, height: u32, doubled: u16) -> Quad {
-    let how = side as u16 | (level as u16) << 3 | (width as u16 - 1) << 6 | (height as u16 - 1) << 9;
-    [p.x as u16, p.y as u16, p.z as u16, how | doubled << 12]
-}
+/// Brick, side, how deep in the brick, first cell along, and width and height less one, in
+/// 14 + 3 + 3 + 6 + 3 + 3 bits.
+pub type Quad = u32;
 
 pub fn side(q: Quad) -> usize {
-    (q[3] & 7) as usize
+    (q >> 14 & 7) as usize
 }
 
-pub fn level(q: Quad) -> u8 {
-    (q[3] >> 3 & 7) as u8
-}
-
-fn doubled(q: Quad) -> u16 {
-    q[3] >> 12
-}
-
-pub fn extent(q: Quad) -> (i32, i32) {
-    let at = |by: u16| (((q[3] >> by & 7) + 1) << doubled(q)) as i32;
-    (at(6), at(9))
+/// Lowest cell in the brick, and how many in both directions along the side.
+pub fn extent(q: Quad) -> (IVec3, i32, i32) {
+    let axis = side(q) / 2;
+    let (u, v) = ALONG[axis];
+    let at = |by: u32| (q >> by & 7) as i32;
+    let mut p = IVec3::ZERO;
+    (p[axis], p[u], p[v]) = (at(17), at(20), at(23));
+    (p, at(26) + 1, at(29) + 1)
 }
 
 /// The two axes along a side.
 pub const ALONG: [(usize, usize); 3] = [(1, 2), (0, 2), (0, 1)];
 
-const WHOLE: u16 = 0o77 << 6;
-
-fn whole(q: Quad) -> bool {
-    q[3] & WHOLE == WHOLE
-}
-
-const COLUMN: u64 = 0x0101_0101_0101_0101;
-
 /// What is in front of each cell on a side. `beyond` is the next brick.
-fn front(solid: &[u64; 8], beyond: &[u64; 8], side: u8) -> [u64; 8] {
+pub fn front(solid: &[u64; 8], beyond: &[u64; 8], side: u8) -> [u64; 8] {
     std::array::from_fn(|z| match side {
         0 => solid[z] << 1 & !COLUMN | beyond[z] >> 7 & COLUMN,
         1 => solid[z] >> 1 & !(COLUMN << 7) | (beyond[z] & COLUMN) << 7,
@@ -98,17 +79,12 @@ fn grow(wanted: u64, allowed: u64) -> (u32, u32, u32) {
     (at, w, h)
 }
 
-/// All faces of a brick on the `sides` asked for. Beyond a side in `finer` are smaller cells,
-/// which may leave gaps where a cell of this size counts as solid, so faces there are kept.
-pub fn faces(world: &World, place: Place, sides: u8, finer: u8, out: &mut Vec<Quad>) {
-    let solid = world.solid(place);
+/// All faces of a brick on the `sides` asked for. `beside` gives the cells of the next brick, or
+/// none if those are of another size. Then faces there are kept, as gaps could be between them.
+pub fn faces<'a>(solid: &[u64; 8], sides: u8, beside: impl Fn(u8) -> Option<&'a [u64; 8]>, out: &mut Vec<Quad>) {
     for side in (0..6).filter(|s| sides >> s & 1 == 1) {
         let axis = side / 2;
-        let mut next = place;
-        next.at[axis as usize] += if side & 1 == 1 { 1 } else { -1 };
-        let none = [0; 8];
-        let beyond = if finer >> side & 1 == 1 { &none } else { world.solid(next) };
-        let front = front(solid, beyond, side);
+        let front = front(solid, beside(side).unwrap_or(&[0; 8]), side);
         let open = std::array::from_fn(|z| solid[z] & !front[z]);
         for k in 0..8 {
             let mut wanted = plane(&open, axis, k);
@@ -120,31 +96,9 @@ pub fn faces(world: &World, place: Place, sides: u8, finer: u8, out: &mut Vec<Qu
             while wanted != 0 {
                 let (at, width, height) = grow(wanted, allowed);
                 wanted &= !cover(at, width, height);
-                let (u, v) = ALONG[axis as usize];
-                let mut p = place.at * 8;
-                p[axis as usize] += k as i32;
-                p[u] += (at & 7) as i32;
-                p[v] += (at >> 3) as i32;
-                out.push(quad(place.level, side, p, width, height, 0));
+                out.push((side as u32) << 14 | (k as u32) << 17 | at << 20 | (width - 1) << 26 | (height - 1) << 29);
             }
         }
-    }
-}
-
-#[derive(Default)]
-pub struct Quick(u64);
-
-impl Hasher for Quick {
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.write_u64(*b as u64);
-        }
-    }
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    }
-    fn finish(&self) -> u64 {
-        self.0 ^ self.0 >> 32
     }
 }
 
@@ -183,136 +137,48 @@ impl Dirty {
     }
 }
 
-pub const PAGE: usize = 128;
+/// Rectangles that are sent together.
+pub const PAGE: usize = 256;
 
 /// The rectangles to draw, without gaps between them, and where each came from.
 #[derive(Default)]
 pub struct Mesh {
     pub quads: Vec<Quad>,
-    /// Brick, and which of its rectangles. Whole tiles are in `tiles` instead.
-    owners: Vec<(u32, u32)>,
+    /// Which of its brick's rectangles each is.
+    which: Vec<u32>,
     bricks: Vec<Vec<u32>>,
-    own_tiles: Vec<Vec<Quad>>,
-    tiles: HashMap<u64, u32, BuildHasherDefault<Quick>>,
-    /// How many times tiles may join.
-    pub joins: u16,
     pub dirty: Dirty,
 }
 
-fn key(q: Quad) -> u64 {
-    q.iter().fold(0, |k, n| k << 16 | *n as u64)
-}
-
-fn parent(mut q: Quad) -> Quad {
-    let (u, v) = ALONG[side(q) / 2];
-    let low = !((16 << doubled(q)) - 1);
-    q[u] &= low;
-    q[v] &= low;
-    q[3] += 1 << 12;
-    q
-}
-
-fn children(mut q: Quad) -> [Quad; 4] {
-    let (u, v) = ALONG[side(q) / 2];
-    q[3] -= 1 << 12;
-    let half = 8 << doubled(q);
-    [(0, 0), (half, 0), (0, half), (half, half)].map(|(a, b)| {
-        let mut c = q;
-        c[u] += a;
-        c[v] += b;
-        c
-    })
-}
-
 impl Mesh {
-    pub fn new(joins: u16) -> Self {
-        Self { joins, ..Self::default() }
-    }
-
-    fn push(&mut self, q: Quad, owner: (u32, u32)) -> u32 {
-        let at = self.quads.len();
-        self.quads.push(q);
-        self.owners.push(owner);
-        self.dirty.mark(at / PAGE);
-        at as u32
-    }
-
-    fn pull(&mut self, at: u32) {
-        let at = at as usize;
-        self.quads.swap_remove(at);
-        self.owners.swap_remove(at);
-        if let Some(&q) = self.quads.get(at) {
-            if whole(q) {
-                self.tiles.insert(key(q), at as u32);
-            } else {
-                let (brick, i) = self.owners[at];
-                self.bricks[brick as usize][i as usize] = at as u32;
-            }
-            self.dirty.mark(at / PAGE);
-        }
-    }
-
-    fn join(&mut self, mut q: Quad) {
-        while doubled(q) < self.joins {
-            let parent = parent(q);
-            let others = children(parent).into_iter().filter(|c| *c != q);
-            if !others.clone().all(|c| self.tiles.contains_key(&key(c))) {
-                break;
-            }
-            for c in others {
-                let at = self.tiles.remove(&key(c)).unwrap();
-                self.pull(at);
-            }
-            q = parent;
-        }
-        let at = self.push(q, (0, 0));
-        self.tiles.insert(key(q), at);
-    }
-
-    fn leave(&mut self, tile: Quad) {
-        let mut way = vec![tile];
-        while !self.tiles.contains_key(&key(way[way.len() - 1])) {
-            way.push(parent(way[way.len() - 1]));
-        }
-        let at = self.tiles.remove(&key(way.pop().unwrap())).unwrap();
-        self.pull(at);
-        while let Some(q) = way.pop() {
-            for c in children(parent(q)).into_iter().filter(|c| *c != q) {
-                let at = self.push(c, (0, 0));
-                self.tiles.insert(key(c), at);
-            }
-        }
-    }
-
     pub fn add(&mut self, brick: u32, faces: &[Quad]) {
         if brick as usize >= self.bricks.len() {
             self.bricks.resize(brick as usize + 1, vec![]);
-            self.own_tiles.resize(brick as usize + 1, vec![]);
         }
-        for &q in faces {
-            if whole(q) {
-                self.own_tiles[brick as usize].push(q);
-                self.join(q);
-            } else {
-                let at = self.push(q, (brick, self.bricks[brick as usize].len() as u32));
-                self.bricks[brick as usize].push(at);
-            }
+        for q in faces {
+            let at = self.quads.len();
+            self.which.push(self.bricks[brick as usize].len() as u32);
+            self.bricks[brick as usize].push(at as u32);
+            self.quads.push(q | brick);
+            self.dirty.mark(at / PAGE);
         }
     }
 
     pub fn remove(&mut self, brick: u32) {
         while let Some(at) = self.bricks[brick as usize].pop() {
-            self.pull(at);
-        }
-        while let Some(q) = self.own_tiles[brick as usize].pop() {
-            self.leave(q);
+            let at = at as usize;
+            self.quads.swap_remove(at);
+            self.which.swap_remove(at);
+            if let Some(q) = self.quads.get(at) {
+                self.bricks[(q & 0x3fff) as usize][self.which[at] as usize] = at as u32;
+                self.dirty.mark(at / PAGE);
+            }
         }
     }
 
-    /// One of a brick's own rectangles, by any number.
+    /// One of a brick's rectangles, by any number.
     pub fn any(&self, brick: u32, n: usize) -> Option<Quad> {
-        let (small, tiles) = (&self.bricks[brick as usize], &self.own_tiles[brick as usize]);
-        let n = n.checked_rem(small.len() + tiles.len())?;
-        Some(small.get(n).map_or_else(|| tiles[n - small.len()], |at| self.quads[*at as usize]))
+        let all = &self.bricks[brick as usize];
+        Some(self.quads[all[n.checked_rem(all.len())?] as usize])
     }
 }
