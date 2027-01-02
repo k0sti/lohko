@@ -42,6 +42,7 @@ cargo run --release --locked -p lohko-player -- app/tests/apps/yard
 | `services/` | Speech, language models and voices, for apps that ask for them |
 | `mcp/` | Lets an AI such as Claude build in a world: `just mcp` |
 | `demo/` | Scenes that show the engine alone |
+| `aquarium/` | A tank where small life competes for light and food, and a function that learns to make such tanks: `just web-aquarium` |
 | `studio/` | Paint ideas over views of a land on your own computer, and have models made of them: `just studio` |
 
 The rest of this page is for those who work on the engine itself.

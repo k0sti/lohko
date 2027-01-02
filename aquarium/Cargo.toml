@@ -1,0 +1,14 @@
+[package]
+name = "lohko-aquarium"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "A tank of water, rock, sand and small life that competes for light and food, and a function that learns to make such tanks"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "aquarium"
+path = "src/main.rs"

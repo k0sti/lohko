@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lohko aquarium</title>
+<meta name="claude:search" content="A live 3D voxel aquarium: a cube of water with rock, sand and small living cells that compete for light and food. Grow a tank by its rules or have a learned world function make one from the top down, level by level, then watch mats, drifting cells, grazers and rotters rise and fall. Dark water, green and coral cells, a chart of populations. An artificial life ecosystem simulation.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chivo:wght@400;600&family=Chivo+Mono:wght@400;500&family=Gloock&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* One world: deep water. The tank fills the left, a narrow panel of controls and counts the right. */
+  --deep: #07161f;
+  --water: #0d2733;
+  --line: #1f4250;
+  --text: #d6e6e4;
+  --dim: #86a4a6;
+  --sand: #e2c184;
+  --mats: #58c26a;
+  --drift: #a8e6a0;
+  --grazers: #ee6a5c;
+  --rotters: #b98a4c;
+  --display: "Gloock", Georgia, serif;
+  --body: "Chivo", "Helvetica Neue", Arial, sans-serif;
+  --mono: "Chivo Mono", ui-monospace, Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--deep);
+  color: var(--text);
+  font: 15px/1.45 var(--body);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+#view { position: relative; min-height: 0; background: radial-gradient(120% 90% at 50% 20%, var(--water), var(--deep)); }
+#tank { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+#note { position: absolute; left: 16px; bottom: 12px; color: var(--dim); font-size: 13px; }
+aside {
+  border-left: 1px solid var(--line);
+  padding: 20px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+h1 { font: 400 30px/1.05 var(--display); margin: 0; text-wrap: balance; color: var(--sand); }
+p { margin: 0; color: var(--dim); }
+section { display: flex; flex-direction: column; gap: 10px; }
+h2 { font: 600 12px/1 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); margin: 0; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+label { color: var(--dim); font-size: 13px; display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 90px; }
+input, select, button {
+  font: inherit; color: var(--text); background: var(--water);
+  border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; min-width: 0; width: 100%;
+}
+input[type=range] { padding: 0; accent-color: var(--sand); }
+button { cursor: pointer; width: auto; flex: 1; }
+button:hover { border-color: var(--sand); }
+button.on { background: var(--sand); color: var(--deep); border-color: var(--sand); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--sand); outline-offset: 2px; }
+dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; font-size: 14px; }
+dt { color: var(--dim); display: flex; align-items: center; gap: 7px; }
+dd { margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+.chip { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+#chart { width: 100%; height: 110px; display: block; border: 1px solid var(--line); border-radius: 6px; background: var(--water); }
+#why { font-family: var(--mono); font-size: 12px; color: var(--dim); }
+@media (max-width: 760px) {
+  body { grid-template-columns: 1fr; grid-template-rows: 58% auto; }
+  aside { border-left: 0; border-top: 1px solid var(--line); }
+}
+</style>
+</head>
+<body>
+<div id="view">
+  <canvas id="tank" aria-label="The tank in three dimensions. Drag to turn it."></canvas>
+  <div id="note">Drag to turn, scroll to come closer.</div>
+</div>
+<aside>
+  <h1>Lohko aquarium</h1>
+  <p>A cube of 32 cells each way. Living cells take light and food, bud, eat each other and die. No rule names a reef or a bloom.</p>
+
+  <section>
+    <h2>Tank</h2>
+    <div class="row">
+      <label>Seed <input id="seed" type="number" min="1" max="999999" value="8"></label>
+      <label>Stage
+        <select id="stage">
+          <option value="0">Floor</option>
+          <option value="1">Rock</option>
+          <option value="2">Sand</option>
+          <option value="3">Green life</option>
+          <option value="4" selected>All life</option>
+        </select>
+      </label>
+    </div>
+    <div class="row">
+      <button id="grow" class="on" title="Land from the seed, and life from its first cells">Grow by the rules</button>
+      <button id="make" title="The learned function makes a grown tank at once">Make by the function</button>
+    </div>
+    <label>The function down to level <span id="level-says">5, then the rules run</span>
+      <input id="level" type="range" min="1" max="5" value="5">
+    </label>
+  </section>
+
+  <section>
+    <h2>Time</h2>
+    <div class="row">
+      <button id="play">Pause</button>
+      <label>Steps a frame
+        <select id="speed"><option value="1">1</option><option value="3" selected>3</option><option value="10">10</option></select>
+      </label>
+    </div>
+    <dl>
+      <dt>Step</dt><dd id="n-step">0</dd>
+      <dt>Matter, never more or less</dt><dd id="n-matter">0</dd>
+      <dt>Kinds of genes</dt><dd id="n-kinds">0</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>Who lives</h2>
+    <dl>
+      <dt><span class="chip" style="background:var(--mats)"></span>Mats, on light, rooted</dt><dd id="n-mats">0</dd>
+      <dt><span class="chip" style="background:var(--drift)"></span>Drifters, on light</dt><dd id="n-drift">0</dd>
+      <dt><span class="chip" style="background:var(--grazers)"></span>Grazers, on other life</dt><dd id="n-grazers">0</dd>
+      <dt><span class="chip" style="background:var(--rotters)"></span>Rotters, on the dead</dt><dd id="n-rotters">0</dd>
+    </dl>
+    <canvas id="chart" width="608" height="220" aria-label="Living cells of each way over time"></canvas>
+  </section>
+
+  <section>
+    <h2>Why this tank is so</h2>
+    <div id="why"></div>
+  </section>
+</aside>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const canvas = $('tank');
+const gl = canvas.getContext('webgl2', { antialias: true });
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// The tank itself: Rust, as WebAssembly. Only numbers go in and out.
+const bytes = await (await fetch('aquarium.wasm')).arrayBuffer();
+const { instance } = await WebAssembly.instantiate(bytes, {});
+const tank = instance.exports;
+
+const state = { seed: 8, stage: 4, mode: 'grow', level: 5, playing: true };
+let history = [];
+let count = 0;
+let yaw = 0.7, pitch = 0.45, far = 2.4;
+
+const vertex = `#version 300 es
+in vec3 corner; in vec3 normal; in vec4 cell; in vec4 colour;
+uniform mat4 eye;
+out vec4 tint; out float side;
+void main() {
+  vec3 at = (cell.xyz + corner * cell.w) / 32.0 - 0.5;
+  gl_Position = eye * vec4(at, 1.0);
+  side = 0.62 + 0.38 * normal.y + 0.16 * abs(normal.x);
+  tint = colour;
+}`;
+const fragment = `#version 300 es
+precision mediump float;
+in vec4 tint; in float side; out vec4 colour;
+void main() { colour = vec4(tint.rgb * side, tint.a); }`;
+
+function program(v, f) {
+  const p = gl.createProgram();
+  for (const [kind, text] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
+    const s = gl.createShader(kind);
+    gl.shaderSource(s, text);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  return p;
+}
+const cubes = program(vertex, fragment);
+
+// A cube: six sides of two triangles, each with the way it faces.
+const sides = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+const cube = [];
+for (const n of sides) {
+  const a = n.findIndex(v => v !== 0), b = (a + 1) % 3, c = (a + 2) % 3;
+  for (const [u, v] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]]) {
+    const p = [0, 0, 0];
+    p[a] = n[a] > 0 ? 1 : 0; p[b] = u; p[c] = v;
+    cube.push(...p, ...n);
+  }
+}
+const vao = gl.createVertexArray();
+gl.bindVertexArray(vao);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(cube), gl.STATIC_DRAW);
+const at = name => gl.getAttribLocation(cubes, name);
+gl.enableVertexAttribArray(at('corner'));
+gl.vertexAttribPointer(at('corner'), 3, gl.FLOAT, false, 24, 0);
+gl.enableVertexAttribArray(at('normal'));
+gl.vertexAttribPointer(at('normal'), 3, gl.FLOAT, false, 24, 12);
+const cellsBuffer = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, cellsBuffer);
+gl.enableVertexAttribArray(at('cell'));
+gl.vertexAttribPointer(at('cell'), 4, gl.UNSIGNED_BYTE, false, 8, 0);
+gl.vertexAttribDivisor(at('cell'), 1);
+gl.enableVertexAttribArray(at('colour'));
+gl.vertexAttribPointer(at('colour'), 4, gl.UNSIGNED_BYTE, true, 8, 4);
+gl.vertexAttribDivisor(at('colour'), 1);
+
+// Solid cells first, then those that the eye sees through.
+let solid = 0, clear = 0;
+function upload(n) {
+  const from = new Uint8Array(tank.memory.buffer, tank.drawn(), n * 8);
+  const sorted = new Uint8Array(n * 8);
+  let a = 0, b = n;
+  for (let i = 0; i < n; i++) {
+    const cell = from.subarray(i * 8, i * 8 + 8);
+    if (cell[7] === 255) sorted.set(cell, 8 * a++); else sorted.set(cell, 8 * --b);
+  }
+  solid = a; clear = n - a;
+  gl.bindBuffer(gl.ARRAY_BUFFER, cellsBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, sorted, gl.DYNAMIC_DRAW);
+}
+
+function eye() {
+  const aspect = canvas.width / canvas.height;
+  const f = 1 / Math.tan(0.38), near = 0.1, end = 10;
+  const [cy, sy, cp, sp] = [Math.cos(yaw), Math.sin(yaw), Math.cos(pitch), Math.sin(pitch)];
+  // Turn around the tank, tip down, step back, and then the lens. Columns first.
+  const turn = [cy, sy * sp, -sy * cp, 0, 0, cp, sp, 0, sy, -cy * sp, cy * cp, 0, 0, 0.04, -far, 1];
+  const lens = [f / Math.min(aspect, 1) / Math.max(aspect, 1) * Math.min(aspect, 1), 0, 0, 0, 0, f * Math.min(aspect, 1), 0, 0,
+    0, 0, (end + near) / (near - end), -1, 0, 0, 2 * end * near / (near - end), 0];
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+    let sum = 0;
+    for (let k = 0; k < 4; k++) sum += lens[k * 4 + r] * turn[c * 4 + k];
+    out[c * 4 + r] = sum;
+  }
+  return out;
+}
+
+function paint() {
+  const w = Math.round(canvas.clientWidth * devicePixelRatio), h = Math.round(canvas.clientHeight * devicePixelRatio);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.useProgram(cubes);
+  gl.uniformMatrix4fv(gl.getUniformLocation(cubes, 'eye'), false, eye());
+  gl.bindVertexArray(vao);
+  gl.disable(gl.BLEND);
+  gl.depthMask(true);
+  gl.bindBuffer(gl.ARRAY_BUFFER, cellsBuffer);
+  gl.vertexAttribPointer(at('cell'), 4, gl.UNSIGNED_BYTE, false, 8, 0);
+  gl.vertexAttribPointer(at('colour'), 4, gl.UNSIGNED_BYTE, true, 8, 4);
+  gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, solid);
+  if (clear) {
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.vertexAttribPointer(at('cell'), 4, gl.UNSIGNED_BYTE, false, 8, solid * 8);
+    gl.vertexAttribPointer(at('colour'), 4, gl.UNSIGNED_BYTE, true, 8, solid * 8 + 4);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, clear);
+    gl.depthMask(true);
+  }
+}
+
+const names = ['floor', 'rough', 'detail', 'sand', 'sun', 'rich', 'green', 'beasts'];
+function begin() {
+  history = [];
+  const coarse = state.mode === 'make' && state.level < 5;
+  if (coarse) {
+    upload(tank.draw_level(state.seed, state.stage, state.level));
+  } else {
+    if (state.mode === 'make') tank.make(state.seed, state.stage); else tank.grow(state.seed, state.stage);
+    upload(tank.draw());
+  }
+  $('why').textContent = names.map((n, i) => `${n} ${tank.why(i).toFixed(2)}`).join('  ');
+  $('grow').classList.toggle('on', state.mode === 'grow');
+  $('make').classList.toggle('on', state.mode === 'make');
+  $('level-says').textContent = state.level < 5 ? `${state.level}: cells ${32 >> state.level} wide, as the function sees them` : '5, then the rules run';
+  $('play').textContent = state.playing ? 'Pause' : 'Play';
+  tell();
+}
+
+function tell() {
+  const coarse = state.mode === 'make' && state.level < 5;
+  const n = coarse ? Array(11).fill(0) : Array.from({ length: 11 }, (_, i) => tank.count(i));
+  $('n-step').textContent = n[0];
+  $('n-matter').textContent = n[10].toLocaleString('en');
+  $('n-kinds').textContent = n[6];
+  ['mats', 'drift', 'grazers', 'rotters'].forEach((name, i) => $('n-' + name).textContent = n[2 + i]);
+  if (!coarse && (history.length === 0 || history.at(-1)[0] !== n[0])) history.push([n[0], n[2], n[3], n[4], n[5]]);
+  if (history.length > 600) history = history.filter((_, i) => i % 2 === 0);
+  chart();
+}
+
+function chart() {
+  const c = $('chart'), g = c.getContext('2d');
+  const css = getComputedStyle(document.documentElement);
+  g.clearRect(0, 0, c.width, c.height);
+  const most = Math.max(50, ...history.flatMap(h => h.slice(1)));
+  const last = Math.max(1, history.at(-1)?.[0] ?? 1);
+  g.strokeStyle = css.getPropertyValue('--line');
+  g.lineWidth = 1;
+  for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(0, c.height * i / 4); g.lineTo(c.width, c.height * i / 4); g.stroke(); }
+  ['mats', 'drift', 'grazers', 'rotters'].forEach((name, k) => {
+    g.strokeStyle = css.getPropertyValue('--' + name);
+    g.lineWidth = 3;
+    g.beginPath();
+    history.forEach((h, i) => {
+      const x = 6 + (c.width - 12) * h[0] / last, y = c.height - 8 - (c.height - 34) * h[1 + k] / most;
+      if (i) g.lineTo(x, y); else g.moveTo(x, y);
+    });
+    g.stroke();
+  });
+  g.fillStyle = css.getPropertyValue('--dim');
+  g.font = '22px "Chivo Mono", monospace';
+  g.fillText(`most ${most} cells`, 10, 24);
+}
+
+let frame = 0;
+function loop() {
+  const coarse = state.mode === 'make' && state.level < 5;
+  if (state.playing && !coarse) {
+    tank.step(+$('speed').value);
+    upload(tank.draw());
+    if (frame % 6 === 0) tell();
+  }
+  if (!still && !dragging) yaw += 0.0015;
+  paint();
+  frame++;
+  requestAnimationFrame(loop);
+}
+
+let dragging = false, last = [0, 0];
+canvas.addEventListener('pointerdown', e => { dragging = true; last = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointerup', () => dragging = false);
+canvas.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  yaw += (e.clientX - last[0]) * 0.008;
+  pitch = Math.min(1.4, Math.max(-0.2, pitch + (e.clientY - last[1]) * 0.008));
+  last = [e.clientX, e.clientY];
+});
+canvas.addEventListener('wheel', e => { far = Math.min(5, Math.max(1.2, far * (1 + e.deltaY * 0.001))); e.preventDefault(); }, { passive: false });
+
+const read = () => {
+  state.seed = Math.max(1, +$('seed').value | 0);
+  state.stage = +$('stage').value;
+  state.level = +$('level').value;
+};
+$('grow').onclick = () => { read(); state.mode = 'grow'; begin(); };
+$('make').onclick = () => { read(); state.mode = 'make'; begin(); };
+$('seed').onchange = $('stage').onchange = () => { read(); begin(); };
+$('level').oninput = () => { read(); state.mode = 'make'; begin(); };
+$('play').onclick = () => { state.playing = !state.playing; $('play').textContent = state.playing ? 'Pause' : 'Play'; };
+
+// A new version of the page keeps the tank that was chosen.
+const start = kept => {
+  Object.assign(state, kept?.seed ? kept : {});
+  $('seed').value = state.seed; $('stage').value = state.stage; $('level').value = state.level;
+  begin();
+  requestAnimationFrame(loop);
+};
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => state);
+if (hot?.ready) hot.ready(start); else start(hot?.data ?? {});
+</script>
+</body>
+</html>

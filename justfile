@@ -233,3 +233,22 @@ studio-take EXAMPLE GAME:
 test-studio:
     cargo build --release -p lohko-app
     cd studio && uv run --locked python -m unittest test
+
+# A tank of water, rock, sand and small life: `just aquarium run --seed 8 --out output/aquarium`, and see aquarium/README.md
+aquarium *ARGS:
+    cargo run --release -q -p lohko-aquarium -- {{ARGS}}
+
+# Teach the world function of the aquarium anew, simple tanks first. It takes some minutes on all processors
+aquarium-teach:
+    cargo run --release -q -p lohko-aquarium -- teach --out aquarium/src/function/world.bin --log aquarium/teaching.txt
+
+# The page of the aquarium, in dist/aquarium, for any web server
+build-aquarium:
+    cargo build --release -p lohko-aquarium --lib --target wasm32-unknown-unknown
+    mkdir -p dist/aquarium
+    cp aquarium/web/index.html dist/aquarium/
+    cp target/wasm32-unknown-unknown/release/lohko_aquarium.wasm dist/aquarium/aquarium.wasm
+
+# Serve it on http://127.0.0.1:8080 (PORT to change)
+web-aquarium: build-aquarium
+    cd dist/aquarium && python3 -m http.server "${PORT:-8080}" --bind 127.0.0.1
