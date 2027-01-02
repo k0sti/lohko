@@ -50,12 +50,14 @@ async function services(request: Request) {
   return Response.json(await ask(wish ? { wish } : { transcribe: String(transcribe) }));
 }
 
-export function serve(port: number) {
+/** `start` is the page that the root leads to, if not the demo. */
+export function serve(port: number, start = "/") {
   return Bun.serve({
     port,
     hostname: "127.0.0.1",
     async fetch(request) {
       if (new URL(request.url).pathname === "/services") return services(request);
+      if (start !== "/" && new URL(request.url).pathname === "/") return new Response(null, { status: 302, headers: { Location: start } });
       const path = normalize(decodeURIComponent(new URL(request.url).pathname));
       const file = Bun.file(join(import.meta.dir, path === "/" ? "index.html" : path));
       if (!(await file.exists())) return new Response("Not found", { status: 404 });
@@ -77,5 +79,7 @@ export function serve(port: number) {
 }
 
 if (import.meta.main) {
-  console.log(`Lohko demo: ${serve(Number(process.env.PORT ?? 8080)).url}`);
+  // bun web/serve.ts [PAGE]
+  const start = process.argv[2] ?? "/";
+  console.log(`Lohko ${start === "/" ? "demo" : start.split("/")[1]}: ${new URL(start, serve(Number(process.env.PORT ?? 8080), start).url)}`);
 }

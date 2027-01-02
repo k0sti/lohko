@@ -239,7 +239,6 @@ build-sightline:
     cargo build --release --locked -p lohko-sightline --target wasm32-unknown-unknown
     wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/release/lohko_sightline.wasm
 
-# Serve it at /sightline/index.html, and compare it with `viewtree` by `cargo run --release -p lohko-sightline --example compare`
+# Serve it, and compare it with `viewtree` by `cargo run --release -p lohko-sightline --example compare`
 sightline: build-sightline
-    @echo "Sightline at http://127.0.0.1:${PORT:-8080}/sightline/index.html"
-    bun web/serve.ts
+    bun web/serve.ts /sightline/index.html

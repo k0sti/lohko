@@ -3,7 +3,7 @@
 Rays find what is visible, and only that becomes polygons. It follows the idea of `viewtree`, Codex's
 experiment, in the same gorge, and changes what limited it.
 
-`just sightline` serves it at `/sightline/index.html`. *Step outside* shows what there is to draw.
+`just sightline` serves it and prints the address. *Step outside* shows what there is to draw.
 
 ## How it works
 
