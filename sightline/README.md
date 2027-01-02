@@ -64,7 +64,7 @@ Endless land, seen for 2 km, with 8,192 rays (`PART` is `endless`, then speed an
 | Tiles needed a second | 12 | 13 | 30 |
 
 A tile takes 2 to 5 ms, so one worker makes 200 or more a second. Times were measured while other
-programs used most of the processor, which makes them about twice as long as they would be.
+programs used most of the processor, so they are longer than on a quiet computer.
 
 Missing is counted for each pixel's middle, by the face's patch in `viewtree` and by the brick here. The
 tests check that a live brick has the face that the ray met.
